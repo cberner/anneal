@@ -7,7 +7,8 @@
 // those terms.
 
 //! Which `Trusted.MirSemantics.ReplacesV2` claims of a specification the target
-//! audit reports as proved.
+//! audit reports as proved, and how it treats the program of another revision
+//! that a specification compares with.
 
 use serde_json::json;
 
@@ -152,4 +153,149 @@ fn rejects_a_property_with_too_many_parts() {
     let report = run(11).run().unwrap();
     assert_eq!(report["replacements"].as_array().unwrap().len(), 1, "{report}");
     run(12).reject_audit("specification property has more than 8192 parts");
+}
+
+const BASELINE: &str = "prelude\nimport Model\n\
+    def Captured.Baseline.program : Trusted.MirAst.Program := ⟨[3], \"old\"⟩\n";
+
+/// A fixture with a baseline, which the specification takes as `b`.
+/// `Expected` also makes claims that do not use the captured baseline.
+fn baseline_fixture() -> Fixture {
+    let mut f = fixture("True", "trivial");
+    f.set("Captured.Baseline", TargetRole::Capture, BASELINE);
+    f.set(
+        "Spec",
+        TargetRole::Specification,
+        "prelude\nimport Model\n\
+         open Trusted.MirAst Trusted.MirSemantics\n\
+         def Spec.specs (b : Program) : SpecsV2 := ⟨fun _ _ => True, fun p =>\n  \
+           ReplacesV2 b \"f\" p \"f\" ∧ ReplacesV2 p \"f\" p \"g\" ∧ ReplacesV2 b \"g\" b \"h\"⟩\n",
+    );
+    let mut expected =
+        String::from("prelude\nimport Captured\nimport Captured.Baseline\nimport Spec\n");
+    let mut proof = String::from("prelude\nimport Expected\n");
+    for (name, spec) in [
+        ("claim", "Spec.specs Captured.Baseline.program"),
+        ("sameProgram", "Spec.specs Captured.program"),
+        ("otherProgram", "Spec.specs ⟨[4], \"old\"⟩"),
+    ] {
+        expected += &format!(
+            "def Expected.{name} : Prop := Trusted.MirSemantics.UnitTheoremV2\n  \
+               (Trusted.MirSemantics.CrateV2.mk Captured.program ({spec}))\n"
+        );
+        proof += &format!(
+            "theorem Proof.{name} : Expected.{name} := ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩\n"
+        );
+    }
+    f.set("Expected", TargetRole::Expected, &expected);
+    f.set("Proof", TargetRole::Proof, &proof);
+    f.request.theorem_name = "Proof.claim".into();
+    f
+}
+
+#[test]
+fn reports_which_revision_each_function_belongs_to() {
+    let report = baseline_fixture().run().unwrap();
+    let side = |program: &str, function: &str| json!({"program": program, "function": function});
+    assert_eq!(
+        report["replacements"],
+        json!([
+            {"original": side("baseline", "f"), "replacement": side("captured", "f")},
+            {"original": side("captured", "f"), "replacement": side("captured", "g")},
+            {"original": side("baseline", "g"), "replacement": side("baseline", "h")},
+        ])
+    );
+    // The baseline is part of what was captured.
+    let subject = report["subjectClosure"].as_array().unwrap();
+    assert!(subject.iter().any(|c| c["name"] == "Captured.Baseline.program"), "{report}");
+}
+
+#[test]
+fn claims_must_use_the_captured_baseline() {
+    let f = baseline_fixture();
+    let mut checker = f.accepted_checker();
+    for name in ["sameProgram", "otherProgram"] {
+        let mut request = f.request.clone();
+        request.expected_declaration = format!("Expected.{name}");
+        request.theorem_name = format!("Proof.{name}");
+        reject_inspected(
+            &mut checker,
+            request,
+            "compiled Expected body differs from the canonical root",
+        );
+    }
+    let mut request = f.request.clone();
+    request.canonical_root = "Trusted.MirSemantics.UnitTheorem".into();
+    reject_inspected(&mut checker, request, "does not support a baseline");
+
+    // A request without the module of the baseline has no baseline, even if
+    // another captured declaration has the name.
+    let mut f = baseline_fixture();
+    f.request.modules.retain(|m| m.module != "Captured.Baseline");
+    f.set(
+        "Captured",
+        TargetRole::Capture,
+        &format!(
+            "{BASELINE}\
+             def Captured.program : Trusted.MirAst.Program := ⟨[1, 2], \"crate\"⟩\n"
+        ),
+    );
+    f.set(
+        "Expected",
+        TargetRole::Expected,
+        "prelude\nimport Captured\nimport Spec\n\
+         def Expected.claim : Prop := Trusted.MirSemantics.UnitTheoremV2\n  \
+           (Trusted.MirSemantics.CrateV2.mk Captured.program\n    \
+             (Spec.specs Captured.Baseline.program))\n",
+    );
+    f.set(
+        "Proof",
+        TargetRole::Proof,
+        "prelude\nimport Expected\n\
+         theorem Proof.claim : Expected.claim := ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩\n",
+    );
+    let e = f.run().unwrap_err();
+    assert!(e.message.contains("canonical root"), "{e}");
+}
+
+#[test]
+fn only_the_runner_supplies_the_baseline() {
+    for role in [TargetRole::Specification, TargetRole::Proof] {
+        let mut f = baseline_fixture();
+        f.set("Captured.Baseline", role, BASELINE);
+        f.reject("Captured");
+    }
+}
+
+#[test]
+fn lints_a_specification_that_takes_a_baseline() {
+    let mut f = baseline_fixture();
+    // The lint needs a root that also uses the safety specification.
+    f.set(
+        "Model",
+        TargetRole::Model,
+        &MODEL.replace(
+            "Prop := c.specs.property c.program",
+            "Prop :=\n  (c.specs.safety \"\" ⟨[], 0⟩ ∨ True) ∧ c.specs.property c.program",
+        ),
+    );
+    f.set(
+        "Spec",
+        TargetRole::Specification,
+        "prelude\nimport Model\n\
+         open Trusted.MirAst Trusted.MirSemantics\n\
+         def Spec.specs (b : Program) : SpecsV2 :=\n  \
+           ⟨fun _ _ => b.bodies = [] ∧ False, fun _ => True⟩\n",
+    );
+    f.set(
+        "Proof",
+        TargetRole::Proof,
+        "prelude\nimport Expected\n\
+         theorem Proof.claim : Expected.claim := ⟨.inr trivial, trivial⟩\n",
+    );
+    let report = f.run().unwrap();
+    let warnings = report["specWarnings"].as_array().unwrap();
+    for code in ["unsatisfiable_safety", "trivial_property"] {
+        assert!(warnings.iter().any(|w| w["code"] == code), "{code}: {warnings:?}");
+    }
 }

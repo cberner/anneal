@@ -1207,6 +1207,36 @@ pub fn diff_receipts(
                 "verified Rust source digests changed",
             );
         }
+        if b.baseline != h.baseline {
+            let show = |r: &Option<crate::core::baseline::BaselineRecord>| match r {
+                Some(baseline) => baseline.to_string(),
+                None => "<none>".to_owned(),
+            };
+            // The claim applies the specification to the program in the module
+            // `Captured.Baseline`. The rest of the record can differ for the
+            // same program: the capture report contains the sysroot path.
+            let program = |r: &crate::core::inspect::schema::SuccessReceipt| {
+                let name = crate::core::baseline::BASELINE_MODULE;
+                r.audit_sources.iter().find(|e| e.module == name).map(|e| e.source_sha256.clone())
+            };
+            let other_program = program(b) != program(h);
+            push(
+                &mut changes,
+                if other_program && require_unchanged_specs {
+                    DiffTier::TierA
+                } else {
+                    DiffTier::TierB
+                },
+                "baseline",
+                show(&b.baseline),
+                show(&h.baseline),
+                if other_program {
+                    "the program that the specification compares with changed"
+                } else {
+                    "the record of the baseline changed, but its program is the same"
+                },
+            );
+        }
         // Added allowed, observed, or incomplete unstable features widen
         // what verification leaves unmodeled; removals ratchet it down.
         let no_features = Vec::new();
@@ -2254,7 +2284,7 @@ fn diff_foreign_entry_contracts(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::core::inspect::schema::{
@@ -2640,6 +2670,118 @@ mod tests {
             unknown.invariant_violations
         );
         assert!(parse(Some(json!([{"original": 1}]))).is_err());
+    }
+
+    /// A receipt names the baseline that its claims mention, and a comparison
+    /// shows when it changes.
+    #[test]
+    fn compares_and_validates_baselines() {
+        use crate::core::inspect::schema::tests::baseline_receipt_json as receipt;
+        let parse = |receipt: &serde_json::Value| {
+            parse_and_validate_receipt(&serde_json::to_vec(receipt).unwrap())
+        };
+        let base = parse(&receipt("1")).unwrap();
+        assert!(base.invariant_violations.is_empty(), "{:?}", base.invariant_violations);
+        assert!(base.unrecognized_fields.is_empty(), "{:?}", base.unrecognized_fields);
+
+        let diff = diff_receipts(&base, &parse(&receipt("2")).unwrap(), false);
+        let change = diff.changes.iter().find(|c| c.field == "baseline").unwrap();
+        assert_eq!(change.tier, DiffTier::TierB, "{change:?}");
+        assert!(change.base.contains(&"1".repeat(64)) && change.head.contains(&"2".repeat(64)));
+        let diff = diff_receipts(&base, &parse(&receipt("2")).unwrap(), true);
+        let change = diff.changes.iter().find(|c| c.field == "baseline").unwrap();
+        assert_eq!(change.tier, DiffTier::TierA, "{change:?}");
+        // The same program from another installation of Rust is no change of
+        // the specification, but a baseline that is new or gone is one.
+        let mut moved = receipt("1");
+        moved["baseline"]["capture_sha256"] = json!("2".repeat(64));
+        let diff = diff_receipts(&base, &parse(&moved).unwrap(), true);
+        let change = diff.changes.iter().find(|c| c.field == "baseline").unwrap();
+        assert_eq!(change.tier, DiffTier::TierB, "{change:?}");
+        assert!(change.note.contains("its program is the same"), "{change:?}");
+        let without = parse(&sample_success_json()).unwrap();
+        for (base, head) in [(&without, &base), (&base, &without)] {
+            let diff = diff_receipts(base, head, true);
+            let change = diff.changes.iter().find(|c| c.field == "baseline").unwrap();
+            assert_eq!(change.tier, DiffTier::TierA, "{change:?}");
+        }
+
+        // A receipt cannot leave out the baseline or the module with its
+        // program.
+        let mut hidden = receipt("1");
+        hidden.as_object_mut().unwrap().remove("baseline");
+        let hidden = parse(&hidden).unwrap().invariant_violations;
+        assert!(hidden.iter().any(|v| v.contains("unknown program `baseline`")), "{hidden:?}");
+        assert!(hidden.iter().any(|v| v.contains("`baseline` must be present")), "{hidden:?}");
+        for field in ["sources", "subjectClosure"] {
+            let mut unused = receipt("1");
+            unused["audit"][field].as_array_mut().unwrap().pop();
+            let unused = parse(&unused).unwrap().invariant_violations;
+            let expected = format!("`baseline` must be present exactly if `audit.{field}` has");
+            assert!(unused.len() == 1 && unused[0].starts_with(&expected), "{unused:?}");
+        }
+        let mut invalid = receipt("1");
+        invalid["baseline"]["capture_sha256"] = json!("1");
+        let invalid = parse(&invalid).unwrap().invariant_violations;
+        assert!(invalid.iter().any(|v| v.contains("`baseline` invalid")), "{invalid:?}");
+        let mut malformed = receipt("1");
+        malformed["baseline"]["capture_sha256"] = json!(1);
+        assert!(parse(&malformed).is_err());
+        let mut other_build = receipt("1");
+        other_build["baseline"]["configuration"]["panic"] = json!("other");
+        let other_build = parse(&other_build).unwrap().invariant_violations;
+        assert!(
+            other_build.iter().any(|v| v.contains("`configuration.panic` differs")),
+            "{other_build:?}"
+        );
+    }
+
+    /// The receipt discloses the unstable features of a baseline, and it cannot
+    /// have a relaxation without a disclosure.
+    #[test]
+    fn baselines_disclose_every_relaxation() {
+        use crate::core::inspect::schema::tests::{
+            baseline_receipt_json, unstable_feature_receipt_json,
+        };
+        // `receipt` with a baseline that has the same configuration.
+        let violations = |mut receipt: Value, edit: &dyn Fn(&mut Value)| {
+            let with_baseline = baseline_receipt_json("1");
+            receipt["baseline"] = with_baseline["baseline"].clone();
+            receipt["baseline"]["configuration"] = receipt["configuration"].clone();
+            for field in ["sources", "subjectClosure"] {
+                receipt["audit"][field] = with_baseline["audit"][field].clone();
+            }
+            edit(&mut receipt);
+            let bytes = serde_json::to_vec(&receipt).unwrap();
+            parse_and_validate_receipt(&bytes).unwrap().invariant_violations
+        };
+        let none = Vec::<String>::new();
+        assert_eq!(violations(sample_success_json(), &|_| {}), none);
+
+        // Only the baseline enables the feature.
+        let receipt = unstable_feature_receipt_json(&["f16"], &["f16"], &["f16"]);
+        let old_feature = |r: &mut Value| {
+            for list in ["observed_unstable_features", "incomplete_observed_unstable_features"] {
+                r["configuration"].as_object_mut().unwrap().remove(list);
+            }
+        };
+        assert_eq!(violations(receipt.clone(), &old_feature), none);
+        for field in ["observed", "incomplete_observed"] {
+            let hidden = violations(receipt.clone(), &|r| {
+                old_feature(r);
+                r["unstable_features"][field] = json!([]);
+            });
+            let expected =
+                format!("unstable_features.{field} disagrees with the capture configuration");
+            assert!(hidden.contains(&expected), "{hidden:?}");
+        }
+
+        let stubs = violations(sample_success_json(), &|r| {
+            r["baseline"]["configuration"]["assumed_stubs"] = json!(["f"]);
+        });
+        let expected = "`baseline` invalid: a baseline does not support \
+                        `configuration.assumed_stubs`";
+        assert_eq!(stubs, [expected]);
     }
 
     #[test]

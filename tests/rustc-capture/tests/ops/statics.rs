@@ -248,6 +248,42 @@ fn statics_have_the_memory_of_the_target() {
     }
 }
 
+/// A table that is long enough to get a name holds the same bytes.
+#[test]
+fn named_tables_have_the_memory_of_the_target() {
+    let source = "#![no_std]
+        static CODES: [u16; 130] = {
+            let mut codes = [0; 130];
+            let mut i = 0;
+            while i < 130 {
+                codes[i] = 0x0100 + i as u16;
+                i += 1;
+            }
+            codes
+        };
+        pub fn code(i: usize) -> u16 { CODES[i % 130] }
+        pub fn last() -> u16 { CODES[129] }
+    ";
+    for (target, stored) in [
+        ("x86_64-unknown-linux-gnu", u16::to_le_bytes as fn(u16) -> [u8; 2]),
+        ("armv7-unknown-linux-gnueabihf", u16::to_le_bytes),
+        ("powerpc-unknown-linux-gnu", u16::to_be_bytes),
+    ] {
+        let capture = captured_with_core(target, source, &[]);
+        let lean = capture.lean_source();
+        let (_, table) = lean.split_once("def rodata_0 ").expect(target);
+        let bytes: Vec<u8> = table[..table.find("\n\n").unwrap()]
+            .split("RodataByte.init ")
+            .skip(1)
+            .map(|byte| byte[..byte.find(')').unwrap()].parse().unwrap())
+            .collect();
+        let want: Vec<u8> = (0..130).flat_map(|i| stored(0x0100 + i)).collect();
+        assert_eq!(bytes, want, "{target}");
+        assert_eq!(lean.matches("rodataRef rodata_0 1 0 none").count(), 2, "{target}: {lean}");
+        compile_captured_lean_if_trusted_sources_present(&capture.output.join("Captured.lean"));
+    }
+}
+
 /// `--exclude-trait` never leaves out a `static`, wherever it is nested.
 #[test]
 fn exclude_trait_keeps_nested_statics_required() {

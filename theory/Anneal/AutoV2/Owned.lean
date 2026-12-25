@@ -102,6 +102,41 @@ theorem Follows.fail (k : FaultKind) (f' : Walk) :
   grows h := by injection h
   run h := by injection h
 
+/-- A part that enters one allocation, unless `b` holds. -/
+theorem Follows.key {b : Bool} {x : AllocId} {f : Walk}
+    (hE : ∀ vis, f vis = if b || allocIdListContains x vis then
+      .error .undefined else .ok (x :: vis)) : Follows S f f where
+  grows {vis r} h y hy := by
+    rw [hE] at h
+    revert h
+    induction (b || allocIdListContains x vis) with
+    | true => intro h; injection h
+    | false => intro h; injection h with h; exact h ▸ .tail _ hy
+  run {vis vis0 r} h hs _ := by
+    rw [hE] at h
+    rw [hE]
+    revert h
+    induction hc : (b || allocIdListContains x vis) with
+    | true => intro h; injection h
+    | false =>
+      intro h
+      injection h with h
+      subst h
+      have hc := (bool_or_eq_false_iff _ _).mp hc
+      have hNot := not_mem_of_contains_false hc.2
+      rw [hc.1, contains_false_of_not_mem (fun hm => hNot (hs x hm))]
+      refine ⟨_, rfl, fun y hy => ?_, fun y hy => ?_,
+        fun _ hy => .tail _ hy, fun y hy => ?_⟩
+      · cases hy with
+        | head => exact .head _
+        | tail _ hy => exact .tail _ (hs y hy)
+      · cases hy with
+        | head => exact .inr hNot
+        | tail _ hy => exact .inl hy
+      · cases hy with
+        | head => exact .inr (.head _)
+        | tail _ hy => exact .inl hy
+
 /-- One part after the other. -/
 theorem Follows.seq {f f' g g' : Walk} (hf : Follows S f f')
     (hg : Follows S g g') : Follows S
@@ -641,45 +676,8 @@ theorem box_follows (as : List Allocation) (v : Val) : Follows S
     (fun vis => opaqueBoxFootprintV2 as vis v) := by
   cases v with
   | dynPtr p i =>
-    have hE : ∀ vis, opaqueBoxFootprintV2 as vis (.dynPtr p i) =
-        if !checkValV2 (.dynPtr p i) .opaqueBoxedError ||
-          allocIdListContains (as.foldl (fun n a => Nat.max n a.allocId) 0 +
-            p.offsetBytes.toNat) vis then .error .undefined
-        else .ok ((as.foldl (fun n a => Nat.max n a.allocId) 0 +
-          p.offsetBytes.toNat) :: vis) := fun _ => rfl
-    generalize as.foldl (fun n a => Nat.max n a.allocId) 0 +
-      p.offsetBytes.toNat = key at hE
-    refine ⟨fun {vis r} h x hx => ?_, fun {vis vis0 r} h hs _ => ?_⟩
-    · rw [hE] at h
-      revert h
-      induction (!checkValV2 (.dynPtr p i) .opaqueBoxedError ||
-        allocIdListContains key vis) with
-      | true => intro h; injection h
-      | false => intro h; injection h with h; exact h ▸ .tail _ hx
-    · rw [hE] at h
-      rw [hE]
-      revert h
-      induction hc : (!checkValV2 (.dynPtr p i) .opaqueBoxedError ||
-        allocIdListContains key vis) with
-      | true => intro h; injection h
-      | false =>
-        intro h
-        injection h with h
-        subst h
-        have hc := (bool_or_eq_false_iff _ _).mp hc
-        have hNot := not_mem_of_contains_false hc.2
-        rw [hc.1, contains_false_of_not_mem (fun hm => hNot (hs key hm))]
-        refine ⟨_, rfl, fun x hx => ?_, fun x hx => ?_,
-          fun _ hx => .tail _ hx, fun x hx => ?_⟩
-        · cases hx with
-          | head => exact .head _
-          | tail _ hx => exact .tail _ (hs x hx)
-        · cases hx with
-          | head => exact .inr hNot
-          | tail _ hx => exact .inl hx
-        · cases hx with
-          | head => exact .inr (.head _)
-          | tail _ hx => exact .inl hx
+    exact .key (b := !checkValV2 (.dynPtr p i) .opaqueBoxedError)
+      (fun _ => rfl)
   | _ => exact .fail _ _
 
 theorem strSlice_same {p : PtrVal} {n : UInt64}

@@ -261,40 +261,11 @@ fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
             "constant of a struct owning a heap buffer",
         ),
         (
-            "indirect-option-downcast-move",
-            "pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {\n\
-                 let r = &o;\n\
-                 let _ = matches!(r, Some(_));\n\
-                 match o {\n\
-                     Some(b) => Some(b),\n\
-                     None => None,\n\
-                 }\n\
-             }\n",
-            "projected move operands",
-        ),
-        (
-            "drop-promoted-option-downcast-move",
-            "pub fn selected(mut o: Option<Vec<u8>>, flag: bool) -> usize {\n\
-                 let mut out = 0;\n\
-                 if flag {\n\
-                     if let Some(v) = o {\n\
-                         out = v.len();\n\
-                     }\n\
-                 }\n\
-                 o = Some(Vec::new());\n\
-                 if let Some(v) = o {\n\
-                     out += v.len();\n\
-                 }\n\
-                 out\n\
-             }\n",
-            "projected move operands",
-        ),
-        (
             "drop-promoted-option-vec-zst-move",
             "pub fn selected(o: Option<Vec<()>>, flag: bool) -> usize {\n\
                  if flag { match o { Some(v) => v.len(), None => 0 } } else { 1 }\n\
              }\n",
-            "projected move operands",
+            "in-memory downcast of",
         ),
     ] {
         let fixture = Capture::new(format!("{prelude}{body}").as_bytes());

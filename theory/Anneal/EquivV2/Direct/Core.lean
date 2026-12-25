@@ -456,8 +456,7 @@ theorem rangeNext_run (vt : List VTableDesc) (m : MemoryState) (p : PtrVal)
           (storeRangeProgress m rangeTy) else .error .unsupported) := by
   change CoreCallOutcome.ofExcept
     (if MirTy.beq d (.option (.int .isize false)) = true then _
-      else if MirTy.beq d (.option (.int .isize false)) = true then _
-        else _) = _
+      else _) = _
   induction MirTy.beq d (.option (.int .isize false)) <;> rfl
 
 /-- What `next` does with a range in the memory of a local. -/

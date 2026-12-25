@@ -196,6 +196,84 @@ fn refuses_concurrent_confinement_violations_and_flag_conflicts() {
     assert!(!out.status.success(), "expected clap conflict with --experimental-tree-borrows");
 }
 
+/// A pointer from `UnsafeCell::get` or `Atomic::as_ptr` reaches only its cell.
+/// Through a wider one, `selected` would reach `next`, which `n` borrows. The
+/// pointer of an empty slice would reach the memory behind it.
+#[test]
+fn refuses_operations_that_widen_a_pointer() {
+    let run = |functions: &str| {
+        let capture = Capture::new(&format!(
+            "use core::cell::UnsafeCell;\n\
+             use core::mem;\n\
+             use core::ptr::{{self, NonNull}};\n\
+             use core::sync::atomic::AtomicU32;\n\
+             #[repr(C)]\n\
+             pub struct Node {{\n\
+                 pub cell: UnsafeCell<u32>,\n\
+                 pub word: AtomicU32,\n\
+                 pub next: u32,\n\
+             }}\n\
+             {functions}"
+        ));
+        let out = capture.run(&["--concurrent", "--scope=crate"]);
+        (capture, out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let node = "n: &Node";
+    for (parameter, body, reason) in [
+        (node, "n.cell.get().cast::<[u32; 3]>().write([1; 3])", "PtrCast cannot widen"),
+        (node, "n.word.as_ptr().cast::<[u32; 2]>().write([1; 2])", "PtrCast cannot widen"),
+        (
+            node,
+            "NonNull::new_unchecked(n.cell.get()).cast::<[u32; 3]>().as_ptr().write([1; 3])",
+            "PtrCast cannot widen",
+        ),
+        (
+            node,
+            "let cell = Some(NonNull::new_unchecked(n.cell.get())); \
+             cell.unwrap().cast::<[u32; 3]>().as_ptr().write([1; 3])",
+            "PtrCast cannot widen",
+        ),
+        (
+            node,
+            "mem::transmute::<*mut u32, *mut [u32; 3]>(n.cell.get()).write([1; 3])",
+            "Transmute cannot widen",
+        ),
+        (
+            node,
+            "(*ptr::slice_from_raw_parts_mut(n.cell.get(), 3))[2] = 1",
+            "prohibit CoreCallOp::PtrSliceFromRawParts",
+        ),
+        (
+            "s: &mut [u32]",
+            "let (empty, rest) = s.split_at_mut(0); let next = &rest[0]; \
+             empty.as_mut_ptr().write(1); let _borrowed = *next;",
+            "prohibit CoreCallOp::SliceAsMutPtr",
+        ),
+        ("s: &[u32]", "let _first = s.as_ptr().read();", "prohibit CoreCallOp::SliceAsPtr"),
+    ] {
+        let (_, captured, stdout) =
+            run(&format!("pub unsafe fn selected({parameter}) {{ unsafe {{ {body} }} }}\n"));
+        assert!(!captured, "{body}: {stdout}");
+        assert!(stdout.contains(reason), "{body}: {stdout}");
+    }
+    let (capture, captured, stdout) = run("\
+        pub unsafe fn same_size(n: &Node) { unsafe { n.cell.get().cast::<i32>().write(1) } }\n\
+        pub unsafe fn smaller(n: &Node) { unsafe { n.word.as_ptr().cast::<u8>().write(1) } }\n\
+        pub unsafe fn same(n: &Node) {\n\
+            unsafe { NonNull::new_unchecked(n.cell.get()).as_ptr().write(1) }\n\
+        }\n\
+        pub unsafe fn slice(p: NonNull<[u32]>) { unsafe { (*p.as_ptr())[0] = 1 } }\n\
+        pub unsafe fn array(c: &UnsafeCell<[u32; 2]>) {\n\
+            let p: *mut [u32] = c.get();\n\
+            unsafe { (*p)[1] = 1 }\n\
+        }\n\
+        pub unsafe fn transmuted(n: &Node) {\n\
+            unsafe { mem::transmute::<*mut u32, *mut u16>(n.cell.get()).write(1) }\n\
+        }\n");
+    assert!(captured, "{stdout}");
+    elaborate_captured_lean(&capture.output.join("Captured.lean"));
+}
+
 /// `--concurrent` selection of every `Mutex` method in the futex corpora.
 const FUTEX_MUTEX_ARGS: [&str; 8] = [
     "--concurrent",

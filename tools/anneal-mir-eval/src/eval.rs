@@ -64,9 +64,10 @@ use self::{
 };
 use crate::{
     ir::{
-        AggregateKind, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy, IntWidth,
-        Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue, Statement,
-        SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, VecOp, X86Requirement,
+        AggregateKind, BTreeSetOp, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy,
+        IntWidth, Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue,
+        Statement, SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, VecOp,
+        X86Requirement,
     },
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
@@ -2114,7 +2115,8 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::CowFromSlice
         | CoreCallOp::Vec {
             op: VecOp::MemTake { .. } | VecOp::Pop | VecOp::Remove | VecOp::SwapRemove,
-        } => {
+        }
+        | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
             disjoint() && !matches!(op, CoreCallOp::MemReplace { ty } if !takes_last(ty))
         }
         CoreCallOp::CowFromVec | CoreCallOp::CowIntoOwned => disjoint() && takes_local(),
@@ -6629,6 +6631,9 @@ fn exec_core_call_op(
         }
         (CoreCallOp::Vec { op }, _) => {
             vec_ops_v2::exec_vec_op(mem, moved, op, args, dst_ty, endian)
+        }
+        (CoreCallOp::BtreeSet { op }, _) => {
+            vec_ops_v2::exec_btree_set_op(mem, moved, op, args, dst_ty, endian)
         }
         (
             CoreCallOp::IntToLeBytes { .. }

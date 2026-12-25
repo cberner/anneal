@@ -14,6 +14,7 @@ public import Init.SimpLemmas
 public import Trusted.MirAst
 public import Trusted.MirSemantics
 public import Anneal.InitLemmas
+public import Anneal.MirWp.V2Memory.RefValidCore
 public import Anneal.AutoV2.EntryArgs
 public import Anneal.AutoV2.Memory
 public import Anneal.EquivV2.Enter
@@ -135,6 +136,13 @@ theorem refValid_alloc {m : MemoryState} {mu : Mutability} {pt : MirTy}
       | str => nomatch h
       | fmtFormatter =>
         exact no_alloc (x := .error .unsupported) ha hl (fun h => nomatch h) h
+      | adtEnum l vs =>
+        cases p with
+        | mk ao o w =>
+          have ha : ao = some a := ha
+          subst ha
+          exact match refPtrBody_found (pt := .adtEnum l vs) h with
+          | ⟨_, hF⟩ => nomatch hl.symm.trans hF
       | _ => injection hS
   | slicePtr p len =>
     cases pt with

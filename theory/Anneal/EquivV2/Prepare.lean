@@ -676,7 +676,7 @@ theorem prepBorrow_ok (cm : CallerMemory) (hV : body.vtables = vt)
                 rw [static_local] at h1
                 injection h2 with h2
                 subst h2
-                exact match borrow_promotes hVP hNI h3 with
+                exact match borrow_promotes hVP hNI (ref_direct hVP h3) with
                 | ⟨(t', mp, lsP, mP), hP⟩ => by
                   have hI := promote_inv hty ho hP
                   have ht := hI.1

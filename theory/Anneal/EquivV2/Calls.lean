@@ -91,7 +91,7 @@ theorem call_inv (h : AutoV2.AtTerm p frame body bb) {callee : DefId}
   have hBad : ∀ {e : FaultKind}, evalCallV2 p body frame callers m cm callee
       ops ⟨k, []⟩ (some t) uw = .fault e → False :=
     fun hc => hN _ (hE.trans hc)
-  unfold evalCallV2 at hE hBad
+  unfold evalCallV2 evalCallWithV2 at hE hBad
   dsimp only at hE hBad
   induction h1 : callUnwindAllowedV2 p.panicStrategy uw with
   | false => rw [h1] at hBad; exact (hBad rfl).elim

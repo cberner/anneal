@@ -404,7 +404,12 @@ theorem ref_value {sm mu : Mutability} {s : LocalSlot}
       | (leaf, src, r, l, mm), hr => by
         dsimp only
         exact .ite .error (.ite .error (.exc (fun _ => .error) fun _ => .ok hr))
-  exact hG _ h
+  exact match ref_inv h with
+  | .inl h => hG _ h
+  | .inr ⟨_, _, hT, _⟩ => by
+    rw [ht] at hT
+    injection hT with hT
+    injection hT
 
 /-- What `okLent` accepts can also be read through a reference that both sides
 have. -/

@@ -232,6 +232,19 @@ theorem placeAddr_local
   | .deref :: _ => true
   | _ => false
 
+/-- A borrow that does not follow a pointer refers to memory. -/
+theorem ref_direct {tys : List MirTy} {ls : List LocalSlot} {m : MemoryState}
+    {d : MirTy} {vt : List VTableDesc} {mu : Mutability} {k : LocalId}
+    {ps : List ProjectionElem} {x : Val × List LocalSlot × MemoryState}
+    (hV : viaPointer ps = false)
+    (h : evalRvalueV2 tys ls m d (.ref mu ⟨k, ps⟩) vt = .ok x) :
+    evalRefRvalueV2 tys ls m d mu ⟨k, ps⟩ vt = .ok x :=
+  match ref_inv h with
+  | .inl h => h
+  | .inr ⟨hE, _⟩ => by
+    subst hE
+    injection hV
+
 /-- Whether a borrow reslices a slice. -/
 @[expose] noncomputable def isReslice (out : List ProjectionElem) (t : MirTy) : Bool :=
   match out, t with

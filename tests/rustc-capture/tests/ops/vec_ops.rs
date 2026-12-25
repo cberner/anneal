@@ -276,39 +276,35 @@ fn captures_whether_vec_from_elem_zeroes_its_buffer() {
 }
 
 /// The model clones an element part by part and never calls a hand-written
-/// `Clone`, which may do anything.
+/// `Clone`, which may do anything. `element_impls.rs` has the other functions
+/// that clone, for which capture runs the library's code instead.
 #[test]
-fn refuses_vec_clones_that_run_a_hand_written_impl() {
+fn refuses_vec_from_elem_that_runs_a_hand_written_impl() {
     let prelude = "pub struct S { pub v: Vec<u8> }\n\
                    impl Clone for S { fn clone(&self) -> S { S { v: Vec::new() } } }\n\
                    #[derive(Clone)]\n\
                    pub struct Outer { pub s: S, pub n: u8 }\n";
     for elem in ["S", "Outer", "Vec<S>", "(u8, Box<S>)", "[S; 2]"] {
-        for body in [
-            format!("pub fn selected(x: {elem}, n: usize) -> Vec<{elem}> {{ vec![x; n] }}"),
-            format!("pub fn selected(s: &[{elem}]) -> Vec<{elem}> {{ s.to_vec() }}"),
-            format!("pub fn selected(s: &[{elem}]) -> Vec<{elem}> {{ Vec::from(s) }}"),
-            format!("pub fn selected(v: &Vec<{elem}>) -> Vec<{elem}> {{ v.clone() }}"),
-        ] {
-            assert_selected_refused(
-                &format!("{prelude}{body}"),
-                "the `Clone` impl of `S` is not derived",
-            );
-        }
+        assert_selected_refused(
+            &format!(
+                "{prelude}pub fn selected(x: {elem}, n: usize) -> Vec<{elem}> {{ vec![x; n] }}"
+            ),
+            "the `Clone` impl of `S` is not derived",
+        );
     }
     // An attribute does not make an impl a derived one.
     assert_selected_refused(
         "pub struct S(Vec<u8>);\n\
          #[automatically_derived]\n\
          impl Clone for S { fn clone(&self) -> S { S(Vec::new()) } }\n\
-         pub fn selected(s: &[S]) -> Vec<S> { s.to_vec() }",
+         pub fn selected(x: S, n: usize) -> Vec<S> { vec![x; n] }",
         "the `Clone` impl of `S` is not derived",
     );
     // The model does not follow a type into itself.
     assert_selected_refused(
         "#[derive(Clone)]\n\
          pub struct Tree { pub children: Vec<Tree> }\n\
-         pub fn selected(s: &[Tree]) -> Vec<Tree> { s.to_vec() }",
+         pub fn selected(x: Tree, n: usize) -> Vec<Tree> { vec![x; n] }",
         "contains itself",
     );
 }

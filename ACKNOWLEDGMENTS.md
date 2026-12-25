@@ -169,6 +169,9 @@ exhaustive.
   one proves to be in bounds, and the function that borrows two symbols of a
   slab at once, which a third one verifies. A fourth one verifies Anders
   Martinsson's GFNI kernel from the same crate, for slices of any length.
+  The GF(2) addition and the solver of the crate are the model for functions
+  that another test compares with optimized versions, and an example lists what
+  capture refuses in that solver.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust

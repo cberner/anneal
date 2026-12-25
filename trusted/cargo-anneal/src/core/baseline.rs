@@ -32,11 +32,12 @@ pub const BASELINE_ERROR: &str = "cannot capture the baseline: ";
 
 /// The entries of a capture `configuration` that both programs of a run share.
 /// The runner passes the same options to both captures.
-const SHARED_CONFIGURATION: [&str; 11] = [
+const SHARED_CONFIGURATION: [&str; 12] = [
     "allow_foreign_exports",
     "allowed_unstable_features",
     "debug_assertions",
     "endian",
+    "externs",
     "mir_preserve_ub",
     "opt_level",
     "overflow_checks",
@@ -283,6 +284,7 @@ mod tests {
             "allowed_unstable_features",
             "debug_assertions",
             "endian",
+            "externs",
             "mir_preserve_ub",
             "opt_level",
             "overflow_checks",
@@ -356,7 +358,6 @@ mod tests {
             "assumed_stubs",
             "concurrent",
             "experimental_tree_borrows",
-            "externs",
             "modeled_library_types",
             "pruned_native_libraries",
             "stdlib_crate",

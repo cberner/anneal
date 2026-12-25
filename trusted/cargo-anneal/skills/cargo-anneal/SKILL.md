@@ -126,12 +126,12 @@ Other entrypoints:
 - Two revisions of a package: add `--baseline-manifest-path
   <other>/Cargo.toml`, for example of a `git worktree` at an older commit, or
   `"baseline": {"compilation": {...}}` in a request. The runner captures both
-  with the same selection, target, CPU features, panic strategy and overflow
-  checks. Each revision keeps its own `cfg`, `env`, edition and crate type, and
-  the result says which of them differ. `Spec.specs` takes the program of the
-  baseline as an argument, so it can state that a function takes the place of
-  the same function in the other revision (`ReplacesV2`, Profile v2 only). The
-  receipt records the source digests of the baseline in `baseline`.
+  with the same selection, target, CPU features, panic strategy, overflow
+  checks and `externs`. Each revision keeps its own `cfg`, `env`, edition and
+  crate type, and the result says which of them differ. `Spec.specs` takes the
+  program of the baseline as an argument, so it can state that a function takes
+  the place of the same function in the other revision (`ReplacesV2`, Profile v2
+  only). The receipt records the source digests of the baseline in `baseline`.
 - Build systems with explicit inputs: `cargo anneal verify rustc <crate_root> --crate-name <name> [--exclude-trait <trait> ...] [--env KEY=VALUE ...] --spec-file <Mod>=<path> --proof-file <Mod>=<path> ...`
 - Multi-unit batch runs: `cargo anneal verify --batch path/to/manifest.json`
   (with optional `--batch-jobs <k>`) verifies multiple request units in one

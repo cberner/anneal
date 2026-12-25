@@ -10,9 +10,10 @@
 //! the package, which the specification compares with the captured program.
 //!
 //! The runner captures both revisions with the same selection, target, CPU
-//! features, panic strategy and overflow checks, and passes the program of the
-//! baseline to the specification. Each revision keeps its own `cfg`, `env`,
-//! edition and crate type. The runner writes nothing to either source tree.
+//! features, panic strategy, overflow checks and pinned libraries, and passes
+//! the program of the baseline to the specification. Each revision keeps its own
+//! `cfg`, `env`, edition and crate type. The runner writes nothing to either
+//! source tree.
 
 use std::{
     fs,
@@ -92,7 +93,9 @@ impl Baseline {
 
     /// Reject a request that cannot compare two programs. `ReplacesV2` does not
     /// hold for two builds that differ in one of these options
-    /// (`Trusted.MirSemantics.SameBuildV2`), so this only reports it early.
+    /// (`Trusted.MirSemantics.SameBuildV2`), so this only reports it early. The
+    /// exception is `externs`: a receipt has one list of pinned libraries, which
+    /// is about both programs.
     pub(super) fn check(&self, request: &Request) -> Result<()> {
         let unsupported = |detail: String| Err(error("unsupported", "request", detail));
         let (old, new) = (&self.compilation, &request.compilation);
@@ -100,11 +103,10 @@ impl Baseline {
             if compilation.experimental_tree_borrows
                 || compilation.concurrent
                 || compilation.stdlib_crate.is_some()
-                || !compilation.externs.is_empty()
             {
                 return unsupported(format!(
-                    "{side} supports neither experimental_tree_borrows, concurrent, \
-                     stdlib_crate, nor externs"
+                    "{side} supports neither experimental_tree_borrows, concurrent, nor \
+                     stdlib_crate"
                 ));
             }
         }
@@ -118,6 +120,7 @@ impl Baseline {
         for (option, same) in [
             ("target", old.target == new.target),
             ("target_feature", old.target_feature == new.target_feature),
+            ("externs", old.externs == new.externs),
             ("panic", old.panic == new.panic),
             ("overflow_checks", old.overflow_checks == new.overflow_checks),
         ] {
@@ -154,12 +157,14 @@ impl Baseline {
 }
 
 impl StagedBaseline {
-    /// Capture the baseline of `request`.
+    /// Capture the baseline of `request` with the pinned libraries
+    /// `extern_inputs`.
     pub(super) fn capture(
         self,
         tools: &SelectedTools,
         request: &Request,
         baseline: &Baseline,
+        extern_inputs: &[(String, PathBuf)],
         allowed_unstable_features: &[&str],
         write_compiler_stderr: impl FnMut(&[u8]),
     ) -> Result<CapturedBaseline> {
@@ -175,7 +180,7 @@ impl StagedBaseline {
             tools,
             &baseline.compilation,
             &request.scope,
-            &[],
+            extern_inputs,
             &self.sources,
             &dir.join("rust"),
             &self.source_root,
@@ -372,6 +377,13 @@ mod tests {
             request.baseline.as_ref().unwrap().check(&request).map_err(|e| e.detail)
         };
         assert_eq!(check(|_| {}), Ok(()));
+        assert_eq!(
+            check(|r| {
+                r["compilation"]["externs"] = pins();
+                r["baseline"]["compilation"]["externs"] = pins();
+            }),
+            Ok(())
+        );
         // The package may change in any other way.
         assert_eq!(
             check(|r| {
@@ -389,8 +401,8 @@ mod tests {
             (|r| r["compilation"]["concurrent"] = json!(true), "a request with a baseline"),
             (|r| r["baseline"]["compilation"]["concurrent"] = json!(true), "the baseline supports"),
             (|r| r["compilation"]["stdlib_crate"] = json!("core"), "stdlib_crate"),
-            (|r| r["compilation"]["externs"] = pins(), "a request with a baseline supports"),
-            (|r| r["baseline"]["compilation"]["externs"] = pins(), "the baseline supports"),
+            (|r| r["compilation"]["externs"] = pins(), "`externs`"),
+            (|r| r["baseline"]["compilation"]["externs"] = pins(), "`externs`"),
             (|r| r["proof"]["spec_closure"] = json!("golden.json"), "proof.spec_closure"),
             (|r| r["scope"]["assumed_stubs"] = json!(["g"]), "no assumed stubs"),
             (|r| r["baseline"]["compilation"]["env"] = json!({"A=B": "1"}), "A=B"),

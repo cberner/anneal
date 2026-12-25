@@ -7226,7 +7226,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         Some((baseline, staged)) => {
             timing_state.driver_subprocesses = timing_state.driver_subprocesses.saturating_add(1);
             let captured =
-                staged.capture(&tools, &request, baseline, &allowed_features, |stderr| {
+                staged.capture(&tools, &request, baseline, &extern_inputs, &allowed_features, |stderr| {
                     session.write_compiler_stderr(stderr)
                 })?;
             captured

@@ -516,7 +516,18 @@ fn init_compares_a_function_with_another_revision() {
     let json_file = |path: &str| -> Value {
         serde_json::from_slice(&fs::read(work.join(path)).unwrap()).unwrap()
     };
+    // Both revisions can use the same library.
+    let rustc = workspace_tools().sysroot.join("bin/rustc");
+    let args = ["dep.rs", "--crate-type=rlib", "--target", AARCH64, "-o", "externs/libdep.rlib"];
+    fs::write(work.join("dep.rs"), "#![no_std]\n").unwrap();
+    let build = Command::new(rustc).current_dir(work).args(args).output().unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let digest = sha256_hex(&fs::read(work.join("externs/libdep.rlib")).unwrap());
     let mut request = json_file("request.json");
+    for revision in ["", "/baseline"] {
+        request.pointer_mut(revision).unwrap()["compilation"]["externs"] =
+            json!({"dep": {"path": "externs/libdep.rlib", "sha256": digest}});
+    }
     let mut compile_for_aarch64 = |revision: &str| {
         request.pointer_mut(revision).unwrap()["compilation"]["target"] = json!(AARCH64);
         fs::write(work.join("request.json"), request.to_string()).unwrap();
@@ -530,6 +541,8 @@ fn init_compares_a_function_with_another_revision() {
     let hole = "(Spec.specs Captured.Baseline.program).property Captured.program";
     expect_failed(&other, 1, "proof_failed", Some("audit"), hole);
     for capture in ["artifacts/capture/capture.json", "artifacts/baseline/capture/capture.json"] {
-        assert_eq!(json_file(capture)["configuration"]["target"], AARCH64, "{capture}");
+        let configuration = &json_file(capture)["configuration"];
+        assert_eq!(configuration["target"], AARCH64, "{capture}");
+        assert_eq!(configuration["externs"], json!({"dep": digest}), "{capture}");
     }
 }

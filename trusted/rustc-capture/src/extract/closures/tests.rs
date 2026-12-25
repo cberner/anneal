@@ -14,7 +14,7 @@ use rustc_middle::mir::{BorrowKind, Rvalue, Statement, StatementKind, Terminator
 use super::*;
 use crate::{
     capture::FeaturePolicy::Normal,
-    extract::extract_body_with_aliasing,
+    extract::{extract_body_with_aliasing, with_aliasing_mode},
     family::lower::tests::{run_unit_tcx, run_unit_tcx_with},
 };
 
@@ -194,4 +194,26 @@ fn a_slice_iterator_is_dropped_only_in_the_default_profile() {
             }
         });
     }
+}
+
+/// The other models pass a closure by itself to a captured function, but no
+/// value that holds one, and they return none. Their checks of arguments and
+/// results do not follow the references inside such a value.
+#[test]
+fn only_the_sequential_model_passes_values_that_hold_closures() {
+    with_body(BORROWING, |tcx, body| {
+        let is_closure = |t: &ty::Ty<'_>| matches!(t.kind(), ty::Closure(..));
+        let closure = body.local_decls.iter().map(|d| d.ty).find(is_closure).unwrap();
+        let pair = ty::Ty::new_tup(tcx, &[closure, tcx.types.u8]);
+        let crosses = |mode, t| {
+            with_aliasing_mode(mode, || (may_cross_call(tcx, t), may_return_closure(tcx, t)))
+        };
+        for t in [closure, pair] {
+            assert_eq!(crosses(ir::AliasingMode::NoAliasingV2, t), (true, true), "{t:?}");
+        }
+        for mode in [ir::AliasingMode::TreeBorrowsV3, ir::AliasingMode::ConcurrentV2] {
+            assert_eq!(crosses(mode, closure), (true, false), "{mode:?}");
+            assert_eq!(crosses(mode, pair), (false, false), "{mode:?}");
+        }
+    });
 }

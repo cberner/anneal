@@ -23,6 +23,8 @@
 #[path = "typed_capture/common.rs"]
 mod common;
 
+#[path = "ops/adapters.rs"]
+mod adapters;
 #[path = "ops/alloc_and_box.rs"]
 mod alloc_and_box;
 #[path = "ops/assume_stub.rs"]

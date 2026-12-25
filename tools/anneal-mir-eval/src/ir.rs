@@ -1264,6 +1264,23 @@ pub enum AssertKind {
     Unsupported,
 }
 
+/// An operation of a slice iterator, `array::IntoIter`, `vec::IntoIter`, or
+/// `vec::Drain`, matching `Trusted.MirAst.IteratorOp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IteratorOp {
+    SizeHint,
+    SliceNextBack,
+    SliceNth,
+    ArrayIntoIter,
+    ArrayNext,
+    VecIntoIter,
+    VecNext,
+    VecDrain,
+    DrainNext,
+    DrainDrop,
+}
+
 /// Closed table of `core` primitive calls that Profile v2 models, matching
 /// `Trusted.MirAst.CoreCallOp`. All of them load. A run that reaches one for
 /// which `eval_body` has no rule is `Unsupported`.
@@ -1768,6 +1785,10 @@ pub enum CoreCallOp {
     SliceZip,
     SliceChunksExact,
     SliceNext,
+    /// Another operation of an iterator with private state.
+    Iterator {
+        op: IteratorOp,
+    },
     RangeInclusiveNew,
     RangeRev,
     RangeIntoIter,

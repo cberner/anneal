@@ -24,6 +24,7 @@ public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.Step.PlacesV2
 public import Trusted.MirSemantics.SliceSort
+public import Trusted.MirSemantics.Iterators
 
 @[expose] public section
 
@@ -2148,6 +2149,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
     execCoreContractOpOutcome m op args dstTy
   | .sliceSortByKey path => execSliceSortByKey m path args dstTy
+  | .iterator it => execIteratorOp m it args dstTy
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m
@@ -3144,7 +3146,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     if !MirTy.beq argPt ty then (.fault .unsupported, .none, st)
     else runSlice .shared .shared ty argVal t0 fun st1 _ =>
       -- Only the sequential model has a contract for such a pointee.
-      if tyNeedsRefHolderV2 (.ref .shared ty) then (.fault .unsupported, .none, st1)
+      if refOnlySequentialV2 (.ref .shared ty) then (.fault .unsupported, .none, st1)
       else match execCoreCallOpWithVTablesOutcome vtables st1.mem op args dstTy with
       | .fault k => (.fault k, .none, st1)
       | .panicked => (.panicked, .none, st1)
@@ -3655,7 +3657,10 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           match stReadRes with
           | .error k => (.fault k, .none, st1)
           | .ok st2 =>
-            match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+            -- Only the sequential model has a contract for such a pointee.
+            if refOnlySequentialV2 (.ref .shared optTy) then
+              (.fault .unsupported, .none, st2)
+            else match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
             | .fault k => (.fault k, .none, st2)
             | .panicked => (.panicked, .none, st2)
             | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })

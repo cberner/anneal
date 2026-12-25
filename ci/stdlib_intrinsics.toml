@@ -2599,6 +2599,12 @@ reason = "tier1_candidate"
 note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "iterator"
+rust_variant = "Iterator"
+reason = "existing_tier2_unmigrated"
+note = "A family of operations on iterators with private state, which no parameter kind of an intrinsic describes."
+
+[[excluded]]
 lean_ctor = "numNextPowerOfTwo"
 rust_variant = "NumNextPowerOfTwo"
 reason = "tier1_candidate"

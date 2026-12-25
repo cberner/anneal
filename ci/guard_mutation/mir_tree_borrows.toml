@@ -264,6 +264,68 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_mut_borrow_niche"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRefRvalueTb refuses a mutable borrow that only the sequential model makes"
+anchor = '''
+(projsDowncastMutUnsafeV2 baseTy projs' ||
+          mutBorrowOnlySequentialV2 baseTy projs') then .error .unsupported'''
+replacement = "projsDowncastMutUnsafeV2 baseTy projs' then .error .unsupported"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_tb_mut_borrow_niche"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_mut_borrow_niche_reference"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "only the sequential model relies on a wide reference or one in a struct not being null"
+anchor = "        | some [(1, _)] => true"
+replacement = "        | some [(1, _)] => false"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_tb_mut_borrow_niche"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_mut_borrow_niche_thin"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "every model borrows a thin reference that is the tag"
+anchor = "      Nat.ble off tag.1 && refHoldsTag && !isThinRef"
+replacement = "      Nat.ble off tag.1 && refHoldsTag"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_tb_mut_borrow_niche"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_mut_borrow_niche_behind_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "mutBorrowOnlySequentialV2 follows the fields before the enum"
+anchor = "  | ty, p :: rest => mutBorrowOnlySequentialV2 (projectedTyV2 ty p) rest"
+replacement = "  | _, _ :: _ => false"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_tb_mut_borrow_niche"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_mut_borrow_niche_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "mutBorrowOnlySequentialV2 follows the fields after a variant"
+anchor = "    nicheFieldOnlySequentialV2 ty v i t || mutBorrowOnlySequentialV2 t rest"
+replacement = "    nicheFieldOnlySequentialV2 ty v i t"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_tb_mut_borrow_niche"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_address_of_ref_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"

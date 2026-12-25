@@ -1850,6 +1850,8 @@ fn concurrent_types_have_only_the_fields_that_the_model_follows() {
 pub struct Flat<'a> { pub bytes: &'a [u8], pub n: usize }
 pub struct Cursor<'a> { pub one: Option<&'a u8> }
 pub struct Nested<'a> { pub one: &'a &'a u8 }
+pub enum Named<'a> { Bytes(&'a [u8]), Empty }
+pub enum Found<'a> { One(&'a u8), Empty }
 "#;
     crate::family::lower::tests::run_unit_tcx("concurrent_fields", src, |tcx| {
         use rustc_middle::ty::Ty;
@@ -1857,9 +1859,9 @@ pub struct Nested<'a> { pub one: &'a &'a u8 }
         for def in tcx.hir_crate_items(()).definitions() {
             let name = tcx.def_path_str(def.to_def_id());
             let refused = match name.as_str() {
-                "Flat" => None,
+                "Flat" | "Found" => None,
                 "Cursor" => Some("lacks layout"),
-                "Nested" => Some("outside the Profile v2 owned data fragment"),
+                "Nested" | "Named" => Some("outside the Profile v2 owned data fragment"),
                 _ => continue,
             };
             seen += 1;
@@ -1875,7 +1877,7 @@ pub struct Nested<'a> { pub one: &'a &'a u8 }
                 (other, _) => panic!("{name}: {other:?}"),
             }
         }
-        assert_eq!(seen, 3);
+        assert_eq!(seen, 5);
     });
 }
 
@@ -3407,10 +3409,20 @@ pub fn match_single_zst<'a>(e: SingleZstLt<'a>) -> u8 {
                 .unwrap_or_else(|err| panic!("{fn_name} body extract failed: {err}"));
             }
 
+            // Only the sequential model follows every reference in an enum.
+            for name in ["MutRefEnum", "NestedRefLtEnum"] {
+                let raw = tcx.type_of(find_def(name)).instantiate_identity().skip_norm_wip();
+                let ty = super::types::ty(tcx, raw).unwrap();
+                assert!(ty.is_ref_holder_v2() && ty.is_supported_v2_local(), "{name}: {ty:?}");
+                let concurrent = ir::AliasingMode::ConcurrentV2;
+                let err = super::types::with_aliasing_mode(concurrent, || {
+                    super::types::ty(tcx, raw).unwrap_err()
+                });
+                assert!(err.contains("contains a reference or raw pointer"), "{name}: {err}");
+            }
+
             for (name, needle) in [
-                ("MutRefEnum", "contains a reference or raw pointer"),
                 ("RawPtrLtEnum", "contains a reference or raw pointer"),
-                ("NestedRefLtEnum", "contains a reference or raw pointer"),
                 ("PinnedLtEnum", "!Unpin enums"),
                 ("CellLtEnum", "interior-mutable"),
                 ("UninstantiatedGeneric", "non-concrete"),
@@ -3569,4 +3581,42 @@ pub fn uc_stub(c: &UnsafeCell<u32>) -> u32 {
             );
         },
     );
+}
+
+/// `rustc` runs the glue of an `array::IntoIter` whatever its items are. It
+/// does nothing if they have none, but the glue of a value that holds anything
+/// else with glue does something.
+#[test]
+fn only_the_glue_of_an_array_iterator_does_nothing() {
+    let cases = [
+        ("IntoIter<u8, 2>", true),
+        ("(IntoIter<u8, 2>, u8)", true),
+        ("Option<IntoIter<u8, 2>>", true),
+        ("[Pair; 2]", true),
+        ("(IntoIter<u8, 2>, Vec<u8>)", false),
+        ("(&'a IntoIter<u8, 2>, Vec<u8>)", false),
+        ("Box<IntoIter<u8, 2>>", false),
+        ("std::vec::IntoIter<u8>", false),
+        ("Dropped", false),
+    ];
+    let params: Vec<String> = cases.iter().map(|(t, _)| format!("_: {t}")).collect();
+    let src = format!(
+        "use std::array::IntoIter;
+         pub struct Pair {{ pub a: IntoIter<u8, 2>, pub b: u8 }}
+         pub struct Dropped(pub IntoIter<u8, 2>);
+         impl Drop for Dropped {{ fn drop(&mut self) {{}} }}
+         pub fn f<'a>({}) {{}}",
+        params.join(", ")
+    );
+    crate::family::lower::tests::run_unit_tcx("idle_glue", &src, |tcx| {
+        let mut defs = tcx.hir_crate_items(()).definitions();
+        let f = defs.find(|d| tcx.def_path_str(d.to_def_id()) == "f").unwrap();
+        let sig = tcx.fn_sig(f).instantiate_identity().skip_norm_wip();
+        let sig = tcx.instantiate_bound_regions_with_erased(sig);
+        let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+        for ((name, idle), t) in cases.iter().zip(sig.inputs()) {
+            assert!(t.needs_drop(tcx, env), "{name}");
+            assert_eq!(has_idle_glue(tcx, env, *t), *idle, "{name}");
+        }
+    });
 }

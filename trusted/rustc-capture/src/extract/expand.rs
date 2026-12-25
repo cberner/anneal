@@ -21,10 +21,11 @@
 //!
 //! Some functions run another body, which does the same:
 //!
-//! - `fold` and `for_each` run the loop that `Iterator` provides, for the
-//!   iterators whose own methods amount to it ([`runs_provided_loop`]).
-//! - Searches such as `any` and `position` ([`search`]) run a loop over `next`
-//!   that capture builds.
+//! - `fold`, `for_each`, and `count` run the loop that `Iterator` provides, for
+//!   the iterators whose own methods amount to it ([`runs_provided_loop`]).
+//! - Searches such as `any` and `position` ([`search`]), and the functions that
+//!   fill a `Vec` from an iterator ([`collect`]), run a loop over `next` that
+//!   capture builds.
 //!
 //! A contract takes precedence over all of these ([`has_contract`]).
 //!
@@ -44,13 +45,16 @@
 //! even if no statement of that function is left. A test reads the source of
 //! every function that can still run
 //! (`tests::no_other_library_function_has_unsafe_code`). `mem::replace` has
-//! `unsafe` code, which reads and writes through a `&mut`, and `mem::swap`
-//! calls an intrinsic without a contract, which is refused.
-//! `Iterator::advance_by` and `default_extend` only have functions inside them
-//! that are `unsafe`, or that call one. The closures, impls, and drops of the
-//! crate are calls in a library body, because the passes ran before there was a
-//! crate. What a pass removed is not in the compiled program either: `rustc`
-//! generates code from the same body and has no other one ([`library_body`]).
+//! `unsafe` code, which reads and writes through a `&mut`. `checked_add` and
+//! `checked_sub` have some after a test of the overflow, and `NonZero` has some
+//! that its type makes safe: `new`, `get`, and the division by one. `mem::swap`
+//! and `Filter::count` call an unsafe function without a contract, which is
+//! refused. `Iterator::advance_by` and `default_extend` only have functions
+//! inside them that are `unsafe`, or that call one. The closures, impls, and
+//! drops of the crate are calls in a library body, because the passes ran
+//! before there was a crate. What a pass removed is not in the compiled program
+//! either: `rustc` generates code from the same body and has no other one
+//! ([`library_body`]).
 //!
 //! *A test that a pass removed.* This is the argument for each pass of
 //! `run_optimization_passes`:
@@ -121,7 +125,7 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
-use rustc_abi::{ExternAbi, FieldIdx};
+use rustc_abi::{ExternAbi, FieldIdx, Variants};
 use rustc_hir::def::DefKind;
 use rustc_index::IndexVec;
 use rustc_middle::{
@@ -135,9 +139,9 @@ use rustc_span::{Span, def_id::DefId, respan};
 
 use super::{
     Result,
+    adapters::is_adapter_ty,
     calls::{
-        core_call_op, core_def_path, core_or_alloc_def_path, direct_core_call_callee,
-        slice_iter_local,
+        core_call_op, core_def_path, core_or_alloc_def_path, direct_core_call_callee, is_slice_iter,
     },
     closures::is_library_closure,
     codegen_attrs_for_def, drops,
@@ -147,6 +151,7 @@ use super::{
 use crate::ir;
 
 mod build;
+mod collect;
 mod in_place;
 mod loops;
 mod search;
@@ -154,7 +159,8 @@ mod search;
 mod tests;
 mod variants;
 
-use loops::Pass;
+use collect::Collect;
+use loops::{Pass, counts_in_usize};
 use search::Search;
 
 /// A body with this many blocks takes no more library bodies. Library bodies
@@ -258,19 +264,34 @@ impl Expansion<'_, '_> {
 /// Whether a call of the sysroot function `def`, whose path is `path`, runs its
 /// body instead of a contract. The body must be safe to call and must not look
 /// inside a type that the model represents by other fields, such as a slice
-/// iterator (`super::calls::slice_iter_local`).
+/// iterator (`super::calls::iterator_state_ty`).
 ///
-/// - The inherent methods of `Option` and `Result`.
+/// - The inherent methods of `Option` and `Result`, and the impls of
+///   `IntoIterator` for `Option`.
 /// - The conversions `impl<T, U: From<T>> Into<U> for T`,
 ///   `impl<T> From<T> for T`, and `impl From<bool> for $Int`.
 /// - The provided methods of `Iterator`, which reach the iterator only through
 ///   its other methods, and the closures and the `ControlFlow` methods with
 ///   which they are written.
+/// - The methods of the iterator adapters ([`super::adapters`]) and the private
+///   functions that they call, `once`, `impl<I: Iterator> IntoIterator for I`,
+///   and `impl<I: Iterator> Iterator for &mut I`.
+/// - For primitive integers, `Sum`, `Product`, and the operators, which `core`
+///   also defines for references to integers.
+/// - `size_hint` of a `Range`, and what it calls for primitive integers:
+///   `Step::steps_between` and the comparison operators.
 /// - The impls of `Fn`, `FnMut`, and `FnOnce` for `&F` and `&mut F`, which call
 ///   `F`.
 fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
-    if matches!(path, "<T as core::convert::Into<U>>::into" | "<T as core::convert::From<T>>::from")
-        || is_library_closure(tcx, def)
+    if matches!(
+        path,
+        "<T as core::convert::Into<U>>::into"
+            | "<T as core::convert::From<T>>::from"
+            | "core::iter::adapters::chain::and_then_or_clear"
+            | "core::iter::adapters::flatten::and_then_or_clear"
+            | "core::iter::adapters::fuse::and_then_or_clear"
+            | "core::iter::sources::once::once"
+    ) || is_library_closure(tcx, def)
         || matches!(
             library_module(tcx, def).as_deref(),
             Some("core::ops::control_flow" | "core::ops::function::impls")
@@ -283,16 +304,43 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
     }
     let Some(imp) = tcx.impl_of_assoc(def) else { return false };
     let self_ty = tcx.type_of(imp).instantiate_identity().skip_norm_wip();
-    match tcx.impl_opt_trait_ref(imp) {
-        None => matches!(*self_ty.kind(), ty::Adt(adt, _) if matches!(
-            core_def_path(tcx, adt.did()).as_deref(),
+    if is_adapter_ty(tcx, self_ty) {
+        return true;
+    }
+    let adt_path = |t: ty::Ty<'_>| match *t.kind() {
+        ty::Adt(adt, _) => core_def_path(tcx, adt.did()),
+        _ => None,
+    };
+    let Some(of) = tcx.impl_opt_trait_ref(imp) else {
+        return matches!(
+            adt_path(self_ty).as_deref(),
             Some("core::option::Option" | "core::result::Result")
-        )),
-        Some(of) => {
-            let of = of.instantiate_identity().skip_norm_wip();
+        );
+    };
+    let of = of.instantiate_identity().skip_norm_wip();
+    let Some(trait_path) = core_def_path(tcx, of.def_id) else { return false };
+    let method = tcx.item_name(def);
+    match (trait_path.as_str(), method.as_str()) {
+        ("core::convert::From", _) => self_ty.is_integral() && of.args.type_at(1).is_bool(),
+        ("core::iter::range::Step", "steps_between")
+        | ("core::cmp::PartialOrd", "lt" | "le" | "gt" | "ge")
+        | ("core::iter::traits::accum::Sum" | "core::iter::traits::accum::Product", _) => {
             self_ty.is_integral()
-                && tcx.is_lang_item(of.def_id, rustc_hir::LangItem::From)
-                && of.args.types().nth(1).is_some_and(|t| t.is_bool())
+        }
+        ("core::iter::traits::collect::IntoIterator", _) => {
+            matches!(self_ty.kind(), ty::Param(_))
+                || adt_path(self_ty.peel_refs()).as_deref() == Some("core::option::Option")
+        }
+        ("core::iter::traits::iterator::Iterator", method) => match *self_ty.kind() {
+            ty::Ref(_, inner, _) => matches!(inner.kind(), ty::Param(_)),
+            _ => {
+                method == "size_hint"
+                    && adt_path(self_ty).as_deref() == Some("core::ops::range::Range")
+            }
+        },
+        (path, _) => {
+            (path.starts_with("core::ops::arith::") || path.starts_with("core::ops::bit::"))
+                && self_ty.peel_refs().is_integral()
         }
     }
 }
@@ -311,25 +359,26 @@ fn library_module(tcx: TyCtxt<'_>, mut def: DefId) -> Option<String> {
     core_or_alloc_def_path(tcx, def)
 }
 
-/// Whether `t` is `core::slice::Iter` or `core::slice::IterMut`.
-fn is_slice_iter<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
-    matches!(*t.kind(), ty::Adt(iter, _) if matches!(
-        core_def_path(tcx, iter.did()).as_deref(),
-        Some("core::slice::iter::Iter" | "core::slice::iter::IterMut")
-    ))
-}
-
 /// Whether the method `method` of `Iterator` runs the body that the trait
 /// provides even if the iterator type `t` overrides it, because the two do the
 /// same ([`Pass::is_loop`]).
+///
+/// The default of `count` adds up the items one by one. The overrides compute
+/// the number, and those of the ranges panic if it does not fit:
+/// "`.expect("count overflowed usize")`". So `t` may not have more items than a
+/// `usize` counts.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/range.rs#L997-L1004
 fn runs_provided_loop<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     method: DefId,
     t: ty::Ty<'tcx>,
 ) -> bool {
-    matches!(tcx.item_name(method).as_str(), "fold" | "for_each")
-        && Pass::FOLD.is_loop(tcx, typing_env, t)
+    match tcx.item_name(method).as_str() {
+        "fold" | "for_each" => Pass::FOLD.is_loop(tcx, typing_env, t),
+        "count" => Pass::FOLD.is_loop(tcx, typing_env, t) && counts_in_usize(tcx, typing_env, t),
+        _ => false,
+    }
 }
 
 /// Whether the call lowers to a [`ir::CoreCallOp`] with operand and result
@@ -347,8 +396,7 @@ fn has_contract<'tcx>(
     signature: impl Iterator<Item = ty::Ty<'tcx>>,
 ) -> bool {
     let Ok(op) = core_call_op(tcx, typing_env, def, generic_args) else { return false };
-    let local_ty = |t| Ok(slice_iter_local(tcx, t)?.map_or_else(|| ty(tcx, t), Ok)?);
-    let Ok(tys) = signature.map(local_ty).collect::<Result<Vec<_>>>() else { return false };
+    let Ok(tys) = signature.map(|t| ty(tcx, t)).collect::<Result<Vec<_>>>() else { return false };
     admits(op, &tys, |local| ir::Operand::Move { local })
 }
 
@@ -384,8 +432,15 @@ struct Library<'tcx> {
     /// The function, or the closure that an adapter calls.
     def: DefId,
     path: String,
-    /// The loop to run instead of the body of `def`.
-    search: Option<Search>,
+    /// The body to run instead of the one that `def` has.
+    rewrite: Option<Rewrite>,
+}
+
+/// A library function whose body capture builds itself.
+#[derive(Clone, Copy)]
+enum Rewrite {
+    Search(Search),
+    Collect(Collect),
 }
 
 /// The library function that the call ending block `bb` runs, if capture
@@ -424,17 +479,20 @@ fn expandable_call<'tcx>(
     // `None` for an impl or a closure in the captured crate, which is a
     // captured body.
     let mut path = core_or_alloc_def_path(tcx, resolved)?;
-    let mut search = None;
+    let mut rewrite = None;
     if is_iterator_method(tcx, def) {
         let t = generic_args.type_at(0);
-        search = Search::of(tcx, typing_env, def, t);
-        if search.is_some() || runs_provided_loop(tcx, typing_env, def, t) {
+        rewrite = Search::of(tcx, typing_env, def, t).map(Rewrite::Search);
+        if rewrite.is_some() || runs_provided_loop(tcx, typing_env, def, t) {
             callee = ty::Instance::new_raw(def, generic_args);
             resolved = def;
             path = core_or_alloc_def_path(tcx, def)?;
         }
     }
-    if !expandable(tcx, resolved, &path) {
+    if let Some(collect) = Collect::of(&path) {
+        rewrite = Some(Rewrite::Collect(collect));
+        callee = ty::Instance::new_raw(def, generic_args);
+    } else if !expandable(tcx, resolved, &path) {
         return None;
     }
     let result = destination.ty(body, tcx).ty;
@@ -443,7 +501,7 @@ fn expandable_call<'tcx>(
         callee,
         def: resolved,
         path,
-        search,
+        rewrite,
     })
 }
 
@@ -488,15 +546,19 @@ fn unsafe_part(tcx: TyCtxt<'_>, body: &mir::Body<'_>) -> Option<DefId> {
 /// The body to run for `library`, monomorphized and with panics reported as
 /// [`plain_panics`] describes: the one that `rustc` generates code from, that
 /// of the trait ([`runs_provided_loop`]), or one that capture builds
-/// ([`Search`]).
+/// ([`Rewrite`]).
 fn library_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     library: &Library<'tcx>,
 ) -> Result<mir::Body<'tcx>> {
     let &Library { callee, def, .. } = library;
-    if let Some(search) = library.search {
-        return search.body(tcx, typing_env, def, callee.args);
+    match library.rewrite {
+        Some(Rewrite::Search(search)) => return search.body(tcx, typing_env, def, callee.args),
+        Some(Rewrite::Collect(collect)) => {
+            return collect.body(tcx, typing_env, callee.def_id(), callee.args);
+        }
+        None => {}
     }
     // As for a captured function, an intrinsic need not run its body, and a
     // codegen attribute may make the call run other code. The caller location
@@ -540,8 +602,102 @@ fn library_body<'tcx>(
         return Err("it uses a promoted constant of an overridden method".into());
     }
     plain_panics(tcx, &mut body);
-    fieldless_aggregates(tcx, typing_env, &mut body);
+    skip_untaken(tcx, &mut body);
+    zero_sized_discriminants(tcx, typing_env, &mut body)?;
+    enum_aggregates(tcx, typing_env, &mut body);
     Ok(body)
+}
+
+/// Replace by a jump each terminator for which code generation emits only that:
+///
+/// - An overflow check, if the crate is compiled without them. "This case can
+///   currently arise only from functions marked with
+///   `#[rustc_inherit_overflow_checks]`", such as `Iterator::count`:
+///
+///   > if !bx.sess().overflow_checks() && msg.is_optional_overflow_check() {
+///   >     const_cond = Some(expected);
+///   > }
+///
+/// - A call of the intrinsic `cold_path`, which "Hints to the compiler that
+///   current code path is cold." Its body, `pub const fn cold_path() {}`, is
+///   its specification (`#[miri::intrinsic_fallback_is_spec]`).
+///
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/block.rs#L710-L721
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/intrinsics/mod.rs#L407-L419
+fn skip_untaken<'tcx>(tcx: TyCtxt<'tcx>, body: &mut mir::Body<'tcx>) {
+    for block in body.basic_blocks_mut() {
+        let Some(term) = &mut block.terminator else { continue };
+        let target = match &term.kind {
+            mir::TerminatorKind::Assert { msg, target, .. }
+                if !tcx.sess.overflow_checks() && msg.is_optional_overflow_check() =>
+            {
+                *target
+            }
+            mir::TerminatorKind::Call { func, target: Some(target), .. }
+                if matches!(direct_core_call_callee(tcx, func), Some((def, _, path))
+                    if tcx.intrinsic(def).is_some() && path == "core::intrinsics::cold_path") =>
+            {
+                *target
+            }
+            _ => continue,
+        };
+        term.kind = mir::TerminatorKind::Goto { target };
+    }
+}
+
+/// Write the discriminant of each zero-sized enum as a constant, as code
+/// generation does for a layout with `Variants::Single { index }`:
+/// "`return bx.cx().const_uint_big(cast_to, discr_val);`". A zero-sized type
+/// with another layout has no value to read, and a type that is no enum has no
+/// discriminant. A read of either is refused.
+///
+/// The place may never have been written, because one pass over an optimized
+/// body "Removes operations on ZST places, and convert ZST operands to
+/// constants." In `Chain::next`, for example, the compiler drops the assignment
+/// of the `None` that `?` returns early with, but not the read of its variant.
+/// The pass writes no constant for a place behind a pointer, so such a read
+/// stays, with the check of the pointer.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/operand.rs#L428-L449
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/remove_zsts.rs#L1
+// RUSTC-WORKAROUND(#175): `RemoveZsts` removes the writes of a zero-sized enum
+// and keeps the reads of its discriminant.
+fn zero_sized_discriminants<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    body: &mut mir::Body<'tcx>,
+) -> Result<()> {
+    let layout_of = |t| {
+        tcx.layout_of(typing_env.as_query_input(t))
+            .map_err(|_| format!("its MIR reads the variant of a {t}, which has no layout"))
+    };
+    for block in body.basic_blocks.as_mut() {
+        for stmt in &mut block.statements {
+            let mir::StatementKind::Assign(assign) = &mut stmt.kind else { continue };
+            let mir::Rvalue::Discriminant(place) = assign.1 else { continue };
+            if place.is_indirect() {
+                continue;
+            }
+            let t = place.ty(&body.local_decls, tcx).ty;
+            let layout = layout_of(t)?;
+            if !layout.is_zst() {
+                continue;
+            }
+            let discr = match layout.variants {
+                Variants::Single { index } if !layout.is_uninhabited() => {
+                    t.discriminant_for_variant(tcx, index)
+                }
+                _ => None,
+            };
+            let discr = discr.ok_or_else(|| {
+                format!("its MIR reads the variant of a zero-sized {t}, whose layout has none")
+            })?;
+            let bits = mir::interpret::Scalar::from_uint(discr.val, layout_of(discr.ty)?.size);
+            let span = stmt.source_info.span;
+            let value = mir::Operand::const_from_scalar(tcx, discr.ty, bits, span);
+            assign.1 = mir::Rvalue::Use(value, mir::WithRetag::Yes);
+        }
+    }
+    Ok(())
 }
 
 /// Finds a constant that the compiler would evaluate in another body than
@@ -567,37 +723,81 @@ impl<'tcx> Visitor<'tcx> for OverriddenPromoted<'tcx> {
     }
 }
 
-/// Write each constant that is a variant without fields, of an enum with
-/// payloads, as the aggregate that makes it. `rustc` evaluates `None` to a
-/// constant when it optimizes a library body, while the crate's own MIR builds
-/// the value.
+/// The aggregate that makes `constant`, if its type is an enum with payloads.
 ///
 /// The compiler "Tries to destructure an `mir::Const` ADT or array into its
-/// variant index and its field values", reading the variant with its
-/// interpreter. "This should only be used for pretty printing", because it does
-/// not insist on reading the fields. A constant with fields stays as it is.
+/// variant index and its field values", reading them with its interpreter.
+/// "This should only be used for pretty printing", because a scalar field that
+/// it cannot read stays in memory, where the compiler has to stop when it
+/// generates code. The fields become constant operands, which the lowering
+/// reads and checks like any others. It refuses those that are compound in
+/// turn.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/hooks/mod.rs#L53-L56
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/const_eval/mod.rs#L30-L65
-fn fieldless_aggregates<'tcx>(
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/const_eval/eval_queries.rs#L206-L250
+fn enum_aggregate<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    constant: &mir::ConstOperand<'tcx>,
+) -> Option<mir::Rvalue<'tcx>> {
+    let (t, span) = (constant.const_.ty(), constant.span);
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    if !adt.is_enum() || adt.is_payloadfree() {
+        return None;
+    }
+    let value = eval_mir_const(tcx, typing_env, constant.const_, span).ok()?;
+    let parts = tcx.try_destructure_mir_constant_for_user_output(value, t)?;
+    let kind = mir::AggregateKind::Adt(adt.did(), parts.variant?, args, None, None);
+    let field = |&(value, t): &_| {
+        let const_ = mir::Const::Val(value, t);
+        mir::Operand::Constant(Box::new(mir::ConstOperand { span, user_ty: None, const_ }))
+    };
+    Some(mir::Rvalue::Aggregate(Box::new(kind), parts.fields.iter().map(field).collect()))
+}
+
+/// Write each constant of an enum with payloads as the aggregate that makes it
+/// ([`enum_aggregate`]). `rustc` evaluates `None` or `Some(0)` to a constant
+/// when it optimizes a library body, while the crate's own MIR builds the
+/// value. A constant that is a part of another value, or an argument, gets a
+/// local.
+fn enum_aggregates<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     body: &mut mir::Body<'tcx>,
 ) {
-    for block in body.basic_blocks_mut() {
-        for stmt in &mut block.statements {
-            let mir::StatementKind::Assign(assign) = &mut stmt.kind else { continue };
-            let mir::Rvalue::Use(mir::Operand::Constant(constant), _) = &assign.1 else { continue };
-            let t = constant.const_.ty();
-            let ty::Adt(adt, args) = *t.kind() else { continue };
-            if adt.is_enum()
-                && !adt.is_payloadfree()
-                && let Ok(value) = eval_mir_const(tcx, typing_env, constant.const_, constant.span)
-                && let Some(parts) = tcx.try_destructure_mir_constant_for_user_output(value, t)
-                && let (Some(variant), []) = (parts.variant, parts.fields)
-            {
-                let kind = mir::AggregateKind::Adt(adt.did(), variant, args, None, None);
-                assign.1 = mir::Rvalue::Aggregate(Box::new(kind), IndexVec::new());
+    let locals = &mut body.local_decls;
+    let mut store = |operand: &mut mir::Operand<'tcx>, source_info| {
+        let mir::Operand::Constant(constant) = &*operand else { return None };
+        let value = enum_aggregate(tcx, typing_env, constant)?;
+        let local = locals.push(mir::LocalDecl::new(constant.const_.ty(), constant.span));
+        *operand = mir::Operand::Move(local.into());
+        let assign = mir::StatementKind::Assign(Box::new((local.into(), value)));
+        Some(mir::Statement::new(source_info, assign))
+    };
+    for block in body.basic_blocks.as_mut() {
+        for mut stmt in std::mem::take(&mut block.statements) {
+            let source_info = stmt.source_info;
+            if let mir::StatementKind::Assign(assign) = &mut stmt.kind {
+                match &mut assign.1 {
+                    mir::Rvalue::Use(mir::Operand::Constant(constant), _) => {
+                        if let Some(value) = enum_aggregate(tcx, typing_env, constant) {
+                            assign.1 = value;
+                        }
+                    }
+                    mir::Rvalue::Aggregate(_, fields) => {
+                        let stored = fields.iter_mut().filter_map(|op| store(op, source_info));
+                        block.statements.extend(stored);
+                    }
+                    _ => {}
+                }
             }
+            block.statements.push(stmt);
+        }
+        if let Some(mir::Terminator { source_info, kind }) = &mut block.terminator
+            && let mir::TerminatorKind::Call { args, .. } = kind
+        {
+            let stored = args.iter_mut().filter_map(|arg| store(&mut arg.node, *source_info));
+            block.statements.extend(stored);
         }
     }
 }
@@ -858,6 +1058,17 @@ impl<'tcx> MutVisitor<'tcx> for Renumber<'tcx> {
     }
 }
 
+/// For each local that the visited blocks use, whether it has storage markers.
+struct Storage(Vec<Option<bool>>);
+
+impl<'tcx> Visitor<'tcx> for Storage {
+    fn visit_local(&mut self, local: mir::Local, context: PlaceContext, _: mir::Location) {
+        let marked = context.is_storage_marker();
+        let used = &mut self.0[local.as_usize()];
+        *used = Some(marked || *used == Some(true));
+    }
+}
+
 /// Replace the call that ends block `bb` of `body` by the blocks of `callee`,
 /// if this keeps the meaning of the call ([`in_place::check`]) and if the model
 /// gives the blocks the meaning that MIR does ([`variants::check`]).
@@ -959,7 +1170,7 @@ fn splice<'tcx>(
         })
     };
 
-    let mut unmarked = vec![true; callee.local_decls.len()];
+    let mut storage = Storage(vec![None; callee.local_decls.len()]);
     let mut blocks = Vec::with_capacity(callee.basic_blocks.len() + 1);
     for (id, data) in std::mem::take(callee.basic_blocks_mut()).into_iter_enumerated() {
         if new_blocks[id].is_none() {
@@ -967,13 +1178,7 @@ fn splice<'tcx>(
         }
         let mut data = data;
         data.drop_debuginfo();
-        for stmt in &data.statements {
-            if let mir::StatementKind::StorageLive(l) | mir::StatementKind::StorageDead(l) =
-                stmt.kind
-            {
-                unmarked[l.as_usize()] = false;
-            }
-        }
+        storage.visit_basic_block_data(id, &data);
         let term = data.terminator.as_mut().ok_or("missing terminator")?;
         match &mut term.kind {
             mir::TerminatorKind::Goto { target } => *target = edge(*target)?,
@@ -1021,10 +1226,13 @@ fn splice<'tcx>(
         let value = mir::Rvalue::Use(value, mir::WithRetag::Yes);
         statement(mir::StatementKind::Assign(Box::new((place, value))))
     };
+    // A `return` reads the result, and the entry below stores the arguments.
+    let used =
+        |l: mir::Local| storage.0[l.as_usize()].or((l.index() <= args.len()).then_some(false));
     let unmarked: Vec<_> = callee
         .local_decls
         .indices()
-        .filter(|l| unmarked[l.as_usize()])
+        .filter(|&l| used(l) == Some(false))
         .map(|l| renumber.local(l))
         .collect();
     let mut entry: Vec<_> =

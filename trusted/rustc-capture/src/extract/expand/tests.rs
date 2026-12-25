@@ -63,7 +63,7 @@ fn called<'tcx>(body: &mir::Body<'tcx>) -> Library<'tcx> {
     let TerminatorKind::Call { func, .. } = &term.kind else { panic!("{term:?}") };
     let (def, args) = concrete_callee(func).unwrap();
     let callee = ty::Instance::new_raw(def, args);
-    Library { callee, def, path: String::new(), search: None }
+    Library { callee, def, path: String::new(), rewrite: None }
 }
 
 /// The library body runs before the result is stored, so it must not be able
@@ -189,19 +189,43 @@ fn no_other_library_function_has_unsafe_code() {
         };
         assert!(run.len() > 100, "{}", run.len());
         let with_unsafe_code = paths(run.into_iter().filter(has_unsafe_code).collect());
-        let known = [
-            // These make the message in `Iterator::collect`.
-            "core::fmt::Arguments::<'a>::new",
-            "core::ptr::non_null::NonNull::<T>::as_ptr",
-            "core::ptr::non_null::NonNull::<T>::cast",
-            "core::ptr::non_null::NonNull::<T>::from_ref",
-            "core::iter::traits::collect::default_extend",
-            "core::iter::traits::iterator::Iterator::advance_by",
-            "core::mem::replace",
-            "core::mem::swap",
-        ];
-        assert_eq!(with_unsafe_code, known.map(Into::into).into());
+        let mut known = BTreeSet::from(
+            [
+                // These make the messages of panics.
+                "core::fmt::Arguments::<'a>::from_str",
+                "core::fmt::Arguments::<'a>::new",
+                "core::ptr::non_null::NonNull::<T>::as_ptr",
+                "core::ptr::non_null::NonNull::<T>::cast",
+                "core::ptr::non_null::NonNull::<T>::from_ref",
+                "core::str::<impl str>::as_bytes",
+                "<core::iter::adapters::filter::Filter<I, P> as \
+                 core::iter::traits::iterator::Iterator>::count",
+                "core::iter::traits::collect::default_extend",
+                "core::iter::traits::iterator::Iterator::advance_by",
+                "core::mem::replace",
+                "core::mem::swap",
+                "core::num::<impl usize>::checked_add",
+                "core::num::<impl usize>::checked_sub",
+                "core::num::nonzero::NonZero::<T>::get",
+                "core::num::nonzero::NonZero::<T>::new",
+            ]
+            .map(str::to_owned),
+        );
+        for int in ["u8", "u16", "u32", "u64", "u128", "usize"] {
+            known.extend([("Div", "div"), ("Rem", "rem")].map(|(of, name)| {
+                let of = format!("core::ops::arith::{of}<core::num::nonzero::NonZero<{int}>>");
+                format!("core::num::nonzero::<impl {of} for {int}>::{name}")
+            }));
+        }
+        assert_eq!(with_unsafe_code, known);
         let with_unsafe_parts = [
+            "<core::iter::adapters::filter_map::FilterMap<I, F> as \
+             core::iter::traits::iterator::Iterator>::next_chunk",
+            "<core::iter::adapters::take::Take<I> as \
+             core::iter::adapters::take::SpecTake>::spec_fold",
+            "<core::iter::adapters::take::Take<I> as \
+             core::iter::adapters::take::SpecTake>::spec_for_each",
+            "core::iter::adapters::filter::Filter::<I, P>::next_chunk_dropless",
             "core::option::Option::<T>::as_mut_slice",
             "core::option::Option::<T>::as_pin_mut",
             "core::option::Option::<T>::as_pin_ref",
@@ -276,6 +300,19 @@ fn a_spread_argument_needs_a_tuple() {
         let err =
             splice(tcx, env, &mut body, mir::START_BLOCK, library.callee, callee).unwrap_err();
         assert_eq!(err, "it spreads an argument that the call does not pass as a tuple");
+    });
+}
+
+/// The bodies that fill a `Vec` allocate from the global allocator.
+#[test]
+fn a_vec_with_another_allocator_is_not_filled() {
+    let src = "#![feature(allocator_api)]
+        pub fn f(v: &mut Vec<u8, &std::alloc::Global>, w: Vec<u8>) { v.extend(w) }";
+    with_body(src, |tcx, body| {
+        let env = TypingEnv::fully_monomorphized();
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let err = library_body(tcx, env, &library).unwrap_err();
+        assert!(err.ends_with("is not a `Vec` with the global allocator"), "{err}");
     });
 }
 
@@ -390,6 +427,57 @@ fn blocks_behind_a_constant_switch_are_left_out() {
         let targets = targets.unwrap();
         assert_eq!(targets.target_for_value(0), last);
         assert_ne!(targets.target_for_value(1), last);
+    });
+}
+
+/// The value of a zero-sized enum may never have been written, but a pointer to
+/// one is still checked.
+#[test]
+fn a_zero_sized_discriminant_is_read_only_behind_a_pointer() {
+    let src = "use std::convert::Infallible as Never;
+        pub fn f(a: Option<Never>, b: &Option<Never>, c: Option<u8>) -> bool {
+            matches!(a, Some(_)) | matches!(*b, Some(_)) | matches!(c, Some(_))
+        }";
+    with_body(src, |tcx, mut body| {
+        let reads = |body: &mir::Body<'_>| {
+            let stmts = body.basic_blocks.iter().flat_map(|block| &block.statements);
+            let read = |stmt: &mir::Statement<'_>| match &stmt.kind {
+                StatementKind::Assign(assign) => match assign.1 {
+                    mir::Rvalue::Discriminant(place) => {
+                        Some((place.local.index(), place.is_indirect()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            stmts.filter_map(read).collect::<Vec<_>>()
+        };
+        assert_eq!(reads(&body), [(1, false), (2, true), (3, false)]);
+        zero_sized_discriminants(tcx, TypingEnv::fully_monomorphized(), &mut body).unwrap();
+        assert_eq!(reads(&body), [(2, true), (3, false)]);
+    });
+}
+
+/// Without a single variant that has values, no constant stands for the read.
+#[test]
+fn a_zero_sized_discriminant_needs_a_variant() {
+    let src = "use std::convert::Infallible as Never;
+        pub enum Two { A(Never), B(Never) }
+        pub fn f(a: Option<Never>, b: Never, c: Two, d: ()) {}";
+    with_body(src, |tcx, body| {
+        let read = |i| {
+            let mut body = body.clone();
+            let t = local(i).ty(&body, tcx).ty.discriminant_ty(tcx);
+            let decl = mir::LocalDecl::new(t, rustc_span::DUMMY_SP);
+            let assign = (body.local_decls.push(decl).into(), mir::Rvalue::Discriminant(local(i)));
+            push(&mut body, 0, StatementKind::Assign(Box::new(assign)));
+            zero_sized_discriminants(tcx, TypingEnv::fully_monomorphized(), &mut body)
+        };
+        assert_eq!(read(1), Ok(()));
+        for i in 2..=4 {
+            let err = read(i).unwrap_err();
+            assert!(err.starts_with("its MIR reads the variant of a zero-sized"), "_{i}: {err}");
+        }
     });
 }
 
@@ -1020,4 +1108,30 @@ fn an_assumption_about_a_variant_is_a_test() {
         assert_eq!(assumptions, 2, "{library:?}");
         assert!(variants::check(tcx, env, &library).is_err(), "{library:?}");
     });
+}
+
+/// The library's overflow checks run exactly if the crate is compiled with
+/// them.
+#[test]
+fn library_overflow_checks_follow_the_crate() {
+    let src = "pub fn f(v: &[u32]) -> u32 { v.iter().sum() }";
+    for checks in [true, false] {
+        run_unit_tcx_with(
+            "expand",
+            src,
+            |opts| opts.cg.overflow_checks = Some(checks),
+            |tcx| {
+                f_body(tcx, |tcx, body| {
+                    let expansion =
+                        expand_library_calls(tcx, TypingEnv::fully_monomorphized(), &body);
+                    let is_check = |block: &mir::BasicBlockData<'_>| {
+                        matches!(&block.terminator().kind, TerminatorKind::Assert { msg, .. }
+                        if msg.is_optional_overflow_check())
+                    };
+                    let found = expansion.body.basic_blocks.iter().filter(|b| is_check(b)).count();
+                    assert_eq!(found, usize::from(checks));
+                });
+            },
+        );
+    }
 }

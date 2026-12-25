@@ -41,9 +41,10 @@ use crate::mir_shared::is_x86;
 use super::atomic::check_core_call;
 use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
-    UnwindMode, check_drop_glue_tree, elaborate_drop, lower_validated_drop_terminator,
-    map_unwind_terminate_reason, model_needs_drop_ignoring_manually_drop, unwind_action,
-    unwind_terminate_terminator, verify_sysroot_mem_drop_mir,
+    UnwindMode, check_drop_glue_tree, elaborate_drop, has_idle_glue,
+    lower_validated_drop_terminator, map_unwind_terminate_reason,
+    model_needs_drop_ignoring_manually_drop, unwind_action, unwind_terminate_terminator,
+    verify_sysroot_mem_drop_mir,
 };
 use super::generics::{
     LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
@@ -954,19 +955,6 @@ pub(super) fn terminator<'tcx>(
             {
                 return Err(format!("Drop of generic type {dropped_ty:?} is unsupported"));
             }
-            // A slice iterator borrows its elements, so it has no drop glue.
-            // Only a local of this type has a translation.
-            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
-                && slice_iter_local(tcx, dropped_ty)?.is_some()
-                && matches!(
-                    ty::Instance::resolve_drop_glue(tcx, dropped_ty).def,
-                    ty::InstanceKind::DropGlue(_, None)
-                )
-            {
-                return Ok(RawTerminator::Resolved(ir::Terminator::Goto {
-                    block: target.as_u32(),
-                }));
-            }
             // If `needs_drop` "returns `false`, then `ty` definitely has no
             // destructor (i.e., no drop glue)". Cross-check that drop glue
             // resolution for such a type is the empty `DropGlue(_, None)` shim,
@@ -998,12 +986,18 @@ pub(super) fn terminator<'tcx>(
                 if check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new()).is_ok() {
                     // A live `Terminator::Drop` runs Lean's `tyNeedsDropV2` /
                     // `dropGlueV2` on `model_ty`, so `needs_drop_v2()` must
-                    // must agree with `rustc`.
-                    if !model_ty.needs_drop_v2() {
+                    // must agree with `rustc`, except for glue that does
+                    // nothing.
+                    let idle = has_idle_glue(tcx, typing_env, dropped_ty);
+                    if model_ty.needs_drop_v2() == idle {
                         return Err(format!(
                             "Drop of {dropped_ty:?}: rustc `needs_drop` is true, but the \
                              model's drop-glue predicate disagrees"
                         ));
+                    }
+                    if idle {
+                        let next = ir::Terminator::Goto { block: target.as_u32() };
+                        return Ok(RawTerminator::Resolved(next));
                     }
                     let place_ir = place(tcx, dropped)?;
                     return Ok(RawTerminator::Resolved(lower_validated_drop_terminator(

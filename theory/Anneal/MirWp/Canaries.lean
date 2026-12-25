@@ -1654,9 +1654,8 @@ mutual
       ∀ (ty : MirTy), isRefDataTyV2 ty = true → tyHasPtrOrRefLeafV2 ty = true →
         tyHasRefLeafV2 ty = true
     | .ref _ _, _, _ => rfl
-    | .struct_ _ fs, h, p => tyListHasRefLeafV2_of_refData fs (bool_and_right h) p
-    | .adtEnum l vs, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.adtEnum l vs) (bool_and_left h)] at p; cases p
+    | .struct_ _ fs, h, p => tyListHasRefLeafV2_of_refData fs h p
+    | .adtEnum _ vs, h, p => tyListHasRefLeafV2_of_refData vs h p
     | .option inner, h, p => by
       cases inner with
       | ref _ _ => rfl
@@ -1665,7 +1664,12 @@ mutual
         rw [none_] at p
         cases p
     | .range t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.range t) (bool_and_left h)] at p; cases p
+      cases t with
+      | int w s => cases p
+      | _ =>
+        have none_ := tyHasPtrOrRefLeafV2_of_owned (.range _) (bool_and_left h)
+        rw [none_] at p
+        cases p
     | .array t n, h, p => by
       rw [tyHasPtrOrRefLeafV2_of_owned (.array t n) (bool_and_left h)] at p; cases p
     | .tuple fs, h, p => by
@@ -1711,20 +1715,123 @@ mutual
         rw [tyListHasRefLeafV2_of_refData ts (bool_and_right h) p, Bool.or_true]
 end
 
-/-- `tyHasRefLeafV2` covers every place that the model follows. So the
-predicates that rest on it, such as `tyStoresRefsV2`, miss none of them. -/
-theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true) :
-    tyHasRefLeafV2 ty = true := by
+/-- `tyHasRefLeafV2` covers every place that the model follows and that holds a
+pointer. So the predicates that rest on it, such as `tyStoresRefsV2`, miss none
+of them. -/
+theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true)
+    (p : tyHasPtrOrRefLeafV2 ty = true) : tyHasRefLeafV2 ty = true := by
   cases ty with
   | ref _ _ => rfl
   | option inner =>
     cases inner with
     | ref _ _ => rfl
     | _ => cases h
-  | struct_ l fs =>
-    exact tyListHasRefLeafV2_of_refData fs (bool_and_right (bool_and_right h))
-      (bool_and_left h)
+  | struct_ l fs => exact tyListHasRefLeafV2_of_refData fs (bool_and_right h) p
+  | adtEnum l vs => exact tyListHasRefLeafV2_of_refData vs (bool_and_right h) p
   | _ => cases h
+
+/-! `openIteratorRefsV2` opens every iterator behind a reference that
+`refsValidInMem` gets to, so the entry condition covers the slices of each
+iterator that an argument refers to. -/
+
+mutual
+  /-- Whether `refsValidInMem` gets to a reference to an iterator in a value of
+  type `ty`. Only an iterator has an id above 32 bits (`isSliceIteratorState`).
+  This takes the same parts of a value as `refsValidInMem`, which looks at none
+  of the other types (`refsValidInMem_leaf`) or finds owned data, which holds no
+  references. -/
+  noncomputable def reachesIteratorRefV2 : MirTy → Bool
+    | .ref _ (.struct_ l _) => Nat.blt 4294967295 l.id
+    | .option t | .array t _ | .unsafeCell t => reachesIteratorRefV2 t
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => reachesIteratorRefListV2 fs
+    | _ => false
+
+  noncomputable def reachesIteratorRefListV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => reachesIteratorRefV2 t || reachesIteratorRefListV2 ts
+end
+
+/-- `refsValidInMem` looks at no part of a value of the other types that have
+parts. -/
+theorem refsValidInMem_leaf (m : MemoryState) (v : Val) {ty : MirTy}
+    (h : match ty with
+      | .slice _ | .rangeTo _ | .rangeFrom _ | .range _ | .atomic _ | .rawPtr _ _
+      | .union_ _ _ => True
+      | _ => False) : refsValidInMem m ty v = true := by
+  cases ty with
+  | slice _ | rangeTo _ | rangeFrom _ | range _ | atomic _ | rawPtr _ _
+  | union_ _ _ => cases v <;> rfl
+  | _ => cases h
+
+mutual
+  theorem openIteratorRefsV2_reaches_none :
+      ∀ (ty : MirTy), reachesIteratorRefV2 (openIteratorRefsV2 ty) = false
+    | .ref m pt => by
+      cases pt with
+      | struct_ l fs =>
+        change Nat.blt 4294967295
+          (if Nat.blt 4294967295 l.id then { l with id := 0 } else l).id = false
+        cases h : Nat.blt 4294967295 l.id with
+        | true => rfl
+        | false => exact h
+      | ref _ inner => cases inner <;> rfl
+      | _ => rfl
+    | .option t => openIteratorRefsV2_reaches_none t
+    | .array t _ => openIteratorRefsV2_reaches_none t
+    | .unsafeCell t => openIteratorRefsV2_reaches_none t
+    | .tuple fs => openIteratorRefsListV2_reaches_none fs
+    | .struct_ _ fs => openIteratorRefsListV2_reaches_none fs
+    | .adtEnum _ vs => openIteratorRefsListV2_reaches_none vs
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .fnDef _
+    | .fnPtr _ | .char | .ordering | .unit | .never | .enum _ | .vec _ | .box _
+    | .slice _ | .unsupported | .str | .recSelf _ | .fmtFormatter
+    | .rawPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ | .recAdt _ _
+    | .dynTrait _ | .dynMetadata _ | .union_ _ _ | .atomic _
+    | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ => rfl
+
+  theorem openIteratorRefsListV2_reaches_none :
+      ∀ (ts : List MirTy),
+        reachesIteratorRefListV2 (openIteratorRefsListV2 ts) = false
+    | [] => rfl
+    | t :: ts => by
+      change (reachesIteratorRefV2 (openIteratorRefsV2 t) ||
+        reachesIteratorRefListV2 (openIteratorRefsListV2 ts)) = false
+      rw [openIteratorRefsV2_reaches_none t,
+        openIteratorRefsListV2_reaches_none ts]
+      rfl
+end
+
+/-- For a function without such a parameter, `ValidEntryArgsV2` has the same
+conditions by definition as it has without `iteratorSlicesOkV2`, whatever the
+code is. This one has the parameters `&mut [usize]`, `Iter<'_, u8>`, and
+`&mut Vec<usize>`. -/
+theorem canary_validEntryArgsV2_rfl (code : List BasicBlock) (q : Query) :
+    let word := MirTy.int .isize false
+    let tys := [.ref .mut (.slice word),
+      .struct_ ⟨4294967296 + 1, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))],
+      .ref .mut (.vec word)]
+    let m := entryMemoryWithCaller q.callerMem
+    ValidEntryArgsV2
+        { argumentCount := 3, locals := .unit :: tys, basicBlocks := code } q =
+      (validCallerMemory q.callerMem = true ∧
+        checkArgsMatchV2 q.args tys = true ∧
+        refsValidInMemList m tys q.args = true ∧
+        spansPairwiseDisjoint (valueAccessSpansList m tys q.args) = true ∧
+        argsFitTargetV2 q.args (ownedTreeOkV2 m tys q.args = true)) :=
+  rfl
+
+/-- `decide` proves the entry condition for such parameters: here `f(&mut b, x)`
+with `b: u16` in allocation 1 and an `&mut [u16]` of length 0 as `x`. -/
+theorem canary_validEntryArgsV2_decide :
+    let half := MirTy.int .i16 false
+    ValidEntryArgsV2
+      { argumentCount := 2
+        locals := [.unit, .ref .mut half, .ref .mut (.slice half)]
+        basicBlocks := [] }
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 1, 0, .isize⟩ 0]
+        callerMem := ⟨[{ allocId := 1, alignLog2 := 1, mutability := .mut
+                         bytes := [.init 5 none, .init 0 none] }]⟩ } :=
+  ⟨by decide, by decide, by decide, by decide⟩
 
 end Anneal.MirWp
 

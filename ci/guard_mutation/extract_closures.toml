@@ -121,17 +121,19 @@ unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on
 guard_id = "extract_closure_refuse_return"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "capture"
-description = "check_closure_escapes refuses a return local of closure type (a returned closure)"
+description = "check_closure_escapes refuses to return a closure whose body is not captured (here one of an inline constant) ahead of its type"
 anchor = """
         if index == 0 {"""
 replacement = """
         if false && index == 0 {"""
 negative_source = """
-pub fn selected(y: u32) -> impl Fn(u32) -> u32 {
-    move |x| x.wrapping_add(y)
+pub fn selected() -> impl Fn() -> u32 {
+    const { || 1 }
 }
 """
 expected_baseline_diagnostic = "returning a closure"
+expected_fallback_diagnostic = "closures outside functions"
+allow_downstream_fallback = true
 panic_strategy = "abort"
 
 [[guards]]
@@ -192,27 +194,71 @@ panic_strategy = "abort"
 guard_id = "extract_closure_refuse_call_dest_return"
 target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "capture"
-description = "check_closure_escapes refuses any call whose destination mentions a closure (here a crate-local generic identity function returning the closure) ahead of instantiated callee return-local validation"
+description = "is_admitted_closure_call refuses a call that returns a closure whose body is not captured (here one of an inline constant) ahead of its type"
 anchor = """
-                if target.is_some()
-                    && !dest_mentions
-                    && is_admitted_generic_closure_call(tcx, local_decls, func, args)
-                {"""
+    if returns_closure && !may_return_closure(tcx, result) {
+        return false;
+    }"""
 replacement = """
-                if target.is_some()
-                    && is_admitted_generic_closure_call(tcx, local_decls, func, args)
-                {"""
+    if false && !may_return_closure(tcx, result) {
+        return false;
+    }"""
 negative_source = """
-fn id<F>(f: F) -> F {
-    f
+fn make() -> impl Fn() -> u32 {
+    const { || 1 }
 }
-pub fn selected(y: u32) -> u32 {
-    let g = id(move || y);
-    g()
+pub fn selected() -> u32 {
+    make()()
 }
 """
 expected_baseline_diagnostic = "closure value escapes into a call"
-expected_fallback_diagnostic = "returning a closure"
+expected_fallback_diagnostic = "closures outside functions"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_refuse_call_arg_unknown_body"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "capture"
+description = "is_admitted_closure_call refuses a call that takes a closure whose body is not captured (here one of an inline constant) ahead of its type"
+anchor = """
+        let arg_ty = arg.node.ty(local_decls, tcx);
+        if mentions_closure(arg_ty) && !may_cross_call(tcx, arg_ty) {
+            return false;
+        }
+    }
+    for ga in generic_args.iter() {
+        let Some(arg_ty) = ga.as_type() else {
+            continue;
+        };
+        if mentions_closure(arg_ty) && !may_cross_call(tcx, arg_ty) {
+            return false;
+        }
+    }"""
+replacement = """
+        let arg_ty = arg.node.ty(local_decls, tcx);
+        if false && mentions_closure(arg_ty) && !may_cross_call(tcx, arg_ty) {
+            return false;
+        }
+    }
+    for ga in generic_args.iter() {
+        let Some(arg_ty) = ga.as_type() else {
+            continue;
+        };
+        if false && mentions_closure(arg_ty) && !may_cross_call(tcx, arg_ty) {
+            return false;
+        }
+    }"""
+negative_source = """
+fn call<F: Fn() -> u32>(f: F) -> u32 {
+    f()
+}
+pub fn selected() -> u32 {
+    call(const { || 1 })
+}
+"""
+expected_baseline_diagnostic = "closure value escapes into a call"
+expected_fallback_diagnostic = "closures outside functions"
 allow_downstream_fallback = true
 panic_strategy = "abort"
 
@@ -240,6 +286,75 @@ replacement = """
             if true {
                 check_tuple_temp(body, destination, *p)"""
 unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on_closures"
+
+[[guards]]
+guard_id = "extract_closure_embedded_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "unit"
+description = "may_cross_call admits a value that holds a closure only in the default profile"
+anchor = """
+    if current_aliasing_mode() != ir::AliasingMode::NoAliasingV2 {
+        return concrete_closure_arg(tcx, t);"""
+replacement = """
+    if false {
+        return concrete_closure_arg(tcx, t);"""
+unit_test_name = "extract::closures::tests::only_the_sequential_model_passes_values_that_hold_closures"
+
+[[guards]]
+guard_id = "extract_closure_capture_returned"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "a selected function brings the closures that it returns, whose bodies are checked like any other"
+anchor = """
+    for callee in closures::held_closures(tcx, body.return_ty())? {
+        match callee {
+            LocalCallTarget::Def(callee) => {
+                if seen_callees.insert(callee.local_def_index.as_u32()) {"""
+replacement = """
+    for callee in closures::held_closures(tcx, body.return_ty())? {
+        match callee {
+            LocalCallTarget::Def(callee) => {
+                if false && seen_callees.insert(callee.local_def_index.as_u32()) {"""
+negative_source = """
+pub fn selected() -> impl Fn() {
+    || unsafe { core::arch::asm!("nop") }
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_capture_returned_instance"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "a selected function brings the closures of generic functions that it returns"
+anchor = """
+            LocalCallTarget::Instance(instance) => {
+                instance_slot(&mut instances, instance);
+            }"""
+replacement = """
+            LocalCallTarget::Instance(_) => {}"""
+negative_source = """
+fn checker<T: Copy>(_t: T) -> impl Fn() {
+    || unsafe { core::arch::asm!("nop") }
+}
+pub fn selected() -> impl Fn() {
+    checker(0u8)
+}
+"""
+expected_baseline_diagnostic = "unsupported terminator: asm!"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_closure_return_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "unit"
+description = "may_return_closure admits a returned closure only in the default profile"
+anchor = """
+    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 && may_cross_call(tcx, t)"""
+replacement = """
+    may_cross_call(tcx, t)"""
+unit_test_name = "extract::closures::tests::only_the_sequential_model_passes_values_that_hold_closures"
 
 [[guards]]
 guard_id = "extract_closure_refuse_borrowed_tuple"
@@ -285,7 +400,7 @@ unit_test_name = "capture::scope::generics::tests::closures_are_covered_only_in_
 guard_id = "extract_slice_iterator_drop_mode"
 target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
 mode = "unit"
-description = "iter_use_errors admits the drop of a slice iterator only in the default profile"
-anchor = "                    || current_aliasing_mode() == AliasingMode::NoAliasingV2\n                        && !place.ty"
-replacement = "                    || !place.ty"
+description = "iter_use_errors refuses the drop of a slice iterator under Tree Borrows"
+anchor = "                && pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()"
+replacement = "                && (true || pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some())"
 unit_test_name = "extract::closures::tests::a_slice_iterator_is_dropped_only_in_the_default_profile"

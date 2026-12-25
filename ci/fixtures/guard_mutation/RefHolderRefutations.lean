@@ -58,38 +58,60 @@ private noncomputable def rhKeyEnum (isCow : Bool) : MirTy :=
       [.struct_ ⟨15, 24, 3, [0]⟩ [bytes], .struct_ ⟨16, 24, 3, [0]⟩ [bytes],
         .struct_ ⟨17, 24, 3, []⟩ []]
 
+/-- `enum Either<T> { A(T), B(u8) }` of 16 bytes. -/
+private noncomputable def rhEither (t : MirTy) : MirTy :=
+  .adtEnum ⟨10, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨101, 16, 3, [8]⟩ [t],
+     .struct_ ⟨102, 16, 3, [1]⟩ [.int .i8 false]]
+
+/-- `Bound<&[u8]>`. -/
+private noncomputable def rhKeyBound : MirTy :=
+  let key := MirTy.ref .shared (.slice (.int .i8 false))
+  .adtEnum ⟨20, 24, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+    [.struct_ ⟨201, 24, 3, [8]⟩ [key], .struct_ ⟨202, 24, 3, [8]⟩ [key],
+     .struct_ ⟨203, 24, 3, []⟩ []]
+
 /-! ### Types -/
 
 /-- Guards `ref_holders_data_slice_elem`, `ref_holders_data_formatter`,
-`ref_holders_data_range`, `ref_holders_data_pointee`,
-`ref_holders_data_option_pointee`, `ref_holders_data_iterator_state`, and
-`ref_holders_data_heap_handle`: the model follows no reference to a slice of
-references, a `Formatter`, a `Range`, or a raw pointer, no `Option<&&T>`, and
-none in an iterator or next to a `Vec`. -/
+`ref_holders_data_pointee`, `ref_holders_data_key_bound`,
+`ref_holders_data_option_pointee`, `ref_holders_data_iterator_state`,
+`ref_holders_data_heap_handle`, `ref_holders_data_owned_enum`, and
+`ref_holders_data_bound_enum`: the model follows no reference to a slice of
+references, a `Formatter`, or a raw pointer, no `Option<&&T>`, and none next to
+a `Vec`. A slice iterator, an enum of owned data, and a `Bound` of a byte key
+have checks of their own. -/
 theorem refute_ref_data_types :
     isRefHolderTyV2 (.ref .shared (.slice (.ref .shared .bool))) = false ∧
     isRefHolderTyV2 (.ref .mut .fmtFormatter) = false ∧
-    isRefHolderTyV2 (.ref .mut (.range (.int .isize false))) = false ∧
     isRefHolderTyV2 (.ref .shared (.rawPtr .shared .bool)) = false ∧
     isRefHolderTyV2 (.option (.ref .shared (.ref .shared .bool))) = false ∧
     isRefHolderTyV2 rhCursor = false ∧
-    isRefHolderTyV2 rhMixed = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    isRefHolderTyV2 rhMixed = false ∧
+    isRefHolderTyV2 (rhEither .bool) = false ∧
+    isRefHolderTyV2 rhKeyBound = false ∧
+    isRefHolderTyV2 (.ref .shared rhKeyBound) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Canary: references, `Option`s of them, and structs of them and plain data
-hold references that the model follows; plain data holds none. -/
+/-- Canary: references, `Option`s of them, and structs and enums of them,
+ranges, and plain data hold references that the model follows. So does a struct
+with a slice iterator, but plain data holds none. -/
 theorem canary_ref_holder_types :
     isRefHolderTyV2 (.ref .shared .bool) = true ∧
     isRefHolderTyV2 (.option (.ref .mut (.slice .bool))) = true ∧
     isRefHolderTyV2 (.ref .mut (.ref .shared rhHolder)) = true ∧
     isRefHolderTyV2 (.struct_ ⟨6, 16, 3, [0, 8]⟩ [rhHolder, .bool]) = true ∧
+    isRefHolderTyV2 (.struct_ ⟨6, 24, 3, [0, 8]⟩
+      [rhHolder, .range (.int .isize false)]) = true ∧
+    isRefHolderTyV2 (.struct_ ⟨6, 24, 3, [0, 16]⟩ [rhCursor, .bool]) = true ∧
+    isRefHolderTyV2 (rhEither (.ref .mut .bool)) = true ∧
+    isRefHolderTyV2 (.struct_ ⟨6, 24, 3, [0]⟩ [rhKeyBound]) = true ∧
     isRefHolderTyV2 (.struct_ ⟨7, 1, 0, [0]⟩ [.bool]) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Guards `ref_holders_local_mut`, `ref_holders_local_shared`, and
-`ref_holders_struct_fields`: a local may refer to a place that holds references,
-or be a struct with an `Option<&T>` or a `&&T` in it, only when the model
-follows them. -/
+/-- Guards `ref_holders_local_ref` and `ref_holders_struct_fields`: a local may
+refer to a place that holds references, or be a struct with an `Option<&T>` or a
+`&&T` in it, only when the model follows them. -/
 theorem refute_ref_holder_locals :
     isSupportedV2LocalTy (.ref .mut (.rawPtr .shared .bool)) = false ∧
     isSupportedV2LocalTy (.ref .shared rhMixed) = false ∧
@@ -118,16 +140,15 @@ theorem refute_ref_leaf :
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guard `ref_holders_nested_ref`: the memory behind a reference has to be
-walked when a place there holds references. The state of a slice iterator does
-not count, because its contracts check its slices, and neither does a payload
-enum other than a key, which Tree Borrows does not walk either. -/
+walked when a place there holds references, also in a payload enum. The state of
+a slice iterator does not count, because its contracts check its slices. -/
 theorem refute_nested_ref :
     tyHasNestedHeapHandleV2 (.ref .shared rhHolder) = true ∧
     tyHasNestedHeapHandleV2 (.ref .mut (.option (.ref .shared .bool))) = true ∧
     tyHasNestedHeapHandleV2 (.ref .mut rhCursor) = false ∧
     tyHasNestedHeapHandleV2 (.ref .mut (.adtEnum
       ⟨10, 8, 3, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩ [rhHolder])) =
-        false ∧
+        true ∧
     tyHasNestedHeapHandleV2 (.ref .mut .bool) = false :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -148,24 +169,27 @@ theorem refute_ref_to_holder :
     tyHasRefToHolderV2 (.ref .mut (rhKeyEnum true)) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- Guards `ref_holders_stores_ref`, `ref_holders_stores_option`, and
-`ref_holders_stores_fields`: a function can store a reference through a `&mut`
-to a place that holds one, passed directly, in an `Option`, or in a field, but
-not through a shared reference. -/
+/-- Guards `ref_holders_stores_ref`, `ref_holders_stores_iterator_state`,
+`ref_holders_stores_option`, and `ref_holders_stores_fields`: a function can
+store a reference through a `&mut` to a place that holds one or to a slice
+iterator, passed directly, in an `Option`, or in a field, but not through a
+shared reference. -/
 theorem refute_stores_refs :
     tyStoresRefsV2 (.ref .mut rhHolder) = true ∧
+    tyStoresRefsV2 (.ref .mut rhCursor) = true ∧
     tyStoresRefsV2 (.option (.ref .mut rhHolder)) = true ∧
     tyStoresRefsV2 (.struct_ ⟨8, 8, 3, [0]⟩ [.ref .mut rhHolder]) = true ∧
     tyStoresRefsV2 (.ref .shared (.ref .mut rhHolder)) = false ∧
     tyStoresRefsV2 (.ref .mut .bool) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_needs_shared`, `ref_holders_needs_ref`,
-`ref_holders_needs_option`, `ref_holders_needs_struct`, and
-`ref_holders_needs_tuple`: only the sequential model follows a reference to a
-holder, wherever a type holds one, and a struct field of type `Option<&T>` or
-`&&T`. Every model follows a `&&T` with a flat `T` that is a local, and a struct
-of flat references. -/
+`ref_holders_needs_option`, `ref_holders_needs_struct`,
+`ref_holders_needs_tuple`, and `ref_holders_needs_enum`: only the sequential
+model follows a reference to a holder, wherever a type holds one, a struct field
+of type `Option<&T>` or `&&T`, and a `&mut` in an enum. Every model follows a
+`&&T` with a flat `T` that is a local, a struct of flat references, also next to
+a range, and a shared reference in an enum. -/
 theorem refute_needs_ref_holder :
     tyNeedsRefHolderV2 (.ref .shared (.ref .shared (.ref .shared .bool))) =
       true ∧
@@ -178,10 +202,64 @@ theorem refute_needs_ref_holder :
     tyNeedsRefHolderV2 (.struct_ ⟨9, 8, 3, [0]⟩
       [.ref .shared (.ref .shared .bool)]) = true ∧
     tyNeedsRefHolderV2 (.tuple [.bool, .ref .shared rhHolder]) = true ∧
+    tyNeedsRefHolderV2 (rhEither (.ref .mut .bool)) = true ∧
     tyNeedsRefHolderV2 (.ref .shared (.ref .shared .bool)) = false ∧
     tyNeedsRefHolderV2 rhHolder = false ∧
-    tyNeedsRefHolderV2 (.struct_ ⟨7, 1, 0, [0]⟩ [.bool]) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    tyNeedsRefHolderV2 (.struct_ ⟨6, 24, 3, [0, 8]⟩
+      [.ref .shared .bool, .range (.int .isize false)]) = false ∧
+    tyNeedsRefHolderV2 (.struct_ ⟨7, 1, 0, [0]⟩ [.bool]) = false ∧
+    tyNeedsRefHolderV2 (rhEither (.ref .shared .bool)) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private noncomputable def rhUsize : MirTy := .int .isize false
+private noncomputable def rhRange : MirTy := .range rhUsize
+/-- `struct Pair(bool, bool)`. -/
+private noncomputable def rhPair : MirTy :=
+  .struct_ ⟨11, 2, 0, [0, 1]⟩ [.bool, .bool]
+/-- The state of a slice iterator over `elem`. -/
+private noncomputable def rhIter (elem : MirTy) : MirTy :=
+  .struct_ ⟨4294967296 + 3, 16, 3, [0]⟩ [.ref .shared (.slice elem)]
+/-- As a `Take<Range<usize>>`. -/
+private noncomputable def rhTake : MirTy :=
+  .struct_ ⟨12, 24, 3, [0, 16]⟩ [rhRange, rhUsize]
+
+/-- Guards `ref_holders_needs_shared_iterator`,
+`ref_holders_needs_mut_iterator`, and `ref_holders_needs_receiver`: only the
+sequential model has a shared reference to an iterator, or a reference to an
+iterator over anything but scalars. Every model has the `&mut` receiver of a
+range or of a slice iterator over scalars. By itself, a range is owned data, and
+the state of a slice iterator is a struct with a slice. -/
+theorem refute_needs_sequential_iterator :
+    [.ref .shared rhRange, .ref .shared (.ref .mut rhRange),
+      .ref .shared (rhIter .bool), .ref .shared (.ref .mut (rhIter .bool)),
+      .ref .mut (rhIter rhPair)].all tyNeedsRefHolderV2 = true ∧
+    [rhRange, .ref .mut rhRange, rhTake, .ref .shared rhTake, rhIter .bool,
+      .ref .mut (rhIter .bool), rhIter rhPair, .option (.ref .shared rhPair),
+      .option (.tuple [rhUsize, .ref .shared rhPair])].any tyNeedsRefHolderV2 =
+      false :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `ref_holders_only_shared_iterator` and `ref_holders_only_holder`: of
+a shared reference to a slice iterator over scalars, every model checks the
+place that it points to. Only the sequential model follows the references behind
+a `&Holder` or a `&` of another iterator. -/
+theorem refute_ref_only_sequential :
+    refOnlySequentialV2 (.ref .shared (rhIter .bool)) = false ∧
+    refOnlySequentialV2 (.ref .shared (rhIter rhPair)) = true ∧
+    refOnlySequentialV2 (.ref .shared rhHolder) = true ∧
+    refOnlySequentialV2 (.ref .mut rhHolder) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `ref_holders_iterator_items`: no local is, or refers to, an iterator
+over references, because no slice has them. -/
+theorem refute_iterator_locals :
+    [rhIter (.ref .shared .bool), .ref .mut (rhIter (.ref .shared .bool)),
+      .ref .shared (rhIter (.ref .shared .bool))].any isSupportedV2LocalTy =
+      false ∧
+    [rhIter rhPair, .ref .mut (rhIter rhPair), .ref .shared (rhIter rhPair),
+      .ref .shared (rhIter rhRange), rhTake, .ref .mut rhTake,
+      .ref .shared (.ref .mut rhRange)].all isSupportedV2LocalTy = true :=
+  ⟨rfl, rfl⟩
 
 /-- Guards `ref_holders_option_of_ref`, `ref_holders_option_of_ref_cell`,
 `ref_holders_size_option`, `ref_holders_size_array`, `ref_holders_size_field`,
@@ -203,10 +281,11 @@ theorem refute_size_only_sequential :
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_value_ref`, `ref_holders_value_wrapped`,
-`ref_holders_value_struct`, `ref_holders_value_tuple`, and
-`ref_holders_value_fields`: only the sequential model finds a value with a
-reference to a `Holder` in it valid. Every model has the `Option<&T>` and the
-`&&T` in a struct. -/
+`ref_holders_value_struct`, `ref_holders_value_tuple`,
+`ref_holders_value_enum`, and `ref_holders_value_fields`: only the sequential
+model finds a value with a reference to a `Holder` in it valid, or an enum with
+a `Holder` in it. Every model has the `Option<&T>` and the `&&T` in a struct,
+and checks only the place of a slice iterator over scalars. -/
 theorem refute_value_only_sequential :
     let ref := MirTy.ref .shared rhHolder
     let struct_ := MirTy.struct_ ⟨8, 16, 3, [0, 8]⟩
@@ -216,9 +295,11 @@ theorem refute_value_only_sequential :
     valueOnlySequentialV2 (.unsafeCell ref) = true ∧
     valueOnlySequentialV2 (struct_ [.bool, ref]) = true ∧
     valueOnlySequentialV2 (.tuple [.bool, ref]) = true ∧
+    valueOnlySequentialV2 (rhEither rhHolder) = true ∧
     valueOnlySequentialV2 (struct_ [.option (.ref .shared .bool),
-      .ref .shared (.ref .shared .bool)]) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      .ref .shared (.ref .shared .bool)]) = false ∧
+    valueOnlySequentialV2 (.ref .shared (rhIter .bool)) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_tb_local` and `ref_holders_tb_only_pointee`: Tree
 Borrows has a payload enum for an `Option<&T>` field, and its own retags for the
@@ -264,28 +345,6 @@ theorem refute_stub_nested_ref_signature :
         (rhStub (.struct_ ⟨9, 8, 3, [0]⟩ [.ref .shared (.ref .shared .bool)])) =
       false :=
   ⟨rfl, rfl, rfl, rfl⟩
-
-/-- A function of the crate that takes one argument of type `t`. -/
-private noncomputable def rhTakes (t : MirTy) : Bool :=
-  let body : Body := { rhStub t with
-    basicBlocks := [{ statements := [], terminator := .return_ }]
-    isExternal := false }
-  BodyStaticAdmittedV2 { rhStubProg t with bodies := [body] } body
-
-/-- Canary: a function may take a reference to a place that holds references,
-but no signature mentions the state of a slice iterator, also not behind a
-`&mut` (`bodyIteratorUsesValidV2`). A struct of the crate with the same fields
-is no such state. -/
-theorem canary_signature_iterator_state :
-    rhTakes (.ref .mut (.struct_ ⟨2, 16, 3, [0]⟩
-      [.ref .shared (.slice (.int .i8 false))])) = true ∧
-    rhTakes (.ref .shared rhHolder) = true ∧
-    rhTakes rhCursor = false ∧
-    rhTakes (.ref .mut rhCursor) = false ∧
-    rhTakes (.ref .mut (.ref .mut rhCursor)) = false ∧
-    rhTakes (.option (.ref .mut rhCursor)) = false ∧
-    rhTakes (.struct_ ⟨8, 8, 3, [0]⟩ [.ref .mut rhCursor]) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### The null niche of `Option<&T>` -/
 
@@ -447,6 +506,167 @@ theorem refute_ref_holder_outer_alias :
     refValidInMem rhCycleMem .shared (.ref .shared rhBoxed)
       (.ptr ⟨some 3, 0, .isize⟩) = .error .unsupported :=
   ⟨rfl, rfl⟩
+
+/-! ### References to iterators -/
+
+/-- A slot in allocation `aid` with a wide pointer to the `len` elements of
+allocation 8 from `off` on. -/
+private noncomputable def rhItems (aid : AllocId) (off len : UInt8) :
+    Allocation := {
+  rhWideSlot aid 8 with
+  bytes := .init off (some 8) :: List.replicate 7 (.init 0 (some 8)) ++
+    .init len none :: List.replicate 7 (.init 0 none)
+}
+
+/-- Allocation 1 is a `bool`, 2 a `Range<usize>`, 3 an iterator over 1, and 4
+one that dangles. Slots 5 to 7 refer to 2 to 4. Allocation 8 is a `[bool; 2]`.
+The iterator 9 has both of its items left, and 10 only the second. -/
+private noncomputable def rhIterMem : MemoryState := {
+  allocations := [
+    rhBool 1,
+    { rhBool 2 with alignLog2 := 3, bytes := List.replicate 16 (.init 0 none) },
+    rhWideSlot 3 1, rhWideSlot 4 99, rhSlot 5 2, rhSlot 6 3, rhSlot 7 4,
+    { rhBool 8 with bytes := [.init 0 none, .init 1 none] },
+    rhItems 9 0 2, rhItems 10 1 1]
+  nextAllocId := 100
+}
+
+private noncomputable def rhIterValid (reqMut : Mutability) (pointee : MirTy)
+    (aid : AllocId) : Except FaultKind Unit :=
+  refValidInMem rhIterMem reqMut pointee (.ptr ⟨some aid, 0, .isize⟩)
+
+/-- Guard `ref_holders_data_iterators`: a reference to an iterator behind a
+reference is valid exactly when the slice in the iterator is. -/
+theorem refute_ref_to_iterators :
+    rhIterValid .shared (.ref .shared rhRange) 5 = .ok () ∧
+    rhIterValid .mut (.struct_ ⟨14, 8, 3, [0]⟩ [.ref .mut rhRange]) 5 = .ok () ∧
+    rhIterValid .mut (.ref .mut (rhIter .bool)) 6 = .ok () ∧
+    rhIterValid .mut (.ref .mut (rhIter .bool)) 7 = .error .unsupported ∧
+    rhIterValid .shared (.ref .shared rhTake) 5 = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `fn f(_: tys[0], ..) {}`, called with pointers to `aids`. -/
+private noncomputable def rhIterEntry (tys : List MirTy) (aids : List AllocId) :
+    Prop :=
+  ValidEntryArgsV2
+    { argumentCount := tys.length, locals := .unit :: tys, basicBlocks := [] }
+    { args := aids.map (fun aid => .ptr ⟨some aid, 0, .isize⟩)
+      callerMem := ⟨rhIterMem.allocations⟩ }
+
+/-- `struct S<'a, 'b>(&'a mut Iter<'b, bool>)`. -/
+private noncomputable def rhIterRef : MirTy :=
+  .struct_ ⟨14, 8, 3, [0]⟩ [.ref .mut (rhIter .bool)]
+
+/-- Guards `ref_holders_iterator_valid`, `ref_holders_iterator_open`, and
+`ref_holders_iterator_open_fields`: the slice of an iterator behind a reference
+is valid in an argument, and overlaps no `&mut` one, whether the argument is the
+reference or a struct that holds it. -/
+theorem refute_iterator_arguments :
+    rhIterEntry [.ref .mut (rhIter .bool)] [3] ∧
+    ¬ rhIterEntry [.ref .mut (rhIter .bool)] [4] ∧
+    rhIterEntry [.ref .mut (rhIter .bool), .ref .shared .bool] [3, 1] ∧
+    ¬ rhIterEntry [.ref .mut (rhIter .bool), .ref .mut .bool] [3, 1] ∧
+    rhIterEntry [.ref .mut rhIterRef, .ref .shared .bool] [6, 1] ∧
+    ¬ rhIterEntry [.ref .mut rhIterRef, .ref .mut .bool] [6, 1] :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.1),
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.2.1),
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.2.1)⟩
+
+/-- Guards `ref_holders_iterator_open_array` and
+`ref_holders_iterator_open_cell`: the same holds for an argument that has the
+reference in an array or an `UnsafeCell`. -/
+theorem refute_iterators_in_containers :
+    let entry (ty : MirTy) (within : Val → Val) (aid : AllocId) :=
+      ValidEntryArgsV2
+        { argumentCount := 1, locals := [.unit, ty], basicBlocks := [] }
+        { args := [within (.ptr ⟨some aid, 0, .isize⟩)]
+          callerMem := ⟨rhIterMem.allocations⟩ }
+    let array := entry (.array rhIterRef 1) (fun v => .array [.tuple [v]])
+    let cell := entry (.unsafeCell (.ref .mut (rhIter .bool))) id
+    array 3 ∧ ¬ array 4 ∧ cell 3 ∧ ¬ cell 4 :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.1),
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.1)⟩
+
+/-- Guards `ref_holders_iterator_apart` and `ref_holders_iterator_spans`: a
+caller may pass an item along with the iterator that has returned it, but not
+one that the iterator has left. Two iterators may have the same items left
+only if both are shared. -/
+theorem refute_iterator_overlap :
+    let items (mu : Mutability) :=
+      MirTy.ref .mut (.struct_ ⟨4294967296 + 3, 16, 3, [0]⟩ [.ref mu (.slice .bool)])
+    rhIterEntry [items .mut, .ref .mut .bool] [10, 8] ∧
+    ¬ rhIterEntry [items .mut, .ref .mut .bool] [9, 8] ∧
+    rhIterEntry [items .shared, items .shared] [9, 10] ∧
+    ¬ rhIterEntry [items .shared, items .mut] [9, 10] :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.2.1),
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.2.1)⟩
+
+/-! ### Steps of slice iterators -/
+
+/-- What `op` gives on an iterator over `bool`s whose state, of `size` bytes,
+has the fields `vs : tys` at `offs`. Each of the slices 2, 3, and 4 holds
+`false` and `true`. -/
+private noncomputable def rhStep (op : CoreCallOp) (args : List (MirTy × Val))
+    (size : Nat) (offs : List Nat) (tys : List MirTy) (vs : List Val)
+    (item : MirTy) : Option Val :=
+  let ty := MirTy.struct_ ⟨4294967296 + 3, size, 3, offs⟩ tys
+  match encodeValV2 profileV2TargetEndian ty (.tuple vs) with
+  | .error _ => none
+  | .ok bytes =>
+    let elems (id : AllocId) : Allocation :=
+      { rhBool id with bytes := [.init 0 none, .init 1 none] }
+    let m : MemoryState := {
+      allocations := [{ rhBool 1 with alignLog2 := 3, bytes := bytes },
+        elems 2, elems 3, elems 4]
+      nextAllocId := 5
+    }
+    match execCoreCallOpWithMemOutcome m op
+        ((.ref .mut ty, .ptr ⟨some 1, 0, .isize⟩) :: args) (.option item) with
+    | .ok v _ => some v
+    | _ => none
+
+/-- Guard `ref_holders_step_iterator_state`: every slice iterator takes a step,
+and one over a single slice also from the back and past an item. The check that
+an iterator is apart from the reference to it counts its `&mut` slices once. The
+states are those of `Iter`, `Enumerate`, and `Zip`s of two and of three slices,
+with items of both mutabilities, and of `ChunksExact` and its `Enumerate`. -/
+theorem refute_iterator_steps :
+    let u := rhUsize
+    let bools (mu : Mutability) := MirTy.ref mu (.slice .bool)
+    let whole (id : AllocId) := Val.slicePtr ⟨some id, 0, .isize⟩ 2
+    let elem (id : AllocId) (off : UInt64) := Val.ptr ⟨some id, off, .isize⟩
+    let gives (v : Val) := some (Val.optionVal (some v))
+    [Mutability.mut, .shared].map (fun mu =>
+        let item := MirTy.ref mu .bool
+        let two := MirTy.tuple [item, .ref .mut .bool]
+        [rhStep .sliceNext [] 16 [0] [bools mu] [whole 2] item,
+          rhStep (.iterator .sliceNextBack) [] 16 [0] [bools mu] [whole 2] item,
+          rhStep (.iterator .sliceNth) [(u, iteratorUsize 1)] 16 [0] [bools mu]
+            [whole 2] item,
+          rhStep .sliceNext [] 24 [0, 16] [bools mu, u]
+            [whole 2, iteratorUsize 7] (.tuple [u, item]),
+          rhStep .sliceNext [] 32 [0, 16] [bools mu, bools .mut]
+            [whole 2, whole 3] two,
+          rhStep .sliceNext [] 48 [0, 16, 32] [bools mu, bools .mut, bools mu]
+            [whole 2, whole 3, whole 4] (.tuple [two, item])]) =
+      List.replicate 2 [gives (elem 2 0), gives (elem 2 1), gives (elem 2 1),
+        gives (.tuple [iteratorUsize 7, elem 2 0]),
+        gives (.tuple [elem 2 0, elem 3 0]),
+        gives (.tuple [.tuple [elem 2 0, elem 3 0], elem 4 0])] ∧
+    rhStep .sliceNext [] 40 [0, 16, 24] [bools .shared, u, .unit]
+      [whole 2, iteratorUsize 2, .unit] (bools .shared) = gives (whole 2) ∧
+    rhStep .sliceNext [] 48 [0, 16, 24] [bools .shared, u, u]
+      [whole 2, iteratorUsize 2, iteratorUsize 7]
+      (.tuple [u, bools .shared]) =
+      gives (.tuple [iteratorUsize 7, whole 2]) :=
+  ⟨rfl, rfl, rfl⟩
 
 /-! ### Footprint of the arguments -/
 

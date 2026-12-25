@@ -1,0 +1,548 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for iterators: their private state
+# (`trusted/rustc-capture/src/ir/iterators.rs`), the adapters
+# (`trusted/rustc-capture/src/extract/adapters.rs`), and the bodies that capture
+# builds for library functions
+# (`trusted/rustc-capture/src/extract/expand/collect.rs`).
+
+[[guards]]
+guard_id = "extract_iterator_opaque_projection"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "place_ty refuses a projection into the private state of an iterator"
+anchor = "        if cur.slice_iterator_fields().is_some() {"
+replacement = "        if false && cur.slice_iterator_fields().is_some() {"
+unit_test_name = "ir::tests::iterators::iterator_state_stays_opaque_in_places"
+
+[[guards]]
+guard_id = "extract_iterator_opaque_union_field"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "place_ty refuses a projection into a union that holds the private state of an iterator"
+anchor = "        if matches!(cur, Ty::Union(_)) && cur.contains_iterator() {"
+replacement = "        if false && matches!(cur, Ty::Union(_)) && cur.contains_iterator() {"
+unit_test_name = "ir::tests::iterators::a_union_with_iterator_state_stays_whole"
+
+[[guards]]
+guard_id = "extract_iterator_opaque_union_type"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "check_rvalue refuses to build a union that holds the private state of an iterator"
+anchor = "            opaque(union_ty)?;"
+replacement = ""
+unit_test_name = "ir::tests::iterators::a_union_with_iterator_state_stays_whole"
+
+[[guards]]
+guard_id = "extract_iterator_raw_pointer"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "validate_local_tys_with_exemptions refuses a raw pointer next to the private state of an iterator"
+anchor = "    if local_tys.iter().any(Ty::contains_iterator) && has_non_fake_raw_ptr {"
+replacement = "    if false && local_tys.iter().any(Ty::contains_iterator) && has_non_fake_raw_ptr {"
+unit_test_name = "ir::tests::iterators::a_body_with_iterator_state_has_no_raw_pointer"
+
+[[guards]]
+guard_id = "extract_iterator_opaque_constant"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "operand_ty refuses a constant that holds the private state of an iterator"
+anchor = "        Operand::Constant { ty, .. } if ty.contains_iterator() => {"
+replacement = "        Operand::Constant { ty, .. } if false && ty.contains_iterator() => {"
+unit_test_name = "ir::tests::iterators::iterator_state_is_neither_built_nor_read_as_bytes"
+
+[[guards]]
+guard_id = "extract_iterator_opaque_aggregate"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "check_rvalue refuses to build the private state of an iterator from its fields"
+anchor = "        Rvalue::AggregateStruct { ty, .. } if ty.slice_iterator_fields().is_some() => {"
+replacement = "        Rvalue::AggregateStruct { ty, .. } if false && ty.slice_iterator_fields().is_some() => {"
+unit_test_name = "ir::tests::iterators::iterator_state_is_neither_built_nor_read_as_bytes"
+
+[[guards]]
+guard_id = "extract_iterator_opaque_bytes"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "check_rvalue refuses casts, unions, and raw pointers of the private state of an iterator"
+anchor = """
+    let opaque = |ty: &Ty| {
+        if ty.contains_iterator() {"""
+replacement = """
+    let opaque = |ty: &Ty| {
+        if false && ty.contains_iterator() {"""
+unit_test_name = "ir::tests::iterators::iterator_state_is_neither_built_nor_read_as_bytes"
+
+[[guards]]
+guard_id = "extract_iterator_opaque_untyped_copy"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "check_statement refuses an untyped copy of the private state of an iterator"
+anchor = "            if elem.contains_iterator() {"
+replacement = "            if false && elem.contains_iterator() {"
+unit_test_name = "ir::tests::iterators::iterator_state_is_neither_built_nor_read_as_bytes"
+
+[[guards]]
+guard_id = "extract_iterator_opaque_core_call"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "check_terminator lets only the contracts in takes_iterator take the private state of an iterator"
+anchor = "                Some(ty) if !takes_iterator(op) => Err(format!("
+replacement = "                Some(ty) if false && !takes_iterator(op) => Err(format!("
+unit_test_name = "ir::tests::iterators::only_the_contracts_of_an_iterator_take_its_state"
+
+[[guards]]
+guard_id = "extract_iterator_body_statements"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body checks the uses of iterators in every statement"
+anchor = "                |stmt| super::iterators::check_statement(local_tys, stmt),"
+replacement = "                |_| Ok(()),"
+unit_test_name = "ir::tests::iterators::a_body_keeps_iterator_state_opaque"
+
+[[guards]]
+guard_id = "extract_iterator_body_terminators"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Body checks the uses of iterators in every terminator"
+anchor = "                |block| super::iterators::check_terminator(local_tys, block),"
+replacement = "                |_| Ok(()),"
+unit_test_name = "ir::tests::iterators::a_body_keeps_iterator_state_opaque"
+
+[[guards]]
+guard_id = "extract_iterator_concurrent_elements"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "slice_iterator_signature lets the concurrent profile iterate over scalars only"
+anchor = "        _ => elem.is_array_eq_elem_supported(),"
+replacement = "        _ => elem.is_sized_no_ref() || elem.is_owned_data(),"
+unit_test_name = "ir::tests::iterators::only_the_sequential_model_iterates_over_structs"
+
+[[guards]]
+guard_id = "extract_iterator_counting_signature"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "check_iterator_parameters refuses one that holds an Enumerate or a ChunksExact"
+anchor = "params.iter().zip(1..).find(|(ty, _)| ty.has_struct(&Ty::is_counting_iterator))"
+replacement = "params.iter().zip(1..).find(|(ty, _)| false && ty.has_struct(&Ty::is_counting_iterator))"
+unit_test_name = "ir::tests::iterators::an_iterator_with_a_number_is_no_parameter"
+
+[[guards]]
+guard_id = "extract_iterator_counting_parameter"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "every captured body goes through check_iterator_parameters"
+anchor = "        body.check_iterator_parameters()?;"
+replacement = "        let _ = body.check_iterator_parameters();"
+negative_source = """
+pub fn selected(i: std::iter::Enumerate<std::slice::Iter<u8>>) -> usize {
+    let mut n = 0;
+    for (k, _) in i { n ^= k }
+    n
+}
+"""
+expected_baseline_diagnostic = "whose count or width the checks of arguments do not limit"
+
+[[guards]]
+guard_id = "extract_iterator_owning_signature"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "check_signature_local refuses an iterator that owns its items"
+anchor = "        if mode == AliasingMode::NoAliasingV2 && ty.has_struct(&Ty::is_owning_iterator) {"
+replacement = "        if false && ty.has_struct(&Ty::is_owning_iterator) {"
+unit_test_name = "ir::tests::iterators::an_owning_iterator_stays_out_of_signatures"
+
+[[guards]]
+guard_id = "extract_iterator_external_signature"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "an external function neither takes nor returns the state of an iterator"
+anchor = "            local_tys.iter().enumerate().find(|(_, ty)| ty.contains_iterator())"
+replacement = "            local_tys.iter().enumerate().find(|(_, ty)| false && ty.contains_iterator())"
+unit_test_name = "ir::tests::iterators::an_external_function_has_no_iterator_in_its_signature"
+
+[[guards]]
+guard_id = "extract_iterator_signature_mutability"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "next_back and nth yield references of the mutability of the slice"
+anchor = "                            if item_mut == mutability && pointee == elem))"
+replacement = "                            if mutability == mutability && item_mut == item_mut && pointee == elem))"
+unit_test_name = "ir::tests::iterators::iterator_operations_have_one_signature"
+
+[[guards]]
+guard_id = "extract_iterator_signature_array"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "into_iter keeps the type of the elements of an array and their number"
+anchor = "                dst.array_iterator_items() == Some((&**elem, *len))"
+replacement = "                elem == elem && len == len && dst.array_iterator_items().is_some()"
+unit_test_name = "ir::tests::iterators::iterator_operations_have_one_signature"
+
+[[guards]]
+guard_id = "extract_iterator_array_drop"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "capture"
+description = "array_iter_fields refuses items with drop glue, because nothing drops the ones that are left"
+anchor = "    if !data.is_supported_v2_data() || item.needs_drop(tcx, TypingEnv::fully_monomorphized()) {"
+replacement = "    if !data.is_supported_v2_data() {"
+negative_source = """
+pub struct Loud(pub u8);
+impl Drop for Loud {
+    fn drop(&mut self) {}
+}
+pub fn selected(v: [Loud; 2]) -> usize {
+    v.into_iter().count()
+}
+"""
+expected_baseline_diagnostic = "iterating over an array of Loud by value is unsupported"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_iterator_signature_into_iter"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "into_iter yields the elements of the Vec at their own type"
+anchor = "dst.vec_iterator_item() == Some(&**elem),"
+replacement = "elem == elem && dst.vec_iterator_item().is_some(),"
+unit_test_name = "ir::tests::iterators::iterator_operations_have_one_signature"
+
+[[guards]]
+guard_id = "extract_iterator_signature_drain"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "drain yields the elements of the Vec at their own type"
+anchor = "                        if dst.drain_item() == Some(&**elem))"
+replacement = "                        if elem == elem && dst.drain_item().is_some())"
+unit_test_name = "ir::tests::iterators::iterator_operations_have_one_signature"
+
+[[guards]]
+guard_id = "extract_iterator_signature_state"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "size_hint takes only the private state of an iterator"
+anchor = "pointee.slice_iterator_fields().is_some_and(|f| !matches!(f, [_, Ty::NonZero(_)]))"
+replacement = "pointee.slice_iterator_fields().is_none_or(|f| !matches!(f, [_, Ty::NonZero(_)]))"
+unit_test_name = "ir::tests::iterators::iterator_operations_have_one_signature"
+
+[[guards]]
+guard_id = "extract_iterator_signature_windows"
+target_file = "trusted/rustc-capture/src/ir/iterators.rs"
+mode = "unit"
+description = "size_hint does not take the state of a Windows"
+anchor = "pointee.slice_iterator_fields().is_some_and(|f| !matches!(f, [_, Ty::NonZero(_)]))"
+replacement = "pointee.slice_iterator_fields().is_some()"
+unit_test_name = "ir::tests::iterators::iterator_operations_have_one_signature"
+
+[[guards]]
+guard_id = "extract_adapter_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/adapters.rs"
+mode = "unit"
+description = "is_adapter knows the iterator adapters only in the default mode"
+anchor = """
+    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && tcx.def_kind(adt) == DefKind::Struct"""
+replacement = """
+    tcx.def_kind(adt) == DefKind::Struct"""
+unit_test_name = "extract::adapters::tests::only_the_sequential_model_has_iterators"
+
+[[guards]]
+guard_id = "extract_control_flow_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/rvalues.rs"
+mode = "unit"
+description = "only the default mode builds a ControlFlow"
+anchor = """
+                        || current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                            && core_def_path(tcx, *adt_did).as_deref()"""
+replacement = """
+                        || true
+                            && core_def_path(tcx, *adt_did).as_deref()"""
+unit_test_name = "extract::adapters::tests::only_the_sequential_model_builds_a_control_flow"
+
+[[guards]]
+guard_id = "extract_iterator_state_sequential_model"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "unit"
+description = "iterator_state_ty gives an iterator its private state only in the sequential model"
+anchor = """
+    if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
+        return Ok(None);
+    }
+    let ty::Adt(adt, args) = *t.kind() else { return Ok(None) };"""
+replacement = "    let ty::Adt(adt, args) = *t.kind() else { return Ok(None) };"
+unit_test_name = "extract::adapters::tests::only_the_sequential_model_has_iterators"
+
+[[guards]]
+guard_id = "extract_adapter_listed"
+target_file = "trusted/rustc-capture/src/extract/adapters.rs"
+mode = "capture"
+description = "is_adapter lists the structs of core whose fields the model represents"
+anchor = """
+        && matches!(
+            core_def_path(tcx, adt).as_deref(),
+            Some(
+                "core::iter::adapters::chain::Chain""""
+replacement = """
+        && matches!(
+            core_def_path(tcx, adt).as_deref(),
+            Some(
+                "core::iter::adapters::step_by::StepBy" | "core::iter::adapters::chain::Chain""""
+negative_source = """
+pub fn selected(v: &[u8]) -> usize {
+    let s = v.iter().step_by(2);
+    let _ = &s;
+    v.len()
+}
+"""
+expected_baseline_diagnostic = "unsupported type: std::iter::StepBy"
+expected_fallback_diagnostic = "in library function `core::iter::traits::iterator::Iterator::step_by"
+allow_downstream_fallback = true
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_iterator_zero_sized_item"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "capture"
+description = "vec_iter_fields refuses a vec::IntoIter of zero-sized items, which the library counts in a pointer"
+anchor = "    let Some((size @ 1.., align_log2)) ="
+replacement = "    let Some((size, align_log2)) ="
+negative_source = """
+pub fn selected(v: Vec<()>) -> usize {
+    let mut n = 0;
+    for _x in v {
+        n += 1;
+    }
+    n
+}
+"""
+expected_baseline_diagnostic = "iterating over a `Vec` of () by value is unsupported"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_drain_zero_sized_item"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "capture"
+description = "drain_fields refuses a vec::Drain of zero-sized items"
+anchor = "    if !elem.is_owned_data() || elem.v2_layout().is_none_or(|(size, _)| size == 0) {"
+replacement = "    if !elem.is_owned_data() {"
+negative_source = """
+pub fn selected(v: &mut Vec<()>) {
+    v.drain(..1);
+}
+"""
+expected_baseline_diagnostic = "draining a `Vec` of () is unsupported"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_drain_drop_item_glue"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "capture"
+description = "elaborate_drain_drop refuses a vec::Drain of items whose drop glue the model does not run"
+anchor = """
+    check_drop_glue_tree(tcx, typing_env, item, &mut Vec::new())?;
+    let receiver"""
+replacement = "    let receiver"
+negative_source = """
+pub struct S(pub u8);
+impl Drop for S {
+    fn drop(&mut self) {}
+}
+pub fn selected(v: &mut Vec<S>) {
+    v.drain(..1);
+}
+"""
+expected_baseline_diagnostic = "Drop of a type with a Drop impl (S) is unsupported"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_expand_zero_sized_discriminant"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "zero_sized_discriminants leaves a discriminant behind a pointer to be read"
+anchor = "            if place.is_indirect() {"
+replacement = "            if false && place.is_indirect() {"
+unit_test_name = "extract::expand::tests::a_zero_sized_discriminant_is_read_only_behind_a_pointer"
+
+[[guards]]
+guard_id = "extract_expand_zero_sized_variants"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "zero_sized_discriminants refuses a zero-sized type whose layout has no variant"
+anchor = """
+            let discr = discr.ok_or_else(|| {
+                format!("its MIR reads the variant of a zero-sized {t}, whose layout has none")
+            })?;"""
+replacement = """
+            let Some(discr) = discr else { continue };"""
+unit_test_name = "extract::expand::tests::a_zero_sized_discriminant_needs_a_variant"
+
+[[guards]]
+guard_id = "extract_drops_idle_struct"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "has_idle_glue asks of every field with glue that it does nothing"
+anchor = "                && adt.all_fields().all(|field| {"
+replacement = "                && adt.all_fields().any(|field| {"
+unit_test_name = "extract::tests::only_the_glue_of_an_array_iterator_does_nothing"
+
+[[guards]]
+guard_id = "extract_drops_idle_dtor"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "has_idle_glue is false for a type with a Drop impl of its own"
+anchor = "            !adt.has_dtor(tcx)"
+replacement = "            true"
+unit_test_name = "extract::tests::only_the_glue_of_an_array_iterator_does_nothing"
+
+[[guards]]
+guard_id = "extract_collect_source_iter"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "Collect::body refuses to collect into the memory of the iterator"
+anchor = """
+                if implements(tcx, typing_env, "core::iter::adapters::SourceIter", b.ty(iter))? {"""
+replacement = """
+                if false && implements(tcx, typing_env, "core::iter::adapters::SourceIter", b.ty(iter))? {"""
+negative_source = """
+pub fn selected(v: Vec<u32>) -> Vec<u32> {
+    v.into_iter().map(|x| x ^ 1).collect()
+}
+"""
+expected_baseline_diagnostic = "closure value escapes into a call"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_room"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "into_iter refuses an iterator for whose items the library makes room by a guess"
+anchor = """
+        return Err(format!("it makes room for a guess of the items of {iter_ty:?}"));"""
+replacement = "        Room::Unknown"
+negative_source = """
+pub fn selected(v: &[Vec<u8>]) -> Vec<u8> {
+    v.iter().flatten().copied().collect()
+}
+"""
+expected_baseline_diagnostic = "core::iter::traits::collect::FromIterator<T>>::from_iter"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_trivial_clone"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "Extend of references refuses items with a Clone impl of their own"
+anchor = "                    if !holds(tcx, typing_env, trivial, elem) {"
+replacement = "                    if false && !holds(tcx, typing_env, trivial, elem) {"
+negative_source = """
+#[derive(Copy)]
+pub struct S(pub u8);
+impl Clone for S {
+    fn clone(&self) -> S {
+        S(self.0 ^ 1)
+    }
+}
+pub fn selected(v: &mut Vec<S>, s: &[S]) {
+    v.extend(s)
+}
+"""
+expected_baseline_diagnostic = "core::iter::traits::collect::Extend<&'a T>>::extend"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_extend_slice_padding"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "Extend from a slice iterator is refused if its items have padding, whose bytes the library copies"
+anchor = """    matches!(path.as_deref(), Some("core::slice::iter::Iter" | "alloc::vec::into_iter::IntoIter"))"""
+replacement = """    matches!(path.as_deref(), Some("alloc::vec::into_iter::IntoIter"))"""
+negative_source = """
+#[derive(Clone, Copy)]
+pub struct S(pub u32, pub u8);
+pub fn selected(v: &mut Vec<S>, s: &[S]) {
+    v.extend(s.iter())
+}
+"""
+expected_baseline_diagnostic = "the library copies the bytes of a"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_extend_vec_padding"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "Extend from a vec::IntoIter is refused if its items have padding, whose bytes the library copies"
+anchor = """    matches!(path.as_deref(), Some("core::slice::iter::Iter" | "alloc::vec::into_iter::IntoIter"))"""
+replacement = """    matches!(path.as_deref(), Some("core::slice::iter::Iter"))"""
+negative_source = """
+pub struct S(pub u32, pub u8);
+pub fn selected(v: &mut Vec<S>, s: Vec<S>) {
+    v.extend(s)
+}
+"""
+expected_baseline_diagnostic = "the library copies the bytes of a"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_padding_fields"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "has_no_padding looks inside the fields of a struct"
+anchor = "                && fields.clone().all(|f| has_no_padding(tcx, typing_env, f.ty))"
+replacement = ""
+negative_source = """
+#[derive(Clone, Copy)]
+pub struct S(pub u32, pub Option<u32>);
+pub fn selected(v: &mut Vec<S>, s: &[S]) {
+    v.extend(s.iter())
+}
+"""
+expected_baseline_diagnostic = "the library copies the bytes of a"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_extend_abort"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "Extend with an iterator that may panic is refused if a panic aborts, because the library sets the length of the Vec last"
+anchor = "                        && may_panic(tcx, iter_ty, holds(tcx, typing_env, trivial, elem))"
+replacement = "                        && false && may_panic(tcx, iter_ty, holds(tcx, typing_env, trivial, elem))"
+negative_source = """
+#[derive(Clone)]
+pub struct S(pub Vec<u8>);
+pub fn selected(v: &mut Vec<S>, s: &[S]) {
+    v.extend(s.iter().cloned())
+}
+"""
+expected_baseline_diagnostic = "so it still has the old one if"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_drain_range"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "Vec::drain with a range other than RangeFull, RangeFrom, and RangeTo is refused"
+anchor = """
+                    _ => return Err(format!("it drains a {range_ty:?}")),"""
+replacement = "                    _ => (b.usize(0), bound),"
+negative_source = """
+pub fn selected(v: &mut Vec<u8>) {
+    v.drain(..=1);
+}
+"""
+expected_baseline_diagnostic = "invalid CoreCall Iterator { op: VecDrain } arguments"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_collect_global_allocator"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "unit"
+description = "Collect fills only a Vec that uses the global allocator, as the contracts do"
+anchor = "                && is_global_allocator(tcx, args.type_at(1)) =>"
+replacement = "                && (true || is_global_allocator(tcx, args.type_at(1))) =>"
+unit_test_name = "extract::expand::tests::a_vec_with_another_allocator_is_not_filled"

@@ -23,8 +23,8 @@ use super::{
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
     memory::{
-        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, load_indirect,
-        ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
+        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, iterator_valid, layout_of_ty,
+        load_indirect, ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
         refs_valid_in_mem, slice_get_unchecked_check, spans_pairwise_disjoint,
     },
     target::TargetLayout,
@@ -34,22 +34,22 @@ use crate::{
     },
 };
 
-type OpResult = Result<CoreCallValue, FaultDetail>;
+pub(super) type OpResult = Result<CoreCallValue, FaultDetail>;
 
-fn signature_mismatch() -> FaultDetail {
+pub(super) fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("core slice call signature is outside the Profile v2 model")
 }
 
-fn returned(val: Val) -> OpResult {
+pub(super) fn returned(val: Val) -> OpResult {
     Ok(CoreCallValue::Returned(val))
 }
 
-fn some(val: Val) -> Val {
+pub(super) fn some(val: Val) -> Val {
     Val::OptionVal(Some(Box::new(val)))
 }
 
 /// `(mutability, element type)` of `&[T]` or `&mut [T]`.
-fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
+pub(super) fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
     let Ty::Ref { mutability, pointee } = ty else { return None };
     let Ty::Slice { elem } = pointee.as_ref() else { return None };
     Some((*mutability, elem))
@@ -84,7 +84,7 @@ fn shared_slice_arg<'a>(args: &'a [(Ty, Val)]) -> Option<SliceArg<'a>> {
     slice_arg(arg).filter(|s| s.mutability == Mutability::Shared)
 }
 
-fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
+pub(super) fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
     layout_of_ty(elem, true)
         .map(|lay| lay.size)
         .ok_or_else(|| FaultDetail::unsupported("slice element has no Profile v2 layout"))
@@ -688,16 +688,17 @@ fn exec_sort_by_key(
     mem.write_bytes(place, lay.align_log2, &sorted)
 }
 
-/// The iterator behind an `Iterator::next` receiver `&mut ty`
-/// (`execIteratorNext`): its place and value.
-fn load_receiver(
+/// The iterator behind a receiver `&ty` or `&mut ty` (`execIteratorNext`): its
+/// place and value.
+pub(super) fn load_receiver(
     mem: &MemoryState,
     moved: &MoveTracker<'_>,
     endian: TargetEndian,
+    mutability: Mutability,
     ty: &Ty,
     ptr: &Val,
 ) -> Result<(MemPlace, Val), FaultDetail> {
-    ref_valid_in_mem(mem, endian, Mutability::Mut, ty, ptr)?;
+    ref_valid_in_mem(mem, endian, mutability, ty, ptr)?;
     let (Some(lay), Val::Ptr(PtrVal { alloc_id: Some(alloc_id), offset_bytes, .. })) =
         (layout_of_ty(ty, true), ptr)
     else {
@@ -707,7 +708,7 @@ fn load_receiver(
     let val = load_indirect(mem, endian, ty, place, true)?.ok_or_else(|| {
         FaultDetail::undefined_classified(
             moved.as_view().uninit_deref(place, lay.size),
-            "Iterator::next on an uninitialized iterator",
+            "a call on an uninitialized iterator",
         )
     })?;
     Ok((place, val))
@@ -726,7 +727,7 @@ fn exec_range_next(
     let index = range_iter_index(ty)
         .filter(|i| matches!(dst_ty, Ty::Option { elem } if **elem == Ty::Int(*i)))
         .ok_or_else(signature_mismatch)?;
-    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
+    let (place, val) = load_receiver(mem, moved, endian, Mutability::Mut, ty, ptr)?;
     // `Rev` holds the range in its only field.
     let (range_ty, range_off, range, reverse) = match (ty.as_ref(), &val) {
         (Ty::Struct(sty), Val::Tuple(vs)) if sty.fields.len() == 1 && vs.len() == 1 => {
@@ -809,7 +810,7 @@ fn slice_iterator_item(sty: &StructTy) -> Option<Ty> {
 /// Split `width` elements off the front of a cursor (`sliceIteratorTake`):
 /// the pointer to them, and the remaining cursor. `None` means that the
 /// cursor holds fewer.
-fn take_front(
+pub(super) fn take_front(
     mem: &MemoryState,
     cursor_ty: &Ty,
     cursor: &Val,
@@ -826,6 +827,24 @@ fn take_front(
     Ok(Some((*ptr, Val::SlicePtr { ptr: tail, len: len - width })))
 }
 
+/// The checks of the slice iterator `val` of type `ty` behind `receiver`
+/// (`sliceCursorValid`).
+pub(super) fn check_cursor(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    receiver: &(Ty, Val),
+    ty: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
+    refs_valid_in_mem(mem, endian, ty, val)?;
+    let (receiver_ty, ptr) = receiver.clone();
+    let spans = ref_access_spans_list(&[receiver_ty, ty.clone()], &[ptr, val.clone()]);
+    if !spans_pairwise_disjoint(&spans) {
+        return Err(FaultDetail::undefined("a slice iterator whose references overlap"));
+    }
+    Ok(())
+}
+
 fn exec_slice_next(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
@@ -833,7 +852,7 @@ fn exec_slice_next(
     args: &[(Ty, Val)],
     dst_ty: &Ty,
 ) -> OpResult {
-    let [(recv_ty @ Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
+    let [(Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
         return Err(signature_mismatch());
     };
     let Ty::Struct(sty) = ty.as_ref() else { return Err(signature_mismatch()) };
@@ -843,15 +862,8 @@ fn exec_slice_next(
     if !dst_ok {
         return Err(signature_mismatch());
     }
-    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
-    refs_valid_in_mem(mem, endian, ty, &val)?;
-    let spans =
-        ref_access_spans_list(&[recv_ty.clone(), ty.as_ref().clone()], &[ptr.clone(), val.clone()]);
-    if !spans_pairwise_disjoint(&spans) {
-        return Err(FaultDetail::undefined(
-            "Iterator::next on a slice iterator whose references overlap",
-        ));
-    }
+    let (place, val) = load_receiver(mem, moved, endian, Mutability::Mut, ty, ptr)?;
+    check_cursor(mem, endian, &args[0], ty, &val)?;
     let Val::Tuple(vals) = &val else { return Err(signature_mismatch()) };
     let mut next = vals.clone();
     let incremented = |count: &Val| {
@@ -1019,7 +1031,7 @@ fn check_payload_valid(
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
-    refs_valid_in_mem(mem, endian, ty, val)?;
+    iterator_valid(mem, endian, ty, val)?;
     if !spans_pairwise_disjoint(&ref_access_spans(ty, val)) {
         return Err(FaultDetail::undefined("slice iterator references overlap"));
     }

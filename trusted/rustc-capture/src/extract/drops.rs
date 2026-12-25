@@ -395,6 +395,7 @@ pub(super) fn model_needs_drop_ignoring_manually_drop<'tcx>(
             let model = ty(tcx, t)?;
             match model {
                 ir::Ty::Vec { .. } | ir::Ty::Box { .. } => Ok(true),
+                model if model.vec_iterator_item().is_some() => Ok(true),
                 ir::Ty::Option { .. } => {
                     let Some(payload) = args.first().and_then(|arg| arg.as_type()) else {
                         return Err(format!("unsupported Option type in drop check: {t:?}"));
@@ -408,6 +409,8 @@ pub(super) fn model_needs_drop_ignoring_manually_drop<'tcx>(
                 | ir::Ty::RangeTo { .. }
                 | ir::Ty::RangeFrom { .. }
                 | ir::Ty::Range { .. } => Ok(false),
+                // A slice iterator borrows its elements.
+                model if model.slice_cursor_fields().is_some() => Ok(false),
                 _ => {
                     if adt.has_dtor(tcx) {
                         return Ok(true);
@@ -845,6 +848,75 @@ fn elaborate_sysroot_borrow_ref_drop<'tcx>(
     Ok((entry_stmts, entry_term))
 }
 
+/// Whether the drop glue of `t`, which [`check_drop_glue_tree`] admits, does
+/// nothing although `rustc` has some. That is so if every part of the value
+/// that has glue is an `array::IntoIter`. Its `Drop` impl asks
+/// "`if crate::mem::needs_drop::<T>()`" before it does anything, and an item of
+/// an iterator that the model has does not need a drop
+/// ([`super::calls::iterator_state_ty`]). Its only field is a `ManuallyDrop`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/iter.rs#L333-L341
+pub(super) fn has_idle_glue<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> bool {
+    let is_idle =
+        |t: ty::Ty<'tcx>| !t.needs_drop(tcx, typing_env) || has_idle_glue(tcx, typing_env, t);
+    match *t.kind() {
+        ty::Adt(adt, _)
+            if core_def_path(tcx, adt.did()).as_deref() == Some("core::array::iter::IntoIter") =>
+        {
+            true
+        }
+        ty::Adt(adt, args) => {
+            !adt.has_dtor(tcx)
+                && adt.all_fields().all(|field| {
+                    tcx.try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                        .is_ok_and(is_idle)
+                })
+        }
+        ty::Tuple(fields) => fields.iter().all(is_idle),
+        ty::Array(elem, _) => is_idle(elem),
+        _ => false,
+    }
+}
+
+/// Lower a `Drop` of a `vec::Drain` of items `item` at `place` to the contract
+/// of its `Drop::drop`. That is all of its glue: "iter" borrows the items and
+/// "vec" is a pointer. The contract drops the items that are left, so their
+/// glue must be one that the model runs.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/drain.rs#L21-L33
+#[allow(clippy::too_many_arguments)]
+fn elaborate_drain_drop<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    place: ir::Place,
+    model: ir::Ty,
+    item: ty::Ty<'tcx>,
+    target: u32,
+    unwind: ir::UnwindAction,
+    temps: &mut ClosureTemps<'tcx>,
+) -> Result<(Vec<ir::Statement>, RawTerminator)> {
+    check_drop_glue_tree(tcx, typing_env, item, &mut Vec::new())?;
+    let receiver = temps.push_uninit(ir::Ty::Ref {
+        mutability: ir::Mutability::Mut,
+        pointee: Box::new(model),
+    })?;
+    let unit = temps.push_uninit(ir::Ty::Unit)?;
+    let borrow = ir::Statement::Assign {
+        local: receiver,
+        value: ir::Rvalue::Ref { mutability: ir::Mutability::Mut, place },
+    };
+    let call = ir::Terminator::CoreCall {
+        op: ir::CoreCallOp::Iterator { op: ir::IteratorOp::DrainDrop },
+        args: vec![ir::Operand::Move { local: receiver }],
+        dst: ir::Place { local: unit, projection: Vec::new() },
+        target: Some(target),
+        unwind,
+    };
+    Ok((vec![borrow], RawTerminator::Resolved(call)))
+}
+
 const MAX_DROP_ELAB_DEPTH: usize = 64;
 
 /// Return a `cleanup: true` basic block that finishes unwinding according to
@@ -886,7 +958,8 @@ fn emit_unwind_exit_block<'tcx>(
 ///    `ManuallyDrop<drop-bearing>` (`check_drop_glue_tree` succeeds): emit
 ///    `ir::Terminator::Drop { place, target, unwind }`.
 /// 3. Structs (with optional crate-local `Drop::drop`, or sysroot
-///    `core::cell::{BorrowRef, BorrowRefMut}`), tuples, arrays (`[E; N]` loop),
+///    `core::cell::{BorrowRef, BorrowRefMut}` or `alloc::vec::Drain`), tuples,
+///    arrays (`[E; N]` loop),
 ///    and enums (`Option`, `Result`, `ControlFlow`, crate-local fieldless /
 ///    payload enums, with optional crate-local `Drop::drop` followed by
 ///    `Discriminant` + `SwitchInt` over active variants): run own `Drop::drop`
@@ -946,11 +1019,16 @@ pub(super) fn elaborate_drop<'tcx>(
     // Fast path: pure modeled drop glue (`Vec`/`Box`/composites with no user
     // `Drop` and no `ManuallyDrop<drop-bearing>`).
     if check_drop_glue_tree(tcx, typing_env, t, &mut Vec::new()).is_ok() {
-        if !model.needs_drop_v2() {
+        let idle = has_idle_glue(tcx, typing_env, t);
+        if model.needs_drop_v2() == idle {
             return Err(format!(
                 "Drop of {t:?}: rustc `needs_drop` is true, but the model's drop-glue predicate \
                  disagrees"
             ));
+        }
+        if idle {
+            let next = ir::Terminator::Goto { block: target };
+            return Ok((Vec::new(), RawTerminator::Resolved(next)));
         }
         return Ok((
             Vec::new(),
@@ -1255,6 +1333,12 @@ pub(super) fn elaborate_drop<'tcx>(
                         temps,
                     );
                 }
+            }
+            if model.drain_item().is_some() {
+                let item = args.types().next().ok_or("a `Drain` without an item type")?;
+                return elaborate_drain_drop(
+                    tcx, typing_env, place, model, item, target, unwind, temps,
+                );
             }
             let variant = adt.non_enum_variant();
             let mut live_fields: Vec<(usize, ty::Ty<'tcx>, ir::Ty)> = Vec::new();
@@ -1709,14 +1793,16 @@ pub(super) fn mentions_user_dtor<'tcx>(
 /// destructor of all of its fields", so this walks every type the glue
 /// reaches:
 ///
-/// - `Vec<T>` and `Box<P>` (with the `Global` allocator) are the only `Drop`
-///   impls the model runs (`Trusted.MirSemantics.dropVecV2` and `dropBoxV2`);
-///   their elements or pointee are walked in turn.
+/// - `Vec<T>`, `Box<P>`, and `vec::IntoIter<T>` (with the `Global` allocator)
+///   are the only `Drop` impls the model runs
+///   (`Trusted.MirSemantics.dropVecV2`, `dropBoxV2`, and `dropGlueItemsV2`);
+///   their elements, pointee, or items are walked in turn.
 /// - A boxed backend error inside an enum keeps the live `Drop`.
 ///   Both interpreters select the active payload, and fail closed when
 ///   they reach the opaque box. Never elaborate that box's private fields.
-/// - Any other ADT with a `Drop` impl (`has_dtor`) reached here, and
-///   `ManuallyDrop` around a payload with drop glue, are refused. (A struct
+/// - Any other ADT with a `Drop` impl (`has_dtor`) reached here, among them
+///   `vec::Drain` ([`elaborate_drain_drop`]), and `ManuallyDrop` around a
+///   payload with drop glue, are refused. (A struct
 ///   that is itself dropped and whose whole glue is its crate-local
 ///   `Drop::drop` is lowered to that call before this walk:
 ///   [`direct_user_drop_callee`].)
@@ -1816,6 +1902,14 @@ pub(super) fn check_drop_glue_tree<'tcx>(
                         return Err(format!("unsupported owned handle type in drop glue: {t:?}"));
                     };
                     check_drop_glue_tree(tcx, typing_env, inner, visiting)
+                }
+                // Its items have no drop glue ([`has_idle_glue`]).
+                model if model.array_iterator_items().is_some() => Ok(()),
+                model if model.vec_iterator_item().is_some() => {
+                    check_drop_glue_tree(tcx, typing_env, args.type_at(0), visiting)
+                }
+                model if model.drain_item().is_some() => {
+                    Err(format!("Drop of a value that contains {t:?} is unsupported"))
                 }
                 ir::Ty::Option { .. } => {
                     let Some(payload) = args.first().and_then(|arg| arg.as_type()) else {

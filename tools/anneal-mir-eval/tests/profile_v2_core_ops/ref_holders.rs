@@ -228,6 +228,74 @@ fn the_check_of_a_reference_tells_its_own_fault_from_a_stored_one() {
     });
 }
 
+/// The arguments of `fn f(iter: &mut Iter<'_, usize>, other: &usize)`, or of
+/// `f` with `IterMut` or `&mut usize`, may not share an element that one of
+/// them can write. `f` returns `iter.next()`, which counts the slice of the
+/// iterator once.
+#[test]
+fn an_iterator_is_unique_with_its_slices() {
+    on_each_target(|on| {
+        let step = |outer, inner, other, index| {
+            let iter = iterator(word_struct(121, 2, &[(0, reference(inner, slice(USIZE)))]));
+            let item = option(reference(inner, USIZE));
+            let tys = [item, reference(outer, iter), reference(other, USIZE)];
+            let next = core_call(json!({ "kind": "slice_next" }), &[mv(1)], 0, 1);
+            // The iterator has the first two of three elements left.
+            let mem = [
+                memory(1, MUT, &[on.word(5), on.word(6), on.word(7)]),
+                memory(2, MUT, &[on.pointer((1, 0)), on.word(2)]),
+            ];
+            let blocks = [block(&[], next), block(&[], ret())];
+            on.call(body(2, &tys, &blocks), &[ptr(2, 0), word_ptr(1, index)], &mem).0
+        };
+        let first = || Returned(some(ptr(1, 0)));
+        assert_eq!(step(MUT, MUT, MUT, 2), first());
+        assert_eq!(step(MUT, SHARED, SHARED, 1), first());
+        for (inner, other) in [(MUT, MUT), (MUT, SHARED), (SHARED, MUT)] {
+            assert_eq!(step(MUT, inner, other, 1), EXPIRED);
+        }
+        // Nothing is written through `&IterMut`, which has no `next`.
+        assert_eq!(step(SHARED, MUT, SHARED, 1), Unsupported);
+        assert_eq!(step(SHARED, MUT, MUT, 1), EXPIRED);
+    });
+}
+
+/// The slice that the iterator of an argument has left is valid, even if the
+/// function takes no step: `fn f(iter: &mut Iter<'_, usize>) {}`, or `f` with
+/// `(&mut Iter<'_, usize>,)`, a cell, or an array of a struct with the field,
+/// for which only this model follows the reference.
+#[test]
+fn the_slices_of_an_iterator_argument_are_valid() {
+    on_each_target(|on| {
+        let iter = iterator(word_struct(121, 2, &[(0, reference(SHARED, slice(USIZE)))]));
+        let next = core_call(json!({ "kind": "slice_next" }), &[mv(3)], 2, 2);
+        let call = |ty: &Ty, arg: Val, len| {
+            let step = option(reference(SHARED, USIZE));
+            let tys = [Ty::Unit, ty.clone(), step, reference(MUT, iter.clone())];
+            // Block 1, which no run enters, makes `iter` a slice iterator.
+            let blocks = [block(&[], ret()), block(&[], next.clone()), block(&[], ret())];
+            let mem = [
+                memory(1, MUT, &[on.word(5), on.word(6)]),
+                memory(2, MUT, &[on.pointer((1, 0)), on.word(len)]),
+            ];
+            on.call(body(1, &tys, &blocks), &[arg], &mem).0
+        };
+        let direct = reference(MUT, iter.clone());
+        let held = tuple(std::slice::from_ref(&direct));
+        let cell = Ty::UnsafeCell { inner: Box::new(direct.clone()) };
+        let elem = word_struct(122, 1, &[(0, direct.clone())]);
+        for (ty, arg, fault) in [
+            (&direct, ptr(2, 0), EXPIRED),
+            (&held, Val::Tuple(vec![ptr(2, 0)]), EXPIRED),
+            (&cell, ptr(2, 0), EXPIRED),
+            (&array(elem, 1), Val::Array(vec![Val::Tuple(vec![ptr(2, 0)])]), Unsupported),
+        ] {
+            assert_eq!(call(ty, arg.clone(), 2), Returned(Val::Unit), "{ty:?}");
+            assert_eq!(call(ty, arg, 3), fault, "{ty:?}");
+        }
+    });
+}
+
 /// `fn put<'a>(slot: &mut Option<&'a usize>, val: &'a usize)`, which stores
 /// `src`.
 fn put(on: Target, src: &[Value]) -> (Got, Vec<Allocation>) {

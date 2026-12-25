@@ -2170,6 +2170,20 @@ theorem refute_tb_ref_holder_branch :
       | _ => false) = true :=
   ⟨rfl, rfl⟩
 
+/-- Guard `ref_holders_tb_query`: in Tree Borrows, `Option::is_some` refuses a
+reference to a payload enum with a reference, which its contract would follow.
+It answers for a payload without one. -/
+theorem refute_tb_ref_holder_query :
+    let u64 : MirTy := .int .i64 false
+    let run (payload : MirTy) : CoreCallOutcome :=
+      runHolderTb (.optionIsSome payload) (.ref .shared (pageSome payload 8))
+        (.ptr ⟨some 2, 0, .isize⟩) .bool
+    run (.ref .shared u64) = .fault .unsupported ∧
+    (match run u64 with
+      | .ok (.bool answer) _ => answer
+      | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `ref_holders_tb_size`: Tree Borrows has the size of a `bool`, but not
 of an `Option<&bool>` that is not a payload enum. -/
 theorem refute_tb_size_only_sequential :

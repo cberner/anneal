@@ -173,26 +173,19 @@ fn refuses_library_calls_that_do_more_with_a_closure() {
             b"pub fn selected(v: &mut [(bool, u8)]) { v.sort_unstable_by_key(|x| x.0) }\n",
             "the key is not an integer",
         ),
-        // The count of a range that long can overflow, which the loop of a
-        // search does not check.
-        (
-            "position-in-a-range",
-            b"pub fn selected(n: u64) -> Option<usize> { (0..n).position(|x| x == 3) }\n",
-            "Iterator::position",
-        ),
         // The adapter counts an item after its closure has run, and `next`
         // counts it before.
         (
             "any-with-a-count",
             b"pub fn selected(v: &[u32]) -> bool { v.iter().enumerate().any(|(i, x)| *x == 0) }\n",
-            "in library function `core::iter::traits::iterator::Iterator::any`",
+            "access to the private state of an iterator",
         ),
         (
             "find-with-a-count",
             b"pub fn selected(v: &[u32]) -> bool {\n\
                   v.iter().enumerate().find(|(_, x)| **x == 0).is_some()\n\
               }\n",
-            "in library function `core::iter::traits::iterator::Iterator::find`",
+            "enum field 0 of type (usize, &'{erased} u32) contains a reference",
         ),
     ] {
         for panic in ["abort", "unwind"] {

@@ -153,10 +153,16 @@ mutual
       rfl
 end
 
-/-- A place that an admitted 1-level reference may point to is not one that
-holds references, so the two ways to check a reference do not overlap. -/
-theorem isRefHolderTyV2_of_inner {pt : MirTy}
-    (h : isNestedRefInnerPointeeV2 pt = true) : isRefHolderTyV2 pt = false := by
+/-- A place that an admitted 1-level reference may point to holds no references
+to follow, so the two ways to check a reference do not overlap. -/
+theorem isRefPlaceTyV2_of_inner {pt : MirTy}
+    (h : isNestedRefInnerPointeeV2 pt = true) : isRefPlaceTyV2 pt = false := by
+  have owned {ts : List MirTy}
+      (h : (isSupportedV2DataTyList ts || isOwnedDataTyListV2 ts) = true) :
+      isOwnedDataTyListV2 ts = true := by
+    cases data : isSupportedV2DataTyList ts with
+    | true => exact isOwnedDataTyListV2_of_data ts data
+    | false => rw [data] at h; exact h
   cases pt with
   | ref _ _ => cases h
   | option inner =>
@@ -164,13 +170,22 @@ theorem isRefHolderTyV2_of_inner {pt : MirTy}
     | ref _ _ => cases h
     | _ => rfl
   | struct_ l fs =>
-    change (isSupportedV2DataTyList fs || isOwnedDataTyListV2 fs) = true at h
-    have owned : isOwnedDataTyListV2 fs = true := by
-      cases data : isSupportedV2DataTyList fs with
-      | true => exact isOwnedDataTyListV2_of_data fs data
-      | false => rw [data] at h; exact h
-    change (tyListHasPtrOrRefLeafV2 fs && isRefDataTyV2 (.struct_ l fs)) = false
-    rw [tyListHasPtrOrRefLeafV2_of_owned fs owned]
+    have leaf := tyListHasPtrOrRefLeafV2_of_owned fs (owned h)
+    have state : isSliceIteratorState (.struct_ l fs) = false := by
+      cases fs with
+      | nil => rfl
+      | cons t _ =>
+        cases t with
+        | ref _ _ => cases leaf
+        | _ => rfl
+    change (tyListHasPtrOrRefLeafV2 fs && !isSliceIteratorState (.struct_ l fs) &&
+      isRefDataTyListV2 fs || isSliceIteratorState (.struct_ l fs)) = false
+    rw [leaf, state]
+    rfl
+  | adtEnum l vs =>
+    change (!isOwnedDataTyListV2 vs && !isBorrowedBound (.adtEnum l vs) &&
+      isRefDataTyListV2 vs || false) = false
+    rw [owned h]
     rfl
   | _ => rfl
 
@@ -274,7 +289,7 @@ followed, and any other pointee is checked where it stands. -/
 theorem refDataValidV2_ref_ptr (m : MemoryState) (vis : List AllocId)
     (reqMut : Mutability) (pt : MirTy) (p : PtrVal) :
     refDataValidV2 m vis (.ref reqMut pt) (.ptr p) =
-      if isRefHolderTyV2 pt then
+      if isRefPlaceTyV2 pt then
         match loadRefHolderV2 m (Mutability.beq reqMut .mut) pt p with
         | .error k => .error k
         | .ok (aid, v) => refDataValidV2 m (aid :: vis) pt v
@@ -282,11 +297,12 @@ theorem refDataValidV2_ref_ptr (m : MemoryState) (vis : List AllocId)
         ptrValidInMemFromV2 m (Mutability.beq reqMut .mut) vis pt p := by
   cases pt <;> rfl
 
-/-- A valid reference to a place that holds references: the type of the place,
-where it lies, what it holds, and the validity of the references there. -/
+/-- A valid reference to a place that holds references or a slice iterator: the
+type of the place, where it lies, what it holds, and the validity of the
+references there. -/
 theorem refHolderValidV2_inv {m : MemoryState} {reqMut : Mutability}
     {pt : MirTy} {p : PtrVal} (h : refHolderValidV2 m reqMut pt p = .ok ()) :
-    isRefHolderTyV2 pt = true ∧ ∃ aid v,
+    (isRefHolderTyV2 pt || isIteratorTyV2 pt) = true ∧ ∃ aid v,
       loadRefHolderV2 m (Mutability.beq reqMut .mut) pt p = .ok (aid, v) ∧
       refDataValidV2 m [aid] pt v = .ok () := by
   unfold refHolderValidV2 at h

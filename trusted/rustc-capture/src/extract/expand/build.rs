@@ -13,6 +13,7 @@
 //! reserved first and entered later.
 
 use rustc_abi::{FieldIdx, VariantIdx};
+use rustc_hir::LangItem;
 use rustc_index::IndexVec;
 use rustc_middle::{
     mir::{self, MirPhase, RuntimePhase, UnwindAction},
@@ -37,6 +38,7 @@ pub(super) struct Builder<'tcx> {
     locals: IndexVec<mir::Local, mir::LocalDecl<'tcx>>,
     blocks: IndexVec<mir::BasicBlock, mir::BasicBlockData<'tcx>>,
     current: mir::BasicBlock,
+    unwind: UnwindAction,
 }
 
 impl<'tcx> Builder<'tcx> {
@@ -59,6 +61,7 @@ impl<'tcx> Builder<'tcx> {
             locals: IndexVec::new(),
             blocks: IndexVec::new(),
             current: mir::START_BLOCK,
+            unwind: UnwindAction::Continue,
         };
         let sig = builder.signature(method, args)?;
         builder.local(sig.output());
@@ -94,6 +97,10 @@ impl<'tcx> Builder<'tcx> {
 
     pub(super) fn enter(&mut self, block: mir::BasicBlock) {
         self.current = block;
+    }
+
+    pub(super) fn current(&self) -> mir::BasicBlock {
+        self.current
     }
 
     /// The index that the next local will get.
@@ -292,11 +299,66 @@ impl<'tcx> Builder<'tcx> {
             args: operands.into_iter().map(|a| respan(self.span, a)).collect(),
             destination: to.into(),
             target: Some(next),
-            unwind: UnwindAction::Continue,
+            unwind: self.unwind,
             call_source: mir::CallSource::Misc,
             fn_span: self.span,
         });
         self.enter(next);
+    }
+
+    /// Panic with `message`.
+    pub(super) fn panic(&mut self, message: &str) {
+        let panic = self.tcx.require_lang_item(LangItem::Panic, self.span);
+        let message = super::str_constant(self.tcx, message, self.span);
+        let never = self.local(self.tcx.types.never);
+        self.end(mir::TerminatorKind::Call {
+            func: mir::Operand::function_handle(self.tcx, panic, [], self.span),
+            args: Box::new([respan(self.span, message)]),
+            destination: never.into(),
+            target: None,
+            unwind: self.unwind,
+            call_source: mir::CallSource::Misc,
+            fn_span: self.span,
+        });
+    }
+
+    fn drop_in(&mut self, local: mir::Local, target: mir::BasicBlock, unwind: UnwindAction) {
+        self.end(mir::TerminatorKind::Drop {
+            place: local.into(),
+            target,
+            unwind,
+            replace: false,
+            drop: None,
+            async_fut: None,
+        });
+    }
+
+    /// Drop `local`, and continue in a new block.
+    pub(super) fn drop(&mut self, local: mir::Local) {
+        let next = self.reserve();
+        self.drop_in(local, next, self.unwind);
+        self.enter(next);
+    }
+
+    /// From here on, a call or drop that unwinds drops `locals` in this order.
+    pub(super) fn unwind_dropping(&mut self, locals: &[mir::Local]) {
+        if locals.is_empty() {
+            self.unwind = UnwindAction::Continue;
+            return;
+        }
+        let current = self.current;
+        let mut cleanup = || self.blocks.push(mir::BasicBlockData::new(None, true));
+        let first = cleanup();
+        self.unwind = UnwindAction::Cleanup(first);
+        self.current = first;
+        for &local in locals {
+            let next = self.blocks.push(mir::BasicBlockData::new(None, true));
+            let terminate = UnwindAction::Terminate(mir::UnwindTerminateReason::InCleanup);
+            self.drop_in(local, next, terminate);
+            self.current = next;
+        }
+        self.end(mir::TerminatorKind::UnwindResume);
+        self.current = current;
     }
 
     pub(super) fn finish(self) -> mir::Body<'tcx> {

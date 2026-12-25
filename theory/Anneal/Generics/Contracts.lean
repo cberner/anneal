@@ -129,11 +129,11 @@ theorem length_replicate_allocByte (n : Nat) (x : AllocByte) :
 
 /-- Safety contract for `zerocopy::FromZeros`: `τ` is an admitted Profile v2
 local type (`isSupportedV2LocalTy τ = true`, which excludes `.ref` leaves in
-`.recAdt` and `.ref .mut` leaves in `.adtEnum`), has a Profile v2 layout, and
-all-zero initialized bytes of length `lay.size` decode to a valid, well-formed,
-reference/handle-valid value (`checkValV2` and `refsValidInMem` against every
-`MemoryState`, rejecting invalid `.ref .shared` values in `isRefEnumTyV2`
-`.adtEnum` types as well as top-level references and heap handles). -/
+`.recAdt`), has a Profile v2 layout, and all-zero initialized bytes of length
+`lay.size` decode to a valid, well-formed, reference/handle-valid value
+(`checkValV2` and `refsValidInMem` against every `MemoryState`, rejecting
+invalid references in `.adtEnum` types (`isRefHolderTyV2`) as well as top-level
+references and heap handles). -/
 def ContractFromZeros (τ : MirTy) : Prop :=
   isSupportedV2LocalTy τ = true ∧
   ∃ lay : LayoutData,
@@ -429,7 +429,9 @@ theorem canary_fromBytes_recAdt_ref_false :
     canary_fromZeros_recAdt_ref_false (contractFromZeros_of_contractFromBytes h)
 
 /-- Negative canary: an `.adtEnum` wrapping `&mut u8` fails
-`ContractFromZeros` (and `ContractFromBytes`) via `isSupportedV2LocalTy`. -/
+`ContractFromZeros` (and `ContractFromBytes`): `isSupportedV2LocalTy` admits it
+(via `isRefHolderTyV2`), but all-zero bytes decode to a null reference that
+`refsValidInMem` rejects. -/
 theorem canary_fromZeros_adtEnum_mutRef_false :
     ¬ ContractFromZeros
       (.adtEnum {
@@ -441,9 +443,26 @@ theorem canary_fromZeros_adtEnum_mutRef_false :
         id := 3, size := 8, alignLog2 := 3, fieldOffsets := [0]
       } [.ref .mut (.int .i8 false)]]) := by
   intro h
-  have hSup := h.1
-  change false = true at hSup
-  nomatch hSup
+  cases h.2 with
+  | intro lay hLay =>
+    have hLayEq : lay = ⟨8, 3⟩ := by
+      have h0 := hLay.1
+      change some ⟨8, 3⟩ = some lay at h0
+      injection h0 with hEq
+      exact hEq.symm
+    subst hLayEq
+    cases hLay.2 with
+    | intro v hv =>
+      have hvDec := hv.1
+      change Except.ok (some (.adtVal 0
+          (.tuple [.ptr ⟨none, UInt64.ofNat 0, .isize⟩]))) =
+        Except.ok (some v) at hvDec
+      injection hvDec with hOpt
+      injection hOpt with hvEq
+      subst hvEq
+      have hRef := hv.2.2 MemoryState.empty
+      change false = true at hRef
+      nomatch hRef
 
 /-- Negative canary: `adtEnum` wrapping `&mut u8` fails `ContractFromBytes`. -/
 theorem canary_fromBytes_adtEnum_mutRef_false :
@@ -460,8 +479,28 @@ theorem canary_fromBytes_adtEnum_mutRef_false :
     canary_fromZeros_adtEnum_mutRef_false
       (contractFromZeros_of_contractFromBytes h)
 
+/-- Canary: a local may be an enum with an `&mut` to plain data or to a place
+that holds references, but not with one next to a `Vec`, with one to a slice of
+references, or with a raw pointer. -/
+theorem canary_adtEnum_mutRef_local :
+    let u8 := MirTy.int .i8 false
+    let admits (fields : List MirTy) := isSupportedV2LocalTy (.adtEnum {
+        id := 2, size := 40, alignLog2 := 3, discrWidth := .i8,
+        discrSigned := false, discriminants := [0], tagOffset := 0,
+        tagWidth := .i8, tagSigned := false, tagValidStart := 0,
+        tagValidEnd := 0, encoding := .single
+      } [.struct_ {
+        id := 3, size := 40, alignLog2 := 3, fieldOffsets := [0, 16]
+      } fields])
+    admits [.ref .mut u8] = true ∧
+    admits [.ref .mut (.ref .shared u8)] = true ∧
+    admits [.ref .mut u8, .vec u8] = false ∧
+    admits [.ref .mut (.slice (.ref .shared u8))] = false ∧
+    admits [.rawPtr .mut u8] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Negative canary: a `.single` `.adtEnum` wrapping `&u8` is admitted by
-`isSupportedV2LocalTy` (via `isRefEnumTyV2`) yet fails `ContractFromZeros`
+`isSupportedV2LocalTy` (via `isRefHolderTyV2`) yet fails `ContractFromZeros`
 because all-zero bytes decode to a null shared reference rejected by
 `refsValidInMem`. -/
 theorem canary_fromZeros_adtEnum_sharedRef_false :

@@ -12,8 +12,8 @@
 //! its captured variables (upvars), and calling it runs the one body that
 //! the closure's definition owns. When every call of a closure resolves at
 //! compile time to that body, and the closure value stays within the body
-//! that builds it or monomorphized crate-local generic callees, the closure
-//! needs no new IR:
+//! that builds it or monomorphized crate-local generic callees, or a captured
+//! function of the default profile returns it, the closure needs no new IR:
 //!
 //! - its type lowers to a synthetic struct of its upvar types, with
 //!   `rustc`'s verified layout ([`closure_ty`]), admitting owned-data upvars
@@ -318,7 +318,10 @@ pub(super) fn closure_ty<'tcx>(
                 "a recursive occurrence inside closure upvar {index} of {t:?} is unsupported"
             ));
         }
-        if !field_ty.is_owned_data() && !field_ty.is_ptr_or_ref_struct_field_v2() {
+        if !field_ty.is_owned_data()
+            && !field_ty.is_ptr_or_ref_struct_field_v2()
+            && !(sequential && field_ty.is_ref_data_v2())
+        {
             return Err(format!(
                 "closure upvar {index} of type {upvar:?} is outside Profile v2 struct fields: \
                  {t:?}"
@@ -1098,14 +1101,54 @@ pub(super) fn plain_closure_def(t: ty::Ty<'_>) -> Option<DefId> {
     }
 }
 
-/// Whether a returning `TerminatorKind::Call` that passes or instantiates a
-/// closure type targets a monomorphized crate-local generic function or trait
-/// impl method whose body capture itself extracts and audits.
-fn is_admitted_generic_closure_call<'tcx>(
+/// Whether a value of type `t`, which mentions a closure, may cross a call of a
+/// captured function. Outside the default profile, `t` must be a closure of the
+/// crate or a reference to one. The default profile follows the references in a
+/// larger type, such as the iterator adapter `Map<I, F>`, at every call, so
+/// there only the body of every closure in `t` must be known: that of a closure
+/// of the crate, or one of a library body that [`super::expand`] adds.
+fn may_cross_call<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    if current_aliasing_mode() != ir::AliasingMode::NoAliasingV2 {
+        return concrete_closure_arg(tcx, t);
+    }
+    t.walk().filter_map(|arg| arg.as_type()).all(|inner| match *inner.kind() {
+        ty::Closure(def, _) => is_library_closure(tcx, def) || closure_target(tcx, inner).is_ok(),
+        _ => true,
+    })
+}
+
+/// Whether a function may return a value of type `t`, which mentions a closure.
+/// The bodies of its closures are captured with the function
+/// ([`held_closures`]), so whoever calls one runs a body that is verified for
+/// all arguments.
+fn may_return_closure<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 && may_cross_call(tcx, t)
+}
+
+/// The bodies of the closures of the crate that a value of type `t` holds.
+pub(super) fn held_closures<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> Result<Vec<LocalCallTarget<'tcx>>> {
+    t.walk()
+        .filter_map(|arg| match *arg.as_type()?.kind() {
+            ty::Closure(def, _) if def.is_local() => Some(closure_target(tcx, arg.as_type()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a returning `TerminatorKind::Call` that passes, instantiates, or
+/// returns a closure type targets a monomorphized crate-local generic function,
+/// a trait impl method, or a crate-local function that returns the closure
+/// ([`may_return_closure`]). The body of each is one that capture itself
+/// extracts and audits.
+fn is_admitted_closure_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     local_decls: &mir::LocalDecls<'tcx>,
     func: &mir::Operand<'tcx>,
     args: &[rustc_span::Spanned<mir::Operand<'tcx>>],
+    destination: &mir::Place<'tcx>,
 ) -> bool {
     let mir::Operand::Constant(const_op) = func else {
         return false;
@@ -1119,9 +1162,14 @@ fn is_admitted_generic_closure_call<'tcx>(
     if crate::mir_shared::core_or_alloc_def_path(tcx, callee_did).is_some() {
         return false;
     }
+    let result = destination.ty(local_decls, tcx).ty;
+    let returns_closure = mentions_closure(result);
+    if returns_closure && !may_return_closure(tcx, result) {
+        return false;
+    }
     for arg in args {
         let arg_ty = arg.node.ty(local_decls, tcx);
-        if mentions_closure(arg_ty) && !concrete_closure_arg(tcx, arg_ty) {
+        if mentions_closure(arg_ty) && !may_cross_call(tcx, arg_ty) {
             return false;
         }
     }
@@ -1129,7 +1177,7 @@ fn is_admitted_generic_closure_call<'tcx>(
         let Some(arg_ty) = ga.as_type() else {
             continue;
         };
-        if mentions_closure(arg_ty) && !concrete_closure_arg(tcx, arg_ty) {
+        if mentions_closure(arg_ty) && !may_cross_call(tcx, arg_ty) {
             return false;
         }
     }
@@ -1138,7 +1186,8 @@ fn is_admitted_generic_closure_call<'tcx>(
     else {
         return false;
     };
-    matches!(inst.def, ty::InstanceKind::Item(resolved) if !is_uninstantiated_callable(tcx, resolved))
+    matches!(inst.def, ty::InstanceKind::Item(resolved)
+        if returns_closure || !is_uninstantiated_callable(tcx, resolved))
 }
 
 /// Refuse every use of a closure value in `body` other than the forms that
@@ -1160,14 +1209,18 @@ fn is_admitted_generic_closure_call<'tcx>(
 /// - In the default profile, a local may also hold a closure inside another
 ///   type, such as the iterator adapters of the library bodies that
 ///   [`super::expand`] adds. That type names the closure, which so keeps its
-///   one body. There, `Discriminant` and the aggregate of a tuple, array,
-///   struct, or enum may read such a value, too.
+///   one body. The return local may, too ([`may_return_closure`]), and so may
+///   an argument local of a monomorphized instance ([`may_cross_call`]). There,
+///   `Discriminant`, a cast to a type that differs in lifetimes alone
+///   (`CastKind::Subtype`), and the aggregate of a tuple, array, struct, or
+///   enum may read such a value.
 /// - A call whose callee arguments or operands mention a closure must be
 ///   either a returning `Fn*` trait call on a closure type (which
 ///   [`closure_call`] lowers or refuses) or a returning call to a
 ///   monomorphized crate-local generic function / trait impl method
-///   ([`is_admitted_generic_closure_call`]); its destination may never
-///   mention a closure. The only sysroot exceptions are checked calls
+///   ([`is_admitted_closure_call`]); its destination may only mention a closure
+///   in the default profile, if the callee returns it. The only sysroot
+///   exceptions are checked calls
 ///   that themselves lower the callback to a static call, including
 ///   `Ref{Mut}::map_split`, `Option::map`, `Windows::all` and a private
 ///   Take -> Map -> sum over byte Cows, and a keyed sort, whose contract
@@ -1193,13 +1246,18 @@ pub(super) fn check_closure_escapes<'tcx>(
         {
             continue;
         }
+        let index = local.as_usize();
+        if index == 0 && may_return_closure(tcx, decl.ty)
+            || sequential && index != 0 && instance.is_some() && may_cross_call(tcx, decl.ty)
+        {
+            continue;
+        }
         let Some(closure_def) = plain_closure_def(decl.ty) else {
             return Err(format!(
                 "local {local:?} of type {:?} holds a closure inside another type",
                 decl.ty
             ));
         };
-        let index = local.as_usize();
         if index == 0 {
             return Err(format!("returning a closure ({:?}) is unsupported", decl.ty));
         }
@@ -1224,7 +1282,12 @@ pub(super) fn check_closure_escapes<'tcx>(
                 mir::StatementKind::Assign(assign) => {
                     let escapes = match &assign.1 {
                         mir::Rvalue::Use(..) | mir::Rvalue::Ref(..) => false,
-                        mir::Rvalue::Discriminant(_) if sequential => false,
+                        mir::Rvalue::Discriminant(_)
+                        | mir::Rvalue::Cast(mir::CastKind::Subtype, ..)
+                            if sequential =>
+                        {
+                            false
+                        }
                         mir::Rvalue::Aggregate(kind, ops) => match &**kind {
                             // `closure_ty` refuses closure-typed upvars
                             // outside the default profile.
@@ -1315,8 +1378,7 @@ pub(super) fn check_closure_escapes<'tcx>(
                     continue;
                 }
                 if target.is_some()
-                    && !dest_mentions
-                    && is_admitted_generic_closure_call(tcx, local_decls, func, args)
+                    && is_admitted_closure_call(tcx, local_decls, func, args, destination)
                 {
                     continue;
                 }

@@ -80,6 +80,10 @@ a model of it.
      memory.
    - `moved_variant_rejected`: a move of one of several fields of a variant, or
      out of a variant in memory.
+   - `mutable_borrow_of_tag_rejected`: a mutable borrow of a wide reference
+     whose data pointer is the tag of an enum.
+   - `inequality_of_iterators_rejected`: a `!=` whose `==` takes a slice
+     iterator.
 
 ## What this module does not prove
 
@@ -2286,6 +2290,62 @@ theorem wrong_variant_rejected :
     sequentialFault 9 ⟨[]⟩ twice [a] = some .undefined ∧
     sequentialFault 9 ⟨[]⟩ moved [a] = some .undefined :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The sequential machine borrows a wide reference in an enum mutably where the
+reference's data pointer is the tag, because a reference is never null. The
+concurrent machine has no value of `enum Slot<'a> { Empty, Full(&'a [u8]) }`. It
+has the borrowed range enums (`isBorrowedRangeEnum`), but no such borrow. -/
+theorem mutable_borrow_of_tag_rejected :
+    let bytes : MirTy := .ref .shared (.slice byteTy)
+    let layout (untagged : Nat) (discriminants : List Nat) : AdtEnumLayout :=
+      { id := 7020, size := 16, alignLog2 := 3, discrWidth := .isize
+        discrSigned := true, discriminants, tagOffset := 0
+        tagWidth := .isize, tagSigned := false, tagValidStart := 0
+        tagValidEnd := 18446744073709551615
+        encoding := .niche untagged 0 0 0 }
+    let empty : MirTy := .struct_ ⟨7021, 16, 3, []⟩ []
+    let full : MirTy := .struct_ ⟨7022, 16, 3, [0]⟩ [bytes]
+    let slot : MirTy := .adtEnum (layout 1 [0, 1]) [empty, full]
+    let range : MirTy := .adtEnum (layout 3 [0, 1, 2, 3]) [empty, empty, full, full]
+    let borrow (ty : MirTy) (variant : Nat) (reqMut : Mutability) :=
+      stepBody [ty] [.ref reqMut bytes]
+        [.assign ⟨2, []⟩
+          (.ref reqMut ⟨1, [.downcast variant, .field 0 bytes]⟩)] (.goto 1)
+    let view : List Val := [.adtVal 1 (.tuple [.slicePtr ⟨some 1, 0, .isize⟩ 1])]
+    sequentialSteps (syncCm 0) (borrow slot 1 .mut) view = true ∧
+    concurrentAdmits (borrow slot 1 .shared) = false ∧
+    concurrentAdmits (borrow range 3 .shared) = true ∧
+    concurrentAdmits (borrow range 3 .mut) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A `!=` of slice iterators. The concurrent machine takes the call of `==`
+with the step of the sequential machine, which lets a function take an iterator.
+It admits the same program with an ordinary struct in place of the iterator. -/
+theorem inequality_of_iterators_rejected :
+    let state (id : Nat) : MirTy :=
+      .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice byteTy)]
+    let eq (id : Nat) : Body :=
+      { argumentCount := 2, locals := [.bool, state id, state id]
+        basicBlocks := [
+          { statements := [.assign ⟨0, []⟩ (.use (.constant ⟨.bool, .scalar 1⟩))]
+            terminator := .return_ }]
+        identity := "canary::eq" }
+    let ne (id : Nat) : Body := stepBody [state id, state id] [.bool] []
+      (.callNe 1 [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨3, []⟩ (some 1) .continue_)
+    let admits (id : Nat) : Bool :=
+      concEntryBodyAdmittedV2 (mkProg [ne id, eq id]) (ne id)
+    let slice : Val := .tuple [.slicePtr ⟨some 1, 0, .isize⟩ 1]
+    (let s := initOr emptyConcState (syncCm 0) [⟨0, ne 4294967296, [slice, slice]⟩]
+     match s.threads with
+     | [th] =>
+       match evalStepV2 (mkProg [ne 4294967296, eq 4294967296])
+           { frames := th.frames, callerMem := s.callerMem, mem := s.mem } with
+       | .step _ => true
+       | _ => false
+     | _ => false) = true ∧
+    admits 4294967296 = false ∧
+    admits 1 = true :=
+  ⟨rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

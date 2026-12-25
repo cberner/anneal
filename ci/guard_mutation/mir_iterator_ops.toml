@@ -1,0 +1,589 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/Iterators.lean`, and for the
+# fault of an iterator over a slice that is not valid (`iteratorFaultV2`).
+
+[[guards]]
+guard_id = "iterator_size_hint_state"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execIteratorOp takes size_hint only of the private state of an iterator"
+anchor = '''
+        if !isIteratorStateV2 ty then .fault .unsupported
+        else execSizeHint m ty p'''
+replacement = '''
+        execSizeHint m ty p'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_size_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_size_hint_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execSizeHint requires a valid slice"
+anchor = '''
+      if !refsValidInMem m ty v then .fault .undefined'''
+replacement = '''
+      if false then .fault .undefined'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_size_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_size_hint_windows"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execIteratorOp has no size_hint for a Windows"
+anchor = '''
+      | .struct_ _ [_, .nonZero _ _] => .fault .unsupported
+      | _ =>'''
+replacement = '''
+      | _ =>'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_size_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_slice_next_back_state"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execIteratorOp takes next_back only of the private state of a slice iterator"
+anchor = '''
+    if !isSliceIteratorState ty || !MirTy.beq dstTy (.option (.ref mu elem)) then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorNext m ty p'''
+replacement = '''
+    if !MirTy.beq dstTy (.option (.ref mu elem)) then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorNext m ty p'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_next_back"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_slice_next_back_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "next_back yields references of the mutability of the slice"
+anchor = '''
+    if !isSliceIteratorState ty || !MirTy.beq dstTy (.option (.ref mu elem)) then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorNext m ty p'''
+replacement = '''
+    if !isSliceIteratorState ty then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorNext m ty p'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_next_back"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_slice_next_back_last"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "sliceIteratorTakeBack yields the last element"
+anchor = '''
+      match ptrAddInMem m lay.size p remaining with'''
+replacement = '''
+      match ptrAddInMem m lay.size p 0 with'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_next_back"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_slice_nth_state"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execIteratorOp takes nth only of the private state of a slice iterator"
+anchor = '''
+    if !isSliceIteratorState ty || !MirTy.beq dstTy (.option (.ref mu elem)) then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorUpdate m ty p'''
+replacement = '''
+    if !MirTy.beq dstTy (.option (.ref mu elem)) then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorUpdate m ty p'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_nth"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_slice_nth_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "nth yields references of the mutability of the slice"
+anchor = '''
+    if !isSliceIteratorState ty || !MirTy.beq dstTy (.option (.ref mu elem)) then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorUpdate m ty p'''
+replacement = '''
+    if !isSliceIteratorState ty then
+      .fault .unsupported
+    else
+      CoreCallOutcome.ofExcept
+        (execIteratorUpdate m ty p'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_nth"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_slice_nth_clamp"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "sliceIteratorSkip stops at the end of the slice"
+anchor = '''
+    let skipped := if Nat.ble len.toNat n then len.toNat else n'''
+replacement = '''
+    let skipped := n'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_nth"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_slice_nth_store"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execIteratorUpdate stores the iterator when it yields no item"
+anchor = '''
+        | .ok m1 => .ok (item, m1)'''
+replacement = '''
+        | .ok _ => .ok (item, m)'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_nth"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_cursor_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "sliceCursorValid requires a valid slice"
+anchor = '''
+  refsValidInMem m ty v &&
+    spansPairwiseDisjoint'''
+replacement = '''
+  spansPairwiseDisjoint'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_cursor_valid"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_cursor_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "sliceCursorValid requires a slice apart from the iterator"
+anchor = '''
+  refsValidInMem m ty v &&
+    spansPairwiseDisjoint (valueAccessSpansList m [.ref .mut ty, ty] [.ptr p, v])'''
+replacement = '''
+  refsValidInMem m ty v'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_cursor_valid"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_array_into_iter_item_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "into_iter yields the elements of an array at their own type"
+anchor = '''
+      if !MirTy.beq item elem || !Nat.beq len n then .fault .unsupported'''
+replacement = '''
+      if !Nat.beq len n then .fault .unsupported'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_array_into_iter"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_array_into_iter_len"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "into_iter keeps the length of the array"
+anchor = '''
+      if !MirTy.beq item elem || !Nat.beq len n then .fault .unsupported'''
+replacement = '''
+      if !MirTy.beq item elem then .fault .unsupported'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_array_into_iter"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_array_next_end"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "arrayIterNextValue stops at the end of the items"
+anchor = '''
+    if Nat.ble stop.bits.toNat i then .ok (.optionVal none, v)
+    else
+      match getElem? items i with'''
+replacement = '''
+    if false then .ok (.optionVal none, v)
+    else
+      match getElem? items i with'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_array_next"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_array_next_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "arrayIterNextValue faults on an index outside of the array"
+anchor = '''
+      | none => .error .undefined
+      | some item =>'''
+replacement = '''
+      | none => .ok (.optionVal none, v)
+      | some item =>'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_array_next"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_into_iter_zero_sized"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeVecIter refuses zero-sized items"
+anchor = '''
+      if Nat.beq lay.size 0 || !Nat.beq slotLay.size lay.size ||
+          !Nat.beq slotLay.alignLog2 lay.alignLog2 then'''
+replacement = '''
+      if !Nat.beq slotLay.size lay.size ||
+          !Nat.beq slotLay.alignLog2 lay.alignLog2 then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_vec_into_iter"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_into_iter_slot_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeVecIter requires slots of the size of an item"
+anchor = '''
+      if Nat.beq lay.size 0 || !Nat.beq slotLay.size lay.size ||
+          !Nat.beq slotLay.alignLog2 lay.alignLog2 then'''
+replacement = '''
+      if Nat.beq lay.size 0 ||
+          !Nat.beq slotLay.alignLog2 lay.alignLog2 then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_vec_into_iter"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_into_iter_slot_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeVecIter requires slots of the alignment of an item"
+anchor = '''
+      if Nat.beq lay.size 0 || !Nat.beq slotLay.size lay.size ||
+          !Nat.beq slotLay.alignLog2 lay.alignLog2 then'''
+replacement = '''
+      if Nat.beq lay.size 0 || !Nat.beq slotLay.size lay.size then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_vec_into_iter"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_into_iter_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeVecIter requires a valid Vec"
+anchor = '''
+        match vecValidInMem m true ⟨elem, p, cap, len⟩ with'''
+replacement = '''
+        match (Except.ok () : Except FaultKind Unit) with'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_vec_into_iter"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_into_iter_item_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "into_iter yields the elements of the Vec at their own type"
+anchor = '''
+      if !MirTy.beq item elem then .fault .unsupported
+      else makeVecIter m dstTy elem p cap len'''
+replacement = '''
+      makeVecIter m dstTy elem p cap len'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_vec_into_iter"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_item_init"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "takeVecItem faults on an item without a valid value"
+anchor = '''
+    | .ok none => .error .undefined
+    | .ok (some item) =>'''
+replacement = '''
+    | .ok none => .ok .unit
+    | .ok (some item) =>'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_item_valid"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_item_owned"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "takeVecItem requires valid buffers of the item, apart from its own"
+anchor = '''
+      match recOwnedValidFromV2 m true [aid] elem item with'''
+replacement = '''
+      match (Except.ok () : Except FaultKind Unit) with'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_item_valid"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_next_end"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "vecIterNextValue stops at the end of the items"
+anchor = '''
+    if Nat.ble stop.toNat i then .ok (.optionVal none, v)'''
+replacement = '''
+    if false then .ok (.optionVal none, v)'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_vec_next_end"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_item_dst_option"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "optionItemV2 requires an Option of the item type"
+anchor = '''
+  | .option t, _ => if MirTy.beq t elem then .ok item else .error .unsupported'''
+replacement = '''
+  | .option _, _ => .ok item'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_item_dst"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_item_dst_enum_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "optionItemV2 requires an enum with the variants of Option of the item type"
+anchor = '''
+    if !adtOptionShapeV2 elem vs || optionTyIsNativeV2 elem then'''
+replacement = '''
+    if optionTyIsNativeV2 elem then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_item_dst"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_item_dst_enum_native"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "optionItemV2 refuses an enum where capture uses MirTy.option"
+anchor = '''
+    if !adtOptionShapeV2 elem vs || optionTyIsNativeV2 elem then'''
+replacement = '''
+    if !adtOptionShapeV2 elem vs then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_item_dst"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_drain_order"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeDrain panics when the range ends before it starts"
+anchor = '''
+    else if !Nat.ble first.toNat stop.toNat ||
+        !Nat.ble stop.toNat vec.len.toNat then'''
+replacement = '''
+    else if !Nat.ble stop.toNat vec.len.toNat then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_drain_end"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeDrain panics when the range ends after the Vec"
+anchor = '''
+    else if !Nat.ble first.toNat stop.toNat ||
+        !Nat.ble stop.toNat vec.len.toNat then'''
+replacement = '''
+    else if !Nat.ble first.toNat stop.toNat then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_drain_item_ty"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "drain yields the elements of the Vec at their own type"
+anchor = '''
+      if !MirTy.beq item elem then .fault .unsupported
+      else makeDrain m elem self first stop'''
+replacement = '''
+      makeDrain m elem self first stop'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_drain_zero_sized"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeDrain refuses zero-sized items"
+anchor = '''
+    if Nat.beq lay.size 0 then .fault .unsupported
+    else if'''
+replacement = '''
+    if'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_vec_drain_shortens"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "makeDrain leaves the Vec with the elements before the range"
+anchor = '''
+      match writeVecToRef m self { vec with len := first } with'''
+replacement = '''
+      match writeVecToRef m self vec with'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_drain_next_end"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "drainNextValue stops at the end of the range"
+anchor = '''
+    if Nat.ble stop.bits.toNat i then .ok (.optionVal none, v)
+    else
+      match readVecFromRef m true elem self with'''
+replacement = '''
+    if false then .ok (.optionVal none, v)
+    else
+      match readVecFromRef m true elem self with'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain_next_end"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_drain_drop_items"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execDrainDrop drops the items that are left"
+anchor = '''
+        match dropOwnedElemsV2 (fun m' v' => dropGlueV2 m' elem v') m elem lay
+            { vec.ptr with offsetBytes := UInt64.ofNat (element i) } left with'''
+replacement = '''
+        match (fun _ _ => (Except.ok m : Except FaultKind MemoryState)) i left with'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain_drop"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_drain_drop_tail"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execDrainDrop moves the elements after the range back into the Vec"
+anchor = '''
+          if Nat.beq tail.bits.toNat 0 then .ok m1'''
+replacement = '''
+          if true then .ok m1'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain_drop"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_drain_drop_no_buffer_items"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execDrainDrop rejects items that are left of a Vec without a buffer"
+anchor = '''
+        if Nat.ble stop.bits.toNat next.bits.toNat &&
+            Nat.beq tail.bits.toNat 0 then'''
+replacement = '''
+        if Nat.beq tail.bits.toNat 0 then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain_drop_no_buffer"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_drain_drop_no_buffer_tail"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execDrainDrop rejects a tail of a Vec without a buffer"
+anchor = '''
+        if Nat.ble stop.bits.toNat next.bits.toNat &&
+            Nat.beq tail.bits.toNat 0 then'''
+replacement = '''
+        if Nat.ble stop.bits.toNat next.bits.toNat then'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_drain_drop_no_buffer"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false

@@ -131,6 +131,44 @@ theorem refute_enumerate_chunks_guards :
     next 4 1 2 = .ok (.optionVal none, .tuple [s 4 1, w, iteratorUsize 2]) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guards `iterator_make_fault`, `iterator_into_iter_fault`,
+`iterator_fault_scalars`, and `iterator_fault_first`: an iterator over a slice
+for which the model has no check, here because its elements have no layout, is
+unsupported, also next to a valid slice. One over a slice that dangles is
+undefined behavior, like any that is not valid over scalars. -/
+theorem refute_iterator_fault :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1
+          alignLog2 := 0
+          mutability := .shared
+          bytes := [.init 1 none, .init 2 none]
+          live := true
+        }], nextAllocId := 2 }
+    let e : MirTy := .int .i8 false
+    let pair := MirTy.struct_ ⟨6, 2, 0, [0, 1]⟩ [e, e]
+    let bad := MirTy.struct_ ⟨8, 1, 0, [1]⟩ [e]
+    let slice (elem : MirTy) (aid : AllocId) : MirTy × Val :=
+      (.ref .shared (.slice elem), .slicePtr ⟨some aid, 0, .isize⟩ 1)
+    let iter (elem : MirTy) :=
+      MirTy.struct_ ⟨4294967296, 16, 3, [0]⟩ [(slice elem 1).1]
+    let cursor (elem : MirTy) : MirTy × Val :=
+      (iter elem, .tuple [(slice elem 1).2])
+    let zip (elem : MirTy) :=
+      MirTy.struct_ ⟨4294967296, 32, 3, [0, 16]⟩ [(slice pair 1).1, (slice elem 1).1]
+    let gives (op : CoreCallOp) (args : List (MirTy × Val)) (dst : MirTy) :=
+      match execSliceIterator m op args dst with
+      | .fault k => some k
+      | _ => none
+    gives .sliceIter [slice pair 1] (iter pair) = none ∧
+    gives .sliceIter [slice bad 1] (iter bad) = some .unsupported ∧
+    gives .sliceIter [slice pair 9] (iter pair) = some .undefined ∧
+    gives .sliceIntoIter [cursor bad] (iter bad) = some .unsupported ∧
+    gives .sliceZip [cursor pair, slice pair 1] (zip pair) = none ∧
+    gives .sliceZip [cursor pair, slice bad 1] (zip bad) = some .unsupported ∧
+    iteratorFaultV2 m (iter e) (.tuple [.ptr ⟨some 1, 0, .isize⟩]) = .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Sortedness compares overlapping pairs. A short tail yields no
 window, while a zero width panics even on an empty slice. -/
 theorem refute_page_plan_slice_windows :

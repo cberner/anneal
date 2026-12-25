@@ -23,8 +23,10 @@ mod downcast_v2;
 mod drops_v2;
 mod enums_v2;
 mod heap_v2;
+mod iterators_v2;
 mod num_v2;
 mod options_v2;
+mod owning_iterators_v2;
 mod pointers_v2;
 mod simd_v2;
 mod slices_v2;
@@ -42,8 +44,8 @@ pub(crate) use self::admission_v2::body_operands;
 pub use self::admission_v2::single_array_access_v2;
 use self::{
     admission_v2::{
-        assert_condition_types_valid, body_has_fn_ptr_source_v2, body_iterator_uses_valid_v2,
-        body_returns_nested_ref_v2, check_reachable_targets_v2,
+        assert_condition_types_valid, body_has_fn_ptr_source_v2, body_returns_nested_ref_v2,
+        check_reachable_targets_v2,
     },
     casts_v2::{
         box_as_ref_v2, raw_ptr_from_parts_v2, transmute_v2, union_from_field_v2, unsize_to_dyn_v2,
@@ -54,6 +56,7 @@ use self::{
         projs_have_downcast,
     },
     enums_v2::{mem_discriminant_v2, variant_discriminant_v2},
+    iterators_v2::{body_iterator_uses_valid_v2, contains_iterator},
 };
 use crate::{
     ir::{
@@ -63,10 +66,10 @@ use crate::{
     },
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
-        deinit_indirect, encode_val, entry_ownership_ok, eval_const_lit, has_escaping_rodata_ptr,
-        int_layout, layout_of_ty, leaves_caller_safe, load_indirect, offset_is_aligned,
-        ptr_add_in_mem, ref_or_refs_valid, ref_valid_in_mem, refs_valid_in_mem_list,
-        store_indirect, str_slice_utf8_in_mem, valid_caller_memory, values_disjoint,
+        deinit_indirect, encode_val, entry_args_disjoint, entry_ownership_ok, entry_refs_valid,
+        eval_const_lit, has_escaping_rodata_ptr, int_layout, layout_of_ty, leaves_caller_safe,
+        load_indirect, offset_is_aligned, ptr_add_in_mem, ref_or_refs_valid, ref_valid_in_mem,
+        store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
     },
     ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op},
     target::{TargetLayout, with_target_layout},
@@ -592,11 +595,12 @@ pub fn body_has_raw_ptr_local_v2(body: &Body) -> bool {
 }
 
 /// Return `true` when `body` contains both non-fake raw-pointer-typed locals
-/// and reference-typed locals or function addresses, matching
-/// `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one shape in which
-/// both may appear is [`single_array_access_v2`].
+/// and reference-typed locals, function addresses, or the private state of an
+/// iterator, matching `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one
+/// shape in which both may appear is [`single_array_access_v2`].
 pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
-    (body.local_tys.iter().any(Ty::has_ref_v2) || body_has_fn_ptr_source_v2(body))
+    (body.local_tys.iter().any(|ty| ty.has_ref_v2() || contains_iterator(ty))
+        || body_has_fn_ptr_source_v2(body))
         && body_has_raw_ptr_local_v2(body)
         && !single_array_access_v2(body)
 }
@@ -727,7 +731,7 @@ impl MachineState {
             let mut entry_mem =
                 MemoryState::entry_memory_for_args_v2(&caller_mem, param_tys, args)?;
             entry_mem.set_vtables(&program.vtables);
-            if let Err(err) = refs_valid_in_mem_list(&entry_mem, config.endian, param_tys, args) {
+            if let Err(err) = entry_refs_valid(&entry_mem, config.endian, param_tys, args) {
                 let reason =
                     |what| format!("{what} Profile v2 entry reference argument: {}", err.reason);
                 return Err(match err.kind {
@@ -738,7 +742,7 @@ impl MachineState {
                     FaultKind::Unsupported => FaultDetail::unsupported(reason("unchecked")),
                 });
             }
-            if !values_disjoint(&entry_mem, config.endian, param_tys, args) {
+            if !entry_args_disjoint(&entry_mem, config.endian, param_tys, args) {
                 return Err(FaultDetail::undefined_classified(
                     UbClass::EntryInvalidRefArg,
                     "overlapping mutable reference arguments at Profile v2 entry",
@@ -2085,6 +2089,7 @@ fn core_call_operands_admitted_v2(
     match op {
         CoreCallOp::RangeNext
         | CoreCallOp::SliceNext
+        | CoreCallOp::Iterator { .. }
         | CoreCallOp::SliceCopyFromSlice { .. }
         | CoreCallOp::SliceSortByKey { .. }
         | CoreCallOp::MemReplace { .. }
@@ -2320,7 +2325,8 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
     }
     if config.enable_profile_v2() && !body_iterator_uses_valid_v2(body) {
         return Err(FaultDetail::unsupported(
-            "Profile v2 refuses slice iterator state outside whole iterator locals",
+            "Profile v2 refuses a use of the private state of an iterator, and a \
+             `vec::IntoIter` or `vec::Drain` as an argument or result",
         ));
     }
     if !body.local_tys.iter().all(|ty| is_supported_local_ty(ty, config.enable_profile_v2())) {
@@ -6587,6 +6593,9 @@ fn exec_core_call_op(
             | CoreCallOp::SliceNext,
             _,
         ) => slices_v2::exec_slice_op_v2(mem, moved, op, args, dst_ty, endian),
+        (CoreCallOp::Iterator { op }, _) => {
+            iterators_v2::exec_iterator_op_v2(mem, moved, *op, args, dst_ty, endian)
+        }
         (
             CoreCallOp::IntToLeBytes { .. }
             | CoreCallOp::IntToBeBytes { .. }

@@ -1176,8 +1176,8 @@ fn collect_crate<'tcx>(
                         continue;
                     }
                     // Static closures enter the queue only as the callees of
-                    // lowered closure calls; `extract_body` admits their
-                    // bodies.
+                    // lowered closure calls and as parts of the result of a
+                    // captured body; `extract_body` admits their bodies.
                     if !(callable(kind) || kind == DefKind::Closure) || !body_owners.contains(&key) {
                         self.unsupported.push(ir::Unsupported {
                             def_id: key,

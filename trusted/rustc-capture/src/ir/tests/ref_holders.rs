@@ -50,6 +50,33 @@ fn iterator_state() -> Ty {
     })
 }
 
+/// `Bound<&[u8]>`, whose variants hold the slice after an eight-byte tag.
+fn key_bound() -> Ty {
+    let variant = |id, fields: Vec<Ty>| {
+        let offsets = if fields.is_empty() { vec![] } else { vec![8] };
+        Ty::Struct(StructTy::try_new_bound_variant(id, 24, 3, offsets, fields).unwrap())
+    };
+    let key = || vec![shared(slice(u8_ty()))];
+    let variants = vec![variant(76, key()), variant(77, key()), variant(78, vec![])];
+    let discr = IntTy { width: IntWidth::Isize, signed: true };
+    let tag = IntTy { width: IntWidth::I64, signed: false };
+    let direct = AdtTagEncoding::Direct;
+    let bound = AdtEnumTy::try_new(
+        75,
+        false,
+        24,
+        3,
+        discr,
+        vec![0, 1, 2],
+        0,
+        tag,
+        (0, 2),
+        direct,
+        variants,
+    );
+    Ty::AdtEnum(Box::new(bound.unwrap()))
+}
+
 #[test]
 fn ref_holder_predicates_mirror_the_model() {
     let raw = |pointee| Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(pointee) };
@@ -63,6 +90,9 @@ fn ref_holder_predicates_mirror_the_model() {
         cursor(),
         mixed(shared(cursor())),
         mixed(u8_ty()),
+        // An iterator adapter holds an iterator next to a closure.
+        mixed(iterator_state()),
+        raw_struct(74, 24, vec![0], vec![key_bound()]),
     ] {
         assert!(holder.is_ref_holder_v2(), "{holder:?}");
         assert!(shared(holder.clone()).is_supported_v2_local(), "{holder:?}");
@@ -71,7 +101,8 @@ fn ref_holder_predicates_mirror_the_model() {
     }
     // Without a reference there is nothing to follow, and the model follows no
     // reference next to a raw pointer or a heap handle, behind a raw pointer,
-    // in an array or tuple, or in an iterator.
+    // or in an array or tuple. The contracts of an iterator check the slice in
+    // it.
     for other in [
         u8_ty(),
         boxed.clone(),
@@ -85,12 +116,17 @@ fn ref_holder_predicates_mirror_the_model() {
         Ty::Array { elem: Box::new(shared(u8_ty())), len: 2 },
         Ty::Tuple { fields: vec![shared(u8_ty()), u8_ty()] },
         iterator_state(),
-        mixed(iterator_state()),
     ] {
         assert!(!other.is_ref_holder_v2(), "{other:?}");
     }
-    assert!(!shared(iterator_state()).is_supported_v2_local());
-    assert!(!mutable(mutable(iterator_state())).is_supported_v2_local());
+    assert!(shared(iterator_state()).is_supported_v2_local());
+    // Every mode has rules of its own for a reference to a `Bound` of a key.
+    for bound in [key_bound(), shared(key_bound())] {
+        assert!(!bound.is_ref_holder_v2() && !shared(bound.clone()).needs_ref_holder_v2());
+    }
+    assert!(shared(key_bound()).is_supported_v2_local());
+    assert!(!mutable(key_bound()).is_supported_v2_local());
+    assert!(!shared(shared(key_bound())).is_supported_v2_local());
     // A return type is judged by its shape, also if no local may have it.
     for inner in [iterator_state(), mixed(raw(u8_ty())), slice(shared(u8_ty()))] {
         assert!(mutable(inner.clone()).has_ref_to_holder_v2(), "{inner:?}");
@@ -135,6 +171,16 @@ fn each_mode_admits_only_the_references_it_follows() {
         assert_eq!(holder.is_supported_v2_local(), mode == v2);
     }
     assert_eq!(AliasingMode::current(), v2);
+
+    // To the other models the state of a slice iterator is a struct.
+    let state = |elem: Ty| {
+        let Ty::Struct(state) = iterator_state() else { unreachable!() };
+        Ty::Struct(StructTy { fields: vec![shared(slice(elem))], ..state })
+    };
+    let pair = Ty::Struct(StructTy::try_new(73, 2, 0, vec![0, 1], vec![u8_ty(), u8_ty()]).unwrap());
+    assert!(!state(pair.clone()).needs_ref_holder_v2());
+    assert!(mutable(state(pair)).needs_ref_holder_v2());
+    assert!(!mutable(state(u8_ty())).needs_ref_holder_v2());
 
     // The other models follow a `&&T` with a flat `T` inside a body only.
     let flat = shared(shared(u8_ty()));

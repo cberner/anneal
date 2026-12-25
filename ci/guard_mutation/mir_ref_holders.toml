@@ -17,13 +17,11 @@ description = "isRefDataTyV2 refuses a reference to a slice whose elements hold 
 anchor = '''
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
     | .ref _ .str => true
-    | .ref _ .fmtFormatter | .ref _ (.range _) => false
-    | .ref _ pt => isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt'''
+    | .ref _ .fmtFormatter => false'''
 replacement = '''
     | .ref _ (.slice _) => true
     | .ref _ .str => true
-    | .ref _ .fmtFormatter | .ref _ (.range _) => false
-    | .ref _ pt => isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt'''
+    | .ref _ .fmtFormatter => false'''
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_data_types"
 needs_wf_helper = false
@@ -33,21 +31,14 @@ guard_id = "ref_holders_data_formatter"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isRefDataTyV2 refuses a reference to a Formatter"
-anchor = "    | .ref _ .fmtFormatter | .ref _ (.range _) => false"
+anchor = '''
+    | .ref _ .fmtFormatter => false
+    | .ref _ pt =>
+      isNestedRefInnerPointeeV2 pt ||'''
 replacement = '''
     | .ref _ .fmtFormatter => true
-    | .ref _ (.range _) => false'''
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_ref_data_types"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_data_range"
-target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
-target_module = "Trusted/MirSemantics/Enum"
-description = "isRefDataTyV2 refuses a reference to a Range"
-anchor = "    | .ref _ .fmtFormatter | .ref _ (.range _) => false"
-replacement = "    | .ref _ .fmtFormatter => false"
+    | .ref _ pt =>
+      isNestedRefInnerPointeeV2 pt ||'''
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_data_types"
 needs_wf_helper = false
@@ -68,8 +59,19 @@ guard_id = "ref_holders_data_pointee"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isRefDataTyV2 refuses a reference to a raw pointer"
-anchor = "    | .ref _ pt => isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt"
-replacement = "    | .ref _ _ => true"
+anchor = "      isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt && !isBorrowedBound pt"
+replacement = "      (fun _ => true) pt"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_ref_data_types"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_data_key_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isRefDataTyV2 leaves a reference to a Bound of a byte key to its own checks"
+anchor = "      isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt && !isBorrowedBound pt"
+replacement = "      isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_data_types"
 needs_wf_helper = false
@@ -89,9 +91,42 @@ needs_wf_helper = false
 guard_id = "ref_holders_data_iterator_state"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
-description = "isRefDataTyV2 refuses the private state of a slice iterator"
-anchor = "      !isSliceIteratorState (.struct_ l fs) && isRefDataTyListV2 fs"
-replacement = "      isRefDataTyListV2 fs"
+description = "isRefHolderTyV2 leaves the private state of a slice iterator to its own checks"
+anchor = '''
+    tyListHasPtrOrRefLeafV2 fs && !isSliceIteratorState (.struct_ l fs) &&
+      isRefDataTyListV2 fs'''
+replacement = '''
+    tyListHasPtrOrRefLeafV2 fs && isRefDataTyListV2 fs'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_ref_data_types"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_data_owned_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isRefHolderTyV2 leaves a payload enum of owned data to the checks of owned data"
+anchor = '''
+    !isOwnedDataTyV2 (.adtEnum l vs) && !isBorrowedBound (.adtEnum l vs) &&
+      isRefDataTyListV2 vs'''
+replacement = '''
+    !isBorrowedBound (.adtEnum l vs) &&
+      isRefDataTyListV2 vs'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_ref_data_types"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_data_bound_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isRefHolderTyV2 leaves a Bound of a byte key to its own checks"
+anchor = '''
+    !isOwnedDataTyV2 (.adtEnum l vs) && !isBorrowedBound (.adtEnum l vs) &&
+      isRefDataTyListV2 vs'''
+replacement = '''
+    !isOwnedDataTyV2 (.adtEnum l vs) &&
+      isRefDataTyListV2 vs'''
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_data_types"
 needs_wf_helper = false
@@ -114,14 +149,14 @@ theorem_name = "refute_ref_data_types"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "ref_holders_local_mut"
+guard_id = "ref_holders_local_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy admits a mutable reference only to a pointee that the model follows"
 anchor = '''
       isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
-        isRefHolderTyV2 pt'''
-replacement = "      (fun _ => true) pt"
+        isRefHolderTyV2 pt || isIteratorTyV2 pt'''
+replacement = "      true"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_holder_locals"
 needs_wf_helper = false
@@ -133,7 +168,7 @@ target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy admits a shared reference only to a pointee that the model follows"
 anchor = '''
       isKeyEnumReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
-        isRefHolderTyV2 pt'''
+        isRefHolderTyV2 pt || isIteratorTyV2 pt'''
 replacement = "      true"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_holder_locals"
@@ -264,10 +299,19 @@ guard_id = "ref_holders_stores_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "tyStoresRefsV2 finds a mutable reference to a place that holds references"
-anchor = '''
-    | .ref .mut pt => tyHasRefLeafV2 pt
-    | .option t | .array t _ | .unsafeCell t => tyStoresRefsV2 t'''
-replacement = "    | .option t | .array t _ | .unsafeCell t => tyStoresRefsV2 t"
+anchor = "    | .ref .mut pt => tyHasRefLeafV2 pt"
+replacement = "    | .ref .mut pt => isSliceIteratorState pt"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_stores_refs"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_stores_iterator_state"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyStoresRefsV2 finds a mutable reference to the private state of a slice iterator"
+anchor = "    | .ref .mut pt => tyHasRefLeafV2 pt"
+replacement = "    | .ref .mut pt => tyHasRefLeafV2 pt && !isSliceIteratorState pt"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_stores_refs"
 needs_wf_helper = false
@@ -299,8 +343,13 @@ guard_id = "ref_holders_needs_shared"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "tyNeedsRefHolderV2 finds an &&T whose T holds references"
-anchor = "    | .ref .shared (.ref _ pt) => isRefHolderTyV2 pt"
-replacement = "    | .ref .shared (.ref _ _) => false"
+anchor = """
+    | .ref .shared (.ref _ pt) | .ref .shared pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt"""
+replacement = """
+    | .ref .shared (.ref _ _) => false
+    | .ref .shared pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt"""
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_needs_ref_holder"
 needs_wf_helper = false
@@ -311,9 +360,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "tyNeedsRefHolderV2 finds a mutable reference to a reference"
 anchor = '''
-    | .ref _ pt => isRefHolderTyV2 pt
-    | .option t | .array t _ | .unsafeCell t => tyNeedsRefHolderV2 t'''
-replacement = "    | .option t | .array t _ | .unsafeCell t => tyNeedsRefHolderV2 t"
+    | .ref _ pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt && !isIteratorReceiverV2 pt'''
+replacement = '''
+    | .ref _ pt =>
+      isIteratorTyV2 pt && !isIteratorReceiverV2 pt'''
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_needs_ref_holder"
 needs_wf_helper = false
@@ -358,6 +409,17 @@ target_module = "Trusted/MirSemantics/Enum"
 description = "tyNeedsRefHolderV2 looks inside tuple elements"
 anchor = "    | .tuple fs => tyListNeedsRefHolderV2 fs"
 replacement = "    | .tuple _ => false"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_needs_ref_holder"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_needs_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyNeedsRefHolderV2 finds a payload enum with references that isRefEnumTyV2 does not admit"
+anchor = "      isRefHolderTyV2 (.adtEnum l vs) && !isRefEnumTyV2 (.adtEnum l vs)"
+replacement = "      false"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_needs_ref_holder"
 needs_wf_helper = false
@@ -491,7 +553,7 @@ guard_id = "ref_holders_tb_read_type"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "derefReadsRefHolderTb finds a reference to a holder at *p"
-anchor = "  | [.deref], .ref _ _ => tyNeedsRefHolderV2 ty"
+anchor = "  | [.deref], .ref _ _ => refOnlySequentialV2 ty"
 replacement = "  | [.deref], .ref _ _ => false"
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_tb_ref_holder_places"
@@ -623,7 +685,7 @@ guard_id = "ref_holders_tb_contract"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallTb has no size or alignment of a holder behind a reference"
-anchor = "      if tyNeedsRefHolderV2 (.ref .shared ty) then (.fault .unsupported, .none, st1)"
+anchor = "      if refOnlySequentialV2 (.ref .shared ty) then (.fault .unsupported, .none, st1)"
 replacement = "      if false then (.fault .unsupported, .none, st1)"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_tb_ref_holder_calls"
@@ -661,7 +723,7 @@ guard_id = "ref_holders_value_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "valueOnlySequentialV2 finds a reference to a holder"
-anchor = "    | .ref m pt => tyNeedsRefHolderV2 (.ref m pt)"
+anchor = "    | .ref m pt => refOnlySequentialV2 (.ref m pt)"
 replacement = "    | .ref _ _ => false"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_value_only_sequential"
@@ -710,6 +772,29 @@ replacement = "    | t :: _ => valueOnlySequentialV2 t"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_value_only_sequential"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_value_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "valueOnlySequentialV2 finds a payload enum whose references only the sequential model follows"
+anchor = "    | .adtEnum l vs => tyNeedsRefHolderV2 (.adtEnum l vs)"
+replacement = "    | .adtEnum _ _ => false"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_value_only_sequential"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_tb_query"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "execCoreCallTb does not query an Option in a payload enum that only the sequential model has behind a reference"
+anchor = "            if refOnlySequentialV2 (.ref .shared optTy) then"
+replacement = "            if false then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_tb_ref_holder_query"
+needs_wf_helper = false
+sanity_module = "StepCoreDispatchSanity"
 
 [[guards]]
 guard_id = "ref_holders_option_of_ref"
@@ -938,7 +1023,7 @@ guard_id = "ref_holders_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refHolderValidV2 refuses a place that holds more than its references cover"
-anchor = "  if !isRefHolderTyV2 pointee then"
+anchor = "  if !(isRefHolderTyV2 pointee || isIteratorTyV2 pointee) then"
 replacement = "  if false then"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_holder_stored"
@@ -1472,4 +1557,190 @@ noncomputable def UnitTheoremV2 (c : CrateV2) : Prop :=
       (fun (_ claim : Prop) => claim)'''
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_exit_claim"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_needs_shared_iterator"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyNeedsRefHolderV2 finds a shared reference to an iterator"
+anchor = """
+    | .ref .shared (.ref _ pt) | .ref .shared pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt"""
+replacement = """
+    | .ref .shared (.ref _ pt) | .ref .shared pt =>
+      isRefHolderTyV2 pt"""
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_needs_sequential_iterator"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_needs_mut_iterator"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyNeedsRefHolderV2 finds a mutable reference to an iterator that the other models lack"
+anchor = '''
+    | .ref _ pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt && !isIteratorReceiverV2 pt'''
+replacement = '''
+    | .ref _ pt =>
+      isRefHolderTyV2 pt'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_needs_sequential_iterator"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_needs_receiver"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "every model has the receiver of Iterator::next for a slice iterator over scalars and a Range<usize>"
+anchor = '''
+    | .ref _ pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt && !isIteratorReceiverV2 pt'''
+replacement = '''
+    | .ref _ pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_needs_sequential_iterator"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_only_shared_iterator"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "every model checks a shared reference to a slice iterator over scalars"
+anchor = '''
+    | .ref .shared pt => tyNeedsRefHolderV2 (.ref .mut pt)
+'''
+replacement = ""
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_ref_only_sequential"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_only_holder"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "only the sequential model follows the references behind a reference"
+anchor = '''
+  tyNeedsRefHolderV2 ty &&
+    match ty with'''
+replacement = '''
+  false &&
+    match ty with'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_ref_only_sequential"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_items"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "a local has only slice iterators whose elements a slice reference may have"
+anchor = "  | ty => isSliceIteratorState ty && isPtrOrRefStructTyV2 ty"
+replacement = "  | ty => isSliceIteratorState ty"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterator_locals"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_data_iterators"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "refDataValidV2 follows a stored reference to the state of a slice iterator"
+anchor = "      if isRefPlaceTyV2 pt then"
+replacement = "      if isRefHolderTyV2 pt then"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_ref_to_iterators"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_step_iterator_state"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "the overlap check of an iterator operation counts the slices of the iterator once"
+anchor = '''
+    tyListHasPtrOrRefLeafV2 fs && !isSliceIteratorState (.struct_ l fs) &&
+      isRefDataTyListV2 fs'''
+replacement = '''
+    tyListHasPtrOrRefLeafV2 fs && isRefDataTyListV2 fs'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterator_steps"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_apart"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ValidEntryArgsV2 checks the slices of an iterator behind a reference"
+anchor = "  argsFitTargetV2 q.args (iteratorSlicesOkV2 entryMem paramTys q.args ("
+replacement = "  argsFitTargetV2 q.args (("
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterator_overlap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "iteratorSlicesOkV2 checks the slices of an iterator behind a reference"
+anchor = "    refsValidInMemList m (openIteratorRefsListV2 tys) vs = true ∧"
+replacement = "    refsValidInMemList m tys vs = true ∧"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterator_arguments"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_spans"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "iteratorSlicesOkV2 compares the slices of an iterator with the other arguments"
+anchor = "        (valueAccessSpansList m (openIteratorRefsListV2 tys) vs) = true ∧ rest"
+replacement = "        (valueAccessSpansList m tys vs) = true ∧ rest"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterator_overlap"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_open"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "openIteratorRefsV2 makes an ordinary struct of an iterator behind a reference"
+anchor = "        (if Nat.blt 4294967295 l.id then { l with id := 0 } else l)"
+replacement = "        l"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterator_arguments"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_open_array"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "openIteratorRefsV2 looks inside an array"
+anchor = "    | .array t n => .array (openIteratorRefsV2 t) n"
+replacement = "    | .array t n => .array t n"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterators_in_containers"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_open_cell"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "openIteratorRefsV2 looks inside an UnsafeCell"
+anchor = "    | .unsafeCell t => .unsafeCell (openIteratorRefsV2 t)"
+replacement = "    | .unsafeCell t => .unsafeCell t"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterators_in_containers"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_iterator_open_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "openIteratorRefsV2 looks inside the struct behind a reference"
+anchor = "        (openIteratorRefsListV2 fs))"
+replacement = "        fs)"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_iterator_arguments"
 needs_wf_helper = false

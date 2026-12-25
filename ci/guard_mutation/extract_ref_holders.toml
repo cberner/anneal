@@ -71,21 +71,30 @@ unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model
 guard_id = "extract_ref_holders_iterator_state"
 target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
 mode = "unit"
-description = "is_ref_data_v2 refuses the private state of a slice iterator"
+description = "is_ref_holder_v2 leaves the private state of a slice iterator to its own checks"
 anchor = """
-                self.slice_iterator_fields().is_none()
-                    && sty.fields().iter().all(Self::is_ref_data_v2)"""
-replacement = "                sty.fields().iter().all(Self::is_ref_data_v2)"
+                    && self.slice_cursor_fields().is_none()
+                    && self.is_ref_data_v2()"""
+replacement = "                    && self.is_ref_data_v2()"
 unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
 
 [[guards]]
-guard_id = "extract_ref_holders_range"
+guard_id = "extract_ref_holders_bound"
 target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
 mode = "unit"
-description = "is_ref_data_v2 refuses a reference to a Range"
-anchor = "                Self::FmtFormatter | Self::Range { .. } => false,"
-replacement = "                Self::FmtFormatter => false,"
-unit_test_name = "ir::tests::profile_v2::profile_v2_option_range_and_core_call_type_guards"
+description = "is_ref_holder_v2 leaves a `Bound` of a byte key to the rules that every mode has"
+anchor = "                !self.is_owned_data() && !self.is_borrowed_bound() && self.is_ref_data_v2()"
+replacement = "                !self.is_owned_data() && self.is_ref_data_v2()"
+unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
+
+[[guards]]
+guard_id = "extract_ref_holders_bound_pointee"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "is_ref_data_v2 refuses a reference to a `Bound` of a byte key"
+anchor = "                        || pointee.is_ref_data_v2() && !pointee.is_borrowed_bound()"
+replacement = "                        || pointee.is_ref_data_v2()"
+unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
 
 [[guards]]
 guard_id = "extract_ref_holders_option_slot"
@@ -147,3 +156,33 @@ description = "only the default mode limits what is copied out of a reference to
 anchor = "    let holders = ir::AliasingMode::current() == ir::AliasingMode::NoAliasingV2;"
 replacement = "    let holders = true;"
 unit_test_name = "extract::tests::only_the_default_mode_limits_copies_out_of_a_reference_to_a_struct"
+
+[[guards]]
+guard_id = "extract_ref_holders_enum_field_by_mode"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "the fields of a payload enum may be any reference data only in the default mode"
+anchor = "            || AliasingMode::current() == AliasingMode::NoAliasingV2 && self.is_ref_data_v2()"
+replacement = "            || self.is_ref_data_v2()"
+unit_test_name = "extract::tests::concurrent_types_have_only_the_fields_that_the_model_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_enum_pointer_by_mode"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "unit"
+description = "adt_enum_ty lets a field with pointers pass only in the default mode, apart from what every mode follows"
+anchor = """
+            let followed = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && field_ty.as_ref().is_ok_and(ir::Ty::is_ref_data_v2);"""
+replacement = """
+            let followed = field_ty.as_ref().is_ok_and(ir::Ty::is_ref_data_v2);"""
+unit_test_name = "extract::tests::lifetime_only_local_enums_admit_supported_fields_and_refuse_unsupported"
+
+[[guards]]
+guard_id = "extract_ref_holders_iterator_by_mode"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "every mode has the `&mut` receiver of a slice iterator over scalars, and only the default mode others"
+anchor = "                    || pointee.is_iterator_v2() && !pointee.is_iterator_in_every_mode_v2()"
+replacement = "                    || pointee.is_iterator_v2()"
+unit_test_name = "ir::tests::ref_holders::each_mode_admits_only_the_references_it_follows"

@@ -291,6 +291,21 @@ theorem boundPayload_eq {ty t : MirTy} (h : boundPayload ty = some t) :
       | _ => injection h
   | _ => injection h
 
+/-- An enum only reads memory if the fields of all its variants do. -/
+theorem enum_read {l : AdtEnumLayout} {vs : List MirTy}
+    (h : ∀ i t p, Trusted.MirSemantics.getElem? vs i = some t →
+      AllRead (refAccessSpans t p)) (v : Val) :
+    AllRead (refAccessSpans (.adtEnum l vs) v) := by
+  cases v with
+  | adtVal i p =>
+    change AllRead (match Trusted.MirSemantics.getElem? vs i with
+      | some t => refAccessSpans t p
+      | none => [])
+    induction ht : Trusted.MirSemantics.getElem? vs i with
+    | none => exact allRead_nil
+    | some t => exact h i t p ht
+  | _ => exact allRead_nil
+
 /-- Behind a reference to a borrowed key, or to a `Bound` of one, memory is only
 read. -/
 theorem keySpans_read {pt : MirTy}
@@ -312,25 +327,63 @@ theorem keySpans_read {pt : MirTy}
         subst h2
         have hOne : [MirTy.ref .shared u] = [] ∨
             ∃ pt, [MirTy.ref .shared u] = [.ref .shared pt] := .inr ⟨u, rfl⟩
-        cases v with
-        | adtVal i p =>
-          exact match i with
-          | 0 => keyFields_read (l := l1) hOne p
-          | 1 => keyFields_read (l := l2) hOne p
-          | 2 => keyFields_read (l := l3) (.inl rfl) p
-          | _ + 3 => allRead_nil
-        | _ => exact allRead_nil
+        refine enum_read (fun i t p ht => ?_) v
+        exact match i, ht with
+        | 0, ht | 1, ht => by
+          injection ht with ht
+          subst ht
+          exact keyFields_read hOne p
+        | 2, ht => by
+          injection ht with ht
+          subst ht
+          exact keyFields_read (.inl rfl) p
+        | _ + 3, ht => by injection ht
+
+/-- The first variant of a `Cow<[u8]>` holds a shared reference. -/
+theorem byteCow_eq {ty : MirTy} (h : isByteCow ty = true) :
+    ∃ l l1 pt vs, ty = .adtEnum l (.struct_ l1 [.ref .shared pt] :: vs) := by
+  cases ty with
+  | adtEnum l vs =>
+    cases vs with
+    | nil => injection h
+    | cons v vs =>
+      cases v with
+      | struct_ l1 fs =>
+        cases fs with
+        | nil => injection h
+        | cons a fs =>
+          cases a with
+          | ref mu pt =>
+            cases mu with
+            | «mut» => injection h
+            | shared =>
+              cases pt with
+              | slice e =>
+                cases e with
+                | int w s =>
+                  cases w with
+                  | i8 =>
+                    cases s with
+                    | true => injection h
+                    | false =>
+                      cases fs with
+                      | nil => exact ⟨l, l1, _, vs, rfl⟩
+                      | cons _ _ => injection h
+                  | _ => injection h
+                | _ => injection h
+              | _ => injection h
+          | _ => injection h
+      | _ => injection h
+  | _ => injection h
 
 /-- A `Cow` that borrows its bytes. -/
 theorem cowSpans_read {pt : MirTy} (h : isByteCow pt = true) (p : Val) :
-    AllRead (refAccessSpans pt (.adtVal 0 p)) := by
-  cases pt with
-  | adtEnum l vs =>
-    exact match vs, h with
-    | [.struct_ l1 [.ref .shared (.slice (.int .i8 false))],
-        .struct_ _ [.vec (.int .i8 false)]], _ =>
-      keyFields_read (l := l1) (.inr ⟨_, rfl⟩) p
-  | _ => injection h
+    AllRead (refAccessSpans pt (.adtVal 0 p)) :=
+  match byteCow_eq h with
+  | ⟨_, l1, t, _, hE⟩ => by
+    subst hE
+    change AllRead (refAccessSpans (.struct_ l1 [.ref .shared t]) p)
+    exact keyFields_read (.inr ⟨t, rfl⟩) p
 
 theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Span}
     (hf : ReadWalk f) {isMut : Bool} {mu : Mutability}

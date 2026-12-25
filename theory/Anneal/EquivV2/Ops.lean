@@ -75,6 +75,16 @@ inductive OpCode where
   | .boxClone => some (.plain 27)
   | .strAsBytes => some (.plain 28)
   | .usizeUncheckedSub => some (.plain 29)
+  | .vec .isEmpty => some (.plain 30)
+  | .vec .clear => some (.plain 31)
+  | .vec .truncate => some (.plain 32)
+  | .vec .pop => some (.plain 33)
+  | .vec .insert => some (.plain 34)
+  | .vec .remove => some (.plain 35)
+  | .vec .swapRemove => some (.plain 36)
+  | .vec .extendVec => some (.plain 37)
+  | .vec (.indexRange .shared) => some (.plain 38)
+  | .vec (.indexRange .mut) => some (.plain 39)
   | .numIsMultipleOf w s => some (.int 0 w s)
   | .numNextMultipleOf w s => some (.int 1 w s)
   | .numDivCeil w s => some (.int 2 w s)
@@ -117,6 +127,7 @@ inductive OpCode where
   | .intFromBeBytes w s => some (.int 39 w s)
   | .intToNeBytes w s => some (.int 40 w s)
   | .intFromNeBytes w s => some (.int 41 w s)
+  | .slice (.binarySearch w s) => some (.int 42 w s)
   | .intFrom w s w' s' => some (.conv 0 w s w' s')
   | .intTryFrom w s w' s' => some (.conv 1 w s w' s')
   | .refIntPartialEq w s b => some (.cmp w s b)
@@ -139,6 +150,19 @@ inductive OpCode where
   | .boxNew t => some (.ty 16 t)
   | .partialEqNe t => some (.ty 17 t)
   | .scalarClone t => some (.ty 18 t)
+  | .slice (.swap t) => some (.ty 19 t)
+  | .slice (.reverse t) => some (.ty 20 t)
+  | .vec (.fromElem t) => some (.ty 21 t)
+  | .vec (.fromSlice t) => some (.ty 22 t)
+  | .vec (.memTake t) => some (.ty 23 t)
+  | .structural (.clone t) => some (.ty 24 t)
+  | .structural (.eq t false) => some (.ty 25 t)
+  | .structural (.eq t true) => some (.ty 26 t)
+  | .structural (.cmp t) => some (.ty 27 t)
+  | .btreeSet (.new t) => some (.ty 28 t)
+  | .btreeSet (.len t) => some (.ty 29 t)
+  | .btreeSet (.contains t) => some (.ty 30 t)
+  | .btreeSet (.insert t) => some (.ty 31 t)
   | .tryBranchResult t u => some (.tys 0 t u)
   | .fromResidualResult t u => some (.tys 1 t u)
   | .resultIsOk t u => some (.tys 2 t u)
@@ -189,6 +213,16 @@ inductive OpCode where
   | 27 => some .boxClone
   | 28 => some .strAsBytes
   | 29 => some .usizeUncheckedSub
+  | 30 => some (.vec .isEmpty)
+  | 31 => some (.vec .clear)
+  | 32 => some (.vec .truncate)
+  | 33 => some (.vec .pop)
+  | 34 => some (.vec .insert)
+  | 35 => some (.vec .remove)
+  | 36 => some (.vec .swapRemove)
+  | 37 => some (.vec .extendVec)
+  | 38 => some (.vec (.indexRange .shared))
+  | 39 => some (.vec (.indexRange .mut))
   | _ => none
 
 /-- The core operation on an integer type that has a number. -/
@@ -236,6 +270,7 @@ inductive OpCode where
   | 39 => some (.intFromBeBytes w s)
   | 40 => some (.intToNeBytes w s)
   | 41 => some (.intFromNeBytes w s)
+  | 42 => some (.slice (.binarySearch w s))
   | _ => none
 
 /-- The core operation on a type that has a number. -/
@@ -260,6 +295,19 @@ inductive OpCode where
   | 16 => some (.boxNew t)
   | 17 => some (.partialEqNe t)
   | 18 => some (.scalarClone t)
+  | 19 => some (.slice (.swap t))
+  | 20 => some (.slice (.reverse t))
+  | 21 => some (.vec (.fromElem t))
+  | 22 => some (.vec (.fromSlice t))
+  | 23 => some (.vec (.memTake t))
+  | 24 => some (.structural (.clone t))
+  | 25 => some (.structural (.eq t false))
+  | 26 => some (.structural (.eq t true))
+  | 27 => some (.structural (.cmp t))
+  | 28 => some (.btreeSet (.new t))
+  | 29 => some (.btreeSet (.len t))
+  | 30 => some (.btreeSet (.contains t))
+  | 31 => some (.btreeSet (.insert t))
   | _ => none
 
 /-- The core operation that has a number. -/
@@ -302,6 +350,16 @@ inductive OpCode where
 theorem opOf_code {op : CoreCallOp} {c : OpCode} (h : opCode op = some c) :
     opOf c = some op := by
   induction op with
+  | slice op => induction op <;> (injection h with h; subst h; rfl)
+  | vec op =>
+    induction op with
+    | indexRange mu => induction mu <;> (injection h with h; subst h; rfl)
+    | _ => injection h with h; subst h; rfl
+  | structural op =>
+    induction op with
+    | eq t b => induction b <;> (injection h with h; subst h; rfl)
+    | _ => injection h with h; subst h; rfl
+  | btreeSet op => induction op <;> (injection h with h; subst h; rfl)
   | _ => first | (injection h with h; subst h; rfl) | injection h
 
 /-- Whether two integer types are equal. -/

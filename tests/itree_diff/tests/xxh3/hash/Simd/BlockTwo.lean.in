@@ -1,0 +1,138 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.Block
+import Simd.TwoVectors
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Up to a block of stripes with two vectors, each of which swaps its
+neighbouring lanes once at the end. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- The pointer to an element at a constant index. -/
+theorem at_index (p : AllocId) (X b : Nat) (hX : X < 18446744073709551616) :
+    Val.ptr (ptr (some p) (X + b)) = .ptr ⟨some p, .ofNat ((UInt64.ofNat X).toNat + b + 0),
+        .isize⟩ := by
+  rw [un hX]; rfl
+
+theorem prods_high (D E A j) {a b : Nat} (ha : a = 64 * j + 32) (hb : b = 8 * j + 32) (i : Nat) :
+    vadd (from' (prods D E A j) 4)
+        (vmul (vxor (wds D a) (wds E b)) (vhi (vxor (wds D a) (wds E b)))) i =
+      from' (prods D E A (j + 1)) 4 i := by
+  subst ha hb
+  unfold vadd vmul vhi vxor from'
+  rw [low_high, wds_at, wds_at, show 64 * j + 32 + 8 * i = 64 * j + 8 * (4 + i) by omega,
+    show 8 * j + 32 + 8 * i = 8 * j + 8 * (4 + i) by omega]; rfl
+
+theorem sums_high (D j) {a : Nat} (ha : a = 64 * j + 32) (i : Nat) :
+    vadd (from' (sums D j) 4) (wds D a) i = from' (sums D (j + 1)) 4 i := by
+  subst ha
+  unfold vadd from'
+  rw [wds_at, show 64 * j + 32 + 8 * i = 64 * j + 8 * (4 + i) by omega]; rfl
+
+/-- Two vectors of four lanes hold the same sums as one of eight. -/
+theorem halves_eq (A P S : Nat → BitVec 64) : ∀ i < 8,
+    put (put A (0 / 8) 4 (vadd P (vsw S))) (32 / 8) 4 (vadd (from' P 4) (vsw (from' S 4))) i =
+      P i + S (i ^^^ 1)
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+  | i + 8, h => absurd h (by omega)
+
+@[mir_rule] theorem pair_len (a b : Val) : [a, b].length = 2 := rfl
+
+theorem pair_congr {a a' b b' : Val} (h1 : a = a') (h2 : b = b') :
+    Val.array [a, b] = Val.array [a', b'] := by subst h1 h2; rfl
+
+theorem zero_vec4 (D : Nat) (b : Nat) : vec 4 (from' (sums D 0) b) = .array (List.replicate 4
+    (.scalar ⟨.i64, true, truncateBits .i64 0#128⟩)) := (vec_def 4 _).trans rfl
+
+set_option hygiene false in
+
+/-- State and prove that a copy of the function for two vectors accumulates k
+stripes. Every call site has its own copy, with the same body. Each copy has
+its own module, since several in one exceed the driver's memory limit. -/
+macro "block_avx2 " f:ident : command => `(
+  @[mir_spec] theorem $f (w : Build) {m c al A p o n k D q off n' E} (hf : Fresh m)
+      (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+      (h' : Buf m p o n D) (h1 : 64 * k ≤ n) (hp : p ≠ c) (h'' : Buf m q off n' E)
+      (h2 : 8 * k + 56 ≤ n') (hq : q ≠ c) :
+      Wr (P w) (fn% $f) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+          slc (some p) o k, slc (some q) off n'] m .unit [c]
+        fun m' => Cell m' c al (wv 8 (strs D E 0 A k)) := by
+    mir_enter
+    mir_to 5 2
+    mir_slot 19 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 0, .isize⟩)
+    mir_to 7 2
+    mir_slot 26 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 32, .isize⟩)
+    mir_to 9 1
+    mir_slot 32 := .array [vec 4 (sums D 0), vec 4 (from' (sums D 0) 4)] using
+      pair_congr ((vec_def 4 (sums D 0)).trans rfl) (zero_vec4 D 4)
+    mir_to 12 6
+    mir_loop g from 0 to k / 4
+      slots 17 := .array [vec 4 (prods D E A (4 * g)), vec 4 (from' (prods D E A (4 * g)) 4)],
+        32 := .array [vec 4 (sums D (4 * g)), vec 4 (from' (sums D (4 * g)) 4)],
+        34 := usz (4 * g)
+      cells 39 := chunkS p (o + 256 * g) (k / 4 * 4 - 4 * g) 4
+    · mir_to 20 6
+      mir_loop j from 0 to 4
+        slots 17 := .array [vec 4 (prods D E A (4 * g + j)),
+            vec 4 (from' (prods D E A (4 * g + j)) 4)],
+          32 := .array [vec 4 (sums D (4 * g + j)), vec 4 (from' (sums D (4 * g + j)) 4)]
+        cells 53 := enumS p (o + 256 * g + 64 * j) (4 - j) j
+      · mir_to 32 2
+        mir_slot 87 := .ptr (ptr (some p) (o + 256 * g + 64 * j + 0)) using
+          at_index p (o + 256 * g + 64 * j) 0 (by have := h'.fits; omega)
+        mir_to 34 2
+        mir_slot 95 := .ptr (ptr (some q) (off + (4 * g + j) * 8 + 0)) using
+          at_index q (off + (4 * g + j) * 8) 0 (by have := h''.fits; omega)
+        mir_to 32 2
+        mir_slot 87 := .ptr (ptr (some p) (o + 256 * g + 64 * j + 32)) using
+          at_index p (o + 256 * g + 64 * j) 32 (by have := h'.fits; omega)
+        mir_to 34 2
+        mir_slot 95 := .ptr (ptr (some q) (off + (4 * g + j) * 8 + 32)) using
+          at_index q (off + (4 * g + j) * 8) 32 (by have := h''.fits; omega)
+        mir_to 20 6
+        mir_next ih
+        · exact pair_congr
+            (vec_congr fun i _ => prods_step D E A (4 * g + j) (by omega) (by omega) i)
+            (vec_congr fun i _ => prods_high D E A (4 * g + j) (by omega) (by omega) i)
+        · exact pair_congr (vec_congr fun i _ => sums_step D (4 * g + j) (by omega) i)
+            (vec_congr fun i _ => sums_high D (4 * g + j) (by omega) i)
+      mir_to 12 6
+      mir_next ih
+    mir_to 52 2
+    mir_slot 134 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 0, .isize⟩)
+    mir_to 54 0
+    mir_to 52 2
+    mir_slot 134 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 32, .isize⟩)
+    mir_to 59 6
+    mir_loop j from 0 to k - k / 4 * 4
+      writes [c]
+      cells 149 := enumS p (o + k / 4 * 4 * 64 + 64 * j) (k - k / 4 * 4 - j) j
+      keep m' => Cell m' c al (wv 8 (strs D E 0 A (k / 4 * 4 + j)))
+    · refine wv_congr fun i hi => ?_
+      rw [halves_eq A _ _ i hi, show k / 4 * 4 + 0 = 4 * (k / 4) by omega]
+      exact deferred D E A _ i
+    · mir_to 59 6
+      mir_next ih
+      exact congrArg (wv 8) (strs_next D E A (k / 4 * 4 + j) (by omega) rfl)
+    mir_auto
+    mir_done
+    refine ⟨rfl, by mir_frame, ?_⟩
+    mir_cell
+    rw [show k / 4 * 4 + (k - k / 4 * 4) = k by omega])
+end
+
+end Xxh

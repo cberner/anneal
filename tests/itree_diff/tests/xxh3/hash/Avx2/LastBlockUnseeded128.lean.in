@@ -1,0 +1,22 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.BlockTwo
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The copy of the function for two vectors that accumulates
+the last block in the unseeded 128-bit hash. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+block_avx2 accumulate_last_block_avx2_hash128_unseeded
+end
+
+end Xxh

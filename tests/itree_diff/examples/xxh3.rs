@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! 9b7ff0845277e26f357b7f040a1b61ae5695fbc3. From the Anneal root, run
+//! e187603c62f35b3e8c0b9c195e2aa3acd9a90d95. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the
@@ -38,9 +38,9 @@
 //! replay the same proofs. So do those of `--scalar`. The whole crate selects
 //! its NEON functions instead of the x86 ones.
 //!
-//! The proofs of `--hash` for x86_64 take about an hour of processor time.
+//! The proofs of `--hash` for x86_64 take up to two hours of processor time.
 //! Those of `--scalar` and of `--hash` for aarch64 take about half an hour.
-//! They run on up to three cores and need up to 4 GB of memory for one module.
+//! They run on up to three cores and need up to 6 GB of memory for one module.
 //! The limits of these modes are therefore higher than those of the others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
@@ -194,16 +194,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "43c612f112082f1ce3c10aa0e54f716ead43ffa478785bc0c4942d8f0b3b5c2f"
         }
         (_, Build::Std, X86_64) => {
-            "569a0f59b38e786d99a95dec91697d62e2e194339e1e2434e8e1b09aa26beeef"
+            "f1b576e95c839a3f27e7ea4bc3dcd42043b88490a8e9ddb9824319bb8588a325"
         }
         (_, Build::Baseline, X86_64) => {
-            "5d266d4b591ae481f96e7412dd7e3cdb0ea662a3ab94162bc2904f4e6917f8ef"
+            "b6d39c5a72450534a49ae5a437e65230328d119c0c31b2a8f7370804538cc78f"
         }
         (_, Build::Avx2, X86_64) => {
-            "ae323b3a132b98dcf966ed2aa2aad876adc555a5fc23e31e7f6e311873062058"
+            "7b4519897f638471a700e610b2665ec0c7814706ff7933bd0bf3ffb7e34625da"
         }
         (_, Build::Avx512f, X86_64) => {
-            "99c0f31760f775426b2f7f3541f8ca9e97591e768bd8657f154b39b1cf752073"
+            "7a543939133284ce75ad4ba43fd4b8974b07e471d05e813c3ee9c1fddfbe151c"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
             "497435d3a018504e2e9f608c3980b72cb1bb5393264a01c6ad6f1bd6a5454ba8"
@@ -291,7 +291,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if selected.is_empty() {
         inv = inv.arg("--scope").arg("crate");
     }
-    run(&inv.arg("--shard-min-bodies").arg("70"), dir);
+    run(&inv.arg("--shard-min-bodies").arg("76"), dir);
 
     let record = fs::read(out.join("capture.json")).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
@@ -442,7 +442,7 @@ fn main() {
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
         ("lib.rs", "cc0f918b26e9a2470edad53c5aa1f033631a54114e2ed6293c9760b4f5d5d461"),
-        ("xxh3.rs", "7e88343a2bc7ce0c9a5e82f7c6bedede9b9e42541c1e37edf35dc08294a4a851"),
+        ("xxh3.rs", "8520f26eaa408cd21735064e4859aac5b3561cdcd91428d9290b9571d7d94b8a"),
     ] {
         fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
     }

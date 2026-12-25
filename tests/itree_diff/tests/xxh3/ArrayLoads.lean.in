@@ -15,7 +15,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.Unaligned
 set_option maxRecDepth 8192
 set_option maxHeartbeats 2000000
 
-/-- Verify the four safe load helpers in the pinned 70-body capture,
+/-- Verify the four safe load helpers in the pinned 76-body capture,
 including their identities, features and complete bodies. -/
 theorem verified (specs : SpecsV2) :
     BodyVerifiedWithCallSafetyV2 Captured.program 10 Captured.body_10 specs ∧

@@ -892,6 +892,73 @@ note = "Stale exclusion that does not exist in Terminators.lean or ir/terminator
             errs,
         )
 
+    def test_check_rejects_ctors_beyond_the_lean_tag_limit(self) -> None:
+        term_path = REPO_ROOT / "trusted/lean/Trusted/MirAst/Terminators.lean"
+        live = gen._parse_lean_core_call_op_ctors(
+            term_path.read_text(encoding="utf-8")
+        )
+        assert live is not None
+        with_fields = {n: s for n, s in live.items() if s != f"| {n}"}
+        plain = {n: s for n, s in live.items() if s == f"| {n}"}
+        self.assertGreater(len(with_fields), 0)
+        self.assertGreater(len(plain), 0)
+        self.assertEqual(gen.lean_ctor_tag_errors(live), [])
+
+        # The check prints how many more constructors with fields fit.
+        room = 244 - len(with_fields)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(gen.main(["--check"]), 0)
+        self.assertIn(f"room for {room} more", buf.getvalue())
+
+        # With all places taken, the last one has index 243.
+        for i in range(room):
+            with_fields[f"filler{i}"] = f"| filler{i} (ty : MirTy)"
+        self.assertEqual(gen.lean_ctor_tag_errors(with_fields | plain), [])
+        with_fields["oneTooMany"] = "| oneTooMany (ty : MirTy)"
+        errs = gen.lean_ctor_tag_errors(with_fields | plain)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("beyond the 244 that Lean compiles", errs[0])
+        self.assertIn("['oneTooMany']", errs[0])
+
+        # Constructors without fields do not count.
+        many = {f"plain{i}": f"| plain{i}" for i in range(300)}
+        self.assertEqual(gen.lean_ctor_tag_errors(live | many), [])
+
+    def test_check_rejects_a_ctor_with_fields_below_the_plain_ones(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            for rel in (
+                "trusted/lean/Trusted/MirAst/Terminators.lean",
+                "trusted/rustc-capture/src/ir/terminators.rs",
+                "trusted/rustc-capture/src/lean.rs",
+                "tools/anneal-corpus-scan/canonical_taxonomy_v1.json",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((REPO_ROOT / rel).read_bytes())
+            term_path = root / "trusted/lean/Trusted/MirAst/Terminators.lean"
+            reg = REPO_ROOT / "ci/stdlib_intrinsics.toml"
+            self.assertEqual(gen.check_against_repo(root, reg)[1], [])
+
+            src = term_path.read_text(encoding="utf-8")
+            lines = src.splitlines(keepends=True)
+            start = lines.index("inductive CoreCallOp where\n")
+            end = lines.index("\n", start)
+            moved = next(
+                i for i in range(start + 1, end) if "(" in lines[i]
+            )
+            line = lines.pop(moved)
+            lines.insert(end - 1, line)
+            term_path.write_text("".join(lines), encoding="utf-8")
+            _, errs = gen.check_against_repo(root, reg)
+        name = line.split()[1]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("with fields below one without fields", errs[0])
+        self.assertIn(f"['{name}']", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -191,14 +191,23 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   add one to MirWp.V2Memory.RefValidCore. MirSymExec.V2.Values gains 15,
 ///   because MirWp.V2Memory.InitPlaces no longer generates the equation
 ///   lemmas of `refsValidInMem` that it uses.
-/// - `810 -> 1181`: bundling the automatic safety proofs (`Anneal.AutoV2` and
-///   its 66 submodules) adds 371 splitters, for matches with a default case.
+/// - `810 -> 820`: opaque errors in `Result` add eight splitters each to
+///   Stdlib.Alloc and Stdlib.Ptr and three to Stdlib.Common, and remove nine
+///   from Stdlib.Slice.
+/// - `820 -> 821`: opaque types in calls to stubs add one splitter to
+///   Stdlib.Common.
+/// - `821 -> 917`: bundling the 18 modules of MirSymExec.V2.Program, the
+///   symbolic execution of whole programs, adds 96 splitters.
+/// - `917 -> 920`: more checked steps add two splitters to its module Core and
+///   one to its module Steps.
+/// - `920 -> 1297`: bundling the automatic safety proofs (`Anneal.AutoV2` and
+///   its 66 submodules) adds 377 splitters, for matches with a default case.
 ///   No module has more than 32 (`Entry`).
-/// - `1181 -> 1512`: bundling the equivalence proofs (`Anneal.EquivV2` and its
-///   78 submodules) adds 331 splitters of the same kind. No module has more
+/// - `1297 -> 1630`: bundling the equivalence proofs (`Anneal.EquivV2` and its
+///   78 submodules) adds 333 splitters of the same kind. No module has more
 ///   than 20 (`Value`). `Beq` compares code by numbered forms, which needs
 ///   none.
-const MAX_SPARSE_CASES_ON: usize = 1512;
+const MAX_SPARSE_CASES_ON: usize = 1630;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

@@ -25,6 +25,7 @@ public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.StructuralContracts
 public import Trusted.MirSemantics.VecContracts
 public import Trusted.MirSemantics.SliceContracts
+public import Trusted.MirSemantics.CollectionContracts
 public import Trusted.MirSemantics.Step.PlacesV2
 public import Trusted.MirSemantics.SliceSort
 public import Trusted.MirSemantics.Iterators
@@ -2165,6 +2166,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .iterator it => execIteratorOp m it args dstTy
   | .slice op => execSliceOpOutcome m op args dstTy
   | .vec op => execVecOpOutcome m op args dstTy
+  | .btreeSet op => execBTreeSetOpOutcome m op args dstTy
   | .structural op => execStructuralOpOutcome m op args dstTy
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with

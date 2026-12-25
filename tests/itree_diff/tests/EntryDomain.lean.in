@@ -135,9 +135,9 @@ noncomputable def returns (t : MirTy) : Bool :=
 /-- The innermost types, each with the least number of shapes around it that
 are admitted. -/
 noncomputable def leaves : List (MirTy × Nat) :=
-  [(.unit, 47), (.bool, 47), (u8, 47), (usize, 47), (.range usize, 3), (.option u8, 52),
-    (.option .bool, 52), (.vec u8, 52), (.box usize, 52), (.ref .shared .str, 21),
-    (iter .shared u8, 0), (iter .mut u8, 0), (enumerate u8, 0)]
+  [(.unit, 57), (.bool, 57), (u8, 57), (usize, 57), (.range usize, 21), (.option u8, 52),
+    (.option .bool, 52), (.vec u8, 52), (.box usize, 52), (.ref .shared .str, 26),
+    (iter .shared u8, 22), (iter .mut u8, 22), (enumerate u8, 22)]
 
 noncomputable def wraps (t : MirTy) : List MirTy :=
   [.ref .shared t, .ref .mut t, .ref .shared (.slice t), .ref .mut (.slice t), .option t, .vec t,

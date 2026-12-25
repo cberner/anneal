@@ -11,8 +11,8 @@
 //! `Trusted.MirSemantics.Enum` that it names.
 
 use super::{
-    has_heap_handle_v2, has_ptr_or_ref_leaf_v2, has_ref_leaf_v2, is_owned_data_ty_v2,
-    is_slice_iterator_state, is_supported_nested_ref_v2,
+    has_heap_handle_v2, has_ptr_or_ref_leaf_v2, has_ref_leaf_v2, is_borrowed_bound,
+    is_owned_data_ty_v2, is_slice_iterator_state, is_supported_nested_ref_v2,
 };
 use crate::ir::{Mutability, Ty};
 
@@ -27,14 +27,15 @@ pub const fn is_option_ref_pointee_v2(pointee: &Ty) -> bool {
 pub fn is_ref_data_ty_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Ref { pointee, .. } => match pointee.as_ref() {
-            Ty::FmtFormatter | Ty::Range { .. } => false,
-            pt => is_supported_nested_ref_v2(pt) || is_ref_data_ty_v2(pt),
+            Ty::FmtFormatter => false,
+            pt => is_supported_nested_ref_v2(pt) || is_ref_data_ty_v2(pt) && !is_borrowed_bound(pt),
         },
         Ty::Option { elem } if matches!(elem.as_ref(), Ty::Ref { .. }) => {
             matches!(elem.as_ref(), Ty::Ref { pointee, .. } if is_option_ref_pointee_v2(pointee))
                 && is_ref_data_ty_v2(elem)
         }
-        Ty::Struct(sty) => !is_slice_iterator_state(ty) && sty.fields.iter().all(is_ref_data_ty_v2),
+        Ty::Struct(sty) => sty.fields.iter().all(is_ref_data_ty_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().all(is_ref_data_ty_v2),
         _ => is_owned_data_ty_v2(ty) && !has_heap_handle_v2(ty),
     }
 }
@@ -45,10 +46,19 @@ pub fn is_ref_holder_ty_v2(ty: &Ty) -> bool {
     let may_hold = match ty {
         Ty::Ref { .. } => true,
         Ty::Option { elem } => matches!(elem.as_ref(), Ty::Ref { .. }),
-        Ty::Struct(sty) => sty.fields.iter().any(has_ptr_or_ref_leaf_v2),
+        Ty::Struct(sty) => {
+            sty.fields.iter().any(has_ptr_or_ref_leaf_v2) && !is_slice_iterator_state(ty)
+        }
+        Ty::AdtEnum(_) => !is_owned_data_ty_v2(ty) && !is_borrowed_bound(ty),
         _ => false,
     };
     may_hold && is_ref_data_ty_v2(ty)
+}
+
+/// Whether a place of type `ty` holds references: [`is_ref_holder_ty_v2`], or
+/// the state of a slice iterator (`Trusted.MirSemantics.isRefPlaceTyV2`).
+pub fn is_ref_place_ty_v2(ty: &Ty) -> bool {
+    is_ref_holder_ty_v2(ty) || is_slice_iterator_state(ty)
 }
 
 /// Whether `ty` holds, by value, a reference to a place that holds references

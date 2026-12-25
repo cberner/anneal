@@ -23,6 +23,7 @@
     "trusted/lean/Trusted/MirSemantics/Contract.lean",
     "trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
     "trusted/lean/Trusted/MirSemantics/Enum.lean",
+    "trusted/lean/Trusted/MirSemantics/Iterators.lean",
     "trusted/lean/Trusted/MirSemantics/Layout.lean",
     "trusted/lean/Trusted/MirSemantics/Memory.lean",
     "trusted/lean/Trusted/MirSemantics/Ops.lean",

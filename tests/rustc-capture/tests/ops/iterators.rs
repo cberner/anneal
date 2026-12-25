@@ -413,8 +413,8 @@ fn refuses_other_reversed_integer_ranges_outside_the_default_profile() {
     }
 }
 
-/// `char` implements `Step` but skips the surrogates, a `RangeFrom` never
-/// ends, and a struct with the fields of a range is not one.
+/// `char` implements `Step` but skips the surrogates, and a `RangeFrom` never
+/// ends. No contract claims them.
 #[test]
 fn refuses_other_range_iterator_protocols() {
     let fixture = Capture::new(
@@ -423,12 +423,6 @@ fn refuses_other_range_iterator_protocols() {
         pub fn b() { for _ in 'a'..='z' {} }
         pub fn c() { for _ in ('a'..'z').rev() {} }
         pub fn d() { for _ in 0u32.. {} }
-        pub struct Pair { pub start: u32, pub end: u32 }
-        impl Iterator for Pair {
-            type Item = u32;
-            fn next(&mut self) -> Option<u32> { None }
-        }
-        pub fn e(p: Pair) { for _ in p {} }
         "#,
     );
     let out = fixture.command().arg("--scope=crate").output().unwrap();
@@ -436,11 +430,10 @@ fn refuses_other_range_iterator_protocols() {
     assert_eq!(result["status"], "unsupported", "{out:?}");
     let errors = result["unsupported"].as_array().unwrap();
     for (name, needle) in [
-        ("a", "IntoIterator"),
+        ("a", "Iterator for core::ops::range::Range<A>>::next"),
         ("b", "RangeInclusive"),
-        ("c", "std::iter::Rev"),
-        ("d", "IntoIterator"),
-        ("e", "IntoIterator"),
+        ("c", "DoubleEndedIterator for core::ops::range::Range<A>>::next_back"),
+        ("d", "Iterator for core::ops::range::RangeFrom<A>>::next"),
     ] {
         assert!(
             errors.iter().any(|item| {
@@ -450,6 +443,26 @@ fn refuses_other_range_iterator_protocols() {
         );
     }
     fixture.assert_no_capture_artifacts();
+}
+
+/// A struct with the fields of a range is not one, so its loop calls the
+/// `next` of the crate.
+#[test]
+fn a_range_lookalike_runs_its_own_next() {
+    let fixture = Capture::new(
+        br#"
+        pub struct Pair { pub start: u32, pub end: u32 }
+        impl Iterator for Pair {
+            type Item = u32;
+            fn next(&mut self) -> Option<u32> { None }
+        }
+        pub fn e(p: Pair) { for _ in p {} }
+        "#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.range").count(), 0, "{lean}");
 }
 
 #[test]
@@ -519,6 +532,8 @@ fn refuses_observable_slice_iterator_layout() {
     let fixture = Capture::new(
         br#"
         pub fn escapes(s: &[u8]) -> std::slice::Iter<'_, u8> { s.iter() }
+        pub struct Holder<'a>(pub std::slice::Iter<'a, u8>);
+        pub fn within(h: Holder<'_>) -> [usize; 2] { unsafe { std::mem::transmute(h) } }
         pub fn transmute(s: &[u8]) -> [usize; 2] { unsafe { std::mem::transmute(s.iter()) } }
         pub fn count(s: &[u8]) -> usize { s.chunks_exact(4).enumerate().count() }
         pub fn bytes(s: &[u8]) -> [usize; 6] {
@@ -532,27 +547,45 @@ fn refuses_observable_slice_iterator_layout() {
         pub fn uneven(s: &[u8]) { for _ in s.chunks(4).enumerate() {} }
         "#,
     );
-    let out = fixture.command().arg("--scope=crate").output().unwrap();
-    let result = status(&out);
-    assert_eq!(result["status"], "unsupported", "{out:?}");
-    let errors = result["unsupported"].as_array().unwrap();
-    for (name, needle) in [
-        ("escapes", "std::slice::Iter"),
-        ("transmute", "unsupported slice iterator use"),
-        // Only `next` and `into_iter` consume an enumerated `ChunksExact`,
-        // and no other chunk iterator or adapter shares its state.
-        ("count", "unsupported slice iterator use"),
-        ("bytes", "unsupported slice iterator use"),
-        ("twice", "std::iter::Enumerate"),
-        ("zipped", "std::iter::Zip"),
-        ("exclusive", "ChunksExactMut"),
-        ("uneven", "std::slice::Chunks"),
+    for (mode, refusals) in [
+        (
+            None,
+            &[
+                ("within", "which holds the private state of an iterator"),
+                ("transmute", "which holds the private state of an iterator"),
+                ("bytes", "which holds the private state of an iterator"),
+                // No other chunk iterator or adapter shares the state of an
+                // enumerated `ChunksExact`.
+                ("twice", "enumerate::Enumerate"),
+                ("zipped", "std::iter::Zip"),
+                ("exclusive", "ChunksExactMut"),
+                ("uneven", "std::slice::Chunks"),
+            ][..],
+        ),
+        // The other modes do not let an iterator over bytes leave a function.
+        // Tree Borrows has some iterators over other elements
+        // (`tree_borrows_windows_only_allows_private_cursors_and_static_predicates`).
+        (
+            Some("--experimental-tree-borrows"),
+            &[("escapes", "std::slice::Iter"), ("count", "ChunksExact")],
+        ),
+        (Some("--concurrent"), &[("escapes", "std::slice::Iter"), ("count", "ChunksExact")]),
     ] {
-        assert!(errors.iter().any(|item| {
-            item["path"] == name && item["reason"].as_str().unwrap().contains(needle)
-        }), "{result}");
+        let out = fixture.command().arg("--scope=crate").args(mode).output().unwrap();
+        let result = status(&out);
+        assert_eq!(result["status"], "unsupported", "{out:?}");
+        let errors = result["unsupported"].as_array().unwrap();
+        for (name, needle) in refusals {
+            assert!(errors.iter().any(|item| {
+                item["path"] == *name && item["reason"].as_str().unwrap().contains(needle)
+            }), "{result}");
+        }
+        // The default profile captures the other two.
+        if mode.is_none() {
+            assert!(errors.iter().all(|e| e["path"] != "escapes" && e["path"] != "count"));
+        }
+        fixture.assert_no_capture_artifacts();
     }
-    fixture.assert_no_capture_artifacts();
 }
 
 #[test]

@@ -376,7 +376,8 @@ theorem OwnedVec.same (hv : OwnedVec B m W mu e aid o.toNat bp cap len)
     refine hExt.same (hNo b ?_)
     refine (walkBuf_follows (S := fun _ => True) (m := B) (m' := B) (mu := mu)
       (mu' := mu) (hr' := elemWalk B mu) id
-      (fun v => validAt_follows (fun _ _ _ h => h) id (Nat.le_refl _) e v)
+      (fun v => validAt_follows (fun _ _ _ h => h) id (Nat.le_refl _) e v
+        (.inl rfl))
       (p := bp) (fun _ _ _ h => h) cap len).grows hw b ?_
     unfold enterVis at hn
     rw [hb] at hn
@@ -473,7 +474,7 @@ theorem OwnedVec.elem (hv : OwnedVec B m W mu e aid o.toNat bp cap len)
         have hF : ∀ u, Follows (fun _ => True)
             (fun vis => elemWalk B mu vis e u)
             (fun vis => elemWalk B mu vis e u) := fun u =>
-          validAt_follows (fun _ _ _ h => h) id (Nat.le_refl _) e u
+          validAt_follows (fun _ _ _ h => h) id (Nat.le_refl _) e u (.inl rfl)
         have hIn : b ∈ r :=
           (walkBuf_follows (S := fun _ => True) (m := B) (m' := B) (mu := mu)
             (mu' := mu) (hr' := elemWalk B mu) id hF (p := bp)
@@ -514,7 +515,8 @@ theorem OwnedVec.elem (hv : OwnedVec B m W mu e aid o.toNat bp cap len)
               exact match (validAt_follows (S := fun _ => True) (m := B)
                   (m' := B) (mu := mu) (mu' := false) (fun _ _ _ h => h)
                   (fun h => by injection h) (n := B.allocations.length + 1)
-                  (n' := B.allocations.length + 2) (Nat.le_succ _) e v).run hc
+                  (n' := B.allocations.length + 2) (Nat.le_succ _) e v
+                  (.inl rfl)).run hc
                   hSub (fun _ _ => .inr True.intro) with
               | ⟨r0, h1, hR⟩ => by
                 refine ⟨r0, ?_, fun x hx => hR1 x (hR.sub x hx)⟩

@@ -543,7 +543,6 @@ theorem absRef_deref_ok (h : FrameOk W B tys st ls m) {vt : List VTableDesc}
         have hDyn := bool_not_true_eq_false (bool_and_right h3)
         have hG' : (Mutability.beq sm .shared && Mutability.beq rm .mut) =
             false := bool_not_true_eq_false hG
-        subst hD
         have hEval : ∀ v : Val,
             Trusted.MirSemantics.getElem? ls k =
               some (.immediate (some v)) →
@@ -551,12 +550,13 @@ theorem absRef_deref_ok (h : FrameOk W B tys st ls m) {vt : List VTableDesc}
             evalRvalueV2 tys ls m dstTy (.ref rm ⟨k, [.deref]⟩) vt =
               .ok (v, ls, m) := by
           intro v hl hR
-          change evalRefRvalueV2 tys ls m dstTy rm ⟨k, [.deref]⟩ vt = _
+          rw [hD]
+          change evalRefRvalueV2 tys ls m (.ref rm pt) rm ⟨k, [.deref]⟩ vt = _
           unfold evalRefRvalueV2
           dsimp only
           rw [hty, hl]
           dsimp only
-          rw [hG', hEqT]
+          rw [hG', mirTy_beq_refl]
           change (match refValidInMemWithVTables vt m rm pt v with
             | .error k => Except.error k
             | .ok () => Except.ok (v, ls, m)) = _

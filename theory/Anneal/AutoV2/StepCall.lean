@@ -296,7 +296,7 @@ theorem step_call {callee : DefId} {ops : List Operand}
   dsimp only
   rw [h.done, h.idx, ht]
   change evalCallV2 p body frame callers m cm callee ops dst (some t) uw = _
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   dsimp only
   rw [hR.unwind]
   dsimp only

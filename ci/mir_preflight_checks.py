@@ -198,6 +198,12 @@ _CORE_CALL_OWN_EXECUTORS: tuple[tuple[str, str, str, str | None], ...] = (
         "execVecOpOutcome",
         "VecOp",
     ),
+    (
+        "slice",
+        "trusted/lean/Trusted/MirSemantics/SliceContracts.lean",
+        "execSliceOpOutcome",
+        "SliceOp",
+    ),
 )
 
 _LEAN_DECL_RE = re.compile(

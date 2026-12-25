@@ -173,13 +173,6 @@ fn refuses_library_calls_that_do_more_with_a_closure() {
             b"pub fn selected(v: &mut [(bool, u8)]) { v.sort_unstable_by_key(|x| x.0) }\n",
             "the key is not an integer",
         ),
-        // The count of a range that long can overflow, which the loop of a
-        // search does not check.
-        (
-            "position-in-a-range",
-            b"pub fn selected(n: u64) -> Option<usize> { (0..n).position(|x| x == 3) }\n",
-            "Iterator::position",
-        ),
     ] {
         let fixture = Capture::new(source);
         let out = fixture.selected_command().args(["--panic", "abort"]).output().unwrap();

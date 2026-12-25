@@ -339,12 +339,12 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "StubBodyStaticAdmittedV2 requires empty basicBlocks"
 anchor = """
     body.isExternal &&
-    bodyIteratorUsesValidV2 body &&
+    bodyIteratorsOpaqueV2 body &&
     body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&"""
 replacement = """
     body.isExternal &&
-    bodyIteratorUsesValidV2 body &&
+    bodyIteratorsOpaqueV2 body &&
     true &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&"""
 fixture_module = "BoundaryRefutations"
@@ -358,12 +358,12 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "StubBodyStaticAdmittedV2 requires signature-only locals"
 anchor = """
     body.isExternal &&
-    bodyIteratorUsesValidV2 body &&
+    bodyIteratorsOpaqueV2 body &&
     body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&"""
 replacement = """
     body.isExternal &&
-    bodyIteratorUsesValidV2 body &&
+    bodyIteratorsOpaqueV2 body &&
     body.basicBlocks.isEmpty &&
     true &&"""
 fixture_module = "BoundaryRefutations"
@@ -740,7 +740,7 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "MirBodyAdmittedV2 rejects cursor field projections"
 anchor = """
     !bodyReturnsNestedRefV2 body &&
-    bodyIteratorUsesValidV2 body &&"""
+    bodyIteratorsOpaqueV2 body &&"""
 replacement = """
     !bodyReturnsNestedRefV2 body &&
     true &&"""
@@ -755,7 +755,7 @@ target_module = "Trusted/MirSemantics/Boundary"
 description = "MirBodyAdmittedV2 rejects cursors in external signatures"
 anchor = """
     body.isExternal &&
-    bodyIteratorUsesValidV2 body &&"""
+    bodyIteratorsOpaqueV2 body &&"""
 replacement = """
     body.isExternal &&
     true &&"""

@@ -2414,3 +2414,66 @@ fn each_mode_projects_into_the_payloads_that_it_models() {
         }
     }
 }
+
+/// Tree Borrows borrows a reference in an enum mutably only if it is thin
+/// (`Trusted.MirSemantics.mutBorrowOnlySequentialV2`).
+#[test]
+fn tree_borrows_borrows_no_wide_reference_in_an_enum() {
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let shared = |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let isize_ty = |signed| IntTy { width: IntWidth::Isize, signed };
+    for (size, item, everywhere) in [
+        (8, shared(u8_ty.clone()), true),
+        (16, shared(Ty::Slice { elem: Box::new(u8_ty.clone()) }), false),
+    ] {
+        let variant = |id, offsets, fields| {
+            Ty::Struct(StructTy::try_new_variant_tb(id, size, 3, offsets, fields).unwrap())
+        };
+        let aty = AdtEnumTy::try_new(
+            90,
+            true,
+            size,
+            3,
+            isize_ty(true),
+            vec![0, 1],
+            0,
+            isize_ty(false),
+            (0, u64::MAX as u128),
+            AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start: 0 },
+            vec![variant(91, vec![], vec![]), variant(92, vec![0], vec![item.clone()])],
+        );
+        let slot = Ty::AdtEnum(Box::new(aty.unwrap()));
+        let borrow = |mode| {
+            let projection = vec![
+                PlaceElem::Deref,
+                PlaceElem::Downcast { variant_idx: 1 },
+                PlaceElem::Field { index: 0, ty: item.clone() },
+            ];
+            let mutable =
+                |pointee| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
+            Body::try_new_with_mode(
+                1,
+                false,
+                vec![Ty::Unit, mutable(slot.clone()), mutable(item.clone())],
+                vec![Block {
+                    statements: vec![Statement::Assign {
+                        local: 2,
+                        value: Rvalue::Ref {
+                            mutability: Mutability::Mut,
+                            place: Place { local: 1, projection },
+                        },
+                    }],
+                    terminator: Terminator::Ret,
+                    cleanup: false,
+                }],
+                "rust-path-v1::borrow".into(),
+                BTreeSet::new(),
+                AbiKind::Rust,
+                mode,
+            )
+        };
+        borrow(AliasingMode::NoAliasingV2).unwrap();
+        let tree_borrows = borrow(AliasingMode::TreeBorrowsV3);
+        assert_eq!(tree_borrows.is_ok(), everywhere, "{tree_borrows:?}");
+    }
+}

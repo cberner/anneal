@@ -943,25 +943,46 @@ fn report_unsupported_checks_each_signature_slot() {
 
 #[test]
 fn report_unsupported_counts_each_iterator_escape() {
-    let fixture = Capture::new(
-        br#"fn consume(_: std::slice::Iter<'_, u8>) {}
-pub fn selected(d: &[u8]) {
+    // Under Tree Borrows, only the closed protocol may use a cursor. In the
+    // default profile it may cross a call, but nothing may read its bytes.
+    let passed = &br#"fn consume(_: std::slice::Iter<'_, usize>) {}
+pub fn selected(d: &[usize]) {
     consume(d.iter());
     consume(d.iter());
 }
-"#,
-    );
-    let scan = fixture.selected_command().arg("--report-unsupported").output().unwrap();
-    assert_eq!(scan.status.code(), Some(1));
-    let result = status(&scan);
-    let sites = result["report"]["by_item"]["selected"].as_array().unwrap();
-    assert_eq!(result["report"]["by_reason"]["unsupported slice iterator use"], 2, "{result}");
-    for line in [3, 4] {
-        assert!(sites.iter().any(|s| {
-            s["reason"] == "unsupported slice iterator use"
-                && s["callee"].as_str().is_some_and(|c| c.contains("consume"))
-                && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
-        }), "{result}");
+"#[..];
+    let read = br#"use std::mem::transmute;
+pub fn selected(d: &[usize]) {
+    let _a: [usize; 2] = unsafe { transmute(d.iter()) };
+    let _b: [usize; 2] = unsafe { transmute(d.iter()) };
+}
+"#;
+    for (source, mode, escape, callee) in [
+        (
+            passed,
+            &["--experimental-tree-borrows"][..],
+            "unsupported slice iterator use",
+            Some("consume"),
+        ),
+        (read, &[], "which holds the private state of an iterator", None),
+    ] {
+        let fixture = Capture::new(source);
+        let mut scan = fixture.selected_command();
+        let scan = scan.arg("--report-unsupported").args(mode).output().unwrap();
+        assert_eq!(scan.status.code(), Some(1));
+        let result = status(&scan);
+        let sites = result["report"]["by_item"]["selected"].as_array().unwrap();
+        let reasons = result["report"]["by_reason"].as_object().unwrap();
+        let counts: Vec<_> =
+            reasons.iter().filter(|(r, _)| r.contains(escape)).map(|(_, n)| n).collect();
+        assert_eq!(counts, [2], "{result}");
+        for line in [3, 4] {
+            assert!(sites.iter().any(|s| {
+                s["reason"].as_str().unwrap().contains(escape)
+                    && callee.is_none_or(|c| s["callee"].as_str().is_some_and(|s| s.contains(c)))
+                    && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
+            }), "{result}");
+        }
+        fixture.assert_no_capture_artifacts();
     }
-    fixture.assert_no_capture_artifacts();
 }

@@ -1396,9 +1396,9 @@ private theorem localRaw_dataView (m : Trusted.MirAst.Mutability) {pt : MirTy}
 
 /-- On the corresponded data types, the trusted check admits a reference
 exactly when it admits a raw pointer to the same pointee: such a pointee holds
-no reference (`isRefHolderTyV2`), and is owned data (`isOwnedDataTyV2`) exactly
-when it is data (`isSupportedV2DataTy`), which the pointee check already
-covers. -/
+no reference (`isRefHolderTyV2`), is no iterator (`isIteratorTyV2`), and is
+owned data (`isOwnedDataTyV2`) exactly when it is data (`isSupportedV2DataTy`),
+which the pointee check already covers. -/
 private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
     (m : Trusted.MirAst.Mutability) {pt : MirTy}
     (hd : CorrespondedDataTyV2View pt) :
@@ -1407,7 +1407,7 @@ private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
       (opaqueErrorStorageOkV2 true pt &&
         (isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt)) := by
     cases hd <;> cases m <;>
-      exact congrArg (_ && ·) (Bool.or_false _)
+      exact congrArg (_ && ·) ((Bool.or_false _).trans (Bool.or_false _))
   rw [h, opaqueStorage_dataView true hd, Bool.true_and, localRaw_dataView m hd]
   cases hd with
   | bool | int _ _ | char | ordering | unit | never => rfl

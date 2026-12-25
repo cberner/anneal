@@ -734,8 +734,9 @@ fn over_aligned_enums_capture_as_adt_enum_with_exact_layout_and_drop_fails_close
 /// data, such as Starnix eBPF's `Result<&Type, VerifierErrorKind>` returned by
 /// `Type::inner`, is a local, argument, and return type: it is built, matched,
 /// and its reference copied out. It is not owned data, so it may not be a
-/// heap element, a pointee, or an `Option` payload, and a mutable reference
-/// or a heap handle beside a reference keeps the enum out.
+/// heap element, and a heap handle beside a reference keeps the enum out. So
+/// does a mutable reference in the concurrent model
+/// (`the_sequential_model_follows_all_references_in_enums`).
 #[test]
 fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
     let src = br#"
@@ -797,11 +798,38 @@ fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
         ),
     ] {
         let fixture = Capture::new(source);
-        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        let mode: &[&str] = if name == "mut-ref-field" { &["--concurrent"] } else { &[] };
+        let out = fixture.command().arg("--scope=crate").args(mode).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains(needle), "{name}: {failure}");
     }
+}
+
+/// The sequential model follows every reference in a payload enum, also a
+/// mutable one or one in a struct. The concurrent model follows only shared
+/// references to types without references.
+#[test]
+fn the_sequential_model_follows_all_references_in_enums() {
+    let in_a_struct = &b"pub struct S<'a> { pub at: &'a [u8] }\n\
+        pub enum E<'a> { A(S<'a>), B(u8) }\n\
+        pub fn selected(e: &E<'_>) -> usize {\n\
+            match e { E::A(s) => s.at.len(), E::B(n) => *n as usize }\n\
+        }\n"[..];
+    for source in [
+        &b"pub enum R<'a> { A(&'a mut u8), B }\n\
+           pub fn selected(r: R<'_>) -> u8 { match r { R::A(x) => { *x = 1; *x } R::B => 0 } }\n"[..],
+        b"pub fn selected(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n",
+        in_a_struct,
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+    }
+    let fixture = Capture::new(in_a_struct);
+    let out = fixture.selected_command().args(["--panic=abort", "--concurrent"]).output().unwrap();
+    assert_refused("in-a-struct", &fixture, &out, "outside the Profile v2 owned data fragment");
 }
 
 /// Borrowing or reading an `Option` payload through a reference (`match
@@ -1105,7 +1133,7 @@ fn profile_v2_captures_mut_borrows_of_niche_untagged_variants() {
 /// enum's fields lie outside its tag, so `Result<u32, u16>` is borrowed
 /// mutably), a write through a downcast, recursion other than through a
 /// direct `Box<Self>` or `Vec<Self>` field, mutual recursion with a struct,
-/// and a mutable reference in a variant.
+/// and, in the concurrent model, a mutable reference in a variant.
 #[test]
 fn profile_v2_refuses_unmodeled_payload_enums() {
     for (name, source, needle) in [
@@ -1136,8 +1164,9 @@ fn profile_v2_refuses_unmodeled_payload_enums() {
         ),
     ] {
         let fixture = Capture::new(source);
+        let mode: &[&str] = if name == "mut-ref-field" { &["--concurrent"] } else { &[] };
         let out =
-            fixture.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
+            fixture.command().args(["--scope=crate", "--panic=abort"]).args(mode).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains(needle), "{name}: {failure}");
@@ -1705,7 +1734,9 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
         ),
     ] {
         let bad = Capture::new(bad_src);
-        let bad_out = bad.command().args([scope, "--panic=abort"]).output().unwrap();
+        // The default profile follows a mutable reference in an enum.
+        let mode: &[&str] = if name == "mut-ref-lifetime-enum" { &["--concurrent"] } else { &[] };
+        let bad_out = bad.command().args([scope, "--panic=abort"]).args(mode).output().unwrap();
         assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
         let fail = status(&bad_out);
         assert_eq!(fail["status"], "unsupported", "{name}: {fail}");

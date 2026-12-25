@@ -247,9 +247,15 @@ fn mutable_borrows_of_iterator_lookalikes_are_supported() {
         assert_eq!(advance(std::slice::from_ref(extra)), first, "{extra:?}");
     }
 
-    // An iterator may be borrowed only as a whole local.
-    for hidden in [tuple(&[iter_mut.clone(), U8]), option(iter_mut.clone())] {
-        assert_eq!(advance(std::slice::from_ref(&hidden)), Unsupported, "{hidden:?}");
+    // An iterator, or a reference to one, may be a part of another value.
+    let held = [
+        &iter,
+        &tuple(&[iter.clone(), U8]),
+        &tuple(&[iter_mut.clone(), U8]),
+        &option(iter_mut.clone()),
+    ];
+    for extra in held {
+        assert_eq!(advance(std::slice::from_ref(extra)), first, "{extra:?}");
     }
 
     // A body without an iterator operation holds no iterator.

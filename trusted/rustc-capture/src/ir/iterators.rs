@@ -1,0 +1,359 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Iterators whose state is private to the contracts of their operations: the
+//! operations on one, and the uses that would show how the model represents it.
+//!
+//! The state is a struct of logical fields ([`Ty::slice_iterator_fields`]),
+//! such as the slice that is left, and not the pointers that the library keeps.
+//! The two agree as long as only the contracts of the iterator look inside.
+
+use serde::Serialize;
+
+use super::{
+    Block, CoreCallOp, IntTy, IntWidth, Mutability, Operand, Place, PlaceElem, Rvalue, Statement,
+    Terminator, Ty,
+};
+
+/// An operation on `core::slice::Iter`, `core::slice::IterMut`,
+/// `core::array::IntoIter`, `alloc::vec::IntoIter`, or `alloc::vec::Drain` that
+/// has no [`CoreCallOp`] of its own (`Trusted.MirAst.IteratorOp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IteratorOp {
+    /// `Iterator::size_hint` of any iterator with private state.
+    SizeHint,
+    /// `DoubleEndedIterator::next_back` of a slice iterator.
+    SliceNextBack,
+    /// `Iterator::nth` of a slice iterator.
+    SliceNth,
+    /// `<[T; N] as IntoIterator>::into_iter`.
+    ArrayIntoIter,
+    /// `Iterator::next` of an `array::IntoIter`.
+    ArrayNext,
+    /// `<Vec<T> as IntoIterator>::into_iter`.
+    VecIntoIter,
+    /// `Iterator::next` of a `vec::IntoIter`.
+    VecNext,
+    /// `Vec::drain` with a `Range<usize>`.
+    VecDrain,
+    /// `Iterator::next` of a `vec::Drain`.
+    DrainNext,
+    /// `Drop::drop` of a `vec::Drain`.
+    DrainDrop,
+}
+
+impl IteratorOp {
+    pub(crate) fn lean_name(self) -> &'static str {
+        match self {
+            Self::SizeHint => "sizeHint",
+            Self::SliceNextBack => "sliceNextBack",
+            Self::SliceNth => "sliceNth",
+            Self::ArrayIntoIter => "arrayIntoIter",
+            Self::ArrayNext => "arrayNext",
+            Self::VecIntoIter => "vecIntoIter",
+            Self::VecNext => "vecNext",
+            Self::VecDrain => "vecDrain",
+            Self::DrainNext => "drainNext",
+            Self::DrainDrop => "drainDrop",
+        }
+    }
+
+    /// Whether a call takes arguments of types `args` and returns a `dst`
+    /// (`Trusted.MirSemantics.execIteratorOp`).
+    pub(super) fn signature(self, args: &[Ty], dst: &Ty) -> bool {
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        match (self, args) {
+            (Self::SizeHint, [Ty::Ref { mutability: Mutability::Shared, pointee }]) => {
+                // A tuple of owned data is a struct with `rustc`'s layout.
+                pointee.slice_iterator_fields().is_some()
+                    && matches!(dst, Ty::Struct(sty) if matches!(sty.fields(),
+                        [lower, Ty::Option { elem: upper }]
+                            if *lower == usize_ty && **upper == usize_ty))
+            }
+            (
+                Self::SliceNextBack | Self::SliceNth,
+                [Ty::Ref { mutability: Mutability::Mut, pointee }, rest @ ..],
+            ) => {
+                let Some([Ty::Ref { mutability, pointee: slice }]) = pointee.slice_cursor_fields()
+                else {
+                    return false;
+                };
+                let Ty::Slice { elem } = &**slice else { return false };
+                let count = if self == Self::SliceNth { &[usize_ty][..] } else { &[] };
+                rest == count
+                    && matches!(dst, Ty::Option { elem: item } if matches!(&**item,
+                        Ty::Ref { mutability: item_mut, pointee }
+                            if item_mut == mutability && pointee == elem))
+            }
+            (Self::ArrayIntoIter, [Ty::Array { elem, len }]) => {
+                dst.array_iterator_items() == Some((&**elem, *len))
+            }
+            (Self::ArrayNext, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+                pointee.array_iterator_items().is_some_and(|(item, _)| dst.is_option_of(item))
+            }
+            (Self::VecIntoIter, [Ty::Vec { elem }]) => dst.vec_iterator_item() == Some(&**elem),
+            (Self::VecNext, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+                pointee.vec_iterator_item().is_some_and(|item| dst.is_option_of(item))
+            }
+            (
+                Self::VecDrain,
+                [Ty::Ref { mutability: Mutability::Mut, pointee }, Ty::Range { elem: index }],
+            ) => {
+                **index == usize_ty
+                    && matches!(&**pointee, Ty::Vec { elem }
+                        if dst.drain_item() == Some(&**elem))
+            }
+            (Self::DrainNext, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+                pointee.drain_item().is_some_and(|item| dst.is_option_of(item))
+            }
+            (Self::DrainDrop, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+                pointee.drain_item().is_some() && *dst == Ty::Unit
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Ty {
+    /// Whether this is `Option<item>`, as a type of its own or as a payload
+    /// enum (`Trusted.MirSemantics.optionItemV2`).
+    fn is_option_of(&self, item: &Self) -> bool {
+        matches!(self, Self::Option { elem } if **elem == *item)
+            || self.adt_option_payload() == Some(item)
+    }
+
+    /// Whether this is the private state of an iterator that moves its items
+    /// out of an array or the buffer of a `Vec`
+    /// (`Trusted.MirSemantics.isOwningIteratorV2`).
+    pub(super) fn is_owning_iterator(&self) -> bool {
+        self.array_iterator_items().is_some()
+            || self.vec_iterator_item().is_some()
+            || self.drain_item().is_some()
+    }
+
+    /// Whether a value of this type holds the private state of an
+    /// `array::IntoIter`, or a pointer in it leads to one.
+    pub(crate) fn holds_array_iterator(&self) -> bool {
+        self.has_struct(&|ty| ty.array_iterator_items().is_some())
+    }
+
+    /// Whether a value of this type holds the private state of an iterator, or
+    /// a pointer in it leads to one
+    /// (`Trusted.MirSemantics.holdsIteratorStateV2`).
+    pub(crate) fn contains_iterator(&self) -> bool {
+        self.has_struct(&|ty| ty.slice_iterator_fields().is_some())
+    }
+
+    /// Whether `test` holds for a struct type in this type, or in one that a
+    /// pointer in it leads to (`Trusted.MirSemantics.tyHasStructV2`).
+    pub(super) fn has_struct(&self, test: &impl Fn(&Self) -> bool) -> bool {
+        let any = |tys: &[Self]| tys.iter().any(|ty| ty.has_struct(test));
+        match self {
+            Self::Struct(sty) => test(self) || any(sty.fields()),
+            Self::Union(uty) => any(uty.fields()),
+            Self::AdtEnum(aty) => any(aty.variants()),
+            Self::Tuple { fields } => any(fields),
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+                pointee.has_struct(test)
+            }
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Vec { elem }
+            | Self::Option { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::UnsafeCell { inner: elem }
+            | Self::Atomic { inner: elem }
+            | Self::RecAdt { defn: elem, .. } => elem.has_struct(test),
+            _ => false,
+        }
+    }
+}
+
+/// The type of `place`, or an error if it is a part of the private state of an
+/// iterator (`Trusted.MirSemantics.opaquePlaceTyV2`).
+fn place_ty(local_tys: &[Ty], place: &Place) -> Result<Ty, String> {
+    let unknown = || format!("no type for the place {place:?}");
+    let mut cur = local_tys.get(place.local as usize).ok_or_else(unknown)?.clone();
+    for elem in &place.projection {
+        if cur.slice_iterator_fields().is_some() {
+            return Err("access to the private state of an iterator".into());
+        }
+        cur = match (elem, cur) {
+            (PlaceElem::Deref, Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. }) => *pointee,
+            (PlaceElem::Deref, Ty::Box { pointee }) => *pointee,
+            (PlaceElem::Field { ty, .. }, _) => ty.clone(),
+            (
+                PlaceElem::ConstantIndex { .. } | PlaceElem::Index { .. },
+                Ty::Array { elem, .. } | Ty::Slice { elem },
+            ) => *elem,
+            (PlaceElem::Subslice { .. }, Ty::Array { elem, .. } | Ty::Slice { elem }) => {
+                Ty::Slice { elem }
+            }
+            (PlaceElem::Downcast { .. }, cur) => cur,
+            _ => return Err(unknown()),
+        };
+    }
+    Ok(cur)
+}
+
+fn operand_ty(local_tys: &[Ty], op: &Operand) -> Result<Ty, String> {
+    match op {
+        Operand::Copy { local } | Operand::Move { local } => {
+            place_ty(local_tys, &Place { local: *local, projection: Vec::new() })
+        }
+        Operand::CopyPlace { place } | Operand::MovePlace { place } => place_ty(local_tys, place),
+        Operand::Constant { ty, .. } if ty.contains_iterator() => {
+            Err("a constant that holds the private state of an iterator".into())
+        }
+        Operand::Constant { ty, .. } => Ok(ty.clone()),
+    }
+}
+
+/// Refuses an rvalue that reads or builds the private state of an iterator
+/// (`Trusted.MirSemantics.rvalueIteratorsOpaqueV2`).
+fn check_rvalue(local_tys: &[Ty], value: &Rvalue) -> Result<(), String> {
+    let place = |place| place_ty(local_tys, place);
+    let operand = |op| operand_ty(local_tys, op);
+    let opaque = |ty: &Ty| {
+        if ty.contains_iterator() {
+            return Err(format!(
+                "the bytes of {ty:?}, which holds the private state of an iterator"
+            ));
+        }
+        Ok(())
+    };
+    match value {
+        Rvalue::Use { operand: op, .. }
+        | Rvalue::UseRetag { operand: op }
+        | Rvalue::Unary { operand: op, .. }
+        | Rvalue::Repeat { operand: op, .. }
+        | Rvalue::AggregateRangeTo { end: op, .. }
+        | Rvalue::AggregateRangeFrom { start: op, .. } => operand(op).map(drop),
+        Rvalue::Binary { left, right, .. }
+        | Rvalue::AggregateRange { start: left, end: right, .. } => {
+            operand(left)?;
+            operand(right).map(drop)
+        }
+        Rvalue::Cast { operand: op, ty, .. } | Rvalue::ReifyFnPtr { operand: op, ty, .. } => {
+            opaque(&operand(op)?)?;
+            opaque(ty)
+        }
+        Rvalue::Discriminant { place: p } | Rvalue::Ref { place: p, .. } => place(p).map(drop),
+        Rvalue::AddressOf { place: p, .. } | Rvalue::FakeAddressOf { place: p } => {
+            opaque(&place(p)?)
+        }
+        Rvalue::AggregateStruct { ty, .. } if ty.slice_iterator_fields().is_some() => {
+            Err("an iterator built from its private state".into())
+        }
+        Rvalue::AggregateTuple { fields }
+        | Rvalue::AggregateArray { elems: fields, .. }
+        | Rvalue::AggregateStruct { fields, .. }
+        | Rvalue::AggregateAdtEnum { fields, .. } => {
+            fields.iter().try_for_each(|op| operand(op).map(drop))
+        }
+        Rvalue::AggregateUnion { val, .. } => opaque(&operand(val)?),
+        Rvalue::AggregateRawPtr { pointee_ty, data_ptr, meta, .. } => {
+            opaque(pointee_ty)?;
+            opaque(&operand(data_ptr)?)?;
+            opaque(&operand(meta)?)
+        }
+        Rvalue::AggregateOption { payload, .. } => {
+            payload.iter().try_for_each(|op| operand(op).map(drop))
+        }
+        Rvalue::AggregateOrdering { .. } => Ok(()),
+    }
+}
+
+pub(super) fn check_statement(local_tys: &[Ty], stmt: &Statement) -> Result<(), String> {
+    match stmt {
+        Statement::Assign { value, .. } => check_rvalue(local_tys, value),
+        Statement::AssignPlace { place, value } => {
+            place_ty(local_tys, place)?;
+            check_rvalue(local_tys, value)
+        }
+        Statement::PlaceMentionPlace { place } | Statement::SetDiscriminant { place, .. } => {
+            place_ty(local_tys, place).map(drop)
+        }
+        Statement::IntrinsicAssume { cond } => operand_ty(local_tys, cond).map(drop),
+        Statement::IntrinsicCopyNonoverlapping { elem, src, dst, count } => {
+            if elem.contains_iterator() {
+                return Err(format!(
+                    "an untyped copy of {elem:?}, which holds the private state of an iterator"
+                ));
+            }
+            [src, dst, count].iter().try_for_each(|op| operand_ty(local_tys, op).map(drop))
+        }
+        Statement::StorageLive { .. }
+        | Statement::StorageDead { .. }
+        | Statement::PlaceMention { .. }
+        | Statement::Nop => Ok(()),
+    }
+}
+
+/// Whether the contract of `op` is an operation of an iterator with private
+/// state, or moves a value of any type as a whole
+/// (`Trusted.MirSemantics.coreCallTakesIteratorV2`).
+fn takes_iterator(op: &CoreCallOp) -> bool {
+    matches!(
+        op,
+        CoreCallOp::SliceIter
+            | CoreCallOp::SliceIntoIter
+            | CoreCallOp::SliceEnumerate
+            | CoreCallOp::SliceZip
+            | CoreCallOp::SliceChunksExact
+            | CoreCallOp::SliceWindows
+            | CoreCallOp::SliceNext
+            | CoreCallOp::Iterator { .. }
+            | CoreCallOp::MemReplace { .. }
+            | CoreCallOp::MemSwap { .. }
+            | CoreCallOp::OptionTake { .. }
+            | CoreCallOp::OptionUnwrap { .. }
+    )
+}
+
+pub(super) fn check_terminator(local_tys: &[Ty], block: &Block) -> Result<(), String> {
+    let all = |ops: &[Operand]| {
+        ops.iter().map(|op| operand_ty(local_tys, op)).collect::<Result<Vec<_>, _>>()
+    };
+    match &block.terminator {
+        Terminator::CoreCall { op, args, dst, .. } => {
+            let mut tys = all(args)?;
+            tys.push(place_ty(local_tys, dst)?);
+            match tys.iter().find(|ty| ty.contains_iterator()) {
+                Some(ty) if !takes_iterator(op) => Err(format!(
+                    "{op:?} on a value of type {ty:?}, which holds the private state of an \
+                     iterator"
+                )),
+                _ => Ok(()),
+            }
+        }
+        Terminator::SwitchInt { operand, .. } | Terminator::Assert { cond: operand, .. } => {
+            operand_ty(local_tys, operand).map(drop)
+        }
+        // Every other call stores its result in a whole local.
+        Terminator::Call { args, .. }
+        | Terminator::SysrootCall { args, .. }
+        | Terminator::CallNe { args, .. }
+        | Terminator::CallVia { args, .. }
+        | Terminator::VtableCall { args, .. }
+        | Terminator::OsSync { args, .. } => all(args).map(drop),
+        Terminator::CallIndirect { func, args, .. } => {
+            operand_ty(local_tys, func)?;
+            all(args).map(drop)
+        }
+        Terminator::Drop { place, .. } => place_ty(local_tys, place).map(drop),
+        Terminator::Goto { .. }
+        | Terminator::Ret
+        | Terminator::Unreachable
+        | Terminator::UnwindResume
+        | Terminator::Unsupported => Ok(()),
+    }
+}

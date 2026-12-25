@@ -24,14 +24,17 @@ mod heap;
 mod ref_holders;
 
 pub use self::adt_codec::VEC_CAP_OFFSET_V2;
-use self::heap::{OwnedBuffers, buffer_span, owned_valid};
 pub(crate) use self::{
     adt_codec::{VariantTag, decode_variant, variant_tag},
     heap::{
-        buffer_readable, dangling_ptr, drop_value, entry_ownership_ok, free_buffer,
-        owned_buffer_valid, values_disjoint,
+        OwnedBuffers, buffer_readable, dangling_ptr, drop_elems, drop_value, entry_args_disjoint,
+        entry_ownership_ok, free_buffer, owned_buffer_valid, values_disjoint,
     },
     ref_holders::leaves_caller_safe,
+};
+use self::{
+    heap::{buffer_span, owned_valid},
+    ref_holders::iterator_slices_valid,
 };
 use crate::{
     ir::{ConstLit, EnumTagRepr, IntWidth, Mutability, StructTy, Ty, VtableDesc},
@@ -39,9 +42,9 @@ use crate::{
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val, check_val,
         enum_admitted, find_discr_variant, has_heap_handle_v2, has_interior_mutability_v2,
-        is_dyn_concrete_ty_v2, is_iterator_receiver_v2, is_owned_data_ty_v2, is_ref_enum_ty_v2,
-        is_ref_holder_ty_v2, is_sized_no_ref_v2, is_supported_pointee_v2, is_unicode_scalar,
-        is_uninhabited_v2, is_zst_enum_ty, simd_elem, tag_bits_to_discr_bits, unfold_rec,
+        is_dyn_concrete_ty_v2, is_iterator_ty_v2, is_owned_data_ty_v2, is_ref_holder_ty_v2,
+        is_sized_no_ref_v2, is_supported_pointee_v2, is_unicode_scalar, is_uninhabited_v2,
+        is_zst_enum_ty, simd_elem, tag_bits_to_discr_bits, unfold_rec,
     },
 };
 
@@ -1780,10 +1783,7 @@ pub fn ref_valid_in_mem(
         }
         (pt, Val::Ptr(p)) if is_ref_holder_ty_v2(pt) => check.holder(pt, *p),
         (pt, Val::Ptr(p)) => {
-            if !is_supported_pointee_v2(pt)
-                && !is_iterator_receiver_v2(pt)
-                && !is_owned_data_ty_v2(pt)
-            {
+            if !is_supported_pointee_v2(pt) && !is_iterator_ty_v2(pt) && !is_owned_data_ty_v2(pt) {
                 return Err(FaultDetail::unsupported("unsupported reference pointee type"));
             }
             check.thin(pt, *p)
@@ -1836,6 +1836,18 @@ pub fn refs_valid_in_mem(
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
+    refs_valid(mem, endian, false, ty, val)
+}
+
+/// [`refs_valid_in_mem`], which checks only the place of a slice iterator
+/// behind a reference unless `iterators` is set.
+fn refs_valid(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    iterators: bool,
+    ty: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
     let undefined = |err: FaultDetail| {
         if err.kind == FaultKind::Undefined || is_evaluator_limit(&err) {
             err
@@ -1845,7 +1857,11 @@ pub fn refs_valid_in_mem(
     };
     match (ty, val) {
         (Ty::Ref { mutability, pointee }, v) => {
-            ref_valid_in_mem(mem, endian, *mutability, pointee, v).map_err(undefined)
+            ref_valid_in_mem(mem, endian, *mutability, pointee, v)
+                .and_then(|()| {
+                    if iterators { iterator_slices_valid(mem, endian, ty, v) } else { Ok(()) }
+                })
+                .map_err(undefined)
         }
         (Ty::RawPtr { pointee, .. }, Val::DynPtr { vtable, .. }) => match pointee.as_ref() {
             Ty::DynTrait { trait_id } => dyn_concrete_ty(mem, *trait_id, *vtable).map(|_| ()),
@@ -1858,22 +1874,22 @@ pub fn refs_valid_in_mem(
             owned_valid(mem, endian, true, ty, v).map_err(undefined)
         }
         (Ty::AdtEnum(_) | Ty::Array { .. }, v)
-            if has_heap_handle_v2(ty) && !is_ref_enum_ty_v2(ty) =>
+            if has_heap_handle_v2(ty) && !is_ref_holder_ty_v2(ty) =>
         {
             owned_valid(mem, endian, true, ty, v).map_err(undefined)
         }
-        (Ty::UnsafeCell { inner }, v) => refs_valid_in_mem(mem, endian, inner, v),
+        (Ty::UnsafeCell { inner }, v) => refs_valid(mem, endian, iterators, inner, v),
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
-            refs_valid_in_mem_list(mem, endian, fields, vals)
+            refs_valid_list(mem, endian, iterators, fields, vals)
         }
         (Ty::Option { elem }, Val::OptionVal(Some(inner))) => {
-            refs_valid_in_mem(mem, endian, elem, inner)
+            refs_valid(mem, endian, iterators, elem, inner)
         }
         (Ty::Array { elem, .. }, Val::Array(vals)) if elem.has_ref_v2() => {
-            vals.iter().try_for_each(|v| refs_valid_in_mem(mem, endian, elem, v))
+            vals.iter().try_for_each(|v| refs_valid(mem, endian, iterators, elem, v))
         }
         (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => match aty.variants.get(*variant) {
-            Some(vty) => refs_valid_in_mem(mem, endian, vty, payload),
+            Some(vty) => refs_valid(mem, endian, iterators, vty, payload),
             None => Err(FaultDetail::undefined("payload enum variant index out of bounds")),
         },
         _ => Ok(()),
@@ -1893,13 +1909,34 @@ pub fn refs_valid_in_mem_list(
     tys: &[Ty],
     vals: &[Val],
 ) -> Result<(), FaultDetail> {
+    refs_valid_list(mem, endian, false, tys, vals)
+}
+
+/// [`refs_valid_in_mem_list`] of the entry arguments, which checks the slices
+/// of an iterator behind a reference as well (`iteratorSlicesOkV2`).
+pub(crate) fn entry_refs_valid(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    tys: &[Ty],
+    vals: &[Val],
+) -> Result<(), FaultDetail> {
+    refs_valid_list(mem, endian, true, tys, vals)
+}
+
+fn refs_valid_list(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    iterators: bool,
+    tys: &[Ty],
+    vals: &[Val],
+) -> Result<(), FaultDetail> {
     if tys.len() != vals.len() {
         return Err(FaultDetail::undefined(
             "tuple or argument arity mismatch during reference validation",
         ));
     }
     for (ty, val) in tys.iter().zip(vals.iter()) {
-        refs_valid_in_mem(mem, endian, ty, val)?;
+        refs_valid(mem, endian, iterators, ty, val)?;
     }
     Ok(())
 }

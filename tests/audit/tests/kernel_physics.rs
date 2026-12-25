@@ -191,7 +191,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   add one to MirWp.V2Memory.RefValidCore. MirSymExec.V2.Values gains 15,
 ///   because MirWp.V2Memory.InitPlaces no longer generates the equation
 ///   lemmas of `refsValidInMem` that it uses.
-const MAX_SPARSE_CASES_ON: usize = 810;
+/// - `810 -> 811`: `isSupportedV2LocalTy` has one arm for shared and mutable
+///   references to the same types. This adds one splitter to its equation
+///   lemmas, which Stdlib.Slice generates.
+const MAX_SPARSE_CASES_ON: usize = 811;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

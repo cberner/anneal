@@ -2302,15 +2302,21 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
       | _ => true
     stmtsOk && termOk)
 
-/-- Return `true` when only the sequential machine runs `stmt`: a borrow of a
-place in a local that holds an `Option` of a reference (`isOptionOfRefV2`). The
-borrow moves the local to memory (`promoteLocalToMemory`). A raw borrow of one
-is refused by `rawPtrsConfinedToUnsafeCellV2`. -/
+/-- Return `true` when only the sequential machine runs `stmt`:
+- a borrow of a place in a local that holds an `Option` of a reference
+  (`isOptionOfRefV2`), which moves the local to memory
+  (`promoteLocalToMemory`);
+- a mutable borrow of a reference that holds the tag of an enum
+  (`mutBorrowOnlySequentialV2`).
+
+A raw borrow of either is refused by `rawPtrsConfinedToUnsafeCellV2`. -/
 noncomputable def stmtOnlySequentialV2 (bodyLocals : List MirTy) :
     StatementKind → Bool
-  | .assign _ (.ref _ place) =>
-    isOptionOfRefV2 ((Trusted.MirSemantics.getElem? bodyLocals
-      place.localId).getD .unsupported)
+  | .assign _ (.ref reqMut place) =>
+    let ty := (Trusted.MirSemantics.getElem? bodyLocals place.localId).getD
+      .unsupported
+    isOptionOfRefV2 ty ||
+      Mutability.beq reqMut .mut && mutBorrowOnlySequentialV2 ty place.projection
   | _ => false
 
 /-- Return `true` when only the sequential machine runs `term`: it needs the size
@@ -2710,6 +2716,20 @@ noncomputable def concurrentTargetAdmittedV2 : CaptureTarget → Bool
   | .x86_64UnknownLinuxGnux32 => false
   | .aarch64UnknownLinuxGnuIlp32 => false
 
+/-- Return `true` when every `==` that a `!=` of `p` runs (`.callNe`) uses the
+private state of iterators in the way that every model admits
+(`bodyIteratorUsesValidV2`). The concurrent machine takes that call with the
+step of the sequential machine, which admits other uses, too
+(`bodyIteratorsOpaqueV2`). -/
+noncomputable def callNeIteratorUsesValidV2 (p : Program) : Bool :=
+  p.bodies.all fun body => body.basicBlocks.all fun bb =>
+    match bb.terminator with
+    | .callNe callee _ _ _ _ =>
+      match Trusted.MirSemantics.getElem? p.bodies callee with
+      | some eq => bodyIteratorUsesValidV2 eq
+      | none => true
+    | _ => true
+
 /-- Static admission of a thread entry body for the concurrent machine: the
 checks of `Trusted.MirSemantics.BodyStaticAdmittedV2`, with its refusal of
 bodies mixing reference and raw-pointer locals replaced by the confinement of
@@ -2718,7 +2738,7 @@ raw pointers to `UnsafeCell`/atomic interiors that
 `concurrentTargetAdmittedV2`. No body of `p` may be one that only the
 sequential machine covers (`bodyOnlySequentialV2`). The call step refuses one,
 but a `!=` that runs the `==` of `p` (`.callNe`) takes the step of the
-sequential machine, which admits it. -/
+sequential machine, which admits it (see also `callNeIteratorUsesValidV2`). -/
 noncomputable def concEntryBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
   concurrentTargetAdmittedV2 p.target &&
     Nat.beq p.pointerWidthBits 64 &&
@@ -2727,6 +2747,7 @@ noncomputable def concEntryBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
     !body.isExternal &&
     bodyCallConcurrentAdmittedV2 body &&
     !p.bodies.any bodyOnlySequentialV2 &&
+    callNeIteratorUsesValidV2 p &&
     bodyFakeAddressOfValidV2 body &&
     programRecTysAndVTablesAdmittedV2 p body
 

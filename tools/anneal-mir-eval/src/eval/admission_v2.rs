@@ -14,9 +14,8 @@ use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use super::{
     body_fake_address_of_valid_v2, body_mixes_refs_and_raw_ptrs_v2, cast_types_valid,
-    discriminant_types_valid, layout_of_array_elem_v2, operand_mentions_local_v2,
-    place_mentions_local_v2, place_parts_mention_local_v2, rvalue_mentions_local_v2,
-    simd_v2::neon_transfer, storage_annotations_in_bounds, terminator_mentions_local_v2,
+    discriminant_types_valid, iterators_v2::body_iterator_uses_valid_v2, layout_of_array_elem_v2,
+    simd_v2::neon_transfer, storage_annotations_in_bounds,
 };
 use crate::{
     ir::{
@@ -24,10 +23,9 @@ use crate::{
         Place, Program, ProjectionElem, Rvalue, Statement, Terminator, Ty, UnwindAction,
         X86Requirement,
     },
-    iterators::is_slice_iterator_op,
     value::{
         FaultDetail, has_fn_ptr_v2, has_ref_to_holder_v2, is_rec_ty_well_formed,
-        is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem,
+        is_supported_v2_local_ty, simd_int_elem,
     },
 };
 
@@ -176,111 +174,6 @@ pub(super) fn body_has_fn_ptr_source_v2(body: &Body) -> bool {
                 .any(|stmt| stmt.as_assign().is_some_and(|(_, _, rv)| from_rvalue(rv)))
                 || from_terminator(&bb.terminator)
         })
-}
-
-// ---------------------------------------------------------------------------
-// Slice iterator state
-// ---------------------------------------------------------------------------
-
-/// `Trusted.MirSemantics.iteratorLocalV2`.
-fn is_iterator_local(ty: &Ty) -> bool {
-    is_slice_iterator_state(ty)
-        || matches!(ty, Ty::Ref { mutability: Mutability::Mut, pointee }
-            if is_slice_iterator_state(pointee))
-}
-
-/// Whether `pred` holds of `ty` or of a type inside it.
-fn any_ty(ty: &Ty, pred: fn(&Ty) -> bool) -> bool {
-    pred(ty)
-        || match ty {
-            Ty::Struct(sty) => sty.fields.iter().any(|t| any_ty(t, pred)),
-            Ty::Tuple { fields } => fields.iter().any(|t| any_ty(t, pred)),
-            Ty::Union(uty) => uty.fields.iter().any(|t| any_ty(t, pred)),
-            Ty::AdtEnum(aty) => aty.variants.iter().any(|t| any_ty(t, pred)),
-            Ty::Ref { pointee: inner, .. }
-            | Ty::RawPtr { pointee: inner, .. }
-            | Ty::Slice { elem: inner }
-            | Ty::Array { elem: inner, .. }
-            | Ty::Vec { elem: inner }
-            | Ty::Box { pointee: inner }
-            | Ty::RangeTo { elem: inner }
-            | Ty::RangeFrom { elem: inner }
-            | Ty::Range { elem: inner }
-            | Ty::Option { elem: inner }
-            | Ty::RecAdt { defn: inner, .. }
-            | Ty::UnsafeCell { inner }
-            | Ty::Atomic { inner } => any_ty(inner, pred),
-            _ => false,
-        }
-}
-
-/// `Trusted.MirSemantics.containsIteratorV2`.
-fn contains_iterator(ty: &Ty) -> bool {
-    any_ty(ty, is_slice_iterator_state)
-}
-
-/// `Trusted.MirSemantics.iteratorStmtValidV2`.
-fn iterator_stmt_valid(tys: &[Ty], lid: u32, stmt: &Statement) -> bool {
-    if let Some((dst, dst_proj, rv)) = stmt.as_assign() {
-        if !place_parts_mention_local_v2(dst, dst_proj, lid) && !rvalue_mentions_local_v2(rv, lid) {
-            return true;
-        }
-        return dst_proj.is_empty()
-            && tys.get(dst as usize).is_some_and(is_iterator_local)
-            && match rv {
-                Rvalue::Use { operand, .. } | Rvalue::UseRetag { operand } => {
-                    matches!(operand.as_place(), Some((_, [], true)))
-                }
-                Rvalue::Ref { mutability: Mutability::Mut, place } => {
-                    matches!(place.projection.as_slice(), [] | [ProjectionElem::Deref])
-                }
-                _ => false,
-            };
-    }
-    match stmt {
-        Statement::PlaceMention { local, projection } => {
-            !place_parts_mention_local_v2(*local, projection, lid) || projection.is_empty()
-        }
-        Statement::PlaceMentionPlace { place } => {
-            !place_mentions_local_v2(place, lid) || place.projection.is_empty()
-        }
-        Statement::SetDiscriminant { place, .. } => !place_mentions_local_v2(place, lid),
-        Statement::IntrinsicAssume { cond } => !operand_mentions_local_v2(cond, lid),
-        Statement::IntrinsicCopyNonoverlapping { src, dst, count, .. } => {
-            ![src, dst, count].iter().any(|op| operand_mentions_local_v2(op, lid))
-        }
-        Statement::StorageLive { .. } | Statement::StorageDead { .. } | Statement::Nop => true,
-        _ => false,
-    }
-}
-
-/// `Trusted.MirSemantics.iteratorTermValidV2`.
-fn iterator_term_valid(lid: u32, term: &Terminator) -> bool {
-    if !terminator_mentions_local_v2(term, lid) {
-        return true;
-    }
-    matches!(
-        term,
-        Terminator::CoreCall { op, args, dst, .. }
-            if is_slice_iterator_op(op)
-                && dst.projection.is_empty()
-                && args.iter().all(|arg| arg.as_place().is_none_or(|(_, proj, _)| proj.is_empty()))
-    )
-}
-
-/// Whether `body` keeps every slice iterator in a whole local that only the
-/// modeled iterator operations, whole moves, and `&mut` borrows use, matching
-/// `Trusted.MirSemantics.bodyIteratorUsesValidV2`.
-pub(super) fn body_iterator_uses_valid_v2(body: &Body) -> bool {
-    body.local_tys.iter().enumerate().filter(|(_, ty)| contains_iterator(ty)).all(|(idx, ty)| {
-        let Ok(lid) = u32::try_from(idx) else { return false };
-        is_iterator_local(ty)
-            && idx > body.arg_count
-            && body.blocks.iter().all(|bb| {
-                bb.statements.iter().all(|stmt| iterator_stmt_valid(&body.local_tys, lid, stmt))
-                    && iterator_term_valid(lid, &bb.terminator)
-            })
-    })
 }
 
 // ---------------------------------------------------------------------------

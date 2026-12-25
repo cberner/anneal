@@ -352,6 +352,7 @@ pub fn is_owned_data_ty_v2(ty: &Ty) -> bool {
             Ty::Slice { elem } => is_owned_data_ty_v2(elem),
             other => is_owned_data_ty_v2(other),
         },
+        Ty::Range { elem } => elem.is_usize(),
         Ty::Struct(sty) => sty.fields.iter().all(is_owned_data_ty_v2),
         Ty::Array { elem, .. } => is_owned_data_ty_v2(elem),
         Ty::Option { elem } => {
@@ -456,7 +457,7 @@ pub fn needs_drop_v2(ty: &Ty) -> bool {
             needs_drop_v2(inner)
         }
         Ty::Tuple { fields } => fields.iter().any(needs_drop_v2),
-        Ty::Struct(sty) => sty.fields.iter().any(needs_drop_v2),
+        Ty::Struct(sty) => drain_item(ty).is_some() || sty.fields.iter().any(needs_drop_v2),
         Ty::AdtEnum(aty) => aty.variants.iter().any(needs_drop_v2),
         _ => false,
     }
@@ -529,8 +530,8 @@ pub fn is_uninhabited_v2(ty: &Ty) -> bool {
     }
 }
 
-/// Element types of the slice iterators and tuples of references that Profile
-/// v2 admits, matching `Trusted.MirSemantics.isArrayEqElemSupported`.
+/// Element types of the arrays that a contract compares with `==`, matching
+/// `Trusted.MirSemantics.isArrayEqElemSupported`.
 pub fn is_array_eq_elem_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Bool | Ty::Int(_) | Ty::Char | Ty::Unit | Ty::Ordering => true,
@@ -553,36 +554,30 @@ fn slice_ref_elem(ty: &Ty) -> Option<(Mutability, &Ty)> {
 /// Whether `ty` is a `core::slice` iterator state
 /// (`Trusted.MirSemantics.isSliceIteratorState`): one to three slice cursors,
 /// one cursor with an `enumerate` count, or a `chunks_exact` cursor with its
-/// width and either `()` or an `enumerate` count.
-///
-/// A crate's own struct can have the same fields. While a program runs, the
-/// structs that its iterator operations use are iterators and others are not
-/// ([`with_program`](crate::with_program)). Without a program, this panics.
+/// width and either `()` or an `enumerate` count ([`private_fields`]).
 pub fn is_slice_iterator_state(ty: &Ty) -> bool {
-    let Ty::Struct(sty) = ty else { return false };
-    if !may_be_iterator(sty.layout.id) {
-        return false;
-    }
-    let cursor = |f: &Ty| slice_ref_elem(f).is_some_and(|(_, e)| is_array_eq_elem_v2(e));
-    match sty.fields.as_slice() {
-        [s] => cursor(s),
-        [s, second] => cursor(s) && (second.is_usize() || cursor(second)),
-        [s, width, last] if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
-            cursor(s) && slice_ref_elem(s).is_some_and(|(m, _)| m == Mutability::Shared)
+    let cursor = |f: &Ty| slice_ref_elem(f).is_some();
+    match private_fields(ty) {
+        Some([s]) => cursor(s),
+        Some([s, second]) => cursor(s) && (second.is_usize() || cursor(second)),
+        Some([s, width, last]) if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
+            slice_ref_elem(s).is_some_and(|(m, _)| m == Mutability::Shared)
         }
-        [a, b, c] => cursor(a) && cursor(b) && cursor(c),
+        Some([a, b, c]) => cursor(a) && cursor(b) && cursor(c),
         _ => false,
     }
 }
 
-/// Whether `&mut ty` is the receiver of a modeled `Iterator::next` that is
-/// not otherwise an admitted pointee, matching
-/// `Trusted.MirSemantics.isIteratorReceiverV2`.
-pub fn is_iterator_receiver_v2(ty: &Ty) -> bool {
-    let range_usize = |t: &Ty| matches!(t, Ty::Range { elem } if elem.is_usize());
-    range_usize(ty)
-        || matches!(ty, Ty::Struct(s) if matches!(s.fields.as_slice(), [f] if range_usize(f)))
-        || is_slice_iterator_state(ty)
+/// The fields of a struct that may be the private state of an iterator.
+///
+/// A crate's own struct can have the same fields. While a program runs, the
+/// structs that its iterator operations use are iterators and others are not
+/// ([`with_program`](crate::with_program)). Without a program, this panics.
+fn private_fields(ty: &Ty) -> Option<&[Ty]> {
+    match ty {
+        Ty::Struct(sty) if may_be_iterator(sty.layout.id) => Some(&sty.fields),
+        _ => None,
+    }
 }
 
 /// Whether a reference that is itself behind a reference, in a struct or in
@@ -604,20 +599,64 @@ pub fn is_supported_nested_ref_v2(inner_pt: &Ty) -> bool {
     }
 }
 
-/// Whether `ty` is a payload enum with reference fields, matching
-/// `Trusted.MirSemantics.isRefEnumTyV2`.
-pub fn is_ref_enum_ty_v2(ty: &Ty) -> bool {
-    let Ty::AdtEnum(aty) = ty else { return false };
-    let field_ok = |f: &Ty| match f {
-        Ty::Ref { mutability: Mutability::Shared, pointee } => is_nested_ref_pointee_v2(pointee),
-        other => is_owned_data_ty_v2(other) && !has_heap_handle_v2(other),
-    };
-    let mut has_ref = false;
-    aty.variants.iter().all(|v| {
-        let Ty::Struct(sty) = v else { return false };
-        has_ref |= sty.fields.iter().any(|f| matches!(f, Ty::Ref { .. }));
-        sty.fields.iter().all(field_ok)
-    }) && has_ref
+/// The item type and the length of the array if `ty` is the state of an
+/// `array::IntoIter` (`Trusted.MirSemantics.arrayIterItemsV2`).
+pub fn array_iter_items(ty: &Ty) -> Option<(&Ty, u64)> {
+    match private_fields(ty)? {
+        [next, stop, Ty::Array { elem, len }] => {
+            (next.is_usize() && stop.is_usize() && is_data_ty_v2(elem)).then_some((elem, *len))
+        }
+        _ => None,
+    }
+}
+
+/// The item type if `ty` is the state of a `vec::IntoIter`
+/// (`Trusted.MirSemantics.vecIterItemV2`).
+pub fn vec_iter_item(ty: &Ty) -> Option<&Ty> {
+    match private_fields(ty)? {
+        [Ty::Vec { elem: slot }, next, Ty::Array { elem, len: 0 }] => (next.is_usize()
+            && matches!(slot.as_ref(), Ty::Struct(padding) if padding.fields.is_empty()))
+        .then_some(elem),
+        _ => None,
+    }
+}
+
+/// The item type if `ty` is the state of a `vec::Drain`
+/// (`Trusted.MirSemantics.drainItemV2`).
+pub fn drain_item(ty: &Ty) -> Option<&Ty> {
+    match private_fields(ty)? {
+        [Ty::Ref { mutability: Mutability::Mut, pointee }, next, stop, tail] => {
+            match pointee.as_ref() {
+                Ty::Vec { elem } => {
+                    [next, stop, tail].into_iter().all(Ty::is_usize).then_some(elem)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `ty` is the state of an iterator that owns its items: an
+/// `array::IntoIter` of any items, `vec::IntoIter`, or `vec::Drain`
+/// (`Trusted.MirSemantics.isOwningIteratorV2`).
+pub fn is_owning_iterator(ty: &Ty) -> bool {
+    let of_array = matches!(private_fields(ty), Some([next, stop, Ty::Array { .. }])
+        if next.is_usize() && stop.is_usize());
+    of_array || vec_iter_item(ty).is_some() || drain_item(ty).is_some()
+}
+
+/// Whether `ty` is the private state of an iterator
+/// (`Trusted.MirSemantics.isIteratorStateV2`).
+pub fn is_iterator_state(ty: &Ty) -> bool {
+    is_slice_iterator_state(ty) || is_owning_iterator(ty)
+}
+
+/// Whether `ty` is an iterator that a local may refer to: a `Range<usize>`, or
+/// the state of a slice iterator (`Trusted.MirSemantics.isIteratorTyV2`).
+pub fn is_iterator_ty_v2(ty: &Ty) -> bool {
+    matches!(ty, Ty::Range { elem } if elem.is_usize())
+        || is_slice_iterator_state(ty) && is_ptr_or_ref_struct_ty_v2(ty)
 }
 
 /// Whether a value of `ty` holds a reference, raw pointer or trait-object part
@@ -732,12 +771,10 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
             }
             _ => is_owned_data_ty_v2(ty),
         },
-        Ty::Struct(_) => {
-            is_owned_data_ty_v2(ty) || is_ptr_or_ref_struct_ty_v2(ty) || is_iterator_receiver_v2(ty)
-        }
+        Ty::Struct(_) => is_owned_data_ty_v2(ty) || is_ptr_or_ref_struct_ty_v2(ty),
         Ty::Union(_) => is_data_ty_v2(ty),
         Ty::RecAdt { .. } => is_owned_data_ty_v2(ty),
-        Ty::AdtEnum(_) => is_owned_data_ty_v2(ty) || is_ref_enum_ty_v2(ty),
+        Ty::AdtEnum(_) => is_owned_data_ty_v2(ty) || is_ref_holder_ty_v2(ty),
         Ty::Ref { mutability, pointee } => match pointee.as_ref() {
             Ty::Str | Ty::DynTrait { .. } => true,
             Ty::FmtFormatter => *mutability == Mutability::Mut,
@@ -746,7 +783,7 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
                 is_supported_pointee_v2(other)
                     || is_owned_data_ty_v2(other)
                     || is_ref_holder_ty_v2(other)
-                    || *mutability == Mutability::Mut && is_iterator_receiver_v2(other)
+                    || is_iterator_ty_v2(other)
             }
         },
         Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
@@ -756,7 +793,8 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
         },
         Ty::Range { elem } | Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),
         Ty::Option { elem } => {
-            is_supported_v2_local_ty(elem) && is_option_payload_supported_v2(elem)
+            is_supported_v2_local_ty(elem)
+                && (is_option_payload_supported_v2(elem) || is_immediate_option_payload_v2(elem))
                 || is_owned_data_ty_v2(ty)
         }
         Ty::UnsafeCell { inner } => is_supported_v2_local_ty(inner),
@@ -794,6 +832,14 @@ pub fn is_option_payload_supported_v2(inner: &Ty) -> bool {
         },
         _ => false,
     }
+}
+
+/// Whether a local may hold an `Option<ty>` although it has no layout, because
+/// `ty` is a tuple with references, such as the `(usize, &T)` that
+/// `Iterator::next` yields. `Trusted.MirSemantics.isImmediateOptionPayloadV2`
+/// has more such payloads, which the evaluator refuses.
+fn is_immediate_option_payload_v2(ty: &Ty) -> bool {
+    matches!(ty, Ty::Tuple { fields } if !fields.iter().all(is_owned_data_ty_v2))
 }
 
 /// Whether `ty` is executable in locals under the selected profile.

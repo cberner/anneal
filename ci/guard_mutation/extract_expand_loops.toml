@@ -14,8 +14,35 @@ guard_id = "extract_loops_enumerate_borrowed"
 target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
 mode = "unit"
 description = "a borrowed Enumerate counts after its closure has run, which shows if the closure panics"
-anchor = '            "core::iter::adapters::enumerate::Enumerate" if !self.back && self.borrows => false,'
-replacement = '            "core::iter::adapters::enumerate::Enumerate" if false && !self.back && self.borrows => false,'
+anchor = "                    || !self.borrows"
+replacement = "                    || (true || !self.borrows)"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_enumerate_overflow"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "an Enumerate counts after its closure has run, which shows if the count overflows"
+anchor = "                        && (counts_in_usize(tcx, typing_env, t) || !tcx.sess.overflow_checks());"
+replacement = "                        && (true || counts_in_usize(tcx, typing_env, t) || !tcx.sess.overflow_checks());"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_take_borrowed"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a borrowed Take ends in another state than a loop leaves it in"
+anchor = "            \"take::Take\" => !self.borrows && !skips_calls(tcx, args.type_at(0)) && is_loop(0),"
+replacement = "            \"take::Take\" => !(false && self.borrows) && !skips_calls(tcx, args.type_at(0)) && is_loop(0),"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_take_skipped_calls"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a Take need not compute the items that a Skip in it skips"
+anchor = "            \"take::Take\" => !self.borrows && !skips_calls(tcx, args.type_at(0)) && is_loop(0),"
+replacement = "            \"take::Take\" => !self.borrows && !(false && skips_calls(tcx, args.type_at(0))) && is_loop(0),"
 unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
 
 [[guards]]
@@ -44,3 +71,145 @@ description = "the impl of Iterator says nothing about the methods of DoubleEnde
 anchor = "            return !self.back"
 replacement = "            return !(false && self.back)"
 unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_closure_drop_glue"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "the closure of an adapter has no drop glue, which would run at another time"
+anchor = "        let plain_closure = || !args.type_at(1).needs_drop(tcx, typing_env);"
+replacement = "        let plain_closure = || true || !args.type_at(1).needs_drop(tcx, typing_env);"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_chain_both"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "both iterators of a Chain are loops"
+anchor = "            \"chain::Chain\" => is_loop(0) && is_loop(1),"
+replacement = "            \"chain::Chain\" => is_loop(0) && (true || is_loop(1)),"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
+guard_id = "extract_loops_count_bound"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a loop counts only as many items as a usize can count"
+anchor = "    max_items(tcx, typing_env, t).is_some_and(|n| n <= max)"
+replacement = "    max_items(tcx, typing_env, t).is_some_and(|n| n <= max || n > max)"
+unit_test_name = "extract::expand::loops::tests::a_loop_counts_only_items_that_a_usize_counts"
+
+[[guards]]
+guard_id = "extract_loops_count_unknown"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a loop counts no items of an iterator without a known bound"
+anchor = "    max_items(tcx, typing_env, t).is_some_and(|n| n <= max)"
+replacement = "    max_items(tcx, typing_env, t).is_none_or(|n| n <= max)"
+unit_test_name = "extract::expand::loops::tests::a_loop_counts_only_items_that_a_usize_counts"
+
+[[guards]]
+guard_id = "extract_loops_count_inclusive"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "an inclusive range has one item more than its index type has steps"
+anchor = "        \"core::ops::range::RangeInclusive\" if first?.is_integral() => values(first?),"
+replacement = "        \"core::ops::range::RangeInclusive\" if first?.is_integral() => values(first?).map(|n| n - 1),"
+unit_test_name = "extract::expand::loops::tests::a_loop_counts_only_items_that_a_usize_counts"
+
+[[guards]]
+guard_id = "extract_loops_own_size_hint"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a size_hint that the crate defines is not one of the library"
+anchor = "        return iterator_impl(tcx, typing_env, t).is_some_and(|imp| defines_only_next(tcx, imp));"
+replacement = "        return iterator_impl(tcx, typing_env, t).is_some_and(|imp| true || defines_only_next(tcx, imp));"
+unit_test_name = "extract::expand::loops::tests::a_size_hint_may_run_code_of_the_crate"
+
+[[guards]]
+guard_id = "extract_loops_nested_size_hint"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "the size_hint of a Chain or Zip asks both iterators"
+anchor = "        Some(\"chain::Chain\" | \"zip::Zip\") => of(0) && of(1),"
+replacement = "        Some(\"chain::Chain\" | \"zip::Zip\") => of(0) || of(1),"
+unit_test_name = "extract::expand::loops::tests::a_size_hint_may_run_code_of_the_crate"
+
+[[guards]]
+guard_id = "extract_loops_flattened_size_hint"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "the size_hint of a Flatten asks the iterators in it"
+anchor = "        Some(name) => !name.starts_with(\"flatten::\") && of(0),"
+replacement = "        Some(name) => !(false && name.starts_with(\"flatten::\")) && of(0),"
+unit_test_name = "extract::expand::loops::tests::a_size_hint_may_run_code_of_the_crate"
+
+[[guards]]
+guard_id = "extract_loops_fold"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "capture"
+description = "fold runs a loop only for an iterator whose own fold is one"
+anchor = "        \"fold\" | \"for_each\" => Pass::FOLD.is_loop(tcx, typing_env, t),"
+replacement = "        \"fold\" | \"for_each\" => true || Pass::FOLD.is_loop(tcx, typing_env, t),"
+negative_source = """
+pub fn selected(v: &[u8]) -> u8 {
+    v.iter().map(|x| x ^ 1).skip(1).take(3).fold(0, |a, x| a ^ x)
+}
+"""
+expected_baseline_diagnostic = "closure value escapes into a call"
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_loops_count"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "capture"
+description = "count does not wrap where the count of a range panics"
+anchor = "        \"count\" => Pass::FOLD.is_loop(tcx, typing_env, t) && counts_in_usize(tcx, typing_env, t),"
+replacement = "        \"count\" => Pass::FOLD.is_loop(tcx, typing_env, t) && (true || counts_in_usize(tcx, typing_env, t)),"
+negative_source = """
+pub fn selected(n: usize) -> usize { (0..=n).count() }
+"""
+expected_baseline_diagnostic = "RangeInclusive<A>>::count"
+
+[[guards]]
+guard_id = "extract_loops_search"
+target_file = "trusted/rustc-capture/src/extract/expand/search.rs"
+mode = "capture"
+description = "a search is a loop only for an iterator that it leaves as a loop does"
+anchor = "        Pass::SEARCH.is_loop(tcx, typing_env, self_ty).then_some(search)"
+replacement = "        (true || Pass::SEARCH.is_loop(tcx, typing_env, self_ty)).then_some(search)"
+negative_source = """
+pub fn selected(v: &[u8]) -> bool { v.iter().enumerate().any(|(i, x)| i == *x as usize) }
+"""
+expected_baseline_diagnostic = "access to the private state of an iterator"
+panic_strategy = "unwind"
+
+[[guards]]
+guard_id = "extract_loops_collect"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "collect takes the items one by one only from an iterator whose for_each does"
+anchor = "        if !Pass::FOLD.is_loop(tcx, typing_env, iter_ty) {"
+replacement = "        if false && !Pass::FOLD.is_loop(tcx, typing_env, iter_ty) {"
+negative_source = """
+pub fn selected(v: &[u8]) -> Vec<u8> { v.iter().map(|x| x ^ 1).skip(1).take(3).collect() }
+"""
+expected_baseline_diagnostic = "does not take one item after another"
+
+[[guards]]
+guard_id = "extract_loops_collect_size_hint"
+target_file = "trusted/rustc-capture/src/extract/expand/collect.rs"
+mode = "capture"
+description = "collect does not leave out a size_hint that the crate defines"
+anchor = "        if !has_library_hint(tcx, typing_env, iter_ty) {"
+replacement = "        if false && !has_library_hint(tcx, typing_env, iter_ty) {"
+negative_source = """
+pub struct Own(u32);
+impl Iterator for Own {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> { None }
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, None) }
+}
+pub fn selected(o: Own) -> Vec<u32> { o.filter(|x| *x > 0).collect() }
+"""
+expected_baseline_diagnostic = "it calls a `size_hint` that the crate defines"

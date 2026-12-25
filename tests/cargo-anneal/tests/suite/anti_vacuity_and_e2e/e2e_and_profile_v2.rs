@@ -519,6 +519,7 @@ fn init_compares_a_function_with_another_revision() {
     // Both revisions can use the same library.
     let rustc = workspace_tools().sysroot.join("bin/rustc");
     let args = ["dep.rs", "--crate-type=rlib", "--target", AARCH64, "-o", "externs/libdep.rlib"];
+    fs::create_dir(work.join("externs")).unwrap();
     fs::write(work.join("dep.rs"), "#![no_std]\n").unwrap();
     let build = Command::new(rustc).current_dir(work).args(args).output().unwrap();
     assert!(build.status.success(), "{build:?}");

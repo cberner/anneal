@@ -73,6 +73,7 @@ impl Grid {
 
 /// Counters for the keys from `first` on.
 pub struct Counters {
+    pub name: String,
     pub first: usize,
     pub counts: Vec<u16>,
 }

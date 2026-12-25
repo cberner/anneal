@@ -490,11 +490,6 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
 Each semantic definition cited above quotes the corresponding `core` safety
 contract at `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
 inductive CoreCallOp where
-  | sliceLen
-  | sliceGetUncheckedRangeTo
-  | sliceGetUncheckedRangeFrom
-  | sliceGetUncheckedRange
-  | sliceGetUncheckedIndex
   | sliceIndexRange (mutability : Mutability) (elem : MirTy)
   | sliceIndexRangeFrom (mutability : Mutability) (elem : MirTy)
   | sliceIndexRangeTo (mutability : Mutability) (elem : MirTy)
@@ -565,11 +560,8 @@ inductive CoreCallOp where
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)
   | memAlignOfVal (pointee : MirTy)
-  | strAsBytes
-  | fmtWriteStr
   /-- The second bit is instantiated uniformly by everyX86Machine. -/
   | x86Detect (avx512f : Bool) (detected : Bool)
-  | neonDetect
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
   | optionIsNone (inner : MirTy)
@@ -613,26 +605,6 @@ inductive CoreCallOp where
   | ptrCopyFrom (elem : MirTy)
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
-  | usizeUncheckedSub
-  | sliceIter
-  | sliceIntoIter
-  | sliceEnumerate
-  | sliceZip
-  | sliceChunksExact
-  | sliceNext
-  | rangeInclusiveNew
-  | rangeRev
-  | rangeIntoIter
-  | rangeNext
-  | cowAsBytes
-  | cowClone
-  | vecIntoIter
-  | vecIntoIterNext
-  | sliceTake
-  | sliceMap
-  | rangeLen
-  | rangeClone
-  | sliceWindows
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
   | intToBeBytes (width : IntWidth) (signed : Bool)
@@ -649,22 +621,8 @@ inductive CoreCallOp where
   | sliceAsChunks (elem : MirTy) (len : Nat)
   | arrayRefTryFromSlice (elem : MirTy) (len : Nat)
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
-  | panicAbort
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)
-  | vecLen
-  | vecPush
-  | vecResize
-  | vecExtendFromSlice
-  | vecIndex
-  | vecIndexMut
-  | vecDeref
-  | vecDerefMut
-  | vecReserve
-  | boxFromVec
-  | boxDeref
-  | boxDerefMut
-  | boxClone
   | boxNew (pointee : MirTy)
   | partialEqNe (ty : MirTy)
   | scalarClone (ty : MirTy)
@@ -691,14 +649,10 @@ inductive CoreCallOp where
   | x86ShuffleEpi32 (ty : MirTy) (imm : Nat)
   | neonLd1 (ty : MirTy)
   | neonSt1 (ty : MirTy)
-  | neonReinterpretU64U8
-  | neonMovnU64
   | neonShrnU64 (imm : Nat)
   | neonExtU64 (imm : Nat)
   | neonShrU64 (imm : Nat)
   | neonShlU64 (imm : Nat)
-  | neonMullU32
-  | neonMlalU32
   | simdAdd (ty : MirTy)
   | simdSub (ty : MirTy)
   | simdMul (ty : MirTy)
@@ -731,12 +685,58 @@ inductive CoreCallOp where
   | atomicAsPtr (inner : MirTy)
   | atomicGetMut (inner : MirTy)
   | atomicIntoInner (inner : MirTy)
-  | atomicFence
-  | atomicCompilerFence
-  | spinLoop
   | resultIsOk (okTy errTy : MirTy)
   | resultIsErr (okTy errTy : MirTy)
   | resultUnwrap (okTy errTy : MirTy)
+  | sliceLen
+  | sliceGetUncheckedRangeTo
+  | sliceGetUncheckedRangeFrom
+  | sliceGetUncheckedRange
+  | sliceGetUncheckedIndex
+  | strAsBytes
+  | fmtWriteStr
+  | neonDetect
+  | usizeUncheckedSub
+  | sliceIter
+  | sliceIntoIter
+  | sliceEnumerate
+  | sliceZip
+  | sliceChunksExact
+  | sliceNext
+  | rangeInclusiveNew
+  | rangeRev
+  | rangeIntoIter
+  | rangeNext
+  | cowAsBytes
+  | cowClone
+  | vecIntoIter
+  | vecIntoIterNext
+  | sliceTake
+  | sliceMap
+  | rangeLen
+  | rangeClone
+  | sliceWindows
+  | panicAbort
+  | vecLen
+  | vecPush
+  | vecResize
+  | vecExtendFromSlice
+  | vecIndex
+  | vecIndexMut
+  | vecDeref
+  | vecDerefMut
+  | vecReserve
+  | boxFromVec
+  | boxDeref
+  | boxDerefMut
+  | boxClone
+  | neonReinterpretU64U8
+  | neonMovnU64
+  | neonMullU32
+  | neonMlalU32
+  | atomicFence
+  | atomicCompilerFence
+  | spinLoop
   -- Keep constructors with fields above the trailing nullary ones.
   -- Lean caps heap constructor tags at 243. The compiler checks
   -- "if info.cidx > maxCtorTag && info.isRef then" (Lean/Compiler/LCNF/

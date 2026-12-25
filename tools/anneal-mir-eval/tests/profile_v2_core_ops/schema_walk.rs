@@ -24,8 +24,8 @@ use anneal_mir_eval::{
 use super::{
     library_ops, neon,
     targets::{
-        NEON_TARGETS, TARGETS, Target, X86_TARGETS, machine, on_each_target, on_targets,
-        word_struct, words,
+        NEON_TARGETS, PTR64_TARGETS, TARGETS, Target, X86_TARGETS, machine, on_each_target,
+        on_targets, word_struct, words,
     },
     vec_ops, *,
 };
@@ -1351,6 +1351,24 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             returned(elem(&[("copies", json!(true))]), &[input()], vec_of(U8), want)
         }
         "Vec::MemTake" => returned(json!({ "ty": vec_of(U8) }), &[vec_ref(MUT)], vec_of(U8), VEC),
+        "BtreeSet::New" => {
+            let empty = PtrVal { alloc_id: None, ..at(0, 1) };
+            let want = Val::Tuple(vec![Val::Vec { ptr: empty, cap: 0, len: 0 }]);
+            returned(elem(&[]), &[], vec_ops::set_ty(), want)
+        }
+        "BtreeSet::Len" => {
+            let set = (reference(SHARED, vec_ops::set_ty()), ptr(3, 0));
+            returned(elem(&[]), &[set], USIZE, Val::usize_val(3))
+        }
+        "BtreeSet::Contains" => {
+            let set = (reference(SHARED, vec_ops::set_ty()), ptr(3, 0));
+            returned(elem(&[]), &[set, (u8_ref(), ptr(1, 0))], Ty::Bool, Val::Bool(false))
+        }
+        "BtreeSet::Insert" => {
+            let set = (reference(MUT, vec_ops::set_ty()), ptr(3, 0));
+            let args = [set, byte(9)];
+            writes(elem(&[]), &args, Ty::Bool, Val::Bool(true), 4, &[9, 21, 22, 23])
+        }
         "BoxFromVec" => {
             let want = Val::BoxPtr { ptr: at(NEW, 0), len: Some(3) };
             returned(no_fields(), &[(vec_of(U8), VEC)], boxed(slice(U8)), want)
@@ -1493,6 +1511,7 @@ fn targets_of(name: &str) -> &'static [&'static str] {
     match name {
         _ if name.starts_with("X86") => X86_TARGETS,
         _ if name.starts_with("Neon") => NEON_TARGETS,
+        _ if name.starts_with("BtreeSet::") => PTR64_TARGETS,
         _ => TARGETS,
     }
 }

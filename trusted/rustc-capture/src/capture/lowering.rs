@@ -2349,6 +2349,7 @@ fn collect_crate<'tcx>(
                 stabilized_features_present: observed_features.manifest_stabilized,
                 assumed_stubs: stub_index
                     .sorted_paths_with_visible_owners(tcx, &visible_param_owners),
+                modeled_library_types: ir::modeled_library_types(program.bodies()),
                 allow_foreign_exports: args.allow_foreign_exports,
                 externs: declared_externs
                     .iter()

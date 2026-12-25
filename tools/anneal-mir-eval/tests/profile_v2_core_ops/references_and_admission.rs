@@ -196,6 +196,24 @@ fn mutable_payload_borrows_keep_the_variant() {
     assert_eq!(borrowed(&ty(wire), "mut", MUT), Unsupported);
 }
 
+/// The payload of an `Option<bool>` is the byte that is `2` for `None`, and
+/// that of an `Option<()>` comes after the tag. The payload of a `None` has no
+/// verdict.
+#[test]
+fn small_option_payloads_have_a_place() {
+    let payload = |ty: &Ty, byte: u8| {
+        let place = [deref(), downcast(1), field(0, ty)];
+        let tys = [reference(SHARED, ty.clone()), reference(SHARED, option(ty.clone()))];
+        let blocks = [block(&[assign(0, borrow("shared", 1, &place))], ret())];
+        run(body(1, &tys, &blocks), &[ptr(1, 0)], &[alloc(1, SHARED, &[byte])]).0
+    };
+    assert_eq!(payload(&Ty::Bool, 0), Returned(ptr(1, 0)));
+    assert_eq!(payload(&Ty::Bool, 1), Returned(ptr(1, 0)));
+    assert_eq!(payload(&Ty::Bool, 2), Unsupported);
+    assert_eq!(payload(&Ty::Unit, 1), Returned(ptr(1, 1)));
+    assert_eq!(payload(&Ty::Unit, 0), Unsupported);
+}
+
 /// Capture marks the slice iterators of the standard library. A crate's own
 /// struct with the same fields is ordinary data, which a `&mut` may refer to.
 #[test]

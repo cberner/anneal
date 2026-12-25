@@ -1872,6 +1872,91 @@ theorem canary_tb_option_of_ref_address {tys : List MirTy}
         dsimp only
         rw [option]
 
+/-- Tree Borrows has no payload of an `Option<bool>` in memory for a field of an
+aggregate. So it does not get to `srcPlaceCopySpanV2`, which finds that payload
+in every machine. It has the payload of an `Option<u8>`. -/
+theorem canary_tb_aggregate_without_payload :
+    let pairWithPayload (inner : MirTy) (option : List AllocByte) : Option FaultKind :=
+      let alloc : Allocation :=
+        { allocId := 1, alignLog2 := 0, mutability := .mut, live := true, bytes := option }
+      let st : StateTb := {
+        frames := []
+        nextFrameId := 2
+        nextTag := 2
+        tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 option.length
+        memTags := []
+        allocRootTags := [(1, 1)]
+        callerMem := ⟨[alloc]⟩
+        mem := { nextAllocId := 2, allocations := [alloc] }
+      }
+      let body : Body := {
+        argumentCount := 1
+        isUnsafe := false
+        identity := "guard_mutation::pair"
+        locals := [.tuple [inner, .bool], .ref .shared (.option inner)]
+        basicBlocks := []
+      }
+      let frame : FrameTb := {
+        frameId := 1
+        frame := {
+          defId := 0, blockIdx := 0, stmtIdx := 0
+          locals := [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+        }
+        localTags := [.none, .ptrTag (some 1)]
+      }
+      let payload : Operand := .copy ⟨1, [.deref, .downcast 1, .field 0 inner]⟩
+      match evalStatementTb { localFacts := [] } body frame [] st
+          (.assign ⟨0, []⟩ (.aggregateTuple [payload, .constant ⟨.bool, .scalar 0⟩])) with
+      | .fault k => some k
+      | _ => none
+    pairWithPayload .bool [.init 1 none] = some .unsupported ∧
+    pairWithPayload (.int .i8 false) [.init 1 none, .init 7 none] = none :=
+  ⟨rfl, rfl⟩
+
+/-- `localReadOnlySequentialV2`, which `readPlaceTb` asks, answers what
+`operandOnlySequentialV2` does. `slot` is the one of the local that a copy
+reads. A move may put the local in memory first, so there it can be any. -/
+theorem canary_localReadOnlySequentialV2_eq (tys : List MirTy)
+    (ls : List LocalSlot) (mem : MemoryState) (slot : LocalSlot) (place : Place)
+    (here : Trusted.MirSemantics.getElem? ls place.localId = some slot)
+    (direct : ∀ rest, place.projection ≠ .deref :: rest) :
+    localReadOnlySequentialV2 tys ls mem slot false place =
+        operandOnlySequentialV2 tys ls mem (.copy place) ∧
+      ∀ slot, localReadOnlySequentialV2 tys ls mem slot true place =
+        operandOnlySequentialV2 tys ls mem (.move place) := by
+  have byPath (isMove : Bool) :
+      (match place.projection with
+        | [.field _ _] => false
+        | _ => operandOnlySequentialV2 tys ls mem
+          (if isMove then .move place else .copy place)) =
+        operandOnlySequentialV2 tys ls mem
+          (if isMove then .move place else .copy place) := by
+    cases place with
+    | mk i projs =>
+      cases projs with
+      | nil => rfl
+      | cons p rest =>
+        cases p with
+        | field => cases rest <;> cases isMove <;> rfl
+        | _ => rfl
+  refine ⟨?_, fun _ => byPath true⟩
+  cases slot with
+  | immediate v =>
+    dsimp only [localReadOnlySequentialV2, operandOnlySequentialV2]
+    rw [here]
+    cases place with
+    | mk i projs =>
+      cases projs with
+      | nil => exact (Bool.and_false _).symm
+      | cons p rest =>
+        cases p with
+        | deref => exact absurd rfl (direct rest)
+        | field =>
+          cases (Trusted.MirSemantics.getElem? tys i).getD .unsupported <;>
+            exact (Bool.and_false _).symm
+        | _ => exact (Bool.and_false _).symm
+  | _ => exact byPath false
+
 end Anneal.MirWp
 
 end

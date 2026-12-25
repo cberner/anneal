@@ -4672,7 +4672,7 @@ pub(crate) mod tests {
 
     static TEST_COMPILER_LOCK: Mutex<()> = Mutex::new(());
 
-    fn test_explicit_sysroot() -> PathBuf {
+    pub(crate) fn test_explicit_sysroot() -> PathBuf {
         for key in ["ANNEAL_SYSROOT", "ANNEAL_TEST_RUST_SYSROOT", "ANNEAL_RUST_SYSROOT"] {
             if let Some(dir) = std::env::var_os(key).filter(|v| !v.is_empty()) {
                 return PathBuf::from(dir);
@@ -4714,6 +4714,18 @@ pub(crate) mod tests {
         queries: Option<fn(&rustc_session::Session, &mut rustc_middle::util::Providers)>,
         f: impl FnOnce(TyCtxt<'_>) + Send,
     ) {
+        let name = rustc_span::FileName::Custom(name.into());
+        let input = rustc_session::config::Input::Str { name, input: src.to_owned() };
+        run_unit_tcx_on(input, configure, queries, f);
+    }
+
+    /// [`run_unit_session`] for any input of the compiler.
+    pub(crate) fn run_unit_tcx_on(
+        input: rustc_session::config::Input,
+        configure: impl FnOnce(&mut rustc_session::config::Options),
+        queries: Option<fn(&rustc_session::Session, &mut rustc_middle::util::Providers)>,
+        f: impl FnOnce(TyCtxt<'_>) + Send,
+    ) {
         let _guard = TEST_COMPILER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         static USING_INTERNAL_FEATURES: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
@@ -4726,10 +4738,7 @@ pub(crate) mod tests {
             opts,
             crate_cfg: Vec::new(),
             crate_check_cfg: Vec::new(),
-            input: rustc_session::config::Input::Str {
-                name: rustc_span::FileName::Custom(name.into()),
-                input: src.to_owned(),
-            },
+            input,
             output_dir: None,
             output_file: None,
             ice_file: None,

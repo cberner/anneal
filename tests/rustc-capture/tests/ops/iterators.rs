@@ -165,6 +165,13 @@ fn option_map_or_rejects_captures_owners_and_other_outputs() {
         ] {
             let fixture = Capture::new(src.as_bytes());
             let out = fixture.selected_command().args(flags).output().unwrap();
+            // The default profile runs the body of `map_or` without the
+            // contract.
+            if flags.is_empty() {
+                assert!(out.status.success(), "{src}: {out:?}");
+                assert!(!fixture.lean_source().contains("CallVia.optionMapOr"), "{src}");
+                continue;
+            }
             assert_eq!(out.status.code(), Some(1), "{src}: {out:?}");
             assert_eq!(status(&out)["status"], "unsupported", "{src}: {out:?}");
             fixture.assert_no_capture_artifacts();

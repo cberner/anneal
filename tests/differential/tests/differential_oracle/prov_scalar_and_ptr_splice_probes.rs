@@ -541,6 +541,18 @@ impl LiveV2Env {
         body_id: usize,
         query: &LeanQuery,
     ) -> Option<LegOutcome> {
+        self.run_mir_eval_steps(work_dir, capture_json, body_id, query, DEFAULT_FUEL)
+    }
+
+    /// [`Self::run_mir_eval_query`] for up to `fuel` steps.
+    pub(super) fn run_mir_eval_steps(
+        &self,
+        work_dir: &Path,
+        capture_json: &Path,
+        body_id: usize,
+        query: &LeanQuery,
+        fuel: usize,
+    ) -> Option<LegOutcome> {
         let eval_bin = self.mir_eval.as_ref()?;
         let query_file = work_dir.join(format!("query_b{body_id}.json"));
         fs::write(
@@ -555,14 +567,7 @@ impl LiveV2Env {
             .arg(capture_json)
             .args(["--body", &body_id.to_string(), "--query"])
             .arg(&query_file)
-            .args([
-                "--fuel",
-                &DEFAULT_FUEL.to_string(),
-                "--profile-v2",
-                "--panic",
-                "abort",
-                "--json",
-            ])
+            .args(["--fuel", &fuel.to_string(), "--profile-v2", "--panic", "abort", "--json"])
             .output()
             .expect("run anneal-mir-eval");
         let obs = parse_mir_eval_output(

@@ -250,6 +250,37 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "tb_move_variant_without_tree"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceTb refuses the reads and moves that only the sequential model evaluates"
+anchor = """
+          match localReadOnlySequentialV2 bodyLocals locals0 st1.mem slot isMove
+              place with"""
+replacement = """
+          match false with"""
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_move_variant_without_tree"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_copy_payload_in_memory"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceTb refuses a copy of a payload that only the sequential model projects into"
+anchor = """
+      operandOnlySequentialV2 bodyLocals locals mem
+        (if isMove then .move place else .copy place)"""
+replacement = """
+      isMove && operandOnlySequentialV2 bodyLocals locals mem
+        (if isMove then .move place else .copy place)"""
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_tb_move_variant_without_tree"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_address_of_ref_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"

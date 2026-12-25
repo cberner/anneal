@@ -684,8 +684,8 @@ theorem prepBorrow_ok (cm : CallerMemory) (hV : body.vtables = vt)
                   have hSet := AutoV2.setElem?_some hI.2.2.1
                   have h3' : evalRvalueV2 body.locals lsP mP d
                       (.ref mu ⟨y, ps⟩) vt = .ok (v, ls1, m1) :=
-                    (ref_promoted hty hSet.1 hI.2.1 hP hVP hNI d mu vt).symm.trans
-                      h3
+                    ref_lift ((ref_promoted hty hSet.1 hI.2.1 hP hVP hNI d mu
+                      vt).symm.trans (ref_direct hVP h3))
                   have hOwn := ref_rn (r := .self (fun _ => none)
                       (fun _ => false) fun j => Nat.beq j y)
                     (Sees.self (fun h => by cases h) (fun h => by cases h)

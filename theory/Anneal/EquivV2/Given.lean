@@ -141,7 +141,8 @@ theorem refValid_alloc {m : MemoryState} {mu : Mutability} {pt : MirTy}
         | mk ao o w =>
           have ha : ao = some a := ha
           subst ha
-          exact match refPtrBody_found (pt := .adtEnum l vs) h with
+          exact match MirWp.V2Memory.Internal.refPtrBody_found
+              (pt := .adtEnum l vs) h with
           | ⟨_, hF⟩ => nomatch hl.symm.trans hF
       | _ => injection hS
   | slicePtr p len =>

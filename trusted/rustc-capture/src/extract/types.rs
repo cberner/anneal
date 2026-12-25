@@ -603,7 +603,11 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
             }
         }
         ir::Ty::Unit => {
-            if !matches!(tag_encoding, TagEncoding::Direct) || tag_bytes != 1 {
+            if !matches!(tag_encoding, TagEncoding::Direct)
+                || tag_bytes != 1
+                || some_variant.field_offsets.get(FieldIdx::from_usize(0)).copied().map(Size::bytes)
+                    != Some(1)
+            {
                 return Err(format!(
                     "Option<()> layout disagrees with modeled 1-byte direct tag: {t:?}"
                 ));

@@ -840,15 +840,15 @@ fn report_unsupported_clean_scope_is_not_a_capture() {
 #[test]
 fn report_unsupported_includes_ir_checks_after_an_unrelated_bad_local() {
     let fixture = Capture::new(
-        br#"pub enum Empty {}
-pub fn selected(o: &Option<Empty>, d: &[u8]) -> bool {
+        br#"pub struct P(u8);
+pub fn selected<'a>(x: &mut &'a u8, y: &mut &'a u8, p: &[P], d: &[u8]) -> bool {
     let _bad = d.windows(2);
-    o.is_some()
-        && o.is_none()
+    core::mem::swap(x, y);
+    p.first_chunk::<2>().is_some()
 }
-pub fn only_calls(o: &Option<Empty>) -> bool {
-    o.is_some()
-        && o.is_none()
+pub fn only_calls<'a>(x: &mut &'a u8, y: &mut &'a u8, p: &[P]) -> bool {
+    core::mem::swap(x, y);
+    p.first_chunk::<2>().is_some()
 }
 "#,
     );
@@ -870,7 +870,7 @@ pub fn only_calls(o: &Option<Empty>) -> bool {
     for (name, first_line) in [("selected", 4), ("only_calls", 8)] {
         let sites = items[name].as_array().unwrap();
         for (line, method, op) in
-            [(first_line, "is_some", "OptionIsSome"), (first_line + 1, "is_none", "OptionIsNone")]
+            [(first_line, "swap", "MemSwap"), (first_line + 1, "first_chunk", "SliceFirstChunk")]
         {
             assert!(
                 sites.iter().any(|s| {

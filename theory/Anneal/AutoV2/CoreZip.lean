@@ -346,8 +346,6 @@ theorem zipNext_value {l : StructLayout} {mu : Mutability} {w w' : IntWidth}
             .ref .shared (.slice (.int w' s'))]),
           .struct_ l [.ref mu (.slice (.int w s)),
             .ref .shared (.slice (.int w' s'))]] = false := by
-      change (!isSliceIteratorState _ || false) = false
-      rw [hS]
       rfl
     unfold valueAccessSpansList
     rw [hN]

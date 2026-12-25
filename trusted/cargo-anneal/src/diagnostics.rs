@@ -16,6 +16,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::core::baseline::{BASELINE_ERROR, BASELINE_PROGRAM};
+
 /// Pattern rule mapping a substring in a failure detail to a developer hint.
 struct DetailRule {
     needle: &'static str,
@@ -229,6 +231,12 @@ fn parse_compiler_override_detail(detail: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn hint_for_cargo(detail: &str) -> Option<String> {
+    if let Some(detail) = detail.strip_prefix(BASELINE_ERROR) {
+        // The same rules apply to the manifest of the baseline, which has no
+        // default.
+        let hint = hint_for_cargo(detail)?.replace(", or run from the crate root", "");
+        return Some(hint.replace("--manifest-path", "--baseline-manifest-path"));
+    }
     if let Some((rel, reason, dir)) = parse_compiler_override_detail(detail) {
         return Some(match rel {
             "config" | "config.toml" => {
@@ -549,6 +557,23 @@ fn hint_for_lean_profile_mismatch(first_file: &str, data: &str) -> Option<&'stat
     let is_type_mismatch = data.contains("type mismatch")
         || data.contains("Type mismatch")
         || first_file == "Expected.lean";
+    // The specification takes a baseline, but the run has none, or the reverse.
+    if first_file == "Expected.lean" && has_specs_v2 {
+        if data.contains("MirAst.Program → Trusted.MirSemantics.SpecsV2") {
+            return Some(
+                " `Spec.specs` takes the program of another revision. Name that revision with \
+                 `--baseline-manifest-path <other>/Cargo.toml` (`baseline.compilation` in a \
+                 request), or remove the argument of `specs`.",
+            );
+        }
+        if data.contains("Function expected") && data.contains(BASELINE_PROGRAM) {
+            return Some(
+                " A run with a baseline applies `Spec.specs` to the program of the baseline. \
+                 Declare `def specs (baseline : Program) : SpecsV2`, or run without \
+                 `--baseline-manifest-path`.",
+            );
+        }
+    }
     if has_specs_v2 && has_specs_v1 {
         if let Some((actual, expected)) = data.split_once("expected to have type") {
             let actual_v2 = actual.contains("SpecsV2");
@@ -1142,5 +1167,43 @@ mod tests {
         let hint_unknown = hint_for_failure("proof_failed", "audit", unknown_specs_v2).unwrap();
         assert!(hint_unknown.contains("MIR profile or import mismatch"), "{hint_unknown}");
         assert!(hint_unknown.contains("`SpecsV2`"), "{hint_unknown}");
+    }
+
+    /// A specification with an argument needs a baseline, and the reverse.
+    #[test]
+    fn maps_a_missing_or_an_unused_baseline() {
+        let hint = |data: &str| {
+            let message = serde_json::json!({
+                "severity": "error",
+                "fileName": "/work/generated/Expected.lean",
+                "pos": {"line": 18, "column": 126},
+                "data": data,
+            });
+            let detail = format!("Lean exited with status 1: stdout:\n{message}");
+            hint_for_failure("proof_failed", "audit", &detail).unwrap()
+        };
+        let missing = hint(
+            "Application type mismatch: The argument\n  Spec.specs\nhas type\n  \
+             Trusted.MirAst.Program → Trusted.MirSemantics.SpecsV2\nbut is expected to have \
+             type\n  Trusted.MirSemantics.SpecsV2\nin the application\n  \
+             { program := Captured.program, specs := Spec.specs }",
+        );
+        assert!(missing.contains("Name that revision with `--baseline-manifest-path"), "{missing}");
+        let unused = hint(
+            "Function expected at\n  Spec.specs\nbut this term has type\n  \
+             Trusted.MirSemantics.SpecsV2\n\nNote: Expected a function because this term is \
+             being applied to the argument\n  _root_.Captured.Baseline.program",
+        );
+        assert!(unused.contains("`def specs (baseline : Program) : SpecsV2`"), "{unused}");
+        for hint in [missing, unused] {
+            assert!(!hint.contains("profile mismatch"), "{hint}");
+        }
+        // The request names the property instead of the specification.
+        let property = hint(
+            "Application type mismatch: The argument\n  Spec.property\nhas type\n  \
+             Trusted.MirAst.Program → Prop\nbut is expected to have type\n  \
+             Trusted.MirSemantics.SpecsV2",
+        );
+        assert!(!property.contains("baseline"), "{property}");
     }
 }

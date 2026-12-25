@@ -81,6 +81,16 @@ trait objects, function pointers, function items, cells, atomics or a
 specification. The receipt lists in `audit.replacements` each conjunct of the
 property that is a claim about the captured programs.
 
+To compare a function with an older revision of the crate, declare
+`def specs (baseline : Program) : SpecsV2` and state
+`ReplacesV2 baseline "<function>" p "<function>"`. The run needs the other
+revision (`--baseline-manifest-path`), and the receipt binds the sources of
+both. `cargo anneal init --baseline-manifest-path <other>/Cargo.toml --select
+<function>` writes this specification. The claim compares the types of the
+signature without the names of fields and variants, so review the change if a
+revision defines one of these types differently. It cannot hold if a captured
+body of the older revision detects x86 features at run time (`SameBuildV2`).
+
 Check **client sufficiency** before freezing the spec:
 - Identify real caller expectations (tests, callers, or downstream invariants).
 - Write a temporary scratch `theorem` (note: `spec-preflight` permits `theorem`

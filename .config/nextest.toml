@@ -101,7 +101,7 @@ slow-timeout = { period = "150s", terminate-after = 4 }
 # replays the soundness proof of the checker, which takes minutes, so they get
 # the same 600s budget.
 [[profile.default.overrides]]
-filter = 'test(/init_profile_v2_proves_safe_code_without_edits|init_replace_states_a_claim_about_two_functions|refuses_automatic_profile_v2_proofs_for_other_layouts|verifies_profile_v2_(safe_code|optimized_functions)_without_user_input/)'
+filter = 'test(/init_profile_v2_proves_safe_code_without_edits|init_replace_states_a_claim_about_two_functions|init_compares_a_function_with_another_revision|refuses_automatic_profile_v2_proofs_for_other_layouts|verifies_profile_v2_(safe_code|optimized_functions)_without_user_input/)'
 threads-required = 2
 slow-timeout = { period = "150s", terminate-after = 4 }
 

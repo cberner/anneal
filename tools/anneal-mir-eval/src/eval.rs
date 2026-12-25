@@ -4711,15 +4711,28 @@ fn read_place_v2(
                 );
             }
             // Moving the only field of a variant out of a local that was never
-            // borrowed leaves the discriminant readable.
+            // borrowed leaves the discriminant readable. Any other move out of
+            // a variant leaves the enum in memory.
             let moved_variant = is_move
                 .then(|| only_field_variant_v2(base_ty, projection))
                 .flatten()
                 .filter(|_| !matches!(slot, LocalSlot::Indirect { .. }));
             if is_move && moved_variant.is_none() {
-                return Err(FaultDetail::unsupported(
-                    "Move through Downcast or array element projection",
-                ));
+                let is_field = |elem: &ProjectionElem| {
+                    matches!(elem, ProjectionElem::Field { .. } | ProjectionElem::Downcast { .. })
+                };
+                if !projection.iter().all(is_field) {
+                    return Err(FaultDetail::unsupported("Move out of an array element"));
+                }
+                return move_local_place_v2(
+                    body_locals,
+                    locals,
+                    moved,
+                    mem,
+                    local,
+                    projection,
+                    endian,
+                );
             }
             let read = copy_projected_local_v2(
                 body_locals,

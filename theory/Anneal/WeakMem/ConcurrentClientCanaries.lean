@@ -76,6 +76,10 @@ a model of it.
    with a function that takes one:
    - `borrowed_optional_reference_rejected`,
      `size_of_optional_reference_rejected`: an `Option<&T>` in memory.
+   - `bool_payload_in_memory_rejected`: the payload of an `Option<bool>` in
+     memory.
+   - `moved_variant_rejected`: a move of one of several fields of a variant, or
+     out of a variant in memory.
 
 ## What this module does not prove
 
@@ -2165,6 +2169,123 @@ theorem size_of_optional_reference_rejected :
     concurrentAdmits
       (nullaryBody (.memSizeOf shrByteTy) (.int .isize false)) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `((*_1) as Some).0` for `_1: &Option<bool>`. -/
+@[expose] def boolPayload : Place :=
+  ⟨1, [.deref, .downcast 1, .field 0 .bool]⟩
+
+/-- Only the sequential machine reads or borrows the payload of an
+`Option<bool>` in memory, in whatever statement or terminator. Both machines
+read the payload of a local `Option<bool>` that never is in memory. A borrow
+puts the local there, even if it comes after the use. A move of another field
+leaves a tuple that holds one where it is, but not a struct. -/
+theorem bool_payload_in_memory_rejected :
+    let opt : MirTy := .option .bool
+    let value : Operand := .copy boolPayload
+    let stmt (stmt : StatementKind) :=
+      stepBody [.ref .shared opt] [.bool] [stmt] (.goto 1)
+    let term (term : TerminatorKind) :=
+      stepBody [.ref .shared opt] [.bool] [] term
+    let read := stmt (.assign ⟨2, []⟩ (.use value))
+    let inLocal (ty view : MirTy) (payload : List ProjectionElem)
+        (stmts : List StatementKind) :=
+      concurrentAdmits (stepBody [ty] [.bool, view, byteTy]
+        (stmts ++ [.assign ⟨2, []⟩ (.use (.copy ⟨1, payload⟩))]) (.goto 1))
+    let some_ : List ProjectionElem := [.downcast 1, .field 0 .bool]
+    let use_ : StatementKind := .assign ⟨2, []⟩ (.use (.copy ⟨1, some_⟩))
+    let borrow : StatementKind := .assign ⟨3, []⟩ (.ref .shared ⟨1, []⟩)
+    let pair : MirTy := .struct_ ⟨7010, 2, 0, [0, 1]⟩ [byteTy, opt]
+    let moved : StatementKind :=
+      .assign ⟨4, []⟩ (.use (.move ⟨1, [.field 0 byteTy]⟩))
+    sequentialSteps (syncCm 0) read [cellPtr] = true ∧
+    concurrentAdmits read = false ∧
+    [read, stmt (.assign ⟨2, []⟩ (.ref .shared boolPayload)),
+      stmt (.assign ⟨2, []⟩ (.binaryOp .eq (.constant ⟨.bool, .scalar 0⟩) value)),
+      stmt (.placeMention boolPayload), stmt (.intrinsicAssume value),
+      term (.switchInt value ⟨[(0, 1)], 1⟩),
+      term (.assert value true .overflowNeg 1 .continue_),
+      term (.call 0 [value] ⟨2, []⟩ (some 1) .continue_),
+      term (.callNe 0 [value] ⟨2, []⟩ (some 1) .continue_),
+      term (.coreCall (.atomicStore .bool) [value] ⟨2, []⟩ (some 1) .continue_),
+      term (.osSync .futexWait [value] ⟨2, []⟩ (some 1) .continue_)].all
+        bodyUsesVariantOnlySequentialV2 = true ∧
+    inLocal opt (.ref .shared opt) some_ [] = true ∧
+    [[borrow, use_], [use_, borrow]].all (fun stmts =>
+      !concurrentAdmits (stepBody [opt] [.bool, .ref .shared opt] stmts (.goto 1))) = true ∧
+    inLocal (.tuple [byteTy, opt]) .bool (.field 1 opt :: some_) [moved] = true ∧
+    inLocal pair .bool (.field 1 opt :: some_) [] = true ∧
+    inLocal pair .bool (.field 1 opt :: some_) [moved] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `enum Msg { Quit, Pair(u8, u8) }`. -/
+@[expose] noncomputable def msgTy : MirTy :=
+  .adtEnum ⟨7020, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7021, 3, 0, []⟩ [], .struct_ ⟨7022, 3, 0, [1, 2]⟩ [byteTy, byteTy]]
+
+/-- Only the sequential machine moves one of several fields out of a variant, or
+moves out of a variant of an enum in memory. Both machines move the only field
+out of a variant of a local. -/
+theorem moved_variant_rejected :
+    let body (ty : MirTy) (stmts : List StatementKind) (field : ProjectionElem)
+        (variant : Nat) :=
+      stepBody [ty] [.ref .shared ty, byteTy]
+        (stmts ++ [.assign ⟨3, []⟩ (.use (.move ⟨1, [.downcast variant, field]⟩))])
+        (.goto 1)
+    let borrow : StatementKind := .assign ⟨2, []⟩ (.ref .shared ⟨1, []⟩)
+    let pair := body msgTy [] (.field 1 byteTy) 1
+    let byte : Val := .scalar ⟨.i8, false, 7⟩
+    sequentialSteps ⟨[]⟩ pair [.adtVal 1 (.tuple [byte, byte])] = true ∧
+    concurrentAdmits pair = false ∧
+    concurrentAdmits (body resultByteTy [] (.field 0 byteTy) 0) = true ∧
+    concurrentAdmits (body resultByteTy [borrow] (.field 0 byteTy) 0) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `enum Pick { A(Option<bool>), B(u8, Option<()>) }`. -/
+@[expose] noncomputable def pickTy : MirTy :=
+  .adtEnum ⟨7030, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7031, 3, 0, [1]⟩ [.option .bool],
+      .struct_ ⟨7032, 3, 0, [1, 2]⟩ [byteTy, .option .unit]]
+
+/-- What the sequential machine finds within `n` steps of `body`, called with
+`vals`. -/
+@[expose] noncomputable def sequentialFault (n : Nat) (cm : CallerMemory)
+    (body : Body) (vals : List Val) : Option FaultKind :=
+  let s := initOr emptyConcState cm [⟨0, body, vals⟩]
+  let rec go : Nat → State → Option FaultKind
+    | 0, _ => none
+    | n + 1, s =>
+      match evalStepV2 (mkProg [body]) s with
+      | .step s => go n s
+      | .fault kind => some kind
+      | .done _ => none
+  match s.threads with
+  | [th] => go n { frames := th.frames, callerMem := s.callerMem, mem := s.mem }
+  | _ => none
+
+/-- The check goes by the places in a body. So it also refuses three programs in
+which `pick` is an `A` and a use of `((pick as B).1 as Some).0` is undefined
+before the machine needs a list of memory accesses for it. -/
+theorem wrong_variant_rejected :
+    let payload : List ProjectionElem :=
+      [.downcast 1, .field 1 (.option .unit), .downcast 1, .field 0 .unit]
+    let use_ (place : Place) : StatementKind := .assign ⟨2, []⟩ (.use (.copy place))
+    let borrow (place : Place) : StatementKind := .assign ⟨3, []⟩ (.ref .shared place)
+    let view (ty : MirTy) : MirTy := .ref .shared ty
+    let a : Val := .adtVal 0 (.tuple [.optionVal (some (.bool true))])
+    let cm : CallerMemory :=
+      ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 0 none, .init 1 none, .init 0 none] }]⟩
+    let behind := stepBody [.ref .mut pickTy] [.unit, view .unit]
+      [borrow ⟨1, .deref :: payload⟩] (.goto 1)
+    let twice := stepBody [pickTy] [.unit, view pickTy]
+      [borrow ⟨1, []⟩, use_ ⟨1, payload⟩, use_ ⟨1, payload⟩] (.goto 1)
+    let moved := stepBody [pickTy] [.unit, view .unit]
+      [borrow ⟨1, payload⟩, .assign ⟨2, []⟩ (.use (.move ⟨1, payload⟩))] (.goto 1)
+    [behind, twice, moved].all (fun body => !concurrentAdmits body) = true ∧
+    sequentialFault 9 cm behind [cellPtr] = some .undefined ∧
+    sequentialFault 9 ⟨[]⟩ twice [a] = some .undefined ∧
+    sequentialFault 9 ⟨[]⟩ moved [a] = some .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

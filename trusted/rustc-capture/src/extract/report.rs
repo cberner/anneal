@@ -20,9 +20,11 @@ use rustc_span::Span;
 use serde::Serialize;
 
 use super::{
-    FnPtrCollector, RawTerminator, UnwindMode, closures::ClosureTemps,
-    compute_panic_format_erasure, drops, mentioned_locals, promote_box_as_ref,
-    statement_with_fn_ptrs, terminator, with_aliasing_mode,
+    FnPtrCollector, RawTerminator, UnwindMode,
+    closures::ClosureTemps,
+    compute_panic_format_erasure, drops,
+    expand::{Expansion, expand_library_calls},
+    mentioned_locals, promote_box_as_ref, statement_with_fn_ptrs, terminator, with_aliasing_mode,
 };
 use crate::ir;
 
@@ -107,17 +109,21 @@ impl Report {
             return;
         }
         let sites = self.by_item.entry(path.to_owned()).or_default();
-        with_aliasing_mode(mode, || probe_sites(tcx, body, env, mode, sites));
+        with_aliasing_mode(mode, || {
+            let expansion = expand_library_calls(tcx, env, body);
+            probe_sites(tcx, &expansion, env, mode, sites);
+        });
     }
 }
 
 fn probe_sites<'tcx>(
     tcx: TyCtxt<'tcx>,
-    body: &mir::Body<'tcx>,
+    expansion: &Expansion<'_, 'tcx>,
     env: TypingEnv<'tcx>,
     mode: ir::AliasingMode,
     sites: &mut Vec<Site>,
 ) {
+    let body = &*expansion.body;
     // Mirror the cleanup and formatting exclusions of body_inner_in_mode.
     // A failed setup remains an item refusal. In that case no erasure is
     // justified, so still check the independent sites in the original MIR.
@@ -157,26 +163,22 @@ fn probe_sites<'tcx>(
             Ok(t) => local_tys[idx] = t,
             Err(reason) => {
                 missing[idx] = true;
-                sites.push(Site {
+                let library = library_site(tcx, expansion, expansion.local_origin(local), &reason);
+                sites.push(library.unwrap_or_else(|| Site {
                     site: format!("local {local:?}"),
                     location: location(tcx, decl.source_info.span),
                     callee: None,
                     reason,
-                });
+                }));
             }
         }
     }
     for (loc, reason) in super::calls::iter_use_errors(tcx, env, body, &local_tys) {
         let block = &body.basic_blocks[loc.block];
         if let Some(stmt) = block.statements.get(loc.statement_index) {
-            sites.push(Site {
-                site: format!("{:?} statement {}", loc.block, loc.statement_index),
-                location: location(tcx, stmt.source_info.span),
-                callee: None,
-                reason,
-            });
+            sites.push(stmt_site(tcx, expansion, loc.block, loc.statement_index, stmt, reason));
         } else if let Some(term) = &block.terminator {
-            sites.push(term_site(tcx, body, loc.block, term, reason));
+            sites.push(term_site(tcx, expansion, loc.block, term, reason));
         }
     }
     let mut blocks = Vec::with_capacity(body.basic_blocks.len());
@@ -201,12 +203,7 @@ fn probe_sites<'tcx>(
             match statement_with_fn_ptrs(tcx, env, &body.local_decls, &stmt.kind, Some(&mut refs)) {
                 Ok(op) if !uses.found => statements[index] = op,
                 Ok(_) => {}
-                Err(reason) => sites.push(Site {
-                    site: format!("{bb:?} statement {index}"),
-                    location: location(tcx, stmt.source_info.span),
-                    callee: None,
-                    reason,
-                }),
+                Err(reason) => sites.push(stmt_site(tcx, expansion, bb, index, stmt, reason)),
             }
         }
         let mut lowered = unsupported;
@@ -241,7 +238,7 @@ fn probe_sites<'tcx>(
                     extra_blocks.extend(appended);
                 }
                 Ok(_) => {}
-                Err(reason) => sites.push(term_site(tcx, body, bb, term, reason)),
+                Err(reason) => sites.push(term_site(tcx, expansion, bb, term, reason)),
             }
         }
         blocks.push((statements, lowered, cleanup));
@@ -267,14 +264,9 @@ fn probe_sites<'tcx>(
         };
         let block = &body.basic_blocks[bb];
         if let Some(index) = index.filter(|i| *i < block.statements.len()) {
-            sites.push(Site {
-                site: format!("{bb:?} statement {index}"),
-                location: location(tcx, block.statements[index].source_info.span),
-                callee: None,
-                reason,
-            });
+            sites.push(stmt_site(tcx, expansion, bb, index, &block.statements[index], reason));
         } else if let Some(term) = &block.terminator {
-            sites.push(term_site(tcx, body, bb, term, reason));
+            sites.push(term_site(tcx, expansion, bb, term, reason));
         }
     }
 }
@@ -292,15 +284,38 @@ impl<'tcx> Visitor<'tcx> for MissingLocal<'_> {
     }
 }
 
+fn stmt_site<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    expansion: &Expansion<'_, 'tcx>,
+    bb: mir::BasicBlock,
+    index: usize,
+    stmt: &mir::Statement<'tcx>,
+    reason: String,
+) -> Site {
+    if let Some(site) = library_site(tcx, expansion, expansion.origin(bb), &reason) {
+        return site;
+    }
+    Site {
+        site: format!("{bb:?} statement {index}"),
+        location: location(tcx, stmt.source_info.span),
+        callee: None,
+        reason,
+    }
+}
+
 fn term_site<'tcx>(
     tcx: TyCtxt<'tcx>,
-    body: &mir::Body<'tcx>,
+    expansion: &Expansion<'_, 'tcx>,
     bb: mir::BasicBlock,
     term: &mir::Terminator<'tcx>,
     reason: String,
 ) -> Site {
+    let reason = expansion.with_reason(bb, reason);
+    if let Some(site) = library_site(tcx, expansion, expansion.origin(bb), &reason) {
+        return site;
+    }
     let callee = match &term.kind {
-        mir::TerminatorKind::Call { func, .. } => match *func.ty(body, tcx).kind() {
+        mir::TerminatorKind::Call { func, .. } => match *func.ty(&*expansion.body, tcx).kind() {
             ty::FnDef(id, _) => Some(tcx.def_path_str(id)),
             _ => None,
         },
@@ -312,6 +327,24 @@ fn term_site<'tcx>(
         callee,
         reason,
     }
+}
+
+// A refusal inside a library body belongs to the call that runs it, which is
+// the only part of it that the crate can change.
+fn library_site<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    expansion: &Expansion<'_, 'tcx>,
+    origin: Option<(mir::BasicBlock, String)>,
+    reason: &str,
+) -> Option<Site> {
+    let (call, path) = origin?;
+    let span = expansion.body.basic_blocks[call].terminator.as_ref()?.source_info.span;
+    Some(Site {
+        site: format!("{call:?} terminator"),
+        location: location(tcx, span),
+        callee: path.split(" -> ").next().map(str::to_owned),
+        reason: format!("in library function `{path}`: {reason}"),
+    })
 }
 
 // Operation checks inspect argument and destination types, never callee

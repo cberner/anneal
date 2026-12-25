@@ -421,7 +421,7 @@ needs_wf_helper = false
 guard_id = "step_v2_adt_move_downcast_single_field_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
-description = "readPlaceV2 refuses immediate payload-enum downcast moves on multi-field variants whose sibling fields would be wiped"
+description = "readPlaceV2 moves a field out of a multi-field variant through memory, which keeps its sibling fields"
 anchor = '''
               match getElem? vs vidx with
               | some (.struct_ _ [_]) => true
@@ -436,14 +436,17 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_move_option_downcast_indirect"
+guard_id = "step_v2_move_variant_fields_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
-description = "readPlaceV2 refuses to move out of (x as Some).0 when the Option local lives in memory (.indirect)"
-anchor = "        | .option _, [.downcast 1, .field 0 _], .immediate _ => true"
-replacement = "        | .option _, [.downcast 1, .field 0 _], _ => true"
+description = "readPlaceV2 refuses to move an element out of an array local"
+anchor = '''
+          if !projsFieldOrDowncastV2 place.projection then .error .unsupported
+          else moveLocalPlaceV2 bodyLocals locals mem place'''
+replacement = '''
+          moveLocalPlaceV2 bodyLocals locals mem place'''
 fixture_module = "StepPlacesRefutations"
-theorem_name = "refute_step_v2_move_option_downcast_indirect"
+theorem_name = "refute_step_v2_move_variant_fields_only"
 sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
@@ -680,6 +683,178 @@ replacement = '''
     if !isOptionPayloadSupportedV2 inner then'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_downcast_bool_unit"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_payload_offset_bool"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "optionPayloadOffsetV2 puts the payload of Option<bool> at the niche"
+anchor = '''
+  | .bool => some 0
+  | .unit => some 1'''
+replacement = '''
+  | .bool => some 1
+  | .unit => some 1'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_payload_offset"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_payload_offset_unit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "optionPayloadOffsetV2 puts the payload of Option<()> after the tag"
+anchor = '''
+  | .bool => some 0
+  | .unit => some 1'''
+replacement = '''
+  | .bool => some 0
+  | .unit => some 0'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_payload_offset"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_payload_bool"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "only the sequential model projects into an Option<bool> in memory"
+anchor = "  | .option .bool, .downcast _ :: _ | .option .unit, .downcast _ :: _ =>"
+replacement = "  | .option .unit, .downcast _ :: _ =>"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_payload_unit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "only the sequential model projects into an Option<()> in memory"
+anchor = "  | .option .bool, .downcast _ :: _ | .option .unit, .downcast _ :: _ =>"
+replacement = "  | .option .bool, .downcast _ :: _ =>"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_payload_deref"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "the payload behind a dereference is in memory"
+anchor = "      | .deref :: _, _, _ | _, .indirect _, _ => true"
+replacement = "      | _, .indirect _, _ => true"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_payload_indirect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "the payload of a local in memory is in memory"
+anchor = "      | .deref :: _, _, _ | _, .indirect _, _ => true"
+replacement = "      | .deref :: _, _, _ => true"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_payload_moved_struct"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a move of a field puts its struct in memory"
+anchor = "      | .field _ _ :: _, _, _ => isMove"
+replacement = "      | .field _ _ :: _, _, _ => false"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_payload_tuple"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a move of a field of a tuple does not go through memory"
+anchor = '''
+      | .field _ _ :: _, _, .tuple _ => false
+'''
+replacement = ""
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_payload_unreached"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "an operand that is undefined before the payload is so in every model"
+anchor = '''
+              { place with projection := cut } with
+          | .error .undefined => false'''
+replacement = '''
+              { place with projection := cut } with
+          | .error .undefined => true'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_move"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "operandOnlySequentialV2 finds a move out of a variant"
+anchor = "    isMove && moveOnlySequentialV2 ty slot place.projection ||"
+replacement = "    false ||"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_move_in_memory"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "only the sequential model moves out of a variant in memory"
+anchor = "!(inSlot && onlyField)"
+replacement = "!onlyField"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_move_sibling"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "only the sequential model moves out of a variant with other fields"
+anchor = "!(inSlot && onlyField)"
+replacement = "!inSlot"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_seq_move_dead"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a move out of a dead local is undefined in every model"
+anchor = '''
+  | .dead, _ => false
+  | _, .downcast v :: rest =>'''
+replacement = "  | _, .downcast v :: rest =>"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_operand_only_sequential"
 sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 

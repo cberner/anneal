@@ -701,6 +701,101 @@ fn admitted_parameters_have_valid_arguments() {
     compile_lean(&session, &lean_path, "EntryDomain", include_str!("EntryDomain.lean.in"));
 }
 
+/// `Option` and `Result` helpers and conversions without a contract, whose
+/// calls run the bodies that the sysroot ships: both variants of each value, an
+/// `Option<Vec<u8>>` and an `Option<bool>` behind a reference, and the panics
+/// of `expect` and `unwrap`. A `match` moves the fields of a payload one by
+/// one.
+#[test]
+fn captured_library_bodies_terminate() {
+    check_iterator_termination(
+        r#"
+        pub fn is_none(o: &Option<Vec<u8>>) -> bool { o.is_none() }
+        pub fn as_ref(o: &Option<Vec<u8>>) -> bool { o.as_ref().is_some() }
+        pub fn flag(o: &mut Option<bool>) -> bool {
+            if let Some(b) = o.as_mut() { *b = !*b; }
+            *o.as_ref().unwrap_or(&false)
+        }
+        pub fn map(o: Option<u32>) -> Option<u64> { o.map(u64::from) }
+        pub fn expect(r: Result<u32, ()>) -> u32 { r.expect("x") }
+        pub fn unwrap(r: Result<u32, u8>) -> u32 { r.unwrap() }
+        pub fn from_bool(b: bool) -> u8 { u8::from(b) }
+        fn convert<T: Into<u32>>(x: T) -> u32 { x.into() }
+        pub fn into_self(x: u32) -> u32 { convert(x) }
+        pub fn parts(o: Option<(u32, Vec<u8>)>) -> usize {
+            match o { Some((n, v)) => n as usize ^ v.len(), None => 1 }
+        }
+        "#,
+        &[
+            ("is_none", "{ args := [place], callerMem := memory vec }", "answer false"),
+            ("is_none", "{ args := [place], callerMem := memory noVec }", "answer true"),
+            ("as_ref", "{ args := [place], callerMem := memory vec }", "answer true"),
+            ("as_ref", "{ args := [place], callerMem := memory noVec }", "answer false"),
+            ("flag", "{ args := [place], callerMem := memory (bytes [0]) }", "answer true"),
+            ("flag", "{ args := [place], callerMem := memory (bytes [1]) }", "answer false"),
+            ("flag", "{ args := [place], callerMem := memory (bytes [2]) }", "answer false"),
+            ("map", "{ args := [.optionVal (some (u32 7))] }", "option (some 7)"),
+            ("map", "{ args := [.optionVal none] }", "option none"),
+            ("expect", "{ args := [.adtVal 0 (.tuple [u32 7])] }", "result 7"),
+            ("unwrap", "{ args := [.adtVal 0 (.tuple [u32 7])] }", "result 7"),
+            ("from_bool", "{ args := [.bool true] }", "result 1"),
+            ("from_bool", "{ args := [.bool false] }", "result 0"),
+            ("into_self", "{ args := [u32 7] }", "result 7"),
+            (
+                "parts",
+                "{ args := [.adtVal 1 (.tuple [pair])], callerMem := memory vec }",
+                "result 5",
+            ),
+            ("parts", "{ args := [.adtVal 0 (.tuple [])] }", "result 1"),
+        ],
+        r#"
+def u32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+def place : Val := .ptr ⟨some 1, 0, .isize⟩
+def bytes (l : List UInt8) (p : Option Nat := none) : List AllocByte := l.map fun b => .init b p
+/-- A `Vec` with capacity 3 and the two elements of allocation 2. -/
+def vec : List AllocByte :=
+  bytes [3, 0, 0, 0, 0, 0, 0, 0] ++ bytes (List.replicate 8 0) (some 2) ++
+    bytes [2, 0, 0, 0, 0, 0, 0, 0]
+/-- `None`, which is a capacity that no `Vec` has. -/
+def noVec : List AllocByte := bytes (List.replicate 8 255) ++ List.replicate 16 .uninit
+def memory (o : List AllocByte) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 3, mutability := .mut, bytes := o },
+    { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := bytes [7, 9] ++ [.uninit] }]⟩
+def pair : Val := .tuple [u32 7, .vec ⟨some 2, 0, .isize⟩ 3 2]
+def answer (b : Bool) (out : Out) : Bool :=
+  match out.ret with
+  | .bool r => r == b
+  | _ => false
+def option (n : Option Nat) (out : Out) : Bool :=
+  match out.ret, n with
+  | .optionVal (some v), some n => result n { out with ret := v }
+  | .optionVal none, none => true
+  | _, _ => false
+/-- Whether the call `f(Err(e))` panics, which unwinds out of `f`. -/
+noncomputable def panics (f : DefId) (e : Val) : Bool :=
+  let p := entryProgForBody Captured.program f
+  let run : Nat → State → Bool :=
+    @Nat.rec (fun _ => State → Bool) (fun _ => false)
+      (fun _ ih s =>
+        match evalStepV2 p s with
+        | .step next => ih next
+        | .done (.unwound _) => true
+        | _ => false)
+  match initStateV2 p { args := [.adtVal 1 (.tuple [e])] } with
+  | .ok s => run 64 s
+  | .error _ => false
+"#,
+        |ids| {
+            let check = |(name, error): (&str, &str)| {
+                format!("\nexample : panics {} {error} = true := by decide +kernel\n", ids[name])
+            };
+            let u8 = "(.scalar ⟨.i8, false, BitVec.ofNat 128 9⟩)";
+            [("expect", ".unit"), ("unwrap", u8)].map(check).concat()
+        },
+        &[],
+    );
+}
+
 #[test]
 fn captured_slice_loops_terminate() {
     check_iterator_termination(

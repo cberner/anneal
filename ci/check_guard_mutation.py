@@ -142,6 +142,7 @@ SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Step/EvalStep",
     "Trusted/MirSemantics/Boundary",
     "Trusted/MirSemantics/Contract",
+    "Trusted/MirSemantics/Equivalence",
 )
 
 # `Trusted/MirSemantics/` modules intentionally omitted from mutation
@@ -185,6 +186,7 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Step",
     "Trusted/MirSemantics/Boundary",
     "Trusted/MirSemantics/Contract",
+    "Trusted/MirSemantics/Equivalence",
 )
 
 # Per-module rebuild closure (inclusive, in topological order) recompiled for
@@ -331,6 +333,9 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     ),
     "Trusted/MirSemantics/Contract": (
         "Trusted/MirSemantics/Contract",
+    ),
+    "Trusted/MirSemantics/Equivalence": (
+        "Trusted/MirSemantics/Equivalence",
     ),
 }
 
@@ -764,6 +769,8 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_spec_alias_partial",
         "target_spec_alias_axiom",
         "target_spec_autoparam_ref",
+        "target_replacement_name",
+        "target_replacement_parts",
         "target_spec_alias_forbidden",
         "target_spec_other_machine",
         "target_spec_any_machine",
@@ -1506,6 +1513,7 @@ def _build_boundary_fixtures(
         libraries: list[str] | None = None,
         arts_override: dict[str, list[list[str]]] | None = None,
         is_module_mods: set[str] | None = None,
+        canonical_root: str = "Trusted.MirSemantics.UnitTheorem",
     ) -> dict[str, object]:
         case_dir = fixtures_root / f"case_{case_id}"
         case_dir.mkdir()
@@ -1530,7 +1538,7 @@ def _build_boundary_fixtures(
             "theoremModule": "Proof",
             "expectedDeclaration": "Expected.claim",
             "expectedModule": "Expected",
-            "canonicalRoot": "Trusted.MirSemantics.UnitTheorem",
+            "canonicalRoot": canonical_root,
             "subjectDeclaration": "Captured.program",
             "specificationDeclaration": "Spec.specs",
             "allowSorryInProof": allow_sorry,
@@ -1685,6 +1693,80 @@ def _build_boundary_fixtures(
         },
         proof_o=proof_impl_o,
     )
+
+    # Cases: target_replacement_name (the name of a function in a `ReplacesV2`
+    # claim is not a literal) and target_replacement_parts (the property has
+    # more parts than `extractReplacements` visits). `Spec.many12` has 8191.
+    many = range(1, 13)
+    for case_id, spec_defs, prop, proof_defs, proof in (
+        ("replacement_name", "", 'ReplacesV2 p p p "g"', "", "⟨rfl, rfl⟩"),
+        (
+            "replacement_parts",
+            "def Spec.many0 : Prop := True\n"
+            + "".join(
+                f"def Spec.many{i} : Prop := Spec.many{i - 1} ∧ Spec.many{i - 1}\n"
+                for i in many
+            ),
+            'Spec.many12 ∧ ReplacesV2 p "f" p "g"',
+            "theorem Proof.many0 : Spec.many0 := trivial\n"
+            + "".join(
+                f"theorem Proof.many{i} : Spec.many{i} :=\n"
+                f"  ⟨Proof.many{i - 1}, Proof.many{i - 1}⟩\n"
+                for i in many
+            ),
+            "⟨Proof.many12, rfl, rfl⟩",
+        ),
+    ):
+        rep_model_o, rep_dir = compile_target_mod(
+            "Model",
+            "prelude\nimport Init.Core\n"
+            "namespace Trusted.MirSemantics\n"
+            "structure SpecsV2 where\n"
+            "  safety : String → Nat → Prop\n"
+            "  property : String → Prop\n"
+            "structure CrateV2 where\n"
+            "  program : String\n"
+            "  specs : SpecsV2\n"
+            "def ReplacesV2 (old _f new _g : String) : Prop :=\n"
+            "  old = old ∧ new = new\n"
+            "def UnitTheoremV2 (c : CrateV2) : Prop :=\n"
+            "  c.specs.property c.program\n"
+            "end Trusted.MirSemantics\n",
+            case_id,
+        )
+        rep_mods = {"Model": rep_model_o}
+        for mod, src in (
+            (
+                "Captured",
+                'import Model\ndef Captured.program : String := "crate"\n',
+            ),
+            (
+                "Spec",
+                f"import Model\nopen Trusted.MirSemantics\n{spec_defs}"
+                f"def Spec.specs : SpecsV2 := ⟨fun _ _ => True, fun p => {prop}⟩\n",
+            ),
+            (
+                "Expected",
+                "import Model\nimport Captured\nimport Spec\n"
+                "def Expected.claim : Prop :=\n"
+                "  Trusted.MirSemantics.UnitTheoremV2\n"
+                "    (Trusted.MirSemantics.CrateV2.mk Captured.program Spec.specs)\n",
+            ),
+            (
+                "Proof",
+                f"import Expected\n{proof_defs}"
+                f"theorem Proof.verify : Expected.claim := {proof}\n",
+            ),
+        ):
+            rep_mods[mod], _ = compile_target_mod(
+                mod, f"prelude\n{src}", case_id, deps_olean_dirs=[rep_dir]
+            )
+        target_reqs[f"target_{case_id}"] = make_ta_case(
+            case_id,
+            proof_o=rep_mods.pop("Proof"),
+            mod_oleans=rep_mods,
+            canonical_root="Trusted.MirSemantics.UnitTheoremV2",
+        )
 
     # Case: target_spec_transitive_dbg (Spec calls `Model.dbgLeak`)
     model_dbg_o, dbg_odir = compile_target_mod(

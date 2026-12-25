@@ -478,17 +478,14 @@ theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
                 have hNo := pointeeLeaves_noRefs hpl
                 have hHeap : tyHasHeapHandleV2 pt = true := by
                   have hE : tyHasNestedHeapHandleV2 (.ref .mut pt) =
-                      (tyHasHeapHandleV2 pt ||
-                        tyHasRefLeafV2 pt && !isSliceIteratorState pt) :=
+                      (isRefHolderTyV2 pt || false || tyHasHeapHandleV2 pt) :=
                     pointee_ind (P := fun pt =>
                       tyHasNestedHeapHandleV2 (.ref .mut pt) =
-                        (tyHasHeapHandleV2 pt || tyHasRefLeafV2 pt &&
-                          !isSliceIteratorState pt)) hpl (fun _ _ => rfl) rfl
-                      rfl (fun _ _ => rfl) (fun _ => rfl) (fun _ _ => rfl)
-                  rw [hE, hNo.2] at hn
-                  cases h : tyHasHeapHandleV2 pt with
-                  | true => rfl
-                  | false => rw [h] at hn; exact hn
+                        (isRefHolderTyV2 pt || false || tyHasHeapHandleV2 pt))
+                      hpl (fun _ _ => rfl) rfl rfl (fun _ _ => rfl)
+                      (fun _ => rfl) (fun _ _ => rfl)
+                  rw [hE, hNo.1] at hn
+                  exact hn
                 have hNested : nestedOwnedAccessSpans m (.ref .mut pt)
                     (.ptr ⟨some aid, o, w⟩) =
                     bufSpans m (nestedOwnedSpansAtV2 m m.allocations.length
@@ -496,11 +493,13 @@ theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
                   have hE : nestedOwnedAccessSpans m (.ref .mut pt)
                       (.ptr ⟨some aid, o, w⟩) =
                       if !tyHasNestedHeapHandleV2 (.ref .mut pt) then []
-                      else if isRefHolderTyV2 pt then
+                      else if isRefHolderTyV2 pt && true then
                         match loadRefHolderV2 m false pt ⟨some aid, o, w⟩ with
-                        | .ok (_, pv) => nestedOwnedWalkSpansV2 m
-                            (nestedOwnedSpansAtV2 m (m.allocations.length + 1)
-                              true) true true none pt pv
+                        | .ok (_, pv) =>
+                          (refAccessSpans pt pv).map (fun s => (s.1, s.2)) ++
+                            nestedOwnedWalkSpansV2 m
+                              (nestedOwnedSpansAtV2 m (m.allocations.length + 1)
+                                true) true true none pt pv
                         | .error _ => []
                       else if !tyHasHeapHandleV2 pt && !false && !false then []
                       else match layoutOfTyV2 pt, some aid with

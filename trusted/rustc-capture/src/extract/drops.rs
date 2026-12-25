@@ -1943,3 +1943,24 @@ pub(super) fn check_drop_glue_tree<'tcx>(
         _ => Err(format!("unsupported type in drop glue: {t:?}")),
     }
 }
+
+/// Refuse a call of the library function `path`, which may drop values of type
+/// `t`, unless the model runs the same drop glue for them as Rust. This is what
+/// capture checks for a `Drop` terminator. The contract of `path` cannot check
+/// it, because `MirTy` does not record which types have a `Drop` impl.
+pub(super) fn check_callee_drop_glue<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+    path: &str,
+) -> Result<()> {
+    check_drop_glue_tree(tcx, typing_env, t, &mut Vec::new())
+        .map_err(|reason| format!("`{path}` may drop a value of type `{t:?}`: {reason}"))?;
+    if t.needs_drop(tcx, typing_env) != ty(tcx, t)?.needs_drop_v2() {
+        return Err(format!(
+            "`{path}` may drop a value of type `{t:?}`, on whose drop glue the model and rustc \
+             disagree"
+        ));
+    }
+    Ok(())
+}

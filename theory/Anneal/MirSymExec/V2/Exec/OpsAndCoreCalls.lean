@@ -404,6 +404,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
+  | .sliceSortByKey _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
@@ -444,6 +445,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
+  | .iterator _
   | .memReplace _
   | .memZeroed _
   | .memSizeOfVal _
@@ -708,6 +710,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
+  | .sliceSortByKey _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
@@ -748,6 +751,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
+  | .iterator _
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .cmpClamp _ _ | .memSwap _ | .manuallyDropNew _
   | .manuallyDropIntoInner _ | .manuallyDropDeref _ _

@@ -5492,6 +5492,8 @@ class GuardMutationShardTests(unittest.TestCase):
         for leaf_mod in (
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
+            "Trusted/MirSemantics/SliceSort",
+            "Trusted/MirSemantics/Iterators",
             "Trusted/MirSemantics/StructuralContracts",
             "Trusted/MirSemantics/VecContracts",
             "Trusted/MirSemantics/SliceContracts",
@@ -5627,6 +5629,8 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             "Trusted/MirSemantics/Memory",
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
+            "Trusted/MirSemantics/SliceSort",
+            "Trusted/MirSemantics/Iterators",
             "Trusted/MirSemantics/StructuralContracts",
             "Trusted/MirSemantics/VecContracts",
             "Trusted/MirSemantics/SliceContracts",
@@ -5724,10 +5728,11 @@ class GuardMutationDiffConeTests(unittest.TestCase):
         self.assertEqual(fix_cone.extract_guards, ())
 
     def test_transitive_lean_and_fixture_imports_pull_dependents(self) -> None:
-        # Bytes.lean pulls in dependent CoreContracts, AllocContracts, State,
-        # Step/*, Boundary, Contract, Layout (LayoutRefutations/LayoutSanity
-        # import Bytes), and GuardRefuteBase-dependent guards, while excluding
-        # Memory (decoupled MemoryRefutations/MemorySanity) and non-MIR suites.
+        # Bytes.lean pulls in dependent CoreContracts, AllocContracts,
+        # SliceSort, Iterators, State, Step/*, Boundary, Contract, Layout
+        # (LayoutRefutations/LayoutSanity import Bytes), and
+        # GuardRefuteBase-dependent guards, while excluding Memory (decoupled
+        # MemoryRefutations/MemorySanity) and non-MIR suites.
         bytes_cone = check_guard_mutation.select_guards_for_changed_files(
             anneal_root=ANNEAL_ROOT,
             changed_files=("trusted/lean/Trusted/MirSemantics/Bytes.lean",),
@@ -5740,6 +5745,8 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             "Trusted/MirSemantics/Enum",
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
+            "Trusted/MirSemantics/SliceSort",
+            "Trusted/MirSemantics/Iterators",
             "Trusted/MirSemantics/StructuralContracts",
             "Trusted/MirSemantics/VecContracts",
             "Trusted/MirSemantics/SliceContracts",

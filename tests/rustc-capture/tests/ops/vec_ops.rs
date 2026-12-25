@@ -260,13 +260,6 @@ fn refuses_vec_operations_that_drop_elements_with_unmodeled_glue() {
 fn refuses_unmodeled_vec_operations() {
     for (source, needle) in [
         (
-            "use core::ops::Bound;\n\
-             pub fn selected(v: &Vec<u8>, a: usize) -> &[u8] {\n\
-                 &v[(Bound::Excluded(a), Bound::Unbounded)]\n\
-             }",
-            "non-`usize` index type",
-        ),
-        (
             "pub fn selected(v: &mut Box<u8>) -> Box<u8> { core::mem::take(v) }",
             "its default value is not modeled",
         ),

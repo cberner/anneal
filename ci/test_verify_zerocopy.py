@@ -1445,8 +1445,9 @@ class VerifyZerocopyTests(unittest.TestCase):
             "faithful pinned compiler capture",
             (
                 "experimental Profile v2 MIR semantics: caller memory, "
-                "single-level references and raw pointers, the byte order of the "
-                "target, and no aliasing model (Stacked or Tree Borrows); "
+                "references (including references stored behind references) "
+                "and raw pointers, the byte order of the target, and no "
+                "aliasing model (Stacked or Tree Borrows); "
                 "raw-pointer arguments are assumed to carry provenance; every "
                 "reference argument, including those of unsafe functions, is "
                 "assumed to point to initialized bytes that decode to a valid "
@@ -1831,8 +1832,9 @@ class VerifyZerocopyTests(unittest.TestCase):
             "faithful pinned compiler capture",
             (
                 "experimental Profile v2 MIR semantics: caller memory, "
-                "single-level references and raw pointers, the byte order of the "
-                "target, and no aliasing model (Stacked or Tree Borrows); "
+                "references (including references stored behind references) "
+                "and raw pointers, the byte order of the target, and no "
+                "aliasing model (Stacked or Tree Borrows); "
                 "raw-pointer arguments are assumed to carry provenance; every "
                 "reference argument, including those of unsafe functions, is "
                 "assumed to point to initialized bytes that decode to a valid "
@@ -2016,8 +2018,9 @@ class VerifyZerocopyTests(unittest.TestCase):
 
     def test_validate_receipt_profile_v1_v2_match_and_disclosures(self):
         v2_semantics = (
-            "experimental Profile v2 MIR semantics: caller memory, single-level "
-            "references and raw pointers, the byte order of the target, and no "
+            "experimental Profile v2 MIR semantics: caller memory, references "
+            "(including references stored behind references) and raw pointers, "
+            "the byte order of the target, and no "
             "aliasing model (Stacked or Tree Borrows); raw-pointer arguments are "
             "assumed to carry provenance; every reference argument, including "
             "those of unsafe functions, is assumed to point to initialized bytes "

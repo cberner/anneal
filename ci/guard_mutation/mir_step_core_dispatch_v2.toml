@@ -1385,7 +1385,10 @@ anchor = """
           match stReadRes with
           | .error k => (.fault k, .none, st1)
           | .ok st2 =>
-            match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+            -- Only the sequential model has a contract for such a pointee.
+            if refOnlySequentialV2 (.ref .shared optTy) then
+              (.fault .unsupported, .none, st2)
+            else match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
             | .fault k => (.fault k, .none, st2)
             | .panicked => (.panicked, .none, st2)
             | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })"""
@@ -1421,10 +1424,10 @@ target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallTb fails closed on payload-enum Option::take over reference/heap-handle payloads"
 anchor = """
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        (layoutOfTyV2 (.option inner)).isSome || tyHasRefV2 optTy then"""
+        optionTyIsNativeV2 inner || tyHasRefV2 optTy then"""
 replacement = """
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        (layoutOfTyV2 (.option inner)).isSome || false then"""
+        optionTyIsNativeV2 inner || false then"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_tb_adt_option_guards"
 sanity_module = "StepCoreDispatchSanity"

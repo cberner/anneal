@@ -59,6 +59,8 @@ mod overflow;
 mod panic_abort;
 #[path = "profile_v2_e2e/raw_ptr.rs"]
 mod raw_ptr;
+#[path = "profile_v2_e2e/stored_refs.rs"]
+mod stored_refs;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
 #[path = "profile_v2_e2e/unwind.rs"]
@@ -458,6 +460,11 @@ fn verifies_profile_v2_recursive_memory_id_and_rejects_wrong_field() {
 fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
     structs_and_aggregates::verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field(
     );
+}
+
+#[test]
+fn verifies_stored_reference_and_rejects_proof_without_exit_part() {
+    stored_refs::verifies_stored_reference_and_rejects_proof_without_exit_part();
 }
 
 #[test]

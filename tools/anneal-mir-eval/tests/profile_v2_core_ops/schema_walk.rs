@@ -74,7 +74,7 @@ fn variants<'a>(source: &'a str, name: &str) -> Vec<(&'a str, Vec<&'a str>)> {
 
 /// The types of the parameters of core operations. A field of any other type
 /// must be an enum that has operations of its own.
-const PARAMETERS: &[&str] = &["Ty", "IntTy", "IntWidth", "Mutability", "Ordering", "BinOp"];
+const PARAMETERS: &[&str] = &["Ty", "IntTy", "IntWidth", "Mutability", "Ordering", "BinOp", "Vec"];
 
 /// The enum of operations in the fields of an operation, if there is one.
 fn nested<'a>(types: &[&'a str]) -> Option<&'a str> {
@@ -742,6 +742,11 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let args = [(bytes_mut(), slice_at(1, 0, 3)), (bytes(), slice_at(2, 0, 3))];
             writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[11, 12, 13, 4, 5, 6, 7, 8])
         }
+        "SliceSortByKey" => {
+            let (got, mem) = slice_sort::sort_on(on.name, U8, &[], 3, &[3, 1, 2]);
+            assert_eq!(mem, [alloc(1, MUT, &[1, 2, 3])]);
+            Some((got, Returned(Val::Unit)))
+        }
         "SliceIsEmpty" => returned(elem(&[]), &[input()], Ty::Bool, Val::Bool(false)),
         "SliceSplitAt" => {
             let op = elem(&[("mutability", json!("shared"))]);
@@ -891,6 +896,29 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let make = [("slice_chunks_exact", &[1, 2][..], chunks)];
             let got = items_of("slice_next", &bytes(), &[input(), len(2)], &make);
             Some((Returned(got[1].clone()), Returned(slice_at(1, 2, 2))))
+        }
+        "Iterator::SizeHint" => {
+            let ops = [("next", None), ("size_hint", None)];
+            Some((iterators::last_of(on, &ops), iterators::hint(4)))
+        }
+        "Iterator::SliceNextBack" => {
+            Some((iterators::last_of(on, &[("slice_next_back", None)]), Returned(some(ptr(1, 4)))))
+        }
+        "Iterator::SliceNth" => {
+            Some((iterators::last_of(on, &[("slice_nth", Some(2))]), Returned(some(ptr(1, 2)))))
+        }
+        "Iterator::ArrayIntoIter" | "Iterator::ArrayNext" => {
+            let got = iterators::last_of_array(on, &["array_next", "array_next"]);
+            Some((got, Returned(some(Val::usize_val(20)))))
+        }
+        "Iterator::VecIntoIter" | "Iterator::VecNext" => {
+            let got = iterators::into_iter(on, (&U8, 1, 0), VEC, 2, &on.memory()).0;
+            Some((got, Returned(some(Val::u8(22)))))
+        }
+        "Iterator::VecDrain" | "Iterator::DrainNext" | "Iterator::DrainDrop" => {
+            let (got, kept) = iterators::drain(on, &[1, 2, 3, 4], (1, 3), 1, false);
+            assert_eq!(kept, [1, 4]);
+            Some((got, Returned(some(Val::u8(2)))))
         }
         "RangeIntoIter" | "RangeNext" => {
             let make = [("range_into_iter", &[1][..], range(USIZE))];

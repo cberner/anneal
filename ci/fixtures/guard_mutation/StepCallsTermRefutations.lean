@@ -1035,8 +1035,8 @@ theorem refute_step_v2_drop_deref_box :
       [.immediate none, .immediate none] dropMemWithBox) 1) =
       .ok (some false) := rfl
 
-/-- Profile v2 program whose safe caller invokes a safe callee with a `&&u32`
-return local in its signature. -/
+/-- Profile v2 program whose safe caller invokes a safe callee that returns a
+`&&u32`. -/
 noncomputable def progCallNestedRefSigCalleeV2 : Program := {
   scope := .unit
   pointerWidthBits := 64
@@ -1060,8 +1060,8 @@ noncomputable def progCallNestedRefSigCalleeV2 : Program := {
 }
 
 /-- Guard `step_v2_call_nested_ref_signature`: an intra-crate call to a callee
-whose signature contains `&&int` faults with `.unsupported` instead of pushing
-the callee frame. -/
+that returns a `&&int` faults with `.unsupported` instead of pushing the callee
+frame. -/
 theorem refute_step_v2_call_nested_ref_signature :
     (match evalStepV2 progCallNestedRefSigCalleeV2 {
         frames := [{
@@ -2280,6 +2280,22 @@ theorem refute_slice_next_dst :
 
 theorem refute_slice_copy_from_slice_dst :
     let op := CoreCallOp.sliceCopyFromSlice u8Ty
+    let dst : Place := ⟨0, []⟩
+    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem refute_slice_sort_by_key_dst :
+    let op := CoreCallOp.sliceSortByKey [0]
+    let dst : Place := ⟨0, []⟩
+    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
+    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem refute_iterator_op_dst :
+    let op := CoreCallOp.iterator .sizeHint
     let dst : Place := ⟨0, []⟩
     coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
     coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧

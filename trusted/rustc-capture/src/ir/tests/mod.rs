@@ -18,8 +18,10 @@ mod concurrent_pointers;
 mod core_calls;
 mod detection;
 mod fake_address_of;
+mod iterators;
 mod neon;
 mod profile_v2;
+mod ref_holders;
 mod types_layout;
 
 fn u8_ty() -> Ty {

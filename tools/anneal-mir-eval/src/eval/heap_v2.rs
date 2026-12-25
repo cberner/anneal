@@ -109,12 +109,12 @@ fn grown_capacity(elem_size: u64, cur: u64, min: u64) -> Option<u64> {
 
 /// A `Vec` in memory (`VecModel`).
 pub(super) struct VecPlace<'a> {
-    pub(super) vec_ty: &'a Ty,
+    vec_ty: &'a Ty,
     pub(super) elem: &'a Ty,
     pub(super) lay: LayoutData,
-    pub(super) place: MemPlace,
+    place: MemPlace,
     pub(super) ptr: PtrVal,
-    pub(super) cap: u64,
+    cap: u64,
     pub(super) len: u64,
 }
 

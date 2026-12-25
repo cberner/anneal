@@ -669,7 +669,9 @@ fn try_key_call<'tcx>(
 }
 
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
-/// closed [`ir::CoreCallOp`] table, refusing every other callee.
+/// closed [`ir::CoreCallOp`] table, refusing every other callee. Capture has
+/// replaced the calls that run the library's own body before
+/// ([`crate::extract::expand`]).
 ///
 /// The callee is identified by [`core_or_alloc_def_path`] (pinned to the
 /// sysroot `alloc` or the authenticated sysroot `core`), after resolving a
@@ -821,6 +823,8 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     if let Some(op) = try_key_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
+    // Byte slices come first: Tree Borrows runs their operation, but no
+    // structural one.
     if let Some(op) = structural_compare_op(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
@@ -2026,6 +2030,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         "alloc::vec::Vec::<T, A>::reserve" | "alloc::vec::Vec::<T>::reserve" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecReserve)
+        }
+        "alloc::vec::Vec::<T, A>::drain"
+            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 =>
+        {
+            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
+            Ok(ir::CoreCallOp::Iterator { op: ir::IteratorOp::VecDrain })
         }
         "<alloc::vec::Vec<T, A> as core::ops::index::Index<I>>::index"
         | "<alloc::vec::Vec<T, A> as core::ops::Index<I>>::index" => {

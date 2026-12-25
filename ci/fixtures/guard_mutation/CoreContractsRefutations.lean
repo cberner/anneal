@@ -523,6 +523,21 @@ theorem refute_core_contracts_option_unwrap_none_panics :
      | _ => false) = true :=
   rfl
 
+/-- Guard `ref_holders_option_load`: `Option::is_some` reads an `Option<&bool>`,
+but no `Option<Box<bool>>`, for which `loadOptionRefV2` has no rule. The bytes
+are `None` in both. -/
+theorem refute_option_ref_load :
+    let load (inner : MirTy) :=
+      loadOptionRefV2
+        { allocations := [{
+            allocId := 1, alignLog2 := 3, mutability := .mut
+            bytes := List.replicate 8 (.init 0 none) }]
+          nextAllocId := 2 }
+        .shared inner ⟨some 1, 0, .isize⟩
+    load (.ref .shared .bool) = .ok none ∧
+    load (.box .bool) = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `core_contracts_mem_replace_readonly_zst`: `execMemReplace` on a
 zero-sized `()` pointee in a live `.shared` `.rodata` allocation succeeds
 (`lay.size == 0`) rather than faulting on `.shared`. -/

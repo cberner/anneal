@@ -67,10 +67,11 @@ noncomputable def callInPlaceArgsV2 (locals : List LocalSlot)
 /-- Operand admission for a `.coreCall`, checked by `evalTerminatorV2` before
 the operands are evaluated:
 - For operations that overwrite `*dest` in memory
-  (`.rangeNext`, `.sliceNext`, `.memReplace`, `.memSwap`, `.optionTake`,
-  `.sliceCopyFromSlice`, `.sliceCopyWithin`, `.maybeUninitWrite`,
+  (`.rangeNext`, `.sliceNext`, `.iterator`, `.memReplace`, `.memSwap`,
+  `.optionTake`, `.sliceCopyFromSlice`, `.sliceCopyWithin`, `.sliceSortByKey`,
   `VecOp.memTake`, `VecOp.pop`, `VecOp.remove`, `VecOp.swapRemove`,
-  `BTreeSetOp.insert`, `execMemReplace`, `execMemSwap`, `execMaybeUninitWrite`):
+  `BTreeSetOp.insert`, `.maybeUninitWrite`, `execMemReplace`, `execMemSwap`,
+  `execMaybeUninitWrite`):
   - The moved operands and the destination must be pairwise distinct
     unprojected locals (`moveDefinitelyDisjoint`), as for `evalCallV2`.
   - The destination local must not live in memory (`localIsIndirectV2`). Only
@@ -135,6 +136,8 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .boundAsRef | .vecIndexFull
   | .strToString | .stringAsStr
   | .cowAsBytes | .cowClone | .cowFromSlice | .vecIntoIterNext
+  | .sliceSortByKey _
+  | .iterator _
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _
   | .vec (.memTake _) | .vec .pop | .vec .remove | .vec .swapRemove
   | .btreeSet (.insert _) =>
@@ -856,10 +859,10 @@ noncomputable def abiAdmittedV2 : AbiKind → Bool
 the per-body checks of `initStateV2` (non-empty blocks, in-bounds argument
 count and storage annotations, well-typed `Discriminant` and `Cast`
 destinations and `Assert` conditions, and supported local types) and the
-reference/raw-pointer separation, `.fakeAddressOf` discipline, and
-`&&int`-free signatures of `Trusted.MirSemantics.BodyStaticAdmittedV2`
+reference/raw-pointer separation, `.fakeAddressOf` discipline, and rule for
+return types of `Trusted.MirSemantics.BodyStaticAdmittedV2`
 (`bodyMixesRefsAndRawPtrsV2`, `bodyFakeAddressOfValidV2`,
-`bodyHasNestedRefSignatureV2`), and well-formed self-recursive struct types
+`bodyReturnsNestedRefV2`), and well-formed self-recursive struct types
 (`recTyWfV2`), so every frame on the stack satisfies the same static
 invariants as an entry body.
 
@@ -880,11 +883,11 @@ noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
     discriminantTypesValidV2 callee &&
     castTypesValid callee &&
     assertConditionTypesValid callee &&
-    bodyIteratorUsesValidV2 callee &&
+    bodyIteratorsOpaqueV2 callee &&
     callee.locals.all isSupportedV2LocalTy &&
     !bodyMixesRefsAndRawPtrsV2 callee &&
     bodyFakeAddressOfValidV2 callee &&
-    !bodyHasNestedRefSignatureV2 callee &&
+    !bodyReturnsNestedRefV2 callee &&
     callee.locals.all (recTyWfV2 none)
 
 /-- Lift a single-frame `StepResult` onto an ambient `callers` tail stack.
@@ -2227,10 +2230,9 @@ noncomputable def enterCalleeTb (progMeta : TbProgramMeta) (p : Program)
   if !typedArgsMatchV2 typedArgs paramTys ||
       !checkArgsMatchV2 argVals paramTys then .fault .unsupported
   else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
-      !ownedTreeOkWithVTablesV2 p.vtables st1.mem paramTys argVals ||
+      !ownedTreeOkTb p.vtables st1.mem paramTys argVals ||
       ((calleeMeta.implicitWrites ||
-          paramTys.any (fun t =>
-            tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+          paramTys.any tyReachesHeapTb ||
           (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
         !spansPairwiseDisjoint
           (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
@@ -2604,10 +2606,9 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                         !checkArgsMatchV2 calleeArgVals calleeParamTys then
                                       .fault .unsupported
                                     else if !entryRefsValidTb calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables ||
-                                        !ownedTreeOkWithVTablesV2 p.vtables st1.mem calleeParamTys calleeArgVals ||
+                                        !ownedTreeOkTb p.vtables st1.mem calleeParamTys calleeArgVals ||
                                         ((calleeMeta.implicitWrites ||
-                                            calleeParamTys.any (fun t =>
-                                              tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                            calleeParamTys.any tyReachesHeapTb ||
                                             (tyListHasDynV2 calleeParamTys && vtablesHaveHeapHandleTb p.vtables)) &&
                                           !spansPairwiseDisjoint
                                             (tbEntryValueSpans calleeMeta st1.mem 1 calleeParamTys calleeArgVals p.vtables)) then
@@ -2721,10 +2722,9 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                               if !checkArgsMatchV2 argVals paramTys then
                                 .fault .unsupported
                               else if !entryRefsValidTb calleeMeta st1.mem 1 paramTys argVals p.vtables ||
-                                  !ownedTreeOkWithVTablesV2 p.vtables st1.mem paramTys argVals ||
+                                  !ownedTreeOkTb p.vtables st1.mem paramTys argVals ||
                                   ((calleeMeta.implicitWrites ||
-                                      paramTys.any (fun t =>
-                                        tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
+                                      paramTys.any tyReachesHeapTb ||
                                       (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
                                     !spansPairwiseDisjoint
                                       (tbEntryValueSpans calleeMeta st1.mem 1 paramTys argVals p.vtables)) then
@@ -2885,7 +2885,7 @@ noncomputable def tbReturnOwnedTreeOk (vtables : List VTableDesc)
     (m : MemoryState) (ty : MirTy) (v : Val) : Bool :=
   match ty with
   | .bool | .int _ _ | .char | .float _ | .unit => true
-  | _ => ownedTreeOkWithVTablesV2 vtables m [ty] [v]
+  | _ => ownedTreeOkTb vtables m [ty] [v]
 
 /-- Return from callee frame to caller under Tree Borrows (forward protector
 release on `f.frameId`, stack local cleanup, return tag write). -/

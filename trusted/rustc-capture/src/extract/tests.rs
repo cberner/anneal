@@ -1808,6 +1808,73 @@ pub struct CellRef<'a> { pub c: &'a core::cell::Cell<u8> }
     });
 }
 
+/// The concurrent model has no rule for a field that only the sequential model
+/// follows, such as an `Option<&T>` or a `&&T`.
+#[test]
+fn concurrent_types_have_only_the_fields_that_the_model_follows() {
+    let src = r#"
+pub struct Flat<'a> { pub bytes: &'a [u8], pub n: usize }
+pub struct Cursor<'a> { pub one: Option<&'a u8> }
+pub struct Nested<'a> { pub one: &'a &'a u8 }
+pub enum Named<'a> { Bytes(&'a [u8]), Empty }
+pub enum Found<'a> { One(&'a u8), Empty }
+"#;
+    crate::family::lower::tests::run_unit_tcx("concurrent_fields", src, |tcx| {
+        use rustc_middle::ty::Ty;
+        let mut seen = 0;
+        for def in tcx.hir_crate_items(()).definitions() {
+            let name = tcx.def_path_str(def.to_def_id());
+            let refused = match name.as_str() {
+                "Flat" | "Found" => None,
+                "Cursor" => Some("lacks layout"),
+                "Nested" | "Named" => Some("outside the Profile v2 owned data fragment"),
+                _ => continue,
+            };
+            seen += 1;
+            let region = |_| tcx.lifetimes.re_erased.into();
+            let args: Vec<_> =
+                tcx.generics_of(def.to_def_id()).own_params.iter().map(region).collect();
+            let t = Ty::new_adt(tcx, tcx.adt_def(def.to_def_id()), tcx.mk_args(&args));
+            let lower = |mode| super::types::with_aliasing_mode(mode, || super::ty(tcx, t));
+            lower(ir::AliasingMode::NoAliasingV2).unwrap_or_else(|err| panic!("{name}: {err}"));
+            match (lower(ir::AliasingMode::ConcurrentV2), refused) {
+                (Ok(_), None) => {}
+                (Err(err), Some(reason)) if err.contains(reason) => {}
+                (other, _) => panic!("{name}: {other:?}"),
+            }
+        }
+        assert_eq!(seen, 5);
+    });
+}
+
+/// The other models judge an access through a copied `&mut T` themselves, or
+/// have no reference to a struct that holds one. So their programs may copy as
+/// before.
+#[test]
+fn only_the_default_mode_limits_copies_out_of_a_reference_to_a_struct() {
+    let src = r#"
+#[derive(Clone, Copy)]
+pub struct Pair { pub a: u64, pub b: u64 }
+pub struct Holder<'a> { pub pair: &'a mut Pair }
+pub fn selected(h: &Holder<'_>) -> u64 { let p: Pair = *h.pair; p.a }
+"#;
+    crate::family::lower::tests::run_unit_tcx("holder_copies", src, |tcx| {
+        let mut owners = tcx.hir_body_owners();
+        let def = owners.find(|&id| tcx.item_name(id.to_def_id()).as_str() == "selected");
+        let body = tcx.optimized_mir(def.expect("selected body owner").to_def_id());
+        let erased = vec![false; body.basic_blocks.len()];
+        let check = |mode| {
+            super::types::with_aliasing_mode(mode, || {
+                super::check_nested_mut_ref_copies(tcx, body, &erased)
+            })
+        };
+        let refused = check(ir::AliasingMode::NoAliasingV2).unwrap_err();
+        assert!(refused.contains("may only be reborrowed shared or read"), "{refused}");
+        check(ir::AliasingMode::TreeBorrowsV3).unwrap();
+        check(ir::AliasingMode::ConcurrentV2).unwrap();
+    });
+}
+
 /// Source shared by the user `Drop::drop` glue tests: `Counter` and `Quiet`
 /// have a crate-local `Drop` impl and no field glue (`Quiet` wraps a
 /// drop-bearing payload in `ManuallyDrop`), `Loud` has a `Drop` impl and a
@@ -3250,10 +3317,20 @@ pub fn match_single_zst<'a>(e: SingleZstLt<'a>) -> u8 {
                 .unwrap_or_else(|err| panic!("{fn_name} body extract failed: {err}"));
             }
 
+            // Only the sequential model follows every reference in an enum.
+            for name in ["MutRefEnum", "NestedRefLtEnum"] {
+                let raw = tcx.type_of(find_def(name)).instantiate_identity().skip_norm_wip();
+                let ty = super::types::ty(tcx, raw).unwrap();
+                assert!(ty.is_ref_holder_v2() && ty.is_supported_v2_local(), "{name}: {ty:?}");
+                let concurrent = ir::AliasingMode::ConcurrentV2;
+                let err = super::types::with_aliasing_mode(concurrent, || {
+                    super::types::ty(tcx, raw).unwrap_err()
+                });
+                assert!(err.contains("contains a reference or raw pointer"), "{name}: {err}");
+            }
+
             for (name, needle) in [
-                ("MutRefEnum", "contains a reference or raw pointer"),
                 ("RawPtrLtEnum", "contains a reference or raw pointer"),
-                ("NestedRefLtEnum", "contains a reference or raw pointer"),
                 ("PinnedLtEnum", "!Unpin enums"),
                 ("CellLtEnum", "interior-mutable"),
                 ("UninstantiatedGeneric", "non-concrete"),

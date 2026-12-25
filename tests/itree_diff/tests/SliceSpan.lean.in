@@ -1,0 +1,215 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+/-!
+Slices of `u64` in a live, mutable, eight-byte-aligned allocation of arbitrary
+initialized bytes: when one is valid, what an element of it reads as, and the
+memory of a call that takes one. `SliceMemory.lean.in` has the same lemmas next
+to those for the captures of `captured_slice_loops_terminate`.
+-/
+open Anneal.InitLemmas
+namespace SliceProof
+
+abbrev U := MirTy.int .i64 false
+abbrev ptr (o : UInt64) : PtrVal := ⟨some 1, o, .isize⟩
+abbrev view (o n : UInt64) : Val := .slicePtr (ptr o) n
+abbrev buf (bs : List AllocByte) : Allocation :=
+  { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bs }
+
+-- Offsets count bytes. The remaining length counts u64 elements.
+structure Span (bs : List AllocByte) (o n : UInt64) : Prop where
+  size : bs.length < isizeMaxBytes
+  init : isSliceAllInit bs = true
+  bounds : o.toNat + n.toNat * 8 ≤ bs.length
+  align : Nat.mod o.toNat 8 = 0
+
+variable {bs : List AllocByte} {o n : UInt64}
+
+theorem decode (v : UInt64) :
+    UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 v.toNat)) = v := by
+  rw [LeBytesBridge.decodeUInt_encodeUInt, nat_mod_eq_of_lt
+    (show v.toNat < Nat.pow 2 (8 * 8) from v.toBitVec.isLt)]
+  exact u64_eq_of_toNat_eq (u64_toNat_ofNat_of_lt (u64_toNat_lt v))
+
+theorem initBytes : ∀ l : List AllocByte, isSliceAllInit l = true →
+    ∃ raw, initBytes? l = some raw
+  | [], _ => ⟨[], rfl⟩
+  | .uninit :: _, h => by cases h
+  | .init b _ :: rest, h => by
+    let ⟨r, hr⟩ := initBytes rest h
+    exact ⟨b :: r, by rw [initBytes?, hr]⟩
+
+theorem takeLength : ∀ off size : Nat, ∀ l : List AllocByte,
+    off + size ≤ l.length → ((l.drop off).take size).length = size
+  | 0, 0, _, _ => rfl
+  | 0, s + 1, [], h => by rw [Nat.zero_add] at h; cases h
+  | 0, s + 1, b :: rest, h => by
+    rw [Nat.zero_add] at h
+    change (rest.take s).length + 1 = _
+    have t := takeLength 0 s rest (by rw [Nat.zero_add]; exact Nat.le_of_succ_le_succ h)
+    exact congrArg Nat.succ t
+  | o + 1, s, [], h => by rw [Nat.succ_add] at h; cases h
+  | o + 1, s, b :: rest, h => by
+    rw [Nat.succ_add] at h
+    exact takeLength o s rest (Nat.le_of_succ_le_succ h)
+
+abbrev word (x : BitVec 128) : Val := .scalar ⟨.i64, false, x⟩
+
+abbrev ptrAt (id : Nat) (o : UInt64) : PtrVal := ⟨some id, o, .isize⟩
+abbrev viewAt (id : Nat) (o n : UInt64) : Val := .slicePtr (ptrAt id o) n
+abbrev bufAt (id : Nat) (bs : List AllocByte) : Allocation := { buf bs with allocId := id }
+
+theorem Span.validAt (id : Nat) (span : Span bs o n) {m : MemoryState}
+    (find : findAllocation id m.allocations = some (bufAt id bs)) (mu : Mutability) :
+    refValidInMem m mu (.slice U) (viewAt id o n) = .ok () := by
+  have limit := Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) span.bounds) span.size
+  change (match sliceFromRawPartsCheck m (Mutability.beq mu .mut) 8 3 (ptrAt id o) n with
+    | .error k => Except.error k
+    | .ok _ => Except.ok ()) = _
+  unfold sliceFromRawPartsCheck sliceRefRawCheck
+  dsimp only [ptrAt]
+  rw [nat_blt_true limit, ite_bool_false (rfl : (!true) = false)]
+  rw [find]
+  dsimp only
+  have hb : isInBounds (bufAt id bs) o.toNat (n.toNat * 8) = true :=
+    Nat.ble_eq_true_of_le span.bounds
+  have ha : isAligned (bufAt id bs) o.toNat 3 = true := by
+    change (true && Nat.beq (Nat.mod o.toNat 8) 0) = true
+    rw [span.align]; rfl
+  rw [hb, ha]
+  have hmut : (Mutability.beq mu .mut && Nat.blt 0 (n.toNat * 8) &&
+      !Mutability.beq (bufAt id bs).mutability .mut) = false := Bool.and_false _
+  rw [ite_bool_false (rfl : (!true || !true || !true) = false), ite_bool_false hmut]
+  dsimp only
+  rw [isSliceAllInit_take _ _ (isSliceAllInit_drop _ _ span.init)]
+  rfl
+
+theorem Span.refAt (id : Nat) (span : Span bs o n) {m : MemoryState}
+    (find : findAllocation id m.allocations = some (bufAt id bs)) (mu : Mutability) :
+    refsValidInMem m (.ref mu (.slice U)) (viewAt id o n) = true := by
+  unfold refsValidInMem
+  rw [span.validAt id find mu]
+
+theorem Span.readAt (id : Nat) (span : Span bs o n) (here : o.toNat + 8 ≤ bs.length)
+    {m : MemoryState} (find : findAllocation id m.allocations = some (bufAt id bs)) :
+    ∃ x, loadIndirectV2 m U ⟨id, o.toNat⟩ = .ok (some (word x)) ∧
+      checkValV2 (word x) U = true ∧
+      refsValidInMem m (.ref .shared U) (.ptr (ptrAt id o)) = true := by
+  have b : isInBounds (bufAt id bs) o.toNat 8 = true := Nat.ble_eq_true_of_le here
+  have a : isAligned (bufAt id bs) o.toNat 3 = true := by
+    change (true && Nat.beq (Nat.mod o.toNat 8) 0) = true
+    rw [span.align]; rfl
+  let ⟨raw, init⟩ := initBytes _ (isSliceAllInit_take 8 _ (isSliceAllInit_drop o.toNat _ span.init))
+  have h := LeBytesBridge.decodeVal_int_of_initBytes? .little .i64 false
+    (takeLength _ _ _ here) init
+  have rd := readBytes_ok_of_alloc (place := ⟨id, o.toNat⟩) find rfl b a
+  refine ⟨BitVec.ofNat 128 (decodeUInt .little raw), ?_, h.2, ?_⟩
+  · unfold loadIndirectV2
+    rw [show layoutOfTyV2 U = some ⟨8, 3⟩ from rfl]
+    dsimp only
+    rw [rd]
+    exact h.1
+  · unfold refsValidInMem refValidInMem
+    dsimp only [ptrAt, U]
+    rw [find]
+    dsimp only
+    have good : decodeValV2 profileV2TargetEndian U ((bs.drop o.toNat).take 8) =
+        .ok (some (word (BitVec.ofNat 128 (decodeUInt .little raw)))) := h.1
+    rw [show layoutOfTyV2 U = some ⟨8, 3⟩ from rfl]
+    dsimp only
+    rw [b, a, good]
+    rfl
+
+abbrev caller (bs : List AllocByte) : CallerMemory := ⟨[buf bs]⟩
+abbrev entryMem (bs : List AllocByte) : MemoryState := { nextAllocId := 2, allocations := [buf bs] }
+
+theorem entryEq (prov : maxByteProvAllocId bs = 0) :
+    entryMemoryWithCaller (caller bs) = entryMem bs := by
+  unfold entryMemoryWithCaller maxAllocAndProvId
+  dsimp only [caller, buf, maxAllocBytesProvId]
+  rw [prov]; rfl
+
+theorem validCaller (span : Span bs o n) : validCallerMemory (caller bs) = true := by
+  change (true && true && Nat.blt bs.length isizeMaxBytes && true && true) = true
+  rw [nat_blt_true span.size]; rfl
+
+open Anneal.LoopInvV2.Range (dispatch)
+abbrev tag (v : Option Val) : Val :=
+  .scalar ⟨.isize, true, BitVec.ofNat 128 (match v with | none => 0 | some _ => 1)⟩
+private theorem branch (v : Option Val) (empty more bad : Nat) :
+    evalSwitchBranches .isize (BitVec.ofNat 128 (match v with | none => 0 | some _ => 1))
+      bad [(BitVec.ofNat 128 0, empty), (BitVec.ofNat 128 1, more)] =
+      .ok (if v.isSome then more else empty) := by
+  have hz : truncateBits .isize (BitVec.ofNat 128 0) = BitVec.ofNat 128 0 :=
+    truncateBits_i64_ofNat_lt (by decide)
+  have ho : truncateBits .isize (BitVec.ofNat 128 1) = BitVec.ofNat 128 1 :=
+    truncateBits_i64_ofNat_lt (by decide)
+  cases v <;> simp only [evalSwitchBranches, hz, ho] <;> rfl
+
+-- Take the option discriminant and follow its Some branch. Each call
+-- checks its own captured local ids and switch targets.
+theorem branchSome {p : Program} {m' : MemoryState} {cm : CallerMemory}
+    (body : Body) (target src dst d empty more bad : Nat) (v : Option Val)
+    {assigned retired tagged : List LocalSlot}
+    (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body := by rfl)
+    (hNext : Trusted.MirSemantics.getElem? body.basicBlocks target =
+      some (dispatch src dst d empty more bad) := by rfl)
+    (hNonRet : Nat.beq src 0 = false := by rfl)
+    (hOld : Trusted.MirSemantics.getElem? assigned src = some (.immediate none) := by rfl)
+    (hDead : Trusted.MirSemantics.setElem? assigned src .dead = some retired := by rfl)
+    (hTy : placeStaticTyV2 body.locals ⟨d, []⟩ = some (.int .isize true) := by rfl)
+    (hRead : evalRvalueV2 body.locals retired m' (.int .isize true)
+      (.discriminant ⟨dst, []⟩) body.vtables = .ok (tag v, retired, m') := by rfl)
+    (hTag : Trusted.MirSemantics.getElem? retired d = some (.immediate none) := by rfl)
+    (hSet : Trusted.MirSemantics.setElem? retired d (.immediate (some (tag v))) =
+      some tagged := by rfl)
+    (hMove : evalPrimitiveOperandV2 body.locals tagged m' (.move ⟨d, []⟩) =
+      .ok (tag v, retired, m') := by rfl) :
+    RunsToV2 p (stateV2 (frameV2 p.entryDefId target 0 assigned) cm m')
+      (stateV2 (frameV2 p.entryDefId (if v.isSome then more else empty) 0 retired) cm m') := by
+  let atDispatch (i : Nat) (l : List LocalSlot) :=
+    stateV2 (frameV2 p.entryDefId target i l) cm m'
+  refine .step (s' := atDispatch 1 retired) ?_ ?_
+  · exact evalStepV2_storageDead hBody hNext rfl hNonRet hOld hDead rfl
+  refine .step (s' := atDispatch 2 retired) (evalStepV2_nop hBody hNext rfl) ?_
+  refine .step (s' := atDispatch 3 tagged) ?_ ?_
+  · have ok : checkValV2 (tag v) (.int .isize true) = true := by
+      cases v with
+      | none => exact checkVal_scalar_truncateBits .isize true (BitVec.ofNat 128 0)
+      | some _ => exact checkVal_scalar_truncateBits .isize true (BitVec.ofNat 128 1)
+    exact evalStepV2_assign_local hBody hNext rfl hTy hRead
+      (writePlaceDestV2_immediate_ok ok hTag hSet)
+  refine .step ?_ (.refl _)
+  rw [evalStepV2_term hBody hNext rfl rfl]
+  unfold evalTerminatorV2
+  dsimp only [dispatch]
+  rw [hMove]
+  dsimp only [tag]
+  rw [branch]
+  rfl
+
+-- Borrow the iterator local. Its first borrow promotes it to stack
+-- memory. Subsequent borrows retain that indirect storage.
+theorem borrow (id : Nat) {tys : List MirTy} {l l' : List LocalSlot} {m m' : MemoryState}
+    {vts : List VTableDesc} {ty : MirTy} {lid : LocalId}
+    (ref : refValidInMem m' .mut ty (.ptr ⟨some id, 0, .isize⟩) = .ok ())
+    (promote : promoteLocalToMemory tys l m lid = .ok (ty, ⟨id, 0⟩, l', m') := by rfl)
+    (eq : MirTy.beq (.ref .mut ty) (.ref .mut ty) = true := by rfl) :
+    evalRvalueV2 tys l m (.ref .mut ty) (.ref .mut ⟨lid, []⟩) vts =
+      .ok (.ptr ⟨some id, 0, .isize⟩, l', m') := by
+  change evalRefRvalueV2 tys l m (.ref .mut ty) .mut ⟨lid, []⟩ vts = _
+  unfold evalRefRvalueV2
+  dsimp only
+  rw [promote]
+  dsimp only
+  rw [eq, ite_bool_false (rfl : (!true) = false)]
+  exact (show (match refValidInMem m' .mut ty (.ptr ⟨some id, 0, .isize⟩) with
+    | .error k => Except.error k
+    | .ok () => Except.ok (Val.ptr ⟨some id, 0, .isize⟩, l', m')) = _ by rw [ref])
+
+end SliceProof

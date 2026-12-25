@@ -127,6 +127,30 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
+/-- Operations on the iterators whose state is private to their contracts, other
+than those that `CoreCallOp` lists (`Trusted.MirSemantics.execIteratorOp`):
+- `.sizeHint` is `Iterator::size_hint` of any of them.
+- `.sliceNextBack` and `.sliceNth` are `DoubleEndedIterator::next_back` and
+  `Iterator::nth` of `core::slice::Iter` and `IterMut`.
+- `.arrayIntoIter` is `<[T; N] as IntoIterator>::into_iter`, and `.arrayNext`
+  is `Iterator::next` of the `core::array::IntoIter` that it returns.
+- `.vecIntoIter` is `<Vec<T> as IntoIterator>::into_iter`, and `.vecNext` is
+  `Iterator::next` of the `alloc::vec::IntoIter` that it returns.
+- `.vecDrain` is `Vec::drain` with a `Range<usize>`, and `.drainNext` and
+  `.drainDrop` are `Iterator::next` and `Drop::drop` of the `alloc::vec::Drain`
+  that it returns. -/
+inductive IteratorOp where
+  | sizeHint
+  | sliceNextBack
+  | sliceNth
+  | arrayIntoIter
+  | arrayNext
+  | vecIntoIter
+  | vecNext
+  | vecDrain
+  | drainNext
+  | drainDrop
+
 /-! ## Families of `CoreCallOp`
 
 The number of constructors with fields is limited (see the end of `CoreCallOp`).
@@ -192,7 +216,8 @@ noncomputable def BTreeSetOp.types : BTreeSetOp → List MirTy
   (`library/alloc/src/vec/mod.rs`). `T` is read from the receiver argument.
 - `.extendVec` is `<Vec<T> as Extend<&T>>::extend::<&Vec<T>>`.
 - `.indexRange mutability` indexes a `Vec<T>` by a range, whose kind is read
-  from the index argument.
+  from the index argument. Capture has `CoreCallOp.vecIndexFull` instead for
+  `[..]` through a `&Vec<u8>`.
 - `.fromElem elem` is `alloc::vec::from_elem::<elem>`, which `vec![x; n]`
   expands to.
 - `.fromSlice elem` is `<[elem]>::to_vec`, and also
@@ -463,6 +488,11 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
+- `.sliceSortByKey path` is `<[elem]>::sort_unstable_by_key` with a closure
+  that returns the integer at the field path `path` of the element, such as
+  `|x| *x` for `[]` and `|x| x.0` for `[0]`. The slice is the only argument,
+  because the closure holds no value
+  (`Trusted.MirSemantics.execSliceSortByKey`).
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
   `.sliceLast`, `.sliceGet`, `.sliceGetRange`, `.sliceCopyFromSlice`,
   `.sliceCopyWithin`, `.sliceAsChunksMut`,
@@ -594,6 +624,7 @@ inductive CoreCallOp where
   | sliceGetRange (elem : MirTy)
   | sliceCopyFromSlice (elem : MirTy)
   | sliceCopyWithin (elem : MirTy)
+  | sliceSortByKey (path : List Nat)
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
@@ -702,6 +733,7 @@ inductive CoreCallOp where
   | ptrCopyFrom (elem : MirTy)
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
+  | iterator (op : IteratorOp)
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
   | intToBeBytes (width : IntWidth) (signed : Bool)

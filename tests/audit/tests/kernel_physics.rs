@@ -200,13 +200,16 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   symbolic execution of whole programs, adds 96 splitters.
 /// - `917 -> 920`: more checked steps add two splitters to its module Core and
 ///   one to its module Steps.
-/// - `920 -> 922`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
+/// - `920 -> 921`: `isSupportedV2LocalTy` has one arm for shared and mutable
+///   references to the same types. This adds one splitter to its equation
+///   lemmas, which Stdlib.Slice generates.
+/// - `921 -> 923`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
 ///   a wildcard.
-/// - `922 -> 925`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
+/// - `923 -> 926`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
 ///   result of a comparison with wildcards.
-/// - `925 -> 929`: the wildcard case of `tableLe` in ConstTableV2 adds three
+/// - `926 -> 930`: the wildcard case of `tableLe` in ConstTableV2 adds three
 ///   splitters, and `ByteIterV2.receiver` adds one.
-const MAX_SPARSE_CASES_ON: usize = 929;
+const MAX_SPARSE_CASES_ON: usize = 930;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

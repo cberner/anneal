@@ -461,10 +461,10 @@ theorem_name = "refute_step_v2_sysroot_call_target_admitted"
 guard_id = "step_v2_call_nested_ref_signature"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedV2 refuses intra-crate calls to callees with &&int in their signature"
+description = "bodyCallAdmittedV2 refuses intra-crate calls to callees that return a reference to a place that holds references"
 anchor = '''
     bodyFakeAddressOfValidV2 callee &&
-    !bodyHasNestedRefSignatureV2 callee'''
+    !bodyReturnsNestedRefV2 callee'''
 replacement = '''
     bodyFakeAddressOfValidV2 callee &&
     true'''
@@ -637,10 +637,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "bodyCallAdmittedV2 rejects callees with ill-formed recursive types"
 anchor = '''
-    !bodyHasNestedRefSignatureV2 callee &&
+    !bodyReturnsNestedRefV2 callee &&
     callee.locals.all (recTyWfV2 none)'''
 replacement = '''
-    !bodyHasNestedRefSignatureV2 callee &&
+    !bodyReturnsNestedRefV2 callee &&
     true'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_rec_wf"
@@ -1110,6 +1110,32 @@ anchor = "  | .rangeNext\n  | .sliceNext\n  | .sliceCopyFromSlice _\n"
 replacement = "  | .sliceCopyFromSlice _ => true\n  | .rangeNext\n  | .sliceNext\n"
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_slice_copy_from_slice_dst"
+
+[[guards]]
+guard_id = "core_writing_slice_sort_by_key_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "sort_unstable_by_key rejects an indirect or overlapping destination"
+anchor = '''
+  | .sliceSortByKey _
+  | .iterator _'''
+replacement = '''
+  | .iterator _'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_slice_sort_by_key_dst"
+
+[[guards]]
+guard_id = "core_writing_iterator_op_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "an operation of an iterator rejects an indirect or overlapping destination"
+anchor = '''
+  | .sliceSortByKey _
+  | .iterator _'''
+replacement = '''
+  | .sliceSortByKey _'''
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_iterator_op_dst"
 
 [[guards]]
 guard_id = "core_option_take_dst_admitted"
@@ -1812,7 +1838,7 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "Call admission rejects cursor field projections"
 anchor = """
     assertConditionTypesValid callee &&
-    bodyIteratorUsesValidV2 callee &&"""
+    bodyIteratorsOpaqueV2 callee &&"""
 replacement = """
     assertConditionTypesValid callee &&
     true &&"""

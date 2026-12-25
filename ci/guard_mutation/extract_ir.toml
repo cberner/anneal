@@ -215,23 +215,46 @@ pub fn selected(s: &[u8]) -> usize { let _ = *s; 0 }
 expected_baseline_diagnostic = "unsized deref of"
 
 [[guards]]
-guard_id = "extract_reject_indirect_option_downcast_move"
+guard_id = "extract_indirect_option_downcast_move"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
-description = "Body::try_new refuses Operand::MovePlace on (x as Some).0 when x has its address taken in the body (promoted to .indirect)"
+description = "Body::try_new checks Operand::MovePlace on (x as Some).0 as a place in memory when x has its address taken in the body (promoted to .indirect)"
 anchor = "                    }) && !promoted_locals.contains(&place.local) =>"
 replacement = "                    }) && true =>"
 negative_source = """
-pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {
-    let r = &o;
-    let _ = matches!(r, Some(_));
-    match o {
-        Some(b) => Some(b),
-        None => None,
+pub fn selected(o: Option<Vec<()>>, flag: bool) -> usize {
+    if flag {
+        match o {
+            Some(v) => v.len(),
+            None => 0,
+        }
+    } else {
+        1
     }
 }
 """
-expected_baseline_diagnostic = "projected move operands"
+expected_baseline_diagnostic = "in-memory downcast of"
+
+[[guards]]
+guard_id = "extract_sequential_payload"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "only the sequential model projects into the payload of an Option<bool> or Option<()> in memory"
+anchor = """
+                            Ty::Bool | Ty::Unit => {
+                                AliasingMode::current() != AliasingMode::NoAliasingV2
+                            }"""
+replacement = "                            Ty::Bool | Ty::Unit => false,"
+unit_test_name = "ir::tests::body_places::each_mode_projects_into_the_payloads_that_it_models"
+
+[[guards]]
+guard_id = "extract_variant_move_sequential_only"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "moves_out_of_local admits a move out of a variant only in the sequential model"
+anchor = "        Some(PlaceElem::Downcast { .. }) => AliasingMode::current() == AliasingMode::NoAliasingV2,"
+replacement = "        Some(PlaceElem::Downcast { .. }) => true,"
+unit_test_name = "ir::tests::body_places::body_try_new_admits_only_local_field_chain_moves"
 
 [[guards]]
 guard_id = "extract_option_handle_niche_start"
@@ -287,6 +310,43 @@ pub enum N { A(char, u8), B }
 pub fn selected(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }
 """
 expected_baseline_diagnostic = "mutable borrow through a downcast"
+
+[[guards]]
+guard_id = "extract_niche_borrow_mode"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "only the sequential model borrows a wide reference in an enum mutably"
+anchor = """
+                                            && (AliasingMode::current()
+                                                == AliasingMode::NoAliasingV2"""
+replacement = "                                            && (true"
+unit_test_name = "ir::tests::body_places::tree_borrows_borrows_no_wide_reference_in_an_enum"
+
+[[guards]]
+guard_id = "extract_niche_field_only_sequential"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "niche_field_only_sequential finds a wide reference and one in a struct"
+anchor = """
+    ref_holds_tag && !is_thin_ref
+"""
+replacement = """
+    false && ref_holds_tag && !is_thin_ref
+"""
+unit_test_name = "ir::tests::types_layout::niche_field_untagged_mirrors_lean"
+
+[[guards]]
+guard_id = "extract_niche_field_thin"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "every model borrows a thin reference that is the tag"
+anchor = """
+    ref_holds_tag && !is_thin_ref
+"""
+replacement = """
+    ref_holds_tag || is_thin_ref && ref_holds_tag
+"""
+unit_test_name = "ir::tests::types_layout::niche_field_untagged_mirrors_lean"
 
 [[guards]]
 guard_id = "extract_validate_constant_nonzero_zero"

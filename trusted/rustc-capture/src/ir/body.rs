@@ -24,7 +24,8 @@ use super::{
     },
     types::{
         AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
-        check_place_mention, check_use_retag, niche_field_untagged, validate_constant,
+        check_place_mention, check_use_retag, niche_field_only_sequential, niche_field_untagged,
+        validate_constant,
     },
 };
 
@@ -124,6 +125,14 @@ fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     }
 }
 
+/// The index type of a range operation. Only the default profile steps a
+/// range over an integer type other than `usize`.
+fn range_op_index(mode: AliasingMode, iter: &Ty) -> Option<&Ty> {
+    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    iter.range_iterator_index()
+        .filter(|index| mode == AliasingMode::NoAliasingV2 || **index == usize_ty)
+}
+
 /// Match the logical fields checked in execSliceIterator. The issuer of
 /// each operation also authenticates the concrete iterator type.
 fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
@@ -133,7 +142,7 @@ fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], ds
     let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
     let element = |s: &Ty| match s {
         Ty::Ref { mutability, pointee } => match &**pointee {
-            Ty::Slice { elem } if elem.is_array_eq_elem_supported() => {
+            Ty::Slice { elem } if elem.is_sized_no_ref() || elem.is_owned_data() => {
                 Some(Ty::Ref { mutability: *mutability, pointee: elem.clone() })
             }
             _ => None,
@@ -409,6 +418,37 @@ impl Block {
         1 + self.statements.iter().map(Statement::ast_nodes).sum::<usize>()
             + self.terminator.ast_nodes()
     }
+}
+
+/// Whether a move out of the place `projection` of a local takes a field of the
+/// local itself (`Trusted.MirSemantics.moveLocalPlaceV2`): the projection has
+/// only fields and variants. The first may be a variant in the sequential
+/// model.
+fn moves_out_of_local(projection: &[PlaceElem]) -> bool {
+    let from_first = match projection.first() {
+        Some(PlaceElem::Field { .. }) => true,
+        Some(PlaceElem::Downcast { .. }) => AliasingMode::current() == AliasingMode::NoAliasingV2,
+        _ => false,
+    };
+    let is_field = |e: &PlaceElem| matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. });
+    from_first && projection.iter().all(is_field)
+}
+
+/// Whether the place `projection` of an enum of type `ty` is the only field of
+/// a variant, such as `(x as Some).0` (`allowDowncastMove` in
+/// `Trusted.MirSemantics.readPlaceV2`).
+fn is_only_variant_field(ty: &Ty, projection: &[PlaceElem]) -> bool {
+    let [PlaceElem::Downcast { variant_idx }, PlaceElem::Field { index: 0, .. }] = projection
+    else {
+        return false;
+    };
+    let adt = match ty {
+        Ty::Option { .. } => return *variant_idx == 1,
+        Ty::RecAdt { defn, .. } => &**defn,
+        _ => ty,
+    };
+    matches!(adt, Ty::AdtEnum(aty)
+        if aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1))
 }
 
 pub(super) fn place_mentions_local_v2(place: &Place, lid: u32) -> bool {
@@ -710,6 +750,7 @@ pub(crate) fn validate_local_tys_for_mode(
     fake_meta_locals: &BTreeSet<usize>,
     mode: AliasingMode,
 ) -> Result<(), String> {
+    let _scope = mode.enter();
     // `Trusted.MirSemantics.ownedSlicePtrsFakeLoopV2`: `rustc` reads the length
     // of a slice of owned data through such a pointer, but no other use of it
     // is modeled, and concurrent bodies do not admit it at all.
@@ -1279,6 +1320,7 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
+        let _scope = mode.enter();
         if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true }) {
             return Err("unwinding foreign stub ABIs are unsupported".into());
         }
@@ -1294,15 +1336,27 @@ impl Body {
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
-        // references behind references in signatures under Tree Borrows.
-        if let Some((idx, ty)) = local_tys
-            .iter()
-            .enumerate()
-            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
-        {
+        // references behind references in signatures under Tree Borrows. The
+        // assumptions about any other stub do not follow the inner references
+        // (`Trusted.MirSemantics.StubBodyStaticAdmittedV2`).
+        if let Some((idx, ty)) = local_tys.iter().enumerate().find(|(_, ty)| {
+            mode != AliasingMode::TreeBorrowsV3
+                && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())
+        }) {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
                  which Profile v2 does not admit in this signature"
+            ));
+        }
+        // Only a body shows that it leaves the state of an iterator to the
+        // contracts (`Trusted.MirSemantics.bodyIteratorsOpaqueV2`).
+        if mode == AliasingMode::NoAliasingV2
+            && let Some((idx, ty)) =
+                local_tys.iter().enumerate().find(|(_, ty)| ty.contains_iterator())
+        {
+            return Err(format!(
+                "signature local _{idx} of type {ty:?} holds the private state of an iterator, \
+                 which an external function may not take or return"
             ));
         }
         Ok(Self {
@@ -1443,6 +1497,7 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
+        let _scope = mode.enter();
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
         }
@@ -1465,7 +1520,8 @@ impl Body {
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
-        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
+        // Mirrors `Trusted.MirSemantics.bodyReturnsNestedRefV2`, and
+        // `bodyHasNestedRefSignatureV2` for concurrent programs.
         // External stubs use the stricter signature check above.
         for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
             Self::check_signature_local(idx, arg_count, ty, mode)?;
@@ -1488,12 +1544,23 @@ impl Body {
         })
     }
 
+    /// Refuses a signature whose references the entry or return checks of
+    /// `mode` do not follow (`Trusted.MirSemantics.bodyReturnsNestedRefV2`,
+    /// `bodyHasNestedRefSignatureV2`). In the default mode, they do not cover
+    /// just the items that a `vec::IntoIter`, `vec::Drain`, or
+    /// `array::IntoIter` has left, either (`bodyIteratorsOpaqueV2`).
     pub(crate) fn check_signature_local(
         idx: usize,
         arg_count: usize,
         ty: &Ty,
         mode: AliasingMode,
     ) -> Result<(), String> {
+        if mode == AliasingMode::NoAliasingV2 && ty.has_struct(&Ty::is_owning_iterator) {
+            return Err(format!(
+                "signature local _{idx} of type {ty:?} holds an iterator that owns its items, \
+                 which the checks of arguments and results do not cover"
+            ));
+        }
         // The entry check follows both references. With just this one
         // parameter there are no other argument loans to check against
         // the inner shared slice. Continue rejecting all nested returns.
@@ -1502,6 +1569,18 @@ impl Body {
             && matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
                 if pointee.is_shared_bytes())
         {
+            return Ok(());
+        }
+        // The sequential entry check follows every reference that a parameter
+        // reaches, but the return check looks only at the references in the
+        // returned value itself.
+        if mode == AliasingMode::NoAliasingV2 {
+            if idx == 0 && ty.has_ref_to_holder_v2() {
+                return Err(format!(
+                    "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
+                     which Profile v2 does not admit in a return type"
+                ));
+            }
             return Ok(());
         }
         if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
@@ -1522,6 +1601,7 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
     ) -> SiteErrors {
+        let _scope = mode.enter();
         let mut errors = Vec::new();
         if blocks.is_empty() {
             return errors;
@@ -1541,26 +1621,27 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
         fake_meta_locals: &BTreeSet<usize>,
-        errors: Option<&mut SiteErrors>,
+        mut errors: Option<&mut SiteErrors>,
     ) -> Result<(), String> {
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
         // 2. `moveLocalPlaceV2` (`Operand::MovePlace` on a field chain of a
-        //    non-tuple, non-overflow-pair local with a Profile v2 layout).
+        //    non-tuple, non-overflow-pair local with a Profile v2 layout,
+        //    unless it takes the only field of an enum variant).
         // 3. `dropLocalPlaceV2` (`Terminator::Drop` on a non-deref projection
         //    of a local other than a tuple field chain).
         // Because a promoted local remains `.indirect` for the rest of the
-        // body, immediate-only `Option`/payload-enum downcast moves
-        // (`allowDowncastMove`) and unmodeled in-memory `Option` payload
-        // downcasts (`Option<bool>`, `Option<()>`, `Option<Vec<ZST>>`) stay
-        // refused on any local in `promoted_locals`.
+        // body, the unmodeled in-memory downcast of an `Option<Vec<ZST>>`
+        // stays refused on any local in `promoted_locals`.
         let mut promoted_locals = BTreeSet::new();
         let record_move_operand = |op: &Operand, promoted: &mut BTreeSet<u32>| {
             if let Operand::MovePlace { place } = op
-                && matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                && moves_out_of_local(&place.projection)
                 && local_tys.get(place.local as usize).is_some_and(|t| {
-                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_)) && t.v2_layout().is_some()
+                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_))
+                        && !is_only_variant_field(t, &place.projection)
+                        && t.v2_layout().is_some()
                 })
             {
                 promoted.insert(place.local);
@@ -1733,17 +1814,20 @@ impl Body {
                         // A payload enum variant's fields are read through
                         // `Trusted.MirSemantics.projectValFieldV2` or
                         // `projectMemoryPlaceV2`. Writing one, or borrowing it
-                        // mutably, could store bytes at the tag of a niche
-                        // enum without `adtFinishEncodeV2`'s check, so both
-                        // are refused, except a mutable borrow of a field of
-                        // a `Direct` enum, whose every variant's fields lie
+                        // mutably, could store bytes at the tag of a niche enum
+                        // without `adtFinishEncodeV2`'s check, so both are
+                        // refused, except a mutable borrow of a field of a
+                        // `Direct` enum, whose every variant's fields lie
                         // outside the tag, or of a field of a niche enum's
                         // untagged variant through which no valid store can
                         // change the variant ([`niche_field_untagged`])
                         // (`Trusted.MirSemantics.projsDowncastMutUnsafeV2`).
-                        // A recursive payload enum's variants are those of
-                        // its one-step unfolding
-                        // (`Trusted.MirSemantics.adtVariantsV2`).
+                        // Only the sequential model borrows one where the tag
+                        // is the data pointer of a wide reference or of a
+                        // reference in a struct
+                        // ([`niche_field_only_sequential`]). A recursive
+                        // payload enum's variants are those of its one-step
+                        // unfolding (`Trusted.MirSemantics.adtVariantsV2`).
                         if let Some(aty) = cur.as_adt_enum() {
                             let direct_ref_mut = role == "ref_mut"
                                 && matches!(aty.layout.encoding, AdtTagEncoding::Direct);
@@ -1751,6 +1835,14 @@ impl Body {
                                 && match place.projection.get(step + 1) {
                                     Some(PlaceElem::Field { index, ty }) => {
                                         niche_field_untagged(&aty, *variant_idx, *index, ty)
+                                            && (AliasingMode::current()
+                                                == AliasingMode::NoAliasingV2
+                                                || !niche_field_only_sequential(
+                                                    &aty,
+                                                    *variant_idx,
+                                                    *index,
+                                                    ty,
+                                                ))
                                     }
                                     _ => false,
                                 };
@@ -1783,15 +1875,18 @@ impl Body {
                             ));
                         }
                         // An immediate-only Option has no address. Even
-                        // in memory, the payload of `Option<bool>`,
-                        // `Option<()>`, and `Option<Vec<ZST>>` has no modeled
-                        // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
-                        // and a slice element place is resolved without
-                        // downcasts (`Trusted.MirSemantics.sliceElemAddrV2`).
+                        // in memory, the payload of `Option<Vec<ZST>>` has no
+                        // modeled offset, and only the sequential model has one
+                        // for `Option<bool>` and `Option<()>`
+                        // (`Trusted.MirSemantics.optionPayloadOffsetV2`). A
+                        // slice element place is resolved without downcasts
+                        // (`Trusted.MirSemantics.sliceElemAddrV2`).
                         let in_memory =
                             saw_deref || in_memory_local || role == "ref" || role == "ref_mut";
                         let unmodeled_payload = matches!(&cur, Ty::Option { elem } if match &**elem {
-                            Ty::Bool | Ty::Unit => true,
+                            Ty::Bool | Ty::Unit => {
+                                AliasingMode::current() != AliasingMode::NoAliasingV2
+                            }
                             Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
                             _ => false,
                         });
@@ -2046,8 +2141,7 @@ impl Body {
                 // or `(x as V).0` on a single-field variant of an immediate
                 // payload-enum local (including heap-owning and recursive
                 // enums) is modeled by recording `.movedEnumDiscr`
-                // (`allowDowncastMove`), while multi-field variants and
-                // address-taken locals stay refused here.
+                // (`allowDowncastMove`).
                 Operand::MovePlace { place }
                     if local_tys.get(place.local as usize).is_some_and(|t| {
                         match (t, place.projection.as_slice()) {
@@ -2073,49 +2167,20 @@ impl Body {
                             ) if matches!(&**elem, Ty::Tuple { fields, .. }
                                 if matches!(fields.as_slice(), [Ty::Tuple { fields: pair, .. }, Ty::Ref { .. }]
                                     if matches!(pair.as_slice(), [Ty::Ref { .. }, Ty::Ref { .. }]))) => true,
-                            (
-                                Ty::Option { .. },
-                                [
-                                    PlaceElem::Downcast { variant_idx: 1 },
-                                    PlaceElem::Field { index: 0, .. },
-                                ],
-                            ) => true,
-                            (
-                                Ty::AdtEnum(aty),
-                                [
-                                    PlaceElem::Downcast { variant_idx },
-                                    PlaceElem::Field { index: 0, .. },
-                                ],
-                            ) => aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1),
-                            (
-                                Ty::RecAdt { defn, .. },
-                                [
-                                    PlaceElem::Downcast { variant_idx },
-                                    PlaceElem::Field { index: 0, .. },
-                                ],
-                            ) => matches!(
-                                &**defn,
-                                Ty::AdtEnum(aty)
-                                    if aty
-                                        .variant(*variant_idx)
-                                        .is_some_and(|v| v.fields().len() == 1)
-                            ),
-                            _ => false,
+                            (t, projection) => is_only_variant_field(t, projection),
                         }
                     }) && !promoted_locals.contains(&place.local) =>
                 {
                     check_place(local_tys, place, "operand", false, false, false)
                 }
                 // A move out of any other field chain of a local
-                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`)
-                // runs in the local's stack allocation (`moveLocalPlaceV2`),
-                // which needs a layout, and deinitializes the moved field
-                // there unless it is reached through a variant.
+                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`,
+                // `move ((_e as V).i)`) runs in the local's stack allocation
+                // (`moveLocalPlaceV2`), which needs a layout, and
+                // deinitializes the moved field there unless it is reached
+                // through a variant.
                 Operand::MovePlace { place }
-                    if matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
-                        && place.projection.iter().all(|e| {
-                            matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. })
-                        })
+                    if moves_out_of_local(&place.projection)
                         && local_tys
                             .get(place.local as usize)
                             .is_some_and(|t| t.v2_layout().is_some()) =>
@@ -3324,6 +3389,8 @@ impl Body {
                             | CoreCallOp::SliceNext),
                             args,
                         ) if slice_iterator_signature(mode, op, args, &dst_ty) => {}
+                        (CoreCallOp::Iterator { op }, args)
+                            if mode == AliasingMode::NoAliasingV2 && op.signature(args, &dst_ty) => {}
                         (
                             CoreCallOp::RangeLen | CoreCallOp::RangeClone,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
@@ -3334,25 +3401,26 @@ impl Body {
                                 _ => dst_ty == **pointee,
                             } => {}
                         (CoreCallOp::RangeInclusiveNew, [start, end])
-                            if *start == usize_ty
-                                && *end == usize_ty
-                                && dst_ty.is_usize_inclusive() => {}
+                            if start == end
+                                && range_op_index(mode, &dst_ty) == Some(start)
+                                && dst_ty.inclusive_range_index().is_some() => {}
                         (CoreCallOp::RangeRev, [range])
-                            if range.is_usize_range()
+                            if range_op_index(mode, range).is_some()
+                                && range.range_index().is_some()
                                 && matches!(&dst_ty, Ty::Struct(s) if s.is_synthetic() && s.fields() == [range.clone()]) =>
                             {}
                         (CoreCallOp::RangeIntoIter, [iter])
                             if *iter == dst_ty
-                                && iter.is_range_iterator()
+                                && range_op_index(mode, iter).is_some()
                                 && (mode != AliasingMode::TreeBorrowsV3
                                     || matches!(iter, Ty::Range { .. })) => {}
                         (
                             CoreCallOp::RangeNext,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if pointee.is_range_iterator()
-                            && (mode != AliasingMode::TreeBorrowsV3
-                                || matches!(&**pointee, Ty::Range { .. }))
-                            && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
+                        ) if range_op_index(mode, pointee).is_some_and(
+                            |index| matches!(&dst_ty, Ty::Option { elem } if **elem == *index),
+                        ) && (mode != AliasingMode::TreeBorrowsV3
+                            || matches!(&**pointee, Ty::Range { .. })) => {}
                         (CoreCallOp::IntFrom { src, dst }, [arg_ty])
                             if src.lossless_from_admitted(*dst)
                                 && *arg_ty == Ty::Int(*src)
@@ -3428,6 +3496,13 @@ impl Body {
                             && matches!(dst_ty.adt_option_payload(),
                                 Some(Ty::Ref { mutability: Mutability::Shared, pointee })
                                     if **pointee == *elem) => {}
+                        (
+                            CoreCallOp::SliceSortByKey { path },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode == AliasingMode::NoAliasingV2
+                            && matches!(&**pointee, Ty::Slice { elem }
+                                if matches!(elem.struct_field_at(path), Some(Ty::Int(_))))
+                            && dst_ty == Ty::Unit => {}
                         (
                             CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
@@ -3801,8 +3876,9 @@ impl Body {
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
-                        ) if inner.is_sized_no_ref()
+                        ) if (inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
+                            || pointee.is_ref_holder_v2())
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
                         // An `Option<inner>` that is a payload enum
@@ -4529,8 +4605,10 @@ impl Body {
                         | CoreCallOp::CowFromSlice
                         | CoreCallOp::VecIntoIterNext
                         | CoreCallOp::SliceNext
+                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::SliceCopyFromSlice { .. }
                         | CoreCallOp::SliceCopyWithin { .. }
+                        | CoreCallOp::SliceSortByKey { .. }
                         | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
@@ -5020,6 +5098,14 @@ impl Body {
             }
             Ok(())
         };
+        if mode == AliasingMode::NoAliasingV2 && local_tys.iter().any(Ty::contains_iterator) {
+            check_sites(
+                blocks,
+                |stmt| super::iterators::check_statement(local_tys, stmt),
+                |block| super::iterators::check_terminator(local_tys, block),
+                errors.as_deref_mut(),
+            )?;
+        }
         check_sites(blocks, check_statement, check_terminator, errors)
     }
 
@@ -5671,6 +5757,7 @@ impl Body {
                         | CoreCallOp::CmpMin(_)
                         | CoreCallOp::CmpMax(_)
                         | CoreCallOp::CmpClamp(_)
+                        | CoreCallOp::SliceSortByKey { .. }
                         | CoreCallOp::RangeInclusiveNew
                         | CoreCallOp::RangeRev
                         | CoreCallOp::OptionFallback { .. }
@@ -5698,6 +5785,7 @@ impl Body {
                         | CoreCallOp::SliceZip
                         | CoreCallOp::SliceChunksExact
                         | CoreCallOp::SliceNext
+                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }

@@ -316,9 +316,12 @@ mutual
     bytes at offset `0` is `0` (`None`) or `1` (`Some`);
   - `.vec _`: its capacity word at `vecCapOffsetV2` is at most `isize::MAX`
     (`checkValV2`);
+  - `.ref _ _`: its data pointer, which comes first, is not null;
   - `.struct_ l fs`: the bytes of the field that contains the whole span; a
     span in padding, or across a field boundary, is `none`.
-  Each of these bytes is initialized and carries no provenance. -/
+  Each of these bytes is initialized, and only those of a reference may carry
+  provenance, with which they decode as the untagged variant of a null niche
+  (`adtDecodeVariantV2`). -/
   noncomputable def nicheScalarRangesV2 :
       MirTy → Nat → Nat → Option (List (Nat × Nat))
     | .bool, off, w =>
@@ -333,6 +336,10 @@ mutual
     | .vec _, off, w =>
       if Nat.beq off vecCapOffsetV2 && Nat.beq w tp.ptrBytes then
         some [(0, tp.isizeBound - 1)]
+      else none
+    | .ref _ _, off, w =>
+      if Nat.beq off 0 && Nat.beq w tp.ptrBytes then
+        some [(1, Nat.pow 2 tp.ptrBits - 1)]
       else none
     | .struct_ l fs, off, w => nicheFieldRangesV2 l.fieldOffsets fs off w
     | _, _, _ => none
@@ -422,6 +429,39 @@ noncomputable def adtNicheFieldUntaggedV2 (ty : MirTy) (vi fi : Nat)
             false
     | _, _, _ => false
   | _, _ => false
+
+/-- Return `true` when `adtNicheFieldUntaggedV2` admits a mutable borrow of
+field `fi` (of type `fTy`) of variant `vi` of `ty` only because a reference is
+never null: the tag is the data pointer of a wide reference, or of a reference
+in a struct (`nicheScalarRangesV2`). Only the sequential model borrows such a
+field mutably. Every model borrows a thin reference whose pointer is the tag. -/
+noncomputable def nicheFieldOnlySequentialV2 (ty : MirTy) (vi fi : Nat)
+    (fTy : MirTy) : Bool :=
+  match adtEnumLayoutV2 ty, adtVariantPayloadV2 ty vi with
+  | some l, some (.struct_ sl _) =>
+    match getElem? sl.fieldOffsets fi with
+    | none => false
+    | some off =>
+      let tag := adtTagSpanV2 l
+      let refHoldsTag :=
+        match nicheScalarRangesV2 fTy (tag.1 - off) tag.2 with
+        | some [(1, _)] => true
+        | _ => false
+      let isThinRef :=
+        match fTy with
+        | .ref _ pt => !isUnsizedTy pt && IntWidth.beq l.tagWidth .isize
+        | _ => false
+      Nat.ble off tag.1 && refHoldsTag && !isThinRef
+  | _, _ => false
+
+/-- Return `true` when a mutable borrow of `projs` from a place of type `ty`
+goes through such a field. -/
+noncomputable def mutBorrowOnlySequentialV2 :
+    MirTy → List ProjectionElem → Bool
+  | ty, .downcast v :: .field i t :: rest =>
+    nicheFieldOnlySequentialV2 ty v i t || mutBorrowOnlySequentialV2 t rest
+  | ty, p :: rest => mutBorrowOnlySequentialV2 (projectedTyV2 ty p) rest
+  | _, [] => false
 
 /-- Return `true` when a mutable reference to the place with projections
 `projs` from a base of type `ty` could change which variant some payload
@@ -1486,7 +1526,7 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                 match evalOptionDiscriminantOfVal optV [] mem with
                 | .error k => .error k
                 | .ok (v, _, _) => .ok v
-          | .box _ =>
+          | .ref _ _ | .box _ =>
             match readBytes mem ⟨aid, baseOff⟩ tp.ptrBytes
                 (Nat.min placeAlignLog2 tp.ptrAlignLog2) with
             | .error k => .error k
@@ -2727,7 +2767,8 @@ noncomputable def evalRefRvalueTb (tmeta : TbTypeMeta) (dstId : LocalId)
               | .ok (p', subLen) => finishRef (.slice elem) (.slicePtr p' subLen) pTval locals lTags st1
             | .ok (Option.some _, _) => .error .unsupported
       | Option.none =>
-      if Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2 baseTy projs' then .error .unsupported
+      if Mutability.beq reqMut .mut && (projsDowncastMutUnsafeV2 baseTy projs' ||
+          mutBorrowOnlySequentialV2 baseTy projs') then .error .unsupported
       else match placeAddrTb bodyLocals locals lTags st0 place.localId projs' with
         | .error k => .error k
         | .ok (leafTy, srcMut, ptr, pTagOpt, ls1, ts1, st1) =>
@@ -2907,7 +2948,7 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
     if !MirTy.beq dstTy (.int .isize true) then .error .unsupported
     else
       let tagSpec : Option (Nat × Nat × Bool) := match inner with
-        | .box _ => Option.some (0, 8, false)
+        | .ref _ _ | .box _ => Option.some (0, 8, false)
         | .vec _ => Option.some (vecCapOffsetV2, 8, true)
         | _ => match optionSomeOffsetV2 inner with
           | Option.some someOff => Option.some (0, someOff, true)
@@ -2920,7 +2961,7 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
             if needNoProv && !tbBytesHaveNoProv tagBytes then .error .unsupported
             else
               let isSomeRes : Except FaultKind Bool := match inner with
-                | .box _ =>
+                | .ref _ _ | .box _ =>
                   if isAllZeroNoProv tagBytes then .ok false
                   else match initBytes? tagBytes, readPtrProv? tagBytes with
                     | Option.some raw, Option.some prov =>

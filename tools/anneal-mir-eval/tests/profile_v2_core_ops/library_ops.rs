@@ -72,8 +72,8 @@ fn split_at_takes_owned_elements() {
     });
 }
 
-/// No raw pointer may point to a slice of `Vec`s, except for a bounds check, and
-/// none to a slice of ranges.
+/// No raw pointer may point to a slice of `Vec`s, except for a bounds check,
+/// and none to a slice of ranges.
 #[test]
 fn locals_hold_no_raw_pointers_to_owned_data() {
     let cell = |inner: Ty| Ty::UnsafeCell { inner: Box::new(inner) };

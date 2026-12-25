@@ -195,6 +195,8 @@ fn run_lean_script(checker: &mut Checker, label: &str, script: &Path, source: &s
 
 #[path = "target_audit/axiom_metadata_and_failure_gates.rs"]
 mod axiom_metadata_and_failure_gates;
+#[path = "target_audit/call_safety_search.rs"]
+mod call_safety_search;
 #[path = "target_audit/companions_and_module_mode.rs"]
 mod companions_and_module_mode;
 #[path = "target_audit/forged_library_replay.rs"]

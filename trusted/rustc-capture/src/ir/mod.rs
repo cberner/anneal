@@ -12,7 +12,9 @@
 mod body;
 mod byte_order;
 mod detection;
+mod iterators;
 mod library_ops;
+mod ref_holders;
 mod rvalues;
 mod serialize;
 mod target_layout;
@@ -29,6 +31,7 @@ pub(crate) use body::{
 };
 pub use byte_order::{TargetEndian, with_target_endian};
 pub(crate) use detection::asks_avx512f_twice;
+pub use iterators::IteratorOp;
 pub use library_ops::{BTreeSetOp, SliceOp, StructuralOp, VecOp};
 pub(crate) use library_ops::modeled_library_types;
 pub use rvalues::{

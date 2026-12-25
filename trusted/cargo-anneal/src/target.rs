@@ -32,6 +32,7 @@ use crate::{
             SpecEnvelopeSummary, SpecUserDecl, canonical_root_is_envelope,
             validate_spec_envelope_metadata,
         },
+        replacements::{FunctionReplacement, validate_replacements},
     },
     ndjson_comparator::{
         CanonicalArena, CanonicalClosureParity, NdjsonAuditVerdict, NdjsonTimingMs,
@@ -660,6 +661,8 @@ struct TargetAuditReport {
     specification_closure: Vec<TargetClosureEntry>,
     #[serde(default)]
     spec_warnings: Vec<TargetSpecWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replacements: Vec<FunctionReplacement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mir_profile_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -879,6 +882,8 @@ fn validate_target_audit_report(
             ));
         }
     }
+    validate_replacements(&report.replacements)
+        .map_err(|msg| Failure::operational("target-audit", format!("target-audit: {msg}")))?;
     let is_envelope = canonical_root_is_envelope(&report.canonical_root);
     if is_envelope {
         if !matches!(report.mir_profile_version, Some(1..=3)) {
@@ -1191,6 +1196,9 @@ fn merge_pinned_replay_and_ndjson_report(
             Failure::operational("target-audit", format!("replay result lacks {key}"))
         })?;
         report_obj.insert(key.to_owned(), value.clone());
+    }
+    if let Some(value) = replay_obj.get("replacements") {
+        report_obj.insert("replacements".to_owned(), value.clone());
     }
     if is_envelope {
         for key in ["mirProfileVersion", "specificationUserDecls", "specificationEnvelope"] {

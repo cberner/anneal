@@ -334,8 +334,6 @@ theorem sliceNext_value {l : StructLayout} {mu : Mutability} {w : IntWidth}
     have hN : tyListHasNestedHeapHandleV2
         [.ref .mut (.struct_ l [.ref mu (.slice (.int w s))]),
           .struct_ l [.ref mu (.slice (.int w s))]] = false := by
-      change (!isSliceIteratorState _ || false) = false
-      rw [hS]
       rfl
     unfold valueAccessSpansList
     rw [hN]

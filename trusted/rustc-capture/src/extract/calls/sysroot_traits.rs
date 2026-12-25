@@ -21,7 +21,10 @@ use crate::extract::types::ty;
 use crate::extract::{Result, codegen_attrs_for_def};
 use crate::ir::{self, IntTy};
 
-use super::{check_call_source, core_def_path, is_sysroot_pure_noop_stmt, sysroot_core_crate};
+use super::{
+    check_call_source, core_def_path, is_sysroot_pure_noop_stmt, sysroot_core_crate,
+    unsupported_callee,
+};
 
 /// Check that a sysroot `core` method's `instance_mir` is a single non-cleanup
 /// block returning the constant scalar `expected_bits` of `expected_ret_ty`
@@ -393,10 +396,7 @@ pub(in crate::extract) fn try_verify_sysroot_ord_cmp_call<'tcx>(
         return Err(format!("{context}: unexpected non-item Ord::cmp instance {:?}", inst.def));
     };
     if impl_method_did.is_local() || impl_method_did.krate != core_crate {
-        return Err(format!(
-            "external call to non-core/non-alloc def `{}` is unsupported",
-            tcx.def_path_str(impl_method_did)
-        ));
+        return Err(unsupported_callee(tcx, impl_method_did));
     }
     let impl_did = tcx
         .impl_of_assoc(impl_method_did)
@@ -728,10 +728,7 @@ pub(in crate::extract) fn try_verify_sysroot_partial_eq_call<'tcx>(
         return Err(format!("{context}: unexpected non-item PartialEq instance {:?}", inst.def));
     };
     if impl_method_did.is_local() || impl_method_did.krate != core_crate {
-        return Err(format!(
-            "external call to non-core/non-alloc def `{}` is unsupported",
-            tcx.def_path_str(impl_method_did)
-        ));
+        return Err(unsupported_callee(tcx, impl_method_did));
     }
     let impl_did = tcx
         .impl_of_assoc(impl_method_did)

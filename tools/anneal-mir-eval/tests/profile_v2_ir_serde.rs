@@ -405,6 +405,8 @@ fn every_core_call_op_round_trips() {
         ("slice", "swap reverse", json!({ "elem": ty })),
         ("slice", "binary_search", int.clone()),
         ("structural", "clone", json!({ "ty": ty, "copies": true })),
+        ("structural", "cmp", json!({ "ty": ty })),
+        ("structural", "eq", json!({ "ty": ty, "is_ne": false })),
         ("vec", "is_empty clear truncate pop insert remove swap_remove extend_vec", json!({})),
         ("vec", "index_range", json!({ "mutability": "mut" })),
         ("vec", "from_elem", json!({ "elem": ty, "copies": true, "zeroes": false })),
@@ -419,7 +421,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
         }
     }
-    assert_eq!(seen.len(), 255);
+    assert_eq!(seen.len(), 257);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

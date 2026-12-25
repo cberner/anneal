@@ -521,6 +521,15 @@ replacement = "            Self::Struct(_) => false,"
 unit_test_name = "ir::tests::types_layout::generic_ptr_or_ref_struct_enforces_no_mix_and_identity"
 
 [[guards]]
+guard_id = "extract_ir_owned_slice_ptr_confined"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "validate_local_tys_for_mode admits a raw pointer to a slice of owned data only for a bounds check"
+anchor = "            && (mode == AliasingMode::ConcurrentV2 || !fake_meta_locals.contains(&idx))"
+replacement = "            && mode == AliasingMode::ConcurrentV2"
+unit_test_name = "ir::tests::fake_address_of::pointers_to_slices_of_owned_data_only_serve_bounds_checks"
+
+[[guards]]
 guard_id = "extract_ir_synthetic_ptr_or_ref_non_empty_key"
 target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"

@@ -340,6 +340,25 @@ pub fn is_supported_pointee_v2(ty: &Ty) -> bool {
     }
 }
 
+fn is_usize_range(ty: &Ty) -> bool {
+    matches!(ty, Ty::Range { elem } if elem.is_usize())
+}
+
+/// Whether `ty` contains a raw pointer to a slice of elements that no raw
+/// pointer may point to, matching `Trusted.MirSemantics.tyHasOwnedSlicePtrV2`.
+/// `is_supported_v2_local_ty` accepts it for the temporaries of bounds checks.
+pub fn has_owned_slice_ptr_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::RawPtr { pointee, .. } => {
+            matches!(pointee.as_ref(), Ty::Slice { elem }
+                if !is_supported_pointee_v2(elem) && !is_usize_range(elem))
+        }
+        Ty::Tuple { fields } => fields.iter().any(has_owned_slice_ptr_v2),
+        Ty::Option { elem } | Ty::UnsafeCell { inner: elem } => has_owned_slice_ptr_v2(elem),
+        _ => false,
+    }
+}
+
 /// Whether `ty` is owned data: plain data and the `Vec`s and `Box`es of owned
 /// data, matching `Trusted.MirSemantics.isOwnedDataTyV2`.
 pub fn is_owned_data_ty_v2(ty: &Ty) -> bool {
@@ -841,9 +860,14 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
                     || *mutability == Mutability::Shared && is_key_enum_receiver(other)
             }
         },
-        Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
+        Ty::RawPtr { mutability, pointee } => match pointee.as_ref() {
             Ty::Str | Ty::DynTrait { .. } => true,
-            Ty::Slice { elem } => is_supported_pointee_v2(elem),
+            Ty::Slice { elem } => {
+                is_supported_pointee_v2(elem)
+                    || *mutability == Mutability::Shared
+                        && is_owned_data_ty_v2(elem)
+                        && !is_usize_range(elem)
+            }
             other => is_supported_pointee_v2(other),
         },
         Ty::Range { elem } | Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),

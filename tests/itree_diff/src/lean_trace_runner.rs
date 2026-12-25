@@ -249,32 +249,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
-        module: "Trusted.MirSemantics.SliceSort",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.Iterators",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Enum",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-            "Trusted.MirSemantics.AllocContracts",
-        ],
-    },
-    LeanDagSpec {
         module: "Trusted.MirSemantics.StructuralContracts",
         rel_tree: "trusted/lean",
         deps: &[
@@ -387,8 +361,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.SliceSort",
-            "Trusted.MirSemantics.Iterators",
             "Trusted.MirSemantics.StructuralContracts",
             "Trusted.MirSemantics.VecContracts",
             "Trusted.MirSemantics.SliceContracts",
@@ -527,8 +499,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Bytes",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.SliceSort",
-            "Trusted.MirSemantics.Iterators",
             "Trusted.MirSemantics.StructuralContracts",
             "Trusted.MirSemantics.VecContracts",
             "Trusted.MirSemantics.SliceContracts",
@@ -604,18 +574,14 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
     LeanDagSpec { module: "Anneal.LeBytes", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.LeBytesBridge", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.Core", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefHolder", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidCore", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.Refs", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidVec", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.InitPlaces", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2StepShield", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.MirWp.ProofErgonomics", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Range", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.LoopInvV2.IntRange", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Slice", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.LoopInvV2.Items", rel_tree: "theory", deps: &[] },
     LeanDagSpec {
         module: "Anneal.MirTotal.Ops",
         rel_tree: "theory",
@@ -2506,7 +2472,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
               | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
-              | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceSortByKey _
+              | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
               | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
               | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
@@ -2527,6 +2493,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .vec _ | .structural _ | .btreeSet _
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
+              | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
               | .slice _
               | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
               | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
@@ -2541,6 +2508,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .atomicFetchMin _ | .atomicAsPtr _ | .atomicGetMut _ =>
                 "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+              | .numMidpoint _ _
               | .numCheckedAdd _ _ | .numCheckedMul _ _
               | .numCheckedSub _ _ | .numCheckedShl _ _ | .numSaturatingAdd _ _
               | .numSaturatingSub _ _ | .numSaturatingMul _ _
@@ -2563,6 +2531,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .atomicFence | .atomicCompilerFence | .spinLoop
               | .resultIsOk _ _ | .resultIsErr _ _ | .resultUnwrap _ _
               | .optionIsSome _
+              | .optionFallback _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _
@@ -2574,13 +2543,28 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .rangeRev
               | .rangeIntoIter
               | .rangeNext
+              | .cowAsBytes
+              | .cowClone
+              | .cowFromSlice
+              | .cowFromVec
+              | .cowIntoOwned
+              | .boundAsRef
+              | .vecIndexFull
+              | .strToString
+              | .stringAsStr
+              | .vecIntoIter
+              | .vecIntoIterNext
+              | .sliceTake
+              | .sliceMap
+              | .rangeLen
+              | .rangeClone
+              | .sliceWindows
               | .sliceIter
               | .sliceIntoIter
               | .sliceEnumerate
               | .sliceZip
               | .sliceChunksExact
               | .sliceNext
-              | .iterator _
               | .intTryFrom _ _ _ _
               | .tryBranchResult _ _ | .tryBranchOption _
               | .fromResidualResult _ _ | .fromResidualOption _

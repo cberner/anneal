@@ -402,10 +402,12 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
   | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
-  | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceSortByKey _
+  | .optionFallback _
+  | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numMidpoint _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
   | .numSaturatingMul _ _ | .numWrappingShl _ _
@@ -420,13 +422,28 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .rangeRev
   | .rangeIntoIter
   | .rangeNext
+  | .cowAsBytes
+  | .cowClone
+  | .cowFromSlice
+  | .cowFromVec
+  | .cowIntoOwned
+  | .boundAsRef
+  | .vecIndexFull
+  | .strToString
+  | .stringAsStr
+  | .vecIntoIter
+  | .vecIntoIterNext
+  | .sliceTake
+  | .sliceMap
+  | .rangeLen
+  | .rangeClone
+  | .sliceWindows
   | .sliceIter
   | .sliceIntoIter
   | .sliceEnumerate
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
-  | .iterator _
   | .memReplace _
   | .memZeroed _
   | .memSizeOfVal _
@@ -441,6 +458,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
   | .unitPartialEq _
   | .scalarClone _
   | .ptrIsNull _ _
@@ -530,7 +548,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .simd _ _ _ => none
   | .dynTrait _ => none
   | .dynMetadata _ => none
-  | .fmtFormatter => none
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ => none
   | .fnDef _ => none
   | .fnPtr _ => none
   | .union_ _ _ => none
@@ -688,10 +706,12 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
   | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
-  | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceSortByKey _
+  | .optionFallback _
+  | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numMidpoint _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
   | .numSaturatingMul _ _ | .numWrappingShl _ _
@@ -706,13 +726,28 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .rangeRev
   | .rangeIntoIter
   | .rangeNext
+  | .cowAsBytes
+  | .cowClone
+  | .cowFromSlice
+  | .cowFromVec
+  | .cowIntoOwned
+  | .boundAsRef
+  | .vecIndexFull
+  | .strToString
+  | .stringAsStr
+  | .vecIntoIter
+  | .vecIntoIterNext
+  | .sliceTake
+  | .sliceMap
+  | .rangeLen
+  | .rangeClone
+  | .sliceWindows
   | .sliceIter
   | .sliceIntoIter
   | .sliceEnumerate
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
-  | .iterator _
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .cmpClamp _ _ | .memSwap _ | .manuallyDropNew _
   | .manuallyDropIntoInner _ | .manuallyDropDeref _ _
@@ -720,6 +755,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .tryBranchResult _ _ | .tryBranchOption _
   | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
   | .unitPartialEq _ | .scalarClone _
   | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrNull _ _ | .ptrSliceFromRawParts _ _
@@ -798,7 +834,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
     | .enum _ | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .array _ _
     | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
-    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnPtr _ | .unsafeCell _ | .atomic _ =>
+    | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnPtr _ | .unsafeCell _ | .atomic _ =>
       match evalConstLit c.ty .zeroSized with
       | .ok v => some v
       | .error _ => none

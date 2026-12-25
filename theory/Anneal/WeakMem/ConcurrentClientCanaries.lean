@@ -50,8 +50,6 @@ a model of it.
    - `claim_requires_unbridged_gap`, `retClientNoGap_rejected`,
      `retClientOtherGaps_rejected`: a gap ledger without
      `.unbridgedSemantics "concurrent_mir_v2"` refutes the claim.
-   - `refHolders_rejected`: no function that a thread runs or calls has a
-     reference to a place that holds references.
    - `alias_mut_*_rejected`, `disjoint_mut_mut_admitted`,
      `alias_atomic_atomic_admitted`, `alias_cell_cell_admitted`:
      `ValidConcurrentEntryArgsV2` rejects a `&mut` argument of one thread
@@ -79,16 +77,6 @@ a model of it.
    - `arcMutant_refuted`: `ArcCountCore` without `fence(Acquire)` before
      the final write.
    - `seqMutant_refuted`: `SeqLock` with a non-atomic payload read.
-3. **Steps that only the sequential machine takes**
-   (`stepOnlySequentialV2`). The machines share an evaluator, but this one has no
-   list of memory accesses for such a step. It faults `.unsupported`:
-   - `borrowed_optional_reference_refused`,
-     `size_of_optional_reference_refused`: an `Option<&T>` in memory.
-   - `bool_payload_refused`, `bool_payload_after_move_refused`: the payload of an
-     `Option<bool>` in memory.
-   - `moved_variant_in_memory_refused`: a move out of a variant in memory.
-   - `enum_of_wide_reference_rejected`: no value of an enum in which a wide
-     reference holds the tag, so no mutable borrow of one.
 
 ## What this module does not prove
 
@@ -635,26 +623,6 @@ theorem retClientOtherGaps_rejected :
     | tail _ h2 =>
       cases h2 with
       | tail _ h3 => nomatch h3)
-
-/-- A function that only returns, with parameters of the types `args` and
-variables of the types `vars`. -/
-@[expose] noncomputable def typedBody (args vars : List MirTy) : Body where
-  argumentCount := args.length
-  locals := .unit :: (args ++ vars)
-  basicBlocks := [{ statements := [], terminator := .return_ }]
-  identity := "canary::typed_entry"
-
-/-- The race check does not follow the references that a place holds
-(`refValAccesses`), so no function that a thread runs or calls has a reference
-to such a place. A `&&u8` may only be a variable. -/
-theorem refHolders_rejected :
-    bodyCallConcurrentAdmittedV2 (typedBody [.ref .shared byteTy]
-      [.ref .shared (.ref .shared byteTy)]) = true ∧
-    bodyCallConcurrentAdmittedV2
-      (typedBody [.ref .shared (.ref .shared byteTy)] []) = false ∧
-    bodyCallConcurrentAdmittedV2
-      (typedBody [] [.ref .mut (.ref .shared byteTy)]) = false :=
-  ⟨rfl, rfl, rfl⟩
 
 /-- `retClient` with a contradictory precondition. -/
 @[expose] noncomputable def retClientVacuous : ConcurrentClient :=
@@ -1757,177 +1725,541 @@ theorem copy_empty_no_write (mem : MemoryState) :
     nonAtomicCoreOpAccesses mem (.sliceCopyFromSlice byte) args =
       .ok (argRefValAccesses mem args) := rfl
 
-/-! ## 11. Steps That Only the Sequential Machine Takes -/
-
-/-- A function with parameters of the types `args` and variables of the types
-`vars` that runs `stmts` and `term` and then returns from block 1. -/
-@[expose] noncomputable def stepBody (args vars : List MirTy)
-    (stmts : List StatementKind) (term : TerminatorKind) : Body where
-  argumentCount := args.length
-  locals := .unit :: (args ++ vars)
-  basicBlocks := [{ statements := stmts, terminator := term },
-    { statements := [], terminator := .return_ }]
-  identity := "canary::step"
-
-/-- One thread at the start of `body`, called with `vals`. -/
-@[expose] noncomputable def stepStart (cm : CallerMemory) (body : Body)
-    (vals : List Val) : ConcurrentState :=
-  initOr emptyConcState cm [⟨0, body, vals⟩]
-
-/-- Return `true` when the sequential machine takes the first step of `body`,
-called with `vals`. -/
-@[expose] noncomputable def sequentialSteps (cm : CallerMemory) (body : Body)
-    (vals : List Val) : Bool :=
-  let s := stepStart cm body vals
-  match s.threads with
-  | [th] =>
-    match evalStepV2 (mkProg [body])
-        { frames := th.frames, callerMem := s.callerMem, mem := s.mem } with
-    | .step _ => true
-    | _ => false
-  | _ => false
-
-/-- `_2 = &((_1 as Some).0)` for `_1: Option<ty>`. -/
-@[expose] noncomputable def borrowPayloadBody (ty : MirTy) : Body :=
-  stepBody [.option ty] [.ref .shared ty]
-    [.assign ⟨2, []⟩ (.ref .shared ⟨1, [.downcast 1, .field 0 ty]⟩)] (.goto 1)
-
-/-- A borrow of the payload of a local `Option<&u8>` puts the `Option` in
-memory. Only the sequential machine does that. Both machines borrow the payload
-of an `Option<u8>`. -/
-theorem borrowed_optional_reference_refused :
-    let body := borrowPayloadBody shrByteTy
-    let vals := [.optionVal (some cellPtr)]
-    let byteBody := borrowPayloadBody byteTy
-    let byteVals := [.optionVal (some (.scalar ⟨.i8, false, 7⟩))]
-    sequentialSteps (syncCm 0) body vals = true ∧
-    traceFault (mkProg [body]) [stepT0] (stepStart (syncCm 0) body vals) =
-      some .unsupported ∧
-    traceCompletes (mkProg [byteBody]) [stepT0, stepT0, stepT0]
-      (stepStart (syncCm 0) byteBody byteVals) = true :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- `_1 = op()` for `_1: ty`. -/
-@[expose] noncomputable def nullaryBody (op : CoreCallOp) (ty : MirTy) : Body :=
-  stepBody [] [ty] [] (.coreCall op [] ⟨1, []⟩ (some 1) .continue_)
-
-/-- Only the sequential machine gives an `Option<&u8>` a size or takes its bytes
-from `core::mem::zeroed`. Both machines have the size of a `&u8`. -/
-theorem size_of_optional_reference_refused :
-    let ty : MirTy := .option shrByteTy
-    let size := nullaryBody (.memSizeOf ty) (.int .isize false)
-    let zeroed := nullaryBody (.memZeroed ty) ty
-    let refSize := nullaryBody (.memSizeOf shrByteTy) (.int .isize false)
-    sequentialSteps ⟨[]⟩ size [] = true ∧
-    traceFault (mkProg [size]) [stepT0] (stepStart ⟨[]⟩ size []) =
-      some .unsupported ∧
-    sequentialSteps ⟨[]⟩ zeroed [] = true ∧
-    traceFault (mkProg [zeroed]) [stepT0] (stepStart ⟨[]⟩ zeroed []) =
-      some .unsupported ∧
-    traceCompletes (mkProg [refSize]) [stepT0, stepT0]
-      (stepStart ⟨[]⟩ refSize []) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- `((*_i) as Some).0` for `_i: &Option<bool>`. -/
-@[expose] def boolPayload (i : LocalId) : Place :=
-  ⟨i, [.deref, .downcast 1, .field 0 .bool]⟩
-
-/-- Only the sequential machine reads the payload of an `Option<bool>` in
-memory: in a statement, a condition, an argument of an atomic call, or one of
-`futex_wait`. -/
-theorem bool_payload_refused :
-    let optRef : MirTy := .ref .shared (.option .bool)
-    let wordRef (ty : MirTy) : MirTy := .ref .shared (.atomic ty)
-    let copy := stepBody [optRef] [.bool]
-      [.assign ⟨2, []⟩ (.use (.copy (boolPayload 1)))] (.goto 1)
-    let switch := stepBody [optRef] [] []
-      (.switchInt (.copy (boolPayload 1)) ⟨[(0, 1)], 1⟩)
-    let store (value : Operand) (ty : MirTy) :=
-      stepBody [wordRef .bool, ty] [.unit] []
-        (.coreCall (.atomicStore .bool) [.copy ⟨1, []⟩, value, ordRelaxed]
-          ⟨3, []⟩ (some 1) .continue_)
-    let wait := stepBody [wordRef (.int .i32 false), optRef] [.bool] []
-      (.osSync .futexWait
-        [.copy ⟨1, []⟩, .constant ⟨.int .i32 false, .scalar 0⟩,
-          .copy (boolPayload 2)] ⟨3, []⟩ (some 1) .continue_)
-    let word : CallerMemory :=
-      ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
-          bytes := [.init 0 none] },
-        { allocId := 2, alignLog2 := 2, mutability := .mut
-          bytes := List.replicate 4 (.init 0 none) }]⟩
-    let first (cm : CallerMemory) (body : Body) (vals : List Val)
-        (c : ConcChoice) : Option FaultKind :=
-      traceFault (mkProg [body]) [c] (stepStart cm body vals)
-    let write := sel 0 0 tsA tsB
-    sequentialSteps (syncCm 0) copy [cellPtr] = true ∧
-    first (syncCm 0) copy [cellPtr] stepT0 = some .unsupported ∧
-    sequentialSteps (syncCm 0) switch [cellPtr] = true ∧
-    first (syncCm 0) switch [cellPtr] stepT0 = some .unsupported ∧
-    first (syncCm 0) (store (.copy (boolPayload 2)) optRef) [atomPtr, cellPtr]
-      write = some .unsupported ∧
-    (traceEnd (mkProg [store (.copy ⟨2, []⟩) .bool]) [write]
-      (stepStart (syncCm 0) (store (.copy ⟨2, []⟩) .bool)
-        [atomPtr, .bool true])).isSome = true ∧
-    first word wait [atomPtr, cellPtr] (sel 0 0 .bot .bot) =
-      some .unsupported :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
-/-- Only the sequential machine moves out of a variant of an enum in memory.
-Both machines move the only field out of a variant of a local. -/
-theorem moved_variant_in_memory_refused :
-    let move : StatementKind :=
-      .assign ⟨3, []⟩ (.use (.move ⟨1, [.downcast 0, .field 0 byteTy]⟩))
-    let body (stmts : List StatementKind) :=
-      stepBody [resultByteTy] [.ref .shared resultByteTy, byteTy] stmts (.goto 1)
-    let vals : List Val := [.adtVal 0 (.tuple [.scalar ⟨.i8, false, 7⟩])]
-    let borrowed := body [.assign ⟨2, []⟩ (.ref .shared ⟨1, []⟩), move]
-    traceFault (mkProg [borrowed]) [stepT0, stepT0]
-      (stepStart ⟨[]⟩ borrowed vals) = some .unsupported ∧
-    traceCompletes (mkProg [body [move]]) [stepT0, stepT0, stepT0]
-      (stepStart ⟨[]⟩ (body [move]) vals) = true :=
+/-- A move on a subslice of words reads and writes byte ranges relative
+to its base. A failing move only retags the receiver. -/
+theorem copy_within_byte_accesses :
+    let word := MirTy.int .i16 false
+    let usize := MirTy.int .isize false
+    let mem : MemoryState :=
+      { allocations := [{ allocId := 1, alignLog2 := 1, mutability := .mut
+                          bytes := List.replicate 10 (.init 0 none), live := true }]
+        nextAllocId := 2 }
+    let move := fun (dest : Nat) =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.sliceCopyWithin word) []
+        [(.ref .mut (.slice word), .slicePtr ⟨some 1, 2, .isize⟩ 4),
+         (.range usize, .range 1 4),
+         (usize, .scalar ⟨.isize, false, BitVec.ofNat 128 dest⟩)]
+    let retag : List TbMemAccess :=
+      [{ kind := .read, allocId := 1, offset := 2, size := 8 }]
+    move 0 = .ok ([{ kind := .read, allocId := 1, offset := 4, size := 6 },
+                   { kind := .write, allocId := 1, offset := 2, size := 6 }], retag) ∧
+    move 2 = .ok ([], retag) :=
   ⟨rfl, rfl⟩
 
-/-- An operand that moves a field out of a struct puts the struct in memory. So
-the machine refuses the payload of the struct's `Option<bool>` in an operand
-after it, and not in one before it. -/
-theorem bool_payload_after_move_refused :
-    let ty : MirTy :=
-      .struct_ ⟨7010, 2, 0, [0, 1]⟩ [byteTy, .option .bool]
-    let byte : Operand := .move ⟨1, [.field 0 byteTy]⟩
-    let payload : Operand :=
-      .copy ⟨1, [.field 1 (.option .bool), .downcast 1, .field 0 .bool]⟩
-    let body (fields : List Operand) (tys : List MirTy) :=
-      stepBody [ty] [.tuple tys]
-        [.assign ⟨2, []⟩ (.aggregateTuple fields)] (.goto 1)
-    let vals : List Val :=
-      [.tuple [.scalar ⟨.i8, false, 7⟩, .optionVal (some (.bool true))]]
-    let after := body [byte, payload] [byteTy, .bool]
-    let before := body [payload, byte] [.bool, byteTy]
-    sequentialSteps ⟨[]⟩ after vals = true ∧
-    traceFault (mkProg [after]) [stepT0] (stepStart ⟨[]⟩ after vals) =
-      some .unsupported ∧
-    traceCompletes (mkProg [before]) [stepT0, stepT0, stepT0]
-      (stepStart ⟨[]⟩ before vals) = true :=
+/-- Both references are retagged before the length check. Only the
+equal-length case reads and writes through the new loans. -/
+theorem copy_from_slice_tb_accesses (mem : MemoryState) :
+    let byte := MirTy.int .i8 false
+    let copy := fun (n : UInt64) =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.sliceCopyFromSlice byte) []
+        [(.ref .mut (.slice byte), .slicePtr ⟨some 1, 3, .isize⟩ 2),
+         (.ref .shared (.slice byte), .slicePtr ⟨some 2, 1, .isize⟩ n)]
+    let retags := fun (n : Nat) =>
+      ([{ kind := .read, allocId := 1, offset := 3, size := 2 },
+        { kind := .read, allocId := 2, offset := 1, size := n }] : List TbMemAccess)
+    copy 2 = .ok ([{ kind := .read, allocId := 2, offset := 1, size := 2 },
+                   { kind := .write, allocId := 1, offset := 3, size := 2 }], retags 2) ∧
+    copy 1 = .ok ([], retags 1) :=
+  ⟨rfl, rfl⟩
+
+/-- Both queries borrow the whole receiver but read only the tag. -/
+theorem option_tag_tb_accesses (mem : MemoryState) :
+    let word := MirTy.int .isize false
+    let query := fun op =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem op []
+        [(.ref .shared (.option word), .ptr ⟨some 2, 8, .isize⟩)]
+    let read : MemAccess := { kind := .read, allocId := 2, offset := 8, size := 8 }
+    let loan : TbMemAccess := { kind := .read, allocId := 2, offset := 8, size := 16 }
+    let v2 := fun op => nonAtomicCoreOpAccesses mem op
+      [(.ref .shared (.option word), .ptr ⟨some 2, 8, .isize⟩)]
+    let full := MemAccess.mk .read 2 8 16
+    query (.optionIsSome word) = .ok ([read], [loan]) ∧
+    query (.optionIsNone word) = .ok ([read], [loan]) ∧
+    v2 (.optionIsSome word) = .ok [full] ∧ v2 (.optionIsNone word) = .ok [full] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Trace a complete call step with a normal return edge. Allocation 1 is
+an unrelated indirect local. Allocation 2 carries a protected function
+argument. Unwinding out of this frame must touch both. -/
+@[expose] noncomputable def sliceCallState (op : CoreCallOp) (dstTy : MirTy)
+    (args : List (MirTy × Val)) (unwind : UnwindAction) :
+    Program × Body × FrameTb × StateTb :=
+  let byte := MirTy.int .i8 false
+  let operands := (List.range args.length).map (fun i => Operand.copy ⟨i + 2, []⟩)
+  let body : Body :=
+    { argumentCount := 0
+      locals := dstTy :: .rawPtr .shared byte :: args.map Prod.fst
+      tbMeta := { implicitWrites := false }
+      basicBlocks := [
+        { statements := [], terminator := .coreCall op operands ⟨0, []⟩ (some 1) unwind },
+        { statements := [], terminator := .return_ }] }
+  let p : Program :=
+    { mkProg [body] with
+      mirProfileVersion := 3, panicStrategy := .unwind, hasLocalPanicHandler := false }
+  let f : FrameTb :=
+    { frameId := 1
+      frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                 locals := .immediate none :: .indirect ⟨1, 0⟩ ::
+                   args.map (fun pair => .immediate (some pair.2)) }
+      localTags := .none :: .none :: args.map (fun arg =>
+        match arg.2 with
+        | .slicePtr ⟨some 3, _, _⟩ _ => TbTagVal.ptrTag (some 4)
+        | .slicePtr _ _ => .ptrTag none
+        | _ => .none) }
+  let st : StateTb :=
+    { frames := [f], nextFrameId := 2, nextTag := 5
+      allocRootTags := [(1, 1), (2, 2), (3, 4)], memTags := [⟨1, 0, 4⟩]
+      mem := { nextAllocId := 4
+               allocations :=
+                 { allocId := 1, alignLog2 := 3, mutability := .mut
+                   bytes := List.replicate 8 (.init 0 (some 3)), live := true } ::
+                 [2, 3].map (fun id =>
+                   { allocId := id, alignLog2 := 0, mutability := .mut
+                     bytes := [.init 0 none], live := true }) }
+      tbState := miriInitAllocTree (miriInitAllocTree {
+        frames := [{ frameId := 1, protectedTags := [(2, 3)] }]
+        allocTrees := [{
+          allocId := 2
+          tree := [{ tag := 2, parent := none, children := [3] },
+                   { tag := 3, parent := some 2, children := [] }]
+          segments := [{
+            offset := 0, size := 1
+            entries := [
+              { tag := 2, loc := miriNewAccessed .unique .none },
+              { tag := 3, loc := miriNewAccessed .frozen .none }]
+          }] }] } 1 1 8) 3 4 1 }
+  (p, body, f, st)
+
+/-- Trace the ordinary and synthetic accesses of the call. -/
+@[expose] noncomputable def sliceCallTrace (op : CoreCallOp) (dstTy : MirTy)
+    (args : List (MirTy × Val)) (unwind : UnwindAction) :
+    Except FaultKind (List MemAccess × List TbMemAccess) :=
+  let (p, body, f, st) := sliceCallState op dstTy args unwind
+  stepAccessesV3Tb p ⟨[]⟩ body f [] st
+
+/-- Drive one thread through the actual concurrent transition. -/
+@[expose] noncomputable def sliceStep (p : Program) (st : StateTb) :
+    StepResult ConcurrentStateTb TerminalOut :=
+  let th := initConcThreadStateTb 0 st.frames
+  let s : ConcurrentStateTb :=
+    { threads := [th], mem := st.mem, callerMem := st.callerMem
+      tbState := st.tbState, nextFrameId := st.nextFrameId, nextTag := st.nextTag
+      memTags := st.memTags, allocRootTags := st.allocRootTags
+      exposedTags := st.exposedTags, concExtras := syncExtrasWithMem st.mem []
+      sGlobalSc := [], futexTable := [] }
+  evalNonAtomicConcStepV3Tb p ⟨[]⟩ 0 s th
+
+/-- Observe liveness, stored tags and open frames only if the thread
+finished with the expected outcome. -/
+@[expose] noncomputable def sliceStepEnd (p : Program) (st : StateTb)
+    (expected : TerminalOut → Bool) :
+    Option (List Bool × List MemPtrTag × Nat) :=
+  match sliceStep p st with
+  | .step next =>
+    match next.threads with
+    | [{ frames := [], status := .finished out, .. }] =>
+      if expected out then
+        some (next.mem.allocations.map Allocation.live,
+          next.memTags, next.tbState.frames.length)
+      else none
+    | _ => none
+  | _ => none
+
+theorem copy_panic_exits_only_on_continue :
+    let byte := MirTy.int .i8 false
+    let word := MirTy.int .isize false
+    let dst : MirTy × Val :=
+      (.ref .mut (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0)
+    let src : MirTy × Val :=
+      (.ref .shared (.slice byte), .slicePtr ⟨some 3, 0, .isize⟩ 1)
+    let move := fun hi =>
+      sliceCallTrace (.sliceCopyWithin byte) .unit
+        [dst, (.range word, .range 0 hi), (word, .scalar ⟨.isize, false, 0⟩)]
+    let copy := sliceCallTrace (.sliceCopyFromSlice byte) .unit [dst, src]
+    let free : MemAccess := { kind := .dealloc, allocId := 1, offset := 0, size := 8 }
+    let release : TbMemAccess := { kind := .read, allocId := 2, offset := 0, size := 1 }
+    let readSrc : TbMemAccess := { kind := .read, allocId := 3, offset := 0, size := 1 }
+    move 0 .continue_ = .ok ([], []) ∧
+    move 1 .continue_ = .ok ([free], [release]) ∧
+    copy .continue_ = .ok ([free], [readSrc, release]) ∧
+    copy .terminate = .ok ([], [readSrc]) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Direct termination does not unwind. A propagated panic and a
+successful return both release the frame and retire its tagged slot.
+Check the successful call and root return separately, to bound the
+cost of reducing each step. -/
+theorem copy_thread_exit :
+    let byte := MirTy.int .i8 false
+    let word := MirTy.int .isize false
+    let move := fun hi =>
+      sliceCallState (.sliceCopyWithin byte) .unit
+        [(.ref .mut (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0),
+         (.range word, .range 0 hi), (word, .scalar ⟨.isize, false, 0⟩)]
+    let (pu, _, _, su) := move 1 .continue_
+    let (pa, _, _, sa) := move 1 .terminate
+    let (p, _, f, st) := move 0 .continue_
+    let returned := { f.frame with
+      blockIdx := 1, locals := .immediate (some .unit) :: f.frame.locals.tail }
+    let atReturn := { st with frames := [{ f with frame := returned }] }
+    sliceStepEnd pu su (fun | .unwound _ => true | _ => false) =
+      some ([false, true, true], [], 0) ∧
+    sliceStepEnd pa sa (fun | .aborted _ => true | _ => false) =
+      some ([true, true, true], [⟨1, 0, 4⟩], 1) ∧
+    (match sliceStep p st with
+      | .step next =>
+        match next.threads with
+        | [{ frames := [cur], status := .active, .. }] =>
+          match cur.frame.locals with
+          | .immediate (some .unit) :: _ => Nat.beq cur.frame.blockIdx 1
+          | _ => false
+        | _ => false
+      | _ => false) = true ∧
+    (match evalStepTbWithState p ⟨[]⟩ 0 atReturn with
+     | .done (.returned _, finalState) =>
+       some (finalState.mem.allocations.map Allocation.live, finalState.memTags,
+         finalState.tbState.frames.length)
+     | _ => none) = some ([false, true, true], [], 0) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The prefix read is separate from the full-slice shared loans.
+Different lengths decide equality without reading any element. -/
+theorem byte_key_comparison_trace :
+    let mem : MemoryState := { allocations := [
+      { allocId := 1, alignLog2 := 0, mutability := .shared,
+        bytes := [.init 1 none, .init 2 none, .init 1 none] }], nextAllocId := 2 }
+    let ty := MirTy.ref .shared (.slice (.int .i8 false))
+    let left := (ty, Val.slicePtr ⟨some 1, 0, .isize⟩ 2)
+    let right := (ty, Val.slicePtr ⟨some 1, 2, .isize⟩ 1)
+    let trace := fun op => nonAtomicCoreOpAccessesTb [] { implicitWrites := true }
+      mem (.byteSliceCmp op false) [] [left, right]
+    let leftLoan : TbMemAccess := { kind := .read, allocId := 1, offset := 0, size := 2 }
+    let rightLoan : TbMemAccess := { kind := .read, allocId := 1, offset := 2, size := 1 }
+    trace .cmp = .ok ([.mk .read 1 0 1, .mk .read 1 2 1], [leftLoan, rightLoan]) ∧
+    trace .eq = .ok ([], [leftLoan, rightLoan]) :=
+  ⟨rfl, rfl⟩
+
+/-- Indexing protects the whole receiver. Only a successful range
+index also retags the subview, for both array and slice receivers. -/
+theorem page_range_index_accesses :
+    let byte := MirTy.int .i8 false
+    let p : PtrVal := ⟨some 1, 0, .isize⟩
+    let mem : MemoryState :=
+      { allocations := [{ allocId := 1, alignLog2 := 0, mutability := .mut,
+                          bytes := List.replicate 4 (.init 0 none) }], nextAllocId := 2 }
+    let array : MirTy × Val := (.ref .shared (.array byte 4), .ptr p)
+    let slice : MirTy × Val := (.ref .shared (.slice byte), .slicePtr p 4)
+    let trace := fun receiver stop =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.sliceIndexRange .shared byte) []
+        [receiver, (.range (.int .isize false), .range 1 stop)]
+    let full := TbMemAccess.mk 1 0 4 .read
+    let result := TbMemAccess.mk 1 1 2 .read
+    trace array 3 = .ok ([], [full, result]) ∧
+    trace array 5 = .ok ([], [full]) ∧
+    trace slice 3 = .ok ([], [full, result]) ∧
+    trace slice 5 = .ok ([], [full]) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A v2 byte-view parameter validates a two-word slot and the borrowed
+bytes. Trace the observations separately even when the caller holds the
+slice at a nonzero offset. -/
+theorem shared_byte_view_trace :
+    let inner := MirTy.ref .shared (.slice (.int .i8 false))
+    let ty := MirTy.ref .shared inner
+    let bytes := Val.slicePtr ⟨some 2, 1, .isize⟩ 1
+    let slot := Val.ptr ⟨some 1, 0, .isize⟩
+    let wide := match encodeValV2 profileV2TargetEndian inner bytes with
+      | .ok bs => bs
+      | .error _ => []
+    let mem : AllocByte → MemoryState := fun x =>
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .shared, bytes := wide },
+          { allocId := 2, alignLog2 := 0, mutability := .shared,
+            bytes := [.uninit, x] }], nextAllocId := 3 }
+    let valid := mem (.init 17 none)
+    refsValidInMem valid ty slot = true ∧
+    refsValidInMem (mem .uninit) ty slot = false ∧
+    refValAccesses valid ty slot = [.mk .read 1 0 16, .mk .read 2 1 1] :=
   ⟨rfl, rfl, rfl⟩
 
-/-- The sequential machine borrows a wide reference in an enum mutably where the
-reference's data pointer is the tag, because a reference is never null
-(`nicheFieldOnlySequentialV2`). No function of a thread has a value of such an
-enum, `enum Slot<'a> { Empty, Full(&'a [u8]) }`. -/
-theorem enum_of_wide_reference_rejected :
-    let bytes : MirTy := .ref .shared (.slice byteTy)
-    let slot : MirTy :=
-      .adtEnum
-        { id := 7020, size := 16, alignLog2 := 3, discrWidth := .isize
-          discrSigned := true, discriminants := [0, 1], tagOffset := 0
-          tagWidth := .isize, tagSigned := false, tagValidStart := 0
-          tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
-        [.struct_ ⟨7021, 16, 3, []⟩ [], .struct_ ⟨7022, 16, 3, [0]⟩ [bytes]]
-    nicheFieldOnlySequentialV2 slot 1 0 bytes = true ∧
-    isSupportedV2LocalTy slot = true ∧
-    bodyCallConcurrentAdmittedV2 (typedBody [] [slot]) = false ∧
-    bodyCallConcurrentAdmittedV2 (typedBody [.ref .mut slot] []) = false :=
+/-- An array conversion can return Err. Its unwrap still has a normal
+MIR target, but on Err the trace must include the unwind accesses. -/
+theorem result_unwrap_call_trace :
+    let arr := MirTy.array (.int .i8 false) 1
+    let err := MirTy.struct_ ⟨7101, 0, 0, [0]⟩ [.unit]
+    let res := MirTy.adtEnum
+      { id := 7103, size := 2, alignLog2 := 0
+        discrWidth := .isize, discrSigned := true, discriminants := [0, 1]
+        tagOffset := 0, tagWidth := .i8, tagSigned := false
+        tagValidStart := 0, tagValidEnd := 1, encoding := .direct }
+      [.struct_ ⟨7104, 2, 0, [1]⟩ [arr], .struct_ ⟨7105, 2, 0, [1]⟩ [err]]
+    let op := CoreCallOp.resultUnwrap arr err
+    let failed := [(res, Val.adtVal 1 (.tuple [.tuple [.unit]]))]
+    let good := [(res, Val.adtVal 0 (.tuple [.array [.scalar ⟨.i8, false, 7⟩]]))]
+    let free : MemAccess := { kind := .dealloc, allocId := 1, offset := 0, size := 8 }
+    let release : TbMemAccess := { kind := .read, allocId := 2, offset := 0, size := 1 }
+    sliceCallTrace op arr failed .continue_ = .ok ([free], [release]) ∧
+    sliceCallTrace op arr failed .terminate = .ok ([], []) ∧
+    sliceCallTrace op arr good .continue_ = .ok ([], []) ∧
+    (let (p, _, _, st) := sliceCallState op arr failed .continue_
+     sliceStepEnd p st (fun | .unwound _ => true | _ => false)) =
+      some ([false, true, true], [], 0) :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Both zero-width windows and unwrapping an absent last element can
+unwind past a normal return edge. The terminating case keeps the frame.
+A successful last retags the final element. Unwrap retags that
+element at entry and on return. -/
+theorem window_and_last_accesses :
+    let word := MirTy.int .isize false
+    let item := MirTy.ref .shared word
+    let slice := MirTy.ref .shared (.slice word)
+    let win := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩
+      [slice, .nonZero .isize false]
+    let opt := MirTy.adtEnum
+      { id := 7300, size := 8, alignLog2 := 3, discrWidth := .isize,
+        discrSigned := true, discriminants := [0, 1], tagOffset := 0,
+        tagWidth := .isize, tagSigned := false, tagValidStart := 0,
+        tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
+      [.struct_ ⟨7301, 8, 3, []⟩ [], .struct_ ⟨7302, 8, 3, [0]⟩ [item]]
+    let empty : MirTy × Val := (slice, .slicePtr ⟨none, 8, .isize⟩ 0)
+    let zero := sliceCallTrace .sliceWindows win [empty, (word, .scalar ⟨.isize, false, 0⟩)]
+    let unwrap := sliceCallTrace (.optionUnwrap item) item [(opt, .adtVal 0 (.tuple []))]
+    let free : MemAccess := { kind := .dealloc, allocId := 1, offset := 0, size := 8 }
+    let release : TbMemAccess := { kind := .read, allocId := 2, offset := 0, size := 1 }
+    let mem : MemoryState :=
+      { allocations := [{ allocId := 1, alignLog2 := 3, mutability := .shared
+                          bytes := List.replicate 16 (.init 0 none) }]
+        nextAllocId := 2 }
+    let trace := fun op args =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem op [] args
+    let input : MirTy × Val := (slice, .slicePtr ⟨some 1, 0, .isize⟩ 2)
+    let last := Val.ptr ⟨some 1, 8, .isize⟩
+    let read : TbMemAccess := { kind := .read, allocId := 1, offset := 0, size := 16 }
+    let tail : TbMemAccess := { kind := .read, allocId := 1, offset := 8, size := 8 }
+    zero .continue_ = .ok ([free], [release]) ∧
+    zero .terminate = .ok ([], []) ∧
+    unwrap .continue_ = .ok ([free], [release]) ∧
+    trace .sliceWindows [input, (word, .scalar ⟨.isize, false, 1⟩)] = .ok ([], [read, read]) ∧
+    trace (.sliceLast word) [input] = .ok ([], [read, tail]) ∧
+    trace (.optionUnwrap item) [(opt, .adtVal 1 (.tuple [last]))] =
+      .ok ([], [tail, tail]) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The mixed pointee has a byte at field offset one and an opaque
+cell at offset zero. Validate the byte through a reference slot and
+in each slice element. Uninitialized cell contents remain unobserved. -/
+theorem page_unwrap_mixed_slot_accesses :
+    let byte := MirTy.int .i8 false
+    let pair := MirTy.struct_ ⟨23, 2, 0, [1, 0]⟩ [byte, .unsafeCell byte]
+    let inner := MirTy.ref .shared pair
+    let ty := MirTy.ref .shared inner
+    let p : PtrVal := ⟨some 2, 1, .isize⟩
+    let slot := Val.ptr ⟨some 1, 0, .isize⟩
+    let encoded := match encodeValV2 profileV2TargetEndian inner (.ptr p) with
+      | .ok bs => bs
+      | .error _ => []
+    let mem : AllocByte → MemoryState := fun x =>
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .shared, bytes := encoded },
+          { allocId := 2, alignLog2 := 0, mutability := .shared,
+            bytes := [.uninit, .uninit, x, .uninit, .init 5 none] }], nextAllocId := 3 }
+    let valid := mem (.init 4 none)
+    let slice := MirTy.ref .shared (.slice pair)
+    let run := fun t v => nonAtomicCoreOpAccesses valid (.optionUnwrap t)
+      [(.option t, .optionVal (some v))]
+    refsValidInMem valid ty slot = true ∧
+    refsValidInMem (mem .uninit) ty slot = false ∧
+    refsValidInMem valid slice (.slicePtr p 2) = true ∧
+    refsValidInMem (mem .uninit) slice (.slicePtr p 2) = false ∧
+    run ty slot = .ok [.mk .read 1 0 8, .mk .read 2 2 1] ∧
+    run slice (.slicePtr p 2) = .ok [.mk .read 2 2 1, .mk .read 2 4 1] ∧
+    run slice (.slicePtr p 0) = .ok [] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Unwrapping a shared reference to a reference slot reads the pointer
+and the integer it designates. None reads neither one. -/
+theorem page_unwrap_slot_accesses :
+    let inner := MirTy.ref .shared (.int .i32 false)
+    let ty := MirTy.ref .shared inner
+    let word := Val.ptr ⟨some 2, 4, .isize⟩
+    let slot := Val.ptr ⟨some 1, 0, .isize⟩
+    let encoded := match encodeValV2 profileV2TargetEndian inner word with
+      | .ok bs => bs
+      | .error _ => []
+    let mem := fun x =>
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .shared, bytes := encoded },
+          { allocId := 2, alignLog2 := 2, mutability := .shared,
+            bytes := [.uninit, .uninit, .uninit, .uninit, .init 1 none,
+                      .init 2 none, .init 3 none, x] }], nextAllocId := 3 : MemoryState }
+    let valid := mem (.init 4 none)
+    let run := fun v => nonAtomicCoreOpAccesses valid (.optionUnwrap ty)
+      [(.option ty, .optionVal v)]
+    refsValidInMem valid ty slot = true ∧
+    refsValidInMem (mem .uninit) ty slot = false ∧
+    run (some slot) = .ok [.mk .read 1 0 8, .mk .read 2 4 4] ∧
+    run none = .ok [] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Both unwrap representations validate the references in Some. Neither
+the absent payload nor inactive variants contribute reads. -/
+theorem page_unwrap_validation_accesses (mem : MemoryState) :
+    let view := MirTy.ref .shared (.slice (.int .i8 false))
+    let a := Val.slicePtr ⟨some 1, 2, .isize⟩ 3
+    let b := Val.slicePtr ⟨some 2, 5, .isize⟩ 7
+    let pair := MirTy.struct_ ⟨13, 32, 3, [0, 16]⟩ [view, view]
+    let opt := MirTy.adtEnum
+      ⟨15, 16, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨16, 16, 3, []⟩ [], .struct_ ⟨17, 16, 3, [0]⟩ [view]]
+    let trace := fun inner t v =>
+      nonAtomicCoreOpAccesses mem (.optionUnwrap inner) [(t, v)]
+    let read := MemAccess.mk .read 1 2 3
+    let someView := Val.adtVal 1 (.tuple [a])
+    let absent := Val.adtVal 0 (.tuple [])
+    trace pair (.option pair) (.optionVal (some (.tuple [a, b]))) =
+      .ok [read, MemAccess.mk .read 2 5 7] ∧
+    trace pair (.option pair) (.optionVal none) = .ok [] ∧
+    trace view opt someView = .ok [read] ∧
+    trace view opt absent = .ok [] ∧
+    trace opt (.option opt) (.optionVal (some someView)) = .ok [read] ∧
+    trace opt (.option opt) (.optionVal (some absent)) = .ok [] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Unwrapping a borrowed slice retags the view, including inside an
+iterator pair. None has no return access. -/
+theorem page_unwrap_accesses (mem : MemoryState) :
+    let word := MirTy.int .isize false
+    let view := MirTy.ref .shared (.slice (.int .i8 false))
+    let data := Val.slicePtr ⟨some 1, 2, .isize⟩ 3
+    let opt := MirTy.adtEnum
+      ⟨15, 16, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨16, 16, 3, []⟩ [], .struct_ ⟨17, 16, 3, [0]⟩ [view]]
+    let pair := MirTy.tuple [word, view]
+    let value := Val.tuple [.scalar ⟨.isize, false, 4⟩, data]
+    let trace := fun inner t v =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.optionUnwrap inner) [] [(t, v)]
+    let read : TbMemAccess := { kind := .read, allocId := 1, offset := 2, size := 3 }
+    let mutable := MirTy.ref .mut (.slice (.int .i8 false))
+    let unique := nonAtomicCoreOpAccessesTb [] { implicitWrites := true } mem
+      (.optionUnwrap mutable) [] [(.option mutable, .optionVal (some data))]
+    let write : TbMemAccess := { read with kind := .write }
+    trace view opt (.adtVal 1 (.tuple [data])) = .ok ([], [read, read]) ∧
+    trace view opt (.adtVal 0 (.tuple [])) = .ok ([], []) ∧
+    trace pair (.option pair) (.optionVal (some value)) = .ok ([], [read, read]) ∧
+    trace pair (.option pair) (.optionVal none) = .ok ([], []) ∧
+    unique = .ok ([], [write, read]) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Reading a window inspects both the slice and its nonzero width.
+Advancing borrows the yielded prefix and the remaining tail, then
+writes only the slice. A short tail stays unchanged. -/
+theorem window_cursor_tb_accesses :
+    let usize := MirTy.int .isize false
+    let win := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩
+      [.ref .shared (.slice usize), .nonZero .isize false]
+    let word := fun (n : UInt8) => AllocByte.init n none :: List.replicate 7 (.init 0 none)
+    let mem (n : UInt8) : MemoryState :=
+      { allocations := [
+          { allocId := 1, alignLog2 := 3, mutability := .mut
+            bytes := List.replicate 8 (.init 0 (some 2)) ++ word n ++ word 2 },
+          { allocId := 2, alignLog2 := 3, mutability := .shared
+            bytes := List.replicate 16 (.init 0 none) }]
+        nextAllocId := 3 }
+    let advance (n : UInt8) :=
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } (mem n) .sliceNext []
+        [(.ref .mut win, .ptr ⟨some 1, 0, .isize⟩)]
+    let tags : List TbMemAccess :=
+      [{ kind := .read, allocId := 1, offset := 0, size := 24 }]
+    let readAll : MemAccess := { kind := .read, allocId := 1, offset := 0, size := 24 }
+    advance 2 = .ok ([readAll,
+      { kind := .write, allocId := 1, offset := 0, size := 16 }], tags ++
+      [{ kind := .read, allocId := 2, offset := 0, size := 16 },
+       { kind := .read, allocId := 2, offset := 8, size := 8 }]) ∧
+    advance 1 = .ok ([readAll], tags) :=
+  ⟨rfl, rfl⟩
+
+/-- Branching on a present slice retags the input and the view in
+Continue. None carries no data. -/
+theorem slice_option_branch_accesses (mem : MemoryState) :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let opt := MirTy.adtEnum
+      ⟨11, 16, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+        18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨12, 16, 3, []⟩ [], .struct_ ⟨13, 16, 3, [0]⟩ [slice]]
+    let branch := fun v =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.tryBranchOption slice) [] [(opt, v)]
+    let view := Val.slicePtr ⟨some 2, 1, .isize⟩ 3
+    let read : TbMemAccess := { kind := .read, allocId := 2, offset := 1, size := 3 }
+    branch (.adtVal 1 (.tuple [view])) = .ok ([], [read, read]) ∧
+    branch (.adtVal 0 (.tuple [])) = .ok ([], []) :=
+  ⟨rfl, rfl⟩
+
+/-- A page handle can contain both a vector and a borrowed view.
+Check the nested view on Ok and the scalar residual on Err. -/
+theorem page_result_branch_accesses (mem : MemoryState) :
+    let byte := MirTy.int .i8 false
+    let word := MirTy.int .isize false
+    let page := MirTy.struct_ ⟨14, 40, 3, [0, 24]⟩ [.vec byte, .ref .shared (.slice byte)]
+    let result := fun err => MirTy.adtEnum
+      ⟨15, 48, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨16, 48, 3, [8]⟩ [page], .struct_ ⟨17, 48, 3, [8]⟩ [err]]
+    let branch := fun err v =>
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+        (.tryBranchResult page err) [] [(result err, v)]
+    let view := Val.slicePtr ⟨some 2, 1, .isize⟩ 3
+    let owned := Val.vec ⟨none, 1, .isize⟩ 0 0
+    let read : TbMemAccess := { kind := .read, allocId := 2, offset := 1, size := 3 }
+    let ok := Val.adtVal 0 (.tuple [.tuple [owned, view]])
+    branch word ok = .ok ([], [read, read]) ∧
+    branch (.int .i32 false) ok = .ok ([], [read, read]) ∧
+    branch word (.adtVal 1 (.tuple [.scalar ⟨.isize, false, 1⟩])) = .ok ([], []) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A borrowed Ok without a buffer owner still has an entry and a
+return loan. Only Ok validates the borrowed byte in Profile v2. -/
+theorem page_shared_result_accesses (mem : MemoryState) :
+    let ty := MirTy.ref .shared (.int .i8 false)
+    let err := MirTy.opaquePanicLocation
+    let src := MirTy.adtEnum
+      ⟨15, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨16, 16, 3, [8]⟩ [ty], .struct_ ⟨17, 16, 3, [8]⟩ [err]]
+    let op := CoreCallOp.tryBranchResult ty err
+    let ok := [(src, Val.adtVal 0 (.tuple [.ptr ⟨some 2, 1, .isize⟩]))]
+    let bad := [(src, Val.adtVal 1 (.tuple [.ptr ⟨some 0, 7, .isize⟩]))]
+    let tm : TbTypeMeta := { localFacts := [] }
+    let tb := fun xs => nonAtomicCoreOpAccessesTb [] tm mem op [] xs
+    let tag := TbMemAccess.mk 2 1 1 .read
+    let view := MirTy.struct_ ⟨18, 8, 3, [0]⟩ [ty]
+    let wrapped := MirTy.adtEnum
+      ⟨19, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨20, 16, 3, [8]⟩ [view], .struct_ ⟨21, 16, 3, [8]⟩ [err]]
+    let branch := fun v => nonAtomicCoreOpAccessesTb [] tm mem
+      (.tryBranchResult view err) [] [(wrapped, v)]
+    branch (.adtVal 0 (.tuple [.tuple [.ptr ⟨some 2, 1, .isize⟩]])) = .ok ([], [tag, tag]) ∧
+    branch (.adtVal 1 (.tuple [.ptr ⟨some 0, 7, .isize⟩])) = .ok ([], []) ∧
+    nonAtomicCoreOpAccesses mem op ok = .ok [MemAccess.mk .read 2 1 1] ∧
+    nonAtomicCoreOpAccesses mem op bad = .ok [] ∧
+    tb ok = .ok ([], [tag, tag]) ∧ tb bad = .ok ([], []) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A nonempty str reaches the same byte range before and after
+as_bytes, without reading the prefix or the rest of the allocation. -/
+theorem page_str_as_bytes_accesses (mem : MemoryState) :
+    let arg := (MirTy.ref .shared .str, Val.slicePtr ⟨some 1, 2, .isize⟩ 3)
+    let read := MemAccess.mk .read 1 2 3
+    let tag : TbMemAccess := { kind := .read, allocId := 1, offset := 2, size := 3 }
+    nonAtomicCoreOpAccesses mem .strAsBytes [arg] = .ok [read] ∧
+    nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem .strAsBytes
+      [] [arg] = .ok ([], [tag, tag]) :=
+  ⟨rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

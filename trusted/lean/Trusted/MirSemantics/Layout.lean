@@ -260,7 +260,10 @@ and `layoutOfTyV2` via `abbrev` so `layoutOfTyV2` stays non-recursive and
 noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
   | .rawPtr _ pt | .ref _ pt =>
     if isUnsizedTy pt then some widePtrLayout else some thinPtrLayout
-  | .dynMetadata _ => some thinPtrLayout
+  | .dynMetadata _ | .opaquePanicLocation => some thinPtrLayout
+  | .opaqueBoxedError => some widePtrLayout
+  | .opaqueHandle l =>
+    if opaqueHandleAdmitted l then some ⟨l.size, l.alignLog2⟩ else none
   -- Capture checks the layout of "pub start: Idx, pub end: Idx" against
   -- rustc before admitting this pair of adjacent usize fields.
   -- https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89
@@ -284,14 +287,6 @@ noncomputable abbrev layoutOfPtrOrRangeV2 : MirTy → Option LayoutData
   -- function-pointer type (`TyKind::FnPtr`) has pointer size and alignment.
   | .fnDef _ => some ⟨0, 0⟩
   | .fnPtr _ => some (intLayout .isize)
-  | _ => none
-
-/-- Layout of an `Option` whose payload type is a reference: the layout of the
-reference (`isOptionRefPointeeV2`). `None` takes the null niche of its data
-pointer (`encodeOptionRefV2`). `layoutOfTyV2` quotes the rule. -/
-noncomputable abbrev layoutOfOptionRefV2 : MirTy → Option LayoutData
-  | .ref m pt =>
-    if isOptionRefPointeeV2 pt then layoutOfPtrOrRangeV2 (.ref m pt) else none
   | _ => none
 
 /-- Exclusive upper bound on the size of a Profile v2 struct layout, matching
@@ -455,7 +450,6 @@ mutual
       match layoutOfTy (.int w s) with
       | none => none
       | some lay => some ⟨Nat.pow 2 lay.alignLog2 + lay.size, lay.alignLog2⟩
-    | .option (.ref m pt) => layoutOfOptionRefV2 (.ref m pt)
     | .recAdt _ defn => layoutOfArrayV2 defn
     | .recSelf _ => none
     | .unsafeCell inner | .atomic inner => layoutOfArrayV2 inner
@@ -653,34 +647,9 @@ For addressable `Option<T>` (where both `isSizedNoRefV2Ty inner` and
   integer whose size and alignment both equal the payload's alignment. The
   profiles of `CaptureTarget.layoutProfile` have one for the alignment of every
   integer, so `tagBytes` equals `2^lay.alignLog2`, total size is
-  `tagBytes + lay.size`, and alignment is `lay.alignLog2`. A non-addressable
-  `Option<*const/*mut T>` never enters memory and returns `none`.
-
-`Option<&T>`, `Option<&[T]>`, and `Option<&str>`
-(`isOptionRefPointeeV2`) have the layout of the reference. For a sized `T` the
-library guarantees it, and that `None` is all zeros
-(`library/core/src/option.rs:118-119,126-127`, same pin, for "`&U`" and
-"`&mut U`" "when `U: Sized`"):
-
-> "Rust guarantees to optimize the following types `T` such that [`Option<T>`]
-> has the same size, alignment, and [function call ABI] as `T`."
-
-> "- `transmute::<_, Option<T>>([0u8; size_of::<T>()])` is sound and produces
->   `Option::<T>::None`"
-
-For a wide reference it is the layout that `rustc` computes and that capture
-checks: the data pointer cannot be zero, and `None` takes that niche
-(`compiler/rustc_ty_utils/src/layout.rs:411-415`,
-`compiler/rustc_abi/src/lib.rs:2043-2044`, same pin):
-
-> "ty::Ref(_, pointee, _) | ty::RawPtr(pointee, _) => {
->     let mut data_ptr = scalar_unit(Pointer(AddressSpace::ZERO));
->     if !ty.is_raw_ptr() {
->         data_ptr.valid_range_mut().start = 1;
->     }"
-
-> "Given an eventual `Option<T>`, we try to maximize the chance for `None` to
-> occupy the niche of zero." -/
+  `tagBytes + lay.size`, and alignment is `lay.alignLog2`. Non-addressable
+  `Option<&T>` / `Option<*const/*mut T>` locals never enter memory and return
+  `none`. -/
 noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
   match layoutOfTy ty with
   | some l => some l
@@ -701,7 +670,7 @@ noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
       | .bool | .unit => some ⟨1, 0⟩
       | _ =>
         if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
-          layoutOfOptionRefV2 inner
+          none
         else
           match layoutOfTyV2 inner with
           | none => none

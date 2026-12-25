@@ -27,16 +27,11 @@ fn u32x2(lanes: [u32; 2]) -> (Ty, Val) {
     (U32X2, Val::Array(lanes.map(Val::u32).to_vec()))
 }
 
-pub(super) fn neon_in(
-    mem: &[Allocation],
-    op: &Value,
-    args: &[(Ty, Val)],
-    ret: &Ty,
-) -> (Got, Vec<Allocation>) {
+fn neon_in(mem: &[Allocation], op: &Value, args: &[(Ty, Val)], ret: &Ty) -> (Got, Vec<Allocation>) {
     call_for("aarch64-unknown-linux-gnu", mem, op, args, ret)
 }
 
-pub(super) fn neon(op: &Value, args: &[(Ty, Val)], ret: &Ty) -> Got {
+fn neon(op: &Value, args: &[(Ty, Val)], ret: &Ty) -> Got {
     neon_in(&[], op, args, ret).0
 }
 
@@ -46,9 +41,9 @@ const C: [u32; 2] = [0x89ab_cdef, u32::MAX];
 const D: [u32; 2] = [3, u32::MAX];
 
 /// An operation, its arguments, and its result.
-pub(super) type Case = (Value, Vec<(Ty, Val)>, (Ty, Val));
+type Case = (Value, Vec<(Ty, Val)>, (Ty, Val));
 
-pub(super) fn cases() -> Vec<Case> {
+fn cases() -> Vec<Case> {
     let imm = |kind: &str, imm: u64| json!({ "kind": kind, "imm": imm });
     let plain = |kind: &str| json!({ "kind": kind });
     let (a, b, c, d) = (u64x2(A), u64x2(B), u32x2(C), u32x2(D));

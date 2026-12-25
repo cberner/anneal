@@ -79,9 +79,8 @@ pub(crate) fn rejects_profile_v2_structs_inverted_ne() {
 
 /// Capture admits a concrete struct with a custom `Drop` impl under
 /// `-Cpanic=unwind` (`T2-20c` live unwind cleanup) — reaching Lean proof
-/// checking as Profile v2 instead of refusing `"cleanup block"`. In crate
-/// scope, it admits a generic struct, which has no code, but it refuses a crate
-/// that has nothing else to verify.
+/// checking as Profile v2 instead of refusing `"cleanup block"` — and still
+/// refuses a generic struct in crate scope.
 pub(crate) fn refuses_profile_v2_structs_custom_drop_and_generic() {
     let (dir, request) = stage_structs_case(
         "pub struct Guard(pub u8);\n\
@@ -112,8 +111,7 @@ pub(crate) fn refuses_profile_v2_structs_custom_drop_and_generic() {
     );
 
     fs::write(dir.path().join("rust/lib.rs"), "pub struct Wrap<T>(pub T);\n").unwrap();
-    run_request(dir.path(), "structs-only-generic", &request)
-        .expect_capture_refused("contains no executable bodies");
+    run_request(dir.path(), "structs-generic-refused", &request).expect_capture_refused("Wrap");
 }
 
 /// Verifies that a no-drop-glue `TerminatorKind::Drop` in the monomorphized

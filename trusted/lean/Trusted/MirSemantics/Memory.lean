@@ -410,7 +410,7 @@ mutual
     | .recSelf _ | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => false
 
@@ -452,7 +452,7 @@ mutual
     | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => false
 
@@ -467,6 +467,7 @@ mutual
   v3 Tree Borrows to preserve `Vec`/`Box` handle layout encapsulation against
   sibling-field raw pointers). Kept exhaustive over `MirTy`. -/
   noncomputable def tyHasHeapHandleTb : MirTy → Bool
+    | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ => true
     | .ref _ pt | .rawPtr _ pt => tyHasHeapHandleTb pt
     | .slice elem | .array elem _ | .option elem
@@ -490,7 +491,7 @@ mutual
     | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _ => false
 

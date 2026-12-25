@@ -102,7 +102,7 @@ fn captures_vec_indexing_by_a_range() {
     ] {
         for (reference, mutability) in [("&", "shared"), ("&mut ", "mut")] {
             let source = format!(
-                "pub fn selected(v: {reference}Vec<u8>, a: usize, b: usize) -> {reference}[u8] {{\n\
+                "pub fn selected(v: {reference}Vec<u16>, a: usize, b: usize) -> {reference}[u16] {{\n\
                      let _ = (a, b);\n\
                      {reference}v[{range}]\n\
                  }}"
@@ -113,6 +113,9 @@ fn captures_vec_indexing_by_a_range() {
             assert_eq!(ops[extra], json!({"kind": "vec", "op": index}), "{source}");
         }
     }
+    // This one has an operation of its own, which Tree Borrows has a rule for.
+    let ops = selected_core_calls("pub fn selected(v: &Vec<u8>) -> &[u8] { &v[..] }");
+    assert_eq!(ops, [json!({"kind": "vec_index_full"})]);
 }
 
 /// With 32-bit pointers the same functions make the same calls. Capture
@@ -256,14 +259,12 @@ fn refuses_vec_operations_that_drop_elements_with_unmodeled_glue() {
 #[test]
 fn refuses_unmodeled_vec_operations() {
     for (source, needle) in [
-        // The translation of types already refuses every index that is not a
-        // `core::ops` range.
         (
             "use core::ops::Bound;\n\
              pub fn selected(v: &Vec<u8>, a: usize) -> &[u8] {\n\
                  &v[(Bound::Excluded(a), Bound::Unbounded)]\n\
              }",
-            "unsupported type: std::ops::Bound<usize>",
+            "index type `(std::ops::Bound<usize>, std::ops::Bound<usize>)`",
         ),
         (
             "pub fn selected(v: &mut Box<u8>) -> Box<u8> { core::mem::take(v) }",

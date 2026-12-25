@@ -66,9 +66,8 @@ use crate::{
     capture::{finalize_session_ctfe_audit, verify_session_crate_admission},
     ctfe,
     extract::{
-        PanicSequence, PanicStep, compute_panic_format_erasure, mentions_core_atomic,
-        ty as extract_any_closed_ty, ty_nested as extract_any_closed_nested_ty,
-        validate_dead_cleanup_blocks,
+        compute_panic_format_erasure, mentions_core_atomic, ty as extract_any_closed_ty,
+        ty_nested as extract_any_closed_nested_ty, validate_dead_cleanup_blocks,
     },
     ir::{self, ConstLit, IntTy, IntWidth, StructTy},
     mir_shared::{
@@ -999,43 +998,6 @@ impl<'tcx> LoweringCtx<'tcx> {
         })
     }
 
-    /// Lower what happens before a panic, with the new locals at the end of
-    /// `local_tys`.
-    fn lower_panic_steps(
-        &mut self,
-        local_decls: &mir::LocalDecls<'tcx>,
-        sequence: &PanicSequence<'tcx>,
-        local_tys: &mut Vec<FamilyTy>,
-    ) -> Result<Vec<FamilyStatement>, String> {
-        let mut new_locals = Vec::new();
-        let mut statements = Vec::with_capacity(sequence.steps.len());
-        for step in &sequence.steps {
-            let (ty, operand) = match step {
-                PanicStep::StorageLive(local) => {
-                    statements.push(FamilyStatement::StorageLive { local: local.as_u32() });
-                    continue;
-                }
-                PanicStep::StorageDead(local) => {
-                    statements.push(FamilyStatement::StorageDead { local: local.as_u32() });
-                    continue;
-                }
-                PanicStep::Copy(ty, operand) => (ty, self.lower_operand(local_decls, operand)?),
-                PanicStep::CopyBehind(ty, reference) => {
-                    let local = new_locals[*reference];
-                    let place = FamilyPlace { local, projection: vec![FamilyPlaceElem::Deref] };
-                    (ty, FamilyOperand::CopyPlace { place })
-                }
-            };
-            let local = u32::try_from(local_tys.len())
-                .map_err(|_| "too many locals in family capture".to_owned())?;
-            local_tys.push(self.lower_ty(*ty)?);
-            new_locals.push(local);
-            let value = FamilyRvalue::Use { operand, with_retag: false };
-            statements.push(FamilyStatement::Assign { local, value });
-        }
-        Ok(statements)
-    }
-
     fn lower_statement(
         &mut self,
         local_decls: &mir::LocalDecls<'tcx>,
@@ -1841,7 +1803,7 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
     );
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, &body, unwind_mode)?;
-    check_nested_mut_ref_copies(tcx, &body, &panic_erasure.erased_blocks)?;
+    check_nested_mut_ref_copies(&body, &panic_erasure.erased_blocks)?;
 
     // Lower pure generic `required_consts` (`const { assert!(...) }`) into
     // `HypClass::ConstAssertion` skeletons while failing closed on unmodeled
@@ -1879,7 +1841,7 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
         let _ = ctfe::eval_mir_const_audited(tcx, mono_env, const_op.const_, const_op.span)?;
     }
 
-    let mut local_tys = body
+    let local_tys = body
         .local_decls
         .iter_enumerated()
         .map(|(local, decl)| {
@@ -1899,12 +1861,6 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
         .iter_enumerated()
         .map(|(bb, data)| {
             if panic_erasure.erased_blocks[bb.as_usize()] {
-                if let Some(sequence) = &panic_erasure.panic_sequences[bb.as_usize()] {
-                    let statements =
-                        ctx.lower_panic_steps(&body.local_decls, sequence, &mut local_tys)?;
-                    let terminator = family_terminator_from_panic_abort(&sequence.panic)?;
-                    return Ok(FamilyBlock { statements, terminator });
-                }
                 let terminator = match &panic_erasure.abort_terminators[bb.as_usize()] {
                     Some(abort) => family_terminator_from_panic_abort(abort)?,
                     None => FamilyTerminator::Unsupported,
@@ -2993,6 +2949,12 @@ fn reconstruct_ir_ty<'tcx>(tcx: TyCtxt<'tcx>, ty_ir: &ir::Ty) -> Result<ty::Ty<'
         ir::Ty::Unit => tcx.types.unit,
         ir::Ty::Never => tcx.types.never,
         ir::Ty::Str => tcx.types.str_,
+        ir::Ty::OpaqueHandle(_) => {
+            return Err("opaque stub handles have no family reconstruction".into());
+        }
+        ir::Ty::OpaqueBoxedError | ir::Ty::OpaquePanicLocation => {
+            return Err("opaque error handles have no family reconstruction".into());
+        }
         ir::Ty::FmtFormatter => {
             return Err("core::fmt::Formatter is unsupported in family reconstruction".to_owned());
         }

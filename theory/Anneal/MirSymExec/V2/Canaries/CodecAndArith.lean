@@ -459,7 +459,8 @@ private theorem canary_checked_add_tree :
         , .checkVal addOvSv addOvTy
         , .checkVal (.projField 1 addOvSv) .bool ]
         (.ret u16Ty (.projField 0 addOvSv)
-          [.checkVal (.projField 0 addOvSv) u16Ty] .entry)) := rfl
+          [.checkVal (.projField 0 addOvSv) u16Ty] .entry)
+        (.abort (.overflow .add) .continue_ .entry)) := rfl
 
 theorem canary_checked_add_verified (q : Query)
     (hValid : ValidEntryArgsV2 checkedAddBody q)
@@ -575,10 +576,62 @@ theorem canary_checked_add_verified (q : Query)
     rfl (by decide) hValid rfl hArgLen canary_checked_add_tree
     (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
     ⟨⟨⟨_, hEvOv, hChkOv⟩, ⟨_, hEvOv, hChkOv⟩, ⟨.bool false, hEvF1, rfl⟩, trivial⟩,
-      hEvF1,
+      Or.inl ⟨hEvF1,
       ⟨⟨⟨sumV, hEvF0, hChkSum⟩, trivial⟩,
         entryMemoryWithCaller q.callerMem, sumV, rfl, hEvF0, rfl, rfl,
-        by rw [extractCallerMemory_entry q.callerMem hValid.1]⟩⟩
+        by rw [extractCallerMemory_entry q.callerMem hValid.1]⟩⟩⟩
+
+@[expose] def checkedAbortProg : Program :=
+  { checkedAddProg with
+    overflowChecks := true
+    panicStrategy := .abort
+    hasLocalPanicHandler := false }
+
+@[expose] def checkedOverflow : Query :=
+  { args := [.scalar ⟨.i16, false, BitVec.ofNat 128 65535⟩,
+             .scalar ⟨.i16, false, BitVec.ofNat 128 1⟩] }
+
+/-- The same tree proves the exact failing outcome for MAX + 1. -/
+theorem canary_checked_add_abort :
+    WellFormedV2 (entryProgForBody checkedAbortProg 0) checkedOverflow ∧
+    BehaviorV2 (entryProgForBody checkedAbortProg 0) checkedOverflow
+      (.aborted ⟨[]⟩) ∧
+    SatisfiesPostV2 (entryProgForBody checkedAbortProg 0) checkedOverflow
+      (fun o => o = .aborted ⟨[]⟩) := by
+  have hLen : ∀ k, k < checkedAddBody.argumentCount →
+      ∃ v, Trusted.MirSemantics.getElem? checkedOverflow.args k = some v := by
+    intro k hk
+    cases k with
+    | zero => exact ⟨_, rfl⟩
+    | succ k =>
+      cases k with
+      | zero => exact ⟨_, rfl⟩
+      | succ k =>
+        exact False.elim (Nat.not_lt_zero k
+          (Nat.lt_of_succ_lt_succ (Nat.lt_of_succ_lt_succ hk)))
+  have hEv : addOvSv.evalInMem checkedOverflow.args ⟨[]⟩ =
+      some (.tuple [.scalar ⟨.i16, false, BitVec.ofNat 128 0⟩, .bool true]) :=
+    rfl
+  exact symExecV2_exact_of_tree
+    (p := checkedAbortProg) (defId := 0) (body := checkedAddBody)
+    (q := checkedOverflow) (out := .aborted ⟨[]⟩)
+    (onCutBlock := fun _ _ _ => False) (onCutCall := fun _ _ _ _ _ _ => False)
+    rfl (by decide) ⟨rfl, rfl, rfl, rfl, rfl⟩ rfl hLen canary_checked_add_tree
+    (fun _ _ _ h => False.elim h) (fun _ _ _ _ _ _ h => False.elim h)
+    ⟨⟨⟨_, hEv, rfl⟩, ⟨_, hEv, rfl⟩, ⟨.bool true, rfl, rfl⟩, trivial⟩,
+      Or.inr ⟨rfl, rfl, rfl, rfl, rfl, entryMemoryWithCaller ⟨[]⟩, rfl, rfl⟩⟩
+
+theorem canary_assert_abort_restrictions (p : Program) (uw : UnwindAction)
+    (h : SymTreeHoldsV2 p checkedOverflow (fun _ => True)
+      (fun _ _ _ => False) (fun _ _ _ _ _ _ => False)
+      (.abort (.overflow .add) uw .entry)) :
+    p.overflowChecks = true ∧ p.panicStrategy = .abort ∧
+    p.hasLocalPanicHandler = false ∧ (∀ t, uw ≠ .cleanup t) := by
+  refine ⟨h.1, h.2.1, h.2.2.1, ?_⟩
+  intro t heq
+  have ha := h.2.2.2.1
+  rw [heq] at ha
+  cases ha
 
 /-! ## Canary 9: Fail-Closed Negative Canaries for Unsupported Ops -/
 

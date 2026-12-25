@@ -307,13 +307,17 @@ pub(super) fn check_foreign_signatures(bodies: &[Body]) -> Result<(), String> {
                 found = found.or(match part {
                     Ty::Struct(sty) => sty.modeled_library_type(),
                     Ty::FnPtr { .. } => Some("a function pointer"),
-                    Ty::DynTrait { .. } | Ty::DynMetadata { .. } => Some("a trait object"),
+                    Ty::DynTrait { .. } | Ty::DynMetadata { .. } | Ty::OpaqueBoxedError => {
+                        Some("a trait object")
+                    }
                     Ty::FmtFormatter => Some("a `Formatter`"),
+                    Ty::OpaqueHandle(_) => Some("a struct with hidden fields"),
                     Ty::Bool
                     | Ty::Char
                     | Ty::Ordering
                     | Ty::Unit
                     | Ty::Never
+                    | Ty::OpaquePanicLocation
                     | Ty::Int(_)
                     | Ty::NonZero(_)
                     | Ty::Float { .. }
@@ -395,7 +399,7 @@ fn is_slice_of(ty: &Ty, wanted: &Ty) -> bool {
 /// Whether `ty` has the representation of a `core::ops` range over `usize`
 /// (`Trusted.MirSemantics.sliceRangeBoundsV2`). Capture lowers the ranges
 /// without a `Ty::Range*` form to structs, and accepts no other type as an
-/// index (`extract::vec_core_call_op`).
+/// index (`extract::vec_index_range_op`).
 fn is_usize_slice_range(ty: &Ty) -> bool {
     match ty {
         Ty::Range { elem } | Ty::RangeFrom { elem } | Ty::RangeTo { elem } => is_usize(elem),

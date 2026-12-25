@@ -115,6 +115,11 @@
             fileset = pkgs.lib.fileset.unions [
               ./Cargo.lock
               ./trusted/rustc-capture
+              # The capture tests compare target layouts and byte order
+              # with the corresponding Lean definitions at run time.
+              ./trusted/lean/Trusted/MirAst/Body.lean
+              ./trusted/lean/Trusted/MirAst/TargetProfile.lean
+              ./trusted/lean/Trusted/MirSemantics/Layout.lean
             ];
           };
 

@@ -316,12 +316,9 @@ mutual
     bytes at offset `0` is `0` (`None`) or `1` (`Some`);
   - `.vec _`: its capacity word at `vecCapOffsetV2` is at most `isize::MAX`
     (`checkValV2`);
-  - `.ref _ _`: its data pointer, which comes first, is not null;
   - `.struct_ l fs`: the bytes of the field that contains the whole span; a
     span in padding, or across a field boundary, is `none`.
-  Each of these bytes is initialized, and only those of a reference may carry
-  provenance, with which they decode as the untagged variant of a null niche
-  (`adtDecodeVariantV2`). -/
+  Each of these bytes is initialized and carries no provenance. -/
   noncomputable def nicheScalarRangesV2 :
       MirTy → Nat → Nat → Option (List (Nat × Nat))
     | .bool, off, w =>
@@ -336,10 +333,6 @@ mutual
     | .vec _, off, w =>
       if Nat.beq off vecCapOffsetV2 && Nat.beq w tp.ptrBytes then
         some [(0, tp.isizeBound - 1)]
-      else none
-    | .ref _ _, off, w =>
-      if Nat.beq off 0 && Nat.beq w tp.ptrBytes then
-        some [(1, Nat.pow 2 tp.ptrBits - 1)]
       else none
     | .struct_ l fs, off, w => nicheFieldRangesV2 l.fieldOffsets fs off w
     | _, _, _ => none
@@ -429,39 +422,6 @@ noncomputable def adtNicheFieldUntaggedV2 (ty : MirTy) (vi fi : Nat)
             false
     | _, _, _ => false
   | _, _ => false
-
-/-- Return `true` when `adtNicheFieldUntaggedV2` admits a mutable borrow of
-field `fi` (of type `fTy`) of variant `vi` of `ty` only because a reference is
-never null: the tag is the data pointer of a wide reference, or of a reference
-in a struct (`nicheScalarRangesV2`). Only the sequential model borrows such a
-field mutably. Every model borrows a thin reference whose pointer is the tag. -/
-noncomputable def nicheFieldOnlySequentialV2 (ty : MirTy) (vi fi : Nat)
-    (fTy : MirTy) : Bool :=
-  match adtEnumLayoutV2 ty, adtVariantPayloadV2 ty vi with
-  | some l, some (.struct_ sl _) =>
-    match getElem? sl.fieldOffsets fi with
-    | none => false
-    | some off =>
-      let tag := adtTagSpanV2 l
-      let refHoldsTag :=
-        match nicheScalarRangesV2 fTy (tag.1 - off) tag.2 with
-        | some [(1, _)] => true
-        | _ => false
-      let isThinRef :=
-        match fTy with
-        | .ref _ pt => !isUnsizedTy pt && IntWidth.beq l.tagWidth .isize
-        | _ => false
-      Nat.ble off tag.1 && refHoldsTag && !isThinRef
-  | _, _ => false
-
-/-- Return `true` when a mutable borrow of `projs` from a place of type `ty`
-goes through such a field. -/
-noncomputable def mutBorrowOnlySequentialV2 :
-    MirTy → List ProjectionElem → Bool
-  | ty, .downcast v :: .field i t :: rest =>
-    nicheFieldOnlySequentialV2 ty v i t || mutBorrowOnlySequentialV2 t rest
-  | ty, p :: rest => mutBorrowOnlySequentialV2 (projectedTyV2 ty p) rest
-  | _, [] => false
 
 /-- Return `true` when a mutable reference to the place with projections
 `projs` from a base of type `ty` could change which variant some payload
@@ -695,6 +655,27 @@ noncomputable def placeAddrV2 (bodyLocals : List MirTy)
         .ok (leafTy, .mut,
           ⟨some mplace.allocId, UInt64.ofNat (mplace.offset + subOff), .isize⟩,
           locals1, mem1)
+
+/-- A shared reborrow of an opaque panic location returns its identity.
+`Location` is immutable through a shared reference ("#[derive(Copy, Clone)]",
+"filename: NonNull<str>,", "line: u32,", "col: u32,",
+"_filename: PhantomData<&'a str>,", library/core/src/panic/location.rs:36-46).
+The reborrow "place.to_ref(self)" points at the same location
+(compiler/rustc_const_eval/src/interpret/step.rs:208-211). Both sources
+are from rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+
+The handle names an external location, disjoint from modeled allocations.
+Only shared handles can circulate. This creates no modeled allocation or
+tag, and neither reference can read the location's fields. -/
+noncomputable def reborrowPanicLocation (slot : LocalSlot) (dstTy : MirTy)
+    (reqMut : Mutability) : Except FaultKind Val :=
+  if !Mutability.beq reqMut .shared || !MirTy.beq dstTy .opaquePanicLocation then
+    .error .unsupported
+  else match slot with
+    | .immediate (some v) =>
+      if checkValV2 v .opaquePanicLocation then .ok v else .error .undefined
+    | .indirect _ => .error .unsupported
+    | _ => .error .undefined
 
 /-- Evaluate `Rvalue.ref` in Profile v2 (`&local`, or the reborrow `&*r` of a
 reference local `r`).
@@ -1505,7 +1486,7 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                 match evalOptionDiscriminantOfVal optV [] mem with
                 | .error k => .error k
                 | .ok (v, _, _) => .ok v
-          | .ref _ _ | .box _ =>
+          | .box _ =>
             match readBytes mem ⟨aid, baseOff⟩ tp.ptrBytes
                 (Nat.min placeAlignLog2 tp.ptrAlignLog2) with
             | .error k => .error k
@@ -2021,6 +2002,11 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
       | .ok (_, none, _, _) => .error .undefined
       | .ok (srcTy, some v, locals1, mem1) =>
         match srcTy, castTy, v with
+        -- Identity unsizing of the same boxed trait object changes
+        -- neither the data identity nor its metadata.
+        | .opaqueBoxedError, .opaqueBoxedError, .dynPtr _ _ =>
+          if checkValV2 v castTy then .ok (v, locals1, mem1)
+          else .error .undefined
         | .ref srcMut (.array srcElem len), .ref dstMut (.slice dstElem), .ptr p =>
           if !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 tp.ptrBits) then
             .error .unsupported
@@ -2280,7 +2266,19 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .unsupported
         | _ => .error .unsupported
       | _, _ => .error .unsupported
-  | .ref reqMut place => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place vtables
+  | .ref reqMut place =>
+    -- Only reborrowing the handle itself may yield an opaque identity.
+    -- Keep evalRefRvalueV2 restricted to memory-backed references so
+    -- every success there still satisfies refValidInMem.
+    match place.projection, dstTy with
+    | [.deref], .opaquePanicLocation =>
+      match getElem? bodyLocals place.localId, getElem? locals place.localId with
+      | some .opaquePanicLocation, some slot =>
+        match reborrowPanicLocation slot dstTy reqMut with
+        | .error k => .error k
+        | .ok v => .ok (v, locals, mem)
+      | _, _ => .error .unsupported
+    | _, _ => evalRefRvalueV2 bodyLocals locals mem dstTy reqMut place vtables
   | .addressOf reqMut place => evalAddressOfRvalueV2 bodyLocals locals mem dstTy reqMut place
   | .fakeAddressOf place =>
     evalFakeAddressOfRvalueV2 bodyLocals locals mem dstTy place vtables
@@ -2687,6 +2685,10 @@ noncomputable def evalRefRvalueTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | [.deref] => match getElem? bodyLocals place.localId, getElem? locals place.localId with
     | Option.some _, Option.some .dead => .error .undefined
     | Option.some baseTy, Option.some slot => match baseTy with
+      | .opaquePanicLocation =>
+        match reborrowPanicLocation slot dstTy reqMut with
+        | .error k => .error k
+        | .ok v => .ok (v, .none, locals, lTags, st)
       | .ref _ pt | .rawPtr _ pt =>
         let sharedToMut := match baseTy with | .ref .shared _ => Mutability.beq reqMut .mut | _ => false
         if sharedToMut then .error .undefined
@@ -2725,8 +2727,7 @@ noncomputable def evalRefRvalueTb (tmeta : TbTypeMeta) (dstId : LocalId)
               | .ok (p', subLen) => finishRef (.slice elem) (.slicePtr p' subLen) pTval locals lTags st1
             | .ok (Option.some _, _) => .error .unsupported
       | Option.none =>
-      if Mutability.beq reqMut .mut && (projsDowncastMutUnsafeV2 baseTy projs' ||
-          mutBorrowOnlySequentialV2 baseTy projs') then .error .unsupported
+      if Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2 baseTy projs' then .error .unsupported
       else match placeAddrTb bodyLocals locals lTags st0 place.localId projs' with
         | .error k => .error k
         | .ok (leafTy, srcMut, ptr, pTagOpt, ls1, ts1, st1) =>
@@ -2906,7 +2907,7 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
     if !MirTy.beq dstTy (.int .isize true) then .error .unsupported
     else
       let tagSpec : Option (Nat × Nat × Bool) := match inner with
-        | .ref _ _ | .box _ => Option.some (0, 8, false)
+        | .box _ => Option.some (0, 8, false)
         | .vec _ => Option.some (vecCapOffsetV2, 8, true)
         | _ => match optionSomeOffsetV2 inner with
           | Option.some someOff => Option.some (0, someOff, true)
@@ -2919,7 +2920,7 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
             if needNoProv && !tbBytesHaveNoProv tagBytes then .error .unsupported
             else
               let isSomeRes : Except FaultKind Bool := match inner with
-                | .ref _ _ | .box _ =>
+                | .box _ =>
                   if isAllZeroNoProv tagBytes then .ok false
                   else match initBytes? tagBytes, readPtrProv? tagBytes with
                     | Option.some raw, Option.some prov =>
@@ -3230,6 +3231,9 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
       let badUnsize (srcElem dstElem : MirTy) (len : Nat) :=
         !MirTy.beq srcElem dstElem || !Nat.blt len (Nat.pow 2 64)
       match srcTy, castTy, v with
+      | .opaqueBoxedError, .opaqueBoxedError, .dynPtr _ _ =>
+        if checkValV2 v castTy then .ok (v, tval, ls1, ts1, st1)
+        else .error .undefined
       | .ref srcMut (.array srcElem len), .ref dstMut (.slice dstElem), .ptr p =>
         if badUnsize srcElem dstElem len then .error .unsupported
         else if Mutability.beq srcMut .shared && Mutability.beq dstMut .mut then .error .undefined

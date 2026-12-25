@@ -24,8 +24,8 @@ use std::{
 use anneal_mir_eval::{
     CallerMemory, TraceLocation, UbClass,
     ir::{
-        AssertKind, BinOp, Block, Body, CaptureInput, ConstLit, IntTy, IntWidth, Mutability,
-        Operand, PanicStrategy, Program, Rvalue, Scope, Statement, Terminator, Ty, UnwindAction,
+        AssertKind, BinOp, Block, Body, CaptureInput, ConstLit, IntTy, IntWidth, Operand,
+        PanicStrategy, Program, Rvalue, Scope, Statement, Terminator, Ty, UnwindAction,
     },
     memory::{MemPlace, MemoryState, TargetEndian},
     panic_repro::format_rust_panic_reproducer,
@@ -316,16 +316,14 @@ fn cli_list_eval_typed_prefixes_option_val_and_ambiguous_body_edges() {
 #[test]
 fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     let dir = ScopedDir::new("probe");
-    let prog_path = dir.path().join("nested_ref_param.json");
-    let ref_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(U8_TY) };
-    let refs = Ty::Slice { elem: Box::new(ref_u8) };
-    let nested = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(refs) };
+    let prog_path = dir.path().join("vec_param.json");
+    let vec_ty = Ty::Vec { elem: Box::new(U8_TY) };
     let prog = v2_prog(vec![Body {
         arg_count: 1,
         is_unsafe: false,
-        local_tys: vec![Ty::Unit, nested],
+        local_tys: vec![Ty::Unit, vec_ty],
         blocks: vec![Block { statements: Vec::new(), terminator: Terminator::Ret, cleanup: false }],
-        identity: "rust-path-v1::demo::nested_ref_param".into(),
+        identity: "rust-path-v1::demo::vec_param".into(),
         ..Body::default()
     }]);
     fs::write(&prog_path, serde_json::to_string(&prog).expect("ser prog")).expect("write prog");
@@ -340,7 +338,7 @@ fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     assert!(err_pos.contains("unexpected positional argument 'extra_pos'"), "stderr={err_pos}");
 
     // `--find-panic` must exit 3 (incomplete) when `validate_body_entry`
-    // rejects an unsupported local/parameter type (`&mut [&u8]`), reporting
+    // rejects an unsupported local/parameter type (`Ty::Vec`), reporting
     // `unsupported=1` (with `unsupported_param_shape=false`).
     let (c_fp, out_fp, err_fp) = run_cli(&["--find-panic", p, "--profile-v2", "--cases", "4"]);
     assert_eq!(c_fp, Some(3), "stdout={out_fp} stderr={err_fp}");

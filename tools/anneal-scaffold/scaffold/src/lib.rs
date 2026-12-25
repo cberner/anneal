@@ -17,18 +17,21 @@
 //! - one namespace per body, `AutoScaffold.b_<slug>`, holding its `defId`,
 //!   `body`, `identity`, the lookup lemma `found`, `identity_eq`,
 //!   `isUnsafe_eq`, the static admission lemma `admitted`, the parameter types
-//!   `params`, and, for an acyclic body, `fuel`, the number of its statements
-//!   and terminators;
-//! - `bodiesVerified`, which turns one identity-named hypothesis per body
-//!   into the universal per-body obligation of `ProgramVerified` (or
-//!   `ProgramVerifiedV2`), so proofs can pass hypotheses by name in any order.
+//!   `params`, and, for an acyclic executable body, `fuel`, the number of its
+//!   statements and terminators.
+//! - For ordinary captures, `bodiesVerified` combines the identity-named
+//!   `BodyVerified` or `BodyVerifiedV2` hypotheses. Profile v2 calls to
+//!   unsafe functions also require a separate call-site safety proof.
+//! - For Profile v2 captures with external stubs, `bodiesAdmitted` proves
+//!   the per-body static check in `EnvelopeCommonValid`. The proof author
+//!   still establishes the entry obligations under the stub contracts.
 //!
 //! The scaffold is an ordinary proof module, so it adds no trust. Its facts
 //! about the capture are kernel-checked, so a stale or wrong scaffold fails
-//! to elaborate. `bodiesVerified` rests on the generic `allBodies_getElem`,
-//! proved by case analysis on the body list. The output depends only on the
-//! capture, and bodies appear sorted by slug, so reordering bodies changes
-//! only the indices inside the scaffold.
+//! to elaborate. Both helpers use the generic `allBodies_getElem`,
+//! proved by case analysis on the body list. Namespaces and hypotheses
+//! are sorted by slug. Reordering the capture changes the body indices and
+//! the order of the proofs in the conjunction.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -63,7 +66,7 @@ fn err(message: impl Into<String>) -> Error {
 }
 
 /// The Profile-dependent names used by the scaffold.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Profile {
     admitted: &'static str,
     specs: &'static str,
@@ -82,6 +85,7 @@ struct BodyInfo {
     identity: String,
     slug: String,
     is_unsafe: bool,
+    is_external: bool,
     params: Vec<String>,
     fuel: Option<usize>,
 }
@@ -229,6 +233,9 @@ fn render_capture(capture_json: &str, module: &str) -> Result<String, Error> {
         .enumerate()
         .map(|(index, body)| body_info(index, body))
         .collect::<Result<Vec<_>, _>>()?;
+    if profile == PROFILE_V1 && infos.iter().any(|info| info.is_external) {
+        return Err(err("external stubs require Profile v2"));
+    }
     assign_slugs(&mut infos)?;
     infos.sort_by(|a, b| a.slug.cmp(&b.slug));
     Ok(render_module(module, profile, &infos))
@@ -247,6 +254,12 @@ fn body_info(index: usize, body: &Value) -> Result<BodyInfo, Error> {
     let is_unsafe = field(body, "is_unsafe", &context)?
         .as_bool()
         .ok_or_else(|| err(format!("{context}.is_unsafe is not a boolean")))?;
+    // Schema v5 omits this flag on executable bodies.
+    let is_external = match body.get("is_external") {
+        None => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return Err(err(format!("{context}.is_external is not a boolean"))),
+    };
     let arg_count = field(body, "arg_count", &context)?
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
@@ -264,8 +277,15 @@ fn body_info(index: usize, body: &Value) -> Result<BodyInfo, Error> {
     let blocks = field(body, "blocks", &context)?
         .as_array()
         .ok_or_else(|| err(format!("{context}.blocks is not an array")))?;
-    let fuel = acyclic_fuel(blocks).map_err(|e| err(format!("{context}: {e}")))?;
-    Ok(BodyInfo { index, identity, slug: String::new(), is_unsafe, params, fuel })
+    let fuel = if is_external {
+        if !blocks.is_empty() || local_tys.len() != arg_count + 1 {
+            return Err(err(format!("{context}: expected a signature-only external stub")));
+        }
+        None
+    } else {
+        acyclic_fuel(blocks).map_err(|e| err(format!("{context}: {e}")))?
+    };
+    Ok(BodyInfo { index, identity, slug: String::new(), is_unsafe, is_external, params, fuel })
 }
 
 /// Derive a unique ASCII Lean identifier from each identity.
@@ -402,8 +422,8 @@ fn successors(term: &Value) -> Result<Vec<u64>, String> {
 }
 
 /// The number of statements and terminators in `blocks` when their control
-/// flow graph is acyclic, which bounds the length of any single-frame run.
-/// `None` for a cyclic graph.
+/// flow graph is acyclic. A stub without a termination guarantee can take
+/// repeated steps at one call site. Return `None` for a cyclic graph.
 fn acyclic_fuel(blocks: &[Value]) -> Result<Option<usize>, String> {
     let mut edges = Vec::with_capacity(blocks.len());
     let mut total = 0usize;
@@ -486,7 +506,12 @@ fn render_module(module: &str, profile: Profile, infos: &[BodyInfo]) -> String {
     for info in infos {
         render_body(&mut out, profile, info);
     }
-    render_bodies_verified(&mut out, profile, infos);
+    out.push_str(ALL_BODIES);
+    if infos.iter().any(|info| info.is_external) {
+        render_bodies_admitted(&mut out, infos);
+    } else {
+        render_bodies_verified(&mut out, profile, infos);
+    }
     let _ = writeln!(out, "end {module}\n\nend");
     out
 }
@@ -495,7 +520,8 @@ fn render_body(out: &mut String, profile: Profile, info: &BodyInfo) {
     // Static admission can traverse the whole program. Have the kernel
     // reduce this closed Boolean directly so elaborating `rfl` does not
     // exhaust the elaborator's recursion limit on large captures.
-    let BodyInfo { index, identity, slug, is_unsafe, params, fuel } = info;
+    let BodyInfo { index, identity, slug, is_unsafe, is_external, params, fuel } = info;
+    let admitted = if *is_external { "StubBodyStaticAdmittedV2" } else { profile.admitted };
     let _ = writeln!(
         out,
         "/-! ### `{}` -/\n\nnamespace {slug}\n\n\
@@ -513,14 +539,14 @@ fn render_body(out: &mut String, profile: Profile, info: &BodyInfo) {
         doc_text(identity),
         doc_text(identity),
         lean_identity(identity),
-        profile.admitted,
+        admitted,
         lean_list(params),
     );
     if let Some(fuel) = fuel {
         let _ = writeln!(
             out,
-            "/-- The number of statements and terminators in this acyclic body, which\n\
-             bounds the steps of any single-frame run of it. -/\n\
+            "/-- The number of statements and terminators in this acyclic body.\n\
+             A step bound also requires a proof that execution advances. -/\n\
              abbrev fuel : Nat := {fuel}\n"
         );
     }
@@ -555,12 +581,31 @@ theorem allBodies_getElem {P : DefId → Body → Prop} :
 
 ";
 
+// ProgramVerifiedV2 requires every body to be executable. A stub capture
+// uses the envelope instead, which checks static admission for every body
+// and verifies entries separately with the declared stub semantics.
+fn render_bodies_admitted(out: &mut String, infos: &[BodyInfo]) {
+    out.push_str(
+        "/-- Static admission for the Profile v2 envelope, including stubs.\n\
+         The caller must still prove the entry and contract obligations. -/\n\
+         theorem bodiesAdmitted : ∀ (defId : DefId) (body : Body),\n      \
+         Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body →\n      \
+         MirBodyAdmittedV2 Captured.program body = true := by\n  \
+         have hAll : AllBodies\n      \
+         (fun _ body => MirBodyAdmittedV2 Captured.program body = true)\n      \
+         0 Captured.program.bodies := ⟨\n",
+    );
+    render_conjunction(out, infos, |slug| format!("{slug}.admitted"));
+    // Static admission does not mention the index, so there is no
+    // addition left to rewrite after applying allBodies_getElem.
+    out.push_str("  exact allBodies_getElem hAll defId body hBody\n\n");
+}
+
 fn render_bodies_verified(out: &mut String, profile: Profile, infos: &[BodyInfo]) {
     let Profile { specs, body_verified, .. } = profile;
-    out.push_str(ALL_BODIES);
     let _ = writeln!(
         out,
-        "/-- The per-body obligation of `ProgramVerified`, from one hypothesis per\n\
+        "/-- Combine the `{body_verified}` proofs from one hypothesis per\n\
          body named `h_<slug>`. Pass the hypotheses by name, in any order. -/\n\
          theorem bodiesVerified {{specs : {specs}}}"
     );
@@ -583,19 +628,23 @@ fn render_bodies_verified(out: &mut String, profile: Profile, infos: &[BodyInfo]
          (specs.safety body.identity))\n      \
          0 Captured.program.bodies := ⟨"
     );
+    render_conjunction(out, infos, hypothesis_name);
+    out.push_str(
+        "  have h := allBodies_getElem hAll defId body hBody\n  \
+         rw [Nat.zero_add] at h\n  \
+         exact h\n\n",
+    );
+}
+
+/// The proof for each slot must follow capture order, even though the
+/// namespaces and named hypotheses follow slug order.
+fn render_conjunction(out: &mut String, infos: &[BodyInfo], proof: impl Fn(&str) -> String) {
     let mut by_index: Vec<&BodyInfo> = infos.iter().collect();
     by_index.sort_by_key(|info| info.index);
     for info in &by_index {
-        let _ = writeln!(out, "    {},", hypothesis_name(&info.slug));
+        let _ = writeln!(out, "    {},", proof(&info.slug));
     }
-    let _ = writeln!(
-        out,
-        "    True.intro⟩\n  \
-         intro defId body hBody\n  \
-         have h := allBodies_getElem hAll defId body hBody\n  \
-         rw [Nat.zero_add] at h\n  \
-         exact h\n"
-    );
+    out.push_str("    True.intro⟩\n  intro defId body hBody\n");
 }
 
 #[cfg(test)]
@@ -651,6 +700,7 @@ mod tests {
                 identity: format!("rust-path-v1::{id}"),
                 slug: String::new(),
                 is_unsafe: false,
+                is_external: false,
                 params: Vec::new(),
                 fuel: None,
             })
@@ -694,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn reordering_bodies_changes_only_indices() {
+    fn reordering_bodies_preserves_names_and_reorders_the_proof() {
         let int = serde_json::json!({ "kind": "int", "width": "isize", "signed": false });
         let a = body("rust-path-v1::a", std::slice::from_ref(&int), ret_block());
         let b = body("rust-path-v1::b", &[], ret_block());
@@ -713,6 +763,8 @@ mod tests {
                 .join("\n")
         };
         assert_eq!(normalize(&forward), normalize(&reverse));
+        assert!(forward.contains("    h_a,\n    h_b,"));
+        assert!(reverse.contains("    h_b,\n    h_a,"));
         assert!(forward.contains("(h_a :\n      BodyVerified Captured.program b_a.defId b_a.body"));
         assert!(forward.contains("[(MirTy.int IntWidth.isize false)]"));
     }
@@ -781,6 +833,15 @@ mod tests {
         assert!(lean_ty(&serde_json::json!({ "kind": "float", "width": "f16" })).is_err());
         assert!(
             lean_ty(&serde_json::json!({ "kind": "int", "width": "i7", "signed": true })).is_err()
+        );
+        let error = serde_json::json!({ "kind": "opaque_boxed_error" });
+        let location = serde_json::json!({
+            "kind": "ref", "mutability": "shared", "pointee": { "kind": "opaque_panic_location" }
+        });
+        assert_eq!(lean_ty(&error).unwrap(), "MirTy.opaqueBoxedError");
+        assert_eq!(
+            lean_ty(&location).unwrap(),
+            "(MirTy.ref Mutability.shared MirTy.opaquePanicLocation)"
         );
         // `&str`, `Range<Option<u8>>`, `[RangeTo<usize>; 2]`, and a tuple of
         // `RangeFrom<i8>` and `&[char]`.
@@ -904,6 +965,71 @@ mod tests {
         out
     }
 
+    #[test]
+    fn struct_preserves_an_explicit_lean_id() {
+        let mut ty = serde_json::json!({
+            "kind": "struct",
+            "layout": { "id": 17, "size": 24, "align_log2": 3, "field_offsets": [0] },
+            "fields": [{ "kind": "vec", "elem": { "kind": "int", "width": "i8", "signed": false } }]
+        });
+        let wrapper = lean_ty(&ty).unwrap();
+        assert!(wrapper.contains("StructLayout.mk 17 24 3 [0]"));
+        ty["lean_id"] = serde_json::json!(2_u64 << 32);
+        assert_eq!(lean_ty(&ty).unwrap(), wrapper.replace("mk 17 ", "mk 8589934592 "));
+        ty["lean_id"] = serde_json::Value::Null;
+        assert!(lean_ty(&ty).is_err());
+    }
+
+    #[test]
+    fn mixed_capture_checks_stub_signatures_in_body_order() {
+        let mut stub = body("rust-path-v1::z", &[], serde_json::json!([]));
+        stub["is_external"] = Value::Bool(true);
+        let caller = body("rust-path-v1::a", &[], ret_block());
+        let input = capture(vec![stub, caller]);
+        assert!(render(&input, "AutoScaffold").unwrap_err().0.contains("require Profile v2"));
+        let mut data: Value = serde_json::from_str(&input).unwrap();
+        data["program"]["mir_profile_version"] = serde_json::json!(2);
+        let scaffold = |data: &Value| render(&data.to_string(), "AutoScaffold");
+        let output = scaffold(&data).unwrap();
+        assert!(output.contains("theorem admitted : StubBodyStaticAdmittedV2 "));
+        assert!(output.contains("theorem admitted : BodyStaticAdmittedV2 "));
+        assert_eq!(output.matches("abbrev fuel :").count(), 1);
+        assert!(output.contains("theorem bodiesAdmitted"));
+        assert!(output.contains("    b_z.admitted,\n    b_a.admitted,"));
+        assert!(!output.contains("BodyVerifiedV2"));
+
+        let mut malformed = data.clone();
+        malformed["program"]["bodies"][0]["is_external"] = Value::Null;
+        assert!(scaffold(&malformed).unwrap_err().0.contains("is_external is not a boolean"));
+        let mut extra = data.clone();
+        extra["program"]["bodies"][0]["local_tys"] = serde_json::json!([
+            { "kind": "unit" }, { "kind": "unit" }
+        ]);
+        assert!(scaffold(&extra).unwrap_err().0.contains("signature-only"));
+        data["program"]["bodies"][0]["blocks"] = ret_block();
+        assert!(scaffold(&data).unwrap_err().0.contains("signature-only"));
+        data["program"]["bodies"][0]["is_external"] = Value::Bool(false);
+        let ordinary = scaffold(&data).unwrap();
+        assert!(ordinary.contains("BodyVerifiedV2"));
+        assert!(!ordinary.contains("StubBodyStaticAdmittedV2"));
+    }
+
+    #[test]
+    fn opaque_handle_preserves_the_capture_layout() {
+        let ty = serde_json::json!({
+            "kind": "opaque_handle", "id": 13, "size": 24, "align_log2": 3, "field_offsets": []
+        });
+        assert_eq!(lean_ty(&ty).unwrap(), "(MirTy.opaqueHandle (StructLayout.mk 13 24 3 []))");
+        for field in ["id", "size", "align_log2", "field_offsets"] {
+            let mut missing = ty.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(lean_ty(&missing).is_err(), "missing {field}");
+        }
+        let mut invalid = ty;
+        invalid["field_offsets"] = serde_json::json!([0]);
+        assert!(lean_ty(&invalid).is_err());
+    }
+
     /// Every variant of the capture's `ir::Ty` renders, and with every `MirTy`
     /// constructor that the capture's Lean emitter uses for it.
     #[test]
@@ -926,7 +1052,7 @@ mod tests {
             let ty = serde_json::json!({
                 "kind": kind, "width": "i8", "signed": true, "mutability": "shared",
                 "pointee": unit, "elem": unit, "inner": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
-                "trait_id": 0,
+                "trait_id": 0, "size": 24, "align_log2": 3, "field_offsets": [],
                 "variants": [unit],
                 "discr_width": "i8", "discr_signed": true,
                 "tag_repr": { "kind": "zero_sized" }, "discriminants": ["0"],

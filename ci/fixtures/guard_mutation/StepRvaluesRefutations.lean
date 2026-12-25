@@ -24,6 +24,35 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+/-- A Location reborrow preserves just the external identity. It cannot
+change mutability, change the type, or use a modeled allocation as a
+location. No raw slot bytes or tag for the hidden object are available. -/
+theorem refute_step_v2_panic_location_reborrow :
+    let loc := MirTy.opaquePanicLocation
+    let value := Val.ptr ⟨some 0, 7, .isize⟩
+    let slot := LocalSlot.immediate (some value)
+    let mem : MemoryState := { nextAllocId := 1, allocations := [] }
+    let st : StateTb :=
+      { frames := [], nextFrameId := 1, nextTag := 1
+        tbState := { frames := [], allocTrees := [] }
+        memTags := [], allocRootTags := [], mem := mem }
+    let place : Place := ⟨0, [.deref]⟩
+    evalRvalueV2 [loc] [slot] mem loc (.ref .shared place) =
+      .ok (value, [slot], mem) ∧
+    evalRvalueV2 [.opaqueBoxedError] [slot] mem loc (.ref .shared place) =
+      .error .unsupported ∧
+    evalRvalueV2 [loc] [slot] mem loc (.ref .shared ⟨0, []⟩) =
+      .error .unsupported ∧
+    evalRefRvalueTb { implicitWrites := false } 0 [loc] [slot] [.none] st
+        loc .shared place = .ok (value, .none, [slot], [.none], st) ∧
+    reborrowPanicLocation slot loc .mut = .error .unsupported ∧
+    reborrowPanicLocation slot .opaqueBoxedError .shared = .error .unsupported ∧
+    reborrowPanicLocation (.immediate none) loc .shared = .error .undefined ∧
+    reborrowPanicLocation (.indirect ⟨1, 0⟩) loc .shared = .error .unsupported ∧
+    reborrowPanicLocation (.immediate (some (.ptr ⟨some 1, 0, .isize⟩)))
+      loc .shared = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `step_v2_offset_dst_type`: `Offset` on a `*const u8` operand fails
 closed when the destination local has a different raw-pointer type
 (`*mut u64`). -/
@@ -826,38 +855,26 @@ noncomputable def nfPadTy : MirTy :=
     .niche 1 0 0 2⟩
     [.struct_ ⟨81, 3, 0, []⟩ [], .struct_ ⟨82, 3, 0, [0]⟩ [nfPadS]]
 
-/-- `struct R<'a> { r: &'a bool }`. -/
-noncomputable def nfRefR : MirTy := .struct_ ⟨93, 8, 3, [0]⟩ [.ref .shared .bool]
-
-/-- `Option<R>`, whose `None` is the address `start` instead of a reference. -/
-noncomputable def nfRefTy (start : Nat) : MirTy :=
-  .adtEnum ⟨9, 8, 3, .isize, true, [0, 1], 0, .i64, false, 0,
-    18446744073709551615, .niche 1 0 0 start⟩
-    [.struct_ ⟨91, 8, 3, []⟩ [], .struct_ ⟨92, 8, 3, [0]⟩ [nfRefR]]
-
 /-- Guards `step_v2_ref_mut_niche_untagged_only`,
 `step_v2_ref_mut_niche_field_ty`, `step_v2_ref_mut_niche_off_tag`,
 `step_v2_ref_mut_niche_ranges`, `step_v2_ref_mut_niche_option_tag`,
-`step_v2_ref_mut_niche_vec_cap`, `step_v2_ref_mut_niche_ref_address`,
-`step_v2_ref_mut_niche_padding`, and `step_v2_ref_mut_niche_valid_range`: a
-field of a niche enum's untagged variant may be borrowed mutably when it lies
-outside the tag, or when every value its valid values leave at the tag decodes
-as that variant (the tag of a niche-free `Option<u8>`, a `Vec`'s capacity, any
-address of a reference but null). A tagged variant's field, a field at the wrong
-type, a field whose values reach the niche or leave the tag's valid range, and a
-tag in a field's padding are refused. -/
+`step_v2_ref_mut_niche_vec_cap`, `step_v2_ref_mut_niche_padding`, and
+`step_v2_ref_mut_niche_valid_range`: a field of a niche enum's untagged
+variant may be borrowed mutably when it lies outside the tag, or when every
+value its valid values leave at the tag decodes as that variant (the tag of
+a niche-free `Option<u8>`, a `Vec`'s capacity). A tagged variant's field, a
+field at the wrong type, a field whose values reach the niche or leave the
+tag's valid range, and a tag in a field's padding are refused. -/
 theorem refute_step_v2_ref_mut_niche_field :
     adtNicheFieldUntaggedV2 (nfTy 2 2) 1 0 nfOptU8 = true ∧
     adtNicheFieldUntaggedV2 (nfTy 2 2) 1 1 (.int .i8 false) = true ∧
     adtNicheFieldUntaggedV2 nfVecTy 1 0 nfVecW = true ∧
-    adtNicheFieldUntaggedV2 (nfRefTy 0) 1 0 nfRefR = true ∧
-    adtNicheFieldUntaggedV2 (nfRefTy 1) 1 0 nfRefR = false ∧
     adtNicheFieldUntaggedV2 seNicheTy 1 0 (.int .i32 false) = false ∧
     adtNicheFieldUntaggedV2 (nfTy 2 2) 1 1 nfOptU8 = false ∧
     adtNicheFieldUntaggedV2 (nfTy 1 2) 1 0 nfOptU8 = false ∧
     adtNicheFieldUntaggedV2 (nfTy 2 0) 1 0 nfOptU8 = false ∧
     adtNicheFieldUntaggedV2 nfPadTy 1 0 nfPadS = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `O::Some(Some(5), 7)`. -/
 noncomputable def nfVal : Val :=
@@ -1556,50 +1573,4 @@ theorem refute_step_v2_ref_mut_niche_null_ref_only :
     adtNicheFieldUntaggedV2 (nfRefOptTy 0) 1 0 (.ref .mut (.int .i64 false)) = true ∧
     adtNicheFieldUntaggedV2 (nfRefOptTy 1) 1 0 (.ref .mut (.int .i64 false)) = false :=
   ⟨rfl, rfl⟩
-
-/-- `enum Slot<T> { Empty, Full(T) }` of `size` bytes, where the null pointer at
-offset 0 stands for `Empty`. -/
-private noncomputable def nfSlotTy (size : Nat) (t : MirTy) : MirTy :=
-  .adtEnum
-    { id := 9930, size := size, alignLog2 := 3, discrWidth := .isize,
-      discrSigned := true, discriminants := [0, 1], tagOffset := 0,
-      tagWidth := .isize, tagSigned := false, tagValidStart := 0,
-      tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
-    [.struct_ ⟨9931, size, 3, []⟩ [], .struct_ ⟨9932, size, 3, [0]⟩ [t]]
-
-/-- Guards `tb_mut_borrow_niche`, `tb_mut_borrow_niche_reference`,
-`tb_mut_borrow_niche_thin`, `tb_mut_borrow_niche_behind_field`, and
-`tb_mut_borrow_niche_nested`: only the sequential model borrows a `&[u8]`, or a
-struct with a reference, mutably where its data pointer is the tag of an enum.
-Tree Borrows refuses the borrow before it reads the local. -/
-theorem refute_tb_mut_borrow_niche :
-    let bytes : MirTy := .ref .shared (.slice (.int .i8 false))
-    let word : MirTy := .ref .shared (.int .i64 false)
-    let holder : MirTy := .struct_ ⟨9933, 8, 3, [0]⟩ [word]
-    let slot := nfSlotTy 16 bytes
-    let outer : MirTy := .struct_ ⟨9934, 16, 3, [0]⟩ [slot]
-    let full (t : MirTy) : List ProjectionElem := [.downcast 1, .field 0 t]
-    let st : StateTb := {
-      frames := []
-      nextFrameId := 1
-      nextTag := 1
-      tbState := { frames := [], allocTrees := [] }
-      memTags := []
-      allocRootTags := []
-      callerMem := ⟨[]⟩
-      mem := { nextAllocId := 1, allocations := [] }
-    }
-    (match evalRefRvalueTb {} 1 [slot, .ref .mut bytes]
-        [.dead, .dead] [.none, .none] st (.ref .mut bytes) .mut
-        ⟨0, full bytes⟩ with
-      | .error .unsupported => true
-      | _ => false) = true ∧
-    projsDowncastMutUnsafeV2 slot (full bytes) = false ∧
-    mutBorrowOnlySequentialV2 slot (full bytes) = true ∧
-    mutBorrowOnlySequentialV2 (nfSlotTy 8 holder) (full holder) = true ∧
-    mutBorrowOnlySequentialV2 (nfSlotTy 8 word) (full word) = false ∧
-    mutBorrowOnlySequentialV2 outer (.field 0 slot :: full bytes) = true ∧
-    mutBorrowOnlySequentialV2 (nfSlotTy 16 outer)
-      (full outer ++ .field 0 slot :: full bytes) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 end GuardMutation

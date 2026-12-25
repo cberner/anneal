@@ -1715,6 +1715,7 @@ private theorem refValidInMem_u8x4_inv {m : MemoryState} {p : PtrVal}
       Trusted.MirSemantics.getElem? a.bytes (p.offsetBytes.toNat + 3) = some (.init b3 p3) := by
   unfold refValidInMem at hRef
   dsimp only at hRef
+  rw [ite_bool_false (by rfl)] at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
       !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
           isOwnedDataTyV2 (.array (.int .i8 false) 4)))
@@ -2027,6 +2028,7 @@ private theorem matches_pattern_correct (q : Query)
                   .shared (.array (.int .i8 false) 4) (.ptr pa) = .ok () := by
                 unfold refValidInMem
                 dsimp only
+                rw [ite_bool_false (by rfl)]
                 rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
       !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
           isOwnedDataTyV2 (.array (.int .i8 false) 4)))

@@ -137,29 +137,26 @@ private theorem branch (v : Option Val) (empty more bad : Nat) :
 /-- Connect the polling rule to the generated call and Option switch.
 Supply the call site, local numbers and branch targets. The boundary
 states determine the slots. The remaining checks reduce on the captured
-MIR, independent of the bound. The cursor type `R` and item type `T` are
-arbitrary, for `Anneal.LoopInvV2.IntRange`, and so is the unwind action, which
-differs between `-Cpanic=unwind` and `-Cpanic=abort`: the call never unwinds. -/
-theorem callAndBranchAny {p : Program} {m m' : MemoryState} {v : Option Val}
-    {R T : MirTy} {uw : UnwindAction}
+MIR, independent of the bound. -/
+theorem callAndBranch {p : Program} {m m' : MemoryState} {v : Option Val}
     (body : Body) (bb : BasicBlock) (b j target src dst d empty more bad : Nat)
     {before moved assigned retired tagged : List LocalSlot}
     (h : execCoreCallWithMemOutcome m .rangeNext
-        [(.ref .mut R, .ptr ptr)] (.option T) = .ok (.optionVal v) m')
-    (hv : checkValV2 (.optionVal v) (.option T) = true)
+        [(.ref .mut ty, .ptr ptr)] (.option u) = .ok (.optionVal v) m')
+    (hv : checkValV2 (.optionVal v) (.option u) = true)
     (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body := by rfl)
     (hBB : Trusted.MirSemantics.getElem? body.basicBlocks b = some bb := by rfl)
     (hEnd : Trusted.MirSemantics.getElem? bb.statements j = none := by rfl)
     (hLen : Nat.beq j bb.statements.length = true := by rfl)
     (hTerm : bb.terminator = .coreCall .rangeNext [.move ⟨src, []⟩] ⟨dst, []⟩
-      (some target) uw := by rfl)
+      (some target) .continue_ := by rfl)
     (hNext : Trusted.MirSemantics.getElem? body.basicBlocks target =
       some (dispatch src dst d empty more bad) := by rfl)
     (hAdm : coreCallOperandsAdmittedV2 before .rangeNext [.move ⟨src, []⟩]
       ⟨dst, []⟩ = true := by rfl)
-    (hDst : Trusted.MirSemantics.getElem? body.locals dst = some (.option T) := by rfl)
+    (hDst : Trusted.MirSemantics.getElem? body.locals dst = some (.option u) := by rfl)
     (hArgs : evalArgOperandsV2 body.locals before m [.move ⟨src, []⟩] =
-      .ok ([(.ref .mut R, .ptr ptr)], moved, m) := by rfl)
+      .ok ([(.ref .mut ty, .ptr ptr)], moved, m) := by rfl)
     (hSlot : Trusted.MirSemantics.getElem? moved dst = some (.immediate none) := by rfl)
     (hWrite : Trusted.MirSemantics.setElem? moved dst (.immediate (some (.optionVal v))) =
       some assigned := by rfl)
@@ -201,46 +198,6 @@ theorem callAndBranchAny {p : Program} {m m' : MemoryState} {v : Option Val}
   dsimp only [tag]
   rw [branch]
   rfl
-
-/-- `callAndBranchAny` for a loop over a `Range<usize>` under
-`-Cpanic=unwind`. -/
-theorem callAndBranch {p : Program} {m m' : MemoryState} {v : Option Val}
-    (body : Body) (bb : BasicBlock) (b j target src dst d empty more bad : Nat)
-    {before moved assigned retired tagged : List LocalSlot}
-    (h : execCoreCallWithMemOutcome m .rangeNext
-        [(.ref .mut ty, .ptr ptr)] (.option u) = .ok (.optionVal v) m')
-    (hv : checkValV2 (.optionVal v) (.option u) = true)
-    (hBody : Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body := by rfl)
-    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks b = some bb := by rfl)
-    (hEnd : Trusted.MirSemantics.getElem? bb.statements j = none := by rfl)
-    (hLen : Nat.beq j bb.statements.length = true := by rfl)
-    (hTerm : bb.terminator = .coreCall .rangeNext [.move ⟨src, []⟩] ⟨dst, []⟩
-      (some target) .continue_ := by rfl)
-    (hNext : Trusted.MirSemantics.getElem? body.basicBlocks target =
-      some (dispatch src dst d empty more bad) := by rfl)
-    (hAdm : coreCallOperandsAdmittedV2 before .rangeNext [.move ⟨src, []⟩]
-      ⟨dst, []⟩ = true := by rfl)
-    (hDst : Trusted.MirSemantics.getElem? body.locals dst = some (.option u) := by rfl)
-    (hArgs : evalArgOperandsV2 body.locals before m [.move ⟨src, []⟩] =
-      .ok ([(.ref .mut ty, .ptr ptr)], moved, m) := by rfl)
-    (hSlot : Trusted.MirSemantics.getElem? moved dst = some (.immediate none) := by rfl)
-    (hWrite : Trusted.MirSemantics.setElem? moved dst (.immediate (some (.optionVal v))) =
-      some assigned := by rfl)
-    (hNonRet : Nat.beq src 0 = false := by rfl)
-    (hOld : Trusted.MirSemantics.getElem? assigned src = some (.immediate none) := by rfl)
-    (hDead : Trusted.MirSemantics.setElem? assigned src .dead = some retired := by rfl)
-    (hTy : placeStaticTyV2 body.locals ⟨d, []⟩ = some (.int .isize true) := by rfl)
-    (hRead : evalRvalueV2 body.locals retired m' (.int .isize true)
-      (.discriminant ⟨dst, []⟩) body.vtables = .ok (tag v, retired, m') := by rfl)
-    (hTag : Trusted.MirSemantics.getElem? retired d = some (.immediate none) := by rfl)
-    (hSet : Trusted.MirSemantics.setElem? retired d (.immediate (some (tag v))) =
-      some tagged := by rfl)
-    (hMove : evalPrimitiveOperandV2 body.locals tagged m' (.move ⟨d, []⟩) =
-      .ok (tag v, retired, m') := by rfl) :
-    RunsToV2 p (stateV2 (frameV2 p.entryDefId b j before) ⟨[]⟩ m)
-      (stateV2 (frameV2 p.entryDefId (if v.isSome then more else empty) 0 retired) ⟨[]⟩ m') :=
-  callAndBranchAny body bb b j target src dst d empty more bad h hv hBody hBB hEnd hLen hTerm
-    hNext hAdm hDst hArgs hSlot hWrite hNonRet hOld hDead hTy hRead hTag hSet hMove
 
 /-- Discharge the iterator protocol and its decreasing variant. `site`
 can use `callAndBranch` for the standard rustc layout. The body can compute

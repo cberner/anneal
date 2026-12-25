@@ -46,51 +46,52 @@ CI ergonomics:
        `Unsupported`, as are the `MisalignedPtrDeref` and `NullPtrDeref`
        asserts.
      - *Data*: `CallerMemory`, references, thin and wide raw pointers, `&str`,
-       arrays, structs, unions, payload enums, `Option<T>`, `Range*`, `NonZero`,
-       floats, integer vectors, function pointers, trait objects, `UnsafeCell`,
+       arrays, structs, payload enums, `Option<T>`, `Range*`, integer vectors,
        and read-only data constants. Initialized non-UTF-8 bytes behind a
        `&str` fail closed with `Unsupported`. Reading the payload of an
        inactive variant is `Undefined`.
-     - *Heap*: `Vec` and `Box`, also in recursive types. Each owns the
-       allocation of its buffer, which `Drop` frees and a return hands to the
-       caller.
      - *Places*: chained `Deref`, `Index`, `ConstantIndex`, `Subslice` and
        `Field` projections (reads, writes, `Ref`, `AddressOf`, and copy-hazard
        spans), partial moves, and allocation-checked zero-sized memory reads
-       and writes. `Downcast` projections are read and borrowed, and the only
-       field of a variant is moved out. As in Lean, these are `Unsupported`: a
-       write through a `Downcast`, a `&mut` through which a store could change
-       the variant, and a `&raw mut` into a variant of anything but an
-       `Option`.
-     - *Core calls*: every `CoreCallOp` that a capture for sequential Profile
-       v2 can have. Vector operations are computed lane by lane and never by an
-       instruction of the host.
+       and writes. `Downcast` projections are read and borrowed. As in Lean,
+       these are `Unsupported`: a write through a `Downcast`, a `&mut` through
+       which a store could change the variant, and a `&raw mut` into a variant
+       of anything but an `Option`.
+     - *Core calls*: subslicing, `first_chunk`, `last_chunk`, `as_chunks`,
+       `split_at`, `copy_from_slice`, slice iterators with `zip`, `enumerate`
+       and `chunks_exact`, `usize` ranges with `rev`, integer byte
+       conversions, `From` and `TryFrom`, `Option::unwrap` and
+       `Result::unwrap`, checked arithmetic, pointer arithmetic, casts,
+       unaligned accesses and copies.
+     - *Vectors*: integer splats, lane-wise `+`, `-`, `*`, `&`, `|` and `^`,
+       and the AVX2, AVX-512F and NEON intrinsics of the capture schema,
+       computed lane by lane and never by an instruction of the host.
        `is_x86_feature_detected!` answers from `EvalConfig` (`--x86-feature` on
        the command line). A call of a body with target features must be guarded
        by the matching detector or come from a body or a build that has them,
        or the run is `Unsupported`. So is a run that reaches the NEON detector,
        which a capture has only in dead code, a run of x86 parts in a program
-       for another architecture or of NEON parts in one whose target has no
-       NEON, and every run of a program for a target that capture does not
-       admit.
+       for aarch64 Linux or of NEON parts in one for x86-64 Linux, and every
+       run of a program for another target.
    - All constructs of the capture schema parse, so `list` works on any
-     capture. `tests/profile_v2_core_ops/schema_walk.rs` reads the lists of
-     local types and core operations from the sources of `anneal-rustc-capture`
-     and runs each entry on a target for each data layout and byte order that
-     capture admits. It fails on an entry without a run and says what to add. It
-     also lists the operations that no run can reach, with the reason.
-   - A run is `Unsupported` where Lean has no rule for sequential Profile v2:
-     `Cell` operations and conversions between references and raw pointers
-     (Profile v3); ordered atomic accesses, fences and futexes (the concurrent
-     model); float arithmetic; `next_multiple_of` and `div_ceil` with zero, and
-     an overflowing `next_power_of_two`; and code that the capture itself marks
-     as unsupported, such as a panic whose message shows anything but integers,
-     `bool`s, and `char`s.
-   - In two places the evaluator is narrower than Lean, and also answers
-     `Unsupported`. It does not access an under-aligned field of a packed
-     struct. And it recognizes slice iterators by their fields, because the
-     capture does not mark them, so it refuses a `&mut` to a struct with those
-     fields unless an iterator operation of the body uses the same struct.
+     capture. A run that needs one without an evaluation rule is `Unsupported`:
+     heap types (`Vec`, `Box`), recursive types, `NonZero`, floats, unions,
+     function pointers, trait objects, `UnsafeCell` and atomics; `Transmute`
+     casts; the terminators `Drop`, `CallNe`, `CallVia`, `CallIndirect`,
+     `VtableCall` and `OsSync`; `SetDiscriminant`; and the remaining
+     `CoreCallOp`s, among them `SliceGet`, `ArrayEq`, `MemReplace`, `PtrRead`,
+     the queries of `Option` through a reference, and vector division, shifts
+     and comparisons.
+   - In a few places the evaluator is narrower than Lean, and also answers
+     `Unsupported`: a reference to an `Option` *local*, an `Option` behind a
+     pointer whose payload is not an integer, `&mut str`, `&&mut str`, raw `str`
+     pointers, `&mut Formatter`, an under-aligned field of a packed struct, a
+     move out of the payload of an enum and a discriminant read after one,
+     `is_aligned` on a pointer to anything but a scalar, and the `get_unchecked`
+     ranges `..n` and `n..` of slices of anything but `u8`. Slice iterators are
+     recognized by their fields, because the capture does not mark them. A
+     `&mut` to a struct with those fields is refused unless an iterator
+     operation of the body uses the same struct.
    - Every `Undefined` counterexample is explicitly classified as either
      `replayable_miri_ub` (concrete Rust/Miri UB) or `model_only_unreplayed`
      (documented conservative `Trusted.MirSemantics` over-approximation or
@@ -146,11 +147,9 @@ byte-slice sampling (mostly `0..=128` bytes, with protocol-boundary weights at
 `0..72` bounds for `RangeTo`/`RangeFrom`). A function with several parameters
 takes most of its arguments from the boundary candidates, so few of its cases
 have more than 128 bytes. Raise `--cases` to run the code for long inputs more
-often. Arrays, structs, enums, vectors and heap types are sampled field by
-field. A trait object gets a vtable of the capture, and a function pointer a
-function whose address the captured program takes. A parameter with more than
-4096 values, counting every element and field at all depths, is an unsupported
-parameter shape.
+often. Array references and by-value arrays, structs and vectors are sampled
+field by field. A parameter with more than 4096 values, counting every element
+and field at all depths, is an unsupported parameter shape.
 
 `--fuel` (default 100000) limits the steps of each `probe` case with up to 128
 bytes of caller memory. A case with more bytes gets proportionally more steps,

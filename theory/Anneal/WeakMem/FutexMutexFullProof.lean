@@ -187,7 +187,7 @@ theorem osSync_wait_mismatch_at {p : Program} {tid : ThreadId}
     {th : ConcThreadState} {args : List Operand} {dst : Place} {target}
     {msgIdx} {lo} {t} {f} {inner} {expTy} {dstTy} {ptr} {expVal} {curVal}
     {x} {locals1} {mem1} {aid} {lay} {bs} {ex2} {th'} {sc'}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic inner), .ptr ptr), (expTy, expVal), x],
         locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -227,7 +227,7 @@ theorem osSync_wait_block_at {p : Program} {tid : ThreadId}
     {th : ConcThreadState} {args : List Operand} {dst : Place} {target}
     {msgIdx} {lo} {t} {f} {inner} {expTy} {dstTy} {ptr} {expVal} {curVal}
     {x} {locals1} {mem1} {aid} {lay} {bs} {ex2} {th'} {sc'}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic inner), .ptr ptr), (expTy, expVal), x],
         locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -264,7 +264,7 @@ theorem osSync_wake_at {p : Program} {tid : ThreadId} {body : Body}
     {frame : FrameState} {s : ConcurrentState} {th : ConcThreadState}
     {args : List Operand} {dst : Place} {target} {inner} {dstTy} {ptr}
     {locals1} {mem1} {aid} {lay} {r}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic inner), .ptr ptr)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
     (hty : (!MirTy.beq inner futexWordTyV2 || !MirTy.beq dstTy .bool) =
@@ -667,7 +667,7 @@ theorem osSync_wait_stepNormal_none {p : Program} {tid : ThreadId}
     {ptr : PtrVal} {expVal : Val} {x : MirTy × Val}
     {locals1 : List LocalSlot} {mem1 : MemoryState} {aid : AllocId}
     {lay : LayoutData}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic inner), .ptr ptr), (expTy, expVal), x],
         locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -692,7 +692,7 @@ theorem osSync_wake_atomicSelect_none {p : Program} {tid : ThreadId}
     {sp : Bool} {inner dstTy : MirTy} {ptr : PtrVal}
     {locals1 : List LocalSlot} {mem1 : MemoryState} {aid : AllocId}
     {lay : LayoutData}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic inner), .ptr ptr)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
     (hty : (!MirTy.beq inner futexWordTyV2 || !MirTy.beq dstTy .bool) =
@@ -820,9 +820,8 @@ theorem assign_discriminant_imm_at {p : Program} {tid : ThreadId}
                 stmtIdx := frame.stmtIdx + 1
                 locals := locals2 }] })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem = .ok [] := by
-    unfold stepAccessesV2 stepOnlySequentialV2 placeStaticTyV2
-      rvalueReadAccesses destReadAndWriteAccesses placeReadAccesses
-      resolvePlaceDestV2
+    unfold stepAccessesV2 placeStaticTyV2 rvalueReadAccesses
+      destReadAndWriteAccesses placeReadAccesses resolvePlaceDestV2
     simp only [hbb, hstmt, hdstTy, hsrcTy, hdstSl, hsrcSl,
       indexProjReadAccesses, localSlotReadAccess_imm hsrcTy hsrcSl]
     rfl
@@ -885,8 +884,8 @@ theorem assign_deref_const_at {p : Program} {tid : ThreadId}
   have hsa : stepAccessesV2 p body frame [] s.mem =
       .ok [{ kind := .write, allocId := aid,
              offset := pv.offsetBytes.toNat, size := lay.size }] := by
-    unfold stepAccessesV2 stepOnlySequentialV2 rvalueReadAccesses
-      operandReadAccesses destReadAndWriteAccesses
+    unfold stepAccessesV2 rvalueReadAccesses operandReadAccesses
+      destReadAndWriteAccesses
     simp only [hbb, hstmt, hdstTy, indexProjReadAccesses,
       localSlotReadAccess_imm hptrTy hptrSl, hdest, haid]
     rfl
@@ -932,9 +931,7 @@ theorem evalNonAtomic_switchInt_at {p : Program} {tid : ThreadId}
     (hprim : evalPrimitiveOperandV2 body.locals frame.locals s.mem discr =
       .ok (.scalar sv, locals1, mem1))
     (htgt : evalSwitchBranches sv.width sv.bits targets.otherwise
-      targets.branches = .ok nextBb)
-    (hop : operandOnlySequentialV2 body.locals frame.locals s.mem discr =
-      false) :
+      targets.branches = .ok nextBb) :
     evalNonAtomicConcStepV2 p tid s th =
       .step { s with
         mem := mem1
@@ -948,12 +945,8 @@ theorem evalNonAtomic_switchInt_at {p : Program} {tid : ThreadId}
                 locals := locals1 }] })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem =
       .ok (operandReadAccesses body.locals frame.locals s.mem discr) := by
-    have hseq : stepOnlySequentialV2 body frame s.mem = false := by
-      unfold stepOnlySequentialV2
-      simp only [hbb, hstmtNone, hterm, hop]
     unfold stepAccessesV2
-    simp only [hseq, hbb, hstmtNone]
-    rw [ite_bool_false rfl]
+    simp only [hbb, hstmtNone]
     rw [ite_bool_true hidx]
     simp only [hterm]
   unfold evalNonAtomicConcStepV2
@@ -1005,9 +998,7 @@ theorem evalNonAtomic_unsafeCellGet_at {p : Program} {tid : ThreadId}
     (href : refValidInMem mem1 .shared (.unsafeCell inner) (.ptr ptr) =
       .ok ())
     (hwp : writePlaceV2 body.locals locals1 mem1 ⟨dstId, []⟩ dstTy
-      (.ptr ptr) = .ok (locals2, mem2))
-    (hop : operandsOnlySequentialV2 body.locals frame.locals s.mem args =
-      false) :
+      (.ptr ptr) = .ok (locals2, mem2)) :
     evalNonAtomicConcStepV2 p tid s th =
       .step { s with
         mem := mem2
@@ -1021,12 +1012,8 @@ theorem evalNonAtomic_unsafeCellGet_at {p : Program} {tid : ThreadId}
                 locals := locals2 }] })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem =
       .ok (operandsReadAccesses body.locals frame.locals s.mem args) := by
-    have hseq : stepOnlySequentialV2 body frame s.mem = false := by
-      unfold stepOnlySequentialV2
-      simp only [hbb, hstmtNone, hterm, hop]
     unfold stepAccessesV2
-    simp only [hseq, hbb, hstmtNone]
-    rw [ite_bool_false rfl]
+    simp only [hbb, hstmtNone]
     rw [ite_bool_true hidx]
     have hget : nonAtomicCoreOpAccesses mem1 (.unsafeCellGet inner)
         [(.ref .shared (.unsafeCell argInner), .ptr ptr)] = .ok [] := rfl
@@ -1084,12 +1071,8 @@ theorem evalNonAtomic_return_unit_at {p : Program} {tid : ThreadId}
                 ⟨.unit, extractReturnMemoryV2 s.callerMem s.mem
                   frame.locals⟩) })) } := by
   have hsa : stepAccessesV2 p body frame [] s.mem = .ok [] := by
-    have hseq : stepOnlySequentialV2 body frame s.mem = false := by
-      unfold stepOnlySequentialV2
-      simp only [hbb, hstmtNone, hterm]
     unfold stepAccessesV2
-    simp only [hseq, hbb, hstmtNone]
-    rw [ite_bool_false rfl]
+    simp only [hbb, hstmtNone]
     rw [ite_bool_true hidx]
     simp only [hterm, localSlotReadAccess_imm hretTy hretSl, hretTy, hretSl,
       loadSlotPtrVal, refValAccesses, hdealloc]
@@ -1214,7 +1197,7 @@ theorem atomic_cas_ok_at {tid : ThreadId} {body : Body} {frame : FrameState}
     {mem1 mem2 : MemoryState} {aid : AllocId} {lay : LayoutData}
     {newBytes oldBs : List AllocByte} {ex2 : List AllocConcExtra}
     {th' : ConcThreadState} {sc' : MoView}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
             (newTy, newVal), (.enum ordTy1, succVal),
             (.enum ordTy2, failVal)], locals1, mem1))
@@ -1263,7 +1246,7 @@ theorem atomic_cas_fail_at {tid : ThreadId} {body : Body} {frame : FrameState}
     {mem1 mem2 : MemoryState} {aid : AllocId} {lay : LayoutData}
     {newBytes oldBs : List AllocByte} {ex2 : List AllocConcExtra}
     {th' : ConcThreadState} {sc' : MoView}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
             (newTy, newVal), (.enum ordTy1, succVal),
             (.enum ordTy2, failVal)], locals1, mem1))
@@ -1311,7 +1294,7 @@ theorem atomic_cas_none_at {tid : ThreadId} {body : Body} {frame : FrameState}
     {succOrd failOrd : AtomicOrdering} {locals1 : List LocalSlot}
     {mem1 : MemoryState} {aid : AllocId} {lay : LayoutData}
     {newBytes : List AllocByte}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
             (newTy, newVal), (.enum ordTy1, succVal),
             (.enum ordTy2, failVal)], locals1, mem1))
@@ -1348,7 +1331,7 @@ theorem atomic_cas_stepNormal_none {tid : ThreadId} {body : Body}
     {expVal newVal succVal failVal : Val} {succOrd failOrd : AtomicOrdering}
     {locals1 : List LocalSlot} {mem1 : MemoryState} {aid : AllocId}
     {lay : LayoutData} {newBytes : List AllocByte}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (expTy, expVal),
             (newTy, newVal), (.enum ordTy1, succVal),
             (.enum ordTy2, failVal)], locals1, mem1))
@@ -1379,7 +1362,7 @@ theorem atomic_load_at {tid : ThreadId} {body : Body} {frame : FrameState}
     {ord : AtomicOrdering} {locals1 : List LocalSlot} {mem1 : MemoryState}
     {aid : AllocId} {lay : LayoutData} {bs : List AllocByte}
     {ex2 : List AllocConcExtra} {th' : ConcThreadState} {sc' : MoView}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (.enum ordTy1, ordVal)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -1411,7 +1394,7 @@ theorem atomic_load_none_at {tid : ThreadId} {body : Body}
     {inner argInner dstTy : MirTy} {ordTy1 : EnumTy} {ptr : PtrVal}
     {ordVal : Val} {ord : AtomicOrdering} {locals1 : List LocalSlot}
     {mem1 : MemoryState} {aid : AllocId} {lay : LayoutData}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (.enum ordTy1, ordVal)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -1437,7 +1420,7 @@ theorem atomic_load_stepNormal_none {tid : ThreadId} {body : Body}
     {inner argInner dstTy : MirTy} {ordTy1 : EnumTy} {ptr : PtrVal}
     {ordVal : Val} {ord : AtomicOrdering} {locals1 : List LocalSlot}
     {mem1 : MemoryState} {aid : AllocId} {lay : LayoutData}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr),
             (.enum ordTy1, ordVal)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -1466,7 +1449,7 @@ theorem atomic_swap_at {tid : ThreadId} {body : Body} {frame : FrameState}
     {mem1 mem2 : MemoryState} {aid : AllocId} {lay : LayoutData}
     {newBytes oldBs : List AllocByte} {ex2 : List AllocConcExtra}
     {th' : ConcThreadState} {sc' : MoView}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
             (.enum ordTy1, ordVal)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -1502,7 +1485,7 @@ theorem atomic_swap_none_at {tid : ThreadId} {body : Body}
     {newVal ordVal : Val} {ord : AtomicOrdering} {locals1 : List LocalSlot}
     {mem1 : MemoryState} {aid : AllocId} {lay : LayoutData}
     {newBytes : List AllocByte}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
             (.enum ordTy1, ordVal)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -1530,7 +1513,7 @@ theorem atomic_swap_stepNormal_none {tid : ThreadId} {body : Body}
     {newVal ordVal : Val} {ord : AtomicOrdering} {locals1 : List LocalSlot}
     {mem1 : MemoryState} {aid : AllocId} {lay : LayoutData}
     {newBytes : List AllocByte}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic argInner), .ptr ptr), (valTy, newVal),
             (.enum ordTy1, ordVal)], locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)

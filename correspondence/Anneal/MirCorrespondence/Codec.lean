@@ -223,6 +223,9 @@ mutual
     | dynTrait tid => exact Nat.beq_refl tid
     | dynMetadata tid => exact Nat.beq_refl tid
     | fmtFormatter => rfl
+    | opaqueBoxedError => rfl
+    | opaquePanicLocation => rfl
+    | opaqueHandle l => exact StructLayout.beq_refl l
     | simd e n a =>
       change (SimdElemTy.beq e e && Nat.beq n n && Nat.beq a a) = true
       have he : SimdElemTy.beq e e = true := by
@@ -418,6 +421,14 @@ mutual
         rw [Nat.eq_of_beq_eq_true h]
       | _ => cases h
     | fmtFormatter => cases b <;> first | rfl | cases h
+    | opaqueBoxedError => cases b <;> first | rfl | cases h
+    | opaquePanicLocation => cases b <;> first | rfl | cases h
+    | opaqueHandle l₁ =>
+      cases b with
+      | opaqueHandle l₂ =>
+        change StructLayout.beq l₁ l₂ = true at h
+        rw [StructLayout.eq_of_beq h]
+      | _ => cases h
     | simd e₁ n₁ a₁ =>
       cases b with
       | simd e₂ n₂ a₂ =>
@@ -956,6 +967,18 @@ mutual
     | fmtFormatter =>
       dsimp only [collectTy]
       exact ⟨subTable_insertTy .fmtFormatter acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | opaqueBoxedError =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy .opaqueBoxedError acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | opaqueHandle l =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.opaqueHandle l) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | opaquePanicLocation =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy .opaquePanicLocation acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
     | simd e n a =>
       dsimp only [collectTy]
@@ -1704,6 +1727,15 @@ mutual
     | fmtFormatter =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy .fmtFormatter acc h
+    | opaqueBoxedError =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy .opaqueBoxedError acc h
+    | opaquePanicLocation =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy .opaquePanicLocation acc h
+    | opaqueHandle l =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.opaqueHandle l) acc h
     | simd e n a =>
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.simd e n a) acc h

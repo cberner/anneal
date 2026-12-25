@@ -1518,7 +1518,7 @@ private theorem appendAtomicMsg_futex {m : MemoryState} {a1 a2 : Allocation}
 
 private theorem evalArgs_cas {locs : List LocalSlot} {mem : MemoryState}
     (hL : LocalsShape locs) :
-    evalArgOperandsConcV2 futexBody.locals locs mem
+    evalArgOperandsV2 futexBody.locals locs mem
         [.copy ⟨1, []⟩, wordOp 0, wordOp 1, ordAcquire, ordRelaxed] =
       .ok ([(.ref .shared (.atomic wordTy), ptrTo 2),
             (wordTy, LockWord.unlocked.val),
@@ -1532,7 +1532,7 @@ private theorem evalArgs_cas {locs : List LocalSlot} {mem : MemoryState}
 
 private theorem evalArgs_load {locs : List LocalSlot} {mem : MemoryState}
     (hL : LocalsShape locs) :
-    evalArgOperandsConcV2 futexBody.locals locs mem
+    evalArgOperandsV2 futexBody.locals locs mem
         [.copy ⟨1, []⟩, ordRelaxed] =
       .ok ([(.ref .shared (.atomic wordTy), ptrTo 2),
             (.enum ordTy, .enumVal ordTy 0)],
@@ -1543,7 +1543,7 @@ private theorem evalArgs_load {locs : List LocalSlot} {mem : MemoryState}
 
 private theorem evalArgs_swap2 {locs : List LocalSlot} {mem : MemoryState}
     (hL : LocalsShape locs) :
-    evalArgOperandsConcV2 futexBody.locals locs mem
+    evalArgOperandsV2 futexBody.locals locs mem
         [.copy ⟨1, []⟩, wordOp 2, ordAcquire] =
       .ok ([(.ref .shared (.atomic wordTy), ptrTo 2),
             (wordTy, LockWord.contended.val),
@@ -1555,7 +1555,7 @@ private theorem evalArgs_swap2 {locs : List LocalSlot} {mem : MemoryState}
 
 private theorem evalArgs_swap0 {locs : List LocalSlot} {mem : MemoryState}
     (hL : LocalsShape locs) :
-    evalArgOperandsConcV2 futexBody.locals locs mem
+    evalArgOperandsV2 futexBody.locals locs mem
         [.copy ⟨1, []⟩, wordOp 0, ordRelease] =
       .ok ([(.ref .shared (.atomic wordTy), ptrTo 2),
             (wordTy, LockWord.unlocked.val),
@@ -1567,7 +1567,7 @@ private theorem evalArgs_swap0 {locs : List LocalSlot} {mem : MemoryState}
 
 private theorem evalArgs_wait {locs : List LocalSlot} {mem : MemoryState}
     (hL : LocalsShape locs) :
-    evalArgOperandsConcV2 futexBody.locals locs mem
+    evalArgOperandsV2 futexBody.locals locs mem
         [.copy ⟨1, []⟩, wordOp 2, .copy ⟨3, []⟩] =
       .ok ([(.ref .shared (.atomic wordTy), ptrTo 2),
             (wordTy, LockWord.contended.val),
@@ -1579,7 +1579,7 @@ private theorem evalArgs_wait {locs : List LocalSlot} {mem : MemoryState}
 
 private theorem evalArgs_wake {locs : List LocalSlot} {mem : MemoryState}
     (hL : LocalsShape locs) :
-    evalArgOperandsConcV2 futexBody.locals locs mem [.copy ⟨1, []⟩] =
+    evalArgOperandsV2 futexBody.locals locs mem [.copy ⟨1, []⟩] =
       .ok ([(.ref .shared (.atomic wordTy), ptrTo 2)], locs, mem) := by
   let ⟨o4, o5, o6, o7, o8, o9, o10, o11, heq⟩ := hL
   subst heq
@@ -3111,7 +3111,6 @@ private theorem step_switch_common {s : ConcurrentState} {a1 a2 : Allocation}
   have hna := evalNonAtomic_switchInt_at (p := futexProg) (tid := tid)
     (s := s) (th := th) (frame := f) (body := futexBody) (bb := bb)
     hfr hsys (by rw [hdef]; rfl) hbb hidx hstmtNone hterm hacc' hprim htgt
-    rfl
   rw [hna] at htry
   refine ⟨_, htry, ?_⟩
   let th0 : ConcThreadState :=
@@ -3354,7 +3353,7 @@ private theorem step_at7 {s : ConcurrentState} {a1 a2 : Allocation}
     (mem1 := s.mem) (mem2 := s.mem) (ex1 := s.concExtras)
     hfr hsys (by rw [hdef]; rfl) hbb hidx (by rw [hstmt]; rfl) rfl
     (by rw [hlocs]; rfl) rfl (by rw [hlocs]; rfl) (evalArgs_cellGet hL)
-    hacc7 (by rw [hlocs]; rfl) rfl (refValid_cell h.hMem h.hA1) hwp rfl
+    hacc7 (by rw [hlocs]; rfl) rfl (refValid_cell h.hMem h.hA1) hwp
   rw [hna] at htry
   refine ⟨_, htry, ?_⟩
   let f' : FrameState := { f with blockIdx := 8, stmtIdx := 0, locals := locs2 }
@@ -3931,7 +3930,7 @@ private theorem osSync_wait_none_at {p : Program} {tid : ThreadId}
     {msgIdx} {lo t f} {inner expTy dstTy : MirTy} {ptr : PtrVal}
     {expVal : Val} {x : MirTy × Val} {locals1 : List LocalSlot}
     {mem1 : MemoryState} {aid : AllocId} {lay : LayoutData}
-    (hargs : evalArgOperandsConcV2 body.locals frame.locals s.mem args =
+    (hargs : evalArgOperandsV2 body.locals frame.locals s.mem args =
       .ok ([(.ref .shared (.atomic inner), .ptr ptr), (expTy, expVal), x],
         locals1, mem1))
     (hdst : placeStaticTyV2 body.locals dst = some dstTy)
@@ -6070,7 +6069,6 @@ private theorem prog_switch_common {s : ConcurrentState} {a1 a2 : Allocation}
   have hna := evalNonAtomic_switchInt_at (p := futexProg) (tid := tid)
     (s := s) (th := th) (frame := f) (body := futexBody) (bb := bb)
     hfr hsys (by rw [hdef]; rfl) hbb hidx hstmtNone hterm hacc' hprim htgt
-    rfl
   rw [hna] at htry
   let th0 : ConcThreadState :=
     { th with frames := [{ f with blockIdx := nextBb, stmtIdx := 0 }] }
@@ -6363,7 +6361,7 @@ private theorem prog_at7 {s : ConcurrentState} {a1 a2 : Allocation}
     (mem1 := s.mem) (mem2 := s.mem) (ex1 := s.concExtras)
     hfr hsys (by rw [hdef]; rfl) hbb hidx (by rw [hstmt]; rfl) rfl
     (by rw [hlocs]; rfl) rfl (by rw [hlocs]; rfl) (evalArgs_cellGet hL)
-    hacc7 (by rw [hlocs]; rfl) rfl (refValid_cell h.hMem h.hA1) hwp rfl
+    hacc7 (by rw [hlocs]; rfl) rfl (refValid_cell h.hMem h.hA1) hwp
   rw [hna] at htry
   let f' : FrameState := { f with blockIdx := 8, stmtIdx := 0, locals := locs2 }
   let th0 : ConcThreadState := { th with frames := [f'] }

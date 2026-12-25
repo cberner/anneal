@@ -13,14 +13,14 @@ use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 use rustc_span::def_id::DefId;
 
 use crate::extract::Result;
-use crate::extract::types::{current_aliasing_mode, ty, ty_in, ty_nested};
+use crate::extract::types::{current_aliasing_mode, is_byte_cow_adt, ty, ty_in, ty_nested};
 use crate::ir::{self, IntTy, IntWidth};
 use crate::mir_shared::check_neon_session;
 
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
     slice_core_call_op, structural_clone_op, structural_compare_op, unsupported_callee,
-    vec_core_call_op,
+    vec_core_call_op, vec_index_range_op,
 };
 
 /// The single const argument of a stdarch intrinsic. Only values that fit in
@@ -581,10 +581,95 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
     Ok(None)
 }
 
+/// Resolve only the core implementations for a byte slice, a shared byte
+/// slice, Ordering or an array. In particular, the blanket reference impl
+/// forwards `PartialOrd::le(*self, *other)` (library/core/src/cmp.rs:2146),
+/// so accepting its path alone would also admit user-defined comparisons.
+/// The slice specialization calls `SliceOrd::compare(self, other)`
+/// (library/core/src/slice/cmp.rs:40), Ordering uses e.g.
+/// `self.as_raw() < 0` (cmp.rs:482), and arrays return `&self[..]`
+/// (array/mod.rs:209), all at rust-lang/rust
+/// f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+fn try_key_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    use ir::{BinOp, CoreCallOp};
+    let method =
+        tcx.opt_associated_item(def_id).and_then(|item| item.trait_item_def_id()).unwrap_or(def_id);
+    let Some(path) = core_def_path(tcx, method) else { return Ok(None) };
+    let op = match path.as_str() {
+        "core::cmp::Ordering::is_lt" | "core::cmp::PartialOrd::lt" => Some(BinOp::Lt),
+        "core::cmp::Ordering::is_le" | "core::cmp::PartialOrd::le" => Some(BinOp::Le),
+        "core::cmp::Ordering::is_gt" | "core::cmp::PartialOrd::gt" => Some(BinOp::Gt),
+        "core::cmp::Ordering::is_ge" | "core::cmp::PartialOrd::ge" => Some(BinOp::Ge),
+        "core::cmp::Ordering::is_eq" | "core::cmp::PartialEq::eq" => Some(BinOp::Eq),
+        "core::cmp::Ordering::is_ne" | "core::cmp::PartialEq::ne" => Some(BinOp::Ne),
+        "core::cmp::Ord::cmp" => Some(BinOp::Cmp),
+        "core::convert::AsRef::as_ref" => None,
+        _ => return Ok(None),
+    };
+    let sig = tcx
+        .try_normalize_erasing_regions(typing_env, tcx.fn_sig(def_id).instantiate(tcx, fn_args))
+        .map_err(|_| format!("{path}: failed to normalize signature"))?;
+    let sig = tcx.instantiate_bound_regions_with_erased(sig);
+    let shared = |t: ty::Ty<'tcx>| match *t.kind() {
+        ty::Ref(_, pt, rustc_ast::Mutability::Not) => Some(pt),
+        _ => None,
+    };
+    let bytes = |t: ty::Ty<'tcx>| matches!(t.kind(), ty::Slice(elem) if *elem == tcx.types.u8);
+    let ordering = |t: ty::Ty<'tcx>| {
+        matches!(t.kind(), ty::Adt(adt, _) if tcx.is_lang_item(
+            adt.did(), rustc_hir::LangItem::OrderingEnum
+        ))
+    };
+    let result = match (op, sig.inputs()) {
+        (None, [arg]) => {
+            let (Some(array), Some(slice)) = (shared(*arg), shared(sig.output())) else {
+                return Ok(None);
+            };
+            if !matches!((array.kind(), slice.kind()),
+                (ty::Array(a, _), ty::Slice(b)) if a == b)
+            {
+                return Ok(None);
+            }
+            CoreCallOp::ArrayAsSlice
+        }
+        (Some(op), [arg]) if ordering(*arg) && path.starts_with("core::cmp::Ordering::") => {
+            CoreCallOp::OrderingTest { op }
+        }
+        (Some(op), [lhs, rhs]) if lhs == rhs => {
+            let Some(t) = shared(*lhs) else { return Ok(None) };
+            if ordering(t) && matches!(op, BinOp::Eq | BinOp::Ne) {
+                CoreCallOp::OrderingEq { is_ne: op == BinOp::Ne }
+            } else if bytes(t) || shared(t).is_some_and(bytes) {
+                CoreCallOp::ByteSliceCmp { op, by_ref: !bytes(t) }
+            } else {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    };
+    let inst = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+        .map_err(|err| format!("{path}: cannot resolve method: {err:?}"))?
+        .ok_or_else(|| format!("{path}: unresolved method"))?;
+    let ty::InstanceKind::Item(did) = inst.def else {
+        return Err(format!("{path}: expected a core item"));
+    };
+    if core_def_path(tcx, did).is_none()
+        || tcx.intrinsic(did).is_some()
+        || (did != method && tcx.associated_item(did).trait_item_def_id() != Some(method))
+    {
+        return Err(format!("{path}: unexpected method implementation"));
+    }
+    crate::extract::codegen_attrs_for_def(tcx, did, false)?;
+    Ok(Some(result))
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
-/// closed [`ir::CoreCallOp`] table, refusing every other callee. Capture has
-/// replaced the calls that run the library's own body before
-/// ([`crate::extract::expand`]).
+/// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
 /// The callee is identified by [`core_or_alloc_def_path`] (pinned to the
 /// sysroot `alloc` or the authenticated sysroot `core`), after resolving a
@@ -593,8 +678,10 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 /// definition; `ir::Body::try_new` checks argument and destination types,
 /// and `Trusted.MirSemantics` states the operational semantics:
 ///
-/// - `<[T]>::{len, is_empty, split_at, split_at_mut, as_ptr, as_mut_ptr,
-///   last, copy_from_slice}`, `<[T]>::get::<usize>`,
+/// - `<[T]>::{len, is_empty, split_at, split_at_mut, as_ptr, as_mut_ptr}`,
+///   `<[T]>::{last, copy_from_slice}`, `<[T]>::get::<usize>`, and under
+///   Tree Borrows, `get` and `copy_within` on integer slices with
+///   `Range<usize>`,
 ///   `core::slice::{from_raw_parts, from_raw_parts_mut}`, and
 ///   `core::ops::index::{Index::index, IndexMut::index_mut}` on `[T]` and
 ///   `[T; N]` for `Range`, `RangeFrom`, and `RangeTo` over `usize` (mixing
@@ -628,7 +715,8 @@ fn try_verify_sysroot_concurrent_or_result_call<'tcx>(
 ///   pointee `U`);
 /// - `core::num` inherent integer methods `unchecked_sub` (`usize` only),
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
-///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_{add, sub, mul}`,
+///   / `midpoint` (unsigned), `checked_{add, mul, sub, shl}`,
+///   `saturating_{add, sub, mul}`,
 ///   `wrapping_{shl, shr}`, `rotate_{left, right}`, `leading_zeros`,
 ///   `count_ones`, `trailing_zeros`, `count_zeros`, `swap_bytes`,
 ///   `reverse_bits`, `{to, from}_{le, be}`, `overflowing_{add, sub, mul}`,
@@ -730,6 +818,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     if let Some(op) = try_verify_sysroot_slice_to_array_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
+    if let Some(op) = try_key_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
     if let Some(op) = structural_compare_op(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
@@ -798,6 +889,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             "is_multiple_of" if !ity.signed => Ok(ir::CoreCallOp::NumIsMultipleOf(ity)),
             "next_multiple_of" if !ity.signed => Ok(ir::CoreCallOp::NumNextMultipleOf(ity)),
             "div_ceil" if !ity.signed => Ok(ir::CoreCallOp::NumDivCeil(ity)),
+            // Pinned unsigned midpoint uses a wider sum, or for u128
+            // "((self ^ rhs) >> 1) + (self & rhs)". Signed midpoint rounds
+            // toward zero and requires a separate contract.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/mod.rs#L129-L240
+            "midpoint" if !ity.signed => Ok(ir::CoreCallOp::NumMidpoint(ity)),
             "checked_add" => Ok(ir::CoreCallOp::NumCheckedAdd(ity)),
             "checked_mul" => Ok(ir::CoreCallOp::NumCheckedMul(ity)),
             "checked_sub" => Ok(ir::CoreCallOp::NumCheckedSub(ity)),
@@ -879,24 +975,52 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 )),
             }
         }
-        // Only the sysroot usize index is modeled for get. Other indices
-        // may select different bounds checks and result types.
+        // Only the concrete sysroot range is modeled here. In particular,
+        // a user-defined RangeBounds impl could run arbitrary Rust code.
         // rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
         // library/core/src/slice/mod.rs:281-283,572-577,4321-4327
         // > if let [.., last] = self { Some(last) } else { None }
         // > index.get(self)
         // > unsafe { copy_from_slice_impl(self, src) }
+        // library/core/src/slice/index.rs:362-375, slice/mod.rs:4356-4371
+        // > unsafe impl<T> const SliceIndex<[T]> for ops::Range<usize> {
+        // > let count = src_end - src_start;
+        // > ptr::copy(src_ptr, dest_ptr, count);
         "core::slice::<impl [T]>::last"
         | "core::slice::<impl [T]>::get"
+        | "core::slice::<impl [T]>::copy_within"
         | "core::slice::<impl [T]>::copy_from_slice" => {
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 {
-                return Err(format!("unsupported slice call in Tree Borrows: {path}"));
-            }
             let elem_ty = fn_args
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing slice element type in {path}"))?;
             let elem = verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?;
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 {
+                if !matches!(elem, ir::Ty::Int(_)) {
+                    return Err(format!("expected an integer slice in Tree Borrows: {path}"));
+                }
+                if path.ends_with("::copy_from_slice") {
+                    return Ok(ir::CoreCallOp::SliceCopyFromSlice { elem });
+                }
+                if path.ends_with("::last") {
+                    if elem_ty == tcx.types.usize {
+                        return Ok(ir::CoreCallOp::SliceLast { elem });
+                    }
+                    return Err(format!("unsupported slice call in Tree Borrows: {path}"));
+                }
+                let index = fn_args
+                    .get(1)
+                    .and_then(|arg| arg.as_type())
+                    .ok_or_else(|| format!("missing range type in {path}"))?;
+                if !matches!(ty(tcx, index)?, ir::Ty::Range { elem: e } if *e == usize_ty) {
+                    return Err(format!("expected Range<usize> in {path}"));
+                }
+                return Ok(if path.ends_with("::get") {
+                    ir::CoreCallOp::SliceGetRange { elem }
+                } else {
+                    ir::CoreCallOp::SliceCopyWithin { elem }
+                });
+            }
             if path.ends_with("::get") {
                 if fn_args.get(1).and_then(|a| a.as_type()) != Some(tcx.types.usize) {
                     return Err(format!("unsupported {path} index type (expected usize)"));
@@ -904,8 +1028,10 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 Ok(ir::CoreCallOp::SliceGet { elem })
             } else if path.ends_with("::last") {
                 Ok(ir::CoreCallOp::SliceLast { elem })
-            } else {
+            } else if path.ends_with("::copy_from_slice") {
                 Ok(ir::CoreCallOp::SliceCopyFromSlice { elem })
+            } else {
+                Err(format!("unsupported core call `{path}`"))
             }
         }
         "core::slice::<impl [T]>::is_empty" => {
@@ -1159,6 +1285,26 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             } else {
                 Ok(ir::CoreCallOp::MemAlignOfVal { pointee: pt_ir })
             }
+        }
+        // Deref calls "self.as_str()", which returns
+        // "str::from_utf8_unchecked(self.vec.as_slice())".
+        // library/alloc/src/string.rs:1061-1065,2831-2838, rust-lang/rust
+        // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "<alloc::string::String as core::ops::deref::Deref>::deref"
+        | "alloc::string::String::as_str"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 =>
+        {
+            Ok(ir::CoreCallOp::StringAsStr)
+        }
+        // "let s: &str = self;" then "String::from(s)" for str.
+        // Do not select the generic Display formatting route.
+        // library/alloc/src/string.rs:2904-2909,3051-3085,3121-3129,
+        // rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "<T as alloc::string::ToString>::to_string"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.types().next(), Some(t) if t.is_str()) =>
+        {
+            Ok(ir::CoreCallOp::StrToString)
         }
         "core::str::<impl str>::as_bytes" => Ok(ir::CoreCallOp::StrAsBytes),
         "core::intrinsics::simd::simd_splat"
@@ -1772,6 +1918,83 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 elem: ty(tcx, elem_ty)?,
             })
         }
+        // "Included(ref x) => Included(x)," and "Excluded(ref x) =>
+        // Excluded(x)," borrow the payload in place. The third arm is
+        // "Unbounded => Unbounded,". See library/core/src/ops/range.rs:
+        // 709-715, rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "core::ops::range::Bound::<T>::as_ref"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 =>
+        {
+            let Some(inner) = fn_args.types().next() else {
+                return Err(format!("missing Bound payload in {path}"));
+            };
+            if !ty(tcx, inner)?.is_bound_input() {
+                return Err(format!("unsupported Bound::as_ref input {inner:?}"));
+            }
+            Ok(ir::CoreCallOp::BoundAsRef)
+        }
+        // Both From impls construct a variant directly: "Cow::Borrowed(s)"
+        // and "Cow::Owned(v)". Their only type parameter is T.
+        // library/alloc/src/vec/cow.rs:5-15,31-41, rust-lang/rust
+        // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+        "alloc::vec::cow::<impl core::convert::From<&'a [T]> for alloc::borrow::Cow<'a, [T]>>::from"
+        | "alloc::vec::cow::<impl core::convert::From<alloc::vec::Vec<T>> for alloc::borrow::Cow<'a, [T]>>::from"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.types().eq([tcx.types.u8]) =>
+        {
+            Ok(if path.contains("From<&") {
+                ir::CoreCallOp::CowFromSlice
+            } else {
+                ir::CoreCallOp::CowFromVec
+            })
+        }
+        // The blanket Into calls "U::from(self)" (library/core/src/convert/
+        // mod.rs:767-780, same pin). Require the sysroot Cow<[u8]> itself,
+        // never a user enum with similar fields, and the exact input of
+        // one of the above From impls. Vec lowering checks Global.
+        "<T as core::convert::Into<U>>::into"
+            if matches!(fn_args.types().nth(1).map(|t| *t.kind()),
+                Some(ty::Adt(adt, args)) if is_byte_cow_adt(tcx, adt, args)) =>
+        {
+            let src = ty(tcx, fn_args.type_at(0))?;
+            match src {
+                t if t.is_shared_bytes() => Ok(ir::CoreCallOp::CowFromSlice),
+                ir::Ty::Vec { elem } if elem.is_byte() => Ok(ir::CoreCallOp::CowFromVec),
+                _ => Err(format!("unsupported byte Cow conversion from {src:?}")),
+            }
+        }
+        // "Borrowed(borrowed) => borrowed.to_owned()," and
+        // "Owned(owned) => owned," (library/alloc/src/borrow.rs:331-336,
+        // rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1).
+        "alloc::borrow::Cow::<'_, B>::into_owned"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.types().next(), Some(b)
+                    if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8)) =>
+        {
+            Ok(ir::CoreCallOp::CowIntoOwned)
+        }
+        // The resolved impl must come from alloc and be instantiated
+        // for [u8]. The signature check also matches the concrete
+        // Borrowed(&[u8]) and Owned(Vec<u8>) variant layouts.
+        // Clone uses "Owned(b.to_owned())" only for the owned case.
+        // Deref returns the borrowed slice or "owned.borrow()", and
+        // AsRef returns "self" through that dereference.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L196-L205
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L343-L354
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/borrow.rs#L459-L466
+        "<alloc::borrow::Cow<'_, B> as core::clone::Clone>::clone"
+        | "<alloc::borrow::Cow<'_, B> as core::ops::deref::Deref>::deref"
+        | "<alloc::borrow::Cow<'_, T> as core::convert::AsRef<T>>::as_ref"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.types().next(), Some(b)
+                    if matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8)) =>
+        {
+            if path.ends_with("::clone") {
+                Ok(ir::CoreCallOp::CowClone)
+            } else {
+                Ok(ir::CoreCallOp::CowAsBytes)
+            }
+        }
         "alloc::vec::Vec::<T>::with_capacity" => {
             let elem_ty = fn_args
                 .first()
@@ -1804,20 +2027,37 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecReserve)
         }
-        "alloc::vec::Vec::<T, A>::drain"
-            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 =>
-        {
-            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
-            Ok(ir::CoreCallOp::Iterator { op: ir::IteratorOp::VecDrain })
-        }
         "<alloc::vec::Vec<T, A> as core::ops::index::Index<I>>::index"
         | "<alloc::vec::Vec<T, A> as core::ops::Index<I>>::index" => {
+            // Index<RangeFull> delegates to "Index::index(&**self, index)".
+            // RangeFull::index returns "slice". Match just the byte Vec
+            // with Global. Keep partial ranges out of the element path.
+            // library/alloc/src/vec/mod.rs:3866-3873 and
+            // library/core/src/slice/index.rs:631-658, rust-lang/rust
+            // f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.types().next() == Some(tcx.types.u8)
+                && matches!(fn_args.types().nth(1).map(|t| *t.kind()),
+                    Some(ty::Adt(adt, args))
+                        if args.is_empty()
+                            && matches!(crate::mir_shared::core_range(tcx, adt.did()),
+                                Some(crate::mir_shared::CoreRange::Full)))
+            {
+                check_alloc_global_arg(tcx, fn_args, 2, &path)?;
+                return Ok(ir::CoreCallOp::VecIndexFull);
+            }
+            if let Some(op) = vec_index_range_op(tcx, &path, fn_args, ir::Mutability::Shared)? {
+                return Ok(op);
+            }
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndex)
         }
         "<alloc::vec::Vec<T, A> as core::ops::index::IndexMut<I>>::index_mut"
         | "<alloc::vec::Vec<T, A> as core::ops::IndexMut<I>>::index_mut" => {
+            if let Some(op) = vec_index_range_op(tcx, &path, fn_args, ir::Mutability::Mut)? {
+                return Ok(op);
+            }
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndexMut)
@@ -2113,8 +2353,8 @@ pub(in crate::extract) fn core_call_op<'tcx>(
 /// `<Vec<T, A> as Index<I>>` is generic over every `I: SliceIndex<[T]>`
 /// (`impl<T, I: SliceIndex<[T]>, A: Allocator> Index<I> for Vec<T, A>`), but
 /// `CoreCallOp::VecIndex`/`VecIndexMut` model only `I = usize`, which returns
-/// a single element. Ranges and other `SliceIndex` types are refused here
-/// rather than relying on the later IR type check.
+/// a single element. The shared byte RangeFull path is separate. Keep
+/// refusing all other ranges before the IR type check.
 pub(in crate::extract) fn check_vec_index_usize_arg(fn_args: ty::GenericArgsRef<'_>, path: &str) -> Result<()> {
     match fn_args.get(1).and_then(|a| a.as_type()).map(|t| t.kind()) {
         Some(ty::Uint(ty::UintTy::Usize)) => Ok(()),

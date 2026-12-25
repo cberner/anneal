@@ -18,9 +18,8 @@ use super::{
     subslice_range, tuple_field_tys,
 };
 use crate::{
-    ir::{AggregateKind, EnumTagRepr, IntWidth, Operand, ProjectionElem, Rvalue, Ty},
+    ir::{AggregateKind, EnumTagRepr, Operand, ProjectionElem, Rvalue, Ty},
     memory::{MemPlace, MemoryState, TargetEndian, int_layout, layout_of_ty, load_indirect},
-    target::TargetLayout,
     value::{FaultDetail, UbClass, Val, enum_admitted},
 };
 
@@ -43,7 +42,6 @@ enum TupleCopyPayloadV2 {
 /// How the interpreter copies a value of type `ty`, matching
 /// `Trusted.MirSemantics.copyReprOfTyV2`.
 fn copy_repr_of_ty_v2(ty: &Ty) -> CopyReprV2 {
-    let word = TargetLayout::current().pointer_align_log2;
     if let Some(ity) = ty.as_overflow_pair() {
         let a = int_layout(ity.width).align_log2;
         return if a == 0 {
@@ -58,8 +56,8 @@ fn copy_repr_of_ty_v2(ty: &Ty) -> CopyReprV2 {
         Ty::Int(ity) | Ty::NonZero(ity) => {
             CopyReprV2::Scalar { align_log2: int_layout(ity.width).align_log2 }
         }
-        Ty::Char => CopyReprV2::Scalar { align_log2: int_layout(IntWidth::I32).align_log2 },
-        Ty::FnPtr { .. } | Ty::DynMetadata { .. } => CopyReprV2::Scalar { align_log2: word },
+        Ty::Char => CopyReprV2::Scalar { align_log2: 2 },
+        Ty::FnPtr { .. } | Ty::DynMetadata { .. } => CopyReprV2::Scalar { align_log2: 3 },
         Ty::UnsafeCell { inner } | Ty::Atomic { inner } => copy_repr_of_ty_v2(inner),
         Ty::Enum(ety) => {
             if !enum_admitted(ety) {
@@ -74,13 +72,13 @@ fn copy_repr_of_ty_v2(ty: &Ty) -> CopyReprV2 {
             }
         }
         Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize() => {
-            CopyReprV2::Scalar { align_log2: word }
+            CopyReprV2::Scalar { align_log2: 3 }
         }
         Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } | Ty::Box { pointee } => {
             if pointee.is_unsized() {
-                CopyReprV2::ScalarPair { elem_align_log2: word }
+                CopyReprV2::ScalarPair { elem_align_log2: 3 }
             } else {
-                CopyReprV2::Scalar { align_log2: word }
+                CopyReprV2::Scalar { align_log2: 3 }
             }
         }
         Ty::Array { elem, len } => match copy_repr_of_ty_v2(elem) {
@@ -155,7 +153,7 @@ fn copy_repr_of_ty_v2(ty: &Ty) -> CopyReprV2 {
                 TupleCopyPayloadV2::Memory => CopyReprV2::MemoryCopy,
             }
         }
-        Ty::Range { elem } if elem.is_usize() => CopyReprV2::ScalarPair { elem_align_log2: word },
+        Ty::Range { elem } if elem.is_usize() => CopyReprV2::ScalarPair { elem_align_log2: 3 },
         Ty::Struct(_) | Ty::Union(_) | Ty::AdtEnum(_) => match layout_of_array_elem_v2(ty) {
             Some(lay) if lay.size == 0 => CopyReprV2::Zst { align_log2: lay.align_log2 },
             _ => CopyReprV2::MemoryCopy,
@@ -216,12 +214,11 @@ enum TupleOverlapPayloadV2 {
 }
 
 fn overlap_abi_repr_v2(ty: &Ty) -> OverlapAbiReprV2 {
-    let word = TargetLayout::current().pointer_align_log2;
     match ty {
         Ty::Unit | Ty::Never => OverlapAbiReprV2::Zst { align_log2: 0 },
         Ty::Bool | Ty::Ordering => OverlapAbiReprV2::Scalar { align_log2: 0 },
         Ty::Int(ity) => OverlapAbiReprV2::Scalar { align_log2: int_layout(ity.width).align_log2 },
-        Ty::Char => OverlapAbiReprV2::Scalar { align_log2: int_layout(IntWidth::I32).align_log2 },
+        Ty::Char => OverlapAbiReprV2::Scalar { align_log2: 2 },
         Ty::Enum(ety) => {
             if !enum_admitted(ety) {
                 OverlapAbiReprV2::Unknown
@@ -235,13 +232,13 @@ fn overlap_abi_repr_v2(ty: &Ty) -> OverlapAbiReprV2 {
             }
         }
         Ty::RangeTo { elem } | Ty::RangeFrom { elem } if elem.is_usize() => {
-            OverlapAbiReprV2::Scalar { align_log2: word }
+            OverlapAbiReprV2::Scalar { align_log2: 3 }
         }
         Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => {
             if pointee.is_unsized() {
-                OverlapAbiReprV2::ScalarPair { a0: word, a1: word }
+                OverlapAbiReprV2::ScalarPair { a0: 3, a1: 3 }
             } else {
-                OverlapAbiReprV2::Scalar { align_log2: word }
+                OverlapAbiReprV2::Scalar { align_log2: 3 }
             }
         }
         Ty::OverflowPair(ity) => {
@@ -521,9 +518,7 @@ fn dest_copy_span_v2(
     match dest {
         PlaceDestV2::Local(lid) => match locals.get(*lid as usize)? {
             LocalSlot::Indirect { place } => mem_range(place.alloc_id, Some(place.offset), dst_ty),
-            LocalSlot::Immediate { .. }
-            | LocalSlot::PartialTuple { .. }
-            | LocalSlot::MovedEnum { .. } => {
+            LocalSlot::Immediate { .. } | LocalSlot::PartialTuple { .. } => {
                 Some(CopyPlaceSpanV2::ImmPath { local_id: *lid, steps: Vec::new() })
             }
             LocalSlot::Dead => None,
@@ -534,9 +529,7 @@ fn dest_copy_span_v2(
                     let (_, sub_off) = project_memory_layout_v2(base_ty, projs).ok()?;
                     mem_range(place.alloc_id, place.offset.checked_add(sub_off), dst_ty)
                 }
-                LocalSlot::Immediate { .. }
-                | LocalSlot::PartialTuple { .. }
-                | LocalSlot::MovedEnum { .. } => {
+                LocalSlot::Immediate { .. } | LocalSlot::PartialTuple { .. } => {
                     let steps = normalize_imm_proj_path_v2(base_ty, projs)?;
                     Some(CopyPlaceSpanV2::ImmPath { local_id: *local_id, steps })
                 }
@@ -645,9 +638,7 @@ impl CopyCtx<'_> {
                 LocalSlot::Indirect { place } => {
                     mem_range(place.alloc_id, Some(place.offset), base_ty)
                 }
-                LocalSlot::Immediate { .. }
-                | LocalSlot::PartialTuple { .. }
-                | LocalSlot::MovedEnum { .. } => {
+                LocalSlot::Immediate { .. } | LocalSlot::PartialTuple { .. } => {
                     Some(CopyPlaceSpanV2::ImmPath { local_id: local, steps: Vec::new() })
                 }
                 LocalSlot::Dead => None,
@@ -661,9 +652,7 @@ impl CopyCtx<'_> {
                     LocalSlot::Indirect { place } => {
                         load_indirect(self.mem, self.endian, base_ty, *place, true).ok()??
                     }
-                    LocalSlot::Dead
-                    | LocalSlot::PartialTuple { .. }
-                    | LocalSlot::MovedEnum { .. } => return None,
+                    LocalSlot::Dead | LocalSlot::PartialTuple { .. } => return None,
                 };
                 match (ptr_val, pointee.as_ref()) {
                     (Val::Ptr(pv), pointee) => {
@@ -686,9 +675,7 @@ impl CopyCtx<'_> {
                     LocalSlot::Indirect { place } => {
                         self.projected_mem_range(base_ty, *place, &projs)
                     }
-                    LocalSlot::Immediate { .. }
-                    | LocalSlot::PartialTuple { .. }
-                    | LocalSlot::MovedEnum { .. } => {
+                    LocalSlot::Immediate { .. } | LocalSlot::PartialTuple { .. } => {
                         let steps = normalize_imm_proj_path_v2(base_ty, &projs)?;
                         Some(CopyPlaceSpanV2::ImmPath { local_id: local, steps })
                     }

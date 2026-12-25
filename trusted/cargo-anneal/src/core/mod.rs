@@ -20,7 +20,6 @@ pub mod digest;
 pub mod elf;
 pub mod error;
 pub mod foreign_entry;
-pub mod generic_items;
 pub mod identifiers;
 pub mod inspect;
 pub mod sanitize;

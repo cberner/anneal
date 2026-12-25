@@ -17,8 +17,8 @@ use crate::extract::types::ty;
 use crate::ir;
 
 use super::{
-    StructuralTrait, check_structural, check_trivial_clone_arg, core_or_alloc_def_path, core_range,
-    is_global_allocator,
+    StructuralTrait, check_alloc_global_arg, check_structural, check_trivial_clone_arg,
+    core_or_alloc_def_path, core_range, is_global_allocator,
 };
 
 /// Map the resolved `core` or `alloc` callee whose path is `path` to an
@@ -110,20 +110,6 @@ pub(in crate::extract) fn vec_core_call_op<'tcx>(
             global_alloc(1)?;
             vec(ir::VecOp::SwapRemove)
         }
-        // A `usize` index is `CoreCallOp::VecIndex` or `VecIndexMut`.
-        "<alloc::vec::Vec<T, A> as core::ops::index::Index<I>>::index"
-        | "<alloc::vec::Vec<T, A> as core::ops::index::IndexMut<I>>::index_mut"
-            if types.get(1).is_some_and(|index| *index != tcx.types.usize) =>
-        {
-            global_alloc(2)?;
-            check_usize_range(tcx, type_arg(1)?, path)?;
-            let mutability = if path.ends_with("::index_mut") {
-                ir::Mutability::Mut
-            } else {
-                ir::Mutability::Shared
-            };
-            vec(ir::VecOp::IndexRange { mutability })
-        }
         "<alloc::vec::Vec<T, A> as core::iter::traits::collect::Extend<&'a T>>::extend" => {
             global_alloc(1)?;
             let (elem, source) = (type_arg(0)?, type_arg(2)?);
@@ -151,6 +137,23 @@ pub(in crate::extract) fn vec_core_call_op<'tcx>(
         }
         _ => return Ok(None),
     }))
+}
+
+/// The [`ir::VecOp::IndexRange`] for `Vec::index` or `Vec::index_mut`, or `None`
+/// if the index is a `usize`.
+pub(in crate::extract) fn vec_index_range_op<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    path: &str,
+    fn_args: ty::GenericArgsRef<'tcx>,
+    mutability: ir::Mutability,
+) -> Result<Option<ir::CoreCallOp>> {
+    let index = fn_args.types().nth(1).ok_or_else(|| format!("missing index type in `{path}`"))?;
+    if index == tcx.types.usize {
+        return Ok(None);
+    }
+    check_usize_range(tcx, index, path)?;
+    check_alloc_global_arg(tcx, fn_args, 2, path)?;
+    Ok(Some(ir::CoreCallOp::Vec { op: ir::VecOp::IndexRange { mutability } }))
 }
 
 /// Check that `index` is a `core::ops` range over `usize`, the only index

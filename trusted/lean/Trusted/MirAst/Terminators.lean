@@ -62,20 +62,18 @@ structure SwitchTargets where
 >     Cleanup(BasicBlock),
 > }"
 
-Constructor correspondence: `.continue_`, `.unreachable`, `.terminate`, and
-`.cleanup` correspond 1:1 to `Continue`, `Unreachable`, `Terminate(_)`, and
-`Cleanup(_)`. Capture drops the `UnwindTerminateReason`, which only selects the
-panic message. Under `--panic abort`, where no panic unwinds, capture maps
-`Cleanup(_)` to `.unreachable`.
-
-Profile v1 fails closed as `.fault .unsupported` on every failing `Assert`
-terminator. In Profile v2, these are panics unless the crate has its own
-`#[panic_handler]`: eligible non-optional failed `Assert`s, failed optional
+Constructor correspondence: `.continue_`, `.unreachable`, and `.terminate`
+correspond 1:1 to `Continue`, `Unreachable`, and `Terminate(_)`. Capture drops
+the `UnwindTerminateReason`, which only selects the panic message. Capture
+refuses `Cleanup(_)` on `Assert` and `Call` terminators, so `.cleanup` never
+reaches $M_{\text{anneal}}$ from capture. Neither profile ever unwinds: Profile
+v1 fails closed as `.fault .unsupported` on every failing `Assert` terminator;
+under Profile v2, eligible non-optional failed `Assert`s, failed optional
 overflow `Assert`s when `overflowChecks = true`, diverging `core::panicking::*`
 calls, and safe panics of admitted `core`/`alloc` contracts
-(`execCoreCallOpWithMemOutcome` returning `.panicked`). Under `--panic abort`,
-they step to `.done (.aborted _)`. Under `--panic unwind`, they do what this
-action says (`evalUnwindPanicV2`). Every other panic path
+(`execCoreCallOpWithMemOutcome` returning `.panicked`) step to
+`.done (.aborted _)` only under `--panic abort` without a crate-local
+`#[panic_handler]` and with a non-cleanup unwind action. Every other panic path
 (including `AssertKind.misalignedPtrDeref` and `AssertKind.nullPtrDeref`, which
 are defined nounwind panics) faults with `.unsupported` (never `.undefined`). -/
 inductive UnwindAction where
@@ -129,35 +127,10 @@ inductive AssertKind where
 
 /-! ## Families of `CoreCallOp`
 
-Lean rejects an inductive type if a constructor that has fields comes after the
-first 244 (`Lean.maxCtorTag`), and `CoreCallOp` is close to that size. New
-operations therefore go into a family, which takes one constructor of
+The number of constructors with fields is limited (see the end of `CoreCallOp`).
+New operations therefore go into a family, which takes one constructor of
 `CoreCallOp`. In this section, every `library/` citation is `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
-
-/-- Operations on the iterators whose state is private to their contracts, other
-than those that `CoreCallOp` lists (`Trusted.MirSemantics.execIteratorOp`):
-- `.sizeHint` is `Iterator::size_hint` of any of them.
-- `.sliceNextBack` and `.sliceNth` are `DoubleEndedIterator::next_back` and
-  `Iterator::nth` of `core::slice::Iter` and `IterMut`.
-- `.arrayIntoIter` is `<[T; N] as IntoIterator>::into_iter`, and `.arrayNext`
-  is `Iterator::next` of the `core::array::IntoIter` that it returns.
-- `.vecIntoIter` is `<Vec<T> as IntoIterator>::into_iter`, and `.vecNext` is
-  `Iterator::next` of the `alloc::vec::IntoIter` that it returns.
-- `.vecDrain` is `Vec::drain` with a `Range<usize>`, and `.drainNext` and
-  `.drainDrop` are `Iterator::next` and `Drop::drop` of the `alloc::vec::Drain`
-  that it returns. -/
-inductive IteratorOp where
-  | sizeHint
-  | sliceNextBack
-  | sliceNth
-  | arrayIntoIter
-  | arrayNext
-  | vecIntoIter
-  | vecNext
-  | vecDrain
-  | drainNext
-  | drainDrop
 
 /-- Trait methods whose impl for `ty` is structural: it handles a value part by
 part and calls no hand-written impl of the captured crate. Capture checks this
@@ -244,12 +217,11 @@ noncomputable def VecOp.types : VecOp → List MirTy
   | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
   | .extendVec | .indexRange _ => []
 
-/-- Closed set of modeled `core` library calls in Profile v2
-(`TerminatorKind.coreCall`). Capture (`core_call_op` for returning calls and
-`terminator` for diverging `.panicAbort` in
-`trusted/rustc-capture/src/extract.rs`) maps a direct `FnDef` call to one of
-these constructors only when the callee is the sysroot `core` function below.
-Every other external `Call` remains `.unsupported`.
+/-- Closed set of modeled sysroot calls shared by Profile v2 and Tree
+Borrows (`TerminatorKind.coreCall`). Each profile admits its own subset.
+Capture checks the direct `FnDef` against the pinned `core` or `alloc`
+definition and the supported instantiation. See `extract/calls.rs` and its
+returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
 
 - `.sliceLen` is `core::slice::<impl [T]>::len` (`execCoreCallOp`).
 - `.sliceAsPtr elem` and `.sliceAsMutPtr elem` are
@@ -489,15 +461,12 @@ Every other external `Call` remains `.unsupported`.
   `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
-- `.sliceSortByKey path` is `<[elem]>::sort_unstable_by_key` with a closure
-  that returns the integer at the field path `path` of the element, such as
-  `|x| *x` for `[]` and `|x| x.0` for `[0]`. The slice is the only argument,
-  because the closure holds no value
-  (`Trusted.MirSemantics.execSliceSortByKey`).
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
-  `.sliceLast`, `.sliceGet`, `.sliceCopyFromSlice`, `.sliceAsChunksMut`,
+  `.sliceLast`, `.sliceGet`, `.sliceGetRange`, `.sliceCopyFromSlice`,
+  `.sliceCopyWithin`, `.sliceAsChunksMut`,
   `.sliceIsEmpty`, `.sliceSplitAt`,
-  `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numCheckedAdd`,
+  `.numIsMultipleOf`, `.numNextMultipleOf`, `.numDivCeil`, `.numMidpoint`,
+  `.numCheckedAdd`,
   `.numCheckedMul`, `.numCheckedSub`, `.numCheckedShl`, `.numSaturatingAdd`,
   `.numSaturatingSub`, `.numSaturatingMul`, `.numWrappingShl`,
   `.numWrappingShr`, `.numRotateLeft`, `.numRotateRight`, `.numLeadingZeros`,
@@ -507,7 +476,9 @@ Every other external `Call` remains `.unsupported`.
   `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
   `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
   `.cmpClamp`, `.memReplace`, `.memSwap`, `.optionIsSome`, `.optionIsNone`,
-  `.optionTake`, `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`,
+  `.optionTake`, `.optionUnwrap`, `.optionFallback`, `.defaultVal`,
+  `.refIntPartialEq`,
+  `.byteSliceCmp`, `.orderingTest`, `.orderingEq`, `.arrayAsSlice`,
   `.refIntOrdCmp`, and `.unitPartialEq`
   model the corresponding `core` slice, scalar, `NonZero`, `cmp`, `default`,
   `mem`, and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
@@ -582,7 +553,7 @@ Every other external `Call` remains `.unsupported`.
 - `.panicAbort` is a diverging call (`target = none`) to
   `core::panicking::{panic, panic_nounwind}` taking its evaluated shared
   `&'static str` operand (`args = [expr]`,
-  `library/core/src/panicking.rs:138,224`, same pin; see `evalUnwindPanicV2`
+  `library/core/src/panicking.rs:138,224`, same pin; see `evalCorePanicAbort`
   and `validatePanicAbortArgs`):
 
   > "pub const fn panic(expr: &'static str) -> !"
@@ -613,18 +584,14 @@ Every other external `Call` remains `.unsupported`.
 Each semantic definition cited above quotes the corresponding `core` safety
 contract at `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
 inductive CoreCallOp where
-  | sliceLen
-  | sliceGetUncheckedRangeTo
-  | sliceGetUncheckedRangeFrom
-  | sliceGetUncheckedRange
-  | sliceGetUncheckedIndex
   | sliceIndexRange (mutability : Mutability) (elem : MirTy)
   | sliceIndexRangeFrom (mutability : Mutability) (elem : MirTy)
   | sliceIndexRangeTo (mutability : Mutability) (elem : MirTy)
   | sliceLast (elem : MirTy)
   | sliceGet (elem : MirTy)
+  | sliceGetRange (elem : MirTy)
   | sliceCopyFromSlice (elem : MirTy)
-  | sliceSortByKey (path : List Nat)
+  | sliceCopyWithin (elem : MirTy)
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
@@ -636,6 +603,7 @@ inductive CoreCallOp where
   | numIsMultipleOf (width : IntWidth) (signed : Bool)
   | numNextMultipleOf (width : IntWidth) (signed : Bool)
   | numDivCeil (width : IntWidth) (signed : Bool)
+  | numMidpoint (width : IntWidth) (signed : Bool)
   | numCheckedAdd (width : IntWidth) (signed : Bool)
   | numCheckedMul (width : IntWidth) (signed : Bool)
   | numCheckedSub (width : IntWidth) (signed : Bool)
@@ -687,16 +655,14 @@ inductive CoreCallOp where
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)
   | memAlignOfVal (pointee : MirTy)
-  | strAsBytes
-  | fmtWriteStr
   /-- The second bit is instantiated uniformly by everyX86Machine. -/
   | x86Detect (avx512f : Bool) (detected : Bool)
-  | neonDetect
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
   | optionIsNone (inner : MirTy)
   | optionTake (inner : MirTy)
   | optionUnwrap (inner : MirTy)
+  | optionFallback (useDefault : Bool)
   | tryBranchResult (ok err : MirTy)
   | tryBranchOption (inner : MirTy)
   | fromResidualResult (ok err : MirTy)
@@ -704,6 +670,9 @@ inductive CoreCallOp where
   | defaultVal (ty : MirTy)
   | refIntPartialEq (width : IntWidth) (signed : Bool) (isNe : Bool)
   | refIntOrdCmp (width : IntWidth) (signed : Bool)
+  | byteSliceCmp (op : BinOp) (byRef : Bool)
+  | orderingTest (op : BinOp)
+  | orderingEq (isNe : Bool)
   | unitPartialEq (isNe : Bool)
   | ptrAdd (mutability : Mutability) (pointee : MirTy)
   | ptrOffset (mutability : Mutability) (pointee : MirTy)
@@ -731,18 +700,6 @@ inductive CoreCallOp where
   | ptrCopyFrom (elem : MirTy)
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
-  | usizeUncheckedSub
-  | sliceIter
-  | sliceIntoIter
-  | sliceEnumerate
-  | sliceZip
-  | sliceChunksExact
-  | sliceNext
-  | iterator (op : IteratorOp)
-  | rangeInclusiveNew
-  | rangeRev
-  | rangeIntoIter
-  | rangeNext
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
   | intToBeBytes (width : IntWidth) (signed : Bool)
@@ -759,24 +716,10 @@ inductive CoreCallOp where
   | sliceAsChunks (elem : MirTy) (len : Nat)
   | arrayRefTryFromSlice (elem : MirTy) (len : Nat)
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
-  | panicAbort
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)
-  | vecLen
-  | vecPush
-  | vecResize
-  | vecExtendFromSlice
-  | vecIndex
-  | vecIndexMut
-  | vecDeref
-  | vecDerefMut
-  | vecReserve
   | vec (op : VecOp)
   | structural (op : StructuralOp)
-  | boxFromVec
-  | boxDeref
-  | boxDerefMut
-  | boxClone
   | boxNew (pointee : MirTy)
   | btreeSet (op : BTreeSetOp)
   | partialEqNe (ty : MirTy)
@@ -804,14 +747,10 @@ inductive CoreCallOp where
   | x86ShuffleEpi32 (ty : MirTy) (imm : Nat)
   | neonLd1 (ty : MirTy)
   | neonSt1 (ty : MirTy)
-  | neonReinterpretU64U8
-  | neonMovnU64
   | neonShrnU64 (imm : Nat)
   | neonExtU64 (imm : Nat)
   | neonShrU64 (imm : Nat)
   | neonShlU64 (imm : Nat)
-  | neonMullU32
-  | neonMlalU32
   | simdAdd (ty : MirTy)
   | simdSub (ty : MirTy)
   | simdMul (ty : MirTy)
@@ -844,12 +783,71 @@ inductive CoreCallOp where
   | atomicAsPtr (inner : MirTy)
   | atomicGetMut (inner : MirTy)
   | atomicIntoInner (inner : MirTy)
-  | atomicFence
-  | atomicCompilerFence
-  | spinLoop
   | resultIsOk (okTy errTy : MirTy)
   | resultIsErr (okTy errTy : MirTy)
   | resultUnwrap (okTy errTy : MirTy)
+  -- Keep constructors with fields above the trailing nullary ones.
+  -- Lean caps heap constructor tags at 243. The compiler checks
+  -- "if info.cidx > maxCtorTag && info.isRef then" (Lean/Compiler/LCNF/
+  -- Basic.lean:163 and lean.h:101, leanprover/lean4
+  -- eb6cafb7290e8bd5f2937522d8d804f58f02bafc).
+  | sliceLen
+  | sliceGetUncheckedRangeTo
+  | sliceGetUncheckedRangeFrom
+  | sliceGetUncheckedRange
+  | sliceGetUncheckedIndex
+  | strAsBytes
+  | fmtWriteStr
+  | neonDetect
+  | usizeUncheckedSub
+  | sliceIter
+  | sliceIntoIter
+  | sliceEnumerate
+  | sliceZip
+  | sliceChunksExact
+  | sliceNext
+  | rangeInclusiveNew
+  | rangeRev
+  | rangeIntoIter
+  | rangeNext
+  | cowAsBytes
+  | cowClone
+  | vecIntoIter
+  | vecIntoIterNext
+  | sliceTake
+  | sliceMap
+  | rangeLen
+  | rangeClone
+  | sliceWindows
+  | panicAbort
+  | vecLen
+  | vecPush
+  | vecResize
+  | vecExtendFromSlice
+  | vecIndex
+  | vecIndexMut
+  | vecDeref
+  | vecDerefMut
+  | vecReserve
+  | boxFromVec
+  | boxDeref
+  | boxDerefMut
+  | boxClone
+  | neonReinterpretU64U8
+  | neonMovnU64
+  | neonMullU32
+  | neonMlalU32
+  | atomicFence
+  | atomicCompilerFence
+  | spinLoop
+  | arrayAsSlice
+  | cowFromSlice
+  | cowFromVec
+  | cowIntoOwned
+  | boundAsRef
+  | vecIndexFull
+  | strToString
+  | stringAsStr
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s
@@ -875,11 +873,11 @@ structure SysrootNumOp where
   width : IntWidth
   signed : Bool
 
-/-- How a `TerminatorKind.callVia` reaches its captured callee: a sysroot
-function whose body only prepares the arguments of one call to a crate-local
-method (`callee`) and post-processes its result, executed as that call. The
-sysroot function is identified at capture time, and capture checks its
-`tcx.instance_mir` against the shape described here at `rust-lang/rust`
+/-- How a `TerminatorKind.callVia` reaches its captured callee. Capture
+identifies the sysroot method and the local method or closure it invokes.
+For the forwarding implementations below, capture checks `tcx.instance_mir`.
+For callbacks, it resolves the concrete Fn trait method, and the Tree
+Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
 
 - `.refPartialEq negate` is `<&A as PartialEq<&B>>::{eq, ne}`, `core`'s
@@ -935,8 +933,40 @@ sysroot function is identified at capture time, and capture checks its
   crate-local `A::partial_cmp`, with them unchanged. A `None` result gives
   `false` (`Option::is_some_and`, `library/core/src/option.rs:658-663`), and
   `Some(o)` gives `greater` for `Greater`, `orEqual` for `Equal`, and
-  `!greater` for `Less`. -/
+  `!greater` for `Less`.
+- `.optionMap` is the selected Tree Borrows contract for the inherent
+  `Option::map` on indices. The callback is a capture-free closure.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/option.rs:1157-1165:
+  > Some(x) => Some(f(x)),
+  > None => None,
+- `.windowsAll` calls a capture-free predicate on successive
+  `Windows<usize>` items until it returns false or the cursor is empty.
+  Both methods are the trait defaults. See `sliceNextValue` for the
+  advancement of the borrowed cursor, including on a failing predicate.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/iter/traits/iterator.rs:2486-2497,2831-2843:
+  > while let Some(x) = self.next() {
+  >     accum = f(accum, x)?;
+  > if f(x) { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+  > self.try_fold((), check(f)) == ControlFlow::Continue(())
+- `.mappedSum` applies the mapper to each element of a bounded slice
+  iterator, in order, and adds its result with the caller's overflow
+  checks. See `tbCowMapInput` for the specialized Take loop.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/iter/traits/accum.rs:51-57:
+  > iter.fold(
+  >     $zero,
+  >     #[rustc_inherit_overflow_checks]
+  >     |a, b| a + b,
+  library/core/src/iter/adapters/map.rs:84-89,124-129:
+  > move |acc, elt| g(acc, f(elt))
+  > self.iter.fold(init, map_fold(self.f, g))
+-/
 inductive CallVia where
+  | optionMap
+  | windowsAll
+  | mappedSum
   | refPartialEq (negate : Bool)
   | boxClone (pointee : MirTy)
   | partialOrd (greater : Bool) (orEqual : Bool)
@@ -1030,8 +1060,8 @@ Constructor correspondence:
   > }"
 - `.callVia via callee args dst target unwind` corresponds to a direct `FnDef`
   `TerminatorKind::Call` of the sysroot function that `via` names, executed
-  as the call of the captured body `Program.bodies[callee]` that the
-  function's body makes (`CallVia`, Profile v2).
+  with a `CallVia` contract that can invoke `Program.bodies[callee]`
+  (v2 forwarding methods or Tree Borrows callbacks).
 - `.drop place target unwind` corresponds to
   `TerminatorKind::Drop { place, target, unwind, .. }` after drop elaboration
   (Profile v2; `compiler/rustc_middle/src/mir/syntax.rs:744-746`,

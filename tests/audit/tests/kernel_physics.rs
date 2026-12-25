@@ -191,16 +191,13 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   add one to MirWp.V2Memory.RefValidCore. MirSymExec.V2.Values gains 15,
 ///   because MirWp.V2Memory.InitPlaces no longer generates the equation
 ///   lemmas of `refsValidInMem` that it uses.
-/// - `810 -> 811`: `isSupportedV2LocalTy` has one arm for shared and mutable
-///   references to the same types. This adds one splitter to its equation
-///   lemmas, which Stdlib.Slice generates.
-/// - `811 -> 813`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
+/// - `810 -> 812`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
 ///   a wildcard.
-/// - `813 -> 816`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
+/// - `812 -> 815`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
 ///   result of a comparison with wildcards.
-/// - `816 -> 820`: the wildcard case of `tableLe` in ConstTableV2 adds three
+/// - `815 -> 819`: the wildcard case of `tableLe` in ConstTableV2 adds three
 ///   splitters, and `ByteIterV2.receiver` adds one.
-const MAX_SPARSE_CASES_ON: usize = 820;
+const MAX_SPARSE_CASES_ON: usize = 819;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

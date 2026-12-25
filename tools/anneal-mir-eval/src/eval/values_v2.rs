@@ -28,18 +28,18 @@ use crate::{
     },
 };
 
-pub(super) type OpResult = Result<CoreCallValue, FaultDetail>;
+type OpResult = Result<CoreCallValue, FaultDetail>;
 
-pub(super) fn signature_mismatch() -> FaultDetail {
+fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("core call signature is outside the Profile v2 model")
 }
 
-pub(super) fn returned(val: Val) -> OpResult {
+fn returned(val: Val) -> OpResult {
     Ok(CoreCallValue::Returned(val))
 }
 
 /// The scalar behind a well-formed integer argument of type `ity`.
-pub(super) fn int_arg(arg: &(Ty, Val), ity: IntTy) -> Result<ScalarVal, FaultDetail> {
+fn int_arg(arg: &(Ty, Val), ity: IntTy) -> Result<ScalarVal, FaultDetail> {
     match arg {
         (Ty::Int(arg_ty), Val::Scalar(sv))
             if *arg_ty == ity && sv.width == ity.width && sv.signed == ity.signed && sv.wf() =>
@@ -118,7 +118,7 @@ fn byte_size(ity: IntTy) -> usize {
     int_layout(ity.width).size as usize
 }
 
-pub(super) fn scalar(ity: IntTy, bits: u128) -> Val {
+fn scalar(ity: IntTy, bits: u128) -> Val {
     Val::Scalar(ScalarVal::new(ity.width, ity.signed, bits))
 }
 

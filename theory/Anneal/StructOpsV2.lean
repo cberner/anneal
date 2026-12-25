@@ -93,14 +93,17 @@ structure StructAtV2 (m : MemoryState) (isMut : Bool) (l : StructLayout)
       .ok (some vs)
   walk : FieldsWalkV2 m isMut [aid] fs vs
 
-/-- A valid reference to a struct. -/
+/-- A valid reference to a struct, other than a `String`, whose bytes must also
+be UTF-8. -/
 theorem structAt_of_refValid {m : MemoryState} {r : Mutability}
     {l : StructLayout} {fs : List MirTy} {lay : LayoutData} {p : PtrVal}
     (h : refValidInMem m r (.struct_ l fs) (.ptr p) = .ok ())
     (hLay : layoutOfTyV2 (.struct_ l fs) = some lay)
     (hPos : Nat.blt 0 lay.size = true)
     (hNoCell : tyContainsUnsafeCellOrAtomic (.struct_ l fs) = false)
-    (hOwned : isOwnedDataTyV2 (.struct_ l fs) = true := by rfl) :
+    (hOwned : isOwnedDataTyV2 (.struct_ l fs) = true := by rfl)
+    (hNoString : ∀ vs, stringFieldsValidV2 m l fs vs = true :=
+      by exact fun _ => rfl) :
     ∃ aid a vs, StructAtV2 m (Mutability.beq r .mut) l fs lay p aid a vs := by
   have hPt : (!isSupportedV2PointeeTy (.struct_ l fs) &&
       !(isIteratorReceiverV2 (.struct_ l fs) ||
@@ -109,7 +112,8 @@ theorem structAt_of_refValid {m : MemoryState} {r : Mutability}
     exact Bool.and_false _
   rw [refValidInMem_ptr_eq m r _ p rfl rfl] at h
   unfold refPtrBody at h
-  rw [iteF _ hPt] at h
+  rw [iteF _ (show isKeyEnumReceiverV2 (.struct_ l fs) = false from rfl),
+    iteF _ hPt] at h
   rw [hLay] at h
   dsimp only at h
   cases hP : p.allocId with
@@ -155,11 +159,14 @@ theorem structAt_of_refValid {m : MemoryState} {r : Mutability}
           dsimp only at h
           refine ⟨aid, a, vs, hP, hAcc, hD, ?_⟩
           unfold FieldsWalkV2
-          change (match recOwnedWalkListV2 m (Mutability.beq r .mut)
-              (recOwnedValidAtV2 m (Mutability.beq r .mut)
-                (m.allocations.length + 1)) none [aid] fs vs with
+          change (match (if !stringFieldsValidV2 m l fs vs then
+                Except.error FaultKind.undefined
+              else recOwnedWalkListV2 m (Mutability.beq r .mut)
+                (recOwnedValidAtV2 m (Mutability.beq r .mut)
+                  (m.allocations.length + 1)) none [aid] fs vs) with
             | .ok _ => (Except.ok () : Except FaultKind Unit)
             | .error k => Except.error k) = _ at h
+          rw [hNoString vs, iteF (!true) rfl] at h
           cases hW : recOwnedWalkListV2 m (Mutability.beq r .mut)
               (recOwnedValidAtV2 m (Mutability.beq r .mut)
                 (m.allocations.length + 1)) none [aid] fs vs with
@@ -620,8 +627,8 @@ theorem vecLike_field {m : MemoryState} {l : StructLayout} {fs : List MirTy}
     dsimp only
     rw [hAcc.find]
     dsimp only
-    refine stepF (by cases hT <;> rfl) (stepF ?_ (stepF rfl
-      (stepF (by cases hT <;> rfl) ?_)))
+    refine stepF (by cases hT <;> rfl) (stepF (by cases hT <;> rfl)
+      (stepF ?_ (stepF rfl (stepF (by cases hT <;> rfl) ?_))))
     · rw [hAcc.live, hAcc.aligned]
       unfold isInBounds
       rw [ble_of_le hAcc.bounds]
@@ -931,6 +938,7 @@ theorem twoFields_of_refValid {m : MemoryState} {w : IntWidth} {s : Bool}
     ∃ aid a v x ids, TwoFieldsV2 m w s l t u fl p aid a v x ids := by
   let ⟨aid, a, vs, hAt⟩ := structAt_of_refValid h hLay rfl
     (by cases hT <;> cases hU <;> rfl) (by cases hT <;> cases hU <;> rfl)
+    (fun _ => by cases hT <;> first | rfl | (cases w <;> cases s <;> rfl))
   have hF := hAt.fields
   rw [hOffs] at hF
   let ⟨fl1, v, vs1, hVs, hL1, hD1, hF1⟩ := fields_cons hF
@@ -1039,8 +1047,8 @@ theorem TwoFieldsV2.second_ok {m : MemoryState} {w : IntWidth} {s : Bool}
   dsimp only
   rw [hAcc.find]
   dsimp only
-  refine stepF (by cases hP <;> rfl) (stepF ?_ (stepF rfl
-    (stepF (by cases hP <;> rfl) ?_)))
+  refine stepF (by cases hP <;> rfl) (stepF (by cases hP <;> rfl)
+    (stepF ?_ (stepF rfl (stepF (by cases hP <;> rfl) ?_))))
   · rw [hAcc.live, hAcc.aligned]
     unfold isInBounds
     rw [ble_of_le hAcc.bounds]
@@ -1486,7 +1494,7 @@ theorem OneIntV2.field_ok {m : MemoryState} {w : IntWidth} {s : Bool}
   dsimp only
   rw [hAcc.find]
   dsimp only
-  refine stepF rfl (stepF ?_ (stepF rfl (stepF rfl ?_)))
+  refine stepF rfl (stepF rfl (stepF ?_ (stepF rfl (stepF rfl ?_))))
   · rw [hAcc.live, hAcc.aligned]
     unfold isInBounds
     rw [ble_of_le hAcc.bounds]

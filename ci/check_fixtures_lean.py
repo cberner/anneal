@@ -175,6 +175,7 @@ class FixtureSpec:
     env: tuple[tuple[str, str], ...] = ()
     source_kind: str = "local"  # "local" | "zerocopy" | "starnix"
     spec_modules: tuple[str, ...] = ()
+    assumed_stubs: tuple[str, ...] = ()
 
 
 # Explicit compilation metadata overrides for fixtures that differ from
@@ -198,6 +199,37 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
     },
     "profile_v2_box_clone": {"crate_name": "box_clone_demo"},
+    "profile_v2_branch_layout": {
+        "helper_names": (
+            "Tree.lean",
+            "Occupancy.lean",
+            "Decode.lean",
+            "PageCodec.lean",
+            "Lex.lean",
+            "Map.lean",
+            "WordOrder.lean",
+            "WordDecode.lean",
+            "WordCompare.lean",
+            "Fixed.lean",
+        ),
+        "crate_name": "branch_layout",
+        "scope_kind": "selected_unit",
+        "roots": (
+            "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
+            "tree_store::btree_cursor::Position::<'a>::from_lower_bound",
+            "tree_store::btree_cursor::Position::<'a>::from_upper_bound",
+            "tree_store::page_store::base::PageNumber::serialized_size",
+            "tree_store::page_store::base::PageNumber::to_le_bytes",
+            "tree_store::page_store::base::PageNumber::from_le_bytes",
+            "<u64 as types::Key>::compare",
+        ),
+        "instantiations": (
+            {"path": "tree_store::btree_base::branch_separator", "args": ["u64"]},
+        ),
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+    },
     "profile_v2_callne_shard": {"crate_name": "profile_v2_callne_shard"},
     "profile_v2_core_contracts": {
         "crate_name": "profile_v2_core_contracts",
@@ -229,6 +261,12 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "crate_name": "moved_enum_discr_demo",
         "panic": "abort",
     },
+    "profile_v2_occupancy": {
+        "crate_name": "occupancy",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+    },
     "profile_v2_overflow/GuardedProof": {
         "spec_name": "GuardedSpec.lean",
         "helper_names": ("StepLemmas.lean",),
@@ -246,6 +284,13 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "overflow_checks": False,
         "scope_kind": "selected_unit",
         "roots": ("buggy_add_u8", "zero_pair"),
+    },
+    "profile_v2_page_stub": {
+        "crate_name": "demo",
+        "edition": "2024",
+        "scope_kind": "selected_unit",
+        "roots": ("is_leaf",),
+        "assumed_stubs": ("Store::page_byte",),
     },
     "profile_v2_panic_abort": {
         "crate_name": "panic_abort_demo",
@@ -463,6 +508,7 @@ def discover_fixtures(
                 overflow_checks=bool(ov.get("overflow_checks", False)),
                 scope_kind=str(ov.get("scope_kind") or "crate"),
                 roots=tuple(ov.get("roots") or ()),
+                assumed_stubs=tuple(ov.get("assumed_stubs") or ()),
                 instantiations=tuple(ov.get("instantiations") or ()),
                 cfg=tuple(ov.get("cfg") or ()),
                 env=tuple(ov.get("env") or ()),
@@ -556,9 +602,20 @@ def render_expected_lean(
     spec_decl: str,
     captured_bytes: bytes,
     spec_bytes: bytes,
+    envelope: bool = False,
 ) -> str:
     """Render `Expected.lean` matching `cargo-anneal::verify`."""
-    if profile_version == 2:
+    namespace = "Trusted.MirSemantics"
+    imports = [namespace]
+    if envelope:
+        namespace = "Trusted.Framework"
+        imports.append("Trusted.Framework.Bridge")
+        root_name = (
+            "CrateMirEnvelopeTheorem" if scope_kind == "crate"
+            else "UnitMirEnvelopeTheorem"
+        )
+        crate_ctor_ty = "MirEnvelope"
+    elif profile_version == 2:
         root_name = "CrateTheoremV2" if scope_kind == "crate" else "UnitTheoremV2"
         crate_ctor_ty = "CrateV2"
     else:
@@ -569,18 +626,19 @@ def render_expected_lean(
         source_starts_with_module_keyword(captured_bytes)
         and source_starts_with_module_keyword(spec_bytes)
     )
+    imports.extend(["Captured", spec_module])
+    prefix = "public import" if expected_is_module else "import"
+    header_imports = "".join(f"{prefix} {name}\n" for name in imports)
     claim = (
-        f"_root_.Trusted.MirSemantics.{root_name} "
-        f"(_root_.Trusted.MirSemantics.{crate_ctor_ty}.mk "
+        f"_root_.{namespace}.{root_name} "
+        f"(_root_.{namespace}.{crate_ctor_ty}.mk "
         f"_root_.Captured.program _root_.{spec_decl})"
     )
     if expected_is_module:
         return (
             f"{EXPECTED_LICENSE_HEADER}"
             "module\nprelude\n"
-            "public import Trusted.MirSemantics\n"
-            "public import Captured\n"
-            f"public import {spec_module}\n\n"
+            f"{header_imports}\n"
             "@[expose] public section\n\n"
             "namespace Expected\n"
             f"def claim : Prop := {claim}\n"
@@ -589,9 +647,7 @@ def render_expected_lean(
     return (
         f"{EXPECTED_LICENSE_HEADER}"
         "prelude\n"
-        "import Trusted.MirSemantics\n"
-        "import Captured\n"
-        f"import {spec_module}\n\n"
+        f"{header_imports}\n"
         "namespace Expected\n"
         f"def claim : Prop := {claim}\n"
         "end Expected\n"
@@ -1147,6 +1203,7 @@ def _stage_and_capture(
             "scope_kind": spec.scope_kind,
             "roots": spec.roots,
             "instantiations": spec.instantiations,
+            "assumed_stubs": spec.assumed_stubs,
             "cfg": spec.cfg,
             "env": spec.env,
             "files": file_hashes,
@@ -1229,6 +1286,8 @@ def _stage_and_capture(
             cmd.extend(["--select", r])
         for inst in spec.instantiations:
             cmd.extend(["--instantiate", json.dumps(inst, sort_keys=True)])
+    for stub in spec.assumed_stubs:
+        cmd.extend(["--assume-stub", stub])
     for c in spec.cfg:
         cmd.append(f"--cfg={c}")
     for k, v in spec.env:
@@ -1547,6 +1606,8 @@ def run_single_fixture(
             expected_text = render_expected_lean(
                 profile_version=profile_ver,
                 scope_kind=spec.scope_kind,
+                # Stub contracts are part of the structured envelope.
+                envelope=bool(spec.assumed_stubs),
                 spec_module=spec.spec_module,
                 spec_decl=spec.spec_decl,
                 captured_bytes=captured_bytes,

@@ -749,10 +749,9 @@ fn local_enum_lifetime_only_ok(
 /// Mirror `trusted/rustc-capture/src/extract/types.rs` (`ty_in` +
 /// `local_instance_key`) for crate-local struct and enum generic arguments:
 /// admits non-generic enums, lifetime-only enums (with at most
-/// region-outlives predicates), lifetime-only structs (with at most outlives
-/// predicates, such as those `rustc` infers for a `&'a &'a T` field), and
-/// concrete type and/or scalar-const generic instantiations (excluding lang
-/// items and non-scalar const values).
+/// region-outlives predicates), lifetime-only structs (with empty
+/// predicates), and concrete type and/or scalar-const generic instantiations
+/// (excluding lang items and non-scalar const values).
 pub(super) fn local_adt_generics_ok<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -769,12 +768,7 @@ pub(super) fn local_adt_generics_ok<'tcx>(
                 .own_params
                 .iter()
                 .all(|p| matches!(p.kind, ty::GenericParamDefKind::Lifetime))
-            && tcx.predicates_of(adt.did()).predicates.iter().all(|(clause, _)| {
-                matches!(
-                    clause.kind().skip_binder(),
-                    ty::ClauseKind::RegionOutlives(..) | ty::ClauseKind::TypeOutlives(..)
-                )
-            });
+            && tcx.predicates_of(adt.did()).predicates.is_empty();
     }
     if tcx.as_lang_item(adt.did()).is_some()
         || (args.types().next().is_none() && args.consts().next().is_none())
@@ -1013,59 +1007,6 @@ fn is_supported_tb_struct_ty<'tcx>(
     })
 }
 
-/// Whether every component of `t` is a reference, an `Option` of one, or owned
-/// data that owns no heap buffer (`is_ref_data_v2` in `trusted/rustc-capture`).
-fn is_ref_data<'tcx>(
-    tcx: TyCtxt<'tcx>,
-    t: Ty<'tcx>,
-    visiting: &mut Vec<DefId>,
-    depth: u32,
-) -> bool {
-    if depth > 256 {
-        return false;
-    }
-    let next = depth + 1;
-    let mono = TypingEnv::fully_monomorphized();
-    let owned = |t| super::walker::owned_data_info(tcx, mono, t, &mut Vec::new(), 0).0;
-    let flat = |t| crate::calls::is_sized_no_ref(tcx, t, 0) || owned(t);
-    match *t.kind() {
-        ty::Ref(_, pt, _) => match *pt.kind() {
-            ty::Str => true,
-            ty::Slice(e) => flat(e),
-            ty::RawPtr(..) | ty::Dynamic(..) => false,
-            _ => {
-                !is_core_fmt_formatter_ty(tcx, pt)
-                    && (flat(pt) || is_ref_data(tcx, pt, visiting, next))
-            }
-        },
-        ty::Adt(adt, args) if is_core_opt(tcx, adt.did()) && args.type_at(0).is_ref() => {
-            !args.type_at(0).builtin_deref(true).is_some_and(|pt| pt.is_ref())
-                && is_ref_data(tcx, args.type_at(0), visiting, next)
-        }
-        ty::Adt(adt, args)
-            if adt.is_struct() && adt.did().is_local() && !visiting.contains(&adt.did()) =>
-        {
-            visiting.push(adt.did());
-            let ok = adt.all_fields().all(|f| {
-                let raw = f.ty(tcx, args);
-                let fty = tcx
-                    .try_normalize_erasing_regions(mono, raw)
-                    .unwrap_or_else(|_| raw.skip_norm_wip());
-                is_ref_data(tcx, fty, visiting, next)
-            });
-            visiting.pop();
-            ok
-        }
-        _ => owned(t) && !crate::calls::has_heap_handle(tcx, t, &mut Vec::new()),
-    }
-}
-
-/// Whether the model follows the references in a place of type `t` that is
-/// itself behind a reference (`is_ref_holder_v2` in `trusted/rustc-capture`).
-fn is_ref_holder<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    ty_ptr_ref_leaves(tcx, t, &mut Vec::new(), 0).0 && is_ref_data(tcx, t, &mut Vec::new(), 0)
-}
-
 const B_TB_MIXED_HEAP_RAW: &str = "tb_mixed_heap_handle_raw_ptr";
 const B_REF_RAW_PTR_STRUCT: &str = "ty_ref_to_raw_ptr_struct";
 const B_NESTED_REF: &str = "ty_nested_ref_or_ref_in_pointee";
@@ -1086,7 +1027,6 @@ struct TyClassifier<'a, 'tcx> {
     has_heap_handle: bool,
     has_raw_ptr: bool,
     is_sig: bool,
-    is_ret: bool,
 }
 
 impl<'tcx> TyClassifier<'_, 'tcx> {
@@ -1194,17 +1134,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                         self.check(e, ctx, false, next);
                     }
                 }
-            }
-            ty::Ref(_, pt, _)
-                if matches!(ctx, TyCtx::Local | TyCtx::PtrOrRefStructField)
-                    && is_ref_holder(self.tcx, pt) =>
-            {
-                // A return type may hold no reference to such a place
-                // (`has_ref_to_holder_v2`).
-                if self.is_ret {
-                    blk(self.rec, B_NESTED_REF);
-                }
-                self.check(pt, TyCtx::PtrOrRefStructField, false, next);
             }
             ty::Ref(_, pt, m) => {
                 if ctx == TyCtx::PtrOrRefStructField {
@@ -1623,9 +1552,6 @@ impl<'tcx> TyClassifier<'_, 'tcx> {
                                 self.check(inner, ctx, false, next);
                             }
                         }
-                    }
-                    TyCtx::PtrOrRefStructField if is_ref_data(self.tcx, t, &mut Vec::new(), 0) => {
-                        self.check(inner, ctx, false, next);
                     }
                     TyCtx::Owned | TyCtx::Data | TyCtx::PtrOrRefStructField => {
                         blk(self.rec, B_ENUM);
@@ -2150,7 +2076,6 @@ pub(super) fn has_ty_blockers<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         has_heap_handle: false,
         has_raw_ptr: false,
         is_sig: true,
-        is_ret: true,
     };
     cls.check(t, TyCtx::Local, false, 0);
     !rec.direct_blockers.is_empty()
@@ -2171,12 +2096,10 @@ pub(super) fn classify_body<'tcx>(
         has_heap_handle: false,
         has_raw_ptr: false,
         is_sig: false,
-        is_ret: false,
     };
     for (lid, decl) in body.local_decls.iter_enumerated() {
         cls.visiting.clear();
         cls.is_sig = lid.as_usize() <= body.arg_count;
-        cls.is_ret = lid == mir::RETURN_PLACE;
         if mentions_closure(decl.ty) {
             let idx = lid.as_usize();
             let plain_ok = match plain_closure_def(decl.ty) {

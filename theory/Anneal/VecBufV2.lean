@@ -426,6 +426,7 @@ theorem vecAt_of_refValid {m : MemoryState} {r : Mutability} {w : IntWidth}
     ∃ vm aid a, VecAtV2 m (Mutability.beq r .mut) w s p vm aid a := by
   rw [refValidInMem_ptr_eq m r _ p rfl rfl] at h
   unfold refPtrBody at h
+  rw [iteF _ (show isKeyEnumReceiverV2 (.vec (.int w s)) = false from rfl)] at h
   let ⟨_, h⟩ := of_err_ite h
   rw [layout_vec] at h
   dsimp only at h
@@ -650,7 +651,7 @@ theorem VecAtV2.refValid {m : MemoryState} {r : Mutability} {w : IntWidth}
   dsimp only
   rw [h.acc.find]
   dsimp only
-  refine stepF rfl (stepF ?_ (stepF ?_ (stepF rfl ?_)))
+  refine stepF rfl (stepF rfl (stepF ?_ (stepF ?_ (stepF rfl ?_))))
   · rw [h.acc.live, h.acc.aligned]
     unfold isInBounds
     rw [ble_of_le h.acc.bounds]

@@ -345,7 +345,7 @@ upstream is configured) or open, update, merge, or close pull requests (`gh pr`
 or `gh stack`; see `gh pr --help` and `gh stack --help`) **only when
 authorized**. A task that asks for a change authorizes its author or
 coordinator to push the task's branch, open and update its draft pull request,
-mark that pull request ready once the readiness conditions below hold, and
+move it between draft and ready as described below, and
 rewrite the task's own unmerged commits on that branch with
 `--force-with-lease`. A delegated worker pushes only the branch its assignment
 names, and its commits enter the coordinator's branch only through
@@ -409,12 +409,21 @@ rewriting any other published history each need their own authorization.
   deterministic preflight before any push—and satisfy the cumulative
   `main..<head>` CI-executed-surface gate in
   [`change-review`](../change-review/SKILL.md#schedule-by-data-dependency)
-  before pushing any branch. When authorized to push early for parallel CI and
-  Gate 2 review, push the frozen candidate to a **draft** PR, verify the remote
-  head matches it, and mark the PR ready for human review (`gh pr ready`) only
-  after Gate 1 (local review) converges and the Review Receipt PR comment
-  (including its complete `Human review surface` block) is posted (unless the
-  user explicitly requests a visibly incomplete handoff).
+  before pushing any branch.
+  Open the PR as a **draft** and keep it in draft while you work. This
+  fork requires no human review or approval to leave draft. Mark the PR
+  ready for review (`gh pr ready`) only when all of the following hold:
+  - You have finished the work and addressed all known issues and actionable
+    review comments on the change.
+  - The remote head matches the frozen commit and Gate 1 (local review) has
+    converged on it.
+  - You have posted the current Review Receipt PR comment with its complete
+    `Human review surface` block.
+
+  If review comments or an issue you find require changes, return the PR to
+  draft (`gh pr ready --undo`) before making edits. Keep it in draft through
+  verification and mark it ready again once the revised head meets the same
+  conditions. An incomplete handoff stays in draft. All merge gates still apply.
 - **Stack merge guard:** Land stacked PRs bottom-up and never run
   `gh stack merge` unless every PR it would merge satisfies the merge gates in
   [`docs/codex-review.md`](../../docs/codex-review.md#merge-gates).

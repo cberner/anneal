@@ -27,7 +27,7 @@ use serde_json::json;
 use crate::{
     ModuleArtifacts,
     core::inspect::schema::{
-        SpecEnvelopeSummary, SpecUserDecl, canonical_root_is_envelope,
+        SpecEnvelopeSummary, SpecStubContract, SpecUserDecl, canonical_root_is_envelope,
         validate_spec_envelope_metadata,
     },
     ndjson_comparator::{
@@ -663,6 +663,8 @@ struct TargetAuditReport {
     specification_user_decls: Option<Vec<SpecUserDecl>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     specification_envelope: Option<SpecEnvelopeSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    specification_stub_contracts: Vec<SpecStubContract>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_consts: Option<Vec<Json>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -898,6 +900,7 @@ fn validate_target_audit_report(
     } else if report.mir_profile_version.is_some()
         || report.specification_user_decls.is_some()
         || report.specification_envelope.is_some()
+        || !report.specification_stub_contracts.is_empty()
     {
         return Err(Failure::operational(
             "target-audit",
@@ -908,6 +911,7 @@ fn validate_target_audit_report(
         && let Some(env_sum) = &report.specification_envelope
     {
         validate_spec_envelope_metadata(decls, env_sum)
+            .and_then(|()| env_sum.check_stub_contracts(&report.specification_stub_contracts))
             .map_err(|msg| Failure::operational("target-audit", format!("target-audit {msg}")))?;
     }
     Ok(())
@@ -1190,6 +1194,9 @@ fn merge_pinned_replay_and_ndjson_report(
         report_obj.insert(key.to_owned(), value.clone());
     }
     if is_envelope {
+        if let Some(contracts) = replay_obj.get("specificationStubContracts") {
+            report_obj.insert("specificationStubContracts".into(), contracts.clone());
+        }
         for key in ["mirProfileVersion", "specificationUserDecls", "specificationEnvelope"] {
             let value = replay_obj.get(key).ok_or_else(|| {
                 Failure::operational("target-audit", format!("envelope replay result lacks {key}"))
@@ -8478,7 +8485,6 @@ mod tests {
                 "Anneal.MirWp.V2Memory",
                 "Anneal.MirWp.V2Memory.Core",
                 "Anneal.MirWp.V2Memory.InitPlaces",
-                "Anneal.MirWp.V2Memory.RefHolder",
                 "Anneal.MirWp.V2Memory.RefValidCore",
                 "Anneal.MirWp.V2Memory.RefValidVec",
                 "Anneal.MirWp.V2Memory.Refs",

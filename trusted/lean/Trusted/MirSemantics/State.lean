@@ -777,7 +777,7 @@ mutual
     | .recSelf _
     | .dynTrait _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _
     | .unsupported => false
@@ -853,162 +853,119 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
       placeMentionsLocalV2 lid dst
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
-mutual
-  /-- Return `true` when `p` holds for a struct type in `ty`, or in the type
-  that a pointer in it leads to. -/
-  noncomputable def tyHasStructV2 (p : MirTy → Bool) : MirTy → Bool
-    | .struct_ l fs => p (.struct_ l fs) || tyListHasStructV2 p fs
-    | .tuple fs | .union_ _ fs | .adtEnum _ fs => tyListHasStructV2 p fs
-    | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
-    | .rangeTo t | .rangeFrom t | .range t | .option t | .recAdt _ t
-    | .unsafeCell t | .atomic t => tyHasStructV2 p t
-    | _ => false
+/-- A pair of shared byte slices carries two independent borrow tags.
+Only private cursor structs have ids above the 32-bit type namespace. -/
+noncomputable def isBytePairTb : MirTy → Bool
+  | .struct_ l [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] => Nat.ble l.id 4294967295
+  | _ => false
 
-  noncomputable def tyListHasStructV2 (p : MirTy → Bool) : List MirTy → Bool
-    | [] => false
-    | t :: ts => tyHasStructV2 p t || tyListHasStructV2 p ts
-end
+/-- IntoIter owns the original vector. Its private position counts
+consumed pairs. Only the whole cursor can be moved or dropped. -/
+noncomputable def isPairCursorTb : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec elem, .int .isize false] =>
+    Nat.blt 4294967295 id && isBytePairTb elem
+  | _ => false
 
-/-- Return `true` when a value of type `ty` holds the private state of an
-iterator, or a pointer in it leads to one. -/
-noncomputable def containsIteratorV2 : MirTy → Bool :=
-  tyHasStructV2 isIteratorStateV2
+/-- The shared input of Iter, its Take bound, and the zero-sized
+callback of Map. The callback executes at its captured local call. -/
+noncomputable def isCowCursorTb : MirTy → Bool
+  | .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice e)]
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.ref .shared (.slice e), .int .isize false]
+  | .struct_ ⟨id, 24, 3, [0, 16, 24]⟩ [.ref .shared (.slice e), .int .isize false,
+      .struct_ ⟨_, 0, 0, []⟩ []] =>
+    Nat.blt 4294967295 id && isByteCow e
+  | _ => false
 
-/-- The type of the place that `ps` projects out of a place of type `ty`, or
-`none` when it is a part of the private state of an iterator. A `.field`
-projection with another type than the field's faults on execution
-(`projectOneElemV2`, `projectMemoryLayoutV2`, `stepProjectedTyV2`), so its own
-type is taken here. -/
-noncomputable def projectOpaqueTyV2 : MirTy → List ProjectionElem → Option MirTy
-  | ty, [] => some ty
-  | ty, p :: ps =>
-    if isIteratorStateV2 ty then none
-    else
-      match p, ty with
-      | .deref, .ref _ t | .deref, .rawPtr _ t | .deref, .box t
-      | .index _, .array t _ | .index _, .slice t
-      | .constantIndex _ _ _, .array t _ | .constantIndex _ _ _, .slice t
-      | .field _ t, _ => projectOpaqueTyV2 t ps
-      | .subslice _ _ _, .array t _ | .subslice _ _ _, .slice t =>
-        projectOpaqueTyV2 (.slice t) ps
-      | .downcast _, _ => projectOpaqueTyV2 ty ps
-      | _, _ => none
+noncomputable def isPrivateIteratorTy (ty : MirTy) : Bool :=
+  isSliceIteratorState ty || isPairCursorTb ty || isCowCursorTb ty
 
-/-- The type of `p`, unless it is a part of the state of an iterator. -/
-noncomputable def opaquePlaceTyV2 (locals : List MirTy) (p : Place) :
-    Option MirTy :=
-  match getElem? locals p.localId with
-  | some ty => projectOpaqueTyV2 ty p.projection
-  | none => none
+/-- Mirror capture's closed use list for a local cursor or its mutable
+borrow. Only whole moves and reborrows can propagate the private state.
+The generic mention checks include index locals and projected destinations. -/
+noncomputable def iteratorLocalV2 : MirTy → Bool
+  | .ref .mut t => isPrivateIteratorTy t
+  | t => isPrivateIteratorTy t
 
-/-- The type of `op`, unless it is a part of the state of an iterator or a
-constant that holds one. -/
-noncomputable def opaqueOperandTyV2 (locals : List MirTy) :
-    Operand → Option MirTy
-  | .copy p | .move p => opaquePlaceTyV2 locals p
-  | .constant c => if containsIteratorV2 c.ty then none else some c.ty
-
-/-- Return `true` when `ty` is known and holds no private iterator state. -/
-noncomputable def isIteratorFreeV2 : Option MirTy → Bool
-  | some ty => !containsIteratorV2 ty
-  | none => false
-
-/-- Return `true` when `rv` neither reads nor builds the private state of an
-iterator: it projects no field of one, builds none from its fields, and takes
-no raw pointer, cast, or union of a type that holds one. Moves, copies,
-borrows, and aggregates that hold a whole iterator keep it opaque. -/
-noncomputable def rvalueIteratorUsesValidV2 (locals : List MirTy) :
-    Rvalue → Bool
-  | .use op | .useRetag op | .unaryOp _ op | .repeat_ op _ _
-  | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
-  | .aggregateOption _ _ (some op) =>
-    (opaqueOperandTyV2 locals op).isSome
-  | .binaryOp _ a b | .aggregateRange _ a b =>
-    (opaqueOperandTyV2 locals a).isSome && (opaqueOperandTyV2 locals b).isSome
-  | .cast _ op ty | .reifyFnPtr _ op ty =>
-    isIteratorFreeV2 (opaqueOperandTyV2 locals op) && !containsIteratorV2 ty
-  | .discriminant p | .ref _ p => (opaquePlaceTyV2 locals p).isSome
-  | .addressOf _ p | .fakeAddressOf p =>
-    isIteratorFreeV2 (opaquePlaceTyV2 locals p)
-  | .aggregateStruct ty ops =>
-    !isIteratorStateV2 ty &&
-      ops.all (fun op => (opaqueOperandTyV2 locals op).isSome)
-  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateAdtEnum _ _ ops =>
-    ops.all (fun op => (opaqueOperandTyV2 locals op).isSome)
-  | .aggregateUnion _ _ op => isIteratorFreeV2 (opaqueOperandTyV2 locals op)
-  | .aggregateRawPtr ty _ data metadata =>
-    !containsIteratorV2 ty &&
-      isIteratorFreeV2 (opaqueOperandTyV2 locals data) &&
-      isIteratorFreeV2 (opaqueOperandTyV2 locals metadata)
-  | .aggregateOption _ _ none | .aggregateOrdering _ => true
-  | .unsupported => false
-
-/-- `rvalueIteratorUsesValidV2` for a statement. An untyped copy would show the
-bytes of an iterator. -/
-noncomputable def stmtIteratorUsesValidV2 (locals : List MirTy) :
+noncomputable def iteratorStmtValidV2 (tys : List MirTy) (lid : LocalId) :
     StatementKind → Bool
   | .assign dst rv =>
-    (opaquePlaceTyV2 locals dst).isSome && rvalueIteratorUsesValidV2 locals rv
-  | .placeMention p | .setDiscriminant p _ => (opaquePlaceTyV2 locals p).isSome
-  | .intrinsicAssume op => (opaqueOperandTyV2 locals op).isSome
-  | .intrinsicCopyNonoverlapping ty src dst count =>
-    !containsIteratorV2 ty &&
-      [src, dst, count].all (fun op => (opaqueOperandTyV2 locals op).isSome)
+    if placeMentionsLocalV2 lid dst || rvalueMentionsLocalV2 lid rv then
+      dst.projection.isEmpty &&
+        (match getElem? tys dst.localId with
+         | some t => iteratorLocalV2 t
+         | none => false) &&
+        match rv with
+        | .use (.move src) | .useRetag (.move src) => src.projection.isEmpty
+        | .ref .mut src =>
+          match src.projection with
+          | [] | [.deref] => true
+          | _ => false
+        | _ => false
+    else true
+  | .placeMention p => !placeMentionsLocalV2 lid p || p.projection.isEmpty
+  | .intrinsicAssume op => !operandMentionsLocalV2 lid op
+  | .intrinsicCopyNonoverlapping _ s d n => !operandListMentionsLocalV2 lid [s, d, n]
+  | .setDiscriminant p _ => !placeMentionsLocalV2 lid p
   | .storageLive _ | .storageDead _ | .nop => true
   | .unsupported => false
 
-/-- Return `true` when the contract of `op` is an operation of an iterator with
-private state, or moves a value of any type as a whole. -/
-noncomputable def coreCallTakesIteratorV2 : CoreCallOp → Bool
-  | .sliceIter | .sliceIntoIter | .sliceEnumerate | .sliceZip
-  | .sliceChunksExact | .sliceNext | .iterator _
-  | .memReplace _ | .memSwap _ | .optionTake _ => true
-  | _ => false
+noncomputable def iteratorTermValidV2 (ty : MirTy) (lid : LocalId)
+    (term : TerminatorKind) : Bool :=
+  !terminatorMentionsLocalV2 lid term ||
+    match term with
+    | .coreCall op args dst _ _ =>
+      dst.projection.isEmpty &&
+        args.all (fun arg => match arg with
+          | .move p | .copy p => p.projection.isEmpty
+          | .constant _ => true) &&
+        match op with
+        | .sliceIter | .sliceChunksExact | .sliceEnumerate | .sliceZip
+        | .sliceIntoIter | .sliceNext | .sliceWindows
+        | .sliceTake | .sliceMap | .vecIntoIter
+        | .vecIntoIterNext => true
+        | _ => false
+    | .callVia .mappedSum _ [.move ⟨id, []⟩] dst _ _ =>
+      Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
+        isCowCursorTb ty
+    | .callVia .windowsAll _ [.move ⟨id, []⟩, f] dst _ _
+    | .callVia .windowsAll _ [.copy ⟨id, []⟩, f] dst _ _ =>
+      Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
+        !operandMentionsLocalV2 lid f
+    | .drop p _ _ => p.projection.isEmpty && isPairCursorTb ty
+    | _ => false
 
-/-- `rvalueIteratorUsesValidV2` for a terminator. Of the contracts, only those
-in `coreCallTakesIteratorV2` may take or return private iterator state.
-`.unsupported` ends a block that capture has left out, such as one that formats
-the message of a panic. An execution that reaches it faults, so it shows
-nothing. -/
-noncomputable def termIteratorUsesValidV2 (locals : List MirTy) :
-    TerminatorKind → Bool
-  | .coreCall op args dst _ _ =>
-    if coreCallTakesIteratorV2 op then
-      (opaquePlaceTyV2 locals dst).isSome &&
-        args.all (fun arg => (opaqueOperandTyV2 locals arg).isSome)
-    else
-      isIteratorFreeV2 (opaquePlaceTyV2 locals dst) &&
-        args.all (fun arg => isIteratorFreeV2 (opaqueOperandTyV2 locals arg))
-  | .call _ args dst _ _ | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
-  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _
-  | .osSync _ args dst _ _ =>
-    (opaquePlaceTyV2 locals dst).isSome &&
-      args.all (fun arg => (opaqueOperandTyV2 locals arg).isSome)
-  | .callIndirect _ func args dst _ _ =>
-    (opaquePlaceTyV2 locals dst).isSome &&
-      (func :: args).all (fun arg => (opaqueOperandTyV2 locals arg).isSome)
-  | .switchInt op _ | .assert op _ _ _ _ => (opaqueOperandTyV2 locals op).isSome
-  | .drop p _ _ => (opaquePlaceTyV2 locals p).isSome
-  | .goto _ | .return_ | .unreachable | .unwindResume | .unsupported => true
+mutual
+  /-- Capture only introduces a cursor at the top level of a local, or
+  behind one mutable borrow. Reject hidden cursors in aggregate types
+  before looking for uses of whole locals. -/
+  noncomputable def containsIteratorV2 : MirTy → Bool
+    | .struct_ l fs =>
+      isPrivateIteratorTy (.struct_ l fs) || fieldsContainIteratorV2 fs
+    | .tuple fs | .union_ _ fs | .adtEnum _ fs => fieldsContainIteratorV2 fs
+    | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
+    | .rangeTo t | .rangeFrom t | .range t | .option t | .recAdt _ t
+    | .unsafeCell t | .atomic t => containsIteratorV2 t
+    | _ => false
 
-/-- Return `true` when `body` treats the private state of every iterator that
-its locals hold or lead to (`isIteratorStateV2`) as an opaque value.
+  noncomputable def fieldsContainIteratorV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => containsIteratorV2 t || fieldsContainIteratorV2 ts
+end
 
-- An external stub has no body that could show how it uses an iterator, so its
-  signature may not have any.
-- An iterator that owns its items (`isOwningIteratorV2`) may not cross a
-  function boundary. The checks of arguments and results need a state that
-  claims exactly the items that are left. That of a `vec::IntoIter` or
-  `vec::Drain` claims none, and that of an `array::IntoIter` also claims those
-  that it has returned. -/
+/-- The logical fields of a slice cursor cannot appear at the function
+boundary, be projected, read as bytes, or escape to another call. -/
+noncomputable def iteratorUsesValidFromV2 (body : Body) : Nat → List MirTy → Bool
+  | _, [] => true
+  | lid, t :: ts =>
+    (!containsIteratorV2 t ||
+      (iteratorLocalV2 t && Nat.blt body.argumentCount lid && body.basicBlocks.all (fun bb =>
+        bb.statements.all (iteratorStmtValidV2 body.locals lid) &&
+          iteratorTermValidV2 t lid bb.terminator))) &&
+      iteratorUsesValidFromV2 body (lid + 1) ts
+
 noncomputable def bodyIteratorUsesValidV2 (body : Body) : Bool :=
-  !tyListHasStructV2 isIteratorStateV2 body.locals ||
-    !body.isExternal &&
-      !tyListHasStructV2 isOwningIteratorV2
-        (body.locals.take (body.argumentCount + 1)) &&
-      body.basicBlocks.all (fun bb =>
-        bb.statements.all (stmtIteratorUsesValidV2 body.locals) &&
-          termIteratorUsesValidV2 body.locals bb.terminator)
+  iteratorUsesValidFromV2 body 0 body.locals
 
 /-- Check static well-typedness of `.fakeAddressOf src` into unprojected local
 `dstId`: `src` must be `⟨baseId, [.deref]⟩` with `baseId != dstId`,
@@ -1456,29 +1413,16 @@ noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
   (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
-/-- Return `true` when the return place (`_0`) or any parameter local
-(`_1..=argumentCount`) of `body` holds a reference to a place that holds
-references, or a struct field of type `Option<&T>` (`tyNeedsRefHolderV2`).
-`StubBodyStaticAdmittedV2` and `bodyCallConcurrentAdmittedV2` reject such
-signatures: neither the assumptions about a stub nor the concurrent access
-lists follow the inner references. -/
-noncomputable def bodyHasTwoLevelRefSignatureV2 (body : Body) : Bool :=
-  let sig := body.locals.take (body.argumentCount + 1)
-  tyListHasNestedRefV2 sig || tyListNeedsRefHolderV2 sig
-
-/-- Return `true` when the return type of `body` holds a reference to a place
-that holds references (`tyHasRefToHolderV2`). `BodyStaticAdmittedV2` and
-`bodyCallAdmittedV2` reject such a body: `refsStayInCallerMem` and
-`hasEscapingRodataPtr` look only at the references in the returned value, so a
-reference into the popped frame could escape behind one of them.
-
-Parameters may hold such references. The entry and call checks follow them
-(`refsValidInMemList`, `valueAccessSpansList`, `ownedTreeOkV2`), and
-`LeavesCallersSafeV2` covers a reference that the body stores through one. -/
+/-- Reject nested references in v2 signatures except a single `&&[u8]`
+input to a non-stub body. `refValidInMem` validates both the two-word slot
+and its referent via `sliceValidInMemFromV2`. Both loans are shared and there
+is no other argument to check for exclusive overlap with the inner slice.
+Keep rejecting nested results, including for this one-argument case. -/
 noncomputable def bodyHasNestedRefSignatureV2 (body : Body) : Bool :=
-  match body.locals with
-  | [] => false
-  | ret :: _ => tyHasRefToHolderV2 ret
+  match body.isExternal, body.argumentCount, body.locals with
+  | false, 1, ret :: .ref .shared (.ref .shared (.slice (.int .i8 false))) :: _ =>
+    tyHasNestedRefV2 ret
+  | _, _, _ => tyListHasNestedRefV2 (body.locals.take (body.argumentCount + 1))
 
 /-! ## Tree Borrows Machine State, Reborrow & Entry Initialization
 
@@ -1532,12 +1476,28 @@ noncomputable def lookupPointeeSize (lid : LocalId) :
   | (i, sz) :: rest =>
     if Nat.beq i lid then some sz else lookupPointeeSize lid rest
 
+/-- State of a suspended iterator contract, private to its caller.
+The outer mutable borrow survives each invocation of the predicate
+(`CallVia.windowsAll`). The closure environment has no fields. -/
+inductive IteratorFoldTb where
+  | windows (frameId : Nat) (ty : MirTy) (cursor : PtrVal)
+      (tag : TbTagVal) (envTy : MirTy)
+  | mapped (ty : MirTy) (cursor : Val) (tag : TbTagVal) (index total : Nat)
+
 /-- Stack frame carrying Tree Borrows protector `frameId` and per-local
-provenance tag trees parallel to `frame.locals`. -/
+provenance tag trees parallel to `frame.locals`. A caller can suspend at
+a single terminator while the callback executes ordinary MIR. -/
 structure FrameTb where
+  mkState ::
   frameId : Nat
   frame : FrameState
   localTags : List TbTagVal
+  pending : Option IteratorFoldTb := none
+
+/-- Enter a frame with no suspended iterator call. -/
+def FrameTb.mk (frameId : Nat) (frame : FrameState)
+    (localTags : List TbTagVal) : FrameTb :=
+  { frameId := frameId, frame := frame, localTags := localTags }
 
 /-- Whole-machine state under Tree Borrows execution (`MirProfileV3Tb`). -/
 structure StateTb where
@@ -1652,9 +1612,20 @@ noncomputable def tbReborrowOnePtr (st : StateTb) (frameIdOpt : Option Nat)
           .ptrTag (Option.some actualTag))
 
 /-- True iff `facts` carries only default `MiriTypeFacts` (required on
-composite types until per-field `TbTypeMeta` lands). -/
+composites without a single distinguished pointee). -/
 def tbFactsIsDefault (f : MiriTypeFacts) : Bool :=
   f.isFreeze && f.isUnpin && f.isUnsafeUnpin && f.freezeSpans.isEmpty && !f.isDynTrait
+
+/-- Nested immediate Options around one pointer share its local freeze
+map. Capture checks the same pointee facts as for the bare value in
+inspect_local_tb_facts. A chain of Some borrows at the same offsets
+as a bare pointer. No second field can share that map. -/
+def tbOptionFactsOk (inner : MirTy) (facts : MiriTypeFacts) : Bool :=
+  tbFactsIsDefault facts ||
+    (!facts.isDynTrait && match inner with
+    | .ref _ _ | .box _ => true
+    | .option rest => tbOptionFactsOk rest facts
+    | _ => false)
 
 mutual
   /-- Structural core of `tbReborrowVal`, recursing strictly on `val : Val`
@@ -1694,9 +1665,11 @@ mutual
         | Option.some sz =>
           tbReborrowOnePtr st frameIdOpt mode implicitWrites .mutable true p tval facts sz
       | .vec _ _ _, .vec _ => if badMeta then .error .unsupported else .ok (st, tval)
-      | .optionVal Option.none, .option _ => if badMeta then .error .unsupported else .ok (st, .none)
+      | .optionVal Option.none, .option inner =>
+        if ptSizeOpt.isSome || !tbOptionFactsOk inner facts then .error .unsupported
+        else .ok (st, .none)
       | .optionVal (Option.some iv), .option inner =>
-        if badMeta then .error .unsupported
+        if ptSizeOpt.isSome || !tbOptionFactsOk inner facts then .error .unsupported
         else match tbReborrowValCore vtables sff frameIdOpt mode implicitWrites iv st inner
             (match tval with | .some x => x | _ => .none) facts Option.none with
           | .error k => .error k | .ok (st1, it') => .ok (st1, .some it')
@@ -1833,6 +1806,8 @@ mutual
   noncomputable def isSupportedTbStructFieldTy : MirTy → Bool
     | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
     | .rawPtr _ pt => isSupportedV2PointeeTy pt && !tyHasHeapHandleV2 pt
+    | .ref _ (.slice (.range (.int .isize false)))
+    | .ref _ (.range (.int .isize false)) => true
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
     | .ref _ .str => true
     | .ref _ (.struct_ l fs) =>
@@ -1892,32 +1867,77 @@ noncomputable def isSupportedTbPointeeTy : MirTy → Bool
   | .adtEnum l vs => isSupportedTbStructFieldTy (.adtEnum l vs)
   | ty => isSupportedTbStructTy ty
 
+mutual
+  /-- Mixed owners may contain vectors and shared views. Only byte pairs
+  and byte Cows can carry borrows into a vector. Keep this extension out
+  of the raw pointee grammar, which must never expose a handle's bytes. -/
+  noncomputable def isBufferOwnerTb : MirTy → Bool
+    | .opaqueBoxedError | .opaqueHandle _ => true
+    | .vec elem => isBytePairTb elem || isByteCow elem ||
+      (isOwnedDataTyV2 elem && !tyHasHeapHandleV2 elem &&
+        !tyHasRawPtrTb elem && !tyContainsUnsafeCellOrAtomic elem)
+    | .struct_ _ fs => tyListHasHeapHandleV2 fs && bufferFieldsTb fs
+    | .adtEnum _ vs => tyListHasHeapHandleV2 vs && bufferVariantsTb vs
+    | _ => false
+
+  noncomputable def bufferFieldsTb : List MirTy → Bool
+    | [] => true
+    | f :: fs =>
+      (if tyHasHeapHandleV2 f then isBufferOwnerTb f
+       else match f with
+       | .ref .shared (.slice (.int .i8 false)) => true
+       | .ref .shared pt =>
+         isOwnedDataTyV2 pt && !tyHasHeapHandleV2 pt &&
+           !tyHasRawPtrTb pt && !tyContainsUnsafeCellOrAtomic pt
+       | _ => isOwnedDataTyV2 f && !tyHasRawPtrTb f &&
+         !tyContainsUnsafeCellOrAtomic f) && bufferFieldsTb fs
+
+  noncomputable def bufferVariantsTb : List MirTy → Bool
+    | [] => true
+    | .struct_ _ fs :: vs => bufferFieldsTb fs && bufferVariantsTb vs
+    | _ :: _ => false
+end
+
+noncomputable def isBufferRefTb : Mutability → MirTy → Bool
+  | .mut, pt => isPairCursorTb pt || isCowCursorTb pt
+  | .shared, .slice e => isByteCow e
+  | .shared, pt => isBufferOwnerTb pt
+
 /-- Profile v3 Tree Borrows local type admission: extends
-`isSupportedV2LocalTy`, apart from the places that only the sequential
-Profile v2 model follows (`tyNeedsRefHolderV2`), with
-`isSupportedTbStructTy` structs, payload enums
+`isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, payload enums
 admitted as TB struct fields (such as `Option<&mut T>` and `Option<*mut T>`
-lowered to `.adtEnum`), and references and raw pointers to
-`isSupportedTbPointeeTy` pointees, which must be heap-handle-free behind a raw
-pointer (preserving Profile v2's `Vec`/`Box` handle encapsulation invariant). -/
+lowered to `.adtEnum`), mixed buffer owners, and private iterator locals.
+References can also borrow through `isBufferRefTb`. An Option can carry
+an admitted reference or raw pointer (including a pointer to a slot),
+a vector of borrowed data, a borrowed aggregate, or another such Option.
+The vector uses the existing handle layout. Borrowed payloads without
+an enum layout remain immediate values.
+Raw pointers still require heap-handle-free pointees, preserving
+Profile v2's `Vec`/`Box` handle encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
-  isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||
+  opaqueErrorStorageOkV2 false ty &&
+  (isSupportedV2LocalTy ty || isBufferOwnerTb ty || isCowCursorTb ty ||
     match ty with
     | .struct_ _ _ => isSupportedTbStructTy ty
     | .adtEnum _ _ => isSupportedTbStructFieldTy ty
-    | .ref _ pt => isSupportedTbPointeeTy pt
+    | .option elem =>
+      match elem with
+      | .ref _ _ | .rawPtr _ _ | .vec _ | .struct_ _ _ | .adtEnum _ _ | .option _ =>
+        !isOwnedDataTyV2 elem && isSupportedTbLocalTy elem
+      | _ => false
+    | .ref _ (.range (.int .isize false)) => true
+    | .ref m pt => isSupportedTbPointeeTy pt || isBufferRefTb m pt
+    | .rawPtr .shared (.slice (.range (.int .isize false))) => true
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
-    | _ => false
+    | _ => false)
 
 /-- A pointee admitted only under Tree Borrows (`isSupportedTbPointeeTy`)
-behind a reference that Profile v2 does not already admit as a local, or that
-it admits by following the references in the pointee (`tyNeedsRefHolderV2`),
-which Tree Borrows retags do not. Two-level Profile v2 references (`& &T`)
-keep `refValidInMem`'s checks under `refValidInMemTb`. -/
+behind a reference that Profile v2 does not already admit as a local, so
+Profile v2 references to references (`& &T`) keep `refValidInMem`'s checks
+under `refValidInMemTb`. -/
 noncomputable def isTbOnlyPointeeTy (reqMut : Mutability) (pointee : MirTy) : Bool :=
-  isSupportedTbPointeeTy pointee &&
-    (!isSupportedV2LocalTy (.ref reqMut pointee) ||
-      tyNeedsRefHolderV2 (.ref reqMut pointee))
+  (isSupportedTbPointeeTy pointee || isBufferRefTb reqMut pointee) &&
+    !isSupportedV2LocalTy (.ref reqMut pointee)
 
 /-- Check liveness, bounds, optional alignment, and optional mutability of
 allocation `aid` at `[off, off + size)`. -/
@@ -2055,6 +2075,33 @@ noncomputable def tbCheckOpaquePtrValid (m : MemoryState)
     | .error k => .error k
     | .ok _ => .ok ()
 
+/-- Decode the initialized prefix of a vector or a shared Cow slice.
+Use element layouts, since a borrowed Cow's inactive bytes may be
+uninitialized. A bytewise initialization check would reject padding. -/
+noncomputable def tbBufferElements (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64) : Except FaultKind (List Val) :=
+  match layoutOfTyV2 elem with
+  | Option.none => .error .unsupported
+  | Option.some lay =>
+    match sliceRefRawCheck m false lay.size lay.alignLog2 p len with
+    | .error k => .error k
+    | .ok Option.none => if Nat.beq len.toNat 0 then .ok [] else .error .undefined
+    | .ok (Option.some a) =>
+      decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat len.toNat
+
+/-- A shared slice must also contain live, disjoint owned byte buffers.
+As with other references, entry and return check the nested borrows. -/
+noncomputable def tbCowSliceValid (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64) : Except FaultKind Unit :=
+  match tbBufferElements m elem p len with
+  | .error k => .error k
+  | .ok vs =>
+    match recAllValsV2 (fun vis v =>
+        recOwnedValidAtV2 m false (m.allocations.length + 2) vis elem v)
+        (match p.allocId with | Option.some aid => [aid] | Option.none => []) vs with
+    | .error k => .error k
+    | .ok _ => .ok ()
+
 /-- Validate reference validity under Tree Borrows: delegates `.dynTrait`
 pointees to `refValidInMemWithVTables vtables`, accepts synthetic
 `pointeeSizes` when `facts.isDynTrait = true`, treats `.unsafeCell` and
@@ -2087,6 +2134,12 @@ noncomputable def refValidInMemTb (m : MemoryState) (reqMut : Mutability)
         | .ok _ => .ok ()
     | _, _ => refValidInMem m reqMut pointee v
   else match pointee with
+  | .slice e =>
+    if Mutability.beq reqMut .shared && isByteCow e then
+      match v with
+      | .slicePtr p len => tbCowSliceValid m e p len
+      | _ => .error .unsupported
+    else refValidInMem m reqMut pointee v
   | .unsafeCell _ | .atomic _ =>
     match v, layoutOfTyV2 pointee with
     | .ptr p, Option.some lay => tbCheckOpaquePtrValid m reqMut lay p
@@ -2161,8 +2214,8 @@ mutual
       match tbDynPointeeSize vtables traitId vtId with
       | Option.some _ => .ok () | Option.none => .error .undefined
     | _, .dynMetadata _, _ => .error .unsupported
-    | .optionVal (Option.some iv), .option inner, _ =>
-      refsValidInMemTbCore vtables sff m iv inner { isFreeze := true }
+    | .optionVal (Option.some iv), .option inner, facts =>
+      refsValidInMemTbCore vtables sff m iv inner facts
     | .optionVal Option.none, .option _, _ => .ok ()
     | v, .vec elem, _ => ownedValidInMem m true (.vec elem) v
     | v, .box pt, _ => ownedValidInMem m true (.box pt) v
@@ -2179,7 +2232,9 @@ mutual
       -- enums keep the owned-buffer walk, which skips reference leaves.
       if isRefEnumTyV2 (.adtEnum l vs) ||
           (!isOwnedDataTyV2 (.adtEnum l vs) &&
-            isSupportedTbStructFieldTy (.adtEnum l vs)) then match getElem? vs vi with
+            (isSupportedTbStructFieldTy (.adtEnum l vs) ||
+              isBufferOwnerTb (.adtEnum l vs))) then
+        match getElem? vs vi with
         | Option.some vTy => refsValidInMemTbCore vtables sff m pv vTy { isFreeze := true }
         | Option.none => .error .unsupported
       else ownedValidInMem m true (.adtEnum l vs) (.adtVal vi pv)
@@ -2237,6 +2292,9 @@ noncomputable def refsValidInMemTb (m : MemoryState) (ty : MirTy) (v : Val)
     | .box _ =>
       if ptSizeOpt.isSome || facts.isDynTrait then .error .unsupported
       else ownedValidInMem m true ty v
+    | .option inner =>
+      if ptSizeOpt.isSome || !tbOptionFactsOk inner facts then .error .unsupported
+      else refsValidInMemTbCore vtables sff m v ty facts
     | _ =>
       if ptSizeOpt.isSome || !tbFactsIsDefault facts then .error .unsupported
       else refsValidInMemTbCore vtables sff m v ty { isFreeze := true }
@@ -2271,7 +2329,7 @@ mutual
   noncomputable def tyRefNestDepthTb : MirTy → Nat
     | .ref _ pt => tyRefNestDepthTb pt + 1
     | .struct_ _ fs | .tuple fs | .adtEnum _ fs => tyListRefNestDepthTb fs
-    | .array elem _ => tyRefNestDepthTb elem
+    | .array elem _ | .option elem => tyRefNestDepthTb elem
     | _ => 0
 
   noncomputable def tyListRefNestDepthTb : List MirTy → Nat
@@ -2303,6 +2361,8 @@ mutual
           | .ok (Option.some dv) => follow pt dv
     | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
       tbNestedRefsWalkList m validateRefs follow fs vs
+    | .option elem, .optionVal (some inner) =>
+      tbNestedRefsWalk m validateRefs follow elem inner
     | .array elem _, .array vs => tbNestedRefsWalkArray m validateRefs follow elem vs
     | .adtEnum _ variants, .adtVal vi pv =>
       match getElem? variants vi with
@@ -2354,9 +2414,67 @@ noncomputable def tbEntryNestedRefsValid (m : MemoryState) (ty : MirTy)
     (v : Val) : Except FaultKind Unit :=
   tbNestedRefsWalk m false (tbNestedRefsValidAt m (tyRefNestDepthTb ty)) ty v
 
-/-- Validate entry/return references under Tree Borrows, following references
-stored behind references (`tbEntryNestedRefsValid`). -/
-noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
+/-- Vectors of byte pairs and byte Cows can carry shared references
+inside their initialized elements. Check those references against the
+actual memory and include their spans in the disjointness check. Owned
+buffers already contribute their own spans through valueAccessSpans. -/
+noncomputable def tbBufferBorrowSpans (m : MemoryState) (e : MirTy)
+    (p : PtrVal) (len : UInt64) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match tbBufferElements m e p len with
+  | .error k => .error k
+  | .ok vs =>
+    -- Check only the embedded references here. The owner walk has
+    -- already checked each active Vec with the enclosing permission.
+    -- A shared Cow slice permits a read-only owned buffer.
+    match tbNestedRefsWalkArray m true (tbNestedRefsValidAt m (tyRefNestDepthTb e)) e vs with
+    | .error k => .error k
+    | .ok () => .ok ((refAccessSpansArray e vs).filter (fun s => !s.1))
+
+mutual
+  noncomputable def tbOwnerBorrowSpans (m : MemoryState) :
+      MirTy → Val → Except FaultKind (List (Bool × AllocId × Nat × Nat))
+    | .vec e, .vec p _ len =>
+      if isByteCow e || isBytePairTb e then tbBufferBorrowSpans m e p len
+      else .ok []
+    | .ref .shared (.slice e), .slicePtr p len =>
+      if isByteCow e then tbBufferBorrowSpans m e p len else .ok []
+    | .ref _ pt, v =>
+      if !isBufferOwnerTb pt then .ok []
+      else match tbLoadRefPointee m pt v with
+        | .error k => .error k
+        | .ok Option.none => .error .undefined
+        | .ok (Option.some dv) =>
+          match tbOwnerBorrowSpans m pt dv with
+          | .ok more => .ok ((refAccessSpans pt dv).filter (fun s => !s.1) ++ more)
+          | .error k => .error k
+    | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
+      tbOwnerBorrowSpanList m fs vs
+    | .option elem, .optionVal (some inner) => tbOwnerBorrowSpans m elem inner
+    | .adtEnum _ variants, .adtVal i pv => tbVariantBorrowSpans m variants i pv
+    | _, _ => .ok []
+
+  noncomputable def tbVariantBorrowSpans (m : MemoryState) :
+      List MirTy → Nat → Val → Except FaultKind (List (Bool × AllocId × Nat × Nat))
+    | t :: _, 0, v => tbOwnerBorrowSpans m t v
+    | _ :: ts, i + 1, v => tbVariantBorrowSpans m ts i v
+    | [], _, _ => .error .undefined
+
+  noncomputable def tbOwnerBorrowSpanList (m : MemoryState) :
+      List MirTy → List Val → Except FaultKind (List (Bool × AllocId × Nat × Nat))
+    | t :: ts, v :: vs =>
+      match tbOwnerBorrowSpans m t v with
+      | .error k => .error k
+      | .ok here =>
+        match tbOwnerBorrowSpanList m ts vs with
+        | .error k => .error k
+        | .ok rest => .ok (here ++ rest)
+    | [], [] => .ok []
+    | _, _ => .error .undefined
+end
+
+/-- Validate references and follow references stored behind them. -/
+noncomputable def tbRefsValidList (tmeta : TbTypeMeta) (m : MemoryState)
     (idx : Nat) (tys : List MirTy) (vs : List Val)
     (vtables : List VTableDesc := []) : Bool :=
   match tys, vs with
@@ -2368,63 +2486,32 @@ noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
         else match tbEntryNestedRefsValid m ty v with
           | .ok () => true | .error _ => false
       | .error _ => false
-    okHere && entryRefsValidTb tmeta m (idx + 1) tys vs vtables
+    okHere && tbRefsValidList tmeta m (idx + 1) tys vs vtables
   | [], [] => true | _, _ => false
 
-mutual
-  /-- `ty` as the overlap checks of Tree Borrows see the type of an argument or
-  a result: a reference that is stored behind another reference, or in a heap
-  buffer, counts as a raw pointer. `behind` says whether `ty` itself is stored
-  there.
-
-  Tree Borrows retags only the outer reference, like Miri, and judges an access
-  through a stored reference when it happens. So its checks do not ask that the
-  place which a stored reference leads to overlaps nothing else. A state with
-  such an overlap must stay among the entry states of a claim: a write through a
-  `&mut` behind a shared reference is undefined in some of them, and only they
-  refute a claim about a safe function that writes there (#148).
-
-  `valueAccessSpans` and `ownedTreeOkV2`, which the sequential Profile v2 model
-  shares, follow stored references (`isRefHolderTyV2`), but no raw pointers. -/
-  noncomputable def storedRefsAsRawTb (behind : Bool) (ty : MirTy) : MirTy :=
-    match ty with
-    | .ref m t =>
-      if behind then .rawPtr m t else .ref m (storedRefsAsRawTb true t)
-    | .vec t => .vec (storedRefsAsRawTb true t)
-    | .box t => .box (storedRefsAsRawTb true t)
-    | .slice t => .slice (storedRefsAsRawTb behind t)
-    | .array t n => .array (storedRefsAsRawTb behind t) n
-    | .option t => .option (storedRefsAsRawTb behind t)
-    | .rangeTo t => .rangeTo (storedRefsAsRawTb behind t)
-    | .rangeFrom t => .rangeFrom (storedRefsAsRawTb behind t)
-    | .range t => .range (storedRefsAsRawTb behind t)
-    | .unsafeCell t => .unsafeCell (storedRefsAsRawTb behind t)
-    | .atomic t => .atomic (storedRefsAsRawTb behind t)
-    | .recAdt j t => .recAdt j (storedRefsAsRawTb behind t)
-    | .tuple ts => .tuple (storedRefsAsRawListTb behind ts)
-    | .struct_ l ts => .struct_ l (storedRefsAsRawListTb behind ts)
-    | .union_ l ts => .union_ l (storedRefsAsRawListTb behind ts)
-    | .adtEnum l ts => .adtEnum l (storedRefsAsRawListTb behind ts)
-    | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
-    | .rawPtr _ _ | .str | .recSelf _ | .nonZero _ _ | .float _ | .dynTrait _
-    | .dynMetadata _ | .fmtFormatter | .simd _ _ _ | .fnDef _ | .fnPtr _
-    | .unsupported => ty
-
-  noncomputable def storedRefsAsRawListTb (behind : Bool) :
-      List MirTy → List MirTy
-    | [] => []
-    | t :: ts => storedRefsAsRawTb behind t :: storedRefsAsRawListTb behind ts
-end
-
-/-- Return `true` when an argument of type `ty` holds a `Vec` or `Box` handle,
-or a reference that leads to one. The buffers of such arguments must be disjoint
-also without implicit writes. -/
-noncomputable def tyReachesHeapTb (ty : MirTy) : Bool :=
-  tyHasHeapHandleV2 ty || tyHasNestedHeapHandleV2 (storedRefsAsRawTb false ty)
+/-- Check the embedded byte views of mixed owners as well as ordinary
+references. The ownership walk records the buffers of a vector, but
+not the borrowed fields of its initialized elements. Compare those
+shared roots to the same forest, including at length zero. A dangling
+empty view without an allocation id contributes no root. This is the
+profile's allocation-level ownership rule, separate from byte overlap
+and the dynamic Tree Borrows rules. -/
+noncomputable def entryRefsValidTb (tmeta : TbTypeMeta) (m : MemoryState)
+    (idx : Nat) (tys : List MirTy) (vs : List Val)
+    (vtables : List VTableDesc := []) : Bool :=
+  tbRefsValidList tmeta m idx tys vs vtables &&
+    match tbOwnerBorrowSpanList m tys vs with
+    | .error _ => false
+    | .ok [] => true
+    | .ok borrowed =>
+      match ownedRootsListWithVTablesV2 vtables m tys vs with
+      | Option.none => false
+      | Option.some roots =>
+        borrowed.all (fun s =>
+          roots.all (ownedRootPairOkV2 (false, Option.some s.2.1, [])))
 
 /-- Extract mutable/shared access spans for `spansPairwiseDisjoint` under Tree
-Borrows, without following stored references (`storedRefsAsRawTb`). Shared
-`&UnsafeCell<T>` and `&dyn Trait`
+Borrows. Shared `&UnsafeCell<T>` and `&dyn Trait`
 (`RetagPermV2.sharedReadWrite`) overlap is permitted by `spanDisjoint`, while
 `&mut UnsafeCell<T>` and `&mut dyn Trait` stay pairwise disjoint; only `!Unpin`
 (`!(facts.isUnpin && facts.isUnsafeUnpin)`) exempts mutable spans while
@@ -2442,10 +2529,12 @@ noncomputable def tbEntryValueSpans (tmeta : TbTypeMeta) (m : MemoryState)
         match p.allocId with
         | Option.some aid => [(Mutability.beq reqMut .mut, aid, p.offsetBytes.toNat, sz)]
         | Option.none => []
-      | _, _, _ =>
-        valueAccessSpansWithVTables vtables m (storedRefsAsRawTb false ty) v
+      | _, _, _ => valueAccessSpansWithVTables vtables m ty v
     let here := if facts.isUnpin && facts.isUnsafeUnpin then spans else spans.filter (fun s => !s.1)
-    here ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables
+    let borrowed := match tbOwnerBorrowSpans m ty v with
+      | .ok more => more
+      | .error _ => [] -- rejected by entryRefsValidTb
+    here ++ borrowed ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables
   | _, _ => []
 
 /-- Retag all call/entry arguments `[1..=argCount]` under `frameIdOpt` with
@@ -2498,7 +2587,7 @@ mutual
       (aid baseOff : Nat) (val : Val) (ty : MirTy) (acc : List MemPtrTag) :
       List MemPtrTag :=
     let seedSlice (elem : MirTy) (p : PtrVal) (len : UInt64) (accIn : List MemPtrTag) :=
-      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem then
+      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem || isBytePairTb elem then
         match p.allocId, layoutOfTyV2 elem with
         | Option.some tAid, Option.some lay =>
           tbSeedEntrySliceElems seedNested tAid elem lay.size len.toNat p.offsetBytes.toNat accIn
@@ -2635,7 +2724,7 @@ mutual
       (val : Val) (ty : MirTy) (acc : List MemPtrTag) : List MemPtrTag :=
     let seedOne := tbSeedDecodedPointeeAt roots m fuel []
     let seedSlice (elem : MirTy) (p : PtrVal) (len : UInt64) :=
-      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem then
+      if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem || isBytePairTb elem then
         match p.allocId, layoutOfTyV2 elem with
         | Option.some aid, Option.some lay =>
           tbSeedEntrySliceElems seedOne aid elem lay.size len.toNat p.offsetBytes.toNat acc
@@ -2744,10 +2833,14 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
         else
           let tbEntryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
           let entryMeta := lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta
-          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables then
+          -- A zero-capacity vector can still carry an allocation id.
+          -- Apply the same ownership condition as ValidEntryArgsTbWith
+          -- before seeding tags, even if every byte span is empty.
+          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables ||
+              !ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then
             .error .undefined
           else if (entryMeta.implicitWrites ||
-              paramTys.any tyReachesHeapTb ||
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
               (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
                 (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
@@ -2772,7 +2865,7 @@ noncomputable def initStateTbWith (p : Program) (progMeta : TbProgramMeta)
                 let lTags := tbInitCallLocalTags body.argumentCount argTags' 0 body.locals
                 let rootFrame : FrameState :=
                   { defId := p.entryDefId, blockIdx := 0, stmtIdx := 0, locals := locals }
-                .ok { stRetagged with frames := [{ frameId := 1, frame := rootFrame, localTags := lTags }] }
+                .ok { stRetagged with frames := [FrameTb.mk 1 rootFrame lTags] }
 
 
 mutual

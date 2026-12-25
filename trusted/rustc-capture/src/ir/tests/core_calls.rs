@@ -1009,11 +1009,11 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         );
     }
 
-    // 4. `NumNextMultipleOf` and `NumDivCeil` (unsigned-only, `Int(ity)`
-    // return, unlike `NumIsMultipleOf`).
+    // 4. Unsigned binary operations returning the input integer type.
     for (name, mk_op) in [
         ("next_multiple_of", CoreCallOp::NumNextMultipleOf as fn(IntTy) -> CoreCallOp),
         ("div_ceil", CoreCallOp::NumDivCeil as fn(IntTy) -> CoreCallOp),
+        ("midpoint", CoreCallOp::NumMidpoint as fn(IntTy) -> CoreCallOp),
     ] {
         assert!(
             call_body(u64_ty.clone(), vec![u64_ty.clone(), u64_ty.clone()], mk_op(u64_ity),)
@@ -1290,7 +1290,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
     )
     .unwrap();
     assert_invalid_call(
-        "option_unwrap_non_nonzero_adt_enum",
+        "option_unwrap_adt_conflicts_with_scalar_layout",
         u16_ty.clone(),
         vec![Ty::AdtEnum(Box::new(opt_u16_adt))],
         CoreCallOp::OptionUnwrap { inner: u16_ty.clone() },
@@ -1378,7 +1378,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         CoreCallOp::MemSizeOf { ty: Ty::Str },
     );
     // Sized with `v2_layout` (`Some((8, 3))`), `!is_supported_v2_local()`.
-    let raw_to_ref = Ty::RawPtr {
+    let nested_ref = Ty::Ref {
         mutability: Mutability::Mut,
         pointee: Box::new(Ty::Ref {
             mutability: Mutability::Mut,
@@ -1386,18 +1386,18 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         }),
     };
     assert!(
-        raw_to_ref.is_sized()
-            && raw_to_ref.v2_layout().is_some()
-            && !raw_to_ref.is_supported_v2_local()
+        nested_ref.is_sized()
+            && nested_ref.v2_layout().is_some()
+            && !nested_ref.is_supported_v2_local()
     );
     assert_invalid_call(
         "sizeof_unsupported_v2_local",
         usize_ty(),
         vec![],
-        CoreCallOp::MemSizeOf { ty: raw_to_ref },
+        CoreCallOp::MemSizeOf { ty: nested_ref },
     );
     // Sized + `is_supported_v2_local()`, but `v2_layout().is_none()`
-    // (`(u8, u16)` and `Option<*const u8>`).
+    // (`(u8, u16)` and `Option<&u8>`).
     let local_tuple = Ty::Tuple { fields: vec![u8_ty(), u16_ty.clone()] };
     assert!(
         local_tuple.is_sized()
@@ -1410,22 +1410,18 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         vec![],
         CoreCallOp::MemSizeOf { ty: local_tuple.clone() },
     );
-    let opt_raw = Ty::Option {
-        elem: Box::new(Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
-    };
-    assert!(
-        opt_raw.is_sized() && opt_raw.is_supported_v2_local() && opt_raw.v2_layout().is_none()
-    );
-    assert_invalid_call(
-        "sizeof_option_raw_ptr_no_v2_layout",
-        usize_ty(),
-        vec![],
-        CoreCallOp::MemSizeOf { ty: opt_raw },
-    );
     let opt_ref = Ty::Option {
         elem: Box::new(Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
     };
-    assert!(call_body(usize_ty(), vec![], CoreCallOp::MemSizeOf { ty: opt_ref }).is_ok());
+    assert!(
+        opt_ref.is_sized() && opt_ref.is_supported_v2_local() && opt_ref.v2_layout().is_none()
+    );
+    assert_invalid_call(
+        "sizeof_option_ref_no_v2_layout",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: opt_ref },
+    );
     // Bad destination type (`dst_ty != usize_ty`) and non-empty arguments.
     assert_invalid_call(
         "sizeof_bad_dst_width",
@@ -3689,6 +3685,69 @@ fn int_try_from_and_result_unwrap_core_calls_validate() {
         ),
     ] {
         assert!(mk(dst, args, op).is_err(), "ResultUnwrap must reject {label}");
+    }
+}
+
+#[test]
+fn byte_key_core_calls_validate_operands_and_destinations() {
+    // These are intra-body locals. The forwarded comparisons take two
+    // &&[u8] temporaries, which are never both entry parameters.
+    let mk = |dst: Ty, args: Vec<Ty>, op: CoreCallOp| {
+        let mut locals = vec![dst];
+        let ops: Vec<_> = (1..=args.len() as u32).map(|i| Operand::Move { local: i }).collect();
+        locals.extend(args);
+        Body::try_new(
+            0,
+            false,
+            locals,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args: ops,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::key_core_call".into(),
+        )
+    };
+    let byte = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let signed = Ty::Int(IntTy { width: IntWidth::I8, signed: true });
+    let shared = |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let bytes = shared(Ty::Slice { elem: Box::new(byte.clone()) });
+    let array = shared(Ty::Array { elem: Box::new(byte), len: 4 });
+    let other = shared(Ty::Slice { elem: Box::new(signed) });
+    let cmp = |op, by_ref| CoreCallOp::ByteSliceCmp { op, by_ref };
+    let test = |op| CoreCallOp::OrderingTest { op };
+    let eq = CoreCallOp::OrderingEq { is_ne: false };
+    let direct = vec![bytes.clone(); 2];
+    let forwarded = vec![shared(bytes.clone()); 2];
+    assert!(mk(Ty::Ordering, direct.clone(), cmp(BinOp::Cmp, false)).is_ok());
+    assert!(mk(Ty::Bool, forwarded.clone(), cmp(BinOp::Le, true)).is_ok());
+    assert!(mk(Ty::Bool, vec![Ty::Ordering], test(BinOp::Ge)).is_ok());
+    assert!(mk(Ty::Bool, vec![shared(Ty::Ordering); 2], eq.clone()).is_ok());
+    assert!(mk(bytes.clone(), vec![array.clone()], CoreCallOp::ArrayAsSlice).is_ok());
+    for (dst, args, op) in [
+        (Ty::Bool, direct.clone(), cmp(BinOp::Cmp, false)),
+        (Ty::Bool, direct.clone(), cmp(BinOp::Add, false)),
+        (Ty::Bool, direct, cmp(BinOp::Le, true)),
+        (Ty::Bool, forwarded, cmp(BinOp::Le, false)),
+        (Ty::Bool, vec![bytes.clone(), other.clone()], cmp(BinOp::Eq, false)),
+        (Ty::Bool, vec![other.clone(); 2], cmp(BinOp::Gt, false)),
+        (Ty::Bool, vec![Ty::Ordering], test(BinOp::Cmp)),
+        (Ty::Ordering, vec![Ty::Ordering], test(BinOp::Eq)),
+        (Ty::Bool, vec![Ty::Ordering; 2], eq),
+        (other, vec![array], CoreCallOp::ArrayAsSlice),
+        (bytes.clone(), vec![bytes], CoreCallOp::ArrayAsSlice),
+    ] {
+        let error = mk(dst, args, op).unwrap_err();
+        assert!(error.contains("invalid CoreCall"), "{error}");
     }
 }
 

@@ -6,10 +6,9 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Schema v5 Profile v2 layout and byte codecs for structs, unions, payload
-//! enums, recursive ADTs, arrays, vectors, floats, `NonZero`, function
-//! pointers, `Vec`, `Box`, cells, and addressable `Option` payloads, aligned
-//! with `Trusted.MirSemantics.{Layout,Bytes,Enum}` up to the host
+//! Schema v5 Profile v2 layout and byte codecs for structs, payload enums,
+//! recursive ADTs, arrays, `Vec`, `Box`, and addressable `Option` payloads,
+//! aligned with `Trusted.MirSemantics.{Layout,Bytes,Enum}` up to the host
 //! bounds `MAX_HOST_ALLOC_BYTES`, `MAX_HOST_ZST_ARRAY_ELEMS`, and
 //! `MAX_HOST_DECODE_NODES`.
 
@@ -22,12 +21,11 @@ use super::{
     read_ptr_prov,
 };
 use crate::{
-    ir::{AdtEnumLayout, AdtTagEncoding, EnumTagRepr, IntWidth, StructTy, Ty, UnionTy},
+    ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, StructTy, Ty},
     target::TargetLayout,
     value::{
-        AllocByte, FaultDetail, PtrVal, ScalarVal, UbClass, Val, find_discr_variant,
-        has_provenance, is_data_ty_v2, is_option_ref_pointee_v2, is_uninhabited_v2, simd_elem,
-        tag_bits_to_discr_bits, unfolded,
+        AllocByte, FaultDetail, PtrVal, Val, find_discr_variant, is_uninhabited_v2, simd_int_elem,
+        tag_bits_to_discr_bits,
     },
 };
 
@@ -35,35 +33,21 @@ use crate::{
 /// and the length are the next two words.
 pub const VEC_CAP_OFFSET_V2: usize = 0;
 
-/// Provenance of a stored vtable or function address, which belongs to no
-/// allocation of the program.
-pub(super) const VTABLE_PROV: Option<u64> = Some(0);
-
 /// Size of a pointer on the target.
 fn word() -> usize {
     TargetLayout::current().pointer_bytes()
 }
-
 fn unsup(m: &'static str) -> FaultDetail {
     FaultDetail::unsupported(m)
 }
 fn req(ok: bool, m: &'static str) -> Result<(), FaultDetail> {
     ok.then_some(()).ok_or_else(|| unsup(m))
 }
-fn invalid_value(m: &'static str) -> FaultDetail {
-    FaultDetail::undefined_classified(UbClass::InvalidMemoryValue, m)
-}
 fn opt_some(v: Option<Val>) -> Option<Val> {
     v.map(|x| Val::OptionVal(Some(Box::new(x))))
 }
 fn enc_word(e: TargetEndian, v: u64, prov: Option<u64>) -> Vec<AllocByte> {
     init_alloc_bytes(encode_uint(e, word(), u128::from(v)), prov)
-}
-/// The address of vtable `id`, which the target's pointers must hold
-/// (`Trusted.MirSemantics.encodeValV2`).
-pub(super) fn enc_vtable(e: TargetEndian, id: u64) -> Result<Vec<AllocByte>, FaultDetail> {
-    req(id <= TargetLayout::current().usize_max(), "vtable address exceeds the target's pointers")?;
-    Ok(enc_word(e, id, VTABLE_PROV))
 }
 /// `v` in the first of `words` words, with the others uninitialized.
 fn enc_pad(e: TargetEndian, v: u64, words: usize) -> Vec<AllocByte> {
@@ -177,33 +161,10 @@ fn adt_variant_wf(l: &AdtEnumLayout, i: usize, v: &Ty) -> bool {
         })
 }
 
-/// Layout of a union: every field at offset 0 and within the union's own size
-/// and alignment (`Trusted.MirSemantics.unionFieldSpansOkV2`).
-fn union_layout(u: &UnionTy) -> Option<LayoutData> {
-    let (size, align_log2) = (u.layout.size as u64, u.layout.align_log2);
-    let ok = !u.fields.is_empty()
-        && size < TargetLayout::current().obj_size_bound()
-        && align_log2 <= 29
-        && offset_is_aligned(size, align_log2)
-        && u.layout.field_offsets.len() == u.fields.len()
-        && u.layout.field_offsets.iter().zip(&u.fields).all(|(&off, f)| {
-            off == 0
-                && layout_of_ty(f, true)
-                    .is_some_and(|l| l.align_log2 <= align_log2 && l.size <= size)
-        });
-    ok.then_some(LayoutData { size, align_log2 })
-}
-
 pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
     let target = TargetLayout::current();
     let pl = |pt: &Ty| target.words(if pt.is_unsized() { 2 } else { 1 });
     match ty {
-        Ty::NonZero(ity) => Some(int_layout(ity.width)),
-        Ty::Float { width } => Some(int_layout(width.bits_width())),
-        Ty::FnDef { .. } => Some(LayoutData { size: 0, align_log2: 0 }),
-        Ty::FnPtr { .. } | Ty::DynMetadata { .. } => Some(target.words(1)),
-        Ty::Union(u) => union_layout(u),
-        Ty::UnsafeCell { inner } | Ty::Atomic { inner } => layout_of_ty(inner, true),
         Ty::Array { elem, len } => {
             let el = layout_of_ty(elem, true)?;
             Some(LayoutData { size: len.checked_mul(el.size)?, align_log2: el.align_log2 })
@@ -215,14 +176,13 @@ pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
         }
         Ty::Range { elem } if elem.is_usize() => Some(target.words(2)),
         Ty::Simd { lanes, align_log2, .. } => {
-            let elem = layout_of_ty(&simd_elem(ty)?, true)?;
+            let elem = int_layout(simd_int_elem(ty)?.width);
             Some(LayoutData { size: *lanes as u64 * elem.size, align_log2: *align_log2 })
         }
         Ty::Box { pointee } => Some(pl(pointee)),
         Ty::Vec { .. } => Some(target.words(3)),
         Ty::Option { elem } => match &**elem {
             Ty::Box { pointee } => Some(pl(pointee)),
-            Ty::Ref { pointee, .. } if is_option_ref_pointee_v2(pointee) => Some(pl(pointee)),
             Ty::Vec { .. } => Some(target.words(3)),
             Ty::Bool | Ty::Unit => Some(LayoutData { size: 1, align_log2: 0 }),
             Ty::Int(ity) => {
@@ -240,138 +200,6 @@ pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
         }
         _ => None,
     }
-}
-
-/// Tag that variant `v` of an enum with layout `l` stores, or `None` if it
-/// stores none (`Trusted.MirSemantics.adtTagValueV2`).
-fn adt_tag_value(l: &AdtEnumLayout, v: usize) -> Option<u128> {
-    let mask = l.tag.width.mask();
-    match l.encoding {
-        AdtTagEncoding::Direct => l.discriminants.get(v).map(|&d| d & mask),
-        AdtTagEncoding::Niche { untagged, first, last, start }
-            if v != untagged as usize && (first as usize..=last as usize).contains(&v) =>
-        {
-            Some(u128::from((v - first as usize) as u32).wrapping_add(start) & mask)
-        }
-        _ => None,
-    }
-}
-
-/// How an enum in memory records that it holds some variant.
-pub(crate) enum VariantTag {
-    /// It does not: the enum has no other inhabited variant.
-    Implied,
-    /// It holds these bytes at this offset.
-    Stored { offset: usize, bytes: Vec<AllocByte> },
-    /// Its bytes encode no other variant.
-    Untagged,
-}
-
-/// How an enum of type `ty` records that it holds variant `idx`
-/// (`Trusted.MirSemantics.planSetDiscriminantV2`).
-pub(crate) fn variant_tag(e: TargetEndian, ty: &Ty, idx: usize) -> Result<VariantTag, FaultDetail> {
-    let no_variant = || unsup("enum has no such variant");
-    let uninhabited =
-        || FaultDetail::undefined("SetDiscriminant to an uninhabited variant of an enum");
-    let stored = |offset, size, tag: u128| VariantTag::Stored {
-        offset,
-        bytes: init_alloc_bytes(encode_uint(e, size, tag), None),
-    };
-    req(layout_of_ty(ty, true).is_some(), "enum has no Profile v2 layout")?;
-    Ok(match unfolded(ty).as_ref() {
-        Ty::Enum(ety) => {
-            let discr = *ety.discriminants.get(idx).ok_or_else(no_variant)?;
-            match ety.tag_repr {
-                EnumTagRepr::ZeroSized => VariantTag::Implied,
-                EnumTagRepr::Scalar(tag) => {
-                    stored(0, tag.width.byte_size(), discr & tag.width.mask())
-                }
-            }
-        }
-        Ty::Ordering => stored(0, 1, u128::from(*[255u8, 0, 1].get(idx).ok_or_else(no_variant)?)),
-        Ty::Option { elem } => {
-            req(idx < 2, "enum has no such variant")?;
-            if idx == 1 && is_uninhabited_v2(elem) {
-                return Err(uninhabited());
-            }
-            match (elem.as_ref(), idx) {
-                (Ty::Bool, 0) => stored(0, 1, 2),
-                (Ty::Box { .. }, 0) => stored(0, word(), 0),
-                (Ty::Vec { .. }, 0) => {
-                    let niche = TargetLayout::current().usize_max();
-                    stored(VEC_CAP_OFFSET_V2, word(), u128::from(niche))
-                }
-                (Ty::Bool | Ty::Box { .. } | Ty::Vec { .. }, _) => VariantTag::Untagged,
-                // Lean sets it only in a local that is not in memory.
-                (Ty::Ref { .. }, _) => return Err(unsup("SetDiscriminant of an Option<&T>")),
-                (inner, _) => stored(0, option_tag_size(inner)?, idx as u128),
-            }
-        }
-        Ty::AdtEnum(a) => {
-            if is_uninhabited_v2(a.variants.get(idx).ok_or_else(no_variant)?) {
-                return Err(uninhabited());
-            }
-            let l = &a.layout;
-            match (l.encoding, adt_tag_value(l, idx)) {
-                (AdtTagEncoding::Single, _) if idx as u128 == l.tag_valid_start => {
-                    VariantTag::Implied
-                }
-                (AdtTagEncoding::Single | AdtTagEncoding::Empty, _) => return Err(uninhabited()),
-                (AdtTagEncoding::Niche { untagged, .. }, _) if idx == untagged as usize => {
-                    VariantTag::Untagged
-                }
-                (_, tag) => {
-                    stored(l.tag_offset, l.tag.width.byte_size(), tag.ok_or_else(no_variant)?)
-                }
-            }
-        }
-        _ => return Err(unsup("place does not hold an enum")),
-    })
-}
-
-/// Size of the tag in front of the payload of an `Option<inner>` without a
-/// niche.
-fn option_tag_size(inner: &Ty) -> Result<usize, FaultDetail> {
-    layout_of_ty(inner, true)
-        .map(|lay| 1 << lay.align_log2)
-        .ok_or_else(|| unsup("Option payload has no Profile v2 layout"))
-}
-
-/// The variant that the bytes `bs` of an `Option` or payload enum of type `ty`
-/// hold, or `None` if their tag is not valid. Only the tag is read
-/// (`Trusted.MirSemantics.readMemDiscriminantV2`), so the bytes of a payload
-/// may be anything.
-pub(crate) fn decode_variant(
-    e: TargetEndian,
-    ty: &Ty,
-    bs: &[AllocByte],
-) -> Result<Option<usize>, FaultDetail> {
-    let tag = |size: usize| {
-        let raw = init_bytes(bs.get(..size)?)?;
-        Some(decode_uint(e, &raw))
-    };
-    let target = TargetLayout::current();
-    Ok(match unfolded(ty).as_ref() {
-        Ty::AdtEnum(a) => adt_decode_var(e, &a.layout, bs)?
-            .filter(|&v| a.variants.get(v).is_some_and(|variant| !is_uninhabited_v2(variant))),
-        Ty::Option { elem } => match elem.as_ref() {
-            Ty::Box { .. } | Ty::Ref { .. } => {
-                dec_ptr(e, &bs[..word()]).map(|ptr| usize::from(!is_null(&ptr)))
-            }
-            Ty::Vec { .. } => match tag(word()).map(|cap| cap as u64) {
-                Some(cap) if cap == target.usize_max() => Some(0),
-                Some(cap) if cap < target.isize_max_bytes() => Some(1),
-                _ => None,
-            },
-            Ty::Bool => match tag(1) {
-                Some(0 | 1) => Some(1),
-                Some(2) => Some(0),
-                _ => None,
-            },
-            inner => tag(option_tag_size(inner)?).filter(|&tag| tag < 2).map(|tag| tag as usize),
-        },
-        _ => return Err(unsup("place does not hold an enum with a payload")),
-    })
 }
 
 fn adt_decode_var(
@@ -429,32 +257,15 @@ pub(super) fn encode_val_v2(
             [enc_word(e, *start, None), enc_word(e, *end, None)].concat()
         }
         // Lanes occupy increasing addresses in every byte order, each stored
-        // as its own type (`Trusted.MirSemantics.encodeValV2`).
+        // as its integer type (`Trusted.MirSemantics.encodeValV2`).
         (Ty::Simd { .. }, Val::Array(lanes)) => {
-            let elem = simd_elem(ty).ok_or_else(|| unsup("vector codec"))?;
+            let ity = simd_int_elem(ty).ok_or_else(|| unsup("vector codec"))?;
             let mut b = Vec::new();
             for lane in lanes {
-                b.extend(encode_val(e, &elem, lane, true)?);
+                b.extend(encode_val(e, &Ty::Int(ity), lane, true)?);
             }
             b
         }
-        (Ty::NonZero(ity), Val::Scalar(sv)) => {
-            init_alloc_bytes(encode_uint(e, ity.width.byte_size(), sv.bits), None)
-        }
-        (Ty::Float { width }, Val::Scalar(sv)) => {
-            init_alloc_bytes(encode_uint(e, width.bits_width().byte_size(), sv.bits), None)
-        }
-        (Ty::FnDef { .. }, Val::Unit) => Vec::new(),
-        (Ty::FnPtr { .. }, Val::Scalar(sv)) => enc_word(e, sv.bits as u64, None),
-        (Ty::FnPtr { .. }, Val::Ptr(p)) => enc_word(e, p.offset_bytes, p.alloc_id),
-        (Ty::DynMetadata { .. }, Val::DynMeta(vtable)) => enc_vtable(e, *vtable)?,
-        // `check_val` has compared the length with the layout and refused
-        // bytes with provenance.
-        (Ty::Union(_), Val::Bytes(data)) => {
-            req(layout_of_ty(ty, true).is_some(), "union layout")?;
-            data.clone()
-        }
-        (Ty::UnsafeCell { inner } | Ty::Atomic { inner }, v) => encode_val(e, inner, v, true)?,
         (Ty::Box { pointee }, Val::BoxPtr { ptr, len: None }) => {
             req(!pointee.is_unsized(), "thin Box for unsized pointee")?;
             enc_word(e, ptr.offset_bytes, ptr.alloc_id)
@@ -493,16 +304,6 @@ pub(super) fn encode_val_v2(
             (Ty::Box { .. }, Some(v @ Val::BoxPtr { .. }))
             | (Ty::Vec { .. }, Some(v @ Val::Vec { .. })) => encode_val(e, elem, v, true)?,
             (Ty::Vec { .. }, None) => enc_pad(e, TargetLayout::current().usize_max(), 3),
-            (Ty::Ref { pointee, .. }, ov) if is_option_ref_pointee_v2(pointee) => match ov {
-                None => {
-                    let lay = layout_of_ty(elem, true).ok_or_else(|| unsup("Option<&T> layout"))?;
-                    enc_pad(e, 0, lay.size as usize / word())
-                }
-                Some(Val::Ptr(ptr) | Val::SlicePtr { ptr, .. }) if is_null(ptr) => {
-                    return Err(unsup("Option<&T>::Some null"));
-                }
-                Some(v) => encode_val(e, elem, v, true)?,
-            },
             (Ty::Bool, ov) => {
                 let byte = ov.map_or(2, |v| u8::from(matches!(v, Val::Bool(true))));
                 vec![AllocByte::Init { byte, prov: None }]
@@ -538,7 +339,18 @@ pub(super) fn encode_val_v2(
             let vty = a.variants.get(*v).ok_or_else(|| unsup("AdtEnum variant oob"))?;
             let (mut buf, l) = (encode_val(e, vty, payload, true)?, &a.layout);
             if adt_tagged(l.encoding, *v) {
-                let t = adt_tag_value(l, *v).ok_or_else(|| unsup("tag"))?;
+                let m = l.tag.width.mask();
+                let tag = match l.encoding {
+                    AdtTagEncoding::Direct => l.discriminants.get(*v).map(|&d| d & m),
+                    AdtTagEncoding::Niche { untagged, first, last, start }
+                        if *v != untagged as usize
+                            && (first as usize..=last as usize).contains(v) =>
+                    {
+                        Some(u128::from((*v - first as usize) as u32).wrapping_add(start) & m)
+                    }
+                    _ => None,
+                };
+                let t = tag.ok_or_else(|| unsup("tag"))?;
                 let tb = init_alloc_bytes(encode_uint(e, l.tag.width.byte_size(), t), None);
                 let end = l.tag_offset.checked_add(tb.len()).filter(|&n| n <= buf.len());
                 buf[l.tag_offset..end.ok_or_else(|| unsup("tag oob"))?].copy_from_slice(&tb);
@@ -580,50 +392,8 @@ pub(super) fn decode_val_v2(
             let (start, end) = (dec_word(e, &bs[..w]), dec_word(e, &bs[w..]));
             start.zip(end).map(|(start, end)| Val::Range { start, end })
         }
-        Ty::NonZero(ity) => {
-            req(bs.len() == ity.width.byte_size(), "NonZero byte len")?;
-            match init_bytes(bs).map(|raw| decode_uint(e, &raw)) {
-                Some(0) => return Err(invalid_value("zero in a NonZero integer")),
-                bits => bits.map(|b| Val::Scalar(ScalarVal::new(ity.width, ity.signed, b))),
-            }
-        }
-        Ty::Float { width } => {
-            let bits = width.bits_width();
-            req(bs.len() == bits.byte_size(), "float byte len")?;
-            init_bytes(bs).map(|raw| Val::Scalar(ScalarVal::new(bits, false, decode_uint(e, &raw))))
-        }
-        Ty::FnDef { .. } => {
-            req(bs.is_empty(), "function item byte len")?;
-            Some(Val::Unit)
-        }
-        Ty::FnPtr { .. } => {
-            req(bs.len() == w, "function pointer byte len")?;
-            match (dec_word(e, bs), read_ptr_prov(bs)) {
-                (Some(0), Some(None | Some(0))) => {
-                    return Err(invalid_value("null function pointer"));
-                }
-                (Some(addr), Some(None)) => Some(Val::usize_val(addr)),
-                (Some(offset_bytes), Some(alloc_id)) => {
-                    Some(Val::Ptr(PtrVal { alloc_id, offset_bytes, width: IntWidth::Isize }))
-                }
-                _ => None,
-            }
-        }
-        Ty::DynMetadata { .. } => {
-            req(bs.len() == w, "vtable pointer byte len")?;
-            dec_word(e, bs).filter(|_| read_ptr_prov(bs) == Some(VTABLE_PROV)).map(Val::DynMeta)
-        }
-        Ty::Union(_) => {
-            let lay = layout_of_ty(ty, true).ok_or_else(|| unsup("union layout"))?;
-            let ok = is_data_ty_v2(ty) && bs.len() as u64 == lay.size && !has_provenance(bs);
-            req(ok, "union bytes")?;
-            Some(Val::Bytes(bs.to_vec()))
-        }
-        Ty::UnsafeCell { inner } | Ty::Atomic { inner } => {
-            decode_val_with_budget(e, inner, bs, true, budget)?
-        }
         Ty::Simd { .. } => {
-            let elem = simd_elem(ty).ok_or_else(|| unsup("vector codec"))?;
+            let elem = Ty::Int(simd_int_elem(ty).ok_or_else(|| unsup("vector codec"))?);
             let lay = layout_of_ty(ty, true).ok_or_else(|| unsup("vector layout"))?;
             let size = layout_of_ty(&elem, true).map_or(1, |l| l.size as usize);
             req(bs.len() as u64 == lay.size, "vector byte len")?;
@@ -653,17 +423,6 @@ pub(super) fn decode_val_v2(
                 }
                 match decode_val_with_budget(e, elem, bs, true, budget)? {
                     Some(Val::BoxPtr { ptr, .. }) if is_null(&ptr) => None,
-                    other => opt_some(other),
-                }
-            }
-            Ty::Ref { pointee, .. } if is_option_ref_pointee_v2(pointee) => {
-                let lay = layout_of_ty(elem, true).ok_or_else(|| unsup("Option<&T> layout"))?;
-                req(bs.len() as u64 == lay.size, "Option<&T> len")?;
-                if bs[..w].iter().all(|b| matches!(b, AllocByte::Init { byte: 0, prov: None })) {
-                    return Ok(Some(Some(Val::OptionVal(None))));
-                }
-                match decode_val_with_budget(e, elem, bs, true, budget)? {
-                    Some(Val::Ptr(ptr) | Val::SlicePtr { ptr, .. }) if is_null(&ptr) => None,
                     other => opt_some(other),
                 }
             }

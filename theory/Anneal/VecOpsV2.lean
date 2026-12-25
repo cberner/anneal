@@ -1617,6 +1617,8 @@ theorem boxVec_of_refValid {m : MemoryState} {w : IntWidth} {s : Bool}
   have hR := h
   rw [refValidInMem_ptr_eq m .shared _ p rfl rfl] at hR
   unfold refPtrBody at hR
+  rw [iteF _ (show isKeyEnumReceiverV2 (.box (.vec (.int w s))) = false
+    from rfl)] at hR
   let ⟨_, hR⟩ := of_err_ite hR
   rw [show layoutOfTyV2 (.box (.vec (.int w s))) = some ⟨8, 3⟩ from rfl] at hR
   dsimp only at hR

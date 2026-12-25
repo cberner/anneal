@@ -415,56 +415,6 @@ capture_scope = "crate"
 expected_baseline_diagnostic = "unsafe blocks are unsupported in constants"
 
 [[guards]]
-guard_id = "extract_crate_static_value_is_initializer"
-target_file = "trusted/rustc-capture/src/capture/scope/statics.rs"
-mode = "capture"
-description = "admit_static_item admits only a static whose reads see its initializer"
-anchor = """
-    mir_shared::read_rodata_static(tcx, def.to_def_id())
-        .map_err(|reason| format!("{context}: {reason}"))?;"""
-replacement = """
-    let _ = mir_shared::read_rodata_static(tcx, def.to_def_id())
-        .map_err(|reason| format!("{context}: {reason}"));"""
-negative_source = """
-pub static mut COUNT: u32 = 0;
-pub fn ok() -> u8 { 0 }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "mutable static `COUNT` is unsupported"
-
-[[guards]]
-guard_id = "extract_crate_reject_unsafe_static"
-target_file = "trusted/rustc-capture/src/capture/scope/statics.rs"
-mode = "capture"
-description = "admit_static_item rejects unsafe blocks in static initializers"
-anchor = "    check_const_hir_safety(tcx, def, false, context)?;"
-replacement = "    let _ = check_const_hir_safety(tcx, def, false, context);"
-negative_source = """
-pub static X: u8 = unsafe { 1 };
-pub fn ok() -> u8 { X }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "unsafe blocks are unsupported in constants"
-
-[[guards]]
-guard_id = "extract_crate_reject_static_unmodeled_attr"
-target_file = "trusted/rustc-capture/src/capture/scope/statics.rs"
-mode = "capture"
-description = "admit_static_item rejects attributes outside the benign set"
-anchor = "    check_non_callable_attrs(tcx, def, ExtraAttr::None, context)?;"
-replacement = "    let _ = check_non_callable_attrs(tcx, def, ExtraAttr::None, context);"
-negative_source = """
-#![feature(register_tool)]
-#![register_tool(tool)]
-#[tool::unknown]
-pub static X: u8 = 1;
-pub fn ok() -> u8 { X }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "unmodeled attribute `tool::unknown` is unsupported"
-allow_unstable_features = ["register_tool"]
-
-[[guards]]
 guard_id = "capture_exclude_trait_reachability"
 target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
 mode = "capture"
@@ -498,66 +448,6 @@ pub fn zero() -> u64 { C }
 capture_scope = "crate"
 expected_baseline_diagnostic = "references excluded item"
 exclude_traits = ["core::fmt::Debug"]
-
-[[guards]]
-guard_id = "capture_exclude_trait_live_block"
-target_file = "trusted/rustc-capture/src/extract/mod.rs"
-mode = "capture"
-description = "ExtractedBody::faulting_blocks marks only blocks captured as an empty faulting block, so a live block that may run an excluded impl refuses the body"
-anchor = """
-            statements.is_empty()
-                && matches!(terminator, RawTerminator::Resolved(ir::Terminator::Unsupported))"""
-replacement = """
-            let _ = (statements, terminator);
-            true"""
-negative_source = """
-use core::fmt::{Debug, Formatter, Result};
-#[derive(Debug)]
-pub enum E { A }
-pub fn show(e: &E, f: &mut Formatter<'_>) -> Result { Debug::fmt(e, f) }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "direct call references excluded item"
-expected_fallback_diagnostic = "callee-queue hit on excluded item"
-allow_downstream_fallback = true
-exclude_traits = ["core::fmt::Debug"]
-
-[[guards]]
-guard_id = "capture_exclude_trait_panicked_tail"
-target_file = "trusted/rustc-capture/src/extract/faulting.rs"
-mode = "unit"
-description = "blocks that the program runs after the captured body has panicked are not faulting, so they may not refer to an excluded impl"
-anchor = "            if !unwinds && std::mem::take(&mut faulting[target.as_usize()]) {"
-replacement = "            if false && !unwinds && std::mem::take(&mut faulting[target.as_usize()]) {"
-unit_test_name = "extract::tests::blocks_that_run_after_a_captured_panic_are_not_faulting"
-
-[[guards]]
-guard_id = "capture_exclude_trait_trait_objects"
-target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
-mode = "capture"
-description = "runs_outside_claim refuses an erased panic that formats an excluded impl in a program with trait objects, because a downstream type can lead to it"
-anchor = "        } else if has_trait_objects {"
-replacement = "        } else if false && has_trait_objects {"
-negative_source = """
-#[derive(Debug)]
-pub enum E { A }
-pub trait Get { fn get(&self) -> u8; }
-pub struct One;
-impl Get for One { fn get(&self) -> u8 { 1 } }
-pub fn f(from: &dyn Get, e: E) { if from.get() != 1 { panic!("{e:?}") } }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "the claim does not rule this out"
-exclude_traits = ["core::fmt::Debug"]
-
-[[guards]]
-guard_id = "capture_exclude_trait_concurrent"
-target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
-mode = "unit"
-description = "runs_outside_claim refuses an erased panic that formats an excluded impl under --concurrent, because the claim covers only a harness"
-anchor = "        if mode == ir::AliasingMode::ConcurrentV2 {"
-replacement = "        if false && mode == ir::AliasingMode::ConcurrentV2 {"
-unit_test_name = "capture::tests::some_claims_leave_out_runs"
 
 [[guards]]
 guard_id = "capture_exclude_trait_nested_def"

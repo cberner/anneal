@@ -1542,7 +1542,7 @@ theorem canary_d3a_body_tbmeta_unsafecell_get_live_under_mir_profile_v3_tb :
   have hNeg := mirProfileV3Tb_not_wellFormed_of_unsupported_step
     (ucGetWriteProg false) ucGetQuery 0 rfl
   exact ⟨rfl, rfl, ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, hPos.1, hPos.2,
-    ⟨rfl, rfl, rfl, rfl, rfl⟩, hNeg⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, hNeg⟩
 
 @[expose] noncomputable def pairFreezeEmbeddedBody (targetField : FieldIdx)
     (withMeta : Bool) : Body :=
@@ -1687,7 +1687,7 @@ theorem canary_d3a_body_tbmeta_entry_return_valid_live :
     MirProfileV3Tb.returnValid (retRefBody false) (.ptr ⟨some 1, 0, .isize⟩) ucGetUpdatedMem ∧
     ¬ MirProfileV3Tb.returnValid (retRefBody true) (.ptr ⟨some 1, 0, .isize⟩) ucGetUpdatedMem := by
   refine ⟨⟨rfl, rfl, rfl, fun h => Bool.noConfusion h, rfl⟩, ?_,
-    ⟨rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_⟩
   · intro h
     exact Bool.noConfusion (h.2.2.2.1 rfl)
   · intro h

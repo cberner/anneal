@@ -42,6 +42,18 @@ structure IsSetV2 (w : IntWidth) (s : Bool) (l : StructLayout) : Prop where
   pointee : (!isSupportedV2PointeeTy (.struct_ l [.vec (.int w s)]) &&
     !(isIteratorReceiverV2 (.struct_ l [.vec (.int w s)]) ||
       isOwnedDataTyV2 (.struct_ l [.vec (.int w s)]))) = false
+  notString : Nat.beq l.id 8589934592 = false
+
+/-- A set of bytes is no `String`, although both hold just a `Vec<u8>`. -/
+theorem IsSetV2.noString {w : IntWidth} {s : Bool} {l : StructLayout}
+    (h : IsSetV2 w s l) (m : MemoryState) (vs : List Val) :
+    stringFieldsValidV2 m l [.vec (.int w s)] vs = true := by
+  cases w <;> cases s <;> first
+    | rfl
+    | (unfold stringFieldsValidV2
+       dsimp only
+       rw [h.notString]
+       rfl)
 
 /-- A valid reference to a set is a valid reference to the `Vec` of its
 elements. -/
@@ -50,6 +62,7 @@ theorem setAt_of_refValid {m : MemoryState} {r : Mutability} {w : IntWidth}
     (h : refValidInMem m r (.struct_ l [.vec (.int w s)]) (.ptr p) = .ok ()) :
     ∃ vm aid a, VecAtV2 m (Mutability.beq r .mut) w s p vm aid a := by
   let ⟨aid, a, vs, hAt⟩ := structAt_of_refValid h hS.layout rfl rfl
+    (hNoString := hS.noString m)
   have hF := hAt.fields
   rw [hS.offsets] at hF
   let ⟨fl, v, vs', hvs, hL, hDec, hR⟩ := fields_cons hF
@@ -88,7 +101,7 @@ theorem setRef_valid {m : MemoryState} {r : Mutability} {w : IntWidth}
   dsimp only
   rw [h.acc.find]
   dsimp only
-  refine stepF hS.pointee (stepF ?_ (stepF ?_ (stepF rfl ?_)))
+  refine stepF rfl (stepF hS.pointee (stepF ?_ (stepF ?_ (stepF rfl ?_))))
   · rw [h.acc.live, h.acc.aligned]
     unfold isInBounds
     rw [ble_of_le h.acc.bounds]
@@ -109,13 +122,16 @@ theorem setRef_valid {m : MemoryState} {r : Mutability} {w : IntWidth}
       rfl
     rw [hD]
     refine valid_of_walk (vis' := visEnter vm.ptr [aid]) ?_
-    change (match recOwnedWalkV2 m (Mutability.beq r .mut)
-        (recOwnedValidAtV2 m (Mutability.beq r .mut)
-          (m.allocations.length + 1)) none [aid] (.vec (.int w s))
-        (.vec vm.ptr vm.cap vm.len) with
-      | .error k => Except.error k
-      | .ok vis' => (Except.ok vis' : Except FaultKind (List AllocId))) = _
-    rw [hW]
+    change (if !stringFieldsValidV2 m l [.vec (.int w s)]
+          [.vec vm.ptr vm.cap vm.len] then
+        Except.error FaultKind.undefined
+      else match recOwnedWalkV2 m (Mutability.beq r .mut)
+          (recOwnedValidAtV2 m (Mutability.beq r .mut)
+            (m.allocations.length + 1)) none [aid] (.vec (.int w s))
+          (.vec vm.ptr vm.cap vm.len) with
+        | .error k => Except.error k
+        | .ok vis' => (Except.ok vis' : Except FaultKind (List AllocId))) = _
+    rw [hS.noString, iteF (!true) rfl, hW]
 
 /-- A set value that is returned or stored: its `Vec` has a valid buffer. -/
 theorem setVal_ok {m : MemoryState} {w : IntWidth} {s : Bool}
@@ -223,6 +239,7 @@ theorem readRef_int {m : MemoryState} {w : IntWidth} {s : Bool} {p : PtrVal}
   have hR := h
   rw [refValidInMem_ptr_eq m .shared _ p rfl rfl] at hR
   unfold refPtrBody at hR
+  rw [iteF _ (show isKeyEnumReceiverV2 (.int w s) = false from rfl)] at hR
   let ⟨_, hR⟩ := of_err_ite hR
   rw [layout_int] at hR
   dsimp only at hR
@@ -430,7 +447,7 @@ theorem LocalAtV2.refValid_int {m m' : MemoryState} {w : IntWidth} {s : Bool}
   dsimp only
   rw [h.acc.find]
   dsimp only
-  refine stepF rfl (stepF ?_ (stepF ?_ (stepF rfl ?_)))
+  refine stepF rfl (stepF rfl (stepF ?_ (stepF ?_ (stepF rfl ?_))))
   · rw [h.acc.live, show isAligned a (UInt64.toNat 0) _ = true from
       h.acc.aligned]
     unfold isInBounds

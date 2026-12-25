@@ -414,12 +414,15 @@ private theorem box_castTypesValid (pt : MirTy) :
 
 private theorem isSupportedV2LocalTy_box_of_owned {pt : MirTy}
     (hUnsized : isUnsizedTy pt = false)
-    (hOwned : isOwnedDataTyV2 pt = true) :
+    (hOwned : isOwnedDataTyV2 pt = true)
+    (hRef : isSupportedV2LocalTy (.ref .shared pt) = true) :
     isSupportedV2LocalTy (.box pt) = true := by
+  unfold isSupportedV2LocalTy at hRef
+  have hStorage : opaqueErrorStorageOkV2 true pt = true := bool_and_left hRef
+  have h := (bool_and_iff _ _).mpr ⟨hStorage, hOwned⟩
   cases pt with
   | slice _ => cases hUnsized
-  | _ =>
-    exact hOwned
+  | _ => exact h
 
 private theorem evalCastKindV2_boxAsRef_sized {mem : MemoryState} {pt : MirTy}
     {p : PtrVal}
@@ -487,7 +490,7 @@ theorem boxAsRefNoDrop_exec_sized (cm : CallerMemory) (pt : MirTy) (p : PtrVal)
     PureStdlibResultV2 (boxAsRefNoDropBody pt)
       { args := [.boxPtr p none], callerMem := cm } (.ptr p) := by
   have hSuppBox : isSupportedV2LocalTy (.box pt) = true :=
-    isSupportedV2LocalTy_box_of_owned hUnsized hOwned
+    isSupportedV2LocalTy_box_of_owned hUnsized hOwned hSuppRef
   have hLocs : (boxAsRefNoDropBody pt).locals.all isSupportedV2LocalTy = true := by
     unfold boxAsRefNoDropBody
     dsimp only [List.all]
@@ -591,12 +594,12 @@ theorem boxAsRefNoDrop_exec_slice (cm : CallerMemory) (elem : MirTy) (p : PtrVal
     PureStdlibResultV2 (boxAsRefNoDropBody (.slice elem))
       { args := [.boxPtr p (some len)], callerMem := cm }
       (.slicePtr p len) := by
-  have hSuppRef : isSupportedV2LocalTy (.ref .shared (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy
-    rw [hElem]; rfl
+  have hSuppRef : isSupportedV2LocalTy (.ref .shared (.slice elem)) = true :=
+    supportedSliceRef_of_sizedNoRef hElem
   have hSuppBox : isSupportedV2LocalTy (.box (.slice elem)) = true := by
-    unfold isSupportedV2LocalTy
-    exact hOwned
+    change (opaqueErrorStorageOkV2 true elem && isOwnedDataTyV2 elem) = true
+    rw [storageOk_of_sizedNoRef elem hElem, hOwned]
+    rfl
   have hLocs : (boxAsRefNoDropBody (.slice elem)).locals.all
       isSupportedV2LocalTy = true := by
     unfold boxAsRefNoDropBody
@@ -1636,7 +1639,8 @@ theorem allocCall_boxFromVec_noShrink_ok {m : MemoryState} {elem : MirTy}
 
 /-- Executing `vecNewCallBody elem` in Profile v2 terminates cleanly with an
 empty `Vec` (`cap = 0`, `len = 0 = specVecLen specVecNew`) and unchanged
-caller memory. -/
+caller memory. The element must support storage. In particular, an
+opaque panic location can be moved but cannot be a vector element. -/
 theorem vecNewCall_exec (cm : CallerMemory) (elem : MirTy) (lay : LayoutData)
     (hCM : validCallerMemory cm = true)
     (hOwned : isOwnedDataTyV2 elem = true)
@@ -1645,11 +1649,13 @@ theorem vecNewCall_exec (cm : CallerMemory) (elem : MirTy) (lay : LayoutData)
     (hNoHeap : tyHasHeapHandleV2 elem = false)
     (hLay : layoutOfTyV2 elem = some lay)
     (hAlBound : lay.alignLog2 ≤ 29)
-    (hNoDyn : tyHasDynV2 elem = false := by rfl) :
+    (hNoDyn : tyHasDynV2 elem = false := by rfl)
+    (hStorage : opaqueErrorStorageOkV2 true elem = true := by rfl) :
     PureStdlibResultV2 (vecNewCallBody elem)
       { args := [], callerMem := cm }
       (.vec (danglingAligned lay.alignLog2) 0 0) := by
-  have hSupp : isSupportedV2LocalTy (.vec elem) = true := hOwned
+  have hSupp : isSupportedV2LocalTy (.vec elem) = true :=
+    (bool_and_iff _ _).mpr ⟨hStorage, hOwned⟩
   have hLocs : (vecNewCallBody elem).locals.all isSupportedV2LocalTy = true := by
     unfold vecNewCallBody
     dsimp only [List.all]

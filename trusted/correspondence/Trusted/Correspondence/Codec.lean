@@ -268,6 +268,9 @@ mutual
     | .dynMetadata tid => insertTy (.dynMetadata tid) acc
     -- `core::fmt::Formatter<'_>` is Profile v2 only, likewise interned alone.
     | .fmtFormatter => insertTy .fmtFormatter acc
+    | .opaqueBoxedError => insertTy .opaqueBoxedError acc
+    | .opaquePanicLocation => insertTy .opaquePanicLocation acc
+    | .opaqueHandle l => insertTy (.opaqueHandle l) acc
     -- Packed SIMD vectors are Profile v2 only, likewise interned alone.
     | .simd e n a => insertTy (.simd e n a) acc
     -- `FnDef`/`FnPtr` are Profile v2 only, likewise interned alone.

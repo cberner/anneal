@@ -24,8 +24,7 @@ use super::{
     },
     types::{
         AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
-        check_place_mention, check_use_retag, niche_field_only_sequential, niche_field_untagged,
-        validate_constant,
+        check_place_mention, check_use_retag, niche_field_untagged, validate_constant,
     },
 };
 
@@ -66,13 +65,75 @@ impl X86Requirement {
     }
 }
 
+/// Match the two representations in `execCoreContractOpOutcome`.
+/// The layout-carrying enum is only valid for a payload without
+/// a dedicated `MirTy.option` layout.
+fn option_unwrap_input(input: &Ty, inner: &Ty) -> bool {
+    match input {
+        Ty::Option { elem } => **elem == *inner,
+        _ => {
+            input.adt_option_payload() == Some(inner)
+                && (Ty::Option { elem: Box::new(inner.clone()) }).v2_layout().is_none()
+        }
+    }
+}
+
+fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    let word = IntTy { width: IntWidth::Isize, signed: false };
+    let usize_ty = Ty::Int(word);
+    let shared = |t| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(t) };
+    let indices = shared(Ty::Slice { elem: Box::new(usize_ty.clone()) });
+    let range = Ty::Range { elem: Box::new(usize_ty.clone()) };
+    let ranges = shared(Ty::Slice { elem: Box::new(range.clone()) });
+    let windows = [indices.clone(), Ty::NonZero(word)];
+    match (op, args) {
+        (CoreCallOp::VecIntoIter, [v @ Ty::Vec { elem }]) => {
+            elem.is_byte_pair() && dst.slice_iterator_fields() == Some(&[v.clone(), usize_ty])
+        }
+        (CoreCallOp::VecIntoIterNext, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+            matches!(pointee.slice_iterator_fields(), Some([Ty::Vec { elem }, n])
+                if *n == usize_ty && elem.is_byte_pair() && dst.adt_option_payload() == Some(elem))
+        }
+        (CoreCallOp::SliceIter, [s]) => {
+            (*s == indices || *s == ranges || s.cow_slice_element().is_some())
+                && dst.slice_iterator_fields() == Some(std::slice::from_ref(s))
+        }
+        (CoreCallOp::SliceTake, [it, n]) => {
+            matches!(it.slice_iterator_fields(), Some([view]) if view.cow_slice_element().is_some()
+                && *n == usize_ty && dst.slice_iterator_fields() == Some(&[view.clone(), usize_ty]))
+        }
+        (CoreCallOp::SliceMap, [it, f]) => {
+            matches!(it.slice_iterator_fields(), Some([view, n])
+                if view.cow_slice_element().is_some() && *n == usize_ty && dst.is_cow_cursor()
+                    && dst.slice_iterator_fields() == Some(&[view.clone(), n.clone(), f.clone()]))
+        }
+        (CoreCallOp::SliceWindows, [s, n]) => {
+            *s == indices && *n == usize_ty && dst.slice_iterator_fields() == Some(&windows)
+        }
+        (CoreCallOp::SliceNext, [Ty::Ref { mutability: Mutability::Mut, pointee }]) => {
+            let Some(fields) = pointee.slice_iterator_fields() else { return false };
+            let item = match fields {
+                [s] if *s == indices => shared(usize_ty),
+                [s] if *s == ranges => shared(range),
+                _ if fields == windows => indices,
+                _ => return false,
+            };
+            dst.adt_option_payload() == Some(&item)
+        }
+        _ => false,
+    }
+}
+
 /// Match the logical fields checked in execSliceIterator. The issuer of
 /// each operation also authenticates the concrete iterator type.
-fn slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    if mode == AliasingMode::TreeBorrowsV3 {
+        return tb_slice_iterator_signature(op, args, dst);
+    }
     let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
     let element = |s: &Ty| match s {
         Ty::Ref { mutability, pointee } => match &**pointee {
-            Ty::Slice { elem } if elem.is_sized_no_ref() || elem.is_owned_data() => {
+            Ty::Slice { elem } if elem.is_array_eq_elem_supported() => {
                 Some(Ty::Ref { mutability: *mutability, pointee: elem.clone() })
             }
             _ => None,
@@ -348,37 +409,6 @@ impl Block {
         1 + self.statements.iter().map(Statement::ast_nodes).sum::<usize>()
             + self.terminator.ast_nodes()
     }
-}
-
-/// Whether a move out of the place `projection` of a local takes a field of the
-/// local itself (`Trusted.MirSemantics.moveLocalPlaceV2`): the projection has
-/// only fields and variants. The first may be a variant in the sequential
-/// model.
-fn moves_out_of_local(projection: &[PlaceElem], mode: AliasingMode) -> bool {
-    let from_first = match projection.first() {
-        Some(PlaceElem::Field { .. }) => true,
-        Some(PlaceElem::Downcast { .. }) => mode == AliasingMode::NoAliasingV2,
-        _ => false,
-    };
-    let is_field = |e: &PlaceElem| matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. });
-    from_first && projection.iter().all(is_field)
-}
-
-/// Whether the place `projection` of an enum of type `ty` is the only field of
-/// a variant, such as `(x as Some).0` (`allowDowncastMove` in
-/// `Trusted.MirSemantics.readPlaceV2`).
-fn is_only_variant_field(ty: &Ty, projection: &[PlaceElem]) -> bool {
-    let [PlaceElem::Downcast { variant_idx }, PlaceElem::Field { index: 0, .. }] = projection
-    else {
-        return false;
-    };
-    let adt = match ty {
-        Ty::Option { .. } => return *variant_idx == 1,
-        Ty::RecAdt { defn, .. } => &**defn,
-        _ => ty,
-    };
-    matches!(adt, Ty::AdtEnum(aty)
-        if aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1))
 }
 
 pub(super) fn place_mentions_local_v2(place: &Place, lid: u32) -> bool {
@@ -697,21 +727,7 @@ pub(crate) fn validate_local_tys_for_mode(
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
         }
-        AliasingMode::ConcurrentV2 => {
-            validate_local_ty_fragment(local_tys)?;
-            // The access lists of the concurrent model
-            // (`Trusted.MirSemantics.refValAccesses`) do not follow a
-            // reference that is stored behind another one
-            // (`Trusted.MirSemantics.bodyCallConcurrentAdmittedV2`).
-            match local_tys.iter().position(Ty::needs_ref_holder_v2) {
-                Some(idx) => Err(format!(
-                    "local _{idx} of type {:?} refers to a place that holds references, which \
-                     the concurrent Profile v2 model does not follow",
-                    local_tys[idx]
-                )),
-                None => Ok(()),
-            }
-        }
+        AliasingMode::ConcurrentV2 => validate_local_ty_fragment(local_tys),
         AliasingMode::TreeBorrowsV3 => {
             validate_local_tb_fragment(local_tys)?;
             let has_non_fake_raw_ptr = local_tys
@@ -1278,26 +1294,15 @@ impl Body {
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
-        // references behind references in signatures under Tree Borrows. The
-        // assumptions about any other stub do not follow the inner references
-        // (`Trusted.MirSemantics.bodyHasTwoLevelRefSignatureV2`).
-        if let Some((idx, ty)) = local_tys.iter().enumerate().find(|(_, ty)| {
-            mode != AliasingMode::TreeBorrowsV3
-                && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())
-        }) {
-            return Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 does not admit in the signature of an external function"
-            ));
-        }
-        // Only a body shows that it leaves the state of an iterator to the
-        // contracts (`Trusted.MirSemantics.bodyIteratorUsesValidV2`).
-        if let Some((idx, ty)) =
-            local_tys.iter().enumerate().find(|(_, ty)| ty.contains_iterator())
+        // references behind references in signatures under Tree Borrows.
+        if let Some((idx, ty)) = local_tys
+            .iter()
+            .enumerate()
+            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
         {
             return Err(format!(
-                "signature local _{idx} of type {ty:?} holds the private state of an iterator, \
-                 which an external function may not take or return"
+                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
+                 which Profile v2 does not admit in this signature"
             ));
         }
         Ok(Self {
@@ -1460,13 +1465,10 @@ impl Body {
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
-        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: a return
-        // type holds no reference to a place that holds references. Concurrent
-        // programs have none in their parameters either. Tree Borrows
-        // (`BodyStaticAdmittedTb`, `bodyCallAdmittedTb`) lifts this: its entry
-        // and return validity follows references behind references.
+        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
+        // External stubs use the stricter signature check above.
         for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
-            Self::check_signature_local(idx, ty, mode)?;
+            Self::check_signature_local(idx, arg_count, ty, mode)?;
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
         Ok(Self {
@@ -1486,36 +1488,29 @@ impl Body {
         })
     }
 
-    /// Refuses a signature whose references the entry or return checks of
-    /// `mode` do not follow. The sequential Profile v2 checks follow every
-    /// reference that a parameter reaches, but look only at the references in
-    /// the returned value itself
-    /// (`Trusted.MirSemantics.bodyHasNestedRefSignatureV2`). No mode checks
-    /// just the items that a `vec::IntoIter`, `vec::Drain`, or
-    /// `array::IntoIter` has left
-    /// (`Trusted.MirSemantics.bodyIteratorUsesValidV2`).
     pub(crate) fn check_signature_local(
         idx: usize,
+        arg_count: usize,
         ty: &Ty,
         mode: AliasingMode,
     ) -> Result<(), String> {
-        if ty.has_struct(&Ty::is_owning_iterator) {
+        // The entry check follows both references. With just this one
+        // parameter there are no other argument loans to check against
+        // the inner shared slice. Continue rejecting all nested returns.
+        if idx == 1
+            && arg_count == 1
+            && matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_shared_bytes())
+        {
+            return Ok(());
+        }
+        if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
             return Err(format!(
-                "signature local _{idx} of type {ty:?} holds an iterator that owns its items, \
-                 which the checks of arguments and results do not cover"
+                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
+                 which Profile v2 does not admit in this signature"
             ));
         }
-        match mode {
-            AliasingMode::NoAliasingV2 if idx == 0 && ty.has_ref_to_holder_v2() => Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 does not admit in a return type"
-            )),
-            AliasingMode::ConcurrentV2 if ty.has_nested_ref_v2() => Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which concurrent Profile v2 admits only as an intra-body local"
-            )),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
     /// Run the site checks without constructing a Body. The caller may
@@ -1546,27 +1541,26 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
         fake_meta_locals: &BTreeSet<usize>,
-        mut errors: Option<&mut SiteErrors>,
+        errors: Option<&mut SiteErrors>,
     ) -> Result<(), String> {
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
         // 2. `moveLocalPlaceV2` (`Operand::MovePlace` on a field chain of a
-        //    non-tuple, non-overflow-pair local with a Profile v2 layout,
-        //    unless it takes the only field of an enum variant).
+        //    non-tuple, non-overflow-pair local with a Profile v2 layout).
         // 3. `dropLocalPlaceV2` (`Terminator::Drop` on a non-deref projection
         //    of a local other than a tuple field chain).
         // Because a promoted local remains `.indirect` for the rest of the
-        // body, the unmodeled in-memory downcast of an `Option<Vec<ZST>>`
-        // stays refused on any local in `promoted_locals`.
+        // body, immediate-only `Option`/payload-enum downcast moves
+        // (`allowDowncastMove`) and unmodeled in-memory `Option` payload
+        // downcasts (`Option<bool>`, `Option<()>`, `Option<Vec<ZST>>`) stay
+        // refused on any local in `promoted_locals`.
         let mut promoted_locals = BTreeSet::new();
         let record_move_operand = |op: &Operand, promoted: &mut BTreeSet<u32>| {
             if let Operand::MovePlace { place } = op
-                && moves_out_of_local(&place.projection, mode)
+                && matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
                 && local_tys.get(place.local as usize).is_some_and(|t| {
-                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_))
-                        && !is_only_variant_field(t, &place.projection)
-                        && t.v2_layout().is_some()
+                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_)) && t.v2_layout().is_some()
                 })
             {
                 promoted.insert(place.local);
@@ -1668,13 +1662,14 @@ impl Body {
                 .get(local as usize)
                 .ok_or_else(|| format!("{role} local {local} out of bounds"))
         }
-        let check_place = |local_tys: &[Ty],
-                           place: &Place,
-                           role: &str,
-                           allow_unsized_deref: bool,
-                           require_mut_deref: bool,
-                           in_memory_local: bool|
-         -> Result<Ty, String> {
+        fn check_place(
+            local_tys: &[Ty],
+            place: &Place,
+            role: &str,
+            allow_unsized_deref: bool,
+            require_mut_deref: bool,
+            in_memory_local: bool,
+        ) -> Result<Ty, String> {
             let base = check_local(local_tys, place.local, role)?;
             let mut cur = base.clone();
             let mut saw_deref = false;
@@ -1738,20 +1733,17 @@ impl Body {
                         // A payload enum variant's fields are read through
                         // `Trusted.MirSemantics.projectValFieldV2` or
                         // `projectMemoryPlaceV2`. Writing one, or borrowing it
-                        // mutably, could store bytes at the tag of a niche enum
-                        // without `adtFinishEncodeV2`'s check, so both are
-                        // refused, except a mutable borrow of a field of a
-                        // `Direct` enum, whose every variant's fields lie
+                        // mutably, could store bytes at the tag of a niche
+                        // enum without `adtFinishEncodeV2`'s check, so both
+                        // are refused, except a mutable borrow of a field of
+                        // a `Direct` enum, whose every variant's fields lie
                         // outside the tag, or of a field of a niche enum's
                         // untagged variant through which no valid store can
                         // change the variant ([`niche_field_untagged`])
                         // (`Trusted.MirSemantics.projsDowncastMutUnsafeV2`).
-                        // Only the sequential model borrows one where the tag
-                        // is the data pointer of a wide reference or of a
-                        // reference in a struct
-                        // ([`niche_field_only_sequential`]). A recursive
-                        // payload enum's variants are those of its one-step
-                        // unfolding (`Trusted.MirSemantics.adtVariantsV2`).
+                        // A recursive payload enum's variants are those of
+                        // its one-step unfolding
+                        // (`Trusted.MirSemantics.adtVariantsV2`).
                         if let Some(aty) = cur.as_adt_enum() {
                             let direct_ref_mut = role == "ref_mut"
                                 && matches!(aty.layout.encoding, AdtTagEncoding::Direct);
@@ -1759,13 +1751,6 @@ impl Body {
                                 && match place.projection.get(step + 1) {
                                     Some(PlaceElem::Field { index, ty }) => {
                                         niche_field_untagged(&aty, *variant_idx, *index, ty)
-                                            && (mode == AliasingMode::NoAliasingV2
-                                                || !niche_field_only_sequential(
-                                                    &aty,
-                                                    *variant_idx,
-                                                    *index,
-                                                    ty,
-                                                ))
                                     }
                                     _ => false,
                                 };
@@ -1797,20 +1782,22 @@ impl Body {
                                 "unsupported downcast variant {variant_idx} on {cur:?}"
                             ));
                         }
-                        // In memory, the payload of `Option<Vec<ZST>>` has no
-                        // modeled offset, and only the sequential model has one
-                        // for `Option<bool>` and `Option<()>`
-                        // (`Trusted.MirSemantics.optionPayloadOffsetV2`). A
-                        // slice element place is resolved without downcasts
-                        // (`Trusted.MirSemantics.sliceElemAddrV2`).
+                        // An immediate-only Option has no address. Even
+                        // in memory, the payload of `Option<bool>`,
+                        // `Option<()>`, and `Option<Vec<ZST>>` has no modeled
+                        // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
+                        // and a slice element place is resolved without
+                        // downcasts (`Trusted.MirSemantics.sliceElemAddrV2`).
                         let in_memory =
                             saw_deref || in_memory_local || role == "ref" || role == "ref_mut";
                         let unmodeled_payload = matches!(&cur, Ty::Option { elem } if match &**elem {
-                            Ty::Bool | Ty::Unit => mode != AliasingMode::NoAliasingV2,
+                            Ty::Bool | Ty::Unit => true,
                             Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
                             _ => false,
                         });
-                        if in_memory && (unmodeled_payload || saw_slice_deref) {
+                        if in_memory
+                            && (cur.v2_layout().is_none() || unmodeled_payload || saw_slice_deref)
+                        {
                             return Err(format!("in-memory downcast of {cur:?} is unsupported"));
                         }
                         downcast_variant = Some(*variant_idx);
@@ -1998,7 +1985,7 @@ impl Body {
                 return Err("downcast projection must be followed by field projection".into());
             }
             Ok(cur)
-        };
+        }
         let check_operand = |local_tys: &[Ty], op: &Operand| -> Result<Ty, String> {
             match op {
                 Operand::Copy { local } | Operand::Move { local } => {
@@ -2059,7 +2046,8 @@ impl Body {
                 // or `(x as V).0` on a single-field variant of an immediate
                 // payload-enum local (including heap-owning and recursive
                 // enums) is modeled by recording `.movedEnumDiscr`
-                // (`allowDowncastMove`).
+                // (`allowDowncastMove`), while multi-field variants and
+                // address-taken locals stay refused here.
                 Operand::MovePlace { place }
                     if local_tys.get(place.local as usize).is_some_and(|t| {
                         match (t, place.projection.as_slice()) {
@@ -2085,20 +2073,49 @@ impl Body {
                             ) if matches!(&**elem, Ty::Tuple { fields, .. }
                                 if matches!(fields.as_slice(), [Ty::Tuple { fields: pair, .. }, Ty::Ref { .. }]
                                     if matches!(pair.as_slice(), [Ty::Ref { .. }, Ty::Ref { .. }]))) => true,
-                            (t, projection) => is_only_variant_field(t, projection),
+                            (
+                                Ty::Option { .. },
+                                [
+                                    PlaceElem::Downcast { variant_idx: 1 },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => true,
+                            (
+                                Ty::AdtEnum(aty),
+                                [
+                                    PlaceElem::Downcast { variant_idx },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1),
+                            (
+                                Ty::RecAdt { defn, .. },
+                                [
+                                    PlaceElem::Downcast { variant_idx },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => matches!(
+                                &**defn,
+                                Ty::AdtEnum(aty)
+                                    if aty
+                                        .variant(*variant_idx)
+                                        .is_some_and(|v| v.fields().len() == 1)
+                            ),
+                            _ => false,
                         }
                     }) && !promoted_locals.contains(&place.local) =>
                 {
                     check_place(local_tys, place, "operand", false, false, false)
                 }
                 // A move out of any other field chain of a local
-                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`,
-                // `move ((_e as V).i)`) runs in the local's stack allocation
-                // (`moveLocalPlaceV2`), which needs a layout, and
-                // deinitializes the moved field there unless it is reached
-                // through a variant.
+                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`)
+                // runs in the local's stack allocation (`moveLocalPlaceV2`),
+                // which needs a layout, and deinitializes the moved field
+                // there unless it is reached through a variant.
                 Operand::MovePlace { place }
-                    if moves_out_of_local(&place.projection, mode)
+                    if matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                        && place.projection.iter().all(|e| {
+                            matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. })
+                        })
                         && local_tys
                             .get(place.local as usize)
                             .is_some_and(|t| t.v2_layout().is_some()) =>
@@ -2187,6 +2204,15 @@ impl Body {
                         );
                     }
                 }
+                // A shared reborrow of a Location handle, as in the return
+                // from Option::unwrap. Keep Ref and Deref in MIR. The model
+                // returns the same opaque identity and admits no access to
+                // the location's fields (reborrowPanicLocation).
+                Rvalue::Ref { mutability: Mutability::Shared, place }
+                    if *dst_ty == Ty::OpaquePanicLocation
+                        && matches!(place.projection.as_slice(), [PlaceElem::Deref])
+                        && *check_local(local_tys, place.local, "ref")?
+                            == Ty::OpaquePanicLocation => {}
                 Rvalue::Ref { mutability, place } => {
                     // `check_place` admits a deref only as the first
                     // projection, so a borrow through a deref reborrows the
@@ -3286,28 +3312,47 @@ impl Body {
                             && dst_ty == Ty::Int(*int_ty) => {}
                         (
                             op @ (CoreCallOp::SliceIter
+                            | CoreCallOp::VecIntoIter
+                            | CoreCallOp::VecIntoIterNext
+                            | CoreCallOp::SliceTake
+                            | CoreCallOp::SliceMap
+                            | CoreCallOp::SliceWindows
                             | CoreCallOp::SliceChunksExact
                             | CoreCallOp::SliceEnumerate
                             | CoreCallOp::SliceZip
                             | CoreCallOp::SliceIntoIter
                             | CoreCallOp::SliceNext),
                             args,
-                        ) if slice_iterator_signature(op, args, &dst_ty) => {}
-                        (CoreCallOp::Iterator { op }, args) if op.signature(args, &dst_ty) => {}
+                        ) if slice_iterator_signature(mode, op, args, &dst_ty) => {}
+                        (
+                            CoreCallOp::RangeLen | CoreCallOp::RangeClone,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && pointee.is_half_open_usize_range()
+                            && match op {
+                                CoreCallOp::RangeLen => dst_ty == usize_ty,
+                                _ => dst_ty == **pointee,
+                            } => {}
                         (CoreCallOp::RangeInclusiveNew, [start, end])
-                            if start == end && dst_ty.inclusive_range_index() == Some(start) => {}
+                            if *start == usize_ty
+                                && *end == usize_ty
+                                && dst_ty.is_usize_inclusive() => {}
                         (CoreCallOp::RangeRev, [range])
-                            if range.range_index().is_some()
+                            if range.is_usize_range()
                                 && matches!(&dst_ty, Ty::Struct(s) if s.is_synthetic() && s.fields() == [range.clone()]) =>
                             {}
                         (CoreCallOp::RangeIntoIter, [iter])
-                            if *iter == dst_ty && iter.range_iterator_index().is_some() => {}
+                            if *iter == dst_ty
+                                && iter.is_range_iterator()
+                                && (mode != AliasingMode::TreeBorrowsV3
+                                    || matches!(iter, Ty::Range { .. })) => {}
                         (
                             CoreCallOp::RangeNext,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if pointee.range_iterator_index().is_some_and(
-                            |index| matches!(&dst_ty, Ty::Option { elem } if **elem == *index),
-                        ) => {}
+                        ) if pointee.is_range_iterator()
+                            && (mode != AliasingMode::TreeBorrowsV3
+                                || matches!(&**pointee, Ty::Range { .. }))
+                            && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
                         (CoreCallOp::IntFrom { src, dst }, [arg_ty])
                             if src.lossless_from_admitted(*dst)
                                 && *arg_ty == Ty::Int(*src)
@@ -3352,15 +3397,37 @@ impl Body {
                                 Ty::Ref { mutability: Mutability::Shared, pointee: src },
                             ],
                         ) if elem.is_sized_no_ref()
+                            && (mode != AliasingMode::TreeBorrowsV3
+                                || matches!(elem, Ty::Int(_)))
                             && dst == src
                             && matches!(&**dst, Ty::Slice { elem: e } if **e == *elem)
                             && dst_ty == Ty::Unit => {}
                         (
-                            CoreCallOp::SliceSortByKey { path },
-                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if matches!(&**pointee, Ty::Slice { elem }
-                            if matches!(elem.struct_field_at(path), Some(Ty::Int(_))))
+                            CoreCallOp::SliceCopyWithin { elem },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }, range, offset],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && matches!(elem, Ty::Int(_))
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(range, Ty::Range { elem: i } if **i == usize_ty)
+                            && *offset == usize_ty
                             && dst_ty == Ty::Unit => {}
+                        (
+                            CoreCallOp::SliceGetRange { elem },
+                            [recv @ Ty::Ref { mutability: Mutability::Shared, pointee }, range],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && matches!(elem, Ty::Int(_))
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(range, Ty::Range { elem: i } if **i == usize_ty)
+                            && dst_ty.adt_option_payload() == Some(recv) => {}
+                        (
+                            CoreCallOp::SliceLast { elem },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && *elem == usize_ty
+                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && matches!(dst_ty.adt_option_payload(),
+                                Some(Ty::Ref { mutability: Mutability::Shared, pointee })
+                                    if **pointee == *elem) => {}
                         (
                             CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
@@ -3435,32 +3502,24 @@ impl Body {
                                 && dst_ty == Ty::Bool => {}
                         (
                             CoreCallOp::SliceSplitAt { mutability, elem },
-                            [Ty::Ref { mutability: in_mut, pointee }, mid_ty],
+                            [input @ Ty::Ref { mutability: in_mut, pointee }, mid_ty],
                         ) if *mid_ty == usize_ty
                             && (elem.is_sized_no_ref() || elem.is_owned_data())
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && *in_mut == *mutability
-                            && dst_ty
-                                == Ty::Tuple {
-                                    fields: vec![
-                                        Ty::Ref {
-                                            mutability: *mutability,
-                                            pointee: Box::new(Ty::Slice {
-                                                elem: Box::new(elem.clone()),
-                                            }),
-                                        },
-                                        Ty::Ref {
-                                            mutability: *mutability,
-                                            pointee: Box::new(Ty::Slice {
-                                                elem: Box::new(elem.clone()),
-                                            }),
-                                        },
-                                    ],
-                                } => {}
+                            // Tree Borrows gives shared byte pairs a
+                            // layout so they can also be Vec elements.
+                            && (matches!(&dst_ty, Ty::Tuple { fields }
+                                if matches!(fields.as_slice(), [a, b] if a == input && b == input))
+                                || (mode == AliasingMode::TreeBorrowsV3
+                                    && *mutability == Mutability::Shared
+                                    && elem.is_byte()
+                                    && dst_ty.is_byte_pair())) => {}
                         (
                             CoreCallOp::NumIsMultipleOf(ity)
                             | CoreCallOp::NumNextMultipleOf(ity)
-                            | CoreCallOp::NumDivCeil(ity),
+                            | CoreCallOp::NumDivCeil(ity)
+                            | CoreCallOp::NumMidpoint(ity),
                             [l_ty, r_ty],
                         ) if !ity.signed
                             && *l_ty == Ty::Int(*ity)
@@ -3582,15 +3641,11 @@ impl Body {
                         (CoreCallOp::MemSizeOf { ty }, [])
                             if ty.is_sized()
                                 && ty.is_supported_v2_local()
-                                && (mode == AliasingMode::NoAliasingV2
-                                    || !ty.size_only_sequential_v2())
                                 && ty.v2_layout().is_some()
                                 && dst_ty == usize_ty => {}
                         (CoreCallOp::MemZeroed { ty }, [])
                             if ty.is_sized()
                                 && ty.is_supported_v2_local()
-                                && (mode == AliasingMode::NoAliasingV2
-                                    || !ty.size_only_sequential_v2())
                                 && !ty.has_heap_handle_v2()
                                 && !matches!(ty, Ty::OverflowPair(_))
                                 && ty.v2_layout().is_some()
@@ -3746,9 +3801,8 @@ impl Body {
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
-                        ) if (inner.is_sized_no_ref()
+                        ) if inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
-                            || pointee.is_ref_holder_v2())
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
                         // An `Option<inner>` that is a payload enum
@@ -3768,11 +3822,16 @@ impl Body {
                             && inner.is_option_payload_supported_v2()
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Option { elem: Box::new(inner.clone()) } => {}
+                        (CoreCallOp::OptionFallback { use_default }, [opt, rest @ ..])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && opt.index_option_payload() == Some(&dst_ty)
+                                && if *use_default {
+                                    rest.is_empty()
+                                } else {
+                                    rest == std::slice::from_ref(&dst_ty)
+                                } => {}
                         (CoreCallOp::OptionUnwrap { inner }, [opt_ty])
-                            if (*opt_ty == Ty::Option { elem: Box::new(inner.clone()) }
-                                || (matches!(inner, Ty::NonZero(_))
-                                    && opt_ty.adt_option_payload() == Some(inner)))
-                                && dst_ty == *inner => {}
+                            if option_unwrap_input(opt_ty, inner) && dst_ty == *inner => {}
                         (
                             CoreCallOp::PanicAbort,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
@@ -3832,6 +3891,46 @@ impl Body {
                         ) if **pt1 == Ty::Int(*int_ty)
                             && **pt2 == Ty::Int(*int_ty)
                             && dst_ty == Ty::Ordering => {}
+                        (CoreCallOp::ByteSliceCmp { op, by_ref }, [a, b])
+                            if a == b
+                                && (if *by_ref {
+                                    matches!(a, Ty::Ref { mutability: Mutability::Shared, pointee }
+                                        if pointee.is_shared_bytes())
+                                } else {
+                                    a.is_shared_bytes()
+                                })
+                                && match op {
+                                    BinOp::Cmp => dst_ty == Ty::Ordering,
+                                    BinOp::Eq
+                                    | BinOp::Ne
+                                    | BinOp::Lt
+                                    | BinOp::Le
+                                    | BinOp::Gt
+                                    | BinOp::Ge => dst_ty == Ty::Bool,
+                                    _ => false,
+                                } => {}
+                        (CoreCallOp::OrderingTest { op }, [Ty::Ordering])
+                            if matches!(
+                                op,
+                                BinOp::Eq
+                                    | BinOp::Ne
+                                    | BinOp::Lt
+                                    | BinOp::Le
+                                    | BinOp::Gt
+                                    | BinOp::Ge
+                            ) && dst_ty == Ty::Bool => {}
+                        (CoreCallOp::OrderingEq { .. }, [a, b])
+                            if a == b
+                                && matches!(a, Ty::Ref { mutability: Mutability::Shared, pointee }
+                                    if **pointee == Ty::Ordering)
+                                && dst_ty == Ty::Bool => {}
+                        (
+                            CoreCallOp::ArrayAsSlice,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if matches!((&**pointee, &dst_ty),
+                            (Ty::Array { elem, .. }, Ty::Ref { mutability: Mutability::Shared,
+                                pointee: pt }) if matches!(&**pt, Ty::Slice { elem: e } if e == elem)
+                        ) => {}
                         (
                             CoreCallOp::UnitPartialEq { .. },
                             [Ty::Ref { pointee: pt1, .. }, Ty::Ref { pointee: pt2, .. }],
@@ -4089,6 +4188,60 @@ impl Body {
                             if elem.is_owned_data()
                                 && *cap_ty == usize_ty
                                 && dst_ty == Ty::Vec { elem: Box::new(elem.clone()) } => {}
+                        (
+                            CoreCallOp::CowAsBytes | CoreCallOp::CowClone,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && pointee.is_byte_cow()
+                            && match op {
+                                CoreCallOp::CowClone => dst_ty == **pointee,
+                                _ => dst_ty.is_shared_bytes(),
+                            } => {}
+                        (
+                            CoreCallOp::StringAsStr,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && pointee.is_owned_string()
+                            && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee }
+                                if **pointee == Ty::Str) => {}
+                        (
+                            CoreCallOp::StrToString,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && **pointee == Ty::Str
+                            && dst_ty.is_owned_string() => {}
+                        (
+                            CoreCallOp::BoundAsRef,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && matches!((pointee.bound_payload(), dst_ty.bound_payload()),
+                                (Some(src), Some(Ty::Ref { mutability: Mutability::Shared, pointee: inner }))
+                                if src.is_bound_input() && **inner == *src) => {}
+                        (
+                            CoreCallOp::VecIndexFull,
+                            [
+                                Ty::Ref { mutability: Mutability::Shared, pointee },
+                                Ty::Struct(range),
+                            ],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && pointee.is_byte_vec()
+                            && range.is_synthetic()
+                            && range.layout().size() == 0
+                            && range.layout().align_log2() == 0
+                            && range.fields().is_empty()
+                            && dst_ty.is_shared_bytes() => {}
+                        (CoreCallOp::CowFromSlice, [src])
+                            if mode != AliasingMode::ConcurrentV2
+                                && dst_ty.is_byte_cow()
+                                && src.is_shared_bytes() => {}
+                        (CoreCallOp::CowFromVec, [Ty::Vec { elem }])
+                            if mode != AliasingMode::ConcurrentV2
+                                && dst_ty.is_byte_cow()
+                                && elem.is_byte() => {}
+                        (CoreCallOp::CowIntoOwned, [src])
+                            if mode != AliasingMode::ConcurrentV2
+                                && src.is_byte_cow()
+                                && matches!(&dst_ty, Ty::Vec { elem } if elem.is_byte()) => {}
                         (CoreCallOp::VecLen, [Ty::Ref { pointee, .. }])
                             if matches!(&**pointee, Ty::Vec { .. }) && dst_ty == usize_ty => {}
                         (
@@ -4344,11 +4497,40 @@ impl Body {
                                 ));
                             }
                         }
-                        CoreCallOp::RangeNext
+                        CoreCallOp::TryBranchResult { .. }
+                        | CoreCallOp::FromResidualResult { .. }
+                            if arg_tys.first().is_some_and(Ty::has_heap_handle_v2) =>
+                        {
+                            check_move_disjoint(args, dst.local)?;
+                            if !matches!(args.first(), Some(Operand::Move { .. })) {
+                                return Err(format!("{op:?} consumes a moved Result"));
+                            }
+                        }
+                        CoreCallOp::CowFromVec
+                        | CoreCallOp::CowIntoOwned
+                        | CoreCallOp::VecIntoIter
+                        | CoreCallOp::SliceTake
+                        | CoreCallOp::SliceMap => {
+                            check_move_disjoint(args, dst.local)?;
+                            if !matches!(args.first(), Some(Operand::Move { .. })) {
+                                return Err(format!("{op:?} consumes a moved input"));
+                            }
+                        }
+                        CoreCallOp::RangeLen
+                        | CoreCallOp::RangeClone
+                        | CoreCallOp::SliceWindows
+                        | CoreCallOp::RangeNext
+                        | CoreCallOp::BoundAsRef
+                        | CoreCallOp::VecIndexFull
+                        | CoreCallOp::StrToString
+                        | CoreCallOp::StringAsStr
+                        | CoreCallOp::CowAsBytes
+                        | CoreCallOp::CowClone
+                        | CoreCallOp::CowFromSlice
+                        | CoreCallOp::VecIntoIterNext
                         | CoreCallOp::SliceNext
-                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::SliceCopyFromSlice { .. }
-                        | CoreCallOp::SliceSortByKey { .. }
+                        | CoreCallOp::SliceCopyWithin { .. }
                         | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
@@ -4573,6 +4755,37 @@ impl Body {
                     let dst_ty = check_local(&local_tys, *dst, "call destination")?;
                     check_move_disjoint(args, *dst)?;
                     match via {
+                        CallVia::MappedSum => {
+                            let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+                            if mode != AliasingMode::TreeBorrowsV3
+                                || target.is_none()
+                                || *dst_ty != word
+                                || !matches!(args.as_slice(), [Operand::Move { .. }])
+                                || !matches!(arg_tys.as_slice(), [map] if map.mapped_cow().is_some())
+                            {
+                                return Err("invalid mapped Iterator::sum signature".into());
+                            }
+                        }
+                        CallVia::WindowsAll => {
+                            if mode != AliasingMode::TreeBorrowsV3
+                                || target.is_none()
+                                || *dst_ty != Ty::Bool
+                                || !matches!(arg_tys.as_slice(), [it, env]
+                                    if it.window_item().is_some() && env.is_empty_env())
+                            {
+                                return Err("invalid Windows::all signature".into());
+                            }
+                        }
+                        CallVia::OptionMap => {
+                            if mode != AliasingMode::TreeBorrowsV3
+                                || target.is_none()
+                                || !matches!(arg_tys.as_slice(), [opt, env]
+                                    if opt.index_option_payload().is_some() && env.is_empty_env())
+                                || dst_ty.index_option_payload().is_none()
+                            {
+                                return Err("invalid Option::map signature".into());
+                            }
+                        }
                         // `<&A as PartialEq<&A>>::{eq, ne}` compares two
                         // `&&A` of one admitted crate-local type and returns
                         // `bool`.
@@ -4807,14 +5020,6 @@ impl Body {
             }
             Ok(())
         };
-        if local_tys.iter().any(Ty::contains_iterator) {
-            check_sites(
-                blocks,
-                |stmt| super::iterators::check_statement(local_tys, stmt),
-                |block| super::iterators::check_terminator(local_tys, block),
-                errors.as_deref_mut(),
-            )?;
-        }
         check_sites(blocks, check_statement, check_terminator, errors)
     }
 
@@ -5369,7 +5574,9 @@ impl Body {
                         | CoreCallOp::SliceIndexRangeTo { elem: ty, .. }
                         | CoreCallOp::SliceLast { elem: ty }
                         | CoreCallOp::SliceGet { elem: ty }
+                        | CoreCallOp::SliceGetRange { elem: ty }
                         | CoreCallOp::SliceCopyFromSlice { elem: ty }
+                        | CoreCallOp::SliceCopyWithin { elem: ty }
                         | CoreCallOp::SliceAsChunksMut { elem: ty, .. }
                         | CoreCallOp::SliceIsEmpty { elem: ty }
                         | CoreCallOp::SliceSplitAt { elem: ty, .. }
@@ -5431,6 +5638,7 @@ impl Body {
                         | CoreCallOp::NumIsMultipleOf(_)
                         | CoreCallOp::NumNextMultipleOf(_)
                         | CoreCallOp::NumDivCeil(_)
+                        | CoreCallOp::NumMidpoint(_)
                         | CoreCallOp::NumCheckedAdd(_)
                         | CoreCallOp::NumCheckedMul(_)
                         | CoreCallOp::NumCheckedSub(_)
@@ -5463,18 +5671,33 @@ impl Body {
                         | CoreCallOp::CmpMin(_)
                         | CoreCallOp::CmpMax(_)
                         | CoreCallOp::CmpClamp(_)
-                        | CoreCallOp::SliceSortByKey { .. }
                         | CoreCallOp::RangeInclusiveNew
                         | CoreCallOp::RangeRev
+                        | CoreCallOp::OptionFallback { .. }
                         | CoreCallOp::RangeIntoIter
                         | CoreCallOp::RangeNext
+                        | CoreCallOp::BoundAsRef
+                        | CoreCallOp::VecIndexFull
+                        | CoreCallOp::StrToString
+                        | CoreCallOp::StringAsStr
+                        | CoreCallOp::CowAsBytes
+                        | CoreCallOp::CowClone
+                        | CoreCallOp::CowFromSlice
+                        | CoreCallOp::CowFromVec
+                        | CoreCallOp::CowIntoOwned
+                        | CoreCallOp::VecIntoIter
+                        | CoreCallOp::VecIntoIterNext
+                        | CoreCallOp::SliceTake
+                        | CoreCallOp::SliceMap
+                        | CoreCallOp::RangeLen
+                        | CoreCallOp::RangeClone
+                        | CoreCallOp::SliceWindows
                         | CoreCallOp::SliceIter
                         | CoreCallOp::SliceIntoIter
                         | CoreCallOp::SliceEnumerate
                         | CoreCallOp::SliceZip
                         | CoreCallOp::SliceChunksExact
                         | CoreCallOp::SliceNext
-                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }
@@ -5513,6 +5736,10 @@ impl Body {
                         | CoreCallOp::PanicAbort
                         | CoreCallOp::RefIntPartialEq { .. }
                         | CoreCallOp::RefIntOrdCmp { .. }
+                        | CoreCallOp::ByteSliceCmp { .. }
+                        | CoreCallOp::OrderingTest { .. }
+                        | CoreCallOp::OrderingEq { .. }
+                        | CoreCallOp::ArrayAsSlice
                         | CoreCallOp::UnitPartialEq { .. }
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence
@@ -5549,7 +5776,11 @@ impl Body {
                 }
                 Terminator::CallVia { via, args, .. } => {
                     match via {
-                        CallVia::RefPartialEq { .. } | CallVia::PartialOrd { .. } => {}
+                        CallVia::OptionMap
+                        | CallVia::WindowsAll
+                        | CallVia::MappedSum
+                        | CallVia::RefPartialEq { .. }
+                        | CallVia::PartialOrd { .. } => {}
                         CallVia::BoxClone { pointee } => f(pointee),
                     }
                     for a in args {

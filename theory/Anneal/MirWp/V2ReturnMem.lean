@@ -47,6 +47,14 @@ private theorem nat_max_eq_left {a b : Nat} (h : b ≤ a) : Nat.max a b = a := b
   | inl hLt => rw [ite_prop_false (Nat.not_le_of_gt hLt)]
   | inr hLe => rw [ite_prop_true hLe]; exact Nat.le_antisymm h hLe
 
+/-- The boundary of a read-only stub call preserves the next fresh id
+of entry memory, including provenance absent from the allocation list. -/
+theorem entryMemoryWithCaller_fresh (cm : CallerMemory) :
+    Nat.max (entryMemoryWithCaller cm).nextAllocId
+      (maxAllocAndProvId cm.allocations + 1) =
+        (entryMemoryWithCaller cm).nextAllocId :=
+  nat_max_eq_left (nat_le_max_right _ _)
+
 /-- `natNotElem x xs` is `false` whenever `x ∈ xs`. -/
 theorem natNotElem_false_of_mem {x : Nat} {xs : List Nat}
     (h : x ∈ xs) : natNotElem x xs = false := by

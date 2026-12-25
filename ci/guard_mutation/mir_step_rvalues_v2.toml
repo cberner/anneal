@@ -9,6 +9,34 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Step/RvaluesV2.lean`.
 
 [[guards]]
+guard_id = "step_v2_panic_location_reborrow_type"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "A shared Location reborrow must preserve the opaque type"
+anchor = '''
+  if !Mutability.beq reqMut .shared || !MirTy.beq dstTy .opaquePanicLocation then'''
+replacement = '''
+  if false then'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_panic_location_reborrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_panic_location_reborrow_id"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "A shared Location reborrow must carry a valid external identity"
+anchor = '''
+      if checkValV2 v .opaquePanicLocation then .ok v else .error .undefined'''
+replacement = '''
+      .ok v'''
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_panic_location_reborrow"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_offset_dst_type"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
@@ -872,18 +900,6 @@ target_module = "Trusted/MirSemantics/Step/RvaluesV2"
 description = "nicheScalarRangesV2 bounds a Vec's capacity word by isize::MAX"
 anchor = "        some [(0, tp.isizeBound - 1)]"
 replacement = "        some [(0, Nat.pow 2 tp.ptrBits - 1)]"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_step_v2_ref_mut_niche_field"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "step_v2_ref_mut_niche_ref_address"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "nicheScalarRangesV2 gives a reference every address but null"
-anchor = "        some [(1, Nat.pow 2 tp.ptrBits - 1)]"
-replacement = "        some [(2, Nat.pow 2 tp.ptrBits - 1)]"
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_ref_mut_niche_field"
 sanity_module = "StepRvaluesSanity"

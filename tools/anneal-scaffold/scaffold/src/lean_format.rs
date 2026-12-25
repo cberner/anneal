@@ -50,6 +50,8 @@ const NULLARY_TYS: &[(&str, &str)] = &[
     ("never", "never"),
     ("str", "str"),
     ("fmt_formatter", "fmtFormatter"),
+    ("opaque_boxed_error", "opaqueBoxedError"),
+    ("opaque_panic_location", "opaquePanicLocation"),
 ];
 
 /// Captured type kinds whose only field is one type, each with that field and
@@ -130,6 +132,23 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
             let fields = fields.iter().map(lean_ty).collect::<Result<Vec<_>, _>>()?;
             format!("(MirTy.tuple {})", lean_list(&fields))
         }
+        "opaque_handle" => {
+            // This newtype serializes its layout directly beside the kind tag.
+            let nat = |key: &str| {
+                ty.get(key)
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!("opaque_handle has no {key}"))
+            };
+            if !ty.get("field_offsets").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+                return Err("opaque_handle requires empty field_offsets".into());
+            }
+            format!(
+                "(MirTy.opaqueHandle (StructLayout.mk {} {} {} []))",
+                nat("id")?,
+                nat("size")?,
+                nat("align_log2")?
+            )
+        }
         "struct" | "union" => {
             let ctor = if kind == "struct" { "MirTy.struct_" } else { "MirTy.union_" };
             let layout = ty.get("layout").ok_or_else(|| format!("{kind} has no layout"))?;
@@ -155,9 +174,16 @@ pub(super) fn lean_ty(ty: &Value) -> Result<String, String> {
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("{kind} has no fields"))?;
             let fields = fields.iter().map(lean_ty).collect::<Result<Vec<_>, _>>()?;
+            // The emitter reserves distinct ids for String and cursors,
+            // even when an ordinary struct has exactly the same fields.
+            let id = nat("id")?;
+            let id = match (kind, ty.get("lean_id")) {
+                (_, None) => id,
+                ("struct", Some(value)) => value.as_u64().ok_or("invalid struct lean_id")?,
+                _ => return Err("unexpected lean_id on union".into()),
+            };
             format!(
-                "({ctor} (StructLayout.mk {} {} {} {}) {})",
-                nat("id")?,
+                "({ctor} (StructLayout.mk {id} {} {} {}) {})",
                 nat("size")?,
                 nat("align_log2")?,
                 lean_list(&offsets),

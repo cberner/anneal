@@ -15,9 +15,9 @@ use alloc::{vec, vec::Vec};
 use super::{MoveView, project_memory_layout_v2, project_place_v2, step_projected_ty_v2};
 use crate::{
     ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, ProjectionElem, StructTy, Ty},
-    memory::{MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect},
+    memory::{MemPlace, MemoryState, TargetEndian, int_layout, layout_of_ty, load_indirect},
     target::TargetLayout,
-    value::{FaultDetail, UbClass, Val, is_option_payload_supported_v2, unfolded},
+    value::{FaultDetail, UbClass, Val},
 };
 
 pub(super) fn projs_have_downcast(projs: &[ProjectionElem]) -> bool {
@@ -65,7 +65,7 @@ pub(super) fn project_memory_place_v2(
                 )
             })
         };
-        match unfolded(&enum_ty).as_ref() {
+        match &enum_ty {
             Ty::Option { elem } => {
                 if *variant_idx != 1 || *field_idx != 0 || !elem.structural_eq(f_ty) {
                     return Err(FaultDetail::unsupported(
@@ -114,17 +114,13 @@ pub(super) fn project_memory_place_v2(
     Ok((leaf_ty, project_place_v2(place, off)?))
 }
 
-/// Byte offset of the `Some` payload of an `Option<inner>` in memory
-/// (`Trusted.MirSemantics.optionPayloadOffsetV2`). A pointer that is never
-/// null, a `Vec`, and a `bool` hold the tag themselves. Any other payload
-/// follows the tag.
+/// Byte offset of the `Some` payload of an `Option<inner>` in memory. In Lean
+/// the payload of an `Option<bool>` or `Option<()>` has no place of its own
+/// (`Trusted.MirSemantics.optionSomeOffsetV2`), and the evaluator admits no
+/// `Option` in memory but those and one of an integer, which follows its tag.
 fn option_some_offset_v2(inner: &Ty) -> Option<u64> {
     match inner {
-        Ty::Ref { .. } | Ty::Box { .. } | Ty::Bool => Some(0),
-        Ty::Vec { elem } => (layout_of_ty(elem, true)?.size != 0).then_some(0),
-        _ if is_option_payload_supported_v2(inner) => {
-            Some(1 << layout_of_ty(inner, true)?.align_log2)
-        }
+        Ty::Int(ity) => Some(1 << int_layout(ity.width).align_log2),
         _ => None,
     }
 }

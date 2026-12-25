@@ -1010,6 +1010,7 @@ private theorem refValid_w_inv {m : MemoryState} {pv : PtrVal}
         [.init x0 p0, .init x1 p1, .init x2 p2, .init x3 p3] := by
   unfold refValidInMem at hRef
   try dsimp only at hRef
+  rw [ib_false _ (by rfl)] at hRef
   rw [ib_false _ (by decide)] at hRef
   rw [lay_w] at hRef
   try dsimp only at hRef
@@ -1287,6 +1288,7 @@ private theorem refValid_w_ok {m : MemoryState} {bAid : AllocId}
     refValidInMem m .shared wT (.ptr ⟨some bAid, 0, .isize⟩) = .ok () := by
   unfold refValidInMem
   try dsimp only
+  rw [ib_false _ (by rfl)]
   rw [ib_false _ (by decide), lay_w]
   try dsimp only
   rw [hF]
@@ -1515,6 +1517,7 @@ private theorem dup_entry {q : Query}
   have hRef0 := hRef
   unfold refValidInMem at hRef
   try dsimp only at hRef
+  rw [ib_false _ (by rfl)] at hRef
   rw [ib_false _ (by decide), lay_boxW] at hRef
   try dsimp only at hRef
   cases hAid : r.allocId with

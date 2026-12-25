@@ -242,15 +242,16 @@ structure PlainPointeeV2 (t : MirTy) : Prop where
   noCell : tyContainsUnsafeCellOrAtomic t = false
   noHeap : tyHasHeapHandleV2 t = false
   notFmt : MirTy.beq t .fmtFormatter = false
+  notKey : isKeyEnumReceiverV2 t = false
   noDyn : tyHasDynV2 (.ref .shared t) = false
 
 theorem ByteArrayV2.plain {t : MirTy} {n : Nat} (h : ByteArrayV2 t n) :
     PlainPointeeV2 t := by
   induction h with
-  | byte => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | byte => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | array len h ih =>
     refine ⟨rfl, rfl, ih.wf, ?_, ih.owned, ih.data, ih.noCell, ih.noHeap,
-      rfl, ih.noDyn⟩
+      rfl, rfl, ih.noDyn⟩
     change (Nat.beq len 0 || isInhabitedV2Ty _) = true
     rw [ih.inhabited]
     exact Bool.or_true _
@@ -357,7 +358,7 @@ theorem ByteArrayV2.refValid {t : MirTy} {n : Nat} (h : ByteArrayV2 t n)
   dsimp only
   rw [hAcc.find]
   dsimp only
-  refine stepF ?_ (stepF ?_ (stepF rfl (stepF hP.noCell ?_)))
+  refine stepF hP.notKey (stepF ?_ (stepF ?_ (stepF rfl (stepF hP.noCell ?_))))
   · rw [hP.owned, Bool.or_true]
     exact Bool.and_false _
   · rw [hAcc.live, hAcc.aligned]

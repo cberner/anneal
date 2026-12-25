@@ -288,6 +288,14 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         ),
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", ty_at(tys, elem, indent)),
         Ty::Str => "Trusted.MirAst.MirTy.str".into(),
+        Ty::OpaqueBoxedError => "Trusted.MirAst.MirTy.opaqueBoxedError".into(),
+        Ty::OpaqueHandle(l) => format!(
+            "(Trusted.MirAst.MirTy.opaqueHandle (Trusted.MirAst.StructLayout.mk {} {} {} []))",
+            l.id(),
+            l.size(),
+            l.align_log2()
+        ),
+        Ty::OpaquePanicLocation => "Trusted.MirAst.MirTy.opaquePanicLocation".into(),
         Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".into(),
         Ty::Simd {
             elem,
@@ -305,10 +313,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             let layout = sty.layout();
             let rhs = format!(
                 "(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk {} {} {} {}) {})",
-                // A separate namespace for logical cursors lets Lean
-                // enforce their local-only uses without matching ordinary
-                // structs that happen to contain the same slice fields.
-                u64::from(layout.id()) + if t.iterator_state_fields().is_some() { 1 << 32 } else { 0 },
+                sty.lean_data_id(),
                 layout.size(),
                 layout.align_log2(),
                 list(layout.field_offsets(), usize::to_string),
@@ -891,11 +896,14 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceGet { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceGet {})", ty_at(tys, elem, indent))
         }
+        CoreCallOp::SliceGetRange { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceGetRange {})", ty_at(tys, elem, indent))
+        }
         CoreCallOp::SliceCopyFromSlice { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceCopyFromSlice {})", ty_at(tys, elem, indent))
         }
-        CoreCallOp::SliceSortByKey { path } => {
-            format!("(Trusted.MirAst.CoreCallOp.sliceSortByKey {})", list(path, usize::to_string))
+        CoreCallOp::SliceCopyWithin { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceCopyWithin {})", ty_at(tys, elem, indent))
         }
         CoreCallOp::SliceAsChunksMut { elem, len } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} {len})",
@@ -937,6 +945,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         ),
         CoreCallOp::NumDivCeil(ity) => format!(
             "(Trusted.MirAst.CoreCallOp.numDivCeil Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumMidpoint(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numMidpoint Trusted.MirAst.IntWidth.{} {})",
             ity.width.lean_name(),
             ity.signed
         ),
@@ -1287,6 +1300,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::OptionTake { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionTake {})", ty_at(tys, inner, indent))
         }
+        CoreCallOp::OptionFallback { use_default } => {
+            format!("(Trusted.MirAst.CoreCallOp.optionFallback {use_default})")
+        }
         CoreCallOp::OptionUnwrap { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionUnwrap {})", ty_at(tys, inner, indent))
         }
@@ -1319,6 +1335,17 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             int_ty.width.lean_name(),
             int_ty.signed
         ),
+        CoreCallOp::ByteSliceCmp { op, by_ref } => format!(
+            "(Trusted.MirAst.CoreCallOp.byteSliceCmp Trusted.MirAst.BinOp.{} {by_ref})",
+            bin_op(*op)
+        ),
+        CoreCallOp::OrderingTest { op } => {
+            format!("(Trusted.MirAst.CoreCallOp.orderingTest Trusted.MirAst.BinOp.{})", bin_op(*op))
+        }
+        CoreCallOp::OrderingEq { is_ne } => {
+            format!("(Trusted.MirAst.CoreCallOp.orderingEq {is_ne})")
+        }
+        CoreCallOp::ArrayAsSlice => "Trusted.MirAst.CoreCallOp.arrayAsSlice".into(),
         CoreCallOp::UnitPartialEq { is_ne } => {
             format!("(Trusted.MirAst.CoreCallOp.unitPartialEq {is_ne})")
         }
@@ -1440,15 +1467,28 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::RangeRev => "Trusted.MirAst.CoreCallOp.rangeRev".into(),
         CoreCallOp::RangeIntoIter => "Trusted.MirAst.CoreCallOp.rangeIntoIter".into(),
         CoreCallOp::RangeNext => "Trusted.MirAst.CoreCallOp.rangeNext".into(),
+        CoreCallOp::CowAsBytes => "Trusted.MirAst.CoreCallOp.cowAsBytes".into(),
+        CoreCallOp::CowClone => "Trusted.MirAst.CoreCallOp.cowClone".into(),
+        CoreCallOp::CowFromSlice => "Trusted.MirAst.CoreCallOp.cowFromSlice".into(),
+        CoreCallOp::CowFromVec => "Trusted.MirAst.CoreCallOp.cowFromVec".into(),
+        CoreCallOp::CowIntoOwned => "Trusted.MirAst.CoreCallOp.cowIntoOwned".into(),
+        CoreCallOp::BoundAsRef => "Trusted.MirAst.CoreCallOp.boundAsRef".into(),
+        CoreCallOp::VecIndexFull => "Trusted.MirAst.CoreCallOp.vecIndexFull".into(),
+        CoreCallOp::StrToString => "Trusted.MirAst.CoreCallOp.strToString".into(),
+        CoreCallOp::StringAsStr => "Trusted.MirAst.CoreCallOp.stringAsStr".into(),
+        CoreCallOp::VecIntoIter => "Trusted.MirAst.CoreCallOp.vecIntoIter".into(),
+        CoreCallOp::VecIntoIterNext => "Trusted.MirAst.CoreCallOp.vecIntoIterNext".into(),
+        CoreCallOp::SliceTake => "Trusted.MirAst.CoreCallOp.sliceTake".into(),
+        CoreCallOp::SliceMap => "Trusted.MirAst.CoreCallOp.sliceMap".into(),
+        CoreCallOp::RangeLen => "Trusted.MirAst.CoreCallOp.rangeLen".into(),
+        CoreCallOp::RangeClone => "Trusted.MirAst.CoreCallOp.rangeClone".into(),
+        CoreCallOp::SliceWindows => "Trusted.MirAst.CoreCallOp.sliceWindows".into(),
         CoreCallOp::SliceIter => "Trusted.MirAst.CoreCallOp.sliceIter".into(),
         CoreCallOp::SliceIntoIter => "Trusted.MirAst.CoreCallOp.sliceIntoIter".into(),
         CoreCallOp::SliceEnumerate => "Trusted.MirAst.CoreCallOp.sliceEnumerate".into(),
         CoreCallOp::SliceZip => "Trusted.MirAst.CoreCallOp.sliceZip".into(),
         CoreCallOp::SliceChunksExact => "Trusted.MirAst.CoreCallOp.sliceChunksExact".into(),
         CoreCallOp::SliceNext => "Trusted.MirAst.CoreCallOp.sliceNext".into(),
-        CoreCallOp::Iterator { op } => {
-            format!("(Trusted.MirAst.CoreCallOp.iterator .{})", op.lean_name())
-        }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",
@@ -1644,6 +1684,9 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
         Terminator::CallVia { via, callee, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             let via = match via {
+                crate::ir::CallVia::WindowsAll => "Trusted.MirAst.CallVia.windowsAll".into(),
+                crate::ir::CallVia::MappedSum => "Trusted.MirAst.CallVia.mappedSum".into(),
+                crate::ir::CallVia::OptionMap => "Trusted.MirAst.CallVia.optionMap".into(),
                 crate::ir::CallVia::RefPartialEq { negate } => {
                     format!("(Trusted.MirAst.CallVia.refPartialEq {negate})")
                 }

@@ -524,8 +524,11 @@ theorem evalRvalueV2_ref_deref1 {bl : List MirTy} {l : List LocalSlot}
       ((∃ x, Trusted.MirSemantics.getElem? l k = some (.immediate (some x)) ∧
         v = x) ∨
       (∃ mp, Trusted.MirSemantics.getElem? l k = some (.indirect mp))) := by
-  revert h
-  unfold evalRvalueV2 evalRefRvalueV2
+  refine Or.elim (evalRvalueV2_ref_deref_cases h) ?_ ?_
+  · intro hLoc
+    let ⟨_, hv, hl, hm⟩ := hLoc
+    exact ⟨hl, hm, Or.inl ⟨v, hv, rfl⟩⟩
+  unfold evalRefRvalueV2
   dsimp only
   cases Trusted.MirSemantics.getElem? bl k with
   | none =>
@@ -1667,7 +1670,7 @@ theorem call_next {p : Program} {S : List Nat} {body : Body}
       (evalCallV2 p body f callers m cm callee args dst tgt u) := by
   have hIn := Anneal.InitLemmas.bool_and_left hOk
   have hA := Anneal.InitLemmas.bool_and_right hOk
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   cases tgt with
   | none => exact True.intro
   | some t =>

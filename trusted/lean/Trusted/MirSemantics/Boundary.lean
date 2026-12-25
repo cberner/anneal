@@ -192,7 +192,7 @@ Explicit semantic scoping notes for human auditors:
    `CrateTheorem` checks `c.program.scope = .crate` and `ProgramVerified` over
    every body in `c.program.bodies`. Guaranteeing that `c.program.bodies`
    actually includes every executable body and reachable callee in the compiled
-   crate (apart from the exceptions described on
+   crate (apart from the `--exclude-trait` impls described on
    `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
    producer (such as a future `anneal-rustc-capture` emitter), not checked by
    `Trusted.MirSemantics` alone. -/
@@ -294,7 +294,7 @@ noncomputable def ProgramVerified (p : Program) (specs : Specs) : Prop :=
 /-- Top-level one-argument verification obligation for a whole-crate capture
 (`c.program.scope = .crate`). Completeness of `c.program.bodies` with respect
 to the compiled Rust crate (including every executable body and reachable
-callee, apart from the exceptions described on
+callee, apart from the `--exclude-trait` impls described on
 `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
 producer (such as a future `anneal-rustc-capture` emitter), not checked by this
 predicate alone.
@@ -348,10 +348,11 @@ noncomputable def BehaviorV2 (p : Program) (q : Query) (out : TerminalOut) :
   ReachesResultV2 p q (.done out)
 
 /-- Profile v2 divergence of `(p, q)`: an infinite productive step trace from
-`initStateV2 p q`. Note that a panic does not make a step trace infinite
-(`.done (.aborted _)` or `.done (.unwound _)`), even though the unverified panic
-runtime or hook may diverge instead of aborting or unwinding; accordingly,
-`¬ DivergesV2 p q` makes no termination claim on paths that panic. -/
+`initStateV2 p q`. Note that `.aborted` under `--panic abort` is modeled as a
+terminal outcome (`.done (.aborted _)`), not an infinite step trace, even
+though the unverified panic runtime or hook may diverge instead of aborting the
+process; accordingly, `¬ DivergesV2 p q` makes no termination claim on paths
+that reach `.aborted`. -/
 noncomputable def DivergesV2 (p : Program) (q : Query) : Prop :=
   ∃ s₀ : State,
     initStateV2 p q = .ok s₀ ∧
@@ -368,21 +369,18 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
 1. `q.callerMem` has valid distinct non-zero `allocId`s (`validCallerMemory`);
 2. `q.args` matches `locals[1..=argumentCount]` (`checkArgsMatchV2`);
 3. every reference (`&T`, `&mut T`, `&[T]`, `&mut [T]`) and owned heap handle
-   (`Vec`, `Box`, or self-recursive struct) passed at entry, and every
-   reference stored behind one at any depth (`refHolderValidV2`), obeys
+   (`Vec`, `Box`, or self-recursive struct) passed at entry obeys
    `refsValidInMemList` (reference validity plus initialized, `decodeValV2`
    pointee bytes, narrowing quantification for unsafe callers over uninit
    memory, plus owned-buffer validity and handle/buffer self-alias and cycle
    rejection via `ownedValidInMem` and `recOwnedValidFromV2`) and pairwise
    disjointness across mutable borrows and owned heap buffers — both by-value
    (including nested buffers) and reachable behind reference arguments with
-   mutability narrowed by the mutability of every reference on the path
-   (`valueAccessSpansList` and `spansPairwiseDisjoint`), while thin and slice
-   raw pointers remain unconstrained (and wide raw `dyn Trait` pointers enforce
-   valid vtable metadata while leaving their data pointers unconstrained, so
-   unsafe functions must explicitly discharge raw pointer safety in
-   `SpecsV2.safety`). `iteratorSlicesOkV2` asks both of the slices that a slice
-   iterator behind a reference has left;
+   mutability narrowed by reference mutability (`valueAccessSpansList` and
+   `spansPairwiseDisjoint`), while thin and slice raw pointers remain
+   unconstrained (and wide raw `dyn Trait` pointers enforce valid vtable
+   metadata while leaving their data pointers unconstrained, so unsafe
+   functions must explicitly discharge raw pointer safety in `SpecsV2.safety`);
 4. the heap buffers owned by the arguments, by value or through references,
    form a forest disjoint from every uniquely held argument's storage
    (`ownedTreeOkV2`);
@@ -462,14 +460,14 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   checkArgsMatchV2 q.args paramTys = true ∧
   refsValidInMemList entryMem paramTys q.args = true ∧
   spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true ∧
-  argsFitTargetV2 q.args (iteratorSlicesOkV2 entryMem paramTys q.args (
+  argsFitTargetV2 q.args (
     if !tyListHasDynV2 paramTys then
       ownedTreeOkV2 entryMem paramTys q.args = true
     else
       refsValidInMemListWithVTables body.vtables entryMem paramTys q.args = true ∧
       spansPairwiseDisjoint
         (valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) = true ∧
-      ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args = true))
+      ownedTreeOkWithVTablesV2 body.vtables entryMem paramTys q.args = true)
 
 /-- Check that all vtable method slot indices are pairwise distinct. -/
 noncomputable def vtableMethodSlotsDistinct :
@@ -558,7 +556,7 @@ mutual
     | .enum _
     | .recSelf _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => true
 
@@ -670,6 +668,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CoreCallOp → Bool
   | .sliceIndexRange _ ty | .sliceIndexRangeFrom _ ty | .sliceIsEmpty ty
   | .sliceIndexRangeTo _ ty | .sliceGet ty | .sliceLast ty
+  | .sliceGetRange ty | .sliceCopyWithin ty
   | .sliceCopyFromSlice ty | .sliceAsChunksMut ty _
   | .sliceSplitAt _ ty
   | .memReplace ty
@@ -751,6 +750,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
+  | .numMidpoint _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _
   | .numCheckedShl _ _ | .numSaturatingAdd _ _ | .numSaturatingSub _ _
   | .numSaturatingMul _ _ | .numWrappingShl _ _
@@ -766,18 +766,33 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
   | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
-  | .sliceSortByKey _
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
   | .rangeInclusiveNew
   | .rangeRev
-  | .rangeIntoIter
+  | .optionFallback _ | .rangeIntoIter
   | .rangeNext
+  | .cowAsBytes
+  | .cowClone
+  | .cowFromSlice
+  | .cowFromVec
+  | .cowIntoOwned
+  | .boundAsRef
+  | .vecIndexFull
+  | .strToString
+  | .stringAsStr
+  | .vecIntoIter
+  | .vecIntoIterNext
+  | .sliceTake
+  | .sliceMap
+  | .rangeLen
+  | .rangeClone
+  | .sliceWindows
   | .sliceIter
   | .sliceIntoIter
   | .sliceEnumerate
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
-  | .iterator _
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
@@ -795,7 +810,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .refPartialEq _ | .partialOrd _ _ => true
+  | .optionMap | .windowsAll | .mappedSum | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via
 `.vtableCall`, or via types in operands, destination place, `CoreCallOp`, or
@@ -1092,8 +1107,8 @@ noncomputable def programRecTysAndVTablesAdmittedV2 (p : Program) (body : Body) 
 Profile v2 bodies (`p.mirProfileVersion = 2`, `body.isExternal = false`) and
 `(p, body)`, which also rejects bodies that mix reference and non-fake
 raw-pointer locals outside `singleArrayAccessV2` (`bodyMixesRefsAndRawPtrsV2`),
-misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), return a reference
-to a place that holds references (`bodyHasNestedRefSignatureV2`),
+misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose two-level
+`&&int` references in function signatures (`bodyHasNestedRefSignatureV2`),
 belong to a program whose self-recursive struct types are ill-formed or
 incoherent (`programRecTysAdmittedV2`), or carry incoherent vtable descriptors
 (`programVTablesAdmittedV2`). -/
@@ -1118,11 +1133,10 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
 (`body.isExternal = true`) under Profile v2: requires the pointer width of the
 target layout, Profile v2, non-empty `identity`, empty `basicBlocks` (no
 executable body), exact signature-only `locals`
-(`locals.length = argumentCount + 1`), no reference/raw-pointer mixing or
-signature types that nest references (`bodyHasTwoLevelRefSignatureV2`), all
-signature types in `isSupportedV2LocalTy` and none that only a bounds-check
-temporary may have (`tyHasOwnedSlicePtrV2`), and coherent self-recursive
-struct types and vtable descriptors in `p`. -/
+(`locals.length = argumentCount + 1`), no reference/raw-pointer mixing or nested
+`&&int` signature types, all signature types in `isSupportedV2LocalTy` and none
+that only a bounds-check temporary may have (`tyHasOwnedSlicePtrV2`), and
+coherent self-recursive struct types and vtable descriptors in `p`. -/
 noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits tp.ptrBits &&
     Nat.beq p.mirProfileVersion 2 &&
@@ -1132,7 +1146,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     !bodyMixesRefsAndRawPtrsV2 body &&
-    !bodyHasTwoLevelRefSignatureV2 body &&
+    !bodyHasNestedRefSignatureV2 body &&
     !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedV2LocalTy &&
     programRecTysAndVTablesAdmittedV2 p body
@@ -1224,108 +1238,6 @@ noncomputable def noPtrToIntCastV2 (body : Body) : Bool :=
       | .assign _ (.cast .ptrToInt _ _) => false
       | _ => true))
 
-/-! ## Pointers that a call leaves in caller memory -/
-
-/-- Whether the caller can use the allocation `aid` after a call that leaves it
-the memory `after` (`extractReturnMemoryV2`): the allocation is live there. The
-stack locals and the `.rodata` of the call are not in `after`, and a buffer that
-the call freed is not live. No allocation has the id `0`, which marks function
-pointers and vtables (`Rvalue.reifyFnPtr`). -/
-noncomputable def callerCanUseV2 (after : List Allocation) (aid : AllocId) :
-    Bool :=
-  Nat.beq aid 0 ||
-    match findAllocation aid after with
-    | some a => a.live
-    | none => false
-
-/-- Whether `bs` starts with the byte `x` with the provenance of `aid`. -/
-noncomputable def startsWithPtrByteV2 (x : UInt8) (aid : AllocId) :
-    List AllocByte → Bool
-  | .init y (some aid') :: _ => Nat.beq x.toNat y.toNat && Nat.beq aid aid'
-  | _ => false
-
-/-- Whether some byte of the last argument belongs to a pointer that the caller
-cannot use (`callerCanUseV2`) and is not the byte that `old` has at the same
-index. -/
-noncomputable def bytesGainUnusablePtrV2 (after : List Allocation) :
-    List AllocByte → List AllocByte → Bool
-  | _, [] => false
-  | old, b :: rest =>
-    (match b with
-      | .init x (some aid) =>
-        !callerCanUseV2 after aid && !startsWithPtrByteV2 x aid old
-      | _ => false) ||
-      bytesGainUnusablePtrV2 after old.tail rest
-
-/-- Whether the caller can use every pointer that a call wrote in its memory,
-which was `before` on entry and is `after` when the call ends. Memory that the
-call freed is not searched, because the caller cannot read it. A pointer that
-the call left alone is not its doing: `ValidEntryArgsV2` lets no reference that
-the arguments reach point into a buffer that the call may free, and any other
-pointer to one was dangling by the caller's choice. -/
-noncomputable def leavesUsablePtrsV2 (before after : CallerMemory) : Bool :=
-  after.allocations.all (fun a =>
-    let old :=
-      match findAllocation a.allocId before.allocations with
-      | some c => c.bytes
-      | none => []
-    !a.live || !bytesGainUnusablePtrV2 after.allocations old a.bytes)
-
-/-- Whether a caller whose memory was `before` can go on safely after a call
-that ends with `out`: after a return or an unwind, it can use every pointer that
-the call wrote in its memory (`leavesUsablePtrsV2`). No caller runs after an
-abort. -/
-noncomputable def leavesCallerSafeV2 (before : CallerMemory) :
-    TerminalOut → Bool
-  | .returned ⟨_, after⟩ | .unwound after => leavesUsablePtrsV2 before after
-  | .aborted _ => true
-
-/-- Whether `body` has a parameter through which it can store a reference in the
-memory of its caller (`tyStoresRefsV2`), such as `&mut Option<&T>`. -/
-noncomputable def bodyStoresRefsV2 (body : Body) : Bool :=
-  tyListStoresRefsV2 ((body.locals.drop 1).take body.argumentCount)
-
-/-- Every call to `body`, at index `defId` in `p`, leaves its caller safe
-(`leavesCallerSafeV2`), for the same calls as `BodyVerifiedV2`.
-
-A reference to a stack local or to a freed buffer dangles. Storing one is not
-undefined behavior, so it is no fault of the step relation, and `BodyVerifiedV2`
-does not refuse it. But a caller that reads the place is then undefined,
-although it only used a safe reference. The checks of the returned value refuse
-such a reference there (`refsStayInCallerMem`, `hasEscapingRodataPtr`,
-`refsValidInMem`). A reference to the call's `.rodata` is valid in Rust, and
-refusing it is conservative.
-
-The check asks which memory is live when the call ends. It does not see a
-reference that `unsafe` code keeps longer than its borrow, such as one into a
-`Vec` that the caller can still grow, because the model has no lifetimes. -/
-noncomputable def BodyLeavesCallerSafeV2 (p : Program) (defId : DefId)
-    (body : Body) (safetyPre : Query → Prop) : Prop :=
-  ∀ q : Query,
-    ValidEntryArgsV2 body q → (body.isUnsafe = true → safetyPre q) →
-    ∀ out, BehaviorV2 (entryProgForBody p defId) q out →
-      leavesCallerSafeV2 q.callerMem out = true
-
-/-- `BodyLeavesCallerSafeV2` for each body of `p` that can store a reference in
-the memory of its caller (`bodyStoresRefsV2`). A body that only other bodies
-call is one of them, because a call inside an execution ends without this
-check. -/
-noncomputable def LeavesCallersSafeV2 (p : Program)
-    (safety : String → Query → Prop) : Prop :=
-  ∀ (defId : DefId) (body : Body),
-    getElem? p.bodies defId = some body →
-    bodyStoresRefsV2 body = true →
-    BodyLeavesCallerSafeV2 p defId body (safety body.identity)
-
-/-- `claim`, and also `exits` if a body of the Profile v2 program `p` can store
-a reference in the memory of its caller (`bodyStoresRefsV2`). For any other
-program this reduces (`rfl`) to `claim`. -/
-@[reducible] noncomputable def withCallersSafeV2 (p : Program)
-    (exits claim : Prop) : Prop :=
-  match Nat.beq p.mirProfileVersion 2 && p.bodies.any bodyStoresRefsV2 with
-  | false => claim
-  | true => claim ∧ exits
-
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory
 `q.callerMem`.
@@ -1357,26 +1269,21 @@ conflicting `&mut` references from raw pointers. Bodies with raw pointers
 omit dynamic intra-body aliasing checks (`Stacked` or `Tree Borrows`,
 recorded in receipt assumptions).
 
-Failed safe `Assert`s, admitted `core::panicking::{panic, panic_nounwind}`
-calls (`CoreCallOp.panicAbort`), and safe panics of admitted `core`/`alloc`
-contracts (`execCoreCallOpWithMemOutcome` returning `.panicked`: out-of-bounds
-slice and array ranges and `Vec` indices, `slice::{split_at, split_at_mut}` past
-length, `Option::unwrap` on `None`, and `Vec` capacity overflow) terminate
-cleanly in a crate without its own `#[panic_handler]`
-(`p.hasLocalPanicHandler = false`):
-- Under opt-in `--panic abort` (`p.panicStrategy = .abort`), they end as
-  `.aborted` carrying post-mutation `CallerMemory`.
-- Under `--panic unwind` (`p.panicStrategy = .unwind`), they run the cleanup
-  blocks on their unwind path and end as `.unwound`, or as `.aborted` where a
-  panic cannot unwind. A fault in a cleanup block is a fault of `body`.
-
-So `BodyVerifiedV2` alone permits safe panics; panic-freedom requires an
+Under opt-in `--panic abort` (`p.panicStrategy = .abort`,
+`p.hasLocalPanicHandler = false`), failed safe `Assert`s, admitted
+`core::panicking::{panic, panic_nounwind}` calls (`CoreCallOp.panicAbort`),
+and safe panics of admitted `core`/`alloc` contracts
+(`execCoreCallOpWithMemOutcome` returning `.panicked`: out-of-bounds slice and
+array ranges and `Vec` indices, `slice::{split_at, split_at_mut}` past length,
+`Option::unwrap` on `None`, and `Vec` capacity overflow) terminate cleanly as
+`.aborted` carrying post-mutation `CallerMemory`, so `BodyVerifiedV2` alone
+permits safe-panic aborts; panic-freedom under `--panic abort` requires an
 explicit `EffectMaskV2.noAbort` `SafeContractV2` obligation in
 `SpecsV2.property`. Crates defining a crate-local `#[panic_handler]`
 (`p.hasLocalPanicHandler = true`) keep failing safe `Assert`s,
 `CoreCallOp.panicAbort` calls, and safe `core`/`alloc` contract panics
 fail-closed as `.fault .unsupported`. Note that Profile v2 `.assert` /
-`.panicAbort` / `.coreCall` paths that panic do not yet have a `lean-miri`
+`.panicAbort` / `.coreCall` `.aborted` paths do not yet have a `lean-miri`
 simulation proof (both `M_ref` and `ProfileV2RefMachine` fail closed via
 `PurePanicHooks` while panic lang-item shims remain unmodeled). -/
 noncomputable def BodyVerifiedV2 (p : Program) (defId : DefId) (body : Body)
@@ -1471,12 +1378,14 @@ the call stack for an intra-crate `unsafe fn` body `calleeBody`, the evaluated
 call-site argument values and current memory (`⟨s'.mem.allocations⟩`) must
 satisfy `safetyFn calleeBody.identity callQ` (failing closed as `False` if
 parameter slots are unexpectedly non-immediate). -/
-noncomputable def CallSiteSafetyV2 (p : Program)
+noncomputable def callSiteSafetyForV2
+    (reach : State → State → Prop)
+    (step : State → StepResult State TerminalOut → Prop) (p : Program)
     (safetyFn : String → Query → Prop) (q : Query) : Prop :=
   ∀ s₀ s s' : State,
     initStateV2 p q = .ok s₀ →
-    ReachesV2 p s₀ s →
-    StepV2 p s (.step s') →
+    reach s₀ s →
+    step s (.step s') →
     Nat.blt s.frames.length s'.frames.length = true →
     ∀ calleeFrame rest,
       s'.frames = calleeFrame :: rest →
@@ -1489,6 +1398,11 @@ noncomputable def CallSiteSafetyV2 (p : Program)
           safetyFn calleeBody.identity
             { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
         | none => False
+
+/-- Ordinary execution uses exactly the unlinked reachability relation. -/
+noncomputable def CallSiteSafetyV2 (p : Program)
+    (safetyFn : String → Query → Prop) (q : Query) : Prop :=
+  callSiteSafetyForV2 (ReachesV2 p) (StepV2 p) p safetyFn q
 
 /-- Per-body Profile v2 verification obligation including call-site
 `specs.safety` discharge whenever `p` contains any intra-crate call to an
@@ -1581,30 +1495,21 @@ capture (`c.program.scope = .crate`). Completeness of `c.program.bodies` is the
 same external producer obligation as for `CrateTheorem`.
 
 The program runs with the byte order and the data layout of the target that it
-names, so no proof or specification chooses them. If a body can store a
-reference in the memory of its caller, its calls must also leave that memory
-safe to use (`withCallersSafeV2`). -/
+names, so no proof or specification chooses them. -/
 noncomputable def CrateTheoremV2 (c : CrateV2) : Prop :=
   c.program.scope = .crate ∧
     everyX86Machine c.program (fun p =>
-      withCallersSafeV2 c.program
-        (@LeavesCallersSafeV2 (targetByteOrder c.program.target)
-          c.program.target.layoutProfile p c.specs.safety)
-        (@ProgramVerifiedV2 (targetByteOrder c.program.target)
-          c.program.target.layoutProfile p c.specs))
+      @ProgramVerifiedV2 (targetByteOrder c.program.target)
+        c.program.target.layoutProfile p c.specs)
 
 /-- Profile v2 top-level one-argument verification obligation for a selected
 proof-unit (`Trusted.MirSemantics.UnitTheoremV2`), with the byte order and the
-data layout of `c.program.target` and with `withCallersSafeV2` as in
-`CrateTheoremV2`. -/
+data layout of `c.program.target` as in `CrateTheoremV2`. -/
 noncomputable def UnitTheoremV2 (c : CrateV2) : Prop :=
   c.program.scope = .unit ∧
     everyX86Machine c.program (fun p =>
-      withCallersSafeV2 c.program
-        (@LeavesCallersSafeV2 (targetByteOrder c.program.target)
-          c.program.target.layoutProfile p c.specs.safety)
-        (@ProgramVerifiedV2 (targetByteOrder c.program.target)
-          c.program.target.layoutProfile p c.specs))
+      @ProgramVerifiedV2 (targetByteOrder c.program.target)
+        c.program.target.layoutProfile p c.specs)
 
 /-- Allowed terminal-effect mask for Profile v2 postcondition contracts
 (fail-closed by default: unwinding and aborting paths are forbidden unless
@@ -1692,6 +1597,7 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     assertConditionTypesValid body &&
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
@@ -1707,6 +1613,7 @@ noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
+    bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
@@ -1769,9 +1676,7 @@ noncomputable def DivergesTbWith (p : Program) (progMeta : TbProgramMeta)
 (`ValidEntryArgsTbWith`), supporting `&dyn Tr` pointee sizes and `UnsafeCell`
 metadata while enforcing `spansPairwiseDisjoint` over `Unpin` mutable
 reference and heap-handle parameters (matching `initStateTbWith`) and
-`ownedTreeOkV2` over `Vec`/`Box` heap buffers (matching `ValidEntryArgsV2`).
-References stored behind a reference must be valid (`entryRefsValidTb`), but may
-overlap anything (`storedRefsAsRawTb`). -/
+`ownedTreeOkV2` over `Vec`/`Box` heap buffers (matching `ValidEntryArgsV2`). -/
 noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
     (body : Body) (q : Query) : Prop :=
   let paramTys := (body.locals.drop 1).take body.argumentCount
@@ -1780,15 +1685,14 @@ noncomputable def ValidEntryArgsTbWith (entryMeta : TbTypeMeta)
   checkArgsMatchV2 q.args paramTys = true ∧
   entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args body.vtables = true ∧
   ((entryMeta.implicitWrites ||
-      paramTys.any tyReachesHeapTb ||
+      paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
       (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb body.vtables)) = true →
     spansPairwiseDisjoint
       (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args body.vtables) = true) ∧
   if !tyListHasDynV2 paramTys then
-    ownedTreeOkV2 tbEntryMem (storedRefsAsRawListTb false paramTys) q.args = true
+    ownedTreeOkV2 tbEntryMem paramTys q.args = true
   else
-    ownedTreeOkWithVTablesV2 body.vtables tbEntryMem
-      (storedRefsAsRawListTb false paramTys) q.args = true
+    ownedTreeOkWithVTablesV2 body.vtables tbEntryMem paramTys q.args = true
 
 /-- Entry domain predicate used by `MirProfileV3Tb`, reading per-body Tree
 Borrows type metadata directly from `body.tbMeta`. -/

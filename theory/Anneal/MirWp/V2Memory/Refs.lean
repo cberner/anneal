@@ -25,7 +25,6 @@ public import Anneal.MirWp.Core
 public import Anneal.MirWp.Scalars
 public import Anneal.MirWp.Reflection
 public import Anneal.MirWp.V2Memory.Core
-public import Anneal.MirWp.V2Memory.RefHolder
 public import Anneal.MirWp.V2Memory.RefValidCore
 
 public section
@@ -38,6 +37,17 @@ namespace Anneal.MirWp
 
 open Trusted.MirAst Trusted.MirSemantics
 open V2Memory.Internal
+
+private theorem refValidInMem_mut_ref_or_str_ptr_err (m : MemoryState)
+    (pointee : MirTy) (p : PtrVal) (hRS : isRefOrStrTy pointee = true) :
+    refValidInMem m .mut pointee (.ptr p) = .error .unsupported := by
+  cases pointee with
+  | str => rfl
+  | ref rm rpt =>
+    cases rm with
+    | «mut» => cases rpt <;> rfl
+    | shared => cases rpt <;> rfl
+  | _ => cases hRS
 
 private theorem refValidInMem_mut_nonSlice_nonStr_slicePtr_err (m : MemoryState)
     (pointee : MirTy) (p : PtrVal) (len : UInt64)
@@ -129,7 +139,10 @@ mutual
     | .range _, bs, h | .option _, bs, h | .union_ _ _, bs, h
     | .recSelf _, bs, h | .adtEnum _ _, bs, h | .nonZero _ _, bs, h
     | .float _, bs, h | .dynTrait _, bs, h | .dynMetadata _, bs, h
-    | .fmtFormatter, bs, h | .simd _ _ _, bs, h | .fnDef _, bs, h
+    | .fmtFormatter, bs, h
+    | .opaqueBoxedError, bs, h
+    | .opaqueHandle _, bs, h
+    | .opaquePanicLocation, bs, h | .simd _ _ _, bs, h | .fnDef _, bs, h
     | .fnPtr _, bs, h | .unsupported, bs, h => by
       dsimp only [refPointeeBytesValidV2] at h; dsimp only [refPointeeBytesValidV2]
       cases hU : tyContainsUnsafeCellOrAtomic _ with
@@ -238,12 +251,15 @@ private theorem refPtrBody_shared_of_mut
     (h : refPtrBody m .mut pointee p = .ok ()) :
     refPtrBody m .shared pointee p = .ok () := by
   unfold refPtrBody at h; unfold refPtrBody
-  cases ite_eq_ok_cases h with
-  | inl hHolder =>
-    rw [ite_bool_true hHolder.1]
-    exact refHolderValidV2_shared_of_mut hHolder.2
-  | inr hFlat =>
-  let ⟨hSup, h0⟩ := hFlat
+  have hc : isKeyEnumReceiverV2 pointee = false := by
+    cases hc : isKeyEnumReceiverV2 pointee with
+    | false => rfl
+    | true =>
+      rw [ite_bool_true hc] at h
+      cases h
+  rw [ite_bool_false hc] at h
+  rw [ite_bool_false hc]
+  let ⟨hSup, h0⟩ := ite_err_eq_ok h
   rw [ite_bool_false hSup]
   cases hLay : layoutOfTyV2 pointee with
   | none => rw [hLay] at h0; dsimp only at h0; cases h0
@@ -299,145 +315,6 @@ private theorem refPtrBody_shared_of_mut
             | none => cases h4
             | some decVal => exact recOwnedValidFromV2_shared_of_mut h4
 
-/-- The two checks of a shared reference to an integer behind a reference
-agree. -/
-private theorem sharedIntRefValidInMem_of_ptrValid {m : MemoryState}
-    {vis : List AllocId} {w : IntWidth} {s : Bool} {p : PtrVal}
-    (h : ptrValidInMemFromV2 m false vis (.int w s) p = .ok ()) :
-    sharedIntRefValidInMem m w s p = .ok () := by
-  unfold ptrValidInMemFromV2 at h
-  rw [show (!isSupportedV2PointeeTy (.int w s) && !isOwnedDataTyV2 (.int w s)) = false from rfl,
-    ite_bool_false rfl, show layoutOfTyV2 (.int w s) = some (intLayout w) from rfl] at h
-  dsimp only at h
-  unfold sharedIntRefValidInMem
-  cases hA : p.allocId with
-  | none =>
-    rw [hA] at h
-    dsimp only at h
-    have sized : Nat.blt 0 (intLayout w).size = true := by cases w <;> rfl
-    rw [sized, Bool.or_true] at h
-    cases h
-  | some aid =>
-    rw [hA] at h
-    dsimp only at h
-    dsimp only
-    cases hF : findAllocation aid m.allocations with
-    | none => rw [hF] at h; cases h
-    | some a =>
-      rw [hF] at h
-      dsimp only at h
-      dsimp only
-      let ⟨hB, h1⟩ := ite_err_eq_ok h
-      let ⟨_, h2⟩ := ite_err_eq_ok h1
-      rw [ite_bool_false hB]
-      rw [show tyContainsUnsafeCellOrAtomic (.int w s) = false from rfl, ite_bool_false rfl] at h2
-      cases hD : decodeValV2 profileV2TargetEndian (.int w s)
-          ((a.bytes.drop p.offsetBytes.toNat).take (intLayout w).size) with
-      | error k => rw [hD] at h2; cases h2
-      | ok o =>
-        rw [hD] at h2
-        cases o with
-        | none => cases h2
-        | some _ => rfl
-
-/-- `refValid_shared_of_mut` at a reference to a reference. A `&mut` to a place
-that holds a reference is checked with `refHolderValidV2`, and a shared
-reference to one as a `&&T`. Both read the same slot and make the same check of
-the inner reference. -/
-private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
-    {rpt : MirTy} {p : PtrVal}
-    (h : refValidInMem m .mut (.ref rm rpt) (.ptr p) = .ok ()) :
-    refValidInMem m .shared (.ref rm rpt) (.ptr p) = .ok () := by
-  have mutable : refHolderValidV2 m .mut (.ref rm rpt) p = .ok () := by
-    cases rm <;> cases rpt <;> exact h
-  have holder := refHolderValidV2_shared_of_mut mutable
-  let ⟨follows, aid, v, load, inner⟩ := refHolderValidV2_inv holder
-  let ⟨lay, a, hLay, hAid, hFind, hPlace, hRead⟩ := loadRefHolderV2_inv load
-  have hBounds : (!a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
-      !isAligned a p.offsetBytes.toNat lay.alignLog2) = false := by
-    revert hPlace
-    cases (!a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
-      !isAligned a p.offsetBytes.toNat lay.alignLog2) with
-    | false => intro _; rfl
-    | true => intro h; cases h
-  -- A thin inner reference other than a `&int`.
-  have thin : layoutOfTyV2 (.ref rm rpt) =
-        some ⟨TargetLayoutProfile.ptrBytes inferInstance,
-          TargetLayoutProfile.ptrAlignLog2 inferInstance⟩ →
-      isSharedIntRef (.ref rm rpt) = false → isStrTy rpt = false →
-      isSliceTy rpt = false →
-      refValidInMem m .shared (.ref rm rpt) (.ptr p) = .ok () := by
-    intro one hInt hStr hSlice
-    rw [refValidInMem_nestedRef_eq m .shared rm rpt p hInt hStr hSlice]
-    unfold refNestedRefBody
-    cases hInner : isNestedRefInnerPointeeV2 rpt with
-    | false => exact holder
-    | true =>
-      cases hLay.symm.trans one
-      rw [hAid]
-      dsimp only
-      rw [hFind]
-      dsimp only
-      rw [ite_bool_false (rfl : (!Mutability.beq .shared .shared || !true) = false),
-        ite_bool_false hBounds, hRead]
-      cases v with
-      | ptr innerP =>
-        rw [refDataValidV2_ref_ptr, isRefPlaceTyV2_of_inner hInner] at inner
-        exact inner
-      | _ =>
-        cases rpt with
-        | str => cases hStr
-        | slice _ => cases hSlice
-        | _ => cases inner
-  cases rpt with
-  | str =>
-    cases hLay
-    cases rm <;> (
-      unfold refValidInMem
-      dsimp only
-      rw [hAid]
-      dsimp only
-      rw [hFind]
-      dsimp only
-      rw [ite_bool_false hBounds, hRead]
-      cases v with
-      | slicePtr innerP len => exact inner
-      | _ => cases inner)
-  | slice elem =>
-    cases rm <;> (
-      unfold refValidInMem
-      dsimp only
-      cases hElem : (!Mutability.beq .shared .shared ||
-          (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem)) with
-      | true => exact holder
-      | false =>
-        cases hLay
-        rw [ite_bool_false rfl, hAid]
-        dsimp only
-        rw [hFind]
-        dsimp only
-        rw [ite_bool_false hBounds, hRead]
-        cases v with
-        | slicePtr innerP len => exact inner
-        | _ => cases inner)
-  | int w s =>
-    cases rm with
-    | «mut» => exact thin rfl rfl rfl rfl
-    | shared =>
-      cases hLay
-      unfold refValidInMem
-      dsimp only
-      rw [hAid]
-      dsimp only
-      rw [hFind]
-      dsimp only
-      rw [ite_bool_false hBounds, hRead]
-      cases v with
-      | ptr innerP => exact sharedIntRefValidInMem_of_ptrValid inner
-      | _ => cases inner
-  | dynTrait _ => cases follows
-  | _ => exact thin rfl (by cases rm <;> rfl) rfl rfl
-
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
 theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
     (h : refValidInMem m .mut pointee v = .ok ())
@@ -465,12 +342,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
       subst hp
       cases hRS : isRefOrStrTy pointee with
       | true =>
-        cases eq_ref_or_str_of_isRefOrStrTy hRS with
-        | inl hStr => subst hStr; cases h
-        | inr hRef =>
-          let ⟨rm, rpt, hEq⟩ := hRef
-          subst hEq
-          exact refValid_ref_shared_of_mut h
+        rw [refValidInMem_mut_ref_or_str_ptr_err m pointee p hRS] at h; cases h
       | false =>
         rw [refValidInMem_ptr_eq m .mut pointee p hRS hNotFmt] at h
         rw [refValidInMem_ptr_eq m .shared pointee p hRS hNotFmt]
@@ -639,16 +511,6 @@ private theorem refValidInMem_nonSlice_nonStr_slicePtr_err (m : MemoryState)
   | ref rm rpt => cases rm <;> (cases rpt <;> rfl)
   | _ => rfl
 
-private theorem findAllocation_of_refHolderValidV2 {cm : CallerMemory}
-    {reqMut : Mutability} {pt : MirTy} {aid : AllocId} {off : UInt64}
-    {w : IntWidth}
-    (h : refHolderValidV2 (entryMemoryWithCaller cm) reqMut pt
-      ⟨some aid, off, w⟩ = .ok ()) :
-    ∃ a, findAllocation aid cm.allocations = some a := by
-  let ⟨aid', a, hA, hF⟩ := refHolderValidV2_alloc h
-  cases hA
-  exact ⟨a, hF⟩
-
 /-- Any valid reference in `entryMemoryWithCaller cm` stays in `cm`. -/
 theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
     {reqMut : Mutability} {pt : MirTy} {v : Val}
@@ -709,19 +571,7 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                   | some a => exact ⟨a, rfl⟩
               | false =>
                 rw [refValidInMem_ptr_eq _ reqMut pt ⟨some aid, pOff, pW⟩ hRS hFmt] at h
-                unfold refPtrBody at h
-                cases ite_eq_ok_cases h with
-                | inl hHolder => exact findAllocation_of_refHolderValidV2 hHolder.2
-                | inr hFlat =>
-                let ⟨_, h0⟩ := hFlat
-                unfold entryMemoryWithCaller at h0
-                cases hLay : layoutOfTyV2 pt with
-                | none => rw [hLay] at h0; dsimp only at h0; cases h0
-                | some lay =>
-                  rw [hLay] at h0; dsimp only at h0
-                  cases hF : findAllocation aid cm.allocations with
-                  | none => rw [hF] at h0; dsimp only at h0; cases h0
-                  | some a => exact ⟨a, rfl⟩
+                exact refPtrBody_found h
             | true =>
               cases eq_ref_or_str_of_isRefOrStrTy hRS with
               | inl hStr => subst hStr; unfold refValidInMem at h; cases h
@@ -732,14 +582,9 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                 | true =>
                   let ⟨hMutEq, w, s, hPtEq⟩ := eq_shared_int_ref_of_isSharedIntRef hSR
                   subst hMutEq; subst hPtEq
-                  unfold refValidInMem at h
+                  unfold refValidInMem entryMemoryWithCaller at h
                   dsimp only at h
-                  cases ite_eq_ok_cases h with
-                  | inl hHolder => exact findAllocation_of_refHolderValidV2 hHolder.2
-                  | inr hFlat =>
-                  let ⟨_, h0⟩ := hFlat
-                  unfold entryMemoryWithCaller at h0
-                  dsimp only at h0
+                  let ⟨_, h0⟩ := ite_err_eq_ok h
                   cases hF : findAllocation aid cm.allocations with
                   | none => rw [hF] at h0; dsimp only at h0; cases h0
                   | some a => exact ⟨a, rfl⟩
@@ -749,15 +594,9 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                     have hPtEq := eq_str_of_isStrTy hStr
                     subst hPtEq
                     cases innerMut <;> (
-                      unfold refValidInMem at h
+                      unfold refValidInMem entryMemoryWithCaller at h
                       dsimp only at h
-                      cases ite_eq_ok_cases h with
-                      | inl hHolder =>
-                        exact findAllocation_of_refHolderValidV2 hHolder.2
-                      | inr hFlat =>
-                      let ⟨_, h0⟩ := hFlat
-                      unfold entryMemoryWithCaller at h0
-                      dsimp only at h0
+                      let ⟨_, h0⟩ := ite_err_eq_ok h
                       cases hF : findAllocation aid cm.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0
                       | some a => exact ⟨a, rfl⟩)
@@ -767,28 +606,17 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
                       let ⟨elem, hPtEq⟩ := eq_slice_of_isSliceTy hSl
                       subst hPtEq
                       cases innerMut <;> (
-                        unfold refValidInMem at h
+                        unfold refValidInMem entryMemoryWithCaller at h
                         dsimp only at h
-                        cases ite_eq_ok_cases h with
-                        | inl hHolder =>
-                          exact findAllocation_of_refHolderValidV2 hHolder.2
-                        | inr hFlat =>
-                        let ⟨_, h0⟩ := hFlat
-                        unfold entryMemoryWithCaller at h0
-                        dsimp only at h0
+                        let ⟨_, h0⟩ := ite_err_eq_ok h
                         cases hF : findAllocation aid cm.allocations with
                         | none => rw [hF] at h0; dsimp only at h0; cases h0
                         | some a => exact ⟨a, rfl⟩)
                     | false =>
                       rw [refValidInMem_nestedRef_eq _ reqMut innerMut innerPt
                         ⟨some aid, pOff, pW⟩ hSR hStr hSl] at h
-                      unfold refNestedRefBody at h
-                      cases ite_eq_ok_cases h with
-                      | inl hHolder =>
-                        exact findAllocation_of_refHolderValidV2 hHolder.2
-                      | inr hFlat =>
-                      let ⟨_, h0⟩ := hFlat
-                      unfold entryMemoryWithCaller at h0
+                      unfold refNestedRefBody entryMemoryWithCaller at h
+                      let ⟨_, h0⟩ := ite_err_eq_ok h
                       dsimp only at h0
                       cases hF : findAllocation aid cm.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0
@@ -963,7 +791,7 @@ theorem spansDisjoint_single {reqMut : Mutability} {pt : MirTy} {v : Val} :
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
   | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
     cases v with
     | ptr p =>
       dsimp only [refAccessSpans]
@@ -1194,7 +1022,7 @@ theorem isUnsizedTy_eq_false_iff {ty : MirTy} :
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
-    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
+    | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => rfl
 
 /-- Exact inversion and introduction law for `checkValV2` at integer types. -/
 theorem checkValV2_int_iff {v : Val} {w : IntWidth} {s : Bool} :
@@ -1270,7 +1098,7 @@ theorem checkValV2_ref_iff [tp : TargetLayoutProfile] {v : Val}
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -1281,7 +1109,7 @@ theorem checkValV2_ref_iff [tp : TargetLayoutProfile] {v : Val}
       | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
       | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -1358,7 +1186,7 @@ theorem checkValV2_rawPtr_iff [tp : TargetLayoutProfile] {v : Val}
       | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
       | recAdt _ _ | recSelf _ | adtEnum _ _
-      | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | dynPtr p vtId =>
       cases pt with
       | dynTrait tid =>
@@ -1369,7 +1197,7 @@ theorem checkValV2_rawPtr_iff [tp : TargetLayoutProfile] {v : Val}
       | str | bool | int _ _ | unit | never | char | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
     | rangeTo _ | rangeFrom _ | tuple _ | array _ | bytes _ | range _ _
     | vec _ _ _ | adtVal _ _ | dynMeta _ => cases h
@@ -1536,7 +1364,7 @@ theorem checkValV2_box_iff {v : Val} {pt : MirTy} :
         | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
         | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
         | recAdt _ _ | recSelf _ | adtEnum _ _
-        | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
+        | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases h
     | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _ | ptr _
     | slicePtr _ _ | rangeTo _ | rangeFrom _ | tuple _ | array _
     | bytes _ | range _ _ | vec _ _ _ | adtVal _ _ | dynPtr _ _ | dynMeta _ => cases h

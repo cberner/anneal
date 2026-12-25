@@ -461,7 +461,7 @@ theorem_name = "refute_step_v2_sysroot_call_target_admitted"
 guard_id = "step_v2_call_nested_ref_signature"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedV2 refuses intra-crate calls to callees that return a reference to a place that holds references"
+description = "bodyCallAdmittedV2 refuses intra-crate calls to callees with &&int in their signature"
 anchor = '''
     bodyFakeAddressOfValidV2 callee &&
     !bodyHasNestedRefSignatureV2 callee'''
@@ -1112,32 +1112,6 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_slice_copy_from_slice_dst"
 
 [[guards]]
-guard_id = "core_writing_slice_sort_by_key_dst"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "sort_unstable_by_key rejects an indirect or overlapping destination"
-anchor = '''
-  | .sliceCopyFromSlice _
-  | .sliceSortByKey _'''
-replacement = '''
-  | .sliceCopyFromSlice _'''
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_slice_sort_by_key_dst"
-
-[[guards]]
-guard_id = "core_writing_iterator_op_dst"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "an operation of an iterator rejects an indirect or overlapping destination"
-anchor = '''
-  | .sliceSortByKey _
-  | .iterator _'''
-replacement = '''
-  | .sliceSortByKey _'''
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_iterator_op_dst"
-
-[[guards]]
 guard_id = "core_option_take_dst_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
@@ -1768,6 +1742,17 @@ theorem_name = "refute_step_v2_propagate_unwind_unreachable_is_ub"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_slot_exit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Returning and unwinding check the deallocation write on every promoted local."
+anchor = "    match deallocateLocalTb st slot with"
+replacement = "    match (deallocateLocal st.mem slot).map (fun m => { st with mem := m }) with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_slot_exit"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_tb_unwind_resume_releases_protector"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
@@ -1775,7 +1760,7 @@ description = "evalUnwindResumeTb releases callee FnEntry protectors via tbExitF
 anchor = '''
 noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
     (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
-    StepResult StateTb TerminalOut :=
+    StepResult StateTb (TerminalOut × StateTb) :=
   if !bb.cleanup || p.hasLocalPanicHandler then
     .fault .unsupported
   else
@@ -1786,7 +1771,7 @@ noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
 replacement = '''
 noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
     (f : FrameTb) (rest : List FrameTb) (st : StateTb) :
-    StepResult StateTb TerminalOut :=
+    StepResult StateTb (TerminalOut × StateTb) :=
   if !bb.cleanup || p.hasLocalPanicHandler then
     .fault .unsupported
   else
@@ -1796,6 +1781,28 @@ noncomputable def evalUnwindResumeTb (p : Program) (bb : BasicBlock)
       match (Except.ok st : Except FaultKind StateTb) with'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_tb_unwind_resume_releases_protector"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_unwind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A panicking predicate releases the Windows cursor before caller cleanup."
+anchor = "match releaseFoldTb st caller.pending with"
+replacement = "match releaseFoldTb st Option.none with"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_plan_unwind"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_clear_pending"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Unwind clears the suspended fold before jumping to caller cleanup."
+anchor = "let caller' := { caller with pending := Option.none }"
+replacement = "let caller' := caller"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_plan_unwind"
 needs_wf_helper = false
 
 [[guards]]
@@ -1825,5 +1832,50 @@ replacement = '''
   | .ptrWriteUnaligned _ | .ptrCopyNonoverlapping _ _'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_neon_operand_guards"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_sum_unwind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Checked overflow after the mapper returns takes the original cleanup edge."
+anchor = "if p.overflowChecks && overflow then\n          evalUnwindPanicTb p body { f with pending := Option.none } rest st unwind"
+replacement = "if false then\n          evalUnwindPanicTb p body { f with pending := Option.none } rest st unwind"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_sum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_sum_terminal"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Abort and terminate publish the active frame after returning from the mapper."
+anchor = "      .done (.aborted (extractCallerMemory st.callerMem st.mem),\n        { st with frames := f :: rest })"
+replacement = "      .done (.aborted (extractCallerMemory st.callerMem st.mem), st)"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_sum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_drop_once"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop consumes the initialized page handle before the caller resumes unwinding."
+anchor = "match readPlaceTb body.locals f.frame.locals f.localTags st true place with"
+replacement = "match readPlaceTb body.locals f.frame.locals f.localTags st false place with"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_sum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_consume"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Require a move to consume a vector or a private cursor."
+anchor = "| .move ⟨_, []⟩ :: _ => true"
+replacement = "| .move ⟨_, []⟩ :: _ | .copy ⟨_, []⟩ :: _ => true"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_builder_consume"
 sanity_module = "PositiveSanity"
 needs_wf_helper = false

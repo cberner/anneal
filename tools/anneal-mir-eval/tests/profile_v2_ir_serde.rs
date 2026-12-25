@@ -98,22 +98,21 @@ fn ty_adt_heap_and_rec_serde_predicates_and_fail_closed() {
         Some(LayoutData { size: 16, align_log2: 3 }),
         Some(LayoutData { size: 8, align_log2: 3 }),
         None,
-        // Its tag covers bytes that the untagged variant leaves uninitialized.
         None,
-        Some(LayoutData { size: 4, align_log2: 2 }),
-        Some(LayoutData { size: 4, align_log2: 2 }),
-        Some(LayoutData { size: 8, align_log2: 3 }),
+        None,
+        None,
+        None,
     ];
     assert_eq!(all.into_iter().cloned().collect::<HashSet<Ty>>().len(), all.len());
     let cfg = EvalConfig::profile_v2(TargetEndian::Little);
     for (&ty, want_lay) in all.iter().zip(lays) {
-        assert_eq!(layout_of_ty(ty, true), want_lay, "{ty:?}");
+        assert_eq!(layout_of_ty(ty, true), want_lay);
         let err = eval_const_lit(ty, &ConstLit::ZeroSized).unwrap_err();
         assert_eq!(err.kind, FaultKind::Unsupported);
         let b = body_of(vec![Ty::Unit, ty.clone()], vec![], Terminator::Ret);
         let rep = probe_body(&prog_of(b.clone(), 2), 0, &ProbeConfig::default(), &cfg);
-        // `RecSelf` stands for the type that encloses it.
-        let modeled = !matches!(ty, Ty::RecSelf { .. });
+        // Structs and payload enums are in the evaluator's local fragment.
+        let modeled = matches!(ty, Ty::Struct(_) | Ty::AdtEnum(_));
         assert_eq!(rep.unsupported_count, usize::from(!modeled), "{ty:?}");
         if !modeled {
             assert_v2_unsup(b);
@@ -364,7 +363,6 @@ fn every_core_call_op_round_trips() {
         (TY, json!({ "ty": ty })),
         (ELEM, json!({ "elem": ty })),
         (ELEM_LEN, json!({ "elem": ty, "len": 4 })),
-        ("slice_sort_by_key", json!({ "path": [1, 0] })),
         (INNER, json!({ "inner": ty })),
         (INT_TY, json!({ "int_ty": int })),
         (MUT_POINTEE, json!({ "mutability": "mut", "pointee": ty })),
@@ -394,81 +392,73 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    const ITERATOR: &str = "size_hint slice_next_back slice_nth array_into_iter array_next \
-        vec_into_iter vec_next vec_drain drain_next drain_drop";
-    for op in ITERATOR.split_whitespace() {
-        let wire = json!({ "kind": "iterator", "op": { "kind": op } });
-        assert!(seen.insert(rt::<CoreCallOp>(wire)), "{op} parses like another operation");
-    }
-    // Operations that share one kind, by the operation that they carry.
-    let families = [
-        ("slice", "swap reverse", json!({ "elem": ty })),
-        ("slice", "binary_search", int.clone()),
-        ("structural", "clone cmp", json!({ "ty": ty })),
-        ("structural", "eq", json!({ "ty": ty, "is_ne": false })),
-        ("vec", "is_empty clear truncate pop insert remove swap_remove extend_vec", json!({})),
-        ("vec", "index_range", json!({ "mutability": "mut" })),
-        ("vec", "from_elem from_slice", json!({ "elem": ty })),
-        ("vec", "mem_take", json!({ "ty": ty })),
-        ("btree_set", "new len contains insert", json!({ "elem": ty })),
-    ];
-    for (family, kinds, fields) in families {
-        for kind in kinds.split_whitespace() {
-            let mut op = fields.clone();
-            op["kind"] = json!(kind);
-            let wire = json!({ "kind": family, "op": op });
-            assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
-        }
-    }
-    assert_eq!(seen.len(), 261);
+    assert_eq!(seen.len(), 228);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 
-/// The types, rvalues and terminators of unions, function pointers, trait
-/// objects and cells.
+/// Types, rvalues, statements and terminators that load, so that a capture
+/// can be listed, and that no body may execute.
 #[test]
-fn indirect_and_shared_constructs_round_trip() {
+fn listed_only_constructs_round_trip_and_are_unsupported() {
     let u8_j = json!({ "kind": "int", "width": "i8", "signed": false });
     let layout = json!({ "id": 5, "size": 1, "align_log2": 0, "field_offsets": [0, 0] });
     let union_j =
         json!({ "kind": "union", "layout": layout, "fields": [u8_j, { "kind": "bool" }] });
     let fn_ptr_j = json!({ "kind": "fn_ptr", "id": 4 });
-    for wire in [
+    let tys = [
         union_j.clone(),
         fn_ptr_j.clone(),
+        json!({ "kind": "fmt_formatter" }),
         json!({ "kind": "fn_def", "id": 3 }),
+        json!({ "kind": "dyn_trait", "trait_id": 2 }),
         json!({ "kind": "dyn_metadata", "trait_id": 2 }),
         json!({ "kind": "unsafe_cell", "inner": u8_j }),
         json!({ "kind": "atomic", "inner": u8_j }),
-    ] {
-        let _: Ty = rt(wire);
-    }
-    // Neither has a statically known size, so no local has the type.
-    for wire in [json!({ "kind": "fmt_formatter" }), json!({ "kind": "dyn_trait", "trait_id": 2 })]
-    {
+    ];
+    for wire in tys {
         assert_v2_unsup(body_of(vec![Ty::Unit, rt(wire)], vec![], Terminator::Ret));
     }
 
     let copy = |local: u32| json!({ "kind": "copy", "local": local });
-    for wire in [
-        json!({ "kind": "aggregate_union", "union_ty": union_j, "field_idx": 1, "val": copy(1) }),
-        json!({
-            "kind": "aggregate_raw_ptr", "pointee_ty": { "kind": "slice", "elem": u8_j },
-            "mutability": "mut", "data_ptr": copy(1), "meta": copy(1),
-        }),
-        json!({ "kind": "reify_fn_ptr", "callee": 0, "operand": copy(1), "ty": fn_ptr_j }),
-    ] {
-        let _: Rvalue = rt(wire);
+    let ptr = |mutability, pointee: &Value| json!({ "kind": "raw_ptr", "mutability": mutability, "pointee": pointee });
+    let slice_j = json!({ "kind": "slice", "elem": u8_j });
+    let usize_j = json!({ "kind": "int", "width": "isize", "signed": false });
+    let rvalues = [
+        (
+            json!({ "kind": "aggregate_union", "union_ty": union_j, "field_idx": 1, "val": copy(1) }),
+            &union_j,
+            json!({ "kind": "bool" }),
+        ),
+        (
+            json!({
+                "kind": "aggregate_raw_ptr", "pointee_ty": slice_j, "mutability": "mut",
+                "data_ptr": copy(1), "meta": copy(1),
+            }),
+            &ptr("mut", &slice_j),
+            usize_j.clone(),
+        ),
+        (
+            json!({ "kind": "reify_fn_ptr", "callee": 0, "operand": copy(1), "ty": fn_ptr_j }),
+            &fn_ptr_j,
+            json!({ "kind": "fn_def", "id": 3 }),
+        ),
+    ];
+    for (value, dst, src) in rvalues {
+        let assign = json!({ "kind": "assign", "local": 0, "value": value });
+        assert_v2_unsup(body_of(vec![rt(dst.clone()), rt(src)], vec![rt(assign)], Terminator::Ret));
     }
+
+    let call = json!({
+        "args": [copy(1)], "dst": 0, "target": 0, "unwind": "continue",
+    });
     let terminators = [
         ("vtable_call", json!({ "trait_id": 2, "slot_idx": 3 })),
         ("call_indirect", json!({ "abi": { "kind": "c", "unwind": false }, "func": copy(1) })),
     ];
-    for (kind, fields) in terminators {
-        let mut wire = json!({
-            "kind": kind, "args": [copy(1)], "dst": 0, "target": 0, "unwind": "continue",
-        });
-        wire.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-        let _: Terminator = rt(wire);
+    for (kind, extra) in terminators {
+        let mut wire = call.clone();
+        wire["kind"] = json!(kind);
+        wire.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_v2_unsup(body_of(vec![Ty::Unit, rt(usize_j.clone())], vec![], rt(wire)));
     }
 }

@@ -8,8 +8,8 @@
 
 //! Live Miri and Lean kernel probes for `get_unchecked`, `get_unchecked_mut`,
 //! `split_at`, and `split_at_mut` under Tree Borrows, on slices whose elements
-//! are arrays, padded structs, payload enums, and `Cell`s, and for indexing a
-//! slice whose elements own a `Box`.
+//! are arrays, padded structs, payload enums, ranges, and `Cell`s, and for
+//! indexing a slice whose elements own a `Box`.
 //!
 //! Every program runs in both modes of Tree Borrows. Miri's default is the
 //! model's `implicitWrites := false`. The model's default is Miri's
@@ -29,7 +29,7 @@ use super::prov_scalar_and_ptr_splice_probes::{
 };
 
 const RUST_DEFS: &str = r#"#![allow(unused)]
-use core::cell::Cell;
+use core::{cell::Cell, ops::Range};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -86,6 +86,7 @@ enum Arg {
     PairsRef,
     Pads,
     Enums,
+    Ranges,
     Cells,
     Grid,
     Boxes,
@@ -99,6 +100,7 @@ impl Arg {
             Self::PairsRef => ("&", "[u8; 2]", "[[10, 11], [20, 21], [30, 31]]"),
             Self::Pads => ("&mut ", "Pad", "[Pad { a: 5, b: 6 }, Pad { a: 7, b: 8 }]"),
             Self::Enums => ("&mut ", "En", "[En::A(9), En::B]"),
+            Self::Ranges => ("&mut ", "Range<usize>", "[0..3, 5..9]"),
             Self::Cells => ("&", "Cell<u8>", "[Cell::new(1), Cell::new(2)]"),
             Self::Grid => ("&mut ", "[[u8; 2]; 2]", "[[[1, 2], [3, 4]], [[5, 6], [7, 8]]]"),
             Self::Boxes => {
@@ -116,6 +118,11 @@ impl Arg {
             Self::Pairs | Self::PairsRef => (3, 0, &["10 11 20 21 30 31"]),
             Self::Pads => (2, 2, &["5 0 0 0 6 _ _ _ 7 0 0 0 8 _ _ _"]),
             Self::Enums => (2, 0, &["0 9 1 _"]),
+            Self::Ranges => (
+                2,
+                3,
+                &["0 0 0 0 0 0 0 0 3 0 0 0 0 0 0 0 5 0 0 0 0 0 0 0 9 0 0 0 0 0 0 0"],
+            ),
             Self::Cells => (2, 0, &["1 2"]),
             Self::Grid => (2, 0, &["1 2 3 4 5 6 7 8"]),
             Self::Boxes => (2, 3, &["&3 2 _ _ _ _ _ _ _ &4 4 _ _ _ _ _ _ _", "1", "3"]),
@@ -201,6 +208,13 @@ const PROGRAMS: &[(&str, Arg, Outcome, &str)] = &[
         "let e = s.get_unchecked_mut(1); *e = En::A(4);
          let x = match e { En::A(v) => *v, En::B => 100 };
          *s.get_unchecked_mut(0) = En::B; match s[0] { En::A(_) => 100, En::B => x }",
+    ),
+    (
+        "get_range",
+        Arg::Ranges,
+        Returns(23),
+        "let r = s.get_unchecked_mut(1); r.start = 6; let x = r.start;
+         (x + s.get_unchecked(1).end + s[0].end + 5) as u8",
     ),
     (
         "get_cell",
@@ -372,6 +386,25 @@ const PROGRAMS: &[(&str, Arg, Outcome, &str)] = &[
         Arg::Pairs,
         Ub,
         "let p = s.split_at(1).0.as_ptr() as *mut [u8; 2]; (*p)[0] = 4; 0",
+    ),
+    (
+        "split_range",
+        Arg::Ranges,
+        Returns(17),
+        "let (l, r) = s.split_at_mut(1); l[0].start = 1; r[0].end = 8;
+         (l[0].start + l[0].end + r[0].start + r[0].end) as u8",
+    ),
+    (
+        "split_range_raw_then_other_half",
+        Arg::Ranges,
+        Returns(7),
+        "let p = &raw const *s.split_at(1).0; s[1].start = 4; ((*p)[0].end + s[1].start) as u8",
+    ),
+    (
+        "split_range_raw_then_same_half",
+        Arg::Ranges,
+        Ub,
+        "let p = &raw const *s.split_at(1).0; s[0].start = 4; (*p)[0].start as u8",
     ),
     // For the bounds check, rustc reads the length through a raw pointer.
     (

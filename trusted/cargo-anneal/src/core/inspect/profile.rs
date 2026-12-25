@@ -44,10 +44,6 @@ pub enum ScopeAxis {
         /// `--exclude-trait`.
         #[serde(default, skip_serializing_if = "is_zero")]
         excluded_items: usize,
-        /// Count of generic definitions that are not verified for every
-        /// instance.
-        #[serde(default, skip_serializing_if = "is_zero")]
-        unverified_generic_items: usize,
     },
     /// Scoped verification targeting explicit selected roots (`selected_unit`).
     SelectedUnits {

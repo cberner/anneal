@@ -370,33 +370,14 @@ reachable callee in the compiled crate is an external obligation of the
 capture producer (such as a future `anneal-rustc-capture` emitter), not
 checked by the Lean semantics alone.
 
-There are two sanctioned exceptions, and the receipt must list what each
-leaves unverified:
-
-- `anneal-rustc-capture --exclude-trait` may omit the local impls of
-  `core::fmt::Debug`, `core::fmt::Display`, and `core::error::Error` (and
-  items nested in them) from a `.crate` capture. The omitted items must
-  contain no `unsafe` functions, user-written `unsafe` blocks, or inline
-  assembly, and the producer must show that no included body, constant, or
-  promoted body can reach an omitted item. To show this, it may assume that
-  the included bodies are verified, as `CrateTheorem` requires. A MIR block
-  may therefore refer to an omitted item if the program enters it only where
-  the captured body enters an empty `BasicBlock` that ends in
-  `TerminatorKind.unsupported`. A run that enters that block faults with
-  `.fault .unsupported`. A verified body has no such run, unless a caller
-  breaks the safety precondition of an `unsafe` function. This argument needs
-  a claim about every other run. It is not open to a program with trait
-  objects, whose claim covers only the vtables in `Body.vtables`, nor to one
-  that is verified by a `Trusted.Concurrency.ConcurrentClientClaim`, which
-  covers only the threads of a harness.
-- A function with type or const parameters has an executable body only for
-  each set of arguments. A `.crate` capture includes every such instance that
-  the crate itself can run, but not those that a downstream crate creates with
-  arguments of its own. The producer must report each function that a
-  downstream crate may instantiate, and each that has no instance at all.
-
-Such a capture covers every executable body except those omitted impls and
-downstream instances. -/
+The one sanctioned exception is `anneal-rustc-capture --exclude-trait`, which
+may omit the local impls of `core::fmt::Debug`, `core::fmt::Display`, and
+`core::error::Error` (and items nested in them) from a `.crate` capture. The
+omitted items must contain no `unsafe` functions, user-written `unsafe`
+blocks, or inline assembly, the producer must show that no included body,
+constant, or promoted body can reach an omitted item, and the receipt must
+list the excluded traits and items as unverified. Such a capture covers every
+executable body except those omitted impls. -/
 inductive VerificationScope where
   | unit
   | crate
@@ -413,7 +394,8 @@ inductive VerificationScope where
 
 Capture admits `Unwind` and `Abort` (mapped to `.unwind` and `.abort`):
 passing `--panic abort` rejects `ImmediateAbort`, while `--panic unwind`
-on an `ImmediateAbort` target captures as `.unwind`. -/
+on an `ImmediateAbort` target captures as `.unwind`, where failing safe
+`Assert` terminators fail closed as `.fault .unsupported`. -/
 inductive PanicStrategy where
   | unwind
   | abort
@@ -939,8 +921,8 @@ compilation target `target`.
    `overflowChecks` records whether `rustc` lowered the program with
    `-Coverflow-checks=yes`, which guards each checked `+`, `-`, `*`, `<<`,
    `>>`, and unary `-` with an `Assert` terminator. `evalStepV2` reads it: a
-   failed optional overflow check is a panic (as the other failed safe checks
-   are) only when `overflowChecks = true`, because codegen elides
+   failed optional overflow check aborts under `--panic abort` (as the other
+   safe panics do) only when `overflowChecks = true`, because codegen elides
    such checks when overflow checks are off. It also lets a specification
    state which compilation it describes.
 
@@ -987,9 +969,11 @@ writes it in every program.
 The remaining defaults fail closed: `Body.isUnsafe := false` withholds
 caller safety preconditions, `Body.identity := ""` is rejected by
 `BodyStaticAdmitted`, `Body.isExternal := false` prevents accidental stub
-waivers on non-external bodies, and `Program.hasLocalPanicHandler := true`
-keeps every panic, such as a failing safe assertion, `.fault .unsupported`,
-whatever `Program.panicStrategy` is. Any serializer or MIR
+waivers on non-external bodies, `Program.panicStrategy := .unwind` disables
+abort modeling on failing safe assertions, and
+`Program.hasLocalPanicHandler := true` likewise keeps failing safe assertions
+`.fault .unsupported` unless both `panicStrategy := .abort` and
+`hasLocalPanicHandler := false` are supplied explicitly. Any serializer or MIR
 producer (such as `anneal-rustc-capture`) MUST explicitly populate all of these
 fields—`pointerWidthBits` (from the compiled target's data layout),
 `mirProfileVersion` (from the capture profile contract), `scope`, `entryDefId`,
@@ -1001,7 +985,7 @@ fields—`pointerWidthBits` (from the compiled target's data layout),
 `!Freeze`), `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
 completeness of `bodies` (ensuring every executable body and reachable callee
-in the crate is included, apart from the exceptions described on
+in the crate is included, apart from the `--exclude-trait` impls described on
 `VerificationScope`) is an external producer obligation, not checked by
 `Trusted.MirSemantics` alone. -/
 structure Program where

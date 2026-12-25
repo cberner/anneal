@@ -835,11 +835,11 @@ alignment, `CoreCallOp.memSizeOf`, `encodeValV2`, and `decodeValV2`. -/
       rw [inner.ownedData]
       rfl
     supportedLocal := by
-      change ((isOwnedDataTyV2 (.struct_ (reprTransparentLayout id sz inner.alignLog2) [innerTy]) ||
-        _) || _) = true
-      rw [show isOwnedDataTyV2 (.struct_ (reprTransparentLayout id sz inner.alignLog2) [innerTy]) = true from by
-        change isOwnedDataTyV2 innerTy && true = true
-        rw [inner.ownedData]; rfl]
+      have h := inner.supportedLocal
+      unfold isSupportedV2LocalTy at h
+      change ((opaqueErrorStorageOkV2 false innerTy && true) &&
+        (((isOwnedDataTyV2 innerTy && true) || _) || _)) = true
+      rw [bool_and_left h, inner.ownedData]
       rfl
     checkValV2_toVal := fun x => by
       change checkValV2 (inner.toVal x) innerTy && true = true
@@ -1224,6 +1224,17 @@ theorem isOwnedDataTyListV2_fieldTys {endian : TargetEndian} :
     rw [head.ownedData, isOwnedDataTyListV2_fieldTys tail]
     rfl
 
+private theorem storageOk_fieldTys {endian : TargetEndian} :
+    ∀ s : ReprCSchema endian, opaqueErrorStorageListOkV2 false s.fieldTys = true
+  | .nil => rfl
+  | .cons head tail => by
+    have h := head.supportedLocal
+    unfold isSupportedV2LocalTy at h
+    rw [fieldTys_cons head tail]
+    unfold opaqueErrorStorageListOkV2
+    rw [bool_and_left h, storageOk_fieldTys tail]
+    rfl
+
 theorem checkValV2List_toVals {endian : TargetEndian} :
     ∀ (s : ReprCSchema endian) (x : s.ValueType),
       checkValV2List (s.toVals x) s.fieldTys = true
@@ -1407,8 +1418,10 @@ private theorem decodeStructFieldsV2_sound {endian : TargetEndian} :
     sized := rfl
     ownedData := s.isOwnedDataTyListV2_fieldTys
     supportedLocal := by
-      change ((isOwnedDataTyListV2 s.fieldTys || _) || _) = true
-      rw [s.isOwnedDataTyListV2_fieldTys, Bool.true_or, Bool.true_or]
+      change (opaqueErrorStorageListOkV2 false s.fieldTys &&
+        ((isOwnedDataTyListV2 s.fieldTys || _) || _)) = true
+      rw [storageOk_fieldTys s, s.isOwnedDataTyListV2_fieldTys]
+      rfl
     checkValV2_toVal := fun x => s.checkValV2List_toVals x
     encodeV2_toVal := fun x => by
       have hChk :

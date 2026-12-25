@@ -329,6 +329,32 @@ theorem refute_core_contracts_div_ceil_unsigned_only :
       .error .unsupported :=
   rfl
 
+/-- Unsigned midpoint keeps the carry from bit 127 before division. -/
+theorem refute_core_contracts_midpoint_wide :
+    execCoreContractOp MemoryState.empty (.numMidpoint .i128 false)
+      [(.int .i128 false, .scalar ⟨.i128, false, 340282366920938463463374607431768211455⟩),
+       (.int .i128 false, .scalar ⟨.i128, false, 340282366920938463463374607431768211454⟩)]
+      (.int .i128 false) =
+      .ok (.scalar ⟨.i128, false, 340282366920938463463374607431768211454⟩,
+        MemoryState.empty) :=
+  rfl
+
+/-- Unsigned midpoint rejects a signed operation on unsigned operands. -/
+theorem refute_core_contracts_midpoint_unsigned :
+    execCoreContractOp MemoryState.empty (.numMidpoint .i8 true)
+      [(.int .i8 false, .scalar ⟨.i8, false, 5⟩),
+       (.int .i8 false, .scalar ⟨.i8, false, 2⟩)] (.int .i8 false) =
+      .error .unsupported :=
+  rfl
+
+/-- Unsigned midpoint rejects mismatched scalar widths. -/
+theorem refute_core_contracts_midpoint_width :
+    execCoreContractOp MemoryState.empty (.numMidpoint .i8 false)
+      [(.int .i8 false, .scalar ⟨.i8, false, 5⟩),
+       (.int .i8 false, .scalar ⟨.i16, false, 2⟩)] (.int .i8 false) =
+      .error .unsupported :=
+  rfl
+
 /-- Guard `core_contracts_checked_shl_oob_none`: `checked_shl` returns `None`
 when the shift amount reaches or exceeds `BITS`. -/
 theorem refute_core_contracts_checked_shl_oob_none :
@@ -496,21 +522,6 @@ theorem refute_core_contracts_option_unwrap_none_panics :
      | .panicked => true
      | _ => false) = true :=
   rfl
-
-/-- Guard `ref_holders_option_load`: `Option::is_some` reads an `Option<&bool>`,
-but no `Option<Box<bool>>`, for which `loadOptionRefV2` has no rule. The bytes
-are `None` in both. -/
-theorem refute_option_ref_load :
-    let load (inner : MirTy) :=
-      loadOptionRefV2
-        { allocations := [{
-            allocId := 1, alignLog2 := 3, mutability := .mut
-            bytes := List.replicate 8 (.init 0 none) }]
-          nextAllocId := 2 }
-        .shared inner ⟨some 1, 0, .isize⟩
-    load (.ref .shared .bool) = .ok none ∧
-    load (.box .bool) = .error .unsupported :=
-  ⟨rfl, rfl⟩
 
 /-- Guard `core_contracts_mem_replace_readonly_zst`: `execMemReplace` on a
 zero-sized `()` pointee in a live `.shared` `.rodata` allocation succeeds
@@ -1445,6 +1456,68 @@ private noncomputable def sliceBytesMem (bytes : List AllocByte) :
 private noncomputable def sliceInitMem : MemoryState :=
   sliceBytesMem [.init 10 none, .init 20 none, .init 30 none, .init 40 none]
 
+/-- The implicit default takes no extra operand. An explicit fallback
+is supplied even on Some, where the payload wins. -/
+theorem refute_page_option_fallback :
+    let w := MirTy.int .isize false
+    let pick := fun (useDefault : Bool) (v : Option Val) (rest : List (MirTy × Val)) =>
+      execCoreContractOpOutcome sliceInitMem (.optionFallback useDefault)
+        ((.option w, .optionVal v) :: rest) w
+    let arg := [(w, iteratorUsize 7)]
+    pick false none arg = .ok (iteratorUsize 7) sliceInitMem ∧
+    pick false (some (iteratorUsize 5)) arg = .ok (iteratorUsize 5) sliceInitMem ∧
+    pick true none [] = .ok (iteratorUsize 0) sliceInitMem ∧
+    pick true (some (iteratorUsize 5)) [] = .ok (iteratorUsize 5) sliceInitMem ∧
+    pick true none arg = .fault .unsupported ∧
+    pick false (some (iteratorUsize 5)) [] = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The captured null niche of `Option<&[u8]>`. -/
+private def optBytes : MirTy :=
+  .adtEnum
+    { id := 7200, size := 16, alignLog2 := 3, discrWidth := .isize,
+      discrSigned := true, discriminants := [0, 1], tagOffset := 0,
+      tagWidth := .isize, tagSigned := false, tagValidStart := 0,
+      tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
+    [.struct_ ⟨7201, 16, 3, []⟩ [],
+     .struct_ ⟨7202, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))]]
+
+/-- Only bounds failure yields None. A one-past empty slice is a valid
+Some, while a dangling receiver faults even for a reversed range. -/
+theorem refute_page_slice_get_range :
+    let u8 : MirTy := .int .i8 false
+    let get := fun (aid : Nat) (lo hi : UInt64) =>
+      execCoreContractOpOutcome sliceInitMem (.sliceGetRange u8)
+        [(.ref .shared (.slice u8), .slicePtr ⟨some aid, 0, .isize⟩ 4),
+         (.range (.int .isize false), .range lo hi)] optBytes
+    let found := fun (off n : UInt64) =>
+      CoreCallOutcome.ok (.adtVal 1 (.tuple [.slicePtr ⟨some 2, off, .isize⟩ n])) sliceInitMem
+    let missing := CoreCallOutcome.ok (.adtVal 0 (.tuple [])) sliceInitMem
+    get 2 1 3 = found 1 2 ∧ get 2 4 4 = found 4 0 ∧
+    get 2 2 1 = missing ∧ get 2 3 5 = missing ∧
+    get 7 2 1 = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Each overlap uses the original source bytes. Moves preserve both
+untouched ends of a page and reject invalid bounds before subtraction. -/
+theorem refute_page_slice_copy_within :
+    let u8 : MirTy := .int .i8 false
+    let move := fun (lo hi : UInt64) (dest : Nat) =>
+      execCoreContractOpOutcome sliceInitMem (.sliceCopyWithin u8)
+        [(.ref .mut (.slice u8), .slicePtr ⟨some 2, 0, .isize⟩ 4),
+         (.range (.int .isize false), .range lo hi),
+         (.int .isize false, .scalar ⟨.isize, false, BitVec.ofNat 128 dest⟩)] .unit
+    move 0 3 1 = .ok .unit
+      (sliceBytesMem [.init 10 none, .init 10 none, .init 20 none, .init 30 none]) ∧
+    move 1 4 0 = .ok .unit
+      (sliceBytesMem [.init 20 none, .init 30 none, .init 40 none, .init 40 none]) ∧
+    move 0 1 2 = .ok .unit
+      (sliceBytesMem [.init 10 none, .init 20 none, .init 10 none, .init 40 none]) ∧
+    move 4 4 4 = .ok .unit sliceInitMem ∧
+    move 3 2 0 = .panicked ∧ move 4 5 1 = .panicked ∧
+    move 0 3 2 = .panicked ∧ move 2 2 5 = .panicked :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- The last element is at offset three. `get` checks both the index's type
 and the strict upper bound. A prefix one past the end panics on both a slice
 and its backing array. -/
@@ -1683,5 +1756,112 @@ theorem refute_core_result_unwrap_array_ref_guards :
     unwrap mutRefTy p = .fault .unsupported ∧
     unwrap refRefTy p = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Prefix comparison, unsigned order, equal-length and length-only paths.
+Here the next byte after the common prefix is deliberately different. -/
+theorem refute_page_byte_slice_cmp :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1, alignLog2 := 0, mutability := .shared,
+          bytes := [.init 127 none, .init 128 none, .init 127 none, .init 127 none]
+        }], nextAllocId := 2 }
+    let ty := MirTy.ref .shared (.slice (.int .i8 false))
+    let a := (ty, Val.slicePtr ⟨some 1, 0, .isize⟩ 2)
+    let b := (ty, Val.slicePtr ⟨some 1, 2, .isize⟩ 2)
+    let c := (ty, Val.slicePtr ⟨some 1, 0, .isize⟩ 1)
+    let run (op : BinOp) (x y : MirTy × Val) (dst : MirTy) :=
+      execCoreContractOp m (.byteSliceCmp op false) [x, y] dst
+    run .cmp a b .ordering = .ok (.ordering .greater, m) ∧
+    run .cmp c b .ordering = .ok (.ordering .less, m) ∧
+    run .cmp b b .ordering = .ok (.ordering .equal, m) ∧
+    run .lt b a .bool = .ok (.bool true, m) ∧
+    run .ne c b .bool = .ok (.bool true, m) ∧
+    run .eq a b .bool = .ok (.bool false, m) ∧
+    run .ge a a .bool = .ok (.bool true, m) ∧
+    run .cmp b b .bool = .error .unsupported ∧
+    run .add a b .bool = .error .unsupported ∧
+    byteCmpReadSize .eq 2 1 = 0 ∧ byteCmpReadSize .le 2 1 = 1 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A negative ordering has tag 255. Test its sign as an i8. -/
+theorem refute_page_ordering_test :
+    let run (op : BinOp) (v : OrderingVal) :=
+      execCoreContractOp MemoryState.empty (.orderingTest op)
+        [(.ordering, .ordering v)] .bool
+    run .lt .less = .ok (.bool true, MemoryState.empty) ∧
+    run .le .equal = .ok (.bool true, MemoryState.empty) ∧
+    run .gt .less = .ok (.bool false, MemoryState.empty) ∧
+    run .ge .less = .ok (.bool false, MemoryState.empty) ∧
+    run .eq .equal = .ok (.bool true, MemoryState.empty) ∧
+    run .ne .greater = .ok (.bool true, MemoryState.empty) ∧
+    run .cmp .less = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Check derived equality on the decoded tags, including the invalid tag 2. -/
+theorem refute_page_ordering_eq :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1, alignLog2 := 0, mutability := .shared,
+          bytes := [.init 255 none, .init 0 none, .init 255 none, .init 2 none]
+        }], nextAllocId := 2 }
+    let arg := fun (off : UInt64) =>
+      (MirTy.ref .shared .ordering, Val.ptr ⟨some 1, off, .isize⟩)
+    let run := fun op off =>
+      execCoreContractOp m (.orderingEq op) [arg 0, arg off] .bool
+    run false 1 = .ok (.bool false, m) ∧
+    run true 1 = .ok (.bool true, m) ∧
+    run false 2 = .ok (.bool true, m) ∧
+    run true 3 = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- An array view preserves the offset and measures the length in elements. -/
+theorem refute_page_array_as_slice :
+    let elem := MirTy.int .i8 false
+    let p : PtrVal := ⟨some 1, 1, .isize⟩
+    let run := fun n dst =>
+      execCoreContractOp sharedInit2Mem .arrayAsSlice
+        [(.ref .shared (.array elem n), .ptr p)] dst
+    run 1 (.ref .shared (.slice elem)) = .ok (.slicePtr p 1, sharedInit2Mem) ∧
+    run 2 (.ref .shared (.slice elem)) = .error .undefined ∧
+    run 1 (.ref .mut (.slice elem)) = .error .unsupported ∧
+    run 1 (.ref .shared (.slice (.int .i8 true))) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private def keyBound (t : MirTy) (size : Nat) : MirTy :=
+  .adtEnum ⟨11, size, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+    [.struct_ ⟨12, size, 3, [8]⟩ [t], .struct_ ⟨13, size, 3, [8]⟩ [t],
+     .struct_ ⟨14, size, 3, []⟩ []]
+
+private noncomputable def callBound (v : Val) (dst : MirTy) :=
+  let ty := keyBound (.int .isize false) 16
+  let bs := match encodeValV2 profileV2TargetEndian ty v with
+    | .ok xs => xs
+    | .error _ => []
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bs }
+  let m : MemoryState := { allocations := [a], nextAllocId := 2 }
+  execCoreContractOpInfallible m .boundAsRef
+    [(.ref .shared ty, .ptr ⟨some 1, 0, .isize⟩)] dst
+
+private noncomputable def boundResult (v : Val) (dst : MirTy) : Option Val :=
+  match callBound v dst with
+  | .ok (r, _) => some r
+  | .error _ => none
+
+/-- as_ref must keep the variant, use the payload's offset, and never
+borrow inactive storage from an unbounded endpoint. -/
+theorem refute_page_bound_as_ref :
+    let val := fun i => Val.adtVal i (.tuple [.scalar ⟨.isize, false, 99⟩])
+    let ptr := fun i => Val.adtVal i (.tuple [.ptr ⟨some 1, 8, .isize⟩])
+    let noKey := Val.adtVal 2 (.tuple [])
+    let dst := keyBound (.ref .shared (.int .isize false)) 16
+    boundResult (val 0) dst = some (ptr 0) ∧
+    boundResult (val 1) dst = some (ptr 1) ∧
+    boundResult noKey dst = some noKey ∧
+    callBound (val 0) (keyBound (.ref .mut (.int .isize false)) 16) =
+      .error .unsupported ∧
+    callBound noKey (keyBound (.ref .shared (.vec (.int .i8 false))) 16) =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

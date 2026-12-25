@@ -28,7 +28,9 @@ use super::calls::{
     resolve_reifiable_fn_callee, verify_pointee_v2_layout,
 };
 use super::places::place;
-use super::types::{adt_enum_aggregate, current_aliasing_mode, int_ty, ty};
+use super::types::{
+    adt_enum_aggregate, current_aliasing_mode, int_ty, is_byte_cow_adt, is_core_bound, ty,
+};
 
 // RUSTC-WORKAROUND(#4369): `Const::eval` ICEs on non-value `Const::Ty`.
 /// Evaluate an operand or `required_consts` constant under `typing_env`.
@@ -223,6 +225,9 @@ pub(super) fn operand_with_fn_ptrs<'tcx>(
                 | ir::Ty::Slice { .. }
                 | ir::Ty::Str
                 | ir::Ty::FmtFormatter
+                | ir::Ty::OpaqueBoxedError
+                | ir::Ty::OpaquePanicLocation
+                | ir::Ty::OpaqueHandle(_)
                 | ir::Ty::Vec { .. }
                 | ir::Ty::Box { .. }
                 | ir::Ty::RangeTo { .. }
@@ -478,7 +483,12 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
     Ok(match value {
         mir::Rvalue::Use(op, with_retag) => {
             let raw = op.ty(local_decls, tcx);
-            let op_ty = ty(tcx, raw)?;
+            // Whole cursor moves have already passed check_iter_uses.
+            // Preserve the same logical fields for the retag decision.
+            let op_ty = match super::calls::slice_iter_local(tcx, raw)? {
+                Some(iter) => iter,
+                None => ty(tcx, raw)?,
+            };
             let operand_ir = operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?;
             if with_retag.yes() && !op_ty.is_retag_noop() {
                 ir::Rvalue::UseRetag { operand: operand_ir }
@@ -773,8 +783,25 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
             // `body.user_type_annotations.raw.clear();`.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1550-L1556
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/cleanup_post_borrowck.rs#L81
-            // A variant of a payload enum: a crate-local enum with a variant
-            // that has fields, or `core::result::Result`. (`Option` is below.)
+            // PhantomData is fieldless, with the layout of the empty tuple.
+            // Use the same authenticated, checked ZST as the local type.
+            // See phantom_data_ty for the layout pin.
+            mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
+                if matches!(
+                    current_aliasing_mode(),
+                    ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::TreeBorrowsV3
+                ) && super::types::is_core_phantom_data_adt(tcx, tcx.adt_def(*adt_did))
+                    && *variant == rustc_abi::VariantIdx::ZERO
+                    && ops.is_empty() =>
+            {
+                let marker = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
+                if ty(tcx, marker)? != ir::Ty::Unit {
+                    return Err("non-unit PhantomData marker".into());
+                }
+                ir::Rvalue::AggregateTuple { fields: vec![] }
+            }
+            // A local payload enum, Result, Bound or the byte Cow from ty_in.
+            // Option is handled below.
             mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
                 if tcx.adt_def(*adt_did).is_enum()
                     && ((adt_did.is_local()
@@ -783,10 +810,10 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                             .variants()
                             .iter()
                             .any(|v| !v.fields.is_empty()))
-                        || matches!(
-                            core_def_path(tcx, *adt_did).as_deref(),
-                            Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
-                        )) =>
+                        || core_def_path(tcx, *adt_did).as_deref()
+                            == Some("core::result::Result")
+                        || is_core_bound(tcx, tcx.adt_def(*adt_did))
+                        || is_byte_cow_adt(tcx, tcx.adt_def(*adt_did), substs)) =>
             {
                 let enum_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
                 adt_enum_aggregate(
@@ -877,11 +904,8 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     meta,
                 }
             }
-            // An iterator adapter is built like a struct of the crate, by the
-            // library's own methods.
             mir::AggregateKind::Adt(adt_did, variant, substs, _user_ty, active_field)
-                if (adt_did.is_local() && tcx.adt_def(*adt_did).is_struct())
-                    || super::adapters::is_adapter(tcx, *adt_did) =>
+                if adt_did.is_local() && tcx.adt_def(*adt_did).is_struct() =>
             {
                 if variant.as_usize() != 0 || active_field.is_some() {
                     return Err(format!("unsupported struct aggregate: {value:?}"));

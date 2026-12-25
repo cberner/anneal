@@ -757,7 +757,7 @@ fn report_unsupported_collects_each_site_without_publishing() {
 }
 pub fn another(d: &[u8]) { let _d = d.windows(2); }
 pub fn calls(d: &[u8]) -> bool { for _ in d.iter() {} d.is_sorted() && d.is_sorted() }
-pub fn generic<T>(x: T) -> T { unsafe { core::arch::asm!("") } x }
+pub fn generic<T>(x: T) -> T { x }
 pub fn clean() {}
 "#,
     );
@@ -840,15 +840,15 @@ fn report_unsupported_clean_scope_is_not_a_capture() {
 #[test]
 fn report_unsupported_includes_ir_checks_after_an_unrelated_bad_local() {
     let fixture = Capture::new(
-        br#"pub struct P(u8);
-pub fn selected<'a>(x: &mut &'a u8, y: &mut &'a u8, p: &[P], d: &[u8]) -> bool {
+        br#"pub enum Empty {}
+pub fn selected(o: &Option<Empty>, d: &[u8]) -> bool {
     let _bad = d.windows(2);
-    core::mem::swap(x, y);
-    p.first_chunk::<2>().is_some()
+    o.is_some()
+        && o.is_none()
 }
-pub fn only_calls<'a>(x: &mut &'a u8, y: &mut &'a u8, p: &[P]) -> bool {
-    core::mem::swap(x, y);
-    p.first_chunk::<2>().is_some()
+pub fn only_calls(o: &Option<Empty>) -> bool {
+    o.is_some()
+        && o.is_none()
 }
 "#,
     );
@@ -870,7 +870,7 @@ pub fn only_calls<'a>(x: &mut &'a u8, y: &mut &'a u8, p: &[P]) -> bool {
     for (name, first_line) in [("selected", 4), ("only_calls", 8)] {
         let sites = items[name].as_array().unwrap();
         for (line, method, op) in
-            [(first_line, "swap", "MemSwap"), (first_line + 1, "first_chunk", "SliceFirstChunk")]
+            [(first_line, "is_some", "OptionIsSome"), (first_line + 1, "is_none", "OptionIsNone")]
         {
             assert!(
                 sites.iter().any(|s| {
@@ -924,8 +924,7 @@ pub unsafe fn selected(c: &UnsafeCell<u64>, x: usize) {
 #[test]
 fn report_unsupported_checks_each_signature_slot() {
     let fixture = Capture::new(b"pub fn selected(_x: &&u8, _y: &&u8) {}\n");
-    let scan =
-        fixture.selected_command().args(["--concurrent", "--report-unsupported"]).output().unwrap();
+    let scan = fixture.selected_command().arg("--report-unsupported").output().unwrap();
     assert_eq!(scan.status.code(), Some(1));
     let result = status(&scan);
     let report = &result["report"];
@@ -944,10 +943,10 @@ fn report_unsupported_checks_each_signature_slot() {
 #[test]
 fn report_unsupported_counts_each_iterator_escape() {
     let fixture = Capture::new(
-        br#"pub fn selected(d: &[u8]) -> usize {
-    let a: [usize; 2] = unsafe { std::mem::transmute(d.iter()) };
-    let b: [usize; 2] = unsafe { std::mem::transmute(d.iter()) };
-    a[0] ^ b[0]
+        br#"fn consume(_: std::slice::Iter<'_, u8>) {}
+pub fn selected(d: &[u8]) {
+    consume(d.iter());
+    consume(d.iter());
 }
 "#,
     );
@@ -955,13 +954,11 @@ fn report_unsupported_counts_each_iterator_escape() {
     assert_eq!(scan.status.code(), Some(1));
     let result = status(&scan);
     let sites = result["report"]["by_item"]["selected"].as_array().unwrap();
-    let private = |reason: &str| reason.contains("holds the private state of an iterator");
-    let reasons = result["report"]["by_reason"].as_object().unwrap();
-    let counts: Vec<_> = reasons.iter().filter(|(r, _)| private(r)).map(|(_, n)| n).collect();
-    assert_eq!(counts, [2], "{result}");
-    for line in [2, 3] {
+    assert_eq!(result["report"]["by_reason"]["unsupported slice iterator use"], 2, "{result}");
+    for line in [3, 4] {
         assert!(sites.iter().any(|s| {
-            private(s["reason"].as_str().unwrap())
+            s["reason"] == "unsupported slice iterator use"
+                && s["callee"].as_str().is_some_and(|c| c.contains("consume"))
                 && s["location"].as_str().unwrap().contains(&format!("input.rs:{line}:"))
         }), "{result}");
     }

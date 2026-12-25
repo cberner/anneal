@@ -525,6 +525,28 @@ theorem refute_state_v2_init_vtable_coherence :
     initStateV2 prog { args := [], callerMem := ⟨[]⟩ } = .error .unsupported :=
   rfl
 
+theorem refute_cursor_local_confinement :
+    let elem := MirTy.int .i8 false
+    let field := MirTy.ref .shared (.slice elem)
+    let cursor := MirTy.struct_ ⟨4294967296, 16, 3, [0]⟩ [field]
+    let regular := MirTy.struct_ ⟨1, 16, 3, [0]⟩ [field]
+    let mk (t : MirTy) (n : Nat) (stmt : StatementKind) (term : TerminatorKind) : Body := {
+      argumentCount := n
+      locals := [.unit, t, t]
+      basicBlocks := [{ statements := [stmt], terminator := term }]
+    }
+    let peek := StatementKind.placeMention ⟨1, [.field 0 field]⟩
+    bodyIteratorUsesValidV2 (mk cursor 0 peek .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk cursor 1 .nop .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk cursor 0 .nop
+      (.call 0 [.move ⟨1, []⟩] ⟨0, []⟩ (some 0) .unreachable)) = false ∧
+    bodyIteratorUsesValidV2 (mk cursor 0
+      (.assign ⟨2, []⟩ (.use (.move ⟨1, []⟩))) .return_) = true ∧
+    bodyIteratorUsesValidV2 (mk (.tuple [cursor]) 0 .nop .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk (.option (.ref .mut cursor)) 0 .nop .return_) = false ∧
+    bodyIteratorUsesValidV2 (mk regular 0 peek .return_) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-! ### `neonArrayAccessV2` -/
 
 noncomputable def neonU8 : MirTy := .int .i8 false
@@ -683,5 +705,32 @@ theorem refute_state_v2_neon_blocks :
       neonArrayAccessV2 (load { neonDoneBlock with
         terminator := .unreachable }) = false :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The sole shared byte view needs no pairwise check against another
+parameter. A second parameter could alias its bytes exclusively. -/
+noncomputable def byteViewBody : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .shared (.ref .shared (.slice (.int .i8 false))),
+    .ref .mut (.slice (.int .i8 false))]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := "guard_mutation::byte_view"
+}
+
+theorem admit_state_single_byte_view_parameter :
+    bodyHasNestedRefSignatureV2 byteViewBody = false := rfl
+
+theorem refute_state_single_byte_view_parameter :
+    bodyHasNestedRefSignatureV2 { byteViewBody with argumentCount := 2 } =
+      true := rfl
+
+theorem refute_state_nested_byte_view_return :
+    bodyHasNestedRefSignatureV2 { byteViewBody with
+      locals := [.ref .shared (.ref .shared (.slice (.int .i8 false))),
+        .ref .shared (.ref .shared (.slice (.int .i8 false)))] } = true := rfl
+
+theorem refute_state_stub_byte_view_parameter :
+    bodyHasNestedRefSignatureV2 { byteViewBody with isExternal := true } =
+      true := rfl
 
 end GuardMutation

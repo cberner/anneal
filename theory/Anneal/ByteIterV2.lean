@@ -557,8 +557,8 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
     dsimp only
     rw [hA.find, show UInt64.toNat 0 = 0 from rfl]
     dsimp only
-    refine stepF hP (stepF ?_ (stepF ?_
-      (stepF (by cases c <;> rfl) ?_)))
+    refine stepF (by cases c <;> rfl) (stepF hP (stepF ?_ (stepF ?_
+      (stepF (by cases c <;> rfl) ?_))))
     · rw [hA.live, hA.aligned]
       unfold isInBounds
       rw [ble_of_le hA.bounds]
@@ -604,7 +604,7 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
       rfl
     -- The slice in the state is not one that a reference to the state leads to.
     have hH : tyHasNestedHeapHandleV2 (.ref .mut (iterTy l c)) = false := by
-      cases c <;> exact congrArg not h.ty.state
+      cases c <;> rfl
     have hV : valueAccessSpansList m [.ref .mut (iterTy l c), iterTy l c]
         [.ptr (cellPtr it), iterVal p n c] =
           refAccessSpans (.ref .mut (iterTy l c)) (.ptr (cellPtr it)) ++
@@ -702,7 +702,7 @@ theorem ByteAtV2.refValid {m : MemoryState} {r : Mutability} {p : PtrVal}
   dsimp only
   rw [h.acc.find]
   dsimp only
-  refine stepF rfl (stepF ?_ (stepF ?_ (stepF rfl ?_)))
+  refine stepF rfl (stepF rfl (stepF ?_ (stepF ?_ (stepF rfl ?_))))
   · rw [h.acc.live, show isAligned a p.offsetBytes.toNat
       (intLayout .i8).alignLog2 = true from h.acc.aligned]
     unfold isInBounds

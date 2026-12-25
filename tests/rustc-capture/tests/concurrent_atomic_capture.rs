@@ -229,6 +229,12 @@ fn refuses_operations_that_widen_a_pointer() {
         ),
         (
             node,
+            "let cell = Some(NonNull::new_unchecked(n.cell.get())); \
+             cell.unwrap().cast::<[u32; 3]>().as_ptr().write([1; 3])",
+            "PtrCast cannot widen",
+        ),
+        (
+            node,
             "mem::transmute::<*mut u32, *mut [u32; 3]>(n.cell.get()).write([1; 3])",
             "Transmute cannot widen",
         ),

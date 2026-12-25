@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/CoreContracts.lean`.
 
 [[guards]]
+guard_id = "page_bound_as_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "boundAsRef must borrow the active field at its actual offset."
+anchor = "match ptrAddInMem m 1 p off with"
+replacement = "match ptrAddInMem m 1 p 0 with"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_bound_as_ref"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "core_try_branch_result_err_breaks"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
@@ -621,6 +633,118 @@ replacement = '''
     if false || !IntWidth.beq w lw || !IntWidth.beq w rw ||'''
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_contracts_div_ceil_unsigned_only"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_byte_slice_cmp"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Equal prefixes fall back to the original lengths."
+anchor = "| .eq => cmpOrderingOfInt (Int.ofNat l.2.toNat) (Int.ofNat r.2.toNat)"
+replacement = "| .eq => OrderingVal.equal"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_byte_slice_cmp"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_byte_slice_cmp_prefix"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Only read the common prefix for ordering."
+anchor = '''
+| .eq | .ne => if Nat.beq l r then l else 0
+  | _ => Nat.min l r'''
+replacement = '''
+| .eq | .ne => if Nat.beq l r then l else 0
+  | _ => Nat.max l r'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_byte_slice_cmp"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_ordering_test"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The byte tag 255 denotes Less."
+anchor = "| .lt => .ok (Nat.beq tag 255)"
+replacement = "| .lt => .ok (Nat.beq tag 1)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_ordering_test"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_ordering_eq"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Derived inequality inverts tag equality."
+anchor = "| .ok a, .ok b => .ok (.bool (if isNe then !Nat.beq a b else Nat.beq a b), m)"
+replacement = "| .ok a, .ok b => .ok (.bool (if isNe then Nat.beq a b else Nat.beq a b), m)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_ordering_eq"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_array_as_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Array AsRef preserves the element type."
+anchor = '''
+if !MirTy.beq dstTy (.ref .shared (.slice elem)) ||
+        !Nat.blt n (Nat.pow 2 tp.ptrBits) then .error .unsupported'''
+replacement = "if !Nat.blt n (Nat.pow 2 tp.ptrBits) then .error .unsupported"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_array_as_slice"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_midpoint_wide"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Unsigned midpoint adds before dividing, including the carry out of bit 127"
+anchor = '''
+      let mid := Nat.div (lSv.bits.toNat + rSv.bits.toNat) 2'''
+replacement = '''
+      let mid := Nat.div (lSv.bits + rSv.bits).toNat 2'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_midpoint_wide"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_midpoint_unsigned"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Unsigned midpoint rejects a signed operation on unsigned operands"
+anchor = '''
+  | .numMidpoint w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw'''
+replacement = '''
+  | .numMidpoint w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_midpoint_unsigned"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "core_contracts_midpoint_width"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Unsigned midpoint rejects mismatched scalar widths"
+anchor = '''
+        !IntWidth.beq w lSv.width || !IntWidth.beq w rSv.width ||'''
+replacement = '''
+        !IntWidth.beq w lSv.width ||'''
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_core_contracts_midpoint_width"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
@@ -1750,11 +1874,11 @@ description = "optionTake on .adtEnum enforces adtOptionShapeV2 inner vs"
 anchor = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 replacement = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if false || !MirTy.beq dstTy (.adtEnum l vs) ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -1768,11 +1892,11 @@ description = "optionTake on .adtEnum checks destination type matches the payloa
 anchor = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 replacement = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || false ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -1786,7 +1910,7 @@ description = "optionTake on .adtEnum rejects payloads whose canonical Option<T>
 anchor = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 replacement = """
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
@@ -1804,11 +1928,11 @@ description = "optionUnwrap on .adtEnum enforces adtOptionShapeV2 inner vs"
 anchor = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 replacement = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if false || !MirTy.beq inner dstTy ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_adt_option_complete"
 sanity_module = "CoreContractsSanity"
@@ -1822,7 +1946,7 @@ description = "optionUnwrap on .adtEnum rejects payloads whose canonical Option<
 anchor = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        optionTyIsNativeV2 inner then"""
+        (layoutOfTyV2 (.option inner)).isSome then"""
 replacement = """
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
@@ -2279,8 +2403,8 @@ guard_id = "core_slice_last_offset"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "last uses the final element of a nonempty slice"
-anchor = "    execSliceElement m elem inElem p len (len.toNat - 1) dstTy"
-replacement = "    execSliceElement m elem inElem p len 0 dstTy"
+anchor = "    let last := len.toNat - 1"
+replacement = "    let last := 0"
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_checked_slice_access"
 sanity_module = "CoreContractsSanity"
@@ -2331,6 +2455,66 @@ anchor = "        execArraySubsliceOutcome m reqMut inMut elem len p 0 endOff.to
 replacement = "        execArraySubsliceOutcome m reqMut inMut elem len p 0 (endOff.toNat - 1)"
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_checked_slice_access"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_fallback"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Keep implicit and explicit Option fallback signatures distinct"
+anchor = "  | .optionFallback useDefault, args => execOptionFallback m useDefault args dstTy"
+replacement = "  | .optionFallback useDefault, args => execOptionFallback m (!useDefault) args dstTy"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_option_fallback"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_some"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Option::unwrap_or uses the payload on Some"
+anchor = "          else .ok (opt.getD x) m"
+replacement = "          else .ok x m"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_option_fallback"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_get_range_bounds"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Out-of-bounds get on a range returns None"
+anchor = "      | .panicked => .ok (.adtVal 0 (.tuple [])) m"
+replacement = "      | .panicked => .panicked"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_slice_get_range"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_within_destination"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "copy_within checks the destination against remaining space"
+anchor = "          if !Nat.ble dest.bits.toNat (len.toNat - count) then .ok none"
+replacement = "          if !Nat.ble dest.bits.toNat len.toNat then .ok none"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_slice_copy_within"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_within_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "copy_within permits overlapping source and destination"
+anchor = "    | .ok (some (src, dst, count)) => CoreCallOutcome.ofExcept (execPtrCopy m elem src dst count)"
+replacement = "    | .ok (some (src, dst, count)) => CoreCallOutcome.ofExcept (execPtrCopyNonoverlapping m elem src dst count)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_page_slice_copy_within"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 

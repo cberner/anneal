@@ -60,8 +60,9 @@ obligations (`library/alloc/src/raw_vec/mod.rs:55-61`):
 
 A capacity overflow, like an out-of-bounds `Vec` index, is a safe
 unconditional panic. The `*Outcome` evaluators report it as
-`CoreCallOutcome.panicked`, on which `evalTerminatorV2` aborts or unwinds
-(`evalSingleFrameUnwindPanicV2`). Undefined behavior faults with `.undefined`.
+`CoreCallOutcome.panicked`, which `evalTerminatorV2` terminates as `.aborted`
+under an eligible `--panic abort` and otherwise faults with `.unsupported`.
+Undefined behavior faults with `.undefined`.
 
 **Assumption: allocation never fails.** `allocHeapBuffer` always succeeds:
 the model assumes an unbounded heap and does not model the out-of-memory path,
@@ -889,9 +890,7 @@ mutual
   `Drop` impls and always have drop glue. Structs, `Option`, and payload enums
   (`.adtEnum`) have it exactly when a field, the payload, or a field of some
   variant does, because capture refuses ADTs with any other `Drop` impl.
-  Fieldless enums have none for the same reason. The state of a `vec::Drain`
-  (`drainItemV2`) has drop glue although its fields have none, so
-  `dropGlueV2` refuses it instead of skipping its `Drop` impl. A recursive
+  Fieldless enums have none for the same reason. A recursive
   struct or payload enum (`.recAdt`) and its `.recSelf` occurrences
   conservatively have drop glue (`dropGlueV2` runs it through the fuelled
   `dropGlueFuelV2`), so a recursive value is never dropped as though it owned
@@ -900,11 +899,11 @@ mutual
   `Drop` terminator and refuses on disagreement. `.unsupported` conservatively
   has drop glue. -/
   noncomputable def tyNeedsDropV2 : MirTy → Bool
+    | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ | .unsupported => true
     | .recAdt _ _ | .recSelf _ => true
     | .tuple fs => tyNeedsDropV2List fs
-    | .struct_ l fs =>
-      (drainItemV2 (.struct_ l fs)).isSome || tyNeedsDropV2List fs
+    | .struct_ _ fs => tyNeedsDropV2List fs
     -- A payload enum has drop glue when some variant's payload does.
     | .adtEnum _ vs => tyNeedsDropV2List vs
     | .array elem n => !Nat.beq n 0 && tyNeedsDropV2 elem
@@ -926,7 +925,7 @@ mutual
     | .rawPtr _ _
     | .dynTrait _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _
     | .union_ _ _ => false
@@ -1107,10 +1106,7 @@ mutual
       | none => .error .unsupported
       | some pt => dropBoxV2 (fun m' v' => heapRec m' pt v') m pt ptr optLen
     | .tuple ts, .tuple vs => dropGlueRecFieldsV2 heapRec self m ts vs
-    | .struct_ l ts, .tuple vs =>
-      -- No recursive type of the model holds one of these iterators.
-      if isOwningIteratorV2 (.struct_ l ts) then .error .unsupported
-      else dropGlueRecFieldsV2 heapRec self m ts vs
+    | .struct_ _ ts, .tuple vs => dropGlueRecFieldsV2 heapRec self m ts vs
     | .option _, .optionVal none => .ok m
     | .option inner, .optionVal (some v) => dropGlueRecV2 heapRec self m inner v
     | .adtEnum _ vs, .adtVal i p => dropGlueRecNthV2 heapRec self m vs i p
@@ -1166,10 +1162,6 @@ mutual
     heap allocation (`dropVecV2`, `dropBoxV2`);
   - tuples and structs (whose values are `.tuple` field lists) drop their
     fields in order, and arrays their elements from first to last;
-  - a `vec::IntoIter` (`vecIterItemV2`) drops the items that are left, and then
-    the buffer, which is its first field (`dropGlueItemsV2`), while a
-    `vec::Drain` faults, because capture calls its `Drop` impl instead
-    (`IteratorOp.drainDrop`);
   - an `Option` drops its payload when it is `Some` and is a no-op when it
     is `None`, as the compiler-generated glue of an enum without a `Drop`
     impl drops the fields of the active variant (`Option` values carry their
@@ -1204,13 +1196,7 @@ mutual
     | .box pointee, .boxPtr ptr optLen =>
       dropBoxV2 (fun m' v' => dropGlueV2 m' pointee v') m pointee ptr optLen
     | .tuple ts, .tuple vs => dropGlueFieldsV2 m ts vs
-    | .struct_ l ts, .tuple vs =>
-      if (drainItemV2 (.struct_ l ts)).isSome then .error .unsupported
-      else if (vecIterItemV2 (.struct_ l ts)).isSome then
-        match dropGlueItemsV2 m vs ts with
-        | .error k => .error k
-        | .ok m1 => dropGlueFieldsV2 m1 ts vs
-      else dropGlueFieldsV2 m ts vs
+    | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs
     | .option _, .optionVal none => .ok m
     | .option inner, .optionVal (some v) => dropGlueV2 m inner v
     | .adtEnum _ vs, .adtVal i p => dropGlueNthV2 m vs i p
@@ -1244,33 +1230,22 @@ mutual
     | [], _, _ => .error .unsupported
     | t :: _, 0, v => dropGlueV2 m t v
     | _ :: ts, i + 1, v => dropGlueNthV2 m ts i v
-
-  /-- Drop the items that a `vec::IntoIter` with the fields `vs : ts` has left
-  (`library/alloc/src/vec/into_iter.rs:553-558`, `rust-lang/rust`
-  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
-
-  > "let guard = DropGuard(self);
-  > // destroy the remaining elements
-  > unsafe {
-  >     ptr::drop_in_place(guard.0.as_raw_mut_slice());
-  > }
-  > // now `guard` will be dropped and do the rest"
-
-  The guard frees the buffer (`dealloc_only`). -/
-  noncomputable def dropGlueItemsV2 (m : MemoryState) (vs : List Val) :
-      List MirTy → Except FaultKind MemoryState
-    | [_, _, .array elem _] =>
-      match vs, layoutOfTyV2 elem with
-      | [.vec p _ stop, .scalar next, _], some lay =>
-        let first := p.offsetBytes.toNat + next.bits.toNat * lay.size
-        dropOwnedElemsV2 (fun m' v' => dropGlueV2 m' elem v') m elem lay
-          { p with offsetBytes := UInt64.ofNat first }
-          (stop.toNat - next.bits.toNat)
-      | _, _ => .error .unsupported
-    | _ => .error .unsupported
 end
 
 /-! ## `CoreCallOp` Dispatch Entrypoint -/
+
+/-- "Index::index(&**self, index)" for Index<RangeFull> on Vec<u8>
+delegates to the slice implementation which returns "slice". Require
+the captured empty RangeFull argument. The view has length len, even
+if the vector has spare capacity.
+library/alloc/src/vec/mod.rs:3866-3873 and
+library/core/src/slice/index.rs:631-658, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def isFullByteIndex : List (MirTy × Val) → Bool
+  | [(.ref .shared (.vec (.int .i8 false)), .ptr _),
+      (.struct_ l [], .tuple [])] =>
+    Nat.beq l.size 0 && Nat.beq l.alignLog2 0 && l.fieldOffsets.isEmpty
+  | _ => false
 
 /-- Execute an allocation `CoreCallOp` without a modeled panic path in `m`,
 returning `none` when `op` is not such an operation. -/
@@ -1294,14 +1269,17 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
         | .error k => .error k
         | .ok v => .ok (v, m))
   | .vecLen, _ => some (.error .unsupported)
-  | .vecDeref, [(.ref _ (.vec elem), .ptr selfPtr)] =>
-    if !MirTy.beq dstTy (.ref .shared (.slice elem)) then
+  | .vecDeref, [(.ref _ (.vec elem), .ptr selfPtr)]
+  | .vecIndexFull, [(.ref .shared (.vec elem), .ptr selfPtr), _] =>
+    let full := match op with | .vecIndexFull => true | _ => false
+    if (full && !isFullByteIndex args) ||
+        !MirTy.beq dstTy (.ref .shared (.slice elem)) then
       some (.error .unsupported)
     else
       some (match evalVecDeref m .shared elem selfPtr with
         | .error k => .error k
         | .ok v => .ok (v, m))
-  | .vecDeref, _ => some (.error .unsupported)
+  | .vecDeref, _ | .vecIndexFull, _ => some (.error .unsupported)
   | .vecDerefMut, [(.ref .mut (.vec elem), .ptr selfPtr)] =>
     if !MirTy.beq dstTy (.ref .mut (.slice elem)) then
       some (.error .unsupported)
@@ -1346,6 +1324,98 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
   | .boxNew _, _ => some (.error .unsupported)
   | _, _ => none
 
+/-- Both String operations reach from_utf8_unchecked. A str value
+may contain arbitrary initialized bytes, but the conversion to String
+requires "that the bytes passed to it are valid UTF-8." A view through
+as_str also requires "The bytes passed in must be valid UTF-8."
+See library/alloc/src/string.rs:1000-1006,1061-1065 and
+library/core/src/str/converts.rs:153-155, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def validateStringView (m : MemoryState) :
+    Val → Except FaultKind Unit
+  | .slicePtr p n =>
+    if !IntWidth.beq p.width .isize then .error .unsupported
+    else match refValidInMem m .shared .str (.slicePtr p n) with
+      | .error k => .error k
+      | .ok () =>
+        if strSliceUtf8InMem m p n then .ok () else .error .undefined
+  | _ => .error .unsupported
+
+/-- `[u8]::to_owned` allocates exactly the slice length and copies the
+initialized bytes. Even an empty input produces the Vec dangling pointer.
+"let mut v = Vec::with_capacity_in(len, alloc);" followed by
+"s.as_ptr().copy_to_nonoverlapping(v.as_mut_ptr(), len);" and
+"v.set_len(len);" (library/alloc/src/slice.rs:446-458,838-843,
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). -/
+noncomputable def copyByteVecV2 (m : MemoryState) (p : PtrVal) (n : UInt64) :
+    CoreCallOutcome :=
+  let byte := MirTy.int .i8 false
+  match sliceFromRawPartsCheck m false 1 0 p n with
+  | .error k => .fault k
+  | .ok _ =>
+    match evalVecWithCapacityOutcome m byte n with
+    | .fault k => .fault k
+    | .panicked => .panicked
+    | .ok (.vec dest cap _) m1 =>
+      if Nat.beq n.toNat 0 then .ok (.vec dest cap n) m1
+      else match execPtrCopyNonoverlapping m1 byte p dest n.toNat with
+        | .error k => .fault k
+        | .ok (_, m2) => .ok (.vec dest cap n) m2
+    | .ok _ _ => .fault .unsupported
+
+/-- Clone preserves "Borrowed(b) => Borrowed(b)" and uses
+"Owned(b.to_owned())" for Owned. Deref returns "Borrowed(borrowed) =>
+borrowed," or "Owned(ref owned) => owned.borrow()," and AsRef returns
+"self" through Deref. These views expose only the initialized prefix.
+library/alloc/src/borrow.rs:196-205,343-354,459-466, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def evalByteCowRef (m : MemoryState) (clone : Bool)
+    (ty : MirTy) (p : PtrVal) (dstTy : MirTy) : CoreCallOutcome :=
+  let bytes := MirTy.ref .shared (.slice (.int .i8 false))
+  if !isByteCow ty || !MirTy.beq dstTy (if clone then ty else bytes) then
+    .fault .unsupported
+  else match readByteKeyEnumV2 m ty p with
+    | .error k => .fault k
+    | .ok (.adtVal 0 (.tuple [v])) =>
+      if clone then .ok (.adtVal 0 (.tuple [v])) m else .ok v m
+    | .ok (.adtVal 1 (.tuple [.vec q _ n])) =>
+      if !clone then .ok (.slicePtr q n) m
+      else match copyByteVecV2 m q n with
+        | .ok v m1 => .ok (.adtVal 1 (.tuple [v])) m1
+        | other => other
+    | .ok _ => .fault .unsupported
+
+/-- Moving a Vec into or out of a Cow preserves the pointer, capacity and
+length. Only the borrowed arm of into_owned copies: "Borrowed(borrowed) =>
+borrowed.to_owned()," and "Owned(owned) => owned,". The two From impls
+return "Cow::Borrowed(s)" or "Cow::Owned(v)".
+library/alloc/src/borrow.rs:331-336, vec/cow.rs:5-15,31-41, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def evalByteCowMove (m : MemoryState) (op : CoreCallOp)
+    (arg : MirTy × Val) (dstTy : MirTy) : CoreCallOutcome :=
+  let vec := MirTy.vec (.int .i8 false)
+  match op, arg with
+  | .cowFromSlice, (.ref .shared (.slice (.int .i8 false)), .slicePtr p n) =>
+    if !isByteCow dstTy then .fault .unsupported
+    else match sliceFromRawPartsCheck m false 1 0 p n with
+      | .error k => .fault k
+      | .ok v => .ok (.adtVal 0 (.tuple [v])) m
+  | .cowFromVec, (.vec (.int .i8 false), v) =>
+    if !isByteCow dstTy then .fault .unsupported
+    else match ownedValidInMem m true vec v with
+      | .error k => .fault k
+      | .ok () => .ok (.adtVal 1 (.tuple [v])) m
+  | .cowIntoOwned, (ty, .adtVal i (.tuple [v])) =>
+    if !isByteCow ty || !MirTy.beq dstTy vec then .fault .unsupported
+    else match i, v with
+      | 0, .slicePtr p n => copyByteVecV2 m p n
+      | 1, .vec _ _ _ =>
+        match ownedValidInMem m true vec v with
+        | .error k => .fault k
+        | .ok () => .ok v m
+      | _, _ => .fault .unsupported
+  | _, _ => .fault .unsupported
+
 /-- Execute an allocation `CoreCallOp` in `m`, returning `none` when `op` is
 not an allocation contract operation (so `Step.lean` falls back to
 `execCoreCallWithMemOutcome`). Safe unconditional panics (`Vec` index out of
@@ -1353,6 +1423,44 @@ bounds and capacity overflow) return `some .panicked`. -/
 noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Option CoreCallOutcome :=
   match op, args with
+  -- For str the ToString specialization runs "let s: &str = self;"
+  -- then "String::from(s)", which calls "s.to_owned()" and
+  -- "String::from_utf8_unchecked(self.as_bytes().to_owned())".
+  -- library/alloc/src/string.rs:2904-2909,3051-3085,3121-3129 and
+  -- library/alloc/src/str.rs:246-252, rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .strToString, [(.ref .shared .str, .slicePtr p n)] =>
+    if !isOwnedStringV2 dstTy then some (.fault .unsupported)
+    else
+      match validateStringView m (.slicePtr p n) with
+      | .error k => some (.fault k)
+      | .ok () =>
+        match copyByteVecV2 m p n with
+        | .ok v m1 => some (.ok (.tuple [v]) m1)
+        | other => some other
+  -- Deref returns "self.as_str()", which borrows the initialized
+  -- prefix via "str::from_utf8_unchecked(self.vec.as_slice())".
+  -- library/alloc/src/string.rs:1061-1065,2831-2838, rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .stringAsStr, [(.ref .shared ty, .ptr p)] =>
+    if !isOwnedStringV2 ty || !MirTy.beq dstTy (.ref .shared .str) then
+      some (.fault .unsupported)
+    else
+      match evalVecDeref m .shared (.int .i8 false) p with
+      | .error k => some (.fault k)
+      | .ok view =>
+        match validateStringView m view with
+        | .error k => some (.fault k)
+        | .ok () => some (.ok view m)
+  | .strToString, _ | .stringAsStr, _ => some (.fault .unsupported)
+  | .cowAsBytes, [(.ref .shared ty, .ptr p)] =>
+    some (evalByteCowRef m false ty p dstTy)
+  | .cowClone, [(.ref .shared ty, .ptr p)] =>
+    some (evalByteCowRef m true ty p dstTy)
+  | .cowFromSlice, [arg] | .cowFromVec, [arg] | .cowIntoOwned, [arg] =>
+    some (evalByteCowMove m op arg dstTy)
+  | .cowAsBytes, _ | .cowClone, _ | .cowFromSlice, _ | .cowFromVec, _
+  | .cowIntoOwned, _ => some (.fault .unsupported)
   | .vecWithCapacity elem, [(.int .isize false, .scalar capSv)] =>
     if !MirTy.beq dstTy (.vec elem) then
       some (.fault .unsupported)

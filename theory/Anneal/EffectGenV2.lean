@@ -131,7 +131,7 @@ theorem WlpNextV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
     WlpNextV2 p stop post (mkStateV2 (frame :: callers) cm m) := by
   unfold WlpNextV2
   rw [evalStepV2_callTerm hBody hBB hStmt hEnd hTerm]
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   rw [hPs]
   cases unwind with
   | cleanup c => exact True.intro

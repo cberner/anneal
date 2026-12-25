@@ -14,6 +14,205 @@ use sha2::{Digest, Sha256};
 use crate::common::*;
 
 #[test]
+fn captures_storage_error_payloads_and_propagation() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use alloc::string::{String, ToString};
+        use core::error::Error;
+        use core::panic::Location;
+
+        pub enum E0 { Corrupted(String), ValueTooLarge(usize) }
+        pub enum E1 { Backend(Box<dyn Error + Send + Sync>), Other }
+        pub enum E2 { LockPoisoned(&'static Location<'static>), Other }
+
+        pub fn check0(n: usize) -> Result<usize, E0> {
+            if n > 100 { Err(E0::ValueTooLarge(n)) } else { Ok(n) }
+        }
+        pub fn check1(n: usize) -> Result<usize, E1> {
+            if n > 1 { Err(E1::Other) } else { Ok(n) }
+        }
+        pub fn check2(n: usize) -> Result<usize, E2> {
+            if n > 1 { Err(E2::Other) } else { Ok(n) }
+        }
+        pub fn question(n: usize) -> Result<usize, E0> {
+            let x = check0(n)?;
+            Ok(x + 1)
+        }
+        pub fn corrupt() -> E0 { E0::Corrupted("depth".to_string()) }
+
+        pub enum StorageError {
+            Corrupted(String),
+            ValueTooLarge(usize),
+            Backend(Box<dyn Error + Send + Sync>),
+            Unsupported,
+            PreviousIo,
+            DatabaseClosed,
+            LockPoisoned(&'static Location<'static>),
+        }
+        pub fn backend(e: Box<dyn Error + Send + Sync>) -> Result<(), StorageError> {
+            Err(StorageError::Backend(e))
+        }
+        pub fn location(l: &'static Location<'static>) -> Result<(), StorageError> {
+            Err(StorageError::LockPoisoned(l))
+        }
+        pub fn label(s: &str) -> Result<(), StorageError> {
+            Err(StorageError::Corrupted(s.to_string()))
+        }
+        pub fn forward(s: &str) -> Result<usize, StorageError> {
+            label(s)?;
+            Ok(0)
+        }
+        pub fn view(s: &String) -> &str { s.as_str() }
+        pub fn as_str(s: &String) -> &str { s }
+
+        pub struct Wrapper(pub alloc::vec::Vec<u8>);
+        pub fn keep(w: &Wrapper) -> &Wrapper { w }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        let selected = manifest["selected"].as_array().unwrap();
+        assert_eq!(selected.len(), 12, "{manifest}");
+        for (path, kind) in
+            [("backend", "opaque_boxed_error"), ("location", "opaque_panic_location")]
+        {
+            let entry = selected.iter().find(|s| s["path"] == path).unwrap();
+            let index = entry["body_index"].as_u64().unwrap() as usize;
+            let ty = &manifest["program"]["bodies"][index]["local_tys"][1];
+            assert_eq!(ty["kind"], kind, "{path}: {ty}");
+        }
+        let lean = cap.lean_source();
+        let pointee = |path: &str| {
+            let entry = selected.iter().find(|s| s["path"] == path).unwrap();
+            let i = entry["body_index"].as_u64().unwrap() as usize;
+            &manifest["program"]["bodies"][i]["local_tys"][1]["pointee"]
+        };
+        let string = pointee("view");
+        let wrapper = pointee("keep");
+        assert_eq!(string["fields"], wrapper["fields"]);
+        assert_eq!(string["lean_id"], 2_u64 << 32);
+        assert!(wrapper.get("lean_id").is_none());
+        for (ty, id) in [(string, &string["lean_id"]), (wrapper, &wrapper["layout"]["id"])] {
+            assert!(ty["layout"]["id"].as_u64().unwrap() <= u64::from(u32::MAX));
+            assert!(lean.contains(&format!("StructLayout.mk {id} ")), "{ty}: {lean}");
+        }
+        for ty in ["opaqueBoxedError", "opaquePanicLocation"] {
+            assert!(lean.contains(&format!("MirTy.{ty}")), "{ty}: {lean}");
+        }
+        for op in ["strToString", "stringAsStr", "tryBranchResult", "fromResidualResult"] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 2, "{op}: {lean}");
+        }
+    }
+}
+
+#[test]
+fn question_mark_protects_borrowed_success_with_an_opaque_location_error() {
+    let src = br#"
+        #![no_std]
+        pub enum E { Failed(&'static core::panic::Location<'static>), Other }
+        pub fn selected(x: Result<&u8, E>) -> Result<u8, E> { Ok(*x?) }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        assert!(lean.contains("MirTy.opaquePanicLocation"), "{lean}");
+        assert!(lean.contains("CoreCallOp.tryBranchResult"), "{lean}");
+        assert!(lean.contains("CoreCallOp.fromResidualResult"), "{lean}");
+    }
+}
+
+#[test]
+fn question_mark_protects_borrowed_success_inside_a_struct() {
+    let cap = Capture::new(
+        br#"
+        #![no_std]
+        pub enum E { Failed(&'static core::panic::Location<'static>), Other }
+        pub struct View<'a> { byte: &'a u8 }
+        pub fn selected(x: Result<View<'_>, E>) -> Result<u8, E> { Ok(*x?.byte) }
+        "#,
+    );
+    let out = cap
+        .selected_command()
+        .args(["--experimental-tree-borrows", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = cap.lean_source();
+    assert!(lean.contains("MirTy.opaquePanicLocation"), "{lean}");
+    assert!(lean.contains("CoreCallOp.tryBranchResult"), "{lean}");
+    assert!(lean.contains("CoreCallOp.fromResidualResult"), "{lean}");
+}
+
+#[test]
+fn unwrap_returns_a_shared_panic_location_without_exposing_the_referent() {
+    let src = br#"
+        type Loc = &'static core::panic::Location<'static>;
+        pub fn selected(x: Option<Loc>) -> Loc { x.unwrap() }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for term in [
+            "CoreCallOp.optionUnwrap Trusted.MirAst.MirTy.opaquePanicLocation",
+            "Rvalue.ref Trusted.MirAst.Mutability.shared",
+            "ProjectionElem.deref",
+        ] {
+            assert!(lean.contains(term), "{term}: {lean}");
+        }
+    }
+}
+
+#[test]
+fn rejects_other_error_objects_and_opaque_payload_inspection() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        for (body, reason) in [
+            ("pub fn selected(e: Box<dyn Error + Send>) { let _ = e; }", "dyn trait"),
+            ("pub fn selected(e: Box<dyn Error + Sync>) { let _ = e; }", "dyn trait"),
+            (
+                "pub fn selected(e: Box<dyn Error + Send + Sync + Unpin>) { let _ = e; }",
+                "dyn trait",
+            ),
+            ("pub fn selected(_e: Box<dyn Error + Send + Sync>) {}", "opaque boxed error"),
+            ("pub fn selected(_: &Box<dyn Error + Send + Sync>) {}", "outside the Profile"),
+            ("pub fn selected(_: &&'static Location<'static>) {}", "outside the Profile"),
+            (
+                "pub struct Holder(Box<dyn Error + Send + Sync>); pub fn selected(_: &Holder) {}",
+                "outside the Profile",
+            ),
+            ("pub fn selected(l: Location<'static>) { let _ = l; }", "Location"),
+            ("pub fn selected(l: &'static Location<'static>) -> u32 { l.line() }", "line"),
+            ("pub fn selected(x: u64) -> String { x.to_string() }", "to_string"),
+        ] {
+            let src = format!("use std::{{error::Error, panic::Location}}; {body}");
+            let bad = Capture::new(src.as_bytes());
+            let out = bad
+                .command()
+                .args(flags)
+                .args(["--select=selected", "--panic=abort"])
+                .output()
+                .unwrap();
+            let fail = status(&out);
+            assert_eq!(out.status.code(), Some(1), "{flags:?} {body}: {fail}");
+            assert_eq!(fail["status"], "unsupported", "{fail}");
+            assert!(
+                fail["unsupported"][0]["reason"].as_str().unwrap().contains(reason),
+                "{body}: {fail}"
+            );
+            bad.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
 fn enum_representations_follow_admitted_zst_and_scalar_tag_rules() {
     let empty_source = b"pub enum Empty {}\npub fn selected(x: Empty) -> u64 { match x {} }\n";
     for crate_scope in [false, true] {
@@ -576,11 +775,15 @@ fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
         );
     }
 
+    let wrapped = Capture::new(b"pub fn f(b: &u8) -> Option<Result<&u8, u8>> { Some(Ok(b)) }\n");
+    let out = wrapped.command().arg("--scope=crate").output().unwrap();
+    assert_eq!(status(&out)["status"], "captured", "{out:?}");
+
     for (name, source, needle) in [
         (
-            "raw-pointer-field",
-            &b"pub fn f(b: *const u8) -> Result<*const u8, u8> { Ok(b) }\n"[..],
-            "outside the Profile v2",
+            "mut-ref-field",
+            &b"pub fn f(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n"[..],
+            "contains a reference or raw pointer",
         ),
         (
             "vec-elem",
@@ -601,55 +804,12 @@ fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
     }
 }
 
-/// The sequential model follows every reference in a payload enum, also a
-/// mutable one, and the enum may be the payload of an `Option`. The concurrent
-/// model follows only shared references to types without references.
-#[test]
-fn only_the_sequential_model_follows_all_references_in_enums() {
-    for (name, source, needle) in [
-        (
-            "mutable-field",
-            &b"pub enum R<'a> { A(&'a mut u8), B }\n\
-               pub fn selected(r: R<'_>) -> u8 { match r { R::A(x) => { *x = 1; *x } R::B => 0 } }\n"[..],
-            "which is outside the Profile v2 data fragment",
-        ),
-        (
-            "mutable-result",
-            b"pub fn selected(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n",
-            "which is outside the Profile v2 data fragment",
-        ),
-        (
-            "option-payload",
-            b"pub fn selected(b: &u8) -> Option<Result<&u8, u8>> { Some(Ok(b)) }\n",
-            "is outside the Profile v2 type fragment",
-        ),
-        (
-            "struct-field",
-            b"pub struct S<'a> { pub at: &'a [u8] }\n\
-              pub enum E<'a> { A(S<'a>), B(u8) }\n\
-              pub fn selected(e: &E<'_>) -> usize {\n\
-                  match e { E::A(s) => s.at.len(), E::B(n) => *n as usize }\n\
-              }\n",
-            "outside the concurrent Profile v2 data fragment",
-        ),
-    ] {
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{name}: {}\n{}", stdout(&out), stderr(&out));
-        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
-
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().args(["--panic=abort", "--concurrent"]).output();
-        assert_refused(name, &fixture, &out.unwrap(), needle);
-    }
-}
-
-/// Borrowing or reading an `Option` payload through a reference (`match
-/// &self.parent { Some(p) => ... }`, MIR `&((*r) as Some).0`) captures for
-/// niche (`Box`, `bool`) and direct-tag (`u32`, `()`) payloads, whose offset
-/// `Trusted.MirSemantics.optionPayloadOffsetV2` models. The in-memory payload
-/// of `Option<Vec<()>>` is not modeled and fails closed, as do those of
-/// `Option<bool>` and `Option<()>` in the other two models.
+/// Borrowing or reading an `Option` payload through a reference
+/// (`match &self.parent { Some(p) => ... }`, MIR `&((*r) as Some).0`)
+/// captures for niche (`Box`) and direct-tag (`u32`) payloads, whose offset
+/// `Trusted.MirSemantics.optionSomeOffsetV2` models. The in-memory payloads
+/// of `Option<bool>`, `Option<()>`, and `Option<Vec<()>>` are not modeled
+/// and fail closed.
 #[test]
 fn profile_v2_captures_option_payload_borrows_through_references() {
     let fixture = Capture::new(
@@ -659,28 +819,13 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
           }\n\
           pub fn payload(o: &Option<u32>) -> u32 {\n\
               match o { Some(x) => *x, None => 0 }\n\
-          }\n\
-          pub fn boolean(o: &mut Option<bool>) -> bool {\n\
-              match o { Some(x) => { *x = !*x; *x } None => false }\n\
-          }\n\
-          pub fn unit(o: &Option<()>) -> u8 {\n\
-              match o { Some(x) => { let _y: &() = x; 1 } None => 0 }\n\
-          }\n\
-          pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
-          pub fn after_move(s: S) -> bool {\n\
-              let _v = s.v;\n\
-              match s.o { Some(b) => b, None => false }\n\
-          }\n\
-          pub fn after_drop(mut s: S) -> bool {\n\
-              s.v = Vec::new();\n\
-              match s.o { Some(b) => b, None => false }\n\
           }\n",
     );
-    let out = fixture.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
     assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
     let manifest = fixture.manifest();
     let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    for name in ["parent_id", "payload", "boolean", "unit", "after_move", "after_drop"] {
+    for name in ["parent_id", "payload"] {
         assert!(
             bodies.iter().any(|b| b["identity"].as_str().unwrap().ends_with(name)),
             "missing {name}: {manifest}"
@@ -689,22 +834,19 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
     let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
     assert!(lean.contains("ProjectionElem.downcast 1"), "{lean}");
 
-    for source in [
-        &b"pub fn payload(o: &mut Option<bool>) -> bool {\n\
-               match o { Some(x) => { *x = !*x; *x } None => false }\n\
-           }\n"[..],
-        b"pub fn payload(o: &Option<()>) -> u8 {\n\
-              match o { Some(x) => { let _y: &() = x; 1 } None => 0 }\n\
-          }\n",
-    ] {
-        for mode in ["--experimental-tree-borrows", "--concurrent"] {
-            let fixture = Capture::new(source);
-            let out = fixture.command().args(["--panic=abort", "--scope=crate", mode]).output();
-            assert_refused(mode, &fixture, &out.unwrap(), "in-memory downcast");
-        }
-    }
-
     for (name, source) in [
+        (
+            "bool",
+            &b"pub fn payload(o: &Option<bool>) -> bool {\n\
+                   match o { Some(x) => *x, None => false }\n\
+               }\n"[..],
+        ),
+        (
+            "unit",
+            &b"pub fn payload(o: &Option<()>) -> u8 {\n\
+                   match o { Some(x) => { let _y: &() = x; 1 } None => 0 }\n\
+               }\n"[..],
+        ),
         (
             "vec-zst",
             &b"pub fn payload(o: &Option<Vec<()>>) -> usize {\n\
@@ -716,6 +858,22 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
             &b"pub struct S { pub o: Option<Vec<()>>, pub n: u32 }\n\
                pub fn take(s: S) -> Vec<()> {\n\
                    match s.o { Some(v) => v, None => Vec::new() }\n\
+               }\n"[..],
+        ),
+        (
+            "bool-after-move-local",
+            &b"pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
+               pub fn f(s: S) -> bool {\n\
+                   let _v = s.v;\n\
+                   match s.o { Some(b) => b, None => false }\n\
+               }\n"[..],
+        ),
+        (
+            "bool-after-drop-local",
+            &b"pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
+               pub fn f(mut s: S) -> bool {\n\
+                   s.v = Vec::new();\n\
+                   match s.o { Some(b) => b, None => false }\n\
                }\n"[..],
         ),
     ] {
@@ -944,7 +1102,8 @@ fn profile_v2_captures_mut_borrows_of_niche_untagged_variants() {
 /// niche (a `char`, whose valid range the model does not track; a `Direct`
 /// enum's fields lie outside its tag, so `Result<u32, u16>` is borrowed
 /// mutably), a write through a downcast, recursion other than through a
-/// direct `Box<Self>` or `Vec<Self>` field, and mutual recursion with a struct.
+/// direct `Box<Self>` or `Vec<Self>` field, mutual recursion with a struct,
+/// and a mutable reference in a variant.
 #[test]
 fn profile_v2_refuses_unmodeled_payload_enums() {
     for (name, source, needle) in [
@@ -967,6 +1126,19 @@ fn profile_v2_refuses_unmodeled_payload_enums() {
                pub fn f(b: &B) -> u8 { b.v }\n"[..],
             "mutually recursive struct types are unsupported",
         ),
+        (
+            "mut-ref-field",
+            &b"pub enum R<'a> { A(&'a mut u8), B }\n\
+               pub fn f(r: R<'_>) -> u8 { match r { R::A(x) => *x, R::B => 0 } }\n"[..],
+            "contains a reference or raw pointer",
+        ),
+        (
+            "multi-field-downcast-move",
+            &b"pub struct NoCopy(pub u32);\n\
+               pub enum Pair { P(NoCopy, u32), Empty }\n\
+               pub fn f(p: Pair) -> u32 { match p { Pair::P(a, b) => a.0 + b, Pair::Empty => 0 } }\n"[..],
+            "projected move operands",
+        ),
     ] {
         let fixture = Capture::new(source);
         let out =
@@ -974,56 +1146,6 @@ fn profile_v2_refuses_unmodeled_payload_enums() {
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains(needle), "{name}: {failure}");
-    }
-}
-
-/// A body may move one of several fields out of a variant, or the payload out
-/// of an `Option` that it has borrowed. The other models keep refusing this.
-#[test]
-fn moves_single_fields_out_of_variants() {
-    for (name, source) in [
-        (
-            "multi-field-variant",
-            "pub struct NoCopy(pub u32);\n\
-             pub enum Pair { P(NoCopy, u32), Q(NoCopy, NoCopy), Empty }\n\
-             pub fn selected(p: Pair) -> u32 {\n\
-                 match p { Pair::P(a, b) => a.0 ^ b, Pair::Q(a, b) => a.0 ^ b.0, Pair::Empty => 0 }\n\
-             }\n",
-        ),
-        (
-            "tuple-payload",
-            "pub fn selected(o: Option<(usize, Vec<u8>)>) -> usize {\n\
-                 match o { Some((n, v)) => n ^ v.len(), None => 0 }\n\
-             }\n",
-        ),
-        (
-            "borrowed-before",
-            "pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {\n\
-                 let r = &o;\n\
-                 let _ = matches!(r, Some(_));\n\
-                 match o { Some(b) => Some(b), None => None }\n\
-             }\n",
-        ),
-        (
-            "moved-on-one-path",
-            "pub fn selected(mut o: Option<Vec<u8>>, flag: bool) -> usize {\n\
-                 let mut out = 0;\n\
-                 if flag { if let Some(v) = o { out = v.len(); } }\n\
-                 o = Some(Vec::new());\n\
-                 if let Some(v) = o { out ^= v.len(); }\n\
-                 out\n\
-             }\n",
-        ),
-    ] {
-        let fixture = Capture::new(source.as_bytes());
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{name}: {}\n{}", stdout(&out), stderr(&out));
-        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
-        for mode in ["--experimental-tree-borrows", "--concurrent"] {
-            let fixture = Capture::new(source.as_bytes());
-            let out = fixture.selected_command().args(["--panic=abort", mode]).output().unwrap();
-            assert_refused(name, &fixture, &out, "projected move operands");
-        }
     }
 }
 
@@ -1081,8 +1203,9 @@ fn captures_addressable_option_heap_handles_with_layout_verification() {
 /// oversized unlaid-out `FieldsShape::Union` fields), empty/non-empty
 /// arrays/slices/handles, raw pointers, `size_of`, and uninitialized unused
 /// locals, while failing closed on default `PartialEq::ne`,
-/// `PartialOrd::{lt, le, gt, ge}`, `<&Empty as PartialEq>::{eq, ne}`, `Drop`
-/// zero-variant enums, and uninhabited structs.
+/// `PartialOrd::{lt, le, gt, ge}`, `<&Empty as PartialEq>::{eq, ne}`,
+/// `Option<Empty>::{is_some, is_none}` calls, `Drop` zero-variant enums, and
+/// uninhabited structs.
 #[test]
 fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_aggregates() {
     let src = br#"
@@ -1167,10 +1290,6 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
                 None => true,
                 Some(m) => match m {},
             }
-        }
-
-        pub fn opt_state(o: &Option<Marker>) -> bool {
-            o.is_none() && !o.is_some()
         }
 
         pub fn res_ok(r: Result<u32, Marker>) -> u32 {
@@ -1400,6 +1519,16 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
             "PartialOrd between Empty and Empty is unsupported",
         ),
         (
+            "empty-enum-option-is-some",
+            &b"pub enum Empty {}\npub fn selected(o: &Option<Empty>) -> bool { o.is_some() }\n"[..],
+            "invalid CoreCall OptionIsSome",
+        ),
+        (
+            "empty-enum-option-is-none",
+            &b"pub enum Empty {}\npub fn selected(o: &Option<Empty>) -> bool { o.is_none() }\n"[..],
+            "invalid CoreCall OptionIsNone",
+        ),
+        (
             "drop-empty-enum",
             &b"pub enum DropEmpty {}\nimpl Drop for DropEmpty { fn drop(&mut self) {} }\npub fn selected(x: DropEmpty) -> u64 { match x {} }\n"[..],
             "enums with a Drop impl are unsupported",
@@ -1499,6 +1628,15 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
 
     for (name, scope, bad_src, expected) in [
         (
+            "mut-ref-lifetime-enum",
+            "--select=selected",
+            br#"
+                pub enum MutRef<'a> { A(&'a mut u8), B }
+                pub fn selected(r: MutRef<'_>) -> u8 { match r { MutRef::A(x) => *x, MutRef::B => 0 } }
+            "# as &[u8],
+            "contains a reference or raw pointer",
+        ),
+        (
             "raw-ptr-lifetime-enum",
             "--select=selected",
             br#"
@@ -1506,7 +1644,7 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
                 pub enum RawPtr<'a> { A(*const u8, PhantomData<&'a ()>), B }
                 pub fn selected(r: RawPtr<'_>) -> u8 { match r { RawPtr::A(_, _) => 1, RawPtr::B => 0 } }
             "# as &[u8],
-            "outside the Profile v2 owned data fragment",
+            "contains a reference or raw pointer",
         ),
         (
             "pinned-lifetime-enum",
@@ -1517,6 +1655,24 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
                 pub fn selected(r: Pinned<'_>) -> u8 { match r { Pinned::A(x, _) => *x, Pinned::B => 0 } }
             "# as &[u8],
             "!Unpin",
+        ),
+        (
+            "uninstantiated-generic-enum",
+            "--scope=crate",
+            br#"
+                pub enum Generic<'a, T> { A(&'a T), B }
+                pub fn f() -> u8 { 0 }
+            "# as &[u8],
+            "non-concrete",
+        ),
+        (
+            "option-of-ref-lifetime-enum",
+            "--select=selected",
+            br#"
+                pub enum OptRef<'a> { A(&'a u8), B }
+                pub fn selected(o: Option<OptRef<'_>>) -> bool { o.is_some() }
+            "# as &[u8],
+            "outside the Profile v2",
         ),
     ] {
         let bad = Capture::new(bad_src);

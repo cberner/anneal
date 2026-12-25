@@ -23,8 +23,6 @@
 #[path = "typed_capture/common.rs"]
 mod common;
 
-#[path = "ops/adapters.rs"]
-mod adapters;
 #[path = "ops/alloc_and_box.rs"]
 mod alloc_and_box;
 #[path = "ops/assume_stub.rs"]
@@ -51,34 +49,20 @@ mod ctfe_and_consts;
 mod ctfe_audit_regressions;
 #[path = "ops/dyn_trait.rs"]
 mod dyn_trait;
-#[path = "ops/element_impls.rs"]
-mod element_impls;
 #[path = "ops/enums.rs"]
 mod enums;
-#[path = "ops/generic_items.rs"]
-mod generic_items;
 #[path = "ops/generics_and_mono.rs"]
 mod generics_and_mono;
 #[path = "ops/iterators.rs"]
 mod iterators;
-#[path = "ops/library_bodies.rs"]
-mod library_bodies;
-#[path = "ops/library_closures.rs"]
-mod library_closures;
 #[path = "ops/neon_targets.rs"]
 mod neon_targets;
-#[path = "ops/panic_args.rs"]
-mod panic_args;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
-#[path = "ops/ref_holders.rs"]
-mod ref_holders;
 #[path = "ops/slice_ops.rs"]
 mod slice_ops;
 #[path = "ops/slices_and_arrays.rs"]
 mod slices_and_arrays;
-#[path = "ops/statics.rs"]
-mod statics;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
 #[path = "ops/structural.rs"]

@@ -14,8 +14,8 @@
 //! `-Coverflow-checks=yes` arithmetic, fixed-size arrays and slice/vec
 //! indexing, mutable slice patterns and `.rodata` ZST references, structs,
 //! enums, traits, `Vec`/`Box` heap allocation contracts, `core` library
-//! contracts and scalar trap twins, `--panic abort` semantics, panics that
-//! unwind, and fail-closed negative rejections.
+//! contracts and scalar trap twins, `--panic abort` semantics, and fail-closed
+//! negative rejections.
 //!
 //! Implementations live in domain submodules under `tests/profile_v2_e2e/`,
 //! sharing harness helpers in `profile_v2_e2e/common.rs`. Thin `#[test]`
@@ -59,12 +59,8 @@ mod overflow;
 mod panic_abort;
 #[path = "profile_v2_e2e/raw_ptr.rs"]
 mod raw_ptr;
-#[path = "profile_v2_e2e/stored_refs.rs"]
-mod stored_refs;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
-#[path = "profile_v2_e2e/unwind.rs"]
-mod unwind;
 #[path = "profile_v2_e2e/table_lookups.rs"]
 mod table_lookups;
 #[path = "profile_v2_e2e/vec_ops.rs"]
@@ -161,6 +157,74 @@ fn expect_proof_failed_rejects_resource_limit_reasons() {
 #[test]
 fn verifies_core_contracts_and_rejects_missing_preconditions() {
     core_contracts::verifies_core_contracts_and_rejects_missing_preconditions();
+}
+
+#[test]
+fn verifies_leaf_occupancy() {
+    core_contracts::verifies_leaf_occupancy();
+}
+
+#[test]
+fn verifies_branch_layout() {
+    core_contracts::check_branch_layout(None);
+}
+
+#[test]
+fn rejects_short_branch_layout_offsets() {
+    core_contracts::check_branch_layout(Some(("size_of::<u32>()", "size_of::<u16>()")));
+}
+
+#[test]
+fn rejects_branch_layout_misplaced_region() {
+    core_contracts::check_branch_layout(Some((
+        "u64::from(self.region)) << 20",
+        "u64::from(self.region)) << 21",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_index_mask() {
+    core_contracts::check_branch_layout(Some(("0x000F_FFFF >> order", "0x0007_FFFF >> order")));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_lower_bound() {
+    core_contracts::check_branch_layout(Some((
+        "Bound::Included(k) => Self::Before(k)",
+        "Bound::Included(k) => Self::After(k)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_upper_bound() {
+    core_contracts::check_branch_layout(Some((
+        "Bound::Excluded(k) => Self::Before(k)",
+        "Bound::Excluded(k) => Self::After(k)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_right_separator() {
+    core_contracts::check_branch_layout(Some((
+        "return Cow::Borrowed(a)",
+        "return Cow::Borrowed(b)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_big_endian_key() {
+    core_contracts::check_branch_layout(Some((
+        "u64::from_le_bytes(data.try_into().unwrap())",
+        "u64::from_be_bytes(data.try_into().unwrap())",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_reversed_key_order() {
+    core_contracts::check_branch_layout(Some((
+        "Self::from_bytes(a).cmp(&Self::from_bytes(b))",
+        "Self::from_bytes(b).cmp(&Self::from_bytes(a))",
+    )));
 }
 
 #[test]
@@ -395,11 +459,6 @@ fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
 }
 
 #[test]
-fn verifies_stored_reference_and_rejects_proof_without_exit_part() {
-    stored_refs::verifies_stored_reference_and_rejects_proof_without_exit_part();
-}
-
-#[test]
 fn verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine();
 }
@@ -412,16 +471,6 @@ fn rejects_profile_v2_specification_of_the_other_byte_order() {
 #[test]
 fn verifies_profile_v2_crate_for_s390x_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_s390x_and_rejects_default_machine();
-}
-
-#[test]
-fn verifies_functions_that_return_or_unwind() {
-    unwind::verifies_functions_that_return_or_unwind();
-}
-
-#[test]
-fn rejects_unsafe_call_without_its_assertion() {
-    unwind::rejects_unsafe_call_without_its_assertion();
 }
 
 #[test]

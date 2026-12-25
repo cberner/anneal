@@ -6,10 +6,10 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Packed-vector core calls of Profile v2: `simdSplat`, conversions to and from
-//! arrays, the generic lane-wise operations on integers (`execSimdLanewiseV2`),
-//! and the x86 and NEON intrinsics that have a model (`execX86V2`,
-//! `execNeonV2`), all in `Trusted.MirSemantics.Step.CoreDispatchV2`.
+//! Packed-integer core calls of Profile v2: `simdSplat`, the generic lane-wise
+//! operations (`execSimdLanewiseV2`), and the x86 and NEON intrinsics that have
+//! a model (`execX86V2`, `execNeonV2`), all in
+//! `Trusted.MirSemantics.Step.CoreDispatchV2`.
 //!
 //! The evaluator computes every lane itself. It never executes a vector
 //! instruction of the host.
@@ -21,7 +21,7 @@ use crate::{
     ir::{BinOp, CoreCallOp, IntTy, IntWidth, Mutability, SimdElemTy, Ty},
     memory::TargetEndian,
     ops::eval_bin_op,
-    value::{FaultDetail, ScalarVal, Val, check_val, simd_elem, simd_int_elem},
+    value::{FaultDetail, ScalarVal, Val, check_val, simd_int_elem},
 };
 
 type OpResult = Result<CoreCallValue, FaultDetail>;
@@ -44,19 +44,7 @@ pub(super) fn exec_simd_op_v2(
         CoreCallOp::SimdAnd { ty } => exec_lanewise(BinOp::BitAnd, ty, args, dst_ty),
         CoreCallOp::SimdOr { ty } => exec_lanewise(BinOp::BitOr, ty, args, dst_ty),
         CoreCallOp::SimdXor { ty } => exec_lanewise(BinOp::BitXor, ty, args, dst_ty),
-        CoreCallOp::SimdDiv { ty } => exec_lanewise(BinOp::Div, ty, args, dst_ty),
-        CoreCallOp::SimdRem { ty } => exec_lanewise(BinOp::Rem, ty, args, dst_ty),
-        CoreCallOp::SimdShl { ty } => exec_lanewise(BinOp::ShlUnchecked, ty, args, dst_ty),
-        CoreCallOp::SimdShr { ty } => exec_lanewise(BinOp::ShrUnchecked, ty, args, dst_ty),
-        CoreCallOp::SimdEq { ty } => exec_lane_compare(BinOp::Eq, ty, args, dst_ty),
-        CoreCallOp::SimdNe { ty } => exec_lane_compare(BinOp::Ne, ty, args, dst_ty),
-        CoreCallOp::SimdLt { ty } => exec_lane_compare(BinOp::Lt, ty, args, dst_ty),
-        CoreCallOp::SimdLe { ty } => exec_lane_compare(BinOp::Le, ty, args, dst_ty),
-        CoreCallOp::SimdGt { ty } => exec_lane_compare(BinOp::Gt, ty, args, dst_ty),
-        CoreCallOp::SimdGe { ty } => exec_lane_compare(BinOp::Ge, ty, args, dst_ty),
         CoreCallOp::SimdSplat { ty } => exec_splat(ty, args, dst_ty),
-        CoreCallOp::SimdFromArray { ty } => exec_array_conversion(ty, args, dst_ty, true),
-        CoreCallOp::SimdToArray { ty } => exec_array_conversion(ty, args, dst_ty, false),
         CoreCallOp::NeonReinterpretU64U8
         | CoreCallOp::NeonMovnU64
         | CoreCallOp::NeonShrnU64 { .. }
@@ -97,55 +85,16 @@ fn exec_lanewise(
     lhs.iter().zip(rhs).map(|(l, r)| eval_bin_op(op, l, r)).collect()
 }
 
-/// Compare two vectors of type `ty`. A lane of the result is all ones where the
-/// comparison holds and zero elsewhere. Its sign is that of the lanes of
-/// `dst_ty`.
-fn exec_lane_compare(
-    op: BinOp,
-    ty: &Ty,
-    args: &[(Ty, Val)],
-    dst_ty: &Ty,
-) -> Result<Vec<Val>, FaultDetail> {
-    let [lhs, rhs] = args else { return Err(signature_mismatch()) };
-    let (Some(elem), Some(mask), Ty::Simd { lanes, .. }, Ty::Simd { lanes: mask_lanes, .. }) =
-        (simd_int_elem(ty), simd_int_elem(dst_ty), ty, dst_ty)
+/// Copy one integer to every lane of `ty`.
+fn exec_splat(ty: &Ty, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val>, FaultDetail> {
+    let (Some(elem), Ty::Simd { lanes, .. }, [(arg_ty, val)]) = (simd_int_elem(ty), ty, args)
     else {
         return Err(signature_mismatch());
     };
-    if mask.width != elem.width || mask_lanes != lanes {
-        return Err(signature_mismatch());
-    }
-    let lane = |holds: bool| {
-        Val::Scalar(ScalarVal::new(mask.width, mask.signed, if holds { u128::MAX } else { 0 }))
-    };
-    let (lhs, rhs) = (lanes_of(lhs, ty)?, lanes_of(rhs, ty)?);
-    lhs.iter().zip(rhs).map(|(l, r)| Ok(lane(eval_bin_op(op, l, r)? == Val::Bool(true)))).collect()
-}
-
-/// `From` between a vector of type `ty` and the array of its lanes.
-fn exec_array_conversion(
-    ty: &Ty,
-    args: &[(Ty, Val)],
-    dst_ty: &Ty,
-    to_vector: bool,
-) -> Result<Vec<Val>, FaultDetail> {
-    let (Some(elem), Ty::Simd { lanes, .. }, [arg]) = (simd_elem(ty), ty, args) else {
-        return Err(signature_mismatch());
-    };
-    let array = Ty::Array { elem: Box::new(elem), len: *lanes as u64 };
-    let (from, to) = if to_vector { (&array, ty) } else { (ty, &array) };
-    if !dst_ty.structural_eq(to) {
-        return Err(signature_mismatch());
-    }
-    lanes_of(arg, from).map(<[Val]>::to_vec)
-}
-
-/// Copy one scalar to every lane of `ty`.
-fn exec_splat(ty: &Ty, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val>, FaultDetail> {
-    let (Some(elem), Ty::Simd { lanes, .. }, [(arg_ty, val)]) = (simd_elem(ty), ty, args) else {
-        return Err(signature_mismatch());
-    };
-    if !dst_ty.structural_eq(ty) || !arg_ty.structural_eq(&elem) || !check_val(val, arg_ty, true) {
+    if !dst_ty.structural_eq(ty)
+        || !arg_ty.structural_eq(&Ty::Int(elem))
+        || !check_val(val, arg_ty, true)
+    {
         return Err(signature_mismatch());
     }
     Ok(vec![val.clone(); *lanes])

@@ -138,3 +138,22 @@ fn raw_pointers_to_owned_data_only_serve_bounds_checks() {
         assert_selected_refused(source, needle);
     }
 }
+
+/// Tree Borrows admits a `*const [Range<usize>]` for any use. In the default
+/// mode, no local may hold one, not even for the bounds check of a `&mut`
+/// slice.
+#[test]
+fn raw_pointers_to_ranges_are_locals_only_under_tree_borrows() {
+    for source in [
+        "pub fn selected(v: &mut [Range<usize>], i: usize) { v[i].start = 3 }",
+        "pub fn selected(v: &[Range<usize>]) -> *const [Range<usize>] { v }",
+        "pub fn selected(v: *const [Range<usize>]) -> Option<*const [Range<usize>]> { Some(v) }",
+        "pub unsafe fn selected(v: *const [Range<usize>]) -> usize { unsafe { (&*v).len() } }",
+    ] {
+        let source = format!("use std::ops::Range;\n{source}\n");
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert!(out.status.success(), "{source}: {out:?}");
+        assert_selected_refused(&source, "outside the Profile v2 type fragment");
+    }
+}

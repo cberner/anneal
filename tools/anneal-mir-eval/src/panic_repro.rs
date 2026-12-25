@@ -27,9 +27,9 @@ use crate::{
         CaptureTarget, CoreCallOp, IntTy, IntWidth, Mutability, Program, Terminator, Ty,
         X86Requirement,
     },
-    iterators::with_program,
     memory::{CallerMemory, TargetEndian, decode_val, int_layout, layout_of_ty},
-    value::{AllocByte, OrderingVal, PtrVal, ScalarVal, Val},
+    target::with_target_layout,
+    value::{AllocByte, OrderingVal, ScalarVal, Val},
 };
 
 /// Upper bound on evaluator invocations spent shrinking a single `.aborted`
@@ -58,17 +58,9 @@ pub struct FindPanicReport {
 
 fn count_val_alloc_refs(val: &Val, target_aid: u64) -> usize {
     match val {
-        Val::Ptr(p)
-        | Val::SlicePtr { ptr: p, .. }
-        | Val::DynPtr { ptr: p, .. }
-        | Val::Vec { ptr: p, .. }
-        | Val::BoxPtr { ptr: p, .. } => usize::from(p.alloc_id == Some(target_aid)),
-        Val::Tuple(vs) | Val::Array(vs) => {
-            vs.iter().map(|v| count_val_alloc_refs(v, target_aid)).sum()
-        }
-        Val::OptionVal(Some(inner)) | Val::AdtVal { payload: inner, .. } => {
-            count_val_alloc_refs(inner, target_aid)
-        }
+        Val::Ptr(p) | Val::SlicePtr { ptr: p, .. } => usize::from(p.alloc_id == Some(target_aid)),
+        Val::Tuple(vs) => vs.iter().map(|v| count_val_alloc_refs(v, target_aid)).sum(),
+        Val::OptionVal(Some(inner)) => count_val_alloc_refs(inner, target_aid),
         _ => 0,
     }
 }
@@ -339,7 +331,7 @@ pub fn minimize_panic_counterexample(
     fuel: usize,
     config: &EvalConfig,
 ) -> (Vec<Val>, CallerMemory, StepTrace) {
-    with_program(program, || {
+    with_target_layout(program.target.layout(), || {
         minimize_for_target(program, body_id, args, caller_mem, initial_trace, fuel, config)
     })
 }
@@ -599,30 +591,6 @@ fn extract_init_bytes(
     Some(out)
 }
 
-/// Rust expressions for the first `count` elements of a heap buffer.
-fn buffer_exprs(
-    elem: &Ty,
-    ptr: &PtrVal,
-    count: u64,
-    caller_mem: &CallerMemory,
-    endian: TargetEndian,
-    faithful: &mut bool,
-) -> Option<Vec<String>> {
-    let size = usize::try_from(layout_of_ty(elem, true)?.size).ok()?;
-    let bytes: &[AllocByte] = match ptr.alloc_id {
-        Some(aid) => &caller_mem.allocations.iter().find(|a| a.alloc_id == aid)?.bytes,
-        None => &[],
-    };
-    (0..usize::try_from(count).ok()?)
-        .map(|i| {
-            let start =
-                if size == 0 { 0 } else { usize::try_from(ptr.offset_bytes).ok()? + i * size };
-            let val = decode_val(endian, elem, bytes.get(start..start + size)?, true).ok()??;
-            Some(format_val_expr_rust(&val, Some(elem), caller_mem, endian, faithful))
-        })
-        .collect()
-}
-
 fn format_val_expr_rust(
     val: &Val,
     ty: Option<&Ty>,
@@ -631,28 +599,12 @@ fn format_val_expr_rust(
     faithful: &mut bool,
 ) -> String {
     match val {
-        Val::Scalar(sv) => match ty {
-            Some(Ty::NonZero(_)) => {
-                format!("core::num::NonZero::new({}).unwrap()", format_scalar_rust(*sv))
-            }
-            Some(Ty::Float { width }) => {
-                format!("{}::from_bits({:#x})", width.rust_name(), sv.bits)
-            }
-            Some(Ty::FnPtr { .. } | Ty::UnsafeCell { .. } | Ty::Atomic { .. }) => {
-                *faithful = false;
-                "/* unrenderable scalar */".into()
-            }
-            _ => format_scalar_rust(*sv),
-        },
+        Val::Scalar(sv) => format_scalar_rust(*sv),
         Val::Bool(b) => b.to_string(),
         Val::Char(c) => format!("{c:?}"),
         Val::Ordering(OrderingVal::Less) => "core::cmp::Ordering::Less".into(),
         Val::Ordering(OrderingVal::Equal) => "core::cmp::Ordering::Equal".into(),
         Val::Ordering(OrderingVal::Greater) => "core::cmp::Ordering::Greater".into(),
-        Val::Unit if matches!(ty, Some(Ty::FnDef { .. })) => {
-            *faithful = false;
-            "/* unrenderable function */".into()
-        }
         Val::Unit => "()".into(),
         Val::RangeTo(end) => format!("..{end}usize"),
         Val::RangeFrom(start) => format!("{start}usize.."),
@@ -677,14 +629,6 @@ fn format_val_expr_rust(
             format!("[{}]", parts.join(", "))
         }
         Val::Vec { ptr, cap, len } => {
-            let elem = match ty {
-                Some(Ty::Vec { elem }) => Some(elem.as_ref()),
-                _ => None,
-            };
-            let elems = elem.and_then(|t| buffer_exprs(t, ptr, *len, caller_mem, endian, faithful));
-            if let Some(elems) = elems {
-                return format!("vec![{}]", elems.join(", "));
-            }
             *faithful = false;
             match ptr.alloc_id {
                 Some(aid) => format!("/* unrenderable vec(len={len}, cap={cap}, alloc#{aid}) */"),
@@ -692,32 +636,11 @@ fn format_val_expr_rust(
             }
         }
         Val::BoxPtr { ptr, len } => {
-            let (elem, count) = match (ty, len) {
-                (Some(Ty::Box { pointee }), Some(len)) => match pointee.as_ref() {
-                    Ty::Slice { elem } => (Some(elem.as_ref()), *len),
-                    _ => (None, 0),
-                },
-                (Some(Ty::Box { pointee }), None) => (Some(pointee.as_ref()), 1),
-                _ => (None, 0),
-            };
-            let elems =
-                elem.and_then(|t| buffer_exprs(t, ptr, count, caller_mem, endian, faithful));
-            if let Some(elems) = elems {
-                let elems = elems.join(", ");
-                return match len {
-                    Some(_) => format!("vec![{elems}].into_boxed_slice()"),
-                    None => format!("Box::new({elems})"),
-                };
-            }
             *faithful = false;
             match ptr.alloc_id {
                 Some(aid) => format!("/* unrenderable box(len={len:?}, alloc#{aid}) */"),
                 None => format!("/* unrenderable box(len={len:?}) */"),
             }
-        }
-        Val::DynPtr { .. } | Val::DynMeta(_) => {
-            *faithful = false;
-            "/* unrenderable trait object */".into()
         }
         Val::AdtVal { variant, payload } => {
             *faithful = false;
@@ -1059,7 +982,7 @@ pub fn format_rust_panic_reproducer(
     fault_location: Option<&TraceLocation>,
     endian: TargetEndian,
 ) -> String {
-    with_program(program, || {
+    with_target_layout(program.target.layout(), || {
         format_reproducer(program, body_id, args, caller_mem, fault_location, endian, None)
     })
 }
@@ -1238,7 +1161,9 @@ pub fn find_panic_body_with_policy(
     config: &EvalConfig,
     skip_unsafe: bool,
 ) -> FindPanicReport {
-    with_program(program, || find_panic_for_target(program, body_id, probe, config, skip_unsafe))
+    with_target_layout(program.target.layout(), || {
+        find_panic_for_target(program, body_id, probe, config, skip_unsafe)
+    })
 }
 
 fn find_panic_for_target(

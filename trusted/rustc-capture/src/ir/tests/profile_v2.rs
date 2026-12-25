@@ -84,16 +84,57 @@ fn profile_v2_option_range_and_core_call_type_guards() {
         mutability: Mutability::Shared,
         pointee: Box::new(Ty::Slice {
             elem: Box::new(Ty::Tuple {
-                fields: vec![u8_ty.clone(), u32_ty],
+                fields: vec![u8_ty.clone(), u32_ty.clone()],
             }),
         }),
     }
     .is_supported_v2_local());
-    // A range is not general data, but iterator methods borrow one.
     assert!(!range_ty.is_supported_v2_data());
-    assert!(!range_ty.is_owned_data());
+    // Only the checked half-open pair can be stored in a vector. Shared
+    // range receivers still require the Tree Borrows profile.
+    assert!(range_ty.is_owned_data());
+    // The two words can inhabit owned containers in either profile.
+    // Keep the separate raw data and direct receiver boundaries.
+    for container in [
+        Ty::Array { elem: Box::new(range_ty.clone()), len: 2 },
+        Ty::Vec { elem: Box::new(range_ty.clone()) },
+        Ty::Box { pointee: Box::new(range_ty.clone()) },
+        Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice { elem: Box::new(range_ty.clone()) }),
+        },
+    ] {
+        assert!(container.is_supported_v2_local());
+        assert!(container.is_supported_tb_local());
+    }
     assert!(!range_ty.is_supported_v2_pointee());
-    assert!(Ty::Ref {
+    assert!(!range_ty.is_transmute_data_v2());
+    assert!(
+        !Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
+            .is_supported_v2_local()
+    );
+    assert!(
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
+            .is_supported_tb_local()
+    );
+    for ty in [
+        Ty::Range { elem: Box::new(u32_ty.clone()) },
+        Ty::RangeFrom { elem: Box::new(usize_ty.clone()) },
+        Ty::RangeTo { elem: Box::new(usize_ty.clone()) },
+    ] {
+        assert!(!ty.is_owned_data());
+        assert!(!Ty::Vec { elem: Box::new(ty) }.is_supported_tb_local());
+    }
+    assert!(!Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(range_ty.clone()),
+        }),
+    }
+    .is_supported_v2_local());
+    assert!(!range_ty.is_supported_v2_pointee());
+    assert!(!Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(range_ty.clone()),
     }
@@ -116,24 +157,20 @@ fn profile_v2_option_range_and_core_call_type_guards() {
         elem: Box::new(reordered_tuple),
     }
     .is_supported_v2_local());
-    assert!(!Ty::Option {
-        elem: Box::new(overflow_pair),
+    // The immediate forms support a move out of Some but have no
+    // addressable Option layout. A half-open range uses a checked ADT.
+    for payload in [
+        overflow_pair,
+        Ty::RangeFrom { elem: Box::new(usize_ty.clone()) },
+        Ty::RangeTo { elem: Box::new(usize_ty) },
+    ] {
+        let opt = Ty::Option { elem: Box::new(payload) };
+        assert!(opt.is_supported_v2_local());
+        assert_eq!(opt.v2_layout(), None);
+        assert!(!opt.is_supported_v2_pointee());
     }
-    .is_supported_v2_local());
     assert!(!Ty::Option {
         elem: Box::new(range_ty),
-    }
-    .is_supported_v2_local());
-    assert!(!Ty::Option {
-        elem: Box::new(Ty::RangeFrom {
-            elem: Box::new(usize_ty.clone()),
-        }),
-    }
-    .is_supported_v2_local());
-    assert!(!Ty::Option {
-        elem: Box::new(Ty::RangeTo {
-            elem: Box::new(usize_ty),
-        }),
     }
     .is_supported_v2_local());
 
@@ -2083,8 +2120,7 @@ fn tree_borrows_admits_reference_fields_and_ref_ref_locals() {
         assert!(ty.is_supported_tb_local());
         assert!(mut_ref(ty.clone()).is_supported_tb_local());
         assert!(raw(Mutability::Mut, ty.clone()).is_supported_tb_local());
-        // Of the other models, only the sequential one follows these.
-        assert!(mut_ref(ty.clone()).needs_ref_holder_v2());
+        assert!(!mut_ref(ty.clone()).is_supported_v2_local());
     }
 
     // Two-level reference slots (`&mut &mut T`, `& &mut [u8]`) are admitted;
@@ -3132,6 +3168,36 @@ fn tree_borrows_v3_body_tb_meta_emission_positive_and_negative() {
     assert!(!shard.contains("Trusted.MirSemantics.State"), "{shard}");
     assert!(shard.contains("tbMeta := { localFacts := [(1, { isFreeze := false,"), "{shard}");
     assert!(shard.contains("structFieldFacts := [((7, 1), { isFreeze := false,"), "{shard}");
+}
+
+#[test]
+fn immediate_options_admit_values_without_exposing_bytes() {
+    let word = IntTy { width: IntWidth::Isize, signed: false };
+    let shared = |ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ty) };
+    let opt = |elem| Ty::Option { elem: Box::new(elem) };
+    for elem in [
+        Ty::OverflowPair(word),
+        Ty::Tuple { fields: vec![shared(Ty::Int(word)), Ty::Int(word)] },
+        Ty::RangeFrom { elem: Box::new(Ty::Int(word)) },
+        opt(shared(Ty::Int(word))),
+    ] {
+        assert!(elem.is_supported_v2_local());
+        assert!(!elem.is_option_payload_supported_v2());
+        let ty = opt(elem);
+        assert!(ty.is_supported_v2_local() && ty.is_supported_tb_local());
+        assert_eq!(ty.v2_layout(), None);
+        assert!(!ty.is_owned_data());
+        assert!(!shared(ty.clone()).is_supported_v2_local());
+        assert!(!shared(ty).is_supported_tb_local());
+    }
+    let nested = opt(shared(shared(Ty::Int(word))));
+    assert!(nested.is_supported_v2_local() && nested.is_supported_tb_local());
+    assert!(!shared(nested.clone()).is_supported_v2_local());
+    assert!(!opt(shared(shared(shared(Ty::Int(word))))).is_supported_v2_local());
+    assert_eq!(nested.v2_layout(), None);
+    let owned = opt(Ty::Tuple { fields: vec![Ty::Int(word), Ty::Int(word)] });
+    assert!(!owned.is_supported_v2_local());
+    assert!(!owned.is_supported_tb_local());
 }
 
 #[test]

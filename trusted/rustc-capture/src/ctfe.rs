@@ -38,6 +38,11 @@
 //!    uncalled standalone `const fn`s) and forces their transitive `DefId`
 //!    summaries.
 //!
+//! For selected units, [`finish_selected_capture`] separates evaluations
+//! first requested by codegen from those that could affect the captured MIR.
+//! Only the former may use core's type IDs or mention the caller location
+//! type in generic arguments. Reading a location stays forbidden throughout.
+//!
 //! Under `--stdlib-crate=core` (restricted to self-contained Profile v1
 //! scalar-only `--select` roots without `Assert` or overflow checks), `core`
 //! itself defines `TypeId::of`, `type_name`, `Field::OFFSET`, `guaranteed_eq`,
@@ -206,6 +211,11 @@ fn is_stdlib_core_session() -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum ViolationKind {
     Ambient,
+    /// The `type_id` intrinsic or its allocation in core's inline constant.
+    CoreTypeId,
+    /// A type mention alone. Calling any method or materializing a location
+    /// is independently checked as `Ambient`.
+    LocationType,
     /// `GlobalAlloc::Static` or CTFE reading a `static`: refused for all
     /// constants and all callable bodies (`const fn`, trait-impl, `const Drop`,
     /// closure, and `mir_shims` bodies) on both normal crates and
@@ -269,6 +279,9 @@ struct CtfeAuditState {
     verified_session_compiler: Option<(PathBuf, String, crate::identity::DevIno)>,
     session_declared_env: BTreeMap<String, String>,
     eval_roots: BTreeSet<BodyKey>,
+    /// Once the selected manifest is complete, these roots retain the full
+    /// audit and `eval_roots` collects subsequent codegen evaluations.
+    captured_eval_roots: Option<BTreeSet<BodyKey>>,
     static_roots: BTreeSet<BodyKey>,
     local_const_roots: BTreeSet<BodyKey>,
     selected_const_roots: BTreeSet<BodyKey>,
@@ -291,8 +304,6 @@ struct CtfeAuditState {
     /// Promoted fragments of `selected_body_defs`, expanded by
     /// [`audit_after_analysis`].
     selected_body_roots: BTreeSet<BodyKey>,
-    /// Roots that only [`evaluate_as_codegen`] has evaluated.
-    codegen_roots: BTreeSet<BodyKey>,
     local_consts_seeded: bool,
     after_analysis_started: bool,
     after_analysis_completed: bool,
@@ -727,6 +738,8 @@ fn check_def_identity_inner(
             );
             if intr.name == sym::ptr_guaranteed_cmp && is_trusted_core_crate(tcx, owner_def) {
                 violations.push(CtfeViolation::core_guaranteed_cmp(msg));
+            } else if intr.name == sym::type_id && core_inline_const(tcx, owner_def) {
+                violations.push(CtfeViolation { kind: ViolationKind::CoreTypeId, message: msg });
             } else {
                 violations.push(CtfeViolation::ambient(msg));
             }
@@ -744,6 +757,13 @@ fn check_def_identity_inner(
     }
 }
 
+// TypeId::of computes "const { intrinsics::type_id::<T>() }". Require
+// both core's identity and an inline constant for the late exemption.
+// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/any.rs#L767-L769
+fn core_inline_const(tcx: TyCtxt<'_>, owner: DefId) -> bool {
+    is_trusted_core_crate(tcx, owner) && tcx.def_kind(owner) == DefKind::InlineConst
+}
+
 fn scan_walk<'tcx>(
     tcx: TyCtxt<'tcx>,
     owner_def: DefId,
@@ -755,11 +775,14 @@ fn scan_walk<'tcx>(
         if let Some(inner_ty) = arg.as_type() {
             match *inner_ty.kind() {
                 ty::Adt(adt, _) if is_panic_location_item(tcx, adt.did()) => {
-                    summary.violations.push(CtfeViolation::ambient(format!(
-                        "CTFE references to `core::panic::Location` in `{owner_path}` are \
-                         unsupported because caller locations depend on build paths and \
-                         source layout",
-                    )));
+                    summary.violations.push(CtfeViolation {
+                        kind: ViolationKind::LocationType,
+                        message: format!(
+                            "CTFE references to `core::panic::Location` in `{owner_path}` are \
+                             unsupported because caller locations depend on build paths and \
+                             source layout",
+                        ),
+                    });
                 }
                 ty::FnDef(did, _) => {
                     check_def_identity(tcx, owner_def, owner_path, did, &mut summary.violations);
@@ -825,9 +848,17 @@ fn scan_alloc_ids<'tcx>(
                 }
             }
             GlobalAlloc::TypeId { .. } => {
-                summary.violations.push(CtfeViolation::ambient(format!(
-                    "type-id global allocations in `{owner_path}` are unsupported in constants",
-                )));
+                let kind = if core_inline_const(tcx, owner_def) {
+                    ViolationKind::CoreTypeId
+                } else {
+                    ViolationKind::Ambient
+                };
+                summary.violations.push(CtfeViolation {
+                    kind,
+                    message: format!(
+                        "type-id global allocations in `{owner_path}` are unsupported in constants",
+                    ),
+                });
             }
             GlobalAlloc::VTable(..) => {
                 summary.violations.push(CtfeViolation::ambient(format!(
@@ -1212,13 +1243,29 @@ fn record_eval_result_summary(key: BodyKey, summary: CtfeBodySummary, to_eval_ro
     if !static_refs.is_empty() {
         with_state(|s| s.eval_static_ref_violations.entry(key).or_default().extend(static_refs));
     }
-    record_hook_summary(CtfeBodySummary { violations: others, ..summary }, to_eval_roots);
+    record_hook_summary(
+        CtfeBodySummary { violations: others, ..summary },
+        to_eval_roots,
+        Some(ViolationKind::CoreTypeId),
+    );
 }
 
-fn record_hook_summary(summary: CtfeBodySummary, to_eval_roots: bool) {
+fn record_hook_summary(
+    summary: CtfeBodySummary,
+    to_eval_roots: bool,
+    codegen_exemption: Option<ViolationKind>,
+) {
     if !summary.violations.is_empty() || !summary.callees.is_empty() {
         with_state(|s| {
-            s.hook_violations.extend(summary.violations);
+            // Only late, non-static queries get the exemption for this
+            // hook. Never remove an earlier observation of the same item.
+            let late = to_eval_roots && s.captured_eval_roots.is_some();
+            s.hook_violations.extend(
+                summary
+                    .violations
+                    .into_iter()
+                    .filter(|v| !late || Some(v.kind) != codegen_exemption),
+            );
             if to_eval_roots {
                 s.eval_roots.extend(summary.callees);
             } else {
@@ -1257,7 +1304,7 @@ fn hook_eval_alloc<'tcx>(
     });
     let mut arg_summary = CtfeBodySummary::default();
     scan_generic_args(tcx, def_id, &owner_path, key.value.instance.args, &mut arg_summary);
-    record_hook_summary(arg_summary, !is_static);
+    record_hook_summary(arg_summary, !is_static, Some(ViolationKind::LocationType));
     let res = (orig_providers().eval_alloc)(tcx, key);
     if let Ok(const_alloc) = &res {
         let mut summary = CtfeBodySummary::default();
@@ -1300,7 +1347,7 @@ fn hook_eval_const_val<'tcx>(
     });
     let mut arg_summary = CtfeBodySummary::default();
     scan_generic_args(tcx, def_id, &owner_path, key.value.instance.args, &mut arg_summary);
-    record_hook_summary(arg_summary, !is_static);
+    record_hook_summary(arg_summary, !is_static, Some(ViolationKind::LocationType));
     let res = (orig_providers().eval_const_val)(tcx, key);
     if let Ok(cv) = &res {
         let mut summary = CtfeBodySummary::default();
@@ -1333,7 +1380,7 @@ fn hook_eval_static_local<'tcx>(
         let owner_path = tcx.def_path_str(did);
         let mut summary = CtfeBodySummary::default();
         scan_const_allocation(tcx, did, &owner_path, *alloc, true, &mut summary);
-        record_hook_summary(summary, false);
+        record_hook_summary(summary, false, None);
     }
     res
 }
@@ -1450,6 +1497,7 @@ fn hook_mir_shims<'tcx>(tcx: TyCtxt<'tcx>, inst: ty::InstanceKind<'tcx>) -> mir:
         record_hook_summary(
             summarize_mir_body(tcx, inst.def_id(), &body, false, false),
             in_const_eval(),
+            None,
         );
     }
     body
@@ -1552,12 +1600,23 @@ pub(crate) fn record_selected_const_root(def_id: DefId, promoted: Option<mir::Pr
 /// A `--select`/`--instantiate` capture of a normal crate exempts a `const`
 /// that only takes the address of a place in a `static` (such as
 /// `&CRC32_BYTE_TABLE[0]`) when neither the extracted bodies nor any other
-/// CTFE body use it (see [`selected_static_ref_exempt`]). Every other
-/// violation is still checked across the whole crate, and
-/// `--stdlib-crate=core` keeps its own strict audit.
+/// CTFE body use it (see [`selected_static_ref_exempt`]). It also separates
+/// codegen queries once [`finish_selected_capture`] runs.
 pub(crate) fn configure_capture_scope(scope: &ir::Scope, stdlib_crate: Option<ir::StdlibCrate>) {
     let selected = matches!(scope, ir::Scope::SelectedUnit { .. }) && stdlib_crate.is_none();
     with_state(|s| s.selected_unit_scope = selected);
+}
+
+/// Seal the set of evaluations that could influence the selected program,
+/// including queries for types, layouts, trait resolution and folded values.
+/// Do this only after successful extraction. Run the final BFS over these
+/// roots *after* codegen so even summaries populated later are checked.
+pub(crate) fn finish_selected_capture() {
+    with_state(|s| {
+        if s.selected_unit_scope {
+            s.captured_eval_roots = Some(std::mem::take(&mut s.eval_roots));
+        }
+    });
 }
 
 /// Record a crate-local body extracted by a selected-unit capture. The
@@ -1740,27 +1799,9 @@ pub(crate) fn check_diverging_call_no_location<'tcx>(
     Ok(())
 }
 
-/// Run `collect`, which makes rustc evaluate the constants of the code that it
-/// will compile, and audit them as if codegen evaluated them.
-///
-/// Codegen runs after [`audit_after_analysis`], so [`finalize_and_check`]
-/// checks what its constants run, but nothing follows what they only name. The
-/// standard library has constants that name code they never run, such as the
-/// `ptr_guaranteed_cmp` in a debug check of `mem::zeroed`. A constant that an
-/// extracted body reads is a root of its own, and the audit follows it.
-pub(crate) fn evaluate_as_codegen<R>(collect: impl FnOnce() -> R) -> R {
-    let evaluated = || with_state(|s| &s.eval_roots | &s.static_roots);
-    let before = evaluated();
-    let result = collect();
-    let found = &evaluated() - &before;
-    with_state(|s| s.codegen_roots.extend(found));
-    result
-}
-
 /// Run the whole-crate local constant and promoted MIR closure on normal crates
-/// and force transitive `DefId` summaries for all currently known roots, except
-/// those of [`evaluate_as_codegen`], while `tcx` is alive inside
-/// `after_analysis`.
+/// and force transitive `DefId` summaries for all currently known roots while
+/// `tcx` is alive inside `after_analysis`.
 pub(crate) fn audit_after_analysis(tcx: TyCtxt<'_>, stdlib_crate: Option<ir::StdlibCrate>) {
     with_state(|s| s.after_analysis_started = true);
     let need_seed = stdlib_crate.is_none() && with_state(|s| !s.local_consts_seeded);
@@ -1829,9 +1870,8 @@ pub(crate) fn audit_after_analysis(tcx: TyCtxt<'_>, stdlib_crate: Option<ir::Std
     let mut worklist: VecDeque<BodyKey> = with_state(|s| {
         s.eval_roots
             .iter()
-            .chain(s.static_roots.iter())
-            .filter(|key| !s.codegen_roots.contains(key))
             .chain(s.local_const_roots.iter())
+            .chain(s.static_roots.iter())
             .chain(s.selected_const_roots.iter())
             .chain(s.selected_body_roots.iter())
             .copied()
@@ -1961,12 +2001,12 @@ fn selected_static_ref_exempt(state: &CtfeAuditState) -> Option<BTreeSet<BodyKey
 fn violation_matches(
     kind: ViolationKind,
     allow_static_ref: bool,
-    allow_core_guaranteed_cmp: bool,
+    exemption: Option<ViolationKind>,
 ) -> bool {
     match kind {
-        ViolationKind::Ambient => true,
+        ViolationKind::Ambient | ViolationKind::LocationType => true,
         ViolationKind::StaticRef => !allow_static_ref,
-        ViolationKind::CoreGuaranteedCmp => !allow_core_guaranteed_cmp,
+        ViolationKind::CoreGuaranteedCmp | ViolationKind::CoreTypeId => Some(kind) != exemption,
     }
 }
 
@@ -1974,7 +2014,7 @@ fn collect_bfs_violations(
     state: &CtfeAuditState,
     roots: impl IntoIterator<Item = BodyKey>,
     allow_static_ref_on_static_bodies: bool,
-    allow_core_guaranteed_cmp: bool,
+    exemption: Option<ViolationKind>,
     out: &mut BTreeSet<String>,
 ) {
     let mut queue: VecDeque<BodyKey> = roots.into_iter().collect();
@@ -1989,7 +2029,7 @@ fn collect_bfs_violations(
                 && summary.is_static_initializer)
                 || static_ref_exempt.as_ref().is_some_and(|exempt| exempt.contains(&key));
             for v in &summary.violations {
-                if violation_matches(v.kind, allow_static_ref, allow_core_guaranteed_cmp) {
+                if violation_matches(v.kind, allow_static_ref, exemption) {
                     out.insert(v.message.clone());
                 }
             }
@@ -2000,6 +2040,38 @@ fn collect_bfs_violations(
             }
         }
     }
+}
+
+/// Keep the three traversals independent. A visit from late codegen
+/// cannot discharge a callee's obligations for captured code or statics.
+fn collect_crate_violations(s: &CtfeAuditState, found: &mut BTreeSet<String>) {
+    let strict = if let Some(captured) = &s.captured_eval_roots {
+        // A shared callee is visited again, without the exemption,
+        // from any analysis, local, selected or static root below.
+        collect_bfs_violations(
+            s,
+            s.eval_roots.iter().copied(),
+            false,
+            Some(ViolationKind::CoreTypeId),
+            found,
+        );
+        captured
+    } else {
+        &s.eval_roots
+    };
+    collect_bfs_violations(
+        s,
+        strict
+            .iter()
+            .chain(s.local_const_roots.iter())
+            .chain(s.selected_const_roots.iter())
+            .chain(s.selected_body_roots.iter())
+            .copied(),
+        false,
+        None,
+        found,
+    );
+    collect_bfs_violations(s, s.static_roots.iter().copied(), true, None, found);
 }
 
 /// Check all currently recorded CTFE violations (called both during
@@ -2019,7 +2091,7 @@ pub(crate) fn check_current_violations(
         }
         let mut found: BTreeSet<String> = s.selected_violations.clone();
         for v in &s.hook_violations {
-            if violation_matches(v.kind, false, false) {
+            if violation_matches(v.kind, false, None) {
                 found.insert(v.message.clone());
             }
         }
@@ -2033,34 +2105,24 @@ pub(crate) fn check_current_violations(
             for key in &s.dynamic_ctfe_bodies {
                 if let Some(summary) = s.body_summaries.get(key) {
                     for v in &summary.violations {
-                        if violation_matches(v.kind, summary.is_static_initializer, false) {
+                        if violation_matches(v.kind, summary.is_static_initializer, None) {
                             found.insert(v.message.clone());
                         }
                     }
                 }
             }
-            collect_bfs_violations(s, s.eval_roots.iter().copied(), false, true, &mut found);
-            collect_bfs_violations(s, s.static_roots.iter().copied(), true, true, &mut found);
+            let exempt = Some(ViolationKind::CoreGuaranteedCmp);
+            collect_bfs_violations(s, s.eval_roots.iter().copied(), false, exempt, &mut found);
+            collect_bfs_violations(s, s.static_roots.iter().copied(), true, exempt, &mut found);
             collect_bfs_violations(
                 s,
                 s.selected_const_roots.iter().copied(),
                 false,
-                false,
+                None,
                 &mut found,
             );
         } else {
-            collect_bfs_violations(
-                s,
-                s.eval_roots
-                    .iter()
-                    .chain(s.local_const_roots.iter())
-                    .chain(s.selected_const_roots.iter())
-                    .copied(),
-                false,
-                false,
-                &mut found,
-            );
-            collect_bfs_violations(s, s.static_roots.iter().copied(), true, false, &mut found);
+            collect_crate_violations(s, &mut found);
         }
         Ok(found)
     })?;
@@ -2083,6 +2145,57 @@ pub(crate) fn finalize_and_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_codegen_does_not_exempt_a_shared_callee() {
+        let key = |index| BodyKey { krate: 1, index, promoted: None };
+        let (late, early, helper) = (key(1), key(2), key(3));
+        let caller = || CtfeBodySummary { callees: vec![helper], ..Default::default() };
+        let mut state = CtfeAuditState {
+            selected_unit_scope: true,
+            eval_roots: BTreeSet::from([late]),
+            captured_eval_roots: Some(BTreeSet::new()),
+            body_summaries: BTreeMap::from([
+                (late, caller()),
+                (early, caller()),
+                (
+                    helper,
+                    CtfeBodySummary {
+                        violations: vec![
+                            CtfeViolation {
+                                kind: ViolationKind::CoreTypeId,
+                                message: "type_id".into(),
+                            },
+                            CtfeViolation::ambient("other"),
+                        ],
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            ..Default::default()
+        };
+        let violations = |state: &CtfeAuditState| {
+            let mut found = BTreeSet::new();
+            collect_crate_violations(state, &mut found);
+            found
+        };
+        assert_eq!(violations(&state), BTreeSet::from(["other".to_string()]));
+        let both = BTreeSet::from(["other".to_string(), "type_id".to_string()]);
+        state.captured_eval_roots = Some(BTreeSet::from([early]));
+        assert_eq!(violations(&state), both);
+        state.captured_eval_roots = Some(BTreeSet::new());
+        state.static_roots.insert(early);
+        assert_eq!(violations(&state), both);
+        state.static_roots.clear();
+        state.selected_const_roots.insert(early);
+        assert_eq!(violations(&state), both);
+        state.selected_const_roots.clear();
+        state.selected_body_roots.insert(early);
+        assert_eq!(violations(&state), both);
+        state.selected_body_roots.clear();
+        state.local_const_roots.insert(early);
+        assert_eq!(violations(&state), both);
+    }
 
     #[test]
     fn eval_mir_const_audited_rejects_const_kind_expr_and_placeholder() {

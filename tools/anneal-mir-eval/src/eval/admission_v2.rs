@@ -14,19 +14,17 @@ use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use super::{
     body_fake_address_of_valid_v2, body_mixes_refs_and_raw_ptrs_v2, cast_types_valid,
-    discriminant_types_valid, iterators_v2::body_iterator_uses_valid_v2, layout_of_array_elem_v2,
-    simd_v2::neon_transfer, storage_annotations_in_bounds,
+    discriminant_types_valid, layout_of_array_elem_v2, operand_mentions_local_v2,
+    place_mentions_local_v2, place_parts_mention_local_v2, rvalue_mentions_local_v2,
+    simd_v2::neon_transfer, storage_annotations_in_bounds, terminator_mentions_local_v2,
 };
 use crate::{
     ir::{
         AbiKind, Block, Body, CaptureTarget, CastKind, ConstLit, CoreCallOp, Mutability, Operand,
-        Place, Program, ProjectionElem, Rvalue, Statement, Terminator, Ty, UnwindAction,
+        Place, Program, ProjectionElem, Rvalue, Statement, StructTy, Terminator, Ty, UnwindAction,
         X86Requirement,
     },
-    value::{
-        FaultDetail, has_fn_ptr_v2, has_ref_to_holder_v2, is_rec_ty_well_formed,
-        is_supported_v2_local_ty, simd_int_elem,
-    },
+    value::{FaultDetail, is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem},
 };
 
 /// Whether every `Assert` condition with a statically known type is `bool`,
@@ -65,115 +63,181 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
         && !body_mixes_refs_and_raw_ptrs_v2(callee)
         && body_fake_address_of_valid_v2(callee)
         && !body_has_nested_ref_signature_v2(callee)
-        && callee.local_tys.iter().all(is_rec_ty_well_formed)
 }
 
-/// Whether the return type of `body` holds a reference to a place that holds
-/// references, matching `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
+/// Whether the return place or a parameter of `body` contains a two-level
+/// reference, matching `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
 pub(super) fn body_has_nested_ref_signature_v2(body: &Body) -> bool {
-    body.local_tys.first().is_some_and(has_ref_to_holder_v2)
+    body.local_tys.iter().take(body.arg_count + 1).any(Ty::has_nested_ref_v2)
 }
 
 // ---------------------------------------------------------------------------
-// Function pointers
+// Slice iterator state
 // ---------------------------------------------------------------------------
 
-fn rvalue_operands(rv: &Rvalue) -> Vec<&Operand> {
-    match rv {
-        Rvalue::Use { operand, .. }
-        | Rvalue::UseRetag { operand }
-        | Rvalue::Unary { operand, .. }
-        | Rvalue::Cast { operand, .. }
-        | Rvalue::ReifyFnPtr { operand, .. }
-        | Rvalue::Repeat { operand, .. }
-        | Rvalue::AggregateUnion { val: operand, .. }
-        | Rvalue::AggregateRangeTo { end: operand, .. }
-        | Rvalue::AggregateRangeFrom { start: operand, .. } => vec![operand],
-        Rvalue::Binary { left, right, .. }
-        | Rvalue::AggregateRange { start: left, end: right, .. }
-        | Rvalue::AggregateRawPtr { data_ptr: left, meta: right, .. } => vec![left, right],
-        Rvalue::AggregateOption { payload, .. } => payload.as_deref().into_iter().collect(),
-        Rvalue::AggregateTuple { fields }
-        | Rvalue::AggregateArray { elems: fields, .. }
-        | Rvalue::AggregateStruct { fields, .. }
-        | Rvalue::AggregateAdtEnum { fields, .. }
-        | Rvalue::Aggregate { fields, .. } => fields.iter().collect(),
-        Rvalue::Discriminant { .. }
-        | Rvalue::Ref { .. }
-        | Rvalue::AddressOf { .. }
-        | Rvalue::FakeAddressOf { .. }
-        | Rvalue::AggregateOrdering { .. }
-        | Rvalue::Unsupported => Vec::new(),
+const fn is_slice_iterator_op(op: &CoreCallOp) -> bool {
+    matches!(
+        op,
+        CoreCallOp::SliceIter
+            | CoreCallOp::SliceChunksExact
+            | CoreCallOp::SliceEnumerate
+            | CoreCallOp::SliceZip
+            | CoreCallOp::SliceIntoIter
+            | CoreCallOp::SliceNext
+    )
+}
+
+/// `Trusted.MirSemantics.iteratorLocalV2`.
+fn is_iterator_local(ty: &Ty) -> bool {
+    is_slice_iterator_state(ty) || borrowed_iterator(ty).is_some()
+}
+
+/// Whether `pred` holds of `ty` or of a type inside it.
+fn any_ty(ty: &Ty, pred: fn(&Ty) -> bool) -> bool {
+    pred(ty)
+        || match ty {
+            Ty::Struct(sty) => sty.fields.iter().any(|t| any_ty(t, pred)),
+            Ty::Tuple { fields } => fields.iter().any(|t| any_ty(t, pred)),
+            Ty::Union(uty) => uty.fields.iter().any(|t| any_ty(t, pred)),
+            Ty::AdtEnum(aty) => aty.variants.iter().any(|t| any_ty(t, pred)),
+            Ty::Ref { pointee: inner, .. }
+            | Ty::RawPtr { pointee: inner, .. }
+            | Ty::Slice { elem: inner }
+            | Ty::Array { elem: inner, .. }
+            | Ty::Vec { elem: inner }
+            | Ty::Box { pointee: inner }
+            | Ty::RangeTo { elem: inner }
+            | Ty::RangeFrom { elem: inner }
+            | Ty::Range { elem: inner }
+            | Ty::Option { elem: inner }
+            | Ty::RecAdt { defn: inner, .. }
+            | Ty::UnsafeCell { inner }
+            | Ty::Atomic { inner } => any_ty(inner, pred),
+            _ => false,
+        }
+}
+
+/// `Trusted.MirSemantics.containsIteratorV2`.
+fn contains_iterator(ty: &Ty) -> bool {
+    any_ty(ty, is_slice_iterator_state)
+}
+
+/// The iterator state that `ty` is a `&mut` borrow of.
+fn borrowed_iterator(ty: &Ty) -> Option<&StructTy> {
+    match ty {
+        Ty::Ref { mutability: Mutability::Mut, pointee } if is_slice_iterator_state(pointee) => {
+            match pointee.as_ref() {
+                Ty::Struct(sty) => Some(sty),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
-/// The operands of `term` and, for a call, the local that it writes.
-fn terminator_operands(term: &Terminator) -> (Vec<&Operand>, Option<u32>) {
-    let (args, dst) = match term {
-        Terminator::Call { args, dst_local, .. }
-        | Terminator::CallNe { args, dst_local, .. }
-        | Terminator::CallVia { args, dst_local, .. }
-        | Terminator::SysrootCall { args, dst_local, .. }
-        | Terminator::VtableCall { args, dst_local, .. } => (args, *dst_local),
-        Terminator::CoreCall { args, dst, .. } | Terminator::OsSync { args, dst, .. } => {
-            (args, dst.local)
+/// Layout ids of the structs that the iterator operations of `body` take, by
+/// value or by `&mut`, or return.
+fn iterator_layout_ids(body: &Body) -> BTreeSet<u32> {
+    let mut ids = BTreeSet::new();
+    for bb in &body.blocks {
+        let Terminator::CoreCall { op, args, dst, .. } = &bb.terminator else { continue };
+        if !is_slice_iterator_op(op) {
+            continue;
         }
-        Terminator::CallIndirect { func, args, dst_local, .. } => {
-            return ([func].into_iter().chain(args).collect(), Some(*dst_local));
+        let locals = args.iter().filter_map(|arg| arg.as_place()).map(|(local, _, _)| local);
+        for local in locals.chain([dst.local]) {
+            match body.local_tys.get(local as usize) {
+                Some(Ty::Struct(sty)) => ids.insert(sty.layout.id),
+                Some(ty) => borrowed_iterator(ty).is_some_and(|sty| ids.insert(sty.layout.id)),
+                None => false,
+            };
         }
-        Terminator::SwitchInt { operand, .. } | Terminator::Assert { cond: operand, .. } => {
-            return (vec![operand], None);
-        }
-        Terminator::Goto { .. }
-        | Terminator::Ret
-        | Terminator::Unreachable
-        | Terminator::UnwindResume
-        | Terminator::Drop { .. }
-        | Terminator::Unsupported => return (Vec::new(), None),
-    };
-    (args.iter().collect(), Some(dst))
+    }
+    ids
 }
 
-/// Every operand of `body`.
-pub(crate) fn body_operands(body: &Body) -> impl Iterator<Item = &Operand> {
-    body.blocks.iter().flat_map(|bb| {
-        let rvalues = bb.statements.iter().filter_map(Statement::as_assign);
-        rvalues
-            .flat_map(|(_, _, rv)| rvalue_operands(rv))
-            .chain(terminator_operands(&bb.terminator).0)
-    })
+/// `Trusted.MirSemantics.iteratorStmtValidV2`.
+fn iterator_stmt_valid(tys: &[Ty], lid: u32, stmt: &Statement) -> bool {
+    if let Some((dst, dst_proj, rv)) = stmt.as_assign() {
+        if !place_parts_mention_local_v2(dst, dst_proj, lid) && !rvalue_mentions_local_v2(rv, lid) {
+            return true;
+        }
+        return dst_proj.is_empty()
+            && tys.get(dst as usize).is_some_and(is_iterator_local)
+            && match rv {
+                Rvalue::Use { operand, .. } | Rvalue::UseRetag { operand } => {
+                    matches!(operand.as_place(), Some((_, [], true)))
+                }
+                Rvalue::Ref { mutability: Mutability::Mut, place } => {
+                    matches!(place.projection.as_slice(), [] | [ProjectionElem::Deref])
+                }
+                _ => false,
+            };
+    }
+    match stmt {
+        Statement::PlaceMention { local, projection } => {
+            !place_parts_mention_local_v2(*local, projection, lid) || projection.is_empty()
+        }
+        Statement::PlaceMentionPlace { place } => {
+            !place_mentions_local_v2(place, lid) || place.projection.is_empty()
+        }
+        Statement::SetDiscriminant { place, .. } => !place_mentions_local_v2(place, lid),
+        Statement::IntrinsicAssume { cond } => !operand_mentions_local_v2(cond, lid),
+        Statement::IntrinsicCopyNonoverlapping { src, dst, count, .. } => {
+            ![src, dst, count].iter().any(|op| operand_mentions_local_v2(op, lid))
+        }
+        Statement::StorageLive { .. } | Statement::StorageDead { .. } | Statement::Nop => true,
+        _ => false,
+    }
 }
 
-/// Whether `body` may hold the address of a function, which has provenance but
-/// no allocation. Raw pointers could take that address apart, so a body with
-/// both is refused (`Trusted.MirSemantics.bodyHasFnPtrProvSourceV2`).
-pub(super) fn body_has_fn_ptr_source_v2(body: &Body) -> bool {
-    let is_const =
-        |op: &&Operand| matches!(op, Operand::Constant { lit: ConstLit::FnPtr { .. }, .. });
-    let from_rvalue = |rv: &Rvalue| {
-        let made = match rv {
-            Rvalue::ReifyFnPtr { .. } => true,
-            Rvalue::Cast { cast_kind: CastKind::Transmute, ty, .. } => has_fn_ptr_v2(ty),
-            _ => false,
-        };
-        made || rvalue_operands(rv).iter().any(is_const)
-    };
-    let from_terminator = |term: &Terminator| {
-        let (operands, dst) = terminator_operands(term);
-        let dst_ty = dst.and_then(|local| body.local_tys.get(local as usize));
-        operands.iter().any(is_const)
-            || dst_ty.is_some_and(|ty| match ty {
-                Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. } => has_fn_ptr_v2(pointee),
-                ty => has_fn_ptr_v2(ty),
+/// `Trusted.MirSemantics.iteratorTermValidV2`.
+fn iterator_term_valid(lid: u32, term: &Terminator) -> bool {
+    if !terminator_mentions_local_v2(term, lid) {
+        return true;
+    }
+    matches!(
+        term,
+        Terminator::CoreCall { op, args, dst, .. }
+            if is_slice_iterator_op(op)
+                && dst.projection.is_empty()
+                && args.iter().all(|arg| arg.as_place().is_none_or(|(_, proj, _)| proj.is_empty()))
+    )
+}
+
+/// Whether `body` keeps every slice iterator in a whole local that only the
+/// modeled iterator operations, whole moves, and `&mut` borrows use, matching
+/// `Trusted.MirSemantics.bodyIteratorUsesValidV2`.
+///
+/// The JSON does not mark iterator structs (see [`is_slice_iterator_state`]),
+/// so a struct that has the fields of one is judged by its use:
+///
+/// - A cursor is never a parameter and never returned by a call, so a body
+///   without an iterator operation holds none, and the struct is ordinary data
+///   there.
+/// - In a body with iterator operations, a crate's own struct is held to the
+///   iterator rules too. This can refuse a body that Lean admits.
+/// - Lean admits a `&mut` borrow of an iterator but not of ordinary data. The
+///   borrow is refused unless an iterator operation of the body uses the same
+///   struct, which its layout id identifies within a program.
+pub(super) fn body_iterator_uses_valid_v2(body: &Body) -> bool {
+    let uses_iterators = body.blocks.iter().any(
+        |bb| matches!(&bb.terminator, Terminator::CoreCall { op, .. } if is_slice_iterator_op(op)),
+    );
+    if !uses_iterators {
+        return !body.local_tys.iter().any(|ty| any_ty(ty, |t| borrowed_iterator(t).is_some()));
+    }
+    let iterator_ids = iterator_layout_ids(body);
+    body.local_tys.iter().enumerate().filter(|(_, ty)| contains_iterator(ty)).all(|(idx, ty)| {
+        let Ok(lid) = u32::try_from(idx) else { return false };
+        is_iterator_local(ty)
+            && borrowed_iterator(ty).is_none_or(|s| iterator_ids.contains(&s.layout.id))
+            && idx > body.arg_count
+            && body.blocks.iter().all(|bb| {
+                bb.statements.iter().all(|stmt| iterator_stmt_valid(&body.local_tys, lid, stmt))
+                    && iterator_term_valid(lid, &bb.terminator)
             })
-    };
-    body.param_tys().is_some_and(|tys| tys.iter().any(has_fn_ptr_v2))
-        || body.blocks.iter().any(|bb| {
-            bb.statements
-                .iter()
-                .any(|stmt| stmt.as_assign().is_some_and(|(_, _, rv)| from_rvalue(rv)))
-                || from_terminator(&bb.terminator)
-        })
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -585,7 +649,7 @@ fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
 }
 
 /// Check `Trusted.MirSemantics.targetCallsAdmittedV2` for `root` and every
-/// body it reaches. A call through a pointer or a vtable may reach any body.
+/// body it reaches by direct calls.
 ///
 /// Lean requires this of every body of a verified program. The evaluator runs
 /// one root at a time and checks the bodies that the root can reach.
@@ -608,24 +672,11 @@ pub(super) fn check_reachable_targets_v2(
             ));
         }
         for bb in &body.blocks {
-            let callees = match &bb.terminator {
-                Terminator::Call { callee, .. }
-                | Terminator::CallNe { eq_callee: callee, .. }
-                | Terminator::CallVia { callee, .. } => {
-                    let callee = *callee as usize;
-                    callee..callee + 1
-                }
-                Terminator::CallIndirect { .. } | Terminator::VtableCall { .. } => {
-                    0..program.bodies.len()
-                }
-                _ => continue,
-            };
-            for callee in callees {
-                if seen.insert(callee)
-                    && let Some(callee) = program.bodies.get(callee)
-                {
-                    pending.push(callee);
-                }
+            if let Terminator::Call { callee, .. } = &bb.terminator
+                && seen.insert(*callee)
+                && let Some(callee) = program.bodies.get(*callee as usize)
+            {
+                pending.push(callee);
             }
         }
     }

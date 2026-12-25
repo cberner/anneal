@@ -194,14 +194,12 @@ theorem validArgs_same {a b : Body} (h : SameInterfaceV2 a b) {q : Query}
   change _ ∧ checkArgsMatchV2 q.args (AutoV2.paramTys a) = true ∧
     refsValidInMemList _ (AutoV2.paramTys a) _ = true ∧
     spansPairwiseDisjoint (valueAccessSpansList _ (AutoV2.paramTys a) _) =
-      true ∧ iteratorSlicesOkV2 _ (AutoV2.paramTys a) _
-        (if !tyListHasDynV2 (AutoV2.paramTys a) then
+      true ∧ (if !tyListHasDynV2 (AutoV2.paramTys a) then
           ownedTreeOkV2 _ (AutoV2.paramTys a) _ = true else _) at hq
   change _ ∧ checkArgsMatchV2 q.args (AutoV2.paramTys b) = true ∧
     refsValidInMemList _ (AutoV2.paramTys b) _ = true ∧
     spansPairwiseDisjoint (valueAccessSpansList _ (AutoV2.paramTys b) _) =
-      true ∧ iteratorSlicesOkV2 _ (AutoV2.paramTys b) _
-        (if !tyListHasDynV2 (AutoV2.paramTys b) then
+      true ∧ (if !tyListHasDynV2 (AutoV2.paramTys b) then
           ownedTreeOkV2 _ (AutoV2.paramTys b) _ = true else _)
   rw [hDyn] at hq
   rw [← hP, hDyn]

@@ -122,7 +122,11 @@ mutual
 end
 
 /-- Scratch: a stand-in for session 3's condition on caller memory. -/
-noncomputable def bodyStoresRefsV2 (_ : Body) : Bool := false
+noncomputable def tyListStoresRefsV2 (_ : List MirTy) : Bool := false
+
+/-- Scratch: a stand-in for session 3's condition on caller memory. -/
+noncomputable def bodyStoresRefsV2 (body : Body) : Bool :=
+  tyListStoresRefsV2 ((body.locals.drop 1).take body.argumentCount)
 
 /-- Scratch: a stand-in for session 3's condition on caller memory. -/
 noncomputable def BodyLeavesCallerSafeV2 (_ : Program) (_ : DefId) (_ : Body)

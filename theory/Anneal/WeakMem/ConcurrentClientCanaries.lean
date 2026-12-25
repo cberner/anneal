@@ -59,6 +59,11 @@ a model of it.
      shared `&Atomic` and `&UnsafeCell` references to one allocation.
    - `racyClient_refuted`: two threads writing one `UnsafeCell<u8>` without
      synchronization reach `FaultKind.undefined`, which refutes the claim.
+   - `boundsCheckCallee_admission`: a callee may have the raw pointer of a
+     bounds check only for a slice of plain data.
+   - `ownedSliceCalls_fault`: the machine refuses `get_unchecked_mut` and
+     `split_at_mut` on slices of owned data, which only the sequential machine
+     models.
 2. **Mutants of synchronization primitives** (models of
    `tests/corpora/weakmem/*_mutant.rs`). Each mutant is statically admitted
    and has a valid entry, and a replayed trace reaches `FaultKind.undefined`
@@ -697,6 +702,24 @@ theorem retClientVacuous_rejected :
     ¬ ConcurrentClientClaim retClientVacuous :=
   concurrentClientClaim_rejects_vacuous_pre _ (fun _ _ _ _ h => h)
 
+/-- A callee with the locals of a bounds check on a `&mut [elem]`, for which
+`rustc` reads the length through a `*const [elem]`. -/
+@[expose] noncomputable def boundsCheckCallee (elem : MirTy) : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .mut (.slice elem), .rawPtr .shared (.slice elem)]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "canary::bounds_check"
+}
+
+/-- Concurrent code may index a slice of `u8`, but not a slice of `Vec<u8>`:
+nothing there confines the raw pointer to the length, as
+`bodyFakeAddressOfValidV2` does elsewhere. -/
+theorem boundsCheckCallee_admission :
+    bodyCallConcurrentAdmittedV2 (boundsCheckCallee (.int .i8 false)) = true ∧
+      bodyCallConcurrentAdmittedV2
+        (boundsCheckCallee (.vec (.int .i8 false))) = false :=
+  ⟨rfl, rfl⟩
+
 /-! ## 4. Shared Fixtures for Memory-Sharing Clients -/
 
 @[expose] noncomputable def mutByteTy : MirTy := .ref .mut byteTy
@@ -978,6 +1001,60 @@ theorem shareCellClient_claim :
       validConcArgs_intro (entries := shareEntries cellTy) rfl rfl rfl rfl
         rfl rfl rfl rfl rfl,
       ⟨0, rfl⟩, rfl⟩⟩
+
+/-- `struct S(u8)`. -/
+@[expose] noncomputable def structTy : MirTy :=
+  .struct_ { id := 7005, size := 1, alignLog2 := 0, fieldOffsets := [0] }
+    [byteTy]
+
+/-- `fn call(_1: &mut [elem], _2: usize) { let _3: dst = op(_1, _2); }`. -/
+@[expose] noncomputable def sliceCallBody (op : CoreCallOp)
+    (elem dst : MirTy) : Body where
+  argumentCount := 2
+  locals := [.unit, .ref .mut (.slice elem), .int .isize false, dst]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall op [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨3, []⟩
+        (some 1) .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::slice_call"
+
+/-- Whether a thread can call `op` on a slice of one `elem`, which is the
+payload byte, with the index or the middle `0`: `.ok` if it takes the step, and
+the fault otherwise. -/
+@[expose] noncomputable def sliceCall (op : CoreCallOp) (elem dst : MirTy) :
+    Option (Except FaultKind Unit) :=
+  let body := sliceCallBody op elem dst
+  let args := [.slicePtr ⟨some 1, 0, .isize⟩ 1, .scalar ⟨.isize, false, 0⟩]
+  match tryConcStepV2 (mkProg [body])
+      (initOr emptyConcState (syncCm 0) [⟨0, body, args⟩]) stepT0 with
+  | some (.step _) => some (.ok ())
+  | some (.fault k) => some (.error k)
+  | _ => none
+
+/-- `get_unchecked_mut`. -/
+@[expose] noncomputable def getCall (elem : MirTy) :
+    Option (Except FaultKind Unit) :=
+  sliceCall .sliceGetUncheckedIndex elem (.ref .mut elem)
+
+/-- `split_at_mut`. -/
+@[expose] noncomputable def splitCall (elem : MirTy) :
+    Option (Except FaultKind Unit) :=
+  let half : MirTy := .ref .mut (.slice elem)
+  sliceCall (.sliceSplitAt .mut elem) elem (.tuple [half, half])
+
+/-- Both calls run on a slice of `u8`, and `split_at_mut` also on a slice of
+integer arrays. On other elements they fault, also if the element is only a
+struct around the same byte. -/
+theorem ownedSliceCalls_fault :
+    (getCall byteTy = some (.ok ()) ∧ splitCall byteTy = some (.ok ()) ∧
+      splitCall (.array byteTy 1) = some (.ok ())) ∧
+    getCall (.array byteTy 1) = some (.error .unsupported) ∧
+    getCall structTy = some (.error .unsupported) ∧
+    splitCall structTy = some (.error .unsupported) ∧
+    getCall (.vec byteTy) = some (.error .unsupported) ∧
+    splitCall (.vec byteTy) = some (.error .unsupported) :=
+  ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## 6. Racy Non-Atomic `UnsafeCell` Client -/
 

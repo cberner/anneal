@@ -1775,7 +1775,7 @@ noncomputable def sliceIteratorTake (m : MemoryState) (elem : MirTy) (s : Val)
   | _, _ => .error .unsupported
 
 /-- The item type follows the slice's mutability, including both sides of
-a Zip. Opaque iterator states can never leave the current function. -/
+a Zip. -/
 noncomputable def sliceIteratorItem : MirTy → Option MirTy
   | .struct_ _ [.ref mu (.slice e)] => some (.ref mu e)
   | .struct_ _ [.ref .shared (.slice e), .nonZero .isize false] =>
@@ -1792,11 +1792,15 @@ noncomputable def sliceIteratorItem : MirTy → Option MirTy
     some (.tuple [.int .isize false, .ref .shared (.slice e)])
   | _ => none
 
+/-- Take the next item of the iterator `v : ty` that `p` points to. The check of
+`p` as a `&mut` (`execIteratorNext`) has found every slice in `v` valid, except
+those of scalars. `iteratorFaultV2` has the fault if one is not valid, or
+overlaps the iterator or another one. -/
 noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
     (v : Val) : Except FaultKind (Val × Val) :=
   if !refsValidInMem m ty v || !spansPairwiseDisjoint
       (valueAccessSpansList m [.ref .mut ty, ty] [.ptr p, v]) then
-    .error .undefined
+    .error (iteratorFaultV2 ty)
   else
     match ty, v with
     | .struct_ _ [.ref _ (.slice e)], .tuple [s] =>
@@ -1875,7 +1879,7 @@ noncomputable def makeSliceIterator (m : MemoryState) (dstTy : MirTy)
     if !isSliceIteratorState dstTy || !MirTy.beq dstTy (.struct_ l fields) then
       .fault .unsupported
     else if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
-      .fault .undefined
+      .fault (iteratorFaultV2 dstTy)
     else .ok v m
   | _ => .fault .unsupported
 
@@ -1904,7 +1908,7 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
     | .panicked => .panicked
   | .sliceIntoIter, [(t, v)] =>
     if !isSliceIteratorState t || !MirTy.beq t dstTy then .fault .unsupported
-    else if !tryPayloadValidV2 m t v then .fault .undefined
+    else if !tryPayloadValidV2 m t v then .fault (iteratorFaultV2 t)
     else .ok v m
   | .sliceEnumerate, [(.struct_ l [t], .tuple [s])] =>
     if !isSliceIteratorState (.struct_ l [t]) then .fault .unsupported

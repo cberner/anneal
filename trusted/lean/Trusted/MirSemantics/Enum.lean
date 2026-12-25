@@ -640,36 +640,184 @@ noncomputable def isOptionRefPointeeV2 : MirTy → Bool
   | .ref _ _ | .fmtFormatter | .dynTrait _ => false
   | _ => true
 
-/-- Capture uses the next namespace above 32-bit nominal ids for private
+/-- The owners of the ids of struct types. Capture gives a type a number of 32
+bits, the digest of its name, and adds the first id of the range of its owner.
+So a rule of the model for the types of one owner does not hold for a type of
+another one, whatever their names are (`canary_structIdRanges_exact`).
+`StructIdRange` in `trusted/rustc-capture/src/ir/struct_ids.rs` is the same
+table, and `StructTy::lean_data_id` in `types.rs` next to it picks the owner.
+
+Only the rules for the cursors that no other model than Tree Borrows has ask for
+no more than an id that is not `plain`, and for the fields of the cursor
+(`isPairCursorTb`, `isCowCursorTb`, `isIndexMapTb`, `isByteIterTb`,
+`isByteZipTb`, `isPrefixCursorTb`). No type of another owner has the fields of a
+cursor or of an iterator state: a `String` has only a `Vec`, an `Arc<[u8]>` only
+a raw pointer, unread storage nothing, a vector view a reference to such storage
+next to a `Vec`, and an `Enumerate` an iterator before its count. That follows
+from how capture makes these types. `lean_data_id` does not check it: it goes by
+the name that capture gives a type, and has a range for every one.
+
+- `plain`: structs, tuples, and closures without rules of their own.
+- `iteratorState`: the private states of iterators (`isIteratorStateV2`, and
+  `isPrivateIteratorTy` under Tree Borrows).
+- `ownedBytes`: `String` and `Arc<[u8]>`, which have the first two ids of the
+  range (`isOwnedStringV2`, `byteArcSlotTb`).
+- `unreadStorage`: a stand-in for a field that no step reads, and `vectorView`:
+  a struct whose other fields have one, both under Tree Borrows only
+  (`isVectorViewTb`).
+- `enumerate`: an `Enumerate` that the library's own methods run on
+  (`isEnumerateV2`). -/
+inductive StructIdRangeV2 where
+  | plain
+  | iteratorState
+  | ownedBytes
+  | unreadStorage
+  | vectorView
+  | enumerate
+
+/-- The first id of a range. -/
+noncomputable def StructIdRangeV2.start : StructIdRangeV2 → Nat
+  | .plain => 0
+  | .iteratorState => 4294967296
+  | .ownedBytes => 8589934592
+  | .unreadStorage => 12884901888
+  | .vectorView => 17179869184
+  | .enumerate => 21474836480
+
+/-- Return `true` when `id` is one of the `2^32` ids of the range `r`. -/
+noncomputable def StructIdRangeV2.has (r : StructIdRangeV2) (id : Nat) : Bool :=
+  Nat.ble r.start id && Nat.blt id (r.start + 4294967296)
+
+/-- Capture uses the namespace `StructIdRangeV2.iteratorState` for private
 slice iterator cursors. Ordinary structs with identical fields must never
 acquire iterator operations or be subject to cursor restrictions. The states
 with a usize are, in order, Enumerate of Iter or IterMut (slice, count),
 ChunksExact (slice, width, marker), and Enumerate of ChunksExact (slice,
 width, count). Windows keeps a nonzero width, distinguishing its
-overlapping slices from the (slice, count) state of Enumerate. -/
+overlapping slices from the (slice, count) state of Enumerate. A local, or a
+reference in one, has only states whose slices have elements that a slice
+reference may have (`isIteratorTyV2`, `isRefDataTyV2`). -/
 noncomputable def isSliceIteratorState : MirTy → Bool
+  | .struct_ l [.ref _ (.slice _)]
+  | .struct_ l [.ref .shared (.slice (.int .isize false)), .nonZero .isize false]
+  | .struct_ l [.ref _ (.slice _), .int .isize false]
+  | .struct_ l [.ref .shared (.slice _), .int .isize false, .unit]
+  | .struct_ l [.ref .shared (.slice _), .int .isize false, .int .isize false]
+  | .struct_ l [.ref _ (.slice _), .ref _ (.slice _)]
+  | .struct_ l [.ref _ (.slice _), .ref _ (.slice _), .ref _ (.slice _)] =>
+    StructIdRangeV2.iteratorState.has l.id
+  | _ => false
+
+/-- The slice iterator states that every model of Profile v2 has: those over
+scalars, arrays of them, and `Range<usize>`. The sequential model has the
+others, too (`isSliceIteratorState`). -/
+noncomputable def isScalarIteratorState : MirTy → Bool
   | .struct_ l [.ref .shared (.slice (.range (.int .isize false)))]
   | .struct_ l [.ref .shared (.slice (.int .isize false)), .nonZero .isize false] =>
-    Nat.blt 4294967295 l.id
+    StructIdRangeV2.iteratorState.has l.id
   | .struct_ l [.ref _ (.slice e)]
   | .struct_ l [.ref _ (.slice e), .int .isize false]
   | .struct_ l [.ref .shared (.slice e), .int .isize false, .unit]
   | .struct_ l [.ref .shared (.slice e), .int .isize false, .int .isize false] =>
-    Nat.blt 4294967295 l.id && isArrayEqElemSupported e
+    StructIdRangeV2.iteratorState.has l.id && isArrayEqElemSupported e
   | .struct_ l [.ref _ (.slice e), .ref _ (.slice f)] =>
-    Nat.blt 4294967295 l.id && isArrayEqElemSupported e && isArrayEqElemSupported f
+    StructIdRangeV2.iteratorState.has l.id && isArrayEqElemSupported e && isArrayEqElemSupported f
   | .struct_ l [.ref _ (.slice e), .ref _ (.slice f), .ref _ (.slice g)] =>
-    Nat.blt 4294967295 l.id && isArrayEqElemSupported e &&
+    StructIdRangeV2.iteratorState.has l.id && isArrayEqElemSupported e &&
       isArrayEqElemSupported f && isArrayEqElemSupported g
   | _ => false
 
+/-- The item type of `ty` and the length of its array if it is the private state
+of a `core::array::IntoIter`, whose id is in the same range as that of a slice
+iterator. The fields are the indices of the next item and of the end of the
+items, and the array. The array keeps an item that has been returned, and
+nothing drops the others. So the items are plain data. -/
+noncomputable def arrayIterItemsV2 : MirTy → Option (MirTy × Nat)
+  | .struct_ l [.int .isize false, .int .isize false, .array elem n] =>
+    if StructIdRangeV2.iteratorState.has l.id && isSupportedV2DataTy elem then some (elem, n)
+    else none
+  | _ => none
+
+/-- The item type of `ty` if it is the private state of an
+`alloc::vec::IntoIter`, whose id is in the same range as that of a slice
+iterator. The fields are the `Vec` that it was made from, whose length is the
+end of the items, the index of the next item, and a marker for the item type.
+
+The element type of the `Vec` is padding of the size and alignment of an item,
+because the buffer keeps the bytes of an item that has moved out of it. So the
+state by itself claims no item. An item is checked when it moves out
+(`Trusted.MirSemantics.vecIterNextValue`), and the items that are left have
+their drop glue run before the buffer is freed (`dropGlueV2`). -/
+noncomputable def vecIterItemV2 : MirTy → Option MirTy
+  | .struct_ l [.vec (.struct_ _ []), .int .isize false, .array elem 0] =>
+    if StructIdRangeV2.iteratorState.has l.id then some elem else none
+  | _ => none
+
+/-- The item type of `ty` if it is the private state of an
+`alloc::vec::Drain`. The fields are the `Vec` that it drains, which holds the
+elements before the items, the indices of the next item and of the end of the
+items, and the number of elements after that. As for a `vec::IntoIter`, the
+state claims none of the items, nor of the elements after them. -/
+noncomputable def drainItemV2 : MirTy → Option MirTy
+  | .struct_ l [.ref .mut (.vec elem), .int .isize false, .int .isize false,
+      .int .isize false] =>
+    if StructIdRangeV2.iteratorState.has l.id then some elem else none
+  | _ => none
+
+/-- Return `true` when `ty` is the private state of an iterator that moves its
+items out of an array (`arrayIterItemsV2`, but for items of any type) or the
+buffer of a `Vec` (`vecIterItemV2`, `drainItemV2`). Only the shape and the id of
+`ty` decide, so the answer does not depend on the data layout. -/
+noncomputable def isOwningIteratorV2 : MirTy → Bool
+  | .struct_ l [.int .isize false, .int .isize false, .array _ _] =>
+    StructIdRangeV2.iteratorState.has l.id
+  | ty => (vecIterItemV2 ty).isSome || (drainItemV2 ty).isSome
+
+/-- Return `true` when `ty` is an `Enumerate` that the library's own methods
+run on (`library/core/src/iter/adapters/enumerate.rs:18-21`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "pub struct Enumerate<I> {
+>     iter: I,
+>     count: usize,
+> }"
+
+Capture marks one by its id (`StructIdRangeV2.enumerate`). An `Enumerate` over a
+slice iterator or a `ChunksExact` has a private state instead
+(`isSliceIteratorState`). -/
+noncomputable def isEnumerateV2 : MirTy → Bool
+  | .struct_ l [_, .int .isize false] => StructIdRangeV2.enumerate.has l.id
+  | _ => false
+
+/-- Return `true` when `ty` is an `Enumerate` (`isEnumerateV2`), or the private
+state of one or of a `ChunksExact`, which has a number next to the slice that is
+left. A value of the type can have any number, but the library makes no state
+with a width of 0, nor one whose count the items that are left take beyond
+`usize::MAX` (`Trusted.MirSemantics.makeSliceIterator`,
+`Trusted.MirSemantics.sliceIteratorStep`). -/
+noncomputable def isCountingIteratorV2 (ty : MirTy) : Bool :=
+  isEnumerateV2 ty ||
+    isSliceIteratorState ty &&
+      match ty with
+      | .struct_ _ [_, .int _ _] | .struct_ _ [_, .int _ _, _] => true
+      | _ => false
+
+/-- Return `true` when `ty` is the private state of a slice iterator
+(`isSliceIteratorState`) or of an iterator that owns its items
+(`isOwningIteratorV2`). Its logical fields, such as the slice that is left,
+stand for the pointers that the library keeps, so only the contracts of the
+iterator's operations may use them. -/
+noncomputable def isIteratorStateV2 (ty : MirTy) : Bool :=
+  isSliceIteratorState ty || isOwningIteratorV2 ty
+
 /-- Special mutable iterator receivers, including the private adapter
 states. The plain half-open usize range also has an owned representation
-for borrowed range lists and ExactSizeIterator::len. -/
+for borrowed range lists and ExactSizeIterator::len. `isIteratorTyV2` adds the
+iterators that only the sequential model has. -/
 noncomputable def isIteratorReceiverV2 : MirTy → Bool
   | .range (.int .isize false)
   | .struct_ _ [.range (.int .isize false)] => true
-  | ty => isSliceIteratorState ty
+  | ty => isScalarIteratorState ty
 
 mutual
   /-- Return `true` when `ty` is or contains a two-level reference (`&&T`).
@@ -678,7 +826,7 @@ mutual
   signatures. -/
   noncomputable def tyHasNestedRefV2 : MirTy → Bool
     | .ref _ (.ref _ _) => true
-    | .ref .mut pt => isSliceIteratorState pt
+    | .ref .mut pt => isScalarIteratorState pt
     | .tuple fs => tyListHasNestedRefV2 fs
     | .option inner | .unsafeCell inner => tyHasNestedRefV2 inner
     | _ => false
@@ -985,7 +1133,9 @@ noncomputable def isBorrowedRangeEnum : MirTy → Bool
 /-- Admit one-level reference enums such as `Result<&T, E>` and the
 borrowed range variants above. Only a shared borrow of a key Bound may
 itself point at one of the range enums. Memory checks also traverse its
-active payload. None of these enums own their payload buffers. -/
+active payload. None of these enums own their payload buffers. Only the
+sequential model follows the references of such an enum that is a struct field
+or a pointee, and those of other payload enums (`isRefHolderTyV2`). -/
 noncomputable def isRefEnumTyV2 : MirTy → Bool
   | .adtEnum l vs =>
     (isRefEnumVariantsV2 vs && variantsHaveRefFieldV2 vs) ||
@@ -1050,19 +1200,19 @@ mutual
   heap buffer. A reference may point to a pointee that an admitted 1-level
   reference may have, or to reference data in turn, so a type nests references
   to any depth but never holds a raw pointer, a trait object, or a `Vec` or
-  `Box` handle next to a reference.
+  `Box` handle next to a reference. Every model has rules of its own for a
+  reference to a `Bound` of a byte key (`isKeyEnumReceiverV2`), which is none.
 
-  A private slice iterator cursor (`isSliceIteratorState`) is not reference
-  data: only the slice iterator contracts reach its fields, and they validate
-  the slices themselves. -/
+  The iterator adapters of `core` are such structs. For example, `Map<I, F>`
+  holds a slice iterator (`isSliceIteratorState`) or a range and a closure. -/
   noncomputable def isRefDataTyV2 : MirTy → Bool
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
     | .ref _ .str => true
-    | .ref _ .fmtFormatter | .ref _ (.range _) => false
-    | .ref _ pt => isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt
+    | .ref _ .fmtFormatter => false
+    | .ref _ pt =>
+      isNestedRefInnerPointeeV2 pt || isRefDataTyV2 pt && !isBorrowedBound pt
     | .option (.ref m pt) => isOptionRefPointeeV2 pt && isRefDataTyV2 (.ref m pt)
-    | .struct_ l fs =>
-      !isSliceIteratorState (.struct_ l fs) && isRefDataTyListV2 fs
+    | .struct_ _ fs | .adtEnum _ fs => isRefDataTyListV2 fs
     | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty
 
   noncomputable def isRefDataTyListV2 : List MirTy → Bool
@@ -1074,13 +1224,51 @@ end
 a reference to the place must follow: `ty` is reference data
 (`isRefDataTyV2`) with at least one reference. `refValidInMem` validates the
 stored references, and `valueAccessSpans` and `followedRootsV2` collect what
-they reach, by recursion on the type through memory. -/
+they reach, by recursion on the type through memory.
+
+A slice iterator by itself (`isSliceIteratorState`) is not such a place,
+because the contracts of its operations check the slices in it. A payload enum
+is checked through its active variant. -/
 noncomputable def isRefHolderTyV2 : MirTy → Bool
   | .ref m pt => isRefDataTyV2 (.ref m pt)
   | .option (.ref m pt) => isRefDataTyV2 (.option (.ref m pt))
   | .struct_ l fs =>
-    tyListHasPtrOrRefLeafV2 fs && isRefDataTyV2 (.struct_ l fs)
+    tyListHasPtrOrRefLeafV2 fs && !isSliceIteratorState (.struct_ l fs) &&
+      isRefDataTyListV2 fs
+  | .adtEnum l vs =>
+    !isOwnedDataTyV2 (.adtEnum l vs) && !isBorrowedBound (.adtEnum l vs) &&
+      isRefDataTyListV2 vs
   | _ => false
+
+/-- Return `true` when a place of type `ty` holds references: `isRefHolderTyV2`,
+or the state of a slice iterator. -/
+noncomputable def isRefPlaceTyV2 (ty : MirTy) : Bool :=
+  isRefHolderTyV2 ty || isSliceIteratorState ty
+
+mutual
+  /-- `ty`, with an ordinary struct of the same fields (`isRefHolderTyV2`) in
+  place of each iterator that is behind a reference. The id of a struct says
+  whether it is the state of one (`StructIdRangeV2.iteratorState`). The
+  recursion takes every part of a value whose references `refsValidInMem`
+  checks. -/
+  noncomputable def openIteratorRefsV2 : MirTy → MirTy
+    | .ref m (.struct_ l fs) =>
+      .ref m (.struct_
+        (if StructIdRangeV2.iteratorState.has l.id then { l with id := 0 } else l)
+        (openIteratorRefsListV2 fs))
+    | .ref m pt => .ref m (openIteratorRefsV2 pt)
+    | .option t => .option (openIteratorRefsV2 t)
+    | .array t n => .array (openIteratorRefsV2 t) n
+    | .unsafeCell t => .unsafeCell (openIteratorRefsV2 t)
+    | .tuple fs => .tuple (openIteratorRefsListV2 fs)
+    | .struct_ l fs => .struct_ l (openIteratorRefsListV2 fs)
+    | .adtEnum l vs => .adtEnum l (openIteratorRefsListV2 vs)
+    | ty => ty
+
+  noncomputable def openIteratorRefsListV2 : List MirTy → List MirTy
+    | [] => []
+    | t :: ts => openIteratorRefsV2 t :: openIteratorRefsListV2 ts
+end
 
 mutual
   /-- Return `true` when `ty` holds, by value, a reference to a place that
@@ -1168,25 +1356,42 @@ noncomputable def isPtrOrRefStructTyV2 : MirTy → Bool
       tyListHasPtrOrRefLeafV2 fs
   | _ => false
 
+/-- Return `true` when `ty` is an iterator that a local may refer to although it
+is neither owned data nor a place that holds references (`isRefHolderTyV2`): a
+`Range<usize>`, which only the methods of iterators take behind a shared
+reference, or the state of a slice iterator, whose slices have elements that a
+slice reference may have. -/
+noncomputable def isIteratorTyV2 : MirTy → Bool
+  | .range (.int .isize false) => true
+  | ty => isSliceIteratorState ty && isPtrOrRefStructTyV2 ty
+
 mutual
   /-- Return `true` when only the sequential Profile v2 model follows the
   references in `ty`:
   - `ty` holds a reference to a place that holds references, other than the
     intra-body `&&T` with a flat `T`;
   - a struct in it has references and a field that `isPtrOrRefStructFieldTyV2`
-    refuses, such as an `Option<&T>` or a `&&T`.
+    refuses, such as an `Option<&T>` or a `&&T`;
+  - a payload enum in it holds other references than `isRefEnumTyV2` admits;
+  - it holds a reference to an iterator (`isIteratorTyV2`) other than the `&mut`
+    that `Iterator::next` of every model takes (`isIteratorReceiverV2`).
 
   Every model has the payload enums with references that a local may hold
-  (`isRefEnumTyV2`, `isByteCow`), and a reference to one is no such place.
+  (`isRefEnumTyV2`, `isByteCow`), and a reference to a `Bound` or a `Cow` that
+  is a key (`isKeyEnumReceiverV2`).
   Tree Borrows (`isSupportedTbLocalTy`) has its own rules for such places, and
   the concurrent model has none (`bodyCallConcurrentAdmittedV2`). -/
   noncomputable def tyNeedsRefHolderV2 : MirTy → Bool
-    | .ref .shared (.ref _ pt) => isRefHolderTyV2 pt
-    | .ref _ pt => isRefHolderTyV2 pt
+    | .ref .shared (.ref _ pt) | .ref .shared pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt
+    | .ref _ pt =>
+      isRefHolderTyV2 pt || isIteratorTyV2 pt && !isIteratorReceiverV2 pt
     | .option t | .array t _ | .unsafeCell t => tyNeedsRefHolderV2 t
     | .struct_ _ fs =>
       tyListHasPtrOrRefLeafV2 fs && !isPtrOrRefStructFieldsV2 fs
     | .tuple fs => tyListNeedsRefHolderV2 fs
+    | .adtEnum l vs =>
+      isRefHolderTyV2 (.adtEnum l vs) && !isRefEnumTyV2 (.adtEnum l vs)
     | _ => false
 
   noncomputable def tyListNeedsRefHolderV2 : List MirTy → Bool
@@ -1227,12 +1432,24 @@ end
 noncomputable def sizeOnlySequentialV2 (ty : MirTy) : Bool :=
   layoutNeedsOptionOfRefV2 ty || tyNeedsRefHolderV2 ty
 
+/-- Return `true` when only the sequential Profile v2 model checks a value of
+type `ty` by the references behind it (`tyNeedsRefHolderV2`). Of a reference to
+the state of a slice iterator over scalars, even a shared one, every model
+checks only the place that it points to. -/
+noncomputable def refOnlySequentialV2 (ty : MirTy) : Bool :=
+  tyNeedsRefHolderV2 ty &&
+    match ty with
+    | .ref .shared pt => tyNeedsRefHolderV2 (.ref .mut pt)
+    | _ => true
+
 mutual
   /-- Return `true` when only the sequential Profile v2 model can find a value
   of type `ty` valid (`refsValidInMem`), because the value holds a reference to
-  a place whose references only that model follows (`tyNeedsRefHolderV2`). -/
+  a place whose references only that model follows (`refOnlySequentialV2`). The
+  steps that ask this do not look into a payload enum, of which Tree Borrows
+  shows the sequential model another type (`hideUnfollowedRefsTb`). -/
   noncomputable def valueOnlySequentialV2 : MirTy → Bool
-    | .ref m pt => tyNeedsRefHolderV2 (.ref m pt)
+    | .ref m pt => refOnlySequentialV2 (.ref m pt)
     | .option t | .array t _ | .unsafeCell t => valueOnlySequentialV2 t
     | .tuple fs | .struct_ _ fs => valueListOnlySequentialV2 fs
     | _ => false
@@ -1312,11 +1529,13 @@ mutual
   /-- Return `true` when `ty` is a valid Profile v2 sized local type
   (scalars, booleans, `char`, `Ordering`, `()`, `!`, admitted fieldless enums,
   owned-data structs, non-recursive `Freeze` structs carrying 1-level
-  reference or raw-pointer fields (`isPtrOrRefStructTyV2`), fixed-size arrays
+  reference or raw-pointer fields (`isPtrOrRefStructTyV2`), payload enums of
+  owned data or of data with references (`isRefHolderTyV2`), fixed-size arrays
   `[T; N]` of data types, owned-data types, or `isPtrOrRefStructTyV2` structs,
   tuples, supported `Option`, `Range`/`RangeTo`/`RangeFrom` over `usize`,
   shared and mutable `&str`/`&mut str`, flat non-nested pointers or references
-  to ref-free sized, fixed-array, or slice pointees, and references to places
+  to ref-free sized, fixed-array, or slice pointees, references to iterators
+  (`isIteratorTyV2`), and references to places
   that hold references (`isRefHolderTyV2`), nested to any depth: `&&T`,
   `& &mut T`, `&&[T]`, `&mut &T`, `&mut &mut T`, `&StructWithRef`, and
   `&mut Option<&T>`). A two-level shared reference is how `<&T as PartialEq>`
@@ -1390,15 +1609,14 @@ mutual
     | .ref .shared (.ref _ (.slice elem)) =>
       isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
     | .ref .shared (.ref _ .str) => true
-    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt || isRefHolderTyV2 pt
+    | .ref .shared (.ref _ pt) =>
+      isNestedRefInnerPointeeV2 pt || isRefHolderTyV2 pt || isIteratorTyV2 pt
     | .ref .mut pt =>
       isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
-        isRefHolderTyV2 pt
-    -- Keep direct shared Range receivers in Tree Borrows only.
-    | .ref .shared (.range _) => false
+        isRefHolderTyV2 pt || isIteratorTyV2 pt
     | .ref .shared pt =>
       isKeyEnumReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
-        isRefHolderTyV2 pt
+        isRefHolderTyV2 pt || isIteratorTyV2 pt
     -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
     -- with no validity invariant on its target: unlike `&str` / `&mut str`,
     -- neither dereferenceability nor initialization is required, so both
@@ -1418,7 +1636,7 @@ mutual
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
     | .adtEnum l vs =>
       isOwnedDataTyV2 (.adtEnum l vs) || isRefEnumTyV2 (.adtEnum l vs) ||
-        isByteCow (.adtEnum l vs)
+        isByteCow (.adtEnum l vs) || isRefHolderTyV2 (.adtEnum l vs)
     | .unsafeCell inner => isSupportedV2LocalTy inner
     | .atomic inner => isAtomicElemTyV2 inner
     | _ => false

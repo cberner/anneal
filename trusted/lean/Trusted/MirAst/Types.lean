@@ -292,9 +292,10 @@ structure EnumTy where
 >     offsets: IndexVec<FieldIdx, Size>,"
 
 - `id` is the struct's nominal type-identity key (like `EnumTy.id`).
-  Capture adds 2^32 to a local slice iterator's 32-bit synthetic id.
-  These private cursors have logical fields (remaining slices and counts).
-  Their byte representation is inaccessible under `bodyIteratorUsesValidV2`.
+  Capture adds 2^32 to the 32-bit synthetic id of an iterator with private
+  state, such as `core::slice::Iter`. Its fields are logical (remaining slices,
+  indices, and counts). They and their byte representation are inaccessible
+  under `bodyIteratorsOpaqueV2` and, in Tree Borrows, `bodyIteratorUsesValidV2`.
 - `size` and `alignLog2` are `LayoutData::size` and the base-2 logarithm of
   `LayoutData::align`.
 - `fieldOffsets[i]` is `FieldsShape::Arbitrary::offsets[i]`, the byte offset

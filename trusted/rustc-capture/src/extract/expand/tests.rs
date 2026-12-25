@@ -14,12 +14,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rustc_hir::{self as hir, intravisit};
 use rustc_middle::mir::{StatementKind, TerminatorKind};
 use rustc_session::config::Input;
-use rustc_span::def_id::DefIndex;
+use rustc_span::{DUMMY_SP, Symbol, def_id::DefIndex, edition::Edition};
 
 use super::*;
 use crate::{
     capture::FeaturePolicy::Normal,
-    extract::{enter_stub_scope, extract_body_with_aliasing, with_aliasing_mode},
+    extract::{enter_stub_scope, extract_body_with_aliasing, types, with_aliasing_mode},
     family::lower::tests::{run_unit_tcx_on, run_unit_tcx_with},
 };
 
@@ -119,7 +119,7 @@ fn called<'tcx>(body: &mir::Body<'tcx>) -> Library<'tcx> {
 }
 
 fn unlisted<'tcx>(def: DefId, args: ty::GenericArgsRef<'tcx>) -> Library<'tcx> {
-    Library { callee: ty::Instance::new_raw(def, args), def, path: String::new() }
+    Library { callee: ty::Instance::new_raw(def, args), def, path: String::new(), collect: None }
 }
 
 /// The library body runs before the result is stored, so it must not be able
@@ -279,7 +279,7 @@ fn no_other_library_function_has_unsafe_code() {
             let paths = defs.into_iter().map(|def| core_or_alloc_def_path(tcx, def).unwrap());
             paths.collect::<BTreeSet<_>>()
         };
-        assert_eq!(run.len(), 285, "{:#?}", paths(run.iter().copied().collect()));
+        assert_eq!(run.len(), 3176, "{:#?}", paths(run.iter().copied().collect()));
         let (mut with_unsafe_code, mut without_body) = (Vec::new(), Vec::new());
         for def in run {
             let krate = tcx.crate_name(def.krate);
@@ -291,17 +291,37 @@ fn no_other_library_function_has_unsafe_code() {
             }
         }
         let known = [
+            "<core::iter::adapters::filter::Filter<I, P> as \
+             core::iter::traits::iterator::Iterator>::count",
             "<core::ops::control_flow::ControlFlow<B, C> as core::cmp::PartialEq>::eq",
             "core::mem::replace",
             "core::mem::swap",
+            "core::num::<impl usize>::checked_add",
+            "core::num::<impl usize>::checked_sub",
+            "core::num::nonzero::NonZero::<T>::get",
+            "core::num::nonzero::NonZero::<T>::new",
+            "core::str::<impl str>::as_bytes",
+            // These make the message of a panic.
+            "core::fmt::Arguments::<'a>::from_str",
+            "core::fmt::Arguments::<'a>::new",
+            "core::fmt::rt::Argument::<'_>::new_debug",
+            "core::iter::traits::iterator::Iterator::collect",
+            "core::ptr::non_null::NonNull::<T>::as_ptr",
+            "core::ptr::non_null::NonNull::<T>::cast",
+            "core::ptr::non_null::NonNull::<T>::from_ref",
         ];
         assert_eq!(paths(with_unsafe_code), known.map(Into::into).into());
         // This one stands for a shim, whose body the compiler makes.
         let shim = "core::ops::function::FnOnce::call_once";
         assert_eq!(paths(without_body), BTreeSet::from([shim.into()]));
         let with_unsafe_parts = [
-            "core::iter::traits::iterator::Iterator::collect",
-            "core::iter::traits::iterator::Iterator::try_collect::{closure#0}",
+            "<core::iter::adapters::filter_map::FilterMap<I, F> as \
+             core::iter::traits::iterator::Iterator>::next_chunk",
+            "<core::iter::adapters::take::Take<I> as \
+             core::iter::adapters::take::SpecTake>::spec_fold",
+            "<core::iter::adapters::take::Take<I> as \
+             core::iter::adapters::take::SpecTake>::spec_for_each",
+            "core::iter::adapters::filter::Filter::<I, P>::next_chunk_dropless",
             "core::option::Option::<T>::as_mut_slice",
             "core::option::Option::<T>::as_pin_mut",
             "core::option::Option::<T>::as_pin_ref",
@@ -359,9 +379,28 @@ fn the_unsafe_code_of_replace_is_a_copy_and_a_store() {
             assert_eq!(found.count(), 1, "{path}: {body:?}");
             holders.insert(path);
         });
-        let option =
-            ["replace", "take", "take_if"].map(|m| format!("core::option::Option::<T>::{m}"));
-        assert_eq!(holders, option.into_iter().chain([replace.into()]).collect());
+        let forward = |ty: &str, method: &str| {
+            format!("<{ty} as core::iter::traits::iterator::Iterator>::{method}")
+        };
+        let back = |ty: &str| {
+            format!("<{ty} as core::iter::traits::double_ended::DoubleEndedIterator>::next_back")
+        };
+        let ends = [
+            "core::option::Item<A>",
+            "core::option::Iter<'a, A>",
+            "core::option::IterMut<'a, A>",
+            "core::option::IntoIter<A>",
+            "core::iter::sources::once::Once<T>",
+        ];
+        let skip = "core::iter::adapters::skip::Skip<I>";
+        let mut expected: BTreeSet<_> =
+            ends.iter().flat_map(|ty| [forward(ty, "next"), back(ty)]).collect();
+        expected.extend(["next", "nth"].map(|method| forward(skip, method)));
+        expected.extend(
+            ["replace", "take", "take_if"].map(|m| format!("core::option::Option::<T>::{m}")),
+        );
+        expected.extend([replace, "core::mem::take"].map(Into::into));
+        assert_eq!(holders, expected);
     });
 }
 
@@ -440,18 +479,68 @@ fn every_function_has_a_program() {
                 "core::option::Option::<T>::get_or_insert",
                 "core::option::Option::<T>::get_or_insert_default",
                 "core::option::Option::<T>::into_flat_iter",
-                "core::option::Option::<T>::iter",
-                "core::option::Option::<T>::iter_mut",
-                "core::result::Result::<&mut T, E>::cloned",
-                "core::result::Result::<&mut T, E>::copied",
-                "core::result::Result::<T, E>::as_deref_mut",
-                "core::result::Result::<T, E>::as_mut",
                 "core::result::Result::<T, E>::iter",
                 "core::result::Result::<T, E>::iter_mut",
             ];
             assert_eq!(missing, exceptions.map(Into::into).into());
         },
     );
+}
+
+/// `tests/iterators.rs` has a program for each iterator of the library whose
+/// type capture has.
+#[test]
+fn every_iterator_has_a_program() {
+    fn missing<'tcx>(tcx: TyCtxt<'tcx>) -> BTreeSet<String> {
+        let mut locals = HashSet::new();
+        let programs = tcx.hir_body_owners().filter(|&def| tcx.def_kind(def).is_fn_like());
+        for def in programs {
+            for decl in &tcx.mir_drops_elaborated_and_const_checked(def).borrow().local_decls {
+                let types = decl.ty.walk().filter_map(|arg| arg.as_type());
+                locals.extend(types.filter_map(|t| Some(t.ty_adt_def()?.did())));
+            }
+        }
+
+        let slice_iter = tcx.get_diagnostic_item(Symbol::intern("SliceIter")).unwrap();
+        let slice_iter = tcx.type_of(slice_iter);
+        let lifetime = tcx.lifetimes.re_erased.into();
+        let iter_of = |elem: ty::Ty<'tcx>| {
+            slice_iter.instantiate(tcx, &[lifetime, elem.into()]).skip_norm_wip()
+        };
+        let byte = tcx.types.u8;
+        // The items of the last one are iterators themselves.
+        let args = [byte, iter_of(byte), iter_of(iter_of(byte))];
+        let has = |imp| {
+            args.iter().any(|&arg| {
+                let args = ty::GenericArgs::for_item(tcx, imp, |param, _| match param.kind {
+                    ty::GenericParamDefKind::Lifetime => lifetime,
+                    ty::GenericParamDefKind::Type { .. } => arg.into(),
+                    ty::GenericParamDefKind::Const { .. } => {
+                        ty::Const::from_target_usize(tcx, 1).into()
+                    }
+                });
+                types::ty(tcx, tcx.type_of(imp).instantiate(tcx, args).skip_norm_wip()).is_ok()
+            })
+        };
+        let next = tcx.require_lang_item(hir::LangItem::IteratorNext, DUMMY_SP);
+        let iterators = tcx.all_impls(tcx.trait_of_assoc(next).unwrap()).filter_map(|imp| {
+            let adt = tcx.type_of(imp).skip_binder().ty_adt_def()?;
+            has(imp).then(|| adt.did())
+        });
+        iterators.filter(|adt| !locals.contains(adt)).map(|adt| tcx.def_path_str(adt)).collect()
+    }
+    let edition = |opts: &mut rustc_session::config::Options| opts.edition = Edition::Edition2021;
+    with_crate(include_str!("tests/iterators.rs"), edition, |tcx| {
+        let exceptions = [
+            // These are fields of `Flatten`, of `FlatMap`, and of the iterators
+            // of an `Option`.
+            "std::iter::adapters::flatten::FlattenCompat",
+            "std::option::Item",
+            // Capture has it as the index of a slice, and refuses its `next`.
+            "std::ops::RangeFrom",
+        ];
+        assert_eq!(missing(tcx), exceptions.map(Into::into).into());
+    });
 }
 
 /// An intrinsic need not run its own body, and an attribute may make the call
@@ -597,6 +686,19 @@ fn a_function_reads_the_fields_of_a_tuple_as_the_call_reads_the_tuple() {
         let moved = fields(mir::Operand::Move(local(1)));
         assert_eq!(moved, "[move (_1.0: u32), move (_1.1: bool)]");
         assert_eq!(fields(mir::Operand::Copy(local(1))), moved.replace("move", "copy"));
+    });
+}
+
+/// The bodies that fill a `Vec` allocate from the global allocator.
+#[test]
+fn a_vec_with_another_allocator_is_not_filled() {
+    let src = "#![feature(allocator_api)]
+        pub fn f(v: &mut Vec<u8, &std::alloc::Global>, w: Vec<u8>) { v.extend(w) }";
+    with_body(src, |tcx, body| {
+        let env = TypingEnv::fully_monomorphized();
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let err = library_body(tcx, env, &library).unwrap_err();
+        assert!(err.ends_with("is not a `Vec` with the global allocator"), "{err}");
     });
 }
 
@@ -776,6 +878,57 @@ fn blocks_behind_a_constant_switch_are_left_out() {
         let targets = targets.unwrap();
         assert_eq!(targets.target_for_value(0), last);
         assert_ne!(targets.target_for_value(1), last);
+    });
+}
+
+/// The value of a zero-sized enum may never have been written, but a pointer to
+/// one is still checked.
+#[test]
+fn a_zero_sized_discriminant_is_read_only_behind_a_pointer() {
+    let src = "use std::convert::Infallible as Never;
+        pub fn f(a: Option<Never>, b: &Option<Never>, c: Option<u8>) -> bool {
+            matches!(a, Some(_)) | matches!(*b, Some(_)) | matches!(c, Some(_))
+        }";
+    with_body(src, |tcx, mut body| {
+        let reads = |body: &mir::Body<'_>| {
+            let stmts = body.basic_blocks.iter().flat_map(|block| &block.statements);
+            let read = |stmt: &mir::Statement<'_>| match &stmt.kind {
+                StatementKind::Assign(assign) => match assign.1 {
+                    mir::Rvalue::Discriminant(place) => {
+                        Some((place.local.index(), place.is_indirect()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            stmts.filter_map(read).collect::<Vec<_>>()
+        };
+        assert_eq!(reads(&body), [(1, false), (2, true), (3, false)]);
+        zero_sized_discriminants(tcx, TypingEnv::fully_monomorphized(), &mut body).unwrap();
+        assert_eq!(reads(&body), [(2, true), (3, false)]);
+    });
+}
+
+/// Without a single variant that has values, no constant stands for the read.
+#[test]
+fn a_zero_sized_discriminant_needs_a_variant() {
+    let src = "use std::convert::Infallible as Never;
+        pub enum Two { A(Never), B(Never) }
+        pub fn f(a: Option<Never>, b: Never, c: Two, d: ()) {}";
+    with_body(src, |tcx, body| {
+        let read = |i| {
+            let mut body = body.clone();
+            let t = local(i).ty(&body, tcx).ty.discriminant_ty(tcx);
+            let decl = mir::LocalDecl::new(t, rustc_span::DUMMY_SP);
+            let assign = (body.local_decls.push(decl).into(), mir::Rvalue::Discriminant(local(i)));
+            push(&mut body, 0, StatementKind::Assign(Box::new(assign)));
+            zero_sized_discriminants(tcx, TypingEnv::fully_monomorphized(), &mut body)
+        };
+        assert_eq!(read(1), Ok(()));
+        for i in 2..=4 {
+            let err = read(i).unwrap_err();
+            assert!(err.starts_with("its MIR reads the variant of a zero-sized"), "_{i}: {err}");
+        }
     });
 }
 
@@ -1466,4 +1619,25 @@ fn an_assumption_about_a_variant_is_a_test() {
         assert_eq!(assumptions, 2, "{library:?}");
         assert!(variants::check(tcx, env, &library).is_err(), "{library:?}");
     });
+}
+
+/// The library's overflow checks run exactly if the crate is compiled with
+/// them.
+#[test]
+fn library_overflow_checks_follow_the_crate() {
+    let src = "pub fn f(v: &[u32]) -> u32 { v.iter().sum() }";
+    for checks in [true, false] {
+        let configure = |opts: &mut rustc_session::config::Options| {
+            opts.cg.overflow_checks = Some(checks);
+        };
+        with_configured_body(src, configure, |tcx, body| {
+            let expansion = expand_library_calls(tcx, TypingEnv::fully_monomorphized(), &body);
+            let is_check = |block: &&mir::BasicBlockData<'_>| {
+                matches!(&block.terminator().kind, TerminatorKind::Assert { msg, .. }
+                    if msg.is_optional_overflow_check())
+            };
+            let found = expansion.body.basic_blocks.iter().filter(is_check).count();
+            assert_eq!(found, usize::from(checks));
+        });
+    }
 }

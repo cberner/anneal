@@ -1654,9 +1654,8 @@ mutual
       ∀ (ty : MirTy), isRefDataTyV2 ty = true → tyHasPtrOrRefLeafV2 ty = true →
         tyHasRefLeafV2 ty = true
     | .ref _ _, _, _ => rfl
-    | .struct_ _ fs, h, p => tyListHasRefLeafV2_of_refData fs (bool_and_right h) p
-    | .adtEnum l vs, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.adtEnum l vs) (bool_and_left h)] at p; cases p
+    | .struct_ _ fs, h, p => tyListHasRefLeafV2_of_refData fs h p
+    | .adtEnum _ vs, h, p => tyListHasRefLeafV2_of_refData vs h p
     | .option inner, h, p => by
       cases inner with
       | ref _ _ => rfl
@@ -1665,7 +1664,12 @@ mutual
         rw [none_] at p
         cases p
     | .range t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.range t) (bool_and_left h)] at p; cases p
+      cases t with
+      | int w s => cases p
+      | _ =>
+        have none_ := tyHasPtrOrRefLeafV2_of_owned (.range _) (bool_and_left h)
+        rw [none_] at p
+        cases p
     | .array t n, h, p => by
       rw [tyHasPtrOrRefLeafV2_of_owned (.array t n) (bool_and_left h)] at p; cases p
     | .tuple fs, h, p => by
@@ -1711,19 +1715,19 @@ mutual
         rw [tyListHasRefLeafV2_of_refData ts (bool_and_right h) p, Bool.or_true]
 end
 
-/-- `tyHasRefLeafV2` covers every place that the model follows. So the
-predicates that rest on it, such as `tyStoresRefsV2`, miss none of them. -/
-theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true) :
-    tyHasRefLeafV2 ty = true := by
+/-- `tyHasRefLeafV2` covers every place that the model follows and that holds a
+pointer. So the predicates that rest on it, such as `tyStoresRefsV2`, miss none
+of them. -/
+theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true)
+    (p : tyHasPtrOrRefLeafV2 ty = true) : tyHasRefLeafV2 ty = true := by
   cases ty with
   | ref _ _ => rfl
   | option inner =>
     cases inner with
     | ref _ _ => rfl
     | _ => cases h
-  | struct_ l fs =>
-    exact tyListHasRefLeafV2_of_refData fs (bool_and_right (bool_and_right h))
-      (bool_and_left h)
+  | struct_ l fs => exact tyListHasRefLeafV2_of_refData fs (bool_and_right h) p
+  | adtEnum l vs => exact tyListHasRefLeafV2_of_refData vs (bool_and_right h) p
   | _ => cases h
 
 /-- A step that finds a value not valid has undefined behavior, whatever the
@@ -1956,6 +1960,398 @@ theorem canary_localReadOnlySequentialV2_eq (tys : List MirTy)
             exact (Bool.and_false _).symm
         | _ => exact (Bool.and_false _).symm
   | _ => exact byPath false
+
+/-! `openIteratorRefsV2` opens every iterator behind a reference, at any depth
+of references. -/
+
+mutual
+  /-- Return `true` when `ty` has a reference to an iterator, by value or behind
+  other references. The id of a struct says whether it is the state of an
+  iterator. The other types are those whose parts `refsValidInMem` does not look
+  at (`refsValidInMem_leaf`), owned data, which holds no references, and slices,
+  whose elements hold none. -/
+  noncomputable def hasIteratorRefV2 : MirTy → Bool
+    | .ref _ (.struct_ l fs) =>
+      StructIdRangeV2.iteratorState.has l.id || hasIteratorRefListV2 fs
+    | .ref _ pt => hasIteratorRefV2 pt
+    | .option t | .array t _ | .unsafeCell t => hasIteratorRefV2 t
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => hasIteratorRefListV2 fs
+    | _ => false
+
+  noncomputable def hasIteratorRefListV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => hasIteratorRefV2 t || hasIteratorRefListV2 ts
+end
+
+/-- `refsValidInMem` looks at no part of a value of the other types that have
+parts. -/
+theorem refsValidInMem_leaf (m : MemoryState) (v : Val) {ty : MirTy}
+    (h : match ty with
+      | .slice _ | .rangeTo _ | .rangeFrom _ | .range _ | .atomic _ | .rawPtr _ _
+      | .union_ _ _ => True
+      | _ => False) : refsValidInMem m ty v = true := by
+  cases ty with
+  | slice _ | rangeTo _ | rangeFrom _ | range _ | atomic _ | rawPtr _ _
+  | union_ _ _ => cases v <;> rfl
+  | _ => cases h
+
+/-- Opening the iterators behind a reference leaves a reference. -/
+theorem hasIteratorRefV2_ref (o m : Mutability) (pt : MirTy) :
+    hasIteratorRefV2 (.ref o (openIteratorRefsV2 (.ref m pt))) =
+      hasIteratorRefV2 (openIteratorRefsV2 (.ref m pt)) := by
+  cases pt with | _ => rfl
+
+mutual
+  theorem openIteratorRefsV2_has_none :
+      ∀ (ty : MirTy), hasIteratorRefV2 (openIteratorRefsV2 ty) = false
+    | .ref _ (.struct_ l fs) => by
+      change (StructIdRangeV2.iteratorState.has
+          (if StructIdRangeV2.iteratorState.has l.id then { l with id := 0 }
+            else l).id ||
+        hasIteratorRefListV2 (openIteratorRefsListV2 fs)) = false
+      rw [openIteratorRefsListV2_has_none fs]
+      cases h : StructIdRangeV2.iteratorState.has l.id with
+      | true => rfl
+      | false => exact congrArg (· || false) h
+    | .ref o (.ref m pt) =>
+      (hasIteratorRefV2_ref o m pt).trans (openIteratorRefsV2_has_none (.ref m pt))
+    | .ref _ (.option t) => openIteratorRefsV2_has_none (.option t)
+    | .ref _ (.array t n) => openIteratorRefsV2_has_none (.array t n)
+    | .ref _ (.unsafeCell t) => openIteratorRefsV2_has_none (.unsafeCell t)
+    | .ref _ (.tuple fs) => openIteratorRefsV2_has_none (.tuple fs)
+    | .ref _ (.adtEnum l vs) => openIteratorRefsV2_has_none (.adtEnum l vs)
+    | .option t => openIteratorRefsV2_has_none t
+    | .array t _ => openIteratorRefsV2_has_none t
+    | .unsafeCell t => openIteratorRefsV2_has_none t
+    | .tuple fs => openIteratorRefsListV2_has_none fs
+    | .struct_ _ fs => openIteratorRefsListV2_has_none fs
+    | .adtEnum _ vs => openIteratorRefsListV2_has_none vs
+    | .ref _ .bool | .ref _ (.int _ _) | .ref _ (.nonZero _ _)
+    | .ref _ (.float _) | .ref _ (.simd _ _ _) | .ref _ (.fnDef _)
+    | .ref _ (.fnPtr _) | .ref _ .char | .ref _ .ordering | .ref _ .unit
+    | .ref _ .never | .ref _ (.enum _) | .ref _ (.vec _) | .ref _ (.box _)
+    | .ref _ (.slice _) | .ref _ .unsupported | .ref _ .str
+    | .ref _ (.recSelf _) | .ref _ .fmtFormatter | .ref _ (.rawPtr _ _)
+    | .ref _ (.rangeTo _) | .ref _ (.rangeFrom _) | .ref _ (.range _)
+    | .ref _ (.recAdt _ _) | .ref _ (.dynTrait _) | .ref _ (.dynMetadata _)
+    | .ref _ (.union_ _ _) | .ref _ (.atomic _) | .ref _ .opaqueBoxedError
+    | .ref _ .opaquePanicLocation | .ref _ (.opaqueHandle _)
+    | .bool | .int _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .fnDef _
+    | .fnPtr _ | .char | .ordering | .unit | .never | .enum _ | .vec _ | .box _
+    | .slice _ | .unsupported | .str | .recSelf _ | .fmtFormatter
+    | .rawPtr _ _ | .rangeTo _ | .rangeFrom _ | .range _ | .recAdt _ _
+    | .dynTrait _ | .dynMetadata _ | .union_ _ _ | .atomic _
+    | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ => rfl
+
+  theorem openIteratorRefsListV2_has_none :
+      ∀ (ts : List MirTy),
+        hasIteratorRefListV2 (openIteratorRefsListV2 ts) = false
+    | [] => rfl
+    | t :: ts => by
+      change (hasIteratorRefV2 (openIteratorRefsV2 t) ||
+        hasIteratorRefListV2 (openIteratorRefsListV2 ts)) = false
+      rw [openIteratorRefsV2_has_none t, openIteratorRefsListV2_has_none ts]
+      rfl
+end
+
+/-- No struct id has two owners. -/
+theorem canary_structIdRanges_apart {a b : StructIdRangeV2} {id : Nat}
+    (ha : a.has id = true) (hb : b.has id = true) : a = b := by
+  have bounds {r : StructIdRangeV2} (h : r.has id = true) :
+      r.start ≤ id ∧ id < r.start + 4294967296 :=
+    ⟨Nat.le_of_ble_eq_true (bool_and_left h),
+      Nat.le_of_ble_eq_true (bool_and_right h)⟩
+  have order : a = b ∨ Nat.ble (a.start + 4294967296) b.start = true ∨
+      Nat.ble (b.start + 4294967296) a.start = true := by
+    cases a <;> cases b <;>
+      first | exact .inl rfl | exact .inr (.inl rfl) | exact .inr (.inr rfl)
+  have ⟨aStart, aEnd⟩ := bounds ha
+  have ⟨bStart, bEnd⟩ := bounds hb
+  exact order.elim (fun h => h) fun h => h.elim
+    (fun h => absurd (Nat.lt_of_lt_of_le aEnd
+      (Nat.le_trans (Nat.le_of_ble_eq_true h) bStart)) (Nat.lt_irrefl _))
+    (fun h => absurd (Nat.lt_of_lt_of_le bEnd
+      (Nat.le_trans (Nat.le_of_ble_eq_true h) aStart)) (Nat.lt_irrefl _))
+
+/-- The private state of a slice iterator has an id of the range for such
+states. -/
+theorem sliceIteratorState_id {l : StructLayout} {fs : List MirTy}
+    (h : isSliceIteratorState (.struct_ l fs) = true) :
+    StructIdRangeV2.iteratorState.has l.id = true := by
+  cases fs with
+  | nil => cases h
+  | cons a fs =>
+  cases a with
+  | ref m pt =>
+    cases pt with
+    | slice e =>
+      cases fs with
+      | nil => exact h
+      | cons b fs =>
+        cases b with
+        | nonZero w s =>
+          cases w <;> cases s <;> first
+          | cases h
+          | cases fs <;> first
+            | cases h
+            | cases m <;> first
+              | cases h
+              | cases e with
+                | int v t => cases v <;> cases t <;> first | exact h | cases h
+                | _ => cases h
+        | int w s =>
+          cases fs with
+          | nil => cases w <;> cases s <;> first | exact h | cases h
+          | cons c fs =>
+            cases c with
+            | unit => cases m <;> cases w <;> cases s <;> cases fs <;> first | exact h | cases h
+            | int v t =>
+              cases m <;> cases w <;> cases s <;> cases v <;> cases t <;> cases fs <;>
+                first | exact h | cases h
+            | _ => cases m <;> cases w <;> cases s <;> cases h
+        | ref _ pt =>
+          cases pt with
+          | slice _ =>
+            cases fs with
+            | nil => exact h
+            | cons c fs =>
+              cases c with
+              | ref _ pt =>
+                cases pt with
+                | slice _ => cases fs <;> first | exact h | cases h
+                | _ => cases h
+              | _ => cases h
+          | _ => cases h
+        | _ => cases h
+    | _ => cases h
+  | _ => cases h
+
+/-- So has the private state of an iterator that owns its items. -/
+theorem owningIteratorState_id {l : StructLayout} {fs : List MirTy}
+    (h : isOwningIteratorV2 (.struct_ l fs) = true) :
+    StructIdRangeV2.iteratorState.has l.id = true := by
+  have range {t : MirTy}
+      (h : (if StructIdRangeV2.iteratorState.has l.id then some t else none : Option MirTy).isSome = true) :
+      StructIdRangeV2.iteratorState.has l.id = true := by
+    cases id : StructIdRangeV2.iteratorState.has l.id with
+    | true => rfl
+    | false => rw [id] at h; cases h
+  cases fs with
+  | nil => cases h
+  | cons a fs =>
+  cases a with
+  | int w s =>
+    cases w <;> cases s <;> first
+    | cases h
+    | cases fs with
+      | nil => cases h
+      | cons b fs =>
+        cases b with
+        | int v t =>
+          cases v <;> cases t <;> first
+          | cases h
+          | cases fs with
+            | nil => cases h
+            | cons c fs =>
+              cases c with
+              | array _ _ => cases fs <;> first | exact h | cases h
+              | _ => cases h
+        | _ => cases h
+  | vec e =>
+    cases e with
+    | struct_ _ es =>
+      cases es <;> first
+      | cases h
+      | cases fs with
+        | nil => cases h
+        | cons b fs =>
+          cases b with
+          | int w s =>
+            cases w <;> cases s <;> first
+            | cases h
+            | cases fs with
+              | nil => cases h
+              | cons c fs =>
+                cases c with
+                | array _ n =>
+                  cases n <;> cases fs <;> first
+                  | exact range ((Bool.or_false _).symm.trans h)
+                  | cases h
+                | _ => cases h
+          | _ => cases h
+    | _ => cases h
+  | ref m pt =>
+    cases m <;> cases pt <;> first
+    | cases h
+    | cases fs with
+      | nil => cases h
+      | cons b fs =>
+        cases b with
+        | int w s =>
+          cases w <;> cases s <;> first
+          | cases h
+          | cases fs with
+            | nil => cases h
+            | cons c fs =>
+              cases c with
+              | int v t =>
+                cases v <;> cases t <;> first
+                | cases h
+                | cases fs with
+                  | nil => cases h
+                  | cons d fs =>
+                    cases d with
+                    | int u r =>
+                      cases u <;> cases r <;> cases fs <;> first
+                      | exact range h
+                      | cases h
+                    | _ => cases h
+              | _ => cases h
+        | _ => cases h
+  | _ => cases h
+
+/-- So has each state that the model has a contract for. -/
+theorem iteratorState_id {l : StructLayout} {fs : List MirTy}
+    (h : isIteratorStateV2 (.struct_ l fs) = true) :
+    StructIdRangeV2.iteratorState.has l.id = true := by
+  cases state : isSliceIteratorState (.struct_ l fs) with
+  | true => exact sliceIteratorState_id state
+  | false =>
+    refine owningIteratorState_id (fs := fs) ?_
+    change (isSliceIteratorState _ || isOwningIteratorV2 _) = true at h
+    rw [state] at h
+    exact h
+
+/-- So no reference to such a state is left where `openIteratorRefsV2` has
+opened a type (`openIteratorRefsV2_has_none`). -/
+theorem canary_iterator_refs_found (m : Mutability) {ty : MirTy}
+    (h : isIteratorStateV2 ty = true) : hasIteratorRefV2 (.ref m ty) = true := by
+  cases ty with
+  | struct_ l fs =>
+    change (StructIdRangeV2.iteratorState.has l.id || hasIteratorRefListV2 fs) = true
+    rw [iteratorState_id h]
+    rfl
+  | _ => cases h
+
+/-- A predicate that tells the types of an owner by their ids holds for all of
+its range and for no other id. The predicates of Tree Borrows spell the numbers
+out. `refute_iterator_state_id` tests each shape of a state at the ends of the
+range. -/
+theorem canary_structIdRanges_exact (l : StructLayout) (t : MirTy)
+    (fs : List MirTy) :
+    isEnumerateV2 (.struct_ l [t, .int .isize false]) =
+      StructIdRangeV2.enumerate.has l.id ∧
+    isVectorViewTb (.struct_ l fs) =
+      (StructIdRangeV2.vectorView.has l.id && isBufferOwnerTb (.struct_ l fs) &&
+        (fs.any fun f => match f with
+          | .vec e => isIntegerRecordTb e || isBytePairTb e
+          | _ => false) &&
+        (fs.any fun f => match f with
+          | .ref .shared (.struct_ h []) => StructIdRangeV2.unreadStorage.has h.id
+          | _ => false)) ∧
+    (isOwnedStringV2 (.struct_ l fs) = true →
+      l.id = StructIdRangeV2.ownedBytes.start) ∧
+    (byteArcSlotTb (.struct_ l fs) = true →
+      l.id = StructIdRangeV2.ownedBytes.start + 1) ∧
+    (isIteratorStateV2 (.struct_ l fs) = true →
+      StructIdRangeV2.iteratorState.has l.id = true) ∧
+    isSliceIteratorState (.struct_ l [.ref .shared (.slice t)]) =
+      StructIdRangeV2.iteratorState.has l.id := by
+  refine ⟨rfl, rfl, fun h => ?_, fun h => ?_, iteratorState_id, rfl⟩
+  · exact Nat.eq_of_beq_eq_true (bool_and_left (bool_and_left (bool_and_left (bool_and_left h))))
+  · exact Nat.eq_of_beq_eq_true (bool_and_left (bool_and_left (bool_and_left (bool_and_left h))))
+
+/-- A function may take a slice iterator by value. The conditions on its
+arguments cover the slices in it like the references in any other struct: each
+one is valid, and no other argument shares memory with one that is mutable. -/
+theorem canary_iterator_by_value :
+    let iter (mu : Mutability) : MirTy :=
+      .struct_ ⟨4294967296, 16, 3, [0]⟩ [.ref mu (.slice (.int .i8 false))]
+    let arg (len : UInt64) : Val := .tuple [.slicePtr ⟨some 1, 0, .isize⟩ len]
+    let mem := entryMemoryWithCaller ⟨[{
+      allocId := 1, alignLog2 := 0, mutability := .mut, bytes := [.init 1 none, .init 2 none] }]⟩
+    let conditions (tys : List MirTy) (args : List Val) :=
+      (refsValidInMemList mem tys args,
+        spansPairwiseDisjoint (valueAccessSpansList mem tys args))
+    conditions [iter .shared] [arg 2] = (true, true) ∧
+    conditions [iter .shared] [arg 3] = (false, true) ∧
+    conditions [iter .shared, iter .shared] [arg 2, arg 2] = (true, true) ∧
+    conditions [iter .mut, iter .shared] [arg 2, arg 2] = (true, false) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `mem::replace` moves the state of an `array::IntoIter` as a typed value, so
+a padding byte of an item, 9 here, has no value afterwards. The library keeps it
+in a `MaybeUninit`. No operation shows the difference: `next` makes a typed copy
+of the item, which has no value there, either. -/
+theorem canary_iterator_moves_typed :
+    let word (n : Nat) := (List.range 8).map fun i =>
+      AllocByte.init (if Nat.beq i 0 then UInt8.ofNat n else 0) none
+    let byte (n : UInt8) := AllocByte.init n none
+    let pair : MirTy := .struct_ ⟨1, 4, 1, [0, 2]⟩ [.int .i8 false, .int .i16 false]
+    let state : MirTy := .struct_ ⟨4294967296, 24, 3, [0, 8, 16]⟩
+      [.int .isize false, .int .isize false, .array pair 1]
+    let scalar (w : IntWidth) (n : Nat) := Val.scalar ⟨w, false, BitVec.ofNat 128 n⟩
+    let item := Val.tuple [scalar .i8 5, scalar .i16 6]
+    let fresh := Val.tuple [scalar .isize 0, scalar .isize 1, .array [item]]
+    let mem : MemoryState := {
+      nextAllocId := 2
+      allocations := [{
+        allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := word 0 ++ word 1 ++ [byte 5, byte 9, byte 6, byte 0] ++
+          List.replicate 4 .uninit }] }
+    (match execMemReplace mem state ⟨some 1, 0, .isize⟩ fresh with
+      | .ok (old, after) => some (old, (after.allocations.map (·.bytes)).map (·.drop 16))
+      | .error _ => none) =
+      some (fresh, [[byte 5, .uninit, byte 6, byte 0] ++ List.replicate 4 .uninit]) ∧
+    arrayIterNextValue fresh = .ok (.optionVal (some item),
+      .tuple [scalar .isize 1, scalar .isize 1, .array [item]]) :=
+  ⟨rfl, rfl⟩
+
+/-- An OS synchronization call may take an iterator as a whole
+(`termIteratorsOpaqueV2`), but the sequential model runs no such call. The other
+calls that may take one pass it to a function, which has the same check. -/
+theorem canary_osSync_unsupported (body : Body) (bb : BasicBlock)
+    (frame : FrameState) (m : MemoryState) (caller : CallerMemory)
+    (strategy : PanicStrategy) (handler overflow : Bool) (effect : FutexEff)
+    (args : List Operand) (dst : Place) (target : Option BasicBlockId)
+    (unwind : UnwindAction) :
+    evalTerminatorV2 body
+        { bb with terminator := .osSync effect args dst target unwind } frame m
+        caller strategy handler overflow = .fault .unsupported :=
+  rfl
+
+/-- For a function without such a parameter, `ValidEntryArgsV2` has the same
+conditions by definition as it has without `iteratorSlicesOkV2`, whatever the
+code is. This one has the parameters `&mut [usize]`, `Iter<'_, u8>`,
+`&mut Vec<usize>`, and `&String`. -/
+theorem canary_validEntryArgsV2_rfl (code : List BasicBlock) (q : Query) :
+    let word := MirTy.int .isize false
+    let tys := [.ref .mut (.slice word),
+      .struct_ ⟨4294967296 + 1, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))],
+      .ref .mut (.vec word),
+      .ref .shared (.struct_ ⟨8589934592, 24, 3, [0]⟩ [.vec (.int .i8 false)])]
+    let m := entryMemoryWithCaller q.callerMem
+    ValidEntryArgsV2
+        { argumentCount := 4, locals := .unit :: tys, basicBlocks := code } q =
+      (validCallerMemory q.callerMem = true ∧
+        checkArgsMatchV2 q.args tys = true ∧
+        refsValidInMemList m tys q.args = true ∧
+        spansPairwiseDisjoint (valueAccessSpansList m tys q.args) = true ∧
+        argsFitTargetV2 q.args (ownedTreeOkV2 m tys q.args = true)) :=
+  rfl
+
+/-- `decide` proves the entry condition for such parameters: here `f(&mut b, x)`
+with `b: u16` in allocation 1 and an `&mut [u16]` of length 0 as `x`. -/
+theorem canary_validEntryArgsV2_decide :
+    let half := MirTy.int .i16 false
+    ValidEntryArgsV2
+      { argumentCount := 2
+        locals := [.unit, .ref .mut half, .ref .mut (.slice half)]
+        basicBlocks := [] }
+      { args := [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 1, 0, .isize⟩ 0]
+        callerMem := ⟨[{ allocId := 1, alignLog2 := 1, mutability := .mut
+                         bytes := [.init 5 none, .init 0 none] }]⟩ } :=
+  ⟨by decide, by decide, by decide, by decide⟩
 
 end Anneal.MirWp
 

@@ -106,6 +106,7 @@ fn option_helpers_take_any_payload_of_a_local() {
         "Box<u32>",
         "Option<u8>",
         "Result<u8, u32>",
+        "core::ops::Range<usize>",
     ];
     for (i, t) in payloads.iter().enumerate() {
         source.push_str(&format!(
@@ -275,17 +276,11 @@ fn refuses_library_functions_that_need_more_than_the_model_has() {
     let fixture = Capture::new(
         br#"
         #![feature(option_into_flat_iter)]
-        pub fn iter(o: &Option<u32>) -> bool { o.iter().next().is_some() }
-        pub fn iter_mut(o: &mut Option<u32>) -> bool { o.iter_mut().next().is_some() }
         pub fn flat_iter(o: Option<[u8; 2]>) -> bool { o.into_flat_iter().next().is_some() }
         pub fn result_iter(r: &Result<u32, u8>) -> bool { r.iter().next().is_some() }
         pub fn result_iter_mut(r: &mut Result<u32, u8>) -> bool { r.iter_mut().next().is_some() }
         pub fn insert_value(o: &mut Option<u32>) -> u32 { *o.get_or_insert(3) }
         pub fn insert_default(o: &mut Option<u32>) -> u32 { *o.get_or_insert_default() }
-        pub fn as_mut(r: &mut Result<u32, u8>) -> bool { r.as_mut().is_ok() }
-        pub fn as_deref_mut(r: &mut Result<Box<u32>, u8>) -> bool { r.as_deref_mut().is_ok() }
-        pub fn copied_mut(x: &mut u32) -> bool { Ok::<_, u8>(x).copied().is_ok() }
-        pub fn cloned_mut(x: &mut u32) -> bool { Ok::<_, u8>(x).cloned().is_ok() }
         "#,
     );
     let out = fixture
@@ -301,19 +296,12 @@ fn refuses_library_functions_that_need_more_than_the_model_has() {
         .iter()
         .map(|item| (item["path"].as_str().unwrap(), item["reason"].as_str().unwrap()))
         .collect();
-    let exclusive = "enum field 0 of type &'{erased} mut u32 contains a reference";
     for (name, reason) in [
-        ("iter", "unsupported type: std::option::Iter<"),
-        ("iter_mut", "unsupported type: std::option::IterMut<"),
         ("flat_iter", "unsupported type: std::option::OptionFlatten<"),
         ("result_iter", "unsupported type: std::result::Iter<"),
         ("result_iter_mut", "unsupported type: std::result::IterMut<"),
         ("insert_value", "holds the body of the unsafe `core::option::Option::<T>::unwrap_unch"),
         ("insert_default", "holds the body of the unsafe `core::option::Option::<T>::unwrap_unch"),
-        ("as_mut", exclusive),
-        ("as_deref_mut", exclusive),
-        ("copied_mut", exclusive),
-        ("cloned_mut", exclusive),
     ] {
         let found = refused.remove(name).unwrap_or_else(|| panic!("{name}: {result}"));
         assert!(found.contains(reason), "{name}: {found}");

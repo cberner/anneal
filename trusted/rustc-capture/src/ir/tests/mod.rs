@@ -17,10 +17,12 @@ mod calls_terminators;
 mod core_calls;
 mod detection;
 mod fake_address_of;
+mod iterators;
 mod neon;
 mod profile_v2;
 mod ref_holders;
 mod ref_sources;
+mod struct_ids;
 mod types_layout;
 
 fn u8_ty() -> Ty {

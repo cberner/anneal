@@ -619,8 +619,7 @@ fn refuses_other_reversed_integer_ranges_outside_the_default_profile() {
 }
 
 /// `char` and `NonZero` implement `Step`, too, but the model steps integers
-/// only, and by one. A `RangeFrom` never ends, and a struct with the fields of
-/// a range is not one.
+/// only, and by one. A `RangeFrom` never ends. No contract claims them.
 #[test]
 fn refuses_other_range_iterator_protocols() {
     let fixture = Capture::new(
@@ -629,15 +628,9 @@ fn refuses_other_range_iterator_protocols() {
         pub fn b() { for _ in 'a'..='z' {} }
         pub fn c() { for _ in ('a'..'z').rev() {} }
         pub fn d() { for _ in 0usize.. {} }
-        pub struct Pair { pub start: u32, pub end: u32 }
-        impl Iterator for Pair {
-            type Item = u32;
-            fn next(&mut self) -> Option<u32> { None }
-        }
-        pub fn e(p: Pair) { for _ in p {} }
-        pub fn f() { for _ in 0u32.. {} }
-        pub fn g(a: std::num::NonZero<u8>, b: std::num::NonZero<u8>) { for _ in a..b {} }
-        pub fn h() { for _ in (0u32..9).step_by(2) {} }
+        pub fn e() { for _ in 0u32.. {} }
+        pub fn f(a: std::num::NonZero<u8>, b: std::num::NonZero<u8>) { for _ in a..b {} }
+        pub fn g() { for _ in (0u32..9).step_by(2) {} }
         "#,
     );
     let out = fixture.command().arg("--scope=crate").output().unwrap();
@@ -645,14 +638,13 @@ fn refuses_other_range_iterator_protocols() {
     assert_eq!(result["status"], "unsupported", "{out:?}");
     let errors = result["unsupported"].as_array().unwrap();
     for (name, needle) in [
-        ("a", "IntoIterator"),
+        ("a", "Iterator for core::ops::range::Range<A>>::next"),
         ("b", "unsupported core/alloc call `core::ops::range::RangeInclusive::<Idx>::new`"),
-        ("c", "std::iter::Rev"),
+        ("c", "DoubleEndedIterator for core::ops::range::Range<A>>::next_back"),
         ("d", "RangeFrom"),
-        ("e", "IntoIterator"),
-        ("f", "IntoIterator"),
-        ("g", "IntoIterator"),
-        ("h", "unsupported type: std::iter::StepBy"),
+        ("e", "Iterator for core::ops::range::RangeFrom<A>>::next"),
+        ("f", "Iterator for core::ops::range::Range<A>>::next"),
+        ("g", "unsupported type: std::iter::StepBy"),
     ] {
         assert!(
             errors.iter().any(|item| {
@@ -662,6 +654,26 @@ fn refuses_other_range_iterator_protocols() {
         );
     }
     fixture.assert_no_capture_artifacts();
+}
+
+/// A struct with the fields of a range is not one, so its loop calls the
+/// `next` of the crate.
+#[test]
+fn a_range_lookalike_runs_its_own_next() {
+    let fixture = Capture::new(
+        br#"
+        pub struct Pair { pub start: u32, pub end: u32 }
+        impl Iterator for Pair {
+            type Item = u32;
+            fn next(&mut self) -> Option<u32> { None }
+        }
+        pub fn e(p: Pair) { for _ in p {} }
+        "#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.range").count(), 0, "{lean}");
 }
 
 #[test]
@@ -731,6 +743,8 @@ fn refuses_observable_slice_iterator_layout() {
     let fixture = Capture::new(
         br#"
         pub fn escapes(s: &[u8]) -> std::slice::Iter<'_, u8> { s.iter() }
+        pub struct Holder<'a>(pub std::slice::Iter<'a, u8>);
+        pub fn within(h: Holder<'_>) -> [usize; 2] { unsafe { std::mem::transmute(h) } }
         pub fn transmute(s: &[u8]) -> [usize; 2] { unsafe { std::mem::transmute(s.iter()) } }
         pub fn count(s: &[u8]) -> usize { s.chunks_exact(4).enumerate().count() }
         pub fn bytes(s: &[u8]) -> [usize; 6] {
@@ -744,27 +758,295 @@ fn refuses_observable_slice_iterator_layout() {
         pub fn uneven(s: &[u8]) { for _ in s.chunks(4).enumerate() {} }
         "#,
     );
+    for (mode, refusals) in [
+        (
+            None,
+            &[
+                ("within", "which holds the private state of an iterator"),
+                ("transmute", "which holds the private state of an iterator"),
+                ("bytes", "which holds the private state of an iterator"),
+                // No other chunk iterator or adapter shares the state of an
+                // enumerated `ChunksExact`.
+                ("twice", "enumerate::Enumerate"),
+                ("zipped", "std::iter::Zip"),
+                ("exclusive", "ChunksExactMut"),
+                ("uneven", "std::slice::Chunks"),
+            ][..],
+        ),
+        // The other modes do not let an iterator over bytes leave a function.
+        // Tree Borrows has some iterators over other elements
+        // (`tree_borrows_windows_only_allows_private_cursors_and_static_predicates`).
+        (
+            Some("--experimental-tree-borrows"),
+            &[("escapes", "std::slice::Iter"), ("count", "ChunksExact")],
+        ),
+        (Some("--concurrent"), &[("escapes", "std::slice::Iter"), ("count", "ChunksExact")]),
+    ] {
+        let out = fixture.command().arg("--scope=crate").args(mode).output().unwrap();
+        let result = status(&out);
+        assert_eq!(result["status"], "unsupported", "{out:?}");
+        let errors = result["unsupported"].as_array().unwrap();
+        for (name, needle) in refusals {
+            assert!(errors.iter().any(|item| {
+                item["path"] == *name && item["reason"].as_str().unwrap().contains(needle)
+            }), "{result}");
+        }
+        // The default profile captures the other two.
+        if mode.is_none() {
+            assert!(errors.iter().all(|e| e["path"] != "escapes" && e["path"] != "count"));
+        }
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// The fields of the state of an iterator do not lie where the library has its
+/// own. So no access whose address does not come from an operation on the
+/// iterator may reach its bytes, whatever holds the iterator: a wrapper, a
+/// struct, a tuple, an array, an enum, a `Vec`, a `Box`, a closure, a
+/// `MaybeUninit`, a `ManuallyDrop`, a union, or a cell. Each function here
+/// tries one way. If the name has a `>`, capture refuses the function after it,
+/// which the one before it calls.
+///
+/// A body cannot even have a `Vec` of such structs that it could transmute:
+/// `vec` is refused for its parameter, and `vec_made` for the call that makes
+/// one.
+///
+/// The second reason of a case is that of the other two modes, and is for the
+/// function that has the iterator. These models have the state of an iterator
+/// only in a local of its own, or behind a reference. So nearly every reason is
+/// the type of the iterator. Tree Borrows has the iterators of three functions,
+/// and refuses the use of one that is not an operation.
+#[test]
+fn no_program_gets_to_the_bytes_of_an_iterator() {
+    const TREE_BORROWS: &str = "--experimental-tree-borrows";
+    const EIGHT: &str = "unsupported type: std::array::IntoIter<u8, 8_usize>";
+    const MANY: &str = "unsupported type: std::array::IntoIter<u8, 32_usize>";
+    const SLICE: &str = "unsupported type: std::slice::Iter<'{erased}, u8>";
+    const STATE: &str = "which holds the private state of an iterator";
+    const POINTER: &str = "a raw-pointer local and the private state of an iterator";
+    const MIXED: &str = "body mixes reference and raw-pointer locals";
+    const TYPE: &str = "is outside the Profile v2";
+    const OWNER: &str = "holds an iterator that owns its items";
+    const CLOSURE: &str = "closure value escapes";
+    let types = r#"
+        use std::{array::IntoIter as A, cell::*, mem::{self, *}, ptr, rc::Rc, slice::{self, Iter}};
+        #[repr(transparent)] pub struct W<T>(pub T);
+        #[repr(C)] pub struct S { pub it: A<u8, 32>, pub n: usize }
+        #[repr(C)] pub struct N { pub n: usize, pub it: A<u8, 32> }
+        pub struct R<'a> { pub it: Iter<'a, u8>, pub n: usize }
+        #[repr(C, u8)] pub enum E { I(A<u8, 8>), W([usize; 3]) }
+        pub union U { pub it: ManuallyDrop<A<u8, 8>>, pub w: [usize; 3] }
+        pub union V<'a> { pub it: ManuallyDrop<Iter<'a, u8>>, pub w: [usize; 2] }
+        pub struct P { pub p: *const S }
+        macro_rules! s { () => { S { it: [7u8; 32].into_iter(), n: 1 } } }
+        macro_rules! n { () => { N { n: 1, it: [7u8; 32].into_iter() } } }
+        pub fn at(p: *const usize, i: usize) -> usize { unsafe { *p.wrapping_sub(i) } }
+        unsafe extern "Rust" { pub safe fn external_body(it: &mut Iter<'_, u8>) -> usize; }
+    "#;
+    let cases = [
+        // A `transmute` of a wrapper, a struct, an array, an enum, and a tuple.
+        ("wrap", STATE, EIGHT, "() -> [usize; 3] { unsafe { transmute(W([7u8; 8].into_iter())) } }"),
+        ("unwrap", STATE, EIGHT, "(b: [usize; 3]) -> Option<u8> { let mut w: W<A<u8, 8>> = unsafe { transmute(b) }; w.0.next() }"),
+        ("whole", STATE, MANY, "() -> [usize; 7] { unsafe { transmute(s!()) } }"),
+        ("of_bytes", STATE, MANY, "(b: [u8; 56]) -> usize { let s: S = unsafe { transmute(b) }; s.n }"),
+        ("array", STATE, SLICE, "(v: &[u8]) -> [usize; 4] { unsafe { transmute([v.iter(), v.iter()]) } }"),
+        ("array_of_structs", STATE, MANY, "() -> [usize; 14] { unsafe { transmute([s!(), s!()]) } }"),
+        ("option", STATE, SLICE, "(v: &[u8]) -> [usize; 2] { unsafe { transmute(Some(v.iter())) } }"),
+        ("option_of_struct", STATE, MANY, "() -> [usize; 8] { unsafe { transmute(Some(s!())) } }"),
+        ("tuple", STATE, MANY, "() -> [usize; 8] { unsafe { transmute((s!(), 1usize)) } }"),
+        ("variant", STATE, EIGHT, "() -> [usize; 4] { unsafe { transmute(E::I([7u8; 8].into_iter())) } }"),
+        ("of_variant", STATE, EIGHT, "(b: [usize; 4]) -> Option<u8> { match unsafe { transmute(b) } { E::I(mut it) => it.next(), _ => None } }"),
+        ("closure", CLOSURE, CLOSURE, "() -> [usize; 6] { let s = s!(); let c = move || s.it.len(); unsafe { transmute(c) } }"),
+        ("vec", OWNER, MANY, "(v: Vec<S>) -> Vec<[usize; 7]> { unsafe { transmute(v) } }"),
+        ("vec_made", "VecNew", MANY, "() -> Vec<[usize; 7]> { let v: Vec<S> = Vec::new(); unsafe { transmute(v) } }"),
+        // A reference and a slice.
+        ("by_ref", STATE, SLICE, "(v: &[u8]) -> usize { let it = v.iter(); let r: &[usize; 2] = unsafe { transmute(&it) }; r[0] }"),
+        ("of_ref", STATE, SLICE, "(b: &mut [usize; 2]) -> bool { let it: &mut Iter<'static, u8> = unsafe { transmute(b) }; it.next().is_some() }"),
+        ("swapped", STATE, SLICE, "(v: &[u8], b: &mut [usize; 2]) { let mut a = v.iter(); mem::swap(unsafe { transmute::<&mut Iter<'_, u8>, &mut [usize; 2]>(&mut a) }, b) }"),
+        ("elements", TYPE, SLICE, "(v: &[Iter<u8>]) -> usize { let b: &[[usize; 2]] = unsafe { transmute(v) }; b[0][0] }"),
+        ("aligned", TYPE, SLICE, "(v: &[R<'_>]) -> usize { unsafe { v.align_to::<usize>() }.1[0] }"),
+        ("copied", "transmute_copy", MANY, "() -> [u8; 56] { let s = s!(); unsafe { transmute_copy(&s) } }"),
+        // A `MaybeUninit`, a `ManuallyDrop`, a union, and a cell.
+        ("uninit", STATE, EIGHT, "() -> [usize; 3] { unsafe { transmute(MaybeUninit::new([7u8; 8].into_iter())) } }"),
+        ("of_uninit", STATE, EIGHT, "(b: [usize; 3]) -> Option<u8> { let m: MaybeUninit<A<u8, 8>> = unsafe { transmute(b) }; unsafe { m.assume_init() }.next() }"),
+        ("uninit_pointer", MIXED, MANY, "() -> usize { let m = MaybeUninit::new(s!()); unsafe { *(m.as_ptr() as *const usize) } }"),
+        ("zeroed", STATE, EIGHT, "() -> Option<u8> { let mut it: A<u8, 8> = unsafe { mem::zeroed() }; it.next() }"),
+        ("manual", STATE, EIGHT, "(b: [usize; 3]) -> usize { let mut m: ManuallyDrop<A<u8, 8>> = unsafe { transmute(b) }; let mut a = [7u8; 8].into_iter(); mem::swap(&mut a, &mut m); a.len() }"),
+        ("manual_pointer", POINTER, MANY, "() -> usize { let m = ManuallyDrop::new(s!()); unsafe { *(&raw const m as *const usize) } }"),
+        ("union_read", STATE, EIGHT, "() -> usize { let u = U { it: ManuallyDrop::new([7u8; 8].into_iter()) }; unsafe { u.w[0] } }"),
+        ("union_make", "the bytes of Union", EIGHT, "(b: [usize; 3]) -> usize { let _u = U { w: b }; 1 }"),
+        ("union_param", TYPE, SLICE, "(u: V<'_>) -> usize { unsafe { u.w[0] } }"),
+        // A constant.
+        ("constant_union", "a constant that holds the private state of an iterator", EIGHT, "() -> usize { const C: U = U { w: [0; 3] }; constant_taken(C) } fn constant_taken(u: U) -> usize { unsafe { u.w[0] } }"),
+        ("constant>constant::C", "unsupported constant type std::array::IntoIter<u8", EIGHT, "() -> [usize; 3] { const C: A<u8, 8> = unsafe { transmute([0usize; 3]) }; unsafe { transmute(C) } }"),
+        ("cell", "UnsafeCell<std::slice::Iter", SLICE, "(v: &[u8]) -> usize { let c = UnsafeCell::new(v.iter()); unsafe { *(c.get() as *const usize) } }"),
+        // A raw pointer to all of it, in a body that makes it or only has it.
+        ("read", MIXED, MANY, "(s: &S) -> [u8; 56] { unsafe { ptr::read(s as *const S as *const [u8; 56]) } }"),
+        ("read_local", POINTER, MANY, "() -> [u8; 56] { let s = s!(); unsafe { ptr::read(&raw const s as *const [u8; 56]) } }"),
+        ("make", POINTER, MANY, "(b: [u8; 56]) -> usize { let s = unsafe { ptr::read(&raw const b as *const S) }; s.n }"),
+        ("bytes", MIXED, MANY, "() -> u8 { let s = s!(); let b = unsafe { slice::from_raw_parts(&raw const s as *const u8, 56) }; b[0] }"),
+        ("only_const", POINTER, MANY, "(p: *const S) -> usize { unsafe { *(p as *const usize) } }"),
+        ("only_mut", POINTER, MANY, "(p: *mut S) -> usize { unsafe { *(p as *mut usize) } }"),
+        ("only_field", POINTER, MANY, "(h: P) -> usize { unsafe { *(h.p as *const usize) } }"),
+        ("only_box", MIXED, MANY, "() -> usize { let p = Box::into_raw(Box::new(s!())); unsafe { *(p as *const usize) } }"),
+        ("only_passed", POINTER, MANY, "(p: *const S) -> usize { at(p as *const usize, 0) }"),
+        ("generic>generic_bytes::<S>", POINTER, MANY, "(a: usize) -> usize { generic_bytes::<S>(a) } fn generic_bytes<T>(a: usize) -> usize { unsafe { *(a as *const T as *const usize) } }"),
+        ("address", POINTER, MANY, "() -> usize { let s = s!(); let a = (&raw const s) as usize; unsafe { *(a as *const usize) } }"),
+        ("array_pointer", POINTER, MANY, "() -> usize { let a = [s!(), s!()]; unsafe { *(&raw const a as *const usize) } }"),
+        ("option_pointer", POINTER, MANY, "() -> usize { let o = Some(s!()); unsafe { *(&raw const o as *const usize) } }"),
+        ("tuple_pointer", POINTER, MANY, "() -> usize { let t = (s!(), 1u8); unsafe { *(&raw const t as *const usize) } }"),
+        ("closure_pointer", CLOSURE, "of type *const Closure(", "() -> usize { let s = s!(); let c = move || s.it.len(); let n = unsafe { *(&raw const c as *const usize) }; n ^ c() }"),
+        // A raw pointer to the field next to it.
+        ("write", MIXED, SLICE, "(mut s: R<'_>) -> usize { unsafe { (&raw mut s.n).sub(1).write(3) }; s.it.len() }"),
+        ("beside", POINTER, MANY, "() -> usize { let s = s!(); at(&raw const s.n, 6) }"),
+        ("beside_in_tuple", POINTER, MANY, "() -> usize { let s = ([7u8; 32].into_iter(), 1usize); at(&raw const s.1, 6) }"),
+        ("beside_in_array", POINTER, MANY, "() -> usize { let s = [s!(), s!()]; at(&raw const s[1].n, 6) }"),
+        ("beside_in_option", MIXED, MANY, "() -> usize { let o = Some(s!()); match &o { Some(s) => at(&raw const s.n, 6), None => 0 } }"),
+        ("beside_in_vec", MIXED, MANY, "() -> usize { let mut v = Vec::new(); v.push((s!(), 1usize)); at(&raw const v[0].1, 7) }"),
+        ("beside_in_box", MIXED, MANY, "() -> usize { let b = Box::new(s!()); at(&raw const b.n, 6) }"),
+        ("beside_in_closure>beside_in_closure::{closure#0}", MIXED, MANY, "() -> usize { let s = s!(); let c = move || at(&raw const s.n, 6); c() }"),
+        ("beside_behind", POINTER, MANY, "(p: *const S) -> usize { unsafe { at(&raw const (*p).n, 6) } }"),
+        // A reference to that field.
+        ("ref_passed>ref_passed_sub", MIXED, MANY, "() -> usize { let s = s!(); ref_passed_sub(&s.n) } fn ref_passed_sub(r: &usize) -> usize { unsafe { *(r as *const usize).sub(6) } }"),
+        ("ref_written>ref_written_add", MIXED, MANY, "() -> usize { let mut s = n!(); ref_written_add(&mut s.n); s.it.len() } fn ref_written_add(r: &mut usize) { unsafe { (r as *mut usize).add(1).write(9) } }"),
+        ("ref_coerced", MIXED, MANY, "() -> usize { let s = s!(); at(&s.n, 6) }"),
+        ("ref_widened", "unsupported cast Transmute", MANY, "() -> usize { let s = n!(); let r: &[usize; 7] = unsafe { transmute(&s.n) }; r[3] }"),
+        ("ref_to_slice", MIXED, MANY, "() -> usize { let s = n!(); let r = unsafe { slice::from_raw_parts(&s.n, 7) }; r[3] }"),
+        // An iterator in shared memory, in a static, and across an `await`.
+        ("shared", "unsupported type: std::rc::Rc<", "unsupported type: std::rc::Rc<", "(v: &[u8]) -> usize { let it = Rc::new(v.iter()); unsafe { *(Rc::as_ptr(&it) as *const usize) } }"),
+        ("thread>LOCAL", "unsupported constant type std::thread::LocalKey<", CLOSURE, "() -> bool { LOCAL.with(|it| it.borrow_mut().next().is_some()) } thread_local! { static LOCAL: RefCell<Iter<'static, u8>> = RefCell::new([7u8].iter()); }"),
+        ("held", "unsupported type: Coroutine", "unsupported type: Coroutine", "(v: &'static [u8]) -> usize { let f = async move { let mut it = v.iter(); std::future::ready(()).await; it.next().is_some() }; size_of_val(&f) }"),
+        // A function without a body.
+        ("external>external_body", "which an external function may not take", SLICE, "(v: &[u8]) -> usize { let mut it = v.iter(); external_body(&mut it) }"),
+    ];
+    let cases = cases.map(|(name, needle, other, f)| {
+        let (name, refused) = name.split_once('>').unwrap_or((name, name));
+        (name, refused, needle, other, f)
+    });
+    let functions: String =
+        cases.iter().map(|(name, _, _, _, f)| format!("pub fn {name}{f}\n")).collect();
+    let fixture = Capture::new(format!("{types}{functions}").as_bytes());
+    for mode in [None, Some(TREE_BORROWS), Some("--concurrent")] {
+        let mut command = fixture.command();
+        command.args(["--scope=crate", "--assume-stub=external_body"]).args(mode);
+        let out = command.output().unwrap();
+        let result = status(&out);
+        assert_eq!(result["status"], "unsupported", "{out:?}");
+        let errors = result["unsupported"].as_array().unwrap();
+        for (name, refused, needle, other, _) in cases {
+            let (path, needle) = match (mode, name) {
+                (None, _) => (refused, needle),
+                (Some(TREE_BORROWS), "of_ref" | "swapped" | "external") => {
+                    (name, "unsupported slice iterator use of")
+                }
+                // Only the instance for the struct has the iterator.
+                (Some(_), "generic") => (refused, other),
+                (Some(_), _) => (name, other),
+            };
+            let found = errors.iter().any(|error| {
+                error["path"] == path && error["reason"].as_str().unwrap().contains(needle)
+            });
+            assert!(found, "{name} in {mode:?}: {needle:?} in {result}");
+        }
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// The count of an `Enumerate` tells how many items it has given. Capture runs
+/// a loop over `next` for its `fold` and `count`, which is only right if the
+/// count does not overflow. So no function takes one, whose count could be
+/// anything, or makes one from other bytes.
+#[test]
+fn no_function_takes_or_forges_the_count_of_an_enumerate() {
+    const COUNT: &str = "holds an `Enumerate` or a `ChunksExact`";
+    const STATE: &str = "which holds the private state of an iterator";
+    const POINTER: &str = "a raw-pointer local and the private state of an iterator";
+    let types = "
+        use std::{iter::*, mem::{self, transmute}, ops::Range, slice::Iter};
+        pub struct Held<'a> { pub it: Enumerate<Copied<Iter<'a, u8>>> }
+        fn each(it: impl Iterator<Item = (usize, u8)>) -> usize {
+            let mut s = 0;
+            for (i, x) in it { s ^= i ^ x as usize; }
+            s
+        }
+    ";
+    let cases = [
+        ("range", COUNT, "(it: Enumerate<Range<usize>>) -> usize { it.count() }"),
+        ("rev", COUNT, "(it: Enumerate<Rev<Iter<'_, u8>>>) -> usize { it.count() }"),
+        ("borrowed", COUNT, "(it: &mut Enumerate<Range<usize>>) -> bool { it.next().is_some() }"),
+        ("held", COUNT, "(s: &mut Held<'_>) -> bool { s.it.next().is_some() }"),
+        ("wrapped", COUNT, "(_it: Fuse<Enumerate<Range<usize>>>) {}"),
+        // The instance of `each` for this iterator, and the environment of a
+        // closure.
+        ("each", COUNT, "_byte(v: &[u8]) -> usize { each(v.iter().copied().rev().enumerate()) }"),
+        ("closure", COUNT, "(n: usize) -> bool { let mut it = (0..n).enumerate(); let mut f = || it.next().is_some(); f() }"),
+        ("of_words", STATE, "(b: [u64; 2]) -> usize { let it: Enumerate<Range<u32>> = unsafe { transmute(b) }; it.count() }"),
+        ("to_words", STATE, "() -> [u64; 2] { unsafe { transmute((0..3u32).enumerate()) } }"),
+        ("zeroed", STATE, "() -> usize { let it: Enumerate<Range<u32>> = unsafe { mem::zeroed() }; it.count() }"),
+        ("pointed", POINTER, "() -> Enumerate<Range<u32>> { let mut it = (0..3u32).enumerate(); unsafe { (&raw mut it as *mut u64).add(1).write(9) }; it }"),
+    ];
+    let functions: String = cases.iter().map(|(name, _, f)| format!("pub fn {name}{f}\n")).collect();
+    let fixture = Capture::new(format!("{types}{functions}").as_bytes());
     let out = fixture.command().arg("--scope=crate").output().unwrap();
     let result = status(&out);
-    assert_eq!(result["status"], "unsupported", "{out:?}");
     let errors = result["unsupported"].as_array().unwrap();
-    for (name, needle) in [
-        ("escapes", "std::slice::Iter"),
-        ("transmute", "unsupported slice iterator use"),
-        // Only `next` and `into_iter` consume an enumerated `ChunksExact`,
-        // and no other chunk iterator or adapter shares its state.
-        ("count", "unsupported slice iterator use"),
-        ("bytes", "unsupported slice iterator use"),
-        ("twice", "std::iter::Enumerate"),
-        ("zipped", "std::iter::Zip"),
-        ("exclusive", "ChunksExactMut"),
-        ("uneven", "std::slice::Chunks"),
-    ] {
-        assert!(errors.iter().any(|item| {
-            item["path"] == name && item["reason"].as_str().unwrap().contains(needle)
-        }), "{result}");
+    for (name, needle, _) in cases {
+        let refused = errors.iter().any(|error| {
+            let path = error["path"].as_str().unwrap();
+            let own = path.split("::").next().unwrap() == name;
+            own && error["reason"].as_str().unwrap().contains(needle)
+        });
+        assert!(refused, "{name}: {result}");
     }
+    assert_eq!(errors.len(), cases.len(), "{result}");
     fixture.assert_no_capture_artifacts();
+}
+
+/// A caller can make every state of these adapters, so a function may take one.
+/// The number in a `Skip` or a `Take` is the argument of a call, and a `Chain`
+/// or a `Fuse` without an iterator has used it up. Of other iterators with a
+/// number or an item of their own, capture has not even the type.
+#[test]
+fn a_function_takes_an_adapter_whose_states_a_caller_can_make() {
+    let sum = "let mut s = 0; for x in it { s ^= *x as usize; } s";
+    let refs = ["Skip", "Take", "Rev", "Fuse"].map(|name| format!("{name}<Iter<'_, u8>>"));
+    let refs = refs.iter().map(String::as_str).chain([
+        "Chain<Iter<'_, u8>, Rev<Iter<'_, u8>>>",
+        "option::Iter<'_, u8>",
+    ]);
+    let mut taken = String::from("use std::{iter::*, option, slice::*};\n");
+    for (i, ty) in refs.enumerate() {
+        taken += &format!("pub fn f{i}(it: {ty}) -> usize {{ {sum} }}\n");
+    }
+    taken += "
+        pub fn copied(it: Copied<Iter<'_, u8>>) -> usize { total(it) }
+        pub fn once(it: Once<u8>) -> usize { total(it) }
+        pub fn mapped(v: &[u8]) -> usize { total(v.iter().map(|x| *x ^ 1)) }
+        pub fn filtered(v: &[u8]) -> usize { total(v.iter().copied().filter(|x| *x != 1)) }
+        pub fn flat(v: &[u8]) -> usize { total(v.iter().flat_map(|x| 0..*x)) }
+        fn total(it: impl Iterator<Item = u8>) -> usize { let mut s = 0; for x in it { s ^= x as usize; } s }
+    ";
+    let out = Capture::new(taken.as_bytes()).command().arg("--scope=crate").output().unwrap();
+    assert_eq!(status(&out)["status"], "captured", "{out:?}");
+
+    let others = [
+        "StepBy<Iter<'_, u8>>", "Peekable<Iter<'_, u8>>", "Chunks<'_, u8>", "ChunksMut<'_, u8>",
+        "Windows<'_, u8>", "RChunksExact<'_, u8>", "Zip<Range<usize>, Range<usize>>",
+        "Cycle<Iter<'_, u8>>", "SkipWhile<Range<u8>, fn(&u8) -> bool>",
+        "TakeWhile<Range<u8>, fn(&u8) -> bool>", "RepeatN<u8>",
+        "Successors<u8, fn(&u8) -> Option<u8>>", "Scan<Range<u8>, u8, fn(&mut u8, u8) -> Option<u8>>",
+    ];
+    let mut refused = String::from("use std::{iter::*, ops::Range, slice::*};\n");
+    for (i, ty) in others.iter().enumerate() {
+        refused += &format!("pub fn f{i}(_it: {ty}) {{}}\n");
+    }
+    let out = Capture::new(refused.as_bytes()).command().arg("--scope=crate").output().unwrap();
+    let result = status(&out);
+    let errors = result["unsupported"].as_array().unwrap();
+    assert_eq!(errors.len(), others.len(), "{result}");
+    for error in errors {
+        assert!(error["reason"].as_str().unwrap().starts_with("unsupported type: std::"), "{error}");
+    }
 }
 
 #[test]

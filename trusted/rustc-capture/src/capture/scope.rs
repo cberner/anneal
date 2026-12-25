@@ -345,11 +345,14 @@ pub(super) fn whole_crate_item(
         // A static closure's body runs only when a body calls it, but it is
         // compiled (with any assembly in it) whenever its enclosing function
         // is. So `collect` extracts and audits every admitted closure body as
-        // a non-root body, called or not, and its enclosing function must
-        // itself be a captured whole-crate obligation (not excluded), from
-        // which `extract::check_closure_escapes` refuses any escape of the
-        // closure value. Closures inside a stubbed body are body-internal
-        // children, admitted above without capture, like the stubbed body.
+        // a non-root body, called or not, so it is verified for every valid
+        // environment and argument, even if the enclosing function returns the
+        // closure. That function must itself be a captured whole-crate
+        // obligation (not excluded), from which
+        // `extract::check_closure_escapes` refuses any escape of the closure
+        // value into code that is not captured. Closures inside a stubbed body
+        // are body-internal children, admitted above without capture, like the
+        // stubbed body.
         //
         // In the default profile, a closure in a generic function is captured
         // through its instances, as the function is

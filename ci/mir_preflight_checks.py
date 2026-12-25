@@ -171,6 +171,11 @@ _CORE_CALL_OWN_EXECUTORS: tuple[tuple[str, str, str], ...] = (
         "trusted/lean/Trusted/MirSemantics/SliceSort.lean",
         "execSliceSortByKey",
     ),
+    (
+        "iterator",
+        "trusted/lean/Trusted/MirSemantics/Iterators.lean",
+        "execIteratorOp",
+    ),
 )
 
 _LEAN_DECL_RE = re.compile(

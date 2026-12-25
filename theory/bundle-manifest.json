@@ -158,6 +158,9 @@
       "path": "theory/Anneal/LoopInvV2/IntRange.lean"
     },
     {
+      "path": "theory/Anneal/LoopInvV2/Items.lean"
+    },
+    {
       "path": "theory/Anneal/LoopInvV2/Range.lean"
     },
     {

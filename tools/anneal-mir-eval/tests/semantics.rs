@@ -5389,6 +5389,12 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
             Some(V1_TERMINATOR),
         ),
         (
+            "CoreCallOp::Iterator",
+            core_call(CoreCallOp::Iterator { op: anneal_mir_eval::IteratorOp::SliceNth }),
+            SLICE_CALL,
+            Some(V1_TERMINATOR),
+        ),
+        (
             "CoreCallOp::RangeInclusiveNew",
             core_call(CoreCallOp::RangeInclusiveNew),
             SLICE_CALL,

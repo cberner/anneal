@@ -380,7 +380,7 @@ private theorem decodeValV2_thin_ref {endian : TargetEndian} {rm : Mutability}
 /-- A reference that `refHolderValidV2` follows is thin if it is no `&str` or
 slice. -/
 private theorem isUnsizedTy_of_follows {rm : Mutability} {pt : MirTy}
-    (follows : isRefHolderTyV2 (.ref rm pt) = true)
+    (follows : (isRefHolderTyV2 (.ref rm pt) || isIteratorTyV2 (.ref rm pt)) = true)
     (hStr : isStrTy pt = false) (hSlice : isSliceTy pt = false) :
     isUnsizedTy pt = false := by
   cases pt with
@@ -471,7 +471,7 @@ private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
           dsimp only
           rw [ite_bool_false (rfl : (!Mutability.beq .shared .shared || !true) = false),
             ite_bool_false hBounds, hRead]
-          rw [refDataValidV2_ref_ptr, isRefHolderTyV2_of_inner hInner] at inner
+          rw [refDataValidV2_ref_ptr, isRefPlaceTyV2_of_inner hInner] at inner
           exact inner
 
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/

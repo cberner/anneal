@@ -118,15 +118,19 @@ noncomputable def takes (t : MirTy) : Program where
 noncomputable def isAdmitted (t : MirTy) : Bool :=
   (takes t).bodies.all (BodyStaticAdmittedV2 (takes t))
 
-/-- Whether the body returns from a state that `ValidEntryArgsV2` allows. -/
+/-- Whether the body returns from a state that `ValidEntryArgsV2` allows. These
+are its conditions for an argument without a trait object on a 64-bit target,
+where `argsFitTargetV2` asks nothing. `iteratorSlicesOkV2` asks for `holds` of
+the type with its iterators opened. -/
 noncomputable def returns (t : MirTy) : Bool :=
   match value 9 t [] with
   | none => false
   | some (v, mem) =>
     let entry := entryMemoryWithCaller ⟨mem⟩
-    validCallerMemory ⟨mem⟩ && refsValidInMemList entry [t] [v] &&
-      spansPairwiseDisjoint (valueAccessSpansList entry [t] [v]) &&
-      followedTreeOkV2 [] entry [t] [v] &&
+    let holds := fun tys => refsValidInMemList entry tys [v] &&
+      spansPairwiseDisjoint (valueAccessSpansList entry tys [v])
+    validCallerMemory ⟨mem⟩ && checkArgsMatchV2 [v] [t] && holds [t] &&
+      holds (openIteratorRefsListV2 [t]) && followedTreeOkV2 [] entry [t] [v] &&
       match initStateV2 (takes t) { args := [v], callerMem := ⟨mem⟩ } with
       | .error _ => false
       | .ok s =>
@@ -137,8 +141,9 @@ noncomputable def returns (t : MirTy) : Bool :=
 /-- The innermost types, each with the least number of shapes around it that
 are admitted. -/
 noncomputable def leaves : List (MirTy × Nat) :=
-  [(.unit, 57), (.bool, 57), (u8, 57), (usize, 57), (.range usize, 50), (.option u8, 62),
-    (.option .bool, 62), (.vec u8, 61), (.box usize, 61), (.ref .shared .str, 22)]
+  [(.unit, 62), (.bool, 62), (u8, 62), (usize, 62), (.range usize, 57), (.option u8, 57),
+    (.option .bool, 57), (.vec u8, 56), (.box usize, 56), (.ref .shared .str, 27),
+    (iter .shared u8, 26), (iter .mut u8, 26)]
 
 noncomputable def wraps (t : MirTy) : List MirTy :=
   [.ref .shared t, .ref .mut t, .ref .shared (.slice t), .ref .mut (.slice t), .option t, .vec t,
@@ -167,3 +172,5 @@ example : isCovered 6 = true := by decide +kernel
 example : isCovered 7 = true := by decide +kernel
 example : isCovered 8 = true := by decide +kernel
 example : isCovered 9 = true := by decide +kernel
+example : isCovered 10 = true := by decide +kernel
+example : isCovered 11 = true := by decide +kernel

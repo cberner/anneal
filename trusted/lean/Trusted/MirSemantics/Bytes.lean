@@ -2541,7 +2541,7 @@ noncomputable def readByteKeyEnumV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) 
 /-- The allocation that the thin reference `p` to a place of type `ty` points
 into and the value it holds, when `p` is valid as a place: a live, in-bounds,
 aligned slot, in a mutable allocation when `isMut`. `ty` holds a reference
-(`isRefHolderTyV2`), so its size is not zero and a pointer without provenance is
+(`isRefPlaceTyV2`), so its size is not zero and a pointer without provenance is
 dangling. A slot whose bytes are no value of the type, or none that the model
 can read, is `.unsupported` (`refHolderValidV2`). So is one of a `&mut` in
 immutable memory: a write through it would be undefined behavior, but whether
@@ -2570,9 +2570,9 @@ noncomputable def loadRefHolderV2 (m : MemoryState) (isMut : Bool)
 mutual
   /-- Validity of every reference in a value of reference data
   (`isRefDataTyV2`), at any depth. A reference to a place that holds
-  references must be valid as a place (`loadRefHolderV2`), and the references
-  stored there must be valid in turn. Any other reference is checked as
-  `refValidInMem` checks a 1-level reference (`ptrValidInMemFromV2`,
+  references, or to an iterator, must be valid as a place (`loadRefHolderV2`),
+  and the references stored there must be valid in turn. Any other reference is
+  checked as `refValidInMem` checks a 1-level reference (`ptrValidInMemFromV2`,
   `sliceValidInMemFromV2`). `vis` lists the allocations that the references
   followed so far point into, none of which may be owned by a `Box` or `Vec`
   behind an inner reference. The recursion is on the type, so a cycle of
@@ -2586,7 +2586,7 @@ mutual
       | .ok _ => .ok ()
       | .error k => .error k
     | .ref reqMut pt, .ptr p =>
-      if isRefHolderTyV2 pt then
+      if isRefPlaceTyV2 pt then
         match loadRefHolderV2 m (Mutability.beq reqMut .mut) pt p with
         | .error k => .error k
         | .ok (aid, v) => refDataValidV2 m (aid :: vis) pt v
@@ -2595,6 +2595,7 @@ mutual
     | .option _, .optionVal none => .ok ()
     | .option inner, .optionVal (some v) => refDataValidV2 m vis inner v
     | .struct_ _ fs, .tuple vs => refDataValidListV2 m vis fs vs
+    | .adtEnum _ ts, .adtVal i v => refDataValidNthV2 m vis v i ts
     | ty, _ => if tyHasPtrOrRefLeafV2 ty then .error .unsupported else .ok ()
 
   noncomputable def refDataValidListV2 (m : MemoryState) (vis : List AllocId) :
@@ -2605,14 +2606,22 @@ mutual
       | .error k => .error k
       | .ok () => refDataValidListV2 m vis ts vs
     | _, _ => .error .unsupported
+
+  /-- `refDataValidV2` of the payload `v` of variant `i` of `ts`. -/
+  noncomputable def refDataValidNthV2 (m : MemoryState) (vis : List AllocId)
+      (v : Val) : Nat → List MirTy → Except FaultKind Unit
+    | _, [] => .error .unsupported
+    | 0, t :: _ => refDataValidV2 m vis t v
+    | i + 1, _ :: ts => refDataValidNthV2 m vis v i ts
 end
 
 /-- Validity of the thin reference `p` to `pointee` when the place holds
-references itself (`isRefHolderTyV2`): `p` is valid as a place, and so is
-every reference stored there, at its own mutability (`refDataValidV2`). The
-Reference requires both, since a reference "must point to a valid value" and a
-struct "requires all fields/elements to be valid at their respective type"
-(quoted at `refValidInMem` and `refsValidInMem`).
+references itself (`isRefHolderTyV2`) or a slice iterator (`isIteratorTyV2`):
+`p` is valid as a place, and so is every reference stored there, at its own
+mutability (`refDataValidV2`). The Reference requires both, since a reference
+"must point to a valid value" and a struct "requires all fields/elements to be
+valid at their respective type" (quoted at `refValidInMem` and
+`refsValidInMem`).
 
 A reference that is not valid as a place is undefined behavior. If only what
 the place holds is not valid, the answer is `.unsupported`. The Reference says
@@ -2621,7 +2630,7 @@ it: a step may copy or pass on a reference to a place that holds a dangling one.
 So a proof may not rely on such a step, and none shows that it is undefined. -/
 noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if !isRefHolderTyV2 pointee then
+  if !(isRefHolderTyV2 pointee || isIteratorTyV2 pointee) then
     .error .unsupported
   else
     match loadRefHolderV2 m (Mutability.beq reqMut .mut) pointee p with
@@ -3012,7 +3021,8 @@ mutual
       | .ok () => true
       | .error _ => false
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
+          isRefHolderTyV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -3066,7 +3076,8 @@ mutual
         | .ok () => true
         | .error _ => false
       | .adtEnum l vs, v =>
-        if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
+        if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
+            isRefHolderTyV2 (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -3117,7 +3128,10 @@ mutual
   The recursion stops at the first reference, whose pointee `refValidInMem`
   checks whole, including the references stored there, and at the first owned
   heap handle or self-recursive struct, whose owned data `ownedValidInMem`
-  checks whole. -/
+  checks whole. Of a slice iterator over scalars behind the reference
+  (`isScalarIteratorState`) it checks only the place, because the contracts of
+  its operations check the slices (`sliceNextValue`), and so does
+  `iteratorSlicesOkV2` for an argument. -/
   noncomputable def refsValidInMem (m : MemoryState) : MirTy → Val → Bool
     | .ref reqMut pt, v =>
       match refValidInMem m reqMut pt v with
@@ -3150,11 +3164,12 @@ mutual
       match ownedValidInMem m true (.recAdt id defn) v with
       | .ok () => true
       | .error _ => false
-    -- Check the active payload of a reference enum or byte Cow.
+    -- Check the active payload of an enum with references or byte Cow.
     -- The Borrowed branch uses reference validity and Owned validates
     -- the Vec. Other payload enums use the recursive owned-data walk.
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
+          isRefHolderTyV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -3197,7 +3212,8 @@ mutual
         | .ok () => true
         | .error _ => false
       | .adtEnum l vs, v =>
-        if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
+        if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
+            isRefHolderTyV2 (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -3270,6 +3286,15 @@ noncomputable def refFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
       | .error k => k
       | .ok () => refsFaultV2 [ty]
   | _ => refsFaultV2 [ty]
+
+/-- The fault of an operation that makes or takes an iterator with a private
+state of type `ty` when a slice in it is not valid or two slices overlap. For an
+iterator over scalars (`isScalarIteratorState`), that is undefined behavior in
+every model. For any other one there is no verdict. A program may have a slice
+of elements that no one has written, and Miri accepts an iterator over it as
+long as the program reads none of them. -/
+noncomputable def iteratorFaultV2 (ty : MirTy) : FaultKind :=
+  if isScalarIteratorState ty then .undefined else .unsupported
 
 mutual
   /-- Extract provenance-backed `(isMut, allocId, offset, byteSize)` access
@@ -3884,6 +3909,27 @@ noncomputable def payloadFaultV2 (vtables : List VTableDesc) (m : MemoryState)
   else
     refFaultV2 m ty v
 
+/-- `rest`, and if an argument `vs : tys` leads to a slice iterator behind a
+reference, also that the slices in it are valid and overlap nothing else that
+the arguments reach, unless both are only read. For arguments of any other types
+this is `rest` itself. `valueAccessSpansList` leaves these slices out, and
+`refsValidInMemList` those of scalars, because the contract of an iterator
+operation checks them together with the reference that it gets
+(`sliceNextValue`).
+
+The aliasing rules of Rust give every caller this much: an iterator borrows the
+slice that it has left for as long as it exists, exclusively if its items are
+`&mut`. An item that it has returned is no longer in that slice, so a caller may
+pass such an item along with the iterator. -/
+@[reducible] noncomputable def iteratorSlicesOkV2 (m : MemoryState)
+    (tys : List MirTy) (vs : List Val) (rest : Prop) : Prop :=
+  if MirTy.beqList (openIteratorRefsListV2 tys) tys then
+    rest
+  else
+    refsValidInMemList m (openIteratorRefsListV2 tys) vs = true ∧
+      spansPairwiseDisjoint
+        (valueAccessSpansList m (openIteratorRefsListV2 tys) vs) = true ∧ rest
+
 /-! ## Ownership roots of entry arguments
 
 Safe Rust's `Box` and `Vec` own their heap buffers uniquely, so the buffers
@@ -4166,7 +4212,7 @@ noncomputable def collectRootsV2 (roots : Val → Option (List OwnedRootV2)) :
 mutual
   /-- `ownedRootsWithVTablesV2` for the sequential Profile v2 model, which
   follows the references that are stored behind another one, at any depth. A
-  reference to a place that holds references (`isRefHolderTyV2`), apart from a
+  reference to a place that holds references (`isRefPlaceTyV2`), apart from a
   byte key, has an empty footprint of its own and adds the roots of the
   references stored there, held uniquely only when the outer reference is
   mutable too. `none` when a pointee cannot be read or its walk faults.
@@ -4181,7 +4227,7 @@ mutual
     else
       match ty, v with
       | .ref reqMut pt, .ptr p =>
-        if isRefHolderTyV2 pt && !isBorrowedKey pt then
+        if isRefPlaceTyV2 pt && !isBorrowedKey pt then
           match loadRefHolderV2 m false pt p with
           | .error _ => none
           | .ok (aid, pv) =>
@@ -4196,6 +4242,7 @@ mutual
       | .option inner, .optionVal (some v) => followedRootsV2 vtables m inner v
       | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
         followedRootsListV2 vtables m ts vs
+      | .adtEnum _ ts, .adtVal i v => followedRootsNthV2 vtables m v i ts
       | .array elem _, .array vs =>
         collectRootsV2 (fun v => followedRootsV2 vtables m elem v) vs
       | ty, v => ownedRootsWithVTablesV2 vtables m ty v
@@ -4208,6 +4255,13 @@ mutual
       | some rs, some rest => some (rs ++ rest)
       | _, _ => none
     | _, _ => some []
+
+  /-- `followedRootsV2` of the payload `v` of variant `i` of `ts`. -/
+  noncomputable def followedRootsNthV2 (vtables : List VTableDesc)
+      (m : MemoryState) (v : Val) : Nat → List MirTy → Option (List OwnedRootV2)
+    | _, [] => some []
+    | 0, t :: _ => followedRootsV2 vtables m t v
+    | i + 1, _ :: ts => followedRootsNthV2 vtables m v i ts
 end
 
 /-- `ownedTreeOkWithVTablesV2` for the arguments of a function in the sequential

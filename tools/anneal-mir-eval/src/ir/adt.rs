@@ -41,13 +41,20 @@ pub struct StructTy {
 }
 
 impl StructTy {
+    /// The `lean_id`s of the private states of iterators
+    /// (`Trusted.MirSemantics.StructIdRangeV2.iteratorState`).
+    pub const ITERATOR_IDS: core::ops::Range<u64> = 1 << 32..2 << 32;
+
     /// `lean_id` of `alloc::string::String`.
     pub const STRING_ID: u64 = 2 << 32;
 
-    /// Whether capture keeps the id of `self` for a type of the standard
-    /// library.
-    pub fn has_reserved_id(&self) -> bool {
-        self.lean_id.is_some_and(|id| id > u64::from(u32::MAX))
+    /// The `lean_id`s of the `Enumerate`s that the library's own methods run on
+    /// (`Trusted.MirSemantics.StructIdRangeV2.enumerate`).
+    pub const ENUMERATE_IDS: core::ops::Range<u64> = 5 << 32..6 << 32;
+
+    /// Whether the `lean_id` of `self` lies in `ids`.
+    pub fn has_id_in(&self, ids: &core::ops::Range<u64>) -> bool {
+        self.lean_id.is_some_and(|id| ids.contains(&id))
     }
 }
 

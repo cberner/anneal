@@ -2460,12 +2460,12 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
                     match loadIndirectV2 st2.mem baseTy mplace with
                     | .error k => .error k
                     | .ok _ => .ok baseTy
+              else if derefReadsRefHolderTb place.projection baseTy then
+                .error (derefRefHolderFaultTb body.locals f.frame.locals st2.mem
+                  place baseTy)
               else match readPlaceV2 body.locals f.frame.locals st2.mem false place with
                 | .error k => .error k
-                | .ok (ty, _, _, _) =>
-                  if derefReadsRefHolderTb place.projection baseTy then
-                    .error .unsupported
-                  else .ok ty
+                | .ok (ty, _, _, _) => .ok ty
             match validRes with
             | .error k => .fault k
             | .ok ty =>

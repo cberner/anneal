@@ -381,7 +381,8 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
    raw pointers remain unconstrained (and wide raw `dyn Trait` pointers enforce
    valid vtable metadata while leaving their data pointers unconstrained, so
    unsafe functions must explicitly discharge raw pointer safety in
-   `SpecsV2.safety`);
+   `SpecsV2.safety`). `iteratorSlicesOkV2` asks both of the slices that a slice
+   iterator behind a reference has left;
 4. the heap buffers owned by the arguments, by value or through references,
    form a forest disjoint from every uniquely held argument's storage
    (`ownedTreeOkV2`, and `followedTreeOkV2` for arguments that hold a reference
@@ -462,7 +463,7 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   checkArgsMatchV2 q.args paramTys = true ∧
   refsValidInMemList entryMem paramTys q.args = true ∧
   spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true ∧
-  argsFitTargetV2 q.args (
+  argsFitTargetV2 q.args (iteratorSlicesOkV2 entryMem paramTys q.args (
     if !tyListHasDynV2 paramTys then
       if tyListHasRefToHolderV2 paramTys then
         followedTreeOkV2 [] entryMem paramTys q.args = true
@@ -472,7 +473,7 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
       refsValidInMemListWithVTables body.vtables entryMem paramTys q.args = true ∧
       spansPairwiseDisjoint
         (valueAccessSpansListWithVTables body.vtables entryMem paramTys q.args) = true ∧
-      followedTreeOkV2 body.vtables entryMem paramTys q.args = true)
+      followedTreeOkV2 body.vtables entryMem paramTys q.args = true))
 
 /-- Check that all vtable method slot indices are pairwise distinct. -/
 noncomputable def vtableMethodSlotsDistinct :
@@ -805,6 +806,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
+  | .iterator _
   | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
@@ -1135,7 +1137,7 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     !bodyMixesRefsAndRawPtrsV2 body &&
     bodyFakeAddressOfValidV2 body &&
     !(bodyReturnsNestedRefV2 body || bodyTakesPtrInCellV2 body) &&
-    bodyIteratorUsesValidV2 body &&
+    bodyIteratorsOpaqueV2 body &&
     body.locals.all isSupportedV2LocalTy &&
     programRecTysAndVTablesAdmittedV2 p body
 
@@ -1153,7 +1155,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     Nat.beq p.mirProfileVersion 2 &&
     !stringIsEmpty body.identity &&
     body.isExternal &&
-    bodyIteratorUsesValidV2 body &&
+    bodyIteratorsOpaqueV2 body &&
     body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     !bodyMixesRefsAndRawPtrsV2 body &&

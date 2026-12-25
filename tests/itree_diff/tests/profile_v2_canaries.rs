@@ -198,6 +198,16 @@ theorem ub_ro : ¬ WellFormedV2 (entryProgForBody Captured.program {bw}) {{ args
     }
 }
 
+/// Lean names for the captured body and the id of each function in `ids`, for
+/// the proofs about inputs of any length.
+fn body_aliases(ids: &std::collections::BTreeMap<String, usize>) -> String {
+    let alias = |(path, id): (&String, &usize)| {
+        let name = path.rsplit("::").next().unwrap();
+        format!("\nabbrev {name}Body := Captured.body_{id}\nabbrev {name}Id : DefId := {id}\n")
+    };
+    ids.iter().map(alias).collect()
+}
+
 /// Check actual capture output with Lean's kernel. A successful execution
 /// must return normally within the bound. A fault, panic or exhausted bound
 /// cannot discharge the premise. The general proof uses the same captured
@@ -222,6 +232,7 @@ fn check_iterator_termination(
 import Anneal.LoopInvV2.IntRange
 import Anneal.LoopInvV2.Range
 import Anneal.LoopInvV2.Slice
+import Anneal.LoopInvV2.Items
 import Captured
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 set_option maxRecDepth 4096
@@ -504,14 +515,9 @@ def holds (words : List AllocByte) (at_ : UInt8) (out : Out) : Bool :=
   | _ => false
 "#,
         |ids| {
-            let mut aliases = String::new();
-            for (path, id) in ids {
-                let name = path.rsplit("::").next().unwrap();
-                aliases.push_str(&format!(
-                    "\nabbrev {name}Body := Captured.body_{id}\nabbrev {name}Id : DefId := {id}\n"
-                ));
-            }
-            aliases + include_str!("SliceSpan.lean.in") + include_str!("RefHolder.lean.in")
+            body_aliases(ids)
+                + include_str!("SliceSpan.lean.in")
+                + include_str!("RefHolder.lean.in")
         },
         &[],
     );
@@ -868,6 +874,148 @@ def option (n : Option Nat) (out : Out) : Bool :=
 "#,
         |_| String::new(),
         &[],
+    );
+}
+
+/// Loops and methods over iterators of any element type, over the adapters of
+/// `core` that wrap one, and over a `Vec` by value. `IteratorRev.lean.in` and
+/// `IteratorStructs.lean.in` prove two of the loops for slices of any length.
+#[test]
+fn captured_iterators_terminate() {
+    check_iterator_termination(
+        r#"
+        pub struct P { pub w: usize }
+        pub fn tuple(v: &[(u32, u32)]) -> u32 { let mut s = 0; for (a, _) in v.iter() { s ^= *a; } s }
+        pub fn structs(v: &[P]) -> usize { let mut s = 0; for x in v { s ^= x.w; } s }
+        pub fn vecs(v: &Vec<Vec<u8>>) -> usize { let mut s = 0; for x in v.iter() { s ^= x.len(); } s }
+        pub fn vec(v: &Vec<u32>) -> u32 { let mut s = 0; for x in v { s ^= *x; } s }
+        pub fn owned(v: Vec<u8>) -> u8 { let mut s = 0; for x in v { s ^= x; } s }
+        // Capture leaves out the blocks that format the message.
+        pub fn message(v: Vec<u8>) -> u8 {
+            let mut s = 0;
+            for x in v { assert!(x < 9, "{x}"); s ^= x; }
+            s
+        }
+        pub fn array(a: u8, b: u8) -> u8 { let mut s = 0; for x in [a, b] { s = s * 4 + x; } s }
+        pub fn rev(v: &[u8]) -> u8 { let mut s = 0; for x in v.iter().rev() { s = s * 4 + *x; } s }
+        pub fn rev_words(v: &[u64]) -> u64 { let mut s = 0; for x in v.iter().rev() { s ^= *x; } s }
+        pub fn skip(v: &[u8]) -> u8 { let mut s = 0; for x in v.iter().skip(1) { s = s * 4 + *x; } s }
+        pub fn take(v: &[u8]) -> u8 { let mut s = 0; for x in v.iter().take(2) { s = s * 4 + *x; } s }
+        pub fn chain(a: &[u8], b: &[u8]) -> u8 {
+            let mut s = 0;
+            for x in a.iter().chain(b.iter()) { s = s * 4 + *x; }
+            s
+        }
+        pub fn filter(v: &[u8]) -> usize { v.iter().filter(|x| **x != 0).count() }
+        pub fn collect(v: &[u16]) -> Vec<usize> { v.iter().map(|x| *x as usize).collect() }
+        pub fn kept(v: &[u8]) -> Vec<u8> { v.iter().filter(|x| **x != 0).copied().collect() }
+        pub fn drain(v: &mut Vec<Vec<u8>>, n: usize) -> usize {
+            for x in v.drain(0..n) { return x.len(); }
+            0
+        }
+        "#,
+        &[
+            ("tuple", "(on 2 2 [1, 0, 0, 0, 9, 0, 0, 0, 2, 0, 0, 0, 9, 0, 0, 0])", "result 3"),
+            ("tuple", "(on 2 0 [])", "result 0"),
+            ("structs", "(on 3 2 (number 1 ++ number 2))", "result 3"),
+            ("vecs", "vecs", "result 1"),
+            ("vec", "vec", "result 3"),
+            ("owned", "(owned 2 [1, 2, 9])", "result 3"),
+            ("owned", "(owned 0 [])", "result 0"),
+            ("message", "(owned 2 [1, 2, 9])", "result 3"),
+            ("array", "(args [1, 2])", "result 6"),
+            ("rev", "(on 0 3 [1, 2, 3])", "result 57"),
+            ("rev_words", "(on 3 2 (number 1 ++ number 2))", "result 3"),
+            ("skip", "(on 0 3 [1, 2, 3])", "result 11"),
+            ("skip", "(on 0 0 [])", "result 0"),
+            ("take", "(on 0 3 [1, 2, 3])", "result 6"),
+            ("take", "(on 0 1 [1, 2, 3])", "result 1"),
+            ("chain", "(two [1] [3])", "result 7"),
+            ("chain", "(two [] [])", "result 0"),
+            ("filter", "(on 0 3 [1, 0, 3])", "result 2"),
+            ("collect", "(on 1 2 [1, 0, 2, 0])", "collected 2 2 (number 1 ++ number 2)"),
+            ("collect", "(on 1 0 [])", "collected 0 0 []"),
+            ("kept", "(on 0 3 [1, 0, 3])", "collected 8 2 [1, 3]"),
+            ("drain", "(rows 2)", "drained 3 1 5 [3, 4]"),
+            ("drain", "(rows 0)", "drained 0 3 3 []"),
+        ],
+        r#"
+def number (n : UInt8) : List UInt8 := [n, 0, 0, 0, 0, 0, 0, 0]
+def bytes (l : List UInt8) : List AllocByte := l.map fun b => .init b none
+def alloc (id alignLog2 : Nat) (l : List AllocByte) : Allocation :=
+  { allocId := id, alignLog2 := alignLog2, mutability := .mut, bytes := l }
+def slice (id len : Nat) : Val := .slicePtr ⟨some id, 0, .isize⟩ (UInt64.ofNat len)
+/-- A slice with `len` elements and the bytes `l`. -/
+def on (alignLog2 len : Nat) (l : List UInt8) : Query :=
+  { args := [slice 1 len], callerMem := ⟨[alloc 1 alignLog2 (bytes l)]⟩ }
+def two (a b : List UInt8) : Query :=
+  { args := [slice 1 a.length, slice 2 b.length]
+    callerMem := ⟨[alloc 1 0 (bytes a), alloc 2 0 (bytes b)]⟩ }
+def args (l : List Nat) : Query :=
+  { args := l.map fun n => .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩ }
+/-- The handle of a `Vec` whose buffer is allocation `id`. -/
+def handleOf (cap : UInt8) (id : Nat) (len : UInt8) : List AllocByte :=
+  bytes (number cap) ++ List.replicate 8 (.init 0 (some id)) ++ bytes (number len)
+def handle (id : Nat) (len : UInt8) : List AllocByte := handleOf len id len
+def place : Val := .ptr ⟨some 1, 0, .isize⟩
+def vec : Query :=
+  { args := [place]
+    callerMem := ⟨[alloc 1 3 (handle 2 2), alloc 2 2 (bytes [1, 0, 0, 0, 2, 0, 0, 0])]⟩ }
+def vecs : Query :=
+  { args := [place]
+    callerMem := ⟨[alloc 1 3 (handle 2 2), alloc 2 3 (handle 3 3 ++ handle 4 2),
+      alloc 3 0 (bytes [7, 7, 7]), alloc 4 0 (bytes [7, 7])]⟩ }
+/-- A `Vec` with three elements, which own the allocations 3, 4, and 5. -/
+def rows (n : Nat) : Query :=
+  { args := [place, .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩]
+    callerMem := ⟨[alloc 1 3 (handle 2 3), alloc 2 3 (handle 3 3 ++ handle 4 2 ++ handle 5 1),
+      alloc 3 0 (bytes [7, 7, 7]), alloc 4 0 (bytes [7, 7]), alloc 5 0 (bytes [7])]⟩ }
+/-- The call returned `n`, and the `Vec` that it drained has `len` elements left,
+the first of which owns allocation `first`. Of the elements' own allocations,
+only `freed` are gone. -/
+def drained (n : Nat) (len : UInt8) (first : Nat) (freed : List Nat) (out : Out) : Bool :=
+  let same : List AllocByte → List AllocByte → Bool := fun xs ys =>
+    xs.length == ys.length && (xs.zip ys).all fun
+      | (.init a p, .init b q) => a == b && p == q
+      | _ => false
+  result n out && out.callerMem.allocations.all fun a =>
+    if a.allocId == 1 then same a.bytes (handleOf 3 2 len)
+    else if a.allocId == 2 then same (a.bytes.take 24) (handle first (UInt8.ofNat (6 - first)))
+    else a.live == !freed.contains a.allocId
+/-- A `Vec<u8>` with length `len` and capacity `l.length`. -/
+def owned (len : Nat) (l : List UInt8) : Query :=
+  match l with
+  | [] => { args := [.vec ⟨none, 1, .isize⟩ 0 0] }
+  | _ =>
+    { args := [.vec ⟨some 1, 0, .isize⟩ (UInt64.ofNat l.length) (UInt64.ofNat len)]
+      callerMem := ⟨[alloc 1 0 (bytes l)]⟩ }
+/-- The returned `Vec` has the capacity `room` and `len` elements, whose bytes are
+`l`. -/
+def collected (room len : Nat) (l : List UInt8) (out : Out) : Bool :=
+  match out.ret with
+  | .vec p cap n =>
+    cap.toNat == room && n.toNat == len &&
+      match p.allocId with
+      | none => l.isEmpty
+      | some id =>
+        match out.callerMem.allocations.find? (fun a => a.allocId == id) with
+        | some a => a.live && a.bytes.length * len == l.length * room &&
+          (a.bytes.zip l).all fun (x, n) =>
+            match x with
+            | .init b none => b == n
+            | _ => false
+        | none => false
+  | _ => false
+"#,
+        |ids| {
+            body_aliases(ids)
+                + include_str!("SliceSpan.lean.in")
+                + include_str!("IteratorLoops.lean.in")
+        },
+        &[
+            ("IteratorRev", include_str!("IteratorRev.lean.in")),
+            ("IteratorStructs", include_str!("IteratorStructs.lean.in")),
+        ],
     );
 }
 

@@ -12,6 +12,7 @@
 mod body;
 mod byte_order;
 mod detection;
+mod iterators;
 mod ref_holders;
 mod rvalues;
 mod serialize;
@@ -29,6 +30,7 @@ pub(crate) use body::{
 };
 pub use byte_order::{TargetEndian, with_target_endian};
 pub(crate) use detection::asks_avx512f_twice;
+pub use iterators::IteratorOp;
 pub use rvalues::{
     AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
 };

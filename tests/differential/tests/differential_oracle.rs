@@ -514,6 +514,8 @@ mod fnptr_indirect_call_probes;
 mod int_from_probes;
 #[path = "differential_oracle/int_try_from_probes.rs"]
 mod int_try_from_probes;
+#[path = "differential_oracle/iterator_step_probes.rs"]
+mod iterator_step_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]
 mod manually_drop_probes;
 #[path = "differential_oracle/maybe_uninit_probes.rs"]

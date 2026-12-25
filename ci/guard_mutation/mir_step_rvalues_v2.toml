@@ -906,6 +906,18 @@ sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_ref_mut_niche_ref_address"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "nicheScalarRangesV2 gives a reference every address but null"
+anchor = "        some [(1, Nat.pow 2 tp.ptrBits - 1)]"
+replacement = "        some [(2, Nat.pow 2 tp.ptrBits - 1)]"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_ref_mut_niche_field"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_ref_mut_niche_padding"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"

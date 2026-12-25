@@ -107,14 +107,16 @@ target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem validates a payload enum's reference fields through the active variant"
 anchor = """
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
+          isRefHolderTyV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
           | some (.struct_ _ fs) => refsValidInMemList m fs pvs"""
 replacement = """
     | .adtEnum l vs, v =>
-      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) then
+      if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
+          isRefHolderTyV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with

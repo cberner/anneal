@@ -1371,7 +1371,10 @@ anchor = """
           match stReadRes with
           | .error k => (.fault k, .none, st1)
           | .ok st2 =>
-            match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+            -- Only the sequential model has a contract for such a pointee.
+            if refOnlySequentialV2 (.ref .shared optTy) then
+              (.fault .unsupported, .none, st2)
+            else match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
             | .fault k => (.fault k, .none, st2)
             | .panicked => (.panicked, .none, st2)
             | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })"""

@@ -57,7 +57,7 @@ fn called<'tcx>(body: &mir::Body<'tcx>) -> Library<'tcx> {
     let TerminatorKind::Call { func, .. } = &term.kind else { panic!("{term:?}") };
     let (def, args) = concrete_callee(func).unwrap();
     let callee = ty::Instance::new_raw(def, args);
-    Library { callee, def, path: String::new(), search: None }
+    Library { callee, def, path: String::new(), rewrite: None }
 }
 
 /// The library body runs before the result is stored, so it must not be able
@@ -163,6 +163,19 @@ fn a_spread_argument_needs_a_tuple() {
         callee.spread_arg = Some(mir::Local::from_usize(1));
         let err = splice(tcx, &mut body, mir::START_BLOCK, library.callee, callee).unwrap_err();
         assert_eq!(err, "it spreads an argument that the call does not pass as a tuple");
+    });
+}
+
+/// The bodies that fill a `Vec` allocate from the global allocator.
+#[test]
+fn a_vec_with_another_allocator_is_not_filled() {
+    let src = "#![feature(allocator_api)]
+        pub fn f(v: &mut Vec<u8, &std::alloc::Global>, w: Vec<u8>) { v.extend(w) }";
+    with_body(src, |tcx, body| {
+        let env = TypingEnv::fully_monomorphized();
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let err = library_body(tcx, env, &library).unwrap_err();
+        assert!(err.ends_with("is not a `Vec` with the global allocator"), "{err}");
     });
 }
 
@@ -285,4 +298,30 @@ fn blocks_behind_a_constant_switch_are_left_out() {
         assert_ne!(targets.target_for_value(1), last);
         assert_eq!(targets.otherwise(), last);
     });
+}
+
+/// The library's overflow checks run exactly if the crate is compiled with
+/// them.
+#[test]
+fn library_overflow_checks_follow_the_crate() {
+    let src = "pub fn f(v: &[u32]) -> u32 { v.iter().sum() }";
+    for checks in [true, false] {
+        run_unit_tcx_with(
+            "expand",
+            src,
+            |opts| opts.cg.overflow_checks = Some(checks),
+            |tcx| {
+                f_body(tcx, |tcx, body| {
+                    let expansion =
+                        expand_library_calls(tcx, TypingEnv::fully_monomorphized(), &body);
+                    let is_check = |block: &mir::BasicBlockData<'_>| {
+                        matches!(&block.terminator().kind, TerminatorKind::Assert { msg, .. }
+                        if msg.is_optional_overflow_check())
+                    };
+                    let found = expansion.body.basic_blocks.iter().filter(|b| is_check(b)).count();
+                    assert_eq!(found, usize::from(checks));
+                });
+            },
+        );
+    }
 }

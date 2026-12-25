@@ -607,6 +607,23 @@ replacement = "                        return Ok(());"
 unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_makes_no_raw_slice_from_parts"
 
 [[guards]]
+guard_id = "extract_ir_concurrent_ptr_to_int"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "a concurrent program may not cast a pointer to an integer, because the model knows only one address of each allocation"
+anchor = """
+                    Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {
+                        return Err(
+                            "concurrent raw pointers prohibit PtrToInt casts, because the \\
+                             model knows only one address of each allocation"
+                                .into(),
+                        );
+                    }"""
+replacement = """
+                    Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {}"""
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_casts_no_pointer_to_an_integer"
+
+[[guards]]
 guard_id = "extract_ir_synthetic_ptr_or_ref_non_empty_key"
 target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"

@@ -10,7 +10,7 @@
 //! `Trusted.MirSemantics.{SliceContracts,StructuralContracts}` and
 //! `execCoreCallOp`.
 //!
-//! `VecOp` is in `vec_ops_v2`.
+//! `VecOp` and `BTreeSetOp` are in `vec_ops_v2`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 

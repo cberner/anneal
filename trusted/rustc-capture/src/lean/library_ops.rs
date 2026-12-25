@@ -9,7 +9,7 @@
 //! Rendering of the families of `Trusted.MirAst.CoreCallOp`.
 
 use super::{TyDefs, ty_at};
-use crate::ir::{SliceOp, StructuralOp, VecOp};
+use crate::ir::{BTreeSetOp, SliceOp, StructuralOp, VecOp};
 
 pub(super) fn structural_op(tys: &TyDefs, op: &StructuralOp, indent: usize) -> String {
     match op {
@@ -63,6 +63,16 @@ pub(super) fn vec_op(tys: &TyDefs, op: &VecOp, indent: usize) -> String {
         VecOp::MemTake { ty } => ("memTake", vec![ty_at(tys, ty, indent)]),
     };
     family("vec", &format!("VecOp.{constructor}"), &args)
+}
+
+pub(super) fn btree_set_op(tys: &TyDefs, op: &BTreeSetOp, indent: usize) -> String {
+    let (constructor, elem) = match op {
+        BTreeSetOp::New { elem } => ("new", elem),
+        BTreeSetOp::Len { elem } => ("len", elem),
+        BTreeSetOp::Contains { elem } => ("contains", elem),
+        BTreeSetOp::Insert { elem } => ("insert", elem),
+    };
+    family("btreeSet", &format!("BTreeSetOp.{constructor}"), &[ty_at(tys, elem, indent)])
 }
 
 /// The operation `constructor args` of the family `CoreCallOp.{name}`.

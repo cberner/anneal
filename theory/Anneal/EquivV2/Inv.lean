@@ -14,6 +14,7 @@ public import Init.SimpLemmas
 public import Trusted.MirAst
 public import Trusted.MirSemantics
 public import Anneal.InitLemmas
+public import Anneal.AutoV2.Shim
 
 public section
 
@@ -26,7 +27,7 @@ every check passed.
 
 namespace Anneal.EquivV2
 
-open Trusted.MirAst Trusted.MirSemantics
+open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
 
 /-- A check that fails with an error passed. -/
 theorem ok_check {β : Type} {b : Bool} {k : FaultKind} {r : β}

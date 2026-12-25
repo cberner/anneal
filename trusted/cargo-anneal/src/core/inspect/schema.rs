@@ -19,6 +19,7 @@ use crate::core::{
         SPECIFICATION_MANIFEST_VERSION, is_sha256_hex, sha256_bytes,
         specification_manifest_sha256 as compute_specification_manifest_sha256,
     },
+    generic_items,
     identifiers::is_feature_name,
     inspect::{
         profile::{
@@ -86,6 +87,24 @@ pub const PRUNED_NATIVE_LIBRARIES_ASSUMPTION: &str = "crate-local or --extern #[
     functions only through --assume-stub targets or unreachable diverging calls, and the \
     libraries' link-time and load-time effects (such as .init_array constructors or .globl \
     symbol interposition) are not verified";
+/// Values of `configuration.modeled_library_types`, in ascending order.
+pub const MODELED_LIBRARY_TYPES: &[&str] = &["alloc::collections::BTreeSet"];
+/// Prefix of the assumption that [`modeled_library_types_assumption`] builds.
+const MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX: &str =
+    "these library types are modeled by their documentation instead of their code: ";
+/// Assumption `cargo anneal verify` records when
+/// `configuration.modeled_library_types` is present.
+pub fn modeled_library_types_assumption(types: &[String]) -> String {
+    format!(
+        "{MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX}{}; a trusted contract states what the \
+         documentation of each operation promises, over a representation that safe code cannot \
+         tell from the real one, and neither is checked against the code of the library; the \
+         elements of each such value are assumed to take at most isize::MAX / 2 bytes; a \
+         contract assumed for a function without a verified body must describe the elements of \
+         such a value, not its bytes",
+        types.join(", ")
+    )
+}
 /// Values of `configuration.target_feature`, in ascending order: each implies
 /// the ones before it.
 pub const BUILD_TARGET_FEATURES: &[&str] = &["avx2", "avx512f"];
@@ -209,7 +228,8 @@ pub struct PolicyRequirements {
     /// Fail unless `taint_reasons` is empty (enabled by [`Default`]; disabled
     /// by [`PolicyRequirements::passive`]).
     pub require_untainted: bool,
-    /// Fail unless `scope.kind == "crate"` without `scope.excluded_traits`.
+    /// Fail unless `scope.kind == "crate"` without `scope.excluded_traits` or
+    /// `unverified_generic_items`.
     pub require_crate_scope: bool,
     /// Fail unless `elaboration_sandbox != "none"`.
     pub require_containment: bool,
@@ -602,6 +622,15 @@ pub struct ReceiptCensusItem {
     pub assumed_stub_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excluded_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generic: Option<ReceiptGenericCoverage>,
+}
+
+/// Typed coverage of a generic definition (`census[i].generic`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReceiptGenericCoverage {
+    pub instances: Vec<String>,
+    pub instantiable_downstream: bool,
 }
 
 /// Typed phase timings (`timing_ms`).
@@ -721,6 +750,8 @@ pub struct SuccessReceipt {
     pub scope_excluded_traits: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excluded_items: Option<Vec<ReceiptCensusItem>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unverified_generic_items: Vec<ReceiptCensusItem>,
     pub crate_root: String,
     pub crate_name: String,
     pub crate_type: String,
@@ -1031,6 +1062,12 @@ impl ReceiptEnvelope {
                             "receipt scope `crate` excludes trait(s) ({}), failing \
                              --require-crate-scope",
                             s.scope_excluded_traits.join(", ")
+                        ));
+                    } else if !s.unverified_generic_items.is_empty() {
+                        failures.push(format!(
+                            "receipt scope `crate` leaves {} generic item(s) unverified for some \
+                             instances, failing --require-crate-scope",
+                            s.unverified_generic_items.len()
                         ));
                     }
                 }
@@ -1487,6 +1524,14 @@ fn parse_success_receipt(
         }
         Some(_) => return Err("field `/excluded_items` must be an array".into()),
     };
+    let unverified_generic_items = match root.get(generic_items::UNVERIFIED_GENERIC_ITEMS) {
+        None => None,
+        Some(Value::Array(arr)) => {
+            let label = generic_items::UNVERIFIED_GENERIC_ITEMS;
+            Some(parse_census_entries(arr, &format!("/{label}"), label, unknown)?)
+        }
+        Some(_) => return Err("field `/unverified_generic_items` must be an array".into()),
+    };
     let sources = parse_sources(root.req_array("sources")?, unknown, violations)?;
     let baseline = match root.opt_obj("baseline")? {
         Some(obj) => {
@@ -1616,6 +1661,22 @@ fn parse_success_receipt(
         "/configuration/assumed_stubs",
         violations,
     )?;
+    let modeled_library_types = match cfg.opt_array("modeled_library_types")? {
+        None => Vec::new(),
+        Some(arr) => {
+            let list = parse_str_list(arr, "/configuration/modeled_library_types")?;
+            if list.is_empty()
+                || !list.iter().all(|t| MODELED_LIBRARY_TYPES.contains(&t.as_str()))
+                || !list.is_sorted_by(|a, b| a < b)
+            {
+                violations.push(format!(
+                    "`/configuration/modeled_library_types` must be omitted or a strictly \
+                     ascending list of {MODELED_LIBRARY_TYPES:?}"
+                ));
+            }
+            list
+        }
+    };
     let allow_foreign_exports = match cfg.get("allow_foreign_exports") {
         None => false,
         Some(Value::Bool(true)) => true,
@@ -1765,6 +1826,13 @@ fn parse_success_receipt(
         &assumptions,
         violations,
     );
+    check_generic_items_envelope(
+        &scope_kind,
+        unverified_generic_items.as_deref(),
+        &census,
+        &assumptions,
+        violations,
+    );
     // `--stdlib-crate` conflicts with `--allow-unstable-feature` and keeps its
     // pinned feature list, so it records neither feature disclosure.
     if stdlib_crate.is_some()
@@ -1793,6 +1861,20 @@ fn parse_success_receipt(
         if usize::from(present) != assumptions.iter().filter(|a| *a == assumption).count() {
             violations.push(format!("`{field}` must match exactly one disclosing assumption"));
         }
+    }
+    let disclosed_library_types: Vec<&str> = assumptions
+        .iter()
+        .map(String::as_str)
+        .filter(|a| a.starts_with(MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX))
+        .collect();
+    let expected_library_types = (!modeled_library_types.is_empty())
+        .then(|| modeled_library_types_assumption(&modeled_library_types));
+    if disclosed_library_types != expected_library_types.as_deref().into_iter().collect::<Vec<_>>()
+    {
+        violations.push(
+            "configuration.modeled_library_types must match exactly one disclosing assumption"
+                .into(),
+        );
     }
     let disclosed_target_features: Vec<&str> = assumptions
         .iter()
@@ -2516,6 +2598,7 @@ fn parse_success_receipt(
         scope_instantiations,
         scope_excluded_traits,
         excluded_items,
+        unverified_generic_items: unverified_generic_items.unwrap_or_default(),
         crate_root,
         crate_name,
         crate_type,
@@ -3210,6 +3293,19 @@ fn parse_census_entries(
             {
                 return Err(format!("{ptr_prefix}/{i}/excluded_by must not be blank"));
             }
+            let generic = match c.get("generic") {
+                None => None,
+                Some(Value::Object(obj)) => {
+                    let mut g = ObjectCursor::nested(format!("{ptr_prefix}/{i}/generic"), obj);
+                    let coverage = ReceiptGenericCoverage {
+                        instances: g.req_str_array("instances")?,
+                        instantiable_downstream: g.req_bool("instantiable_downstream")?,
+                    };
+                    g.collect_unrecognized(unknown);
+                    Some(coverage)
+                }
+                Some(_) => return Err(format!("{ptr_prefix}/{i}/generic must be an object")),
+            };
             let item = ReceiptCensusItem {
                 def_id: c.req_u64("def_id")?,
                 path: c.req_str("path")?.to_owned(),
@@ -3219,6 +3315,7 @@ fn parse_census_entries(
                 required: c.req_bool("required")?,
                 assumed_stub_reason,
                 excluded_by,
+                generic,
             };
             c.collect_unrecognized(unknown);
             Ok(item)
@@ -3590,6 +3687,81 @@ fn check_excluded_traits_envelope(
     } else if assumptions.iter().any(|a| a.starts_with(EXCLUDED_TRAIT_ASSUMPTION_PREFIX)) {
         violations.push(
             "`assumptions` discloses excluded traits while `scope.excluded_traits` is empty".into(),
+        );
+    }
+}
+
+/// Cross-check `/unverified_generic_items`, `/census[*].generic`,
+/// `/census[*].selected`, and the disclosure in `/assumptions`. A whole-crate
+/// claim covers every required item whose entry does not say otherwise. Capture
+/// leaves only the closures and constants inside a stubbed body unexplained.
+fn check_generic_items_envelope(
+    scope_kind: &str,
+    unverified_generic_items: Option<&[ReceiptCensusItem]>,
+    census: &[ReceiptCensusItem],
+    assumptions: &[String],
+    violations: &mut Vec<String>,
+) {
+    let mut expected = Vec::new();
+    for item in census {
+        let Some(generic) = &item.generic else {
+            if scope_kind == "crate"
+                && item.required
+                && !item.selected
+                && item.excluded_by.is_none()
+                && item.assumed_stub_reason.is_none()
+                && !matches!(item.kind.as_str(), "Closure" | "AnonConst" | "InlineConst")
+            {
+                violations.push(format!(
+                    "census item `{}` is required but not `selected`, and nothing says why",
+                    item.path
+                ));
+            }
+            continue;
+        };
+        if scope_kind != "crate" || !item.has_body || !item.required {
+            violations.push(format!(
+                "census item `{}` has `generic`, which is only valid for a required body in \
+                 `scope.kind == \"crate\"`",
+                item.path
+            ));
+        }
+        if generic.instances.iter().any(|path| path.trim().is_empty()) {
+            violations.push(format!("census item `{}` has a blank generic instance", item.path));
+        }
+        let covered = generic_items::is_covered(
+            &item.kind,
+            !generic.instances.is_empty(),
+            generic.instantiable_downstream,
+        );
+        if item.selected != covered {
+            violations.push(format!(
+                "census item `{}` has `selected: {}`, which contradicts its `generic` entry",
+                item.path, item.selected
+            ));
+        }
+        if !item.selected {
+            expected.push(item);
+        }
+    }
+    if unverified_generic_items.is_some_and(<[_]>::is_empty) {
+        violations.push("`/unverified_generic_items` must be omitted rather than empty".into());
+    }
+    if !unverified_generic_items.unwrap_or_default().iter().eq(expected.iter().copied()) {
+        violations.push(
+            "top-level `unverified_generic_items` disagrees with the generic `census` items that \
+             are not `selected`"
+                .into(),
+        );
+    }
+    let disclosure = generic_items::assumption(expected.len());
+    let disclosed = assumptions.contains(&disclosure);
+    let other = assumptions
+        .iter()
+        .any(|a| *a != disclosure && a.contains(generic_items::UNVERIFIED_GENERIC_ITEMS));
+    if disclosed == expected.is_empty() || other {
+        violations.push(
+            "`assumptions` does not match the generic items in `unverified_generic_items`".into(),
         );
     }
 }
@@ -4415,6 +4587,7 @@ fn build_profile(receipt: &ParsedReceipt) -> AssuranceProfile {
                     census_items: s.census.len(),
                     excluded_traits: s.scope_excluded_traits.clone(),
                     excluded_items: s.excluded_items.as_ref().map_or(0, Vec::len),
+                    unverified_generic_items: s.unverified_generic_items.len(),
                 }
             } else {
                 ScopeAxis::SelectedUnits {
@@ -5118,6 +5291,50 @@ pub(crate) mod tests {
             "{:?}",
             bad_env.invariant_violations
         );
+    }
+
+    #[test]
+    fn modeled_library_types_are_closed_and_must_be_disclosed() {
+        let types: Vec<String> = MODELED_LIBRARY_TYPES.iter().map(|t| (*t).to_owned()).collect();
+        let mut ok = sample_envelope_v2_json();
+        ok["configuration"]["modeled_library_types"] = json!(types);
+        ok["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(modeled_library_types_assumption(&types)));
+        let env = parse_json(&ok);
+        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+
+        type Case = (&'static str, fn(&mut Value));
+        let undisclosed = "must match exactly one disclosing assumption";
+        let malformed = "must be omitted or a strictly ascending list";
+        let cases: [Case; 6] = [
+            (undisclosed, |r| {
+                r["assumptions"].as_array_mut().unwrap().pop();
+            }),
+            (undisclosed, |r| {
+                let last = r["assumptions"].as_array().unwrap().last().unwrap().clone();
+                r["assumptions"].as_array_mut().unwrap().push(last);
+            }),
+            (undisclosed, |r| {
+                r["configuration"].as_object_mut().unwrap().remove("modeled_library_types");
+            }),
+            (malformed, |r| r["configuration"]["modeled_library_types"] = json!([])),
+            (malformed, |r| {
+                r["configuration"]["modeled_library_types"] = json!(["alloc::vec::Vec"]);
+            }),
+            (malformed, |r| {
+                let first = r["configuration"]["modeled_library_types"][0].clone();
+                r["configuration"]["modeled_library_types"].as_array_mut().unwrap().push(first);
+            }),
+        ];
+        for (i, (expected, edit)) in cases.into_iter().enumerate() {
+            let mut receipt = ok.clone();
+            edit(&mut receipt);
+            let violations = parse_json(&receipt).invariant_violations;
+            assert!(violations.iter().any(|v| v.contains(expected)), "case {i}: {violations:?}");
+        }
     }
 
     /// A default Profile v2 receipt captured with `feature`.
@@ -7205,6 +7422,130 @@ pub(crate) mod tests {
         assert!(ndjson_env.evaluate_policy(&req_2).is_empty());
     }
 
+    /// A whole-crate receipt with a generic function that is verified for
+    /// every instance and one that is not.
+    pub(in crate::core::inspect) fn sample_generic_json() -> Value {
+        let generic = |def_id: u64, path: &str, selected: bool| {
+            json!({
+                "def_id": def_id, "path": path, "kind": "Fn", "has_body": true,
+                "selected": selected, "required": true,
+                "generic": {
+                    "instances": [format!("{path}::<u8>")],
+                    "instantiable_downstream": !selected
+                }
+            })
+        };
+        let mut r = sample_success_json();
+        let census = r["census"].as_array_mut().unwrap();
+        census.extend([generic(2, "closed", true), generic(3, "open", false)]);
+        r["unverified_generic_items"] = json!([generic(3, "open", false)]);
+        r["assumptions"].as_array_mut().unwrap().push(json!(generic_items::assumption(1)));
+        r
+    }
+
+    #[test]
+    fn validates_generic_items_profile_and_policy_gates() {
+        let r = sample_generic_json();
+        let env = parse_json(&r);
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+        assert_eq!(
+            env.profile.scope,
+            ScopeAxis::WholeCrate {
+                selected_bodies: 1,
+                census_items: 3,
+                excluded_traits: Vec::new(),
+                excluded_items: 0,
+                unverified_generic_items: 1,
+            }
+        );
+        let crate_policy =
+            PolicyRequirements { require_crate_scope: true, ..PolicyRequirements::default() };
+        let fails = env.evaluate_policy(&crate_policy);
+        assert!(fails.iter().any(|f| f.contains("leaves 1 generic item(s)")), "{fails:?}");
+
+        // A crate whose generic items are all covered has nothing to disclose.
+        let mut covered = r.clone();
+        covered["census"].as_array_mut().unwrap().pop();
+        covered.as_object_mut().unwrap().remove("unverified_generic_items");
+        covered["assumptions"].as_array_mut().unwrap().pop();
+        let covered_env = parse_json(&covered);
+        assert!(covered_env.invariant_violations.is_empty(), "{covered_env:?}");
+        assert!(covered_env.evaluate_policy(&crate_policy).is_empty());
+
+        type Edit = fn(&mut Value);
+        let edits: [(&str, Edit, &str); 10] = [
+            (
+                "hidden_residual",
+                |r| drop(r.as_object_mut().unwrap().remove("unverified_generic_items")),
+                "disagrees with the generic `census` items",
+            ),
+            (
+                "unexplained_residual",
+                |r| {
+                    r.as_object_mut().unwrap().remove("unverified_generic_items");
+                    r["census"][2].as_object_mut().unwrap().remove("generic");
+                    r["assumptions"].as_array_mut().unwrap().pop();
+                },
+                "not `selected`, and nothing says why",
+            ),
+            (
+                "claimed_residual",
+                |r| r["census"][2]["selected"] = json!(true),
+                "contradicts its `generic` entry",
+            ),
+            (
+                "claimed_without_instance",
+                |r| r["census"][1]["generic"]["instances"] = json!([]),
+                "contradicts its `generic` entry",
+            ),
+            (
+                "blank_instance",
+                |r| r["census"][1]["generic"]["instances"] = json!([" "]),
+                "blank generic instance",
+            ),
+            (
+                "empty_list",
+                |r| r["unverified_generic_items"] = json!([]),
+                "must be omitted rather than empty",
+            ),
+            (
+                "wrong_instances",
+                |r| r["unverified_generic_items"][0]["generic"]["instances"] = json!(["open::<u16>"]),
+                "disagrees with the generic `census` items",
+            ),
+            (
+                "missing_assumption",
+                |r| drop(r["assumptions"].as_array_mut().unwrap().pop()),
+                "`assumptions` does not match",
+            ),
+            (
+                "wrong_count",
+                |r| *r["assumptions"].as_array_mut().unwrap().last_mut().unwrap() =
+                    json!(generic_items::assumption(2)),
+                "`assumptions` does not match",
+            ),
+            (
+                "bodyless",
+                |r| r["census"][1]["has_body"] = json!(false),
+                "only valid for a required body",
+            ),
+        ];
+        for (name, edit, expected) in edits {
+            let mut bad = r.clone();
+            edit(&mut bad);
+            let violations = parse_json(&bad).invariant_violations;
+            assert!(violations.iter().any(|v| v.contains(expected)), "{name}: {violations:?}");
+        }
+
+        let mut unit = r.clone();
+        unit["status"] = json!("selected_unit_verified");
+        unit["scope"] = json!({"kind": "selected_unit", "roots": ["scalar::zero"]});
+        unit["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheorem");
+        let violations = parse_json(&unit).invariant_violations;
+        assert!(violations.iter().any(|v| v.contains("only valid for a required body")));
+    }
+
     #[test]
     fn validates_excluded_traits_profile_and_policy_gates() {
         let mut r = sample_success_json();
@@ -7248,6 +7589,7 @@ pub(crate) mod tests {
                 census_items: 3,
                 excluded_traits: vec!["core::fmt::Debug".into()],
                 excluded_items: 1,
+                unverified_generic_items: 0,
             }
         );
 
@@ -7564,6 +7906,12 @@ pub(crate) mod tests {
             }),
             ("excluded_items_null", |r| {
                 r["excluded_items"] = Value::Null;
+            }),
+            ("unverified_generic_items_null", |r| {
+                r["unverified_generic_items"] = Value::Null;
+            }),
+            ("census_generic_null", |r| {
+                r["census"][0]["generic"] = Value::Null;
             }),
             ("audit_mode_null", |r| {
                 r["audit"]["auditMode"] = Value::Null;

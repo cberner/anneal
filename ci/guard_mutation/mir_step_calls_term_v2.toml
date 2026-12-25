@@ -1126,6 +1126,28 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_core_option_take_dst_admitted"
 
 [[guards]]
+guard_id = "core_writing_vec_op_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "the VecOps that write through their receiver reject an indirect or overlapping destination"
+anchor = "  | .vec (.memTake _) | .vec .pop | .vec .remove | .vec .swapRemove"
+replacement = "  | .vec (.memTake _)"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_core_writing_vec_op_dst"
+
+[[guards]]
+guard_id = "core_writing_btree_set_op_dst"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "BTreeSet::insert rejects an indirect or overlapping destination"
+anchor = """
+ | .vec .swapRemove
+  | .btreeSet (.insert _) =>"""
+replacement = " | .vec .swapRemove =>"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_core_writing_btree_set_op_dst"
+
+[[guards]]
 guard_id = "step_v2_core_call_operands_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"

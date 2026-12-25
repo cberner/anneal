@@ -10,11 +10,14 @@
 //! a numeric/Boolean literal. Function identities use numeric Unicode scalar
 //! constructors, so names never enter the emitted command or literal syntax.
 
+mod library_ops;
+mod rodata;
+
 use std::{cell::RefCell, collections::HashMap, fmt::Write as _};
 
 use crate::ir::{
-    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem, RodataByte,
-    Rvalue, Statement, SysrootNumKind, Terminator, Ty, UnOp,
+    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem, Rvalue,
+    Statement, SysrootNumKind, Terminator, Ty, UnOp,
 };
 
 const LICENSE_PREAMBLE: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
@@ -167,6 +170,8 @@ fn list_chunk_lines<T>(values: &[T], indent: usize, render: impl Fn(&T) -> Strin
 /// Types are keyed by their rendered right-hand side. The types nested in a
 /// type are named before it, so its right-hand side mentions only their names
 /// and equal types render equal right-hand sides.
+///
+/// The module's large constant tables are named in the same way, in `rodata`.
 #[derive(Default)]
 struct TyDefs {
     /// Each hoisted type's rendered right-hand side, in definition order: the
@@ -174,6 +179,7 @@ struct TyDefs {
     defs: RefCell<Vec<String>>,
     /// The index in `defs` of each right-hand side.
     index: RefCell<HashMap<String, usize>>,
+    rodata: rodata::RodataDefs,
 }
 
 impl TyDefs {
@@ -200,13 +206,14 @@ impl TyDefs {
             let name = Self::name(index);
             let _ = writeln!(out, "abbrev {name} : Trusted.MirAst.MirTy :=\n  {rhs}\n");
         }
+        out.push_str(&self.rodata.render_defs());
         out
     }
 }
 
 /// Render `def body_<i>` for each of `bodies`, preceded by the `abbrev ty_<k>`
-/// type definitions they share ([`TyDefs`]), and return the text with the
-/// body definition names.
+/// type definitions and `def rodata_<k>` tables they share ([`TyDefs`]), and
+/// return the text with the body definition names.
 fn body_defs(bodies: &[ir::Body]) -> (String, Vec<String>) {
     let (out, names, _) = body_defs_with_vtables(bodies, &[]);
     (out, names)
@@ -420,21 +427,15 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
     }
 }
 
-fn rodata_bytes_at(bytes: &[RodataByte], indent: usize) -> String {
-    list_chunk_lines(bytes, indent, |b| match b {
-        RodataByte::Uninit => "Trusted.MirAst.RodataByte.uninit".into(),
-        RodataByte::Init { byte } => format!("(Trusted.MirAst.RodataByte.init {byte})"),
-    })
-}
-
-fn const_lit_at(lit: &ConstLit, indent: usize) -> String {
+fn const_lit_at(tys: &TyDefs, lit: &ConstLit, indent: usize) -> String {
     match lit {
         ConstLit::ZeroSized => "Trusted.MirAst.ConstLit.zeroSized".into(),
         ConstLit::Scalar { bits } => {
             format!("(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {bits}))")
         }
         ConstLit::RodataBytes { bytes } => {
-            format!("(Trusted.MirAst.ConstLit.rodataBytes {})", rodata_bytes_at(bytes, indent + 2))
+            let bytes = tys.rodata.bytes_at(bytes, indent + 2);
+            format!("(Trusted.MirAst.ConstLit.rodataBytes {bytes})")
         }
         ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len } => {
             let slice_str = match slice_len {
@@ -443,7 +444,7 @@ fn const_lit_at(lit: &ConstLit, indent: usize) -> String {
             };
             format!(
                 "(Trusted.MirAst.ConstLit.rodataRef {} {align_log2} {offset_bytes} {slice_str})",
-                rodata_bytes_at(bytes, indent + 2)
+                tys.rodata.bytes_at(bytes, indent + 2)
             )
         }
         ConstLit::FnPtr { callee } => format!("(Trusted.MirAst.ConstLit.fnPtr {callee})"),
@@ -497,7 +498,7 @@ fn operand_at(tys: &TyDefs, op: &Operand, indent: usize) -> String {
         Operand::Constant { ty: t, lit } => format!(
             "(Trusted.MirAst.Operand.constant (Trusted.MirAst.ConstOperand.mk {} {}))",
             ty_at(tys, t, indent),
-            const_lit_at(lit, indent)
+            const_lit_at(tys, lit, indent)
         ),
     }
 }
@@ -1575,6 +1576,10 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::VecDeref => "Trusted.MirAst.CoreCallOp.vecDeref".into(),
         CoreCallOp::VecDerefMut => "Trusted.MirAst.CoreCallOp.vecDerefMut".into(),
         CoreCallOp::VecReserve => "Trusted.MirAst.CoreCallOp.vecReserve".into(),
+        CoreCallOp::Slice { op } => library_ops::slice_op(tys, op, indent),
+        CoreCallOp::Vec { op } => library_ops::vec_op(tys, op, indent),
+        CoreCallOp::Structural { op } => library_ops::structural_op(tys, op, indent),
+        CoreCallOp::BtreeSet { op } => library_ops::btree_set_op(tys, op, indent),
         CoreCallOp::BoxFromVec => "Trusted.MirAst.CoreCallOp.boxFromVec".into(),
         CoreCallOp::BoxDeref => "Trusted.MirAst.CoreCallOp.boxDeref".into(),
         CoreCallOp::BoxDerefMut => "Trusted.MirAst.CoreCallOp.boxDerefMut".into(),
@@ -1974,8 +1979,8 @@ const ENTRY_DEF_ID: u32 = 0;
 ///
 /// Each body is emitted as its own `Captured.body_<i>` definition, after the
 /// `Captured.ty_<k>` definitions of the struct, enum, and recursive ADT types
-/// it names ([`TyDefs`]), and `program.bodies` assembles more than
-/// [`MAX_LIST_CHUNK_LEN`] bodies via
+/// and the `Captured.rodata_<k>` constant tables that it names ([`TyDefs`]).
+/// `program.bodies` assembles more than [`MAX_LIST_CHUNK_LEN`] bodies via
 /// `Captured.bodies_chunk_<k>` slices combined with a balanced
 /// `_root_.List.append` tree so elaboration recursion depth stays bounded on
 /// multi-hundred- and multi-thousand-function crates.

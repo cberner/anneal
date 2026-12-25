@@ -35,6 +35,8 @@ mod casts_and_pointers;
 mod cli_and_namespace;
 #[path = "ops/closures_and_abi.rs"]
 mod closures_and_abi;
+#[path = "ops/collections.rs"]
+mod collections;
 #[path = "ops/control_flow_and_drops.rs"]
 mod control_flow_and_drops;
 #[path = "ops/core_calls.rs"]
@@ -49,24 +51,36 @@ mod ctfe_audit_regressions;
 mod dyn_trait;
 #[path = "ops/enums.rs"]
 mod enums;
+#[path = "ops/generic_items.rs"]
+mod generic_items;
 #[path = "ops/generics_and_mono.rs"]
 mod generics_and_mono;
 #[path = "ops/iterators.rs"]
 mod iterators;
 #[path = "ops/neon_targets.rs"]
 mod neon_targets;
+#[path = "ops/panic_args.rs"]
+mod panic_args;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
+#[path = "ops/slice_ops.rs"]
+mod slice_ops;
 #[path = "ops/slices_and_arrays.rs"]
 mod slices_and_arrays;
+#[path = "ops/statics.rs"]
+mod statics;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
+#[path = "ops/structural.rs"]
+mod structural;
 #[path = "ops/sysroot_and_externs.rs"]
 mod sysroot_and_externs;
 #[path = "ops/targets.rs"]
 mod targets;
 #[path = "ops/traits_and_exclude_trait.rs"]
 mod traits_and_exclude_trait;
+#[path = "ops/vec_ops.rs"]
+mod vec_ops;
 
 // Keep the five `ci/contracts/assume_stub.toml` capture-property entrypoints
 // directly in `typed_capture.rs` so contract lockstep checks stay satisfied

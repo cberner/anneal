@@ -388,7 +388,7 @@ impl<'tcx> ClosureTemps<'tcx> {
 
     /// Append a local of type `ty` assigned from `value` just before the call
     /// being lowered, and return its index.
-    fn push(&mut self, ty: ir::Ty, value: ir::Operand) -> Result<u32> {
+    pub(super) fn push(&mut self, ty: ir::Ty, value: ir::Operand) -> Result<u32> {
         self.push_rvalue(ty, ir::Rvalue::Use { operand: value, with_retag: false })
     }
 

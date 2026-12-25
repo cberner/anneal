@@ -15,6 +15,7 @@ use rustc_abi::{Endian, ExternAbi};
 use rustc_hir as hir;
 use rustc_hir::{LangItem, def::DefKind};
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
+use rustc_middle::mir;
 use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv, VtblEntry};
 use rustc_span::{
     FileName,
@@ -32,9 +33,10 @@ use super::{
         verify_sysroot_only_crates,
     },
     scope::{
-        CallableCollisionIndex, ExclusionIndex, MAX_CALLED_INSTANCES, MAX_INSTANTIATION_DEPTH,
-        StubIndex, build_exclusion_index, build_stub_index, callable,
-        check_admitted_nominal_collisions, check_stub_hir_attrs, required, whole_crate_item,
+        CallableCollisionIndex, DownstreamUse, ExclusionIndex, GenericIndex, MAX_CALLED_INSTANCES,
+        MAX_INSTANTIATION_DEPTH, StubIndex, build_exclusion_index, build_stub_index, callable,
+        check_admitted_nominal_collisions, check_stub_hir_attrs, inherited_methods, required,
+        whole_crate_item,
     },
 };
 use crate::{DeclaredExtern, Failure, ctfe, extract, identity, ir, mono, tripwires};
@@ -469,6 +471,12 @@ fn collect_crate<'tcx>(
         stub_index.reasons.keys().map(|def| def.to_def_id()),
         aliasing_mode,
     );
+    let generics = match scope {
+        ir::Scope::Crate { .. } => {
+            GenericIndex::new(tcx, &body_owners, &exclusion_index, &stub_index)
+        }
+        ir::Scope::SelectedUnit { .. } => GenericIndex::default(),
+    };
     let mut found = BTreeSet::new();
     let mut census = Vec::new();
     let mut selected_defs = Vec::new();
@@ -726,6 +734,8 @@ fn collect_crate<'tcx>(
             required: is_required,
             excluded_by,
             assumed_stub_reason: stub_index.reason(def).map(str::to_owned),
+            // Set below, with `selected`, once the instances are known.
+            generic: None,
         });
         if !selected {
             continue;
@@ -753,7 +763,10 @@ fn collect_crate<'tcx>(
         match admission {
             Ok(()) if (callable(kind) && has_body) || is_stubbed => {
                 collisions.mark_def_checked_with_paths(tcx, def, &canon, &visible, true);
-                selected_defs.push((def, emitted_path));
+                // A generic function is captured through its instances.
+                if generics.covered(def.local_def_index.as_u32()).is_none() {
+                    selected_defs.push((def, emitted_path));
+                }
             }
             Ok(()) if kind == DefKind::Closure && !is_stub_child => {
                 closure_defs.push((def, emitted_path))
@@ -810,6 +823,9 @@ fn collect_crate<'tcx>(
         /// polymorphic in the instance's arguments.
         raw_instances: Vec<Option<ty::Instance<'tcx>>>,
         body_indices: BTreeMap<u32, usize>,
+        /// Copies of the `Runtime(PostCleanup)` MIR of generic functions, for
+        /// instances captured after a query has stolen it.
+        saved_mir: HashMap<LocalDefId, mir::Body<'tcx>>,
         /// The body index of each captured instance of a generic function.
         instance_indices: HashMap<ty::Instance<'tcx>, usize>,
         instance_body_indices: HashMap<ty::Instance<'tcx>, usize>,
@@ -921,35 +937,41 @@ fn collect_crate<'tcx>(
                     tripwires::check_mir_body(self.crate_facts, &canon_path, &body_ref)
                 {
                     Err(reason)
-                } else if let Err(reason) = self.exclusion_index.check_body_disjoint(
-                    tcx,
-                    TypingEnv::fully_monomorphized(),
-                    &body_ref,
-                ) {
-                    Err(reason)
                 } else {
-                    extract::extract_body_with_aliasing(
+                    let mut extracted = extract::extract_body_with_aliasing(
                         tcx,
                         target,
                         &body_ref,
                         self.features,
                         self.allow_foreign_exports,
                         self.aliasing_mode,
-                    )
-                    .inspect_err(|_| {
-                        if let Some(report) = &mut self.report
-                            && (tcx.def_kind(target) == DefKind::Closure
-                                || extract::is_uninstantiated_callable(tcx, target.to_def_id()))
-                        {
-                            report.probe(
-                                tcx,
-                                &path,
-                                &body_ref,
-                                TypingEnv::fully_monomorphized(),
-                                self.aliasing_mode,
-                            );
-                        }
-                    })
+                    );
+                    self.exclusion_index
+                        .check_captured_body(
+                            tcx,
+                            TypingEnv::fully_monomorphized(),
+                            &body_ref,
+                            &mut extracted,
+                        )
+                        .and_then(|()| {
+                            extracted.inspect_err(|_| {
+                                if let Some(report) = &mut self.report
+                                    && (tcx.def_kind(target) == DefKind::Closure
+                                        || extract::is_uninstantiated_callable(
+                                            tcx,
+                                            target.to_def_id(),
+                                        ))
+                                {
+                                    report.probe(
+                                        tcx,
+                                        &path,
+                                        &body_ref,
+                                        TypingEnv::fully_monomorphized(),
+                                        self.aliasing_mode,
+                                    );
+                                }
+                            })
+                        })
                 }
             };
             match result {
@@ -1054,31 +1076,29 @@ fn collect_crate<'tcx>(
                 tripwires::check_mir_body(self.crate_facts, &inst_path, &resolved.body)
             {
                 Err(reason)
-            } else if let Err(reason) = self.exclusion_index.check_body_disjoint(
-                tcx,
-                resolved.typing_env,
-                &resolved.body,
-            ) {
-                Err(reason)
             } else {
-                extract::extract_instantiated_body_with_aliasing(
+                let mut extracted = extract::extract_instantiated_body_with_aliasing(
                     tcx,
                     &resolved,
                     self.features,
                     self.allow_foreign_exports,
                     self.aliasing_mode,
-                )
-                .inspect_err(|_| {
-                    if let Some(report) = &mut self.report {
-                        report.probe(
-                            tcx,
-                            &inst_path,
-                            &resolved.body,
-                            resolved.typing_env,
-                            self.aliasing_mode,
-                        );
-                    }
-                })
+                );
+                self.exclusion_index
+                    .check_captured_body(tcx, resolved.typing_env, &resolved.body, &mut extracted)
+                    .and_then(|()| {
+                        extracted.inspect_err(|_| {
+                            if let Some(report) = &mut self.report {
+                                report.probe(
+                                    tcx,
+                                    &inst_path,
+                                    &resolved.body,
+                                    resolved.typing_env,
+                                    self.aliasing_mode,
+                                );
+                            }
+                        })
+                    })
             };
             match extracted {
                 Ok((extracted, dyn_info)) => {
@@ -1256,7 +1276,11 @@ fn collect_crate<'tcx>(
                 ));
                 return Ok(());
             }
-            let extracted = mono::instantiate_resolved(tcx, instance).and_then(|resolved| {
+            let resolved = match self.saved_mir.get(&resolved_local) {
+                Some(body) => mono::instantiate_mir(tcx, instance, resolved_local, body),
+                None => mono::instantiate_resolved(tcx, instance),
+            };
+            let extracted = resolved.and_then(|resolved| {
                 let observed = OBSERVED_HOOK
                     .lock()
                     .map_err(|_| "capture hook mutex poisoned".to_string())?
@@ -1265,19 +1289,20 @@ fn collect_crate<'tcx>(
                     return Err("compiler did not provide Runtime(PostCleanup) MIR".into());
                 }
                 tripwires::check_mir_body(self.crate_facts, &path, &resolved.body)?;
-                self.exclusion_index.check_body_disjoint(
-                    tcx,
-                    TypingEnv::fully_monomorphized(),
-                    &resolved.body,
-                )?;
-                extract::extract_instantiated_body_with_aliasing(
+                let mut extracted = extract::extract_instantiated_body_with_aliasing(
                     tcx,
                     &resolved,
                     self.features,
                     self.allow_foreign_exports,
                     self.aliasing_mode,
-                )
-                .inspect_err(|_| {
+                );
+                self.exclusion_index.check_captured_body(
+                    tcx,
+                    TypingEnv::fully_monomorphized(),
+                    &resolved.body,
+                    &mut extracted,
+                )?;
+                extracted.inspect_err(|_| {
                     if let Some(report) = &mut self.report {
                         report.probe(
                             tcx,
@@ -1303,6 +1328,26 @@ fn collect_crate<'tcx>(
                 Err(reason) => self.unsupported.push(refuse(reason)),
             }
             Ok(())
+        }
+
+        /// Queue the instance that a call of the crate-local callable `def`
+        /// with the concrete arguments `args` runs, although no captured body
+        /// calls it.
+        fn queue_instance(
+            &mut self,
+            tcx: TyCtxt<'tcx>,
+            def: DefId,
+            args: ty::GenericArgsRef<'tcx>,
+        ) {
+            let path = extract::canonical_def_path_with_args(tcx, def, args);
+            match mono::resolve_concrete_instance(tcx, def, args, &path) {
+                Ok(instance) => self.instance_queue.push_back((instance, 1)),
+                Err(reason) => self.unsupported.push(ir::Unsupported {
+                    def_id: def.as_local().map_or(0, |def| def.local_def_index.as_u32()),
+                    path,
+                    reason,
+                }),
+            }
         }
 
         /// Record an extracted body at instantiation depth `depth` and queue
@@ -1333,6 +1378,7 @@ fn collect_crate<'tcx>(
         raw_bodies: Vec::new(),
         raw_instances: Vec::new(),
         body_indices: BTreeMap::new(),
+        saved_mir: HashMap::new(),
         instance_indices: HashMap::new(),
         instance_body_indices: HashMap::new(),
         seen_instances: HashSet::new(),
@@ -1360,6 +1406,12 @@ fn collect_crate<'tcx>(
         if visited_callees.insert(def.local_def_index.as_u32()) {
             collisions.record_and_mark_callee(tcx, def);
             state.record_local_body(tcx, def, path, false)?;
+        }
+    }
+    if !generics.is_empty() {
+        let methods = inherited_methods(tcx, &exclusion_index).map_err(Failure::unsupported)?;
+        for (method, args) in methods {
+            state.queue_instance(tcx, method, args);
         }
     }
     if let ir::Scope::SelectedUnit { instantiations, .. } = scope {
@@ -1808,6 +1860,10 @@ fn collect_crate<'tcx>(
     let mut seen_vtable_impls: HashSet<(u32, DefId)> = HashSet::new();
     let mut seen_vtable_candidates: HashSet<(u32, ty::Ty<'tcx>)> = HashSet::new();
     let mut pending_vtable_specs = Vec::new();
+    // The walks for the generic functions steal the MIR that extraction reads,
+    // so they wait until nothing is left to extract but instances of those.
+    let mut generics_pending = !generics.is_empty();
+    let mut downstream = DownstreamUse::default();
     loop {
         let dyn_snapshot = state.dyn_traits.clone();
         let unsize_snapshot = state.unsize_pairs.clone();
@@ -1868,8 +1924,42 @@ fn collect_crate<'tcx>(
             &body_owners,
             &mut visited_callees,
         )?;
-        if !made_progress {
+        if !made_progress && !generics_pending {
             break;
+        }
+        if !made_progress {
+            generics_pending = false;
+            for def in generics.covered_callables(tcx) {
+                let steal = tcx.mir_drops_elaborated_and_const_checked(def);
+                if !steal.is_stolen() {
+                    state.saved_mir.insert(def, steal.borrow().clone());
+                }
+            }
+            let used = ctfe::evaluate_as_codegen(|| {
+                downstream = generics.downstream_use(tcx, requested_crate_type)?;
+                let captured = state.raw_instances.iter().flatten().copied();
+                let roots: Vec<_> = captured.chain(downstream.fixed.iter().copied()).collect();
+                generics.used_instances(tcx, &body_owners, roots)
+            });
+            match used {
+                Ok(instances) => {
+                    for instance in instances {
+                        state.queue_instance(tcx, instance.def_id(), instance.args);
+                    }
+                }
+                Err(reason) => state.unsupported.push(ir::Unsupported {
+                    def_id: 0,
+                    path: args.crate_name.clone(),
+                    reason,
+                }),
+            }
+            state.drain_callee_queue(
+                tcx,
+                &mut collisions,
+                &stub_index,
+                &body_owners,
+                &mut visited_callees,
+            )?;
         }
     }
     for (&trait_id, (trait_desc, poly_principal, _)) in &state.dyn_traits {
@@ -1893,17 +1983,24 @@ fn collect_crate<'tcx>(
         }
     }
     if !exclusion_index.is_empty() {
+        let outside_claim =
+            ExclusionIndex::runs_outside_claim(aliasing_mode, !state.dyn_traits.is_empty());
         for ((def, path, extracted), instance) in state.raw_bodies.iter().zip(&state.raw_instances)
         {
             if extracted.is_external() {
                 continue;
             }
-            if let Err(reason) = exclusion_index.check_mentioned_items(
-                tcx,
-                *def,
-                *instance,
-                TypingEnv::fully_monomorphized(),
-            ) {
+            let result = match extracted.faulting_reference().zip(outside_claim) {
+                Some((reference, why)) => Err(format!("{reference}; {why}")),
+                None => exclusion_index.check_mentioned_items(
+                    tcx,
+                    *def,
+                    *instance,
+                    TypingEnv::fully_monomorphized(),
+                    extracted.faulting_items(),
+                ),
+            };
+            if let Err(reason) = result {
                 state.unsupported.push(ir::Unsupported {
                     def_id: def.local_def_index.as_u32(),
                     path: path.clone(),
@@ -1922,6 +2019,25 @@ fn collect_crate<'tcx>(
             failure.report = Some(report);
         }
         return Err(failure);
+    }
+    for item in &mut census {
+        let Some(def) = generics.covered(item.def_id) else { continue };
+        let instances = state
+            .raw_bodies
+            .iter()
+            .zip(&state.raw_instances)
+            .filter(|((body_def, _, _), instance)| *body_def == def && instance.is_some())
+            .map(|((_, path, _), _)| path.clone())
+            .collect();
+        let (coverage, is_complete) = GenericIndex::coverage(tcx, def, instances, &downstream);
+        item.generic = Some(coverage);
+        item.selected = is_complete;
+    }
+    if state.raw_bodies.is_empty() && !generics.is_empty() {
+        return Err(Failure::unsupported(
+            "captured program contains no executable bodies: a generic function is verified \
+             through its instances, and nothing in the crate uses one",
+        ));
     }
     for (def, _, _) in &state.raw_bodies {
         ctfe::record_selected_body(def.to_def_id());
@@ -2227,6 +2343,7 @@ fn collect_crate<'tcx>(
                 stabilized_features_present: observed_features.manifest_stabilized,
                 assumed_stubs: stub_index
                     .sorted_paths_with_visible_owners(tcx, &visible_param_owners),
+                modeled_library_types: ir::modeled_library_types(program.bodies()),
                 allow_foreign_exports: args.allow_foreign_exports,
                 externs: declared_externs
                     .iter()

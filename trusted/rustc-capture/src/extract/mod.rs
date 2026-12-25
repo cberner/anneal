@@ -16,7 +16,9 @@
 mod atomic;
 mod calls;
 mod closures;
+mod collections;
 mod drops;
+mod faulting;
 mod generics;
 mod places;
 mod report;
@@ -43,7 +45,7 @@ pub(crate) use crate::mir_shared::{
     instance_path, is_core_maybe_uninit_adt, is_core_range, is_uninstantiated_callable,
     item_identity, local_def_shadowed_external_crate, sysroot_core_crate,
 };
-pub(crate) use report::Report;
+pub(crate) use report::{Report, predicted_faulting_blocks};
 pub(crate) use types::{BodyDynInfo, check_trait_def_flags};
 pub use crate::mir_shared::{enum_id, struct_id};
 
@@ -53,7 +55,8 @@ pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, shadowed_external_crate_prefix,
     untrimmed_visible_def_path,
 };
-pub(crate) use calls::compute_panic_format_erasure;
+pub(crate) use calls::{PanicSequence, PanicStep, compute_panic_format_erasure};
+pub(crate) use collections::btree_set_elem;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
 pub(crate) use types::{enter_stub_scope, ty_nested, with_aliasing_mode};
 pub use types::ty;
@@ -137,6 +140,12 @@ pub(crate) struct ExtractedBody<'tcx> {
     target_feature: Option<ir::X86Requirement>,
     local_tys: Vec<ir::Ty>,
     blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
+    /// See [`Self::faulting_blocks`].
+    faulting_blocks: Vec<bool>,
+    /// What these blocks refer to.
+    faulting_items: Vec<mir::MentionedItem<'tcx>>,
+    /// See [`Self::faulting_reference`].
+    faulting_reference: Option<String>,
     identity: String,
     is_external: bool,
     abi: ir::AbiKind,
@@ -158,6 +167,31 @@ pub(crate) struct ExtractedBody<'tcx> {
 impl<'tcx> ExtractedBody<'tcx> {
     pub(crate) fn is_external(&self) -> bool {
         self.is_external
+    }
+
+    /// For each MIR block, whether no fault-free run of the program enters it
+    /// ([`faulting::blocks`]). Capture replaced such a block with an empty one
+    /// that ends in [`ir::Terminator::Unsupported`], as for a panic-formatting
+    /// tail that [`compute_panic_format_erasure`] erased. Capture keeps block
+    /// indices, so a run that enters the MIR block faults with
+    /// `.fault .unsupported` in `Trusted.MirSemantics`.
+    pub(crate) fn faulting_blocks(&self) -> &[bool] {
+        &self.faulting_blocks
+    }
+
+    pub(crate) fn faulting_items(&self) -> &[mir::MentionedItem<'tcx>] {
+        &self.faulting_items
+    }
+
+    /// Why this body would be refused for referring to an excluded item, if a
+    /// run could enter the [`Self::faulting_blocks`]. `None` if the body refers
+    /// to no excluded item.
+    pub(crate) fn faulting_reference(&self) -> Option<&str> {
+        self.faulting_reference.as_deref()
+    }
+
+    pub(crate) fn set_faulting_reference(&mut self, reason: String) {
+        self.faulting_reference = Some(reason);
     }
 
     pub(crate) fn local_callees(&self) -> &[LocalDefId] {
@@ -538,6 +572,9 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         target_feature: None,
         local_tys,
         blocks: Vec::new(),
+        faulting_blocks: Vec::new(),
+        faulting_items: Vec::new(),
+        faulting_reference: None,
         identity,
         is_external: true,
         abi,
@@ -899,9 +936,10 @@ fn body_inner_in_mode<'tcx>(
     // erased-only locals keep their indices retyped to `()` (with remaining
     // live-block storage markers lowered to `Nop`), which is sound because
     // erased blocks fault `.unsupported` if reachable and erased locals have
-    // no non-storage use outside them. Under `-Cpanic=abort`, erased blocks
-    // leading to an admitted literal-message panic instead become empty
-    // `PanicAbort` blocks, and the `!` locals they write keep type `!`.
+    // no non-storage use outside them. Erased blocks leading to a panic that
+    // `calls::panic_format` admits instead become `PanicAbort` blocks, some
+    // after the steps of a `PanicSequence`, and the `!` locals they write keep
+    // type `!`.
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, body, unwind_mode)?;
     check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
@@ -1002,6 +1040,11 @@ fn body_inner_in_mode<'tcx>(
                 block.is_cleanup
             };
             if panic_erasure.erased_blocks[id.as_usize()] {
+                if let Some(sequence) = &panic_erasure.panic_sequences[id.as_usize()] {
+                    let statements = sequence.statements(tcx, typing_env, &mut closure_temps)?;
+                    let panic = RawTerminator::Resolved(sequence.panic.clone());
+                    return Ok((statements, panic, block_cleanup));
+                }
                 let abort = panic_erasure.abort_terminators[id.as_usize()].clone();
                 return Ok((
                     Vec::new(),
@@ -1136,12 +1179,34 @@ fn body_inner_in_mode<'tcx>(
     for &instance in &instances {
         callees.insert(instance_identity(tcx, instance));
     }
+    let faulting_blocks = faulting::blocks(
+        body,
+        |block| {
+            let (statements, terminator, _) = &blocks[block];
+            statements.is_empty()
+                && matches!(terminator, RawTerminator::Resolved(ir::Terminator::Unsupported))
+        },
+        |block| {
+            let (_, terminator, _) = &blocks[block];
+            matches!(
+                terminator,
+                RawTerminator::Resolved(ir::Terminator::CoreCall {
+                    op: ir::CoreCallOp::PanicAbort,
+                    ..
+                })
+            )
+        },
+    );
+    let faulting_items = faulting::mentioned_items(tcx, body, &faulting_blocks);
     let extracted = ExtractedBody {
         arg_count: body.arg_count,
         target_feature,
         is_unsafe: signature.safety().is_unsafe() && !tcx.codegen_fn_attrs(def).safe_target_features,
         local_tys,
         blocks,
+        faulting_blocks,
+        faulting_items,
+        faulting_reference: None,
         identity,
         is_external: false,
         abi,

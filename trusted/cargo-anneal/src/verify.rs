@@ -44,6 +44,7 @@ use crate::{
     cargo_config,
     core::{
         cartridges::CartridgesLock,
+        generic_items,
         inspect::schema::{
             SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecStubContract,
             SpecUserDecl, canonical_root_is_envelope, is_fatal_envelope_spec_warning,
@@ -1080,6 +1081,26 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     answers are assumed stable throughout execution and a positive \
     result assumes CPU and OS support for the feature, including its \
     implied features and required extended state";
+
+/// What Profile v2 and v3 receipts say about panics under `--panic unwind`.
+/// `evalTerminatorV2` also panics on failed optional overflow checks if the
+/// capture had `--overflow-checks`.
+fn unwind_assumption(overflow_checks: bool) -> String {
+    let checks = if overflow_checks {
+        " failed overflow checks under --overflow-checks (a build that elides them wraps instead),"
+    } else {
+        ""
+    };
+    format!(
+        "--panic unwind: a verified function that ends returns or unwinds, no undefined \
+         behavior, or it aborts at a panic that cannot unwind, such as a second panic during \
+         cleanup; this covers failed non-optional safe assertions, admitted core::panicking \
+         calls, safe panics of admitted core/alloc contracts,{checks} and the cleanup blocks \
+         that a panic runs; panic hooks and handlers (including downstream #![no_std] binary \
+         #[panic_handler]s) are unverified and may abort or diverge, and code that catches a \
+         panic is not modeled"
+    )
+}
 
 /// Closed 6-element set of verification taint atoms (`taint_reasons`).
 ///
@@ -7239,6 +7260,8 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         None => None,
     };
     let excluded_items = validate_excluded_census(&manifest.census, &request.scope)?;
+    let unverified_generic_items =
+        validate_generic_census(&manifest.census, matches!(request.scope, Scope::Crate { .. }))?;
     let shards_outcome = capture_outcome.shards;
     let ffi_exports_outcome = capture_outcome.ffi_exports;
 
@@ -7969,16 +7992,32 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             );
         }
     }
+    // A crate-local panic handler keeps panics `.unsupported`, and so does
+    // Profile v1, so no verified function panics there. In a concurrent
+    // program, a panic only ends its thread.
+    if request.compilation.panic == PanicStrategy::Unwind
+        && !manifest.program.has_local_panic_handler
+        && (profile_v2 || profile_v3)
+        && !request.compilation.concurrent
+    {
+        assumptions.push(unwind_assumption(request.compilation.overflow_checks));
+    }
     if let Scope::Crate { excluded_traits, .. } = &request.scope
         && !excluded_traits.is_empty()
     {
         let traits_list = excluded_traits.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
         assumptions.push(format!(
             "trait impls excluded via --exclude-trait ({traits_list}) are unverified and were \
-             proven unreachable from all verified bodies by rustc-capture, which also keeps any \
-             item containing unsafe code or inline assembly out of the exclusion; the \
-             whole-crate claim does not cover excluded trait impls or their nested definitions"
+             proven unreachable from all verified bodies: rustc-capture refuses every reference \
+             to them in a verified body, except in code that formats a panic message and that, \
+             by the kernel-checked claim, no run enters unless a caller breaks the safety \
+             precondition of an `unsafe` function; rustc-capture also keeps any item containing \
+             unsafe code or inline assembly out of the exclusion; the whole-crate claim does \
+             not cover excluded trait impls or their nested definitions"
         ));
+    }
+    if !unverified_generic_items.is_empty() {
+        assumptions.push(generic_items::assumption(unverified_generic_items.len()));
     }
     if let Some(census_items) = manifest.census.as_array() {
         for item in census_items {
@@ -7992,6 +8031,11 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 ));
             }
         }
+    }
+    if let Some(types) = manifest.configuration.get("modeled_library_types") {
+        let types: Vec<String> = serde_json::from_value(types.clone())
+            .map_err(|e| error("tool_failed", "capture", e))?;
+        assumptions.push(crate::core::inspect::schema::modeled_library_types_assumption(&types));
     }
     let captured_stubs: BTreeSet<&str> = manifest
         .configuration
@@ -8175,6 +8219,12 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             .as_object_mut()
             .unwrap()
             .insert("excluded_items".into(), Value::Array(excluded_items));
+    }
+    if !unverified_generic_items.is_empty() {
+        result.as_object_mut().unwrap().insert(
+            generic_items::UNVERIFIED_GENERIC_ITEMS.into(),
+            Value::Array(unverified_generic_items),
+        );
     }
     if !ndjson_route {
         let spec_warnings = extract_spec_warnings(&audit)
@@ -8678,6 +8728,19 @@ fn validate_excluded_census(census: &Value, scope: &Scope) -> Result<Option<Vec<
         }
     }
     if allowed.is_empty() { Ok(None) } else { Ok(Some(excluded_items)) }
+}
+
+/// Check the `census` entries of generic definitions, which only a whole-crate
+/// capture has, and return those for Receipt v3 `"unverified_generic_items"`.
+fn validate_generic_census(census: &Value, is_crate_scope: bool) -> Result<Vec<Value>> {
+    let items = census.as_array().map(Vec::as_slice).unwrap_or_default();
+    if !is_crate_scope && items.iter().any(|item| item.get("generic").is_some()) {
+        let message = "capture reported generic coverage outside whole-crate scope";
+        return Err(error("tool_failed", "capture", message));
+    }
+    generic_items::unverified(items)
+        .map(|items| items.into_iter().cloned().collect())
+        .map_err(|reason| error("tool_failed", "capture", reason))
 }
 
 /// Extract and validate advisory anti-vacuity warnings from `audit.specWarnings`
@@ -11912,6 +11975,15 @@ mod tests {
     }
 
     #[test]
+    fn unwind_assumption_mentions_enabled_overflow_checks() {
+        for overflow_checks in [false, true] {
+            let text = unwind_assumption(overflow_checks);
+            assert!(text.contains("returns or unwinds, no undefined behavior"), "{text}");
+            assert_eq!(text.contains("overflow checks"), overflow_checks, "{text}");
+        }
+    }
+
+    #[test]
     fn scope_root_theorem_rejects_profile_v3_legacy_roots() {
         let crate_scope =
             Scope::Crate { excluded_traits: BTreeSet::new(), assumed_stubs: BTreeSet::new() };
@@ -12544,6 +12616,22 @@ mod tests {
             {"def_id": 2, "path": "<E as core::fmt::Debug>::fmt", "kind": "AssocFn", "has_body": true, "selected": true, "required": true, "excluded_by": "core::fmt::Debug"}
         ]);
         assert!(validate_excluded_census(&selected_excluded, &debug_crate).is_err());
+    }
+
+    #[test]
+    fn validate_generic_census_returns_the_residual_of_whole_crate_scope() {
+        let entry = |selected: bool| {
+            json!({
+                "def_id": 1, "path": "id", "kind": "Fn", "has_body": true, "selected": selected,
+                "required": true,
+                "generic": {"instances": ["id::<u8>"], "instantiable_downstream": true}
+            })
+        };
+        let census = json!([entry(false)]);
+        assert_eq!(validate_generic_census(&census, true).unwrap(), [entry(false)]);
+        assert!(validate_generic_census(&census, false).is_err());
+        assert!(validate_generic_census(&json!([entry(true)]), true).is_err());
+        assert!(validate_generic_census(&json!([]), false).unwrap().is_empty());
     }
 
     #[cfg(not(feature = "setup"))]

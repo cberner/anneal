@@ -62,18 +62,20 @@ structure SwitchTargets where
 >     Cleanup(BasicBlock),
 > }"
 
-Constructor correspondence: `.continue_`, `.unreachable`, and `.terminate`
-correspond 1:1 to `Continue`, `Unreachable`, and `Terminate(_)`. Capture drops
-the `UnwindTerminateReason`, which only selects the panic message. Capture
-refuses `Cleanup(_)` on `Assert` and `Call` terminators, so `.cleanup` never
-reaches $M_{\text{anneal}}$ from capture. Neither profile ever unwinds: Profile
-v1 fails closed as `.fault .unsupported` on every failing `Assert` terminator;
-under Profile v2, eligible non-optional failed `Assert`s, failed optional
+Constructor correspondence: `.continue_`, `.unreachable`, `.terminate`, and
+`.cleanup` correspond 1:1 to `Continue`, `Unreachable`, `Terminate(_)`, and
+`Cleanup(_)`. Capture drops the `UnwindTerminateReason`, which only selects the
+panic message. Under `--panic abort`, where no panic unwinds, capture maps
+`Cleanup(_)` to `.unreachable`.
+
+Profile v1 fails closed as `.fault .unsupported` on every failing `Assert`
+terminator. In Profile v2, these are panics unless the crate has its own
+`#[panic_handler]`: eligible non-optional failed `Assert`s, failed optional
 overflow `Assert`s when `overflowChecks = true`, diverging `core::panicking::*`
 calls, and safe panics of admitted `core`/`alloc` contracts
-(`execCoreCallOpWithMemOutcome` returning `.panicked`) step to
-`.done (.aborted _)` only under `--panic abort` without a crate-local
-`#[panic_handler]` and with a non-cleanup unwind action. Every other panic path
+(`execCoreCallOpWithMemOutcome` returning `.panicked`). Under `--panic abort`,
+they step to `.done (.aborted _)`. Under `--panic unwind`, they do what this
+action says (`evalUnwindPanicV2`). Every other panic path
 (including `AssertKind.misalignedPtrDeref` and `AssertKind.nullPtrDeref`, which
 are defined nounwind panics) faults with `.unsupported` (never `.undefined`). -/
 inductive UnwindAction where
@@ -125,6 +127,98 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
+/-! ## Families of `CoreCallOp`
+
+The number of constructors with fields is limited (see the end of `CoreCallOp`).
+New operations therefore go into a family, which takes one constructor of
+`CoreCallOp`. In this section, every `library/` citation is `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
+
+/-- Trait methods whose impl for `ty` is structural: it handles a value part by
+part and calls no hand-written impl of the captured crate. Capture checks this
+through every part before it emits one of these
+(`Trusted.MirSemantics.StructuralContracts`).
+- `.clone ty` is `<ty as Clone>::clone`.
+- `.eq ty isNe` is `<ty as PartialEq>::eq`, or `ne` if `isNe`.
+- `.cmp ty` is `<ty as Ord>::cmp`.
+
+The arguments of the last two are `&ty`, or `&&ty` if the impl for `&ty`
+forwards to the one for `ty`. -/
+inductive StructuralOp where
+  | clone (ty : MirTy)
+  | eq (ty : MirTy) (isNe : Bool)
+  | cmp (ty : MirTy)
+
+/-- The types that a `StructuralOp` names. -/
+noncomputable def StructuralOp.types : StructuralOp → List MirTy
+  | .clone ty | .eq ty _ | .cmp ty => [ty]
+
+/-- Operations on the elements of a slice
+(`Trusted.MirSemantics.SliceContracts`).
+- `.swap elem` and `.reverse elem` are `<[elem]>::swap` and `<[elem]>::reverse`
+  (`library/core/src/slice/mod.rs:906-918,979-1020`).
+- `.binarySearch width signed` is `<[int]>::binary_search`, for the integer
+  type `int = .int width signed`
+  (`library/core/src/slice/mod.rs:2920-2925`). -/
+inductive SliceOp where
+  | swap (elem : MirTy)
+  | reverse (elem : MirTy)
+  | binarySearch (width : IntWidth) (signed : Bool)
+
+/-- The types that a `SliceOp` names. -/
+noncomputable def SliceOp.types : SliceOp → List MirTy
+  | .swap elem | .reverse elem => [elem]
+  | .binarySearch _ _ => []
+
+/-- Operations of `alloc::collections::BTreeSet<elem>`
+(`library/alloc/src/collections/btree/set.rs`), each the method of the same
+name with `Q = elem` for `contains`. They model what the documentation of the
+set promises, over a stand-in representation
+(`Trusted.MirSemantics.CollectionContracts`). -/
+inductive BTreeSetOp where
+  | new (elem : MirTy)
+  | len (elem : MirTy)
+  | contains (elem : MirTy)
+  | insert (elem : MirTy)
+
+/-- The types that a `BTreeSetOp` names. -/
+noncomputable def BTreeSetOp.types : BTreeSetOp → List MirTy
+  | .new elem | .len elem | .contains elem | .insert elem => [elem]
+
+/-- Operations that clone, move, or drop the elements of a `Vec`
+(`Trusted.MirSemantics.VecContracts`).
+- `.isEmpty`, `.clear`, `.truncate`, `.pop`, `.insert`, `.remove`, and
+  `.swapRemove` are the methods of the same names of `Vec<T>`
+  (`library/alloc/src/vec/mod.rs`). `T` is read from the receiver argument.
+- `.extendVec` is `<Vec<T> as Extend<&T>>::extend::<&Vec<T>>`.
+- `.indexRange mutability` indexes a `Vec<T>` by a range, whose kind is read
+  from the index argument.
+- `.fromElem elem` is `alloc::vec::from_elem::<elem>`, which `vec![x; n]`
+  expands to.
+- `.fromSlice elem` is `<[elem]>::to_vec`, and also
+  `<Vec<elem> as From<&[elem]>>::from`, which calls it.
+- `.memTake ty` is `core::mem::take::<ty>`
+  (`library/core/src/mem/mod.rs:849-851`). -/
+inductive VecOp where
+  | isEmpty
+  | clear
+  | truncate
+  | pop
+  | insert
+  | remove
+  | swapRemove
+  | extendVec
+  | indexRange (mutability : Mutability)
+  | fromElem (elem : MirTy)
+  | fromSlice (elem : MirTy)
+  | memTake (ty : MirTy)
+
+/-- The types that a `VecOp` names. -/
+noncomputable def VecOp.types : VecOp → List MirTy
+  | .fromElem ty | .fromSlice ty | .memTake ty => [ty]
+  | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
+  | .extendVec | .indexRange _ => []
+
 /-- Closed set of modeled sysroot calls shared by Profile v2 and Tree
 Borrows (`TerminatorKind.coreCall`). Each profile admits its own subset.
 Capture checks the direct `FnDef` against the pinned `core` or `alloc`
@@ -149,7 +243,9 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.sliceGetUncheckedRange`, and `.sliceGetUncheckedIndex` are
   `core::slice::<impl [T]>::get_unchecked` with `core::ops::RangeTo<usize>`,
   `RangeFrom<usize>`, `Range<usize>` (over integer slices), and `usize` index
-  (over sized ref-free elements). `get_unchecked_mut` is not captured.
+  (over sized ref-free elements and owned data). With a mutable receiver,
+  `.sliceGetUncheckedIndex` is `get_unchecked_mut`. No other
+  `get_unchecked_mut` is captured.
 - `.ptrAdd mutability pointee` is `core::ptr::const_ptr::<impl *const T>::add`
   (`.shared`) or `core::ptr::mut_ptr::<impl *mut T>::add` (`.mut`) with
   `T = pointee` (`ptrAddInMem`).
@@ -459,11 +555,13 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
 - `.panicAbort` is a diverging call (`target = none`) to
   `core::panicking::{panic, panic_nounwind}` taking its evaluated shared
   `&'static str` operand (`args = [expr]`,
-  `library/core/src/panicking.rs:138,224`, same pin; see `evalCorePanicAbort`
+  `library/core/src/panicking.rs:138,224`, same pin; see `evalUnwindPanicV2`
   and `validatePanicAbortArgs`):
 
   > "pub const fn panic(expr: &'static str) -> !"
   > "pub const fn panic_nounwind(expr: &'static str) -> !"
+- A constructor with a parameter `op`, such as `.vec op`, stands for the
+  operations of a family: the inductive type of `op`, which see.
 - `.unsafeCellNew`, `.unsafeCellGet`, `.unsafeCellRawGet`, `.unsafeCellGetMut`,
   and `.unsafeCellIntoInner` model `core::cell::UnsafeCell::<T>::{new, get,
   raw_get, get_mut, into_inner}` (`library/core/src/cell.rs`, same pin) under
@@ -499,6 +597,7 @@ inductive CoreCallOp where
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
+  | slice (op : SliceOp)
   | sliceAsPtr (elem : MirTy)
   | sliceAsMutPtr (elem : MirTy)
   | sliceFromRawParts (elem : MirTy)
@@ -621,7 +720,10 @@ inductive CoreCallOp where
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)
+  | vec (op : VecOp)
+  | structural (op : StructuralOp)
   | boxNew (pointee : MirTy)
+  | btreeSet (op : BTreeSetOp)
   | partialEqNe (ty : MirTy)
   | scalarClone (ty : MirTy)
   | unsafeCellNew (inner : MirTy)

@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::{
+    library_ops::{BTreeSetOp, VecOp},
     rvalues::{
         AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
         check_binary_types, check_cast_types_for_mode, check_unary_types,
@@ -709,6 +710,19 @@ pub(crate) fn validate_local_tys_for_mode(
     fake_meta_locals: &BTreeSet<usize>,
     mode: AliasingMode,
 ) -> Result<(), String> {
+    // `Trusted.MirSemantics.ownedSlicePtrsFakeLoopV2`: `rustc` reads the length
+    // of a slice of owned data through such a pointer, but no other use of it
+    // is modeled, and concurrent bodies do not admit it at all.
+    for (idx, ty) in local_tys.iter().enumerate() {
+        if ty.has_owned_slice_ptr_v2()
+            && (mode == AliasingMode::ConcurrentV2 || !fake_meta_locals.contains(&idx))
+        {
+            return Err(format!(
+                "local _{idx} of type {ty:?}, a raw pointer to owned data, is unsupported except \
+                 in the bounds checks that rustc inserts"
+            ));
+        }
+    }
     match mode {
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
@@ -914,11 +928,37 @@ fn check_sites(
     Ok(())
 }
 
+/// Checks `Trusted.MirSemantics.rawPtrExtentKeptV2`: a raw pointer of type
+/// `src` that becomes one of type `dst` reaches no further than before. The
+/// pointee stays the same type, or both pointees have a known layout and the
+/// new one is not larger.
+fn check_raw_ptr_extent(what: &str, src: Option<Ty>, dst: Option<Ty>) -> Result<(), String> {
+    let (Some(Ty::RawPtr { pointee: src, .. }), Some(Ty::RawPtr { pointee: dst, .. })) = (src, dst)
+    else {
+        return Err(format!("concurrent {what} requires raw pointers"));
+    };
+    if src == dst {
+        return Ok(());
+    }
+    let (Some((src_size, _)), Some((dst_size, _))) = (src.v2_layout(), dst.v2_layout()) else {
+        return Err(format!("concurrent {what} requires sized pointees"));
+    };
+    if dst_size > src_size {
+        return Err(format!("concurrent {what} cannot widen pointee size"));
+    }
+    Ok(())
+}
+
 /// Checks `Trusted.Concurrency.rawPtrsConfinedToUnsafeCellV2`: raw pointers in
 /// a concurrent body may come from `UnsafeCell::get` / `Atomic::as_ptr`, but
 /// never from `BinOp::Offset`, `CastKind::IntToPtr`, size-widening
 /// `CastKind::PtrToPtr`, `Rvalue::AddressOf` on a ref-bearing local, or
-/// `CoreCallOp::PtrAdd`.
+/// `CoreCallOp::PtrAdd`. Nor may the other operations that
+/// `Trusted.MirSemantics.rawPtrsKeepExtentV2` covers give a pointer more reach:
+/// `CoreCallOp::PtrCast`, `CastKind::Transmute`,
+/// `CoreCallOp::PtrSliceFromRawParts`, `Rvalue::AggregateRawPtr`,
+/// `CoreCallOp::SliceAsPtr`, and `CoreCallOp::SliceAsMutPtr`. No pointer may
+/// become an integer (`Trusted.MirSemantics.noPtrToIntCastV2`).
 fn check_raw_ptrs_confined_to_unsafe_cell(
     local_tys: &[Ty],
     blocks: &[Block],
@@ -965,6 +1005,13 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
                     Rvalue::Cast { cast_kind: CastKind::IntToPtr, .. } => {
                         return Err("concurrent raw pointers prohibit IntToPtr casts".into());
                     }
+                    Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {
+                        return Err(
+                            "concurrent raw pointers prohibit PtrToInt casts, because the \
+                             model knows only one address of each allocation"
+                                .into(),
+                        );
+                    }
                     Rvalue::Cast { cast_kind: CastKind::PtrToPtr, operand, ty } => {
                         let Some(Ty::RawPtr { pointee: src_pt, .. }) = check_op_ty(operand) else {
                             return Err(
@@ -984,6 +1031,14 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
                         if dst_sz > src_sz {
                             return Err("concurrent PtrToPtr cast cannot widen pointee size".into());
                         }
+                    }
+                    Rvalue::Cast {
+                        cast_kind: CastKind::Transmute,
+                        operand,
+                        ty: ty @ Ty::RawPtr { .. },
+                    } => check_raw_ptr_extent("Transmute", check_op_ty(operand), Some(ty.clone()))?,
+                    Rvalue::AggregateRawPtr { .. } => {
+                        return Err("concurrent raw pointers prohibit AggregateRawPtr".into());
                     }
                     Rvalue::AddressOf { place, .. } => {
                         let Some(root_ty) = local_tys.get(place.local as usize) else {
@@ -1009,7 +1064,22 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
             ) {
                 return Err("concurrent raw pointers prohibit CoreCallOp::PtrAdd".into());
             }
-            Ok(())
+            match &block.terminator {
+                Terminator::CoreCall { op: CoreCallOp::PtrCast { .. }, args, dst, .. } => {
+                    let dst = check_op_ty(&Operand::CopyPlace { place: dst.clone() });
+                    check_raw_ptr_extent("PtrCast", args.first().and_then(check_op_ty), dst)
+                }
+                Terminator::CoreCall { op: CoreCallOp::PtrSliceFromRawParts { .. }, .. } => {
+                    Err("concurrent raw pointers prohibit CoreCallOp::PtrSliceFromRawParts".into())
+                }
+                Terminator::CoreCall { op: CoreCallOp::SliceAsPtr { .. }, .. } => {
+                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsPtr".into())
+                }
+                Terminator::CoreCall { op: CoreCallOp::SliceAsMutPtr { .. }, .. } => {
+                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsMutPtr".into())
+                }
+                _ => Ok(()),
+            }
         },
         errors,
     )
@@ -2957,16 +3027,15 @@ impl Body {
                             CoreCallOp::SliceGetUncheckedIndex,
                             [Ty::Ref { mutability: in_mut, pointee }, idx_ty],
                         ) if *idx_ty == usize_ty
-                            && matches!(&**pointee, Ty::Slice { elem: e } if e.is_sized_no_ref())
-                            && *in_mut == Mutability::Shared
                             && matches!(
                                 &**pointee,
                                 Ty::Slice { elem: e }
-                                    if dst_ty
-                                        == Ty::Ref {
-                                            mutability: Mutability::Shared,
-                                            pointee: e.clone(),
-                                        }
+                                    if (e.is_sized_no_ref() || e.is_owned_data())
+                                        && dst_ty
+                                            == Ty::Ref {
+                                                mutability: *in_mut,
+                                                pointee: e.clone(),
+                                            }
                             ) => {}
                         (
                             CoreCallOp::PtrAdd { mutability, pointee },
@@ -3435,9 +3504,7 @@ impl Body {
                             CoreCallOp::SliceSplitAt { mutability, elem },
                             [input @ Ty::Ref { mutability: in_mut, pointee }, mid_ty],
                         ) if *mid_ty == usize_ty
-                            && (elem.is_sized_no_ref()
-                                || matches!(elem, Ty::Array { elem: inner, .. }
-                                    if matches!(**inner, Ty::Int(_))))
+                            && (elem.is_sized_no_ref() || elem.is_owned_data())
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && *in_mut == *mutability
                             // Tree Borrows gives shared byte pairs a
@@ -4254,6 +4321,10 @@ impl Body {
                         ) if matches!(&**pointee, Ty::Vec { .. })
                             && *add_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
+                        (CoreCallOp::Slice { op }, tys) if op.types_match(tys, &dst_ty) => {}
+                        (CoreCallOp::Vec { op }, tys) if op.types_match(tys, &dst_ty) => {}
+                        (CoreCallOp::Structural { op }, tys) if op.types_match(tys, &dst_ty) => {}
+                        (CoreCallOp::BtreeSet { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::BoxFromVec, [Ty::Vec { elem }])
                             if matches!(
                                 &dst_ty,
@@ -4464,6 +4535,16 @@ impl Body {
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
                             check_move_disjoint(args, dst.local)?
+                        }
+                        CoreCallOp::Vec {
+                            op:
+                                VecOp::MemTake { .. }
+                                | VecOp::Pop
+                                | VecOp::Remove
+                                | VecOp::SwapRemove,
+                        }
+                        | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
+                            check_move_definitely_disjoint(args, dst.local)?;
                         }
                         CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty } => {
@@ -5663,6 +5744,10 @@ impl Body {
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence
                         | CoreCallOp::SpinLoop => {}
+                        CoreCallOp::Slice { op } => op.types().into_iter().for_each(&mut *f),
+                        CoreCallOp::Vec { op } => op.types().into_iter().for_each(&mut *f),
+                        CoreCallOp::Structural { op } => op.types().into_iter().for_each(&mut *f),
+                        CoreCallOp::BtreeSet { op } => op.types().into_iter().for_each(&mut *f),
                     }
                     for a in args {
                         a.for_each_ty(f);

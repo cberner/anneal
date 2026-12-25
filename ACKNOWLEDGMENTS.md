@@ -183,6 +183,8 @@ exhaustive.
   The GF(2) addition and the solver of the crate are the model for functions
   that another test compares with optimized versions, and an example lists what
   capture refuses in that solver.
+  loop-header invariants, and the table lookups without bounds checks that
+  another one proves to be in bounds.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust

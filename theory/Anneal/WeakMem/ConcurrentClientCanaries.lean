@@ -57,6 +57,15 @@ a model of it.
      shared `&Atomic` and `&UnsafeCell` references to one allocation.
    - `racyClient_refuted`: two threads writing one `UnsafeCell<u8>` without
      synchronization reach `FaultKind.undefined`, which refutes the claim.
+   - `boundsCheckCallee_admission`: a callee may have the raw pointer of a
+     bounds check only for a slice of plain data.
+   - `ownedSliceCalls_fault`: the machine refuses `get_unchecked_mut` and
+     `split_at_mut` on slices of owned data, which only the sequential machine
+     models.
+   - `wideBody_admission`: a pointer to a cell may be cast to a pointee of
+     the same or a smaller size, but not to one that reaches beyond the cell.
+   - `oddLocal_unverified`: no harness verifies a body that branches on the
+     address of a local.
 2. **Mutants of synchronization primitives** (models of
    `tests/corpora/weakmem/*_mutant.rs`). Each mutant is statically admitted
    and has a valid entry, and a replayed trace reaches `FaultKind.undefined`
@@ -629,6 +638,77 @@ theorem retClientVacuous_rejected :
     ¬ ConcurrentClientClaim retClientVacuous :=
   concurrentClientClaim_rejects_vacuous_pre _ (fun _ _ _ _ h => h)
 
+/-- A callee with the locals of a bounds check on a `&mut [elem]`, for which
+`rustc` reads the length through a `*const [elem]`. -/
+@[expose] noncomputable def boundsCheckCallee (elem : MirTy) : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .mut (.slice elem), .rawPtr .shared (.slice elem)]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "canary::bounds_check"
+}
+
+/-- Concurrent code may index a slice of `u8`, but not a slice of `Vec<u8>`:
+nothing there confines the raw pointer to the length, as
+`bodyFakeAddressOfValidV2` does elsewhere. -/
+theorem boundsCheckCallee_admission :
+    bodyCallConcurrentAdmittedV2 (boundsCheckCallee (.int .i8 false)) = true ∧
+      bodyCallConcurrentAdmittedV2
+        (boundsCheckCallee (.vec (.int .i8 false))) = false :=
+  ⟨rfl, rfl⟩
+
+/-- `usize`. -/
+@[expose] noncomputable def wordTy : MirTy := .int .isize false
+
+/-- `const n` of type `ty`. -/
+@[expose] noncomputable def constOp (ty : MirTy) (n : Nat) : Operand :=
+  .constant ⟨ty, .scalar (BitVec.ofNat 128 n)⟩
+
+/-- The body that `anneal-rustc-capture` gives to `wide`, with the pointee of
+the cast and the value written through it as parameters:
+```text
+#[repr(C)]
+struct N { cell: UnsafeCell<usize>, other: usize }
+unsafe fn wide(c: &N) {
+    unsafe { c.cell.get().cast::<[usize; 2]>().write([1, 2]) }
+}
+``` -/
+@[expose] noncomputable def wideBody (pointee : MirTy) (value : Rvalue) :
+    Body where
+  argumentCount := 1
+  isUnsafe := true
+  locals := [.unit,
+    .ref .shared (.struct_
+      { id := 7004, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+      [.unsafeCell wordTy, wordTy]),
+    .rawPtr .mut pointee, .rawPtr .mut wordTy,
+    .ref .shared (.unsafeCell wordTy), pointee]
+  basicBlocks := [
+    { statements := [.storageLive 2, .storageLive 3, .storageLive 4,
+        .assign ⟨4, []⟩
+          (.ref .shared ⟨1, [.deref, .field 0 (.unsafeCell wordTy)]⟩)]
+      terminator := .coreCall (.unsafeCellGet wordTy) [.move ⟨4, []⟩]
+        ⟨3, []⟩ (some 1) .continue_ },
+    { statements := [.storageDead 4]
+      terminator := .coreCall (.ptrCast .mut) [.move ⟨3, []⟩]
+        ⟨2, []⟩ (some 2) .continue_ },
+    { statements := [.storageDead 3, .storageLive 5, .assign ⟨5, []⟩ value]
+      terminator := .coreCall (.ptrWrite pointee)
+        [.move ⟨2, []⟩, .move ⟨5, []⟩] ⟨0, []⟩ (some 3) .continue_ },
+    { statements := [.storageDead 5, .storageDead 2]
+      terminator := .return_ }]
+  identity := "canary::wide"
+
+/-- `wide` would write `other` next to the cell, which `c` borrows, so its cast
+is refused. A pointee of the same or a smaller size stays inside the cell. -/
+theorem wideBody_admission :
+    rawPtrsConfinedToUnsafeCellV2 (wideBody (.array wordTy 2)
+      (.aggregateArray wordTy [constOp wordTy 1, constOp wordTy 2])) = false ∧
+    bodyCallConcurrentAdmittedV2 (wideBody (.int .isize true)
+      (.use (constOp (.int .isize true) 1))) = true ∧
+    bodyCallConcurrentAdmittedV2 (wideBody byteTy
+      (.use (constOp byteTy 1))) = true :=
+  ⟨rfl, rfl, rfl⟩
+
 /-! ## 4. Shared Fixtures for Memory-Sharing Clients -/
 
 @[expose] noncomputable def mutByteTy : MirTy := .ref .mut byteTy
@@ -910,6 +990,130 @@ theorem shareCellClient_claim :
       validConcArgs_intro (entries := shareEntries cellTy) rfl rfl rfl rfl
         rfl rfl rfl rfl rfl,
       ⟨0, rfl⟩, rfl⟩⟩
+
+/-- `struct S(u8)`. -/
+@[expose] noncomputable def structTy : MirTy :=
+  .struct_ { id := 7005, size := 1, alignLog2 := 0, fieldOffsets := [0] }
+    [byteTy]
+
+/-- `fn call(_1: &mut [elem], _2: usize) { let _3: dst = op(_1, _2); }`. -/
+@[expose] noncomputable def sliceCallBody (op : CoreCallOp)
+    (elem dst : MirTy) : Body where
+  argumentCount := 2
+  locals := [.unit, .ref .mut (.slice elem), .int .isize false, dst]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall op [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨3, []⟩
+        (some 1) .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::slice_call"
+
+/-- Whether a thread can call `op` on a slice of one `elem`, which is the
+payload byte, with the index or the middle `0`: `.ok` if it takes the step, and
+the fault otherwise. -/
+@[expose] noncomputable def sliceCall (op : CoreCallOp) (elem dst : MirTy) :
+    Option (Except FaultKind Unit) :=
+  let body := sliceCallBody op elem dst
+  let args := [.slicePtr ⟨some 1, 0, .isize⟩ 1, .scalar ⟨.isize, false, 0⟩]
+  match tryConcStepV2 (mkProg [body])
+      (initOr emptyConcState (syncCm 0) [⟨0, body, args⟩]) stepT0 with
+  | some (.step _) => some (.ok ())
+  | some (.fault k) => some (.error k)
+  | _ => none
+
+/-- `get_unchecked_mut`. -/
+@[expose] noncomputable def getCall (elem : MirTy) :
+    Option (Except FaultKind Unit) :=
+  sliceCall .sliceGetUncheckedIndex elem (.ref .mut elem)
+
+/-- `split_at_mut`. -/
+@[expose] noncomputable def splitCall (elem : MirTy) :
+    Option (Except FaultKind Unit) :=
+  let half : MirTy := .ref .mut (.slice elem)
+  sliceCall (.sliceSplitAt .mut elem) elem (.tuple [half, half])
+
+/-- Both calls run on a slice of `u8`, and `split_at_mut` also on a slice of
+integer arrays. On other elements they fault, also if the element is only a
+struct around the same byte. -/
+theorem ownedSliceCalls_fault :
+    (getCall byteTy = some (.ok ()) ∧ splitCall byteTy = some (.ok ()) ∧
+      splitCall (.array byteTy 1) = some (.ok ())) ∧
+    getCall (.array byteTy 1) = some (.error .unsupported) ∧
+    getCall structTy = some (.error .unsupported) ∧
+    splitCall structTy = some (.error .unsupported) ∧
+    getCall (.vec byteTy) = some (.error .unsupported) ∧
+    splitCall (.vec byteTy) = some (.error .unsupported) :=
+  ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The body that `anneal-rustc-capture` gives to `odd_local`, with the value of
+`address` as a parameter:
+```text
+fn odd_local() {
+    let local = 0u8;
+    let address = &raw const local as usize;
+    if address & 1 == 1 {
+        unsafe { core::hint::unreachable_unchecked() }
+    }
+}
+``` -/
+@[expose] noncomputable def oddLocalBody (address : Rvalue) : Body where
+  argumentCount := 0
+  locals := [.unit, byteTy, wordTy, .rawPtr .shared byteTy, .bool, wordTy,
+    wordTy, .never]
+  basicBlocks := [
+    { statements := [.storageLive 1, .assign ⟨1, []⟩ (.use (constOp byteTy 0)),
+        .storageLive 2, .storageLive 3,
+        .assign ⟨3, []⟩ (.addressOf .shared ⟨1, []⟩),
+        .assign ⟨2, []⟩ address, .storageDead 3,
+        .storageLive 4, .storageLive 5, .storageLive 6,
+        .assign ⟨6, []⟩ (.use (.copy ⟨2, []⟩)),
+        .assign ⟨5, []⟩
+          (.binaryOp .bitAnd (.move ⟨6, []⟩) (constOp wordTy 1)),
+        .storageDead 6,
+        .assign ⟨4, []⟩ (.binaryOp .eq (.move ⟨5, []⟩) (constOp wordTy 1))]
+      terminator := .switchInt (.move ⟨4, []⟩) ⟨[(BitVec.ofNat 128 0, 2)], 1⟩ },
+    { statements := [.storageDead 5, .storageLive 7]
+      terminator := .unreachable },
+    { statements := [.storageDead 5,
+        .assign ⟨0, []⟩ (.use (.constant ⟨.unit, .zeroSized⟩)),
+        .storageDead 4, .storageDead 2, .storageDead 1]
+      terminator := .return_ }]
+  identity := "canary::odd_local"
+
+/-- `odd_local` itself. In the model, no address is odd. -/
+@[expose] noncomputable def oddLocalProg : Program :=
+  mkProg [oddLocalBody (.cast .ptrToInt (.move ⟨3, []⟩) wordTy)]
+
+/-- The same body is admitted if `address` is a constant, so only the cast is
+refused. -/
+theorem oddLocal_constant_admitted :
+    bodyCallConcurrentAdmittedV2
+      (oddLocalBody (.use (constOp wordTy 0))) = true :=
+  rfl
+
+/-- No harness with at least one thread verifies `odd_local`, if its
+precondition can hold. -/
+theorem oddLocal_unverified {n : Nat} (h : ConcurrentHarnessSpec (n + 1))
+    (cm : CallerMemory) (argss : List (List Val))
+    (hlen : argss.length = n + 1) (hpre : h.pre cm argss) :
+    ¬ ConcurrentHarnessVerified oddLocalProg h := by
+  intro hv
+  let ⟨entries, hres, hadm, _⟩ := hv cm argss hlen hpre
+  cases argss with
+  | nil => cases hlen
+  | cons args rest =>
+    unfold resolveConcEntries at hres
+    generalize h.threadEntry 0 = d at hres
+    cases d with
+    | succ d => cases hres
+    | zero =>
+      revert hres
+      cases resolveConcEntries oddLocalProg h.threadEntry (0 + 1) rest with
+      | none => intro hres; cases hres
+      | some tl =>
+        intro hres
+        cases hres
+        cases hadm
 
 /-! ## 6. Racy Non-Atomic `UnsafeCell` Client -/
 

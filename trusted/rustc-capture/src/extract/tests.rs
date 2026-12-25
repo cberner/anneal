@@ -1226,6 +1226,27 @@ pub struct Buf<const N: usize>(pub [u8; N]);
     });
 }
 
+/// A generic definition's own type has its parameters as arguments. Capture
+/// translates only instances of it.
+#[test]
+fn generic_adt_non_concrete_args_are_refused() {
+    let src = "pub enum G<T> { A(T), N }\npub struct S<const N: usize>(pub [u8; N]);\n";
+    crate::family::lower::tests::run_unit_tcx("generic_adt_non_concrete", src, |tcx| {
+        for (name, kind) in [("G", "enum"), ("S", "struct")] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .unwrap_or_else(|| panic!("find {name}"));
+            let own_ty = tcx.type_of(def).instantiate_identity().skip_norm_wip();
+            let err = super::ty(tcx, own_ty).expect_err("non-concrete arguments must fail closed");
+            let expected =
+                format!("{kind} instantiations with non-concrete arguments are unsupported");
+            assert!(err.contains(&expected), "unexpected error: {err}");
+        }
+    });
+}
+
 #[test]
 fn generic_adt_non_scalar_const_arg_is_refused() {
     let src = "pub struct S<const N: usize>(pub u8);\n";
@@ -1613,6 +1634,33 @@ pub fn selected(y: u32) -> u32 {
             err.contains("interior-mutable closures are unsupported"),
             "unexpected error: {err}"
         );
+    });
+}
+
+/// The model does not represent a set as it is in memory, which raw pointers
+/// can reach under Tree Borrows and in a concurrent program.
+#[test]
+fn btree_sets_lower_only_for_sequential_profile_v2() {
+    let src = r#"
+extern crate alloc;
+pub struct Seen { pub ids: alloc::collections::BTreeSet<u8>, pub n: u8 }
+"#;
+    crate::family::lower::tests::run_unit_tcx("btree_set_modes", src, |tcx| {
+        let seen = tcx
+            .hir_crate_items(())
+            .definitions()
+            .find(|d| tcx.def_path_str(d.to_def_id()) == "Seen")
+            .expect("find Seen");
+        let seen = tcx.type_of(seen).instantiate_identity().skip_norm_wip();
+        let lower = |mode| super::types::with_aliasing_mode(mode, || super::ty(tcx, seen));
+        lower(ir::AliasingMode::NoAliasingV2).expect("a set lowers in a sequential program");
+        for (mode, place) in [
+            (ir::AliasingMode::TreeBorrowsV3, "is unsupported under Tree Borrows"),
+            (ir::AliasingMode::ConcurrentV2, "is unsupported in a concurrent program"),
+        ] {
+            let err = lower(mode).expect_err("raw pointers can reach the set");
+            assert!(err.contains(place), "unexpected error: {err}");
+        }
     });
 }
 
@@ -2522,6 +2570,120 @@ fn panic_abort_fmt_refuses_local_panic_handler() {
         "pub fn selected(c: bool) -> u32 { if c { core::panic!(\"boom\") } 1 }\nfn main() {}\n",
         true,
     );
+}
+
+/// Code that still runs after a panic, in a cleanup block or in another thread,
+/// can use a pointer to a local whose storage ends just before the panic. That
+/// is undefined behavior.
+#[test]
+fn panics_keep_storage_markers_if_other_code_runs() {
+    use ir::AliasingMode::{ConcurrentV2, NoAliasingV2};
+    let enters_cleanup = "pub fn next() {}\n\
+        pub fn selected(_owned: Vec<u8>) { { let _local = 7u16; next() } panic!(\"boom\") }\n";
+    let leaves_function = "pub fn next() {}\n\
+        pub fn selected() { { let _local = 7u16; next() } panic!(\"boom\") }\n";
+    for (name, src, mode, has_cleanup, keeps_markers) in [
+        ("panic_that_enters_cleanup_code", enters_cleanup, NoAliasingV2, true, true),
+        ("panic_that_leaves_the_function", leaves_function, NoAliasingV2, false, false),
+        ("panic_in_a_concurrent_program", leaves_function, ConcurrentV2, false, true),
+    ] {
+        crate::family::lower::tests::run_unit_tcx_with(
+            name,
+            src,
+            |opts| {
+                opts.edition = rustc_span::edition::Edition::Edition2024;
+                opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Unwind);
+                opts.unstable_opts.mir_opt_level = Some(0);
+            },
+            |tcx| {
+                let mut owners = tcx.hir_body_owners();
+                let def_id = owners.find(|&id| tcx.item_name(id.to_def_id()).as_str() == "selected");
+                let def_id = def_id.expect("selected body owner").to_def_id();
+                let body = tcx.optimized_mir(def_id);
+                let cleanup: Vec<_> = body.basic_blocks.iter().map(|b| b.is_cleanup).collect();
+                assert_eq!(cleanup.contains(&true), has_cleanup, "{name}");
+                let erasure = super::types::with_aliasing_mode(mode, || {
+                    super::compute_panic_format_erasure(
+                        tcx,
+                        rustc_middle::ty::TypingEnv::post_analysis(tcx, def_id),
+                        body,
+                        super::UnwindMode::LiveCleanup(&cleanup),
+                    )
+                })
+                .expect("compute_panic_format_erasure");
+                let mut sequences = erasure.panic_sequences.iter().flatten();
+                let ends_local = sequences.any(|sequence| {
+                    sequence.steps.iter().any(|step| {
+                        matches!(step, super::PanicStep::StorageDead(local)
+                            if body.local_decls[*local].ty == tcx.types.u16)
+                    })
+                });
+                assert_eq!(ends_local, keeps_markers, "{name}: {:?}", erasure.panic_sequences);
+            },
+        );
+    }
+}
+
+/// `panic!("{a:?}")` builds its message in several blocks. If `a` is an
+/// integer, the captured body panics in the first of them, but the program runs
+/// the others, too. If the crate defines the type of `a`, the captured body
+/// faults in the first one.
+#[test]
+fn blocks_that_run_after_a_captured_panic_are_not_faulting() {
+    use rustc_target::spec::PanicStrategy;
+    let src = "#[derive(Debug)]\npub enum Key { A, B }\n\
+        pub fn integer(a: u8) { panic!(\"{a:?}\") }\n\
+        pub fn key(a: Key) { panic!(\"{a:?}\") }\n";
+    for (name, strategy) in [
+        ("faulting_blocks_abort", PanicStrategy::Abort),
+        ("faulting_blocks_unwind", PanicStrategy::Unwind),
+    ] {
+        crate::family::lower::tests::run_unit_tcx_with(
+            name,
+            src,
+            |opts| {
+                opts.edition = rustc_span::edition::Edition::Edition2024;
+                opts.cg.panic = Some(strategy);
+                opts.unstable_opts.mir_preserve_ub = true;
+                opts.unstable_opts.mir_opt_level = Some(0);
+            },
+            |tcx| {
+                for (function, faults) in [("integer", false), ("key", true)] {
+                    let mut definitions = tcx.hir_crate_items(()).definitions();
+                    let def = definitions
+                        .find(|def| tcx.def_path_str(def.to_def_id()) == function)
+                        .expect("function");
+                    let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                    let (extracted, _) = super::extract_body_with_aliasing(
+                        tcx,
+                        def,
+                        &body,
+                        crate::capture::FeaturePolicy::Normal(&[]),
+                        false,
+                        ir::AliasingMode::NoAliasingV2,
+                    )
+                    .unwrap_or_else(|error| panic!("{name}, {function}: {error}"));
+                    let unsupported: Vec<_> = extracted
+                        .blocks
+                        .iter()
+                        .map(|(_, terminator, _)| {
+                            matches!(
+                                terminator,
+                                super::RawTerminator::Resolved(ir::Terminator::Unsupported)
+                            )
+                        })
+                        .collect();
+                    let count = unsupported.iter().filter(|&&unsupported| unsupported).count();
+                    assert!(count > 1, "{name}, {function}: {unsupported:?}");
+                    let faulting: Vec<_> = unsupported.iter().map(|&u| u && faults).collect();
+                    assert_eq!(extracted.faulting_blocks(), faulting, "{name}, {function}");
+                    let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+                    let predicted = super::predicted_faulting_blocks(tcx, env, &body);
+                    assert_eq!(predicted, faulting, "{name}, {function}");
+                }
+            },
+        );
+    }
 }
 
 #[test]

@@ -11,7 +11,7 @@
 
 use serde_json::Value;
 
-use crate::common::*;
+use crate::{common::*, targets::captured_with_core};
 
 // Closed where-clauses on definitions without generic parameters, such as
 // `where Self: Sized` on a method of an impl for a concrete type. Capture
@@ -340,9 +340,8 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
         stderr(&ds_out)
     );
 
-    // Generic, recursive-ref, and interior-mutable structs stay refused.
+    // Recursive-ref and interior-mutable structs stay refused.
     for (name, source, path) in [
-        ("generic_struct", "pub struct W<T>(pub T);\npub fn ok() -> u8 { 0 }\n", "W"),
         (
             "recursive_struct",
             "pub struct L { pub next: Option<&'static L> }\npub fn ok() -> u8 { 0 }\n",
@@ -461,11 +460,11 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
             "unsupported constant type",
         ),
         (
-            "generic_assoc_const",
+            "unsafe_generic_assoc_const",
             b"pub trait Tr { const C: usize; }\n\
-              impl<T> Tr for T { const C: usize = 1; }\n\
+              impl<T> Tr for T { const C: usize = unsafe { 1 }; }\n\
               pub fn ok() -> u8 { 0 }\n",
-            "generic constants require quantified instantiation obligations",
+            "unsafe blocks are unsupported in constants",
         ),
         (
             "inline_const",
@@ -1267,26 +1266,201 @@ fn exclude_trait_bounds_accept_only_types_without_local_impls() {
     }
 }
 
-/// The panics themselves are refused when they format a local type.
+/// A panic that formats a local type would run its excluded impl. Capture
+/// erases the tail of such a panic to a block that faults, so a verified body
+/// never gets there, and the exclusion does not refuse the function.
 #[test]
-fn exclude_trait_refuses_panics_that_format_local_types() {
-    for body in [
-        "pub fn f(a: E, b: E) { assert_eq!(a, b); }",
-        "pub fn f(a: Option<E>, b: Option<E>) { assert_ne!(a, b); }",
-        "pub fn f(r: Result<u8, E>) -> u8 { r.unwrap() }",
-        "pub fn f(r: Result<u8, E>) -> u8 { r.expect(\"r\") }",
-        "pub fn f(a: E) { panic!(\"{:?}\", a) }",
-        "pub fn f(a: u8, b: u8, e: E) { assert_eq!(a, b, \"{e:?}\"); }",
-        "fn g<T: core::fmt::Debug + PartialEq>(a: T, b: T) { assert_eq!(a, b); }\n\
-         pub fn f(a: E, b: E) { g(a, b) }",
+fn exclude_trait_keeps_functions_whose_erased_panics_format_local_types() {
+    let source = "#[derive(Debug, PartialEq, Clone, Copy)]\n\
+        pub enum E { A }\n\
+        pub fn eq(a: E, b: E) { assert_eq!(a, b); }\n\
+        pub fn ne(a: Option<E>, b: Option<E>) { assert_ne!(a, b); }\n\
+        pub fn by_ref(a: &E, b: &E) { assert_eq!(a, b, \"{a:?} is not {b:?}\"); }\n\
+        pub fn message(a: u8, b: u8, e: E) { assert_eq!(a, b, \"{e:?}\"); }\n\
+        pub fn panic(e: E) { panic!(\"{:?}\", e) }\n\
+        pub fn with_owned(e: E) { let _owned = Box::new(1u8); assert_eq!(e, E::A); }\n\
+        fn any<T: core::fmt::Debug + PartialEq>(a: T, b: T) { assert_eq!(a, b); }\n\
+        pub fn generic(a: E, b: E) { any(a, b) }\n\
+        pub fn closure(a: E, b: E) { let c = |a: E, b: E| assert_eq!(a, b); c(a, b) }\n";
+    let blocks = |target: &str, text: &str, panic: &str| {
+        // The helper asks for crate scope itself.
+        let args = [&EXCLUDE_ALL[1..], &[panic]].concat();
+        let manifest = captured_with_core(target, text, &args).manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        bodies.iter().map(|b| b["blocks"].clone()).collect::<Vec<_>>()
+    };
+    // The derived impl does not capture. Compare with an empty one, which
+    // changes nothing in the functions that would run it.
+    let empty_impl = format!(
+        "{}impl core::fmt::Debug for E {{\n\
+             fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{ Ok(()) }}\n\
+         }}\n",
+        source.replace("Debug, ", "")
+    );
+    for (target, panic) in [
+        ("x86_64-unknown-linux-gnu", "--panic=abort"),
+        ("x86_64-unknown-linux-gnu", "--panic=unwind"),
+        ("armv7-unknown-linux-gnueabihf", "--panic=unwind"),
     ] {
-        let fixture = Capture::new(
-            format!("#[derive(Debug, PartialEq, Clone, Copy)]\npub enum E {{ A }}\n{body}\n")
-                .as_bytes(),
-        );
-        let out = fixture.command().args(EXCLUDE_ALL).output().unwrap();
-        assert_refused(body, &fixture, &out, "trait bound) may run an excluded impl");
+        let excluded = blocks(target, source, panic);
+        assert!(!excluded.is_empty());
+        assert_eq!(excluded, blocks(target, &empty_impl, panic));
+        let faulting = excluded
+            .iter()
+            .flat_map(|blocks| blocks.as_array().unwrap())
+            .filter(|b| {
+                b["terminator"]["kind"] == "unsupported"
+                    && b["statements"].as_array().unwrap().is_empty()
+            })
+            .count();
+        assert!(faulting >= 8, "{target} {panic}: {excluded:?}");
     }
+}
+
+/// Every other use of the excluded impl for a local type is refused, even in a
+/// body that also has an erased panic with the same use.
+#[test]
+fn exclude_trait_refuses_live_uses_of_impls_for_local_types() {
+    let local_impl = "use core::fmt::{Debug, Formatter, Result as FmtResult};\n\
+        #[derive(PartialEq, Clone, Copy)]\n\
+        pub enum E { A }\n\
+        impl Debug for E { fn fmt(&self, _: &mut Formatter<'_>) -> FmtResult { Ok(()) } }\n";
+    let capture = |body: &str, args: &[&str]| {
+        let fixture = Capture::new(format!("{local_impl}{body}\n").as_bytes());
+        let out = fixture.command().args(args).output().unwrap();
+        (fixture, out)
+    };
+    let item = "references excluded item `<E as std::fmt::Debug>::fmt`";
+    let bound = "trait bound) may run an excluded impl";
+    // Whether the function captures without the exclusion.
+    for (captures, body, needle) in [
+        (true, "pub fn f(e: E, w: &mut Formatter<'_>) -> FmtResult { e.fmt(w) }", item),
+        (
+            true,
+            "pub fn f(a: E, b: E, w: &mut Formatter<'_>) -> FmtResult {\n\
+                 assert_eq!(a, b);\n\
+                 a.fmt(w)\n\
+             }",
+            item,
+        ),
+        (
+            true,
+            "pub fn f(a: E, b: E) {\n\
+                 assert_eq!(a, b);\n\
+                 let _: fn(&E, &mut Formatter<'_>) -> FmtResult = <E as Debug>::fmt;\n\
+             }",
+            item,
+        ),
+        (
+            true,
+            "fn g<T: Debug + PartialEq>(a: T, b: T, w: &mut Formatter<'_>) -> FmtResult {\n\
+                 assert_eq!(a, b);\n\
+                 a.fmt(w)\n\
+             }\n\
+             pub fn f(a: E, b: E, w: &mut Formatter<'_>) -> FmtResult { g(a, b, w) }",
+            item,
+        ),
+        (
+            true,
+            "pub fn f(a: E, b: E, w: &mut Formatter<'_>) -> FmtResult {\n\
+                 let c = |a: E, b: E, w: &mut Formatter<'_>| { assert_eq!(a, b); a.fmt(w) };\n\
+                 c(a, b, w)\n\
+             }",
+            item,
+        ),
+        (false, "pub fn f(r: Result<u8, E>) -> u8 { r.unwrap() }", bound),
+        (false, "pub fn f(r: Result<u8, E>) -> u8 { r.expect(\"r\") }", bound),
+        (false, "pub fn f(r: Result<E, u8>) -> u8 { r.unwrap_err() }", bound),
+        (false, "pub fn f(e: E) { let _ = std::format!(\"{e:?}\"); }", bound),
+        (
+            false,
+            "pub fn f(e: E, x: u8) -> bool {\n\
+                 if x == 1 { panic!(\"{:?}\", e) }\n\
+                 format_args!(\"{:?}\", e).as_str().is_some()\n\
+             }",
+            bound,
+        ),
+        (
+            false,
+            "pub fn f(e: E) -> usize { let d: &dyn Debug = &e; core::mem::size_of_val(d) }",
+            "references `dyn core::fmt::Debug`",
+        ),
+    ] {
+        for panic in ["--panic=abort", "--panic=unwind"] {
+            let (_fixture, out) = capture(body, &["--scope=crate", panic]);
+            assert_eq!(out.status.success(), captures, "{body}: {}", stdout(&out));
+            let mut args = EXCLUDE_ALL.to_vec();
+            args.push(panic);
+            let (fixture, out) = capture(body, &args);
+            assert_refused(body, &fixture, &out, needle);
+        }
+    }
+}
+
+/// An erased panic may only format a local type if the verified claim covers
+/// every run. A `--concurrent` claim covers the threads of a harness, and no
+/// claim covers a trait object of a downstream type. Here, `get` could then
+/// return 2 and lead to the panic, although `One::get` never does.
+#[test]
+fn exclude_trait_refuses_erased_panics_that_the_claim_does_not_rule_out() {
+    let source = |receiver: &str| {
+        format!(
+            "#[derive(Debug, PartialEq, Clone, Copy)]\n\
+             pub enum E {{ A }}\n\
+             pub trait Get {{ fn get(&self) -> u8; }}\n\
+             pub struct One(pub u8);\n\
+             impl Get for One {{ fn get(&self) -> u8 {{ 1 }} }}\n\
+             pub fn get(from: &{receiver}, e: E) {{ if from.get() != 1 {{ panic!(\"{{e:?}}\") }} }}\n\
+             pub fn eq(a: E, b: E) {{ assert_eq!(a, b); }}\n"
+        )
+    };
+    for (receiver, concurrent, why) in [
+        ("One", false, None),
+        ("One", true, Some("a `--concurrent` claim only covers a harness")),
+        ("dyn Get", false, Some("only covers trait objects of local types")),
+    ] {
+        for panic in ["--panic=abort", "--panic=unwind"] {
+            let fixture = Capture::new(source(receiver).as_bytes());
+            let mut command = fixture.command();
+            command.args(EXCLUDE_ALL).arg(panic);
+            if concurrent {
+                command.arg("--concurrent");
+            }
+            let out = command.output().unwrap();
+            let name = format!("{receiver}, concurrent: {concurrent}, {panic}");
+            let Some(why) = why else {
+                assert!(out.status.success(), "{name}: {}", stdout(&out));
+                continue;
+            };
+            assert_refused(&name, &fixture, &out, why);
+            let refused = status(&out)["unsupported"].as_array().unwrap().clone();
+            let paths: Vec<_> = refused.iter().map(|item| item["path"].as_str().unwrap()).collect();
+            assert_eq!(paths, ["get", "eq"], "{name}: {refused:?}");
+        }
+    }
+}
+
+/// A panic that formats a local type does not hide why the function is refused.
+#[test]
+fn exclude_trait_reports_the_same_refusals_as_without_it() {
+    let source = "#[derive(PartialEq, Clone, Copy)]\n\
+        pub enum E { A }\n\
+        impl core::fmt::Debug for E {\n\
+            fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) }\n\
+        }\n\
+        pub fn f(a: E, b: E) -> u32 { assert_eq!(a, b); std::process::id() }\n";
+    let reason = |args: &[&str]| {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.command().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        let refused = status(&out)["unsupported"].as_array().unwrap().clone();
+        let of_f: Vec<_> = refused.iter().filter(|item| item["path"] == "f").collect();
+        assert_eq!(of_f.len(), 1, "{refused:?}");
+        of_f[0]["reason"].as_str().unwrap().to_owned()
+    };
+    let excluded = reason(&EXCLUDE_ALL);
+    assert!(excluded.contains("std::process::id"), "{excluded}");
+    assert_eq!(excluded, reason(&["--scope=crate"]));
 }
 
 /// Trait associated constants of type `&'static [T]` capture as `.rodata`

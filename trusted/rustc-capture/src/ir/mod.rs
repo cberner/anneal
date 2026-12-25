@@ -12,6 +12,7 @@
 mod body;
 mod byte_order;
 mod detection;
+mod library_ops;
 mod rvalues;
 mod serialize;
 mod target_layout;
@@ -28,14 +29,16 @@ pub(crate) use body::{
 };
 pub use byte_order::{TargetEndian, with_target_endian};
 pub(crate) use detection::asks_avx512f_twice;
+pub use library_ops::{BTreeSetOp, SliceOp, StructuralOp, VecOp};
+pub(crate) use library_ops::modeled_library_types;
 pub use rvalues::{
     AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
 };
 pub(crate) use rvalues::is_coerce_shared_struct_pair_v2;
 pub use serialize::{
     CaptureTarget, CensusItem, Compiler, Configuration, CrateType, DriverIdentity, DriverLinkage,
-    ExcludedTrait, Instantiation, Manifest, PanicStrategy, Program, Scope, SelectedBody,
-    SourceFile, StdlibCrate, Unsupported,
+    ExcludedTrait, GenericCoverage, Instantiation, Manifest, PanicStrategy, Program, Scope,
+    SelectedBody, SourceFile, StdlibCrate, Unsupported,
 };
 pub use target_layout::{TargetLayout, with_target_layout};
 pub use terminators::{

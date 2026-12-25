@@ -14,8 +14,8 @@
 //! `-Coverflow-checks=yes` arithmetic, fixed-size arrays and slice/vec
 //! indexing, mutable slice patterns and `.rodata` ZST references, structs,
 //! enums, traits, `Vec`/`Box` heap allocation contracts, `core` library
-//! contracts and scalar trap twins, `--panic abort` semantics, and fail-closed
-//! negative rejections.
+//! contracts and scalar trap twins, `--panic abort` semantics, panics that
+//! unwind, and fail-closed negative rejections.
 //!
 //! Implementations live in domain submodules under `tests/profile_v2_e2e/`,
 //! sharing harness helpers in `profile_v2_e2e/common.rs`. Thin `#[test]`
@@ -31,6 +31,8 @@ mod array_access;
 mod arrays_and_indexing;
 #[path = "profile_v2_e2e/auto_safety.rs"]
 mod auto_safety;
+#[path = "profile_v2_e2e/btree_set.rs"]
+mod btree_set;
 #[path = "profile_v2_e2e/byte_order.rs"]
 mod byte_order;
 #[path = "profile_v2_e2e/common.rs"]
@@ -39,12 +41,16 @@ mod common;
 mod core_contracts;
 #[path = "profile_v2_e2e/core_scalar_ops.rs"]
 mod core_scalar_ops;
+#[path = "profile_v2_e2e/derived_impls.rs"]
+mod derived_impls;
 #[path = "profile_v2_e2e/ebpf_assert.rs"]
 mod ebpf_assert;
 #[path = "profile_v2_e2e/enums_and_traits.rs"]
 mod enums_and_traits;
 #[path = "profile_v2_e2e/equivalence.rs"]
 mod equivalence;
+#[path = "profile_v2_e2e/library_fixture.rs"]
+mod library_fixture;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
 #[path = "profile_v2_e2e/narrow_targets.rs"]
@@ -59,6 +65,12 @@ mod panic_abort;
 mod raw_ptr;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
+#[path = "profile_v2_e2e/unwind.rs"]
+mod unwind;
+#[path = "profile_v2_e2e/table_lookups.rs"]
+mod table_lookups;
+#[path = "profile_v2_e2e/vec_ops.rs"]
+mod vec_ops;
 #[path = "profile_v2_e2e/zerocopy.rs"]
 mod zerocopy;
 
@@ -85,6 +97,16 @@ fn verifies_profile_v2_vec_of_padded_enum_deref_and_rejects_wrong_len() {
 #[test]
 fn verifies_profile_v2_box_clone_and_rejects_wrong_bytes() {
     alloc_and_heap::verifies_profile_v2_box_clone_and_rejects_wrong_bytes();
+}
+
+#[test]
+fn verifies_vec_operations_and_rejects_a_changed_body() {
+    vec_ops::verifies_vec_operations_and_rejects_a_changed_body();
+}
+
+#[test]
+fn verifies_btree_set_and_discloses_its_model() {
+    btree_set::verifies_btree_set_and_discloses_its_model();
 }
 
 #[test]
@@ -150,6 +172,8 @@ fn refuses_automatic_profile_v2_proofs_for_other_layouts() {
 #[test]
 fn verifies_profile_v2_optimized_functions_without_user_input() {
     equivalence::verifies_optimized_functions_without_user_input();
+fn verifies_table_lookups_and_rejects_a_larger_entry() {
+    table_lookups::verifies_table_lookups_and_rejects_a_larger_entry();
 }
 
 #[cfg(unix)]
@@ -279,6 +303,11 @@ fn verifies_profile_v2_fieldless_enum_and_rejects_wrong_variant() {
 #[test]
 fn verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return() {
     enums_and_traits::verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return();
+}
+
+#[test]
+fn verifies_derived_impls_and_names_the_rest() {
+    derived_impls::verifies_derived_impls_and_names_the_rest();
 }
 
 #[test]
@@ -470,6 +499,16 @@ fn rejects_profile_v2_specification_of_the_other_byte_order() {
 #[test]
 fn verifies_profile_v2_crate_for_s390x_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_s390x_and_rejects_default_machine();
+}
+
+#[test]
+fn verifies_functions_that_return_or_unwind() {
+    unwind::verifies_functions_that_return_or_unwind();
+}
+
+#[test]
+fn rejects_unsafe_call_without_its_assertion() {
+    unwind::rejects_unsafe_call_without_its_assertion();
 }
 
 #[test]

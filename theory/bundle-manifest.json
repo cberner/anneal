@@ -257,6 +257,9 @@
       "path": "theory/Anneal/BitVecArith.lean"
     },
     {
+      "path": "theory/Anneal/ByteIterV2.lean"
+    },
+    {
       "path": "theory/Anneal/CallSummaryV2.lean"
     },
     {
@@ -267,6 +270,9 @@
     },
     {
       "path": "theory/Anneal/ConjunctiveWp/Wlp.lean"
+    },
+    {
+      "path": "theory/Anneal/ConstTableV2.lean"
     },
     {
       "path": "theory/Anneal/Core/BitValidity.lean"
@@ -812,6 +818,9 @@
       "path": "theory/Anneal/MirWp/V2StepShield.lean"
     },
     {
+      "path": "theory/Anneal/MirWp/V2UnwindShield.lean"
+    },
+    {
       "path": "theory/Anneal/NatBitwise.lean"
     },
     {
@@ -861,6 +870,9 @@
     },
     {
       "path": "theory/Anneal/SccSharding/InterprocCallModel.lean"
+    },
+    {
+      "path": "theory/Anneal/SetOpsV2.lean"
     },
     {
       "path": "theory/Anneal/SetterExecV2.lean"
@@ -962,10 +974,19 @@
       "path": "theory/Anneal/Stdlib/Try.lean"
     },
     {
+      "path": "theory/Anneal/StructOpsV2.lean"
+    },
+    {
+      "path": "theory/Anneal/VecBufV2.lean"
+    },
+    {
       "path": "theory/Anneal/VecBytesV2.lean"
     },
     {
       "path": "theory/Anneal/VecFrameV2.lean"
+    },
+    {
+      "path": "theory/Anneal/VecOpsV2.lean"
     },
     {
       "path": "theory/Anneal/WlpInvV2.lean"

@@ -192,7 +192,7 @@ Explicit semantic scoping notes for human auditors:
    `CrateTheorem` checks `c.program.scope = .crate` and `ProgramVerified` over
    every body in `c.program.bodies`. Guaranteeing that `c.program.bodies`
    actually includes every executable body and reachable callee in the compiled
-   crate (apart from the `--exclude-trait` impls described on
+   crate (apart from the exceptions described on
    `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
    producer (such as a future `anneal-rustc-capture` emitter), not checked by
    `Trusted.MirSemantics` alone. -/
@@ -294,7 +294,7 @@ noncomputable def ProgramVerified (p : Program) (specs : Specs) : Prop :=
 /-- Top-level one-argument verification obligation for a whole-crate capture
 (`c.program.scope = .crate`). Completeness of `c.program.bodies` with respect
 to the compiled Rust crate (including every executable body and reachable
-callee, apart from the `--exclude-trait` impls described on
+callee, apart from the exceptions described on
 `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
 producer (such as a future `anneal-rustc-capture` emitter), not checked by this
 predicate alone.
@@ -348,11 +348,10 @@ noncomputable def BehaviorV2 (p : Program) (q : Query) (out : TerminalOut) :
   ReachesResultV2 p q (.done out)
 
 /-- Profile v2 divergence of `(p, q)`: an infinite productive step trace from
-`initStateV2 p q`. Note that `.aborted` under `--panic abort` is modeled as a
-terminal outcome (`.done (.aborted _)`), not an infinite step trace, even
-though the unverified panic runtime or hook may diverge instead of aborting the
-process; accordingly, `¬ DivergesV2 p q` makes no termination claim on paths
-that reach `.aborted`. -/
+`initStateV2 p q`. Note that a panic does not make a step trace infinite
+(`.done (.aborted _)` or `.done (.unwound _)`), even though the unverified panic
+runtime or hook may diverge instead of aborting or unwinding; accordingly,
+`¬ DivergesV2 p q` makes no termination claim on paths that panic. -/
 noncomputable def DivergesV2 (p : Program) (q : Query) : Prop :=
   ∃ s₀ : State,
     initStateV2 p q = .ok s₀ ∧
@@ -801,6 +800,10 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
+  | .slice op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
+  | .vec op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
+  | .btreeSet op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
+  | .structural op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
 
 /-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
@@ -1130,7 +1133,8 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
 target layout, Profile v2, non-empty `identity`, empty `basicBlocks` (no
 executable body), exact signature-only `locals`
 (`locals.length = argumentCount + 1`), no reference/raw-pointer mixing or nested
-`&&int` signature types, all signature types in `isSupportedV2LocalTy`, and
+`&&int` signature types, all signature types in `isSupportedV2LocalTy` and none
+that only a bounds-check temporary may have (`tyHasOwnedSlicePtrV2`), and
 coherent self-recursive struct types and vtable descriptors in `p`. -/
 noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits tp.ptrBits &&
@@ -1142,6 +1146,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     !bodyMixesRefsAndRawPtrsV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedV2LocalTy &&
     programRecTysAndVTablesAdmittedV2 p body
 
@@ -1153,6 +1158,84 @@ noncomputable def MirBodyAdmittedV2 (p : Program) (body : Body) : Bool :=
     StubBodyStaticAdmittedV2 p body
   else
     BodyStaticAdmittedV2 p body
+
+/-! ## Extents of raw pointers in concurrent programs -/
+
+/-- Whether a raw pointer of type `src` that becomes one of type `dst` reaches
+no further than before: the pointee stays the same type, or both pointees have
+a known layout and the new one is not larger. -/
+noncomputable def rawPtrExtentKeptV2 (src dst : Option MirTy) : Bool :=
+  match src, dst with
+  | some (.rawPtr _ srcPt), some (.rawPtr _ dstPt) =>
+    MirTy.beq srcPt dstPt ||
+      match layoutOfTyV2 srcPt, layoutOfTyV2 dstPt with
+      | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size
+      | _, _ => false
+  | _, _ => false
+
+/-- Whether no operation in `body` gives a raw pointer more reach than the
+pointer or reference that it is made from. `Trusted.Concurrency` requires this
+of the entry bodies of a client and of every body that a direct call runs. A
+pointer from `UnsafeCell::get` or `Atomic::as_ptr` may be used only for the
+memory of its cell, but the concurrent machine does not check that: through a
+wider pointer, a body could reach the bytes next to the cell, which a reference
+may borrow.
+
+- `<*mut T>::cast::<U>`, which is also `NonNull::cast` and `NonNull::as_ptr`
+  (`CoreCallOp.ptrCast`), and `mem::transmute` to a raw pointer keep the extent
+  as `rawPtrExtentKeptV2` says.
+- `ptr::slice_from_raw_parts` and `ptr::slice_from_raw_parts_mut`, with the
+  aggregate that they are made of, take a length that is known only at run
+  time. The body may not use them.
+- Nor may it use `<[T]>::as_ptr` and `<[T]>::as_mut_ptr`: they point to a whole
+  element, but the slice may be empty, with other memory behind it. -/
+noncomputable def rawPtrsKeepExtentV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ (.cast .transmute opnd (.rawPtr mutability pt)) =>
+        rawPtrExtentKeptV2 (operandTy? body.locals opnd)
+          (some (.rawPtr mutability pt))
+      | .assign _ (.aggregateRawPtr _ _ _ _) => false
+      | _ => true) &&
+    match bb.terminator with
+    | .coreCall (.ptrCast _) args dst _ _ =>
+      args.all (fun arg =>
+        rawPtrExtentKeptV2 (operandTy? body.locals arg)
+          (operandTy? body.locals (.copy dst)))
+    | .coreCall (.ptrSliceFromRawParts _ _) _ _ _ _
+    | .coreCall (.sliceAsPtr _) _ _ _ _
+    | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false
+    | _ => true)
+
+/-! ## Addresses in concurrent programs -/
+
+/-- Whether `body` casts no pointer to an integer. `Trusted.Concurrency`
+requires this of the entry bodies of a client and of every body that a direct
+call runs.
+
+The model gives allocation `n` the address `n * 2^32` (`allocBaseAddr`). In a
+real run, any address that has the alignment of the allocation is possible, and
+two allocations may be neighbors. If a body branches on an address, the model
+follows one of its ways only, and a claim about all runs would leave out the
+others.
+
+The other operations on pointers need no rule here:
+- A comparison of raw pointers and a transmute of one to an integer fault.
+- `is_null` and `is_aligned` answer only what holds at every address that the
+  allocation may have, and fault otherwise.
+- `compare_exchange` on an `AtomicPtr` returns a `Result` of raw pointers, which
+  no local may hold.
+
+One gap is left (#151): two arguments may name the same memory, one as a
+pointer and one as an integer. The model then reads the offset of the pointer in
+its allocation as the integer. -/
+noncomputable def noPtrToIntCastV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ (.cast .ptrToInt _ _) => false
+      | _ => true))
 
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory
@@ -1185,21 +1268,26 @@ conflicting `&mut` references from raw pointers. Bodies with raw pointers
 omit dynamic intra-body aliasing checks (`Stacked` or `Tree Borrows`,
 recorded in receipt assumptions).
 
-Under opt-in `--panic abort` (`p.panicStrategy = .abort`,
-`p.hasLocalPanicHandler = false`), failed safe `Assert`s, admitted
-`core::panicking::{panic, panic_nounwind}` calls (`CoreCallOp.panicAbort`),
-and safe panics of admitted `core`/`alloc` contracts
-(`execCoreCallOpWithMemOutcome` returning `.panicked`: out-of-bounds slice and
-array ranges and `Vec` indices, `slice::{split_at, split_at_mut}` past length,
-`Option::unwrap` on `None`, and `Vec` capacity overflow) terminate cleanly as
-`.aborted` carrying post-mutation `CallerMemory`, so `BodyVerifiedV2` alone
-permits safe-panic aborts; panic-freedom under `--panic abort` requires an
+Failed safe `Assert`s, admitted `core::panicking::{panic, panic_nounwind}`
+calls (`CoreCallOp.panicAbort`), and safe panics of admitted `core`/`alloc`
+contracts (`execCoreCallOpWithMemOutcome` returning `.panicked`: out-of-bounds
+slice and array ranges and `Vec` indices, `slice::{split_at, split_at_mut}` past
+length, `Option::unwrap` on `None`, and `Vec` capacity overflow) terminate
+cleanly in a crate without its own `#[panic_handler]`
+(`p.hasLocalPanicHandler = false`):
+- Under opt-in `--panic abort` (`p.panicStrategy = .abort`), they end as
+  `.aborted` carrying post-mutation `CallerMemory`.
+- Under `--panic unwind` (`p.panicStrategy = .unwind`), they run the cleanup
+  blocks on their unwind path and end as `.unwound`, or as `.aborted` where a
+  panic cannot unwind. A fault in a cleanup block is a fault of `body`.
+
+So `BodyVerifiedV2` alone permits safe panics; panic-freedom requires an
 explicit `EffectMaskV2.noAbort` `SafeContractV2` obligation in
 `SpecsV2.property`. Crates defining a crate-local `#[panic_handler]`
 (`p.hasLocalPanicHandler = true`) keep failing safe `Assert`s,
 `CoreCallOp.panicAbort` calls, and safe `core`/`alloc` contract panics
 fail-closed as `.fault .unsupported`. Note that Profile v2 `.assert` /
-`.panicAbort` / `.coreCall` `.aborted` paths do not yet have a `lean-miri`
+`.panicAbort` / `.coreCall` paths that panic do not yet have a `lean-miri`
 simulation proof (both `M_ref` and `ProfileV2RefMachine` fail closed via
 `PurePanicHooks` while panic lang-item shims remain unmodeled). -/
 noncomputable def BodyVerifiedV2 (p : Program) (defId : DefId) (body : Body)
@@ -1518,13 +1606,16 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
 
-/-- Static admission for external stub bodies under `mirProfileVersion = 3`. -/
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`. As
+in `StubBodyStaticAdmittedV2`, no signature type is one that only a bounds-check
+temporary may have (`tyHasOwnedSlicePtrV2`). -/
 noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 3 &&
     !stringIsEmpty body.identity &&
     body.isExternal && body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&

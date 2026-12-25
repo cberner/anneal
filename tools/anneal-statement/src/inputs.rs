@@ -570,7 +570,7 @@ fn extract_tcb_shims_summary(
     Ok(out)
 }
 
-fn extract_excluded_items_paths(
+fn extract_item_paths(
     obj: &serde_json::Map<String, Value>,
     key: &str,
     ptr: &str,
@@ -1141,8 +1141,13 @@ fn cross_check_inspect_against_raw(
     )?;
     check_set(
         "excluded_items",
-        extract_excluded_items_paths(rec, "excluded_items", "inspect /receipt")?,
-        extract_excluded_items_paths(raw, "excluded_items", "raw receipt")?,
+        extract_item_paths(rec, "excluded_items", "inspect /receipt")?,
+        extract_item_paths(raw, "excluded_items", "raw receipt")?,
+    )?;
+    check_set(
+        "unverified_generic_items",
+        extract_item_paths(rec, "unverified_generic_items", "inspect /receipt")?,
+        extract_item_paths(raw, "unverified_generic_items", "raw receipt")?,
     )?;
     let raw_rel = extract_model_system_relation(raw, "model_system_relation", "raw receipt")?;
     let insp_rel = extract_model_system_relation(rec, "model_system_relation", "inspect /receipt")?;
@@ -2129,7 +2134,8 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
         tcb_shims_set.insert(s);
     }
     let tcb_shims: Vec<String> = tcb_shims_set.into_iter().collect();
-    let excluded_items = extract_excluded_items_paths(rec, "excluded_items", "receipt")?;
+    let excluded_items = extract_item_paths(rec, "excluded_items", "receipt")?;
+    let unverified_generic_items = extract_item_paths(rec, "unverified_generic_items", "receipt")?;
     let mut scope_excluded_traits = opt_str_vec(rec, "scope_excluded_traits", "receipt")?;
     scope_excluded_traits.sort();
     scope_excluded_traits.dedup();
@@ -2233,6 +2239,7 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     prov.insert("assumptions.permitted_axioms".into(), ProvenanceLabel::Receipt);
     prov.insert("assumptions.tcb_shims".into(), ProvenanceLabel::Receipt);
     prov.insert("assumptions.excluded_items".into(), ProvenanceLabel::Receipt);
+    prov.insert("assumptions.unverified_generic_items".into(), ProvenanceLabel::Receipt);
     prov.insert("assumptions.scope_excluded_traits".into(), ProvenanceLabel::Receipt);
     prov.insert("assumptions.candidate_features".into(), ProvenanceLabel::Receipt);
     prov.insert("assumptions.observed_anneal_unstable_features".into(), ProvenanceLabel::Receipt);
@@ -2697,6 +2704,7 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
         !q.choice_total || !q.assumed_seams.is_empty() || q.scope_kind == "partial_gate"
     }) || !correspondence_taint_reasons.is_empty();
     let has_excluded_traits = !scope_excluded_traits.is_empty();
+    let has_unverified_generic_items = !unverified_generic_items.is_empty();
     let mut qualification_tags: Vec<String> = Vec::new();
     if let Some(h) = horizon.as_ref()
         && h.is_restricted()
@@ -2714,6 +2722,9 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     }
     if has_excluded_traits {
         qualification_tags.push("scope=excluded_traits".into());
+    }
+    if has_unverified_generic_items {
+        qualification_tags.push("scope=unverified_generic_items".into());
     }
     if unstable_channel {
         qualification_tags.push("stability_channel=unstable".into());
@@ -2763,6 +2774,9 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
         }
         if has_excluded_traits {
             quals.push("excluded traits".into());
+        }
+        if has_unverified_generic_items {
+            quals.push("unverified generic items".into());
         }
         if unstable_channel {
             quals.push("unstable channel".into());
@@ -3078,6 +3092,7 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
             permitted_axioms,
             tcb_shims,
             excluded_items,
+            unverified_generic_items,
             scope_excluded_traits,
             candidate_features,
             observed_anneal_unstable_features,

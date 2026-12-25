@@ -49,12 +49,12 @@ pub use eval::{
     sysroot_num_body, validate_body_entry, validate_body_in_program, validate_program_config,
 };
 pub use ir::{
-    AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BinOp, Block, Body,
-    CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CaptureTarget, CastKind, ConstLit, CoreCallOp,
-    EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest,
+    AdtEnumLayout, AdtEnumTy, AdtTagEncoding, AggregateKind, AssertKind, BTreeSetOp, BinOp, Block,
+    Body, CAPTURE_SCHEMA_VERSION, CallVia, CaptureInput, CaptureTarget, CastKind, ConstLit,
+    CoreCallOp, EnumTagRepr, EnumTy, FloatWidth, FutexEff, Instantiation, IntTy, IntWidth, Manifest,
     Mutability, Operand, PanicStrategy, Place, Program, ProjectionElem, RodataByte, Rvalue, Scope,
     SimdElemTy, Statement, StdlibCrate, StructLayout, StructTy, SysrootNumKind, SysrootNumOp,
-    Terminator, Ty, UnOp, UnionTy, UnwindAction, X86Requirement,
+    Terminator, Ty, UnOp, UnionTy, UnwindAction, VtableDesc, VtableMethod, X86Requirement,
 };
 pub use memory::{
     Allocation, CallerMemory, LayoutData, MAX_HOST_ALLOC_BYTES, MAX_HOST_DECODE_NODES,
@@ -66,7 +66,7 @@ pub use memory::{
     refs_valid_in_mem_list, slice_from_raw_parts_check, slice_get_unchecked_check,
     spans_pairwise_disjoint, store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
 };
-pub use ops::{eval_bin_op, eval_int_to_int_cast, eval_un_op};
+pub use ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op};
 pub use panic_repro::{
     FindPanicReport, PanicCounterexample, find_panic_body, find_panic_body_with_policy,
     format_rust_panic_reproducer, minimize_panic_counterexample,

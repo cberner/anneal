@@ -508,6 +508,14 @@ fn diff_statements_inner(
     );
     diff_monotonic_risk_set(
         &mut changes,
+        "assumptions.unverified_generic_items",
+        "generic item not verified for every instance",
+        &base.assumptions.unverified_generic_items,
+        &head.assumptions.unverified_generic_items,
+        prov_for(base, head, "assumptions.unverified_generic_items"),
+    );
+    diff_monotonic_risk_set(
+        &mut changes,
         "assumptions.scope_excluded_traits",
         "scope-excluded trait",
         &base.assumptions.scope_excluded_traits,
@@ -1401,6 +1409,7 @@ struct ClaimKindStrength {
     no_tcb_shims: bool,
     prov_unqualified: bool,
     no_excluded_traits: bool,
+    no_unverified_generic_items: bool,
     stable_channel: bool,
     non_experimental: bool,
     /// `0 = unknown`, `1 = bounded`, `2 = unbounded`.
@@ -1417,6 +1426,7 @@ impl ClaimKindStrength {
             || (!self.no_tcb_shims && other.no_tcb_shims)
             || (!self.prov_unqualified && other.prov_unqualified)
             || (!self.no_excluded_traits && other.no_excluded_traits)
+            || (!self.no_unverified_generic_items && other.no_unverified_generic_items)
             || (!self.stable_channel && other.stable_channel)
             || (!self.non_experimental && other.non_experimental)
             || self.horizon_rank < other.horizon_rank
@@ -1435,6 +1445,7 @@ fn parse_claim_kind(raw: &str) -> (&str, ClaimKindStrength) {
         no_tcb_shims: true,
         prov_unqualified: true,
         no_excluded_traits: true,
+        no_unverified_generic_items: true,
         stable_channel: true,
         non_experimental: true,
         horizon_rank: 2,
@@ -1461,6 +1472,8 @@ fn parse_claim_kind(raw: &str) -> (&str, ClaimKindStrength) {
             strength.prov_unqualified = false;
         } else if token == "excluded traits" {
             strength.no_excluded_traits = false;
+        } else if token == "unverified generic items" {
+            strength.no_unverified_generic_items = false;
         } else if token == "unstable channel" {
             strength.stable_channel = false;
         } else if token == "experimental" {

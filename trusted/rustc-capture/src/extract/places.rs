@@ -117,15 +117,21 @@ pub(super) fn local(place: &mir::Place<'_>) -> Result<u32> {
 /// mentions.
 ///
 /// Panic-formatting exemption (`erasure`): blocks in `erasure.erased_blocks`
-/// lower to empty `Terminator::Unsupported` blocks and locals in
+/// lower to blocks without these statements and locals in
 /// `erasure.erased_locals` have no non-storage use outside them, so this skips
 /// erased-local storage markers, erased-local `VarDebugInfo`, and erased-block
 /// bodies except storage markers of non-erased locals (preserving fail-closed
-/// refusal for unrelated dead locals whose scopes touch an erased block).
+/// refusal for unrelated dead locals whose scopes touch an erased block). This
+/// covers the steps of a `PanicSequence`: they read only arguments and locals
+/// that another block mentions, and their storage markers are of non-erased
+/// locals.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L439-L459
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L930-L939
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/visit.rs#L1072-L1091
-pub(super) fn mentioned_locals(body: &mir::Body<'_>, erasure: &PanicFormatErasure) -> Vec<bool> {
+pub(super) fn mentioned_locals(
+    body: &mir::Body<'_>,
+    erasure: &PanicFormatErasure<'_>,
+) -> Vec<bool> {
     use mir::visit::Visitor;
     struct Mentions<'a> {
         mentioned: Vec<bool>,
@@ -505,9 +511,9 @@ pub(super) fn mir_terminator_mentions_local(term: &mir::TerminatorKind<'_>, lid:
 /// exclusively by `Rvalue::RawPtr(RawPtrKind::FakeForPtrMetadata, (*base))`
 /// and read exclusively by `UnOp::PtrMetadata`, mirroring
 /// `Trusted.MirSemantics.isFakePtrMetadataLocalV2`. Blocks in `erased_blocks`
-/// are skipped because they lower to empty `Terminator::Unsupported` blocks
-/// and never reach the lowered IR; `ir::Body::try_new` independently re-checks
-/// the lowered `ir::Block`s.
+/// are skipped because their statements never reach the lowered IR, and the
+/// steps of a `PanicSequence` read no raw pointer; `ir::Body::try_new`
+/// independently re-checks the lowered `ir::Block`s.
 pub(super) fn collect_mir_fake_ptr_metadata_locals(
     body: &mir::Body<'_>,
     local_tys: &[ir::Ty],

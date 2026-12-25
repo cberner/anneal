@@ -419,6 +419,22 @@ theorem refute_boundary_v2_fake_ptr_metadata_requires_fake_assign :
       unusedRawLocalWithRefBodyV2 (fun _ => False) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- Profile v2 body without references whose local `_1 : *const [Vec<u8>]` is
+not the result of a `.fakeAddressOf`. -/
+noncomputable def ownedSlicePtrLocalBodyV2 : Body := {
+  argumentCount := 0
+  locals := [.unit, .rawPtr .shared (.slice (.vec (.int .i8 false)))]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := "guard_mutation::owned_slice_ptr_local_v2"
+}
+
+/-- Guard `boundary_v2_owned_slice_ptr_fake_only`: only a bounds check may hold
+a raw pointer to a slice of `Vec`s. -/
+theorem refute_boundary_v2_owned_slice_ptr_fake_only :
+    bodyFakeAddressOfValidV2 ownedSlicePtrLocalBodyV2 = false :=
+  rfl
+
 /-- Profile v2 body that assigns `.fakeAddressOf` to `_2` and then dereferences
 `*_2` instead of passing `_2` exclusively to `.unaryOp .ptrMetadata`. -/
 noncomputable def derefFakeMetaBodyV2 : Body := {
@@ -1462,6 +1478,30 @@ theorem refute_stub_boundary_v2_rejects_extra_locals :
     StubBodyStaticAdmittedV2 extExtraLocalProgV2 extExtraLocalBodyV2 = false :=
   rfl
 
+/-- External stub that takes a `*const [Vec<u8>]`, which only a bounds-check
+temporary may have (`tyHasOwnedSlicePtrV2`). -/
+noncomputable def extOwnedSlicePtrBody : Body := {
+  argumentCount := 1
+  locals := [.unit, .rawPtr .shared (.slice (.vec (.int .i8 false)))]
+  basicBlocks := []
+  identity := "guard_mutation::ext_owned_slice_ptr"
+  isUnsafe := true
+  isExternal := true
+}
+
+noncomputable def extOwnedSlicePtrProg : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [extOwnedSlicePtrBody]
+}
+
+/-- Guard `stub_boundary_v2_rejects_owned_slice_ptr`: a raw pointer to a slice
+of `Vec`s never crosses a Profile v2 function boundary. -/
+theorem refute_stub_boundary_v2_rejects_owned_slice_ptr :
+    StubBodyStaticAdmittedV2 extOwnedSlicePtrProg extOwnedSlicePtrBody = false :=
+  rfl
+
 /-- Well-formed signature-only external stub body for positive Profile v2
 admission and fail-closed operational execution checks. -/
 noncomputable def validExtStubBodyV2 : Body := {
@@ -1550,6 +1590,108 @@ theorem refute_boundary_v2_entry_owned_tree :
       sharedZeroCapQuery.args = false := rfl
   exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2)
 
+/-- A body that makes its result of type `dst`, a raw pointer, from an argument
+of type `src` and a `usize`. -/
+noncomputable def rawPtrExtentBody (src dst : MirTy)
+    (stmts : List StatementKind) (term : TerminatorKind) : Body := {
+  argumentCount := 2
+  locals := [dst, src, .int .isize false]
+  basicBlocks := [{ statements := stmts, terminator := term },
+    { statements := [], terminator := .return_ }]
+  identity := "guard_mutation::raw_ptr_extent"
+}
+
+/-- `_0 = <*mut _>::cast(copy _1) -> bb1`. -/
+noncomputable def rawPtrCastCall : TerminatorKind :=
+  .coreCall (.ptrCast .mut) [.copy ⟨1, []⟩] ⟨0, []⟩ (some 1) .continue_
+
+noncomputable def rawU8Ty : MirTy := .rawPtr .mut u8Ty
+noncomputable def rawU32Ty : MirTy := .rawPtr .mut u32Ty
+noncomputable def rawU8SliceTy : MirTy := .rawPtr .mut (.slice u8Ty)
+
+/-- Anti-overreach canary: a cast may keep the pointee, also an unsized one, or
+take a smaller one. -/
+theorem positive_boundary_v2_raw_ptr_extent :
+    rawPtrsKeepExtentV2
+      (rawPtrExtentBody rawU32Ty rawU32Ty [] rawPtrCastCall) = true ∧
+    rawPtrsKeepExtentV2
+      (rawPtrExtentBody rawU32Ty rawU8Ty [] rawPtrCastCall) = true ∧
+    rawPtrsKeepExtentV2
+      (rawPtrExtentBody rawU8SliceTy rawU8SliceTy [] rawPtrCastCall) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `boundary_v2_raw_ptr_extent_size`: a `*mut u32` reaches further than
+the `*mut u8` that it is made from. -/
+theorem refute_boundary_v2_raw_ptr_extent_size :
+    rawPtrExtentKeptV2 (some rawU8Ty) (some rawU32Ty) = false :=
+  rfl
+
+/-- Guard `boundary_v2_raw_ptr_extent_unsized`: a slice may be empty, so a
+pointer to one says nothing about the reach of a pointer to an element. -/
+theorem refute_boundary_v2_raw_ptr_extent_unsized :
+    rawPtrExtentKeptV2 (some rawU8SliceTy) (some rawU8Ty) = false :=
+  rfl
+
+/-- Guard `boundary_v2_raw_ptr_extent_cast`: `<*mut u8>::cast::<u32>`. -/
+theorem refute_boundary_v2_raw_ptr_extent_cast :
+    rawPtrsKeepExtentV2
+      (rawPtrExtentBody rawU8Ty rawU32Ty [] rawPtrCastCall) = false :=
+  rfl
+
+/-- Guard `boundary_v2_raw_ptr_extent_transmute`:
+`mem::transmute::<*mut u8, *mut u32>`. -/
+theorem refute_boundary_v2_raw_ptr_extent_transmute :
+    rawPtrsKeepExtentV2 (rawPtrExtentBody rawU8Ty rawU32Ty
+      [.assign ⟨0, []⟩ (.cast .transmute (.copy ⟨1, []⟩) rawU32Ty)]
+      (.goto 1)) = false :=
+  rfl
+
+/-- Guard `boundary_v2_raw_ptr_extent_raw_slice`:
+`ptr::slice_from_raw_parts_mut` with a length known only at run time. -/
+theorem refute_boundary_v2_raw_ptr_extent_raw_slice :
+    rawPtrsKeepExtentV2 (rawPtrExtentBody rawU8Ty rawU8SliceTy []
+      (.coreCall (.ptrSliceFromRawParts .mut u8Ty)
+        [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 1) .continue_)) = false :=
+  rfl
+
+/-- Guard `boundary_v2_raw_ptr_extent_slice_as_ptr`: `<[u8]>::as_ptr` points to
+a whole `u8`, even if the slice is empty. -/
+theorem refute_boundary_v2_raw_ptr_extent_slice_as_ptr :
+    rawPtrsKeepExtentV2 (rawPtrExtentBody (.ref .shared (.slice u8Ty))
+      (.rawPtr .shared u8Ty) [] (.coreCall (.sliceAsPtr u8Ty)
+        [.copy ⟨1, []⟩] ⟨0, []⟩ (some 1) .continue_)) = false :=
+  rfl
+
+/-- Guard `boundary_v2_raw_ptr_extent_slice_as_mut_ptr`: so does
+`<[u8]>::as_mut_ptr`. -/
+theorem refute_boundary_v2_raw_ptr_extent_slice_as_mut_ptr :
+    rawPtrsKeepExtentV2 (rawPtrExtentBody (.ref .mut (.slice u8Ty)) rawU8Ty []
+      (.coreCall (.sliceAsMutPtr u8Ty) [.move ⟨1, []⟩] ⟨0, []⟩ (some 1)
+        .continue_)) = false :=
+  rfl
+
+/-- Guard `boundary_v2_raw_ptr_extent_aggregate`: the aggregate that
+`ptr::slice_from_raw_parts_mut` is made of. -/
+theorem refute_boundary_v2_raw_ptr_extent_aggregate :
+    rawPtrsKeepExtentV2 (rawPtrExtentBody rawU8Ty rawU8SliceTy
+      [.assign ⟨0, []⟩ (.aggregateRawPtr (.slice u8Ty) .mut (.copy ⟨1, []⟩)
+        (.copy ⟨2, []⟩))] (.goto 1)) = false :=
+  rfl
+
+/-- Anti-overreach canary: a cast of a pointer to another one is no address. -/
+theorem positive_boundary_v2_concurrent_ptr_to_int :
+    noPtrToIntCastV2 (rawPtrExtentBody rawU32Ty rawU8Ty
+      [.assign ⟨0, []⟩ (.cast .ptrToPtr (.copy ⟨1, []⟩) rawU8Ty)]
+      (.goto 1)) = true :=
+  rfl
+
+/-- Guard `boundary_v2_concurrent_ptr_to_int`: `p as usize`. -/
+theorem refute_boundary_v2_concurrent_ptr_to_int :
+    noPtrToIntCastV2 (rawPtrExtentBody rawU8Ty (.int .isize false)
+      [.assign ⟨0, []⟩ (.cast .ptrToInt (.copy ⟨1, []⟩) (.int .isize false))]
+      (.goto 1)) = false :=
+  rfl
+
 /-- Guard `boundary_tb_requires_profile_v3`: `BodyStaticAdmittedTb` rejects
 Profile v2 programs (`mirProfileVersion := 2`). -/
 theorem refute_boundary_tb_requires_profile_v3 :
@@ -1619,6 +1761,34 @@ private def tbStubHeapRawMixProg : Program :=
 `*const u64`. -/
 theorem refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix :
     StubBodyStaticAdmittedTb tbStubHeapRawMixProg tbStubHeapRawMixBody = false :=
+  rfl
+
+/-- Profile v3 stub that takes a `*const [S]` for a struct `S` with an
+`Option<u8>` field. No raw pointer may point to such an `S`. -/
+private def tbStubOwnedSlicePtrBody : Body :=
+  { argumentCount := 1
+    isUnsafe := true
+    isExternal := true
+    identity := "guard::tb_stub_owned_slice_ptr"
+    locals :=
+      [.unit, .rawPtr .shared (.slice
+        (.struct_ { id := 9106, size := 2, alignLog2 := 0, fieldOffsets := [0] }
+          [.option (.int .i8 false)]))]
+    basicBlocks := [] }
+
+private def tbStubOwnedSlicePtrProg : Program :=
+  { scope := .unit
+    bodies := [tbStubOwnedSlicePtrBody]
+    entryDefId := 0
+    pointerWidthBits := 64
+    mirProfileVersion := 3 }
+
+/-- Guard `stub_boundary_tb_rejects_owned_slice_ptr`: a raw pointer to a slice
+that only a bounds check may use never crosses a Profile v3 function
+boundary. -/
+theorem refute_stub_boundary_tb_rejects_owned_slice_ptr :
+    StubBodyStaticAdmittedTb tbStubOwnedSlicePtrProg tbStubOwnedSlicePtrBody =
+      false :=
   rfl
 
 /-- Guard `boundary_tb_entry_owned_tree`: `ValidEntryArgsTb` refuses two
@@ -1715,6 +1885,34 @@ theorem refute_boundary_v2_vtable_keys_distinct :
       vtables := [vt, vt]
     }
     programVTablesAdmittedV2 prog body = false :=
+  rfl
+
+/-- Guard `boundary_v2_vec_op_dyn_trait_ids`: a `CoreCallOp.vec` on a
+trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_vec_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.vec (.fromElem (.box (.dynTrait 0)))) = false :=
+  rfl
+
+/-- Guard `boundary_v2_structural_op_dyn_trait_ids`: a `CoreCallOp.structural`
+on a trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_structural_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.structural (.clone (.box (.dynTrait 0)))) = false :=
+  rfl
+
+/-- Guard `boundary_v2_slice_op_dyn_trait_ids`: a `CoreCallOp.slice` on a
+trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_slice_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.slice (.swap (.box (.dynTrait 0)))) = false :=
+  rfl
+
+/-- Guard `boundary_v2_btree_set_op_dyn_trait_ids`: a `CoreCallOp.btreeSet` on a
+trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_btree_set_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.btreeSet (.insert (.box (.dynTrait 0)))) = false :=
   rfl
 
 /-- Guard `boundary_v2_body_dyn_trait_ids_admitted`: `BodyStaticAdmittedV2` and

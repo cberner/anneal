@@ -47,12 +47,13 @@ noncomputable abbrev _root_.Slices.Env.at_ (e : Env) (tb : MiriTbState)
 
 /-! ## The script -/
 
-/-- `self`, `self.count`, `self.symbol_size`, and `self.data`, and two more
-ranges. -/
+/-- `self`, `self.count`, `self.symbol_size`, and `self.data`, the pointer and
+the length of the vector, and two more ranges. -/
 noncomputable abbrev _root_.Slices.Env.spans (e : Env) (p q : Span) :
     List Span :=
   [⟨e.aid, e.off.toNat, 40⟩, ⟨e.aid, e.off.toNat + 24, 8⟩,
-    ⟨e.aid, e.off.toNat + 32, 8⟩, ⟨e.aid, e.off.toNat, 24⟩, p, q]
+    ⟨e.aid, e.off.toNat + 32, 8⟩, ⟨e.aid, e.off.toNat, 24⟩,
+    ⟨e.aid, e.off.toNat + 8, 16⟩, p, q]
 
 /-- These ranges, and `dest` and `src`. -/
 noncomputable abbrev _root_.Slices.Env.all (e : Env) (p q : Span) : List Span :=
@@ -61,15 +62,16 @@ noncomputable abbrev _root_.Slices.Env.all (e : Env) (p q : Span) : List Span :=
 /-- What the body does to the borrow trees after `assert_ne!(dest, src)`, until
 it has the pointer to the buffer, and then `rest`. Tag 1 is that of `self`. -/
 abbrev opsMutPtr (rest : List Op) : List Op :=
-  .access 2 1 .read :: .access 6 0 .read :: .access 7 0 .read ::
-    .reborrow 3 1 2 (kindOf .mut) none false :: methodOps .mut true 2 3 2 3 rest
+  .access 2 1 .read :: .access 7 0 .read :: .access 8 0 .read ::
+    .reborrow 3 1 2 (kindOf .mut) none false ::
+      methodOps .mut true 2 3 4 2 3 rest
 
 abbrev script (rest : List Op) : List Op :=
-  .forget 1 6 :: .access 6 0 .read :: .access 1 1 .read :: .access 7 0 .read ::
+  .forget 1 6 :: .access 7 0 .read :: .access 1 1 .read :: .access 8 0 .read ::
     .access 1 1 .read :: opsMutPtr rest
 
 /-- The script of the panic, whose message has `dest` and `src`. -/
-abbrev panicOps : List Op := [.access 6 6 .read, .access 7 7 .read]
+abbrev panicOps : List Op := [.access 7 6 .read, .access 8 7 .read]
 
 /-! ## The body -/
 
@@ -123,15 +125,15 @@ theorem Valid.live (hv : Valid e e.mem count a vs)
   | _, .tail _ (.head _) => exact hself _ _
   | _, .tail _ (.tail _ (.head _)) => exact hself _ _
   | _, .tail _ (.tail _ (.tail _ (.head _))) => exact hself _ _
-  | _, .tail _ (.tail _ (.tail _ (.tail _ (.head _)))) =>
-    exact hmore _ (.head _)
-  | _, .tail _ (.tail _ (.tail _ (.tail _ (.tail _ (.head _))))) =>
-    exact hmore _ (.tail _ (.head _))
-  | _, .tail _ (.tail _ (.tail _ (.tail _ (.tail _ (.tail _ (.head _)))))) =>
-    exact ⟨_, hv.number_i.stored.find, rfl, fun h => nomatch h⟩
-  | _, .tail _ (.tail _ (.tail _ (.tail _ (.tail _ (.tail _ (.tail _
-      (.head _))))))) =>
-    exact ⟨_, hv.number_j.stored.find, rfl, fun h => nomatch h⟩
+  | _, .tail _ (.tail _ (.tail _ (.tail _ (.head _)))) => exact hself _ _
+  | s, .tail _ (.tail _ (.tail _ (.tail _ (.tail _ hs)))) =>
+    match s, hs with
+    | _, .head _ => exact hmore _ (.head _)
+    | _, .tail _ (.head _) => exact hmore _ (.tail _ (.head _))
+    | _, .tail _ (.tail _ (.head _)) =>
+      exact ⟨_, hv.number_i.stored.find, rfl, fun h => nomatch h⟩
+    | _, .tail _ (.tail _ (.tail _ (.head _))) =>
+      exact ⟨_, hv.number_j.stored.find, rfl, fun h => nomatch h⟩
 
 /-- Reads of `self.count` and `self.symbol_size`. -/
 theorem load {i sub x : Nat} {ls : List LocalSlot} {ts : List TbTagVal}
@@ -174,7 +176,7 @@ theorem load {i sub x : Nat} {ls : List LocalSlot} {ts : List TbTagVal}
 /-- `dest < self.count` -/
 theorem bound_i (hv : Valid e e.mem count a vs) {ops : List Op}
     (h : Runs (e.all p q) e.root e.names tb frames
-      (.access 6 0 .read :: .access 1 1 .read :: ops))
+      (.access 7 0 .read :: .access 1 1 .read :: ops))
     (hk : ∀ tb, Runs (e.all p q) e.root e.names tb frames ops →
       execOutcomeStateTb prog {} post (fun _ => False) n
         (e.at_ tb 2 (e.names 1) 3 15 [0, 25, 26]
@@ -205,7 +207,7 @@ theorem bound_i (hv : Valid e e.mem count a vs) {ops : List Op}
 /-- `src < self.count` -/
 theorem bound_j (hv : Valid e e.mem count a vs) {ops : List Op}
     (h : Runs (e.all p q) e.root e.names tb frames
-      (.access 7 0 .read :: .access 1 1 .read :: ops))
+      (.access 8 0 .read :: .access 1 1 .read :: ops))
     (hk : ∀ tb, Runs (e.all p q) e.root e.names tb frames ops →
       execOutcomeStateTb prog {} post (fun _ => False) n
         (e.at_ tb 2 (e.names 1) 4 12 [0, 32, 33]
@@ -350,8 +352,8 @@ theorem mut_ptr (hv : Valid e e.mem count a vs)
       hv.slab UInt64.ofNat_toNat (hv.vec.valid .mut) h4)
       rfl rfl rfl rfl rfl) rfl) ?_
   let ⟨tb5, h5, hr5⟩ := as_mut_ptr (tmeta := {}) (d := 44) (vtables := [])
-    (st := s) (i := 3) (parent := 2) (new := 3) hr4 rfl ⟨rfl, rfl, rfl, rfl⟩ rfl
-    hv.vec (hv.live hmore) rfl
+    (st := s) (i := 3) (j := 4) (parent := 2) (new := 3) hr4 rfl
+    ⟨rfl, rfl, rfl, rfl⟩ rfl rfl rfl hv.vec (hv.live hmore) rfl
   exact step (Eq.trans (core_call ⟨rfl, rfl, rfl⟩ rfl rfl
       rfl rfl rfl rfl rfl rfl rfl rfl rfl h5 rfl rfl rfl) rfl) (hk tb5 hr5)
 
@@ -414,7 +416,7 @@ theorem second (hv : Valid e e.mem count a vs)
         (h _ rfl rfl rfl)) rfl rfl rfl) rfl) hk
 
 /-- The return of the pair. -/
-theorem returns (hv : Valid e e.mem count a vs)
+theorem returns (hlast : HasVec e e.last a)
     (hpart1 : Part e e.mem .mut (e.i * e.n))
     (hpart2 : Part e e.mem .shared (e.j * e.n)) (hret : Returnable e slab)
     {u w x y z v : MiriTbState × Nat} {tb : MiriTbState}
@@ -423,10 +425,9 @@ theorem returns (hv : Valid e e.mem count a vs)
     (h4 : Reborrows e .shared (e.slice (e.j * e.n)) t2 t4 w x)
     (h5 : Reborrows e .mut (e.slice (e.i * e.n)) t3 t5 x y)
     (h6 : Reborrows e .shared (e.slice (e.j * e.n)) t4 t6 y z)
-    (hexit : miriExitCallFrame e.mem z.1 1 = .ok tb)
-    {z' : MiriTbState × Nat}
-    (h7 : Reborrows e .mut (e.slice (e.i * e.n)) t5 t7 (tb, z.2) z')
-    (h8 : Reborrows e .shared (e.slice (e.j * e.n)) t6 t8 z' v)
+    (hexit : Exits e z.1 tb) {z' : MiriTbState × Nat}
+    (h7 : Reborrows e .mut (e.slice (e.i * e.n)) t5 t7 (tb, z.2) z' none e.last)
+    (h8 : Reborrows e .shared (e.slice (e.j * e.n)) t6 t8 z' v none e.last)
     (h9 : Uses e tb (e.i * e.n) t5 .write)
     (h10 : Uses e tb (e.j * e.n) t6 .read)
     (hk : post (.returned ⟨e.pair, e.cm⟩)) :
@@ -458,17 +459,18 @@ theorem returns (hv : Valid e e.mem count a vs)
   refine steps (s' := e.at_ z.1 3 z.2 14 15 [] [(0, e.pair, .seq [t5, t6])]) 8
     rfl ?_
   let s := e.at_ z.1 3 z.2 14 15 [] [(0, e.pair, .seq [t5, t6])]
-  have hafter : extractReturnMemoryV2 e.cm e.mem
+  have hafter : extractReturnMemoryV2 e.cm e.last
       ((e.locals [] [(0, e.pair, .seq [t5, t6])]).map (·.1)) = e.cm :=
-    hv.returned (.head _) (.tail _ (.head _))
-  have hsafe : tbCallerSafe [] { s with tbState := tb }
+    hlast.returned (.head _) (.tail _ (.head _))
+  have hsafe : tbCallerSafe [] { s with tbState := tb, mem := e.last }
       (some (pairTy, e.pair, .seq [t5, t6])) e.cm = true :=
     caller_safe rfl (args_valid rfl rfl hret.args)
       (hret.places _ _ _ rfl rfl rfl rfl rfl h9 h10) rfl
       (hret.handles _ _ rfl rfl rfl rfl rfl) rfl
   have h := return_ (p := prog) (progMeta := {}) (s := s) (st1 := s)
-    (body := Captured.body_0) ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl hexit
-    hret.rodata hret.stay hret.now.valid hret.now.disjoint
+    (body := Captured.body_0) ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
+    (hexit s _ _ _ rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl) fun _ => rfl)
+    hret.rodata hret.stay hret.now.valid hret.now.disjoint (owns_nothing e _)
     (reborrow_pair (h7 _ rfl rfl rfl) (h8 _ rfl rfl rfl))
     ((congrArg (tbCallerSafe _ _ _) hafter).trans hsafe)
   refine done h ?_
@@ -501,7 +503,8 @@ theorem entry {q : Query} (h : ValidEntryArgsTb Captured.body_0 q)
   have hvalid : refValidInMem (entryMemoryWithCaller cm) .mut slab (.ptr p) =
       .ok () := by
     have h : (match refValidInMem (entryMemoryWithCaller cm) .mut slab (.ptr p)
-      with | .ok () => true | .error _ => false) = true := bool_and_left hrefs
+      with | .ok () => true | .error _ => false) = true :=
+        bool_and_left (bool_and_left hrefs)
     cases hr : refValidInMem (entryMemoryWithCaller cm) .mut slab (.ptr p) with
     | ok => rfl
     | error => rw [hr] at h; cases h
@@ -550,6 +553,13 @@ theorem tag_of_buffer {e : Env} {count : Nat} {a : Allocation} {vs : List Val}
     rw [hv.fields] at h
     exact h) rfl rfl hb hc
 
+theorem Valid.unused {e : Env} {count : Nat} {a : Allocation} {vs : List Val}
+    (hv : Valid e e.given count a vs) (hs : Starting e Proof.slab) : Unused e :=
+  Slices.unused hs (by
+    have h := hv.slab
+    rw [hv.fields] at h
+    exact h) rfl rfl
+
 /-- What the caller gets is sound. -/
 theorem caller_gets {e : Env} {count : Nat} {a : Allocation} {vs : List Val}
     (hv : Valid e e.given count a vs) (hs : Starting e slab)
@@ -564,7 +574,7 @@ theorem caller_gets {e : Env} {count : Nat} {a : Allocation} {vs : List Val}
 
 /-- The start of the function, the reborrow of `self`, and `assert_ne!`. -/
 abbrev entryOps (rest : List Op) : List Op :=
-  .enter 1 :: .reborrow 0 0 1 (kindOf .mut) (some 1) true :: assertOps 6 rest
+  .enter 1 :: .reborrow 0 0 1 (kindOf .mut) (some 1) true :: assertOps 7 rest
 
 /-- The locals at the start of the function. -/
 noncomputable abbrev _root_.Slices.Env.args₀ (e : Env) : List Slot :=
@@ -592,7 +602,7 @@ theorem enters (hq : ValidEntryArgsTb Captured.body_0 e.query)
         rootEntries = true) :
     ∃ tb, initStateTbWith prog {} e.query = .ok (e.before tb) ∧
       Runs (e.spans p q) (rootOf e.first) (fun i => e.next + i) tb frames
-        (assertOps 6 rest) := by
+        (assertOps 7 rest) := by
   have hbounds : e.off.toNat + 40 ≤ a.bytes.length :=
     Nat.le_of_ble_eq_true hv.slab.bounds
   have hself : ∀ off size, off + size ≤ e.off.toNat + 40 →
@@ -608,9 +618,11 @@ theorem enters (hq : ValidEntryArgsTb Captured.body_0 e.query)
     | _, .tail _ (.head _) =>
       exact hself _ _ (Nat.add_le_add_left (by decide : 32 ≤ 40) _)
     | _, .tail _ (.tail _ (.head _)) => exact hself _ _ (Nat.le_refl _)
-    | _, .tail _ (.tail _ (.tail _ (.head _))) =>
+    | _, .tail _ (.tail _ (.tail _ (.head _)))
+    | _, .tail _ (.tail _ (.tail _ (.tail _ (.head _)))) =>
       exact hself _ _ (Nat.add_le_add_left (by decide : 24 ≤ 40) _)
-    | _, .tail _ (.tail _ (.tail _ (.tail _ hs))) => exact hspans _ hs
+    | _, .tail _ (.tail _ (.tail _ (.tail _ (.tail _ hs)))) =>
+      exact hspans _ hs
   let entry (tags : Nat) (tb : MiriTbState) : StateTb :=
     { frames := [], nextFrameId := 2, nextTag := e.next + tags
       tbState := tb, memTags := e.memTags, allocRootTags := e.roots
@@ -645,13 +657,13 @@ theorem enters (hq : ValidEntryArgsTb Captured.body_0 e.query)
 theorem asserted (hv : Valid e e.given count a vs) (hs : Starting e slab)
     {tb : MiriTbState}
     (h : Runs (e.spans p q) (rootOf e.first) (fun i => e.next + i) tb frames
-      (assertOps 6 rest))
-    (hrunI : ∀ b, run [false, false, false, false, false, false, true]
-      [false, false, false, false, false, false, b] ((assertOps 6 rest).drop 1)
-        frames rootTree rootEntries = true)
-    (hrunJ : ∀ b, run [false, false, false, false, false, false, false, true]
-      [false, false, false, false, false, false, false, b]
-      ((assertOps 6 rest).drop 4) frames rootTree rootEntries = true)
+      (assertOps 7 rest))
+    (hrunI : ∀ b, run (.replicate 7 false ++ [true])
+      (.replicate 7 false ++ [b]) ((assertOps 7 rest).drop 1) frames rootTree
+        rootEntries = true)
+    (hrunJ : ∀ b, run (.replicate 8 false ++ [true])
+      (.replicate 8 false ++ [b]) ((assertOps 7 rest).drop 4) frames rootTree
+        rootEntries = true)
     (hk : ∀ tb, Runs (e.all p q) e.root
         (Prune.skip 2 1 (Prune.skip 1 1 fun i => e.next + i)) tb frames rest →
       execOutcomeStateTb prog {} post (fun _ => False) n
@@ -725,49 +737,54 @@ structure Chain (e : Env) (x : MiriTbState × Nat) : Prop where
     Reborrows e .shared (e.slice (e.j * e.n)) t2 t4 y3 y4 ∧
     Reborrows e .mut (e.slice (e.i * e.n)) t3 t5 y4 y5 ∧
     Reborrows e .shared (e.slice (e.j * e.n)) t4 t6 y5 y6 ∧
-    miriExitCallFrame e.mem y6.1 1 = .ok tb ∧
-    Reborrows e .mut (e.slice (e.i * e.n)) t5 t7 (tb, y6.2) y7 ∧
-    Reborrows e .shared (e.slice (e.j * e.n)) t6 t8 y7 y8 ∧
+    Exits e y6.1 tb ∧
+    Reborrows e .mut (e.slice (e.i * e.n)) t5 t7 (tb, y6.2) y7 none e.last ∧
+    Reborrows e .shared (e.slice (e.j * e.n)) t6 t8 y7 y8 none e.last ∧
     Uses e tb (e.i * e.n) t5 .write ∧ Uses e tb (e.j * e.n) t6 .read
 
 /-- What the function does to the borrow trees from there if the slices are
 empty. -/
-abbrev emptyOps : List Op := [.exit 1]
+abbrev emptyOps : List Op := [.exit 1, .access 7 0 .write, .access 8 0 .write]
 
-theorem chain_empty (hv : Valid e e.mem count a vs)
+theorem chain_empty (hv : Valid e e.mem count a vs) (hunused : Unused e)
     (hmore : ∀ s, s ∈ [p, q] → Live e.mem .shared s) (hb : e.block = none)
     {tb : MiriTbState} {nt : Nat}
     (h : Runs (e.all p q) e.root e.names tb frames emptyOps) :
     Chain e (tb, nt) :=
-  let ⟨tb1, hexit, _⟩ := exit (m := e.mem) h rfl rfl (hv.live hmore)
-  have h {req k tag x prot} := empty_reborrow (e := e) (req := req) (k := k)
-    (tag := tag) (x := x) (prot := prot) hb
+  let ⟨_, hexit, r1⟩ := exit (m := e.mem) h rfl rfl (hv.live hmore)
+  let ⟨tb1, hexit, _⟩ := exits hv.toHasVec hunused hexit r1 rfl rfl rfl rfl
+  have h {req k tag x prot m} := empty_reborrow (e := e) (req := req) (k := k)
+    (tag := tag) (x := x) (prot := prot) (m := m) hb
   ⟨⟨_, _, _, _, _, _, _, _, tb1, _, _, _, _, _, _, _, _, h, h, h, h, h, h,
     hexit, h, h, empty_uses hb, empty_uses hb⟩⟩
 
-/-- What the function does to the slices. Ranges 4 and 5 are the first and the
+/-- What the function does to the slices. Ranges 5 and 6 are the first and the
 second slice. -/
 abbrev sliceOps : List Op := [
-  .reborrow 4 0 4 (kindOf .mut) none false,
-  .reborrow 5 0 5 (kindOf .shared) none false,
-  .reborrow 4 4 6 (kindOf .mut) none false,
-  .reborrow 5 5 7 (kindOf .shared) none false,
-  .reborrow 4 6 8 (kindOf .mut) none false,
-  .reborrow 5 7 9 (kindOf .shared) none false,
+  .reborrow 5 0 4 (kindOf .mut) none false,
+  .reborrow 6 0 5 (kindOf .shared) none false,
+  .reborrow 5 4 6 (kindOf .mut) none false,
+  .reborrow 6 5 7 (kindOf .shared) none false,
+  .reborrow 5 6 8 (kindOf .mut) none false,
+  .reborrow 6 7 9 (kindOf .shared) none false,
   .exit 1,
+  .access 7 0 .write,
+  .access 8 0 .write,
   -- The caller can use the slices.
-  also [] [.access 4 8 .write],
-  also [] [.access 5 9 .read],
-  .reborrow 4 8 10 (kindOf .mut) none false,
-  .reborrow 5 9 11 (kindOf .shared) none false]
+  also [] [.access 5 8 .write],
+  also [] [.access 6 9 .read],
+  .reborrow 5 8 10 (kindOf .mut) none false,
+  .reborrow 6 9 11 (kindOf .shared) none false]
 
 /-- Reborrows of slices of the buffer `b`. -/
-theorem chain_buffer (hv : Valid e e.mem count a vs) (hf : Fits e) {b : AllocId}
-    (hb : e.block = some b) (htag : e.bufTag = .ptrTag (some (e.root b)))
+theorem chain_buffer (hv : Valid e e.mem count a vs) (hlast : HasVec e e.last a)
+    (hunused : Unused e) (hf : Fits e) {b : AllocId} (hb : e.block = some b)
+    (htag : e.bufTag = .ptrTag (some (e.root b)))
     {tb : MiriTbState}
     (h : Runs (e.all (e.part₁ b) (e.part₂ b)) e.root e.names tb frames
       sliceOps) : Chain e (tb, e.names 3) := by
   have hin := in_buffer hv.toHasVec hf hb
+  have hin' := in_buffer hlast hf hb
   let ⟨tb1, h1, r1⟩ :=
     slice_reborrow hb h rfl rfl rfl hin.bound₁ hv.n hin.first
   let ⟨tb2, h2, r2⟩ :=
@@ -780,20 +797,22 @@ theorem chain_buffer (hv : Valid e e.mem count a vs) (hf : Fits e) {b : AllocId}
     slice_reborrow hb r4 rfl rfl rfl hin.bound₁ hv.n hin.first
   let ⟨tb6, h6, r6⟩ :=
     slice_reborrow hb r5 rfl rfl rfl hin.bound₂ hv.n hin.second
-  let ⟨tb7, h7, r7⟩ := exit (m := e.mem) r6 rfl rfl (hv.live hin.live)
+  let ⟨_, h7, r7⟩ := exit (m := e.mem) r6 rfl rfl (hv.live hin.live)
+  let ⟨tb7, h7, r7⟩ := exits hv.toHasVec hunused h7 r7 rfl rfl rfl rfl
   let ⟨use1, r7⟩ := Runs.also r7
   let ⟨use2, r7⟩ := Runs.also r7
   let ⟨tb8, h8, r8⟩ :=
-    slice_reborrow hb r7 rfl rfl rfl hin.bound₁ hv.n hin.first
+    slice_reborrow hb r7 rfl rfl rfl hin.bound₁ hv.n hin'.first
   let ⟨tb9, h9, _⟩ :=
-    slice_reborrow hb r8 rfl rfl rfl hin.bound₂ hv.n hin.second
+    slice_reborrow hb r8 rfl rfl rfl hin.bound₂ hv.n hin'.second
   exact ⟨⟨(tb1, _), (tb2, _), (tb3, _), (tb4, _), (tb5, _), (tb6, _), (tb8, _),
     (tb9, _), tb7, _, _, _, _, _, _, _, _, htag ▸ h1, htag ▸ h2, h3, h4, h5, h6,
     h7, h8, h9, slice_uses hb use1 rfl rfl, slice_uses hb use2 rfl rfl⟩⟩
 
 /-- The function after `as_mut_ptr`. -/
-theorem to_end (hv : Valid e e.mem count a vs) (hf : Fits e)
-    (hret : Returnable e slab) {x : MiriTbState × Nat} (hchain : Chain e x)
+theorem to_end (hv : Valid e e.mem count a vs) (hlast : HasVec e e.last a)
+    (hf : Fits e) (hret : Returnable e slab) {x : MiriTbState × Nat}
+    (hchain : Chain e x)
     (hk : post (.returned ⟨e.pair, e.cm⟩)) :
     execOutcomeStateTb prog {} post (fun _ => False) (0 + 16 + 17 + 13)
       (e.at_ x.1 3 x.2 10 0 [0, 45]
@@ -807,7 +826,7 @@ theorem to_end (hv : Valid e e.mem count a vs) (hf : Fits e)
   have hj' := hf.2.2
   refine first hv hi (by omega) h1 ?_
   refine second hv hj (by omega) h2 ?_
-  exact returns hv hi hj hret h3 h4 h5 h6 hexit h7 h8 use1 use2 hk
+  exact returns hlast hi hj hret h3 h4 h5 h6 hexit h7 h8 use1 use2 hk
 
 end Run
 
@@ -815,44 +834,43 @@ end Run
 
 /-- The script has no undefined behavior for any byte, as `self` and the buffer
 are in different allocations, and the slices are disjoint. -/
-theorem script_runs : ∀ inSelf inBuf in₁ in₂ in₃ in₄ in₅ in₆ : Bool,
+theorem script_runs : ∀ inSelf inBuf in₁ in₂ in₃ in₄ in₅ in₆ in₇ : Bool,
     (inSelf && inBuf) = false →
-    ((inBuf && in₅) && (inBuf && in₆)) = false →
-    run [inSelf, inSelf, inSelf, inSelf, inBuf, inBuf]
-      [inSelf && in₁, inSelf && in₂, inSelf && in₃, inSelf && in₄, inBuf && in₅,
-        inBuf && in₆] (entryOps (script sliceOps)) [] rootTree rootEntries =
-          true := by
+    ((inBuf && in₆) && (inBuf && in₇)) = false →
+    run [inSelf, inSelf, inSelf, inSelf, inSelf, inBuf, inBuf]
+      [inSelf && in₁, inSelf && in₂, inSelf && in₃, inSelf && in₄,
+        inSelf && in₅, inBuf && in₆, inBuf && in₇]
+      (entryOps (script sliceOps)) [] rootTree rootEntries = true := by
   decide +kernel
 
 /-- That of a run that does not reach the slices, or has empty ones. -/
-theorem short_runs : ∀ here in₁ in₂ in₃ in₄ in₅ in₆ : Bool,
-    run [here, here, here, here, here, here]
+theorem short_runs : ∀ here in₁ in₂ in₃ in₄ in₅ in₆ in₇ : Bool,
+    run [here, here, here, here, here, here, here]
       [here && in₁, here && in₂, here && in₃, here && in₄, here && in₅,
-        here && in₆] (entryOps (script emptyOps)) [] rootTree rootEntries =
-          true := by
+        here && in₆, here && in₇]
+      (entryOps (script emptyOps)) [] rootTree rootEntries = true := by
   decide +kernel
 
-theorem panic_runs : ∀ here in₁ in₂ in₃ in₄ in₅ in₆ : Bool,
-    run [here, here, here, here, here, here]
+theorem panic_runs : ∀ here in₁ in₂ in₃ in₄ in₅ in₆ in₇ : Bool,
+    run [here, here, here, here, here, here, here]
       [here && in₁, here && in₂, here && in₃, here && in₄, here && in₅,
-        here && in₆] (entryOps panicOps) [] rootTree rootEntries = true := by
+        here && in₆, here && in₇]
+      (entryOps panicOps) [] rootTree rootEntries = true := by
   decide +kernel
 
 /-- The rest of these scripts also runs for the allocation of `dest`, from the
 time that it exists. -/
 theorem i_runs : ∀ ops, ops ∈ [script sliceOps, script emptyOps, panicOps] →
-    ∀ b, run [false, false, false, false, false, false, true]
-      [false, false, false, false, false, false, b] ((assertOps 6 ops).drop 1)
-        frames rootTree rootEntries = true
+    ∀ b, run (.replicate 7 false ++ [true]) (.replicate 7 false ++ [b])
+      ((assertOps 7 ops).drop 1) frames rootTree rootEntries = true
   | _, .head _ => by decide +kernel
   | _, .tail _ (.head _) => by decide +kernel
   | _, .tail _ (.tail _ (.head _)) => by decide +kernel
 
 /-- And for that of `src`. -/
 theorem j_runs : ∀ ops, ops ∈ [script sliceOps, script emptyOps, panicOps] →
-    ∀ b, run [false, false, false, false, false, false, false, true]
-      [false, false, false, false, false, false, false, b]
-      ((assertOps 6 ops).drop 4) frames rootTree rootEntries = true
+    ∀ b, run (.replicate 8 false ++ [true]) (.replicate 8 false ++ [b])
+      ((assertOps 7 ops).drop 4) frames rootTree rootEntries = true
   | _, .head _ => by decide +kernel
   | _, .tail _ (.head _) => by decide +kernel
   | _, .tail _ (.tail _ (.head _)) => by decide +kernel
@@ -900,7 +918,7 @@ theorem runs_equal (hq : ValidEntryArgsTb Captured.body_0 e.query)
     (hv : Valid e e.given count a vs) (hs : Starting e slab) (h : e.i = e.j) :
     Runs e count := by
   let ⟨tb, hinit, hrun⟩ := enters (rest := panicOps) hq hv hs
-    (nothing_exists hv) fun s _ x => panic_runs _ _ _ _ _ _ _
+    (nothing_exists hv) fun s _ x => panic_runs _ _ _ _ _ _ _ _
   refine ⟨_, _, hinit, asserted (n := 0 + 1 + 1 + 1 + 2) hv hs hrun
     (i_runs _ (.tail _ (.tail _ (.head _))))
     (j_runs _ (.tail _ (.tail _ (.head _)))) fun tb h' => ?_⟩
@@ -913,15 +931,16 @@ theorem runs_without_buffer (hq : ValidEntryArgsTb Captured.body_0 e.query)
     (hfits : Good e count → Fits e) (hret : Fits e → Returnable e slab)
     (hnone : Good e count → e.block = none) : Runs e count := by
   let ⟨tb, hinit, hrun⟩ := enters (rest := script emptyOps) hq hv hs
-    (nothing_exists hv) fun s _ x => short_runs _ _ _ _ _ _ _
+    (nothing_exists hv) fun s _ x => short_runs _ _ _ _ _ _ _ _
   refine ⟨_, _, hinit, asserted (n := 0 + 16 + 17 + 13 + 28 + 13 + 15) hv hs
     hrun (i_runs _ (.tail _ (.head _))) (j_runs _ (.tail _ (.head _)))
       fun tb h => ?_⟩
   rw [ite_eq_right hne]
   refine to_ptr (n := 0 + 16 + 17 + 13) hv.later (nothing_live hv.later) hne h
     hfits (fun hg => .inr ⟨hg, rfl⟩) fun hg tb h => ?_
-  exact to_end (x := (tb, e.names 3)) hv.later (hfits hg) (hret (hfits hg))
-    (chain_empty hv.later (nothing_live hv.later) (hnone hg) h) (.inl ⟨hg, rfl⟩)
+  exact to_end (x := (tb, e.names 3)) hv.later hv.last (hfits hg)
+    (hret (hfits hg)) (chain_empty hv.later (hv.unused hs)
+      (nothing_live hv.later) (hnone hg) h) (.inl ⟨hg, rfl⟩)
 
 /-- The runs that return slices of the buffer `b`. -/
 theorem runs_with_buffer (hq : ValidEntryArgsTb Captured.body_0 e.query)
@@ -937,7 +956,7 @@ theorem runs_with_buffer (hq : ValidEntryArgsTb Captured.body_0 e.query)
       have h := hbounds s hs
       match s, hs with
       | _, .head _ | _, .tail _ (.head _) => exact ⟨c, hc, h⟩)
-    fun s _ x => script_runs _ _ _ _ _ _ _ _ (by
+    fun s _ x => script_runs _ _ _ _ _ _ _ _ _ (by
       refine bool_eq_false_of_ne_true fun hboth => ?_
       have h1 : e.aid = s.aid := nat_eq_of_beq (bool_and_left hboth)
       have h2 : b = s.aid := nat_eq_of_beq (bool_and_right hboth)
@@ -948,9 +967,9 @@ theorem runs_with_buffer (hq : ValidEntryArgsTb Captured.body_0 e.query)
   rw [ite_eq_right hg.1]
   refine to_ptr (n := 0 + 16 + 17 + 13) hv.later hin.live hg.1 h hfits
     (fun hg => .inr ⟨hg, rfl⟩) fun hg tb h => ?_
-  exact to_end (x := (tb, e.names 3)) hv.later (hfits hg) (hret (hfits hg))
-    (chain_buffer hv.later (hfits hg) hb (tag_of_buffer hv hs hb hc) h)
-      (.inl ⟨hg, rfl⟩)
+  exact to_end (x := (tb, e.names 3)) hv.later hv.last (hfits hg)
+    (hret (hfits hg)) (chain_buffer hv.later hv.last (hv.unused hs) (hfits hg)
+      hb (tag_of_buffer hv hs hb hc) h) (.inl ⟨hg, rfl⟩)
 
 theorem runs (hq : ValidEntryArgsTb Captured.body_0 e.query)
     (hv : Valid e e.given count a vs) (hs : Starting e slab)
@@ -1127,7 +1146,8 @@ theorem satisfies : BodySatisfiesEntry MirProfileV3Tb Captured.program 0
     · have hm := (congrArg _ (hout out hb)).symm.trans hm
       cases hm
       have hr := hret (hfits hg)
-      exact ⟨⟨rfl, hv.memory, hr.stay, hr.after.valid, hr.after.disjoint⟩,
+      exact ⟨⟨rfl, hv.memory, hr.stay, hr.after.valid, owns_nothing e _,
+          hr.after.disjoint⟩,
         paired hv (hfits hg)⟩
     · cases (congrArg _ (hout out hb)).symm.trans hm
     · cases (congrArg _ (hout out hb)).symm.trans hm

@@ -931,7 +931,7 @@ theorem evalStepV2_call_push {p : Program} {caller : FrameState}
   rw [hStmt]
   dsimp only
   rw [hEnd, hTerm]
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   dsimp only
   rw [hUnwind]
   dsimp only
@@ -1020,7 +1020,7 @@ private theorem evalCallV2_append_callers {p : Program} {body : Body}
     evalCallV2 p body frame (cs ++ extra) mem cm callee args dst target unwind =
       .step (appendFramesV2 extra s') := by
   revert h
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   cases target with
   | none => intro h; cases h
   | some t =>
@@ -1185,6 +1185,7 @@ private theorem evalCallViaV2_append_callers {p : Program} {body : Body}
                   | some retTy =>
                     dsimp only [ite_false_eq_true', ite_true_eq_true']
                     cases via with
+                    | optionMap | windowsAll | mappedSum => intro h; cases h
                     | refPartialEq neg =>
                       dsimp only [ite_false_eq_true', ite_true_eq_true']
                       cases (!MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
@@ -1828,6 +1829,7 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                         cases callerBb.terminator with
                         | callVia via _ _ _ _ _ =>
                           cases via with
+                          | optionMap | windowsAll | mappedSum => intro h; cases h
                           | boxClone pt =>
                             dsimp only [ite_false_eq_true', ite_true_eq_true']
                             intro h
@@ -2008,6 +2010,7 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                           cases callerBb.terminator with
                           | callVia via _ _ _ _ _ =>
                             cases via with
+                            | optionMap | windowsAll | mappedSum => intro h; cases h
                             | boxClone pt =>
                               dsimp only [ite_false_eq_true', ite_true_eq_true']
                               intro h

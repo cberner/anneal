@@ -94,6 +94,11 @@ language = "python"
 test_entry = "ci/test_check_contract_lockstep.py"
 
 [[consumers]]
+path_prefix = "ci/check_fixtures_lean.py"
+language = "python"
+test_entry = "ci/test_check_fixtures_lean.py"
+
+[[consumers]]
 path_prefix = "ci/contracts/assume_stub.toml"
 language = "policy"
 test_entry = "ci/test_check_contract_lockstep.py"

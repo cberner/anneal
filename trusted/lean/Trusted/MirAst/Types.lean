@@ -292,10 +292,9 @@ structure EnumTy where
 >     offsets: IndexVec<FieldIdx, Size>,"
 
 - `id` is the struct's nominal type-identity key (like `EnumTy.id`).
-  Capture adds 2^32 to the 32-bit synthetic id of an iterator with private
-  state, such as `core::slice::Iter`. Its fields are logical (remaining slices,
-  indices, and counts), and `bodyIteratorUsesValidV2` keeps them and their byte
-  representation inaccessible.
+  Capture adds 2^32 to a local slice iterator's 32-bit synthetic id.
+  These private cursors have logical fields (remaining slices and counts).
+  Their byte representation is inaccessible under `bodyIteratorUsesValidV2`.
 - `size` and `alignLog2` are `LayoutData::size` and the base-2 logarithm of
   `LayoutData::align`.
 - `fieldOffsets[i]` is `FieldsShape::Arbitrary::offsets[i]`, the byte offset
@@ -644,6 +643,27 @@ inductive MirTy where
   | fnPtr (id : Nat)
   | unsafeCell (inner : MirTy)
   | atomic (inner : MirTy)
+  /- Two opaque handles that may cross a Result boundary. Capture checks
+  the exact types, including the Global allocator, Send and Sync. Preserve
+  the boxed error's data identity and metadata and the shared location's
+  identity. Neither type exposes its referent. In particular, moving a
+  Box through an error can never call an unknown destructor.
+
+  "pub trait Error: Debug + Display", "pub struct Location<'a> {",
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/error.rs:59 and panic/location.rs:36-46. -/
+  | opaqueBoxedError
+  | opaquePanicLocation
+  /- Local, nonzero-sized struct abstracted by a stub contract. Only the
+  nominal type key and rustc's size and ABI alignment cross this boundary.
+  A token occupies the full slot, including any padding, without exposing
+  the representation of a field. The contract interprets the token and
+  accounts for all effects on hidden state. Field projection, raw access
+  and drop glue have no rules for this type.
+
+  "The size of a value in bytes is a multiple of its alignment in bytes."
+  https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/type-layout.md#L21 -/
+  | opaqueHandle (layout : StructLayout)
   | unsupported
 
 /-- Atomic memory ordering (`core::sync::atomic::Ordering`), distinct from
@@ -788,6 +808,9 @@ mutual
     | .fnPtr i₁, .fnPtr i₂ => Nat.beq i₁ i₂
     | .unsafeCell i₁, .unsafeCell i₂ => MirTy.beq i₁ i₂
     | .atomic i₁, .atomic i₂ => MirTy.beq i₁ i₂
+    | .opaqueBoxedError, .opaqueBoxedError => true
+    | .opaquePanicLocation, .opaquePanicLocation => true
+    | .opaqueHandle l₁, .opaqueHandle l₂ => StructLayout.beq l₁ l₂
     | .unsupported, .unsupported => true
     | _, _ => false
 

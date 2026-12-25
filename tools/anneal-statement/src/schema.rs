@@ -298,9 +298,6 @@ pub struct AssumptionsSection {
     pub permitted_axioms: Vec<String>,
     pub tcb_shims: Vec<String>,
     pub excluded_items: Vec<String>,
-    /// Generic definitions that are not verified for every instance.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unverified_generic_items: Vec<String>,
     pub scope_excluded_traits: Vec<String>,
     pub candidate_features: Vec<String>,
     pub observed_anneal_unstable_features: Vec<String>,

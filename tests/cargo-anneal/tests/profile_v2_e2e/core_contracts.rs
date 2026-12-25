@@ -14,7 +14,7 @@ use anneal_testkit::VerifyReceipt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::common::run_request;
+use crate::common::{run_request, structs_request};
 
 const CORE_CONTRACTS_LIB: &str = include_str!("../fixtures/profile_v2_core_contracts/lib.rs");
 const CORE_CONTRACTS_SPEC: &str = include_str!("../fixtures/profile_v2_core_contracts/Spec.lean");
@@ -335,6 +335,115 @@ end Spec
     fs::write(lean_dir.join("Spec.lean"), bad_post).unwrap();
     let neg3_name = "core-contracts-wrong-postcondition";
     run_request(dir.path(), neg3_name, &request).expect_proof_failed();
+}
+
+fn check_layout(
+    name: &str,
+    source: &str,
+    spec: &str,
+    proof: &str,
+    helpers: &[(&str, &str)],
+    scope: Value,
+    mutation: Option<(&str, &str)>,
+) {
+    let dir = TempDir::new().unwrap();
+    let rust = dir.path().join("rust");
+    let lean = dir.path().join("lean");
+    fs::create_dir(&rust).unwrap();
+    fs::create_dir(&lean).unwrap();
+    let source = match mutation {
+        None => source.to_owned(),
+        Some((original, changed)) => {
+            assert_eq!(source.matches(original).count(), 1);
+            source.replace(original, changed)
+        }
+    };
+    fs::write(rust.join("lib.rs"), source).unwrap();
+    fs::write(lean.join("Spec.lean"), spec).unwrap();
+    fs::write(lean.join("Proof.lean"), proof).unwrap();
+
+    let expected = match scope["kind"].as_str() {
+        Some("crate") => "crate_verified",
+        Some("selected_unit") => "selected_unit_verified",
+        _ => panic!("unknown layout fixture scope"),
+    };
+    let mut request = structs_request(&rust, &lean, name, scope);
+    request["compilation"]["edition"] = json!("2024");
+    request["compilation"]["panic"] = json!("abort");
+    request["compilation"]["overflow_checks"] = json!(true);
+    let modules = request["proof"]["sources"].as_array_mut().unwrap();
+    for &(module, text) in helpers {
+        let path = format!("{module}.lean");
+        fs::write(lean.join(&path), text).unwrap();
+        modules.push(json!({"module": module, "path": path, "role": "proof"}));
+    }
+
+    let result = run_request(dir.path(), name, &request);
+    if mutation.is_some() {
+        result.expect_proof_failed();
+    } else {
+        result.expect_ok(expected);
+        result.expect_profile_v2_assumptions();
+    }
+}
+
+/// Verify all four leaf occupancy functions over every valid input. The
+/// strict merge threshold matters when the used size is exactly one third.
+pub(crate) fn verifies_leaf_occupancy() {
+    let boundary = ("used < capacity / 3", "used <= capacity / 3");
+    for mutation in [None, Some(boundary)] {
+        check_layout(
+            "occupancy",
+            include_str!("../fixtures/profile_v2_occupancy/lib.rs"),
+            include_str!("../fixtures/profile_v2_occupancy/Spec.lean"),
+            include_str!("../fixtures/profile_v2_occupancy/Proof.lean"),
+            &[],
+            json!({"kind": "crate"}),
+            mutation,
+        );
+    }
+}
+
+/// Keep each complete verification in a separate test so the positive
+/// case and each independent mutation have their own time budget.
+pub(crate) fn check_branch_layout(mutation: Option<(&str, &str)>) {
+    // Include the u64 instantiation and every other entry in the
+    // fixture. The proof binds all eleven bodies to their identities.
+    let scope = json!({
+        "kind": "selected_unit",
+        "roots": [
+            "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
+            "tree_store::btree_cursor::Position::<'a>::from_lower_bound",
+            "tree_store::btree_cursor::Position::<'a>::from_upper_bound",
+            "tree_store::page_store::base::PageNumber::serialized_size",
+            "tree_store::page_store::base::PageNumber::to_le_bytes",
+            "tree_store::page_store::base::PageNumber::from_le_bytes",
+            "<u64 as types::Key>::compare",
+        ],
+        "instantiations": [
+            {"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}
+        ]
+    });
+    check_layout(
+        "branch_layout",
+        include_str!("../fixtures/profile_v2_branch_layout/lib.rs"),
+        include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"),
+        include_str!("../fixtures/profile_v2_branch_layout/Proof.lean"),
+        &[
+            ("Tree", include_str!("../fixtures/profile_v2_branch_layout/Tree.lean")),
+            ("Occupancy", include_str!("../fixtures/profile_v2_branch_layout/Occupancy.lean")),
+            ("Decode", include_str!("../fixtures/profile_v2_branch_layout/Decode.lean")),
+            ("PageCodec", include_str!("../fixtures/profile_v2_branch_layout/PageCodec.lean")),
+            ("Lex", include_str!("../fixtures/profile_v2_branch_layout/Lex.lean")),
+            ("Map", include_str!("../fixtures/profile_v2_branch_layout/Map.lean")),
+            ("WordOrder", include_str!("../fixtures/profile_v2_branch_layout/WordOrder.lean")),
+            ("WordDecode", include_str!("../fixtures/profile_v2_branch_layout/WordDecode.lean")),
+            ("WordCompare", include_str!("../fixtures/profile_v2_branch_layout/WordCompare.lean")),
+            ("Fixed", include_str!("../fixtures/profile_v2_branch_layout/Fixed.lean")),
+        ],
+        scope,
+        mutation,
+    );
 }
 
 /// Verifies Profile v2 `TerminatorKind.sysrootCall` for

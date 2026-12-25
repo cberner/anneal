@@ -9,6 +9,102 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/AllocContracts.lean`.
 
 [[guards]]
+guard_id = "page_stub_drop"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Reject active drop through an opaque handle."
+anchor = "    | .opaqueBoxedError | .opaqueHandle _ => true"
+replacement = "    | .opaqueBoxedError => true\n    | .opaqueHandle _ => false"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_to_string_utf8"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "ToString needs the UTF-8 invariant independently of str byte validity."
+anchor = "if strSliceUtf8InMem m p n then .ok () else .error .undefined"
+replacement = "if true then .ok () else .error .undefined"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_utf8"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_drop"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "An opaque box requires an unknown destructor."
+anchor = "    | .opaqueBoxedError | .opaqueHandle _ => true"
+replacement = "    | .opaqueBoxedError => false\n    | .opaqueHandle _ => true"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_handles"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_string"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "ToString copies the selected str into a new String."
+anchor = "| .ok v m1 => some (.ok (.tuple [v]) m1)"
+replacement = "| .ok v _ => some (.ok (.tuple [v]) m)"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_string"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_vec_index_full"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "vecIndexFull needs the actual empty RangeFull argument."
+anchor = "if (full && !isFullByteIndex args) ||"
+replacement = "if (full && false) ||"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_vec_index_full"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_from_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "cowFromSlice must keep the original shared slice."
+anchor = "      | .ok v => .ok (.adtVal 0 (.tuple [v])) m"
+replacement = "      | .ok v => .ok (.adtVal 1 (.tuple [v])) m"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_cow_from_slice"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_from_vec"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "cowFromVec must preserve the full Vec payload."
+anchor = "      | .ok () => .ok (.adtVal 1 (.tuple [v])) m"
+replacement = "      | .ok () => .ok (.adtVal 0 (.tuple [v])) m"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_cow_from_vec"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_into_owned"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "cowIntoOwned copies exactly the borrowed prefix."
+anchor = "      | 0, .slicePtr p n => copyByteVecV2 m p n"
+replacement = "      | 0, .slicePtr p _ => copyByteVecV2 m p 0"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_cow_into_owned"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "alloc_adt_needs_drop"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
@@ -17,18 +113,6 @@ anchor = "    | .adtEnum _ vs => tyNeedsDropV2List vs"
 replacement = "    | .adtEnum _ _ => false"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_adt_needs_drop"
-sanity_module = "AllocContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "alloc_drain_needs_drop"
-target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
-target_module = "Trusted/MirSemantics/AllocContracts"
-description = "tyNeedsDropV2 finds the drop glue of a vec::Drain, whose fields have none"
-anchor = "      (drainItemV2 (.struct_ l fs)).isSome || tyNeedsDropV2List fs"
-replacement = "      tyNeedsDropV2List fs"
-fixture_module = "AllocRefutations"
-theorem_name = "refute_alloc_drain_needs_drop"
 sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
@@ -463,14 +547,8 @@ guard_id = "alloc_v2_drop_fields"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueFieldsV2 drops every remaining field in order"
-anchor = '''
-      match dropGlueV2 m t v with
-      | .error k => .error k
-      | .ok m1 => dropGlueFieldsV2 m1 ts vs'''
-replacement = '''
-      match dropGlueV2 m t v with
-      | .error k => .error k
-      | .ok m1 => .ok m1'''
+anchor = "      | .ok m1 => dropGlueFieldsV2 m1 ts vs"
+replacement = "      | .ok m1 => .ok m1"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_fields"
 sanity_module = "AllocContractsSanity"
@@ -517,72 +595,10 @@ guard_id = "alloc_v2_drop_owned_struct"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 drops the fields of a struct owning heap buffers"
-anchor = '''
-        | .ok m1 => dropGlueFieldsV2 m1 ts vs
-      else dropGlueFieldsV2 m ts vs'''
-replacement = '''
-        | .ok m1 => dropGlueFieldsV2 m1 ts vs
-      else .ok m'''
+anchor = "    | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs"
+replacement = "    | .struct_ _ ts, .tuple vs => .ok m"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_step_v2_drop_owned_struct_frees_buffers"
-sanity_module = "AllocContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "alloc_v2_drop_into_iter_items"
-target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
-target_module = "Trusted/MirSemantics/AllocContracts"
-description = "dropGlueV2 drops the items that a vec::IntoIter has left"
-anchor = '''
-        match dropGlueItemsV2 m vs ts with'''
-replacement = '''
-        match (Except.ok m : Except FaultKind MemoryState) with'''
-fixture_module = "AllocRefutations"
-theorem_name = "refute_alloc_v2_drop_into_iter"
-sanity_module = "AllocContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "alloc_v2_drop_into_iter_first"
-target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
-target_module = "Trusted/MirSemantics/AllocContracts"
-description = "dropGlueItemsV2 starts at the next item of a vec::IntoIter"
-anchor = '''
-        let first := p.offsetBytes.toNat + next.bits.toNat * lay.size'''
-replacement = '''
-        let first := p.offsetBytes.toNat'''
-fixture_module = "AllocRefutations"
-theorem_name = "refute_alloc_v2_drop_into_iter"
-sanity_module = "AllocContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "alloc_v2_drop_drain_refused"
-target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
-target_module = "Trusted/MirSemantics/AllocContracts"
-description = "dropGlueV2 refuses a vec::Drain"
-anchor = '''
-      if (drainItemV2 (.struct_ l ts)).isSome then .error .unsupported
-      else if'''
-replacement = '''
-      if'''
-fixture_module = "AllocRefutations"
-theorem_name = "refute_alloc_v2_drop_iterator_refused"
-sanity_module = "AllocContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "alloc_v2_drop_rec_iterator_refused"
-target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
-target_module = "Trusted/MirSemantics/AllocContracts"
-description = "dropGlueRecV2 refuses a vec::IntoIter or vec::Drain in a recursive type"
-anchor = '''
-      if isOwningIteratorV2 (.struct_ l ts) then .error .unsupported
-      else dropGlueRecFieldsV2 heapRec self m ts vs'''
-replacement = '''
-      dropGlueRecFieldsV2 heapRec self m ts vs'''
-fixture_module = "AllocRefutations"
-theorem_name = "refute_alloc_v2_drop_iterator_refused"
 sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 

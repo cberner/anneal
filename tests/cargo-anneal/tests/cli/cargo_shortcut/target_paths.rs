@@ -209,30 +209,11 @@ fn cargo_shortcut_rejects_manifest_overrides_and_collects_nested_target_mod() {
     let request = req(p, &bench, "ev-bench", &[]);
     assert_eq!(request["compilation"]["crate_type"], "lib");
 
-    // The profile settings of `raptorq` 2.0.2 select only code generation,
-    // debug information, and symbols.
-    let codegen_profiles = mk(
-        p,
-        "codegen_profiles",
-        "[profile.release]\ndebug = true\nlto = false\ncodegen-units = 1\n\n\
-         [profile.perf]\ninherits = \"release\"\nlto = \"fat\"\ncodegen-units = 1\n\
-         opt-level = 3\ndebug = false\nstrip = \"symbols\"\n\n\
-         [profile.bench]\ninherits = \"release\"\nlto = \"fat\"\ncodegen-units = 1\n\
-         opt-level = 3\ndebug = false\n",
-        &[("src/lib.rs", "")],
-    );
-    let request = req(p, &codegen_profiles, "ev-codegen-profiles", &[]);
-    assert_eq!(request["compilation"]["crate_type"], "lib");
-
-    // Manifest overrides (MIR-affecting profile settings, `[patch.*]`,
-    // `[replace]`, `[lints]`, `package.{forced,default}-target`, and
-    // `cargo-features`) are rejected fail-closed.
+    // Manifest overrides (build profiles, `[patch.*]`, `[replace]`,
+    // `[lints]`, `package.{forced,default}-target`, and `cargo-features`) are
+    // rejected fail-closed.
     for (idx, (tail, expected)) in [
         ("[profile.dev]\npanic = \"abort\"\n", "profile.dev.panic"),
-        (
-            "[profile.perf]\ninherits = \"bench\"\n[profile.bench]\npanic = \"abort\"\n",
-            "profile.bench.panic",
-        ),
         ("[patch.crates-io]\nfoo = { path = \"../foo\" }\n", "table [patch]"),
         ("[replace]\n\"foo:0.1.0\" = { path = \"../foo\" }\n", "table [replace]"),
         ("[lints.rust]\nunexpected_cfgs = \"allow\"\n", "table [lints]"),

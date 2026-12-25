@@ -1270,6 +1270,14 @@ end Proof
     assert!(raw_receipt.get("ffi_exports_manifest_sha256").is_none());
     assert!(raw_receipt.get("foreign_entry_contracts").is_none());
     assert_eq!(raw_receipt["configuration"]["assumed_stubs"], json!(["ext_noop"]));
+    let contracts = &raw_receipt["audit"]["specificationStubContracts"];
+    assert_eq!(contracts.as_array().unwrap().len(), 1);
+    assert_eq!(contracts[0]["identity"], "rust-path-v1::ext_noop");
+    assert_eq!(contracts[0]["footprint"], "unrestricted");
+    assert!(raw_receipt["assumptions"].as_array().unwrap().iter().any(|item| {
+        item.as_str()
+            .is_some_and(|s| s.starts_with("assumed MIR contract for rust-path-v1::ext_noop "))
+    }));
     assert!(
         !art_dir.join("capture/ffi_exports.json").exists(),
         "outgoing extern \"C\" --assume-stub must not emit ffi_exports.json"
@@ -1310,4 +1318,166 @@ end Proof
         String::from_utf8_lossy(&insp.stdout),
         String::from_utf8_lossy(&insp.stderr)
     );
+
+    // Old v3 receipts listed a stub identity without a contract or
+    // corresponding assumption. Keep this case distinct from editing
+    // just the contract rows in a current receipt.
+    let mut legacy = raw_receipt;
+    legacy["audit"].as_object_mut().unwrap().remove("specificationStubContracts");
+    legacy["assumptions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|a| !a.as_str().is_some_and(|s| s.starts_with("assumed MIR contract for ")));
+    fs::write(&receipt_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let out = run_cli(
+        work,
+        &[
+            OsStr::new("inspect"),
+            OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
+            receipt_path.as_os_str(),
+            OsStr::new("--check"),
+            OsStr::new("--format"),
+            OsStr::new("json"),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("rerun verification to record the stub contracts"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn page_stub_contract_verifies_and_inspects_but_weaker_post_fails() {
+    let lib = include_str!("../fixtures/profile_v2_page_stub/lib.rs");
+    let spec = include_str!("../fixtures/profile_v2_page_stub/Spec.lean");
+    let proof = include_str!("../fixtures/profile_v2_page_stub/Proof.lean");
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(root.join("lib.rs"), lib).unwrap();
+    fs::write(root.join("Proof.lean"), proof).unwrap();
+
+    let verify = |spec_src: &str, artifacts: &str| {
+        fs::write(root.join("Spec.lean"), spec_src).unwrap();
+        let surface = json!({
+            "root_spec_module": spec_module_golden("Spec", spec_src),
+            "imported_spec_modules": {},
+            "user_declarations": [
+                {"module":"Spec", "name":"Spec.allowedTag", "kind":"def"},
+                {"module":"Spec", "name":"Spec.leaf", "kind":"def"},
+                {"module":"Spec", "name":"Spec.specs", "kind":"def"}
+            ],
+            "envelope_summary": {
+                "entries": [{
+                    "identity": "rust-path-v1::is_leaf",
+                    "is_unsafe": false,
+                    "terminates": true,
+                    "no_unwind": true,
+                    "no_abort": true,
+                    "require_inhabited": true
+                }],
+                "stubs": ["rust-path-v1::Store::page_byte"],
+                "refutations": [],
+                "claim_shapes": ["forallSafety", "termination"],
+                "gaps": [
+                    "selectedUnitScope",
+                    "unbridgedSemantics(mir_profile_v2)",
+                    "callerMemoryThreadIsolation(mir_profile_v2)",
+                    "unverifiedDownstream(uninspected_stub_body)",
+                    "assumedExternalCallee(rust-path-v1::Store::page_byte)",
+                    "unverifiedDownstream(stub_no_provenance_exposure)",
+                    "panicRuntimeAbstraction(mir_profile_v2)",
+                    "unverifiedDownstream(rustc_mir_opt)",
+                    "unverifiedDownstream(llvm_codegen)",
+                    "unverifiedDownstream(linker)",
+                    "unverifiedDownstream(microarch_timing)"
+                ],
+                "law_heads": [],
+                "has_step_bounds": false
+            }
+        });
+        fs::write(
+            root.join("spec-surface.golden.json"),
+            serde_json::to_vec_pretty(&surface).unwrap(),
+        )
+        .unwrap();
+        run_verify(
+            root,
+            &[
+                OsStr::new("--artifacts"),
+                OsStr::new(artifacts),
+                OsStr::new("rustc"),
+                OsStr::new("lib.rs"),
+                OsStr::new("--edition"),
+                OsStr::new("2024"),
+                OsStr::new("--crate-name"),
+                OsStr::new("demo"),
+                OsStr::new("--select"),
+                OsStr::new("is_leaf"),
+                OsStr::new("--assume-stub"),
+                OsStr::new("Store::page_byte"),
+                OsStr::new("--spec-file"),
+                OsStr::new("Spec=Spec.lean"),
+                OsStr::new("--proof-file"),
+                OsStr::new("Proof=Proof.lean"),
+                OsStr::new("--spec-closure"),
+                OsStr::new("spec-surface.golden.json"),
+            ],
+        )
+    };
+    let (out, receipt) = verify(spec, "positive");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let checked = assert_verified_untainted(&receipt).unwrap();
+    assert_eq!(checked.status, "selected_unit_verified");
+    let contracts = checked.audit["specificationStubContracts"].as_array().unwrap();
+    assert_eq!(contracts.len(), 1);
+    assert_eq!(contracts[0]["identity"], "rust-path-v1::Store::page_byte");
+    assert_ne!(contracts[0]["footprint"], "unrestricted");
+    assert!(contracts[0]["post_return"].as_str().unwrap().contains("Spec.allowedTag"));
+    let path = root.join("receipt.json");
+    fs::write(&path, &out.stdout).unwrap();
+    let inspect = |check: &str| {
+        run_cli(
+            root,
+            &[
+                OsStr::new("inspect"),
+                OsStr::new(ALLOW_CANDIDATE_CARTRIDGES),
+                path.as_os_str(),
+                OsStr::new("--check"),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("--unknown-fields"),
+                OsStr::new("deny"),
+                OsStr::new("--verify-artifacts"),
+                OsStr::new(check),
+                OsStr::new("--require-exact-artifacts"),
+            ],
+        )
+    };
+    let ok = inspect("positive");
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stdout));
+    let mut tampered: Value = serde_json::from_slice(&out.stdout).unwrap();
+    tampered["audit"]["specificationStubContracts"][0]["footprint"] = json!("unrestricted");
+    fs::write(&path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    let bad = inspect("positive");
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("stub contract assumptions"));
+    tampered["audit"].as_object_mut().unwrap().remove("specificationStubContracts");
+    fs::write(&path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    let missing = inspect("positive");
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stdout)
+            .contains("stub contracts differ from specificationEnvelope.stubs")
+    );
+
+    // Now allow a non-leaf byte on a leaf page. Keep the caller spec,
+    // witness proof, footprint and capture fixed. Supply the matching
+    // source golden so this exercises the universal proof obligation.
+    let weaker = spec.replace("tagIsLeaf = expected", "(tagIsLeaf && expected) = tagIsLeaf");
+    assert_ne!(weaker, spec);
+    let (out, rejected) = verify(&weaker, "weaker");
+    assert!(!out.status.success());
+    assert_rejected(&rejected, "proof_failed", None, "Proof").unwrap();
 }

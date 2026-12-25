@@ -85,6 +85,7 @@ theorem valid {req : Mutability} {off : UInt64}
     (hfmt : MirTy.beq ty .fmtFormatter = false)
     (hdata : (!isSupportedV2PointeeTy ty &&
       !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
+    (hkey : isKeyEnumReceiverV2 ty = false)
     (hcell : tyContainsUnsafeCellOrAtomic ty = false)
     (howned : recOwnedValidFromV2 m (Mutability.beq req .mut) [aid] ty v =
       .ok ()) :
@@ -95,7 +96,7 @@ theorem valid {req : Mutability} {off : UInt64}
     exact Bool.and_false _
   rw [refValidInMem_ptr_eq m req ty _ hsized hfmt]
   unfold refPtrBody
-  rw [hdata, ite_bool_false rfl, h.layout]
+  rw [hkey, ite_bool_false rfl, hdata, ite_bool_false rfl, h.layout]
   dsimp only
   rw [h.find]
   dsimp only

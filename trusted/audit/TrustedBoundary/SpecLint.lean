@@ -2577,20 +2577,12 @@ constant `false`. A model belongs here only if its step relation refuses every
 call to an `unsafe fn` callee, as Profile v1 does through `callsAdmitted`. -/
 def noUnsafeCallModels : List Name := [`Trusted.Framework.MirProfileV1]
 
-/-- The most declarations that `findRefOutsideBarrier?` visits before it fails.
-The limit only bounds the time of the search. Behind a Profile v2 claim root,
-the search visits most of `Trusted.MirSemantics`, because the condition that a
-call leaves its caller safe (`LeavesCallersSafeV2`) refers to the semantics
-outside the barrier. The test `call_safety_search_has_room_in_the_real_library`
-fails when a quarter of the limit is no longer free. -/
-def maxCallSafetyDecls : Nat := 16384
-
 /-- Search the `Trusted.*` definitions reachable from `root` for one whose body
 references `forbidden`, without looking inside `barrier`. Returns the
 referencing declaration, or `none` if there is none. Fails if more than
 `maxDecls` declarations are reachable. -/
 def findRefOutsideBarrier? (env : Environment) (inScope : Name → Bool)
-    (root barrier forbidden : Name) (maxDecls : Nat := maxCallSafetyDecls) :
+    (root barrier forbidden : Name) (maxDecls : Nat := 4096) :
     IO (Option Name) := do
   let mut seen : NameSet := {}
   seen := seen.insert root
@@ -2664,15 +2656,15 @@ def verifyCallSafetyWiring (env : Environment) (canonicalRoot : Name)
     let progFVar : FVarId := { name := `_anneal_call_safety_prog }
     for m in selVal.getUsedConstants do
       let some mCi := findInScope? env inScope m | continue
-      -- A Profile v2 model takes the byte order as an instance argument.
-      let (instances, params, ty) :=
-        openParams mCi.type fun _ kind => kind.isInstImplicit
+      -- Include model parameters such as the stub list alongside the
+      -- byte order. Leaving them unapplied would hide the result type.
+      let (modelCtx, params, ty) := openParams mCi.type fun _ _ => true
       let model := mkAppN (mkConst m) params
       unless ty.getAppFn.constName? == some `Trusted.Framework.ExecutionModel &&
           ty.getAppNumArgs == 6 && mCi.levelParams.isEmpty do
         continue
       let tyArgs := ty.getAppArgs
-      let lctx := instances.mkLocalDecl progFVar `p tyArgs[0]! .default .default
+      let lctx := modelCtx.mkLocalDecl progFVar `p tyArgs[0]! .default .default
       let hasUnsafeCall := mkApp
         (mkAppN (mkConst `Trusted.Framework.ExecutionModel.hasUnsafeCall)
           (tyArgs.push model))
@@ -3053,10 +3045,11 @@ private def decodeDisclosedGapTag (env : Environment) (e : Expr) :
   | _, _ => fail s!"unexpected DisclosedGap constructor: {fn}"
 
 /-- Extract structured [`SpecEnvelopeSummary`] JSON for a `MirEnvelopeSpec`
-declaration in `env`. -/
+declaration in `env`. Keep the audited term renderings outside the golden
+summary so authors need not predict kernel formatting. -/
 def extractSpecEnvelopeSummary (env : Environment) (specName : Name)
     (inScope : Name → Bool := fun _ => true) :
-    IO Json := do
+    IO (Json × Array Json) := do
   let some specInfo := findInScope? env inScope specName
     | fail s!"missing specification {specName}"
   let isEnvSpec := inScope `Trusted.Framework.MirEnvelopeSpec &&
@@ -3106,10 +3099,43 @@ def extractSpecEnvelopeSummary (env : Environment) (specName : Name)
     extractFieldList `Trusted.Framework.MirEnvelopeSpec.stubs
       "MirEnvelopeSpec.stubs"
   let mut stubsJson : Array Json := #[]
+  let mut contractsJson : Array Json := #[]
   for stubExpr in stubExprs do
     let identity ← reqSpecString env "MirAssumedStub.identity"
       (.proj `Trusted.Framework.AssumedStub 0 stubExpr)
     stubsJson := stubsJson.push (Json.str identity)
+    -- Render the checked, closed kernel terms. Unfold projections to
+    -- reveal functions, without invoking target elaborators or delaborators.
+    -- The exact source (including any referenced definitions) remains bound
+    -- by the receipt's specification hashes.
+    let sig := .proj `Trusted.Framework.AssumedStub 1 stubExpr
+    let c := .proj `Trusted.Framework.AssumedStub 2 stubExpr
+    let frame := kernelWhnfSafe env {}
+      (.proj `Trusted.Framework.AssumedStub 3 stubExpr)
+    let frameText :=
+      if frame.getAppFn.isConstOf ``Option.none then "unrestricted"
+      else if frame.getAppFn.isConstOf ``Option.some then
+        toString (peelMData frame.appArg!)
+      else toString frame
+    let term := fun (idx : Nat) =>
+      Json.str (toString (kernelWhnfSafe env {} (.proj `Trusted.Framework.FnContract idx c)))
+    let effects := .proj `Trusted.Framework.FnContract 5 c
+    let flag := fun (idx : Nat) =>
+      Json.str (toString (kernelWhnfSafe env {} (.proj `Trusted.Framework.EffectMask idx effects)))
+    contractsJson := contractsJson.push <| Json.mkObj [
+      ("identity", Json.str identity),
+      ("is_unsafe", Json.str (toString (kernelWhnfSafe env {}
+        (.proj `Trusted.Framework.MirSignature 0 sig)))),
+      ("safety_pre", term 0),
+      ("behavior_pre", term 1),
+      ("post_return", term 2),
+      ("post_unwind", term 3),
+      ("post_abort", term 4),
+      ("footprint", Json.str frameText),
+      ("terminates", flag 0),
+      ("no_unwind", flag 1),
+      ("no_abort", flag 2)
+    ]
   let refExprs ←
     extractFieldList `Trusted.Framework.MirEnvelopeSpec.refutations
       "MirEnvelopeSpec.refutations"
@@ -3157,7 +3183,7 @@ def extractSpecEnvelopeSummary (env : Environment) (specName : Name)
           specConst) (.fvar pFVar)
       !(sbApplied.getAppFn.constName? == some ``List.nil &&
         sbApplied.getAppArgs.size == 1)
-  return Json.mkObj [
+  return (Json.mkObj [
     ("entries", .arr entriesJson),
     ("stubs", .arr stubsJson),
     ("refutations", .arr refsJson),
@@ -3165,7 +3191,7 @@ def extractSpecEnvelopeSummary (env : Environment) (specName : Name)
     ("gaps", .arr gapsJson),
     ("law_heads", .arr lawHeadsJson),
     ("has_step_bounds", Json.bool hasStepBounds)
-  ]
+  ], contractsJson)
 
 /-- Locate the 0-based structure field index of `fieldName` on a constructor
 type `ty` with `numParams` leading inductive parameters. -/
@@ -3431,7 +3457,7 @@ def extractTargetAuditEnvelopeFields (j : Json)
       fail "missing specPreflightDecls in target-audit request"
   let userDecls ← extractSpecUserDecls checkedEnv env arts allMatchers specMods
     expectedIsMod specAllConsts preflightDecls inScope
-  let envSummary ← extractSpecEnvelopeSummary checkedEnv specName inScope
+  let (envSummary, contracts) ← extractSpecEnvelopeSummary checkedEnv specName inScope
   let profileExpr? : Option Expr :=
     match findInScope? checkedEnv inScope `Trusted.MirAst.Program.mk with
     | some (.ctorInfo cv) =>
@@ -3452,6 +3478,7 @@ def extractTargetAuditEnvelopeFields (j : Json)
     ("mirProfileVersion", toJson subjectMirProfile),
     ("specificationUserDecls", .arr userDecls),
     ("specificationEnvelope", envSummary)
-  ]
+  ] ++ (if contracts.isEmpty then [] else
+    [("specificationStubContracts", .arr contracts)])
 
 end TrustedBoundary

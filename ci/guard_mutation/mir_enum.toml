@@ -9,26 +9,80 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Enum.lean`.
 
 [[guards]]
+guard_id = "page_stub_layout"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Refuse field offsets on opaque stub handles."
+anchor = "l.fieldOffsets.isEmpty && Nat.blt 0 l.size &&"
+replacement = "Nat.blt 0 l.size &&"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_stub_init"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Refuse an uninitialized byte in a handle token."
+anchor = "  | .init _ none :: bs => opaqueTokenV2 bs"
+replacement = "  | .init _ none :: bs | .uninit :: bs => opaqueTokenV2 bs"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_stub_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Refuse pointer provenance inside a handle token."
+anchor = "  | .init _ none :: bs => opaqueTokenV2 bs"
+replacement = "  | .init _ _ :: bs => opaqueTokenV2 bs"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_stub_handle"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_handle_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Symbols use reserved provenance and have nonzero identities."
+anchor = "some 0 => IntWidth.beq p.width .isize && Nat.blt 0 p.offsetBytes.toNat"
+replacement = "some 0 => IntWidth.beq p.width .isize"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_page_error_handles"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "enum_v2_ref_enum_fields"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "a payload enum with reference fields has only shared references and heap-free owned data as fields"
-anchor = """
-  | .ref .shared pt => isNestedRefInnerPointeeV2 pt
-  | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty"""
-replacement = """
-  | .ref .shared pt => isNestedRefInnerPointeeV2 pt
-  | _ => true"""
+anchor = "  | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty"
+replacement = "  | _ => true"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_enum_v2_ref_enum_fields"
+
+[[guards]]
+guard_id = "enum_v2_nested_ref_outer_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "a two-level reference local has a shared outer reference"
+anchor = "    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt"
+replacement = "    | .ref _ (.ref _ pt) => isNestedRefInnerPointeeV2 pt"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_ref_outer_shared"
 
 [[guards]]
 guard_id = "enum_v2_nested_ref_arm_pointee"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "a two-level reference local, `&&T` or `& &mut T`, has an admitted inner pointee"
-anchor = "      isNestedRefInnerPointeeV2 pt || isRefHolderTyV2 pt || isIteratorTyV2 pt"
-replacement = "      (fun _ => true) pt"
+anchor = "    | .ref .shared (.ref _ pt) => isNestedRefInnerPointeeV2 pt"
+replacement = "    | .ref .shared (.ref _ pt) => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_nested_ref_arm_pointee"
 
@@ -36,11 +90,25 @@ theorem_name = "refute_enum_v2_nested_ref_arm_pointee"
 guard_id = "enum_v2_nested_ref_inner_pointee"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
-description = "isNestedRefInnerPointeeV2 refuses unsized slices, references, and raw pointers"
-anchor = "  | .slice _ | .ref _ _ | .rawPtr _ _ => false"
-replacement = "  | .slice _ | .ref _ _ | .rawPtr _ _ => true"
+description = "isNestedRefInnerPointeeV2 refuses ranges, unsized slices, references, and raw pointers"
+anchor = "  | .range _ | .slice _ | .ref _ _ | .rawPtr _ _ => false"
+replacement = "  | .range _ | .slice _ | .ref _ _ | .rawPtr _ _ => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_nested_ref_inner_pointee"
+
+[[guards]]
+guard_id = "enum_v2_nested_slice_outer_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "two-level slice references `&&[T]` and `& &mut [T]` require a shared outer reference"
+anchor = """
+    | .ref .shared (.ref _ (.slice elem)) =>
+      isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"""
+replacement = """
+    | .ref _ (.ref _ (.slice elem)) =>
+      isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_slice_outer_shared"
 
 [[guards]]
 guard_id = "enum_v2_nested_slice_elem_admitted"
@@ -55,6 +123,16 @@ replacement = """
       true"""
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_nested_slice_elem_admitted"
+
+[[guards]]
+guard_id = "enum_v2_nested_str_shared_only"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "two-level string references `&&str` and `& &mut str` require a shared outer reference"
+anchor = "    | .ref .shared (.ref _ .str) => true"
+replacement = "    | .ref _ (.ref _ .str) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_nested_str_shared_only"
 
 [[guards]]
 guard_id = "enum_char_above_unicode_max"
@@ -374,12 +452,8 @@ guard_id = "enum_v2_overflow_pair_slice_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy rejects reference slices of overflow pairs"
-anchor = """
-    | .box pt => isOwnedDataTyV2 pt
-    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"""
-replacement = """
-    | .box pt => isOwnedDataTyV2 pt
-    | .ref _ (.slice elem) => true"""
+anchor = "    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"
+replacement = "    | .ref _ (.slice elem) => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_slice_elem"
 
@@ -388,43 +462,10 @@ guard_id = "enum_v2_overflow_pair_raw_slice_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy rejects raw-pointer slices of overflow pairs"
-anchor = '''
-    | .rawPtr m (.slice elem) =>
-      isSupportedV2PointeeTy elem ||
-        (Mutability.beq m .shared && isOwnedDataTyV2 elem)'''
-replacement = "    | .rawPtr _ (.slice _) => true"
+anchor = "    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem"
+replacement = "    | .rawPtr _ (.slice elem) => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_slice_elem"
-
-[[guards]]
-guard_id = "enum_v2_owned_slice_ptr_shared"
-target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
-target_module = "Trusted/MirSemantics/Enum"
-description = "isSupportedV2LocalTy admits no *mut pointer to a slice of owned data"
-anchor = "        (Mutability.beq m .shared && isOwnedDataTyV2 elem)"
-replacement = "        isOwnedDataTyV2 elem"
-fixture_module = "EnumRefutations"
-theorem_name = "refute_enum_v2_owned_slice_ptr_shared"
-
-[[guards]]
-guard_id = "enum_v2_owned_slice_ptr_found"
-target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
-target_module = "Trusted/MirSemantics/Enum"
-description = "tyHasOwnedSlicePtrV2 finds raw pointers to slices of owned data"
-anchor = "    | .rawPtr _ (.slice elem) => !isSupportedV2PointeeTy elem"
-replacement = "    | .rawPtr _ (.slice _) => false"
-fixture_module = "EnumRefutations"
-theorem_name = "refute_enum_v2_owned_slice_ptr_found"
-
-[[guards]]
-guard_id = "enum_v2_owned_slice_ptr_nested"
-target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
-target_module = "Trusted/MirSemantics/Enum"
-description = "tyHasOwnedSlicePtrV2 looks inside tuples"
-anchor = "    | .tuple fs => tyListHasOwnedSlicePtrV2 fs"
-replacement = "    | .tuple _ => false"
-fixture_module = "EnumRefutations"
-theorem_name = "refute_enum_v2_owned_slice_ptr_nested"
 
 [[guards]]
 guard_id = "enum_v2_owned_struct_fields"
@@ -516,8 +557,7 @@ target_module = "Trusted/MirSemantics/Enum"
 description = "tyHasNestedHeapHandleV2 returns true for references whose pointee or slice element owns a heap handle"
 anchor = '''
     | .ref _ (.slice elem) => tyHasHeapHandleV2 elem
-    | .ref _ pt =>
-      tyHasHeapHandleV2 pt || tyHasRefLeafV2 pt && !isSliceIteratorState pt'''
+    | .ref _ pt => isBorrowedKey pt || isBorrowedBound pt || tyHasHeapHandleV2 pt'''
 replacement = "    | .ref _ _ => false"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_ref_nested_heap_handle"
@@ -563,6 +603,54 @@ replacement = '''
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_rec_keys_plain_adt_enum"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_immediate_option_tuple"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Other owned tuples still require a checked struct layout inside Option"
+anchor = '''
+  | .tuple fs => isOverflowPairTy ty || !isOwnedDataTyListV2 fs'''
+replacement = '''
+  | .tuple _ => true'''
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_immediate_option"
+
+[[guards]]
+guard_id = "enum_v2_immediate_option_formatter"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Only an immediate Option may forward the opaque mutable formatter reference"
+anchor = "  | .rangeTo _ | .rangeFrom _ | .ref .mut .fmtFormatter => true"
+replacement = "  | .rangeTo _ | .rangeFrom _ => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_fmt_formatter_guards"
+
+[[guards]]
+guard_id = "enum_v2_immediate_option_aggregate"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "An owned nested Option still requires a checked outer enum layout"
+anchor = '''
+  | .struct_ _ _ | .adtEnum _ _ | .array _ _ | .option _ => !isOwnedDataTyV2 ty'''
+replacement = '''
+  | .struct_ _ _ | .adtEnum _ _ | .array _ _ | .option _ => true'''
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_immediate_option"
+
+[[guards]]
+guard_id = "enum_v2_immediate_option_slot"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Allow reference slots in an immediate Option without giving it a layout"
+anchor = """
+  | .ref .shared (.ref _ _) => true
+  | .tuple fs => isOverflowPairTy ty || !isOwnedDataTyListV2 fs"""
+replacement = """
+  | .ref .shared (.ref _ _) => false
+  | .tuple fs => isOverflowPairTy ty || !isOwnedDataTyListV2 fs"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_option_nested_ref_rejected"
 
 [[guards]]
 guard_id = "enum_v2_option_nested_ref_rejected"
@@ -863,10 +951,21 @@ fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_check_val_raw_str_ptr_width"
 
 [[guards]]
+guard_id = "page_error_storage"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Keep error identities out of every addressable slot."
+anchor = "| .opaqueBoxedError | .opaquePanicLocation => !stored"
+replacement = "| .opaqueBoxedError | .opaquePanicLocation => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_page_error_storage"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "enum_fmt_formatter_option_rejected"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
-description = "isOptionPayloadSupportedV2 refuses Option<&mut Formatter> and Option<&Formatter>"
+description = "Keep formatter references out of the layout and iterator payload grammar"
 anchor = """
   | .ref _ (.ref _ _) => false
   | .ref _ .fmtFormatter => false"""
@@ -1014,8 +1113,8 @@ guard_id = "cursor_enumerate_chunks_shared"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "The cursor of an enumerated ChunksExact is a shared slice"
-anchor = "  | .struct_ l [.ref .shared (.slice _), .int .isize false, .int .isize false]"
-replacement = "  | .struct_ l [.ref _ (.slice _), .int .isize false, .int .isize false]"
+anchor = "  | .struct_ l [.ref .shared (.slice e), .int .isize false, .int .isize false] =>"
+replacement = "  | .struct_ l [.ref _ (.slice e), .int .isize false, .int .isize false] =>"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enumerate_chunks_state"
 
@@ -1024,7 +1123,7 @@ guard_id = "cursor_option_element_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "Iterator tuples cannot smuggle nested references into Option"
-anchor = "  | .tuple [.int .isize false, r] => isSliceItemRefV2 r"
-replacement = "  | .tuple [.int .isize false, _] => true"
+anchor = "  | .tuple [.int .isize false, .ref _ e] => isArrayEqElemSupported e"
+replacement = "  | .tuple [.int .isize false, .ref _ e] => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_cursor_option_element_only"

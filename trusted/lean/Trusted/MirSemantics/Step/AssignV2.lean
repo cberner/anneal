@@ -761,6 +761,7 @@ mutual
         if Nat.beq lay.size 0 then .zst lay.alignLog2 else .memoryCopy
       | none => .memoryCopy
     | .option _ | .vec _ | .recAdt _ _ | .recSelf _ | .slice _
+    | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .str | .fmtFormatter | .simd _ _ _ | .dynTrait _ | .rangeTo _ | .rangeFrom _
     | .range _ | .unsupported => .memoryCopy
 
@@ -2007,86 +2008,6 @@ noncomputable def evalStatementV2 (body : Body) (frame : FrameState)
   | .unsupported => .fault .unsupported
 
 
-/-! ### Steps that only the sequential machine takes -/
-
-/-- Return `true` when only the sequential model borrows `place`: it goes
-through a payload that no other model projects into (`cutSequentialPayloadV2`),
-or its local holds an `Option` of a reference (`isOptionOfRefV2`). The borrow
-moves the local to memory (`promoteLocalToMemory`). A borrow that is undefined
-before it gets there is so in every model. -/
-noncomputable def borrowOnlySequentialV2 (bodyLocals : List MirTy)
-    (locals : List LocalSlot) (mem : MemoryState) (place : Place) : Bool :=
-  let ty := (getElem? bodyLocals place.localId).getD .unsupported
-  match getElem? locals place.localId with
-  | some .dead => false
-  | _ =>
-    isOptionOfRefV2 ty ||
-      match cutSequentialPayloadV2 ty place.projection with
-      | none => false
-      | some cut =>
-        match evalRefRvalueV2 bodyLocals locals mem .unsupported .shared
-            { place with projection := cut } with
-        | .error .undefined => false
-        | _ => true
-
-/-- The operands of `rv`. -/
-noncomputable def rvalueOperandsV2 : Rvalue → List Operand
-  | .use op | .useRetag op | .unaryOp _ op | .cast _ op _ | .reifyFnPtr _ op _
-  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
-  | .aggregateUnion _ _ op | .aggregateOption _ _ (some op) => [op]
-  | .binaryOp _ a b | .aggregateRange _ a b | .aggregateRawPtr _ _ a b => [a, b]
-  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
-  | .aggregateAdtEnum _ _ ops => ops
-  | .discriminant _ | .ref _ _ | .addressOf _ _ | .fakeAddressOf _
-  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => []
-
-/-- Return `true` when the evaluation of `ops` in order gets to an operand that
-only the sequential model evaluates (`operandOnlySequentialV2`). An operand
-before it may move its local to memory. -/
-noncomputable def operandsOnlySequentialV2 (bodyLocals : List MirTy) :
-    List LocalSlot → MemoryState → List Operand → Bool
-  | _, _, [] => false
-  | locals, mem, op :: ops =>
-    operandOnlySequentialV2 bodyLocals locals mem op ||
-      ops.any operandHasDowncastV2 &&
-        match evalOperandToSlotV2 bodyLocals locals mem op with
-        | .ok (_, some _, locals1, mem1) =>
-          operandsOnlySequentialV2 bodyLocals locals1 mem1 ops
-        | _ => false
-
-/-- Return `true` when only the sequential model evaluates `rv`: the borrow
-(`borrowOnlySequentialV2`) or an operand (`operandsOnlySequentialV2`). -/
-noncomputable def rvalueOnlySequentialV2 (bodyLocals : List MirTy)
-    (locals : List LocalSlot) (mem : MemoryState) : Rvalue → Bool
-  | .ref _ place | .addressOf _ place =>
-    borrowOnlySequentialV2 bodyLocals locals mem place
-  | rv => operandsOnlySequentialV2 bodyLocals locals mem (rvalueOperandsV2 rv)
-
-/-- Return `true` when the next step of `frame` in `body` is one that only the
-sequential machine takes. The concurrent machine runs `evalStepV2` too, but it
-has no rule for what such a step does: its lists of memory accesses
-(`Trusted.Concurrency.stepAccessesV2`) do not cover the place. So it refuses the
-step. A step that faults because the place cannot be reached is not one. -/
-noncomputable def stepOnlySequentialV2 (body : Body) (frame : FrameState)
-    (mem : MemoryState) : Bool :=
-  let operand := operandOnlySequentialV2 body.locals frame.locals mem
-  match getElem? body.basicBlocks frame.blockIdx with
-  | none => false
-  | some bb =>
-    match getElem? bb.statements frame.stmtIdx with
-    | some (.assign _ rv) =>
-      rvalueOnlySequentialV2 body.locals frame.locals mem rv
-    | some (.placeMention place) => operand (.copy place)
-    | some (.intrinsicAssume op) => operand op
-    | some _ => false
-    | none =>
-      match bb.terminator with
-      | .switchInt op _ | .assert op _ _ _ _ => operand op
-      | .call _ args _ _ _ | .sysrootCall _ args _ _ _ | .callNe _ args _ _ _
-      | .coreCall _ args _ _ _ | .osSync _ args _ _ _ =>
-        operandsOnlySequentialV2 body.locals frame.locals mem args
-      | _ => false
-
 /-! ### Cluster: AssignV2 — Tree Borrows Assignment & Statement Hooks -/
 
 /-- Destination place representation paired with optional deref pointer tag. -/
@@ -2559,9 +2480,7 @@ noncomputable def evalStatementTb (tmeta : TbTypeMeta) (body : Body)
                     | .ok _ => .ok baseTy
               else match readPlaceV2 body.locals f.frame.locals st2.mem false place with
                 | .error k => .error k
-                | .ok (ty, _, _, _) =>
-                  if derefReadsRefHolderTb place.projection ty then .error .unsupported
-                  else .ok ty
+                | .ok (ty, _, _, _) => .ok ty
             match validRes with
             | .error k => .fault k
             | .ok ty =>

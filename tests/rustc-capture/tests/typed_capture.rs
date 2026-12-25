@@ -23,8 +23,6 @@
 #[path = "typed_capture/common.rs"]
 mod common;
 
-#[path = "ops/adapters.rs"]
-mod adapters;
 #[path = "ops/alloc_and_box.rs"]
 mod alloc_and_box;
 #[path = "ops/assume_stub.rs"]
@@ -37,8 +35,6 @@ mod casts_and_pointers;
 mod cli_and_namespace;
 #[path = "ops/closures_and_abi.rs"]
 mod closures_and_abi;
-#[path = "ops/collections.rs"]
-mod collections;
 #[path = "ops/control_flow_and_drops.rs"]
 mod control_flow_and_drops;
 #[path = "ops/core_calls.rs"]
@@ -51,42 +47,24 @@ mod ctfe_and_consts;
 mod ctfe_audit_regressions;
 #[path = "ops/dyn_trait.rs"]
 mod dyn_trait;
-#[path = "ops/element_impls.rs"]
-mod element_impls;
 #[path = "ops/enums.rs"]
 mod enums;
 #[path = "ops/function_addresses.rs"]
 mod function_addresses;
-#[path = "ops/generic_items.rs"]
-mod generic_items;
 #[path = "ops/generics_and_mono.rs"]
 mod generics_and_mono;
 #[path = "ops/iterators.rs"]
 mod iterators;
-#[path = "ops/library_bodies.rs"]
-mod library_bodies;
-#[path = "ops/library_closures.rs"]
-mod library_closures;
 #[path = "ops/neon_targets.rs"]
 mod neon_targets;
-#[path = "ops/panic_args.rs"]
-mod panic_args;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
-#[path = "ops/ref_holders.rs"]
-mod ref_holders;
-#[path = "ops/slice_ops.rs"]
-mod slice_ops;
 #[path = "ops/slices_and_arrays.rs"]
 mod slices_and_arrays;
-#[path = "ops/statics.rs"]
-mod statics;
 #[path = "ops/stored_cells.rs"]
 mod stored_cells;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
-#[path = "ops/structural.rs"]
-mod structural;
 #[path = "ops/sysroot_and_externs.rs"]
 mod sysroot_and_externs;
 #[path = "ops/targets.rs"]
@@ -95,8 +73,6 @@ mod targets;
 mod traits_and_exclude_trait;
 #[path = "ops/unchecked_references.rs"]
 mod unchecked_references;
-#[path = "ops/vec_ops.rs"]
-mod vec_ops;
 #[path = "ops/vec_raw_pointers.rs"]
 mod vec_raw_pointers;
 #[path = "ops/x86_features.rs"]

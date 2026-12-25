@@ -933,6 +933,14 @@ theorem tbLookupMemTag_sibling_field_store (aid off1 off2 tag : Nat)
   rw [hNe, Bool.and_false]
   exact tbLookupMemTag_tbClearMemTagsRange_disjoint aid off1 8 aid off2 tags hDisj
 
+/-- The scalar return check computes exactly the ordinary ownership
+predicate, even on ill-typed values. Return validity is checked separately. -/
+theorem tbReturnOwnedTreeOk_eq (vtables : List VTableDesc)
+    (m : MemoryState) (ty : MirTy) (v : Val) :
+    tbReturnOwnedTreeOk vtables m ty v =
+      ownedTreeOkWithVTablesV2 vtables m [ty] [v] := by
+  cases ty <;> first | rfl | cases v <;> rfl
+
 /-- A `.nop` statement advances `stmtIdx` by `1` while framing `tbState`,
 `mem`, `memTags`, `allocRootTags`, `nextTag`, and `nextFrameId`. -/
 theorem evalStepTbWith_nop (p : Program) (progMeta : TbProgramMeta)
@@ -946,7 +954,7 @@ theorem evalStepTbWith_nop (p : Program) (progMeta : TbProgramMeta)
       .step { s with
         frames :=
           { f with frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1 } } :: rest } := by
-  unfold evalStepTbWith
+  unfold evalStepTbWith evalStepTbWithState
   rw [hFrames]
   dsimp only
   rw [hBody]
@@ -971,7 +979,7 @@ theorem evalStepTbWith_goto (p : Program) (progMeta : TbProgramMeta)
       .step { s with
         frames :=
           { f with frame := { f.frame with blockIdx := target, stmtIdx := 0 } } :: rest } := by
-  unfold evalStepTbWith
+  unfold evalStepTbWith evalStepTbWithState
   rw [hFrames]
   dsimp only
   rw [hBody]

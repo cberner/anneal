@@ -12,12 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::core::{
-    generic_items,
-    inspect::schema::{
-        ParsedReceipt, ReceiptEnvelope, ScopeInstantiation, SpecWarningEntry, SuccessReceipt,
-        UnstableFeaturesRecord,
-    },
+use crate::core::inspect::schema::{
+    ParsedReceipt, ReceiptEnvelope, ScopeInstantiation, SpecWarningEntry, UnstableFeaturesRecord,
 };
 
 /// Classifies the severity of a difference between `base` and `head` receipts.
@@ -256,52 +252,6 @@ pub fn diff_receipts(
                 } else {
                     "excluded required item(s) retired in head"
                 },
-            );
-        }
-
-        let generics = |s: &SuccessReceipt, only_unverified: bool| -> BTreeMap<String, String> {
-            s.census
-                .iter()
-                .filter(|item| !only_unverified || !item.selected)
-                .filter_map(|item| {
-                    let generic = item.generic.as_ref()?;
-                    Some((item.path.clone(), format!("[{}]", generic.instances.join(","))))
-                })
-                .collect()
-        };
-        let fmt_generics = |items: &BTreeMap<String, String>| -> String {
-            if items.is_empty() {
-                "<none>".to_owned()
-            } else {
-                let items = items.iter().map(|(path, instances)| format!("{path}:{instances}"));
-                items.collect::<Vec<_>>().join(",")
-            }
-        };
-        let (b_open, h_open) = (generics(b, true), generics(h, true));
-        if !b_open.keys().eq(h_open.keys()) {
-            let added = h_open.keys().any(|path| !b_open.contains_key(path));
-            push(
-                &mut changes,
-                if added { DiffTier::TierA } else { DiffTier::TierB },
-                generic_items::UNVERIFIED_GENERIC_ITEMS,
-                fmt_generics(&b_open),
-                fmt_generics(&h_open),
-                if added {
-                    "new generic item(s) not verified for every instance in head"
-                } else {
-                    "generic item(s) not verified for every instance retired in head"
-                },
-            );
-        }
-        let (b_instances, h_instances) = (generics(b, false), generics(h, false));
-        if b_instances != h_instances {
-            push(
-                &mut changes,
-                DiffTier::TierB,
-                "census.generic.instances",
-                fmt_generics(&b_instances),
-                fmt_generics(&h_instances),
-                "verified instances of generic item(s) changed",
             );
         }
 
@@ -2241,8 +2191,8 @@ mod tests {
     use crate::core::inspect::schema::{
         parse_and_validate_receipt,
         tests::{
-            build_target_feature_receipt_json, sample_envelope_v2_json, sample_generic_json,
-            sample_ndjson_success_json, sample_success_json,
+            build_target_feature_receipt_json, sample_envelope_v2_json, sample_ndjson_success_json,
+            sample_success_json,
         },
     };
 
@@ -3805,30 +3755,6 @@ mod tests {
             assert_eq!(tier(high, low, true), Some(DiffTier::TierA));
             assert_eq!(tier(high, high, true), None);
         }
-    }
-
-    #[test]
-    fn diffs_generic_items_and_their_instances() {
-        let parse = |v: &serde_json::Value| {
-            parse_and_validate_receipt(&serde_json::to_vec(v).unwrap()).unwrap()
-        };
-        let plain = parse(&sample_success_json());
-        let residual_json = sample_generic_json();
-        let residual = parse(&residual_json);
-        let mut other_json = residual_json.clone();
-        other_json["census"][1]["generic"]["instances"] = json!(["closed::<u16>", "closed::<u8>"]);
-        let other = parse(&other_json);
-
-        let tiers = |base, head| {
-            let changes = diff_receipts(base, head, false).changes;
-            ["unverified_generic_items", "census.generic.instances"]
-                .map(|field| changes.iter().find(|c| c.field == field).map(|c| c.tier))
-        };
-        // A new item that is not verified for every instance narrows the claim.
-        assert_eq!(tiers(&plain, &residual), [Some(DiffTier::TierA), Some(DiffTier::TierB)]);
-        assert_eq!(tiers(&residual, &plain), [Some(DiffTier::TierB), Some(DiffTier::TierB)]);
-        assert_eq!(tiers(&residual, &other), [None, Some(DiffTier::TierB)]);
-        assert_eq!(tiers(&residual, &residual), [None, None]);
     }
 
     #[test]

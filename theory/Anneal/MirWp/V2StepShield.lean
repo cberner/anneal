@@ -840,7 +840,7 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
           { frame with locals := locals1 } :: callers
         callerMem := cm
         mem := mem1 } := by
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   cases u with
   | cleanup _ => cases hU
   | continue_ | unreachable | terminate =>

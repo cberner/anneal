@@ -1096,30 +1096,91 @@ noncomputable def refValAccessesFold (f : Val → List MemAccess) :
   | v :: vs => f v ++ refValAccessesFold f vs
 
 mutual
+  /-- Mirror `refPointeeBytesValidV2` when the type contains a cell
+  or atomic. Only structs and recursive binders descend further. -/
+  noncomputable def mixedPointeeReads (aid : AllocId) (off : Nat) :
+      MirTy → List MemAccess
+    | .struct_ layout fs => mixedFieldReads aid off layout.fieldOffsets fs
+    | .recAdt _ defn => mixedPointeeReads aid off defn
+    | _ => []
+
+  /-- Follow the checked layout offsets, including when declaration
+  order differs from byte order. Frozen fields are decoded in full. -/
+  noncomputable def mixedFieldReads (aid : AllocId) (off : Nat) :
+      List Nat → List MirTy → List MemAccess
+    | n :: ns, f :: fs =>
+      let reads := if tyContainsUnsafeCellOrAtomic f then
+          mixedPointeeReads aid (off + n) f
+        else match layoutOfTyV2 f with
+          | some lay => [MemAccess.mk .read aid (off + n) lay.size]
+          | none => []
+      reads ++ mixedFieldReads aid off ns fs
+    | _, _ => []
+end
+
+/-- A validated slice checks the same frozen fields in every element.
+Use the offsets relative to the first element for the remaining ones. -/
+noncomputable def repeatFieldReads (reads : List MemAccess) (stride : Nat) :
+    Nat → Nat → List MemAccess
+  | _, 0 => []
+  | off, count + 1 =>
+    reads.map (fun r => { r with offset := off + r.offset }) ++
+      repeatFieldReads reads stride (off + stride) count
+
+mutual
   /-- Non-atomic byte reads performed by `refsValidInMem m ty v`, stopping at
   `.unsafeCell` and `.atomic` subtrees whose interior bytes are opaque. -/
   noncomputable def refValAccesses (m : MemoryState) :
       MirTy → Val → List MemAccess
-    | .ref _ (.slice elem), .slicePtr p len =>
-      if tyContainsUnsafeCellOrAtomic elem then []
+    | .ref reqMut (.slice elem), .slicePtr p len =>
+      if tyContainsUnsafeCellOrAtomic elem then
+        match p.allocId, layoutOfTyV2 elem with
+        | some aid, some lay =>
+          let reads := mixedPointeeReads aid 0 elem
+          if reads.isEmpty || Nat.beq lay.size 0 then []
+          else
+            match sliceRefRawCheck m (Mutability.beq reqMut .mut)
+                lay.size lay.alignLog2 p len with
+            | .ok (some _) =>
+              repeatFieldReads reads lay.size p.offsetBytes.toNat len.toNat
+            | _ => []
+        | _, _ => []
       else
         match p.allocId, layoutOfTyV2 elem with
         | some aid, some lay =>
           [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
              size := len.toNat * lay.size }]
         | _, _ => []
-    | .ref _ pt, .ptr p =>
-      if tyContainsUnsafeCellOrAtomic pt then []
+    | .ref _ .str, .slicePtr p len =>
+      match p.allocId with
+      | some aid => [MemAccess.mk .read aid p.offsetBytes.toNat len.toNat]
+      | none => []
+    | .ref reqMut pt, .ptr p =>
+      if tyContainsUnsafeCellOrAtomic pt then
+        match p.allocId with
+        | some aid => mixedPointeeReads aid p.offsetBytes.toNat pt
+        | none => []
       else
         match p.allocId, layoutOfTyV2 pt with
         | some aid, some lay =>
-          [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
-             size := lay.size }]
+          let off := p.offsetBytes.toNat
+          -- A shared reference to a reference slot validates both the
+          -- slot and its contents. Mirror the nested cases in
+          -- refValidInMem, including sharedIntRefValidInMem for &&u32.
+          let data := match reqMut, pt with
+            | .shared, .ref _ _ =>
+              match loadIndirectV2 m pt ⟨aid, off⟩ with
+              | .ok (some (.slicePtr _ 0)) => []
+              | .ok (some inner) => refValAccesses m pt inner
+              | _ => []
+            | _, _ => []
+          { kind := .read, allocId := aid, offset := off, size := lay.size } :: data
         | _, _ => []
     | .option inner, .optionVal (some iv) => refValAccesses m inner iv
     | .tuple ts, .tuple vs => refValAccessesList m ts vs
     | .struct_ _ ts, .tuple vs => refValAccessesList m ts vs
     | .array elem _, .array vs => refValAccessesFold (refValAccesses m elem) vs
+    | .adtEnum _ variants, .adtVal i v => refVariantAccesses m variants i v
     | .unsafeCell inner, v => refValAccesses m inner v
     | _, _ => []
 
@@ -1128,6 +1189,13 @@ mutual
     | [], [] => []
     | t :: ts, v :: vs => refValAccesses m t v ++ refValAccessesList m ts vs
     | _, _ => []
+
+  /-- Only the active variant can contain a live reference. -/
+  noncomputable def refVariantAccesses (m : MemoryState) :
+      List MirTy → Nat → Val → List MemAccess
+    | t :: _, 0, v => refValAccesses m t v
+    | _ :: ts, i + 1, v => refVariantAccesses m ts i v
+    | [], _, _ => []
 end
 
 noncomputable def localSlotReadAccess (bodyLocals : List MirTy)
@@ -1385,6 +1453,23 @@ noncomputable def argRefValAccesses (mem : MemoryState) :
   | [] => []
   | (ty, v) :: rest => refValAccesses mem ty v ++ argRefValAccesses mem rest
 
+/-- A successful copy reads its source before modifying the destination,
+including when the two byte ranges overlap. Empty copies access no bytes.
+See `execPtrCopy` and `execPtrCopyNonoverlapping`. -/
+noncomputable def sliceCopyAccesses (elem : MirTy) (src dst : PtrVal) (count : Nat) :
+    Except FaultKind (List MemAccess) :=
+  match layoutOfTyV2 elem with
+  | none => .error .unsupported
+  | some lay =>
+    let size := count * lay.size
+    if Nat.beq size 0 then .ok []
+    else
+      match src.allocId, dst.allocId with
+      | some s, some d =>
+        .ok [{ kind := .read, allocId := s, offset := src.offsetBytes.toNat, size := size },
+             { kind := .write, allocId := d, offset := dst.offsetBytes.toNat, size := size }]
+      | _, _ => .error .undefined
+
 noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
   match op, argVals with
@@ -1392,8 +1477,10 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .unsafeCellGet _, _ | .unsafeCellRawGet _, _
   | .atomicNew _, _ | .atomicIntoInner _, _
   | .atomicAsPtr _, _ | .spinLoop, _
+  | .orderingTest _, _
   | .defaultVal _, _ | .unitPartialEq _, _ | .scalarClone _, _
   | .numIsMultipleOf _ _, _ | .numNextMultipleOf _ _, _ | .numDivCeil _ _, _
+  | .numMidpoint _ _, _
   | .numCheckedAdd _ _, _ | .numCheckedMul _ _, _ | .numCheckedSub _ _, _
   | .numCheckedShl _ _, _ | .numSaturatingAdd _ _, _ | .numSaturatingSub _ _, _
   | .numSaturatingMul _ _, _ | .numWrappingShl _ _, _ | .numWrappingShr _ _, _
@@ -1407,7 +1494,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .numOverflowingAdd _ _, _ | .numOverflowingSub _ _, _
   | .numOverflowingMul _ _, _
   | .cmpMin _ _, _ | .cmpMax _ _, _ | .cmpClamp _ _, _
-  | .usizeUncheckedSub, _
+  | .usizeUncheckedSub, _ | .memSizeOf _, _ | .memZeroed _, _
   | .intToLeBytes _ _, _ | .intFromLeBytes _ _, _
   | .intToBeBytes _ _, _ | .intFromBeBytes _ _, _
   | .intToNeBytes _ _, _ | .intFromNeBytes _ _, _ | .intFrom _ _ _ _, _
@@ -1416,12 +1503,22 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .ptrNull _ _, _ | .ptrIsNull _ _, _ | .ptrIsAligned _ _, _
   | .ptrSliceFromRawParts _ _, _ | .nonNullNewUnchecked _, _
   | .manuallyDropNew _, _ | .manuallyDropIntoInner _, _
-  | .optionUnwrap _, _ | .tryBranchOption _, _ | .fromResidualOption _, _
-  | .tryBranchResult _ _, _ | .fromResidualResult _ _, _
+  | .optionFallback _, _ | .tryBranchOption _, _ | .fromResidualOption _, _
+  | .fromResidualResult _ _, _
   | .simdSplat _, _ | .simdFromArray _, _ | .simdToArray _, _ =>
     .ok []
-  | .memSizeOf ty, _ | .memZeroed ty, _ =>
-    if sizeOnlySequentialV2 ty then .error .unsupported else .ok []
+  -- Try::branch validates the active payload before transferring it.
+  | .tryBranchResult ok _, [(_, .adtVal 0 (.tuple [v]))] =>
+    .ok (refValAccesses mem ok v)
+  | .tryBranchResult _ err, [(_, .adtVal 1 (.tuple [v]))] =>
+    .ok (refValAccesses mem err v)
+  -- Both forms of unwrap validate the returned references, including
+  -- those nested in page entry structs. None panics without a payload.
+  | .optionUnwrap inner, [(.option _, .optionVal (some x))]
+  | .optionUnwrap inner, [(.adtEnum _ _, .adtVal 1 (.tuple [x]))] =>
+    .ok (refValAccesses mem inner x)
+  | .optionUnwrap _, [(.option _, .optionVal none)]
+  | .optionUnwrap _, [(.adtEnum _ _, .adtVal 0 (.tuple []))] => .ok []
   | .unsafeCellGetMut inner, [(.ref .mut (.unsafeCell _), .ptr p)]
   | .atomicGetMut inner, [(.ref .mut (.atomic _), .ptr p)] =>
     if tyContainsUnsafeCellOrAtomic inner then .ok []
@@ -1431,6 +1528,8 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
         .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
                size := lay.size }]
       | _, _ => .ok []
+  -- V2 loads the whole Option with loadOptionRefV2, even though the
+  -- Tree Borrows operation below only reads its discriminant.
   | .resultIsOk _ _, [(.ref _ ty, .ptr p)]
   | .resultIsErr _ _, [(.ref _ ty, .ptr p)]
   | .optionIsSome _, [(.ref _ ty, .ptr p)]
@@ -1480,6 +1579,12 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
         | some aid =>
           .ok (reads ++ [{ kind := .write, allocId := aid
                            offset := dst.offsetBytes.toNat, size := size }])
+  | .sliceCopyWithin elem, _ =>
+    match sliceCopyWithinRegion mem elem argVals .unit with
+    | .error k => .error k
+    | .ok none => .ok []
+    | .ok (some (src, dst, count)) => sliceCopyAccesses elem src dst count
+  | .sliceGetRange _, _
   | .sliceLen, _ | .sliceGetUncheckedRangeTo, _ | .sliceGetUncheckedRangeFrom, _
   | .sliceGetUncheckedRange, _ | .sliceGetUncheckedIndex, _
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
@@ -1489,6 +1594,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
+  | .byteSliceCmp _ _, _ | .orderingEq _, _ | .arrayAsSlice, _
   | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
   | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>
     .ok (argRefValAccesses mem argVals)
@@ -1497,7 +1603,6 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
 noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState)
     (callerFrames : List FrameState) (mem : MemoryState) :
     Except FaultKind (List MemAccess) :=
-  if stepOnlySequentialV2 body frame mem then .error .unsupported else
   match Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx with
   | none => .error .unsupported
   | some bb =>
@@ -1682,15 +1787,6 @@ noncomputable def evalAtomicFetchRmwConc (rmwOp : AtomicRmwBinOp)
         | _ => none
   | _, _, _ => some (.fault .unsupported)
 
-/-- Evaluate the arguments of an atomic or futex call. As in `stepAccessesV2`,
-the machine refuses an argument that only the sequential machine evaluates
-(`operandsOnlySequentialV2`). -/
-noncomputable def evalArgOperandsConcV2 (bodyLocals : List MirTy)
-    (locals : List LocalSlot) (mem : MemoryState) (args : List Operand) :
-    Except FaultKind (List (MirTy × Val) × List LocalSlot × MemoryState) :=
-  if operandsOnlySequentialV2 bodyLocals locals mem args then .error .unsupported
-  else evalArgOperandsV2 bodyLocals locals mem args
-
 /-- Execute one synchronizing `CoreCallOp` (`atomicLoad`, `atomicStore`,
 `atomicSwap`, `atomicCompareExchange`, `atomicCompareExchangeWeak`,
 `atomicFetch*`, `atomicFence`, `atomicCompilerFence`) via `ORC11` + `Op-SC2'`
@@ -1700,7 +1796,7 @@ noncomputable def evalAtomicConcCallV2 (tid : ThreadId) (body : Body)
     (act : ConcThreadAction) (op : CoreCallOp) (args : List Operand)
     (dst : Place) (target : Option BasicBlockId) :
     Option (StepResult ConcurrentState TerminalOut) :=
-  match evalArgOperandsConcV2 body.locals frame.locals s.mem args,
+  match evalArgOperandsV2 body.locals frame.locals s.mem args,
         placeStaticTyV2 body.locals dst with
   | .error k, _ => some (.fault k)
   | .ok _, none => some (.fault .unsupported)
@@ -2067,7 +2163,7 @@ noncomputable def evalOsSyncConcV2 (p : Program) (tid : ThreadId)
     (th : ConcThreadState) (act : ConcThreadAction) (eff : FutexEff)
     (args : List Operand) (dst : Place) (target : Option BasicBlockId) :
     Option (StepResult ConcurrentState TerminalOut) :=
-  match evalArgOperandsConcV2 body.locals frame.locals s.mem args,
+  match evalArgOperandsV2 body.locals frame.locals s.mem args,
         placeStaticTyV2 body.locals dst with
   | .error k, _ => some (.fault k)
   | .ok _, none => some (.fault .unsupported)
@@ -2167,8 +2263,7 @@ noncomputable def osSyncTerminatorsWellTypedV2 (body : Body) : Bool :=
 
 /-- Check that all intra-body `& -> *` raw-pointer derivations stay confined to
 `CoreCallOp.{unsafeCellGet, atomicAsPtr}` without pointer-offset arithmetic,
-`intToPtr`, size-widening `ptrToPtr` casts, or any other operation that gives a
-raw pointer more reach (`rawPtrsKeepExtentV2`). -/
+`intToPtr`, or size-widening `ptrToPtr` casts. -/
 noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
   body.basicBlocks.all (fun bb =>
     let stmtsOk := bb.statements.all (fun stmt =>
@@ -2205,16 +2300,13 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
       | .coreCall (.ptrWrappingByteAdd _ _) _ _ _ _
       | .coreCall (.ptrWrappingByteSub _ _) _ _ _ _ => false
       | _ => true
-    stmtsOk && termOk) &&
-    rawPtrsKeepExtentV2 body
+    stmtsOk && termOk)
 
 /-- Closed-world callee admission predicate for concurrent MIR execution:
 permits `unsafe fn` callees (discharged jointly in closed-world traces),
 replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`,
-rejects references to places that hold references (`tyNeedsRefHolderV2`),
-whose pointees the access lists do not follow (`refValAccesses`), refuses the
-bounds-check temporaries of `tyHasOwnedSlicePtrV2`, and admits `.osSync`
-terminators only when well typed (`osSyncTerminatorsWellTypedV2`). -/
+and admits `.osSync` terminators only when well typed
+(`osSyncTerminatorsWellTypedV2`). -/
 noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
   !callee.basicBlocks.isEmpty &&
     Nat.blt callee.argumentCount callee.locals.length &&
@@ -2223,11 +2315,9 @@ noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
     castTypesValid callee &&
     assertConditionTypesValid callee &&
     callee.locals.all isSupportedV2LocalTy &&
-    !tyListNeedsRefHolderV2 callee.locals &&
-    !callee.locals.any tyHasOwnedSlicePtrV2 &&
     rawPtrsConfinedToUnsafeCellV2 callee &&
     osSyncTerminatorsWellTypedV2 callee &&
-    !bodyHasTwoLevelRefSignatureV2 callee &&
+    !bodyHasNestedRefSignatureV2 callee &&
     callee.locals.all (recTyWfV2 none)
 
 /-- Concurrent intra-crate `.call` transition matching `evalCallV2` while using
@@ -3215,17 +3305,56 @@ noncomputable def rvalueAccessesTb (vtables : List VTableDesc)
 under `MirProfileV3Tb`. -/
 noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
     (tmeta : TbTypeMeta) (mem : MemoryState) (op : CoreCallOp)
-    (args : List Operand) (argVals : List (MirTy × Val)) :
+    (args : List Operand) (argVals : List (MirTy × Val)) (dstId : LocalId := 0) :
     Except FaultKind (List MemAccess × List TbMemAccess) :=
   let recvFacts :=
     match tbCoreRecvFacts tmeta args argVals with
     | .ok rf => rf
     | .error _ => { isFreeze := true }
+  -- These shared item and suffix loans carry only frozen integer
+  -- data. Mirror the default retags in execCoreCallTb and
+  -- tbSharedCursorLoans, including on a final successful next.
+  let resultRetag (ty : MirTy) (v : Val) : List TbMemAccess :=
+    tbReborrowValAccesses vtables [] none .default_ false ty v
+      { isFreeze := true } none
   let sliceRetag (reqMut : Mutability) (pt : MirTy) (inVal : Val)
       (impW : Bool) : List TbMemAccess :=
     tbReborrowValAccesses vtables tmeta.structFieldFacts (Option.some 1)
       .fnEntry impW (.ref reqMut pt) inVal recvFacts Option.none
+  -- Pairwise comparisons protect both parameters through the call.
+  -- Forwarding loads the two slice slots before protecting the slices.
+  let cmpRetag (arg : MirTy × Val) : List TbMemAccess :=
+    tbReborrowValAccesses vtables [] (some 1) .fnEntry tmeta.implicitWrites
+      arg.1 arg.2 { isFreeze := true } none
   match op, argVals with
+  | .orderingEq _, [lhs, rhs] | .refIntOrdCmp _ _, [lhs, rhs] =>
+    .ok (argRefValAccesses mem argVals, cmpRetag lhs ++ cmpRetag rhs)
+  | .byteSliceCmp relation byRef, [lhs, rhs] =>
+    let inner := MirTy.ref .shared (.slice (.int .i8 false))
+    match byteCmpSlice mem byRef lhs, byteCmpSlice mem byRef rhs,
+        layoutOfTyV2 inner with
+    | .error k, _, _ | _, .error k, _ => .error k
+    | _, _, none => .error .unsupported
+    | .ok (p, n), .ok (q, m), some lay =>
+      let read := fun (ptr : PtrVal) (size : Nat) =>
+        match ptr.allocId with
+        | some aid => if Nat.beq size 0 then []
+          else [MemAccess.mk .read aid ptr.offsetBytes.toNat size]
+        | none => []
+      let slots := match byRef, lhs.2, rhs.2 with
+        | true, .ptr x, .ptr y => read x lay.size ++ read y lay.size
+        | _, _, _ => []
+      let tags := cmpRetag lhs ++ cmpRetag rhs
+      let innerTags := if byRef then
+        cmpRetag (inner, .slicePtr p n) ++ cmpRetag (inner, .slicePtr q m)
+        else []
+      let size := byteCmpReadSize relation n.toNat m.toNat
+      .ok (slots ++ read p size ++ read q size, tags ++ innerTags)
+  | .arrayAsSlice, [(.ref .shared (.array e n), .ptr p)] =>
+    let out := tbReborrowValAccesses vtables tmeta.structFieldFacts none
+      .default_ false (.ref .shared (.slice e)) (.slicePtr p (UInt64.ofNat n))
+      (lookupLocalFacts dstId tmeta.localFacts) none
+    .ok ([], sliceRetag .shared (.array e n) (.ptr p) tmeta.implicitWrites ++ out)
   | .memSizeOfVal ty, [(.ref .shared _, argVal)]
   | .memAlignOfVal ty, [(.ref .shared _, argVal)] =>
     .ok ([], sliceRetag .shared ty argVal tmeta.implicitWrites)
@@ -3243,10 +3372,173 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _]
   | .sliceGetUncheckedIndex, [(.ref inMut pt, argVal), _] =>
     .ok ([], sliceRetag inMut pt argVal tmeta.implicitWrites)
-  | .sliceIndexRangeTo reqMut elem, [(.ref _ (.slice _), argVal), _]
-  | .sliceIndexRange reqMut elem, [(.ref _ (.slice _), argVal), _]
-  | .sliceIndexRangeFrom reqMut elem, [(.ref _ (.slice _), argVal), _] =>
-    .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+  | .sliceIndexRangeTo reqMut elem, [(.ref _ pt, v), _]
+  | .sliceIndexRange reqMut elem, [(.ref _ pt, v), _]
+  | .sliceIndexRangeFrom reqMut elem, [(.ref _ pt, v), _] =>
+    -- The receiver is protected even when the index panics. Only a
+    -- successful index also reborrows the result in execCoreCallTb.
+    let tags := sliceRetag reqMut pt v tmeta.implicitWrites
+    let dst := MirTy.ref reqMut (.slice elem)
+    match execCoreCallOpWithMemOutcome mem op argVals dst with
+    | .fault k => .error k
+    | .panicked => .ok ([], tags)
+    | .ok view _ =>
+      .ok ([], tags ++ tbReborrowValAccesses vtables [] none .default_ false
+        dst view (lookupLocalFacts dstId tmeta.localFacts) none)
+  -- Match execCoreCallTb's tag read and separate full receiver retag.
+  | .optionIsSome _, [(.ref _ (.option (.int .isize false)), .ptr p)]
+  | .optionIsNone _, [(.ref _ (.option (.int .isize false)), .ptr p)] =>
+    let reads := match p.allocId with
+      | some aid => [MemAccess.mk .read aid p.offsetBytes.toNat IntWidth.isize.byteSize]
+      | none => []
+    .ok (reads, sliceRetag .shared (.option (.int .isize false)) (.ptr p)
+      tmeta.implicitWrites)
+  | .optionIsSome _, [(.ref _ ty, v)]
+  | .optionIsNone _, [(.ref _ ty, v)] =>
+    match nonAtomicCoreOpAccesses mem op argVals with
+    | .error k => .error k
+    | .ok accs => .ok (accs, sliceRetag .shared ty v tmeta.implicitWrites)
+  | .tryBranchOption (.ref .shared (.slice (.int w s))), [(ty, v)] =>
+    -- The Some arm retags the input and reborrows the view for
+    -- Continue. Neither call has per-field metadata for these wrappers.
+    let tags := tbReborrowValAccesses vtables [] (some 1)
+      .fnEntry tmeta.implicitWrites ty v recvFacts none
+    match v with
+    | .adtVal 1 (.tuple [x]) =>
+      .ok ([], tags ++ tbReborrowValAccesses vtables [] none .default_ false
+        (.ref .shared (.slice (.int w s))) x { isFreeze := true } none)
+    | _ => .ok ([], tags)
+  | .strAsBytes, [(.ref .shared .str, .slicePtr p n)] =>
+    -- str::as_bytes borrows the same bytes at the original offset.
+    -- Match the protected input and the byte-slice result in execCoreCallTb.
+    let v := Val.slicePtr p n
+    let tags := sliceRetag .shared .str v tmeta.implicitWrites
+    .ok ([], tags ++ resultRetag (.ref .shared (.slice (.int .i8 false))) v)
+  | .tryBranchResult ok err, [(ty, v)] =>
+    if !tbTaggedResultBranch ok err then .ok ([], [])
+    else
+      -- Match the active field at entry and on return for every admitted
+      -- error type. Changing the error type cannot hide a borrowed Ok.
+      let tags := tbReborrowValAccesses vtables [] (some 1)
+        .fnEntry tmeta.implicitWrites ty v recvFacts none
+      match v with
+      | .adtVal 0 (.tuple [x]) => .ok ([], tags ++ resultRetag ok x)
+      | .adtVal 1 (.tuple [x]) => .ok ([], tags ++ resultRetag err x)
+      | _ => .ok ([], tags)
+  | .arrayTryFromSlice (.int w _) n, [(.ref .shared ty, .slicePtr p len)] =>
+    let tags := sliceRetag .shared ty (.slicePtr p len) tmeta.implicitWrites
+    if !Nat.beq n len.toNat || Nat.beq n 0 then .ok ([], tags)
+    else match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        .ok ([{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat,
+                size := n * w.byteSize }], tags)
+  -- Concurrent execution has no allocation or retirement events for
+  -- owned buffers. Do not omit any heap accesses from the trace.
+  | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ | .vecDerefMut, _
+  | .vecResize, _ | .vecLen, _ | .vecIndex, _ | .cowAsBytes, _ | .cowClone, _
+  | .boundAsRef, _ | .vecIndexFull, _
+  | .strToString, _ | .stringAsStr, _
+  | .cowFromSlice, _ | .cowFromVec, _ | .cowIntoOwned, _
+  | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _ =>
+    .error .unsupported
+  | .sliceIter, [(.ref .shared ty, v)] =>
+    .ok ([], sliceRetag .shared ty v tmeta.implicitWrites)
+  | .sliceWindows, [(.ref .shared ty, v), (_, .scalar w)] =>
+    let tags := sliceRetag .shared ty v tmeta.implicitWrites
+    if Nat.beq w.bits.toNat 0 then .ok ([], tags)
+    else .ok ([], tags ++ resultRetag (.ref .shared ty) v)
+  | .sliceLast elem, [(.ref .shared (.slice t), .slicePtr p len)] =>
+    let tags := sliceRetag .shared (.slice t) (.slicePtr p len) tmeta.implicitWrites
+    let item := MirTy.ref .shared elem
+    match execSliceElement mem elem t p len (len.toNat - 1) (.option item) with
+    | .fault k => .error k
+    | .ok (.optionVal (some x)) _ => .ok ([], tags ++ resultRetag item x)
+    | .ok (.optionVal none) _ => .ok ([], tags)
+    | _ => .error .unsupported
+  | .optionUnwrap inner, [(.adtEnum _ _, .adtVal 1 (.tuple [x]))]
+  | .optionUnwrap inner, [(.option _, .optionVal (some x))] =>
+    -- tbUnwrapSome protects the argument before deriving the result.
+    -- An implicit write by a mutable argument is visible at entry.
+    let facts := lookupLocalFacts dstId tmeta.localFacts
+    let sz := lookupPointeeSize dstId tmeta.pointeeSizes
+    let entry := tbReborrowValAccesses vtables tmeta.structFieldFacts (some 1)
+      .fnEntry tmeta.implicitWrites inner x facts sz
+    let ret := tbReborrowValAccesses vtables tmeta.structFieldFacts none
+      .default_ false inner x facts sz
+    .ok ([], entry ++ ret)
+  | .rangeLen, [(.ref .shared ty, .ptr p)]
+  | .rangeClone, [(.ref .shared ty, .ptr p)] =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      .ok ([{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat, size := 16 }],
+        sliceRetag .shared ty (.ptr p) tmeta.implicitWrites)
+  | .sliceNext, [(.ref .mut ty, .ptr p)] =>
+    match sharedCursorBytesTb ty, p.allocId, sliceIteratorItem ty with
+    | some (size, written), some aid, some item =>
+      let off := p.offsetBytes.toNat
+      let tags := sliceRetag .mut ty (.ptr p) tmeta.implicitWrites
+      match tbSliceNextOutcome mem ty p with
+      | .fault k => .error k
+      | .ok (.optionVal none) _ =>
+        .ok ([{ kind := .read, allocId := aid, offset := off, size := size }], tags)
+      | .ok (.optionVal (some x)) mem2 =>
+        let accs : List MemAccess :=
+          [{ kind := .read, allocId := aid, offset := off, size := size },
+           { kind := .write, allocId := aid, offset := off, size := written }]
+        let itemTags := tags ++ resultRetag item x
+        if Nat.beq written 8 then .ok (accs, itemTags)
+        else
+          match loadIndirectV2 mem2 item ⟨aid, off⟩ with
+          | .error k => .error k
+          | .ok none => .error .undefined
+          | .ok (some tail) => .ok (accs, itemTags ++ resultRetag item tail)
+      | _ => .error .unsupported
+    | _, _, _ => .error .unsupported
+  | .rangeIntoIter, _ => .ok ([], [])
+  | .rangeNext, [(.ref .mut (.range (.int .isize false)), .ptr p)] =>
+    -- As in execCoreCallTb, exhaustion still reads the entire range.
+    let usize := MirTy.int .isize false
+    let tags := sliceRetag .mut (.range usize) (.ptr p) tmeta.implicitWrites
+    match p.allocId, execCoreCallOpWithMemOutcome mem op argVals (.option usize) with
+    | _, .fault k => .error k
+    | _, .panicked => .error .unsupported
+    | none, _ => .error .undefined
+    | some aid, .ok item _ =>
+      let off := p.offsetBytes.toNat
+      let writes : List MemAccess := match item with
+        | .optionVal none => []
+        | _ => [{ kind := .write, allocId := aid, offset := off, size := 8 }]
+      .ok ({ kind := .read, allocId := aid, offset := off, size := 16 } :: writes, tags)
+  | .sliceGetRange elem,
+      [(.ref .shared (.slice _), .slicePtr p len), (_, .range lo hi)] =>
+    let tags := sliceRetag .shared (.slice elem) (.slicePtr p len) tmeta.implicitWrites
+    -- A successful get reborrows the returned view. Out-of-bounds
+    -- ranges return None after retagging just the input.
+    match execSliceSubsliceOutcome mem .shared .shared elem p len lo.toNat hi.toNat with
+    | .fault k => .error k
+    | .panicked => .ok ([], tags)
+    | .ok view _ =>
+      .ok ([], tags ++ tbReborrowValAccesses vtables tmeta.structFieldFacts
+        none .default_ false (.ref .shared (.slice elem)) view
+        { isFreeze := true } none)
+  | .sliceCopyFromSlice elem,
+      [(.ref .mut (.slice _), .slicePtr dst n),
+       (.ref .shared (.slice _), .slicePtr src k)] =>
+    let tags := sliceRetag .mut (.slice elem) (.slicePtr dst n) tmeta.implicitWrites ++
+      tbReborrowValAccesses vtables tmeta.structFieldFacts (Option.some 1)
+        .fnEntry tmeta.implicitWrites (.ref .shared (.slice elem)) (.slicePtr src k)
+        { isFreeze := true } Option.none
+    if !Nat.beq n.toNat k.toNat then .ok ([], tags)
+    else
+      match sliceCopyAccesses elem src dst n.toNat with
+      | .error k => .error k
+      | .ok accs => .ok (accs, tags)
+  | .sliceCopyWithin elem, [(.ref .mut (.slice _), argVal), _, _] =>
+    match nonAtomicCoreOpAccesses mem op argVals with
+    | .error k => .error k
+    | .ok accs => .ok (accs, sliceRetag .mut (.slice elem) argVal tmeta.implicitWrites)
   | .sliceFromRawParts _, _ | .sliceFromRawPartsMut _, _
   | .cellNew _, _ | .cellIntoInner _, _ => .ok ([], [])
   | .unsafeCellGet _, [(.ref .shared wrapperTy, argVal)]
@@ -3558,42 +3850,55 @@ noncomputable def stepAccessesV3Tb (p : Program) (progMeta : TbProgramMeta)
         | .coreCall op args dst target unwind =>
           let argReads :=
             operandsReadAccesses body.locals f.frame.locals st.mem args
-          let opRes :=
-            match evalArgOperandsTb body.locals f.frame.locals f.localTags
-                st args with
-            | .ok (typedVals, _, _, _, st1) =>
-              nonAtomicCoreOpAccessesTb body.vtables bMeta st1.mem op args
-                typedVals
-            | .error _ => .ok ([], [])
-          match opRes with
+          match evalArgOperandsTb body.locals f.frame.locals f.localTags
+              st args with
           | .error k => .error k
-          | .ok (opNorm, opTb) =>
-            let dstAccs :=
-              match placeStaticTyV2 body.locals dst with
-              | some dstTy =>
-                destReadAndWriteAccesses body.locals f.frame.locals st.mem
-                  dst dstTy
-              | none => []
-            let unwindAccs :=
-              match op, target, p.panicStrategy, unwind with
-              | .panicAbort, none, .unwind, .continue_ =>
-                if p.hasLocalPanicHandler then ([], [])
-                else
-                  let (uNorm, uTb) :=
-                    tbPropagateUnwindAccesses p st.mem st.tbState rest
-                  (deallocateFrameAccesses st.mem f.frame.locals ++ uNorm,
-                   tbExitCallFrameAccesses st.mem st.tbState f.frameId ++
-                     uTb)
-              | _, _, _, _ => ([], [])
-            .ok (argReads ++ opNorm ++ dstAccs ++ unwindAccs.1,
-                 opTb ++ unwindAccs.2)
+          | .ok (typedVals, argTags, locals, _, st1) =>
+            match nonAtomicCoreOpAccessesTb body.vtables bMeta st1.mem op args
+                typedVals dst.localId with
+            | .error k => .error k
+            | .ok (opNorm, opTb) =>
+              -- Calls with a return edge can still panic. Ask the same
+              -- dispatcher as evalTerminatorTb, including argument tags
+              -- and receiver facts. Only success writes the destination.
+              let call : CoreCallOutcome × TbTagVal × StateTb :=
+                match op, target, placeStaticTyV2 body.locals dst with
+                | .panicAbort, none, _ => (.panicked, .none, st1)
+                | _, some _, some dstTy =>
+                  match tbCoreRecvFacts bMeta args typedVals with
+                  | .error k => (.fault k, .none, st1)
+                  | .ok facts =>
+                    execCoreCallTb bMeta dst.localId facts st1 op typedVals
+                      argTags dstTy body.vtables
+                | _, _, _ => (.fault .unsupported, .none, st1)
+              match call with
+              | (.fault k, _, _) => .error k
+              | (.panicked, _, after) =>
+                match p.panicStrategy, unwind with
+                | .unwind, .continue_ =>
+                  if p.hasLocalPanicHandler then .error .unsupported
+                  else
+                    let (uNorm, uTb) :=
+                      tbPropagateUnwindAccesses p after.mem after.tbState rest
+                    .ok (argReads ++ opNorm ++
+                           deallocateFrameAccesses after.mem locals ++ uNorm,
+                         opTb ++ tbExitCallFrameAccesses after.mem after.tbState
+                           f.frameId ++ uTb)
+                | _, _ => .ok (argReads ++ opNorm, opTb)
+              | (.ok _ _, _, _) =>
+                match placeStaticTyV2 body.locals dst with
+                | none => .error .unsupported
+                | some dstTy =>
+                  let writes := destReadAndWriteAccesses body.locals locals
+                    st1.mem dst dstTy
+                  .ok (argReads ++ opNorm ++ writes, opTb)
         | .callVia _ _ _ _ _ _ | .osSync _ _ _ _ _ | .drop _ _ _
         | .unsupported =>
           .error .unsupported
       else
         .error .unsupported
 
-/-- Release protector frames when a thread finishes (`.done`). -/
+/-- Release protector frames for explicit TLS thread completion. -/
 noncomputable def tbReleaseFramesOnDone (mem : MemoryState)
     (tb : MiriTbState) : List FrameTb → MiriTbState
   | [] => tb
@@ -3619,7 +3924,7 @@ noncomputable def framesMixHeapHandleAndRawPtrTb (p : Program)
     someBody bodyHasRawPtrLocalTb
 
 /-- Execute one non-atomic MIR + Tree Borrows step for thread `tid` via
-`evalStepTbWith`, checking weak-memory data-race freedom and updating
+`evalStepTbWithState`, checking weak-memory data-race freedom and updating
 `MemoryCellClocks` for BOTH normal MIR memory accesses and synthetic Tree
 Borrows `FnEntry` reborrow / `FnExit` protector-release accesses. -/
 noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
@@ -3644,24 +3949,14 @@ noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
               ex1 with
           | .error k => .fault k
           | .ok ex2 =>
-            match evalStepTbWith p progMeta 0 st0 with
-            | .fault k => .fault k
-            | .done out =>
-              let tbDone :=
-                match out with
-                | .returned _ | .unwound _ =>
-                  tbReleaseFramesOnDone s.mem s.tbState th.frames
-                | .aborted _ => s.tbState
-              let thDone := tickThreadHbTb (settleWaitEpisodeTb
-                { th with frames := [], status := .finished out })
-              .step { s with
-                tbState := tbDone
-                concExtras := syncExtrasWithMem s.mem ex2
-                threads := listSet s.threads tid thDone }
-            | .step seqNext =>
-              let thNext := tickThreadHbTb (settleWaitEpisodeTb
-                { th with frames := seqNext.frames })
-              .step { s with
+            -- Publish the state actually produced by the last step.
+            -- Unwinding can retire several frames before finishing or
+            -- aborting. Releasing protectors again from the old thread
+            -- would lose changes to memory and stored pointer tags.
+            let commit (seqNext : StateTb) (next : ConcThreadStateTb) :
+                StepResult ConcurrentStateTb TerminalOut :=
+              let thNext := tickThreadHbTb (settleWaitEpisodeTb next)
+              StepResult.step { s with
                 mem := seqNext.mem
                 callerMem := seqNext.callerMem
                 tbState := seqNext.tbState
@@ -3672,6 +3967,11 @@ noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
                 exposedTags := seqNext.exposedTags
                 concExtras := syncExtrasWithMem seqNext.mem ex2
                 threads := listSet s.threads tid thNext }
+            match evalStepTbWithState p progMeta 0 st0 with
+            | .fault k => .fault k
+            | .step seqNext => commit seqNext { th with frames := seqNext.frames }
+            | .done (out, finalState) =>
+              commit finalState { th with frames := [], status := .finished out }
 
 /-- Reconstruct tag for an atomic load/RMW result value of type `inner` at
 `(aid, off)`. Returns `.none` for scalar/bool atomics and the stored or

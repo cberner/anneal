@@ -15,35 +15,17 @@
 
 use anneal_mir_eval::{
     AllocByte, Allocation, CallerMemory, CaptureInput, CaptureTarget, EvalConfig, FaultKind, IntTy,
-    IntWidth, Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TargetLayout, TerminalOut, Ty,
-    UbClass, Val, eval_body_with_caller_mem,
+    IntWidth, Mutability, Outcome, PtrVal, ScalarVal, SimdElemTy, TerminalOut, Ty, UbClass, Val,
+    eval_body_with_caller_mem,
 };
 use serde_json::{Value, json};
 
 #[path = "profile_v2_core_ops/calls.rs"]
 mod calls;
-#[path = "profile_v2_core_ops/indirect_calls.rs"]
-mod indirect_calls;
-#[path = "profile_v2_core_ops/iterators.rs"]
-mod iterators;
-#[path = "profile_v2_core_ops/library_ops.rs"]
-mod library_ops;
 #[path = "profile_v2_core_ops/neon.rs"]
 mod neon;
-#[path = "profile_v2_core_ops/ownership.rs"]
-mod ownership;
-#[path = "profile_v2_core_ops/ref_holders.rs"]
-mod ref_holders;
 #[path = "profile_v2_core_ops/references_and_admission.rs"]
 mod references_and_admission;
-#[path = "profile_v2_core_ops/schema_walk.rs"]
-mod schema_walk;
-#[path = "profile_v2_core_ops/slice_sort.rs"]
-mod slice_sort;
-#[path = "profile_v2_core_ops/targets.rs"]
-mod targets;
-#[path = "profile_v2_core_ops/vec_ops.rs"]
-mod vec_ops;
 #[path = "profile_v2_core_ops/x86_dispatch.rs"]
 mod x86_dispatch;
 #[cfg(target_arch = "x86_64")]
@@ -440,14 +422,13 @@ fn size_of_is_the_layout_of_a_sized_type() {
         (vector_ty(4), 32),
         (reference(SHARED, slice(U8)), 16),
         (try_from_result(&U8), 2),
-        (Ty::Vec { elem: Box::new(U8) }, 24),
-        (Ty::Box { pointee: Box::new(slice(U8)) }, 16),
     ] {
         assert_eq!(size_of(&ty), Returned(Val::usize_val(want)), "{ty:?}");
     }
     // A tuple has no guaranteed layout.
     assert_eq!(size_of(&tuple(&[U8, U8])), Unsupported);
     assert_eq!(size_of(&slice(U8)), Unsupported);
+    assert_eq!(size_of(&Ty::Vec { elem: Box::new(U8) }), Unsupported);
 }
 
 /// `__m256i` for 4 lanes and `__m512i` for 8.
@@ -520,25 +501,8 @@ fn vector_operations_work_lane_by_lane() {
             let op = json!({ "kind": kind, "ty": v, "imm": imm });
             assert_eq!(call(op, &args[..1], &v), Unsupported, "{kind} {imm}");
         }
-        // A comparison sets every bit of a lane where it holds. The lanes are
-        // signed, so `u64::MAX` is below 1.
-        type Comparison = (&'static str, fn(i64, i64) -> bool);
-        let comparisons: [Comparison; 6] = [
-            ("simd_eq", |x, y| x == y),
-            ("simd_ne", |x, y| x != y),
-            ("simd_lt", |x, y| x < y),
-            ("simd_le", |x, y| x <= y),
-            ("simd_gt", |x, y| x > y),
-            ("simd_ge", |x, y| x >= y),
-        ];
-        for (kind, holds) in comparisons {
-            let mask = |(&x, y): (&u64, u64)| {
-                if holds(x.cast_signed(), y.cast_signed()) { u64::MAX } else { 0 }
-            };
-            let want: Vec<u64> = X.iter().zip(Y).take(n).map(mask).collect();
-            let got = call(json!({ "kind": kind, "ty": v }), &args, &v);
-            assert_eq!(got, Returned(lanes(&want)), "{kind} on {n} lanes");
-        }
+        let op = json!({ "kind": "simd_eq", "ty": v });
+        assert_eq!(call(op, &args, &v), Unsupported, "a captured operation without a model");
     }
 }
 
@@ -725,11 +689,6 @@ fn slice_queries_and_splits() {
     let two = array(U8, 2);
     assert_eq!(split(two.clone(), 5), Returned(pair(slice_at(1, 0, 2), slice_at(1, 8, 1))));
     assert_eq!(split(array(U8, 0), 5), Unsupported);
-    let cell = Ty::UnsafeCell { inner: Box::new(U8) };
-    let atomic = Ty::Atomic { inner: Box::new(U8) };
-    for elem in [cell, atomic] {
-        assert_eq!(split(array(elem, 2), 5), Unsupported);
-    }
     let chunk = option(reference(SHARED, array(two.clone(), 2)));
     assert_eq!(on_arrays("slice_first_chunk", two, 5, &chunk), Unsupported);
     let mem = [alloc(1, SHARED, &[1, 2, 3, 4, 5])];
@@ -875,62 +834,6 @@ fn range_iterators_yield_each_index_once() {
     assert_eq!(closed(0, 0, true), usizes(&[0]));
     assert_eq!(closed(1, 0, true), []);
     assert_eq!(closed(u64::MAX, u64::MAX, false), usizes(&[u64::MAX]));
-}
-
-/// Every other index type keeps its range in a struct, and a signed one is
-/// ordered by value, not by bits.
-#[test]
-fn typed_range_iterators_follow_the_index_order() {
-    let (byte, word) = (int(IntWidth::I8, true), int(IntWidth::Isize, true));
-    let u16s = |v: &[u16]| v.iter().copied().map(Val::u16).collect::<Vec<_>>();
-    let i8s = |v: &[i8]| v.iter().copied().map(Val::i8).collect::<Vec<_>>();
-    let isizes = |v: &[i64]| v.iter().copied().map(Val::isize_val).collect::<Vec<_>>();
-    targets::on_each_target(|on| {
-        let target = TargetLayout::current();
-        let run = |index: &Ty, size: u64, align, at: fn(i64) -> Val, lo, hi, closed, reverse| {
-            // The flag precedes the bounds here: `next` follows the offsets.
-            let (len, fields) = if closed {
-                let bounds = [(size, index.clone()), (2 * size, index.clone())];
-                (3 * size, [&bounds[..], &[(0, Ty::Bool)]].concat())
-            } else {
-                (2 * size, vec![(size, index.clone()), (0, index.clone())])
-            };
-            let state = strukt(83, len, align, &fields);
-            let rev = strukt(85, len, align, &[(0, state.clone())]);
-            let items = |args: &[(Ty, Val)], make: &[(&str, &[usize], Ty)]| {
-                items_for(on.name, "range_next", index, args, make, &[])
-            };
-            if closed {
-                let args = [(index.clone(), at(lo)), (index.clone(), at(hi))];
-                let make = [("range_inclusive_new", &[1, 2][..], state), ("range_rev", &[3], rev)];
-                items(&args, &make[..1 + usize::from(reverse)])
-            } else {
-                let args = [(state.clone(), Val::Tuple(vec![at(lo), at(hi)]))];
-                let first = if reverse { ("range_rev", rev) } else { ("range_into_iter", state) };
-                items(&args, &[(first.0, &[1], first.1)])
-            }
-        };
-        let u16_at = |v| Val::u16(v as u16);
-        let align = target.i16_align_log2;
-        assert_eq!(run(&U16, 2, align, u16_at, 3, 6, false, false), u16s(&[3, 4, 5]));
-        assert_eq!(run(&U16, 2, align, u16_at, 3, 6, false, true), u16s(&[5, 4, 3]));
-        assert_eq!(run(&U16, 2, align, u16_at, 65534, 65535, true, false), u16s(&[65534, 65535]));
-        assert_eq!(run(&U16, 2, align, u16_at, 6, 3, true, false), []);
-        let i8_at = |v| Val::i8(v as i8);
-        assert_eq!(run(&byte, 1, 0, i8_at, -2, 2, false, false), i8s(&[-2, -1, 0, 1]));
-        assert_eq!(run(&byte, 1, 0, i8_at, -1, 1, true, true), i8s(&[1, 0, -1]));
-        assert_eq!(run(&byte, 1, 0, i8_at, 1, -1, false, false), []);
-        assert_eq!(run(&byte, 1, 0, i8_at, 126, 127, true, false), i8s(&[126, 127]));
-        assert_eq!(run(&byte, 1, 0, i8_at, -128, -128, true, true), i8s(&[-128]));
-        // The least and the greatest value have the width of the target.
-        let (size, align) = (target.words(1).size, target.pointer_align_log2);
-        let max = (target.usize_max() >> 1) as i64;
-        let run = |lo, hi, closed| run(&word, size, align, Val::isize_val, lo, hi, closed, false);
-        assert_eq!(run(-1, 2, false), isizes(&[-1, 0, 1]));
-        assert_eq!(run(max - 1, max, true), isizes(&[max - 1, max]));
-        assert_eq!(run(-max - 1, -max, true), isizes(&[-max - 1, -max]));
-        assert_eq!(run(max, -max - 1, true), []);
-    });
 }
 
 #[test]

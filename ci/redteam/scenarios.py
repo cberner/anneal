@@ -90,7 +90,6 @@ THEORY_CORE_MODULES: tuple[str, ...] = (
     "Anneal/MirWp/Reflection.lean",
     "Anneal/MirWp/Scalars.lean",
     "Anneal/MirWp/V2Memory/Core.lean",
-    "Anneal/MirWp/V2Memory/RefHolder.lean",
     "Anneal/MirWp/V2Memory/RefValidCore.lean",
     "Anneal/MirWp/V2Memory/Refs.lean",
     "Anneal/MirWp/V2Memory/RefValidVec.lean",

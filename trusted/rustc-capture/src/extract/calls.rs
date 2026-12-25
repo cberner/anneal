@@ -12,20 +12,18 @@ mod cell_map_split;
 mod conversions;
 mod core_ops;
 mod core_paths;
+mod folds;
 mod int_from;
 mod int_try_from;
 mod iterators;
 mod non_null;
-mod panic_args;
+mod option;
 mod panic_format;
 mod partial_eq_ord;
-mod slice_ops;
-mod slice_sort;
 mod slice_to_array;
-mod structural;
 mod sysroot_num;
 mod sysroot_traits;
-mod vec_ops;
+mod windows;
 
 use rustc_abi::ExternAbi;
 use rustc_hir::def::DefKind;
@@ -39,12 +37,11 @@ use crate::ir;
 use crate::mir_shared::is_x86;
 
 use super::atomic::check_core_call;
-use super::closures::{ClosureBody, ClosureTemps, closure_call};
+use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
-    UnwindMode, check_drop_glue_tree, elaborate_drop, has_idle_glue,
-    lower_validated_drop_terminator, map_unwind_terminate_reason,
-    model_needs_drop_ignoring_manually_drop, unwind_action, unwind_terminate_terminator,
-    verify_sysroot_mem_drop_mir,
+    UnwindMode, check_drop_glue_tree, elaborate_drop, lower_validated_drop_terminator,
+    map_unwind_terminate_reason, model_needs_drop_ignoring_manually_drop, unwind_action,
+    unwind_terminate_terminator, verify_sysroot_mem_drop_mir,
 };
 use super::generics::{
     LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
@@ -60,21 +57,19 @@ pub(super) use self::callees::*;
 pub(super) use self::cell_map_split::*;
 pub(super) use self::core_ops::*;
 pub(crate) use self::core_paths::*;
+pub(super) use self::folds::{cow_map, is_cow_map_call, is_mapped_sum};
 pub(super) use self::int_from::*;
 pub(super) use self::int_try_from::*;
 pub(super) use self::iterators::*;
 pub(crate) use self::non_null::check_non_null_rvalue;
 pub(super) use self::non_null::*;
-pub(crate) use self::panic_args::{PanicSequence, PanicStep};
+pub(super) use self::option::is_static_option_map;
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
-pub(super) use self::slice_ops::*;
-pub(super) use self::slice_sort::*;
 pub(super) use self::slice_to_array::*;
-pub(super) use self::structural::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
-pub(super) use self::vec_ops::*;
+pub(super) use self::windows::is_windows_all;
 
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
 /// Fail closed on `TerminatorKind::Call` with `CallSource::Use` before any
@@ -184,11 +179,12 @@ pub(super) fn futex_eff_for_path(path: &str) -> Option<ir::FutexEff> {
 /// admitted diverging `core::panicking::*` calls can lower to
 /// [`ir::CoreCallOp::PanicAbort`].
 ///
-/// Under `-Cpanic=abort`, `panic`, `panic_nounwind`, and the panics with a
-/// message that `panic_format` admits lower to `PanicAbort`. Under
-/// `-Cpanic=unwind`, only the ones that can unwind do, so they follow their
-/// `unwind` edge; `panic_nounwind` stays `Terminator::Unsupported` (because its
-/// MIR unwind edge is `Unreachable`, which must not be misclassified as UB).
+/// Under `-Cpanic=abort`, `panic`, `panic_nounwind`, and literal-message
+/// `panic_fmt` lower to `PanicAbort`. Under `-Cpanic=unwind`, only unwinding
+/// panic entry points (`panic` and literal-message `panic_fmt`) lower to
+/// `PanicAbort` so they follow their `unwind` edge; `panic_nounwind` stays
+/// `Terminator::Unsupported` (because its MIR unwind edge is `Unreachable`,
+/// which must not be misclassified as UB).
 pub(super) fn admit_core_panicking_abort(tcx: TyCtxt<'_>) -> bool {
     !tcx.lang_items().iter().any(|(lang_item, def)| {
         def.is_local() && matches!(lang_item, rustc_hir::LangItem::PanicImpl)
@@ -240,15 +236,14 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// Diverging calls (`TerminatorKind::Call { target: None, .. }`, e.g.
 /// `zx_process_exit -> !` or `_start -> !`) never return to a continuation
 /// block (`target` is "Where to go after this call returns. If none, the
-/// call necessarily diverges."). Without a crate-local `#[panic_handler]`,
-/// calls to `core::panicking::{panic, panic_nounwind}` (the latter under
-/// `-Cpanic=abort` only) carrying a shared `&str` operand lower 1:1 to
-/// `ir::Terminator::CoreCall` (`CoreCallOp::PanicAbort`) with that operand. A
-/// diverging `core::hint::unreachable_unchecked()` call lowers to
+/// call necessarily diverges."). Under `-Cpanic=abort` without a crate-local
+/// `#[panic_handler]`, calls to `core::panicking::{panic, panic_nounwind}`
+/// carrying a shared `&str` operand lower 1:1 to `ir::Terminator::CoreCall`
+/// (`CoreCallOp::PanicAbort`) with that operand. A diverging
+/// `core::hint::unreachable_unchecked()` call lowers to
 /// `ir::Terminator::Unreachable` under either panic strategy
 /// ([`is_unreachable_unchecked_call`]). Every other diverging call
-/// (after [`check_call_source`], including a `core::panicking::panic_fmt` that
-/// [`compute_panic_format_erasure`] did not take)
+/// (after [`check_call_source`], including `core::panicking::panic_fmt`)
 /// lowers to `ir::Terminator::Unsupported`
 /// (`Trusted.MirAst.TerminatorKind.unsupported`), which steps fail-closed to
 /// `.fault .unsupported` in `Trusted.MirSemantics` if reachable while
@@ -567,24 +562,35 @@ pub(super) fn terminator<'tcx>(
                 tcx,
                 typing_env,
                 body,
+                term,
                 *destination,
                 callee_did,
                 generic_args,
                 args,
                 closure_temps,
             )? {
-                let (args, dst) = (call.args, local(destination)?);
-                let target = Some(target_bb.as_u32());
-                let unwind = unwind_action(*unwind, "call", call_unwind_mode)?;
-                return Ok(match call.callee {
-                    ClosureBody::Local(callee) => {
-                        RawTerminator::LocalCall { callee, args, dst, target, unwind }
-                    }
-                    ClosureBody::Instance(instance) => {
-                        let slot = instance_slot(instances, instance);
-                        RawTerminator::InstanceCall { slot, args, dst, target, unwind }
-                    }
-                });
+                return Ok(direct_call(
+                    callee_ref(instances, call.callee),
+                    call.args,
+                    local(destination)?,
+                    Some(target_bb.as_u32()),
+                    unwind_action(*unwind, "call", call_unwind_mode)?,
+                ));
+            }
+            if let Some(term) = windows::windows_all(
+                tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
+                return Ok(term);
+            }
+            if let Some(term) = folds::mapped_sum(
+                tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
+                return Ok(term);
+            }
+            if let Some(term) = option::option_call(
+                tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
+                return Ok(term);
             }
             // Sysroot `core::mem::drop::<T>(x)` moves `x` into a fresh local
             // and runs `T`'s drop glue (`bb0: drop(_1) -> bb1; bb1: return`),
@@ -674,20 +680,6 @@ pub(super) fn terminator<'tcx>(
             )? {
                 return Ok(map_split_term);
             }
-            if let Some(path) = sort_key_path(tcx, callee_did, generic_args)? {
-                // The closure holds no value and has no drop glue, so nothing
-                // of it reaches the contract.
-                let [slice, _closure] = &**args else {
-                    return Err("sort_unstable_by_key takes a slice and a closure".into());
-                };
-                return Ok(RawTerminator::Resolved(ir::Terminator::CoreCall {
-                    op: ir::CoreCallOp::SliceSortByKey { path },
-                    args: vec![operand(tcx, typing_env, &slice.node)?],
-                    dst: place(tcx, destination)?,
-                    target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
-                }));
-            }
             let args = {
                 let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
                 args.iter()
@@ -708,22 +700,13 @@ pub(super) fn terminator<'tcx>(
             if let Some(callee) =
                 local_trait_impl_callee(tcx, typing_env, callee_did, generic_args)?
             {
-                match callee {
-                    LocalCallTarget::Def(callee) => RawTerminator::LocalCall {
-                        callee,
-                        args,
-                        dst: local(destination)?,
-                        target: Some(target_bb.as_u32()),
-                        unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
-                    },
-                    LocalCallTarget::Instance(instance) => RawTerminator::InstanceCall {
-                        slot: instance_slot(instances, instance),
-                        args,
-                        dst: local(destination)?,
-                        target: Some(target_bb.as_u32()),
-                        unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
-                    },
-                }
+                direct_call(
+                    callee_ref(instances, callee),
+                    args,
+                    local(destination)?,
+                    Some(target_bb.as_u32()),
+                    unwind_action(*unwind, "call", call_unwind_mode)?,
+                )
             } else if let Some(eq_callee) =
                 default_partial_eq_ne(tcx, typing_env, callee_did, generic_args)?
             {
@@ -969,15 +952,27 @@ pub(super) fn terminator<'tcx>(
             // on the elided path) agrees with `rustc`.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L1288-L1290
             let needs_drop = dropped_ty.needs_drop(tcx, typing_env);
+            // An unprojected owning iterator has exactly the drop glue
+            // of its original vector of Copy pairs. Retain a real drop.
+            // "ptr::drop_in_place(guard.0.as_raw_mut_slice());"
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/into_iter.rs#L541-L558
+            if needs_drop
+                && dropped.projection.is_empty()
+                && iterators::pair_cursor(tcx, dropped_ty).is_some()
+                && slice_iter_local(tcx, dropped_ty)?.is_some_and(|model| model.needs_drop_v2())
+            {
+                return Ok(RawTerminator::Resolved(lower_validated_drop_terminator(
+                    true,
+                    place(tcx, dropped)?,
+                    *target,
+                    unwind_ir,
+                )));
+            }
             let model_ty = ty(tcx, dropped_ty)?;
             if needs_drop {
                 // Fast path: pure modeled drop glue (`Vec`/`Box`/composites
                 // with no user `Drop` and no `ManuallyDrop<drop-bearing>`).
                 if check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new()).is_ok() {
-                    if has_idle_glue(&model_ty) {
-                        let next = ir::Terminator::Goto { block: target.as_u32() };
-                        return Ok(RawTerminator::Resolved(next));
-                    }
                     // A live `Terminator::Drop` runs Lean's `tyNeedsDropV2` /
                     // `dropGlueV2` on `model_ty`, so `needs_drop_v2()` must
                     // must agree with `rustc`.
@@ -1040,6 +1035,21 @@ pub(super) fn terminator<'tcx>(
         }
         other => return Err(format!("unsupported terminator: {other:?}")),
     })
+}
+
+/// Both ordinary calls and closure adapters preserve the distinction
+/// between a body keyed by its definition and a concrete instance.
+fn direct_call(
+    callee: CalleeRef,
+    args: Vec<ir::Operand>,
+    dst: u32,
+    target: Option<u32>,
+    unwind: ir::UnwindAction,
+) -> RawTerminator {
+    match callee {
+        CalleeRef::Local(callee) => RawTerminator::LocalCall { callee, args, dst, target, unwind },
+        CalleeRef::Instance(slot) => RawTerminator::InstanceCall { slot, args, dst, target, unwind },
+    }
 }
 
 fn callee_ref<'tcx>(

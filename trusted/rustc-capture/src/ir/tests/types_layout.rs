@@ -721,7 +721,7 @@ fn v2_layout_covers_all_variants_and_rejects_non_zst_as_zero() {
             })
         }
         .v2_layout(),
-        Some((8, 3))
+        None
     );
     assert_eq!(
         Ty::Option {
@@ -733,7 +733,7 @@ fn v2_layout_covers_all_variants_and_rejects_non_zst_as_zero() {
             })
         }
         .v2_layout(),
-        Some((16, 3))
+        None
     );
     assert_eq!(
         Ty::Option {
@@ -861,8 +861,8 @@ fn arrays_of_owned_data_are_owned_and_local() {
 #[test]
 fn dead_local_ty_erases_only_unmentioned_unsupported_locals() {
     let bool_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) };
-    // `*mut &bool` is outside the local fragment.
-    let ref_ref = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(bool_ref.clone()) };
+    // `&mut &bool` is outside the local fragment.
+    let ref_ref = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(bool_ref.clone()) };
     assert!(!ref_ref.is_supported_v2_local());
     let bad = || Err::<Ty, String>("unsupported type: str".into());
     // Dead: erased whether the type is outside the fragment or fails.
@@ -1495,26 +1495,6 @@ fn niche_field_untagged_mirrors_lean() {
             StructTy::try_new_variant_tb(102, 8, 3, vec![0], vec![ref_u64.clone()]).unwrap())
     };
     assert!(niche_field_untagged(&ref_opt(0), 1, 0, &ref_u64));
-    assert!(!niche_field_only_sequential(&ref_opt(0), 1, 0, &ref_u64));
-    // A wide reference, or a struct with a reference, that holds the tag, and a
-    // field next to it (`refute_tb_mut_borrow_niche`).
-    let bytes = Ty::Ref {
-        mutability: Mutability::Shared,
-        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty.clone()) }),
-    };
-    let holder =
-        Ty::Struct(StructTy::try_new_ptr_or_ref(74, 8, 3, vec![0], vec![ref_u64.clone()]).unwrap());
-    let slot = |size: usize, first: &Ty| {
-        let fields = vec![first.clone(), u8_ty.clone()];
-        let payload = StructTy::try_new_variant(122, size + 8, 3, vec![0, size], fields).unwrap();
-        niche(12, size + 8, 3, IntWidth::Isize, (0, u64::MAX as u128), 0, payload)
-    };
-    for (size, field) in [(16, &bytes), (8, &holder)] {
-        let slot = slot(size, field);
-        assert!(niche_field_untagged(&slot, 1, 0, field), "{field:?}");
-        assert!(niche_field_only_sequential(&slot, 1, 0, field), "{field:?}");
-        assert!(!niche_field_only_sequential(&slot, 1, 1, &u8_ty), "{field:?}");
-    }
     // A niche other than null is not one a valid reference avoids.
     assert!(!niche_field_untagged(&ref_opt(1), 1, 0, &ref_u64));
     assert!(!niche_field_untagged(&ref_opt(0), 0, 0, &ref_u64));
@@ -1572,22 +1552,15 @@ fn struct_ty_try_new_mirrors_struct_layout_valid() {
         }
         .is_supported_v2_local()
     );
-    // Only a bounds check may hold a raw pointer to a slice of `Vec`s, and
-    // that is a `*const` one.
-    let vec_slice_ptr = |mutability| Ty::RawPtr {
-        mutability,
-        pointee: Box::new(Ty::Slice { elem: Box::new(Ty::Vec { elem: Box::new(u8_ty()) }) }),
-    };
-    assert!(vec_slice_ptr(Mutability::Shared).is_supported_v2_local());
-    assert!(!vec_slice_ptr(Mutability::Mut).is_supported_v2_local());
-    for holder in [
-        vec_slice_ptr(Mutability::Shared),
-        Ty::Tuple { fields: vec![u8_ty(), vec_slice_ptr(Mutability::Shared)] },
-        Ty::Option { elem: Box::new(vec_slice_ptr(Mutability::Shared)) },
-        Ty::UnsafeCell { inner: Box::new(vec_slice_ptr(Mutability::Shared)) },
-    ] {
-        assert!(holder.has_owned_slice_ptr_v2(), "{holder:?}");
-    }
+    assert!(
+        !Ty::RawPtr {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(Ty::Vec { elem: Box::new(u8_ty()) }),
+            }),
+        }
+        .is_supported_v2_local()
+    );
     assert!(
         !Ty::RawPtr {
             mutability: Mutability::Shared,
@@ -1688,24 +1661,37 @@ fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2(
     assert!(!mut_str.is_ref_enum_field_v2());
     assert!(!shared_slice.is_ref_enum_field_v2());
 
-    // References of either mutability to `&str`, `&mut str`, `&[T]`, and
-    // `&mut [T]` are admitted locals, at any depth (and still flagged by
-    // `has_nested_ref_v2` so that concurrent signatures refuse them).
+    // Intra-body `&&str`, `& &mut str`, `&&[T]`, and `& &mut [T]` are admitted
+    // locals. Keep flagging them for the separate signature check.
     for inner in [&shared_str, &mut_str, &shared_slice, &mut_slice] {
-        for mutability in [Mutability::Shared, Mutability::Mut] {
-            let nested = Ty::Ref { mutability, pointee: Box::new(inner.clone()) };
-            assert!(nested.is_supported_v2_local(), "{nested:?}");
-            assert!(nested.has_nested_ref_v2(), "{nested:?}");
-            assert_eq!(nested.v2_layout(), Some((8, 3)));
-            let deeper = Ty::Ref { mutability, pointee: Box::new(nested) };
-            assert!(deeper.is_supported_v2_local(), "{deeper:?}");
-        }
+        let nested = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(inner.clone()),
+        };
+        assert!(nested.is_supported_v2_local(), "{nested:?}");
+        assert!(nested.has_nested_ref_v2(), "{nested:?}");
+        assert_eq!(nested.v2_layout(), Some((8, 3)));
     }
 
-    // `&&[&u8]`, `&&*const u8`, and `*const &str` remain rejected fail-closed.
-    let raw_u8 =
-        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+    // `&mut &mut str`, `&mut &str`, `&mut &[T]`, `&mut &mut [T]`, `&&[&u8]`,
+    // and `&&&str` remain rejected fail-closed.
     let bad_nested = [
+        Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(mut_str),
+        },
+        Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(shared_str.clone()),
+        },
+        Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(shared_slice.clone()),
+        },
+        Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(mut_slice),
+        },
         Ty::Ref {
             mutability: Mutability::Shared,
             pointee: Box::new(Ty::Ref {
@@ -1722,12 +1708,8 @@ fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2(
             mutability: Mutability::Shared,
             pointee: Box::new(Ty::Ref {
                 mutability: Mutability::Shared,
-                pointee: Box::new(raw_u8),
+                pointee: Box::new(shared_str),
             }),
-        },
-        Ty::RawPtr {
-            mutability: Mutability::Shared,
-            pointee: Box::new(shared_str),
         },
     ];
     for ty in &bad_nested {
@@ -1984,8 +1966,8 @@ fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
     let mut_ref_u8 = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
     let raw_u8 = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
     let raw_mut_str = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
-    let ref_raw_u8 =
-        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
+    let nested_ref_u8 =
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ref_u8.clone()) };
     let nested_raw_u8 =
         Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
 
@@ -1994,14 +1976,14 @@ fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
         StructTy::try_new_synthetic_ptr_or_ref(String::new(), 8, 3, vec![0], vec![ref_u8.clone()])
             .is_err()
     );
-    // References and raw pointers to raw pointers fail closed.
+    // Nested references and raw pointers to raw pointers fail closed.
     assert!(
         StructTy::try_new_synthetic_ptr_or_ref(
             "anneal:struct-inst:v1:rust-path-v1::BadRef<u8>".into(),
             8,
             3,
             vec![0],
-            vec![ref_raw_u8],
+            vec![nested_ref_u8],
         )
         .is_err()
     );
@@ -2131,8 +2113,8 @@ fn fmt_formatter_ty_predicates_layout_and_fail_closed_matrix() {
     let box_fmt = Ty::Box { pointee: Box::new(fmt.clone()) };
     let vec_fmt = Ty::Vec { elem: Box::new(fmt.clone()) };
 
-    // Only `&mut core::fmt::Formatter<'_>` is an admitted local, carrying an
-    // 8-byte thin pointer layout; bare `Formatter` is layout-opaque.
+    // The thin mutable reference can also pass through an immediate
+    // Option. Neither the Option nor bare Formatter has a modeled layout.
     assert!(!fmt.is_sized());
     assert_eq!(fmt.v2_layout(), None);
     assert!(!fmt.is_supported_v2_local());
@@ -2147,13 +2129,15 @@ fn fmt_formatter_ty_predicates_layout_and_fail_closed_matrix() {
     assert!(mut_fmt.has_ref_v2());
     assert!(!mut_fmt.has_raw_ptr_v2());
     assert!(!mut_fmt.is_option_payload_supported_v2());
+    assert!(opt_mut_fmt.is_supported_v2_local());
+    assert_eq!(opt_mut_fmt.v2_layout(), None);
+    assert!(!opt_mut_fmt.is_supported_v2_pointee());
 
     for refused in [
         shared_fmt,
         raw_const_fmt,
         raw_mut_fmt,
         nested_fmt,
-        opt_mut_fmt,
         slice_fmt,
         arr_fmt,
         box_fmt,

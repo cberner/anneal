@@ -16,11 +16,13 @@
 #   and `Terminator::ast_nodes`), `trusted/rustc-capture/src/lean.rs`, and
 #   `tools/anneal-corpus-scan/canonical_taxonomy_v1.json`.
 # - `[[excluded]]` exhaustively accounts for every remaining live `CoreCallOp`
-#   in `Terminators.lean` and `ir/terminators.rs` (`tier1_candidate` pure-Rust
-#   helpers, `existing_tier2_unmigrated` legacy contracts, or an
-#   `operation_family`), so `--check` is two-way exhaustive and fails closed if
-#   any new `CoreCallOp` is added unclassified. The row of a family, a group of
-#   operations that share one `CoreCallOp`, lists every operation in `ops`.
+#   in `Terminators.lean` and `ir/terminators.rs` (either `tier1_candidate`
+#   pure-Rust helpers or `existing_tier2_unmigrated` legacy contracts), so
+#   `--check` is two-way exhaustive and fails closed if any new `CoreCallOp` is
+#   added unclassified. MIR preflight checks new operations for dispatch
+#   in a Profile v2 executor by default. Use `dispatch = "tree_borrows"`
+#   for a direct `execCoreCallTb` arm alone or `dispatch = "both"` to check
+#   both executors independently. Capture can require a narrower profile.
 # - `rust_paths` is informational human-facing metadata documenting the
 #   corresponding `core`/`alloc` paths (not checked against
 #   `extract/calls/core_ops.rs` dispatch tables, which match
@@ -2237,6 +2239,13 @@ reason = "tier1_candidate"
 note = "Slice get::<usize> is a candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "sliceGetRange"
+rust_variant = "SliceGetRange"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Range get can use a bounds check and a subslice reborrow in Tier-1 MIR."
+
+[[excluded]]
 lean_ctor = "sliceIndexRangeTo"
 rust_variant = "SliceIndexRangeTo"
 reason = "tier1_candidate"
@@ -2249,10 +2258,11 @@ reason = "tier1_candidate"
 note = "Slice copy_from_slice is a candidate for Tier-1 MIR lowering."
 
 [[excluded]]
-lean_ctor = "sliceSortByKey"
-rust_variant = "SliceSortByKey"
-reason = "existing_tier2_unmigrated"
-note = "The field path comes from the closure of sort_unstable_by_key, which no parameter kind of an intrinsic describes."
+lean_ctor = "sliceCopyWithin"
+rust_variant = "SliceCopyWithin"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Slice copy_within can use bounds checks and ptr::copy in Tier-1 MIR."
 
 [[excluded]]
 lean_ctor = "sliceAsChunksMut"
@@ -2273,14 +2283,6 @@ reason = "existing_tier2_unmigrated"
 note = "Legacy slice split contract pending full registry migration."
 
 [[excluded]]
-lean_ctor = "slice"
-rust_variant = "Slice"
-reason = "operation_family"
-note = "Operations on the elements of a slice."
-family = "SliceOp"
-ops = ["swap", "reverse", "binarySearch"]
-
-[[excluded]]
 lean_ctor = "numIsMultipleOf"
 rust_variant = "NumIsMultipleOf"
 reason = "tier1_candidate"
@@ -2297,6 +2299,88 @@ lean_ctor = "numDivCeil"
 rust_variant = "NumDivCeil"
 reason = "tier1_candidate"
 note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "arrayAsSlice"
+rust_variant = "ArrayAsSlice"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow an array as a slice of the same elements."
+
+[[excluded]]
+lean_ctor = "byteSliceCmp"
+rust_variant = "ByteSliceCmp"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Lexicographic comparison of unsigned bytes, including reference forwarding."
+
+[[excluded]]
+lean_ctor = "orderingEq"
+rust_variant = "OrderingEq"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Equality and inequality of two Ordering references."
+
+[[excluded]]
+lean_ctor = "orderingTest"
+rust_variant = "OrderingTest"
+reason = "tier1_candidate"
+note = "Test an Ordering discriminant against zero."
+
+[[excluded]]
+lean_ctor = "cowFromSlice"
+rust_variant = "CowFromSlice"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow an existing byte slice as a Cow."
+
+[[excluded]]
+lean_ctor = "cowFromVec"
+rust_variant = "CowFromVec"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Move a Vec into a Cow without copying."
+
+[[excluded]]
+lean_ctor = "cowIntoOwned"
+rust_variant = "CowIntoOwned"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Copy borrowed bytes or reuse the owned Vec."
+
+[[excluded]]
+lean_ctor = "strToString"
+rust_variant = "StrToString"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Copy a str into an owned UTF-8 String."
+
+[[excluded]]
+lean_ctor = "stringAsStr"
+rust_variant = "StringAsStr"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the UTF-8 contents of an owned String."
+
+[[excluded]]
+lean_ctor = "boundAsRef"
+rust_variant = "BoundAsRef"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow a range endpoint without moving the key."
+
+[[excluded]]
+lean_ctor = "vecIndexFull"
+rust_variant = "VecIndexFull"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Index a shared byte Vec with RangeFull."
+
+[[excluded]]
+lean_ctor = "numMidpoint"
+rust_variant = "NumMidpoint"
+reason = "tier1_candidate"
+note = "Pure unsigned midpoint. The contract widens the sum before division."
 
 [[excluded]]
 lean_ctor = "numCheckedAdd"
@@ -2437,6 +2521,69 @@ reason = "tier1_candidate"
 note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
 
 [[excluded]]
+lean_ctor = "rangeLen"
+rust_variant = "RangeLen"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "ExactSizeIterator for a half-open usize range."
+
+[[excluded]]
+lean_ctor = "rangeClone"
+rust_variant = "RangeClone"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Derived Clone on a pair of usize bounds."
+
+[[excluded]]
+lean_ctor = "sliceWindows"
+rust_variant = "SliceWindows"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Private shared cursor for overlapping windows."
+
+[[excluded]]
+lean_ctor = "cowAsBytes"
+rust_variant = "CowAsBytes"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Shared bytes of a borrowed or owned byte Cow."
+
+[[excluded]]
+lean_ctor = "cowClone"
+rust_variant = "CowClone"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the same slice or clone the owned bytes."
+
+[[excluded]]
+lean_ctor = "vecIntoIter"
+rust_variant = "VecIntoIter"
+dispatch = "tree_borrows"
+reason = "tier1_candidate"
+note = "Transfer a vector of shared byte pairs into its private cursor."
+
+[[excluded]]
+lean_ctor = "vecIntoIterNext"
+rust_variant = "VecIntoIterNext"
+dispatch = "tree_borrows"
+reason = "tier1_candidate"
+note = "Move the next pair of shared byte slices out of a vector."
+
+[[excluded]]
+lean_ctor = "sliceTake"
+rust_variant = "SliceTake"
+dispatch = "tree_borrows"
+reason = "tier1_candidate"
+note = "Bound a private iterator over a slice of byte Cow values."
+
+[[excluded]]
+lean_ctor = "sliceMap"
+rust_variant = "SliceMap"
+dispatch = "tree_borrows"
+reason = "tier1_candidate"
+note = "Retain a noncapturing adapter for a usize sum."
+
+[[excluded]]
 lean_ctor = "rangeNext"
 rust_variant = "RangeNext"
 reason = "tier1_candidate"
@@ -2477,25 +2624,6 @@ lean_ctor = "sliceNext"
 rust_variant = "SliceNext"
 reason = "tier1_candidate"
 note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
-
-[[excluded]]
-lean_ctor = "iterator"
-rust_variant = "Iterator"
-reason = "operation_family"
-note = "Operations on iterators whose state is private to their contracts."
-family = "IteratorOp"
-ops = [
-  "sizeHint",
-  "sliceNextBack",
-  "sliceNth",
-  "arrayIntoIter",
-  "arrayNext",
-  "vecIntoIter",
-  "vecNext",
-  "vecDrain",
-  "drainNext",
-  "drainDrop",
-]
 
 [[excluded]]
 lean_ctor = "numNextPowerOfTwo"
@@ -2568,6 +2696,13 @@ lean_ctor = "optionUnwrap"
 rust_variant = "OptionUnwrap"
 reason = "tier1_candidate"
 note = "Pure Option helper; candidate for Tier-1 0-TCB MIR lowering."
+
+[[excluded]]
+lean_ctor = "optionFallback"
+rust_variant = "OptionFallback"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Index Option defaults or explicit fallbacks, with capture restricted to Tree Borrows."
 
 [[excluded]]
 lean_ctor = "tryBranchResult"
@@ -2658,43 +2793,6 @@ lean_ctor = "vecDerefMut"
 rust_variant = "VecDerefMut"
 reason = "existing_tier2_unmigrated"
 note = "Legacy alloc Vec contract pending full registry migration."
-
-[[excluded]]
-lean_ctor = "vec"
-rust_variant = "Vec"
-reason = "operation_family"
-note = "Operations on the elements of owned buffers."
-family = "VecOp"
-ops = [
-  "isEmpty",
-  "clear",
-  "truncate",
-  "pop",
-  "insert",
-  "remove",
-  "swapRemove",
-  "extendVec",
-  "indexRange",
-  "fromElem",
-  "fromSlice",
-  "memTake",
-]
-
-[[excluded]]
-lean_ctor = "btreeSet"
-rust_variant = "BtreeSet"
-reason = "operation_family"
-note = "Contracts that state what the documentation of `alloc` promises."
-family = "BTreeSetOp"
-ops = ["new", "len", "contains", "insert"]
-
-[[excluded]]
-lean_ctor = "structural"
-rust_variant = "Structural"
-reason = "operation_family"
-note = "Trait methods that handle an owned value part by part."
-family = "StructuralOp"
-ops = ["clone", "eq", "cmp"]
 
 [[excluded]]
 lean_ctor = "boxFromVec"

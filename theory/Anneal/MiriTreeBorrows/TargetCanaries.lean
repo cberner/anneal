@@ -61,16 +61,14 @@ def refTo (cm : CallerMemory) : Query := ⟨[.ptr ⟨some 1, 0, .isize⟩], cm�
 
 def usizeTy : MirTy := .int .isize false
 
-/-- `fn next(r: &mut Range<usize>) -> Option<usize> { r.next() }` -/
-def next : Body where
+/-- `fn load(r: &u64) -> u64 { *r }` -/
+def load : Body where
   argumentCount := 1
-  locals := [.option usizeTy, .ref .mut (.range usizeTy)]
+  locals := [.int .i64 false, .ref .shared (.int .i64 false)]
   basicBlocks := [
-    { statements := []
-      terminator := .coreCall .rangeNext [.move ⟨1, []⟩] ⟨0, []⟩ (some 1)
-        .continue_ },
-    { statements := [], terminator := .return_ }]
-  identity := "rust-path-v1::next"
+    { statements := [.assign ⟨0, []⟩ (.use (.copy ⟨1, [.deref]⟩))]
+      terminator := .return_ }]
+  identity := "rust-path-v1::load"
 
 /-- Whether a target has the 64-bit layout. `s390x` has 64-bit pointers, but
 aligns `u128` to 8 bytes. -/
@@ -87,23 +85,8 @@ whichever pointer width the program states. -/
 theorem admitted_targets (t : CaptureTarget) :
     ([64, 32, 16].any fun bits =>
       @BodyStaticAdmittedTb (targetByteOrder t) lp64Layout
-        { program next t with pointerWidthBits := bits } next) = lp64 t := by
+        { program load t with pointerWidthBits := bits } load) = lp64 t := by
   cases t <;> rfl
-
-/-- `0x0102..0x0103` yields `0x0102`, and what is left is `0x0103..0x0103`. -/
-theorem range_next_little_endian :
-    run littleEndian (program next)
-        (refTo (caller 3 [2, 1, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0])) 2 =
-      .done (.returned
-        ⟨.optionVal (some (.scalar ⟨.isize, false, 0x0102⟩)),
-          caller 3 [3, 1, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0]⟩) := rfl
-
-theorem range_next_big_endian :
-    run bigEndian (program next)
-        (refTo (caller 3 [0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 1, 3])) 2 =
-      .done (.returned
-        ⟨.optionVal (some (.scalar ⟨.isize, false, 0x0102⟩)),
-          caller 3 [0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0, 0, 0, 0, 1, 3]⟩) := rfl
 
 def byteTy : MirTy := .int .i8 false
 

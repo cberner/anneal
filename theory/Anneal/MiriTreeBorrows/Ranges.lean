@@ -98,7 +98,7 @@ theorem stored (h : IsRange m aid a lo hi) :
 /-- A reference to the range is valid. -/
 theorem valid (h : IsRange m aid a lo hi) (req : Mutability) :
     refValidInMem m req rangeTy (.ptr ⟨some aid, 0, .isize⟩) = .ok () :=
-  h.stored.valid (off := 0) rfl rfl rfl rfl rfl
+  h.stored.valid (off := 0) rfl rfl rfl rfl rfl rfl
 
 theorem live_ (h : IsRange m aid a lo hi) (req : Mutability) :
     Live m req ⟨aid, 0, 16⟩ :=
@@ -200,69 +200,17 @@ variable {spans : List Span} {root : AllocId → Nat} {tags : Nat → Nat}
 private theorem read (hr : IsRange st.mem aid a lo hi) {tag : Nat}
     {tb : MiriTbState} (h : miriPerformRangedAccess st.tbState aid tag 0 16
       .read .visitChildrenOfAccessed = .ok tb) :
-    tbCellReadVal st rangeTy ⟨some aid, 0, .isize⟩ (.ptrTag (some tag))
-        { id := 0, size := 16, alignLog2 := 3, fieldOffsets := [] } =
-      .ok (range lo hi, .none, { st with tbState := tb }) := by
-  have hs := hr.stored
-  have hbytes : (a.bytes.drop 0).take 16 = rangeBytes lo hi := by
-    rw [hr.bytes]
-    rfl
-  unfold tbCellReadVal
+    tbReadIntegerBytes st ⟨some aid, 0, .isize⟩ (.ptrTag (some tag)) 16 =
+      .ok { st with tbState := tb } := by
+  unfold tbReadIntegerBytes
   dsimp only [tbAccessMem, tbExtractPtrTag?]
   rw [show miriPerformRangedAccess st.tbState aid tag
       (UInt64.toNat 0) 16 .read .visitChildrenOfAccessed = .ok tb from h]
   dsimp only
-  rw [show readBytes st.mem ⟨aid, UInt64.toNat 0⟩ 16 3 =
-      .ok ((a.bytes.drop 0).take 16) from
-    readBytes_ok_of_alloc (place := ⟨aid, 0⟩) hs.find hs.live hs.bounds
-      hs.aligned, hbytes]
+  rw [hr.find]
   dsimp only
-  rw [range_decodes hr.start hr.end_]
+  rw [hr.bytes]
   rfl
-
-/-- The call has the effect of `execRangeNextTb`, for which it borrows the
-range. -/
-private theorem call_next {accesses : List Op} {item : Val} {m : MemoryState}
-    (hr : IsRange st.mem aid a lo hi)
-    (h : Runs spans root tags st.tbState F (callOps .mut tmeta.implicitWrites
-      st.nextFrameId i parent new accesses ops))
-    (hi : Nat.blt i spans.length = true) (hspan : spanAt spans i = ⟨aid, 0, 16⟩)
-    (hF : Nests F st.nextFrameId i new) (hlive : Live m .shared ⟨aid, 0, 16⟩)
-    (hnew : tagsFrom (root aid) tags new = st.nextTag)
-    (hexec : ∀ (F : List MiriFrameProtectors) (st1 : StateTb),
-      st1.mem = st.mem →
-      Runs spans root tags st1.tbState F (accesses ++ .exit st.nextFrameId ::
-        ops) →
-      ∃ tb, execRangeNextTb st1 rangeTy ⟨some aid, 0, .isize⟩
-          (.ptrTag (some st.nextTag))
-          [(.ref .mut rangeTy, .ptr ⟨some aid, 0, .isize⟩)] (.option usizeTy) =
-            (.ok item m, .none, { st1 with tbState := tb, mem := m }) ∧
-        Runs spans root tags tb F (.exit st.nextFrameId :: ops)) :
-    ∃ tb, execCoreCallTb tmeta d { isFreeze := true } st .rangeNext
-        [(.ref .mut rangeTy, .ptr ⟨some aid, 0, .isize⟩)]
-        [.ptrTag (some (tagsFrom (root aid) tags parent))] (.option usizeTy)
-        vtables =
-          (.ok item m, .none, { st with
-            nextFrameId := st.nextFrameId + 1
-            nextTag := st.nextTag + 1
-            tbState := tb
-            mem := m }) ∧
-      Runs spans root tags tb F ops := by
-  let ⟨tb1, F', h1, hr1, hend⟩ := in_call (pt := rangeTy) (vtables := vtables)
-    (v := .ptr ⟨some aid, 0, .isize⟩) h hi hF
-    (by rw [hspan]; exact ⟨_, rfl, rfl, .inl ⟨rfl, rfl⟩⟩)
-    (by rw [hspan]; exact hr.live_ .mut) (by rw [hspan]; exact hnew)
-  let ⟨tb2, h2, hr2⟩ := hexec F' { st with
-    nextFrameId := st.nextFrameId + 1, nextTag := st.nextTag + 1
-    tbState := tb1 } rfl hr1
-  let ⟨tb3, h3, hr3⟩ := hend (m := m) hr2 (by rw [hspan]; exact hlive)
-  rw [hspan] at h1
-  refine ⟨tb3, ?_, hr3⟩
-  dsimp only [execCoreCallTb]
-  rw [h1]
-  dsimp only
-  rw [h2]
-  exact end_call h3
 
 /-- `next` that ends the loop. -/
 theorem next_none (hr : IsRange st.mem aid a lo hi) (hge : ¬ lo < hi)
@@ -280,29 +228,39 @@ theorem next_none (hr : IsRange st.mem aid a lo hi) (hge : ¬ lo < hi)
             nextTag := st.nextTag + 1
             tbState := tb }) ∧
       Runs spans root tags tb F ops := by
-  refine call_next hr h hi hspan hF (hr.live_ _) hnew fun F st1 hmem h => ?_
-  let ⟨tb, h1, hr1⟩ := h.access hi
-  rw [hspan] at h1
-  dsimp only at h1
-  rw [hnew] at h1
-  refine ⟨tb, ?_, hr1⟩
-  rw [← hmem] at hr
+  let ⟨tb1, F', h1, hr1, hend⟩ := in_call (pt := rangeTy) (vtables := vtables)
+    (v := .ptr ⟨some aid, 0, .isize⟩) h hi hF
+    (by rw [hspan]; exact ⟨_, rfl, rfl, .inl ⟨rfl, rfl⟩⟩)
+    (by rw [hspan]; exact hr.live_ .mut) (by rw [hspan]; exact hnew)
+  let ⟨tb2, h2, hr2⟩ := hr1.access hi
+  let ⟨tb3, h3, hr3⟩ := hend (m := st.mem) hr2
+    (by rw [hspan]; exact hr.live_ .shared)
+  rw [hspan] at h1 h2
+  dsimp only at h2
+  rw [hnew] at h2
   have hv := hr.next_value
   rw [ite_eq_right hge] at hv
-  unfold execRangeNextTb
-  rw [show layoutOfTyV2 rangeTy = some ⟨16, 3⟩ from rfl]
+  refine ⟨tb3, ?_, hr3⟩
+  dsimp only [execCoreCallTb]
+  rw [h1]
   dsimp only
-  rw [read hr h1]
+  rw [ite_false_of (fun h => nomatch h), read (st := { st with
+    nextFrameId := st.nextFrameId + 1, nextTag := st.nextTag + 1
+    tbState := tb1 }) hr h2]
   dsimp only
-  rw [hv, hmem]
+  rw [hv]
+  exact end_call h3
 
-/-- `next` that returns an item. It writes the range. -/
-theorem next_some {m : MemoryState} (hr : IsRange st.mem aid a lo hi)
+/-- `next` that returns an item. It writes the first field of the range, which
+is the place `j`. -/
+theorem next_some {m : MemoryState} {j : Nat} (hr : IsRange st.mem aid a lo hi)
     (hlt : lo < hi) (hm : IsRange.after st.mem a lo = m)
+    (htags : tbClearMemTagsRange aid 0 8 st.memTags = st.memTags)
     (h : Runs spans root tags st.tbState F (callOps .mut tmeta.implicitWrites
-      st.nextFrameId i parent new [.access i new .read, .access i new .write]
+      st.nextFrameId i parent new [.access i new .read, .access j new .write]
         ops))
     (hi : Nat.blt i spans.length = true) (hspan : spanAt spans i = ⟨aid, 0, 16⟩)
+    (hj : Nat.blt j spans.length = true) (hstart : spanAt spans j = ⟨aid, 0, 8⟩)
     (hF : Nests F st.nextFrameId i new)
     (hnew : tagsFrom (root aid) tags new = st.nextTag) :
     ∃ tb, execCoreCallTb tmeta d { isFreeze := true } st .rangeNext
@@ -316,27 +274,36 @@ theorem next_some {m : MemoryState} (hr : IsRange st.mem aid a lo hi)
             mem := m }) ∧
       Runs spans root tags tb F ops := by
   subst hm
-  refine call_next hr h hi hspan hF
-    ((hr.live_ .shared).overwrite hr.find hr.live) hnew fun F st1 hmem h => ?_
-  let ⟨tb1, h1, hr1⟩ := h.access hi
+  let ⟨tb1, F', h1, hr1, hend⟩ := in_call (pt := rangeTy) (vtables := vtables)
+    (v := .ptr ⟨some aid, 0, .isize⟩) h hi hF
+    (by rw [hspan]; exact ⟨_, rfl, rfl, .inl ⟨rfl, rfl⟩⟩)
+    (by rw [hspan]; exact hr.live_ .mut) (by rw [hspan]; exact hnew)
   let ⟨tb2, h2, hr2⟩ := hr1.access hi
+  let ⟨tb3, h3, hr3⟩ := hr2.access hj
+  let ⟨tb4, h4, hr4⟩ := hend (m := IsRange.after st.mem a lo) hr3
+    (by rw [hspan]; exact (hr.live_ .shared).overwrite hr.find hr.live)
   rw [hspan] at h1 h2
-  dsimp only at h1 h2
-  rw [hnew] at h1 h2
-  refine ⟨tb2, ?_, hr2⟩
-  rw [← hmem] at hr
-  rw [← hmem]
+  rw [hstart] at h3
+  dsimp only at h2 h3
+  rw [hnew] at h2 h3
   have hv := hr.next_value
   rw [ite_eq_left hlt] at hv
-  unfold execRangeNextTb
-  rw [show layoutOfTyV2 rangeTy = some ⟨16, 3⟩ from rfl]
+  refine ⟨tb4, ?_, hr4⟩
+  dsimp only [execCoreCallTb]
+  rw [h1]
   dsimp only
-  rw [read hr h1]
+  rw [ite_false_of (fun h => nomatch h), read (st := { st with
+    nextFrameId := st.nextFrameId + 1, nextTag := st.nextTag + 1
+    tbState := tb1 }) hr h2]
   dsimp only
   rw [hv]
   dsimp only [tbAccessMem, tbExtractPtrTag?]
-  rw [show miriPerformRangedAccess tb1 aid st.nextTag (UInt64.toNat 0) 16
-    .write .visitChildrenOfAccessed = .ok tb2 from h2]
+  rw [show miriPerformRangedAccess tb2 aid st.nextTag (UInt64.toNat 0) 8 .write
+    .visitChildrenOfAccessed = .ok tb3 from h3]
+  dsimp only
+  rw [show tbClearMemTagsRange aid (UInt64.toNat 0) 8 st.memTags = st.memTags
+    from htags]
+  exact end_call h4
 
 end
 

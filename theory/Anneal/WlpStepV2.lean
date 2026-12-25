@@ -669,7 +669,7 @@ theorem WlpV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
     WlpV2 p stop post (mkStateV2 (frame :: callers) cm m) := by
   refine WlpV2.of_step ?_
   rw [evalStepV2_callTerm hBody hBB hStmt hEnd hTerm]
-  unfold evalCallV2
+  unfold evalCallV2 evalCallWithV2
   cases callUnwindAllowedV2 p.panicStrategy unwind with
   | false => exact True.intro
   | true =>

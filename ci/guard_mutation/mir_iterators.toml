@@ -11,8 +11,8 @@ guard_id = "core_iterator_range_inclusive_new"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "RangeInclusive starts unexhausted"
-anchor = "        .ok (.tuple [lo, hi, .bool false], m)"
-replacement = "        .ok (.tuple [lo, hi, .bool true], m)"
+anchor = "      .ok (.tuple [lo, hi, .bool false], m)"
+replacement = "      .ok (.tuple [lo, hi, .bool true], m)"
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_range_iterator_guards"
 sanity_module = "CoreContractsSanity"
@@ -23,8 +23,8 @@ guard_id = "core_iterator_range_rev"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "Rev must retain the concrete range type"
-anchor = "      if (rangeIndexTy? ty).isSome && MirTy.beq ty inner then .ok (.tuple [v], m)"
-replacement = "      if (rangeIndexTy? ty).isSome then .ok (.tuple [v], m)"
+anchor = "      if isUsizeRange ty && MirTy.beq ty inner then .ok (.tuple [v], m)"
+replacement = "      if isUsizeRange ty then .ok (.tuple [v], m)"
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_range_iterator_guards"
 sanity_module = "CoreContractsSanity"
@@ -35,8 +35,8 @@ guard_id = "core_iterator_range_into_iter"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
 description = "IntoIterator must return the same range type"
-anchor = "    if (rangeIterIndexTy? ty).isSome && MirTy.beq ty dstTy then .ok (v, m)"
-replacement = "    if (rangeIterIndexTy? ty).isSome then .ok (v, m)"
+anchor = "    if isUsizeRangeIter ty && MirTy.beq ty dstTy then .ok (v, m)"
+replacement = "    if isUsizeRangeIter ty then .ok (v, m)"
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_range_iterator_guards"
 sanity_module = "CoreContractsSanity"
@@ -51,54 +51,6 @@ anchor = "  | .rangeNext, [(.ref .mut ty, .ptr p)] =>"
 replacement = "  | .rangeNext, [(.ref _ ty, .ptr p)] =>"
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_range_iterator_guards"
-sanity_module = "CoreContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "core_iterator_range_index_ty"
-target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
-target_module = "Trusted/MirSemantics/CoreContracts"
-description = "Both range bounds have the same integer type"
-anchor = "    if IntWidth.beq w v && s == t then some (w, s) else none"
-replacement = "    if IntWidth.beq w v then some (w, s) else none"
-fixture_module = "IteratorRefutations"
-theorem_name = "refute_typed_range_iterator_guards"
-sanity_module = "CoreContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "core_iterator_range_rank"
-target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
-target_module = "Trusted/MirSemantics/CoreContracts"
-description = "A signed index is ordered by value"
-anchor = "  if v.signed then\n    Nat.mod (bits + Nat.pow 2 (v.width.bitWidth - 1)) (Nat.pow 2 v.width.bitWidth)\n  else bits"
-replacement = "  bits"
-fixture_module = "IteratorRefutations"
-theorem_name = "refute_typed_range_iterator_guards"
-sanity_module = "CoreContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "core_iterator_range_inclusive_new_tys"
-target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
-target_module = "Trusted/MirSemantics/CoreContracts"
-description = "RangeInclusive::new keeps the types of its bounds"
-anchor = "      if (rangeIndexTy? dstTy).isSome && MirTy.beq a loTy && MirTy.beq b hiTy then"
-replacement = "      if (rangeIndexTy? dstTy).isSome then"
-fixture_module = "IteratorRefutations"
-theorem_name = "refute_typed_range_iterator_guards"
-sanity_module = "CoreContractsSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "core_iterator_range_next_item_ty"
-target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
-target_module = "Trusted/MirSemantics/CoreContracts"
-description = "Iterator next returns an item of the index type"
-anchor = "        if MirTy.beq dstTy (.option (.int w s)) then"
-replacement = "        if true || MirTy.beq dstTy (.option (.int w s)) then"
-fixture_module = "IteratorRefutations"
-theorem_name = "refute_typed_range_iterator_guards"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
@@ -243,5 +195,65 @@ anchor = "          .tuple [tail, .scalar w, iteratorUsize (n.bits.toNat + 1)])"
 replacement = "          .tuple [tail, .scalar w, .scalar n])"
 fixture_module = "IteratorRefutations"
 theorem_name = "refute_enumerate_chunks_guards"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_advance_once"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Adjacent windows share all but one element"
+anchor = "        match ptrAddInMem m tp.ptrBytes start 1 with"
+replacement = "        match ptrAddInMem m tp.ptrBytes start width with"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_page_plan_slice_windows"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_equal_width"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "A slice as long as the window yields exactly one item"
+anchor = "      else if Nat.blt len.toNat width then .ok (.optionVal none, v)"
+replacement = "      else if Nat.ble len.toNat width then .ok (.optionVal none, v)"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_page_plan_slice_windows"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_nonzero_width"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Width zero panics before testing the slice length"
+anchor = "        if Nat.beq w.bits.toNat 0 then .panicked"
+replacement = "        if Nat.beq w.bits.toNat 0 then .fault .undefined"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_page_plan_slice_windows"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_empty_range"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "A reversed range has zero length"
+anchor = "        | .rangeLen, .int .isize false => .ok (iteratorUsize (hi.toNat - lo.toNat), m)"
+replacement = "        | .rangeLen, .int .isize false => .ok (iteratorUsize (lo.toNat - hi.toNat), m)"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_page_plan_range"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_clone_range"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Cloning a reversed range preserves its endpoints"
+anchor = "        | .rangeClone, .range (.int .isize false) => .ok (.range lo hi, m)"
+replacement = "        | .rangeClone, .range (.int .isize false) => .ok (.range hi lo, m)"
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_page_plan_range"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false

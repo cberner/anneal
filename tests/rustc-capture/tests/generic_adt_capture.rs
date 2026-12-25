@@ -313,12 +313,25 @@ fn captures_generic_structs_with_ref_mut_ref_and_raw_ptr_fields() {
 /// nesting through the definition, nested `&&T` / mixed ref+raw-ptr /
 /// ref+heap fields or references to ref-carrying generic structs,
 /// non-`Freeze` or unsupported payloads, distinct definitions
-/// that print the same path, and definitions under a module named like a
-/// loaded crate (non-scalar const arguments and unsatisfied bounds are
-/// additionally guarded at the `extract::ty` unit level).
+/// that print the same path, definitions under a module named like a loaded
+/// crate, and (in whole-crate scope) generic definitions themselves
+/// (non-scalar const arguments and unsatisfied bounds are additionally guarded
+/// at the `extract::ty` unit level).
 #[test]
 fn refuses_unmodeled_generic_local_adts() {
     for (name, scope, source, needle) in [
+        (
+            "const-generic-definition",
+            "--scope=crate",
+            "pub struct Buf<const N: usize>(pub [u8; N]);\n",
+            "struct instantiations with non-concrete arguments are unsupported",
+        ),
+        (
+            "const-generic-enum-definition",
+            "--scope=crate",
+            "pub enum Flag<const N: usize> { A, B }\n",
+            "enum instantiations with non-concrete arguments are unsupported",
+        ),
         (
             "empty-generic-enum-drop",
             "--select=selected",
@@ -359,10 +372,10 @@ fn refuses_unmodeled_generic_local_adts() {
             "recursive generic enum types are unsupported",
         ),
         (
-            "generic-struct-ref-to-raw-pointer-field",
+            "generic-struct-nested-ref-field",
             "--select=selected",
-            "pub struct R<'a, T> { pub r: &'a *const T }\n\
-             pub fn selected(r: R<'_, u8>) -> bool { r.r.is_null() }\n",
+            "pub struct R<'a, T> { pub r: &'a &'a T }\n\
+             pub fn selected(r: R<'_, u8>) -> u8 { **r.r }\n",
             "outside the Profile v2 owned data fragment",
         ),
         (
@@ -394,11 +407,11 @@ fn refuses_unmodeled_generic_local_adts() {
             "outside the Profile v2 type fragment",
         ),
         (
-            "returned-ref-to-generic-ref-struct",
+            "ref-to-generic-ref-struct",
             "--select=selected",
             "pub struct Ref<'a, T> { pub r: &'a T }\n\
-             pub fn selected<'a>(r: &'a Ref<'a, u8>) -> &'a Ref<'a, u8> { r }\n",
-            "nested `&&T` reference",
+             pub fn selected<'a>(r: &'a Ref<'a, u8>) -> u8 { *r.r }\n",
+            "outside the Profile v2 type fragment",
         ),
         (
             "interior-mutable",
@@ -448,6 +461,12 @@ fn refuses_unmodeled_generic_local_adts() {
             "pub mod core { pub mod option { pub struct Option<T>(pub T); } }\n\
              pub fn selected(x: &crate::core::option::Option<u8>) -> u8 { x.0 }\n",
             "external crate shadowing",
+        ),
+        (
+            "generic-definition",
+            "--scope=crate",
+            "pub enum G<T> { A(T), N }\n",
+            "enum instantiations with non-concrete arguments are unsupported",
         ),
     ] {
         let fixture = Capture::new(source);

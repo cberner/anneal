@@ -1090,7 +1090,6 @@ impl Program {
                 }
             }
         }
-        super::library_ops::check_foreign_signatures(&bodies)?;
         // Profile v1 (`callsAdmitted`) refuses every `Call` whose callee is an
         // `unsafe fn`, while Profile v2 (`bodyCallAdmittedV2` + call-site
         // `CallSiteSafetyV2` discharge in `ProgramVerifiedV2`/`MirProfileV2`)
@@ -1272,12 +1271,6 @@ pub struct Configuration {
     /// Omitted when empty so default captures keep their exact manifest bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assumed_stubs: Vec<String>,
-    /// Library types that the captured program mentions and whose operations
-    /// have trusted contracts over a stand-in for their representation
-    /// ([`super::modeled_library_types`]), by public path and sorted. Omitted
-    /// when empty so other captures keep their exact manifest bytes.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub modeled_library_types: Vec<&'static str>,
     /// True only when `--allow-foreign-exports` was explicitly passed to
     /// `anneal-rustc-capture` to admit non-variadic, non-unwinding foreign-ABI
     /// export definitions and emit `ffi_exports.json`. Omitted when false so
@@ -1329,23 +1322,6 @@ pub struct CensusItem {
     pub excluded_by: Option<ExcludedTrait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assumed_stub_reason: Option<String>,
-    /// For a function or constant with type or const parameters in whole-crate
-    /// scope, which `selected` then marks only if capture covers it completely.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub generic: Option<GenericCoverage>,
-}
-
-/// The instances through which whole-crate capture covers a definition with
-/// type or const parameters. The definition has no code of its own.
-#[derive(Debug, Serialize)]
-pub struct GenericCoverage {
-    /// The canonical paths of the instances that the program contains, in
-    /// order. A constant has none, because a body that reads it holds its
-    /// value.
-    pub instances: Vec<String>,
-    /// Whether a downstream crate may instantiate the definition with
-    /// arguments that it chooses.
-    pub instantiable_downstream: bool,
 }
 
 #[derive(Debug, Serialize)]

@@ -203,7 +203,8 @@ theorem vec_usable {st : StateTb} {args : List (MirTy × Val)} {ty : MirTy}
       (.struct_ l (.vec elem :: fs)) (.tuple (.vec buf cap len :: others)))
     (hoffs : l.fieldOffsets = 0 :: offs)
     (hclosed : recResolveV2 none elem = some elem)
-    (helem : tyHasRawPtrTb elem = false ∧ tyHasHeapHandleV2 elem = false)
+    (helem : tyHasRawPtrTb elem = false ∧ tyHasHeapHandleV2 elem = false ∧
+      isBytePairTb elem = false)
     (hfs : ∀ t, t ∈ fs → ∃ w s, t = .int w s)
     (htag : ∀ b, buf.allocId = some b → ∃ root,
       tbLookupRootTag b st.allocRootTags = some root ∧
@@ -226,11 +227,11 @@ theorem vec_usable {st : StateTb} {args : List (MirTy × Val)} {ty : MirTy}
   rw [ite_false_of (fun h => nomatch h), ite_false_of (fun h => nomatch h),
     howned]
   dsimp only
-  rw [vec_field_roots hs hclosed helem.2 hfs hrs]
+  rw [vec_field_roots hs hclosed helem.2.1 hfs hrs]
   rw [List.flatMap_cons, List.flatMap_nil, List.append_nil]
   dsimp only [List.map]
-  rw [vec_field_seeds (tys := []) hs hoffs (by rw [helem.1, helem.2]; rfl) hfs
-    fun _ h => nomatch h]
+  rw [vec_field_seeds (tys := []) hs hoffs
+    (by rw [helem.1, helem.2.1, helem.2.2]; rfl) hfs fun _ h => nomatch h]
   cases hb : buf.allocId with
   | none => rfl
   | some b =>

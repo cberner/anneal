@@ -14,20 +14,18 @@
 //! in a fault, an abort, or a terminal value still shows the machine as it was
 //! when that statement or terminator began.
 
-use alloc::{collections::BTreeSet, format, string::String, sync::Arc};
+use alloc::{collections::BTreeSet, format, string::String, sync::Arc, vec::Vec};
 
 use super::{
     CallReturnTarget, CoreCallValue, EvalConfig, FrameState, LocalSlot, MachineState, MoveTracker,
-    MoveView, ReadSlotVal, StepOutcome, TerminalOut, call_args_match_body,
-    calls_v2::{CallResult, CallSite, call_result, free_unfinished_box},
-    check_assign_copy_hazard_v2, core_call_operands_admitted_v2, deallocate_local,
-    drops_v2::drop_place_v2,
-    enums_v2::set_discriminant_v2,
-    eval_arg_operands_v2, eval_operand_to_slot_v2, eval_primitive_operand_v2, eval_rvalue_v2,
-    eval_switch_target, exec_core_call_op, exec_ptr_copy_nonoverlapping, has_escaping_rodata_ptr,
-    live_uninit_slot, load_indirect, move_definitely_disjoint, place_static_ty_v2, read_place_v2,
-    resolve_place_dest_v2, sysroot_num_bin_op, sysroot_num_body, uninit_class,
-    validate_panic_abort_args, write_place_dest_v2,
+    MoveView, ReadSlotVal, StepOutcome, TerminalOut, admission_v2::body_call_admitted_v2,
+    call_args_match_body, call_in_place_args_v2, check_assign_copy_hazard_v2,
+    core_call_operands_admitted_v2, deallocate_local, eval_arg_operands_v2,
+    eval_operand_to_slot_v2, eval_primitive_operand_v2, eval_rvalue_v2, eval_switch_target,
+    exec_core_call_op, exec_ptr_copy_nonoverlapping, has_escaping_rodata_ptr, init_locals,
+    live_uninit_slot, load_indirect, local_is_indirect_v2, move_definitely_disjoint,
+    place_static_ty_v2, read_place_v2, resolve_place_dest_v2, sysroot_num_bin_op, sysroot_num_body,
+    uninit_class, validate_panic_abort_args, write_place_dest_v2,
 };
 use crate::{
     ir::{
@@ -36,15 +34,17 @@ use crate::{
         UnwindAction,
     },
     memory::{
-        MemoryState, layout_of_ty, refs_stay_in_caller_mem, refs_valid_in_mem, values_disjoint,
+        MemoryState, layout_of_ty, ref_access_spans, ref_access_spans_list,
+        refs_stay_in_caller_mem, refs_valid_in_mem, refs_valid_in_mem_list,
+        spans_pairwise_disjoint,
     },
     ops::eval_bin_op,
-    value::{FaultDetail, UbClass, Val},
+    value::{FaultDetail, UbClass, Val, check_args_match},
 };
 
 /// Whether `unwind` may appear on a call under `panic`, matching
 /// `Trusted.MirSemantics.callUnwindAllowedV2`.
-pub(super) const fn call_unwind_allowed_v2(panic: PanicStrategy, unwind: UnwindAction) -> bool {
+const fn call_unwind_allowed_v2(panic: PanicStrategy, unwind: UnwindAction) -> bool {
     !matches!((panic, unwind), (PanicStrategy::Abort, UnwindAction::Cleanup { .. }))
 }
 
@@ -79,7 +79,7 @@ fn check_assert_may_panic(msg: AssertKind, overflow_checks: bool) -> Result<(), 
 
 impl MachineState {
     /// Locals, move tracking, and memory of the active frame.
-    pub(super) fn active_parts(&mut self) -> (&mut [LocalSlot], MoveTracker<'_>, &mut MemoryState) {
+    fn active_parts(&mut self) -> (&mut [LocalSlot], MoveTracker<'_>, &mut MemoryState) {
         let idx = self.frames.len() - 1;
         (
             &mut self.frames[idx].locals,
@@ -255,10 +255,10 @@ impl MachineState {
                 exec_ptr_copy_nonoverlapping(mem, &mut moved, elem, *s, *d, n.bits as u64)?;
                 "copy_nonoverlapping".into()
             }
-            Statement::SetDiscriminant { place, variant_idx } => {
-                let (locals, mut moved, mem) = self.active_parts();
-                set_discriminant_v2(tys, locals, &mut moved, mem, place, *variant_idx, endian)?;
-                format!("set_discriminant(_{}, {variant_idx})", place.local)
+            Statement::SetDiscriminant { .. } => {
+                return Err(FaultDetail::unsupported(
+                    "SetDiscriminant is unsupported in anneal-mir-eval Profile v2",
+                ));
             }
             _ => return Err(FaultDetail::unsupported("unmodeled MIR statement")),
         };
@@ -439,75 +439,24 @@ impl MachineState {
                 }
                 self.leave_frame_unwinding_v2(program)
             }
-            Terminator::Call { callee, args, dst_local, dst_projection, target, unwind }
-            | Terminator::CallNe {
-                eq_callee: callee,
-                args,
-                dst_local,
-                dst_projection,
-                target,
-                unwind,
-            } => {
-                let site = CallSite {
-                    args,
-                    dst_local: *dst_local,
-                    dst_projection,
-                    target: *target,
-                    unwind: *unwind,
-                };
-                self.eval_call_v2(program, body, *callee as usize, site, config)
-            }
-            Terminator::CallVia {
-                via,
+            Terminator::Call {
                 callee,
                 args,
                 dst_local,
                 dst_projection,
-                target,
+                target: Some(target),
                 unwind,
-            } => {
-                let site = CallSite {
-                    args,
-                    dst_local: *dst_local,
-                    dst_projection,
-                    target: *target,
-                    unwind: *unwind,
-                };
-                self.eval_call_via_v2(program, body, via, *callee as usize, site, config)
-            }
-            Terminator::CallIndirect {
-                abi,
-                func,
+            } => self.eval_call_v2(
+                program,
+                body,
+                *callee,
                 args,
-                dst_local,
+                *dst_local,
                 dst_projection,
-                target,
-                unwind,
-            } => {
-                let site = CallSite {
-                    args,
-                    dst_local: *dst_local,
-                    dst_projection,
-                    target: *target,
-                    unwind: *unwind,
-                };
-                self.eval_call_indirect_v2(program, body, *abi, func, site, config)
-            }
-            Terminator::VtableCall { trait_id, slot_idx, args, dst_local, target, unwind } => {
-                let site = CallSite {
-                    args,
-                    dst_local: *dst_local,
-                    dst_projection: &[],
-                    target: *target,
-                    unwind: *unwind,
-                };
-                self.eval_vtable_call_v2(program, body, *trait_id, *slot_idx, site, config)
-            }
-            Terminator::Drop { place, target, .. } => {
-                let (locals, mut moved, mem) = self.active_parts();
-                drop_place_v2(tys, locals, &mut moved, mem, place, endian)?;
-                Ok(self.jump(*target, format!("drop(_{}->bb{target})", place.local)))
-            }
+                *target,
+                *unwind,
+                config,
+            ),
             Terminator::SysrootCall {
                 op,
                 args,
@@ -526,11 +475,15 @@ impl MachineState {
                 *unwind,
                 config,
             ),
-            Terminator::OsSync { .. } => {
-                Err(FaultDetail::unsupported("futex calls belong to the concurrent model"))
-            }
             Terminator::CoreCall { target: None, .. }
+            | Terminator::Call { target: None, .. }
             | Terminator::SysrootCall { target: None, .. }
+            | Terminator::CallNe { .. }
+            | Terminator::CallVia { .. }
+            | Terminator::VtableCall { .. }
+            | Terminator::OsSync { .. }
+            | Terminator::CallIndirect { .. }
+            | Terminator::Drop { .. }
             | Terminator::Unsupported => {
                 Err(FaultDetail::unsupported("unmodeled Profile v2 MIR terminator"))
             }
@@ -539,7 +492,7 @@ impl MachineState {
 
     /// Write `val` to an unprojected local of the active frame
     /// (`writePlaceV2`).
-    pub(super) fn write_local_v2(
+    fn write_local_v2(
         &mut self,
         tys: &[Ty],
         local: u32,
@@ -553,6 +506,89 @@ impl MachineState {
         let view = moved.as_view();
         let dest = resolve_place_dest_v2(tys, locals, view, mem, local, &[], ty, config.endian)?;
         write_place_dest_v2(locals, &mut moved, mem, &dest, ty, val, config.endian)
+    }
+
+    /// Enter a captured callee (`Trusted.MirSemantics.evalCallV2`). The caller
+    /// stays at its call terminator until the callee returns or unwinds.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_call_v2(
+        &mut self,
+        program: &Program,
+        body: &Body,
+        callee: u32,
+        args: &[Operand],
+        dst_local: u32,
+        dst_projection: &[ProjectionElem],
+        target: u32,
+        unwind: UnwindAction,
+        config: &EvalConfig,
+    ) -> Result<StepOutcome, FaultDetail> {
+        if !call_unwind_allowed_v2(program.panic, unwind) {
+            return Err(FaultDetail::unsupported(
+                "call with UnwindAction::Cleanup under -Cpanic=abort is unsupported",
+            ));
+        }
+        let tys = body.local_tys.as_slice();
+        let (locals, mut moved, mem) = self.active_parts();
+        if !move_definitely_disjoint(args, dst_local, dst_projection)
+            || call_in_place_args_v2(locals, args)
+            || local_is_indirect_v2(locals, dst_local)
+        {
+            return Err(FaultDetail::unsupported(
+                "call operands or destination may alias in place in Profile v2",
+            ));
+        }
+        let (Some(dst_ty), Some(callee_body)) =
+            (tys.get(dst_local as usize), program.bodies.get(callee as usize))
+        else {
+            return Err(FaultDetail::unsupported("call destination or callee is out of bounds"));
+        };
+        if !body_call_admitted_v2(callee_body) {
+            return Err(FaultDetail::unsupported(format!(
+                "callee '{}' fails Profile v2 static admission",
+                callee_body.identity
+            )));
+        }
+        let (Some(ret_ty), Some(param_tys)) = (callee_body.return_ty(), callee_body.param_tys())
+        else {
+            return Err(FaultDetail::unsupported("callee argument count exceeds locals"));
+        };
+        if !ret_ty.structural_eq(dst_ty) {
+            return Err(FaultDetail::unsupported(
+                "call destination type disagrees with callee return type",
+            ));
+        }
+        let typed_args = eval_arg_operands_v2(tys, locals, &mut moved, mem, args, config.endian)?;
+        check_live_destination(locals, dst_local)?;
+        let types_match = typed_args.len() == param_tys.len()
+            && typed_args.iter().zip(param_tys).all(|((ty, _), param)| ty.structural_eq(param));
+        let arg_vals: Vec<Val> = typed_args.into_iter().map(|(_, val)| val).collect();
+        if !types_match || !check_args_match(&arg_vals, param_tys, true) {
+            return Err(FaultDetail::unsupported(
+                "call arguments disagree with callee parameter types",
+            ));
+        }
+        refs_valid_in_mem_list(mem, config.endian, param_tys, &arg_vals)?;
+        if !spans_pairwise_disjoint(&ref_access_spans_list(param_tys, &arg_vals)) {
+            return Err(FaultDetail::undefined_classified(
+                UbClass::InvalidReferenceProduced,
+                "overlapping mutable reference arguments in a call",
+            ));
+        }
+        self.frames.push(FrameState {
+            def_id: callee as usize,
+            block_idx: 0,
+            stmt_idx: 0,
+            locals: init_locals(callee_body, &arg_vals),
+            sysroot_op: None,
+            return_to: Some(CallReturnTarget {
+                block_idx: Some(target as usize),
+                dst_local,
+                dst_projection: Vec::new(),
+            }),
+        });
+        self.moved_locals_per_frame.push(BTreeSet::new());
+        Ok(StepOutcome::Stepped { summary: format!("call(body_{callee})") })
     }
 
     /// Run a pinned `core::num` call in one step, without a frame
@@ -602,8 +638,8 @@ impl MachineState {
             Some(LocalSlot::Immediate { val: None }) => {
                 (uninit_class(moved.locals, 0), "returning with uninitialized _0")
             }
-            Some(LocalSlot::PartialTuple { .. } | LocalSlot::MovedEnum { .. }) => {
-                (UbClass::MoveDeinitLocalRead, "returning with a partially moved _0")
+            Some(LocalSlot::PartialTuple { .. }) => {
+                (UbClass::MoveDeinitLocalRead, "returning with partially moved tuple in _0")
             }
             Some(LocalSlot::Dead) => (UbClass::DeadLocalAccess, "returning with dead _0"),
             Some(LocalSlot::Indirect { place }) => {
@@ -642,42 +678,20 @@ impl MachineState {
                 "returned reference escapes callee stack frame",
             ));
         }
-        self.check_returned_refs_v2(ret_ty, &ret_val, config)?;
-        let frame_allocs = self.frames[0]
-            .locals
-            .iter()
-            .filter_map(|slot| match slot {
-                LocalSlot::Indirect { place } => Some(place.alloc_id),
-                _ => None,
-            })
-            .collect();
+        refs_valid_in_mem(&self.mem, config.endian, ret_ty, &ret_val)?;
+        if !spans_pairwise_disjoint(&ref_access_spans(ret_ty, &ret_val)) {
+            return Err(FaultDetail::undefined_classified(
+                UbClass::OverlappingMutRefsReturned,
+                "returned references violate mutable-borrow disjointness",
+            ));
+        }
         Ok(StepOutcome::Done(TerminalOut::Returned {
             ret: ret_val,
-            caller_mem: self.mem.extract_return_memory(&self.caller_mem, &frame_allocs),
+            caller_mem: self.mem.extract_caller_memory(&self.caller_mem),
         }))
     }
 
-    /// Check that returned references are valid and that no two of them allow
-    /// conflicting accesses.
-    fn check_returned_refs_v2(
-        &self,
-        ret_ty: &Ty,
-        ret_val: &Val,
-        config: &EvalConfig,
-    ) -> Result<(), FaultDetail> {
-        let (tys, vals) = (core::slice::from_ref(ret_ty), core::slice::from_ref(ret_val));
-        refs_valid_in_mem(&self.mem, config.endian, ret_ty, ret_val)?;
-        if values_disjoint(&self.mem, config.endian, tys, vals) {
-            Ok(())
-        } else {
-            Err(FaultDetail::undefined_classified(
-                UbClass::OverlappingMutRefsReturned,
-                "returned references violate mutable-borrow disjointness",
-            ))
-        }
-    }
-
-    /// `Trusted.MirSemantics.evalReturnToCallerV2`.
+    /// `Trusted.MirSemantics.evalReturnToCallerV2` for a caller at a `Call`.
     fn return_to_caller_v2(
         &mut self,
         program: &Program,
@@ -688,7 +702,13 @@ impl MachineState {
         let frame_idx = self.frames.len() - 1;
         self.deallocate_frame_locals_v2(frame_idx)?;
         // The callee's locals are gone, so a reference to one is invalid here.
-        self.check_returned_refs_v2(ret_ty, &ret_val, config)?;
+        refs_valid_in_mem(&self.mem, config.endian, ret_ty, &ret_val)?;
+        if !spans_pairwise_disjoint(&ref_access_spans(ret_ty, &ret_val)) {
+            return Err(FaultDetail::undefined_classified(
+                UbClass::OverlappingMutRefsReturned,
+                "returned references violate mutable-borrow disjointness",
+            ));
+        }
         let Some(CallReturnTarget { block_idx: Some(target), dst_local, dst_projection }) =
             self.frames[frame_idx].return_to.clone()
         else {
@@ -699,48 +719,57 @@ impl MachineState {
             .bodies
             .get(caller.def_id)
             .ok_or_else(|| FaultDetail::unsupported("caller def_id out of bounds"))?;
-        let result = caller_body
-            .blocks
-            .get(caller.block_idx)
-            .filter(|bb| caller.stmt_idx == bb.statements.len() && dst_projection.is_empty())
-            .and_then(call_result);
-        let Some((result, _)) = result else {
+        let at_call = caller_body.blocks.get(caller.block_idx).is_some_and(|bb| {
+            matches!(bb.terminator, Terminator::Call { .. })
+                && caller.stmt_idx == bb.statements.len()
+        });
+        if !at_call || !dst_projection.is_empty() {
             return Err(FaultDetail::unsupported("caller frame is not at a modeled call"));
-        };
-        // `step_v2` restores the active frame after a fault, so the callee's is
-        // put back before one.
-        let callee = (self.frames.pop(), self.moved_locals_per_frame.pop());
+        }
+        let dst_ty = caller_body
+            .local_tys
+            .get(dst_local as usize)
+            .ok_or_else(|| FaultDetail::unsupported("call destination local out of bounds"))?;
+        // Every fallible action on the caller happens before the callee frame
+        // is popped, so `step_v2` never has to restore a popped frame.
         let old_caller = self.frames[frame_idx - 1].locals.clone();
         let old_caller_moved = self.moved_locals_per_frame[frame_idx - 1].clone();
-        if let Err(err) =
-            self.write_call_result_v2(caller_body, dst_local, &result, ret_val, config)
-        {
+        let mut moved = MoveTracker {
+            locals: &mut self.moved_locals_per_frame[frame_idx - 1],
+            bytes: &mut self.move_deinit_bytes,
+        };
+        let locals = &mut self.frames[frame_idx - 1].locals;
+        let written = resolve_place_dest_v2(
+            &caller_body.local_tys,
+            locals,
+            moved.as_view(),
+            &self.mem,
+            dst_local,
+            &[],
+            dst_ty,
+            config.endian,
+        )
+        .and_then(|dest| {
+            write_place_dest_v2(
+                locals,
+                &mut moved,
+                &mut self.mem,
+                &dest,
+                dst_ty,
+                ret_val,
+                config.endian,
+            )
+        });
+        if let Err(err) = written {
             self.frames[frame_idx - 1].locals = old_caller;
             self.moved_locals_per_frame[frame_idx - 1] = old_caller_moved;
-            self.frames.extend(callee.0);
-            self.moved_locals_per_frame.extend(callee.1);
             return Err(err);
         }
+        self.pop_frames_v2(frame_idx);
         let frame = self.active_frame();
         frame.block_idx = target;
         frame.stmt_idx = 0;
         Ok(StepOutcome::Stepped { summary: format!("return(->bb{target})") })
-    }
-
-    /// Write what a call produced to its destination in the active frame.
-    fn write_call_result_v2(
-        &mut self,
-        caller_body: &Body,
-        dst_local: u32,
-        result: &CallResult<'_>,
-        returned: Val,
-        config: &EvalConfig,
-    ) -> Result<(), FaultDetail> {
-        if let CallResult::IntoBox { pointee } = result {
-            return self.finish_box_clone_v2(pointee, dst_local, &returned, config);
-        }
-        let val = result.of(returned)?;
-        self.write_local_v2(&caller_body.local_tys, dst_local, val, config)
     }
 
     fn pop_frames_v2(&mut self, keep: usize) {
@@ -797,7 +826,7 @@ impl MachineState {
             self.deallocate_frame_locals_v2(idx)?;
             if idx == 0 {
                 return Ok(StepOutcome::Done(TerminalOut::Unwound {
-                    caller_mem: self.mem.extract_return_memory(&self.caller_mem, &BTreeSet::new()),
+                    caller_mem: self.mem.extract_caller_memory(&self.caller_mem),
                 }));
             }
             idx -= 1;
@@ -806,48 +835,39 @@ impl MachineState {
                 .bodies
                 .get(caller.def_id)
                 .ok_or_else(|| FaultDetail::unsupported("caller def_id out of bounds"))?;
-            let call = caller_body
-                .blocks
-                .get(caller.block_idx)
-                .filter(|bb| caller.stmt_idx == bb.statements.len())
-                .and_then(call_result);
-            let Some((result, unwind)) = call else {
-                return Err(FaultDetail::unsupported("caller frame is not at a modeled call"));
+            let unwind = match caller_body.blocks.get(caller.block_idx) {
+                Some(bb) if caller.stmt_idx == bb.statements.len() => match &bb.terminator {
+                    Terminator::Call { unwind, .. } => Some(*unwind),
+                    _ => None,
+                },
+                _ => None,
             };
-            let mut freed_box = None;
-            if let (CallResult::IntoBox { pointee }, Some(target)) =
-                (&result, self.frames[idx + 1].return_to.as_ref())
-            {
-                freed_box = Some(target.dst_local);
-                free_unfinished_box(&mut self.mem, &self.frames[idx], target.dst_local, pointee)?;
-            }
             match unwind {
-                UnwindAction::Cleanup { block } => {
+                None => {
+                    return Err(FaultDetail::unsupported("caller frame is not at a modeled call"));
+                }
+                Some(UnwindAction::Cleanup { block }) => {
                     check_cleanup_target(caller_body, block, "call")?;
                     self.pop_frames_v2(idx + 1);
-                    if let Some(local) = freed_box {
-                        self.frames[idx].locals[local as usize] =
-                            LocalSlot::Immediate { val: None };
-                    }
                     return Ok(self.jump(block, format!("unwind_cleanup(->bb{block})")));
                 }
-                UnwindAction::Terminate => {
+                Some(UnwindAction::Terminate) => {
                     return Ok(StepOutcome::Aborted {
                         caller_mem: self.mem.extract_caller_memory(&self.caller_mem),
                     });
                 }
-                UnwindAction::Unreachable => {
+                Some(UnwindAction::Unreachable) => {
                     return Err(FaultDetail::undefined(
                         "call unwound into UnwindAction::Unreachable",
                     ));
                 }
-                UnwindAction::Continue => {}
+                Some(UnwindAction::Continue) => {}
             }
         }
     }
 }
 
-pub(super) fn check_live_destination(locals: &[LocalSlot], local: u32) -> Result<(), FaultDetail> {
+fn check_live_destination(locals: &[LocalSlot], local: u32) -> Result<(), FaultDetail> {
     match locals.get(local as usize) {
         None => Err(FaultDetail::unsupported("call destination local out of bounds")),
         Some(LocalSlot::Dead) => Err(FaultDetail::undefined_classified(

@@ -104,35 +104,6 @@ impl Capture {
     }
 }
 
-/// Capture `selected` in `source` under `--panic=abort` and return the
-/// operation of every `core_call` in the captured bodies, in order.
-pub(crate) fn selected_core_calls(source: &str) -> Vec<Value> {
-    let fixture = Capture::new(source.as_bytes());
-    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-    assert!(out.status.success(), "{source}\n{}\n{}", stdout(&out), stderr(&out));
-    core_calls(&fixture.manifest())
-}
-
-/// The operation of every `core_call` in the bodies of `manifest`, in order.
-pub(crate) fn core_calls(manifest: &Value) -> Vec<Value> {
-    let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    bodies
-        .iter()
-        .flat_map(|body| body["blocks"].as_array().unwrap())
-        .map(|block| &block["terminator"])
-        .filter(|terminator| terminator["kind"] == "core_call")
-        .map(|terminator| terminator["op"].clone())
-        .collect()
-}
-
-/// Assert that capturing `selected` in `source` under `--panic=abort` is
-/// refused with a reason that contains `needle`.
-pub(crate) fn assert_selected_refused(source: &str, needle: &str) {
-    let fixture = Capture::new(source.as_bytes());
-    let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
-    assert_refused(source, &fixture, &output, needle);
-}
-
 /// The right-hand side of `abbrev {name} : Trusted.MirAst.MirTy` in a
 /// rendered capture, which names each struct and enum type once.
 pub(crate) fn ty_def_rhs<'a>(lean: &'a str, name: &str) -> &'a str {

@@ -191,22 +191,22 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   add one to MirWp.V2Memory.RefValidCore. MirSymExec.V2.Values gains 15,
 ///   because MirWp.V2Memory.InitPlaces no longer generates the equation
 ///   lemmas of `refsValidInMem` that it uses.
-/// - `810 -> 811`: `isSupportedV2LocalTy` has one arm for shared and mutable
-///   references to the same types. This adds one splitter to its equation
-///   lemmas, which Stdlib.Slice generates.
-/// - `811 -> 813`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
-///   a wildcard.
-/// - `813 -> 816`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
-///   result of a comparison with wildcards.
-/// - `816 -> 820`: the wildcard case of `tableLe` in ConstTableV2 adds three
-///   splitters, and `ByteIterV2.receiver` adds one.
-/// - `820 -> 822`: the proofs about Tree Borrows use the memory frames of
+/// - `810 -> 820`: opaque errors in `Result` add eight splitters each to
+///   Stdlib.Alloc and Stdlib.Ptr and three to Stdlib.Common, and remove nine
+///   from Stdlib.Slice.
+/// - `820 -> 821`: opaque types in calls to stubs add one splitter to
+///   Stdlib.Common.
+/// - `821 -> 917`: bundling the 18 modules of MirSymExec.V2.Program, the
+///   symbolic execution of whole programs, adds 96 splitters.
+/// - `917 -> 920`: more checked steps add two splitters to its module Core and
+///   one to its module Steps.
+/// - `920 -> 922`: the proofs about Tree Borrows use the memory frames of
 ///   Generic.MemFrameExt, which is now bundled. Its `SizedRefValidInMem` and
 ///   `clearPaddingByMask` match with wildcards.
-/// - `822 -> 825`: three proofs in MiriTreeBorrows.Vectors restate a match of a
+/// - `922 -> 925`: three proofs in MiriTreeBorrows.Vectors restate a match of a
 ///   trusted function on two values, which has a wildcard. The equation lemmas
 ///   of these functions would add more.
-const MAX_SPARSE_CASES_ON: usize = 825;
+const MAX_SPARSE_CASES_ON: usize = 925;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

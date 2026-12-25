@@ -216,50 +216,6 @@ fn static_non_escaping_closures_lower_to_upvar_structs_and_direct_calls() {
                    f(5)\n\
                }\n"[..],
         ),
-        (
-            "by-reference-capture-fn",
-            &b"pub fn selected(y: u32) -> u32 {\n\
-                   let f = |x: u32| x.wrapping_add(y);\n\
-                   f(3)\n\
-               }\n"[..],
-        ),
-        (
-            "by-reference-capture-fnmut",
-            &b"pub fn selected(mut y: u32) -> u32 {\n\
-                   let mut f = |x: u32| { y = y.wrapping_add(x); y };\n\
-                   f(3)\n\
-               }\n"[..],
-        ),
-        (
-            "closure-captures-closure",
-            &b"pub fn selected(y: u32) -> u32 {\n\
-                   let g = move || y;\n\
-                   let h = move || g();\n\
-                   h()\n\
-               }\n"[..],
-        ),
-        (
-            "stored-in-tuple",
-            &b"pub fn selected(y: u32) -> u32 {\n\
-                   let p = (move || y, 1u8);\n\
-                   (p.0)()\n\
-               }\n"[..],
-        ),
-        (
-            "in-a-generic-function",
-            &b"fn mask<T: Copy>(_t: T, y: u32) -> u32 { let f = |x: u32| x ^ y; f(3) }\n\
-               pub fn selected(y: u32) -> u32 { mask(1u8, y) ^ mask(true, y) }\n"[..],
-        ),
-        (
-            "generic-hof-stores-closure-in-option",
-            &b"fn call<F: Fn() -> u32>(f: F) -> u32 {\n\
-                   let o = Some(f);\n\
-                   if let Some(g) = &o { g() } else { 0 }\n\
-               }\n\
-               pub fn selected(y: u32) -> u32 {\n\
-                   call(move || y)\n\
-               }\n"[..],
-        ),
     ] {
         let cap = Capture::new(src);
         let out = cap.selected_command().output().unwrap();
@@ -461,6 +417,92 @@ fn static_closures_admit_cross_trait_adapters_borrowing_fnonce_and_generic_hofs(
 }
 
 #[test]
+fn generic_parent_closures_use_their_own_instantiation() {
+    let src = br#"
+        pub trait Width { fn fixed_width() -> Option<usize>; }
+        impl Width for u64 { fn fixed_width() -> Option<usize> { Some(8) } }
+        impl Width for u8 { fn fixed_width() -> Option<usize> { Some(1) } }
+        pub fn generic<K: Width>(n: usize) -> usize {
+            let f = move || match K::fixed_width() { Some(w) => w * n, None => 0 };
+            f()
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap
+            .command()
+            .args(flags)
+            .arg("--panic=abort")
+            .arg("--instantiate")
+            .arg(r#"{"path":"generic","args":["u64"]}"#)
+            .arg("--instantiate")
+            .arg(r#"{"path":"generic","args":["u8"]}"#)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let callee = |body: &serde_json::Value| {
+            let calls: Vec<_> = body["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|bb| &bb["terminator"])
+                .filter(|term| term["kind"] == "call")
+                .collect();
+            assert_eq!(calls.len(), 1, "{body}");
+            &bodies[calls[0]["callee"].as_u64().unwrap() as usize]
+        };
+        assert_eq!(manifest["selected"].as_array().unwrap().len(), 2);
+        let mut environments = Vec::new();
+        for ty in ["u64", "u8"] {
+            let id = format!("rust-path-v1::generic::<{ty}>");
+            let parent = bodies.iter().find(|b| b["identity"] == id).unwrap();
+            let closure = callee(parent);
+            assert_eq!(closure["identity"], format!("{id}::{{closure#0}}"), "{manifest}");
+            let implementation = callee(closure);
+            assert_eq!(
+                implementation["identity"],
+                format!("rust-path-v1::<{ty} as Width>::fixed_width"),
+                "{manifest}"
+            );
+            environments.push(&closure["local_tys"][1]);
+        }
+        // Both environments store just one usize. Their nominal types
+        // must still differ so callers cannot exchange the two bodies.
+        assert_ne!(environments[0], environments[1], "{manifest}");
+    }
+
+    let cap = Capture::new(src);
+    let out = cap.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let fail = status(&out);
+    assert!(fail.to_string().contains("require a concrete parent instance"), "{fail}");
+    cap.assert_no_capture_artifacts();
+}
+
+#[test]
+fn generic_parent_closure_survives_a_generic_fn_once_adapter() {
+    let cap = Capture::new(
+        br#"
+            fn apply<F: FnOnce() -> usize>(f: F) -> usize { f() }
+            fn helper<const N: usize>(x: usize) -> usize { apply(move || N + x) }
+            pub fn selected(x: usize) -> usize { helper::<7>(x) + helper::<13>(x) }
+        "#,
+    );
+    let out = cap.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for n in [7, 13] {
+        let path = format!("helper::<{n}>::{{closure#0}}");
+        let ids = || bodies.iter().map(|b| b["identity"].as_str().unwrap());
+        assert!(ids().any(|id| id.ends_with(&path)), "{manifest}");
+        assert!(ids().any(|id| id.contains(&format!("apply::<{{closure@{path}}}>"))), "{manifest}");
+    }
+}
+
+#[test]
 fn static_closures_admit_whole_crate_scope_when_their_function_is_captured() {
     let cap = Capture::new(
         b"pub fn selected(y: u32) -> u32 {\n\
@@ -545,10 +587,12 @@ fn closures_inside_stubbed_functions_stay_uncaptured_in_whole_crate_scope() {
 }
 
 #[test]
-fn a_closure_takes_an_argument_tuple_built_elsewhere() {
-    // An explicit `Fn*` call moves its argument tuple into a temporary, which
-    // no pointer reaches even if one points to the local that it came from.
-    let fixture = Capture::new(
+fn closure_argument_tuples_must_be_fresh_temporaries() {
+    // A tuple passed through an explicit `Fn*` call must be a fresh
+    // temporary built by a tuple aggregate in the call's block; a tuple local
+    // (here one whose field address is taken) moved into the call's
+    // temporary is refused.
+    let bad = Capture::new(
         b"#![feature(fn_traits, unboxed_closures)]\n\
           pub struct S(pub u32);\n\
           pub fn selected() -> u32 {\n\
@@ -560,136 +604,52 @@ fn a_closure_takes_an_argument_tuple_built_elsewhere() {
               core::ops::FnOnce::call_once(f, t)\n\
           }\n",
     );
-    let out = fixture
+    let out = bad
         .selected_command()
         .arg("--panic=abort")
         .arg("--allow-unstable-feature=fn_traits")
         .arg("--allow-unstable-feature=unboxed_closures")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-    let kinds = body_terminator_kinds(&fixture.manifest(), "rust-path-v1::selected");
-    assert_eq!(kinds.iter().filter(|k| *k == "call").count(), 1, "{kinds:?}");
-}
-
-/// A caller can run a closure that a selected function returns, and no command
-/// line can select the closure. So its body is captured with the function,
-/// wherever it is in the result.
-#[test]
-fn a_selected_function_brings_the_closures_that_it_returns() {
-    for source in [
-        &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 { move |x| x ^ y }\n"[..],
-        b"pub fn selected(y: u32) -> Option<impl Fn(u32) -> u32> { Some(move |x| x ^ y) }\n",
-        b"pub fn selected(y: u32) -> (u8, impl Fn(u32) -> u32) { (0, move |x| x ^ y) }\n",
-        b"pub struct Held<F> { pub f: F }\n\
-          pub fn selected(y: u32) -> Held<impl Fn(u32) -> u32> { Held { f: move |x| x ^ y } }\n",
-    ] {
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-        let closure = "rust-path-v1::selected::{closure#0}";
-        assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
-    }
-    let fixture = Capture::new(
-        b"fn shift<T: Copy>(y: T) -> impl Fn(T) -> (T, T) { move |x| (x, y) }\n\
-          pub fn selected(y: u32) -> impl Fn(u32) -> (u32, u32) { shift(y) }\n",
-    );
-    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-    let closure = "rust-path-v1::shift::<u32>::{closure#0}";
-    assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
-
-    let fixture = Capture::new(
-        b"pub fn selected() -> impl Fn() { || unsafe { core::arch::asm!(\"nop\") } }\n",
-    );
-    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let refused = &status(&out)["unsupported"][0];
-    assert_eq!(refused["path"], "selected::{closure#0}", "{refused}");
-    fixture.assert_no_capture_artifacts();
-}
-
-/// Specifications may name the id of a captured type, so code elsewhere in the
-/// crate must not change it.
-#[test]
-fn unrelated_items_keep_the_id_of_a_type_with_a_closure() {
-    let source = "pub fn selected(y: u32) -> u32 {\n\
-                      let f = Some(move |x: u32| x ^ y);\n\
-                      match f { Some(f) => f(1), None => 0 }\n\
-                  }\n";
-    let other = "pub struct Other(u8);\n\
-                 pub fn other() -> u32 { let one = || 1; one() }\n";
-    let [alone, after_other] = [source.to_owned(), format!("{other}{source}")].map(|source| {
-        let fixture = Capture::new(source.as_bytes());
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-        let manifest = fixture.manifest();
-        let bodies = manifest["program"]["bodies"].as_array().unwrap();
-        let selected = bodies.iter().find(|b| b["identity"] == "rust-path-v1::selected").unwrap();
-        selected["local_tys"].clone()
-    });
-    assert_eq!(alone, after_other);
-}
-
-/// In the sequential model, a closure may be a part of an argument or of the
-/// result of a captured function. The other models refuse this.
-#[test]
-fn only_the_sequential_model_passes_closures_between_functions() {
-    for (name, source, needle) in [
-        (
-            "returned-closure",
-            &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 {\n\
-                   move |x| x.wrapping_add(y)\n\
-               }\n"[..],
-            "returning a closure",
-        ),
-        (
-            "generic-hof-returns-closure",
-            b"fn id<F>(f: F) -> F { f }\n\
-              pub fn selected(y: u32) -> u32 {\n\
-                  let g = id(move || y);\n\
-                  g()\n\
-              }\n",
-            "closure value escapes into a call",
-        ),
-        (
-            "argument-holds-closure",
-            b"fn call<F: Fn() -> u32>(p: (F, u8)) -> u32 { (p.0)() }\n\
-              pub fn selected(y: u32) -> u32 {\n\
-                  call((move || y, 1))\n\
-              }\n",
-            "closure value escapes into a call",
-        ),
-    ] {
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{name}: {}\n{}", stdout(&out), stderr(&out));
-        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
-        for mode in ["--experimental-tree-borrows", "--concurrent"] {
-            let fixture = Capture::new(source);
-            let out = fixture.selected_command().args(["--panic=abort", mode]).output().unwrap();
-            assert_refused(name, &fixture, &out, needle);
-        }
-    }
+    let fail = status(&out);
+    assert_eq!(fail["status"], "unsupported", "{fail}");
+    assert!(fail.to_string().contains("is not built in the call's block"), "{fail}");
+    bad.assert_no_capture_artifacts();
 }
 
 #[test]
 fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
     for (name, src, needle) in [
         (
-            "raw-pointer-capture-fn",
-            &b"pub fn selected(p: *const u32) -> bool {\n\
-                   let f = move || p.is_null();\n\
-                   f()\n\
+            "by-reference-capture-fn",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let f = |x: u32| x.wrapping_add(y);\n\
+                   f(3)\n\
                }\n"[..],
-            "upvars that hold pointers are unsupported for this Fn closure",
+            "by-reference or raw-pointer upvars are unsupported for Fn closures",
+        ),
+        (
+            "by-reference-capture-fnmut",
+            &b"pub fn selected(mut y: u32) -> u32 {\n\
+                   let mut f = |x: u32| { y = y.wrapping_add(x); y };\n\
+                   f(3)\n\
+               }\n"[..],
+            "by-reference or raw-pointer upvars are unsupported for FnMut closures",
         ),
         (
             "escapes-into-external-call",
-            &b"pub fn selected(y: usize) -> [usize; 2] {\n\
-                   core::array::from_fn(move |x| x.wrapping_add(y))\n\
+            &b"pub fn selected(y: u32) -> Option<u32> {\n\
+                   Some(3u32).map(move |x| x.wrapping_add(y))\n\
                }\n"[..],
             "closure value escapes into a call",
+        ),
+        (
+            "returned-closure",
+            &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 {\n\
+                   move |x| x.wrapping_add(y)\n\
+               }\n"[..],
+            "returning a closure",
         ),
         (
             "fn-pointer-coercion",
@@ -709,6 +669,34 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
             "closure value escapes through",
         ),
         (
+            "stored-in-tuple",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let p = (move || y, 1u8);\n\
+                   (p.0)()\n\
+               }\n"[..],
+            "holds a closure inside another type",
+        ),
+        (
+            "generic-hof-returns-closure",
+            &b"fn id<F>(f: F) -> F { f }\n\
+               pub fn selected(y: u32) -> u32 {\n\
+                   let g = id(move || y);\n\
+                   g()\n\
+               }\n"[..],
+            "closure value escapes into a call",
+        ),
+        (
+            "generic-hof-wraps-closure-in-option",
+            &b"fn wrap<F>(f: F) -> bool {\n\
+                   let o = Some(f);\n\
+                   o.is_some()\n\
+               }\n\
+               pub fn selected(y: u32) -> bool {\n\
+                   wrap(move || y)\n\
+               }\n"[..],
+            "holds a closure inside another type",
+        ),
+        (
             "generic-hof-diverging-call",
             &b"fn diverge<F: FnOnce()>(f: F) -> ! {\n\
                    let _ = f;\n\
@@ -720,6 +708,15 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
             "closure value escapes into a call",
         ),
         (
+            "closure-captures-closure",
+            &b"pub fn selected(y: u32) -> u32 {\n\
+                   let g = move || y;\n\
+                   let h = move || g();\n\
+                   h()\n\
+               }\n"[..],
+            "closures capturing closures are unsupported",
+        ),
+        (
             "closure-with-drop-glue",
             &b"extern crate alloc;\n\
                pub fn selected() -> usize {\n\
@@ -727,6 +724,13 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
                    let f = move || v.len();\n\
                    f()\n\
                }\n"[..],
+            "closures with drop glue are unsupported",
+        ),
+        (
+            "drop-glue-in-generic-closure",
+            &b"extern crate alloc;\n\
+               fn helper<T>(t: T) -> usize { let f = move || core::mem::size_of_val(&t); f() }\n\
+               pub fn selected() -> usize { helper(alloc::vec::Vec::<u8>::new()) }\n"[..],
             "closures with drop glue are unsupported",
         ),
     ] {

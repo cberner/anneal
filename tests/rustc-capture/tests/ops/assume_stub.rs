@@ -700,6 +700,172 @@ pub fn portable_id(x: u32) -> u32 {
     );
 }
 
+const PAGE_HANDLE: &[u8] = br#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+
+pub struct PageImpl { mem: Arc<[u8]>, page_number: u32 }
+impl PageImpl {
+    pub fn memory(&self) -> &[u8] { &self.mem }
+    pub fn number(&self) -> u32 { self.page_number }
+}
+pub fn is_leaf(page: &PageImpl) -> bool { page.memory()[0] == 1 }
+pub fn forward(page: PageImpl) -> PageImpl { page }
+pub fn call_number(page: &PageImpl) -> u32 { page.number() }
+pub fn destroy(_: PageImpl) {}
+pub fn raw(page: &PageImpl) -> *const PageImpl { page }
+pub fn auxiliary(x: u32) -> u32 { x }
+"#;
+
+#[test]
+fn opaque_stub_handle_keeps_nominal_layout_for_calls_and_moves() {
+    let fix = Capture::new(PAGE_HANDLE);
+    let out = fix
+        .command()
+        .args(["--select=is_leaf", "--select=forward", "--assume-stub=PageImpl::memory"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fix.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let body = |name: &str| {
+        bodies.iter().find(|b| b["identity"] == format!("rust-path-v1::{name}")).unwrap()
+    };
+    let handle = &body("forward")["local_tys"][1];
+    assert_eq!(handle["kind"], "opaque_handle");
+    assert!(handle["id"].is_u64());
+    assert_eq!(handle["size"], 24);
+    assert_eq!(handle["align_log2"], 3);
+    assert_eq!(handle["field_offsets"], serde_json::json!([]));
+    assert_eq!(&body("forward")["local_tys"][0], handle);
+    assert_eq!(body("PageImpl::memory")["is_external"], true);
+    for name in ["is_leaf", "PageImpl::memory"] {
+        let arg = &body(name)["local_tys"][1];
+        assert_eq!(arg["kind"], "ref");
+        assert_eq!(&arg["pointee"], handle);
+    }
+    assert!(fix.lean_source().contains("Trusted.MirAst.MirTy.opaqueHandle"));
+    compile_captured_lean_if_trusted_sources_present(&fix.output.join("Captured.lean"));
+}
+
+#[test]
+fn opaque_stub_handle_preserves_supported_by_value_fields() {
+    // A panic location can be moved in an immediate aggregate. Passing
+    // only the value to a stub never requires a codec for the struct.
+    let fix = Capture::new(
+        br#"#![no_std]
+        pub struct Page { pub loc: &'static core::panic::Location<'static>, pub n: u32 }
+        pub fn consume(_: Page) {}
+        pub fn selected(x: Page) -> u32 {
+            let n = x.n;
+            consume(x);
+            n
+        }"#,
+    );
+    let out = fix.command().args(["--select=selected", "--assume-stub=consume"]).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fix.lean_source();
+    assert!(lean.contains("MirTy.opaquePanicLocation"), "{lean}");
+    assert!(!lean.contains("MirTy.opaqueHandle"), "{lean}");
+}
+
+#[test]
+fn opaque_stub_handle_checks_storage_in_recursive_values() {
+    // The caller moves a value, but its children store copies of Page.
+    let src = br#"#![no_std]
+        extern crate alloc;
+        pub struct Page {
+            pub children: alloc::vec::Vec<Page>,
+            pub loc: &'static core::panic::Location<'static>,
+        }
+        pub fn consume(_: Page) {}
+        pub fn forward(x: Page) -> Page { x }
+        pub fn give(x: Page) { consume(x) }
+        pub fn inspect(x: Page) -> &'static core::panic::Location<'static> {
+            let loc = x.loc;
+            consume(x);
+            loc
+        }"#;
+    let stub = "--assume-stub=consume";
+    let fix = Capture::new(src);
+    let out = fix.command().args(["--select=forward", "--select=give", stub]).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    assert!(fix.lean_source().contains("MirTy.opaqueHandle"));
+
+    let bad = Capture::new(src);
+    let out = bad.command().args(["--select=inspect", stub]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(status(&out).to_string().contains("field 1 projection on OpaqueHandle"));
+    bad.assert_no_capture_artifacts();
+}
+
+#[test]
+fn opaque_stub_handle_does_not_depend_on_field_order() {
+    let stub = "--assume-stub=PageImpl::memory";
+    for (fields, size) in [
+        ("cached: Option<&'static [u8]>, mem: Arc<[u8]>", 40),
+        ("mem: Arc<[u8]>, cached: Option<&'static [u8]>", 40),
+        ("children: alloc::vec::Vec<PageImpl>, mem: Arc<[u8]>", 48),
+        ("mem: Arc<[u8]>, children: alloc::vec::Vec<PageImpl>", 48),
+        ("mem: core::ops::RangeFrom<usize>, cached: usize", 24),
+        ("mem: alloc::vec::Vec<&'static core::panic::Location<'static>>, cached: usize", 40),
+        ("mem: &'static core::panic::Location<'static>, cached: usize", 24),
+        ("mem: alloc::vec::Vec<u8>, cached: &'static [u8]", 48),
+    ] {
+        let src = std::str::from_utf8(PAGE_HANDLE)
+            .unwrap()
+            .replace("mem: Arc<[u8]>", fields)
+            .replace("{ &self.mem }", "{ &[1] }");
+        let fix = Capture::new(src.as_bytes());
+        let out =
+            fix.command().args(["--select=is_leaf", "--select=forward", stub]).output().unwrap();
+        assert!(out.status.success(), "{fields}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = fix.manifest();
+        let body = manifest["program"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["identity"] == "rust-path-v1::forward")
+            .unwrap();
+        let handle = &body["local_tys"][1];
+        assert_eq!(handle["kind"], "opaque_handle");
+        assert_eq!(handle["size"], size);
+        assert_eq!(&body["local_tys"][0], handle);
+
+        let bad = Capture::new(src.as_bytes());
+        let out = bad.command().args(["--select=PageImpl::number", stub]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(status(&out).to_string().contains("field 2 projection on OpaqueHandle"));
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn opaque_stub_handle_requires_a_matching_stub_and_forbids_inspection() {
+    let stub = "--assume-stub=PageImpl::memory";
+    for (root, flags, reason) in [
+        ("PageImpl::number", vec![stub], "field 1 projection on OpaqueHandle"),
+        ("call_number", vec![stub], "field 1 projection on OpaqueHandle"),
+        ("destroy", vec![stub], "Drop of an opaque stub handle"),
+        ("raw", vec![stub], "unsupported type: alloc::sync::Arc"),
+        ("is_leaf", vec![], "unsupported type: alloc::sync::Arc"),
+        ("is_leaf", vec!["--assume-stub=auxiliary"], "unsupported type: alloc::sync::Arc"),
+        (
+            "is_leaf",
+            vec![stub, "--experimental-tree-borrows"],
+            "unsupported type: alloc::sync::Arc",
+        ),
+    ] {
+        let fix = Capture::new(PAGE_HANDLE);
+        let out = fix.command().args(["--select", root]).args(&flags).output().unwrap();
+        assert!(!out.status.success(), "{root} {flags:?}: {}", stdout(&out));
+        let env = status(&out);
+        assert_eq!(env["status"], "unsupported", "{root} {flags:?}: {env}");
+        assert!(env["unsupported"].to_string().contains(reason), "{root} {flags:?}: {env}");
+        fix.assert_no_capture_artifacts();
+    }
+}
+
 #[test]
 fn selected_call_to_generic_assume_stub_is_refused() {
     let attr_src = br#"#![feature(register_tool)]

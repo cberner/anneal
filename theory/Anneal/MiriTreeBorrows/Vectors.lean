@@ -243,7 +243,8 @@ theorem vec_field_seeds {aid : AllocId} {a : Allocation} {off : UInt64}
     (h : Stored m aid a off.toNat lay (.struct_ l (.vec elem :: fs))
       (.tuple (.vec buf cap len :: others)))
     (hoffs : l.fieldOffsets = 0 :: offs)
-    (helem : (tyHasRawPtrTb elem || tyHasHeapHandleV2 elem) = false)
+    (helem : (tyHasRawPtrTb elem || tyHasHeapHandleV2 elem ||
+      isBytePairTb elem) = false)
     (hfs : ∀ t, t ∈ fs → ∃ w s, t = .int w s)
     (htys : ∀ t, t ∈ tys → ∃ w s, t = .int w s) :
     tbSeedEntryMemTags roots m (.ref .mut (.struct_ l (.vec elem :: fs)) :: tys)
@@ -270,7 +271,8 @@ theorem vec_field_seeds {aid : AllocId} {a : Allocation} {off : UInt64}
     cases id with
     | none => rfl
     | some b =>
-      change (if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem then _ else _) = _
+      change (if tyHasRawPtrTb elem || tyHasHeapHandleV2 elem ||
+        isBytePairTb elem then _ else _) = _
       rw [helem, ite_false_of (fun h => nomatch h)]
       dsimp only
       cases tbLookupRootTag b roots with
@@ -325,6 +327,13 @@ theorem vec_field_roots {aid : AllocId} {a : Allocation} {off : UInt64}
     dsimp only [recOwnedWalkV2, recOwnedWalkListV2] at hfp
     rw [hclosed] at hfp
     dsimp only at hfp
+    cases hstr : stringFieldsValidV2 m l (.vec elem :: fs)
+        (.vec buf cap len :: others) with
+    | false => rw [hstr] at hfp; cases hfp
+    | true =>
+    rw [hstr] at hfp
+    dsimp only [Bool.not] at hfp
+    rw [ite_false_of (fun h => nomatch h)] at hfp
     cases hcap : Nat.blt cap.toNat isizeMaxBytes with
     | false => rw [hcap] at hfp; cases hfp
     | true =>
@@ -369,14 +378,6 @@ theorem vec_field_roots {aid : AllocId} {a : Allocation} {off : UInt64}
           (.tuple (.vec buf cap len :: others)) with
         | some fp => some [(true, some aid, fp)]
         | none => none := by
-    have hflat : isRefPlaceTyV2 (.struct_ l (.vec elem :: fs)) = false := by
-      change (_ && ((isOwnedDataTyV2 (.vec elem) && false) && _) || false) =
-        false
-      rw [Bool.and_false, Bool.false_and, Bool.and_false]
-      rfl
-    change refDataRootsV2 m (.ref .mut (.struct_ l (.vec elem :: fs)))
-      (.ptr ⟨some aid, off, .isize⟩) = _
-    refine (ite_false_of (by rw [hflat]; exact fun h => nomatch h)).trans ?_
     change (match layoutOfTyV2 (.struct_ l (.vec elem :: fs)), some aid with
       | some lay, some aid => _
       | _, _ => _) = _
@@ -385,7 +386,8 @@ theorem vec_field_roots {aid : AllocId} {a : Allocation} {off : UInt64}
     rw [h.find]
     dsimp only
     rw [h.decodes]
-    exact ite_false_of (fun h => nomatch h)
+    exact (ite_false_of (fun h => nomatch h)).trans
+      (ite_false_of (fun h => nomatch h))
   rw [owned_roots_cons, hroots] at hrs
   cases hfp : ownedFootprintV2 m true [] (.struct_ l (.vec elem :: fs))
       (.tuple (.vec buf cap len :: others)) with
@@ -499,34 +501,18 @@ theorem read (h : IsVec m aid a off elem buf cap len) (req : Bool) :
   | true => rw [h.buffer]
   | false => rw [ownedHeapBufValidInMem_shared_of_mut h.buffer]
 
-theorem len_call (h : IsVec m aid a off elem buf cap len) :
-    execCoreCallOpWithMemOutcome m .vecLen
-      [(.ref .shared (.vec elem), .ptr ⟨some aid, off, .isize⟩)]
-      (.int .isize false) = .ok (usize len.toNat) m := by
-  have hv : evalVecLen m elem ⟨some aid, off, .isize⟩ =
-      .ok (usize len.toNat) := by
-    unfold evalVecLen
-    rw [h.read]
-    dsimp only [usizeScalarVal]
-    rw [truncateBits_ofNat_of_lt (n := len.toNat) .isize len.toBitVec.isLt]
-    rfl
-  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
-  dsimp only [execAllocCoreCallInfallible]
-  rw [hv]
-  rfl
-
-theorem as_mut_ptr_call (h : IsVec m aid a off elem buf cap len) :
-    execCoreCallOpWithMemOutcome m (.vecAsPtr .mut elem)
-      [(.ref .mut (.vec elem), .ptr ⟨some aid, off, .isize⟩)]
-      (.rawPtr .mut elem) = .ok (.ptr buf) m := by
-  have hv : evalVecAsPtr m .mut elem ⟨some aid, off, .isize⟩ =
-      .ok (.ptr buf) := by
-    unfold evalVecAsPtr
-    rw [h.read]
-  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
-  dsimp only [execAllocCoreCallInfallible]
-  rw [mirTy_beq_refl, mirTy_beq_refl, hv]
-  rfl
+/-- The handle as a value. -/
+theorem owned (h : IsVec m aid a off elem buf cap len) :
+    ownedValidInMem m false (.vec elem) (.vec buf cap len) = .ok () := by
+  refine ownedValidInMem_shared_of_mut (.vec elem) _ ?_
+  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2
+  dsimp only [recOwnedWalkV2]
+  rw [h.closed]
+  dsimp only
+  rw [h.capacity, ite_false_of (fun h => nomatch h)]
+  unfold recEnterBufV2
+  rw [h.buffer, h.noHandle]
+  cases buf.allocId <;> rfl
 
 end IsVec
 
@@ -535,27 +521,28 @@ section
 variable {spans : List Span} {root : AllocId → Nat} {tags : Nat → Nat}
   {F : List MiriFrameProtectors} {ops : List Op} {st : StateTb}
 
-/-- A method that reads the three words of a `Vec` through its reborrowed
+/-- A method that reads the words `j` of the `Vec` `i` through its reborrowed
 `self`. -/
 @[expose] def methodOps (req : Mutability) (implicit : Bool)
-    (fid i parent new : Nat) (ops : List Op) : List Op :=
+    (fid i j parent new : Nat) (ops : List Op) : List Op :=
   .enter fid ::
     .reborrow i parent new (kindOf req) (some fid) implicit ::
-      .access i new .read :: .exit fid :: ops
+      .access j new .read :: .exit fid :: ops
 
-private theorem method {i parent new : Nat} {req : Mutability} {aid : AllocId}
-    {a : Allocation} {off : UInt64} {elem : MirTy} {buf : PtrVal}
-    {cap len : UInt64} {op : CoreCallOp} {args : List (MirTy × Val)}
-    {dstTy : MirTy} {res : Val} {tmeta : TbTypeMeta} {vtables : List VTableDesc}
+private theorem method {i j parent new first : Nat} {req : Mutability}
+    {aid : AllocId} {a : Allocation} {off : UInt64} {elem : MirTy}
+    {buf : PtrVal} {cap len : UInt64} {tmeta : TbTypeMeta}
+    {vtables : List VTableDesc}
     (h : Runs spans root tags st.tbState F
-      (methodOps req tmeta.implicitWrites st.nextFrameId i parent new ops))
+      (methodOps req tmeta.implicitWrites st.nextFrameId i j parent new ops))
     (hi : Nat.blt i spans.length = true) (hF : Nests F st.nextFrameId i new)
     (hspan : spanAt spans i = ⟨aid, off.toNat, 24⟩)
+    (hj : Nat.blt j spans.length = true)
+    (hwords : spanAt spans j = ⟨aid, off.toNat + first, 24 - first⟩)
+    (hfirst : Nat.beq first 0 = false)
     (hv : IsVec st.mem aid a off elem buf cap len)
     (hall : ∀ s, s ∈ spans → Live st.mem .shared s)
-    (hnew : tagsFrom (root aid) tags new = st.nextTag)
-    (hcall : execCoreCallOpWithMemOutcome st.mem op args dstTy =
-      .ok res st.mem) :
+    (hnew : tagsFrom (root aid) tags new = st.nextTag) :
     ∃ tb1 tb2 tb3,
       tbBeginTransientSliceCall tmeta { isFreeze := true } st
           (.ref req (.vec elem)) (.ptr ⟨some aid, off, .isize⟩)
@@ -564,16 +551,16 @@ private theorem method {i parent new : Nat} {req : Mutability} {aid : AllocId}
           nextFrameId := st.nextFrameId + 1
           nextTag := st.nextTag + 1
           tbState := tb1 }, .ptrTag (some st.nextTag)) ∧
-      execVecReadTb { st with
+      tbReadVector { st with
           nextFrameId := st.nextFrameId + 1
           nextTag := st.nextTag + 1
-          tbState := tb1 } op elem ⟨some aid, off, .isize⟩
-          (.ptrTag (some st.nextTag)) args dstTy =
-        .ok (res, .ptrTag (tbLookupMemTag aid (off.toNat + vecPtrOffsetV2)
-          st.memTags), { st with
+          tbState := tb1 } elem ⟨some aid, off, .isize⟩
+          (.ptrTag (some st.nextTag)) first =
+        .ok ({ st with
             nextFrameId := st.nextFrameId + 1
             nextTag := st.nextTag + 1
-            tbState := tb2 }) ∧
+            tbState := tb2 }, ⟨elem, buf, cap, len⟩, .ptrTag (tbLookupMemTag aid
+              (off.toNat + vecPtrOffsetV2) st.memTags)) ∧
       miriExitCallFrame st.mem tb2 st.nextFrameId = .ok tb3 ∧
       Runs spans root tags tb3 F ops := by
   let ⟨hF1, hF2, hF3, hF4⟩ := hF
@@ -589,34 +576,32 @@ private theorem method {i parent new : Nat} {req : Mutability} {aid : AllocId}
       rw [hspan]
       exact ⟨a, hv.stored.find, hv.stored.live, fun _ _ => hv.stored.writable⟩)
     (by rw [hsplit]; exact hnew)
-  let ⟨tb2, h2, hr2⟩ := hr1.access hi
+  let ⟨tb2, h2, hr2⟩ := hr1.access hj
   have hin : ([(i, new)] : List (Nat × Nat)).all
       (fun p => Nat.blt p.1 spans.length) = true := by
     dsimp only [List.all]
     rw [hi]
     rfl
   let ⟨tb3, h3, hr3⟩ := exit (m := st.mem) hr2 hF3 hin hall
-  rw [hsplit] at h1 h2
-  rw [hspan, hnew] at h2
+  rw [hsplit] at h1
+  rw [hwords] at h2
+  dsimp only at h2
+  rw [hnew] at h2
   refine ⟨tb1, tb2, tb3, begin_call h0 h1, ?_, h3, ?_⟩
-  · unfold execVecReadTb
-    rw [show layoutOfTyV2 (.vec elem) = some ⟨24, 3⟩ from rfl]
-    dsimp only
-    unfold tbCellReadVal
+  · unfold tbReadVector
     dsimp only [tbExtractPtrTag?, tbAccessMem]
     rw [h2]
     dsimp only
-    rw [readBytes_ok_of_alloc (place := ⟨aid, off.toNat⟩) hv.stored.find
-      hv.stored.live hv.stored.bounds hv.stored.aligned]
+    rw [hv.stored.load]
     dsimp only
-    rw [hv.stored.decodes]
-    dsimp only
-    rw [hv.plain]
-    dsimp only [Bool.not]
-    rw [ite_false_of (fun h => nomatch h)]
-    dsimp only
-    rw [hcall]
-    rfl
+    have hprov : tbCheckMemProvOk st.mem aid off.toNat 24 (.vec elem)
+        (VecModel.mk elem buf cap len).toVal = true := by
+      unfold tbCheckMemProvOk
+      rw [hv.stored.find]
+      exact hv.plain
+    rw [hprov, ite_false_of (fun h => nomatch h), hfirst]
+    rw [show ownedValidInMem st.mem false (.vec elem)
+      (VecModel.mk elem buf cap len).toVal = .ok () from hv.owned]
   · have hr3 : Runs spans root tags tb3 (miriEndCall
       ⟨(miriRegisterProtectorOpt ⟨⟨st.nextFrameId, []⟩ :: F, []⟩
         (some st.nextFrameId) i new).frames, []⟩ st.nextFrameId).frames ops :=
@@ -624,14 +609,17 @@ private theorem method {i parent new : Nat} {req : Mutability} {aid : AllocId}
     rw [hF4] at hr3
     exact hr3
 
-/-- `Vec::len` -/
-theorem len {i parent new : Nat} {aid : AllocId} {a : Allocation} {off : UInt64}
-    {elem : MirTy} {buf : PtrVal} {cap len : UInt64} {tmeta : TbTypeMeta}
-    {d : LocalId} {vtables : List VTableDesc}
-    (h : Runs spans root tags st.tbState F
-      (methodOps .shared tmeta.implicitWrites st.nextFrameId i parent new ops))
+/-- `Vec::len`, which reads the last word. -/
+theorem len {i j parent new : Nat} {aid : AllocId} {a : Allocation}
+    {off : UInt64} {elem : MirTy} {buf : PtrVal} {cap len : UInt64}
+    {tmeta : TbTypeMeta} {d : LocalId} {vtables : List VTableDesc}
+    (howner : isBufferOwnerTb (.vec elem) = true)
+    (h : Runs spans root tags st.tbState F (methodOps .shared
+      tmeta.implicitWrites st.nextFrameId i j parent new ops))
     (hi : Nat.blt i spans.length = true) (hF : Nests F st.nextFrameId i new)
     (hspan : spanAt spans i = ⟨aid, off.toNat, 24⟩)
+    (hj : Nat.blt j spans.length = true)
+    (hword : spanAt spans j = ⟨aid, off.toNat + 16, 8⟩)
     (hv : IsVec st.mem aid a off elem buf cap len)
     (hall : ∀ s, s ∈ spans → Live st.mem .shared s)
     (hnew : tagsFrom (root aid) tags new = st.nextTag) :
@@ -643,23 +631,31 @@ theorem len {i parent new : Nat} {aid : AllocId} {a : Allocation} {off : UInt64}
           nextTag := st.nextTag + 1
           tbState := tb }) ∧
       Runs spans root tags tb F ops := by
-  let ⟨tb1, tb2, tb3, h1, h2, h3, hr⟩ := method (vtables := vtables) h hi hF
-    hspan hv hall hnew hv.len_call
+  let ⟨tb1, tb2, tb3, h1, h2, h3, hr⟩ := method (first := vecLenOffsetV2)
+    (vtables := vtables) h hi hF hspan hj hword rfl hv hall hnew
   refine ⟨tb3, ?_, hr⟩
+  have hlen : usizeScalarVal len.toNat = usize len.toNat := by
+    dsimp only [usizeScalarVal]
+    rw [truncateBits_ofNat_of_lt (n := len.toNat) .isize len.toBitVec.isLt]
+    rfl
   dsimp only [execCoreCallTb]
-  rw [h1]
+  rw [howner, ite_false_of (fun h => nomatch h), h1]
   dsimp only
   rw [ite_false_of (fun h => nomatch h), h2]
+  dsimp only
+  rw [hlen]
   exact end_call h3
 
-/-- `Vec::as_mut_ptr` -/
-theorem as_mut_ptr {i parent new : Nat} {aid : AllocId} {a : Allocation}
+/-- `Vec::as_mut_ptr`. The model reads the pointer and the length. -/
+theorem as_mut_ptr {i j parent new : Nat} {aid : AllocId} {a : Allocation}
     {off : UInt64} {elem : MirTy} {buf : PtrVal} {cap len : UInt64}
     {tmeta : TbTypeMeta} {d : LocalId} {vtables : List VTableDesc}
     (h : Runs spans root tags st.tbState F
-      (methodOps .mut tmeta.implicitWrites st.nextFrameId i parent new ops))
+      (methodOps .mut tmeta.implicitWrites st.nextFrameId i j parent new ops))
     (hi : Nat.blt i spans.length = true) (hF : Nests F st.nextFrameId i new)
     (hspan : spanAt spans i = ⟨aid, off.toNat, 24⟩)
+    (hj : Nat.blt j spans.length = true)
+    (hwords : spanAt spans j = ⟨aid, off.toNat + 8, 16⟩)
     (hv : IsVec st.mem aid a off elem buf cap len)
     (hall : ∀ s, s ∈ spans → Live st.mem .shared s)
     (hnew : tagsFrom (root aid) tags new = st.nextTag) :
@@ -672,11 +668,11 @@ theorem as_mut_ptr {i parent new : Nat} {aid : AllocId} {a : Allocation}
             nextTag := st.nextTag + 1
             tbState := tb }) ∧
       Runs spans root tags tb F ops := by
-  let ⟨tb1, tb2, tb3, h1, h2, h3, hr⟩ := method (vtables := vtables) h hi hF
-    hspan hv hall hnew hv.as_mut_ptr_call
+  let ⟨tb1, tb2, tb3, h1, h2, h3, hr⟩ := method (first := vecPtrOffsetV2)
+    (vtables := vtables) h hi hF hspan hj hwords rfl hv hall hnew
   refine ⟨tb3, ?_, hr⟩
   dsimp only [execCoreCallTb]
-  rw [h1]
+  rw [mirTy_beq_refl, mirTy_beq_refl, ite_false_of (fun h => nomatch h), h1]
   dsimp only
   rw [ite_false_of (fun h => nomatch h), h2]
   exact end_call h3

@@ -1002,8 +1002,48 @@ private theorem meta_init :
 private theorem meta_step02 :
     runNStepsTb metaAndSizeOfValProg { bodyMeta := [] } 2 metaS0 = some metaS2 := rfl
 
-private theorem meta_step2_done :
-    runStepsLoopTb metaAndSizeOfValProg { bodyMeta := [] } 10 metaS2 =
+-- The second vtable query reborrows tag 2 once more. Normalize the
+-- computed tuple before checking its references and ownership on return.
+private def metaS5 : StateTb :=
+  { metaS2 with
+    frames := [{
+      frameId := 1
+      frame := {
+        defId := 5, blockIdx := 2, stmtIdx := 2
+        locals := [
+          .immediate (some (.tuple [usizeVal 8, .dynMeta 0])),
+          .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0)),
+          .immediate (some (usizeVal 4)),
+          .immediate (some (usizeVal 4)),
+          .immediate (some (.dynMeta 0)),
+          .immediate (some (usizeVal 8))
+        ]
+      }
+      localTags := [.seq [.none, .none], .ptrTag (some 2),
+        .none, .none, .none, .none]
+    }]
+    nextFrameId := 4
+    nextTag := 5
+    tbState := {
+      frames := metaS2.tbState.frames
+      allocTrees := [{
+        allocId := 1
+        tree := [⟨1, none, [2]⟩, ⟨2, some 1, [3, 4]⟩,
+          ⟨3, some 2, []⟩, ⟨4, some 2, []⟩]
+        segments := [⟨0, 4, [
+          ⟨1, ⟨.unique, true, .none⟩⟩,
+          ⟨2, ⟨.cell, false, .write⟩⟩,
+          ⟨3, ⟨.cell, false, .write⟩⟩,
+          ⟨4, ⟨.cell, false, .write⟩⟩]⟩]
+      }]
+    } }
+
+private theorem meta_step25 :
+    runNStepsTb metaAndSizeOfValProg { bodyMeta := [] } 3 metaS2 =
+      some metaS5 := rfl
+
+private theorem meta_step5_done :
+    runStepsLoopTb metaAndSizeOfValProg { bodyMeta := [] } 7 metaS5 =
       .done (.returned ⟨.tuple [usizeVal 8, .dynMeta 0], ⟨[smallAlloc42]⟩⟩) := rfl
 
 theorem canary_d3join_unsize_meta_and_prov :
@@ -1024,12 +1064,17 @@ theorem canary_d3join_unsize_meta_and_prov :
       unsize_init unsize_step01 unsize_step12 unsize_step23 unsize_step3_done
   · unfold BehaviorTbWith ReachesResultTbWith
     rw [meta_init]
-    cases runStepsLoopTb_done_reaches metaAndSizeOfValProg { bodyMeta := [] } 10 metaS2 _ meta_step2_done with
+    cases runStepsLoopTb_done_reaches metaAndSizeOfValProg { bodyMeta := [] }
+        7 metaS5 _ meta_step5_done with
     | intro sEnd hPair =>
       cases hPair with
       | intro hReachEnd hLast =>
-        have h02 := runNStepsTb_reaches metaAndSizeOfValProg { bodyMeta := [] } 2 metaS0 metaS2 meta_step02
-        exact ⟨sEnd, reachesTbWith_trans h02 hReachEnd, hLast⟩
+        have h02 := runNStepsTb_reaches metaAndSizeOfValProg { bodyMeta := [] }
+          2 metaS0 metaS2 meta_step02
+        have h25 := runNStepsTb_reaches metaAndSizeOfValProg { bodyMeta := [] }
+          3 metaS2 metaS5 meta_step25
+        exact ⟨sEnd, reachesTbWith_trans (reachesTbWith_trans h02 h25)
+          hReachEnd, hLast⟩
 
 end Anneal.MiriTreeBorrows.D3JoinCanaries
 

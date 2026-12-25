@@ -2391,10 +2391,8 @@ theorem unpinned_boundaryAdapter_blocks_coreVerified
 
 /-- Closed default Ring-0 `SimConv` pinning predicate (`fun _ => False`),
 reflecting that `Trusted.Framework.Link` currently pins zero `SimConv` instances
-in Ring 0 (`MirProfileV1` sets `bodyIsExternal := fun _ => false`, while
-`MirProfileV2` wires `bodyIsExternal := Body.isExternal` for external stubs
-whose calls fault `.unsupported` in `evalCallV2`). Any future Pass-1 linking
-root in
+in Ring 0. Profile v2's demonic rule for direct calls to assumed Rust
+bodies does not pin a cross-language simulation. Any future linking root in
 `Trusted.*` must explicitly pin its vetted `SimConv` predicate in the root
 theorem statement; outside such a root, `SimProvenance.ring0Pinned` is
 uninhabited and every caller-supplied `SimConv` must use `.callerAdapter`,

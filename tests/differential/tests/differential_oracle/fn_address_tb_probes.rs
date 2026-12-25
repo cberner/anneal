@@ -221,23 +221,32 @@ fn a_program_without_function_pointers_moves_any_raw_pointer() {
     let work_dir = fs::canonicalize(work.path()).expect("canonicalize tempdir");
     let source = work_dir.join("next.rs");
     fs::write(&source, NEXT_DEF).expect("write captured source");
-    let theorem = |run: &str| {
-        format!(
-            "
+    let v2 = env.capture_and_compile_v2(&work_dir, "next_v2", &source, &["next"]);
+    let lean = format!(
+        "{BATCH_LEAN_PREAMBLE}
 theorem next_returns (a : Option AllocId) (o : UInt64) :
-    {run} prog_next {{ args := [.ptr ⟨a, o, .isize⟩], callerMem := ⟨[]⟩ }} =
+    runCase prog_next {{ args := [.ptr ⟨a, o, .isize⟩], callerMem := ⟨[]⟩ }} =
       some (.done (.returned ⟨.ptr (ptrWrappingAdd 1 ⟨a, o, .isize⟩ 1), ⟨[]⟩⟩)) := by
   cases a <;> rfl
 "
-        )
-    };
-    let v2 = env.capture_and_compile_v2(&work_dir, "next_v2", &source, &["next"]);
-    let lean = format!("{BATCH_LEAN_PREAMBLE}{}", theorem("runCase"));
+    );
     env.check_lean_file(&work_dir, &v2.lean_path, "NextV2.lean", &lean);
     let tb_dir = work_dir.join("tb");
     fs::create_dir(&tb_dir).expect("create directory");
     let tb = env.capture_and_compile_v3_tb(&tb_dir, "next_tb", &source, &["next"]);
-    let lean = format!("{BATCH_TB_LEAN_PREAMBLE}{}", theorem("runCaseTb"));
+    // Only the kernel can evaluate a run of this machine in little memory, so
+    // these are examples. Allocation 0 has the functions.
+    let lean = format!(
+        "{BATCH_TB_LEAN_PREAMBLE}
+private noncomputable def movesTb (a : Option AllocId) (o : UInt64) : Bool :=
+  match runCaseTb prog_next {{ args := [.ptr ⟨a, o, .isize⟩], callerMem := ⟨[]⟩ }} with
+  | some (.done (.returned ⟨.ptr p, ⟨[]⟩⟩)) => p.allocId == a && p.offsetBytes == o + 1
+  | _ => false
+theorem next_returns :
+    ([none, some 0, some 7].all fun a =>
+      [0, 1, 18446744073709551615].all fun o => movesTb a o) = true := by decide +kernel
+"
+    );
     env.check_lean_file(&tb_dir, &tb.lean_path, "NextTb.lean", &lean);
 }
 
@@ -254,12 +263,16 @@ fn a_vec_of_packed_structs_without_pointers_stays_admitted() {
     let compiled = env.capture_and_compile_v3_tb(&work_dir, "pass", &source, &["pass"]);
     let lean = format!(
         "{BATCH_TB_LEAN_PREAMBLE}
+private noncomputable def returnsVecTb : Option (StepResult StateTb TerminalOut) → Bool
+  | some (.done (.returned ⟨.vec p len cap, _⟩)) =>
+    p.allocId == some 1 && p.offsetBytes == 0 && len == 1 && cap == 1
+  | _ => false
 theorem pass_returns :
-    let v : Val := .vec ⟨some 1, 0, .isize⟩ 1 1
     let memory : CallerMemory := ⟨[{{ allocId := 1, alignLog2 := 0, mutability := .mut
                                      bytes := List.replicate 5 (.init 7 none), live := true }}]⟩
-    runCaseTb prog_pass {{ args := [v], callerMem := memory }} =
-      some (.done (.returned ⟨v, memory⟩)) := rfl
+    returnsVecTb (runCaseTb prog_pass
+      {{ args := [.vec ⟨some 1, 0, .isize⟩ 1 1], callerMem := memory }}) = true := by
+  decide +kernel
 "
     );
     env.check_lean_file(&work_dir, &compiled.lean_path, "Pass.lean", &lean);

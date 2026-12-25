@@ -416,16 +416,16 @@ theorem block7 (h : Runs e.spans root e.names tb frames (script.drop 18))
       (extractReturnMemoryV2 e.cm m
         ((List.range 21).map fun i => (slot e.args i).1)) = true := by
     rw [hafter]
-    refine caller_safe rfl (args_valid rfl rfl ?_) (places_kept rfl rfl) rfl rfl
-      rfl
+    refine caller_safe rfl (args_valid rfl rfl (refs_of_list ?_ rfl))
+      (places_kept rfl rfl) rfl rfl rfl
     show ((match refValidInMem (entryMemoryWithCaller (e.after m)) .shared array
         e.a with | .ok () => true | .error _ => false) &&
       ((match refValidInMem (entryMemoryWithCaller (e.after m)) .mut array e.b
         with | .ok () => true | .error _ => false) && true)) = true
     rw [ha, hb]
     rfl
-  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h1 rfl
-    rfl rfl rfl rfl hsafe) rfl) ?_
+  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
+    (exit_frame h1 rfl) rfl rfl rfl rfl rfl rfl hsafe) rfl) ?_
   exact (congrArg (fun cm => post (.returned ⟨.unit, cm⟩)) hafter).mpr hk
 
 end Body
@@ -665,10 +665,11 @@ theorem xor32_args {q : Query} (h : ValidEntryArgsTb Captured.body_1 q) :
         (.ptr p₁) with | .ok () => true | .error _ => false) = true ∧
       (match refValidInMem (entryMemoryWithCaller cm) .mut array
         (.ptr p₂) with | .ok () => true | .error _ => false) = true := by
-    have h := hrefs
-    unfold entryRefsValidTb at h
+    unfold entryRefsValidTb at hrefs
+    have h := bool_and_left hrefs
+    unfold tbRefsValidList at h
     have h2 := bool_and_right h
-    unfold entryRefsValidTb at h2
+    unfold tbRefsValidList at h2
     exact ⟨bool_and_left h, bool_and_left h2⟩
   have ok : ∀ {r : Except FaultKind Unit},
       (match r with | .ok () => true | .error _ => false) = true →
@@ -736,7 +737,7 @@ theorem xor32_returns (has : X86Feature → Bool) {q : Query}
   let after := overwrite m al₂ off₂.toNat (plain (xors as bs))
   have hlen : (xors as bs).length = 32 := xors_length hA.length hB.length
   refine .of_run (r := .unit) (after := extractCallerMemory cm after) _ hinit
-    (xor32_run e rfl hr3 hA hB rfl) ⟨rfl, ?_, rfl, rfl, rfl⟩ ?_
+    (xor32_run e rfl hr3 hA hB rfl) ⟨rfl, ?_, rfl, rfl, rfl, rfl⟩ ?_
   · refine valid_after_write hq.1 hB.find ?_
     rw [show (plain (xors as bs)).length = 32 from
       (List.length_map _).trans hlen]
@@ -772,12 +773,13 @@ theorem tf_avx2_returns (has : X86Feature → Bool) {q : Query}
   let ⟨tb, tb', h1, h2⟩ := own_frame hq.1
   refine .of_run (r := .scalar ⟨.i64, false, x⟩) (after := cm) 2
     (Entry.init (p := prog has 0) (progMeta := {}) (body := Captured.body_0)
-      ⟨rfl, rfl, rfl, rfl, rfl⟩ hq h1 rfl) ?_ ⟨hty, hq.1, rfl, rfl, rfl⟩
-      ⟨rfl, rfl⟩
+      ⟨rfl, rfl, rfl, rfl, rfl⟩ hq h1 rfl) ?_
+      ⟨hty, hq.1, rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl⟩
   refine step (Eq.trans (assign ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl hty rfl rfl
     rfl) rfl) ?_
-  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h2 rfl
-    rfl rfl rfl rfl (caller_safe_of_checked rfl)) rfl) ?_
+  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
+    (exit_frame h2 rfl) rfl rfl rfl rfl rfl rfl (caller_safe_of_checked rfl))
+      rfl) ?_
   exact congrArg (fun cm => TerminalOut.returned ⟨_, cm⟩)
     (extractReturnMemoryV2_entry_eq _ hq.1)
 
@@ -813,11 +815,12 @@ theorem det_avx2_returns (has : X86Feature → Bool) {q : Query}
       mem := entryMemoryWithCaller cm, run := { argTys := [], args := [] } }
   refine .of_run (r := .bool (has .avx2)) (after := cm) 6
     (Entry.init (p := prog has 2) (progMeta := {}) (body := det has)
-      ⟨rfl, rfl, rfl, rfl, rfl⟩ hq h1 rfl) ?_ ⟨rfl, hq.1, rfl, rfl, rfl⟩
-      ⟨⟨_, rfl⟩, rfl⟩
+      ⟨rfl, rfl, rfl, rfl, rfl⟩ hq h1 rfl) ?_
+      ⟨rfl, hq.1, rfl, rfl, rfl, rfl⟩ ⟨⟨_, rfl⟩, rfl⟩
   refine steps (s' := last) 5 rfl ?_
-  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h2 rfl
-    rfl rfl rfl rfl (caller_safe_of_checked rfl)) rfl) ?_
+  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
+    (exit_frame h2 rfl) rfl rfl rfl rfl rfl rfl (caller_safe_of_checked rfl))
+      rfl) ?_
   exact congrArg (fun cm => TerminalOut.returned ⟨_, cm⟩)
     (extractReturnMemoryV2_entry_eq _ hq.1)
 

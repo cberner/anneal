@@ -127,7 +127,7 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "#[repr(u8)] pub enum Tag { A = 0, B = 1 }\n\
              impl PartialEq for Tag { fn eq(&self, _: &Self) -> bool { true } }\n\
              pub fn selected(a: &[Tag; 2], b: &[Tag; 2]) -> bool { *a == *b }\n",
-            "the `PartialEq` impl of `Tag` is not derived",
+            "unsupported PartialEq::eq types",
         ),
         (
             "wrapper-unsize",
@@ -282,6 +282,354 @@ fn profile_v2_captures_arrays_of_owned_data() {
     assert_eq!(regs["fields"][0]["elem"]["kind"], "rec_adt", "{regs}");
     assert_eq!(regs["fields"][0]["len"], 3, "{regs}");
     assert_eq!(regs["fields"][1]["elem"]["kind"], "vec", "{regs}");
+}
+
+#[test]
+fn captures_bound_payloads_and_range_endpoints() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::vec::Vec;
+        use core::ops::Bound;
+
+        pub fn is_included(b: Bound<usize>) -> bool {
+            matches!(b, Bound::Included(_))
+        }
+        pub fn unbounded() -> Bound<usize> { Bound::Unbounded }
+        pub fn as_slices(b: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+            match b {
+                Bound::Included(v) => Bound::Included(&v[..]),
+                Bound::Excluded(v) => Bound::Excluded(&v[..]),
+                Bound::Unbounded => Bound::Unbounded,
+            }
+        }
+        pub fn as_ref(b: &Bound<Vec<u8>>) -> Bound<&Vec<u8>> { b.as_ref() }
+        pub fn before_upper(bound: Bound<&[u8]>, key: &[u8]) -> bool {
+            match bound {
+                Bound::Included(end) => key <= end,
+                Bound::Excluded(end) => key < end,
+                Bound::Unbounded => true,
+            }
+        }
+
+        pub fn included(i: usize) -> Bound<usize> { Bound::Included(i) }
+        pub fn excluded(x: &[u8]) -> Bound<&[u8]> { Bound::Excluded(x) }
+        pub fn parked(x: Vec<u8>) -> Bound<Vec<u8>> { Bound::Excluded(x) }
+        pub fn lent(x: &Vec<u8>) -> Bound<&Vec<u8>> { Bound::Included(x) }
+        pub fn move_bound(x: Bound<Vec<u8>>) -> Bound<Vec<u8>> {
+            match x {
+                Bound::Included(v) => Bound::Excluded(v),
+                Bound::Excluded(v) => Bound::Included(v),
+                Bound::Unbounded => Bound::Unbounded,
+            }
+        }
+        pub fn scalar_ref(x: &Bound<usize>) -> Bound<&usize> {
+            x.as_ref()
+        }
+        pub fn slice_ref<'a, 'b>(x: &'a Bound<&'b [u8]>) -> Bound<&'a &'b [u8]> {
+            x.as_ref()
+        }
+        pub fn vec_ref<'a, 'b>(x: &'a Bound<&'b Vec<u8>>) -> Bound<&'a &'b Vec<u8>> {
+            x.as_ref()
+        }
+
+        pub enum Position<'a> { Start, End, Before(&'a [u8]), After(&'a [u8]) }
+        pub fn seek(b: Bound<&[u8]>) -> Position<'_> {
+            match b {
+                Bound::Included(k) => Position::Before(k),
+                Bound::Excluded(k) => Position::After(k),
+                Bound::Unbounded => Position::Start,
+            }
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        assert_eq!(manifest["selected"].as_array().unwrap().len(), 14, "{manifest}");
+        let lean = cap.lean_source();
+        for (op, count) in [("boundAsRef", 4), ("vecIndexFull", 2)] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+        }
+        for (src, reason) in [
+            ("pub fn selected(x: std::ops::Bound<&[u16]>) { let _ = x; }", "Bound"),
+            ("pub fn selected(x: std::ops::Bound<&mut [u8]>) { let _ = x; }", "Bound"),
+            ("pub fn selected(x: &Vec<u8>) -> &[u8] { &x[1..] }", "index type"),
+            ("pub fn selected(x: &Vec<u16>) -> &[u16] { &x[..] }", "index type"),
+        ] {
+            let bad = Capture::new(src.as_bytes());
+            let out = bad
+                .command()
+                .args(flags)
+                .args(["--select=selected", "--panic=abort"])
+                .output()
+                .unwrap();
+            let fail = status(&out);
+            assert_eq!(out.status.code(), Some(1), "{flags:?} {src}: {fail}");
+            assert_eq!(fail["status"], "unsupported", "{fail}");
+            assert!(fail["unsupported"][0]["reason"].as_str().unwrap().contains(reason), "{fail}");
+            bad.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
+fn shared_cow_receivers_have_no_profile_v2_field_or_slot_layout() {
+    let src = br#"
+        use std::borrow::Cow;
+        pub struct Wrapper<'a> { key: &'a Cow<'a, [u8]> }
+        pub enum Key<'a> { Base, Suffix(&'a Cow<'a, [u8]>) }
+
+        pub fn receiver(k: &Cow<'_, [u8]>) -> usize { k.len() }
+        pub fn field(w: Wrapper<'_>) -> Wrapper<'_> { w }
+        pub fn variant(k: Key<'_>) -> Key<'_> { k }
+        pub fn nested(k: &Cow<'_, [u8]>) -> usize {
+            let slot = &k;
+            slot.len()
+        }
+    "#;
+    let cap = Capture::new(src);
+    let out = cap.command().arg("--select=receiver").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    for (root, expected) in [
+        ("field", "outside the Profile v2 owned data fragment: Wrapper"),
+        ("variant", "outside the Profile v2 owned data fragment: Key"),
+        ("nested", "outside the Profile v2 type fragment"),
+    ] {
+        let cap = Capture::new(src);
+        let out = cap.command().arg(format!("--select={root}")).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{root}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{root}: {fail}");
+        let reason = fail["unsupported"][0]["reason"].as_str().unwrap();
+        assert!(reason.contains(expected), "{root}: {fail}");
+        cap.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn instantiates_cow_conversions_with_implicit_type_parameters() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::borrow::Cow;
+        use alloc::vec::Vec;
+
+        pub fn separator<'a>(key: impl Into<Cow<'a, [u8]>>) -> Cow<'a, [u8]> {
+            key.into()
+        }
+        pub fn owned(key: Vec<u8>) -> Cow<'static, [u8]> { separator(key) }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out = cap
+            .command()
+            .args(flags)
+            .args(["--panic=abort", "--select=owned", "--instantiate"])
+            .arg(r#"{"path":"separator","args":["&[u8]"]}"#)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for op in ["cowFromSlice", "cowFromVec"] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 1, "{lean}");
+        }
+
+        let bad = Capture::new(src);
+        let out = bad
+            .command()
+            .args(flags)
+            .args(["--panic=abort", "--instantiate"])
+            .arg(r#"{"path":"separator","args":["&[u16]"]}"#)
+            .output()
+            .unwrap();
+        let fail = status(&out);
+        assert_eq!(out.status.code(), Some(1), "{fail}");
+        assert_eq!(fail["status"], "unsupported", "{fail}");
+        assert!(
+            fail["unsupported"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("target trait or well-formedness predicates unsatisfied"),
+            "{fail}"
+        );
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn captures_cow_byte_conversions_without_erasing_the_variant() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::borrow::Cow;
+        use alloc::vec::Vec;
+        pub fn borrowed(left: &[u8]) -> Cow<'_, [u8]> { Cow::Borrowed(left) }
+        pub fn made(b: Vec<u8>) -> Cow<'static, [u8]> { Cow::Owned(b) }
+        pub fn len(c: &Cow<'_, [u8]>) -> usize { c.len() }
+        pub fn view<'a>(c: &'a Cow<'_, [u8]>) -> &'a [u8] { c.as_ref() }
+        pub fn copied<'a>(c: &Cow<'a, [u8]>) -> Cow<'a, [u8]> { c.clone() }
+        pub fn owned(c: Cow<'_, [u8]>) -> Vec<u8> { c.into_owned() }
+        pub fn from_slice(s: &[u8]) -> Cow<'_, [u8]> { Cow::from(s) }
+        pub fn from_vec(v: Vec<u8>) -> Cow<'static, [u8]> { Cow::from(v) }
+        pub fn into_slice(s: &[u8]) -> Cow<'_, [u8]> { s.into() }
+        pub fn into_vec(v: Vec<u8>) -> Cow<'static, [u8]> { v.into() }
+        pub fn match_it(s: Cow<'_, [u8]>) -> usize {
+            match s { Cow::Borrowed(b) => b.len(), Cow::Owned(v) => v.len() + 8 }
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(flags)
+            .args(["--scope=crate", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = fixture.lean_source();
+        for (op, count) in [
+            ("cowAsBytes", 2),
+            ("cowClone", 1),
+            ("cowFromSlice", 2),
+            ("cowFromVec", 2),
+            ("cowIntoOwned", 1),
+        ] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+        }
+        for src in [
+            &b"pub fn selected(s: &[u16]) -> std::borrow::Cow<'_, [u16]> { s.into() }"[..],
+            b"pub fn selected(s: &str) -> std::borrow::Cow<'_, str> { s.into() }",
+        ] {
+            let bad = Capture::new(src);
+            let out = bad
+                .command()
+                .args(flags)
+                .args(["--select=selected", "--panic=abort"])
+                .output()
+                .unwrap();
+            let fail = status(&out);
+            assert_eq!(out.status.code(), Some(1), "{flags:?}: {fail}");
+            assert_eq!(fail["status"], "unsupported", "{fail}");
+            assert!(fail["unsupported"][0]["reason"].as_str().unwrap().contains("Cow"), "{fail}");
+            bad.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
+fn captures_byte_key_calls_in_both_profiles() {
+    let src = br#"
+        #![no_std]
+        use core::cmp::Ordering;
+        pub fn cmp(a: &[u8], b: &[u8]) -> Ordering { a.cmp(b) }
+        pub fn fwd(a: &[u8], b: &[u8]) -> Ordering { Ord::cmp(&a, &b) }
+        pub fn lt(a: &[u8], b: &[u8]) -> bool { a < b }
+        pub fn le(a: &[u8], b: &[u8]) -> bool { a <= b }
+        pub fn gt(a: &[u8], b: &[u8]) -> bool { a > b }
+        pub fn ge(a: &[u8], b: &[u8]) -> bool { a >= b }
+        pub fn eq(a: &[u8], b: &[u8]) -> bool { a == b }
+        pub fn ne(a: &[u8], b: &[u8]) -> bool { a != b }
+        pub fn is_lt(o: Ordering) -> bool { o.is_lt() }
+        pub fn is_le(o: Ordering) -> bool { o.is_le() }
+        pub fn is_gt(o: Ordering) -> bool { o.is_gt() }
+        pub fn is_ge(o: Ordering) -> bool { o.is_ge() }
+        pub fn is_eq(o: Ordering) -> bool { o.is_eq() }
+        pub fn is_ne(o: Ordering) -> bool { o.is_ne() }
+        pub fn ord_eq(a: Ordering, b: Ordering) -> bool { a == b }
+        pub fn ord_ne(a: Ordering, b: Ordering) -> bool { a != b }
+        pub fn key_bytes(a: &[u8; 8]) -> &[u8] { a.as_ref() }
+        pub fn words(a: &[u16; 0]) -> &[u16] { a.as_ref() }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for op in ["lt", "le", "gt", "ge", "eq", "ne"] {
+            for (ctor, suffix) in [("orderingTest", ""), ("byteSliceCmp", " true")] {
+                let needle = format!("CoreCallOp.{ctor} Trusted.MirAst.BinOp.{op}{suffix})");
+                assert_eq!(lean.matches(&needle).count(), 1, "{needle}: {lean}");
+            }
+        }
+        for flag in ["true", "false"] {
+            let needle = format!("CoreCallOp.byteSliceCmp Trusted.MirAst.BinOp.cmp {flag}");
+            assert_eq!(lean.matches(&needle).count(), 1, "{lean}");
+            assert_eq!(lean.matches(&format!("CoreCallOp.orderingEq {flag}")).count(), 1);
+        }
+        assert_eq!(lean.matches("CoreCallOp.arrayAsSlice").count(), 2);
+
+        let bad = Capture::new(
+            b"pub fn selected(a: &[i8], b: &[i8]) -> core::cmp::Ordering { a.cmp(b) }",
+        );
+        let out = bad
+            .command()
+            .args(flags)
+            .args(["--select=selected", "--panic=abort"])
+            .output()
+            .unwrap();
+        let fail = status(&out);
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {fail}");
+        assert_eq!(fail["status"], "unsupported", "{fail}");
+        assert!(fail["unsupported"][0]["reason"].as_str().unwrap().contains("Ord::cmp"), "{fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn captures_unsigned_midpoints_and_binary_search_in_both_profiles() {
+    let src = br#"
+        use core::cmp::Ordering;
+
+        pub fn m8(a: u8, b: u8) -> u8 { a.midpoint(b) }
+        pub fn m16(a: u16, b: u16) -> u16 { a.midpoint(b) }
+        pub fn m32(a: u32, b: u32) -> u32 { a.midpoint(b) }
+        pub fn m64(a: u64, b: u64) -> u64 { a.midpoint(b) }
+        pub fn m128(a: u128, b: u128) -> u128 { a.midpoint(b) }
+        pub fn mid(a: usize, b: usize) -> usize { a.midpoint(b) }
+
+        pub fn position(keys: &[u64], q: u64) -> (usize, bool) {
+            let mut lo = 0;
+            let mut hi = keys.len();
+            while lo < hi {
+                let mid = lo.midpoint(hi);
+                match q.cmp(&keys[mid]) {
+                    Ordering::Less => hi = mid,
+                    Ordering::Equal => return (mid, true),
+                    Ordering::Greater => lo = mid + 1,
+                }
+            }
+            (lo, false)
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        for width in ["i8", "i16", "i32", "i64", "i128", "isize"] {
+            let op = format!("CoreCallOp.numMidpoint Trusted.MirAst.IntWidth.{width} false");
+            assert_eq!(lean.matches(&op).count(), if width == "isize" { 2 } else { 1 }, "{lean}");
+        }
+
+        let bad = Capture::new(b"pub fn selected(a: i8, b: i8) -> i8 { a.midpoint(b) }");
+        let out = bad
+            .command()
+            .args(flags)
+            .args(["--select=selected", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        let fail = status(&out);
+        assert_eq!(fail["status"], "unsupported", "{fail}");
+        let reason = fail["unsupported"][0]["reason"].as_str().unwrap_or("");
+        assert!(reason.contains("core::num::<impl i8>::midpoint"), "{fail}");
+        bad.assert_no_capture_artifacts();
+    }
 }
 
 #[test]
@@ -450,6 +798,54 @@ fn captures_checked_slice_calls() {
     let failure = status(&out);
     assert!(failure.to_string().contains("index type (expected usize)"), "{failure}");
     neg.assert_no_capture_artifacts();
+}
+
+#[test]
+fn tree_borrows_captures_checked_ranges_and_both_slice_copies() {
+    let fixture = Capture::new(
+        br#"
+        pub fn read(p: &[u8], i: usize) -> Option<&[u8]> { p.get(i..i+4) }
+        pub fn write(p: &mut [u8], i: usize, bytes: &[u8]) {
+            p[i..i+4].copy_from_slice(bytes);
+        }
+        pub fn shift(p: &mut [u16], a: usize, b: usize, dst: usize) {
+            p.copy_within(a..b, dst);
+        }
+        "#,
+    );
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--select=read", "--select=write", "--select=shift"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    for op in ["sliceGetRange", "sliceCopyFromSlice", "sliceCopyWithin"] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op} ")).count(), 1, "{lean}");
+    }
+
+    for source in [
+        "pub fn selected(d: &[u8]) -> Option<&[u8]> { d.get(..1) }",
+        "pub fn selected(d: &mut [u8]) { d.copy_within(1.., 0); }",
+        "pub fn selected(d: &mut [u8], r: core::ops::RangeInclusive<usize>) {
+             d.copy_within(r, 0);
+         }",
+        r#"
+        use core::ops::{Bound, RangeBounds};
+        struct Custom;
+        impl RangeBounds<usize> for Custom {
+            fn start_bound(&self) -> Bound<&usize> { panic!() }
+            fn end_bound(&self) -> Bound<&usize> { Bound::Unbounded }
+        }
+        pub fn selected(d: &mut [u8]) { d.copy_within(Custom, 0); }
+        "#,
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(status(&out).to_string().contains("expected Range<usize>"), "{out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
 }
 
 /// Non-`usize` owned-data `core::ops::{Range, RangeTo, RangeFrom}<I>` lower to
@@ -1275,15 +1671,16 @@ fn profile_v2_captures_subslice_projections() {
 }
 
 #[test]
-fn checked_slice_calls_refuse_unmodeled_tree_borrows_effects() {
+fn checked_slice_calls_refuse_non_integer_tree_borrows_elements() {
     let fixture = Capture::new(
-        br#"pub fn selected(dst: &mut [u8], src: &[u8]) { dst.copy_from_slice(src) }"#,
+        br#"pub fn selected(dst: &mut [bool], src: &[bool]) { dst.copy_from_slice(src) }"#,
     );
     let out = fixture
         .command()
         .args(["--experimental-tree-borrows", "--select=selected"])
         .output()
         .unwrap();
-    assert!(!out.status.success());
-    assert!(stdout(&out).contains("unsupported slice call in Tree Borrows"), "{}", stdout(&out));
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(stdout(&out).contains("expected an integer slice in Tree Borrows"), "{out:?}");
+    fixture.assert_no_capture_artifacts();
 }

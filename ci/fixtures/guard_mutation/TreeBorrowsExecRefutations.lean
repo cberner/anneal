@@ -264,52 +264,6 @@ theorem refute_tb_root_return_retags_ret_val :
       .fault .undefined :=
   rfl
 
-private def vecOverlapProg : Program :=
-  { scope := .unit
-    pointerWidthBits := 64
-    mirProfileVersion := 3
-    entryDefId := 0
-    bodies := [{
-      argumentCount := 2
-      isUnsafe := false
-      identity := "guard::tb_vec_overlap"
-      locals := [.unit, .vec (.int .i8 false), .ref .shared (.int .i8 false)]
-      basicBlocks := [{ statements := [], terminator := .return_ }]
-    }] }
-
-private def vecOverlapQuery : Query :=
-  { args := [
-      .vec ⟨some 1, 0, .isize⟩ 1 1,
-      .ptr ⟨some 1, 0, .isize⟩
-    ]
-    callerMem := ⟨[overlapRetAlloc]⟩ }
-
-/-- Guard `tb_init_state_rejects_vec_overlap`: `initStateTbWith` rejects
-overlapping `(Vec<u8>, &u8)` entry arguments as `.error .undefined` even when
-`implicitWrites = false`. -/
-theorem refute_tb_init_state_rejects_vec_overlap :
-    initStateTbWith vecOverlapProg
-        { bodyMeta := [(0, { implicitWrites := false })] } vecOverlapQuery =
-      .error .undefined :=
-  rfl
-
-private def nestedHeapOverlapProg : Program :=
-  { scope := .unit
-    pointerWidthBits := 64
-    mirProfileVersion := 3
-    entryDefId := 0
-    bodies := [{
-      argumentCount := 2
-      isUnsafe := false
-      identity := "guard::tb_nested_heap_overlap"
-      locals := [
-        .unit,
-        .ref .mut (.box (.int .i8 false)),
-        .ref .shared (.int .i8 false)
-      ]
-      basicBlocks := [{ statements := [], terminator := .return_ }]
-    }] }
-
 private def nestedBoxSlotAlloc : Allocation :=
   { allocId := 2
     alignLog2 := 3
@@ -317,22 +271,209 @@ private def nestedBoxSlotAlloc : Allocation :=
     bytes := List.replicate 8 (AllocByte.init 0 (some 1))
     live := true }
 
-private def nestedHeapOverlapQuery : Query :=
-  { args := [
-      .ptr ⟨some 2, 0, .isize⟩,
-      .ptr ⟨some 1, 0, .isize⟩
-    ]
-    callerMem := ⟨[overlapRetAlloc, nestedBoxSlotAlloc]⟩ }
-
-/-- Guard `tb_init_state_rejects_nested_heap_overlap`: `initStateTbWith`
-rejects `(&mut Box<u8>, &u8)` whose nested heap buffer aliases the `&u8`
-argument as `.error .undefined` even when `implicitWrites = false`. -/
-theorem refute_tb_init_state_rejects_nested_heap_overlap :
-    initStateTbWith nestedHeapOverlapProg
+/-- Even without implicit writes, a Vec forces span checking. Allocation
+1 holds the vector and 2 the mutable borrow. The shared borrow aliases
+the vector, aliases the mutable borrow, or lives in its own allocation. -/
+theorem refute_tb_init_state_rejects_vec_overlap :
+    let byte := MirTy.int .i8 false
+    let body : Body :=
+      { argumentCount := 3
+        locals := [.unit, .vec byte, .ref .mut byte, .ref .shared byte]
+        basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let run := fun id =>
+      initStateTbWith (dummyTbProg body)
         { bodyMeta := [(0, { implicitWrites := false })] }
-        nestedHeapOverlapQuery =
-      .error .undefined :=
-  rfl
+        { args := [.vec ⟨some 1, 0, .isize⟩ 1 1, .ptr ⟨some 2, 0, .isize⟩,
+                   .ptr ⟨some id, 0, .isize⟩]
+          callerMem := ⟨[overlapRetAlloc, { overlapRetAlloc with allocId := 2 },
+            { overlapRetAlloc with allocId := 3 }]⟩ }
+    run 1 = .error .undefined ∧ run 2 = .error .undefined ∧
+    (match run 3 with | .ok _ => true | _ => false) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The Box in slot 2 owns allocation 1. A shared borrow into slot 2
+passes the ownership check but overlaps the mutable borrow of the
+slot. This exercises span checking when the only owner is nested. -/
+theorem refute_tb_init_state_rejects_nested_heap_overlap :
+    let byte := MirTy.int .i8 false
+    let body : Body :=
+      { argumentCount := 2
+        locals := [.unit, .ref .mut (.box byte), .ref .shared byte]
+        basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let run := fun id =>
+      initStateTbWith (dummyTbProg body)
+        { bodyMeta := [(0, { implicitWrites := false })] }
+        { args := [.ptr ⟨some 2, 0, .isize⟩, .ptr ⟨some id, 0, .isize⟩]
+          callerMem := ⟨[overlapRetAlloc, nestedBoxSlotAlloc,
+            { overlapRetAlloc with allocId := 3 }]⟩ }
+    run 1 = .error .undefined ∧ run 2 = .error .undefined ∧
+    (match run 3 with | .ok _ => true | _ => false) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+private def pairVecTy : MirTy :=
+  let view := MirTy.ref .shared (.slice (.int .i8 false))
+  .vec (.struct_ ⟨11, 32, 3, [0, 16]⟩ [view, view])
+
+/-- Return 1 from the second mapper with usize::MAX accumulated.
+The original call has already moved the cursor. Its destination still
+contains 17 and a separate page must be dropped on cleanup. -/
+private noncomputable def mappedSumReturn (checked : Bool)
+    (strategy : PanicStrategy) (edge : UnwindAction) :
+    Program × StepResult StateTb (TerminalOut × StateTb) :=
+  let word := MirTy.int .isize false
+  let byte := MirTy.int .i8 false
+  let env := MirTy.struct_ ⟨21, 0, 0, []⟩ []
+  let cow := MirTy.adtEnum ⟨1, 24, 3, .isize, true, [0, 1], 0, .i64, false,
+      18446744073709551615, 9223372036854775807, .niche 1 0 0 18446744073709551615⟩
+    [.struct_ ⟨2, 24, 3, [8]⟩ [.ref .shared (.slice byte)],
+     .struct_ ⟨3, 24, 3, [0]⟩ [.vec byte]]
+  let ty := MirTy.struct_ ⟨4294967307, 24, 3, [0, 16, 24]⟩
+    [.ref .shared (.slice cow), word, env]
+  let cursor := Val.tuple
+    [.slicePtr ⟨some 2, 0, .isize⟩ 2, usizeScalarVal 2, .tuple []]
+  let caller : Body :=
+    { argumentCount := 0, locals := [word, .vec byte, ty]
+      basicBlocks := [
+        { statements := [], terminator := .callVia .mappedSum 1
+            [.move ⟨2, []⟩] ⟨0, []⟩ (some 1) edge },
+        { statements := [], terminator := .return_ },
+        { statements := [], terminator := .drop ⟨1, []⟩ 3 .terminate, cleanup := true },
+        { statements := [], terminator := .unwindResume, cleanup := true }] }
+  let mapper : Body :=
+    { argumentCount := 2, locals := [word, .ref .mut env, .ref .shared cow]
+      basicBlocks := [{ statements := [], terminator := .return_ }] }
+  let p : Program :=
+    { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+      panicStrategy := strategy, hasLocalPanicHandler := false
+      overflowChecks := checked, bodies := [caller, mapper] }
+  let saved : FrameTb :=
+    { frameId := 1
+      frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                 locals := [.immediate (some (usizeScalarVal 17)),
+                            .immediate (some (.vec ⟨some 1, 0, .isize⟩ 2 1)),
+                            .immediate none] }
+      pending := some (.mapped ty cursor (.seq [.ptrTag (some 2), .none, .none])
+        1 18446744073709551615)
+      localTags := [.none, .ptrTag (some 1), .none] }
+  let cb : FrameTb :=
+    { frameId := 2
+      frame := { defId := 1, blockIdx := 0, stmtIdx := 0
+                 locals := [.immediate (some (usizeScalarVal 1)),
+                            .immediate (some (.ptr ⟨none, 1, .isize⟩)),
+                            .immediate (some (.ptr ⟨some 2, 24, .isize⟩))]
+                 retDst? := some ⟨0, []⟩, retTarget? := some 1 }
+      localTags := [.none, .none, .ptrTag (some 2)] }
+  let bytes := match encodeValV2 profileV2TargetEndian cow
+      (.adtVal 0 (.tuple [.slicePtr ⟨none, 1, .isize⟩ 0])) with
+    | .ok bs => bs
+    | .error _ => []
+  let keys : Allocation :=
+    { allocId := 2, alignLog2 := 3, mutability := .shared, bytes := bytes ++ bytes }
+  let page : Allocation :=
+    { allocId := 1, alignLog2 := 0, mutability := .mut, bytes := [.init 7 none, .uninit] }
+  let st : StateTb :=
+    { frames := [cb, saved], nextFrameId := 3, nextTag := 3
+      mem := { nextAllocId := 3, allocations := [page, keys] }, callerMem := ⟨[keys]⟩
+      allocRootTags := [(1, 1), (2, 2)], memTags := []
+      tbState := miriInitAllocTree (miriInitAllocTree
+        { frames := [⟨2, []⟩, ⟨1, []⟩], allocTrees := [] } 1 1 2) 2 2 48 }
+  (p, evalStepTbWithState p ⟨[]⟩ 0 st)
+
+/-- A checked overflow that aborts must discard the returned mapper
+and leave no pending operation on the suspended caller. -/
+private noncomputable def mappedSumAborts (strategy : PanicStrategy)
+    (edge : UnwindAction) : Bool :=
+  match (mappedSumReturn true strategy edge).2 with
+  | .done (.aborted _, st) =>
+    match st.frames, st.tbState.frames with
+    | [f], [⟨1, []⟩] =>
+      match f.frameId, f.pending, f.frame.locals with
+      | 1, none, .immediate (some (.scalar x)) :: _ => x.bits.toNat == 17
+      | _, _, _ => false
+    | _, _ => false
+  | _ => false
+
+/-- Unchecked addition wraps and stores zero. Checked addition jumps
+to cleanup without writing the sum. Only the explicit drop retires the
+page, consumes the handle and clears its tag before unwind resumes.
+Check both ways that overflow can abort in the caller as well. -/
+theorem refute_page_builder_sum :
+    (match (mappedSumReturn false .unwind (.cleanup 2)).2 with
+     | .step s =>
+       match s.frames with
+       | [f] =>
+         match f.frame.blockIdx, f.pending, f.frame.locals with
+         | 1, none, .immediate (some (.scalar x)) :: _ => x.bits.toNat == 0
+         | _, _, _ => false
+       | _ => false
+     | _ => false) = true ∧
+    (match mappedSumReturn true .unwind (.cleanup 2) with
+     | (p, .step s) =>
+       match s.frames, s.mem.allocations.map Allocation.live with
+       | [f], [true, true] =>
+         match f.frame.blockIdx, f.pending, f.frame.locals with
+         | 2, none, .immediate (some (.scalar x)) :: _ =>
+           match evalStepTbWith p ⟨[]⟩ 0 s with
+           | .step after =>
+             match after.frames, after.mem.allocations.map Allocation.live with
+             | [g], [false, true] =>
+               match g.frame.locals, g.localTags, evalStepTbWith p ⟨[]⟩ 0 after with
+               | [_, .immediate none, _], [_, .none, _], .done (.unwound _) =>
+                 x.bits.toNat == 17
+               | _, _, _ => false
+             | _, _ => false
+           | _ => false
+         | _, _, _ => false
+       | _, _ => false
+     | _ => false) = true ∧
+    mappedSumAborts .abort .unreachable = true ∧
+    mappedSumAborts .unwind .terminate = true :=
+  by decide +kernel
+
+private def emptyOwner (id : Nat) : Val := .vec ⟨some id, 0, .isize⟩ 0 0
+
+private def emptyOwnerMem : CallerMemory :=
+  ⟨[1, 2].map (fun id =>
+    { allocId := id, alignLog2 := 3, mutability := .mut, bytes := [], live := true })⟩
+
+/-- At entry, ownership is independent of the length of both spans. -/
+theorem refute_page_builder_entry_owners :
+    let body : Body :=
+      { argumentCount := 2, locals := [.unit, pairVecTy, pairVecTy]
+        basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let run := fun id =>
+      initStateTbWith (dummyTbProg body) { bodyMeta := [] }
+        { args := [emptyOwner 1, emptyOwner id], callerMem := emptyOwnerMem }
+    run 1 = .error .undefined ∧
+    (match run 2 with | .ok _ => true | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
+/-- Returning two empty mixed buffers in one value requires the same
+distinct ownership as passing them in separate arguments. -/
+theorem refute_page_builder_return_owners :
+    let result := MirTy.struct_ ⟨12, 48, 3, [0, 24]⟩ [pairVecTy, pairVecTy]
+    let body : Body :=
+      { argumentCount := 0, locals := [result]
+        basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let run := fun id =>
+      let v := Val.tuple [emptyOwner 1, emptyOwner id]
+      let f : FrameTb :=
+        { frameId := 1
+          frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                     locals := [.immediate (some v)] }
+          localTags := [.seq [.ptrTag (some 1), .ptrTag (some id)]] }
+      let mem := entryMemoryWithCaller emptyOwnerMem
+      let st := tbRegisterMissingAllocs
+        { emptyTbState with
+          frames := [f], nextFrameId := 2
+          tbState := { frames := [{ frameId := 1, protectedTags := [] }],
+                       allocTrees := [] }
+          callerMem := emptyOwnerMem, mem := mem } mem.allocations
+      evalTerminatorTb (dummyTbProg body) { localFacts := [] } body
+        { statements := [], terminator := .return_ } f [] st .unwind false false
+    run 1 = .fault .undefined ∧
+    (match run 2 with | .done (.returned _, _) => true | _ => false) = true :=
+  ⟨rfl, rfl⟩
 
 private def sliceLenIndirectDstBody : Body :=
   { argumentCount := 0

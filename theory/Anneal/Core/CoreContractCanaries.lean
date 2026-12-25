@@ -897,9 +897,9 @@ theorem canary_option_projected_discriminant_and_unwrap_ref :
 /-- Canary 14: `Range<usize>` projected field assignments (`r.start = x` and
 `r.end = y`) update the respective bound via `writePlaceV2`
 (`validatePlaceProjV2` + `updateValAtProjV2`), out-of-bounds field `2` fails
-closed, and indirect-local `Option` downcast `Move` reads the `Option` in
-memory, so it faults with `.undefined` if that is not live. -/
-theorem canary_range_field_assign_and_indirect_downcast_move :
+closed, and indirect-local `Option` downcast `Move` fails closed as
+`.unsupported`. -/
+theorem canary_range_field_assign_and_indirect_downcast_move_refused :
     let rangeTy : MirTy := .range canaryUsizeTy
     let optU64Ty : MirTy := .option canaryU64Ty
     let locals0 : List LocalSlot := [.immediate (some (.range 1 5))]
@@ -918,7 +918,7 @@ theorem canary_range_field_assign_and_indirect_downcast_move :
       (canaryUsizeVal 0) = .error .unsupported ∧
     evalOperandToSlotV2 [optU64Ty] [.indirect ⟨2, 0⟩] MemoryState.empty
       (.move movePlace) =
-      .error .undefined :=
+      .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Canary 15: a projected field assignment `p.0 = x` to an immediate struct
@@ -2432,7 +2432,6 @@ theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
     let arrWrapper : MirTy := .array fieldWrapper 2
     let nestedRefStruct : MirTy :=
       .struct_ ⟨901, 8, 3, [0]⟩ [.ref .shared (.ref .shared u8Ty)]
-    let rawWrapper : MirTy := .struct_ ⟨902, 8, 3, [0]⟩ [.rawPtr .shared u8Ty]
     -- `ptrIsNull` & `ptrIsAligned`
     execCoreCallWithMemOutcome mem (.ptrIsNull .shared u32Ty)
       [(.rawPtr .shared u32Ty, .ptr pNull)] .bool = .ok (.bool true) mem ∧
@@ -2513,12 +2512,8 @@ theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
     isSupportedV2LocalTy fieldWrapper = true ∧
     isSupportedV2LocalTy arrWrapper = true ∧
     isSupportedV2LocalTy (.tuple [fieldWrapper, u8Ty]) = true ∧
-    isSupportedV2LocalTy (.ref .shared fieldWrapper) = true ∧
-    isSupportedV2LocalTy nestedRefStruct = true ∧
-    isSupportedV2LocalTy rawWrapper = true ∧
-    isSupportedV2LocalTy (.ref .shared rawWrapper) = false ∧
-    isSupportedV2LocalTy (.rawPtr .shared fieldWrapper) = false ∧
-    isSupportedV2LocalTy (.ref .shared (.slice fieldWrapper)) = false ∧
+    isSupportedV2LocalTy (.ref .shared fieldWrapper) = false ∧
+    isSupportedV2LocalTy nestedRefStruct = false ∧
     -- `coreCallOperandsAdmittedV2` fails closed on `.indirect` destinations and
     -- in-place moved `.indirect` arguments for raw-pointer core calls
     -- (`x = read_unaligned(&raw const x)` and
@@ -2537,8 +2532,7 @@ theorem canary_raw_ptr_slice_core_calls_and_ptr_ref_structs :
       [(.rawPtr .shared u8Ty, .ptr ⟨some 1, 6, .isize⟩)] u8Ty =
         .fault .unsupported := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    rfl, rfl, rfl, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## `-Cpanic=unwind` & TB v3 Protector Unwind Canaries (`T2-20c`) -/
 

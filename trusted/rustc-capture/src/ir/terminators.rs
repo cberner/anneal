@@ -12,7 +12,6 @@ use serde::Serialize;
 
 use super::{
     body::Body,
-    library_ops::{self, BTreeSetOp, SliceOp, StructuralOp, VecOp},
     rvalues::{BinOp, Operand, Place},
     serialize::serialize_switch_targets_decimal,
     types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
@@ -176,10 +175,10 @@ impl FutexEff {
     }
 }
 
-/// The closed table of sysroot `core` calls that Profile v2 executes,
-/// matching `Trusted.MirAst.CoreCallOp` 1:1. `extract::core_call_op` maps
-/// returning entries and `extract::terminator` maps diverging
-/// [`Self::PanicAbort`] from pinned `library/core` definitions.
+/// Sysroot calls shared by Profile v2 and Tree Borrows, matching
+/// `Trusted.MirAst.CoreCallOp` 1:1. Each profile admits its own subset.
+/// The call handlers in `extract::calls` check pinned `core` and `alloc`
+/// definitions, including diverging [`Self::PanicAbort`] calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreCallOp {
@@ -206,13 +205,14 @@ pub enum CoreCallOp {
     SliceGet {
         elem: Ty,
     },
+    SliceGetRange {
+        elem: Ty,
+    },
     SliceCopyFromSlice {
         elem: Ty,
     },
-    /// `<[T]>::sort_unstable_by_key` with a closure that returns the integer at
-    /// the field path `path` of the element.
-    SliceSortByKey {
-        path: Vec<usize>,
+    SliceCopyWithin {
+        elem: Ty,
     },
     SliceAsChunksMut {
         elem: Ty,
@@ -225,12 +225,10 @@ pub enum CoreCallOp {
         mutability: Mutability,
         elem: Ty,
     },
-    Slice {
-        op: SliceOp,
-    },
     NumIsMultipleOf(IntTy),
     NumNextMultipleOf(IntTy),
     NumDivCeil(IntTy),
+    NumMidpoint(IntTy),
     NumCheckedAdd(IntTy),
     NumCheckedMul(IntTy),
     NumCheckedSub(IntTy),
@@ -499,6 +497,10 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    /// Option::unwrap_or (explicit argument) or Option::unwrap_or_default.
+    OptionFallback {
+        use_default: bool,
+    },
     /// `<Result<ok, err> as Try>::branch`.
     TryBranchResult {
         ok: Ty,
@@ -530,6 +532,18 @@ pub enum CoreCallOp {
     RefIntOrdCmp {
         int_ty: IntTy,
     },
+    /// Two &[u8] arguments, or two &&[u8] for forwarding impls.
+    ByteSliceCmp {
+        op: BinOp,
+        by_ref: bool,
+    },
+    OrderingTest {
+        op: BinOp,
+    },
+    OrderingEq {
+        is_ne: bool,
+    },
+    ArrayAsSlice,
     UnitPartialEq {
         is_ne: bool,
     },
@@ -666,13 +680,26 @@ pub enum CoreCallOp {
     SliceZip,
     SliceChunksExact,
     SliceNext,
-    Iterator {
-        op: super::IteratorOp,
-    },
     RangeInclusiveNew,
     RangeRev,
     RangeIntoIter,
     RangeNext,
+    CowAsBytes,
+    CowClone,
+    CowFromSlice,
+    CowFromVec,
+    CowIntoOwned,
+    BoundAsRef,
+    VecIndexFull,
+    StrToString,
+    StringAsStr,
+    VecIntoIter,
+    VecIntoIterNext,
+    SliceTake,
+    SliceMap,
+    RangeLen,
+    RangeClone,
+    SliceWindows,
     IntToLeBytes {
         int_ty: IntTy,
     },
@@ -779,21 +806,12 @@ pub enum CoreCallOp {
     VecDeref,
     VecDerefMut,
     VecReserve,
-    Vec {
-        op: VecOp,
-    },
-    Structural {
-        op: StructuralOp,
-    },
     BoxFromVec,
     BoxDeref,
     BoxDerefMut,
     BoxClone,
     BoxNew {
         pointee: Ty,
-    },
-    BtreeSet {
-        op: BTreeSetOp,
     },
     PanicAbort,
     PartialEqNe {
@@ -996,6 +1014,12 @@ pub struct SysrootNumOp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallVia {
+    /// Option::map calls the static FnOnce body only on Some.
+    OptionMap,
+    /// Iterator::all on a borrowed Windows<usize>, calling FnMut per item.
+    WindowsAll,
+    /// Default Iterator::sum over a private Map<Take<Iter<Cow<[u8]>>>, F>.
+    MappedSum,
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
     /// `A::ne`) with the two dereferenced arguments; `negate` negates the
     /// result for the provided `ne`.
@@ -1193,7 +1217,7 @@ pub(super) fn check_move_disjoint(args: &[Operand], dst: u32) -> Result<(), Stri
 }
 
 /// Check a [`Terminator::CallVia`] against its resolved callee, mirroring
-/// the static checks of `Trusted.MirSemantics.evalCallViaV2`.
+/// the signature checks of `evalCallViaV2` and `evalCallTb`.
 pub(super) fn check_call_via_callee(
     local_tys: &[Ty],
     via: &CallVia,
@@ -1210,6 +1234,73 @@ pub(super) fn check_call_via_callee(
     };
     let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
     match via {
+        CallVia::MappedSum => {
+            let [Operand::Move { local }] = args else {
+                return Err("mapped sum consumes its iterator".into());
+            };
+            let Some((elem, env)) = local_tys.get(*local as usize).and_then(Ty::mapped_cow) else {
+                return Err("invalid mapped sum cursor".into());
+            };
+            let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+            let [
+                ret,
+                Ty::Ref { pointee: closure, .. },
+                Ty::Ref { mutability: Mutability::Shared, pointee: item },
+                ..,
+            ] = callee_body.local_tys.as_slice()
+            else {
+                return Err("invalid mapper parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || local_tys.get(dst as usize) != Some(&word)
+                || *ret != word
+                || closure.as_ref() != env
+                || item.as_ref() != elem
+            {
+                return Err("mapped sum callback signature mismatch".into());
+            }
+        }
+        CallVia::WindowsAll => {
+            let [cursor, closure] = args else {
+                return Err("Windows::all expects a cursor and a closure".into());
+            };
+            let [Ty::Bool, Ty::Ref { pointee: env, .. }, item, ..] =
+                callee_body.local_tys.as_slice()
+            else {
+                return Err("invalid Windows predicate parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || local_tys.get(dst as usize) != Some(&Ty::Bool)
+                || !env.is_empty_env()
+                || arg_ty(closure).as_ref() != Some(&**env)
+                || arg_ty(cursor).as_ref().and_then(Ty::window_item) != Some(item)
+            {
+                return Err("Windows predicate signature mismatch".into());
+            }
+        }
+        CallVia::OptionMap => {
+            let [opt, closure] = args else {
+                return Err("Option::map expects an Option and a closure".into());
+            };
+            let src = arg_ty(opt);
+            let input = src.as_ref().and_then(Ty::index_option_payload);
+            let output = local_tys.get(dst as usize).and_then(Ty::index_option_payload);
+            let (Some(input), Some(output), Some(env)) = (input, output, arg_ty(closure)) else {
+                return Err("invalid Option::map operands".into());
+            };
+            let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
+                return Err("missing Option::map callback parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || ret != output
+                || param != input
+                || !env.is_empty_env()
+                || !(receiver == &env
+                    || matches!(receiver, Ty::Ref { pointee, .. } if **pointee == env))
+            {
+                return Err("Option::map callback signature mismatch".into());
+            }
+        }
         // `A::eq(&A, &A) -> bool` (or an overriding `A::ne`), called with the
         // `&A`s that the two `&&A` arguments point to.
         CallVia::RefPartialEq { .. } => {
@@ -1300,7 +1391,9 @@ impl Terminator {
                     | CoreCallOp::SliceIndexRangeTo { elem, .. }
                     | CoreCallOp::SliceLast { elem }
                     | CoreCallOp::SliceGet { elem }
+                    | CoreCallOp::SliceGetRange { elem }
                     | CoreCallOp::SliceCopyFromSlice { elem }
+                    | CoreCallOp::SliceCopyWithin { elem }
                     | CoreCallOp::SliceAsChunksMut { elem, .. }
                     | CoreCallOp::SliceIsEmpty { elem }
                     | CoreCallOp::SliceSplitAt { elem, .. }
@@ -1322,7 +1415,6 @@ impl Terminator {
                     | CoreCallOp::VecNew { elem }
                     | CoreCallOp::VecWithCapacity { elem }
                     | CoreCallOp::VecAsPtr { elem, .. } => 1 + elem.ast_nodes(),
-                    CoreCallOp::SliceSortByKey { path } => 1 + path.len(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSwap { ty }
                     | CoreCallOp::ManuallyDropNew { ty }
@@ -1424,6 +1516,7 @@ impl Terminator {
                     | CoreCallOp::NumIsMultipleOf(_)
                     | CoreCallOp::NumNextMultipleOf(_)
                     | CoreCallOp::NumDivCeil(_)
+                    | CoreCallOp::NumMidpoint(_)
                     | CoreCallOp::NumCheckedAdd(_)
                     | CoreCallOp::NumCheckedMul(_)
                     | CoreCallOp::NumCheckedSub(_)
@@ -1458,15 +1551,31 @@ impl Terminator {
                     | CoreCallOp::CmpClamp(_)
                     | CoreCallOp::RangeInclusiveNew
                     | CoreCallOp::RangeRev
+                    | CoreCallOp::OptionFallback { .. }
                     | CoreCallOp::RangeIntoIter
                     | CoreCallOp::RangeNext
+                    | CoreCallOp::CowAsBytes
+                    | CoreCallOp::CowClone
+                    | CoreCallOp::CowFromSlice
+                    | CoreCallOp::CowFromVec
+                    | CoreCallOp::CowIntoOwned
+                    | CoreCallOp::BoundAsRef
+                    | CoreCallOp::VecIndexFull
+                    | CoreCallOp::StrToString
+                    | CoreCallOp::StringAsStr
+                    | CoreCallOp::VecIntoIter
+                    | CoreCallOp::VecIntoIterNext
+                    | CoreCallOp::SliceTake
+                    | CoreCallOp::SliceMap
+                    | CoreCallOp::RangeLen
+                    | CoreCallOp::RangeClone
+                    | CoreCallOp::SliceWindows
                     | CoreCallOp::SliceIter
                     | CoreCallOp::SliceIntoIter
                     | CoreCallOp::SliceEnumerate
                     | CoreCallOp::SliceZip
                     | CoreCallOp::SliceChunksExact
                     | CoreCallOp::SliceNext
-                    | CoreCallOp::Iterator { .. }
                     | CoreCallOp::UsizeUncheckedSub
                     | CoreCallOp::IntToLeBytes { .. }
                     | CoreCallOp::IntFromLeBytes { .. }
@@ -1506,14 +1615,14 @@ impl Terminator {
                     | CoreCallOp::BoxClone
                     | CoreCallOp::RefIntPartialEq { .. }
                     | CoreCallOp::RefIntOrdCmp { .. }
+                    | CoreCallOp::ByteSliceCmp { .. }
+                    | CoreCallOp::OrderingTest { .. }
+                    | CoreCallOp::OrderingEq { .. }
+                    | CoreCallOp::ArrayAsSlice
                     | CoreCallOp::UnitPartialEq { .. }
                     | CoreCallOp::AtomicFence
                     | CoreCallOp::AtomicCompilerFence
                     | CoreCallOp::SpinLoop => 1,
-                    CoreCallOp::Slice { op } => library_ops::ast_nodes(&op.types()),
-                    CoreCallOp::Vec { op } => library_ops::ast_nodes(&op.types()),
-                    CoreCallOp::Structural { op } => library_ops::ast_nodes(&op.types()),
-                    CoreCallOp::BtreeSet { op } => library_ops::ast_nodes(&op.types()),
                 };
                 1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
             }
@@ -1653,6 +1762,9 @@ pub(super) fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Re
         | Ty::Slice { .. }
         | Ty::Str
         | Ty::FmtFormatter
+        | Ty::OpaqueBoxedError
+        | Ty::OpaquePanicLocation
+        | Ty::OpaqueHandle(_)
         | Ty::Simd { .. }
         | Ty::Vec { .. }
         | Ty::Box { .. }

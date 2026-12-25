@@ -57,6 +57,12 @@ pub fn validate_max_receipt_json_bytes(max_bytes: u64) -> Result<usize, String> 
 pub struct StrictJsonDom;
 
 impl StrictJsonDom {
+    /// Check a JSON field before deserializing it into a map would collapse
+    /// duplicate keys. The surrounding object can be decoded incrementally.
+    pub(crate) fn deserialize_value<'de, D: Deserializer<'de>>(de: D) -> Result<Value, D::Error> {
+        StrictSeed { depth: 0 }.deserialize(de)
+    }
+
     /// Parse `bytes` into a [`serde_json::Value`], rejecting non-UTF-8 input,
     /// inputs larger than [`DEFAULT_MAX_RECEIPT_JSON_BYTES`], nesting deeper
     /// than [`MAX_JSON_DEPTH`], duplicate object keys at any nesting level, and
@@ -78,8 +84,7 @@ impl StrictJsonDom {
         let text = std::str::from_utf8(bytes)
             .map_err(|e| format!("receipt input is not valid UTF-8: {e}"))?;
         let mut de = serde_json::Deserializer::from_str(text);
-        let value = StrictSeed { depth: 0 }
-            .deserialize(&mut de)
+        let value = Self::deserialize_value(&mut de)
             .map_err(|e| format!("invalid strict receipt JSON: {e}"))?;
         de.end().map_err(|e| format!("trailing tokens after receipt JSON: {e}"))?;
         Ok(value)

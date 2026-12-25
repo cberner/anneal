@@ -185,11 +185,12 @@ abbrev past (done : Nat) : List Op :=
   entryOps ++ [.access done 6 .read, .access done 6 .write]
 
 /-- One iteration, which accesses the bytes of range 4. Range 3 has the bytes of
-the iterations before, and range 5 those of both. -/
+the iterations before, and range 5 those of both. Range 6 is the start of the
+range of the loop, which `next` writes. -/
 abbrev iterOps (fid : Nat) : List Op := [
   .reborrow 2 9 10 .mutable none false, .enter fid,
   .reborrow 2 10 11 .mutable (some fid) true, .access 2 11 .read,
-  .access 2 11 .write, .exit fid, .access 4 6 .read, .access 4 6 .write,
+  .access 6 11 .write, .exit fid, .access 4 6 .read, .access 4 6 .write,
   .forget 8 3, .reborrow 2 0 9 .mutable none false, .check (since (past 5))]
 
 /-- What the kernel does from the last call of `next` to `octets.len() % 64`,
@@ -224,10 +225,11 @@ theorem range_runs : ∀ b : Bool, run [false, false, true] [false, false, b]
   decide +kernel
 
 /-- The state at the head of the loop, from the last iteration to the next. -/
-theorem next_runs : ∀ h0 h1 h2 b0 b1 b2 b3 b4 : Bool,
+theorem next_runs : ∀ h0 h1 h2 b0 b1 b2 b3 b4 b5 : Bool,
     Apart h0 h1 h2 b0 b1 = true → (b3 && b4) = false →
-    follows [h0, h1, h2, h0, h0, h0] [h0 && b0, h1 && b1, h2 && b2,
-        h0 && b0 && b3, h0 && b0 && b4, h0 && b0 && (b3 || b4)] (past 5)
+    follows [h0, h1, h2, h0, h0, h0, h2] [h0 && b0, h1 && b1, h2 && b2,
+        h0 && b0 && b3, h0 && b0 && b4, h0 && b0 && (b3 || b4), h2 && b2 && b5]
+      (past 5)
       [h0, h1, h2, h0] [h0 && b0, h1 && b1, h2 && b2, h0 && b0 && (b3 || b4)]
       [.check (since (past 3))] = true := by
   decide +kernel
@@ -239,12 +241,12 @@ theorem first_runs : ∀ h0 h1 h2 b0 b1 b2 : Bool,
       [.check (since (past 3))] = true := by
   decide +kernel
 
-theorem iter_runs : ∀ h0 h1 h2 b0 b1 b2 b3 b4 : Bool,
+theorem iter_runs : ∀ h0 h1 h2 b0 b1 b2 b3 b4 b5 : Bool,
     Apart h0 h1 h2 b0 b1 = true → (b3 && b4) = false →
     follows [h0, h1, h2, h0] [h0 && b0, h1 && b1, h2 && b2, h0 && b0 && b3]
-      (past 3) [h0, h1, h2, h0, h0, h0] [h0 && b0, h1 && b1, h2 && b2,
-        h0 && b0 && b3, h0 && b0 && b4, h0 && b0 && (b3 || b4)] (iterOps 5) =
-          true := by
+      (past 3) [h0, h1, h2, h0, h0, h0, h2] [h0 && b0, h1 && b1, h2 && b2,
+        h0 && b0 && b3, h0 && b0 && b4, h0 && b0 && (b3 || b4), h2 && b2 && b5]
+      (iterOps 5) = true := by
   decide +kernel
 
 theorem last_runs : ∀ h0 h1 h2 b0 b1 b2 b3 b4 : Bool,

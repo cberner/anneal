@@ -18,7 +18,7 @@ use rustc_middle::ty::adjustment::PointerCoercion;
 use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv, VtblEntry};
 use rustc_span::def_id::{DefId, LocalDefId};
 
-use crate::{extract, ir};
+use crate::extract;
 
 use super::ExclusionIndex;
 
@@ -171,7 +171,6 @@ impl ExclusionIndex {
                         tcx,
                         typing_env,
                         promoted_body,
-                        &[],
                         seen_promoted,
                     )
                     .map_err(|reason| {
@@ -215,89 +214,14 @@ impl ExclusionIndex {
             return Ok(());
         }
         let mut seen_promoted = HashSet::new();
-        self.check_body_disjoint_inner(tcx, typing_env, body, &[], &mut seen_promoted)
+        self.check_body_disjoint_inner(tcx, typing_env, body, &mut seen_promoted)
     }
 
-    /// Why the verified claim may leave out some runs of the captured
-    /// functions, if the program was captured under `mode` and has trait
-    /// objects or not. Such a run can enter a block that no run within the
-    /// claim enters.
-    ///
-    /// - A `--concurrent` request verifies
-    ///   `Trusted.Concurrency.ConcurrentClientClaim`, which only covers the
-    ///   threads of its harness.
-    /// - Every other claim covers all valid arguments of each function
-    ///   (`Trusted.MirSemantics.ValidEntryArgsV2`). But a trait object is only
-    ///   valid there if its vtable is in `Body.vtables`, which has the impls in
-    ///   this crate. A downstream crate can pass a type of its own.
-    ///
-    /// This does not count the runs in which a caller breaks the safety
-    /// precondition of an `unsafe` function, although no claim covers them.
-    pub(in crate::capture) fn runs_outside_claim(
-        mode: ir::AliasingMode,
-        has_trait_objects: bool,
-    ) -> Option<&'static str> {
-        if mode == ir::AliasingMode::ConcurrentV2 {
-            Some("the claim does not rule this out, as a `--concurrent` claim only covers a harness")
-        } else if has_trait_objects {
-            Some("the claim does not rule this out, as it only covers trait objects of local types")
-        } else {
-            None
-        }
-    }
-
-    /// [`Self::check_body_disjoint`] for the MIR `body` that extraction turned
-    /// into `extracted`, except that a block may refer to an excluded item if
-    /// no fault-free run of the program enters it
-    /// ([`extract::ExtractedBody::faulting_blocks`]).
-    ///
-    /// The verified claim says that no run within it faults, so none of these
-    /// gets to the reference. `Trusted.MirAst.VerificationScope` allows this.
-    /// The main case is the tail of an `assert_eq!` on a local type, whose
-    /// panic would format the operands with the local `Debug` impl. `extracted`
-    /// then notes the reference, because the caller has to refuse it if a run
-    /// may lie outside the claim ([`Self::runs_outside_claim`]).
-    ///
-    /// If extraction failed, the body is refused whatever this finds. Then the
-    /// check goes by what extraction would have done with the blocks
-    /// ([`extract::predicted_faulting_blocks`]), so that a panic tail does not
-    /// hide the reason for which it failed.
-    pub(in crate::capture) fn check_captured_body<'tcx>(
-        &self,
-        tcx: TyCtxt<'tcx>,
-        typing_env: TypingEnv<'tcx>,
-        body: &mir::Body<'tcx>,
-        extracted: &mut extract::Result<(
-            extract::ExtractedBody<'tcx>,
-            extract::BodyDynInfo<'tcx>,
-        )>,
-    ) -> extract::Result<()> {
-        let Err(reason) = self.check_body_disjoint(tcx, typing_env, body) else {
-            return Ok(());
-        };
-        let predicted;
-        let faulting = match extracted {
-            Ok((captured, _)) => captured.faulting_blocks(),
-            Err(_) => {
-                predicted = extract::predicted_faulting_blocks(tcx, typing_env, body);
-                &predicted
-            }
-        };
-        self.check_body_disjoint_inner(tcx, typing_env, body, faulting, &mut HashSet::new())?;
-        if let Ok((captured, _)) = extracted {
-            captured.set_faulting_reference(reason);
-        }
-        Ok(())
-    }
-
-    /// Check `body`, apart from the blocks for which `faulting` holds. A block
-    /// beyond the end of `faulting` is checked.
     pub(in crate::capture) fn check_body_disjoint_inner<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
         typing_env: TypingEnv<'tcx>,
         body: &mir::Body<'tcx>,
-        faulting: &[bool],
         seen_promoted: &mut HashSet<(DefId, mir::Promoted)>,
     ) -> extract::Result<()> {
         for decl in body.local_decls.iter() {
@@ -319,7 +243,6 @@ impl ExclusionIndex {
             tcx: TyCtxt<'tcx>,
             typing_env: TypingEnv<'tcx>,
             body: &'a mir::Body<'tcx>,
-            faulting: &'a [bool],
             seen_promoted: &'a mut HashSet<(DefId, mir::Promoted)>,
             violation: Option<String>,
         }
@@ -333,16 +256,6 @@ impl ExclusionIndex {
             }
         }
         impl<'tcx> MirVisitor<'tcx> for DisjointVisitor<'_, 'tcx> {
-            fn visit_basic_block_data(
-                &mut self,
-                block: mir::BasicBlock,
-                data: &mir::BasicBlockData<'tcx>,
-            ) {
-                if self.faulting.get(block.as_usize()) != Some(&true) {
-                    self.super_basic_block_data(block, data);
-                }
-            }
-
             fn visit_terminator(
                 &mut self,
                 terminator: &mir::Terminator<'tcx>,
@@ -468,7 +381,6 @@ impl ExclusionIndex {
             tcx,
             typing_env,
             body,
-            faulting,
             seen_promoted,
             violation: None,
         };
@@ -500,18 +412,12 @@ impl ExclusionIndex {
     /// see the concrete types the instance runs with.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L1355-L1362
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L691-L702
-    ///
-    /// The items do not name their blocks. An item among `faulting_items`
-    /// ([`extract::ExtractedBody::faulting_items`]) is skipped, because
-    /// [`Self::check_captured_body`] refused the body if any other block
-    /// refers to it too.
     pub(in crate::capture) fn check_mentioned_items<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
         def: LocalDefId,
         instance: Option<ty::Instance<'tcx>>,
         typing_env: TypingEnv<'tcx>,
-        faulting_items: &[mir::MentionedItem<'tcx>],
     ) -> extract::Result<()> {
         if self.excluded_traits.is_empty() {
             return Ok(());
@@ -520,46 +426,52 @@ impl ExclusionIndex {
         let Some(mentioned) = opt_body.mentioned_items.as_deref() else {
             return Err("MIR mentioned_items unavailable for exclusion disjointness check".into());
         };
-        let concrete = |item: mir::MentionedItem<'tcx>| -> extract::Result<_> {
+        let concrete = |t: ty::Ty<'tcx>| -> extract::Result<ty::Ty<'tcx>> {
             match instance {
-                None => Ok(item),
+                None => Ok(t),
                 Some(instance) => instance
                     .try_instantiate_mir_and_normalize_erasing_regions(
                         tcx,
                         typing_env,
-                        ty::EarlyBinder::bind(item),
+                        ty::EarlyBinder::bind(t),
                     )
                     .map_err(|_| {
                         format!(
-                            "failed to instantiate MIR mentioned item `{item:?}` for `{}`",
+                            "failed to instantiate MIR mentioned item `{t}` for `{}`",
                             tcx.def_path_str_with_args(instance.def_id(), instance.args)
                         )
                     }),
             }
         };
         for item in mentioned {
-            let item = concrete(item.node)?;
-            if faulting_items.contains(&item) {
-                continue;
-            }
-            match item {
+            match item.node {
                 mir::MentionedItem::Fn(fn_ty) => {
-                    self.check_fn_ty(tcx, typing_env, fn_ty, "MIR mentioned_items::Fn")?;
+                    self.check_fn_ty(tcx, typing_env, concrete(fn_ty)?, "MIR mentioned_items::Fn")?;
                 }
                 mir::MentionedItem::Drop(drop_ty) => {
-                    self.check_drop_ty(tcx, typing_env, drop_ty, "MIR mentioned_items::Drop")?;
+                    self.check_drop_ty(
+                        tcx,
+                        typing_env,
+                        concrete(drop_ty)?,
+                        "MIR mentioned_items::Drop",
+                    )?;
                 }
                 mir::MentionedItem::UnsizeCast { source_ty, target_ty } => {
                     self.check_unsize_cast(
                         tcx,
                         typing_env,
-                        source_ty,
-                        target_ty,
+                        concrete(source_ty)?,
+                        concrete(target_ty)?,
                         "MIR mentioned_items::UnsizeCast",
                     )?;
                 }
                 mir::MentionedItem::Closure(closure_ty) => {
-                    self.check_fn_ty(tcx, typing_env, closure_ty, "MIR mentioned_items::Closure")?;
+                    self.check_fn_ty(
+                        tcx,
+                        typing_env,
+                        concrete(closure_ty)?,
+                        "MIR mentioned_items::Closure",
+                    )?;
                 }
             }
         }

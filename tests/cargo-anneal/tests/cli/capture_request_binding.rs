@@ -242,6 +242,8 @@ fn capture_multiple_instantiations_and_exit_status_envelopes() {
 #[cfg(unix)]
 #[test]
 fn capture_manifest_schema_config_and_source_binding_rejections() {
+    use serde_json::{Value, json};
+
     let e = Cap::new();
     let sc = r#"{"kind":"selected_unit","roots":["id"]}"#;
     let diff = "capture differs from the requested compilation or scope";
@@ -260,12 +262,25 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
     ] {
         bad(&Cap::json(s, ok_c, m, "", sc_i, src), msg);
     }
-    for cfg in r#""crate_name":"wrong"|"crate_type":"bin"|"panic":"abort"|"overflow_checks":true|"target":"aarch64-unknown-linux-gnu"|"edition":"2021"|"cfg":["x"]|"env":{"K":"V"}|"experimental_tree_borrows":true"#.split('|') {
-        bad(&Cap::json(5, true, 1, &format!(",{cfg}"), sc, ""), diff);
+    // Change a single value, leaving malformed JSON to the separate
+    // duplicate-key tests. Reach the configuration comparison every time.
+    let valid: Value = serde_json::from_str(&Cap::json(5, true, 1, "", sc, "")).unwrap();
+    for (field, value) in [
+        ("crate_name", json!("wrong")),
+        ("crate_type", json!("bin")),
+        ("panic", json!("abort")),
+        ("overflow_checks", json!(true)),
+        ("target", json!("aarch64-unknown-linux-gnu")),
+        ("edition", json!("2021")),
+        ("cfg", json!(["x"])),
+        ("env", json!({"K": "V"})),
+        ("experimental_tree_borrows", json!(true)),
+    ] {
+        let mut actual = valid.clone();
+        actual["configuration"][field] = value;
+        bad(&actual.to_string(), diff);
     }
-    // `cargo anneal verify` never requests `--extern` or
-    // `--allow-pruned-native-libraries`, so a capture reporting either is
-    // refused.
+    // Neither capability was requested.
     let digest = "a".repeat(64);
     for cfg in [
         format!(r#""externs":{{"dep":"{digest}"}}"#),
@@ -274,6 +289,80 @@ fn capture_manifest_schema_config_and_source_binding_rejections() {
         bad(&Cap::json(5, true, 1, &format!(",{cfg}"), sc, ""), diff);
     }
     assert!(!e.0.path().join("lean.ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_externs_require_the_exact_requested_digests() {
+    use sha2::{Digest, Sha256};
+
+    let e = Cap::new();
+    let path = e.0.path().join("dep=1.rmeta");
+    std::fs::write(&path, b"metadata").unwrap();
+    let digest = format!("{:x}", Sha256::digest(b"metadata"));
+    let pins = format!(r#","externs":{{"dep":"{digest}"}}"#);
+    let diff = "capture differs from the requested compilation or scope";
+    for (cfg, detail) in [
+        (String::new(), diff),
+        (r#","externs":{}"#.to_owned(), diff),
+        (pins.replace(&digest, &"0".repeat(64)), diff),
+        (pins.replace("dep", "other"), diff),
+        (format!("{pins}{pins}"), "duplicate JSON object key `externs`"),
+        (
+            pins.replace(r#""dep":"#, &format!(r#""dep":"{}","dep":"#, "0".repeat(64))),
+            "duplicate JSON object key `dep`",
+        ),
+        (format!(r#"{pins},"pruned_native_libraries":true"#), diff),
+        (format!(r#"{pins},"allow_foreign_exports":true"#), "cannot be enabled with externs"),
+        // Only a matching manifest can proceed to reading Captured.lean,
+        // which the fake capture does not emit.
+        (pins, "No such file or directory"),
+    ] {
+        e.chk(
+            Route::Direct,
+            &["--select", "id", "--extern", "dep=dep=1.rmeta"],
+            &Cap::json(5, true, 1, &cfg, r#"{"kind":"selected_unit","roots":["id"]}"#, ""),
+            (0, r#"{"status":"captured"}"#, ""),
+            (2, "tool_failed", detail),
+        );
+    }
+    let argv = std::fs::read_to_string(e.0.path().join("args")).unwrap();
+    assert!(argv.lines().any(|arg| arg == format!("--extern=dep={}", path.display())));
+    assert!(!argv.contains("--allow-foreign-exports"));
+}
+
+#[test]
+fn extern_cli_requires_distinct_library_bindings_and_protects_inputs() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let input = dir.join("dep.rlib");
+    std::fs::write(&input, b"artifact").unwrap();
+    let verify = "verify --capture cap --sysroot sys --lean lean \
+                  rustc lib.rs --crate-name demo --spec-file Spec=S --proof-file Proof=P";
+    for (args, message) in [
+        ("--extern dep=dep.rlib", "selected library unit"),
+        ("--select f --crate-type bin --extern dep=dep.rlib", "selected library unit"),
+        ("--select f --extern dep=dep.rlib --extern dep=d.rmeta", "duplicate --extern"),
+        ("--select f --extern core=dep.rlib", "reserved --extern"),
+        ("--select f --extern dep=d.so", ".rlib or .rmeta"),
+        ("--select f --extern dep", "expected NAME=PATH"),
+    ] {
+        let out = command(Route::Direct, dir)
+            .args(verify.split_whitespace())
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert_result(&out, 2, "", message);
+    }
+    for output in ["--receipt-out", "--timing-sidecar-out"] {
+        let out = command(Route::Direct, dir)
+            .args(verify.split_whitespace())
+            .args(["--select", "f", "--extern", "dep=dep.rlib", output, "dep.rlib"])
+            .output()
+            .unwrap();
+        assert_result(&out, 2, "aliases verification input", "");
+        assert_eq!(std::fs::read(&input).unwrap(), b"artifact");
+    }
 }
 
 #[cfg(unix)]

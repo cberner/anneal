@@ -537,6 +537,39 @@ theorem retag {tmeta : TbTypeMeta} {st st1 st2 : StateTb} {fid : Option Nat}
   dsimp only
   rw [h']
 
+/-- `entryRefsValidTb` of arguments that own no references. -/
+theorem refs_of_list {tmeta : TbTypeMeta} {m : MemoryState} {i : Nat}
+    {tys : List MirTy} {vs : List Val} {vtables : List VTableDesc}
+    (h : tbRefsValidList tmeta m i tys vs vtables = true)
+    (hborrows : tbOwnerBorrowSpanList m tys vs = .ok []) :
+    entryRefsValidTb tmeta m i tys vs vtables = true := by
+  unfold entryRefsValidTb
+  rw [h, hborrows]
+  rfl
+
+private theorem no_dyn {t : MirTy} {ts : List MirTy}
+    (h : tyListHasDynV2 (t :: ts) = false) :
+    tyHasDynV2 t = false ∧ tyListHasDynV2 ts = false := by
+  have h : (tyHasDynV2 t || tyListHasDynV2 ts) = false := h
+  cases ht : tyHasDynV2 t with
+  | true => rw [ht] at h; cases h
+  | false => rw [ht] at h; exact ⟨rfl, h⟩
+
+/-- Without trait objects, the vtables do not matter for ownership. -/
+theorem owned_roots {vtables : List VTableDesc} {m : MemoryState} :
+    ∀ {tys : List MirTy} {vs : List Val}, tyListHasDynV2 tys = false →
+      ownedRootsListWithVTablesV2 vtables m tys vs = ownedRootsListV2 m tys vs
+  | [], [], _ => rfl
+  | [], _ :: _, _ => rfl
+  | _ :: _, [], _ => rfl
+  | t :: ts, v :: vs, h => by
+    let ⟨ht, hts⟩ := no_dyn h
+    unfold ownedRootsListWithVTablesV2 ownedRootsListV2
+    rw [owned_roots hts]
+    unfold ownedRootsWithVTablesV2
+    rw [ht]
+    rfl
+
 /-- The initial state of a valid entry, given the reborrows of its arguments. -/
 theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
     {tb : MiriTbState} {st : StateTb} {tags : List TbTagVal}
@@ -575,12 +608,26 @@ theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
           progMeta.bodyMeta
         fnPtrs := programHasFnPtrTb p } }) := by
   let ⟨h1, h2, h3, h4, h5⟩ := hp
-  let ⟨hmem, hargs, hrefs, hdisjoint, _, _⟩ := hq
-  rw [h5] at hrefs hdisjoint
+  let ⟨hmem, hargs, hrefs, hdisjoint, _, howned⟩ := hq
+  rw [h5] at hrefs hdisjoint howned
+  have howned : ownedTreeOkWithVTablesV2 p.vtables (entryMemoryForArgsV2
+      q.callerMem ((body.locals.drop 1).take body.argumentCount) q.args)
+      ((body.locals.drop 1).take body.argumentCount) q.args = true := by
+    cases hdyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount)
+      with
+    | true =>
+      rw [hdyn, ite_false_of (show ¬ (!true) = true from
+        fun h => nomatch h)] at howned
+      exact howned
+    | false =>
+      rw [hdyn, ite_true_of (show (!false) = true from rfl)] at howned
+      unfold ownedTreeOkWithVTablesV2
+      rw [owned_roots hdyn]
+      exact howned
   unfold initStateTbWith
   rw [h1, hmem, h2]
   dsimp only
-  rw [h3, h4, hargs, hrefs]
+  rw [h3, h4, hargs, hrefs, howned]
   dsimp only at hdisjoint hretag
   have hspans : ∀ {b c : Bool}, (b = true → c = true) → (b && !c) = false :=
     fun {b c} h => by

@@ -10,14 +10,11 @@
 //! a numeric/Boolean literal. Function identities use numeric Unicode scalar
 //! constructors, so names never enter the emitted command or literal syntax.
 
-mod library_ops;
-mod rodata;
-
 use std::{cell::RefCell, collections::HashMap, fmt::Write as _};
 
 use crate::ir::{
-    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem, Rvalue,
-    Statement, SysrootNumKind, Terminator, Ty, UnOp,
+    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem, RodataByte,
+    Rvalue, Statement, SysrootNumKind, Terminator, Ty, UnOp,
 };
 
 const LICENSE_PREAMBLE: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
@@ -170,8 +167,6 @@ fn list_chunk_lines<T>(values: &[T], indent: usize, render: impl Fn(&T) -> Strin
 /// Types are keyed by their rendered right-hand side. The types nested in a
 /// type are named before it, so its right-hand side mentions only their names
 /// and equal types render equal right-hand sides.
-///
-/// The module's large constant tables are named in the same way, in `rodata`.
 #[derive(Default)]
 struct TyDefs {
     /// Each hoisted type's rendered right-hand side, in definition order: the
@@ -179,7 +174,6 @@ struct TyDefs {
     defs: RefCell<Vec<String>>,
     /// The index in `defs` of each right-hand side.
     index: RefCell<HashMap<String, usize>>,
-    rodata: rodata::RodataDefs,
 }
 
 impl TyDefs {
@@ -206,14 +200,13 @@ impl TyDefs {
             let name = Self::name(index);
             let _ = writeln!(out, "abbrev {name} : Trusted.MirAst.MirTy :=\n  {rhs}\n");
         }
-        out.push_str(&self.rodata.render_defs());
         out
     }
 }
 
 /// Render `def body_<i>` for each of `bodies`, preceded by the `abbrev ty_<k>`
-/// type definitions and `def rodata_<k>` tables they share ([`TyDefs`]), and
-/// return the text with the body definition names.
+/// type definitions they share ([`TyDefs`]), and return the text with the
+/// body definition names.
 fn body_defs(bodies: &[ir::Body]) -> (String, Vec<String>) {
     let (out, names, _) = body_defs_with_vtables(bodies, &[]);
     (out, names)
@@ -288,6 +281,14 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
         ),
         Ty::Slice { elem } => format!("(Trusted.MirAst.MirTy.slice {})", ty_at(tys, elem, indent)),
         Ty::Str => "Trusted.MirAst.MirTy.str".into(),
+        Ty::OpaqueBoxedError => "Trusted.MirAst.MirTy.opaqueBoxedError".into(),
+        Ty::OpaqueHandle(l) => format!(
+            "(Trusted.MirAst.MirTy.opaqueHandle (Trusted.MirAst.StructLayout.mk {} {} {} []))",
+            l.id(),
+            l.size(),
+            l.align_log2()
+        ),
+        Ty::OpaquePanicLocation => "Trusted.MirAst.MirTy.opaquePanicLocation".into(),
         Ty::FmtFormatter => "Trusted.MirAst.MirTy.fmtFormatter".into(),
         Ty::Simd {
             elem,
@@ -305,10 +306,7 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
             let layout = sty.layout();
             let rhs = format!(
                 "(Trusted.MirAst.MirTy.struct_ (Trusted.MirAst.StructLayout.mk {} {} {} {}) {})",
-                // A separate namespace for logical cursors lets Lean
-                // enforce their local-only uses without matching ordinary
-                // structs that happen to contain the same slice fields.
-                u64::from(layout.id()) + if t.iterator_state_fields().is_some() { 1 << 32 } else { 0 },
+                sty.lean_data_id(),
                 layout.size(),
                 layout.align_log2(),
                 list(layout.field_offsets(), usize::to_string),
@@ -422,15 +420,21 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
     }
 }
 
-fn const_lit_at(tys: &TyDefs, lit: &ConstLit, indent: usize) -> String {
+fn rodata_bytes_at(bytes: &[RodataByte], indent: usize) -> String {
+    list_chunk_lines(bytes, indent, |b| match b {
+        RodataByte::Uninit => "Trusted.MirAst.RodataByte.uninit".into(),
+        RodataByte::Init { byte } => format!("(Trusted.MirAst.RodataByte.init {byte})"),
+    })
+}
+
+fn const_lit_at(lit: &ConstLit, indent: usize) -> String {
     match lit {
         ConstLit::ZeroSized => "Trusted.MirAst.ConstLit.zeroSized".into(),
         ConstLit::Scalar { bits } => {
             format!("(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {bits}))")
         }
         ConstLit::RodataBytes { bytes } => {
-            let bytes = tys.rodata.bytes_at(bytes, indent + 2);
-            format!("(Trusted.MirAst.ConstLit.rodataBytes {bytes})")
+            format!("(Trusted.MirAst.ConstLit.rodataBytes {})", rodata_bytes_at(bytes, indent + 2))
         }
         ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len } => {
             let slice_str = match slice_len {
@@ -439,7 +443,7 @@ fn const_lit_at(tys: &TyDefs, lit: &ConstLit, indent: usize) -> String {
             };
             format!(
                 "(Trusted.MirAst.ConstLit.rodataRef {} {align_log2} {offset_bytes} {slice_str})",
-                tys.rodata.bytes_at(bytes, indent + 2)
+                rodata_bytes_at(bytes, indent + 2)
             )
         }
         ConstLit::FnPtr { callee } => format!("(Trusted.MirAst.ConstLit.fnPtr {callee})"),
@@ -493,7 +497,7 @@ fn operand_at(tys: &TyDefs, op: &Operand, indent: usize) -> String {
         Operand::Constant { ty: t, lit } => format!(
             "(Trusted.MirAst.Operand.constant (Trusted.MirAst.ConstOperand.mk {} {}))",
             ty_at(tys, t, indent),
-            const_lit_at(tys, lit, indent)
+            const_lit_at(lit, indent)
         ),
     }
 }
@@ -891,11 +895,14 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceGet { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceGet {})", ty_at(tys, elem, indent))
         }
+        CoreCallOp::SliceGetRange { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceGetRange {})", ty_at(tys, elem, indent))
+        }
         CoreCallOp::SliceCopyFromSlice { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceCopyFromSlice {})", ty_at(tys, elem, indent))
         }
-        CoreCallOp::SliceSortByKey { path } => {
-            format!("(Trusted.MirAst.CoreCallOp.sliceSortByKey {})", list(path, usize::to_string))
+        CoreCallOp::SliceCopyWithin { elem } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceCopyWithin {})", ty_at(tys, elem, indent))
         }
         CoreCallOp::SliceAsChunksMut { elem, len } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} {len})",
@@ -937,6 +944,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         ),
         CoreCallOp::NumDivCeil(ity) => format!(
             "(Trusted.MirAst.CoreCallOp.numDivCeil Trusted.MirAst.IntWidth.{} {})",
+            ity.width.lean_name(),
+            ity.signed
+        ),
+        CoreCallOp::NumMidpoint(ity) => format!(
+            "(Trusted.MirAst.CoreCallOp.numMidpoint Trusted.MirAst.IntWidth.{} {})",
             ity.width.lean_name(),
             ity.signed
         ),
@@ -1288,6 +1300,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::OptionTake { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionTake {})", ty_at(tys, inner, indent))
         }
+        CoreCallOp::OptionFallback { use_default } => {
+            format!("(Trusted.MirAst.CoreCallOp.optionFallback {use_default})")
+        }
         CoreCallOp::OptionUnwrap { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionUnwrap {})", ty_at(tys, inner, indent))
         }
@@ -1320,6 +1335,17 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             int_ty.width.lean_name(),
             int_ty.signed
         ),
+        CoreCallOp::ByteSliceCmp { op, by_ref } => format!(
+            "(Trusted.MirAst.CoreCallOp.byteSliceCmp Trusted.MirAst.BinOp.{} {by_ref})",
+            bin_op(*op)
+        ),
+        CoreCallOp::OrderingTest { op } => {
+            format!("(Trusted.MirAst.CoreCallOp.orderingTest Trusted.MirAst.BinOp.{})", bin_op(*op))
+        }
+        CoreCallOp::OrderingEq { is_ne } => {
+            format!("(Trusted.MirAst.CoreCallOp.orderingEq {is_ne})")
+        }
+        CoreCallOp::ArrayAsSlice => "Trusted.MirAst.CoreCallOp.arrayAsSlice".into(),
         CoreCallOp::UnitPartialEq { is_ne } => {
             format!("(Trusted.MirAst.CoreCallOp.unitPartialEq {is_ne})")
         }
@@ -1441,15 +1467,28 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::RangeRev => "Trusted.MirAst.CoreCallOp.rangeRev".into(),
         CoreCallOp::RangeIntoIter => "Trusted.MirAst.CoreCallOp.rangeIntoIter".into(),
         CoreCallOp::RangeNext => "Trusted.MirAst.CoreCallOp.rangeNext".into(),
+        CoreCallOp::CowAsBytes => "Trusted.MirAst.CoreCallOp.cowAsBytes".into(),
+        CoreCallOp::CowClone => "Trusted.MirAst.CoreCallOp.cowClone".into(),
+        CoreCallOp::CowFromSlice => "Trusted.MirAst.CoreCallOp.cowFromSlice".into(),
+        CoreCallOp::CowFromVec => "Trusted.MirAst.CoreCallOp.cowFromVec".into(),
+        CoreCallOp::CowIntoOwned => "Trusted.MirAst.CoreCallOp.cowIntoOwned".into(),
+        CoreCallOp::BoundAsRef => "Trusted.MirAst.CoreCallOp.boundAsRef".into(),
+        CoreCallOp::VecIndexFull => "Trusted.MirAst.CoreCallOp.vecIndexFull".into(),
+        CoreCallOp::StrToString => "Trusted.MirAst.CoreCallOp.strToString".into(),
+        CoreCallOp::StringAsStr => "Trusted.MirAst.CoreCallOp.stringAsStr".into(),
+        CoreCallOp::VecIntoIter => "Trusted.MirAst.CoreCallOp.vecIntoIter".into(),
+        CoreCallOp::VecIntoIterNext => "Trusted.MirAst.CoreCallOp.vecIntoIterNext".into(),
+        CoreCallOp::SliceTake => "Trusted.MirAst.CoreCallOp.sliceTake".into(),
+        CoreCallOp::SliceMap => "Trusted.MirAst.CoreCallOp.sliceMap".into(),
+        CoreCallOp::RangeLen => "Trusted.MirAst.CoreCallOp.rangeLen".into(),
+        CoreCallOp::RangeClone => "Trusted.MirAst.CoreCallOp.rangeClone".into(),
+        CoreCallOp::SliceWindows => "Trusted.MirAst.CoreCallOp.sliceWindows".into(),
         CoreCallOp::SliceIter => "Trusted.MirAst.CoreCallOp.sliceIter".into(),
         CoreCallOp::SliceIntoIter => "Trusted.MirAst.CoreCallOp.sliceIntoIter".into(),
         CoreCallOp::SliceEnumerate => "Trusted.MirAst.CoreCallOp.sliceEnumerate".into(),
         CoreCallOp::SliceZip => "Trusted.MirAst.CoreCallOp.sliceZip".into(),
         CoreCallOp::SliceChunksExact => "Trusted.MirAst.CoreCallOp.sliceChunksExact".into(),
         CoreCallOp::SliceNext => "Trusted.MirAst.CoreCallOp.sliceNext".into(),
-        CoreCallOp::Iterator { op } => {
-            format!("(Trusted.MirAst.CoreCallOp.iterator .{})", op.lean_name())
-        }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",
@@ -1542,10 +1581,6 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::VecDeref => "Trusted.MirAst.CoreCallOp.vecDeref".into(),
         CoreCallOp::VecDerefMut => "Trusted.MirAst.CoreCallOp.vecDerefMut".into(),
         CoreCallOp::VecReserve => "Trusted.MirAst.CoreCallOp.vecReserve".into(),
-        CoreCallOp::Slice { op } => library_ops::slice_op(tys, op, indent),
-        CoreCallOp::Vec { op } => library_ops::vec_op(tys, op, indent),
-        CoreCallOp::Structural { op } => library_ops::structural_op(tys, op, indent),
-        CoreCallOp::BtreeSet { op } => library_ops::btree_set_op(tys, op, indent),
         CoreCallOp::BoxFromVec => "Trusted.MirAst.CoreCallOp.boxFromVec".into(),
         CoreCallOp::BoxDeref => "Trusted.MirAst.CoreCallOp.boxDeref".into(),
         CoreCallOp::BoxDerefMut => "Trusted.MirAst.CoreCallOp.boxDerefMut".into(),
@@ -1650,6 +1685,9 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
         Terminator::CallVia { via, callee, args, dst, target, unwind } => {
             let child_pad = " ".repeat(indent + 2);
             let via = match via {
+                crate::ir::CallVia::WindowsAll => "Trusted.MirAst.CallVia.windowsAll".into(),
+                crate::ir::CallVia::MappedSum => "Trusted.MirAst.CallVia.mappedSum".into(),
+                crate::ir::CallVia::OptionMap => "Trusted.MirAst.CallVia.optionMap".into(),
                 crate::ir::CallVia::RefPartialEq { negate } => {
                     format!("(Trusted.MirAst.CallVia.refPartialEq {negate})")
                 }
@@ -1940,8 +1978,8 @@ const ENTRY_DEF_ID: u32 = 0;
 ///
 /// Each body is emitted as its own `Captured.body_<i>` definition, after the
 /// `Captured.ty_<k>` definitions of the struct, enum, and recursive ADT types
-/// and the `Captured.rodata_<k>` constant tables that it names ([`TyDefs`]).
-/// `program.bodies` assembles more than [`MAX_LIST_CHUNK_LEN`] bodies via
+/// it names ([`TyDefs`]), and `program.bodies` assembles more than
+/// [`MAX_LIST_CHUNK_LEN`] bodies via
 /// `Captured.bodies_chunk_<k>` slices combined with a balanced
 /// `_root_.List.append` tree so elaboration recursion depth stays bounded on
 /// multi-hundred- and multi-thousand-function crates.

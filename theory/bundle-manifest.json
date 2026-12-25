@@ -56,9 +56,6 @@
       "path": "theory/Anneal/BitVecArith.lean"
     },
     {
-      "path": "theory/Anneal/ByteIterV2.lean"
-    },
-    {
       "path": "theory/Anneal/CallSummaryV2.lean"
     },
     {
@@ -69,9 +66,6 @@
     },
     {
       "path": "theory/Anneal/ConjunctiveWp/Wlp.lean"
-    },
-    {
-      "path": "theory/Anneal/ConstTableV2.lean"
     },
     {
       "path": "theory/Anneal/Core/BitValidity.lean"
@@ -164,12 +158,6 @@
       "path": "theory/Anneal/LoopInvV2.lean"
     },
     {
-      "path": "theory/Anneal/LoopInvV2/IntRange.lean"
-    },
-    {
-      "path": "theory/Anneal/LoopInvV2/Items.lean"
-    },
-    {
       "path": "theory/Anneal/LoopInvV2/Range.lean"
     },
     {
@@ -231,6 +219,60 @@
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/MemLawsCodec.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Arguments.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Arithmetic.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Borrow.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Checked.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Contract.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Control.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Conversion.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Core.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Link.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Option.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Read.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Reclaim.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Result.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Stack.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Statements.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Steps.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Tags.lean"
+    },
+    {
+      "path": "theory/Anneal/MirSymExec/V2/Program/Tree.lean"
     },
     {
       "path": "theory/Anneal/MirSymExec/V2/Soundness.lean"
@@ -314,9 +356,6 @@
       "path": "theory/Anneal/MirWp/V2Memory/InitPlaces.lean"
     },
     {
-      "path": "theory/Anneal/MirWp/V2Memory/RefHolder.lean"
-    },
-    {
       "path": "theory/Anneal/MirWp/V2Memory/RefValidCore.lean"
     },
     {
@@ -336,9 +375,6 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2StepShield.lean"
-    },
-    {
-      "path": "theory/Anneal/MirWp/V2UnwindShield.lean"
     },
     {
       "path": "theory/Anneal/MiriTreeBorrows/Calls.lean"
@@ -438,9 +474,6 @@
     },
     {
       "path": "theory/Anneal/SccSharding/InterprocCallModel.lean"
-    },
-    {
-      "path": "theory/Anneal/SetOpsV2.lean"
     },
     {
       "path": "theory/Anneal/SetterExecV2.lean"
@@ -545,19 +578,10 @@
       "path": "theory/Anneal/Stdlib/Try.lean"
     },
     {
-      "path": "theory/Anneal/StructOpsV2.lean"
-    },
-    {
-      "path": "theory/Anneal/VecBufV2.lean"
-    },
-    {
       "path": "theory/Anneal/VecBytesV2.lean"
     },
     {
       "path": "theory/Anneal/VecFrameV2.lean"
-    },
-    {
-      "path": "theory/Anneal/VecOpsV2.lean"
     },
     {
       "path": "theory/Anneal/WlpInvV2.lean"

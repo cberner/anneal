@@ -416,8 +416,7 @@ theorem slice_len {i parent new : Nat} {from_ : Mutability} {w : IntWidth}
   let ⟨tb2, h2, hr2⟩ := hend hr1 hm
   refine ⟨tb2, ?_, hr2⟩
   dsimp only [execCoreCallTb]
-  rw [ite_false_of (show ¬ refOnlySequentialV2
-    (.ref .shared (.slice (.int w s))) = true from fun h => nomatch h), h1]
+  rw [h1]
   dsimp only
   rw [hcall]
   exact end_call h2
@@ -570,6 +569,21 @@ variable {p : Program} {progMeta : TbProgramMeta} {body : Body}
   {bb : BasicBlock} {f : FrameTb} {rest : List FrameTb} {s st1 st2 : StateTb}
   {ls1 ls2 : List LocalSlot} {ts1 ts2 : List TbTagVal}
 
+/-- A step that goes on. The last state of a run does not matter for it. -/
+theorem of_continue {r : StepResult StateTb TerminalOut} {s' : StateTb}
+    (h : evalStepTbWithState p progMeta 0 s = tbContinueStep r)
+    (hr : r = .step s') : evalStepTbWith p progMeta 0 s = .step s' := by
+  unfold evalStepTbWith
+  rw [h, hr]
+  rfl
+
+/-- The same for a step of a terminator, which gives this state itself. -/
+theorem of_state {s' : StateTb}
+    (h : evalStepTbWithState p progMeta 0 s = .step s') :
+    evalStepTbWith p progMeta 0 s = .step s' := by
+  unfold evalStepTbWith
+  rw [h]
+
 /-- Writing to a local that is not in memory. -/
 theorem write_local {d : LocalId} {ty : MirTy} {v : Val}
     {old : Option Val} {tag : TbTagVal} {st : StateTb}
@@ -615,10 +629,10 @@ theorem assign {d : LocalId} {rv : Rvalue} {ty : MirTy} {v : Val}
       frames := { f with
         frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := ls2 }
         localTags := ts2 } :: rest } := by
-  have hstep : evalStepTbWith p progMeta 0 s = evalStatementTb
-      (lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta) body f rest
-      s (.assign ⟨d, []⟩ rv) := by
-    unfold evalStepTbWith
+  have hstep : evalStepTbWithState p progMeta 0 s = tbContinueStep
+      (evalStatementTb (lookupBodyTbMeta f.frame.defId body.tbMeta
+        progMeta.bodyMeta) body f rest s (.assign ⟨d, []⟩ rv)) := by
+    unfold evalStepTbWithState
     rw [h.frames]
     dsimp only
     rw [h.active]
@@ -626,7 +640,7 @@ theorem assign {d : LocalId} {rv : Rvalue} {ty : MirTy} {v : Val}
     rw [h.block]
     dsimp only
     rw [hstmt]
-  rw [hstep]
+  refine of_continue hstep ?_
   dsimp only [evalStatementTb, resolvePlaceDestTb]
   rw [hty]
   dsimp only [List.isEmpty, Bool.not, Bool.and]
@@ -650,10 +664,10 @@ theorem storage_dead {d : LocalId} {slot : LocalSlot}
       frames := { f with
         frame := { f.frame with stmtIdx := f.frame.stmtIdx + 1, locals := ls1 }
         localTags := ts1 } :: rest } := by
-  have hstep : evalStepTbWith p progMeta 0 s = evalStatementTb
-      (lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta) body f rest
-      s (.storageDead d) := by
-    unfold evalStepTbWith
+  have hstep : evalStepTbWithState p progMeta 0 s = tbContinueStep
+      (evalStatementTb (lookupBodyTbMeta f.frame.defId body.tbMeta
+        progMeta.bodyMeta) body f rest s (.storageDead d)) := by
+    unfold evalStepTbWithState
     rw [h.frames]
     dsimp only
     rw [h.active]
@@ -661,7 +675,7 @@ theorem storage_dead {d : LocalId} {slot : LocalSlot}
     rw [h.block]
     dsimp only
     rw [hstmt]
-  rw [hstep]
+  refine of_continue hstep ?_
   dsimp only [evalStatementTb]
   rw [hd, ite_false_of (fun h => nomatch h), hslot]
   dsimp only
@@ -701,10 +715,10 @@ theorem core_call {op : CoreCallOp} {args : List Operand} {d : LocalId}
         frame := { f.frame with
           locals := ls2, blockIdx := target, stmtIdx := 0 }
         localTags := ts2 } :: rest } := by
-  have hstep : evalStepTbWith p progMeta 0 s = evalTerminatorTb p
+  have hstep : evalStepTbWithState p progMeta 0 s = evalTerminatorTb p
       (lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta) body bb f
       rest s p.panicStrategy p.hasLocalPanicHandler p.overflowChecks := by
-    unfold evalStepTbWith
+    unfold evalStepTbWithState
     rw [h.frames]
     dsimp only
     rw [h.active]
@@ -713,7 +727,7 @@ theorem core_call {op : CoreCallOp} {args : List Operand} {d : LocalId}
     dsimp only
     rw [hend, hlen, hterm]
     rfl
-  rw [hstep]
+  refine of_state (hstep.trans ?_)
   unfold evalTerminatorTb
   dsimp only
   rw [hterm]
@@ -732,39 +746,48 @@ theorem core_call {op : CoreCallOp} {args : List Operand} {d : LocalId}
   rw [write_local hslot hv hls hts]
   rfl
 
+/-- The end of a frame whose protected references are released. -/
+theorem exit_frame {fid : Nat} {slots : List LocalSlot} {tb : MiriTbState}
+    (hexit : miriExitCallFrame st1.mem st1.tbState fid = .ok tb)
+    (hslots : tbRetireSlots { st1 with tbState := tb } slots = .ok st2) :
+    tbExitFrameAndClean st1 fid slots = .ok st2 := by
+  unfold tbExitFrameAndClean
+  rw [hexit]
+  exact hslots
+
 /-- The return of the entry function. The last hypothesis says that the caller
 can use what the run leaves it. -/
-theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal} {tb : MiriTbState}
+theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal}
     {res : StateTb × TbTagVal} (h : Cursor p s f [] body bb)
     (hend : Trusted.MirSemantics.getElem? bb.statements f.frame.stmtIdx = none)
     (hlen : Nat.beq f.frame.stmtIdx bb.statements.length = true)
     (hterm : bb.terminator = .return_) (hcleanup : bb.cleanup = false)
     (hty : Trusted.MirSemantics.getElem? body.locals 0 = some ty)
     (hread : tbReadRetLocal s ty f = .ok (v, tag, st1))
-    (hexit : miriExitCallFrame st1.mem st1.tbState f.frameId = .ok tb)
-    (hrodata : hasEscapingRodataPtr st1.callerMem st1.mem ty v = false)
-    (hstay : refsStayInCallerMem st1.callerMem ty v = true)
+    (hexit : tbExitFrameAndClean st1 f.frameId f.frame.locals = .ok st2)
+    (hrodata : hasEscapingRodataPtr st2.callerMem st2.mem ty v = false)
+    (hstay : refsStayInCallerMem st2.callerMem ty v = true)
     (hvalid : entryRefsValidTb (lookupBodyTbMeta f.frame.defId body.tbMeta
-      progMeta.bodyMeta) st1.mem 0 [ty] [v] body.vtables = true)
+      progMeta.bodyMeta) st2.mem 0 [ty] [v] body.vtables = true)
     (hdisjoint : spansPairwiseDisjoint (tbEntryValueSpans
-      (lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta) st1.mem 0
+      (lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta) st2.mem 0
       [ty] [v] body.vtables) = true)
-    (hre : tbReborrowVal { st1 with tbState := tb } none .default_ false ty v
+    (howned : tbReturnOwnedTreeOk body.vtables st2.mem ty v = true)
+    (hre : tbReborrowVal st2 none .default_ false ty v
       tag (lookupLocalFacts 0 (lookupBodyTbMeta f.frame.defId body.tbMeta
         progMeta.bodyMeta).localFacts)
       (lookupPointeeSize 0 (lookupBodyTbMeta f.frame.defId body.tbMeta
         progMeta.bodyMeta).pointeeSizes) body.vtables
       (lookupBodyTbMeta f.frame.defId body.tbMeta
         progMeta.bodyMeta).structFieldFacts = .ok res)
-    (hsafe : tbCallerSafe p.vtables { st1 with tbState := tb }
-      (some (ty, v, tag))
-      (extractReturnMemoryV2 st1.callerMem st1.mem f.frame.locals) = true) :
+    (hsafe : tbCallerSafe p.vtables st2 (some (ty, v, tag))
+      (extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals) = true) :
     evalStepTbWith p progMeta 0 s = .done (.returned
-      ⟨v, extractReturnMemoryV2 st1.callerMem st1.mem f.frame.locals⟩) := by
-  have hstep : evalStepTbWith p progMeta 0 s = evalTerminatorTb p
+      ⟨v, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩) := by
+  have hstep : evalStepTbWithState p progMeta 0 s = evalTerminatorTb p
       (lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta) body bb f
       [] s p.panicStrategy p.hasLocalPanicHandler p.overflowChecks := by
-    unfold evalStepTbWith
+    unfold evalStepTbWithState
     rw [h.frames]
     dsimp only
     rw [h.active]
@@ -773,6 +796,7 @@ theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal} {tb : MiriTbState}
     dsimp only
     rw [hend, hlen, hterm]
     rfl
+  unfold evalStepTbWith
   rw [hstep]
   unfold evalTerminatorTb
   dsimp only
@@ -784,7 +808,7 @@ theorem return_ {ty : MirTy} {v : Val} {tag : TbTagVal} {tb : MiriTbState}
   dsimp only
   rw [hexit]
   dsimp only
-  rw [hrodata, hstay, hvalid, hdisjoint]
+  rw [hrodata, hstay, hvalid, hdisjoint, howned]
   dsimp only [Bool.not, Bool.or]
   rw [ite_false_of (fun h => nomatch h), ite_false_of (fun h => nomatch h), hre]
   dsimp only

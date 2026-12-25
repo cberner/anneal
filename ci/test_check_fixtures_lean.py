@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import io
 import json
 import os
@@ -40,6 +41,48 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertEqual(by_id["mir_wp_stability_api/v1_sysroot"].panic, "unwind")
         self.assertEqual(by_id["mir_wp_stability_api/v2_calls"].panic, "abort")
         self.assertEqual(by_id["profile_v2_core_contracts"].edition, "2024")
+        branch = by_id["profile_v2_branch_layout"]
+        self.assertEqual(branch.crate_name, "branch_layout")
+        self.assertEqual(branch.edition, "2024")
+        self.assertEqual(branch.panic, "abort")
+        self.assertTrue(branch.overflow_checks)
+        self.assertEqual(branch.scope_kind, "selected_unit")
+        self.assertEqual(
+            branch.roots,
+            (
+                "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
+                "tree_store::btree_cursor::Position::<'a>::from_lower_bound",
+                "tree_store::btree_cursor::Position::<'a>::from_upper_bound",
+                "tree_store::page_store::base::PageNumber::serialized_size",
+                "tree_store::page_store::base::PageNumber::to_le_bytes",
+                "tree_store::page_store::base::PageNumber::from_le_bytes",
+                "<u64 as types::Key>::compare",
+            ),
+        )
+        self.assertEqual(
+            branch.instantiations,
+            ({"path": "tree_store::btree_base::branch_separator", "args": ["u64"]},),
+        )
+        self.assertEqual(
+            branch.helper_rels,
+            (
+                "profile_v2_branch_layout/Tree.lean",
+                "profile_v2_branch_layout/Occupancy.lean",
+                "profile_v2_branch_layout/Decode.lean",
+                "profile_v2_branch_layout/PageCodec.lean",
+                "profile_v2_branch_layout/Lex.lean",
+                "profile_v2_branch_layout/Map.lean",
+                "profile_v2_branch_layout/WordOrder.lean",
+                "profile_v2_branch_layout/WordDecode.lean",
+                "profile_v2_branch_layout/WordCompare.lean",
+                "profile_v2_branch_layout/Fixed.lean",
+            ),
+        )
+        occupancy = by_id["profile_v2_occupancy"]
+        self.assertEqual(occupancy.crate_name, "occupancy")
+        self.assertEqual(occupancy.edition, "2024")
+        self.assertEqual(occupancy.panic, "abort")
+        self.assertTrue(occupancy.overflow_checks)
         self.assertTrue(
             by_id["profile_v2_overflow/GuardedProof"].overflow_checks
         )
@@ -93,25 +136,65 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertIn("Trusted.MirSemantics.UnitTheoremV2", out_v2)
         self.assertIn("Trusted.MirSemantics.CrateV2.mk", out_v2)
 
-        out_tree_borrows = cfl.render_expected_lean(
+    def test_page_stub_envelope_and_cache_key(self) -> None:
+        repo = _CI_DIR.parent
+        (spec,) = cfl.discover_fixtures(repo, filters=("profile_v2_page_stub",))
+        self.assertEqual(spec.scope_kind, "selected_unit")
+        self.assertEqual(spec.crate_name, "demo")
+        self.assertEqual(spec.edition, "2024")
+        expected = cfl.render_expected_lean(
             profile_version=2,
-            scope_kind="crate",
-            spec_module="Spec",
-            spec_decl="Spec.specs",
-            captured_bytes=mod_cap,
-            spec_bytes=prelude_spec,
-            tree_borrows=True,
+            scope_kind=spec.scope_kind,
+            spec_module=spec.spec_module,
+            spec_decl=spec.spec_decl,
+            captured_bytes=b"module\nprelude\n",
+            spec_bytes=b"prelude\n",
+            envelope=bool(spec.assumed_stubs),
         )
+        self.assertIn("import Trusted.Framework.Bridge\n", expected)
         self.assertIn(
-            "import Trusted.MirSemantics\nimport Trusted.Framework.Bridge\n"
-            "import Captured\nimport Spec\n",
-            out_tree_borrows,
+            "_root_.Trusted.Framework.UnitMirEnvelopeTheorem "
+            "(_root_.Trusted.Framework.MirEnvelope.mk "
+            "_root_.Captured.program _root_.Spec.specs)",
+            expected,
         )
-        self.assertIn(
-            "Trusted.Framework.CrateMirEnvelopeTheorem "
-            "(_root_.Trusted.Framework.MirEnvelope.mk ",
-            out_tree_borrows,
-        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def capture(cmd, **kwargs):
+                self.assertNotIn("--scope", cmd)
+                self.assertEqual(cmd[cmd.index("--select") + 1], "is_leaf")
+                self.assertEqual(
+                    cmd[cmd.index("--assume-stub") + 1], "Store::page_byte"
+                )
+                out = Path(cmd[cmd.index("--out-dir") + 1])
+                out.mkdir()
+                (out / "Captured.lean").write_bytes(b"module\nprelude\n")
+                (out / "capture.json").write_bytes(b"{}")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            rust_dir = (repo / cfl.FIXTURES_REL / spec.proof_rel).parent
+
+            def stage(fixture, name, cached):
+                return cfl._stage_and_capture(
+                    spec=fixture,
+                    rust_src_dir=rust_dir,
+                    work_dir=root / name,
+                    capture_bin=root / "capture",
+                    capture_sha="capture",
+                    sysroot=root / "sysroot",
+                    sysroot_id="sysroot",
+                    capture_cache_dir=root / "cache",
+                    no_capture=cached,
+                )
+
+            with mock.patch.object(cfl.subprocess, "run", side_effect=capture):
+                self.assertFalse(stage(spec, "cold", False)[1])
+            self.assertTrue(stage(spec, "hit", True)[1])
+            without_stub = replace(spec, assumed_stubs=())
+            with self.assertRaisesRegex(RuntimeError, "cache miss"):
+                stage(without_stub, "miss", True)
 
     def test_compile_lean_module_enforces_canonical_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:

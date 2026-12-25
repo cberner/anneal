@@ -52,7 +52,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -73,7 +73,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -95,7 +95,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -117,7 +117,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -131,7 +131,7 @@ namespace V2Memory.Internal
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _
-  | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
+  | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .unsupported | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
 
 @[expose] noncomputable def isSliceTy : MirTy → Bool
   | .slice _ => true
@@ -147,7 +147,7 @@ namespace V2Memory.Internal
   | .simd _ _ _ | .dynTrait _
   | .dynMetadata _
   | .unsupported
-  | .fmtFormatter
+  | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
   | .fnDef _
   | .fnPtr _
   | .union_ _ _
@@ -182,7 +182,7 @@ namespace V2Memory.Internal
   | .adtEnum _ _
   | .dynMetadata _
   | .unsupported
-  | .simd _ _ _ | .fmtFormatter
+  | .simd _ _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
   | .union_ _ _
   | .fnDef _
   | .fnPtr _
@@ -196,7 +196,7 @@ namespace V2Memory.Internal
   | .array _ _ | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .struct_ _ _ | .recAdt _ _ | .recSelf _
   | .adtEnum _ _ | .dynTrait _ | .dynMetadata _ | .unsupported
-  | .simd _ _ _ | .fmtFormatter | .union_ _ _ | .fnDef _ | .fnPtr _ => false
+  | .simd _ _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .union_ _ _ | .fnDef _ | .fnPtr _ => false
 
 theorem bool_false_ne_true : false ≠ true := Bool.noConfusion
 
@@ -246,7 +246,7 @@ theorem eq_fmtFormatter_of_beq {t : MirTy} :
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _ | union_ _ _ | recAdt _ _
-  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fnDef _ | fnPtr _ | unsafeCell _ | atomic _ | unsupported =>
+  | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | unsafeCell _ | atomic _ | unsupported =>
     exact Function.comp False.elim bool_false_ne_true
 
 theorem eq_shared_int_ref_of_isSharedIntRef {rm : Mutability}
@@ -319,9 +319,14 @@ variable [tp : TargetLayoutProfile]
 
 @[expose] noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if !isSupportedV2PointeeTy pointee &&
-    !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
-    refHolderValidV2 m reqMut pointee p
+  if isKeyEnumReceiverV2 pointee then
+    if Mutability.beq reqMut .mut then .error .unsupported
+    else match readByteKeyEnumV2 m pointee p with
+      | .error k => .error k
+      | .ok _ => .ok ()
+  else if !isSupportedV2PointeeTy pointee &&
+      !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
+    .error .unsupported
   else
     match layoutOfTyV2 pointee with
     | none => .error .unsupported
@@ -361,11 +366,47 @@ variable [tp : TargetLayoutProfile]
               | .ok none => .error .undefined
               | .error k => .error k
 
+/-- A valid pointer receiver with provenance has an allocation record.
+The byte Cow reader goes through the same allocation lookup as the
+ordinary sized-pointee case. -/
+theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
+    {pt : MirTy} {aid : AllocId} {off : UInt64} {w : IntWidth}
+    (h : refPtrBody m reqMut pt ⟨some aid, off, w⟩ = .ok ()) :
+    ∃ a, findAllocation aid m.allocations = some a := by
+  cases hF : findAllocation aid m.allocations with
+  | some a => exact ⟨a, rfl⟩
+  | none =>
+    unfold refPtrBody at h
+    cases hc : isKeyEnumReceiverV2 pt with
+    | true =>
+      rw [ite_bool_true hc] at h
+      let ⟨_, h0⟩ := ite_err_eq_ok h
+      unfold readByteKeyEnumV2 loadNonemptySlotV2 readBytes at h0
+      rw [hc] at h0
+      cases hLay : layoutOfTyV2 pt with
+      | none => rw [hLay] at h0; cases h0
+      | some lay =>
+        rw [hLay] at h0
+        dsimp only at h0
+        cases hz : Nat.beq lay.size 0 with
+        | true => rw [hz] at h0; cases h0
+        | false => rw [hz, hF] at h0; cases h0
+    | false =>
+      rw [ite_bool_false hc] at h
+      let ⟨_, h0⟩ := ite_err_eq_ok h
+      cases hLay : layoutOfTyV2 pt with
+      | none => rw [hLay] at h0; cases h0
+      | some lay =>
+        rw [hLay] at h0
+        dsimp only at h0
+        rw [hF] at h0
+        cases h0
+
 @[expose] noncomputable def refNestedRefBody (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     Except FaultKind Unit :=
   if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt then
-    refHolderValidV2 m reqMut (.ref innerMut innerPt) p
+    .error .unsupported
   else
     match p.allocId with
     | none => .error .undefined
@@ -462,7 +503,7 @@ private theorem refNestedRefBody_eq (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     refNestedRefBody m reqMut innerMut innerPt p =
       if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt
-      then refHolderValidV2 m reqMut (.ref innerMut innerPt) p
+      then .error .unsupported
       else
         match p.allocId with
         | none => .error .undefined

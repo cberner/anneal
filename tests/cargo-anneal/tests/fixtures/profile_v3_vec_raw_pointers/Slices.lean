@@ -100,6 +100,14 @@ noncomputable abbrev memI : MemoryState := withSlot e.given 3 (usizeBytes e.i)
 /-- The memory after `assert_ne!(i, j)`. -/
 noncomputable abbrev mem : MemoryState := withSlot e.memI 3 (usizeBytes e.j)
 
+noncomputable abbrev slotI : Allocation := slotOf e.given 3 (usizeBytes e.i)
+
+noncomputable abbrev slotJ : Allocation := slotOf e.memI 3 (usizeBytes e.j)
+
+/-- The memory after the return, which ends the allocations of `i` and `j`. -/
+noncomputable abbrev last : MemoryState :=
+  Locals.ended (Locals.ended e.mem e.slotI) e.slotJ
+
 /-- `self` -/
 noncomputable abbrev self : Val := .ptr ⟨some e.aid, e.off, .isize⟩
 
@@ -603,11 +611,13 @@ end Assertion
 
 /-! ## The slices -/
 
-/-- A reborrow of a slice changes the borrow trees and the next tag from `x` to
-`y`. If `prot` is a frame, it is that of an argument of its function. -/
+/-- In the memory `m`, a reborrow of a slice changes the borrow trees and the
+next tag from `x` to `y`. If `prot` is a frame, it is that of an argument of its
+function. -/
 def Reborrows (e : Env) (req : Mutability) (v : Val) (tag tag' : TbTagVal)
-    (x y : MiriTbState × Nat) (prot : Option Nat := none) : Prop :=
-  ∀ st : StateTb, st.mem = e.mem → st.tbState = x.1 → st.nextTag = x.2 →
+    (x y : MiriTbState × Nat) (prot : Option Nat := none)
+    (m : MemoryState := e.mem) : Prop :=
+  ∀ st : StateTb, st.mem = m → st.tbState = x.1 → st.nextTag = x.2 →
     tbReborrowVal st prot (modeOf prot) prot.isSome (.ref req (.slice byte)) v
       tag { isFreeze := true } none [] =
         .ok ({ st with tbState := y.1, nextTag := y.2 }, tag')
@@ -647,9 +657,9 @@ structure Sound (e : Env) (m : MemoryState) : Prop where
 /-- What the caller must get: such references into its own memory, which agree
 with its other places, and a vector that it can still use. -/
 structure Returnable (e : Env) (slab : MirTy) : Prop where
-  rodata : hasEscapingRodataPtr e.cm e.mem pairTy e.pair = false
+  rodata : hasEscapingRodataPtr e.cm e.last pairTy e.pair = false
   stay : refsStayInCallerMem e.cm pairTy e.pair = true
-  now : Sound e e.mem
+  now : Sound e e.last
   after : Sound e e.given
   args : entryRefsValidTb {} (entryMemoryForArgsV2 e.cm
     [.ref .mut slab, usizeTy, usizeTy] e.query.args) 1
@@ -666,6 +676,13 @@ structure Returnable (e : Env) (slab : MirTy) : Prop where
     s.run.argTys = [.ref .mut slab, usizeTy, usizeTy] →
     s.run.args = e.query.args →
       tbHandlesUsable s (some (pairTy, e.pair, tag)) e.cm = true
+
+/-- The slices own no memory. -/
+theorem owns_nothing (e : Env) (m : MemoryState) :
+    ownedTreeOkWithVTablesV2 [] m [pairTy] [e.pair] = true := by
+  cases e with
+  | mk cm roots memTags aid off block start cap len n i j next =>
+    cases block <;> rfl
 
 theorem int_fields {fs : List MirTy} (h : fs.all (· matches .int _ _) = true) :
     ∀ t, t ∈ fs → ∃ w s, t = .int w s := by
@@ -732,13 +749,18 @@ theorem later_frame (h : validCallerMemory e.cm = true) :
   let h := usize_slot_frame keepAll e.i (canonicalMem_entryMemoryWithCaller h)
   h.trans (usize_slot_frame keepAll e.j h.canonRight)
 
-theorem HasVec.later (hv : HasVec e e.given a) : HasVec e e.mem a :=
+/-- A run that keeps the caller's allocations keeps the vector. -/
+theorem HasVec.keep (hv : HasVec e e.given a)
+    (h : MemFrameExt keepAll e.given m) : HasVec e m a :=
   let ⟨_, _, _, hsome⟩ := sliceFromRawPartsCheck_u8_inv hv.whole
   { hv with
-    frame := later_frame hv.memory
-    vec := hv.vec.keep (later_frame hv.memory) rfl fun b hb =>
+    frame := h
+    vec := hv.vec.keep h rfl fun b hb =>
       let ⟨c, hc, _⟩ := hsome b hb
       ⟨rfl, c, hc⟩ }
+
+theorem HasVec.later (hv : HasVec e e.given a) : HasVec e e.mem a :=
+  hv.keep (later_frame hv.memory)
 
 /-- An allocation of the caller is not that of `i` or `j`. -/
 theorem given_id {b : AllocId} {c : Allocation}
@@ -798,6 +820,32 @@ theorem HasVec.number_j (hv : HasVec e m a) : Number e e.idJ e.j := by
   rw [Anneal.InitLemmas.nat_beq_refl]
   rfl
 
+theorem find_last (hv : HasVec e m a) :
+    findAllocation e.idJ (Locals.ended e.mem e.slotI).allocations =
+      some e.slotJ :=
+  (findAllocation_replaceAllocation_ne (a' := { e.slotI with live := false })
+    (Nat.succ_ne_self _) _).trans hv.number_j.stored.find
+
+/-- The return only ends the allocations of `i` and `j`. -/
+theorem HasVec.last (hv : HasVec e e.given a) : HasVec e e.last a := by
+  have hmem := later_frame hv.memory
+  have hnew : ∀ id, e.idI ≤ id → keepBelow e.idI id = false := fun id h =>
+    bool_eq_false_of_ne_true fun hlt =>
+      Nat.not_lt_of_le h ((nat_blt_iff _ _).mp hlt)
+  have h1 := replace_unkept_memFrameExt (keep := keepBelow e.idI)
+    (a := e.slotI) (a' := { e.slotI with live := false }) hmem.canonRight
+    hv.number_i.stored.find rfl (show 8 < isizeMaxBytes by decide)
+    (show 3 ≤ 29 by decide) (hnew _ (Nat.le_refl _))
+  have h2 := replace_unkept_memFrameExt (keep := keepBelow e.idI)
+    (a := e.slotJ) (a' := { e.slotJ with live := false }) h1.canonRight
+    (find_last hv) rfl (show 8 < isizeMaxBytes by decide)
+    (show 3 ≤ 29 by decide) (hnew _ (Nat.le_succ _))
+  have h := h1.trans h2
+  exact hv.keep ⟨hmem.canonLeft, h.canonRight,
+    Nat.le_trans hmem.nextLe h.nextLe, fun id c _ hc => h.frameEq id c
+      ((nat_blt_iff _ _).mpr (entryMemoryWithCaller_nextAllocId_ge_succ hc))
+        (hmem.frameEq id c rfl hc)⟩
+
 /-- A copy of the number in allocation `id` changes the borrow trees from `tb`
 to `tb'`. -/
 def Reads (e : Env) (id : AllocId) (tb tb' : MiriTbState) : Prop :=
@@ -853,20 +901,67 @@ theorem set_number {prog : Program} {body : Body} {post : TerminalOut → Prop}
 
 /-- The caller gets its memory back, without the allocations of `i` and `j`,
 which are locals. -/
-theorem HasVec.returned (hv : HasVec e e.mem a) {locals : List LocalSlot}
+theorem HasVec.returned (hv : HasVec e e.last a) {locals : List LocalSlot}
     (hi : e.idI ∈ frameLocalAllocIds locals)
     (hj : e.idJ ∈ frameLocalAllocIds locals) :
-    extractReturnMemoryV2 e.cm e.mem locals = e.cm := by
+    extractReturnMemoryV2 e.cm e.last locals = e.cm := by
   refine (extractReturnMemoryV2_of_sub_or_frame locals fun c hc => ?_).trans
     (Panic.memory_same hv.memory hv.frame)
-  have hc : c ∈ (e.cm.allocations ++ [slotOf e.given 3 (usizeBytes e.i)]) ++
-    [slotOf e.memI 3 (usizeBytes e.j)] := hc
-  cases List.mem_append.mp hc with
-  | inr h => cases List.mem_singleton.mp h; exact .inr hj
-  | inl h =>
-    cases List.mem_append.mp h with
-    | inr h => cases List.mem_singleton.mp h; exact .inr hi
-    | inl h => exact .inl (mem_allocIdsOf h)
+  cases mem_replaceAllocation_or hc with
+  | inl h => subst h; exact .inr hj
+  | inr hc =>
+    cases mem_replaceAllocation_or hc with
+    | inl h => subst h; exact .inr hi
+    | inr hc =>
+      have hc : c ∈ (e.cm.allocations ++ [e.slotI]) ++ [e.slotJ] := hc
+      cases List.mem_append.mp hc with
+      | inr h => cases List.mem_singleton.mp h; exact .inr hj
+      | inl h =>
+        cases List.mem_append.mp h with
+        | inr h => cases List.mem_singleton.mp h; exact .inr hi
+        | inl h => exact .inl (mem_allocIdsOf h)
+
+/-- The return changes the borrow trees from `tb` to `tb'`. It releases `self`,
+and ends `i` and `j`, which are the locals 2 and 3. -/
+def Exits (e : Env) (tb tb' : MiriTbState) : Prop :=
+  ∀ (st : StateTb) (s0 s1 : LocalSlot) (rest : List LocalSlot),
+    st.mem = e.mem → st.tbState = tb → st.allocRootTags = e.newRoots →
+    st.memTags = e.memTags → (∀ st, deallocateLocalTb st s0 = .ok st) →
+    (∀ st, deallocateLocalTb st s1 = .ok st) →
+    (∀ st, tbRetireSlots st rest = .ok st) →
+      tbExitFrameAndClean st 1 (s0 :: s1 :: .indirect ⟨e.idI, 0⟩ ::
+          .indirect ⟨e.idJ, 0⟩ :: rest) =
+        .ok { st with tbState := tb', mem := e.last }
+
+/-- No pointer is stored in the allocations of `i` and `j`. -/
+structure Unused (e : Env) : Prop where
+  i : tbClearAllocTags e.idI e.memTags = e.memTags
+  j : tbClearAllocTags e.idJ e.memTags = e.memTags
+
+/-- The next operations of the script are the ends of `i` and `j`. -/
+theorem exits (hv : HasVec e e.mem a) (hunused : Unused e) {spans : List Span}
+    {tb tb1 : MiriTbState} {ops : List Op} {r : Nat}
+    (hexit : miriExitCallFrame e.mem tb 1 = .ok tb1)
+    (h : Runs spans e.root e.names tb1 []
+      (.access r 0 .write :: .access (r + 1) 0 .write :: ops))
+    (hr : Nat.blt r spans.length = true)
+    (hr' : Nat.blt (r + 1) spans.length = true)
+    (hI : spanAt spans r = e.spanI) (hJ : spanAt spans (r + 1) = e.spanJ) :
+    ∃ tb', Exits e tb tb' ∧ Runs spans e.root e.names tb' [] ops := by
+  have hzero : e.idI ≠ 0 := Nat.ne_of_gt
+    (canonicalMem_entryMemoryWithCaller hv.memory).nextAllocPos
+  let ⟨tb2, h2, r2⟩ := Locals.free h hr hI hv.number_i.stored.find rfl rfl rfl
+    hzero fun _ h => nomatch h
+  let ⟨tb3, h3, r3⟩ := Locals.free r2 hr' hJ (find_last hv) rfl rfl rfl
+    (Nat.succ_ne_zero _) fun _ h => nomatch h
+  refine ⟨tb3, fun st s0 s1 rest hmem htb hroots htags h0 h1 hrest => ?_, r3⟩
+  refine exit_frame (by rw [hmem, htb]; exact hexit) (Locals.retire (h0 _)
+    (Locals.retire (h1 _) (Locals.retire (h2 _ rfl hmem ?_ ?_)
+      (Locals.retire (h3 _ rfl rfl ?_ ?_) (hrest _)))))
+  · exact (congrArg _ hroots).trans hv.number_i.root
+  · exact (congrArg _ htags).trans (hunused.i.trans htags.symm)
+  · exact (congrArg _ hroots).trans hv.number_j.root
+  · exact (congrArg _ htags).trans (hunused.j.trans htags.symm)
 
 /-- The next allocation after `assert_ne!(i, j)` is a new one. -/
 theorem next_id (e : Env) :
@@ -982,10 +1077,36 @@ theorem no_pointers (hs : Starting e (.struct_ l (.vec byte :: fs)))
     | none => exact ⟨rfl, rfl⟩
     | some r => exact ⟨hkeep h1 _ _, hkeep h2 _ _⟩
 
+theorem unused (hs : Starting e (.struct_ l (.vec byte :: fs)))
+    (hslab : Stored e.given e.aid a e.off.toNat lay
+      (.struct_ l (.vec byte :: fs))
+      (.tuple (.vec e.buf e.cap e.len :: others)))
+    (hoffs : l.fieldOffsets = 0 :: offs)
+    (hfs : fs.all (· matches .int _ _) = true) : Unused e := by
+  let ⟨h1, h2⟩ := given_id hslab.find
+  have hkeep : ∀ {id : AllocId}, e.aid ≠ id → ∀ off r : Nat,
+      tbClearAllocTags id [⟨e.aid, off, r⟩] = [⟨e.aid, off, r⟩] := by
+    intro id hne off r
+    have hb : Nat.beq e.aid id = false :=
+      bool_eq_false_of_ne_true fun h => hne (nat_eq_of_beq h)
+    unfold tbClearAllocTags
+    rw [List.filter_cons, hb]
+    rfl
+  constructor <;> rw [seeds hs hslab hoffs hfs]
+  all_goals
+    cases e.block with
+    | none => rfl
+    | some b =>
+      dsimp only
+      cases tbLookupRootTag b e.first.allocRootTags with
+      | none => rfl
+      | some r => first | exact hkeep h1 _ _ | exact hkeep h2 _ _
+
 theorem HasVec.sound (hv : HasVec e m a) (hf : Fits e) : Sound e m := by
   let ⟨_, hi, hj⟩ := hf
   constructor
-  · unfold entryRefsValidTb
+  · refine Entry.refs_of_list ?_ rfl
+    unfold tbRefsValidList
     dsimp only
     rw [show refsValidInMemTb m pairTy e.pair
       (lookupLocalFacts 0 (TbTypeMeta.localFacts {}))
@@ -1179,7 +1300,7 @@ theorem returnable (hv : HasVec e e.given a)
         show (tyHandlesFoundTb _ && true) = true
         rw [hhandles.2]
         rfl) rfl hhandles.1 (by rw [hcm, htys, hargs]; exact howned)
-      (by rw [hcm]; exact hslab) hoffs rfl ⟨rfl, rfl⟩ (int_fields hfs)
+      (by rw [hcm]; exact hslab) hoffs rfl ⟨rfl, rfl, rfl⟩ (int_fields hfs)
       (htag htags hroots)
     rw [hcm] at h
     exact h
@@ -1200,7 +1321,7 @@ theorem returnable (hv : HasVec e e.given a)
       (fun _ => hv.pair_parts hf h1 h2) (fun _ _ => hv.pair_agrees hf)
     rw [hcm] at h
     exact h
-  have hnow := hv.later.sound hf
+  have hnow := hv.last.sound hf
   have hafter := hv.sound hf
   cases e with
   | mk cm roots memTags aid off block start cap len n i j next =>
@@ -1222,8 +1343,9 @@ theorem returnable (hv : HasVec e e.given a)
 
 /-- Reborrows of slices without a buffer do nothing. -/
 theorem empty_reborrow (hb : e.block = none) {req : Mutability} {k : Nat}
-    {tag : TbTagVal} {x : MiriTbState × Nat} {prot : Option Nat} :
-    Reborrows e req (e.slice k) tag (.ptrTag none) x x prot := by
+    {tag : TbTagVal} {x : MiriTbState × Nat} {prot : Option Nat}
+    {m : MemoryState} :
+    Reborrows e req (e.slice k) tag (.ptrTag none) x x prot m := by
   intro st _ htb hnt
   cases e with
   | mk cm roots memTags aid off block start cap len n i j next =>
@@ -1265,11 +1387,11 @@ theorem slice_reborrow {b : AllocId} (hb : e.block = some b)
     (hi : Nat.blt i spans.length = true)
     (hspan : spanAt spans i = ⟨b, e.start.toNat + k, e.n⟩)
     (hk : e.start.toNat + k < 2 ^ 64) (hn : e.n < 2 ^ 64)
-    (hlive : Live e.mem req ⟨b, e.start.toNat + k, e.n⟩) :
+    (hlive : Live m req ⟨b, e.start.toNat + k, e.n⟩) :
     ∃ tb', Reborrows e req (e.slice k)
         (.ptrTag (some (tagsFrom (e.root b) e.names parent)))
         (.ptrTag (some (e.names new))) (tb, e.names new)
-        (tb', e.names new + 1) prot ∧
+        (tb', e.names new + 1) prot m ∧
       Runs spans e.root e.names tb' (Op.frames F
         (.reborrow i parent (new + 1) (kindOf req) prot prot.isSome)) ops := by
   let ⟨a, ha, hl, hm⟩ := hlive
@@ -1281,7 +1403,7 @@ theorem slice_reborrow {b : AllocId} (hb : e.block = some b)
     | cons _ allocs ih =>
       unfold miriFindAllocation findAllocation
       rw [ih]
-  let ⟨tb', h1, hr⟩ := h.reborrow (mem := e.mem) (a := a) hi hfid
+  let ⟨tb', h1, hr⟩ := h.reborrow (mem := m) (a := a) hi hfid
     (by rw [hspan]; exact (hfind _).trans ha) hl (by
       rw [hspan]
       cases req with

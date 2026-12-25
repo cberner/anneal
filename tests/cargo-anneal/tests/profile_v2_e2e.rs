@@ -14,8 +14,8 @@
 //! `-Coverflow-checks=yes` arithmetic, fixed-size arrays and slice/vec
 //! indexing, mutable slice patterns and `.rodata` ZST references, structs,
 //! enums, traits, `Vec`/`Box` heap allocation contracts, `core` library
-//! contracts and scalar trap twins, `--panic abort` semantics, panics that
-//! unwind, and fail-closed negative rejections.
+//! contracts and scalar trap twins, `--panic abort` semantics, and fail-closed
+//! negative rejections.
 //!
 //! Implementations live in domain submodules under `tests/profile_v2_e2e/`,
 //! sharing harness helpers in `profile_v2_e2e/common.rs`. Thin `#[test]`
@@ -29,8 +29,6 @@ mod alloc_and_heap;
 mod array_access;
 #[path = "profile_v2_e2e/arrays_and_indexing.rs"]
 mod arrays_and_indexing;
-#[path = "profile_v2_e2e/btree_set.rs"]
-mod btree_set;
 #[path = "profile_v2_e2e/byte_order.rs"]
 mod byte_order;
 #[path = "profile_v2_e2e/common.rs"]
@@ -39,14 +37,10 @@ mod common;
 mod core_contracts;
 #[path = "profile_v2_e2e/core_scalar_ops.rs"]
 mod core_scalar_ops;
-#[path = "profile_v2_e2e/derived_impls.rs"]
-mod derived_impls;
 #[path = "profile_v2_e2e/ebpf_assert.rs"]
 mod ebpf_assert;
 #[path = "profile_v2_e2e/enums_and_traits.rs"]
 mod enums_and_traits;
-#[path = "profile_v2_e2e/library_fixture.rs"]
-mod library_fixture;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
 #[path = "profile_v2_e2e/narrow_targets.rs"]
@@ -59,18 +53,10 @@ mod overflow;
 mod panic_abort;
 #[path = "profile_v2_e2e/raw_ptr.rs"]
 mod raw_ptr;
-#[path = "profile_v2_e2e/stored_refs.rs"]
-mod stored_refs;
 #[path = "profile_v2_e2e/str_from_bytes.rs"]
 mod str_from_bytes;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
-#[path = "profile_v2_e2e/unwind.rs"]
-mod unwind;
-#[path = "profile_v2_e2e/table_lookups.rs"]
-mod table_lookups;
-#[path = "profile_v2_e2e/vec_ops.rs"]
-mod vec_ops;
 #[path = "profile_v2_e2e/zerocopy.rs"]
 mod zerocopy;
 
@@ -97,16 +83,6 @@ fn verifies_profile_v2_vec_of_padded_enum_deref_and_rejects_wrong_len() {
 #[test]
 fn verifies_profile_v2_box_clone_and_rejects_wrong_bytes() {
     alloc_and_heap::verifies_profile_v2_box_clone_and_rejects_wrong_bytes();
-}
-
-#[test]
-fn verifies_vec_operations_and_rejects_a_changed_body() {
-    vec_ops::verifies_vec_operations_and_rejects_a_changed_body();
-}
-
-#[test]
-fn verifies_btree_set_and_discloses_its_model() {
-    btree_set::verifies_btree_set_and_discloses_its_model();
 }
 
 #[test]
@@ -149,11 +125,6 @@ fn verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob() {
     arrays_and_indexing::verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob();
 }
 
-#[test]
-fn verifies_table_lookups_and_rejects_a_larger_entry() {
-    table_lookups::verifies_table_lookups_and_rejects_a_larger_entry();
-}
-
 #[cfg(unix)]
 #[test]
 fn expect_proof_failed_rejects_resource_limit_reasons() {
@@ -163,6 +134,74 @@ fn expect_proof_failed_rejects_resource_limit_reasons() {
 #[test]
 fn verifies_core_contracts_and_rejects_missing_preconditions() {
     core_contracts::verifies_core_contracts_and_rejects_missing_preconditions();
+}
+
+#[test]
+fn verifies_leaf_occupancy() {
+    core_contracts::verifies_leaf_occupancy();
+}
+
+#[test]
+fn verifies_branch_layout() {
+    core_contracts::check_branch_layout(None);
+}
+
+#[test]
+fn rejects_short_branch_layout_offsets() {
+    core_contracts::check_branch_layout(Some(("size_of::<u32>()", "size_of::<u16>()")));
+}
+
+#[test]
+fn rejects_branch_layout_misplaced_region() {
+    core_contracts::check_branch_layout(Some((
+        "u64::from(self.region)) << 20",
+        "u64::from(self.region)) << 21",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_index_mask() {
+    core_contracts::check_branch_layout(Some(("0x000F_FFFF >> order", "0x0007_FFFF >> order")));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_lower_bound() {
+    core_contracts::check_branch_layout(Some((
+        "Bound::Included(k) => Self::Before(k)",
+        "Bound::Included(k) => Self::After(k)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_upper_bound() {
+    core_contracts::check_branch_layout(Some((
+        "Bound::Excluded(k) => Self::Before(k)",
+        "Bound::Excluded(k) => Self::After(k)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_right_separator() {
+    core_contracts::check_branch_layout(Some((
+        "return Cow::Borrowed(a)",
+        "return Cow::Borrowed(b)",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_big_endian_key() {
+    core_contracts::check_branch_layout(Some((
+        "u64::from_le_bytes(data.try_into().unwrap())",
+        "u64::from_be_bytes(data.try_into().unwrap())",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_reversed_key_order() {
+    core_contracts::check_branch_layout(Some((
+        "Self::from_bytes(a).cmp(&Self::from_bytes(b))",
+        "Self::from_bytes(b).cmp(&Self::from_bytes(a))",
+    )));
 }
 
 #[test]
@@ -213,11 +252,6 @@ fn verifies_profile_v2_fieldless_enum_and_rejects_wrong_variant() {
 #[test]
 fn verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return() {
     enums_and_traits::verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return();
-}
-
-#[test]
-fn verifies_derived_impls_and_names_the_rest() {
-    derived_impls::verifies_derived_impls_and_names_the_rest();
 }
 
 #[test]
@@ -397,11 +431,6 @@ fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
 }
 
 #[test]
-fn verifies_stored_reference_and_rejects_proof_without_exit_part() {
-    stored_refs::verifies_stored_reference_and_rejects_proof_without_exit_part();
-}
-
-#[test]
 fn verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine();
 }
@@ -424,16 +453,6 @@ fn verifies_profile_v2_str_from_checked_bytes() {
 #[test]
 fn rejects_profile_v2_str_from_other_bytes() {
     str_from_bytes::rejects_profile_v2_str_from_other_bytes();
-}
-
-#[test]
-fn verifies_functions_that_return_or_unwind() {
-    unwind::verifies_functions_that_return_or_unwind();
-}
-
-#[test]
-fn rejects_unsafe_call_without_its_assertion() {
-    unwind::rejects_unsafe_call_without_its_assertion();
 }
 
 #[test]

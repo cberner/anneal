@@ -223,13 +223,15 @@ none. -/
     | .tuple _ | .ref _ _ | .rawPtr _ _ | .str | .array _ _ | .vec _ | .box _
     | .rangeTo _ | .rangeFrom _ | .range _ | .option _ | .struct_ _ _
     | .union_ _ _ | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _
-    | .float _ | .dynMetadata _ | .fmtFormatter | .simd _ _ _ | .fnDef _
+    | .float _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .simd _ _ _ | .fnDef _
     | .fnPtr _ | .unsafeCell _ | .atomic _ | .unsupported => !tyHasRefV2 pt
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _ | .tuple _
   | .rawPtr _ _ | .slice _ | .str | .array _ _ | .vec _ | .box _ | .rangeTo _
   | .rangeFrom _ | .range _ | .option _ | .struct_ _ _ | .union_ _ _
   | .recAdt _ _ | .recSelf _ | .adtEnum _ _ | .nonZero _ _ | .float _
-  | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .simd _ _ _ | .fnDef _
+  | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+  | .opaquePanicLocation | .opaqueHandle _ | .simd _ _ _ | .fnDef _
   | .fnPtr _ | .unsafeCell _ | .atomic _ | .unsupported => !tyHasRefV2 ty
 
 private theorem not_true {b : Bool} (h : (!b) = true) : b = false := by
@@ -713,6 +715,7 @@ structure AnyBytes (ty : MirTy) (size align : Nat) : Prop where
   notFormatter : MirTy.beq ty .fmtFormatter = false
   noCell : tyContainsUnsafeCellOrAtomic ty = false
   owned : isOwnedDataTyV2 ty = true
+  notKey : isKeyEnumReceiverV2 ty = false
   init : ∀ {bytes : List AllocByte} {v : Val},
     decodeValV2 profileV2TargetEndian ty bytes = .ok (some v) →
       isSliceAllInit bytes = true
@@ -731,10 +734,10 @@ theorem AnyBytes.valid {ty : MirTy} {size align : Nat}
   rw [refValidInMem_ptr_eq m' req ty p h.sized h.notFormatter]
   unfold refPtrBody at hr
   unfold refPtrBody
-  rw [h.owned, Bool.or_true, Bool.not_true, Bool.and_false,
-    ite_bool_false rfl, h.layout] at hr
-  rw [h.owned, Bool.or_true, Bool.not_true, Bool.and_false,
-    ite_bool_false rfl, h.layout]
+  rw [h.notKey, ite_bool_false rfl, h.owned, Bool.or_true, Bool.not_true,
+    Bool.and_false, ite_bool_false rfl, h.layout] at hr
+  rw [h.notKey, ite_bool_false rfl, h.owned, Bool.or_true, Bool.not_true,
+    Bool.and_false, ite_bool_false rfl, h.layout]
   dsimp only at hr
   dsimp only
   cases hp : p.allocId with
@@ -909,6 +912,7 @@ theorem AnyBytes.array (w : IntWidth) (k : Nat)
   notFormatter := rfl
   noCell := rfl
   owned := rfl
+  notKey := rfl
   init := init_of_array
   decodes hlen hinit := by
     let ⟨vs, hvs, hl⟩ := decode_ints k hlen hinit

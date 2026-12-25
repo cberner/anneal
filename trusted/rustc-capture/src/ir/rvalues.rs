@@ -947,6 +947,14 @@ pub(super) fn check_cast_types_for_mode(
             Ty::RawPtr { pointee, .. },
             Ty::Int(_),
         ) if pointee.is_sized() => refuse_overflow_pair_pointee(pointee, "PtrToInt cast"),
+        // Both operands name Box<dyn Error + Send + Sync, Global>.
+        // They have the same principal, auto traits and erased lifetime.
+        // Preserve the Unsize operation and the existing metadata.
+        (CastKind::Unsize, Ty::OpaqueBoxedError, Ty::OpaqueBoxedError)
+            if mode != AliasingMode::ConcurrentV2 =>
+        {
+            Ok(())
+        }
         (CastKind::Unsize, src_ptr, dst_ptr) => match (src_ptr, dst_ptr) {
             (
                 Ty::Ref { mutability: src_mut, pointee: src_pt },

@@ -27,6 +27,11 @@ public import Anneal.MirSymExec.V2.SoundnessHelpers
 public import Anneal.MirSymExec.V2.SoundnessStmt
 public import Anneal.MirSymExec.V2.Soundness
 public import Anneal.MirSymExec.V2.AutoCuts
+public import Anneal.MirSymExec.V2.Program.Arguments
+public import Anneal.MirSymExec.V2.Program.Checked
+public import Anneal.MirSymExec.V2.Program.Contract
+public import Anneal.MirSymExec.V2.Program.Read
+public import Anneal.MirSymExec.V2.Program.Result
 
 public section
 
@@ -76,6 +81,10 @@ symbolic execution stack:
     join-explosion cutpoint discovery (`BinTree` traversal with sorted-list cut
     tracking, `O(V log V + E * (log V + H))`) and `Anneal.LoopInvV2`
     loop-composition combinators.
+13. `Anneal.MirSymExec.V2.ProgramExec` — `explore` and `segment` specialize
+    complete program states, including shared stack spills and nested calls.
+    Use `segment_sound` at calls to reuse a callee proof via `Accepts`.
+    Both executors check the failed branch of an assertion.
 -/
 
 end Anneal.MirSymExec.V2

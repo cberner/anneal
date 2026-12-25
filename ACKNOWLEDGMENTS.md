@@ -163,12 +163,22 @@ exhaustive.
   the SIMD kernels and dispatch rules modeled in Anneal's backend proofs, the
   captured bodies that `anneal-mir-eval` runs as a regression test, and the
   vector load and store helpers in two end-to-end verification fixtures.
+- Christopher Berner and the [redb] contributors supplied the B-tree page
+  builders, deletion plans, and split calculations that guided Anneal's
+  Tree Borrows models and the pinned builder example. Their
+  [leaf occupancy rules][redb-occupancy] also supplied the byte counts,
+  split decision and merge threshold for the symbolic execution fixture.
+  The [branch deletion code][redb-delete] supplied the merge rule
+  and the root exception.
+  Their [page layout][redb-occupancy] and [page number encoding][redb-page]
+  guided the branch sizing and subtree proofs. Their
+  [cursor positions][redb-cursor] and [key types][redb-keys] informed
+  the endpoint, scan and key comparison proofs.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
-  loop-header invariants, the table lookups without bounds checks that another
-  one proves to be in bounds, and the function that borrows two symbols of a
-  slab at once, which a third one verifies. A fourth one verifies Anders
-  Martinsson's GFNI kernel from the same crate, for slices of any length.
+  loop-header invariants, and the function that borrows two symbols of a slab at
+  once, which another one verifies. A third one verifies Anders Martinsson's
+  GFNI kernel from the same crate, for slices of any length.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust
@@ -245,6 +255,12 @@ and bundled static assets, see
 [rc11-paper]: https://doi.org/10.1145/3062341.3062352
 [p0668r5]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0668r5.html
 [p0982r1]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0982r1.html
+[redb]: https://github.com/cberner/redb/tree/9203dbccaaf0021baab2898820f32888c4120197
+[redb-occupancy]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_base.rs
+[redb-delete]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_mutator.rs
+[redb-page]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/page_store/base.rs
+[redb-cursor]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_cursor.rs
+[redb-keys]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/types.rs
 [raptorq]: https://github.com/cberner/raptorq/tree/f5fa585754806e369b0311a23e93a5a98eb97a66
 [x86-tso-paper]: https://doi.org/10.1007/978-3-642-03359-9_27
 [xxh3-rust]: https://github.com/cberner/xxh3/tree/9a1ebc79489fdd846c5bf73cee808c26bb9219ed

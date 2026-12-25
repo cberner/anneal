@@ -258,6 +258,366 @@ fn ergonomic_clones_and_call_source_use_fail_closed_at_capture() {
 }
 
 #[test]
+fn captures_option_unwrap_with_scalar_slice_tuple_and_struct_payloads() {
+    let src = br#"
+        #[derive(Clone, Copy)]
+        pub struct PageNumber { pub region: u32, pub index: u32, pub order: u8 }
+
+        pub fn unwrap_struct(o: Option<PageNumber>) -> PageNumber { o.unwrap() }
+        pub fn unwrap_slice<'a>(o: Option<&'a [u8]>) -> &'a [u8] { o.unwrap() }
+        pub fn unwrap_pair(o: Option<(usize, usize)>) -> (usize, usize) { o.unwrap() }
+        pub fn unwrap_u32(o: Option<u32>) -> u32 { o.unwrap() }
+
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        // Crate scope also captures the derived Clone impl.
+        for name in ["unwrap_struct", "unwrap_slice", "unwrap_pair", "unwrap_u32"] {
+            let id = format!("rust-path-v1::{name}");
+            let body = bodies.iter().find(|b| b["identity"] == id).unwrap();
+            let kind = if name == "unwrap_u32" || (flags.is_empty() && name == "unwrap_slice") {
+                "option"
+            } else {
+                "adt_enum"
+            };
+            assert_eq!(body["local_tys"][1]["kind"], kind, "{body}");
+        }
+        let lean = cap.lean_source();
+        assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 4, "{lean}");
+    }
+}
+
+#[test]
+fn unwraps_immediate_options_for_payloads_without_a_fixed_option_layout() {
+    let src = br#"
+        pub struct Entry<'a> { key: &'a [u8], value: &'a [u8] }
+        pub struct Header { size: u32, flags: u8 }
+
+        pub fn entry<'a>(x: Option<Entry<'a>>) -> Entry<'a> { x.unwrap() }
+        pub fn tuple<'a>(x: Option<(&'a [u8], usize)>) -> (&'a [u8], usize) { x.unwrap() }
+        pub fn nested<'a>(x: Option<Option<&'a [u8]>>) -> Option<&'a [u8]> { x.unwrap() }
+        pub fn array<'a>(x: Option<[Entry<'a>; 2]>) -> [Entry<'a>; 2] { x.unwrap() }
+        pub fn checked(x: Option<(usize, bool)>) -> (usize, bool) { x.unwrap() }
+        pub fn prefix(x: Option<core::ops::RangeTo<usize>>) -> core::ops::RangeTo<usize> {
+            x.unwrap()
+        }
+        pub fn headers(x: Option<&[Header]>) -> &[Header] { x.unwrap() }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = cap.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 7);
+        for body in bodies {
+            // Tree Borrows records concrete layouts for the struct and
+            // for Option<&[u8]> when it is itself the outer payload.
+            let kind = match body["identity"].as_str().unwrap() {
+                "rust-path-v1::entry" | "rust-path-v1::nested" if !flags.is_empty() => "adt_enum",
+                _ => "option",
+            };
+            assert_eq!(body["local_tys"][1]["kind"], kind, "{body}");
+        }
+        assert_eq!(cap.lean_source().matches("CoreCallOp.optionUnwrap").count(), 7);
+    }
+}
+
+#[test]
+fn unwrap_preserves_a_bound_borrowing_a_vector() {
+    let src = br#"
+        use core::ops::Bound;
+        type End<'a> = Bound<&'a Vec<u8>>;
+        pub fn unwrap<'a>(b: Option<End<'a>>) -> End<'a> { b.unwrap() }
+        pub fn make(v: &Vec<u8>, include: bool) -> End<'_> {
+            let b = if include { Some(Bound::Included(v)) } else { None };
+            b.unwrap()
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = cap.lean_source();
+        assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 2);
+        assert!(lean.contains("Rvalue.aggregateOption"), "{lean}");
+    }
+}
+
+#[test]
+fn unwrap_forwards_two_level_borrows_without_borrowing_the_option() {
+    let src = br#"
+        pub fn word(a: &u32) -> u32 { **Some(&a).unwrap() }
+        pub fn bytes(s: &[u8]) -> usize { Some(&s).unwrap().len() }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let cap = Capture::new(src);
+        let out =
+            cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        assert_eq!(cap.lean_source().matches("CoreCallOp.optionUnwrap").count(), 2);
+    }
+}
+
+#[test]
+fn unwrap_passes_the_opaque_formatter_reference_as_an_immediate_value() {
+    let cap = Capture::new(
+        br#"
+        type Fmt<'a> = &'a mut core::fmt::Formatter<'a>;
+        pub fn selected<'a>(f: Option<Fmt<'a>>) -> Fmt<'a> { f.unwrap() }
+        "#,
+    );
+    let out = cap.selected_command().arg("--panic=abort").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = cap.lean_source();
+    assert!(lean.contains("CoreCallOp.optionUnwrap"), "{lean}");
+    assert!(lean.contains("MirTy.fmtFormatter"), "{lean}");
+}
+
+#[test]
+fn page_option_unwrap_moves_only_the_stored_value() {
+    for source in [
+        r#"
+        pub struct Key<T> { n: u32, marker: core::marker::PhantomData<T> }
+        type Value = Key<*const u8>;
+        "#,
+        r#"
+        pub struct Key<T> {
+            span: core::ops::Range<usize>,
+            marker: core::marker::PhantomData<T>,
+        }
+        type Value = Key<*const u8>;
+        "#,
+        "type Value = *const core::sync::atomic::AtomicUsize;",
+        r#"
+        extern crate alloc;
+        type Value = alloc::boxed::Box<dyn core::error::Error + Send + Sync>;
+        "#,
+    ] {
+        let source = format!(
+            "{source}
+             pub fn keep(x: Value) -> Value {{ x }}
+             pub fn get(x: Option<Value>) -> Value {{ x.unwrap() }}"
+        );
+        for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+            let cap = Capture::new(source.as_bytes());
+            let out = cap
+                .command()
+                .args(flags)
+                .args(["--select=keep", "--select=get", "--panic=abort"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{source} {flags:?}: {}\n{}", stdout(&out), stderr(&out));
+            assert_eq!(cap.lean_source().matches("CoreCallOp.optionUnwrap").count(), 1);
+        }
+    }
+}
+
+#[test]
+fn page_option_unwrap_rejects_addressing_immediate_payloads() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(
+            br#"
+            use core::ops::RangeFrom;
+            fn read(n: &usize) -> usize { *n }
+            pub fn f(x: Option<RangeFrom<usize>>) -> usize {
+                match x { Some(RangeFrom { ref start }) => read(start), None => 0 }
+            }
+            "#,
+        );
+        let out = fixture
+            .command()
+            .args(flags)
+            .args(["--scope=crate", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains("in-memory downcast"), "{flags:?}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn page_option_unwrap_moves_tree_borrows_aggregates_with_cells() {
+    let cap = Capture::new(
+        br#"
+        pub struct Entry<'a> {
+            flag: core::cell::UnsafeCell<u8>,
+            span: &'a core::ops::Range<usize>,
+        }
+        pub fn keep(x: Entry<'_>) -> Entry<'_> { x }
+        pub fn get(x: Option<Entry<'_>>) -> Entry<'_> { x.unwrap() }
+        "#,
+    );
+    let out = cap
+        .command()
+        .args(["--scope=crate", "--panic=abort", "--experimental-tree-borrows"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let get = bodies.iter().find(|b| b["identity"] == "rust-path-v1::get").unwrap();
+    assert_eq!(get["local_tys"][1]["kind"], "option", "{get}");
+    assert_eq!(cap.lean_source().matches("CoreCallOp.optionUnwrap").count(), 1);
+}
+
+#[test]
+fn page_option_unwrap_preserves_the_active_reference_freeze_facts() {
+    let cap = Capture::new(
+        br#"
+        use core::cell::UnsafeCell;
+        type Cell = UnsafeCell<u32>;
+        pub fn get(x: Option<&Cell>) -> &Cell { x.unwrap() }
+        pub fn unique(x: Option<&mut Cell>) -> &mut Cell { x.unwrap() }
+        pub fn nested(x: Option<Option<&Cell>>) -> Option<&Cell> { x.unwrap() }
+        pub fn deeper(x: Option<Option<Option<&Cell>>>) -> Option<Option<&Cell>> { x.unwrap() }
+        "#,
+    );
+    let out = cap
+        .command()
+        .args(["--scope=crate", "--panic=abort", "--experimental-tree-borrows"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = cap.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 4);
+    // Check each body, independently of the combined program metadata.
+    let metas: Vec<_> =
+        lean.lines().filter(|line| line.contains("tbMeta := { localFacts")).collect();
+    assert_eq!(metas.len(), 4, "{lean}");
+    for meta in metas {
+        assert!(meta.contains("(0, { isFreeze := false,"), "{meta}");
+        assert!(meta.contains("(1, { isFreeze := false,"), "{meta}");
+    }
+}
+
+#[test]
+fn page_option_unwrap_preserves_the_struct_field_freeze_map() {
+    let cap = Capture::new(
+        br#"
+        use core::cell::UnsafeCell;
+        pub struct View<'a> { pub byte: &'a u8, pub cell: &'a UnsafeCell<u32> }
+        pub fn keep(x: View<'_>) -> View<'_> { x }
+        pub fn pass(x: Option<View<'_>>) -> Option<View<'_>> { x }
+        pub fn get(x: Option<View<'_>>) -> View<'_> { x.unwrap() }
+        pub fn nested(x: Option<Option<View<'_>>>) -> Option<View<'_>> { x.unwrap() }
+        "#,
+    );
+    let out = cap
+        .command()
+        .args(["--scope=crate", "--panic=abort", "--experimental-tree-borrows"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = cap.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 2);
+    let metas: Vec<_> =
+        lean.lines().filter(|line| line.contains("tbMeta := { localFacts")).collect();
+    assert_eq!(metas.len(), 4, "{lean}");
+    for meta in metas {
+        assert!(meta.contains("localFacts := [], structFieldFacts :="), "{meta}");
+        assert!(meta.contains(", 1), { isFreeze := false,"), "{meta}");
+        assert!(!meta.contains(", 0), { isFreeze := false,"), "{meta}");
+    }
+}
+
+#[test]
+fn page_option_unwrap_preserves_owned_field_facts_in_enum_layouts() {
+    let cap = Capture::new(
+        br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use core::cell::UnsafeCell;
+        type Cell = Box<UnsafeCell<u32>>;
+        pub struct View { pub cell: Cell }
+        pub fn keep(x: View) -> View { x }
+        pub fn pass(x: Option<View>) -> Option<View> { x }
+        pub fn get(x: Option<View>) -> View { x.unwrap() }
+        pub fn nested(x: Option<Option<Cell>>) -> Option<Cell> { x.unwrap() }
+        "#,
+    );
+    let out = cap
+        .command()
+        .args(["--scope=crate", "--panic=abort", "--experimental-tree-borrows"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = cap.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 2);
+    let metas: Vec<_> =
+        lean.lines().filter(|line| line.contains("tbMeta := { localFacts")).collect();
+    assert_eq!(metas.len(), 4, "{lean}");
+    for meta in metas {
+        assert!(meta.contains("structFieldFacts :="), "{meta}");
+        assert!(meta.contains(", 0), { isFreeze := false,"), "{meta}");
+    }
+}
+
+#[test]
+fn tree_borrows_unwraps_pointer_slots_and_vectors_of_borrowed_pairs() {
+    let cap = Capture::new(
+        br#"
+        type Pair<'a> = (&'a [u8], &'a [u8]);
+        type Slot<'a> = *const &'a u32;
+        type Cell = core::cell::UnsafeCell<*mut u8>;
+
+        pub fn pairs<'a>(x: Option<Vec<Pair<'a>>>) -> Vec<Pair<'a>> { x.unwrap() }
+        pub fn slot<'a>(x: Option<Slot<'a>>) -> Slot<'a> { x.unwrap() }
+        pub fn cell(x: Option<Cell>) -> Cell { x.unwrap() }
+        "#,
+    );
+    let out = cap
+        .command()
+        .args(["--scope=crate", "--panic=abort", "--experimental-tree-borrows"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 3);
+    for body in bodies {
+        assert_eq!(body["local_tys"][1]["kind"], "option", "{body}");
+    }
+    assert_eq!(cap.lean_source().matches("CoreCallOp.optionUnwrap").count(), 3);
+}
+
+#[test]
+fn tree_borrows_unwraps_borrowed_aggregates_using_their_enum_layouts() {
+    let src = br#"
+        pub struct Entry<'a> { key: &'a [u8], value: &'a [u8] }
+        pub enum Field<'a> { Key(&'a [u8]), Value(&'a [u8]) }
+
+        pub fn entry<'a>(o: Option<Entry<'a>>) -> Entry<'a> { o.unwrap() }
+        pub fn field<'a>(o: Option<Field<'a>>) -> Field<'a> { o.unwrap() }
+    "#;
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args(["--experimental-tree-borrows", "--scope=crate", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = cap.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2);
+    for body in bodies {
+        assert_eq!(body["local_tys"][1]["kind"], "adt_enum", "{body}");
+    }
+    let lean = cap.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.optionUnwrap").count(), 2, "{lean}");
+}
+
+#[test]
 fn captures_core_contracts_range_scalar_slice_mem_and_option() {
     let src = b"\
         pub fn slice_ranges<'a>(s: &'a [u8], a: usize, b: usize) -> (&'a [u8], &'a [u8]) {\n\
@@ -844,8 +1204,8 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
             "unsupported Default type Char",
         ),
         (
-            "mut_ref_bool_partial_eq",
-            b"pub fn selected(a: &mut bool, b: &mut bool) -> bool { a == b }\n",
+            "ref_bool_partial_eq",
+            b"pub fn selected(a: &bool, b: &bool) -> bool { a == b }\n",
             "unsupported PartialEq::eq types",
         ),
         (
@@ -864,9 +1224,31 @@ fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_orderin
             "unsupported PartialEq::eq types",
         ),
         (
+            "nested_ref_signature_param",
+            b"pub fn selected(a: &&u32) -> u32 { **a }\n",
+            "nested `&&T` reference",
+        ),
+        (
             "nested_ref_signature_return",
             b"pub fn selected<'a>(a: &'a &'a u32) -> &'a &'a u32 { a }\n",
             "nested `&&T` reference",
+        ),
+        (
+            "option_nested_ref",
+            b"pub fn selected(a: &u32) -> bool {\n\
+                  let o: Option<&&u32> = Some(&a);\n\
+                  o.is_some()\n\
+              }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "triple_ref_int",
+            b"pub fn selected(a: &u32) -> u32 {\n\
+                  let r: &&u32 = &a;\n\
+                  let rr: &&&u32 = &r;\n\
+                  ***rr\n\
+              }\n",
+            "outside the Profile v2 type fragment",
         ),
     ];
     for (name, source, expected) in refused_cases {
@@ -904,6 +1286,11 @@ fn refuses_unsupported_core_scalar_ops() {
             "unsupported get_unchecked index type",
         ),
         (
+            "get-unchecked-mut-index",
+            "pub unsafe fn selected(s: &mut [u16], idx: usize) -> u16 { unsafe { *s.get_unchecked_mut(idx) } }\n",
+            "unsupported core/alloc call",
+        ),
+        (
             "get-unchecked-enum-slice",
             "#[repr(u8)] pub enum Tag { A = 0, B = 1 }\n\
              pub unsafe fn selected<'a>(s: &'a [Tag], start: usize, end: usize) -> &'a [Tag] {\n\
@@ -916,7 +1303,7 @@ fn refuses_unsupported_core_scalar_ops() {
             "pub unsafe fn selected<'a>(s: &'a mut [u16], start: usize, end: usize) -> &'a mut [u16] {\n\
                  unsafe { s.get_unchecked_mut(start..end) }\n\
              }\n",
-            "index type `std::ops::Range<usize>` in",
+            "unsupported core/alloc call",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());
@@ -1013,6 +1400,20 @@ fn profile_v2_captures_ref_int_ord_cmp_and_derived_order() {
 fn profile_v2_refuses_non_int_sysroot_ord_cmp() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         (
+            "char_ord_cmp",
+            b"pub fn selected(a: &char, b: &char) -> core::cmp::Ordering {\n\
+                  core::cmp::Ord::cmp(a, b)\n\
+              }\n",
+            "unsupported Ord::cmp types",
+        ),
+        (
+            "bool_ord_cmp",
+            b"pub fn selected(a: &bool, b: &bool) -> core::cmp::Ordering {\n\
+                  core::cmp::Ord::cmp(a, b)\n\
+              }\n",
+            "unsupported Ord::cmp types",
+        ),
+        (
             "unit_ord_cmp",
             b"pub fn selected(a: &(), b: &()) -> core::cmp::Ordering {\n\
                   core::cmp::Ord::cmp(a, b)\n\
@@ -1020,8 +1421,8 @@ fn profile_v2_refuses_non_int_sysroot_ord_cmp() {
             "unsupported Ord::cmp types",
         ),
         (
-            "ref_mut_ref_i32_ord_cmp",
-            b"pub fn selected(a: &mut i32, b: &mut i32) -> core::cmp::Ordering {\n\
+            "ref_ref_i32_ord_cmp",
+            b"pub fn selected(a: &i32, b: &i32) -> core::cmp::Ordering {\n\
                   core::cmp::Ord::cmp(&a, &b)\n\
               }\n",
             "generic or intrinsic Ord::cmp impl",
@@ -1290,6 +1691,27 @@ fn profile_v2_keeps_crate_local_from_impls_as_ordinary_calls() {
 fn profile_v2_refuses_unmodeled_from_and_into_conversions() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         (
+            "identity_from",
+            b"pub fn selected(x: u64) -> u64 { u64::from(x) }\n",
+            "unsupported core/alloc call `<T as core::convert::From<T>>::from`",
+        ),
+        (
+            "identity_into",
+            b"pub fn selected(x: u64) -> u64 { x.into() }\n",
+            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
+        ),
+        (
+            "bool_from",
+            b"pub fn selected(x: bool) -> u8 { u8::from(x) }\n",
+            "unsupported core/alloc call `core::convert::num::<impl core::convert::From<bool> \
+             for u8>::from`",
+        ),
+        (
+            "bool_into",
+            b"pub fn selected(x: bool) -> u8 { x.into() }\n",
+            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
+        ),
+        (
             "char_from",
             b"pub fn selected(x: char) -> u32 { u32::from(x) }\n",
             "unsupported core/alloc call",
@@ -1311,6 +1733,15 @@ fn profile_v2_refuses_unmodeled_from_and_into_conversions() {
                   core::num::NonZero::<u16>::from(x)\n\
               }\n",
             "unsupported core/alloc call",
+        ),
+        (
+            "into_local_type",
+            b"pub struct W(u16);\n\
+              impl From<u8> for W {\n\
+                  fn from(x: u8) -> W { W(x as u16) }\n\
+              }\n\
+              pub fn selected(x: u8) -> W { x.into() }\n",
+            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
         ),
     ];
     for (name, source, expected) in refused_cases {
@@ -1464,7 +1895,7 @@ fn profile_v2_keeps_crate_local_try_from_impls_as_ordinary_calls() {
 }
 
 #[test]
-fn profile_v2_refuses_unmodeled_try_from_calls() {
+fn profile_v2_refuses_unmodeled_try_from_and_result_unwrap_calls() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         // A lossless or reflexive pair resolves to the blanket
         // `impl<T, U: Into<T>> TryFrom<U> for T` with `Error = Infallible`.
@@ -1527,6 +1958,63 @@ fn profile_v2_refuses_unmodeled_try_from_calls() {
                   r.is_ok()\n\
               }\n",
             "unsupported core/alloc call `<T as core::convert::TryInto<U>>::try_into`",
+        ),
+        // `unwrap` formats the error with its `Debug` impl before panicking;
+        // only `TryFromIntError` is admitted.
+        (
+            "unwrap_int_error",
+            b"pub fn selected(r: Result<u8, u8>) -> u8 { r.unwrap() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<u8, u8>`",
+        ),
+        (
+            "unwrap_unit_error",
+            b"pub fn selected(r: Result<u8, ()>) -> u8 { r.unwrap() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<u8, ()>`",
+        ),
+        // A crate-local error with the layout of `TryFromIntError`, a struct
+        // of one six-variant fieldless enum, has its own `Debug` impl.
+        (
+            "unwrap_lookalike_error",
+            b"#[derive(Debug)]\n\
+              pub enum Kind { A, B, C, D, E, F }\n\
+              #[derive(Debug)]\n\
+              pub struct LocalError(pub Kind);\n\
+              pub fn selected(r: Result<u8, LocalError>) -> u8 { r.unwrap() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<u8, LocalError>`",
+        ),
+        (
+            "unwrap_reference",
+            b"pub fn selected(r: Result<&u8, core::num::TryFromIntError>) -> &u8 {\n\
+                  r.unwrap()\n\
+              }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<&",
+        ),
+        (
+            "expect",
+            b"pub fn selected(x: u128) -> u64 { u64::try_from(x).expect(\"fits\") }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::expect`",
+        ),
+        (
+            "unwrap_err",
+            b"pub fn selected(x: u128) -> bool {\n\
+                  let _e = u64::try_from(x).unwrap_err();\n\
+                  true\n\
+              }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap_err`",
+        ),
+        (
+            "unwrap_or",
+            b"pub fn selected(x: u128) -> u64 { u64::try_from(x).unwrap_or(0) }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap_or`",
+        ),
+        (
+            "ok",
+            b"pub fn selected(x: u128) -> bool { u64::try_from(x).ok().is_some() }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::ok`",
         ),
     ];
     for (name, source, expected) in refused_cases {
@@ -1692,15 +2180,31 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
             b"pub fn selected(d: &mut [u8]) -> u8 { d.last_chunk_mut::<2>().unwrap()[0] }\n",
             "unsupported core/alloc call `core::slice::<impl [T]>::last_chunk_mut`",
         ),
-        // Of the conversions of a slice to a reference to an array, only the
-        // one of a shared slice has a contract.
+        // `Result<&mut [T; N], _>` holds a mutable reference, which no
+        // Profile v2 payload enum field may.
         (
             "try_into_mut_array_ref",
             b"pub fn selected(d: &mut [u8]) -> u8 {\n\
                   let r: &mut [u8; 2] = d.try_into().unwrap();\n\
                   r[0]\n\
               }\n",
-            "unsupported core/alloc call `<T as core::convert::TryInto<U>>::try_into`",
+            "contains a reference or raw pointer, which is outside the Profile v2 data \
+             fragment",
+        ),
+        // `unwrap` of a `TryFromSliceError` result is modeled only for an
+        // array or shared array reference `Ok` type.
+        (
+            "unwrap_slice_error_scalar_ok",
+            b"pub fn selected(r: Result<u8, core::array::TryFromSliceError>) -> u8 {\n\
+                  r.unwrap()\n\
+              }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
+             `Result<u8, std::array::TryFromSliceError>`",
+        ),
+        (
+            "expect",
+            b"pub fn selected(d: &[u8]) -> [u8; 2] { d.try_into().expect(\"two\") }\n",
+            "unsupported core/alloc call `core::result::Result::<T, E>::expect`",
         ),
         // Slices of structs and tuples are not slices of sized ref-free
         // scalar data.
@@ -1956,7 +2460,7 @@ fn profile_v2_refuses_unsupported_mem_swap_and_ord_min_max_clamp() {
             b"pub fn selected<'a>(x: &mut &'a u8, y: &mut &'a u8) {\n\
                   core::mem::swap(x, y);\n\
               }\n",
-            "invalid CoreCall MemSwap",
+            "outside the Profile v2 type fragment",
         ),
         (
             "mem_swap_raw_ptr",
@@ -2223,8 +2727,12 @@ fn profile_v2_refuses_unmodeled_fmt_formatter_uses() {
             b"pub fn selected(_f: *mut core::fmt::Formatter<'_>) {}\n",
         ),
         (
-            "option_mut_formatter",
-            b"pub fn selected(_f: Option<&mut core::fmt::Formatter<'_>>) {}\n",
+            "option_shared_formatter",
+            b"pub fn selected(_f: Option<&core::fmt::Formatter<'_>>) {}\n",
+        ),
+        (
+            "addressable_option_mut_formatter",
+            b"pub fn selected(_f: &Option<&mut core::fmt::Formatter<'_>>) {}\n",
         ),
         (
             "formatter_pad_unsupported",

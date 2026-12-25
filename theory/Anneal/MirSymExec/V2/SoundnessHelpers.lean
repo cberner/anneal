@@ -157,7 +157,7 @@ private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRef
+    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRef
   | bool _ | scalar _ | vec _ _ _ | boxPtr _ _ | rangeTo _ | rangeFrom _
   | range _ _ | optionVal _ | char _ | ordering _ | unit | enumVal _ _
   | tuple _ | array _ | adtVal _ _ | dynPtr _ _ | dynMeta _ | bytes _ =>
@@ -171,7 +171,7 @@ private theorem refValidInMem_nonStr_nonSlice_ptr {m : MemoryState}
       | «mut» => cases rp <;> cases hRef
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
-    | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+    | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
     | adtEnum _ _ | unsupported => cases hRef
 
 private theorem checkValV2_rawPtr_sized_ptr {reqMut : Mutability} {pt : MirTy}
@@ -186,14 +186,14 @@ private theorem checkValV2_rawPtr_sized_ptr {reqMut : Mutability} {pt : MirTy}
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hChk
+    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hChk
   | dynPtr _ _ =>
     cases pt with
     | dynTrait _ => cases hUns
     | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
     | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | adtEnum _ _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hChk
+    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | adtEnum _ _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hChk
   | optionVal o => cases o <;> cases hChk
   | boxPtr _ o => cases o <;> cases hChk
   | bool _ | scalar _ | vec _ _ _ | rangeTo _ | rangeFrom _ | range _ _
@@ -241,7 +241,7 @@ private theorem evalRvalueV2_fakeAddressOf_deref_ok {bodyLocals : List MirTy}
       | bool | int _ _ | unit | never | char | str | ordering | enum _
       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _
       | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+      | recAdt _ _ | recSelf _ | adtEnum _ _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
       | unsupported => exact hR
     dsimp only [evalRvalueV2, evalFakeAddressOfRvalueV2]
     rw [hTy, hSlot]
@@ -412,11 +412,11 @@ private theorem evalDiscriminant_val_eq {bodyLocals : List MirTy}
             cases hDisc
       | bool | int _ _ | unit | never | char | str | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
-      | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+      | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
       | unsupported => cases hDisc
     | bool | int _ _ | unit | never | char | str | tuple _ | ref _ _
     | rawPtr _ _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
-    | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hDisc)
+    | rangeFrom _ | range _ | struct_ _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hDisc)
 
 private theorem rangeEndpoint?_some {v : Option Val} {sv : ScalarVal}
     (h : rangeEndpoint? v = some sv) : v = some (.scalar sv) := by
@@ -595,13 +595,13 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                     | bool | int _ _ | char | ordering | unit | never | enum _
                     | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                     | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                    | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+                    | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
                     | unsupported =>
                       dsimp only [asRefTy?] at hRv; cases hRv
             | bool | int _ _ | char | ordering | unit | never | enum _
             | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
             | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-            | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+            | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
               dsimp only [asRefTy?] at hRv; cases hRv
   | addressOf reqMut p =>
     cases p with
@@ -663,13 +663,13 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                     | bool | int _ _ | char | ordering | unit | never | enum _
                     | tuple _ | ref _ _ | slice _ | str | array _ _ | vec _
                     | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                    | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+                    | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
                     | unsupported =>
                       dsimp only [asRawPtrTy?] at hRv; cases hRv
             | bool | int _ _ | char | ordering | unit | never | enum _
             | tuple _ | ref _ _ | slice _ | str | array _ _ | vec _ | box _
             | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-            | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+            | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
               dsimp only [asRawPtrTy?] at hRv; cases hRv
   | fakeAddressOf p =>
     cases p with
@@ -750,7 +750,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                   | bool | int _ _ | char | ordering | unit | never | enum _
                   | tuple _ | slice _ | str | array _ _ | vec _ | box _
                   | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-                  | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+                  | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
                     dsimp only [asPtrOrRefTy?] at hRv; cases hRv
   | unaryOp uop opnd =>
     cases uop with
@@ -792,7 +792,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
           | int _ _ | char | ordering | unit | never | tuple _ | enum _
           | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
           | rangeFrom _ | option _ | range _ | box _ | vec _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRv
+          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRv
       | int dw ds =>
         dsimp only [isBoolTy, asIntTy?] at hRv
         cases hOp : symEvalOperandWithTreesV2 (binTreeOfList bodyLocals) slots m
@@ -826,7 +826,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
       | char | ordering | unit | never | tuple _ | enum _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
         dsimp only [isBoolTy, asIntTy?] at hRv; cases hRv
     | neg =>
       dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -867,7 +867,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
       | bool | char | ordering | unit | never | tuple _ | enum _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+      | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
         dsimp only [asIntTy?] at hRv; cases hRv
     | ptrMetadata =>
       dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -940,7 +940,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
           | bool | int _ _ | unit | never | char | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
             dsimp only at hRv
             let ⟨hCond, hEqSome⟩ := ite_some_eq_some hRv
             cases hEqSome
@@ -990,7 +990,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
           | str | bool | int _ _ | unit | never | char | ordering | enum _
           | tuple _ | ref _ _ | rawPtr _ _ | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | struct_ _ _
-          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+          | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
             dsimp only at hRv
             let ⟨hCond, hEqSome⟩ := ite_some_eq_some hRv
             cases hEqSome
@@ -1011,7 +1011,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
         | bool | int _ _ | unit | never | char | str | ordering | enum _
         | tuple _ | slice _ | array _ _ | vec _ | box _ | rangeTo _
         | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _
-        | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRv
+        | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ => cases hRv
   | binaryOp op lhs rhs =>
     dsimp only [symEvalRvalueWithTreesV2] at hRv
     cases hNoOff : isNotOffsetBinOp op with
@@ -1234,7 +1234,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                       | bool | int _ _ | unit | never | char | str | ordering
                       | tuple _ | ref _ _ | rawPtr _ _ | slice _ | array _ _
                       | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-                      | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+                      | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
                       | adtEnum _ _ | unsupported => cases hZst
       | cons pr rest =>
         cases pr with
@@ -1338,7 +1338,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
     | bool | int _ _ | char | ordering | never | enum _ | ref _ _
     | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
     | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
-    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+    | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
       dsimp only [asTupleOrUnitTy?] at hRv; cases hRv
   | aggregateStruct structTy fields =>
     dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -1396,12 +1396,12 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
                 | bool | int _ _ | unit | never | char | ordering | enum _
                 | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
                 | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+                | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
                   rw [hUnf] at hFs; cases hFs
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
               | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-              | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
+              | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | unsupported | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
                 dsimp only [asStructFields?] at hFs; cases hFs
   | aggregateArray elemTy elems =>
     dsimp only [symEvalRvalueWithTreesV2] at hRv
@@ -1445,7 +1445,7 @@ theorem symEvalRvalueWithTreesV2_sound {bodyLocals : List MirTy}
               rw [ite_bool_false (by rw [hChkUnif]; rfl), hArgVs]
     | bool | int _ _ | char | ordering | unit | never | tuple _ | enum _
     | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _ | rangeTo _
-    | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+    | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
     | adtEnum _ _ | unsupported =>
       dsimp only [asArrayTy?] at hRv; cases hRv
   | aggregateRange elem start stop =>

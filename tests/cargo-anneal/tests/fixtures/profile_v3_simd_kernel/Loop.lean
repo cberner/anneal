@@ -53,7 +53,8 @@ abbrev headSpans (done : Nat) : List Span :=
 
 abbrev iterSpans (done : Nat) : List Span :=
   headSpans s aid₂ off₂ done ++
-    [⟨s.a.allocId, s.off + done, 64⟩, ⟨s.a.allocId, s.off, done + 64⟩]
+    [⟨s.a.allocId, s.off + done, 64⟩, ⟨s.a.allocId, s.off, done + 64⟩,
+      ⟨s.given.nextAllocId, 0, 8⟩]
 
 abbrev lastSpans (done rest : Nat) : List Span :=
   headSpans s aid₂ off₂ done ++ [⟨s.a.allocId, s.off + done, rest⟩]
@@ -148,9 +149,10 @@ theorem iter_follows {done : Nat} (hdone : done + 64 ≤ s.len) (aid x : Nat) :
       (inAlloc aid (iterSpans s aid₂ off₂ done))
       (withByte aid x (iterSpans s aid₂ off₂ done)) (iterOps 5) = true := by
   have hr := iter_runs _ _ _ _ _ (inside 0 16 x) (inside s.off done x)
-    (inside (s.off + done) 64 x) (h.apart aid x) inside_split
+    (inside (s.off + done) 64 x) (inside 0 8 x) (h.apart aid x) inside_split
   rw [inside_append, and_inside (by omega) (by omega),
-    and_inside (by omega) (by omega), and_inside (by omega) (by omega)] at hr
+    and_inside (by omega) (by omega), and_inside (by omega) (by omega),
+    and_inside (by omega) (by omega)] at hr
   exact hr
 
 theorem next_follows {done : Nat} (hdone : done + 64 ≤ s.len) (aid x : Nat) :
@@ -160,9 +162,10 @@ theorem next_follows {done : Nat} (hdone : done + 64 ≤ s.len) (aid x : Nat) :
       (withByte aid x (headSpans s aid₂ off₂ (done + 64)))
       [.check (since (past 3))] = true := by
   have hr := next_runs _ _ _ _ _ (inside 0 16 x) (inside s.off done x)
-    (inside (s.off + done) 64 x) (h.apart aid x) inside_split
+    (inside (s.off + done) 64 x) (inside 0 8 x) (h.apart aid x) inside_split
   rw [inside_append, and_inside (by omega) (by omega),
-    and_inside (by omega) (by omega), and_inside (by omega) (by omega)] at hr
+    and_inside (by omega) (by omega), and_inside (by omega) (by omega),
+    and_inside (by omega) (by omega)] at hr
   exact hr
 
 theorem last_follows {done rest : Nat} (hrest : done + rest ≤ s.len)
@@ -224,8 +227,10 @@ theorem first_within : Within (headSpans s aid₂ off₂ 0)
 theorem iter_within {done : Nat} (hdone : done + 64 ≤ s.len) :
     Within (iterSpans s aid₂ off₂ done) (headSpans s aid₂ off₂ done) :=
   .append (fun s hs => ⟨s, hs, rfl, Nat.le_refl _⟩)
-    (.cons (.cons .nil ⟨_, .head _, rfl, by dsimp only; omega⟩)
+    (.cons (.cons (.cons .nil ⟨_, .tail _ (.tail _ (.head _)), rfl,
+        show 0 + 8 ≤ 0 + 16 by decide⟩)
       ⟨_, .head _, rfl, by dsimp only; omega⟩)
+        ⟨_, .head _, rfl, by dsimp only; omega⟩)
 
 theorem next_within {done : Nat} (hdone : done + 64 ≤ s.len) :
     Within (headSpans s aid₂ off₂ (done + 64)) (iterSpans s aid₂ off₂ done) :=
@@ -339,9 +344,9 @@ theorem iteration (h : s.Valid) (hd : Disjoint s c.aid₂ c.off₂.toNat)
   let ⟨tb2, h2, hr2⟩ := next_some (st := e.at_ (withAlloc (s.mem bs)
       (s.loopVar k n)) y 8 6 [15, 24]
         (L ++ [val 25 (rangeRef r) (.ptrTag (some nt))]))
-    (i := 2) (parent := 10) (new := 11) (tmeta := {}) (d := 24) (vtables := [])
-    hrange hk (range_after h) hr1 rfl rfl (nests (show 1 ≠ k + 5 by omega) 2 11)
-    (hnames 1)
+    (i := 2) (j := 6) (parent := 10) (new := 11) (tmeta := {}) (d := 24)
+    (vtables := []) hrange hk (range_after h) rfl hr1 rfl rfl rfl rfl
+    (nests (show 1 ≠ k + 5 by omega) 2 11) (hnames 1)
   let y2 : Trees := ⟨tb2, k + 5 + 1, nt + 2, roots⟩
   rw [show tagsFrom (root r) T 10 = nt from hnames 0] at h2
   let m := withAlloc (s.mem bs) (s.loopVar (k + 1) n)
@@ -561,6 +566,8 @@ theorem exit_loop {spans : List Span} {rest : List Op} (h : s.Valid) {n : Nat}
     (h0 : Nat.blt 0 spans.length = true) (h2 : Nat.blt 2 spans.length = true)
     (hs0 : spanAt spans 0 = ⟨s.a.allocId, s.off, s.len⟩)
     (hs2 : spanAt spans 2 = ⟨s.given.nextAllocId, 0, 16⟩)
+    (hne0 : s.a.allocId ≠ s.given.nextAllocId)
+    (hne1 : (spanAt spans 1).aid ≠ s.given.nextAllocId)
     (hk : ∀ tb, Runs spans root T tb frames rest → Run c.has post
       ((s.env c).at_ (withAlloc (s.mem bs) (s.dead n))
         ⟨tb, n + 7, x.nt + 4, x.roots⟩ 19 6 [51]
@@ -599,7 +606,16 @@ theorem exit_loop {spans : List Span} {rest : List Op} (h : s.Valid) {n : Nat}
   let m' := withAlloc (s.mem bs) (s.dead n)
   let ⟨tb3, h3, hr3⟩ := Locals.drop (st := e.at_ m y2 12 4 [15] l2) (i := 2)
     (aid := r) (a := s.loopVar n n) (m := m') hr2 h2 hs2 hroots hrange.find rfl
-    rfl rfl (range_ended h)
+    rfl rfl (range_ended h) (Nat.ne_of_gt h.canon.nextAllocPos)
+    fun f hf q hq => by
+      cases hf with
+      | tail _ hf => cases hf
+      | head =>
+        cases hq with
+        | head => rw [hs0]; exact hne0
+        | tail _ hq => cases hq with
+          | head => exact hne1
+          | tail _ hq => cases hq
   let y3 : Trees := ⟨tb3, n + 5 + 1, nt + 2, roots⟩
   refine drop_block (m' := m') (y := y3) h3 ?_
   have hlive : Live m' .shared ⟨s.a.allocId, s.off, s.len⟩ :=
@@ -658,7 +674,8 @@ theorem finish (h : s.Valid) (hd : Disjoint s c.aid₂ c.off₂.toNat)
     have hr0 := hsince.runs (σ := shift (s.len / 64))
       (shift_injective (s.len / 64)) (fun s hs => ⟨s, hs, rfl, Nat.le_refl _⟩)
       fun s' _ x => no_rest_follows hd (by omega) s'.aid x
-    refine exit_loop h (by omega) hbs hh hr0 rfl rfl rfl rfl fun tb hrun => ?_
+    refine exit_loop h (by omega) hbs hh hr0 rfl rfl rfl rfl hd.slice hd.scalar
+      fun tb hrun => ?_
     let ⟨tb', hexit⟩ := exit_frames hrun rfl rfl
       (live_slice h (bs := bs) (s.dead (s.len / 64)) .shared) (hscalar bs _ hbs)
     rw [show decide (0 < s.len % 64) = false from decide_eq_false (by omega)]
@@ -672,7 +689,8 @@ theorem finish (h : s.Valid) (hd : Disjoint s c.aid₂ c.off₂.toNat)
     have hr0 := hsince.runs (σ := shift (s.len / 64))
       (shift_injective (s.len / 64)) (last_within hin)
       fun s' _ x => last_follows hd hin s'.aid x
-    refine exit_loop h (by omega) hbs hh hr0 rfl rfl rfl rfl fun tb hrun => ?_
+    refine exit_loop h (by omega) hbs hh hr0 rfl rfl rfl rfl hd.slice hd.scalar
+      fun tb hrun => ?_
     rw [show decide (0 < s.len % 64) = true from decide_eq_true hr]
     let n := s.len / 64
     let r := s.len % 64

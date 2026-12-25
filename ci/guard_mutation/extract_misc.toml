@@ -33,7 +33,7 @@ expected_baseline_diagnostic = "trait or well-formedness predicates unsatisfied"
 guard_id = "extract_closed_bounds_require_no_generics"
 target_file = "trusted/rustc-capture/src/mono.rs"
 mode = "capture"
-description = "check_closed_definition_bounds keeps refusing bounds on definitions with generic parameters (here an impl's early-bound lifetime)"
+description = "check_closed_definition_bounds keeps refusing trait bounds on definitions with generic parameters (here an impl's early-bound lifetime)"
 anchor = """
     if tcx.generics_of(def_id).count() != 0 {
         return Err("functions with generic or lifetime bounds are unsupported".into());
@@ -50,7 +50,7 @@ expected_baseline_diagnostic = "functions with generic or lifetime bounds are un
 guard_id = "extract_closed_bounds_require_closed_trait_predicate"
 target_file = "trusted/rustc-capture/src/mono.rs"
 mode = "capture"
-description = "check_closed_definition_bounds admits only positive trait predicates without bound vars, params, infer vars, placeholders, errors, or regions at any depth"
+description = "Outside lifetime-only bounds, check_closed_definition_bounds admits only positive trait predicates without bound vars, params, infer vars, placeholders, errors, or regions at any depth"
 anchor = """
         if !positive_trait
             || raw.has_param()
@@ -62,7 +62,7 @@ anchor = """
 replacement = """
         if false && !positive_trait {"""
 negative_source = """
-pub fn selected(x: u32) -> u32 where u32: 'static { x }
+pub fn selected(x: u32) -> u32 where &'static u32: Copy { x }
 """
 expected_baseline_diagnostic = "is not a closed positive trait predicate"
 
@@ -108,20 +108,6 @@ pub fn selected() -> u64 { 0 }
 """
 expected_baseline_diagnostic = "--exclude-trait is valid only with --scope crate"
 exclude_traits = ["core::fmt::Debug"]
-
-[[guards]]
-guard_id = "extract_foreign_export_rejects_btree_set"
-target_file = "trusted/rustc-capture/src/ffi_exports.rs"
-mode = "capture"
-description = "A foreign export whose signature names a BTreeSet is refused"
-anchor = "                if crate::extract::btree_set_elem(self.tcx, raw_ty).is_some() {"
-replacement = "                if false {"
-negative_source = """
-#![allow(improper_ctypes_definitions)]
-pub extern "C" fn selected(s: &std::collections::BTreeSet<u8>) -> usize { s.len() }
-"""
-allow_foreign_exports = true
-expected_baseline_diagnostic = "does not represent it as it is in memory"
 
 [[guards]]
 guard_id = "extract_reject_reserved_foreign_export_symbol"

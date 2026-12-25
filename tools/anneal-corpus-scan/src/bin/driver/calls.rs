@@ -189,19 +189,19 @@ fn neon_intrinsic_supported<'tcx>(
     gargs.len() == immediates
 }
 
-fn int_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+fn usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(*t.kind(), ty::Adt(adt, args)
         if matches!(classify::core_range_kind(tcx, adt.did()),
             Some(classify::CoreRangeKind::Range | classify::CoreRangeKind::Inclusive))
-            && args.len() == 1 && args[0].as_type().is_some_and(|idx| idx.is_integral()))
+            && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
 }
 
 pub(super) fn range_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    int_range(tcx, t)
+    usize_range(tcx, t)
         || matches!(*t.kind(), ty::Adt(adt, args)
             if ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref()
                 == Some("core::iter::adapters::rev::Rev")
-                && args.len() == 1 && args[0].as_type().is_some_and(|x| int_range(tcx, x)))
+                && args.len() == 1 && args[0].as_type().is_some_and(|x| usize_range(tcx, x)))
 }
 
 fn iter_slice_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -994,10 +994,10 @@ fn core_non_ptr_call_supported<'tcx>(
             ((iter_slice_ref(tcx, ta(1)?) || simple_slice_iter(tcx, ta(1)?)) && core_impl())
                 .then_some((SL, false))
         }
-        "core::ops::range::RangeInclusive::<Idx>::new" if ta(0)?.is_integral() => {
+        "core::ops::range::RangeInclusive::<Idx>::new" if is_usz(ta(0)?) => {
             core_impl().then_some((SC, false))
         }
-        "core::iter::traits::iterator::Iterator::rev" if int_range(tcx, ta(0)?) => {
+        "core::iter::traits::iterator::Iterator::rev" if usize_range(tcx, ta(0)?) => {
             core_impl().then_some((SC, false))
         }
         "core::iter::traits::collect::IntoIterator::into_iter"

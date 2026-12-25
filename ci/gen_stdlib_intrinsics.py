@@ -20,10 +20,11 @@ This script is strictly read-only (never mutates `trusted/`):
   `lean.rs`, and `canonical_taxonomy_v1.json`; every `status = "planned"` entry
   must be absent from `Terminators.lean` and `ir/terminators.rs`; and every
   live `CoreCallOp` in `Terminators.lean` and `ir/terminators.rs` must be
-  classified as either `implemented` or `[[excluded]]`, and every operation of
-  a family (`reason = "operation_family"`) by its row (`rust_paths` is
+  classified as either `implemented` or `[[excluded]]` (`rust_paths` is
   informational human-facing metadata and is not validated against
-  `extract/calls/core_ops.rs` dispatch tables).
+  `extract/calls/core_ops.rs` dispatch tables). It also fails if a
+  `CoreCallOp` constructor with fields stands below one without, or if there
+  are more of them than Lean compiles, and prints how many more fit.
 - `--dry-run` (or default output mode) prints deterministic boilerplate
   fragments for future batched `--tcb` intrinsic PR trains.
 """
@@ -81,20 +82,16 @@ ALLOWED_ENTRY_KEYS = frozenset({
     "params",
 })
 ALLOWED_PARAM_KEYS = frozenset({"name", "kind"})
-ALLOWED_EXCLUDED_KEYS = frozenset({"lean_ctor", "rust_variant", "reason", "note"})
-FAMILY_REASON = "operation_family"
-FAMILY_KEYS = frozenset({"family", "ops"})
-# The types of the parameters that only describe an operation. A `CoreCallOp`
-# constructor with a parameter of any other type takes a family of operations.
-DATA_PARAM_TYPES = frozenset({
-    "MirTy", "IntWidth", "Mutability", "Bool", "Nat", "List Nat", "X86Feature",
-    "X86Vector"
-})
+REQUIRED_EXCLUDED_KEYS = frozenset({"lean_ctor", "rust_variant", "reason", "note"})
+ALLOWED_EXCLUDED_KEYS = REQUIRED_EXCLUDED_KEYS | {"dispatch"}
 VALID_EXCLUDED_REASONS = frozenset({
     "tier1_candidate",
     "existing_tier2_unmigrated",
-    FAMILY_REASON,
 })
+
+# Lean caps the index of a constructor with fields at 243 (`maxCtorTag`, quoted
+# in `inductive CoreCallOp`), so 244 of them compile if they stand first.
+MAX_LEAN_CTORS_WITH_FIELDS = 244
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 LEAN_CTOR_RE = re.compile(r"^[a-z][A-Za-z0-9_]*$")
@@ -132,10 +129,7 @@ class ExcludedOp:
     rust_variant: str
     reason: str
     note: str
-    # For `FAMILY_REASON`: the inductive type of the family and its
-    # constructors.
-    family: str | None = None
-    ops: tuple[str, ...] = ()
+    dispatch: str = "v2"
 
 
 def _pascal_to_camel(name: str) -> str:
@@ -384,11 +378,8 @@ def load_registry(
             if not isinstance(ex, dict):
                 errors.append(f"{eloc}: entry must be a table")
                 continue
-            keys = ALLOWED_EXCLUDED_KEYS
-            if ex.get("reason") == FAMILY_REASON:
-                keys = keys | FAMILY_KEYS
-            unk = set(ex.keys()) - keys
-            mis = keys - set(ex.keys())
+            unk = set(ex.keys()) - ALLOWED_EXCLUDED_KEYS
+            mis = REQUIRED_EXCLUDED_KEYS - set(ex.keys())
             if unk:
                 errors.append(f"{eloc}: unknown keys {sorted(unk)}")
             if mis:
@@ -396,6 +387,9 @@ def load_registry(
                 continue
             lc, rv = ex["lean_ctor"], ex["rust_variant"]
             reason, note = ex["reason"], ex["note"]
+            dispatch = ex.get("dispatch", "v2")
+            if dispatch not in ("v2", "tree_borrows", "both"):
+                errors.append(f"{eloc}: invalid dispatch {dispatch!r}")
             if not isinstance(lc, str) or not LEAN_CTOR_RE.fullmatch(lc):
                 errors.append(f"{eloc}: invalid lean_ctor {lc!r}")
             elif lc in seen_lean:
@@ -434,25 +428,6 @@ def load_registry(
                 errors.append(
                     f"{eloc}: note must explain exclusion (>= 10 chars)"
                 )
-            family, ops = ex.get("family"), ex.get("ops", [])
-            if reason == FAMILY_REASON:
-                if not isinstance(family, str) or not RUST_VARIANT_RE.fullmatch(
-                    family
-                ):
-                    errors.append(f"{eloc}: invalid family {family!r}")
-                if (
-                    not isinstance(ops, list)
-                    or not ops
-                    or not all(
-                        isinstance(op, str) and LEAN_CTOR_RE.fullmatch(op)
-                        for op in ops
-                    )
-                    or len(set(ops)) != len(ops)
-                ):
-                    errors.append(
-                        f"{eloc}: ops must be a non-empty list of distinct "
-                        f"Lean constructors, got {ops!r}"
-                    )
             if not errors:
                 excluded.append(
                     ExcludedOp(
@@ -460,8 +435,7 @@ def load_registry(
                         rust_variant=rv,
                         reason=reason,
                         note=note.strip(),
-                        family=family,
-                        ops=tuple(ops),
+                        dispatch=dispatch,
                     )
                 )
 
@@ -809,13 +783,10 @@ def _extract_brace_block(src: str, open_brace_idx: int) -> str | None:
     return None
 
 
-def _parse_lean_core_call_op_ctors(
-    term_src: str, name: str = "CoreCallOp"
-) -> dict[str, str] | None:
-    """Parse `inductive <name> where` into `{ctor_name: normalized_line}`. What
-    is left of a comment is a blank line, which may stand in a constructor."""
+def _parse_lean_core_call_op_ctors(term_src: str) -> dict[str, str] | None:
+    """Parse `inductive CoreCallOp where` into `{ctor_name: normalized_line}`."""
     clean = _strip_lean_comments(term_src)
-    m = re.search(rf"(?m)^inductive\s+{re.escape(name)}\s+where\b[^\n]*\n", clean)
+    m = re.search(r"(?m)^inductive\s+CoreCallOp\s+where\b[^\n]*\n", clean)
     if not m:
         return None
     tail = clean[m.end() :]
@@ -825,6 +796,10 @@ def _parse_lean_core_call_op_ctors(
     for raw_line in tail.splitlines():
         stripped = raw_line.strip()
         if not stripped:
+            if cur_name is not None:
+                ctors[cur_name] = _normalize_ws(" ".join(cur_parts))
+                cur_name = None
+                cur_parts = []
             continue
         if re.match(r"^\|\s*([A-Za-z_][A-Za-z0-9_']*)\b", stripped):
             if cur_name is not None:
@@ -833,9 +808,7 @@ def _parse_lean_core_call_op_ctors(
             assert cm is not None
             cur_name = cm.group(1)
             cur_parts = [stripped]
-        elif cur_name is not None and (
-            raw_line[:1].isspace() or stripped[0] in "([{:"
-        ):
+        elif raw_line[:1].isspace() and cur_name is not None:
             cur_parts.append(stripped)
         else:
             break
@@ -844,28 +817,49 @@ def _parse_lean_core_call_op_ctors(
     return ctors
 
 
-def _not_data_params(sig: str) -> str:
-    """Return the types of the parameters in the constructor `sig` that are not
-    in `DATA_PARAM_TYPES`, and any part of `sig` that is not `(name : Type)`."""
-    types: set[str] = set()
+def _lean_ctors_with_fields(ctor_sigs: dict[str, str]) -> list[str]:
+    """Names of the constructors with fields, in source order.
 
-    def take(m: re.Match[str]) -> str:
-        types.add(m.group(1).strip())
-        return ""
-
-    rest = re.sub(r"^\|\s*[A-Za-z_][A-Za-z0-9_']*", "", sig)
-    rest = re.sub(r"\([\w' ]+:([^(){}:]+)\)", take, rest).strip()
-    return ", ".join([*sorted(types - DATA_PARAM_TYPES), *filter(None, [rest])])
+    `ctor_sigs` maps each constructor to its normalized line.
+    """
+    return [name for name, sig in ctor_sigs.items() if sig != f"| {name}"]
 
 
-def core_call_families(term_src: str) -> dict[str, str]:
-    """Map each `CoreCallOp` constructor in `term_src` that takes a family of
-    operations to the type of that family."""
-    return {
-        ctor: family
-        for ctor, sig in (_parse_lean_core_call_op_ctors(term_src) or {}).items()
-        if (family := _not_data_params(sig))
-    }
+def lean_ctor_tag_errors(ctor_sigs: dict[str, str]) -> list[str]:
+    """Check the `CoreCallOp` constructors against Lean's cap on heap tags."""
+    with_fields = _lean_ctors_with_fields(ctor_sigs)
+    names = list(ctor_sigs)
+    first_plain = next(
+        (i for i, name in enumerate(names) if name not in with_fields),
+        len(names),
+    )
+    errors: list[str] = []
+    late = [name for name in names[first_plain:] if name in with_fields]
+    if late:
+        errors.append(
+            "Lean CoreCallOp ctor(s) with fields below one without fields in "
+            f"Terminators.lean (move above `{names[first_plain]}`): {late}"
+        )
+    beyond = with_fields[MAX_LEAN_CTORS_WITH_FIELDS:]
+    if beyond:
+        errors.append(
+            "Lean CoreCallOp ctor(s) with fields beyond the "
+            f"{MAX_LEAN_CTORS_WITH_FIELDS} that Lean compiles (highest heap "
+            f"tag {MAX_LEAN_CTORS_WITH_FIELDS - 1}) in Terminators.lean (merge "
+            "related operations into one ctor that takes the operation as a "
+            f"field): {beyond}"
+        )
+    return errors
+
+
+def lean_ctor_room(repo_root: Path) -> tuple[int, int]:
+    """Count the `CoreCallOp` constructors with fields, and how many more fit."""
+    term_path = repo_root / "trusted/lean/Trusted/MirAst/Terminators.lean"
+    ctor_sigs = _parse_lean_core_call_op_ctors(
+        term_path.read_text(encoding="utf-8")
+    )
+    used = len(_lean_ctors_with_fields(ctor_sigs or {}))
+    return used, MAX_LEAN_CTORS_WITH_FIELDS - used
 
 
 def _normalize_rust_variant_decl(decl: str) -> str:
@@ -1203,67 +1197,6 @@ def _parse_rust_ast_nodes_arms(ir_src: str) -> dict[str, str] | None:
     return arms
 
 
-def _check_families(
-    repo_root: Path,
-    takes_family: dict[str, str],
-    excluded: list[ExcludedOp],
-) -> list[str]:
-    """Check that the rows with `FAMILY_REASON` are those of the constructors
-    that take a family of operations, and that each row lists every operation
-    of its family in `Trusted.MirAst` and in the capture IR."""
-    errors: list[str] = []
-    registered = {ex.lean_ctor: ex.family for ex in excluded if ex.family}
-    for ctor in sorted(takes_family.keys() | registered.keys()):
-        if takes_family.get(ctor) != registered.get(ctor):
-            errors.append(
-                f"Lean ctor `{ctor}` takes the family {takes_family.get(ctor)}, "
-                f"but its registry row names {registered.get(ctor)}"
-            )
-    if not registered or errors:
-        return errors
-    lean_dir, rust_dir = "trusted/lean/Trusted/MirAst", "trusted/rustc-capture/src/ir"
-    lean_files = sorted((repo_root / lean_dir).glob("*.lean"))
-    rust_files = sorted((repo_root / rust_dir).glob("*.rs"))
-    for path in (*lean_files, *rust_files):
-        if _has_symlink_component(repo_root, str(path.relative_to(repo_root))):
-            errors.append(f"symlinked repo file: {path}")
-    if errors:
-        return errors
-    rust_srcs = [path.read_text(encoding="utf-8") for path in rust_files]
-    for ex in excluded:
-        if ex.family is None:
-            continue
-        lean_ops = set(lean_inductive_ctors(lean_files, ex.family) or ())
-        unread = lean_ops
-        for path in lean_files:
-            sigs = _parse_lean_core_call_op_ctors(
-                path.read_text(encoding="utf-8"), ex.family
-            )
-            for op, sig in (sigs or {}).items():
-                unread = unread - {op}
-                if params := _not_data_params(sig):
-                    errors.append(
-                        f"`{ex.family}.{op}` takes `{params}`, which is not in "
-                        "`DATA_PARAM_TYPES`: a family cannot contain another one"
-                    )
-        if unread:
-            errors.append(
-                f"could not parse the parameters of `{ex.family}`: {sorted(unread)}"
-            )
-        rust_ops = {
-            _pascal_to_camel(v)
-            for src in rust_srcs
-            for v in rust_enum_variants(src, ex.family) or ()
-        }
-        for where, live in ((lean_dir, lean_ops), (rust_dir, rust_ops)):
-            if live != set(ex.ops):
-                errors.append(
-                    f"operations of `{ex.family}` differ between the registry "
-                    f"and {where}: {sorted(live ^ set(ex.ops))}"
-                )
-    return errors
-
-
 def check_against_repo(
     repo_root: Path, registry_path: Path
 ) -> tuple[list[IntrinsicSpec], list[str]]:
@@ -1298,11 +1231,12 @@ def check_against_repo(
 
     term_src = term_path.read_text(encoding="utf-8")
     lean_ctor_sigs = _parse_lean_core_call_op_ctors(term_src)
-    if lean_ctor_sigs is None or lean_ctor_sigs.keys() != lean_ctor_set:
+    if lean_ctor_sigs is None:
         errors.append(
             "could not parse `inductive CoreCallOp` signatures in Terminators.lean"
         )
         return specs, errors
+    errors.extend(lean_ctor_tag_errors(lean_ctor_sigs))
 
     ir_src = ir_path.read_text(encoding="utf-8")
     rust_variants = rust_enum_variants(ir_src, "CoreCallOp")
@@ -1435,10 +1369,6 @@ def check_against_repo(
                 "in ir/terminators.rs"
             )
 
-    errors.extend(
-        _check_families(repo_root, core_call_families(term_src), excluded)
-    )
-
     # Reverse lockstep: every live CoreCallOp must be either registered as
     # `implemented` or explicitly accounted for in `[[excluded]]`.
     unclassified_lean = sorted(lean_ctor_set - impl_lean_set - excl_lean_set)
@@ -1568,11 +1498,14 @@ def main(argv: list[str] | None = None) -> int:
         _, excluded, _ = load_registry(reg_path)
         impl_n = sum(1 for s in specs if s.status == "implemented")
         plan_n = sum(1 for s in specs if s.status == "planned")
+        ctors_n, room_n = lean_ctor_room(repo_root)
         if args.json:
             print(
                 json.dumps(
                     {
                         "status": "ok",
+                        "lean_ctors_with_fields": ctors_n,
+                        "lean_ctor_room": room_n,
                         "total": len(specs),
                         "implemented": impl_n,
                         "planned": plan_n,
@@ -1586,6 +1519,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"stdlib_intrinsics: OK ({len(specs)} total: "
                 f"{impl_n} implemented, {plan_n} planned; "
                 f"{len(excluded)} excluded)"
+            )
+            print(
+                f"CoreCallOp: {ctors_n} Lean ctors with fields, room for "
+                f"{room_n} more"
             )
         return 0
 

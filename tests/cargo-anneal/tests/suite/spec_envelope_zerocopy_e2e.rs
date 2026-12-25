@@ -130,7 +130,38 @@ end Spec
         )
         .replace(
             "    have hRes := spec_and_behaviorV2_of_exec_eq hExec\n    rw [← hQ] at hRes\n    rw [hArgs]\n    refine ⟨hRes.1, expectedOut, hRes.2.1, ?_, hSumLen⟩\n    dsimp only [expectedOut]\n    rw [hPRSpecEq]",
-            "    have hRes := spec_and_behaviorV2_of_exec_eq hExec\n    have hRetValid : Trusted.Framework.ValidMirReturnValV2 Captured.body_0\n        (.tuple [.slicePtr ptr lenL, .slicePtr pR lenR]) q.callerMem := by\n      dsimp only [Trusted.Framework.ValidMirReturnValV2, Captured.body_0,\n        Trusted.MirSemantics.getElem?]\n      refine ⟨?_, hCM, hStay, ?_, hDisjOut⟩\n      · dsimp only [checkValV2, checkValV2List]; rw [hPRW]; rfl\n      · dsimp only [refsValidInMem, refsValidInMemList]\n        rw [hRefValidL, hRefValidR]\n        rfl\n    have hRes' : WellFormedV2 (entryProgForBody Captured.program 0)\n        ⟨[.slicePtr ptr len, .scalar ⟨.isize, false, midBits⟩], q.callerMem⟩ ∧\n        ¬ DivergesV2 (entryProgForBody Captured.program 0)\n          ⟨[.slicePtr ptr len, .scalar ⟨.isize, false, midBits⟩], q.callerMem⟩ ∧\n        ∀ out : TerminalOut,\n          BehaviorV2 (entryProgForBody Captured.program 0)\n            ⟨[.slicePtr ptr len, .scalar ⟨.isize, false, midBits⟩], q.callerMem⟩ out →\n          out = expectedOut := by\n      exact ⟨hRes.1, hRes.2.2.1, fun out hB =>\n        (hRes.2.2.2 (fun o => o = expectedOut) rfl).2 out hB⟩\n    rw [← hQ] at hRes'\n    rw [hArgs]\n    refine ⟨hRes'.1, hRes'.2.1, (fun out hB => ?_), hSumLen, ?_⟩\n    · have hEq := hRes'.2.2 out hB\n      rw [hEq]\n      dsimp only [expectedOut]\n      rw [hPRSpecEq]\n    · rw [← hPRSpecEq]\n      exact hRetValid",
+            "    have hRes := spec_and_behaviorV2_of_exec_eq hExec
+    have hRetValid : Trusted.Framework.ValidMirReturnValV2 Captured.body_0
+        (.tuple [.slicePtr ptr lenL, .slicePtr pR lenR]) q.callerMem := by
+      dsimp only [Trusted.Framework.ValidMirReturnValV2, Captured.body_0,
+        Trusted.MirSemantics.getElem?]
+      refine ⟨?_, hCM, hStay, ?_, ?_⟩
+      · dsimp only [checkValV2, checkValV2List]; rw [hPRW]; rfl
+      · dsimp only [refsValidInMem, refsValidInMemList]
+        rw [hRefValidL, hRefValidR]
+        rfl
+      · refine (Bool.and_eq_true _ _).mpr ⟨?_, hDisjOut⟩
+        dsimp only [ptr, pR]
+        cases ptrAid <;> rfl
+    have hRes' : WellFormedV2 (entryProgForBody Captured.program 0)
+        ⟨[.slicePtr ptr len, .scalar ⟨.isize, false, midBits⟩], q.callerMem⟩ ∧
+        ¬ DivergesV2 (entryProgForBody Captured.program 0)
+          ⟨[.slicePtr ptr len, .scalar ⟨.isize, false, midBits⟩], q.callerMem⟩ ∧
+        ∀ out : TerminalOut,
+          BehaviorV2 (entryProgForBody Captured.program 0)
+            ⟨[.slicePtr ptr len, .scalar ⟨.isize, false, midBits⟩], q.callerMem⟩ out →
+          out = expectedOut := by
+      exact ⟨hRes.1, hRes.2.2.1, fun out hB =>
+        (hRes.2.2.2 (fun o => o = expectedOut) rfl).2 out hB⟩
+    rw [← hQ] at hRes'
+    rw [hArgs]
+    refine ⟨hRes'.1, hRes'.2.1, (fun out hB => ?_), hSumLen, ?_⟩
+    · have hEq := hRes'.2.2 out hB
+      rw [hEq]
+      dsimp only [expectedOut]
+      rw [hPRSpecEq]
+    · rw [← hPRSpecEq]
+      exact hRetValid",
         );
     let proof_src = format!(
         "{patched_prefix}\

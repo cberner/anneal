@@ -2363,7 +2363,6 @@ fn surfaces_cross_checks_and_diffs_all_assurance_and_containment_fields() {
             "guards": ["nightly"]
         }],
         "excluded_items": [{ "path": "demo::skipped", "reason": "unsupported" }],
-        "unverified_generic_items": [{ "path": "demo::generic" }],
         "permitted_axioms": ["Classical.choice"],
         "candidate_features": ["mir_semantics"],
         "observed_anneal_unstable_features": [{ "id": "unstable_x", "reason": "opt-in" }],
@@ -2429,7 +2428,6 @@ fn surfaces_cross_checks_and_diffs_all_assurance_and_containment_fields() {
             }],
             "correspondence_taint_reasons": ["correspondence_override"],
             "excluded_items": [{ "path": "demo::skipped", "reason": "unsupported" }],
-            "unverified_generic_items": [{ "path": "demo::generic" }],
             "scope_excluded_traits": ["core::fmt::Debug"],
             "permitted_axioms": ["Classical.choice"],
             "candidate_features": ["mir_semantics"],
@@ -2495,7 +2493,6 @@ fn surfaces_cross_checks_and_diffs_all_assurance_and_containment_fields() {
     assert!(head_stmt.semantics.model_system_relation.is_none());
     assert_eq!(head_stmt.assumptions.tcb_shims.len(), 2);
     assert_eq!(head_stmt.assumptions.excluded_items, vec!["demo::skipped"]);
-    assert_eq!(head_stmt.assumptions.unverified_generic_items, vec!["demo::generic"]);
     assert_eq!(head_stmt.assumptions.scope_excluded_traits, vec!["core::fmt::Debug"]);
     assert_eq!(head_stmt.assumptions.permitted_axioms, vec!["Classical.choice"]);
     assert_eq!(head_stmt.assumptions.candidate_features, vec!["mir_semantics"]);
@@ -2509,7 +2506,6 @@ fn surfaces_cross_checks_and_diffs_all_assurance_and_containment_fields() {
         "top_shim",
         "corr_shim",
         "demo::skipped",
-        "demo::generic",
         "core::fmt::Debug",
         "Classical.choice",
         "mir_semantics",
@@ -2531,7 +2527,6 @@ fn surfaces_cross_checks_and_diffs_all_assurance_and_containment_fields() {
         "semantics.model_system_relation",
         "assumptions.tcb_shims",
         "assumptions.excluded_items",
-        "assumptions.unverified_generic_items",
         "assumptions.scope_excluded_traits",
         "assumptions.permitted_axioms",
         "assumptions.candidate_features",
@@ -2554,7 +2549,6 @@ fn surfaces_cross_checks_and_diffs_all_assurance_and_containment_fields() {
         ("tcb_shims", |v| v["receipt"]["tcb_shims"] = json!([])),
         ("correspondence_tcb_shims", |v| v["receipt"]["correspondence_tcb_shims"] = json!([])),
         ("excluded_items", |v| v["receipt"]["excluded_items"] = json!([])),
-        ("unverified_generic_items", |v| v["receipt"]["unverified_generic_items"] = json!([])),
         ("scope_excluded_traits", |v| v["receipt"]["scope_excluded_traits"] = json!([])),
         ("experimental", |v| v["receipt"]["experimental"] = json!(false)),
         ("permitted_axioms", |v| v["receipt"]["permitted_axioms"] = json!([])),
@@ -3740,15 +3734,14 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
 
     // 6. All assurance qualifications (`correspondence inapplicable`,
     //    `tcb shims`, `provenance qualified`, `excluded traits`,
-    //    `unverified generic items`, `unstable channel`, `experimental`)
-    //    qualify claim kinds, render the `[QUALIFIED]` warning banner, and
-    //    classify as weakening regressions in `diff_statements_unverified`.
+    //    `unstable channel`, `experimental`) qualify claim kinds, render the
+    //    `[QUALIFIED]` warning banner, and classify as weakening regressions
+    //    in `diff_statements_unverified`.
     for token in [
         "correspondence inapplicable",
         "tcb shims",
         "provenance qualified",
         "excluded traits",
-        "unverified generic items",
         "unstable channel",
         "experimental",
     ] {
@@ -3770,10 +3763,9 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
         assert!(!d_up.has_regressions, "removing `{token}` must not regress: {:?}", d_up.changes);
     }
 
-    // `tcb_shims` (non-`capture_driver`), `scope_excluded_traits`,
-    // `unverified_generic_items`, and `observed_anneal_unstable_features`
-    // populate `qualification_tags` and qualify normative claims;
-    // `stability_channel` mismatch fails closed.
+    // `tcb_shims` (non-`capture_driver`), `scope_excluded_traits`, and
+    // `observed_anneal_unstable_features` populate `qualification_tags` and
+    // qualify normative claims; `stability_channel` mismatch fails closed.
     let mut raw_q: Value =
         serde_json::from_str(&fs::read_to_string(&fx_strict.receipt).unwrap()).unwrap();
     let mut insp_q: Value =
@@ -3785,7 +3777,6 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
         "guards": []
     }]);
     raw_q["scope"]["excluded_traits"] = json!(["core::fmt::Debug"]);
-    raw_q["unverified_generic_items"] = json!([{"path": "demo::generic"}]);
     raw_q["observed_anneal_unstable_features"] =
         json!([{"id": "mir_alloc", "source": "cartridge"}]);
     let raw_q_bytes = serde_json::to_vec_pretty(&raw_q).unwrap();
@@ -3796,7 +3787,6 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
     insp_q["stability_channel"] = json!("unstable");
     insp_q["receipt"]["tcb_shims"] = raw_q["tcb_shims"].clone();
     insp_q["receipt"]["scope_excluded_traits"] = json!(["core::fmt::Debug"]);
-    insp_q["receipt"]["unverified_generic_items"] = raw_q["unverified_generic_items"].clone();
     insp_q["receipt"]["observed_anneal_unstable_features"] =
         raw_q["observed_anneal_unstable_features"].clone();
     let insp_q_path = td.path().join("inspect-all-quals.json");
@@ -3818,7 +3808,6 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
         "tcb_shims=non_empty",
         "correspondence=inapplicable",
         "scope=excluded_traits",
-        "scope=unverified_generic_items",
         "stability_channel=unstable",
         "experimental",
     ] {
@@ -3833,7 +3822,6 @@ fn horizon_stage_qualifiers_overflow_partial_upgrade_and_sorry_scrutiny() {
         "correspondence inapplicable",
         "tcb shims",
         "excluded traits",
-        "unverified generic items",
         "unstable channel",
         "experimental",
     ] {

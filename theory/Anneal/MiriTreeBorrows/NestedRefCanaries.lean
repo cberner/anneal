@@ -31,7 +31,7 @@ field is a `&'a mut State<'a>`) and `State.head: Option<&'a mut gz_header>`.
    field `(*s).x` through the outer reference, and returns the written value.
    Entry seeding gives the stored reference its target's root tag, and the
    outer `FnEntry` retag stays shallow (as in Miri), so the sibling write
-   does not disturb the stored reference. Profile v2 admits the body too.
+   does not disturb the stored reference.
 2. **Stored references stay tracked** (negative control): two reborrows of
    the same stored reference, the second written first, disable the first,
    so a later write through it faults `.undefined`.
@@ -40,19 +40,13 @@ field is a `&'a mut State<'a>`) and `State.head: Option<&'a mut gz_header>`.
    (`initStateTbWith` faults `.undefined`), because entry validity follows
    references behind references (`tbEntryNestedRefsValid`).
 4. **`&mut &mut u64` signatures** (`canary_ref_ref_signature`): admitted by
-   `BodyStaticAdmittedTb`, as by Profile v2, and executed.
+   `BodyStaticAdmittedTb` (Profile v2 refuses them) and executed.
 5. **`Option<&mut u64>` field** (`canary_option_ref_field`): a struct field
    holding the null-niche payload enum that Profile v3 capture lowers
    `Option<&mut T>` to; the body borrows the `Some` payload mutably
    (`adtNicheFieldUntaggedV2` admits the reference slot because a valid
    reference is never null), dereferences it, and writes through it. A
    `None` entry value makes the downcast fault `.undefined`.
-6. **Stored references may overlap** (`canary_stored_ref_overlap`): the entry
-   states of a claim include those in which the reference stored in a `RefPair`
-   leads back to the `RefPair`, or into the buffer of a `Box` argument. In the
-   former, writing through it is undefined. If the function reaches it through a
-   shared reference, the write is wrong for some safe callers too, and the end
-   of the run refuses it in the other states (`tbReadOnlyKept`).
 
 Each run first proves, by `rfl`, that `initStateTbWith` produces a literal
 initial state, and then checks a Boolean summary of the run from that literal,
@@ -237,7 +231,7 @@ private theorem sibling_step3 :
 theorem canary_nested_ref_struct :
     BodyStaticAdmittedTb (nestedRefProg false) (nestedRefBody false) = true ∧
     BodyStaticAdmittedV2 { nestedRefProg false with mirProfileVersion := 2 }
-      (nestedRefBody false) = true ∧
+      (nestedRefBody false) = false ∧
     returnedU64 7 (fun mem => memByteIs mem 1 0 7 && memByteIs mem 2 8 5)
       (runProg (nestedRefProg false) (nestedRefQuery 1) 20) = true ∧
     faultedUndefined (runProg (nestedRefProg true) (nestedRefQuery 1) 20) = true ∧
@@ -292,7 +286,7 @@ private theorem refRef_init :
 /-- See the module docstring, item 4. -/
 theorem canary_ref_ref_signature :
     BodyStaticAdmittedTb refRefProg refRefBody = true ∧
-    BodyStaticAdmittedV2 { refRefProg with mirProfileVersion := 2 } refRefBody = true ∧
+    BodyStaticAdmittedV2 { refRefProg with mirProfileVersion := 2 } refRefBody = false ∧
     returnedU64 3 (fun mem => memByteIs mem 1 0 3) (runProg refRefProg refRefQuery 20) =
       true := by
   refine ⟨rfl, rfl, ?_⟩
@@ -414,29 +408,6 @@ theorem canary_option_ref_field :
       runLoop_step _ _ _ _ optRef_step2, runLoop_step _ _ _ _ optRef_step3,
       runLoop_step _ _ _ _ optRef_step4] <;> rfl
   · rw [runProg_of_init _ _ _ _ optRef_none_init] <;> rfl
-
--- ============================================================================
--- Stored references that overlap other places
--- ============================================================================
-
-/-- `fn k(s: &RefPair<'_>, b: Box<u64>)`. -/
-@[expose] noncomputable def refPairBoxBody : Body :=
-  { argumentCount := 2
-    isUnsafe := false
-    identity := "anneal::nested_ref::ref_pair_box"
-    locals := [.unit, .ref .shared refPairTy, .box u64Ty]
-    basicBlocks := [{ statements := [], terminator := .return_ }] }
-
-/-- See the module docstring, item 6. -/
-theorem canary_stored_ref_overlap :
-    ValidEntryArgsTb (nestedRefBody false) (nestedRefQuery 1) ∧
-    ValidEntryArgsTb (nestedRefBody false) (nestedRefQuery 2) ∧
-    ValidEntryArgsTb refPairBoxBody
-      { nestedRefQuery 1 with
-        args := [.ptr ⟨some 2, 0, .isize⟩, .boxPtr ⟨some 1, 0, .isize⟩ none] } :=
-  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
-    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
-    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
 
 end Anneal.MiriTreeBorrows.NestedRef
 

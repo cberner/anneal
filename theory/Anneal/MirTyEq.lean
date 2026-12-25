@@ -262,7 +262,7 @@ mutual
     | .str
     | .recSelf _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => 1
     | .tuple fs => mirTyListDepth fs + 1
@@ -376,6 +376,7 @@ theorem mirTyListEqExactWith_complete (elemEq : MirTy → MirTy → Option Bool)
 
 def isFmtFormatter : MirTy → Bool
   | .fmtFormatter => true
+  | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ => false
   | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
   | .tuple _ | .ref _ _ | .rawPtr _ _ | .slice _ | .str | .array _ _
   | .vec _ | .box _ | .rangeTo _ | .rangeFrom _ | .range _ | .option _
@@ -393,6 +394,9 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   | .simd e₁ n₁ a₁, .simd e₂ n₂ a₂ =>
     simdElemTyBeq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂
   | .fmtFormatter, b => isFmtFormatter b
+  | .opaqueBoxedError, .opaqueBoxedError => true
+  | .opaquePanicLocation, .opaquePanicLocation => true
+  | .opaqueHandle a, .opaqueHandle b => structLayoutBeq a b
   | .unit, .unit => true
   | .never, .never => true
   | .char, .char => true
@@ -454,6 +458,9 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .simd e₁ n₁ a₁, .simd e₂ n₂ a₂ =>
     some (simdElemTyBeq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂)
   | .fmtFormatter, b => some (isFmtFormatter b)
+  | .opaqueBoxedError, .opaqueBoxedError => some true
+  | .opaquePanicLocation, .opaquePanicLocation => some true
+  | .opaqueHandle a, .opaqueHandle b => some (structLayoutBeq a b)
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -496,6 +503,9 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .simd e₁ n₁ a₁, .simd e₂ n₂ a₂ =>
     some (simdElemTyBeq e₁ e₂ && Nat.beq n₁ n₂ && Nat.beq a₁ a₂)
   | .fmtFormatter, b => some (isFmtFormatter b)
+  | .opaqueBoxedError, .opaqueBoxedError => some true
+  | .opaquePanicLocation, .opaquePanicLocation => some true
+  | .opaqueHandle a, .opaqueHandle b => some (structLayoutBeq a b)
   | .unit, .unit => some true
   | .never, .never => some true
   | .char, .char => some true
@@ -593,6 +603,7 @@ theorem mirTyBeqAt_true_sound :
       | (rw [floatWidthBeq_eq] at h; exact h)
       | (rw [simdElemTyBeq_eq] at h; exact h)
       | (rw [enumTyBeq_eq] at h; exact h)
+      | (rw [structLayoutBeq_eq] at h; exact h)
       | exact mirTyListBeqWith_true_sound (mirTyBeqAt fuel) ih _ _ h
       | exact ih _ _ h
       | (rw [mutabilityBeq_eq] at h
@@ -634,6 +645,7 @@ theorem mirTyBeqAt_eq_of_depth :
       | exact floatWidthBeq_eq _ _
       | rw [simdElemTyBeq_eq]
       | exact enumTyBeq_eq _ _
+      | exact structLayoutBeq_eq _ _
       | exact mirTyListBeqWith_eq (mirTyBeqAt fuel) ih _ _ (Nat.le_of_succ_le_succ hDepth)
       | (rw [mutabilityBeq_eq, ih _ _ (Nat.le_of_succ_le_succ hDepth)])
       | (rw [ih _ _ (Nat.le_of_succ_le_succ hDepth)])
@@ -654,6 +666,7 @@ private theorem mirTyEqExactZero_sound (a b : MirTy) (r : Bool)
     | exact floatWidthBeq_eq _ _
     | rw [simdElemTyBeq_eq]
     | exact enumTyBeq_eq _ _
+    | exact structLayoutBeq_eq _ _
 
 /-- Inductive-step soundness for `mirTyEqExactStep`. -/
 private theorem mirTyEqExactStep_sound (ihFn : MirTy → MirTy → Option Bool)
@@ -668,6 +681,7 @@ private theorem mirTyEqExactStep_sound (ihFn : MirTy → MirTy → Option Bool)
     | (cases h; exact floatWidthBeq_eq _ _)
     | (cases h; rw [simdElemTyBeq_eq])
     | (cases h; exact enumTyBeq_eq _ _)
+    | (cases h; exact structLayoutBeq_eq _ _)
     | exact mirTyListEqExactWith_sound ihFn ih _ _ r h
     | exact ih _ _ r h
     | (rw [mutabilityBeq_eq] at h
@@ -723,6 +737,7 @@ theorem mirTyEqExact_complete :
       | rw [floatWidthBeq_eq]
       | rw [simdElemTyBeq_eq]
       | rw [enumTyBeq_eq]
+      | exact congrArg some (structLayoutBeq_eq _ _)
       | exact mirTyListEqExactWith_complete (mirTyEqExact fuel) ih _ _
           (Nat.le_of_succ_le_succ hDepth)
       | exact ih _ _ (Nat.le_of_succ_le_succ hDepth)
@@ -798,6 +813,10 @@ def sampleTys : List MirTy :=
     .dynTrait 5,
     .dynMetadata 5,
     .fmtFormatter,
+    .opaqueBoxedError,
+    .opaquePanicLocation,
+    .opaqueHandle ⟨19, 8, 3, []⟩,
+    .opaqueHandle ⟨23, 8, 3, []⟩,
     .simd (.int .i64 true) 2 4,
     .fnDef 19,
     .fnPtr 23,

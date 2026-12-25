@@ -212,8 +212,8 @@ theorem return_block {n : Nat} {tb : MiriTbState}
       (some (.unit, .unit, .none))
       (extractReturnMemoryV2 e.cm m (e.locals (·.1) [] [val 0 .unit])) =
         true := by
-    refine Ends.caller_safe rfl (Ends.args_valid rfl rfl ?_)
-      (Ends.places_kept rfl rfl) rfl rfl rfl
+    refine Ends.caller_safe rfl (Ends.args_valid rfl rfl
+      (Entry.refs_of_list ?_ rfl)) (Ends.places_kept rfl rfl) rfl rfl rfl
     show ((match refValidInMem (entryMemoryWithCaller _) .mut (.slice byte)
         e.octets with | .ok () => true | .error _ => false) &&
       ((match refValidInMem (entryMemoryWithCaller _) .shared octet e.scalar
@@ -221,8 +221,8 @@ theorem return_block {n : Nat} {tb : MiriTbState}
     rw [hslice, hscalar]
     rfl
   refine .steps (s' := e.at_ m x 28 5 [] [val 0 .unit]) 5 rfl ?_
-  exact .done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl hexit
-    rfl rfl rfl rfl rfl hsafe) rfl) h
+  exact .done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
+    (exit_frame hexit rfl) rfl rfl rfl rfl rfl rfl hsafe) rfl) h
 
 end
 

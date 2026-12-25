@@ -308,6 +308,13 @@ pub fn write_option(x: &Option<&mut u8>) {
     unsafe { **x = 2 };
 }
 
+pub fn write_optional(x: Option<&&mut u8>) {
+    if let Some(x) = x {
+        let x = &raw const *x as *const *mut u8;
+        unsafe { **x = 2 };
+    }
+}
+
 pub fn write_window(x: &Window<'_>) {
     let x = &raw const x.byte as *const *mut u8;
     unsafe { **x = 2 };
@@ -760,6 +767,13 @@ pub fn miri_write_option_ub() -> u8 {
     write_option(&x);
     *shared
 }
+pub fn miri_write_optional_ub() -> u8 {
+    let mut byte = black_box(1);
+    let x = &mut byte;
+    let shared = &*x;
+    write_optional(Some(&x));
+    *shared
+}
 pub fn miri_write_window_ub() -> u8 {
     let mut byte = black_box(1);
     let window = Window { byte: &mut byte, reads: Cell::new(0) };
@@ -955,19 +969,6 @@ private noncomputable def undefinedTb (p : Program) (q : Query) : Bool :=
   | .error _ => false
   | .ok _ => isUbTb (runCaseTb p q)
 
-/-- Whether the run starts and then does what the machine does not support. -/
-private noncomputable def stopsTb (p : Program) (q : Query) : Bool :=
-  match initStateTbWith p { bodyMeta := [] } q with
-  | .error _ => false
-  | .ok s =>
-    match lastStateTb 256 p s with
-    | none => false
-    | some s =>
-      match evalStepTbWith p { bodyMeta := [] } 0
-          { s with run := { s.run with mayBreakRefs := false } } with
-      | .fault .unsupported => true
-      | _ => false
-
 /-- Whether the entry domain has `q`. -/
 private noncomputable def validEntryTb (p : Program) (q : Query) : Prop :=
   ∃ body, Trusted.MirSemantics.getElem? p.bodies p.entryDefId = some body ∧
@@ -1009,8 +1010,6 @@ enum End {
     Refused,
     /// The function itself has undefined behavior.
     Faults,
-    /// It does not support the function and stops before the end.
-    Stops,
 }
 
 fn allocation(alloc_id: u64, align_log2: u32, bytes: &[u8], prov: Option<u64>) -> LeanAllocation {
@@ -1039,17 +1038,19 @@ fn config(verbose: u64, offset: u8) -> LeanAllocation {
     config
 }
 
+/// The allocation that the reference `arg`, or the one in its `Some`, points to.
+fn target(arg: &LeanVal) -> Option<u64> {
+    match arg {
+        LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } => ptr.alloc_id,
+        LeanVal::OptionVal(arg) => target(arg.as_deref()?),
+        _ => None,
+    }
+}
+
 /// `query` with only the memory that its arguments lead to. The entry domain has
 /// no caller with pointers in other memory (`callerBytesPlainTb`).
 fn reached(query: &LeanQuery) -> LeanQuery {
-    let mut ids: Vec<_> = query
-        .args
-        .iter()
-        .filter_map(|arg| match arg {
-            LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } => ptr.alloc_id,
-            _ => None,
-        })
-        .collect();
+    let mut ids: Vec<_> = query.args.iter().filter_map(target).collect();
     let mut next = 0;
     while let Some(&id) = ids.get(next) {
         for allocation in query.caller_mem.iter().filter(|a| a.alloc_id == id) {
@@ -1080,7 +1081,7 @@ fn buffer(alloc_id: u64, buffer: u64) -> LeanAllocation {
 #[test]
 fn run_end_tb_differential_probes_pass_live() {
     use Caller::{Impossible, Reads, Undefined};
-    use End::{Faults, Refused, Returns, Stops};
+    use End::{Faults, Refused, Returns};
 
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
@@ -1135,6 +1136,9 @@ fn run_end_tb_differential_probes_pass_live() {
     // Allocation 2 has a reference to the two bytes in allocation 4.
     let mut pair = behind(allocation(4, 0, &[1, 1], None));
     pair.caller_mem[0].bytes.extend(le_bytes_with_prov(&[2, 0, 0, 0, 0, 0, 0, 0], None));
+    // `Some` of the first of these references.
+    let mut optional = with(&[3], None);
+    optional.args[0] = LeanVal::OptionVal(Some(Box::new(optional.args[0].clone())));
     // The byte in allocation `alloc_id` as a slice or a `str`, and then `byte`.
     let text = |alloc_id, byte| {
         let mut query = with(&[], byte);
@@ -1229,12 +1233,14 @@ fn run_end_tb_differential_probes_pass_live() {
         ("write_payload_ub", "write_payload", behind(payload()), Undefined, Refused),
         ("write_code_ub", "write_code", behind(code), Undefined, Refused),
         ("write_option_ub", "write_option", with(&[3], None), Undefined, Refused),
+        ("write_optional_ub", "write_optional", optional, Undefined, Refused),
         ("write_window_ub", "write_window", with(&[9], None), Undefined, Refused),
         ("write_field_nonzero_ub", "write_field_nonzero", behind(word()), Undefined, Refused),
         ("write_field_payload_ub", "write_field_payload", behind(payload()), Undefined, Refused),
-        // The machine does not load a reference like `&Deep` from memory.
-        ("write_deep_nonzero_ub", "write_deep_nonzero", deep(word()), Undefined, Stops),
-        ("write_deep_payload_ub", "write_deep_payload", deep(payload()), Undefined, Stops),
+        // The machine has undefined behavior where it loads a reference like
+        // `&Deep` from memory, which is more than Rust has.
+        ("write_deep_nonzero_ub", "write_deep_nonzero", deep(word()), Undefined, Faults),
+        ("write_deep_payload_ub", "write_deep_payload", deep(payload()), Undefined, Faults),
         // The entry domain also has a caller whose reference leads to the place
         // that it is stored in. No safe code can build it (#149), and the write
         // is undefined behavior there. `write_code` has no such caller, because
@@ -1291,7 +1297,6 @@ fn run_end_tb_differential_probes_pass_live() {
             Returns => format!("returnsTb (runCaseTb {run})"),
             Refused => format!("refusedAtEndTb {run}"),
             Faults => format!("undefinedTb {run}"),
-            Stops => format!("stopsTb {run}"),
         };
         lean.push_str(&format!("theorem case_{id} : {check} = true := by decide +kernel\n"));
         // The entry domain has every caller. So a claim about all callers of a

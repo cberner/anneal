@@ -33,7 +33,7 @@ expected_baseline_diagnostic = "dereferencing a pointer to"
 guard_id = "extract_atomic_pointee_core_call_refused"
 target_file = "trusted/rustc-capture/src/extract/atomic.rs"
 mode = "capture"
-description = "check_core_call refuses every core call other than a pointer cast whose generic arguments or signature mention an atomic"
+description = "check_core_call refuses every core call other than a pointer cast or Option unwrap whose generic arguments or signature mention an atomic"
 anchor = "    if mentions {"
 replacement = "    if mentions && false {"
 negative_source = """
@@ -41,7 +41,7 @@ pub fn selected() -> usize {
     core::mem::size_of::<*mut core::sync::atomic::AtomicU32>()
 }
 """
-expected_baseline_diagnostic = "only pointer casts may mention an atomic type"
+expected_baseline_diagnostic = "only pointer casts and Option unwrap may mention an atomic type"
 
 [[guards]]
 guard_id = "extract_atomic_pointee_operand_refused"
@@ -84,4 +84,4 @@ pub fn selected() -> usize {
     core::mem::size_of::<Holder>()
 }
 """
-expected_baseline_diagnostic = "only pointer casts may mention an atomic type"
+expected_baseline_diagnostic = "only pointer casts and Option unwrap may mention an atomic type"

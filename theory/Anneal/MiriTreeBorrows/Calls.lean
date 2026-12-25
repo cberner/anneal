@@ -65,15 +65,15 @@ noncomputable abbrev calleeFrame (calleeBody : Body) (callee : DefId)
     localTags := tbInitCallLocalTags calleeBody.argumentCount tags 0
       calleeBody.locals }
 
-/-- `entryRefsValidTb` of one more argument, which has no nested references. -/
+/-- `tbRefsValidList` of one more argument, which has no nested references. -/
 theorem refs_valid {tmeta : TbTypeMeta} {m : MemoryState} {i : Nat} {v : Val}
     {tys : List MirTy} {vs : List Val} {vtables : List VTableDesc}
     (h : refsValidInMemTb m ty v (lookupLocalFacts i tmeta.localFacts)
       (lookupPointeeSize i tmeta.pointeeSizes) vtables
       tmeta.structFieldFacts = .ok ())
     (hty : Nat.ble (tyRefNestDepthTb ty) 1 = true)
-    (hrest : entryRefsValidTb tmeta m (i + 1) tys vs vtables = true) :
-    entryRefsValidTb tmeta m i (ty :: tys) (v :: vs) vtables = true := by
+    (hrest : tbRefsValidList tmeta m (i + 1) tys vs vtables = true) :
+    tbRefsValidList tmeta m i (ty :: tys) (v :: vs) vtables = true := by
   change ((match refsValidInMemTb m ty v (lookupLocalFacts i tmeta.localFacts)
       (lookupPointeeSize i tmeta.pointeeSizes) vtables tmeta.structFieldFacts
       with
@@ -83,7 +83,7 @@ theorem refs_valid {tmeta : TbTypeMeta} {m : MemoryState} {i : Nat} {v : Val}
         | .ok () => true
         | .error _ => false
     | .error _ => false) &&
-      entryRefsValidTb tmeta m (i + 1) tys vs vtables) = true
+      tbRefsValidList tmeta m (i + 1) tys vs vtables) = true
   rw [h, hrest]
   dsimp only
   rw [hty]
@@ -110,6 +110,7 @@ theorem call {callee : DefId} {args : List Operand} {unwind : UnwindAction}
     (hdisjoint : spansPairwiseDisjoint (tbEntryValueSpans (lookupBodyTbMeta
       callee calleeBody.tbMeta progMeta.bodyMeta) st1.mem 1 params vals
         p.vtables) = true)
+    (howned : ownedTreeOkWithVTablesV2 p.vtables st1.mem params vals = true)
     (hbegin : miriBeginFrame st1.tbState st1.nextFrameId = .ok tb)
     (hretag : tbRetagParamsLoop (lookupBodyTbMeta callee calleeBody.tbMeta
       progMeta.bodyMeta)
@@ -122,9 +123,9 @@ theorem call {callee : DefId} {args : List Operand} {unwind : UnwindAction}
           { f with
             frame := { f.frame with locals := ls1 }
             localTags := ts1 } :: rest }) := by
-  have hstep : evalStepTbWith p progMeta 0 s = evalCallTb progMeta p body f rest
-      s callee args ⟨d, []⟩ (some target) unwind := by
-    unfold evalStepTbWith
+  have hstep : evalStepTbWithState p progMeta 0 s = tbContinueStep (evalCallTb
+      progMeta p body f rest s callee args ⟨d, []⟩ (some target) unwind) := by
+    unfold evalStepTbWithState
     rw [h.frames]
     dsimp only
     rw [h.active]
@@ -133,7 +134,7 @@ theorem call {callee : DefId} {args : List Operand} {unwind : UnwindAction}
     dsimp only
     rw [hend, hlen, hterm]
     rfl
-  rw [hstep]
+  refine of_continue hstep ?_
   unfold evalCallTb
   dsimp only
   rw [hcall.unwinds]
@@ -144,27 +145,20 @@ theorem call {callee : DefId} {args : List Operand} {unwind : UnwindAction}
   refine (ite_bool_false hcall.vtables).trans ?_
   rw [hcall.ret]
   dsimp only
+  dsimp only [Option.isNone, Option.isSome]
   rw [mirTy_beq_refl, ite_false_of (fun h => nomatch h), hargs]
   dsimp only
   rw [hslot]
   dsimp only
+  unfold enterCalleeTb
+  dsimp only
   rw [hparams, hvals, htyped, hmatch, ite_false_of (fun h => nomatch h)]
   refine (ite_bool_false ?_).trans ?_
-  · rw [hvalid, hdisjoint, Bool.not_true, Bool.and_false]
+  · rw [hvalid, howned, hdisjoint, Bool.not_true, Bool.and_false]
     rfl
   rw [hbegin]
   dsimp only
   rw [hretag]
-
-/-- The end of a frame none of whose locals is in memory. -/
-theorem exit_frame {st : StateTb} {fid : Nat} {slots : List LocalSlot}
-    {tb : MiriTbState} (h : miriExitCallFrame st.mem st.tbState fid = .ok tb)
-    (hids : frameLocalAllocIds slots = [])
-    (hmem : deallocateFrameLocalsV2 st.mem slots = .ok st.mem) :
-    tbExitFrameAndClean st fid slots = .ok { st with tbState := tb } := by
-  unfold tbExitFrameAndClean
-  rw [h, hmem, hids]
-  rfl
 
 /-- The return of such a call. -/
 theorem return_to {caller : FrameTb} {callerBody : Body} {callerBb : BasicBlock}
@@ -182,6 +176,7 @@ theorem return_to {caller : FrameTb} {callerBody : Body} {callerBb : BasicBlock}
     (hdisjoint : spansPairwiseDisjoint (tbEntryValueSpans (lookupBodyTbMeta
       f.frame.defId body.tbMeta progMeta.bodyMeta) st2.mem 0 [ty] [v]
         p.vtables) = true)
+    (howned : tbReturnOwnedTreeOk p.vtables st2.mem ty v = true)
     (hre : tbReborrowVal st2 none .default_ false ty v tag (lookupLocalFacts 0
         (lookupBodyTbMeta f.frame.defId body.tbMeta
           progMeta.bodyMeta).localFacts)
@@ -191,6 +186,7 @@ theorem return_to {caller : FrameTb} {callerBody : Body} {callerBb : BasicBlock}
         progMeta.bodyMeta).structFieldFacts = .ok (st3, tag'))
     (hdst : f.frame.retDst? = some ⟨d, []⟩)
     (htarget : f.frame.retTarget? = some target)
+    (hpending : caller.pending = none)
     (hactive : activeFrameBody p caller.frame = some callerBody)
     (hblock : Trusted.MirSemantics.getElem? callerBody.basicBlocks
       caller.frame.blockIdx = some callerBb)
@@ -209,9 +205,9 @@ theorem return_to {caller : FrameTb} {callerBody : Body} {callerBb : BasicBlock}
         frame := { caller.frame with
           blockIdx := target, stmtIdx := 0, locals := ls2 }
         localTags := ts2 } :: rest } := by
-  have hstep : evalStepTbWith p progMeta 0 s =
+  have hstep : evalStepTbWithState p progMeta 0 s =
       evalReturnToCallerTb progMeta p body bb f caller rest s := by
-    unfold evalStepTbWith
+    unfold evalStepTbWithState
     rw [h.frames]
     dsimp only
     rw [h.active]
@@ -220,7 +216,7 @@ theorem return_to {caller : FrameTb} {callerBody : Body} {callerBb : BasicBlock}
     dsimp only
     rw [hend, hlen, hterm]
     rfl
-  rw [hstep]
+  refine of_state (hstep.trans ?_)
   unfold evalReturnToCallerTb
   rw [hcleanup, hty]
   dsimp only
@@ -228,13 +224,13 @@ theorem return_to {caller : FrameTb} {callerBody : Body} {callerBb : BasicBlock}
   dsimp only
   rw [hexit]
   dsimp only
-  rw [hvalid, hdisjoint, ite_false_of (fun h => nomatch h), hre]
+  rw [hvalid, hdisjoint, howned, ite_false_of (fun h => nomatch h), hre]
   dsimp only
   rw [hdst, htarget, hactive]
   dsimp only
   rw [hblock, hdstTy]
   dsimp only
-  rw [hat, ite_false_of (fun h => nomatch h), hcall]
+  rw [hat, ite_false_of (fun h => nomatch h), hpending, hcall]
   dsimp only [writePlaceTb, resolvePlaceDestTb]
   rw [write_local hslot hv hls hts]
 

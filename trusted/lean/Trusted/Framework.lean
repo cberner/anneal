@@ -161,9 +161,9 @@ guarantee / narrower permitted non-normal outcomes) with zero field defaults so
 every specification states all three effect bits explicitly.
 
 Note that `terminates = true` only rules out `M.diverges` (infinite step
-traces). MIR panics are modeled as terminal outcomes (`.aborted` and `.unwound`)
+traces). Under MIR `--panic abort`, `.aborted` is modeled as a terminal outcome
 even though an unverified panic hook or runtime may diverge, so a literal
-termination claim also requires `noAbort = true` and `noUnwind = true`. -/
+termination claim under `--panic abort` also requires `noAbort = true`. -/
 structure EffectMask where
   terminates : Bool
   noUnwind   : Bool
@@ -196,6 +196,23 @@ structure AssumedStub (Sig Query Ret Mem : Type) where
   identity : String
   sig      : Sig
   contract : FnContract Query Ret Mem
+  /-- Frame condition on all normal and exceptional exits covered by
+  behaviorPre. For example, a read-only MIR stub specifies
+  `some (fun q m => m = q.callerMem)`. Absent means unrestricted. -/
+  footprint : Option (Query → Mem → Prop) := none
+
+/-- Attach the frame to the postconditions once, so that realizability,
+callers, and proofs discharging an assumption agree on its strength. -/
+@[reducible] def AssumedStub.framed {S Q R M : Type}
+    (s : AssumedStub S Q R M) : FnContract Q R M :=
+  let requireFrame := fun (q : Q) (m : M) (post : Prop) =>
+    match s.footprint with
+    | none => post
+    | some frame => frame q m ∧ post
+  { s.contract with
+    postReturn := fun q r m => requireFrame q m (s.contract.postReturn q r m)
+    postUnwind := fun q m => requireFrame q m (s.contract.postUnwind q m)
+    postAbort := fun q m => requireFrame q m (s.contract.postAbort q m) }
 
 /-- Realizability guard ensuring an inconsistent external callee summary (such
 as `postReturn := False` when `terminates`, `noUnwind`, and `noAbort` are all
@@ -288,7 +305,7 @@ def BodySatisfiesStub {Prog Body Sig Query Ret Mem : Type}
   M.bodyMatchesSig body s.sig = true ∧
   (∀ g, g ∈ M.requiredGaps body → g ∈ gaps) ∧
   .assumedExternalCallee s.identity ∈ gaps ∧
-  StubRealizable M body s.contract
+  StubRealizable M body s.framed
 
 /-- Per-body existential UB refutation judgment (`ClaimShape.existsWitness`,
 restricted to non-external captured bodies). Requires a well-typed entry witness

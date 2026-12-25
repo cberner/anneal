@@ -895,14 +895,6 @@ private theorem everyMachineIff {p : Program} {lhs rhs : Program → Prop}
       fun a => ⟨(h p rfl rfl).mpr a.1,
       fun has => (h (onX86Machine p has) rfl rfl).mpr (a.2 has)⟩⟩
 
-private theorem withCallersSafeIff {p : Program} {exits lhs rhs : Prop}
-    (h : lhs ↔ rhs) :
-    withCallersSafeV2 p exits lhs ↔ withCallersSafeV2 p exits rhs := by
-  unfold withCallersSafeV2
-  cases Nat.beq p.mirProfileVersion 2 && p.bodies.any bodyStoresRefsV2 with
-  | false => exact h
-  | true => exact ⟨fun a => ⟨h.mp a.1, a.2⟩, fun a => ⟨h.mpr a.1, a.2⟩⟩
-
 /-- Bidirectional equivalence between `CrateEnvelopeTheoremV2` and
 `CrateTheoremV2` for targets with the 64-bit layout. `MirProfileV2` models no
 other layout, so the envelope of a program for a narrower target is false. -/
@@ -929,10 +921,8 @@ theorem crateEnvelopeTheoremV2_iff_crateTheoremV2 (c : CrateV2)
       (mem_append_right _ _ (List.Mem.head _)))
   unfold CrateTheoremV2
   rw [hLayout]
-  exact ⟨fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
-      withCallersSafeIff (aux h.1 p hp ht)).mp h.2⟩,
-    fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
-      withCallersSafeIff (aux h.1 p hp ht)).mpr h.2⟩⟩
+  exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
+    fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
 
 /-- Bidirectional equivalence between `UnitEnvelopeTheoremV2` and
 `UnitTheoremV2`, for the same targets. -/
@@ -955,10 +945,235 @@ theorem unitEnvelopeTheoremV2_iff_unitTheoremV2 (c : CrateV2)
       (mem_append_right _ _ (List.Mem.tail _ (List.Mem.head _))))
   unfold UnitTheoremV2
   rw [hLayout]
-  exact ⟨fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
-      withCallersSafeIff (aux h.1 p hp ht)).mp h.2⟩,
-    fun h => ⟨h.1, (everyMachineIff fun p hp ht =>
-      withCallersSafeIff (aux h.1 p hp ht)).mpr h.2⟩⟩
+  exact ⟨fun h => ⟨h.1, (everyMachineIff (aux h.1)).mp h.2⟩,
+    fun h => ⟨h.1, (everyMachineIff (aux h.1)).mpr h.2⟩⟩
+
+/-! ## Proving callers of assumed stubs
+
+A finite derivation covers every possible step. Ordinary deterministic steps
+can still use evalStepV2. A stub call supplies a continuation proof for
+each allowed result. -/
+
+section
+variable [ByteOrder]
+
+/-- Finite demonic execution with a terminal postcondition. -/
+inductive StubRunsV2 (stubs : List MirAssumedStub) (p : Program)
+    (post : TerminalOut → Prop) : State → Prop where
+  | intro {s : State}
+      (progress : ∃ r, StepWithStubsV2 stubs p s r)
+      (safe : ∀ k, ¬ StepWithStubsV2 stubs p s (.fault k))
+      (done : ∀ out, StepWithStubsV2 stubs p s (.done out) → post out)
+      (next : ∀ t, StepWithStubsV2 stubs p s (.step t) →
+        StubRunsV2 stubs p post t) :
+      StubRunsV2 stubs p post s
+
+variable {stubs : List MirAssumedStub} {p : Program}
+  {post : TerminalOut → Prop} {s t : State} {out : TerminalOut}
+
+/-- The stub execution relation agrees with a successful deterministic
+step when the current instruction is outside the stub rule. -/
+theorem ordinary_stub_step {r : StepResult State TerminalOut}
+    (h : startStubCallV2 p s = none)
+    (hne : evalStepV2 p s ≠ .fault .unsupported) :
+    StepWithStubsV2 stubs p s r ↔ r = evalStepV2 p s := by
+  unfold StepWithStubsV2
+  rw [h]
+  have eq : ∀ c, evalStepV2Choice p c s = evalStepV2 p s := by
+    intro c
+    unfold evalStepV2Choice
+    cases he : evalStepV2 p s with
+    | step _ | done _ => rfl
+    | fault k => cases k with
+      | undefined => rfl
+      | unsupported => exact False.elim (hne he)
+  constructor
+  · intro ⟨c, _, hc⟩
+    exact hc.symm.trans (eq c)
+  · intro hr
+    refine ⟨0, ?_, (eq 0).trans hr.symm⟩
+    unfold ValidChoiceV2
+    cases isFmtWriteStrStepV2 p s with
+    | false => rfl
+    | true => exact Or.inl rfl
+
+theorem StubRunsV2.step (h : startStubCallV2 p s = none)
+    (he : evalStepV2 p s = .step t) (ht : StubRunsV2 stubs p post t) :
+    StubRunsV2 stubs p post s := by
+  have eq : ∀ r, StepWithStubsV2 stubs p s r ↔ r = .step t :=
+    fun _ => (ordinary_stub_step h (by rw [he]; intro h'; cases h')).trans
+      (by rw [he])
+  refine .intro ⟨_, (eq _).mpr rfl⟩ ?_ ?_ ?_
+  · intro k hk
+    cases (eq _).mp hk
+  · intro o ho
+    cases (eq _).mp ho
+  · intro u hu
+    cases (eq _).mp hu
+    exact ht
+
+theorem StubRunsV2.done (h : startStubCallV2 p s = none)
+    (he : evalStepV2 p s = .done out) (ho : post out) :
+    StubRunsV2 stubs p post s := by
+  have eq : ∀ r, StepWithStubsV2 stubs p s r ↔ r = .done out :=
+    fun _ => (ordinary_stub_step h (by rw [he]; intro h'; cases h')).trans
+      (by rw [he])
+  refine .intro ⟨_, (eq _).mpr rfl⟩ ?_ ?_ ?_
+  · intro k hk
+    cases (eq _).mp hk
+  · intro o he'
+    cases (eq _).mp he'
+    exact ho
+  · intro u hu
+    cases (eq _).mp hu
+
+/-- A total read-only call can be proved by supplying a witness and a
+continuation for every valid return satisfying the postcondition. The
+fresh-id premise states that the caller already reserves all provenance
+in its memory, as it does at entry. -/
+theorem StubRunsV2.readOnlyCall {b : Body} {a : MirAssumedStub}
+    {f caller : FrameState} {rest : List FrameState} {m : MemoryState}
+    {args : List Val}
+    (start : startStubCallV2 p s =
+      some (b, .step ⟨f :: caller :: rest, s.callerMem, m⟩))
+    (found : stubForV2 b stubs = some a)
+    (actual : extractImmediateArgs ((f.locals.drop 1).take b.argumentCount)
+      = some args)
+    (fresh : Nat.max m.nextAllocId (maxAllocAndProvId m.allocations + 1) =
+      m.nextAllocId)
+    (frame : a.footprint = some (fun q cm => cm = q.callerMem))
+    (eff : a.contract.effects = ⟨true, true, true⟩)
+    (valid : ValidEntryArgsV2 b ⟨args, ⟨m.allocations⟩⟩)
+    (pre : a.contract.effectiveBehaviorPre b.isUnsafe ⟨args, ⟨m.allocations⟩⟩)
+    (witness : ∃ v, ValidMirReturnValV2 b v ⟨m.allocations⟩ ∧
+      a.contract.postReturn ⟨args, ⟨m.allocations⟩⟩ v ⟨m.allocations⟩)
+    (resume : ∀ v, ValidMirReturnValV2 b v ⟨m.allocations⟩ →
+      a.contract.postReturn ⟨args, ⟨m.allocations⟩⟩ v ⟨m.allocations⟩ →
+      ∃ t, evalReturnToCallerV2 p b ⟨[], .return_, false⟩
+        { f with locals := [.immediate (some v)] } caller rest
+        (reserveStubReturnV2 m v) s.callerMem =
+        .step t ∧ StubRunsV2 stubs p post t) :
+    StubRunsV2 stubs p post s := by
+  let q : Query := ⟨args, ⟨m.allocations⟩⟩
+  have defn : ∀ r, StepWithStubsV2 stubs p s r ↔
+      runStubV2 p s b a.framed q f caller rest m r := by
+    intro r
+    unfold StepWithStubsV2
+    rw [start]
+    dsimp only
+    rw [found]
+    dsimp only
+    rw [actual]
+  have fits : StubMemoryFitsV2 m ⟨m.allocations⟩ := Or.inl rfl
+  have footprint : ∀ v cm, a.framed.postReturn q v cm ↔
+      cm = q.callerMem ∧ a.contract.postReturn q v cm := by
+    intro v cm
+    dsimp only [AssumedStub.framed]
+    rw [frame]
+  have all : ∀ r, StepWithStubsV2 stubs p s r →
+      ∃ t, r = .step t ∧ StubRunsV2 stubs p post t := by
+    intro r hr
+    cases (defn r).mp hr with
+    | inl h => exact False.elim (h.1 pre.1)
+    | inr safe =>
+      cases safe.2 with
+      | inl h => exact False.elim (h.1 valid)
+      | inr normal =>
+        cases normal.2 with
+        | inl h =>
+          have bad : a.contract.effects.terminates = false := h.1 pre.2
+          rw [eff] at bad
+          cases bad
+        | inr exits =>
+          cases exits with
+          | inl ret =>
+            let ⟨v, cm, hv, hc, action⟩ := ret
+            let ⟨hm, hp⟩ := (footprint v cm).mp (hc pre.2)
+            subst cm
+            let ⟨t, he, ht⟩ := resume v hv hp
+            cases action with
+            | inr bad => exact False.elim (bad.1 fits)
+            | inl good =>
+              have h := good.2
+              dsimp only [q] at h
+              rw [fresh] at h
+              exact ⟨t, h.trans he, ht⟩
+          | inr exceptional =>
+            cases exceptional with
+            | inl h =>
+              let ⟨_, _, hc, _⟩ := h
+              have bad : a.contract.effects.noUnwind = false := (hc pre.2).1
+              rw [eff] at bad
+              cases bad
+            | inr h =>
+              let ⟨_, _, hc, _⟩ := h
+              have bad : a.contract.effects.noAbort = false := (hc pre.2).1
+              rw [eff] at bad
+              cases bad
+  refine .intro ?_ ?_ ?_ ?_
+  · let ⟨v, hv, hp⟩ := witness
+    let ⟨t, he, _⟩ := resume v hv hp
+    refine ⟨.step t, (defn _).mpr (Or.inr ⟨pre.1, Or.inr ⟨valid, Or.inr
+      (Or.inl ⟨v, q.callerMem, hv, fun _ => (footprint _ _).mpr ⟨rfl, hp⟩,
+        Or.inl ⟨fits, ?_⟩⟩)⟩⟩)⟩
+    dsimp only [q]
+    rw [fresh]
+    exact he.symm
+  · intro k hk
+    let ⟨_, impossible, _⟩ := all _ hk
+    cases impossible
+  · intro o ho
+    let ⟨_, impossible, _⟩ := all _ ho
+    cases impossible
+  · intro u hu
+    let ⟨t, he, ht⟩ := all _ hu
+    cases he
+    exact ht
+
+/-- Terminal behavior, safety and termination for the pinned model. -/
+theorem StubRunsV2.verify {q : Query} (hr : StubRunsV2 stubs p post s)
+    (hi : initStateV2 p q = .ok s) :
+    WellFormedWithStubsV2 stubs p q ∧ ¬ DivergesWithStubsV2 stubs p q ∧
+      ∀ o, ReachesStubResultV2 stubs p q (.done o) → post o := by
+  have inv : ∀ t, ReachesWithStubsV2 stubs p s t → StubRunsV2 stubs p post t := by
+    intro t ht
+    induction ht with
+    | refl => exact hr
+    | tail _ h ih => cases ih with
+      | intro _ _ _ next => exact next _ h
+  refine ⟨⟨⟨s, hi, ?_⟩, ?_⟩, ?_, ?_⟩
+  · intro t ht
+    cases inv t ht with
+    | intro hp _ _ _ => exact hp
+  · intro k hk
+    unfold ReachesStubResultV2 at hk
+    rw [hi] at hk
+    let ⟨t, ht, step⟩ := hk
+    cases inv t ht with
+    | intro _ hs _ _ => exact hs k step
+  · have finite : ∀ t, StubRunsV2 stubs p post t →
+        ∀ trace : Nat → State, trace 0 = t →
+        (∀ n, StepWithStubsV2 stubs p (trace n) (.step (trace (n+1)))) →
+        False := by
+      intro t ht
+      induction ht with
+      | intro _ _ _ _ ih =>
+        intro trace h0 steps
+        have first := steps 0
+        rw [h0] at first
+        exact ih _ first (fun n => trace (n+1)) rfl (fun n => steps (n+1))
+    intro ⟨t, hi', trace, h0, steps⟩
+    rw [hi] at hi'
+    cases hi'
+    exact finite s hr trace h0 steps
+  · intro o ho
+    unfold ReachesStubResultV2 at ho
+    rw [hi] at ho
+    let ⟨t, ht, step⟩ := ho
+    cases inv t ht with
+    | intro _ _ hd _ => exact hd o step
+
+end
 
 end Anneal.Framework
 

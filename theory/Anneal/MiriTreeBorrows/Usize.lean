@@ -228,7 +228,7 @@ theorem usize_ref {m : MemoryState} {aid : AllocId} {a : Allocation}
     (h : Stored m aid a off.toNat lay (.int .isize false) (usize n)) :
     refValidInMem m req (.int .isize false) (.ptr ⟨some aid, off, .isize⟩) =
       .ok () :=
-  h.valid rfl rfl rfl rfl rfl
+  h.valid rfl rfl rfl rfl rfl rfl
 
 end Anneal.MiriTreeBorrows
 

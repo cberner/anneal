@@ -996,7 +996,7 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   | bool | unit | never | char | ordering | enum _ | tuple _
                   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _
                   | box _ | rangeTo _ | rangeFrom _ | range _ | option _
-                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
+                  | struct_ _ _ | recAdt _ _ | recSelf _ | nonZero _ _ | float _ | simd _ _ _ | dynTrait _ | dynMetadata _ | adtEnum _ _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _
                   | unsupported => cases hExec
             | assert cond expected msg target unwind =>
               rw [hTerm] at hExec; dsimp only at hExec
@@ -1020,19 +1020,32 @@ theorem symExecTreeV2WithTrees_wpUntilOkV2 {p : Program} {body : Body}
                   | error _ => rw [hEN] at hExec; cases hExec
                   | ok trN =>
                     rw [hEN] at hExec; cases hExec
-                    let ⟨hAllObs, hEvExp, hNextH⟩ := hHolds
-                    have hOpObs := (symObligationsHoldV2_appendObs.mp hAllObs).2
-                    let ⟨ls1, hWf1, hConc1, hSlot1⟩ :=
-                      symEvalOperandWithTreesV2_sound hMem hWf hConc hOp hOpObs
-                        hEvExp
-                    have hPrim := evalPrimitiveOperandV2_of_slot hSlot1
-                    let ⟨fTail, hTail⟩ :=
-                      ih (f := ⟨f.defId, target, 0, slots1, f.mem⟩)
-                        hBody hMem hWf1 hConc1 hEN hNextH
-                    exact ⟨fTail + 1, wpUntilV2_step_eq
-                      (evalStepV2_assert_bool_ok hBody hBB' hStmt' hEnd hTerm
-                        hPrim)
-                      hTail⟩
+                    have hOpObs := (symObligationsHoldV2_appendObs.mp hHolds.1).2
+                    cases hHolds.2 with
+                    | inl pass =>
+                      let ⟨hEvExp, hNextH⟩ := pass
+                      let ⟨ls1, hWf1, hConc1, hSlot1⟩ :=
+                        symEvalOperandWithTreesV2_sound hMem hWf hConc hOp hOpObs
+                          hEvExp
+                      have hPrim := evalPrimitiveOperandV2_of_slot hSlot1
+                      let ⟨fTail, hTail⟩ :=
+                        ih (f := ⟨f.defId, target, 0, slots1, f.mem⟩)
+                          hBody hMem hWf1 hConc1 hEN hNextH
+                      exact ⟨fTail + 1, wpUntilV2_step_eq
+                        (evalStepV2_assert_bool_ok hBody hBB' hStmt' hEnd hTerm
+                          hPrim)
+                        hTail⟩
+                    | inr fail =>
+                      let ⟨hEv, hMay, hAbort, hHandler, hAction, m, hm, hPost⟩ := fail
+                      rw [hMem] at hm
+                      cases hm
+                      let ⟨_, _, _, hSlot⟩ :=
+                        symEvalOperandWithTreesV2_sound hMem hWf hConc hOp hOpObs
+                          hEv
+                      exact ⟨1, wpUntilV2_done_eq
+                        (evalStepV2_assert_bool_abort hBody hBB' hStmt' hEnd hTerm
+                          (evalPrimitiveOperandV2_of_slot hSlot)
+                          hMay hAbort hHandler hAction) hPost⟩
             | call callee args dst optTgt _ =>
               rw [hTerm] at hExec
               cases dst with

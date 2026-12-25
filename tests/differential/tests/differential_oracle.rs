@@ -516,8 +516,6 @@ mod fnptr_indirect_call_probes;
 mod int_from_probes;
 #[path = "differential_oracle/int_try_from_probes.rs"]
 mod int_try_from_probes;
-#[path = "differential_oracle/iterator_step_probes.rs"]
-mod iterator_step_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]
 mod manually_drop_probes;
 #[path = "differential_oracle/maybe_uninit_probes.rs"]
@@ -534,6 +532,10 @@ mod num_rotate_probes;
 mod num_saturating_endian_bits_probes;
 #[path = "differential_oracle/packed_struct_probes.rs"]
 mod packed_struct_probes;
+#[path = "differential_oracle/page_builder_probes.rs"]
+mod page_builder_probes;
+#[path = "differential_oracle/page_index_probes.rs"]
+mod page_index_probes;
 #[path = "differential_oracle/panic_fmt_abort_probes.rs"]
 mod panic_fmt_abort_probes;
 #[path = "differential_oracle/prov_scalar_and_ptr_splice_probes.rs"]
@@ -550,8 +552,6 @@ mod ptr_or_ref_struct_probes;
 mod ptr_read_unaligned_ctfe_litmus;
 #[path = "differential_oracle/ptr_rw_copy_swap_probes.rs"]
 mod ptr_rw_copy_swap_probes;
-#[path = "differential_oracle/range_loop_tb_probes.rs"]
-mod range_loop_tb_probes;
 #[path = "differential_oracle/raw_slice_len_and_wide_ptr_cast_probes.rs"]
 mod raw_slice_len_and_wide_ptr_cast_probes;
 #[path = "differential_oracle/raw_str_ptr_probes.rs"]
@@ -582,8 +582,6 @@ mod stage2_shrinker;
 mod static_closure_probes;
 #[path = "differential_oracle/stmt_intrinsic_probes.rs"]
 mod stmt_intrinsic_probes;
-#[path = "differential_oracle/stored_reference_probes.rs"]
-mod stored_reference_probes;
 #[path = "differential_oracle/subslice_probes.rs"]
 mod subslice_probes;
 #[path = "differential_oracle/track_caller_probes.rs"]

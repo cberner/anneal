@@ -6,22 +6,19 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Live Miri + Lean `decide +kernel` differential probes for panics with a
-//! message under `-Cpanic=abort`:
+//! Live Miri + Lean `decide +kernel` differential probes for literal-message
+//! panics under `-Cpanic=abort`:
 //!
 //! 1. `assert!(c, "msg")`, `panic!("msg")`, and `unreachable!("msg")`, which
 //!    call `core::panicking::panic_fmt` with `fmt::Arguments::from_str`, lower
 //!    to `CoreCallOp.panicAbort`. Their non-panicking paths return the same
 //!    value as live Miri, and their panicking paths terminate as `.aborted`
 //!    exactly where live Miri panics.
-//! 2. Panics whose message shows scalars, as in `panic!("{}", x)` and
-//!    `assert_ne!(x, y)`, read the scalars and then do the same. If a scalar is
-//!    invalid, the read faults `.undefined`, and live Miri reports undefined
-//!    behavior inside the panic hook.
-//! 3. A panic whose message shows anything else stays
-//!    `TerminatorKind.unsupported`. `panic!("{}", b)` with a user `Display`
-//!    impl that is undefined behavior faults `.unsupported` where live Miri
-//!    reports the UB inside the panic hook, before any abort.
+//! 2. Panics whose message has arguments stay `TerminatorKind.unsupported`:
+//!    `panic!("{}", x)` faults `.unsupported` where live Miri panics, and
+//!    `panic!("{}", b)` with a user `Display` impl that is undefined behavior
+//!    faults `.unsupported` where live Miri reports the UB inside the panic
+//!    hook, before any abort.
 
 #![forbid(unsafe_code)]
 
@@ -47,10 +44,6 @@ private noncomputable def isAborted : Option (StepResult State TerminalOut) → 
 
 private noncomputable def isUnsupported : Option (StepResult State TerminalOut) → Bool
   | some (.fault .unsupported) => true
-  | _ => false
-
-private noncomputable def isUndefined : Option (StepResult State TerminalOut) → Bool
-  | some (.fault .undefined) => true
   | _ => false
 ";
 
@@ -88,28 +81,6 @@ pub fn display_panic(x: u32) -> u32 {
         panic!("{}", x);
     }
     x
-}
-
-pub fn different(x: u32, y: u32) -> u32 {
-    assert_ne!(x, y, "must differ");
-    x
-}
-
-/// The storage of the reference to the first sum ends before the panic.
-pub fn show_sums(x: u32, y: u32) -> u32 {
-    if x == y {
-        panic!("{} {}", x.wrapping_add(1), y.wrapping_add(2));
-    }
-    x
-}
-
-pub fn show_flag(byte: u8) -> u32 {
-    let mut flag = false;
-    unsafe { *(&raw mut flag as *mut u8) = byte };
-    if byte > 1 {
-        panic!("flag is {flag}");
-    }
-    byte as u32
 }
 
 pub fn user_display_panic(x: u32) -> u32 {
@@ -162,30 +133,6 @@ fn display_panic(x: u32) -> u32 {
 }
 
 #[inline(never)]
-fn different(x: u32, y: u32) -> u32 {
-    assert_ne!(x, y, "must differ");
-    x
-}
-
-#[inline(never)]
-fn show_sums(x: u32, y: u32) -> u32 {
-    if x == y {
-        panic!("{} {}", x.wrapping_add(1), y.wrapping_add(2));
-    }
-    x
-}
-
-#[inline(never)]
-fn show_flag(byte: u8) -> u32 {
-    let mut flag = false;
-    unsafe { *(&raw mut flag as *mut u8) = byte };
-    if byte > 1 {
-        panic!("flag is {flag}");
-    }
-    byte as u32
-}
-
-#[inline(never)]
 fn user_display_panic(x: u32) -> u32 {
     let b = Bad(x);
     if x == 0 {
@@ -226,30 +173,6 @@ pub fn miri_display_panics() -> u32 {
     display_panic(core::hint::black_box(200))
 }
 
-pub fn miri_different_ok() -> u32 {
-    different(1, 2)
-}
-
-pub fn miri_different_panics() -> u32 {
-    different(core::hint::black_box(2), 2)
-}
-
-pub fn miri_show_sums_ok() -> u32 {
-    show_sums(1, 2)
-}
-
-pub fn miri_show_sums_panics() -> u32 {
-    show_sums(core::hint::black_box(2), 2)
-}
-
-pub fn miri_show_flag_ok() -> u32 {
-    show_flag(1)
-}
-
-pub fn miri_show_flag_ub() -> u32 {
-    show_flag(core::hint::black_box(2))
-}
-
 pub fn miri_user_display_ok() -> u32 {
     user_display_panic(6)
 }
@@ -269,8 +192,8 @@ enum ProbeKind {
     Ok(u32),
     /// Lean terminates as `.aborted`; Miri panics.
     AbortPanics,
-    /// Lean faults `.undefined`; Miri reports UB in the panic hook.
-    Ub,
+    /// Lean stays `.unsupported`; Miri panics.
+    UnsupportedPanics,
     /// Lean stays `.unsupported`; Miri reports UB in the panic hook.
     UnsupportedUb,
 }
@@ -294,18 +217,14 @@ fn panic_fmt_abort_differential_probes_pass_live() {
         "literal_panic",
         "unreachable_lit",
         "display_panic",
-        "different",
-        "show_sums",
-        "show_flag",
         "user_display_panic",
     ];
     let compiled =
         env.capture_and_compile_v2(&cap_dir, "panic_fmt_abort_v2", &src_path, &selected);
 
     // Structural capture assertions on `capture.json`: every literal-message
-    // body lowers its panic to `panic_abort` with no `unsupported` terminator.
-    // A message that shows scalars does the same, and leaves `unsupported`
-    // blocks that nothing jumps to. The user `Display` impl keeps `unsupported`
+    // body lowers its panic to `panic_abort` with no `unsupported` terminator,
+    // and both bodies whose panic message has an argument keep `unsupported`
     // with no `panic_abort`.
     let cap_doc: Value = serde_json::from_slice(
         &fs::read(&compiled.capture_json).expect("read capture.json"),
@@ -330,20 +249,15 @@ fn panic_fmt_abort_differential_probes_pass_live() {
         assert!(count_terms(name, &is_abort) >= 1, "{name} must lower to panic_abort");
         assert_eq!(count_terms(name, &is_unsupported), 0, "{name} must not keep unsupported");
     }
-    for name in ["display_panic", "different", "show_sums", "show_flag"] {
-        assert_eq!(count_terms(name, &is_abort), 1, "{name} must lower to panic_abort");
+    for name in ["display_panic", "user_display_panic"] {
+        assert_eq!(count_terms(name, &is_abort), 0, "{name} must not lower to panic_abort");
+        assert!(count_terms(name, &is_unsupported) >= 1, "{name} must keep unsupported");
     }
-    assert_eq!(count_terms("user_display_panic", &is_abort), 0);
-    assert!(count_terms("user_display_panic", &is_unsupported) >= 1);
 
     let q2 = |a: u32, b: u32| LeanQuery { args: vec![s_u32(a), s_u32(b)], caller_mem: vec![] };
     let q1 = |x: u32| LeanQuery { args: vec![s_u32(x)], caller_mem: vec![] };
-    let byte = |x: u8| LeanQuery {
-        args: vec![scalar_val(LeanIntWidth::I8, u128::from(x))],
-        caller_mem: vec![],
-    };
 
-    let probes: [(&str, &str, LeanQuery, ProbeKind); 16] = [
+    let probes: [(&str, &str, LeanQuery, ProbeKind); 10] = [
         ("checked_index_ok", "checked_index_lit", q2(5, 3), ProbeKind::Ok(3)),
         ("checked_index_panics", "checked_index_lit", q2(5, 7), ProbeKind::AbortPanics),
         ("literal_ok", "literal_panic", q1(4), ProbeKind::Ok(4)),
@@ -351,13 +265,7 @@ fn panic_fmt_abort_differential_probes_pass_live() {
         ("unreachable_ok", "unreachable_lit", q1(1), ProbeKind::Ok(20)),
         ("unreachable_panics", "unreachable_lit", q1(7), ProbeKind::AbortPanics),
         ("display_ok", "display_panic", q1(100), ProbeKind::Ok(100)),
-        ("display_panics", "display_panic", q1(200), ProbeKind::AbortPanics),
-        ("different_ok", "different", q2(1, 2), ProbeKind::Ok(1)),
-        ("different_panics", "different", q2(2, 2), ProbeKind::AbortPanics),
-        ("show_sums_ok", "show_sums", q2(1, 2), ProbeKind::Ok(1)),
-        ("show_sums_panics", "show_sums", q2(2, 2), ProbeKind::AbortPanics),
-        ("show_flag_ok", "show_flag", byte(1), ProbeKind::Ok(1)),
-        ("show_flag_ub", "show_flag", byte(2), ProbeKind::Ub),
+        ("display_panics", "display_panic", q1(200), ProbeKind::UnsupportedPanics),
         ("user_display_ok", "user_display_panic", q1(6), ProbeKind::Ok(6)),
         ("user_display_ub", "user_display_panic", q1(0), ProbeKind::UnsupportedUb),
     ];
@@ -371,8 +279,9 @@ fn panic_fmt_abort_differential_probes_pass_live() {
                 width_str(LeanIntWidth::I32).0
             ),
             ProbeKind::AbortPanics => format!("isAborted (runCase prog_{func} {q_lit})"),
-            ProbeKind::Ub => format!("isUndefined (runCase prog_{func} {q_lit})"),
-            ProbeKind::UnsupportedUb => format!("isUnsupported (runCase prog_{func} {q_lit})"),
+            ProbeKind::UnsupportedPanics | ProbeKind::UnsupportedUb => {
+                format!("isUnsupported (runCase prog_{func} {q_lit})")
+            }
         };
         batch_lean.push_str(&format!("theorem case_{id} : {check} = true := by decide +kernel\n"));
     }
@@ -392,7 +301,7 @@ fn panic_fmt_abort_differential_probes_pass_live() {
                     Expectation::Pass,
                     Some(MirValue::Int { int_kind: IntKind::U32, bits: u128::from(v) }),
                 ),
-                ProbeKind::AbortPanics => {
+                ProbeKind::AbortPanics | ProbeKind::UnsupportedPanics => {
                     let mut case = mk_miri_case(
                         id,
                         &miri_src_path,
@@ -403,7 +312,7 @@ fn panic_fmt_abort_differential_probes_pass_live() {
                     case.expected_miri = Some(ExpectedMiriOutcome::Panic);
                     case
                 }
-                ProbeKind::Ub | ProbeKind::UnsupportedUb => {
+                ProbeKind::UnsupportedUb => {
                     mk_miri_case(id, &miri_src_path, &miri_fn, Expectation::Ub, None)
                 }
             }
@@ -417,10 +326,11 @@ fn panic_fmt_abort_differential_probes_pass_live() {
     for (id, func, query, kind) in &probes {
         let miri = &miri_outcomes[*id];
         match *kind {
-            ProbeKind::AbortPanics => {
+            ProbeKind::AbortPanics | ProbeKind::UnsupportedPanics => {
                 // A panic under `-Cpanic=unwind` (Miri's harness) is an abort
                 // under `-Cpanic=abort`; the Lean theorems above pin
-                // `.aborted`.
+                // `.aborted` for literal messages and `.unsupported` for
+                // messages with arguments.
                 assert!(
                     matches!(miri, ObservedOutcome::Panic { .. }),
                     "{id}: Miri must panic, got {miri:?}"
@@ -450,16 +360,13 @@ fn panic_fmt_abort_differential_probes_pass_live() {
                     "{id}: miri={miri_leg:?} lean={lean_leg:?} mirror={mirror_leg:?}"
                 );
             }
-            ProbeKind::Ub | ProbeKind::UnsupportedUb => {
+            ProbeKind::UnsupportedUb => {
                 let miri_leg = observed_to_leg(miri);
                 assert!(
                     matches!(miri_leg, LegOutcome::Ub(_)),
-                    "{id}: Miri must report UB in the panic hook, got {miri:?}"
+                    "{id}: Miri must report UB in the user Display impl, got {miri:?}"
                 );
-                let lean_leg = match kind {
-                    ProbeKind::Ub => LegOutcome::Ub("lean_kernel_ub".into()),
-                    _ => LegOutcome::Unsupported("lean_kernel_unsupported".into()),
-                };
+                let lean_leg = LegOutcome::Unsupported("lean_kernel_unsupported".into());
                 let v = classify_three_way(
                     &miri_leg,
                     &lean_leg,

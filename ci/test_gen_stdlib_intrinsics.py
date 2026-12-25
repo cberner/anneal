@@ -892,123 +892,72 @@ note = "Stale exclusion that does not exist in Terminators.lean or ir/terminator
             errs,
         )
 
-    def test_check_requires_every_operation_of_a_family(self) -> None:
-        def family_errors(
-            row: str,
-            rust_ops: str = "Pop, IsEmpty,",
-            param: str = "",
-            ty: str = "",
-            ctor: str = "",
-        ) -> list[str]:
-            reg_toml = f"""
-schema_version = 1
+    def test_check_rejects_ctors_beyond_the_lean_tag_limit(self) -> None:
+        term_path = REPO_ROOT / "trusted/lean/Trusted/MirAst/Terminators.lean"
+        live = gen._parse_lean_core_call_op_ctors(
+            term_path.read_text(encoding="utf-8")
+        )
+        assert live is not None
+        with_fields = {n: s for n, s in live.items() if s != f"| {n}"}
+        plain = {n: s for n, s in live.items() if s == f"| {n}"}
+        self.assertGreater(len(with_fields), 0)
+        self.assertGreater(len(plain), 0)
+        self.assertEqual(gen.lean_ctor_tag_errors(live), [])
 
-[[intrinsics]]
-id = "box_deref"
-tier = "tier2_intrinsic"
-status = "implemented"
-category = "alloc_intrinsic"
-lean_ctor = "boxDeref"
-rust_variant = "BoxDeref"
-rust_style = "unit"
-taxonomy_construct = "term_call_alloc_vec_box"
-rust_paths = ["alloc::boxed::Box::deref"]
-can_panic = false
-diverges = false
-requires_unsafe = false
-tier1_ineligible_reason = "Validates heap handle before returning pointee."
-params = []
+        # The check prints how many more constructors with fields fit.
+        room = 244 - len(with_fields)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(gen.main(["--check"]), 0)
+        self.assertIn(f"room for {room} more", buf.getvalue())
 
-[[excluded]]
-lean_ctor = "vec"
-rust_variant = "Vec"
-note = "Operations on the elements of owned buffers."
-{row}
-"""
-            with tempfile.TemporaryDirectory() as td:
-                root = Path(td) / "repo"
-                reg = Path(td) / "reg.toml"
-                reg.write_text(reg_toml, encoding="utf-8")
-                self._make_synthetic_repo(
-                    root,
-                    term_lean=(
-                        "inductive CoreCallOp where\n  | boxDeref\n"
-                        f"  | vec (op : VecOp)\n{ctor}"
-                    ),
-                    ir_rs=(
-                        "pub enum CoreCallOp {\n    BoxDeref,\n"
-                        "    Vec { op: VecOp },\n}\n"
-                        "impl Terminator {\n    fn ast_nodes(&self) -> usize {\n"
-                        "        match op {\n"
-                        "            CoreCallOp::BoxDeref | CoreCallOp::Vec { .. } => 1,\n"
-                        "        }\n    }\n}\n"
-                    ),
-                    lean_rs=(
-                        "fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {\n"
-                        "    match op {\n"
-                        '        CoreCallOp::BoxDeref => "Trusted.MirAst.CoreCallOp.boxDeref".into(),\n'
-                        "    }\n}\n"
-                    ),
-                )
-                (root / "trusted/lean/Trusted/MirAst/VecOp.lean").write_text(
-                    f"inductive VecOp {ty}where\n  | pop {param}\n  | isEmpty\n",
-                    encoding="utf-8",
-                )
-                (root / "trusted/rustc-capture/src/ir/library_ops.rs").write_text(
-                    f"pub enum VecOp {{ {rust_ops} }}\n", encoding="utf-8"
-                )
-                _, errs = gen.check_against_repo(root, reg)
-            return errs
+        # With all places taken, the last one has index 243.
+        for i in range(room):
+            with_fields[f"filler{i}"] = f"| filler{i} (ty : MirTy)"
+        self.assertEqual(gen.lean_ctor_tag_errors(with_fields | plain), [])
+        with_fields["oneTooMany"] = "| oneTooMany (ty : MirTy)"
+        errs = gen.lean_ctor_tag_errors(with_fields | plain)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("beyond the 244 that Lean compiles", errs[0])
+        self.assertIn("['oneTooMany']", errs[0])
 
-        family = 'reason = "operation_family"\nfamily = "VecOp"\n'
-        full = family + 'ops = ["pop", "isEmpty"]'
-        self.assertEqual(family_errors(full), [])
-        self.assertEqual(family_errors(full, param="(elem : MirTy)"), [])
-        for param in ("(op : DrainOp)", "\n    -- Drain.\n    (op : DrainOp)"):
-            self.assertIn(
-                "`VecOp.pop` takes `DrainOp`",
-                "".join(family_errors(full, param=param)),
+        # Constructors without fields do not count.
+        many = {f"plain{i}": f"| plain{i}" for i in range(300)}
+        self.assertEqual(gen.lean_ctor_tag_errors(live | many), [])
+
+    def test_check_rejects_a_ctor_with_fields_below_the_plain_ones(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            for rel in (
+                "trusted/lean/Trusted/MirAst/Terminators.lean",
+                "trusted/rustc-capture/src/ir/terminators.rs",
+                "trusted/rustc-capture/src/lean.rs",
+                "tools/anneal-corpus-scan/canonical_taxonomy_v1.json",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((REPO_ROOT / rel).read_bytes())
+            term_path = root / "trusted/lean/Trusted/MirAst/Terminators.lean"
+            reg = REPO_ROOT / "ci/stdlib_intrinsics.toml"
+            self.assertEqual(gen.check_against_repo(root, reg)[1], [])
+
+            src = term_path.read_text(encoding="utf-8")
+            lines = src.splitlines(keepends=True)
+            start = lines.index("inductive CoreCallOp where\n")
+            end = lines.index("\n", start)
+            moved = next(
+                i for i in range(start + 1, end) if "(" in lines[i]
             )
-        self.assertIn(
-            "could not parse the parameters of `VecOp`: ['isEmpty', 'pop']",
-            family_errors(full, ty=": Type "),
-        )
-        self.assertIn(
-            "Lean ctor `drain` takes the family DrainOp, but its registry row names None",
-            family_errors(full, ctor="  | drain\n-- Drain.\n(op : DrainOp)\n"),
-        )
-        self.assertIn(
-            "could not parse `inductive CoreCallOp` signatures in Terminators.lean",
-            family_errors(full, ctor="  | @[simp] drain (op : DrainOp)\n"),
-        )
-        for row, rust_ops, needle in (
-            (family + 'ops = ["pop"]', "Pop, IsEmpty,", "Trusted/MirAst: ['isEmpty']"),
-            (full, "Pop,", "rustc-capture/src/ir: ['isEmpty']"),
-            (
-                'reason = "existing_tier2_unmigrated"',
-                "Pop, IsEmpty,",
-                "takes the family VecOp, but its registry row names None",
-            ),
-            (family.replace("VecOp", "OtherOp") + 'ops = ["pop"]', "Pop,", "names OtherOp"),
-            (family + "ops = []", "Pop, IsEmpty,", "ops must be a non-empty list"),
-            (family, "Pop, IsEmpty,", "missing required keys ['ops']"),
-        ):
-            errs = family_errors(row, rust_ops)
-            self.assertTrue(any(needle in e for e in errs), (row, errs))
-        self.assertEqual(
-            gen.core_call_families(
-                "inductive CoreCallOp where\n  | vecNew (elem : MirTy)\n"
-                "  | intCmp (width : IntWidth) (signed : Bool)\n"
-                "  | deque (mutability : Mutability) (call : DequeCall)\n"
-                "  | hashSet : HashSetOp → CoreCallOp\n"
-                "  | drain\n    -- What to drain.\n    (op : DrainOp)\n"
-            ),
-            {
-                "deque": "DequeCall",
-                "hashSet": ": HashSetOp → CoreCallOp",
-                "drain": "DrainOp",
-            },
-        )
+            line = lines.pop(moved)
+            lines.insert(end - 1, line)
+            term_path.write_text("".join(lines), encoding="utf-8")
+            _, errs = gen.check_against_repo(root, reg)
+        name = line.split()[1]
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("with fields below one without fields", errs[0])
+        self.assertIn(f"['{name}']", errs[0])
 
 
 if __name__ == "__main__":

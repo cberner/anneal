@@ -34,8 +34,6 @@ use std::{
 
 use serde_json::Value;
 
-use crate::core::generic_items;
-
 /// Maximum structured failure items (`unsupported` entries or Lean diagnostics)
 /// rendered inline before summarizing remaining items in non-`--verbose` mode.
 pub const MAX_INLINE_FAILURE_ITEMS: usize = 5;
@@ -892,7 +890,7 @@ const BASELINE_STAGE0_ASSUMPTIONS: &[&str] = &[
 /// a well-typed `assumptions` string array, a well-typed `census` array with
 /// zero unverified required items and no `excluded_by` entries,
 /// `status == "crate_verified"`, `scope.kind == "crate"`, and omitted
-/// `scope.excluded_traits`, `excluded_items`, and `unverified_generic_items`.
+/// `scope.excluded_traits` and `excluded_items`.
 pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
     const ALLOWED_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound", "propext"];
     const ALLOWED_EXCLUDED_TRAITS: &[&str] =
@@ -1004,14 +1002,6 @@ pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
     };
     let exclusions_consistent =
         !has_excluded_traits || (scope_kind == Some("crate") && status == Some("crate_verified"));
-    let census = obj.get("census").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let generic_items_valid = generic_items::unverified(census).is_ok_and(|expected| {
-        match obj.get(generic_items::UNVERIFIED_GENERIC_ITEMS) {
-            None => expected.is_empty(),
-            Some(Value::Array(items)) => !items.is_empty() && items.iter().eq(expected),
-            Some(_) => false,
-        }
-    });
     let Some(warnings) = obj.get("spec_warnings").and_then(Value::as_array) else {
         return AssuranceBadge::Tainted;
     };
@@ -1023,7 +1013,6 @@ pub fn classify_success_badge(receipt: &Value) -> AssuranceBadge {
         || !excluded_traits_valid
         || !excluded_items_valid
         || !exclusions_consistent
-        || !generic_items_valid
         || !taint_reasons_clean
         || !top_sorry_clean
         || !audit_clean
@@ -1142,57 +1131,6 @@ pub fn render_fast_check_card(
         "  Notice     : UNVERIFIED_DEV_ONLY -- exited 3; cannot emit Receipt v3; re-run without --fast-check before claiming verification."
     );
     out
-}
-
-/// Write the rows that say through which instances the generic functions and
-/// constants of a crate were verified, and for which of them there may be other
-/// instances.
-fn write_generic_rows(out: &mut String, receipt: &Value, verbose: bool) {
-    use fmt::Write as _;
-
-    let census = receipt["census"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let instances = |item: &Value| -> Vec<SanitizedInline> {
-        let paths = item["generic"]["instances"].as_array().map(Vec::as_slice).unwrap_or_default();
-        paths.iter().filter_map(Value::as_str).map(SanitizedInline::new).collect()
-    };
-    let covered: Vec<&Value> =
-        census.iter().filter(|item| item["generic"].is_object() && item["selected"] == true).collect();
-    if !covered.is_empty() {
-        let _ = writeln!(
-            out,
-            "  Generic    : {} generic item(s) verified for every instance ({} in total)",
-            covered.len(),
-            covered.iter().map(|item| instances(item).len()).sum::<usize>()
-        );
-    }
-    let unverified = receipt[generic_items::UNVERIFIED_GENERIC_ITEMS].as_array();
-    let Some(unverified) = unverified.filter(|items| !items.is_empty()) else { return };
-    let _ = writeln!(
-        out,
-        "  Generic    : {} generic item(s) not verified for every instance:",
-        unverified.len()
-    );
-    let shown = |len: usize| if verbose { len } else { len.min(MAX_INLINE_SELECTED) };
-    for item in unverified.iter().take(shown(unverified.len())) {
-        let path = SanitizedInline::new(item["path"].as_str().unwrap_or("<path>"));
-        let mut detail: Vec<String> = Vec::new();
-        if item["generic"]["instantiable_downstream"] == true {
-            detail.push("downstream crates may instantiate it".to_owned());
-        }
-        let paths = instances(item);
-        let listed: Vec<&str> =
-            paths.iter().take(shown(paths.len())).map(SanitizedInline::as_str).collect();
-        detail.push(match paths.len() - listed.len() {
-            0 if paths.is_empty() => "no instance verified".to_owned(),
-            0 => format!("verified for {}", listed.join(", ")),
-            hidden => format!("verified for {}, ... (+{hidden} more)", listed.join(", ")),
-        });
-        let _ = writeln!(out, "               - {path} ({})", detail.join("; "));
-    }
-    let hidden = unverified.len() - shown(unverified.len());
-    if hidden > 0 {
-        let _ = writeln!(out, "               ... (+{hidden} more; pass --verbose to list all)");
-    }
 }
 
 fn is_profile_v2_receipt(receipt: &Value) -> bool {
@@ -1501,14 +1439,6 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
                 trait_strs.join(", ")
             );
         }
-        let unverified = receipt[generic_items::UNVERIFIED_GENERIC_ITEMS].as_array();
-        if let Some(items) = unverified.filter(|items| !items.is_empty()) {
-            let _ = writeln!(
-                out,
-                "  Generic    : {} generic item(s) not verified for every instance",
-                items.len()
-            );
-        }
         if badge == AssuranceBadge::Tainted {
             let _ = writeln!(
                 out,
@@ -1597,8 +1527,6 @@ pub fn render_success_card(receipt: &Value, opts: CardRenderOptions<'_>) -> Stri
             );
         }
     }
-
-    write_generic_rows(&mut out, receipt, opts.verbose);
 
     // Spec Bound & Theorem rows. `Checker::run_target_with_progress` populates
     // `audit.sources` with `TargetRole::Specification` serialized as
@@ -2730,81 +2658,6 @@ mod tests {
             rec["audit"]["canonicalRoot"] = json!(root);
             assert!(!is_profile_v2_receipt(&rec), "expected is_profile_v2=false for {root}");
         }
-    }
-
-    #[test]
-    fn renders_generic_items_with_the_instances_they_were_verified_for() {
-        let plain = CardRenderOptions {
-            ansi_color: false,
-            quiet: false,
-            verbose: false,
-            receipt_out_path: None,
-        };
-        let generic = |path: &str, selected: bool, instances: &[&str], downstream: bool| {
-            json!({
-                "def_id": 1, "path": path, "kind": "Fn", "has_body": true, "selected": selected,
-                "required": true,
-                "generic": {"instances": instances, "instantiable_downstream": downstream}
-            })
-        };
-        let mut covered =
-            sample_success_receipt(json!({"kind": "crate"}), json!([]), json!([]));
-        covered["census"] =
-            json!([generic("solve", true, &["solve::<Dense>", "solve::<Sparse>"], false)]);
-        assert_eq!(classify_success_badge(&covered), AssuranceBadge::Ok);
-        let card = render_success_card(&covered, plain);
-        let row = "Generic    : 1 generic item(s) verified for every instance (2 in total)";
-        assert!(card.contains(row), "{card}");
-        assert!(!card.contains("not verified for every instance"), "{card}");
-
-        // Items with other instances, or without any, keep the crate from
-        // `[OK]` and are named in full.
-        let ids: Vec<String> = (0..=MAX_INLINE_SELECTED).map(|i| format!("id::<{i}>")).collect();
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let residual = [
-            generic("pair", false, &["pair::<u32>"], true),
-            generic("api", false, &[], true),
-            generic("unused", false, &[], false),
-            generic("id", false, &ids, true),
-        ];
-        let mut rec = covered.clone();
-        rec["census"].as_array_mut().unwrap().extend(residual.clone());
-        rec["unverified_generic_items"] = json!(residual);
-        rec["assumptions"].as_array_mut().unwrap().push(json!(generic_items::assumption(4)));
-        assert_eq!(classify_success_badge(&rec), AssuranceBadge::Scoped);
-        let card = render_success_card(&rec, plain);
-        for line in [
-            "1/5 required crate bodies; 4 required items UNVERIFIED",
-            "! CAVEAT   : the whole-crate claim covers the 4 generic definition(s) in",
-            row,
-            "Generic    : 4 generic item(s) not verified for every instance:",
-            "- pair (downstream crates may instantiate it; verified for pair::<u32>)",
-            "- api (downstream crates may instantiate it; no instance verified)",
-            "- unused (no instance verified)",
-            "id::<7>, ... (+1 more))",
-        ] {
-            assert!(card.contains(line), "expected {line:?} in {card}");
-        }
-        let verbose = render_success_card(&rec, CardRenderOptions { verbose: true, ..plain });
-        assert!(verbose.contains("id::<7>, id::<8>)"), "{verbose}");
-        let quiet = render_success_card(&rec, CardRenderOptions { quiet: true, ..plain });
-        assert!(quiet.contains("4 generic item(s) not verified for every instance"), "{quiet}");
-
-        // A receipt that hides or misstates the residual is not trusted.
-        let edits: [fn(&mut Value); 5] = [
-            |r| drop(r.as_object_mut().unwrap().remove("unverified_generic_items")),
-            |r| drop(r["unverified_generic_items"].as_array_mut().unwrap().pop()),
-            |r| r["unverified_generic_items"] = Value::Null,
-            |r| r["census"][1]["selected"] = json!(true),
-            |r| r["census"][1]["generic"]["instances"] = json!("pair::<u32>"),
-        ];
-        for edit in edits {
-            let mut bad = rec.clone();
-            edit(&mut bad);
-            assert_eq!(classify_success_badge(&bad), AssuranceBadge::Tainted, "{bad}");
-        }
-        covered["unverified_generic_items"] = json!([]);
-        assert_eq!(classify_success_badge(&covered), AssuranceBadge::Tainted);
     }
 
     #[test]

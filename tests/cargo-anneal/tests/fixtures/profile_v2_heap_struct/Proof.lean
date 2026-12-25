@@ -1398,6 +1398,7 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
       recOwnedValidFromV2 m false [aid] (.struct_ l fs) w = .ok () := by
   unfold refValidInMem at hRef
   try dsimp only at hRef
+  rw [ib_false _ (by rfl)] at hRef
   rw [ib_false _ (by rw [hAdm, Bool.or_true, Bool.not_true, Bool.and_false])] at hRef
   rw [hLay] at hRef
   try dsimp only at hRef

@@ -1035,8 +1035,8 @@ theorem refute_step_v2_drop_deref_box :
       [.immediate none, .immediate none] dropMemWithBox) 1) =
       .ok (some false) := rfl
 
-/-- Profile v2 program whose safe caller invokes a safe callee that returns a
-`&&u32`. -/
+/-- Profile v2 program whose safe caller invokes a safe callee with a `&&u32`
+return local in its signature. -/
 noncomputable def progCallNestedRefSigCalleeV2 : Program := {
   scope := .unit
   pointerWidthBits := 64
@@ -1060,8 +1060,8 @@ noncomputable def progCallNestedRefSigCalleeV2 : Program := {
 }
 
 /-- Guard `step_v2_call_nested_ref_signature`: an intra-crate call to a callee
-that returns a `&&int` faults with `.unsupported` instead of pushing the callee
-frame. -/
+whose signature contains `&&int` faults with `.unsupported` instead of pushing
+the callee frame. -/
 theorem refute_step_v2_call_nested_ref_signature :
     (match evalStepV2 progCallNestedRefSigCalleeV2 {
         frames := [{
@@ -1136,6 +1136,38 @@ noncomputable def unwrapNoneFrame : FrameState := {
   stmtIdx := 0
   locals := [.immediate none, .immediate (some (.optionVal none))]
 }
+
+/-- On abort or terminate the surviving frame records the operand move,
+even though no target block receives the result. A copy leaves it live. -/
+theorem refute_page_panic_operand :
+    let run := fun (arg : Operand) strategy edge =>
+      let bb : BasicBlock :=
+        { statements := [], terminator := .coreCall (.optionUnwrap (.int .i8 false))
+            [arg] ⟨0, []⟩ (some 0) edge }
+      let body := { unwrapNoneBody with basicBlocks := [bb] }
+      let p : Program :=
+        { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+          panicStrategy := strategy, hasLocalPanicHandler := false, bodies := [body] }
+      let f : FrameTb :=
+        { frameId := 1, frame := unwrapNoneFrame, localTags := [.none, .none] }
+      let st : StateTb :=
+        { frames := [f], nextFrameId := 2, nextTag := 1, mem := MemoryState.empty
+          memTags := [], allocRootTags := [], callerMem := ⟨[]⟩
+          tbState := { frames := [⟨1, []⟩], allocTrees := [] } }
+      match evalStepTbWithState p ⟨[]⟩ 0 st with
+      | .done (.aborted _, out) =>
+        match out.frames with
+        | [g] =>
+          match g.frame.locals with
+          | [.immediate none, .immediate none] => some true
+          | [.immediate none, .immediate (some (.optionVal none))] => some false
+          | _ => none
+        | _ => none
+      | _ => none
+    run (.move ⟨1, []⟩) .abort .unreachable = some true ∧
+    run (.move ⟨1, []⟩) .unwind .terminate = some true ∧
+    run (.copy ⟨1, []⟩) .abort .unreachable = some false :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- Guard `step_v2_core_call_panic_dispatch`: a returning `core` call that
 panics (`Option::unwrap` on `None`) aborts under `--panic abort` without a
@@ -2254,22 +2286,6 @@ theorem refute_slice_copy_from_slice_dst :
     coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
   ⟨rfl, rfl, rfl⟩
 
-theorem refute_slice_sort_by_key_dst :
-    let op := CoreCallOp.sliceSortByKey [0]
-    let dst : Place := ⟨0, []⟩
-    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
-  ⟨rfl, rfl, rfl⟩
-
-theorem refute_iterator_op_dst :
-    let op := CoreCallOp.iterator .sizeHint
-    let dst : Place := ⟨0, []⟩
-    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
-  ⟨rfl, rfl, rfl⟩
-
 /-- Guard `core_option_take_dst_admitted`: an `Option::take` destination that
 lives in memory is `.unsupported`. -/
 theorem refute_core_option_take_dst_admitted :
@@ -2285,31 +2301,6 @@ theorem refute_core_option_take_dst_admitted :
         { defId := 0, blockIdx := 0, stmtIdx := 0,
           locals := [.indirect ⟨5, 0⟩, .immediate none] }
         MemoryState.empty { allocations := [] } = .fault .unsupported :=
-  rfl
-
-/-- What `coreCallOperandsAdmittedV2` says about `op` when its moved argument
-is the destination, when the destination lives in memory, and when neither is
-the case. -/
-noncomputable def writingOpOperandsV2 (op : CoreCallOp) : Bool × Bool × Bool :=
-  let dst : Place := ⟨0, []⟩
-  (coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst,
-    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst,
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst)
-
-/-- Guard `core_writing_vec_op_dst`: `core::mem::take`, `Vec::pop`,
-`Vec::remove`, and `Vec::swap_remove`, which write through their receiver,
-refuse an aliased or in-memory destination local. -/
-theorem refute_core_writing_vec_op_dst :
-    writingOpOperandsV2 (.vec (.memTake u8Ty)) = (false, false, true) ∧
-      writingOpOperandsV2 (.vec .pop) = (false, false, true) ∧
-      writingOpOperandsV2 (.vec .remove) = (false, false, true) ∧
-      writingOpOperandsV2 (.vec .swapRemove) = (false, false, true) :=
-  ⟨rfl, rfl, rfl, rfl⟩
-
-/-- Guard `core_writing_btree_set_op_dst`: `BTreeSet::insert`, which writes
-through its receiver, refuses an aliased or in-memory destination local. -/
-theorem refute_core_writing_btree_set_op_dst :
-    writingOpOperandsV2 (.btreeSet (.insert u8Ty)) = (false, false, true) :=
   rfl
 
 /-- `Option<Ordering>` as `rustc` lays it out: a payload enum whose `None` is
@@ -3182,6 +3173,60 @@ private noncomputable def gmExecTb :
     | .step s' => gmExecTb n p pm s'
     | other => some other
 
+/-- The exiting frame has no protectors. Another frame may still
+protect a child tag of its promoted second local. -/
+private noncomputable def slotExit (unwind protect : Bool) :
+    StepResult StateTb (TerminalOut × StateTb) :=
+  let byte := MirTy.int .i8 false
+  let bb : BasicBlock :=
+    { statements := [], cleanup := unwind
+      terminator := if unwind then .unwindResume else .return_ }
+  let b : Body :=
+    { argumentCount := 0, locals := [byte, byte], basicBlocks := [bb] }
+  let p : Program :=
+    { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+      panicStrategy := .unwind, hasLocalPanicHandler := false, bodies := [b] }
+  let f : FrameTb :=
+    { frameId := 2, localTags := [.none, .none]
+      frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                 locals := [.immediate (some (.scalar ⟨.i8, false, 7⟩)),
+                            .indirect ⟨1, 0⟩] } }
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 0, mutability := .mut, bytes := [.init 7 none] }
+  let s : StateTb :=
+    { frames := [f], nextFrameId := 3, nextTag := 3
+      allocRootTags := [(1, 1)], callerMem := ⟨[]⟩, memTags := []
+      mem := { nextAllocId := 2, allocations := [a] }
+      tbState := {
+        frames := [⟨2, []⟩, ⟨1, if protect then [(1, 2)] else []⟩]
+        allocTrees := [{
+          allocId := 1
+          tree := [⟨1, none, [2]⟩, ⟨2, some 1, []⟩]
+          segments := [{
+            offset := 0, size := 1
+            entries := [
+              { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+              { tag := 2, loc := { perm := .reservedFrz false,
+                                    accessed := true, sifa := .none } }
+            ]
+          }]
+        }]
+      } }
+  evalStepTbWithState p ⟨[]⟩ 0 s
+
+/-- On return and on unwind, retire the slot only if the deallocation
+write is permitted. The surviving protector forbids it on both paths. -/
+theorem refute_page_slot_exit :
+    slotExit false true = .fault .undefined ∧
+    slotExit true true = .fault .undefined ∧
+    (match slotExit false false with
+     | .done (.returned _, st) => st.mem.allocations.map Allocation.live
+     | _ => []) = [false] ∧
+    (match slotExit true false with
+     | .done (.unwound _, st) => st.mem.allocations.map Allocation.live
+     | _ => []) = [false] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- Guard `step_v2_tb_unwind_resume_releases_protector`: `evalUnwindResumeTb`
 must release the callee's `FnEntry` protector via `tbExitFrameAndClean` so that
 caller cleanup writing through an aliased raw pointer succeeds (`.unwound`)
@@ -3278,5 +3323,84 @@ theorem refute_step_v2_tb_unwind_resume_releases_protector :
      | some (.done (.unwound cm')) => cm'.allocations.map (·.bytes)
      | _ => []) = [[.init 7 none]] :=
   rfl
+
+/-- A predicate panics after Windows::all has lent it an item. The
+cursor's outer loan outlives each predicate call, but ends before
+caller cleanup. No result may replace the old destination. -/
+theorem refute_page_plan_unwind :
+    let item := MirTy.ref .shared (.slice (.int .isize false))
+    let ty := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩
+      [item, .nonZero .isize false]
+    let env := MirTy.struct_ ⟨21, 0, 0, []⟩ []
+    let ptr : PtrVal := ⟨some 1, 0, .isize⟩
+    let caller : Body :=
+      { argumentCount := 0, locals := [.bool, .ref .mut ty, env]
+        basicBlocks := [
+          { statements := [], terminator := .callVia .windowsAll 1
+              [.move ⟨1, []⟩, .move ⟨2, []⟩] ⟨0, []⟩ (some 1) (.cleanup 2) },
+          { statements := [], terminator := .return_ },
+          { statements := [], terminator := .unwindResume, cleanup := true }] }
+    let predicate : Body :=
+      { argumentCount := 2, locals := [.bool, .ref .mut env, item]
+        basicBlocks := [
+          { statements := [], terminator := .unwindResume, cleanup := true }] }
+    let p : Program :=
+      { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+        panicStrategy := .unwind, hasLocalPanicHandler := false
+        bodies := [caller, predicate] }
+    let saved : FrameTb :=
+      { frameId := 1
+        frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                   locals := [.immediate (some (.bool true)),
+                              .immediate none, .immediate none] }
+        pending := some (.windows 2 ty ptr (.ptrTag (some 2)) env)
+        localTags := [.none, .none, .none] }
+    let cb : FrameTb :=
+      { frameId := 3
+        frame := { defId := 1, blockIdx := 0, stmtIdx := 0
+                   locals := [.immediate none, .immediate none, .immediate none] }
+        localTags := [.none, .none, .none] }
+    let s : StateTb :=
+      { frames := [cb, saved], nextFrameId := 4, nextTag := 3
+        allocRootTags := [(1, 1)], memTags := []
+        mem := { nextAllocId := 2
+                 allocations := [{ allocId := 1, alignLog2 := 3, mutability := .mut
+                                   bytes := List.replicate 24 (.init 0 none) }] }
+        tbState := {
+          frames := [⟨3, []⟩, ⟨2, [(1, 2)]⟩, ⟨1, []⟩]
+          allocTrees := [{
+            allocId := 1, tree := [⟨1, none, [2]⟩, ⟨2, some 1, []⟩]
+            segments := [⟨0, 24, [⟨1, miriNewAccessed .unique .none⟩,
+                                 ⟨2, miriNewAccessed .unique .none⟩]⟩] }] } }
+    (match evalStepTbWith p ⟨[]⟩ 0 s with
+     | .step next =>
+       match next.frames, next.tbState.frames with
+       | [f], [⟨1, []⟩] =>
+         match f.frame.blockIdx, f.pending, f.frame.locals with
+         | 2, none, .immediate (some (.bool true)) :: _ =>
+           match tbAccessMem next (some 1) (some 1) 0 24 .write with
+           | .ok _ => true
+           | _ => false
+         | _, _, _ => false
+       | _, _ => false
+     | _ => false) = true :=
+  rfl
+
+/-- The owning iterator consumes the source handle. The borrowed
+Take and Map adapters also move their private cursor inputs. -/
+theorem refute_page_builder_consume :
+    let allowed := fun op args =>
+      coreCallOperandsAdmittedV2 [.immediate none, .immediate none, .immediate none]
+        op args ⟨0, []⟩
+    let take := Operand.move ⟨1, []⟩
+    let copy := Operand.copy ⟨1, []⟩
+    let arg := Operand.copy ⟨2, []⟩
+    allowed .vecIntoIter [take] = true ∧
+    allowed .vecIntoIter [copy] = false ∧
+    allowed .sliceTake [take, arg] = true ∧
+    allowed .sliceTake [copy, arg] = false ∧
+    allowed .sliceMap [take, arg] = true ∧
+    allowed .sliceMap [copy, arg] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

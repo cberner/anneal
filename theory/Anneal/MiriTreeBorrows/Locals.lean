@@ -90,8 +90,7 @@ theorem borrow {k : Nat} {bytes : List AllocByte} {old : TbTagVal}
       ((spans.map fun _ => false) ++ [b])
       (.access spans.length 0 .write ::
         .reborrow spans.length 0 (k + 1) (kindOf req) none false :: ops) F
-      rootTree rootEntries = true)
-    (hnone : isOptionOfRefV2 ty = false := by rfl) :
+      rootTree rootEntries = true) :
     ∃ tb, evalRvalueTb tmeta (some d) tys ls ts st (.ref req ty)
         (.ref req ⟨src, []⟩) vtables =
           .ok (.ptr ⟨some st.mem.nextAllocId, 0, .isize⟩,
@@ -166,7 +165,7 @@ theorem borrow {k : Nat} {bytes : List AllocByte} {old : TbTagVal}
     unfold promoteLocalToMemoryTb
     rw [hty, hslot, hold]
     dsimp only
-    rw [hnone, ite_false_of (fun h => nomatch h), hlay]
+    rw [hlay]
     change (match storeIndirectTb st0 ty ⟨aid, 0⟩ (some st.nextTag) v old with
       | .error k => Except.error k
       | .ok st2 => _) = _
@@ -337,8 +336,6 @@ theorem load_ref {i tag : Nat} {from_ : Mutability} {aid : AllocId}
     dsimp only
     rw [hv.load]
     cases ty <;> first | rfl | cases hplainTy
-  have hholder : derefReadsRefHolderTb [.deref] ty = false := by
-    cases ty <;> first | rfl | cases hplainTy
   dsimp only [evalOperandToSlotTb]
   unfold readPlaceTb
   rw [hty, hslot, htag]
@@ -350,7 +347,7 @@ theorem load_ref {i tag : Nat} {from_ : Mutability} {aid : AllocId}
   dsimp only
   rw [hread]
   dsimp only [List.isEmpty]
-  rw [hholder, ite_false_of (fun h => nomatch h), ite_true_of rfl]
+  rw [ite_true_of rfl]
   unfold tbCommitMemRead
   rw [hv.layout]
   dsimp only [tbAccessMem]
@@ -365,29 +362,56 @@ theorem load_ref {i tag : Nat} {from_ : Mutability} {aid : AllocId}
   { m with allocations :=
       replaceAllocation { a with live := false } m.allocations }
 
-/-- The end of a local in memory, which is range `i` of the script. -/
-theorem drop {i : Nat} {aid : AllocId} {a : Allocation} {m : MemoryState}
-    (h : Runs spans root tags st.tbState F (.access i 0 .write :: ops))
+private theorem any_none {α : Type} {f : α → Bool} (h : ∀ x, f x = false) :
+    ∀ xs : List α, xs.any f = false
+  | [] => rfl
+  | x :: xs => by
+    dsimp only [List.any]
+    rw [h x, any_none h xs]
+    rfl
+
+/-- The end of a local in memory, which is range `i` of the script, in every
+state with these borrow trees and this memory. No reference to it is an argument
+of a function that still runs. -/
+theorem free {i : Nat} {aid : AllocId} {a : Allocation} {m m' : MemoryState}
+    {trees : MiriTbState}
+    (h : Runs spans root tags trees F (.access i 0 .write :: ops))
     (hi : Nat.blt i spans.length = true)
     (hspan : spanAt spans i = ⟨aid, 0, a.bytes.length⟩)
-    (hroot : tbLookupRootTag aid st.allocRootTags = some (root aid))
-    (hfind : findAllocation aid st.mem.allocations = some a)
+    (hfind : findAllocation aid m.allocations = some a)
     (hlive : a.live = true) (hmut : a.mutability = .mut)
-    (htags : st.memTags = []) (hm : ended st.mem a = m) :
-    ∃ tb, deallocateLocalTb st (.indirect ⟨aid, 0⟩) =
-          .ok { st with tbState := tb, mem := m } ∧
+    (hm : ended m a = m') (haid : aid ≠ 0)
+    (hF : ∀ f, f ∈ F → ∀ p, p ∈ f.protectedTags →
+      (spanAt spans p.1).aid ≠ aid) :
+    ∃ tb, (∀ st : StateTb, st.tbState = trees → st.mem = m →
+        tbLookupRootTag aid st.allocRootTags = some (root aid) →
+        tbClearAllocTags aid st.memTags = st.memTags →
+          deallocateLocalTb st (.indirect ⟨aid, 0⟩) =
+            .ok { st with tbState := tb, mem := m' }) ∧
       Runs spans root tags tb F ops := by
   subst hm
   let ⟨tb, h1, hr⟩ := h.access hi
-  refine ⟨tb, ?_, hr⟩
+  refine ⟨tb, fun st htrees hmem hroot htags => ?_, hr⟩
+  subst htrees hmem
   rw [hspan] at h1
   have h1 : miriPerformRangedAccess st.tbState aid (root aid) 0 a.bytes.length
     .write .visitChildrenOfAccessed = .ok tb := h1
+  let ⟨t, htree⟩ := hr.has_tree hi
+  rw [hspan] at htree
   unfold deallocateLocalTb
   dsimp only
   rw [hfind, hroot]
+  dsimp only
+  unfold tbDeallocationAccess
   dsimp only [tbAccessMem]
   rw [h1]
+  dsimp only
+  rw [htree]
+  dsimp only
+  rw [hr.unprotected haid hF, any_none fun _ => any_none (fun e => by
+    change (e.loc.accessed && false && _) = false
+    rw [Bool.and_false]
+    rfl) _, ite_false_of (fun h => nomatch h)]
   dsimp only
   unfold deallocateStack
   dsimp only
@@ -398,7 +422,32 @@ theorem drop {i : Nat} {aid : AllocId} {a : Allocation} {m : MemoryState}
   rw [htags]
   unfold ended
   rw [hmut]
-  rfl
+
+/-- The end of such a local in a state without stored pointers. -/
+theorem drop {i : Nat} {aid : AllocId} {a : Allocation} {m : MemoryState}
+    (h : Runs spans root tags st.tbState F (.access i 0 .write :: ops))
+    (hi : Nat.blt i spans.length = true)
+    (hspan : spanAt spans i = ⟨aid, 0, a.bytes.length⟩)
+    (hroot : tbLookupRootTag aid st.allocRootTags = some (root aid))
+    (hfind : findAllocation aid st.mem.allocations = some a)
+    (hlive : a.live = true) (hmut : a.mutability = .mut)
+    (htags : st.memTags = []) (hm : ended st.mem a = m) (haid : aid ≠ 0)
+    (hF : ∀ f, f ∈ F → ∀ p, p ∈ f.protectedTags →
+      (spanAt spans p.1).aid ≠ aid) :
+    ∃ tb, deallocateLocalTb st (.indirect ⟨aid, 0⟩) =
+          .ok { st with tbState := tb, mem := m } ∧
+      Runs spans root tags tb F ops :=
+  let ⟨tb, h1, hr⟩ := free h hi hspan hfind hlive hmut hm haid hF
+  ⟨tb, h1 st rfl rfl hroot (by rw [htags]; rfl), hr⟩
+
+/-- The end of a frame ends its locals one after the other. -/
+theorem retire {st1 st2 : StateTb} {slot : LocalSlot} {slots : List LocalSlot}
+    (h : deallocateLocalTb st slot = .ok st1)
+    (hrest : tbRetireSlots st1 slots = .ok st2) :
+    tbRetireSlots st (slot :: slots) = .ok st2 := by
+  unfold tbRetireSlots
+  rw [h]
+  exact hrest
 
 /-- `x = y` of a reference `y`, which is a reborrow. -/
 theorem use_retag {opnd : Operand} {pt : MirTy} {tag tag' : TbTagVal}

@@ -295,50 +295,6 @@ theorem refute_step_v2_drop_owned_struct_frees_buffers :
      | .error _ => false) = true :=
   rfl
 
-/-- The state of a `vec::IntoIter<Box<u8>>`. -/
-private noncomputable def dropIntoIterTy : MirTy :=
-  .struct_ ⟨4294967296, 32, 3, [0, 24, 32]⟩
-    [.vec (.struct_ ⟨1, 8, 3, []⟩ []), .int .isize false, .array (.box dropU8) 0]
-
-/-- The iterator over the two boxes in allocation 1, which own allocations 3 and
-5, after the first has moved out. -/
-private noncomputable def dropIntoIter : Val :=
-  .tuple [.vec ⟨some 1, 0, .isize⟩ 2 2,
-    .scalar ⟨.isize, false, BitVec.ofNat 128 1⟩, .array []]
-
-private noncomputable def dropIntoIterMem : MemoryState :=
-  { nextAllocId := 6,
-    allocations := [
-      { allocId := 1, alignLog2 := 3, mutability := .mut
-        bytes := List.replicate 8 (.init 0 (some 3)) ++
-          List.replicate 8 (.init 0 (some 5)) },
-      dropHeap 3 1, dropHeap 5 1] }
-
-/-- Guards `alloc_v2_drop_into_iter_items` and `alloc_v2_drop_into_iter_first`:
-dropping a `vec::IntoIter` frees the buffer and drops the items that are left in
-it, but not those that have moved out. -/
-theorem refute_alloc_v2_drop_into_iter :
-    dropLive (dropGlueV2 dropIntoIterMem dropIntoIterTy dropIntoIter) 3 5 =
-      .ok (some true, some false) ∧
-    dropLive (dropGlueV2 dropIntoIterMem dropIntoIterTy dropIntoIter) 1 1 =
-      .ok (some false, some false) :=
-  ⟨rfl, rfl⟩
-
-/-- Guards `alloc_v2_drop_drain_refused` and
-`alloc_v2_drop_rec_iterator_refused`: drop glue never runs on the state of a
-`vec::Drain`, whose `Drop` impl capture calls, nor on that of a `vec::IntoIter`
-in a recursive type. -/
-theorem refute_alloc_v2_drop_iterator_refused :
-    dropLive (dropGlueV2 dropMem
-      (.struct_ ⟨4294967297, 32, 3, [0, 8, 16, 24]⟩ [.ref .mut (.vec dropU8),
-        .int .isize false, .int .isize false, .int .isize false])
-      (.tuple [.ptr ⟨some 4, 0, .isize⟩, .scalar ⟨.isize, false, 0⟩,
-        .scalar ⟨.isize, false, 0⟩, .scalar ⟨.isize, false, 0⟩])) 1 2 =
-      .error .unsupported ∧
-    dropLive (dropGlueRecV2 (fun m _ _ => .ok m) none dropIntoIterMem
-      dropIntoIterTy dropIntoIter) 3 5 = .error .unsupported :=
-  ⟨rfl, rfl⟩
-
 /-- Guard `alloc_vec_with_capacity_zero_bytes_cap`: `Vec::<()>::with_capacity`
 of `2^63` allocates nothing and stores capacity `0`, not the requested value
 (which is the `None` niche of `Option<Vec<()>>`). -/
@@ -516,20 +472,6 @@ glue. -/
 theorem refute_alloc_adt_needs_drop :
     tyNeedsDropV2 allocAdtVecTy = true := rfl
 
-/-- Guard `alloc_drain_needs_drop`: a plain `Drop` of a `vec::Drain`, alone or
-in another value, does not skip its `Drop` impl. It runs the glue, which
-faults. -/
-theorem refute_alloc_drain_needs_drop :
-    let usize := MirTy.int .isize false
-    let drain := MirTy.struct_ ⟨4294967297, 32, 3, [0, 8, 16, 24]⟩
-      [.ref .mut (.vec (.int .i8 false)), usize, usize, usize]
-    let zero := Val.scalar ⟨.isize, false, 0⟩
-    [drain, .option drain, .tuple [usize, drain]].all tyNeedsDropV2 = true ∧
-    dropGlueV2 MemoryState.empty drain
-      (.tuple [.ptr ⟨none, 8, .isize⟩, zero, zero, zero]) =
-      .error .unsupported :=
-  ⟨rfl, rfl⟩
-
 /-- `Result<Vec<u8>, u8>` with `rustc`'s layout: `Ok` is untagged, and `Err`
 is the niche value `2^63` of the `Vec` capacity at offset 0. -/
 noncomputable def drResVecTy : MirTy :=
@@ -686,5 +628,280 @@ theorem refute_bytes_box_pointee_slice_owned :
     boxPointeeValidInMem (acMem [acBuf [acB 7, acB 9]]) false (.slice acU8Ty)
         acBufPtr (some 1) = .error .undefined :=
   rfl
+
+private def pagePtr (id : Nat) : PtrVal := ⟨some id, 0, .isize⟩
+
+private def pageCow : MirTy :=
+  .adtEnum ⟨1, 24, 3, .isize, true, [0, 1], 0, .i64, false,
+    18446744073709551615, 9223372036854775807, .niche 1 0 0 18446744073709551615⟩
+    [.struct_ ⟨2, 24, 3, [8]⟩ [.ref .shared (.slice (.int .i8 false))],
+     .struct_ ⟨3, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+
+private noncomputable def bufferBytes (ty : MirTy) (v : Val) : List AllocByte :=
+  match encodeValV2 profileV2TargetEndian ty v with
+  | .ok bs => bs
+  | .error _ => []
+
+private def slice : MirTy := .ref .shared (.slice (.int .i8 false))
+
+private def bytes : MirTy := .vec (.int .i8 false)
+
+private def borrowed : Val := .adtVal 0 (.tuple [.slicePtr (pagePtr 2) 1])
+
+private def owned : Val := .adtVal 1 (.tuple [.vec (pagePtr 2) 2 1])
+
+private noncomputable def input (v : Val) : MemoryState :=
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bufferBytes pageCow v }
+  let b : Allocation :=
+    { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := [.init 41 none, .uninit] }
+  { allocations := [a, b], nextAllocId := 3 }
+
+private noncomputable def copied : CoreCallOutcome → Bool
+  | .ok (.vec p 1 1) m =>
+    match p.allocId, findAllocation 3 m.allocations with
+    | some 3, some a =>
+      match a.bytes with
+      | [.init 41 none] => true
+      | _ => false
+    | _, _ => false
+  | _ => false
+
+/-- Moving a slice keeps its offset, length, and original allocation.
+The extra byte is uninitialized and must stay outside the view. -/
+theorem refute_page_cow_from_slice :
+    let m := input borrowed
+    let run := fun n =>
+      execAllocCoreCallOutcome m .cowFromSlice [(slice, .slicePtr (pagePtr 2) n)] pageCow
+    let shifted := Val.slicePtr ⟨some 2, 1, .isize⟩ 1
+    let m' : MemoryState := { nextAllocId := 3, allocations :=
+      [⟨2, 0, .mut, [.init 12 none, .init 41 none], true⟩] }
+    run 1 = some (.ok borrowed m) ∧ run 2 = some (.fault .undefined) ∧
+    execAllocCoreCallOutcome m' .cowFromSlice [(slice, shifted)] pageCow =
+      some (.ok (.adtVal 0 (.tuple [shifted])) m') ∧
+    execAllocCoreCallOutcome m .cowClone [(.ref .shared pageCow, .ptr (pagePtr 1))]
+      pageCow = some (.ok borrowed m) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The Vec keeps its spare capacity through both moves. -/
+theorem refute_page_cow_from_vec :
+    let m := input owned
+    let v := Val.vec (pagePtr 2) 2 1
+    execAllocCoreCallOutcome m .cowFromVec [(bytes, v)] pageCow = some (.ok owned m) ∧
+    execAllocCoreCallOutcome m .cowIntoOwned [(pageCow, owned)] bytes = some (.ok v m) ∧
+    execAllocCoreCallOutcome m .cowAsBytes [(.ref .shared pageCow, .ptr (pagePtr 1))]
+      slice = some (.ok (.slicePtr (pagePtr 2) 1) m) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Make a distinct one-byte buffer for either kind of copy. -/
+theorem refute_page_cow_into_owned :
+    (match execAllocCoreCallOutcome (input borrowed) .cowIntoOwned
+        [(pageCow, borrowed)] bytes with
+     | some o => copied o
+     | _ => false) = true ∧
+    (match execAllocCoreCallOutcome (input owned) .cowClone
+        [(.ref .shared pageCow, .ptr (pagePtr 1))] pageCow with
+     | some (.ok (.adtVal 1 (.tuple [v])) m) => copied (.ok v m)
+     | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
+/-- A shared separator exposes the slot and one active buffer. The Vec
+owns its spare capacity. A borrowed slice covers only its length. -/
+theorem refute_page_cow_receiver_spans :
+    let addr := Val.ptr (pagePtr 1)
+    let spans := fun v => valueAccessSpans (input v) (.ref .shared pageCow) addr
+    let empty := Val.adtVal 0 (.tuple [.slicePtr (danglingAligned 0) 0])
+    spans borrowed = [(false, 2, 0, 1), (false, 1, 0, 24)] ∧
+    spans owned = [(false, 2, 0, 2), (false, 1, 0, 24)] ∧
+    spanDisjointWith (true, 2, 0, 1) (spans borrowed) = false ∧
+    refValidInMem (input owned) .shared pageCow addr = .ok () ∧
+    refValidInMem (input borrowed) .shared pageCow addr = .ok () ∧
+    execAllocCoreCallOutcome (input empty) .cowIntoOwned [(pageCow, empty)] bytes =
+      some (.ok (.vec (danglingAligned 0) 0 0) (input empty)) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private def keyBound (t : MirTy) (size : Nat) : MirTy :=
+  .adtEnum ⟨11, size, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+    [.struct_ ⟨12, size, 3, [8]⟩ [t], .struct_ ⟨13, size, 3, [8]⟩ [t],
+     .struct_ ⟨14, size, 3, []⟩ []]
+
+private noncomputable def keyMemory (ty : MirTy) (v : Val) : MemoryState :=
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut, bytes := bufferBytes ty v }
+  let b : Allocation :=
+    { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := [.init 5 none, .uninit] }
+  let c : Allocation :=
+    { allocId := 3, alignLog2 := 3, mutability := .mut,
+      bytes := bufferBytes bytes (.vec (pagePtr 2) 2 1) }
+  { allocations := [a, b, c], nextAllocId := 4 }
+
+/-- Empty keys have disjoint byte spans even when their allocation
+identities conflict through a shared Bound. Profile v2 rejects a
+mutable receiver. Tree Borrows admits that receiver and uses these same
+ownership predicates. The key behind the mutable slot remains shared. -/
+theorem refute_page_bound_key_roots :
+    let ty := keyBound (.ref .shared bytes) 16
+    let v := Val.adtVal 1 (.tuple [.ptr (pagePtr 3)])
+    let slot := Val.ptr (pagePtr 1)
+    let empty := fun id => Val.vec (pagePtr id) 0 0
+    let m := keyMemory ty v
+    let a := fun id => Allocation.mk id 0 .mut [] true
+    let vec := { (a 3) with alignLog2 := 3, bytes := bufferBytes bytes (empty 2) }
+    let mem := { m with
+      allocations := m.allocations.take 1 ++ [a 2, vec, a 4]
+      nextAllocId := 5 }
+    let tys := [MirTy.ref .shared ty, bytes]
+    let vs := fun id => [slot, empty id]
+    refValidInMem mem .shared ty slot = .ok () ∧
+    spansPairwiseDisjoint (valueAccessSpansList mem tys (vs 2)) = true ∧
+    ownedTreeOkV2 mem tys (vs 4) = true ∧
+    ownedTreeOkV2 mem tys (vs 2) = false ∧
+    ownedTreeOkWithVTablesV2 [] mem tys (vs 2) = false ∧
+    let rangeTy := keyBound slice 24
+    let key := Val.adtVal 0 (.tuple [.slicePtr (pagePtr 2) 0])
+    let m' := keyMemory rangeTy key
+    let mem' := { mem with allocations := m'.allocations.take 1 ++ [a 2, a 4] }
+    let rangeTys := [MirTy.ref .shared rangeTy, bytes]
+    refValidInMem mem' .shared rangeTy slot = .ok () ∧
+    refValidInMem mem' .mut rangeTy slot = .error .unsupported ∧
+    refValidInMemWithVTables [] mem' .mut rangeTy slot = .error .unsupported ∧
+    refValidInMem mem .mut ty slot = .error .unsupported ∧
+    ownedTreeOkV2 mem' rangeTys (vs 4) = true ∧
+    ownedTreeOkV2 mem' rangeTys (vs 2) = false ∧
+    let mutTys := [MirTy.ref .mut rangeTy, bytes]
+    ownedTreeOkV2 mem' mutTys (vs 4) = true ∧
+    ownedTreeOkV2 mem' mutTys (vs 2) = false ∧
+    ownedTreeOkWithVTablesV2 [] mem' mutTys (vs 2) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Check the key as well as the Bound. For a slice, a separate exclusive
+loan may use bytes after the key. A shared Vec reaches its spare capacity. -/
+theorem refute_page_bound_key_spans :
+    let slot := Val.ptr (pagePtr 1)
+    let arg := keyBound slice 24
+    let vecArg := keyBound (.ref .shared bytes) 16
+    let vecKey := Val.adtVal 1 (.tuple [.ptr (pagePtr 3)])
+    let bad := Val.adtVal 0 (.tuple [.slicePtr (pagePtr 2) 2])
+    let bs := valueAccessSpans (keyMemory arg borrowed) (.ref .shared arg) slot
+    let vs := valueAccessSpans (keyMemory vecArg vecKey) (.ref .shared vecArg) slot
+    bs = [(false, 2, 0, 1), (false, 1, 0, 24)] ∧
+    spanDisjointWith (true, 2, 0, 1) bs = false ∧
+    spanDisjointWith (true, 2, 1, 1) bs = true ∧
+    spanDisjointWith (true, 2, 1, 1) vs = false ∧
+    spanDisjointWith (true, 3, 0, 1) vs = false ∧
+    refValidInMem (keyMemory arg borrowed) .shared arg slot = .ok () ∧
+    refValidInMem (keyMemory arg bad) .shared arg slot = .error .undefined ∧
+    refValidInMem (keyMemory vecArg vecKey) .shared vecArg slot = .ok () :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A full-range view stops at the length, before uninitialized storage.
+The index must be the empty RangeFull value. -/
+theorem refute_page_vec_index_full :
+    let m := keyMemory (keyBound slice 24) borrowed
+    let arg := (MirTy.ref .shared bytes, Val.ptr (pagePtr 3))
+    let view := fun index =>
+      execAllocCoreCallInfallible m .vecIndexFull [arg, index] slice
+    view (.struct_ ⟨16, 0, 0, []⟩ [], .tuple []) =
+      some (.ok (.slicePtr (pagePtr 2) 1, m)) ∧
+    view (.int .isize false, usizeScalarVal 0) = some (.error .unsupported) :=
+  ⟨rfl, rfl⟩
+
+private def messageTy : MirTy :=
+  .struct_ ⟨8589934592, 24, 3, [0]⟩ [bytes]
+
+/-- Stub tokens can move or be borrowed. Their identity includes the
+local nominal key. A token cannot be forged from exposed field offsets,
+a partial write, or bytes with pointer provenance. -/
+theorem refute_page_stub_handle :
+    let t := MirTy.opaqueHandle ⟨7, 4, 2, []⟩
+    let b := AllocByte.init 5 none
+    let v := Val.bytes [b, b, b, b]
+    let endian := profileV2TargetEndian
+    isSupportedV2LocalTy t = true ∧
+    isSupportedV2LocalTy (.ref .shared t) = true ∧
+    isSupportedV2LocalTy (.rawPtr .shared t) = false ∧
+    isSupportedV2LocalTy (.opaqueHandle ⟨7, 4, 2, [0]⟩) = false ∧
+    isSupportedV2LocalTy (.opaqueHandle ⟨7, 3, 2, []⟩) = false ∧
+    isSupportedV2LocalTy (.opaqueHandle ⟨7, 0, 0, []⟩) = false ∧
+    MirTy.beq t (.opaqueHandle ⟨8, 4, 2, []⟩) = false ∧
+    checkValV2 v t = true ∧
+    checkValV2 (.bytes [b]) t = false ∧
+    checkValV2 (.bytes [b, b, .uninit, b]) t = false ∧
+    checkValV2 (.bytes [b, b, .init 0 (some 1), b]) t = false ∧
+    encodeValV2 endian t v = .ok [b, b, b, b] ∧
+    decodeValV2 endian t [b, b, b, b] = .ok (some v) ∧
+    decodeValV2 endian t [b, b, b] = .error .unsupported ∧
+    decodeValV2 endian t [b, .uninit, b, b] = .ok none ∧
+    dropGlueV2 (input owned) t v = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+   rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Only externally named, nonzero handles of the right shape pass.
+The box cannot be duplicated, even under a new metadata id. Locations
+are shared. Neither handle can reach a byte codec or an unknown drop. -/
+theorem refute_page_error_handles :
+    let p : PtrVal := ⟨some 0, 7, .isize⟩
+    let box := Val.dynPtr p 3
+    let loc := Val.ptr p
+    let m := input owned
+    let footprint := fun v => ownedFootprintV2 m true []
+      (.tuple [.opaqueBoxedError, .opaqueBoxedError]) (.tuple [box, v])
+    checkValV2 box .opaqueBoxedError = true ∧
+    checkValV2 loc .opaquePanicLocation = true ∧
+    checkValV2 box .opaquePanicLocation = false ∧
+    checkValV2 loc .opaqueBoxedError = false ∧
+    checkValV2 (.ptr (pagePtr 0)) .opaquePanicLocation = false ∧
+    checkValV2 (.dynPtr ⟨some 1, 7, .isize⟩ 3) .opaqueBoxedError = false ∧
+    footprint (.dynPtr p 4) = none ∧
+    footprint (.dynPtr ⟨some 0, 8, .isize⟩ 3) = some [10, 9] ∧
+    tyHasHeapHandleV2 .opaqueBoxedError = true ∧
+    tyHasHeapHandleV2 .opaquePanicLocation = false ∧
+    dropGlueV2 m .opaqueBoxedError box = .error .unsupported ∧
+    dropGlueV2 m .opaquePanicLocation loc = .ok m ∧
+    encodeValV2 profileV2TargetEndian .opaquePanicLocation loc =
+      .error .unsupported ∧
+    encodeValV2 profileV2TargetEndian .opaqueBoxedError box =
+      .error .unsupported ∧
+    decodeValV2 profileV2TargetEndian .opaqueBoxedError
+      (List.replicate 16 (.init 1 none)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The validity invariant covers the initialized prefix, including at
+entry to a function taking a String by value. A local wrapper with the
+same layout still accepts arbitrary bytes. -/
+theorem refute_page_error_utf8 :
+    let v := Val.tuple [.vec (pagePtr 2) 2 1]
+    let other := MirTy.struct_ ⟨9, 24, 3, [0]⟩ [bytes]
+    let invalid : Allocation :=
+      { allocId := 2, alignLog2 := 0, mutability := .mut,
+        bytes := [.init 255 none, .uninit] }
+    let bad : MemoryState := { nextAllocId := 3, allocations := [invalid] }
+    let arg := (MirTy.ref .shared .str, Val.slicePtr (pagePtr 2) 1)
+    ownedValidInMem (input owned) true messageTy v = .ok () ∧
+    ownedValidInMem bad true messageTy v = .error .undefined ∧
+    ownedValidInMem bad true other v = .ok () ∧
+    execAllocCoreCallOutcome bad .strToString [arg] messageTy =
+      some (.fault .undefined) ∧
+    execAllocCoreCallOutcome (input owned) .strToString [arg] other =
+      some (.fault .unsupported) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Allocate a fresh buffer exactly as long as the valid input and
+borrow it without exposing the spare capacity. -/
+theorem refute_page_error_string :
+    let v := Val.tuple [.vec (pagePtr 2) 2 1]
+    let m := input owned
+    let arg := (MirTy.ref .shared .str, Val.slicePtr (pagePtr 2) 1)
+    let slot : Allocation :=
+      { allocId := 1, alignLog2 := 3, mutability := .mut,
+        bytes := bufferBytes messageTy v }
+    let m1 := { m with allocations := slot :: m.allocations.tail }
+    let recv := (MirTy.ref .shared messageTy, Val.ptr (pagePtr 1))
+    (match execAllocCoreCallOutcome m .strToString [arg] messageTy with
+      | some (.ok (.tuple [buf]) m2) => copied (.ok buf m2)
+      | _ => false) = true ∧
+    execAllocCoreCallOutcome m1 .stringAsStr [recv] (.ref .shared .str) =
+      some (.ok arg.2 m1) :=
+  ⟨rfl, rfl⟩
 
 end GuardMutation

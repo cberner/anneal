@@ -347,7 +347,8 @@ theorem scalar_byte {a : Allocation} {b i p : Nat} {vs : List Val}
   refine .step (s' := e.inByte m x3 x.fid 0 vs (.immediate none, .none) t2)
     (Eq.trans (Calls.call ⟨rfl, rfl, rfl⟩ rfl rfl rfl
       ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
-      (Calls.refs_valid hs.valid rfl rfl) rfl h2 (retag h3 rfl)) rfl) ?_
+      (refs_of_list (Calls.refs_valid hs.valid rfl rfl) rfl) rfl rfl h2
+        (retag h3 rfl)) rfl) ?_
   let ⟨tb4, h4, hr4⟩ := hr3.access hi
   rw [hspan] at h4
   dsimp only at h4
@@ -370,7 +371,7 @@ theorem scalar_byte {a : Allocation} {b i p : Nat} {vs : List Val}
   exact .step (s' := e.at_ m ⟨tb5, x.fid + 1, x.nt + 2, x.roots⟩ 1 0 [3, 5, 7]
       [val 0 .unit, val 4 (.array vs), val 6 (u8 b)])
     (Eq.trans (Calls.return_to ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
-      (Calls.exit_frame h5 rfl rfl) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      (exit_frame h5 rfl) rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
       (u8_valid hs.lt) rfl rfl) rfl)
     (hk tb5 hr5)
 

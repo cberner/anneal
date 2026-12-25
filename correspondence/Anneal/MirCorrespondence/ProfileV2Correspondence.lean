@@ -47,8 +47,8 @@ real `Miri.Interpreter.ExecutionMachine.step`:
      On any domain `D` containing a verified program's `entryProgForBody`
      queries, `SafetyRefinementV2On` transfers `SatisfiesPostV2`, termination
      (`¬ DivergesV2`), contrapositive `.ub`/`.blocked` exclusion,
-     `BodyVerifiedV2`, `ProgramVerifiedV2`, and what `CrateTheoremV2` and
-     `UnitTheoremV2` say about each body.
+     `BodyVerifiedV2`, `ProgramVerifiedV2`, `CrateTheoremV2`, and
+     `UnitTheoremV2`.
    - The unquantified universal bundles (`SafetyRefinementV2Bundle`,
      `SafetyRefinementV2AtChoicesBundle`, `BiFaultEquivV2Bundle`,
      `BiFaultEquivV2AtChoicesBundle`, i.e., `D := True`) represent the global
@@ -398,21 +398,10 @@ theorem everyX86Machine_of_forall {p : Program} {a : Program → Prop}
   | false => exact h p
   | true => exact ⟨h p, fun _ => h _⟩
 
-/-- `withCallersSafeV2` contains the claim that it extends. -/
-private theorem claim_of_withCallersSafeV2 {p : Program} {exits claim : Prop}
-    (h : MirSemantics.withCallersSafeV2 p exits claim) : claim := by
-  unfold MirSemantics.withCallersSafeV2 at h
-  cases hp : Nat.beq p.mirProfileVersion 2 &&
-      p.bodies.any MirSemantics.bodyStoresRefsV2 with
-  | false => rw [hp] at h; exact h
-  | true => rw [hp] at h; exact h.1
-
 /-- Domain-relativized `CrateTheoremV2` transfer under `SafetyRefinementV2On`,
 on every x86 machine that `CrateTheoremV2` covers. $M_{\text{ref}}$ runs a
 little-endian target with 64-bit pointers (`refRuntimeLayoutV2`), so the claim
-must be about that machine. Only the part about each body transfers. What
-`CrateTheoremV2` says about the memory that a call leaves its caller
-(`LeavesCallersSafeV2`) stays a statement about the Lean model. -/
+must be about that machine. -/
 theorem SafetyRefinementV2On.crateTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -440,13 +429,11 @@ theorem SafetyRefinementV2On.crateTheoremV2_transfer
   rw [h_order, h_lay] at h_ct
   exact ⟨h_ct.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
-      (h_ref.programVerifiedV2_transfer p c.specs h_d
-        (claim_of_withCallersSafeV2 h_pv)).2.2.2.2.2)
+      (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
     h_dom h_ct.2⟩
 
 /-- Domain-relativized `UnitTheoremV2` transfer under `SafetyRefinementV2On`,
-on every x86 machine that `UnitTheoremV2` covers, for the same targets and for
-the same part of the claim. -/
+on every x86 machine that `UnitTheoremV2` covers, for the same targets. -/
 theorem SafetyRefinementV2On.unitTheoremV2_transfer
     {D : Program → Query → Prop} {encode : Program → RefProg}
     (h_ref : SafetyRefinementV2On D encode) (c : MirSemantics.CrateV2)
@@ -474,8 +461,7 @@ theorem SafetyRefinementV2On.unitTheoremV2_transfer
   rw [h_order, h_lay] at h_ut
   exact ⟨h_ut.1, everyX86Machine_map₂
     (fun p h_d h_pv =>
-      (h_ref.programVerifiedV2_transfer p c.specs h_d
-        (claim_of_withCallersSafeV2 h_pv)).2.2.2.2.2)
+      (h_ref.programVerifiedV2_transfer p c.specs h_d h_pv).2.2.2.2.2)
     h_dom h_ut.2⟩
 
 /-- Universal Profile v2 postcondition transfer (both return value and
@@ -1351,30 +1337,62 @@ private theorem isOwnedDataTyV2_eq_dataView :
   | _, .enum _ => rfl
   | _, .array elem _ hel => (isOwnedDataTyV2_eq_dataView (pt := elem) hel :)
 
-/-- None of the corresponded data types is an iterator: they are data, and an
-iterator over ranges is not. -/
-private theorem isIteratorTyV2_eq_false_dataView {pt : MirTy}
-    (hd : CorrespondedDataTyV2View pt) : isIteratorTyV2 pt = false := by
-  cases hd with
-  | enum _ | array _ _ _ => exact Bool.and_not_self _
-  | _ => rfl
+/-- The corresponded fragment contains no opaque storage-error handles,
+even when nested inside arrays or tuples. -/
+private theorem opaqueStorage_dataView (stored : Bool) :
+    ∀ {ty : MirTy}, CorrespondedDataTyV2View ty →
+      opaqueErrorStorageOkV2 stored ty = true
+  | _, .bool | _, .int _ _ | _, .char | _, .ordering | _, .unit | _, .never
+  | _, .enum _ => rfl
+  | _, .array elem _ hel => opaqueStorage_dataView stored (ty := elem) hel
+
+private theorem opaqueStorage_pointeeView :
+    ∀ {ty : MirTy}, CorrespondedPointeeTyV2View ty →
+      opaqueErrorStorageOkV2 true ty = true
+  | _, .sliceInt _ _ => rfl
+  | _, .data _ hd => opaqueStorage_dataView true hd
+
+mutual
+  private theorem opaqueStorage_tyView :
+      ∀ {ty : MirTy}, CorrespondedTyV2View ty →
+        opaqueErrorStorageOkV2 false ty = true
+    | _, .bool | _, .int _ _ | _, .char | _, .ordering
+    | _, .unit | _, .never | _, .rangeTo | _, .rangeFrom | _, .enum _ => rfl
+    | _, .array elem _ hel => opaqueStorage_dataView false (ty := elem) hel
+    | _, .rawPtr _ _ h | _, .ref _ _ h => opaqueStorage_pointeeView h
+    | _, .tuple _ hfs => opaqueStorage_listView hfs
+
+  private theorem opaqueStorage_listView :
+      ∀ {fs : List MirTy}, CorrespondedTyListV2View fs →
+        opaqueErrorStorageListOkV2 false fs = true
+    | _, .nil => rfl
+    | _, .cons _ _ ht hts => by
+      dsimp only [opaqueErrorStorageListOkV2]
+      rw [opaqueStorage_tyView ht, opaqueStorage_listView hts]
+      rfl
+end
+
+private theorem localRaw_dataView (m : Trusted.MirAst.Mutability) {pt : MirTy}
+    (hd : CorrespondedDataTyV2View pt) :
+    isSupportedV2LocalTy (.rawPtr m pt) = isSupportedV2PointeeTy pt := by
+  have h : isSupportedV2LocalTy (.rawPtr m pt) =
+      (opaqueErrorStorageOkV2 true pt && isSupportedV2PointeeTy pt) := by
+    cases hd <;> rfl
+  rw [h, opaqueStorage_dataView true hd, Bool.true_and]
 
 /-- On the corresponded data types, the trusted check admits a reference
-exactly when it admits a raw pointer to the same pointee: such a pointee holds
-no reference (`isRefHolderTyV2`), is no iterator (`isIteratorTyV2`), and is
-owned data (`isOwnedDataTyV2`) exactly when it is data (`isSupportedV2DataTy`),
-which the pointee check already covers. -/
+exactly when it admits a raw pointer to the same pointee: such a pointee is
+owned data (`isOwnedDataTyV2`) exactly when it is data
+(`isSupportedV2DataTy`), which the pointee check already covers. -/
 private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
     (m : Trusted.MirAst.Mutability) {pt : MirTy}
     (hd : CorrespondedDataTyV2View pt) :
     isSupportedV2LocalTy (.ref m pt) = isSupportedV2LocalTy (.rawPtr m pt) := by
   have h : isSupportedV2LocalTy (.ref m pt) =
-      (isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt) := by
-    have iter := isIteratorTyV2_eq_false_dataView hd
-    cases hd <;> cases m <;> exact (congrArg (fun b =>
-      b || isSupportedV2PointeeTy _ || isOwnedDataTyV2 _ || false) iter).trans
-        (Bool.or_false _)
-  rw [h]
+      (opaqueErrorStorageOkV2 true pt &&
+        (isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt)) := by
+    cases hd <;> cases m <;> rfl
+  rw [h, opaqueStorage_dataView true hd, Bool.true_and, localRaw_dataView m hd]
   cases hd with
   | bool | int _ _ | char | ordering | unit | never => rfl
   | enum _ =>
@@ -1395,6 +1413,7 @@ private theorem isSupportedV2LocalTy_ptr_dataView
   have h_raw : refIsSupportedLocalTyV2 (.rawPtr m pt) =
       isSupportedV2LocalTy (.rawPtr m pt) := by
     have h_pt := refIsSupportedDataTyV2_eq_dataView hd
+    rw [localRaw_dataView m hd]
     cases hd with
     | enum _ =>
       dsimp only [refIsSupportedLocalTyV2, refIsSupportedPointeeTyV2,
@@ -1428,8 +1447,9 @@ mutual
     | _, .unit | _, .never | _, .rangeTo | _, .rangeFrom => rfl
     | _, .enum _ => refEnumAdmitted_eq _
     | _, .array _ _ hel => by
-      dsimp only [refIsSupportedLocalTyV2, isSupportedV2LocalTy]
-      rw [isOwnedDataTyV2_eq_dataView hel, isPtrOrRefStructTyV2_eq_false_of_dataView hel,
+      dsimp only [refIsSupportedLocalTyV2, isSupportedV2LocalTy, opaqueErrorStorageOkV2]
+      rw [opaqueStorage_dataView false hel, Bool.true_and,
+        isOwnedDataTyV2_eq_dataView hel, isPtrOrRefStructTyV2_eq_false_of_dataView hel,
         Bool.or_false, Bool.or_self]
       exact refIsSupportedDataTyV2_eq_dataView hel
     | _, .rawPtr m _ hpt => by
@@ -1440,7 +1460,10 @@ mutual
       cases hpt with
       | sliceInt _ _ => rfl
       | data _ hd => exact (isSupportedV2LocalTy_ptr_dataView m hd).1
-    | _, .tuple _ hfs => isSupportedV2LocalTyList_eq_tyListView hfs
+    | _, .tuple _ hfs => by
+      rw [isSupportedV2LocalTy, opaqueErrorStorageOkV2,
+        opaqueStorage_listView hfs, Bool.true_and]
+      exact isSupportedV2LocalTyList_eq_tyListView hfs
 
   private theorem isSupportedV2LocalTyList_eq_tyListView :
       ∀ {fs : List MirTy}, CorrespondedTyListV2View fs →
@@ -1495,9 +1518,10 @@ mutual
       | never => exact ⟨rfl, rfl⟩
       | enum ety =>
         exact ⟨rfl, (isSupportedV2LocalTy_eq_tyView (.enum ety)).symm.trans h⟩
-      | array elem _ =>
-        have ⟨hc, hd⟩ := refIsSupportedDataTyV2_implies_isSupportedV2DataTy h
-        exact ⟨hc, by dsimp only [isSupportedV2LocalTy]; rw [hd, Bool.true_or, Bool.true_or]⟩
+      | array elem len =>
+        have hc := (refIsSupportedDataTyV2_implies_isSupportedV2DataTy h).1
+        exact ⟨hc, (isSupportedV2LocalTy_eq_tyView
+          (.array elem len (inCorrespondedDataTyV2_view elem hc))).symm.trans h⟩
       | rawPtr m pt =>
         have h_pt := refIsSupportedPointeeTyV2_implies_corresponded h
         exact ⟨h_pt, by
@@ -1521,7 +1545,9 @@ mutual
             | cases h
         | _ => cases h
       | tuple fs =>
-        exact refIsSupportedLocalTyListV2_implies_isSupportedV2LocalTyList h
+        have hc := (refIsSupportedLocalTyListV2_implies_isSupportedV2LocalTyList h).1
+        exact ⟨hc, (isSupportedV2LocalTy_eq_tyView
+          (.tuple fs (inCorrespondedTyListV2_view fs hc))).symm.trans h⟩
       | _ => cases h
 
   /-- Pointwise soundness of `refIsSupportedLocalTyListV2`. -/
@@ -2148,7 +2174,8 @@ private theorem isSupportedV2DataTy_of_ref_dataView
     (hd : CorrespondedDataTyV2View pt)
     (h : isSupportedV2LocalTy (.ref reqMut pt) = true) :
     isSupportedV2DataTy pt = true := by
-  rw [isSupportedV2LocalTy_ref_eq_rawPtr_dataView reqMut hd] at h
+  rw [isSupportedV2LocalTy_ref_eq_rawPtr_dataView reqMut hd,
+    localRaw_dataView reqMut hd] at h
   cases hd with
   | enum _ =>
     dsimp only [isSupportedV2LocalTy, isSupportedV2PointeeTy,
@@ -2220,6 +2247,8 @@ mutual
     | _, .tuple _ hts, _, hv, h_ty, h_fit => by
       cases hv with
       | tuple _ hvs =>
+        rw [isSupportedV2LocalTy, opaqueErrorStorageOkV2,
+          opaqueStorage_listView hts, Bool.true_and] at h_ty
         exact refAccessSpansList_tyListView hts hvs h_ty h_fit
       | _ => rfl
 

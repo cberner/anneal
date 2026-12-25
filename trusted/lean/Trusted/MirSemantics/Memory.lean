@@ -410,7 +410,7 @@ mutual
     | .recSelf _ | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => false
 
@@ -452,7 +452,7 @@ mutual
     | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _ => false
 
@@ -467,6 +467,7 @@ mutual
   v3 Tree Borrows, where a raw pointer to a sibling field can reach a handle).
   Kept exhaustive over `MirTy`. -/
   noncomputable def tyHasHeapHandleTb : MirTy → Bool
+    | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ => true
     | .ref _ pt | .rawPtr _ pt => tyHasHeapHandleTb pt
     | .slice elem | .array elem _ | .option elem
@@ -490,7 +491,7 @@ mutual
     | .dynTrait _
     | .dynMetadata _
     | .unsupported
-    | .fmtFormatter
+    | .fmtFormatter | .opaquePanicLocation
     | .fnDef _
     | .fnPtr _ => false
 
@@ -512,47 +513,13 @@ mutual
         tyListReachesTb is ts
       | .bool | .int _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .unit
       | .never | .char | .str | .ordering | .enum _ | .recSelf _ | .dynTrait _
-      | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _ | .unsupported =>
-        false
+      | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+      | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
+      | .unsupported => false
 
   noncomputable def tyListReachesTb (is : MirTy → Bool) : List MirTy → Bool
     | [] => false
     | t :: ts => tyReachesTb is t || tyListReachesTb is ts
-
-  /-- Return `true` when `ty` is or reaches a `Box` anywhere inside it,
-  including behind `.ref`, `.rawPtr`, `.slice`, or `.vec`. Kept exhaustive over
-  `MirTy`. -/
-  noncomputable def tyHasBoxTb : MirTy → Bool
-    | .box _ => true
-    | .ref _ pt | .rawPtr _ pt => tyHasBoxTb pt
-    | .vec elem | .slice elem | .array elem _ | .option elem
-    | .rangeTo elem | .rangeFrom elem | .range elem => tyHasBoxTb elem
-    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
-      tyListHasBoxTb fs
-    | .recAdt _ defn => tyHasBoxTb defn
-    | .unsafeCell p | .atomic p => tyHasBoxTb p
-    | .bool
-    | .int _ _
-    | .nonZero _ _
-    | .float _
-    | .simd _ _ _
-    | .unit
-    | .never
-    | .char
-    | .str
-    | .ordering
-    | .enum _
-    | .recSelf _
-    | .dynTrait _
-    | .dynMetadata _
-    | .unsupported
-    | .fmtFormatter
-    | .fnDef _
-    | .fnPtr _ => false
-
-  noncomputable def tyListHasBoxTb : List MirTy → Bool
-    | [] => false
-    | t :: ts => tyHasBoxTb t || tyListHasBoxTb ts
 end
 
 mutual

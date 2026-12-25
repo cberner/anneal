@@ -169,10 +169,11 @@ theorem caller_args {q : Query} (h : ValidEntryArgsTb Captured.body_0 q)
         | .ok () => true | .error _ => false) = true ∧
       (match refValidInMem (entryMemoryWithCaller cm) .shared octet
         (.ptr p₂) with | .ok () => true | .error _ => false) = true := by
-    have h := hrefs
-    unfold entryRefsValidTb at h
+    unfold entryRefsValidTb at hrefs
+    have h := bool_and_left hrefs
+    unfold tbRefsValidList at h
     have h2 := bool_and_right h
-    unfold entryRefsValidTb at h2
+    unfold tbRefsValidList at h2
     exact ⟨bool_and_left h, bool_and_left h2⟩
   have ok : ∀ {r : Except FaultKind Unit},
       (match r with | .ok () => true | .error _ => false) = true →
@@ -510,6 +511,7 @@ theorem octet_any : AnyBytes octet 1 0 where
   notFormatter := rfl
   noCell := rfl
   owned := rfl
+  notKey := rfl
   init {bytes _} h :=
     match bytes, h with
     | [], h => nomatch h
@@ -666,7 +668,7 @@ theorem verified_some {has : X86Feature → Bool} {cm : CallerMemory}
   show e.Ends _ (extractReturnMemoryV2 cm _ _)
   rw [ho]
   refine ⟨slice_valid hkeeps hslice, octet_any.valid hkeeps hs.valid, .unit,
-    extractCallerMemory cm (s.mem bs), rfl, ⟨rfl, hvalid, rfl, rfl, rfl⟩,
+    extractCallerMemory cm (s.mem bs), rfl, ⟨rfl, hvalid, rfl, rfl, rfl, rfl⟩,
     e.start, e.len, e.scalar, rfl, rfl, bs, s.mem bs, ?_, ?_, rfl⟩
   · rw [len_toNat hv]
     exact hbs
@@ -858,6 +860,11 @@ theorem run_empty {c : Rest} {off₁ : UInt64} {m : MemoryState}
     (t'' := .ptrTag (some (N + 5))) (item := .optionVal none) rfl
     (hrange.valid .mut) h6 h7 (none_block ?_)
   -- The end of the loop
+  have hne : c.aid₂ ≠ r := fun hid => by
+    have hfind : findAllocation c.aid₂ m.allocations = some al := hs.held.find
+    rw [hid, findAllocation_none_of_canonicalMem_ge hcanon (Nat.le_refl _)]
+      at hfind
+    cases hfind
   let m2 := withAlloc m { al1 with live := false }
   have hnone : findAllocation al1.allocId m.allocations = none :=
     findAllocation_none_of_canonicalMem_ge hcanon (Nat.le_refl _)
@@ -868,7 +875,13 @@ theorem run_empty {c : Rest} {off₁ : UInt64} {m : MemoryState}
   let l6 := e.tail w a t ++ [val 14 .unit, (21, .indirect ⟨r, 0⟩, .none)]
   let ⟨tb7, h8, hr7⟩ := Locals.drop (st := e.at_ m1 x6 12 4 [15] l6) (i := 1)
     (aid := r) (a := al1) (m := m2) hr6 rfl rfl lookup_new hrange.find rfl rfl
-    rfl hended
+    rfl hended (Nat.ne_of_gt hcanon.nextAllocPos) fun f hf q hq => by
+      cases hf with
+      | tail _ hf => cases hf
+      | head =>
+        cases hq with
+        | head => exact hne
+        | tail _ hq => cases hq
   let x7 : Trees := ⟨tb7, 6, N + 7, (r, N + 3) :: roots⟩
   refine drop_block (m' := m2) (y := x7) h8 ?_
   have hshared2 : refValidInMem m2 .shared bytesTy e.octets = .ok () := hshared
@@ -965,7 +978,7 @@ theorem verified_none {has : X86Feature → Bool} {cm : CallerMemory}
   refine run_empty hcanon hslice hs hroot rfl hr2 ?_
   show e.Ends _ (extractReturnMemoryV2 cm _ _)
   rw [returned_empty hcm _ rfl]
-  exact ⟨hslice, hs.valid, .unit, cm, rfl, ⟨rfl, hcm, rfl, rfl, rfl⟩, e.start,
+  exact ⟨hslice, hs.valid, .unit, cm, rfl, ⟨rfl, hcm, rfl, rfl, rfl, rfl⟩, e.start,
     e.len, e.scalar, rfl, rfl, rfl⟩
 
 /-- The kernel, for every valid call. -/

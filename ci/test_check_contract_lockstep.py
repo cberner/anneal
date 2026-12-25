@@ -109,6 +109,10 @@ def _stage_minimal_repo(root: pathlib.Path) -> None:
             '#[test]\nfn check_statement_assume_stub() { let _ = "assume_stub"; }\n',
         ),
         (
+            "ci/test_check_fixtures_lean.py",
+            (REPO_ROOT / "ci" / "test_check_fixtures_lean.py").read_text(encoding="utf-8"),
+        ),
+        (
             "ci/test_check_contract_lockstep.py",
             'def test_assume_stub_smoke():\n    assert "assume_stub"\n',
         ),
@@ -133,6 +137,26 @@ class TestContractLockstep(unittest.TestCase):
     def test_live_repo_assume_stub_contract_passes(self) -> None:
         errs = ccl.check_contract(REPO_ROOT, REPO_ROOT / "ci" / "contracts" / "assume_stub.toml")
         self.assertEqual(errs, [])
+
+    def test_fixture_runner_requires_a_stub_contract_test(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            _stage_minimal_repo(root)
+            contract = root / "ci" / "contracts" / "assume_stub.toml"
+            self.assertEqual(ccl.check_contract(root, contract), [])
+
+            # Other fixture tests still run, but none exercises the flag.
+            entry = root / "ci" / "test_check_fixtures_lean.py"
+            entry.write_text(
+                "def test_fixture_flags():\n    # --assume-stub\n    pass\n",
+                encoding="utf-8",
+            )
+            self.assertIn(
+                "[assume_stub] consumer `ci/check_fixtures_lean.py` test_entry "
+                "`ci/test_check_fixtures_lean.py` does not reference any contract "
+                "identifier in executable code",
+                ccl.check_contract(root, contract),
+            )
 
     def test_cli_main_succeeds_on_live_repo(self) -> None:
         self.assertEqual(ccl.main(["--repo-root", str(REPO_ROOT)]), 0)

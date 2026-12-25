@@ -40,6 +40,7 @@ aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::ops::Index` / `IndexMut` for `Range`, `RangeFrom`, and `RangeTo`
   over `usize`
 - `core::num` scalar methods (`is_multiple_of`, `next_multiple_of`, `div_ceil`,
+  `midpoint`,
   `checked_{add,mul,sub,shl}`, `saturating_{add,sub,mul}`, `wrapping_{shl,shr}`,
   `rotate_{left,right}`, `leading_zeros`, `count_ones`, `trailing_zeros`,
   `count_zeros`, `swap_bytes`, `reverse_bits`, `{to,from}_{le,be}`,
@@ -48,17 +49,19 @@ aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::cmp::{min, max}`, `core::cmp::Ord::{cmp, min, max, clamp}`, and
   `PartialEq::{eq, ne}` on `()` and `&int`
 - `core::default::Default::default` on primitive integers and `bool`
-- `core::slice::{is_empty, split_at, split_at_mut, get, last, copy_from_slice,
-  as_chunks_mut}`
+- `core::slice::{is_empty, split_at, split_at_mut, get, last}` and
+  `core::slice::{copy_from_slice, copy_within, as_chunks_mut}`
 - `core::mem::{replace, swap}`
 - `core::option::Option::{is_some, is_none, take, unwrap}`
 
 Safe panicking traps (out-of-bounds slice and array ranges, `split_at` past
-length, unequal `copy_from_slice` lengths, zero chunk sizes in `as_chunks` or
+length, unequal `copy_from_slice` lengths, invalid `copy_within` bounds,
+zero chunk sizes in `as_chunks` or
 `as_chunks_mut`, `Option::unwrap` on `None`, and primitive integer `Ord::clamp`
 with `min > max`) return `CoreCallOutcome.panicked` from
 `execCoreContractOpOutcome`,
-which `evalTerminatorV2` routes through `evalSingleFrameUnwindPanicV2`.
+which `evalTerminatorV2` routes through `evalCorePanicAbort` (`.aborted` under
+an eligible `--panic abort`).
 -/
 
 /-- Fail-closed trap returned when a safe `core` arithmetic precondition panics
@@ -66,7 +69,7 @@ which `evalTerminatorV2` routes through `evalSingleFrameUnwindPanicV2`.
 Used by `next_power_of_two`, `next_multiple_of`, and `div_ceil`, which remain
 fail-closed traps; the slice-range, array-range, `split_at`, and
 `Option::unwrap` panics instead return `CoreCallOutcome.panicked` for
-`evalTerminatorV2` to dispatch via `evalSingleFrameUnwindPanicV2`.
+`evalTerminatorV2` to dispatch via `evalCorePanicAbort`.
 
 Matches the panicking branches in `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
@@ -78,8 +81,8 @@ noncomputable def corePanicTrap : FaultKind := .unsupported
 
 /-- Outcome of evaluating a `CoreCallOp` with a modeled safe panic path
 (distinct from structural `.unsupported` and memory-UB `.undefined` faults),
-allowing `evalTerminatorV2` to abort or unwind on safe panics while keeping
-structural faults fail-closed. -/
+allowing `evalTerminatorV2` to map safe panics to `.done (.aborted ...)` under
+`--panic abort` while keeping structural faults fail-closed. -/
 inductive CoreCallOutcome where
   | ok (val : Val) (mem : MemoryState)
   | panicked
@@ -404,16 +407,13 @@ noncomputable def execSliceElement (m : MemoryState) (elem inElem : MirTy)
           | .error k => .fault k
           | .ok q => .ok (.optionVal (some (.ptr q))) m
 
-/-- The element types of the slices that `split_at` and `split_at_mut` are
-modeled on: sized data without references, arrays of integers, and owned data.
-Each half keeps the elements that it covers, so splitting neither copies nor
-drops an element. -/
+/-- Splitting a slice of integer arrays advances by the layout size of each
+whole array. Retain the previous restrictions on other element types. -/
 noncomputable def sliceSplitElemV2 (elem : MirTy) : Bool :=
-  (isSizedNoRefV2Ty elem ||
+  isSizedNoRefV2Ty elem ||
     match elem with
     | .array (.int _ _) _ => true
-    | _ => false) ||
-    isOwnedDataTyV2 elem
+    | _ => false
 
 /-- Execute `core::slice::split_at` or `split_at_mut` returning a structured
 `CoreCallOutcome`: validates `elem`, forbids `&[T]` -> `&mut [T]` upgrades,
@@ -915,12 +915,14 @@ noncomputable def execMemSwap (m : MemoryState) (ty : MirTy)
                 | .ok m2 => .ok (.unit, m2)
             | _, _ => .error .undefined
 
-/-- `loadOptionRefV2` for an `Option` of a reference, whose layout is that of
-the reference (`encodeOptionRefV2`). Any other payload fails closed. -/
-noncomputable def loadOptionOfRefV2 (m : MemoryState) (reqMut : Mutability)
+/-- Validate and read `&Option<inner>` from memory via pointer `p`
+(`library/core/src/option.rs:597-606`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Fails closed unless `inner` has a
+fixed ref-free representation and a verified `Option<inner>` layout. -/
+noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
     (inner : MirTy) (p : PtrVal) : Except FaultKind (Option Val) :=
   let optTy := MirTy.option inner
-  if !isRefHolderTyV2 optTy then
+  if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
     .error .unsupported
   else
     match refValidInMem m reqMut optTy (.ptr p) with
@@ -934,45 +936,59 @@ noncomputable def loadOptionOfRefV2 (m : MemoryState) (reqMut : Mutability)
         | .ok (some (.optionVal v)) => .ok v
         | .ok _ => .error .undefined
 
-/-- Validate and read `&Option<inner>` from memory via pointer `p`
-(`library/core/src/option.rs:597-606`, `rust-lang/rust`
-`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Fails closed unless `inner` has a
-fixed ref-free representation and a verified `Option<inner>` layout, or is a
-reference (`loadOptionOfRefV2`). -/
-noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
-    (inner : MirTy) (p : PtrVal) : Except FaultKind (Option Val) :=
-  let optTy := MirTy.option inner
-  if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
-    loadOptionOfRefV2 m reqMut inner p
-  else
-    match refValidInMem m reqMut optTy (.ptr p) with
-    | .error k => .error k
-    | .ok () =>
-      match p.allocId with
-      | none => .error .undefined
-      | some aid =>
-        match loadIndirectV2 m optTy ⟨aid, p.offsetBytes.toNat⟩ with
-        | .error k => .error k
-        | .ok (some (.optionVal v)) => .ok v
-        | .ok _ => .error .undefined
-
-/-- Whether capture always represents `Option<inner>` as `MirTy.option`, so that
-a payload enum of that shape (`adtOptionShapeV2`) is ill-typed. `Option<&mut T>`
-is `MirTy.option` in Profile v2 captures and a payload enum in Tree Borrows
-captures. -/
-noncomputable def optionTyIsNativeV2 (inner : MirTy) : Bool :=
-  match inner with
-  | .ref _ _ => false
-  | _ => (layoutOfTyV2 (.option inner)).isSome
-
 /-- Whether the variants `vs` of a payload enum have the shape of
 `Option<inner>` (`library/core/src/option.rs:597-606`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): variant 0 (`None`) without
 fields and variant 1 (`Some`) with one field of type `inner`. Capture
-represents an `Option<inner>` without a `MirTy.option` layout this way. -/
+uses this representation for layout-checked payload enums. Immediate
+Option values carry their payload without a variant struct. -/
 noncomputable def adtOptionShapeV2 (inner : MirTy) : List MirTy → Bool
   | [.struct_ _ [], .struct_ _ [t]] => MirTy.beq t inner
   | _ => false
+
+/-- `get(Range<usize>)` and indexing perform the same bounds check. Only
+the bounds failure becomes `None`. An invalid reference still faults. Under
+Tree Borrows the option is a payload enum with a null pointer niche.
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/core/src/slice/index.rs:362-375`:
+
+> if let Some(new_len) = usize::checked_sub(self.end, self.start)
+>     && self.end <= slice.len()
+> ...
+>     unsafe { Some(&*get_offset_len_noubcheck(slice, self.start, new_len)) }
+> } else {
+>     None
+> } -/
+noncomputable def execSliceGetRange (m : MemoryState) (elem : MirTy)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match elem, args, dstTy with
+  | .int _ _,
+      [(.ref .shared (.slice inner), .slicePtr p len),
+       (.range (.int .isize false), .range lo hi)], .adtEnum _ vs =>
+    if !MirTy.beq elem inner || !adtOptionShapeV2 (.ref .shared (.slice elem)) vs then
+      .fault .unsupported
+    else
+      match execSliceSubsliceOutcome m .shared .shared elem p len lo.toNat hi.toNat with
+      | .fault k => .fault k
+      | .panicked => .ok (.adtVal 0 (.tuple [])) m
+      | .ok v m' => .ok (.adtVal 1 (.tuple [v])) m'
+  | _, _, _ => .fault .unsupported
+
+/-- Tree Borrows captures an Option of a shared reference with its
+rustc-checked null niche. Keep an invalid source distinct from None. -/
+noncomputable def sharedItemOption (inner dstTy : MirTy)
+    (result : CoreCallOutcome) : CoreCallOutcome :=
+  match dstTy with
+  | .adtEnum _ vs =>
+    if !adtOptionShapeV2 inner vs then .fault .unsupported
+    else
+      match result with
+      | .fault k => .fault k
+      | .panicked => .panicked
+      | .ok (.optionVal none) m => .ok (.adtVal 0 (.tuple [])) m
+      | .ok (.optionVal (some item)) m => .ok (.adtVal 1 (.tuple [item])) m
+      | .ok _ _ => .fault .unsupported
+  | _ => .fault .unsupported
 
 /-- `vs` are the variants `[Ok(ok), Err(err)]` of `Result<ok, err>`. -/
 noncomputable def adtResultShapeV2 (ok err : MirTy) : List MirTy → Bool
@@ -1084,6 +1100,109 @@ noncomputable def loadIntRefV2 (m : MemoryState) (w : IntWidth) (s : Bool)
     | .error k => .error k
     | .ok (some (.scalar sv)) => .ok (.scalar sv)
     | .ok _ => .error .undefined
+
+/-- The six Ordering predicates test the signed tag against zero, e.g.
+"self.as_raw() < 0" and "self.as_raw() >= 0". The values are "Less = -1",
+"Equal = 0", "Greater = 1". Read the negative tag as the byte 255.
+library/core/src/cmp.rs:397-415,444-539, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def orderingTestValue (op : BinOp) (o : OrderingVal) :
+    Except FaultKind Bool :=
+  let tag := orderingTagBits o
+  match op with
+  | .lt => .ok (Nat.beq tag 255)
+  | .gt => .ok (Nat.beq tag 1)
+  | .le => .ok (!Nat.beq tag 1)
+  | .ge => .ok (!Nat.beq tag 255)
+  | .eq => .ok (Nat.beq tag 0)
+  | .ne => .ok (!Nat.beq tag 0)
+  | _ => .error .unsupported
+
+/-- Read a shared Ordering argument using the checked enum decoder. -/
+noncomputable def orderingRefTag (m : MemoryState) (p : PtrVal) :
+    Except FaultKind Nat :=
+  match p.allocId with
+  | none => .error .undefined
+  | some aid =>
+    match loadIndirectV2 m .ordering ⟨aid, p.offsetBytes.toNat⟩ with
+    | .error k => .error k
+    | .ok (some (.ordering o)) => .ok (orderingTagBits o)
+    | .ok _ => .error .undefined
+
+/-- The core reference impls forward "PartialOrd::le(*self, *other)" and
+"Ord::cmp(*self, *other)" (library/core/src/cmp.rs:2117-2181, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). Distinguish the wide slice from
+a pointer to a two-word slot. Validate both references before use. -/
+noncomputable def byteCmpSlice (m : MemoryState) (byRef : Bool)
+    (arg : MirTy × Val) : Except FaultKind (PtrVal × UInt64) :=
+  match byRef, arg with
+  | false, (.ref .shared (.slice (.int .i8 false)), .slicePtr p n) =>
+    match refValidInMem m .shared (.slice (.int .i8 false)) (.slicePtr p n) with
+    | .error k => .error k
+    | .ok () => .ok (p, n)
+  | true, (.ref .shared (.ref .shared (.slice (.int .i8 false))), .ptr slot) =>
+    let ty := MirTy.ref .shared (.slice (.int .i8 false))
+    match refValidInMem m .shared ty (.ptr slot), slot.allocId with
+    | .error k, _ => .error k
+    | _, none => .error .undefined
+    | .ok (), some aid =>
+      match loadIndirectV2 m ty ⟨aid, slot.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.slicePtr p n)) => .ok (p, n)
+      | .ok _ => .error .undefined
+  | _, _ => .error .unsupported
+
+/-- The equality specialization first tests "if len == other.len()" and
+only then uses "compare_bytes(lhs as _, rhs as _, size) == 0". Ordering
+reads the common prefix: "let len = if left.len() < right.len() { left.len()
+} else { right.len() };". The u8 SliceChain methods also dispatch via
+"match SliceOrd::compare(left, right)". library/core/src/slice/cmp.rs:19-27,
+151-157,320-378, rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def byteCmpReadSize (op : BinOp) (l r : Nat) : Nat :=
+  match op with
+  | .eq | .ne => if Nat.beq l r then l else 0
+  | _ => Nat.min l r
+
+/-- Read only the prefix passed to compare_bytes. Zero-length slices may
+use a dangling, aligned pointer. Reject symbolic pointer representations. -/
+noncomputable def byteCmpRead (m : MemoryState) (p : PtrVal) (n : Nat) :
+    Except FaultKind (List UInt8) :=
+  if Nat.beq n 0 then .ok []
+  else match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      match readBytes m ⟨aid, p.offsetBytes.toNat⟩ n 0 with
+      | .error k => .error k
+      | .ok bs =>
+        if anyByteHasProv bs then .error .unsupported
+        else match initBytes? bs with
+          | none => .error .undefined
+          | some bytes => .ok bytes
+
+/-- "let mut order = unsafe { compare_bytes(left, right, len) as isize };"
+followed by "if order == 0 { order = diff; }" and "order.cmp(&0)".
+Compare the lengths directly for the sign of their difference, including
+unequal-length equality tests where the prefix read was skipped.
+library/core/src/slice/cmp.rs:326-344, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def execByteCmp (m : MemoryState) (op : BinOp)
+    (l r : PtrVal × UInt64) (dstTy : MirTy) :
+    Except FaultKind (Val × MemoryState) :=
+  let n := byteCmpReadSize op l.2.toNat r.2.toNat
+  match byteCmpRead m l.1 n, byteCmpRead m r.1 n with
+  | .error k, _ | _, .error k => .error k
+  | .ok a, .ok b =>
+    let ord := match byteListCmp8 a b with
+      | .lt => OrderingVal.less
+      | .gt => OrderingVal.greater
+      | .eq => cmpOrderingOfInt (Int.ofNat l.2.toNat) (Int.ofNat r.2.toNat)
+    match op, dstTy with
+    | .cmp, .ordering => .ok (.ordering ord, m)
+    | _, .bool =>
+      match orderingTestValue op ord with
+      | .error k => .error k
+      | .ok v => .ok (.bool v, m)
+    | _, _ => .error .unsupported
 
 /-- Validate a by-value payload crossing a `Try::branch` or
 `FromResidual::from_residual` call boundary: embedded references and heap
@@ -1290,6 +1409,47 @@ noncomputable def execPtrCopy (m : MemoryState) (elem : MirTy)
               | .ok m' => .ok (.unit, m')
         | _, _ => .error .undefined
 
+/-- Validate `copy_within` once for the memory update and the borrow
+accesses. Both pointers derive from one receiver. A bad range or destination
+returns `none` (panic), even for an empty range past the end. Compute the
+count only after checking the order, and compare against the space left
+without adding two machine-sized indices.
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
+`library/core/src/slice/mod.rs:4356-4372`:
+
+> ... = slice::range(src, ..self.len());
+> let count = src_end - src_start;
+> assert!(dest <= self.len() - count, "dest is out of bounds");
+> ...
+> let ptr = self.as_mut_ptr();
+> let src_ptr = ptr.add(src_start);
+> let dest_ptr = ptr.add(dest);
+> ptr::copy(src_ptr, dest_ptr, count); -/
+noncomputable def sliceCopyWithinRegion (m : MemoryState) (elem : MirTy)
+    (args : List (MirTy × Val)) (dstTy : MirTy) :
+    Except FaultKind (Option (PtrVal × PtrVal × Nat)) :=
+  match elem, args, dstTy with
+  | .int _ _,
+      [(.ref .mut (.slice inner), .slicePtr p len),
+       (.range (.int .isize false), .range lo hi),
+       (.int .isize false, .scalar dest)], .unit =>
+    if !MirTy.beq elem inner || !checkValV2 (.scalar dest) (.int .isize false) then
+      .error .unsupported
+    else
+      match refValidInMem m .mut (.slice elem) (.slicePtr p len), layoutOfTyV2 elem with
+      | .error k, _ => .error k
+      | _, none => .error .unsupported
+      | .ok (), some lay =>
+        if !Nat.ble lo.toNat hi.toNat || !Nat.ble hi.toNat len.toNat then .ok none
+        else
+          let count := hi.toNat - lo.toNat
+          if !Nat.ble dest.bits.toNat (len.toNat - count) then .ok none
+          else
+            match ptrAddInMem m lay.size p lo.toNat, ptrAddInMem m lay.size p dest.bits.toNat with
+            | .error k, _ | _, .error k => .error k
+            | .ok src, .ok dst => .ok (some (src, dst, count))
+  | _, _, _ => .error .unsupported
+
 /-- Execute untyped byte-preserving `core::ptr::swap` and `<*mut T>::swap`
 (`library/core/src/ptr/mod.rs:1245-1331`, `mut_ptr.rs:1508-1514`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -1349,9 +1509,7 @@ noncomputable def execPtrSwap (m : MemoryState) (ty : MirTy)
         | _, _ => .error .undefined
 
 /-- A successful step returns the item, updated bounds and exhausted flag.
-A bound is the number of values of the index type below it, so one definition
-serves every index type. The strict branch ensures that the increment and
-decrement stay between the bounds and so fit in the index type. The last
+The strict branch ensures the increment and decrement fit in usize. The last
 inclusive item sets the flag without stepping beyond a representable bound.
 See rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
 library/core/src/iter/range.rs:899-908 ("if self.start < self.end"),
@@ -1376,52 +1534,8 @@ noncomputable def isUsizeRangeIter : MirTy → Bool
   | .struct_ _ [inner] => isUsizeRange inner
   | ty => isUsizeRange ty
 
-/-- The index type of an admitted `Range<T>` or `RangeInclusive<T>`. Capture
-lowers `Range<usize>` to `.range`, and `Range<T>` for every other primitive
-integer `T` and `RangeInclusive<T>` to a `.struct_` with the fields in
-declaration order at the offsets of `rustc`'s layout. Both bounds must have
-the same type. `char` also implements `Step`, but skips the surrogates and is
-not an integer type here. -/
-noncomputable def rangeIndexTy? : MirTy → Option (IntWidth × Bool)
-  | .range (.int .isize false) => some (.isize, false)
-  | .struct_ _ [.int w s, .int v t]
-  | .struct_ _ [.int w s, .int v t, .bool] =>
-    if IntWidth.beq w v && s == t then some (w, s) else none
-  | _ => none
-
-/-- The index type of a range or of `Rev` over a range, whose only field is
-the inner iterator. -/
-noncomputable def rangeIterIndexTy? : MirTy → Option (IntWidth × Bool)
-  | .struct_ _ [inner] => rangeIndexTy? inner
-  | ty => rangeIndexTy? ty
-
 noncomputable def iteratorUsize (n : Nat) : Val :=
   .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
-
-/-- The rank of `v`: the number of values of its type below it. An unsigned
-integer is its own rank. Flipping the sign bit of a signed integer adds
-`2^(bits - 1)`, the magnitude of `MIN`, so `MIN` has rank 0 and the order is
-unchanged. `Iterator::next` compares the bounds with `<` and steps by one, and
-both agree with `<` and `+ 1` on ranks as long as the result is representable.
-See rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
-library/core/src/iter/range.rs:215 ("unsafe { start.unchecked_add(n as Self) }",
-unsigned) and 199 ("unsafe { start.checked_add_unsigned(n as
-$unsigned).unwrap_unchecked() }", signed). -/
-noncomputable def rangeRank (v : ScalarVal) : Nat :=
-  let bits := (truncateBits v.width v.bits).toNat
-  if v.signed then
-    Nat.mod (bits + Nat.pow 2 (v.width.bitWidth - 1)) (Nat.pow 2 v.width.bitWidth)
-  else bits
-
-/-- The value of type `int w s` with the given rank. For a signed type,
-flipping the sign bit again undoes `rangeRank`, and truncation drops the carry
-out of the type. -/
-noncomputable def rangeIndexAt (w : IntWidth) (s : Bool) (rank : Nat) : Val :=
-  .scalar ⟨w, s,
-    match s with
-    | false => BitVec.ofNat 128 rank
-    | true =>
-      truncateBits w (BitVec.ofNat 128 (rank + Nat.pow 2 (w.bitWidth - 1)))⟩
 
 /-- Interpret the fields of Range and RangeInclusive in declaration order.
 The Rev wrapper is a struct with the inner iterator as its only field. -/
@@ -1442,25 +1556,6 @@ noncomputable def rangeNextValue (reverse : Bool) (v : Val) :
         .tuple [iteratorUsize a, iteratorUsize b, .bool flag])
   | _ => .error .unsupported
 
-/-- `rangeNextValue` for the ranges that `isUsizeRange` leaves out: those over
-the other integer types, whose bounds step by their ranks. -/
-noncomputable def intRangeNextValue (reverse : Bool) (v : Val) :
-    Except FaultKind (Val × Val) :=
-  match v with
-  | .tuple [.scalar lo, .scalar hi] =>
-    let index := rangeIndexAt lo.width lo.signed
-    match rangeIteratorStep false reverse false (rangeRank lo) (rangeRank hi) with
-    | none => .ok (.optionVal none, v)
-    | some (item, a, b, _) =>
-      .ok (.optionVal (some (index item)), .tuple [index a, index b])
-  | .tuple [.scalar lo, .scalar hi, .bool done] =>
-    let index := rangeIndexAt lo.width lo.signed
-    match rangeIteratorStep true reverse done (rangeRank lo) (rangeRank hi) with
-    | none => .ok (.optionVal none, v)
-    | some (item, a, b, flag) =>
-      .ok (.optionVal (some (index item)), .tuple [index a, index b, .bool flag])
-  | _ => .error .unsupported
-
 /-- A successful range step writes only start, end (for Rev), or the
 exhausted flag (for the inclusive singleton). Preserve the other field
 bytes, their provenance, and any initialized padding. See rust-lang/rust
@@ -1475,18 +1570,12 @@ noncomputable def storeRangeStep (m : MemoryState) (reverse : Bool)
     if reverse then
       storeIndirectV2 m (.int .isize false) (atOff tp.ptrBytes) (iteratorUsize hi.toNat)
     else storeIndirectV2 m (.int .isize false) place (iteratorUsize lo.toNat)
-  | .struct_ l [loTy, hiTy], .tuple [lo, hi] =>
-    match l.fieldOffsets with
-    | [a, b] =>
-      if reverse then storeIndirectV2 m hiTy (atOff b) hi
-      else storeIndirectV2 m loTy (atOff a) lo
-    | _ => .error .unsupported
-  | .struct_ l [loTy, hiTy, .bool], .tuple [lo, hi, .bool done] =>
+  | .struct_ l [.int .isize false, .int .isize false, .bool], .tuple [lo, hi, .bool done] =>
     match l.fieldOffsets with
     | [a, b, flag] =>
       if done then storeIndirectV2 m .bool (atOff flag) (.bool true)
-      else if reverse then storeIndirectV2 m hiTy (atOff b) hi
-      else storeIndirectV2 m loTy (atOff a) lo
+      else if reverse then storeIndirectV2 m (.int .isize false) (atOff b) hi
+      else storeIndirectV2 m (.int .isize false) (atOff a) lo
     | _ => .error .unsupported
   | _, _ => .error .unsupported
 
@@ -1528,14 +1617,6 @@ noncomputable def rangeIteratorNextValue : Val → Except FaultKind (Val × Val)
     | .ok (item, updated) => .ok (item, .tuple [updated])
   | v => rangeNextValue false v
 
-/-- `rangeIteratorNextValue` for the ranges of `intRangeNextValue`. -/
-noncomputable def intRangeIteratorNextValue : Val → Except FaultKind (Val × Val)
-  | .tuple [inner] =>
-    match intRangeNextValue true inner with
-    | .error k => .error k
-    | .ok (item, updated) => .ok (item, .tuple [updated])
-  | v => intRangeNextValue false v
-
 /-- The logical cursor is the unconsumed suffix. This is also the progress
 measure for zip (two or three suffixes) and enumerate (one suffix).
 ChunksExact keeps an inaccessible trailing remainder here: the cursor can
@@ -1573,9 +1654,11 @@ noncomputable def sliceIteratorTake (m : MemoryState) (elem : MirTy) (s : Val)
   | _, _ => .error .unsupported
 
 /-- The item type follows the slice's mutability, including both sides of
-a Zip. -/
+a Zip. Opaque iterator states can never leave the current function. -/
 noncomputable def sliceIteratorItem : MirTy → Option MirTy
   | .struct_ _ [.ref mu (.slice e)] => some (.ref mu e)
+  | .struct_ _ [.ref .shared (.slice e), .nonZero .isize false] =>
+    some (.ref .shared (.slice e))
   | .struct_ _ [.ref mu (.slice e), .int .isize false] =>
     some (.tuple [.int .isize false, .ref mu e])
   | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f)] =>
@@ -1638,13 +1721,31 @@ noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok (some (x, tail)) =>
         .ok (.optionVal (some (.tuple [.scalar n, x])),
           .tuple [tail, .scalar w, iteratorUsize (n.bits.toNat + 1)])
+    -- Windows::next yields a whole window but advances by one element.
+    -- "if self.size.get() > self.v.len()" then None. Otherwise
+    -- "let ret = Some(&self.v[..self.size.get()]);"
+    -- "self.v = &self.v[1..];"
+    -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+    -- library/core/src/slice/iter.rs:1350-1362.
+    | .struct_ _ [.ref .shared (.slice (.int .isize false)), .nonZero .isize false],
+        .tuple [.slicePtr start len, .scalar w] =>
+      let width := w.bits.toNat
+      if !checkValV2 (.scalar w) (.nonZero .isize false) then .error .undefined
+      else if Nat.blt len.toNat width then .ok (.optionVal none, v)
+      else
+        match ptrAddInMem m tp.ptrBytes start 1 with
+        | .error k => .error k
+        | .ok next =>
+          let tail := Val.slicePtr next (UInt64.ofNat (len.toNat - 1))
+          .ok (.optionVal (some (.slicePtr start (UInt64.ofNat width))),
+            .tuple [tail, .scalar w])
     | _, _ => .error .unsupported
 
-/-- Validate each logical field at construction. The only admitted protocol
-with a panic path is the zero-width check in chunks_exact, per rust-lang/rust
-f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1
-library/core/src/slice/mod.rs:1243-1246,
-"assert!(chunk_size != 0, ...);". -/
+/-- Validate each logical field at construction. Both windows and
+chunks_exact panic on a zero width. See the respective arms of
+`execSliceIterator` and "assert!(chunk_size != 0, ...);" in rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/slice/mod.rs:1116-1119,1243-1246. -/
 noncomputable def makeSliceIterator (m : MemoryState) (dstTy : MirTy)
     (fields : List MirTy) (values : List Val) : CoreCallOutcome :=
   let v := Val.tuple values
@@ -1661,6 +1762,20 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
   match op, args with
   | .sliceIter, [(t, s)] => makeSliceIterator m dstTy [t] [s]
+  -- "NonZero::new(size).expect(\"window size must be non-zero\")"
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/slice/mod.rs:1116-1119.
+  | .sliceWindows, [(.ref .shared (.slice (.int .isize false)), s),
+      (.int .isize false, .scalar w)] =>
+    let slice := MirTy.slice (.int .isize false)
+    if !checkValV2 (.scalar w) (.int .isize false) then .fault .unsupported
+    else
+      match refValidInMem m .shared slice s with
+      | .error k => .fault k
+      | .ok () =>
+        if Nat.beq w.bits.toNat 0 then .panicked
+        else makeSliceIterator m dstTy [.ref .shared slice, .nonZero .isize false]
+          [s, .scalar w]
   | .sliceChunksExact, [(t, s), (.int .isize false, .scalar w)] =>
     match makeSliceIterator m dstTy [t, .int .isize false, .unit] [s, .scalar w, .unit] with
     | .ok v m' => if Nat.beq w.bits.toNat 0 then .panicked else .ok v m'
@@ -1706,6 +1821,36 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
         (execIteratorNext m t p (sliceNextValue m t p) (storeIndirectV2 m t))
   | _, _ => .fault .unsupported
 
+/-- Bound::as_ref maps "Included(ref x) => Included(x)," and
+"Excluded(ref x) => Excluded(x),". Both borrow the field within self,
+even when the field is itself a reference. "Unbounded => Unbounded,"
+needs no field. Use the active variant's actual layout so a niche tag
+never implies a fixed offset for the payload.
+library/core/src/ops/range.rs:704-715, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def borrowBoundV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (dstTy : MirTy) : Except FaultKind Val :=
+  match boundPayload ty, boundPayload dstTy with
+  | some x, some (.ref .shared y) =>
+    if !isBoundInput x || !MirTy.beq x y then .error .unsupported
+    else match loadAdtRefVariantV2 m .shared ty p with
+      | .error k => .error k
+      | .ok 2 => .ok (.adtVal 2 (.tuple []))
+      | .ok i =>
+        match adtVariantPayloadV2 ty i with
+        | some (.struct_ l [_]) =>
+          match l.fieldOffsets with
+          | [off] =>
+            match ptrAddInMem m 1 p off with
+            | .error k => .error k
+            | .ok q =>
+              match refValidInMem m .shared x (.ptr q) with
+              | .error k => .error k
+              | .ok () => .ok (.adtVal i (.tuple [.ptr q]))
+          | _ => .error .unsupported
+        | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
 `mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Existing Profile v2 slice and raw
@@ -1739,6 +1884,12 @@ Upstream implementations for non-helper arms:
   `library/core/src/ptr/mod.rs:1245-1331`, `mut_ptr.rs:1508-1514`).
 - `<uint>::is_multiple_of` (`library/core/src/num/uint_macros.rs:3840-3845`):
   `match rhs { 0 => self == 0, _ => self % rhs == 0 }`
+- Unsigned `midpoint` in `library/core/src/num/mod.rs` uses
+  `((self as $WideT + rhs as $WideT) / 2) as $SelfT` for smaller types and
+  `((self ^ rhs) >> 1) + (self & rhs)` for `u128`. These agree since
+  the exact sum counts common bits twice and differing bits once.
+  https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/mod.rs#L129-L155
+  https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/num/mod.rs#L190-L212
 - `<uint>::div_ceil` (`library/core/src/num/uint_macros.rs:3755-3763`):
   `if rhs == 0` panics (`corePanicTrap`); otherwise
   `let d := l / r; if l % r > 0 then d + 1 else d`
@@ -1788,32 +1939,51 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     Except FaultKind (Val × MemoryState) :=
   match op, args with
-  | .rangeInclusiveNew, [(loTy, lo), (hiTy, hi)] =>
+  | .boundAsRef, [(.ref .shared ty, .ptr p)] =>
+    match borrowBoundV2 m ty p dstTy with
+    | .error k => .error k
+    | .ok v => .ok (v, m)
+  | .rangeInclusiveNew, [(.int .isize false, lo), (.int .isize false, hi)] =>
     match dstTy with
-    | .struct_ _ [a, b, .bool] =>
-      if (rangeIndexTy? dstTy).isSome && MirTy.beq a loTy && MirTy.beq b hiTy then
-        .ok (.tuple [lo, hi, .bool false], m)
-      else .error .unsupported
+    | .struct_ _ [.int .isize false, .int .isize false, .bool] =>
+      .ok (.tuple [lo, hi, .bool false], m)
     | _ => .error .unsupported
   | .rangeRev, [(ty, v)] =>
     match dstTy with
     | .struct_ _ [inner] =>
-      if (rangeIndexTy? ty).isSome && MirTy.beq ty inner then .ok (.tuple [v], m)
+      if isUsizeRange ty && MirTy.beq ty inner then .ok (.tuple [v], m)
       else .error .unsupported
     | _ => .error .unsupported
   | .rangeIntoIter, [(ty, v)] =>
-    if (rangeIterIndexTy? ty).isSome && MirTy.beq ty dstTy then .ok (v, m)
+    if isUsizeRangeIter ty && MirTy.beq ty dstTy then .ok (v, m)
     else .error .unsupported
+  -- Derived Clone copies the two usize fields. ExactSizeIterator::len
+  -- takes "let (lower, upper) = self.size_hint();" and returns lower.
+  -- Range::size_hint uses "Step::steps_between(&self.start, &self.end)"
+  -- for increasing bounds, "(0, Some(0))" otherwise. Nat subtraction
+  -- saturates in exactly the latter case.
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/ops/range.rs:77-89 ("#[derive_const(Clone,"),
+  -- iter/traits/exact_size.rs:116-124 and iter/range.rs:989-995.
+  | .rangeLen, [(.ref .shared (.range (.int .isize false)), .ptr p)]
+  | .rangeClone, [(.ref .shared (.range (.int .isize false)), .ptr p)] =>
+    let ty := MirTy.range (.int .isize false)
+    match refValidInMem m .shared ty (.ptr p), p.allocId with
+    | .error k, _ => .error k
+    | _, none => .error .undefined
+    | .ok (), some aid =>
+      match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.range lo hi)) =>
+        match op, dstTy with
+        | .rangeLen, .int .isize false => .ok (iteratorUsize (hi.toNat - lo.toNat), m)
+        | .rangeClone, .range (.int .isize false) => .ok (.range lo hi, m)
+        | _, _ => .error .unsupported
+      | .ok _ => .error .undefined
   | .rangeNext, [(.ref .mut ty, .ptr p)] =>
     if isUsizeRangeIter ty && MirTy.beq dstTy (.option (.int .isize false)) then
       execIteratorNext m ty p rangeIteratorNextValue (storeRangeProgress m ty)
-    else
-      match rangeIterIndexTy? ty with
-      | some (w, s) =>
-        if MirTy.beq dstTy (.option (.int w s)) then
-          execIteratorNext m ty p intRangeIteratorNextValue (storeRangeProgress m ty)
-        else .error .unsupported
-      | none => .error .unsupported
+    else .error .unsupported
   | .sliceIsEmpty elem, [(.ref reqMut (.slice inElem), .slicePtr p len)] =>
     if !MirTy.beq elem inElem || !MirTy.beq dstTy .bool ||
         !isSizedNoRefV2Ty elem then
@@ -1843,6 +2013,18 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match execNextMultipleOf w l r with
       | .error k => .error k
       | .ok sv => .ok (.scalar sv, m)
+  | .numMidpoint w s,
+      [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
+    if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw ||
+        lSv.signed || rSv.signed || !lSv.wf || !rSv.wf ||
+        !IntWidth.beq w lSv.width || !IntWidth.beq w rSv.width ||
+        !MirTy.beq dstTy (.int w false) then
+      .error .unsupported
+    else
+      -- The exact average fits the input width. Widen before adding,
+      -- even for u128 where the sum may need 129 bits.
+      let mid := Nat.div (lSv.bits.toNat + rSv.bits.toNat) 2
+      .ok (.scalar ⟨w, false, BitVec.ofNat 128 mid⟩, m)
   | .numDivCeil w s,
       [(.int lw ls, .scalar lSv), (.int rw rs, .scalar rSv)] =>
     if s || ls || rs || !IntWidth.beq w lw || !IntWidth.beq w rw ||
@@ -2163,7 +2345,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       execMemReplace m (.option inner) p (.optionVal none)
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        optionTyIsNativeV2 inner then
+        (layoutOfTyV2 (.option inner)).isSome then
       .error .unsupported
     else
       execMemReplace m (.adtEnum l vs) p (.adtVal 0 (.tuple []))
@@ -2274,6 +2456,32 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
         match evalBinOp (if isNe then .ne else .eq) v1 v2 with
         | .error k => .error k
         | .ok res => .ok (res, m)
+  | .orderingTest relation, [(.ordering, .ordering o)] =>
+    if !MirTy.beq dstTy .bool then .error .unsupported
+    else match orderingTestValue relation o with
+      | .error k => .error k
+      | .ok v => .ok (.bool v, m)
+  | .orderingEq isNe,
+      [(.ref .shared .ordering, .ptr p), (.ref .shared .ordering, .ptr q)] =>
+    if !MirTy.beq dstTy .bool then .error .unsupported
+    else match orderingRefTag m p, orderingRefTag m q with
+      | .error k, _ | _, .error k => .error k
+      | .ok a, .ok b => .ok (.bool (if isNe then !Nat.beq a b else Nat.beq a b), m)
+  | .byteSliceCmp relation byRef, [lhs, rhs] =>
+    match byteCmpSlice m byRef lhs, byteCmpSlice m byRef rhs with
+    | .error k, _ | _, .error k => .error k
+    | .ok l, .ok r => execByteCmp m relation l r dstTy
+  -- "fn as_ref(&self) -> &[T] { &self[..] }" (library/core/src/array/mod.rs:
+  -- 206-211, rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1).
+  | .arrayAsSlice, [(.ref .shared (.array elem n), .ptr p)] =>
+    if !MirTy.beq dstTy (.ref .shared (.slice elem)) ||
+        !Nat.blt n (Nat.pow 2 tp.ptrBits) then .error .unsupported
+    else
+      let slice := Val.slicePtr p (UInt64.ofNat n)
+      match refValidInMem m .shared (.array elem n) (.ptr p),
+          refValidInMem m .shared (.slice elem) slice with
+      | .error k, _ | _, .error k => .error k
+      | .ok (), .ok () => .ok (slice, m)
   | .refIntOrdCmp w s,
       [(.ref .shared (.int lw ls), .ptr p1),
        (.ref .shared (.int rw rs), .ptr p2)] =>
@@ -2555,10 +2763,68 @@ noncomputable def evalAtomicRmwIntVal (op : AtomicRmwBinOp) (w : IntWidth)
   | .min =>
     .ok (if decide (decodeScalar rhs < decodeScalar cur) then rhs else cur)
 
+/-- Capture represents a word option directly and a pair option using
+rustc's enum and tuple layouts. Keep those encodings distinct. -/
+noncomputable def indexOptionInner : MirTy → Option MirTy
+  | .option (.int .isize false) => some (.int .isize false)
+  | .adtEnum _ [.struct_ _ [], .struct_ _
+      [(.struct_ l [.int .isize false, .int .isize false])]] =>
+    some (.struct_ l [.int .isize false, .int .isize false])
+  | _ => none
+
+/-- Read the active variant before calling a mapper or choosing a fallback. -/
+noncomputable def readIndexOption (ty : MirTy) (v : Val) :
+    Except FaultKind (MirTy × Option Val) :=
+  match indexOptionInner ty with
+  | none => .error .unsupported
+  | some inner =>
+    if !checkValV2 v ty then .error .undefined
+    else
+      match ty, v with
+      | .option _, .optionVal payload => .ok (inner, payload)
+      | .adtEnum _ _, .adtVal 0 (.tuple []) => .ok (inner, none)
+      | .adtEnum _ _, .adtVal 1 (.tuple [x]) => .ok (inner, some x)
+      | _, _ => .error .undefined
+
+/-- `unwrap_or` and `unwrap_or_default`, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/core/src/option.rs:
+1035-1043 and 1090-1098, default.rs:169 and tuple.rs:124-128:
+
+> Some(x) => x,
+> None => default,
+> None => T::default(),
+> default_impl! { usize, 0, "Returns the default value of `0`" }
+> ($({ let x: $T = Default::default(); x},)+)
+
+A supplied argument has already been evaluated, even for Some. Only the
+implicit default case constructs a zero or pair of zeros on None. -/
+noncomputable def execOptionFallback (m : MemoryState) (useDefault : Bool)
+    (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
+  match args with
+  | [] => .fault .unsupported
+  | (ty, v) :: rest =>
+    match readIndexOption ty v with
+    | .error k => .fault k
+    | .ok (inner, opt) =>
+      if !MirTy.beq inner dstTy then .fault .unsupported
+      else
+        match useDefault, rest with
+        | false, [(t, x)] =>
+          if !MirTy.beq t inner then .fault .unsupported
+          else if !checkValV2 x t then .fault .undefined
+          else .ok (opt.getD x) m
+        | true, [] =>
+          match opt, inner with
+          | some x, _ => .ok x m
+          | none, .int .isize false => .ok (iteratorUsize 0) m
+          | none, .struct_ _ _ => .ok (.tuple [iteratorUsize 0, iteratorUsize 0]) m
+          | _, _ => .fault .unsupported
+        | _, _ => .fault .unsupported
+
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
-`sliceIndexRangeTo`, `sliceSplitAt`, `sliceCopyFromSlice`, `sliceAsChunks` or
-`sliceAsChunksMut` with chunk length `0`, `optionUnwrap` on
+`sliceIndexRangeTo`, `sliceSplitAt`, `sliceCopyFromSlice`, `sliceCopyWithin`,
+`sliceAsChunks` or `sliceAsChunksMut` with chunk length `0`, `optionUnwrap` on
 `None`, `resultUnwrap` on `Err`, and
 primitive integer `cmpClamp` when `min > max` return `.panicked`, while
 structural and UB errors return `.fault`.
@@ -2676,16 +2942,29 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
         execArraySubsliceOutcome m reqMut inMut elem len p 0 endOff.toNat
     | _ => .fault .unsupported
   | .sliceLast elem, [(.ref .shared (.slice inElem), .slicePtr p len)] =>
-    execSliceElement m elem inElem p len (len.toNat - 1) dstTy
+    let last := len.toNat - 1
+    match elem, dstTy with
+    | .int .isize false, .adtEnum _ _ =>
+      let item := MirTy.ref .shared elem
+      sharedItemOption item dstTy
+        (execSliceElement m elem inElem p len last (.option item))
+    | _, _ => execSliceElement m elem inElem p len last dstTy
   | .sliceGet elem,
       [(.ref .shared (.slice inElem), .slicePtr p len),
        (.int .isize false, .scalar idx)] =>
     if !checkValV2 (.scalar idx) (.int .isize false) then .fault .unsupported
     else execSliceElement m elem inElem p len idx.bits.toNat dstTy
+  | .sliceGetRange elem, args => execSliceGetRange m elem args dstTy
   | .sliceCopyFromSlice elem, args => execSliceCopyFromSlice m elem args dstTy
+  | .sliceCopyWithin elem, args =>
+    match sliceCopyWithinRegion m elem args dstTy with
+    | .error k => .fault k
+    | .ok none => .panicked
+    | .ok (some (src, dst, count)) => CoreCallOutcome.ofExcept (execPtrCopy m elem src dst count)
   | .sliceAsChunksMut elem n, args => execSliceAsChunksMutCall m elem n args dstTy
   | .sliceSplitAt reqMut elem, args =>
     execSliceSplitAtCall m reqMut elem args dstTy
+  | .optionFallback useDefault, args => execOptionFallback m useDefault args dstTy
   | .optionUnwrap inner, [(.option inInner, .optionVal optV)] =>
     if !MirTy.beq inner inInner || !MirTy.beq inner dstTy then
       .fault .unsupported
@@ -2699,7 +2978,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       | none => .panicked
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        optionTyIsNativeV2 inner then
+        (layoutOfTyV2 (.option inner)).isSome then
       .fault .unsupported
     else
       match i, p with
@@ -2739,7 +3018,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       | 1, .tuple [e] =>
         if !checkValV2 e errTy then .fault .undefined else .panicked
       | _, _ => .fault .undefined
-  | .sliceIter, _ | .sliceIntoIter, _ | .sliceChunksExact, _
+  | .sliceIter, _ | .sliceIntoIter, _ | .sliceChunksExact, _ | .sliceWindows, _
   | .sliceEnumerate, _ | .sliceZip, _ | .sliceNext, _ =>
     execSliceIterator m op args dstTy
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _ =>
@@ -2857,7 +3136,7 @@ noncomputable def execCoreContractOpWithVTablesOutcome
           | none => .panicked
       | [(.adtEnum _ vs, .adtVal i p)] =>
         if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-            optionTyIsNativeV2 inner then
+            (layoutOfTyV2 (.option inner)).isSome then
           .fault .unsupported
         else
           match i, p with
@@ -2943,7 +3222,7 @@ demonic choice `c : Choice` (`ValidChoiceV2`):
 - `c = 1`: `Err(core::fmt::Error)` (`.adtVal 1 (.tuple [.tuple []])`)
 - `c = 2`: `.panicked` (modeling a panic inside the underlying
   `<dyn core::fmt::Write>::write_str` implementation, dispatched via
-  `evalSingleFrameUnwindPanicV2`)
+  `evalCorePanicAbort`)
 Any other choice fails closed with `.fault .unsupported`. -/
 noncomputable def execFmtWriteStrOutcome (m : MemoryState)
     (args : List (MirTy × Val)) (dstTy : MirTy) (c : Choice) :

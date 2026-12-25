@@ -847,6 +847,46 @@ private theorem runAt_lists {here has : List Bool} : ∀ (ops : List Op)
     | none => rfl
     | some _ => exact runAt_lists ops
 
+private theorem guarded_none {here : Nat → Bool} :
+    ∀ {F : List MiriFrameProtectors},
+      (∀ f, f ∈ F → ∀ p, p ∈ f.protectedTags → here p.1 = false) →
+        guarded here F = []
+  | [], _ => rfl
+  | f :: F, h => by
+    have hf : ∀ (ps : List (Nat × Nat)) (acc : List Nat),
+        (∀ p, p ∈ ps → here p.1 = false) →
+          ps.foldl (fun acc p => if here p.1 then acc ++ [p.2] else acc) acc =
+            acc := fun ps => by
+      induction ps with
+      | nil => exact fun _ _ => rfl
+      | cons p ps ih =>
+        intro acc hp
+        dsimp only [List.foldl]
+        rw [hp p (.head _)]
+        exact ih acc fun q hq => hp q (.tail _ hq)
+    unfold guarded
+    dsimp only [List.foldl]
+    rw [hf _ _ (h f (.head _))]
+    exact guarded_none fun g hg => h g (.tail _ hg)
+
+/-- No tag of the allocation `aid` is protected if no frame protects a tag of a
+place in it. -/
+theorem Runs.unprotected {aid : AllocId} (h : Runs spans root tags st F ops)
+    (haid : aid ≠ 0) (hF : ∀ f, f ∈ F → ∀ p, p ∈ f.protectedTags →
+      (spanAt spans p.1).aid ≠ aid) :
+    miriProtectedTagsOnAlloc aid st.frames = [] := by
+  rw [h.frames, guarded_map haid, guarded_none fun f hf p hp => by
+    rw [bitAt_inAlloc haid]
+    exact bool_eq_false_of_ne_true fun hb => hF f hf p hp (nat_eq_of_beq hb)]
+  rfl
+
+/-- Each place of a script has a borrow tree. -/
+theorem Runs.has_tree {i : Nat} (h : Runs spans root tags st F ops)
+    (hi : Nat.blt i spans.length = true) :
+    ∃ t, miriFindAllocTree? (spanAt spans i).aid st.allocTrees = some t :=
+  let ⟨_, _, _, _, _, _, ⟨_, hf, _⟩, _⟩ := h.each _ (spanAt_mem spans i hi)
+  ⟨_, hf⟩
+
 /-- The execution can go on with either of two scripts. -/
 theorem Runs.also {alt : List Op}
     (h : Runs spans root tags st F (also F alt :: ops)) :

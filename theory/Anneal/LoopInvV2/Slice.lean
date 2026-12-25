@@ -41,7 +41,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.InitLemmas
 
 /-- A valid integer slice permits advancing through any prefix,
 including the empty slice with a non-provenance pointer. -/
-theorem slicePrefixAdd {m : MemoryState} {mutable : Bool}
+private theorem slicePrefixAdd {m : MemoryState} {mutable : Bool}
     {size align count : Nat} {base : PtrVal} {len : UInt64} {a : Option Allocation}
     (valid : sliceRefRawCheck m mutable size align base len = .ok a)
     (bounded : count ≤ len.toNat) :

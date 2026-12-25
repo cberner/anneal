@@ -47,12 +47,11 @@ use crate::{
     extract::{
         RawTerminator, Result,
         calls::{admit_core_panicking_abort, core_def_path, is_nonnull_ptr_ty, sysroot_core_crate},
-        closures::{
-            ClosureTemps, check_static_closure_def, erase, mentions_closure, plain_closure_def,
-        },
+        closures::{ClosureTemps, closure_target, erase, mentions_closure},
         drops::{UnwindMode, unwind_action},
         generics::{
-            canonical_def_path, generic_call_instance, instance_slot, is_uninstantiated_callable,
+            LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
+            is_uninstantiated_callable,
         },
         places::local,
         rvalues::operand,
@@ -119,19 +118,7 @@ pub(in crate::extract) fn is_admitted_cell_map_split_closure_call<'tcx>(
         }
     }
     let f_ty = args[1].node.ty(local_decls, tcx);
-    if !matches!(*f_ty.kind(), ty::Closure(..)) {
-        return false;
-    }
-    let Some(closure_def) = plain_closure_def(f_ty) else {
-        return false;
-    };
-    if check_static_closure_def(tcx, closure_def).is_err() {
-        return false;
-    }
-    let Some(ga_f) = generic_args[4].as_type() else {
-        return false;
-    };
-    plain_closure_def(ga_f) == Some(closure_def)
+    generic_args[4].as_type() == Some(f_ty) && closure_target(tcx, f_ty).is_ok()
 }
 
 fn operand_local<'tcx>(op: &mir::Operand<'tcx>) -> Option<mir::Local> {
@@ -932,12 +919,12 @@ fn verify_cell_ref_adt<'tcx>(
 
 enum MapSplitCallback<'tcx> {
     ClosureDirect {
-        callee: rustc_span::def_id::LocalDefId,
+        callee: LocalCallTarget<'tcx>,
         f_ir: ir::Ty,
         f_raw: ty::Ty<'tcx>,
     },
     ClosureBorrow {
-        callee: rustc_span::def_id::LocalDefId,
+        callee: LocalCallTarget<'tcx>,
         mutability: ir::Mutability,
         f_ir: ir::Ty,
         f_raw: ty::Ty<'tcx>,
@@ -962,7 +949,7 @@ fn resolve_map_split_callback<'tcx>(
     }
     match *f_norm.kind() {
         ty::Closure(closure_def, closure_args) => {
-            let local_def = check_static_closure_def(tcx, closure_def)?;
+            let callee = closure_target(tcx, f_norm)?;
             let cpath = canonical_def_path(tcx, closure_def);
             let Some(closure_kind) = closure_args.as_closure().kind_ty().to_opt_closure_kind()
             else {
@@ -1048,7 +1035,7 @@ fn resolve_map_split_callback<'tcx>(
             let f_ir = ty(tcx, f_norm)?;
             match closure_kind {
                 ty::ClosureKind::FnOnce => {
-                    Ok(MapSplitCallback::ClosureDirect { callee: local_def, f_ir, f_raw: f_norm })
+                    Ok(MapSplitCallback::ClosureDirect { callee, f_ir, f_raw: f_norm })
                 }
                 ty::ClosureKind::Fn | ty::ClosureKind::FnMut => {
                     let mutability = if closure_kind == ty::ClosureKind::Fn {
@@ -1066,7 +1053,7 @@ fn resolve_map_split_callback<'tcx>(
                         ));
                     }
                     Ok(MapSplitCallback::ClosureBorrow {
-                        callee: local_def,
+                        callee,
                         mutability,
                         f_ir,
                         f_raw: f_norm,
@@ -1316,15 +1303,17 @@ pub(in crate::extract) fn lower_cell_map_split_call<'tcx>(
             });
             (
                 None,
-                Box::new(move |after_bb, _instances| RawTerminator::LocalCall {
-                    callee,
-                    args: vec![
-                        ir::Operand::Move { local: f_local },
-                        ir::Operand::Move { local: val_ref_local },
-                    ],
-                    dst: ab_local,
-                    target: Some(after_bb),
-                    unwind: unwind_ir,
+                Box::new(move |after_bb, instances| {
+                    super::direct_call(
+                        super::callee_ref(instances, callee),
+                        vec![
+                            ir::Operand::Move { local: f_local },
+                            ir::Operand::Move { local: val_ref_local },
+                        ],
+                        ab_local,
+                        Some(after_bb),
+                        unwind_ir,
+                    )
                 }),
             )
         }
@@ -1351,15 +1340,17 @@ pub(in crate::extract) fn lower_cell_map_split_call<'tcx>(
             };
             (
                 Some(borrow_stmt),
-                Box::new(move |after_bb, _instances| RawTerminator::LocalCall {
-                    callee,
-                    args: vec![
-                        ir::Operand::Move { local: f_ref_local },
-                        ir::Operand::Move { local: val_ref_local },
-                    ],
-                    dst: ab_local,
-                    target: Some(after_bb),
-                    unwind: unwind_ir,
+                Box::new(move |after_bb, instances| {
+                    super::direct_call(
+                        super::callee_ref(instances, callee),
+                        vec![
+                            ir::Operand::Move { local: f_ref_local },
+                            ir::Operand::Move { local: val_ref_local },
+                        ],
+                        ab_local,
+                        Some(after_bb),
+                        unwind_ir,
+                    )
                 }),
             )
         }

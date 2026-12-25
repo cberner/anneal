@@ -221,9 +221,10 @@ theorem aborts {p : Program} {progMeta : TbProgramMeta} {body : Body}
       (UInt64.ofNat off).toNat len64.toNat .read .visitChildrenOfAccessed =
         .ok tb3 from h3]
   -- The panic aborts.
-  have hstep : evalStepTbWith p progMeta 0 s = evalTerminatorTb p tmeta body bb
-      f rest s p.panicStrategy p.hasLocalPanicHandler p.overflowChecks := by
-    unfold evalStepTbWith
+  have hstep : evalStepTbWithState p progMeta 0 s = evalTerminatorTb p tmeta
+      body bb f rest s p.panicStrategy p.hasLocalPanicHandler
+      p.overflowChecks := by
+    unfold evalStepTbWithState
     rw [h.frames]
     dsimp only
     rw [h.active]
@@ -232,6 +233,7 @@ theorem aborts {p : Program} {progMeta : TbProgramMeta} {body : Body}
     dsimp only
     rw [hend, hlen, hterm]
     rfl
+  unfold evalStepTbWith
   rw [hstep]
   unfold evalTerminatorTb
   dsimp only

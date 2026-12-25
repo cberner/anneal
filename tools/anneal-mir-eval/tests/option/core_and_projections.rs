@@ -103,12 +103,10 @@ pub(super) fn option_payload_projection_reads_some_and_is_ub_on_none() {
     assert_eq!(none_unit.ub_class, Some(UbClass::ZstOptionNonePayloadRead));
     assert_eq!(none_unit.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
 
-    // `readPlaceV2` moves the only field out of a variant, as `match` on an
-    // owned `Option` does.
+    // `readPlaceV2` refuses moves through `.downcast`.
     let move_payload =
         read_payload(U8_TY, Operand::Move { local: 1, projection: payload_proj(U8_TY) });
-    assert_eq!(returned(run(&move_payload, &[some(Val::u8(42))])), Val::u8(42));
-    assert_eq!(fault_kind(run(&move_payload, &[NONE])), FaultKind::Undefined);
+    assert_eq!(fault_kind(run(&move_payload, &[some(Val::u8(42))])), FaultKind::Unsupported);
 
     // Only variant 1 followed by field 0 of the payload type is a payload path.
     for proj in [

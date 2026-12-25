@@ -96,17 +96,38 @@ theorem_name = "refute_tb_access_mem_none_tag_ub"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_builder_entry_owners"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Entry checks owner identities even if both vector spans are empty."
+anchor = "!ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then"
+replacement = "false then"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_entry_owners"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_return_owners"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A root return cannot transfer the same empty buffer twice."
+anchor = "!tbReturnOwnedTreeOk body.vtables st2.mem retTy retVal then"
+replacement = "false then"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_page_builder_return_owners"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_init_state_rejects_bad_entry_refs"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith rejects invalid entry references as UB"
 anchor = """
-          let entryMeta := lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta
-          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables then
+          if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables ||
+              !ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then
             .error .undefined"""
 replacement = """
-          let entryMeta := lookupBodyTbMeta p.entryDefId body.tbMeta progMeta.bodyMeta
-          if false then
+          if !ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then
             .error .undefined"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_init_state_rejects_bad_entry_refs"
@@ -139,11 +160,14 @@ anchor = """
             else if !refsStayInCallerMem st2.callerMem retTy retVal ||
                 !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] body.vtables ||
                 !spansPairwiseDisjoint
-                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal] body.vtables) then
+                  (tbEntryValueSpans tmeta st2.mem 0 [retTy] [retVal]
+                    body.vtables) ||
+                !tbReturnOwnedTreeOk body.vtables st2.mem retTy retVal then
               .fault .undefined"""
 replacement = """
             else if !refsStayInCallerMem st2.callerMem retTy retVal ||
-                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] body.vtables then
+                !entryRefsValidTb tmeta st2.mem 0 [retTy] [retVal] body.vtables ||
+                !tbReturnOwnedTreeOk body.vtables st2.mem retTy retVal then
               .fault .undefined"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_root_return_rejects_overlapping_mut"
@@ -156,14 +180,14 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalTerminatorTb root return fails UB if miriExitCallFrame fails"
 anchor = """
         | .ok (retVal, retTag, st1) =>
-          match miriExitCallFrame st1.mem st1.tbState f.frameId with
-          | .err _ _ => .fault .undefined
-          | .ok tb' =>"""
+          match tbExitFrameAndClean st1 f.frameId f.frame.locals with
+          | .error k => .fault k
+          | .ok st2 =>"""
 replacement = """
         | .ok (retVal, retTag, st1) =>
-          match (.ok st1.tbState : MiriTbResult MiriTbState) with
-          | .err _ _ => .fault .undefined
-          | .ok tb' =>"""
+          match tbRetireSlots st1 f.frame.locals with
+          | .error k => .fault k
+          | .ok st2 =>"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_root_return_exits_call_frame"
 needs_wf_helper = false
@@ -178,11 +202,11 @@ anchor = """
                   retTag (lookupLocalFacts 0 tmeta.localFacts)
                   (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
-              | .ok _ =>"""
+              | .ok (st3, _) =>"""
 replacement = """
               match (.ok (st2, retTag) : Except FaultKind (StateTb × TbTagVal)) with
               | .error k => .fault k
-              | .ok _ =>"""
+              | .ok (st3, _) =>"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_root_return_retags_ret_val"
 needs_wf_helper = false
@@ -223,82 +247,6 @@ replacement = """
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_tb_downcast_rejects_prov"
 sanity_module = "StepPlacesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_move_variant_without_tree"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
-target_module = "Trusted/MirSemantics/Step/PlacesV2"
-description = "readPlaceTb refuses the reads and moves that only the sequential model evaluates"
-anchor = """
-          if operandOnlySequentialV2 bodyLocals locals0 st1.mem op then"""
-replacement = """
-          if false then"""
-fixture_module = "StepPlacesRefutations"
-theorem_name = "refute_tb_move_variant_without_tree"
-sanity_module = "StepPlacesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "evalRefRvalueTb refuses a mutable borrow that only the sequential model makes"
-anchor = '''
-(projsDowncastMutUnsafeV2 baseTy projs' ||
-          mutBorrowOnlySequentialV2 baseTy projs') then .error .unsupported'''
-replacement = "projsDowncastMutUnsafeV2 baseTy projs' then .error .unsupported"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_reference"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "only the sequential model relies on a wide reference or one in a struct not being null"
-anchor = "        | some [(1, _)] => true"
-replacement = "        | some [(1, _)] => false"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_thin"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "every model borrows a thin reference that is the tag"
-anchor = "      Nat.ble off tag.1 && refHoldsTag && !isThinRef"
-replacement = "      Nat.ble off tag.1 && refHoldsTag"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_behind_field"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "mutBorrowOnlySequentialV2 follows the fields before the enum"
-anchor = "  | ty, p :: rest => mutBorrowOnlySequentialV2 (projectedTyV2 ty p) rest"
-replacement = "  | _, _ :: _ => false"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_nested"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "mutBorrowOnlySequentialV2 follows the fields after a variant"
-anchor = "    nicheFieldOnlySequentialV2 ty v i t || mutBorrowOnlySequentialV2 t rest"
-replacement = "    nicheFieldOnlySequentialV2 ty v i t"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 
 [[guards]]
@@ -357,7 +305,7 @@ target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith enforces spansPairwiseDisjoint on Vec/Box/implicitWrites entry arguments"
 anchor = """
           else if (entryMeta.implicitWrites ||
-              paramTys.any tyReachesHeapTb ||
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
               (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
                 (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
@@ -373,10 +321,10 @@ needs_wf_helper = false
 guard_id = "tb_init_state_rejects_nested_heap_overlap"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
-description = "initStateTbWith checks tyReachesHeapTb so aliased heap buffers behind &mut Box/&mut Vec cannot bypass spansPairwiseDisjoint when implicitWrites = false"
+description = "initStateTbWith checks tyHasNestedHeapHandleV2 so aliased heap buffers behind &mut Box/&mut Vec cannot bypass spansPairwiseDisjoint when implicitWrites = false"
 anchor = """
           else if (entryMeta.implicitWrites ||
-              paramTys.any tyReachesHeapTb ||
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
               (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
                 (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then

@@ -232,8 +232,9 @@ theorem held_of_ref {m : MemoryState} {req : Mutability} {l : StructLayout}
         (.tuple vs) = .ok () := by
   rw [V2Memory.Internal.refValidInMem_ptr_eq m req (.struct_ l fs) p rfl] at h
   unfold V2Memory.Internal.refPtrBody at h
-  rw [hdata, Bool.or_true, Bool.not_true, Bool.and_false,
-    ite_false_of (fun h => nomatch h), hlay] at h
+  rw [show isKeyEnumReceiverV2 (.struct_ l fs) = false from rfl,
+    ite_false_of (fun h => nomatch h), hdata, Bool.or_true, Bool.not_true,
+    Bool.and_false, ite_false_of (fun h => nomatch h), hlay] at h
   dsimp only at h
   have hblt : Nat.blt 0 lay.size = true := Nat.ble_eq_true_of_le hsize
   cases hp : p.allocId with
@@ -305,6 +306,13 @@ theorem owned_buffer {m : MemoryState} {aid : AllocId} {l : StructLayout}
   dsimp only [recOwnedWalkV2, recOwnedWalkListV2] at h
   rw [hclosed] at h
   dsimp only at h
+  cases hstr : stringFieldsValidV2 m l (.vec elem :: fs)
+      (.vec buf cap len :: vs) with
+  | false => rw [hstr] at h; cases h
+  | true =>
+  rw [hstr] at h
+  dsimp only [Bool.not] at h
+  rw [ite_false_of (fun h => nomatch h)] at h
   cases hcap : Nat.blt cap.toNat isizeMaxBytes with
   | false => rw [hcap] at h; cases h
   | true =>
@@ -473,8 +481,7 @@ theorem load_field {tb : MiriTbState}
   dsimp only
   rw [hread]
   dsimp only [List.isEmpty]
-  rw [show derefReadsRefHolderTb [.deref, .field i fty] fty = false from rfl,
-    ite_false_of (fun h => nomatch h), ite_false_of (fun h => nomatch h), hproj]
+  rw [ite_false_of (fun h => nomatch h), hproj]
   dsimp only
   unfold tbCommitMemRead
   rw [hv.layout]
@@ -522,12 +529,9 @@ theorem ref_field {d : LocalId} {req : Mutability} {tag' : TbTagVal}
     rw [halign]
     exact fun h => nomatch h
   have h2 : ¬ ((Mutability.beq req .mut &&
-      (projsDowncastMutUnsafeV2 (.ref from_ (.struct_ l fs))
-          [.deref, .field i fty] ||
-        mutBorrowOnlySequentialV2 (.ref from_ (.struct_ l fs))
-          [.deref, .field i fty])) = true) := by
-    rw [hdown, show mutBorrowOnlySequentialV2 (.ref from_ (.struct_ l fs))
-      [.deref, .field i fty] = false from rfl, Bool.or_false, Bool.and_false]
+      projsDowncastMutUnsafeV2 (.ref from_ (.struct_ l fs))
+        [.deref, .field i fty]) = true) := by
+    rw [hdown, Bool.and_false]
     exact fun h => nomatch h
   dsimp only [evalRvalueTb, evalRefRvalueTb, tbTouchIndexProjs,
     resolveIndexProjsV2, consResolvedProjV2]

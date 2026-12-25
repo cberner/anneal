@@ -14,14 +14,11 @@ use super::types::*;
 
 mod body_places;
 mod calls_terminators;
-mod concurrent_pointers;
 mod core_calls;
 mod detection;
 mod fake_address_of;
-mod iterators;
 mod neon;
 mod profile_v2;
-mod ref_holders;
 mod types_layout;
 mod x86;
 mod x86_ops;

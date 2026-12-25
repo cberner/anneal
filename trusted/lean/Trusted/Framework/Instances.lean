@@ -30,7 +30,7 @@ variable [ByteOrder]
 # MIR ExecutionModel Instances (`Trusted.Framework.Instances`)
 
 Connects `Trusted.Framework.ExecutionModel` and `FnContract` directly to
-`Trusted.MirSemantics` without wrapping inner small-step transitions:
+`Trusted.MirSemantics` using the ordinary transitions for captured MIR.
 
 1. **ABI and signature pinning (`AbiKind`, `MirSignature`):** Binds contract
    entries to explicit `isUnsafe`, calling-convention `AbiKind`, parameter
@@ -49,11 +49,13 @@ Connects `Trusted.Framework.ExecutionModel` and `FnContract` directly to
    never reaches `.aborted`) and `MirProfileV2` requiring
    `mirProfileV2ModelGaps` (prepending
    `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` to
-   `defaultMirDownstreamGaps` because Profile v2 models panics as
-   `.done (.aborted _)` and `.done (.unwound _)` without the code that the panic
-   runtime runs), eliminating per-profile contract duplication while
+   `defaultMirDownstreamGaps` because Profile v2 models `--panic abort` panics
+   as `.done (.aborted _)`), eliminating per-profile contract duplication while
    projecting `wellFormed` directly to `WellFormed` / `WellFormedV2` with zero
    WHNF overhead.
+3. **Assumed calls (`MirProfileV2WithStubs`)** use a separate relation for
+   structured Profile v2 envelopes containing direct external calls. It
+   preserves ordinary steps and adds a demonic step at the stub boundary.
 -/
 
 -- Re-export `Trusted.MirAst.AbiKind` under `Trusted.Framework` for callers
@@ -235,8 +237,10 @@ closed at `initState`. -/
 /-- Check that a returned Profile v2 `(ret, mem)` satisfies `checkValV2` on
 `body.locals[0]`, `validCallerMemory`, caller-memory reference confinement
 (`refsStayInCallerMem`), pointee validity (`refsValidInMem` or vtable-aware
-`refsValidInMemWithVTables body.vtables`), and mutable borrow disjointness
-(`spansPairwiseDisjoint`). -/
+`refsValidInMemWithVTables body.vtables`), the same ownership forest as
+at entry and mutable borrow disjointness (`spansPairwiseDisjoint`).
+Checking fields independently cannot establish the invariant of a
+String or uniqueness of an opaque box across a whole return value. -/
 def ValidMirReturnValV2 (body : Body) (ret : Val)
     (mem : CallerMemory) : Prop :=
   match MirSemantics.getElem? body.locals 0 with
@@ -249,12 +253,13 @@ def ValidMirReturnValV2 (body : Body) (ret : Val)
      else
       refsValidInMemWithVTables body.vtables (entryMemoryWithCaller mem)
         retTy ret) = true ∧
-    spansPairwiseDisjoint
-      (if !tyHasDynV2 retTy then
-        valueAccessSpans (entryMemoryWithCaller mem) retTy ret
-       else
-        valueAccessSpansWithVTables body.vtables (entryMemoryWithCaller mem)
-          retTy ret) = true
+    (ownedTreeOkWithVTablesV2 body.vtables (entryMemoryWithCaller mem) [retTy] [ret] &&
+      spansPairwiseDisjoint
+        (if !tyHasDynV2 retTy then
+          valueAccessSpans (entryMemoryWithCaller mem) retTy ret
+         else
+          valueAccessSpansWithVTables body.vtables (entryMemoryWithCaller mem)
+            retTy ret)) = true
   | none => False
 
 /-- Return `true` when `body` carries vtable descriptors or mentions any
@@ -350,7 +355,8 @@ unconditionally) until Pass-2 Profile v2 `lean-miri` correspondence lands. -/
 
 /-- Check that a returned Profile v3 `(ret, mem)` matches `body.locals[0]`,
 satisfies `validCallerMemory`, caller-memory reference confinement
-(`refsStayInCallerMem`), TB pointee validity (`entryRefsValidTb`), and mutable
+(`refsStayInCallerMem`), TB pointee validity (`entryRefsValidTb`), the same
+unique ownership forest as at entry (including empty buffers), and mutable
 borrow disjointness (`spansPairwiseDisjoint` over `tbEntryValueSpans`). -/
 noncomputable def ValidMirReturnValTbWith (retMeta : TbTypeMeta) (body : Body)
     (ret : Val) (mem : CallerMemory) : Prop :=
@@ -360,6 +366,7 @@ noncomputable def ValidMirReturnValTbWith (retMeta : TbTypeMeta) (body : Body)
     validCallerMemory mem = true ∧
     refsStayInCallerMem mem retTy ret = true ∧
     entryRefsValidTb retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] body.vtables = true ∧
+    ownedTreeOkWithVTablesV2 body.vtables (entryMemoryWithCaller mem) [retTy] [ret] = true ∧
     spansPairwiseDisjoint
       (tbEntryValueSpans retMeta (entryMemoryWithCaller mem) 0 [retTy] [ret] body.vtables) =
       true
@@ -405,7 +412,7 @@ mutual
     | .str
     | .recSelf _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _
     | .unsupported => false
@@ -445,7 +452,7 @@ mutual
     | .recSelf _
     | .dynTrait _
     | .dynMetadata _
-    | .fmtFormatter
+    | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
     | .fnDef _
     | .fnPtr _
     | .unsupported => false
@@ -508,7 +515,7 @@ noncomputable def mirProfileV3RequiredGaps (body : Body) : List DisclosedGap :=
     withNested
 
 /-- Model-wide gaps required by Profile v3 Tree Borrows (`mir_profile_v3_tb`),
-matching `mirProfileV2ModelGaps` for the panic runtime abstraction. -/
+matching `mirProfileV2ModelGaps` for `--panic abort` runtime abstraction. -/
 @[reducible] def mirProfileV3ModelGaps : List DisclosedGap :=
   .panicRuntimeAbstraction "mir_profile_v3_tb" :: defaultMirDownstreamGaps
 
@@ -565,6 +572,208 @@ abbrev MirRefutationEntry := RefutationEntry MirSignature Query
 /-- Unified MIR verification envelope alias. -/
 abbrev MirVerificationEnvelope :=
   VerificationEnvelope Program Body MirSignature Query Val CallerMemory
+
+/-! ## Direct calls in structured Profile v2 envelopes
+
+Contracts are supplied by the same list that EnvelopeTheorem accounts for
+by identity, signature, gap and realizability. No rule here admits an
+external body as an entry point or assumes a postcondition of captured MIR.
+Unstructured executions, indirect calls and other profiles still reject
+calls without an executable body. -/
+
+/-- Preserve the ordinary model definitionally when no call can reach
+a contract. In particular a declaration alone does not change execution. -/
+noncomputable def callsExternalV2 (p : Program) : Bool :=
+  p.bodies.any fun b => b.basicBlocks.any fun bb =>
+    match bb.terminator with
+    | .call id _ _ _ _ =>
+      match MirSemantics.getElem? p.bodies id with
+      | some callee => callee.isExternal
+      | none => false
+    | _ => false
+
+/-- Only direct Rust calls to signature-only bodies use the stub rule.
+Use the ordinary call setup (see evalCallWithV2 for the pinned Call
+semantics). The transient callee frame supplies the actual argument
+values after moves, and the caller stack to resume on every exit. -/
+noncomputable def startStubCallV2 (p : Program) (s : State) :
+    Option (Body × StepResult State TerminalOut) :=
+  match s.frames with
+  | [] => none
+  | f :: rest =>
+    match activeFrameBody p f with
+    | none => none
+    | some b =>
+      match MirSemantics.getElem? b.basicBlocks f.blockIdx with
+      | none => none
+      | some bb =>
+        if !Nat.beq f.stmtIdx bb.statements.length then none
+        else match bb.terminator with
+        | .call id args dst tgt uw =>
+          match MirSemantics.getElem? p.bodies id with
+          | some callee =>
+            if !callee.isExternal then none
+            else some (callee, evalCallWithV2
+              (fun prog c => AbiKind.beq c.abi .rust &&
+                StubBodyStaticAdmittedV2 prog c)
+              p b f rest s.mem s.callerMem id args dst tgt uw)
+          | none => none
+        | _ => none
+
+/-- The envelope requires distinct identities. Check the signature here
+as well so even isolated steps cannot use a mismatched summary. -/
+noncomputable def stubForV2 (body : Body) :
+    List MirAssumedStub → Option MirAssumedStub
+  | [] => none
+  | stub :: rest =>
+    if stringBeq body.identity stub.identity then
+      if bodyMatchesMirSignature body stub.sig then some stub else none
+    else stubForV2 body rest
+
+/-- At the boundary all current allocations, including the caller's
+spilled locals, are visible. Memory can grow but cannot lose allocation
+history, reuse an id, resize in place, or resurrect a dead allocation.
+The stub's explicit frame can further restrict these changes. -/
+def StubMemoryFitsV2 (before : MemoryState) (after : CallerMemory) : Prop :=
+  after.allocations = before.allocations ∨
+    ((∀ a, a ∈ before.allocations → ∃ b, b ∈ after.allocations ∧
+        a.allocId = b.allocId ∧ a.alignLog2 = b.alignLog2 ∧
+        a.mutability = b.mutability ∧ a.bytes.length = b.bytes.length ∧
+        (a.live = false → b = a) ∧ (a.mutability = .shared → b = a)) ∧
+      (∀ b, b ∈ after.allocations →
+        (∃ a, a ∈ before.allocations ∧ a.allocId = b.allocId) ∨
+        before.nextAllocId ≤ b.allocId))
+
+/-- A stub may return a dangling raw pointer whose provenance occurs in
+neither the caller's state nor the stub's post-memory. As at entry
+(`entryMemoryForArgsV2`), reserve these identities before any caller
+allocation. The next fresh id cannot decrease, even after deallocation.
+This models the fresh id from "let id = self.tcx.reserve_alloc_id();"
+(rust-lang/rust 8144389c895da997dbdecaa635e41d6a50be6ffd,
+compiler/rustc_const_eval/src/interpret/memory.rs). -/
+noncomputable def reserveStubReturnV2 (m : MemoryState) (v : Val) : MemoryState :=
+  match maxValPtrAllocId v with
+  | 0 => m
+  | id + 1 => { m with nextAllocId := Nat.max m.nextAllocId (id + 2) }
+
+/-- Use the full post-memory, reserving ids including dangling provenance.
+Within the behavioral domain, any permitted but incompatible update
+makes verification fail. Outside that domain the callee is only required
+to be safe. Its possible exits still respect allocation history.
+Exposure of provenance is outside this call model and is disclosed
+with the stub assumptions. -/
+noncomputable def resumeStubV2 (promised : Prop)
+    (before : MemoryState) (m : CallerMemory)
+    (k : MemoryState → StepResult State TerminalOut)
+    (r : StepResult State TerminalOut) : Prop :=
+  (StubMemoryFitsV2 before m ∧
+    r = k { before with allocations := m.allocations
+                        nextAllocId := Nat.max before.nextAllocId
+                          (maxAllocAndProvId m.allocations + 1) }) ∨
+  (¬ StubMemoryFitsV2 before m ∧ promised ∧ r = .fault .unsupported)
+
+/-- One demonic, atomic step. Repeating the unchanged call site models
+permitted divergence. Outside behaviorPre the stub gives only safety and
+outcome validity, including allocation history and the panic strategy.
+An unwind promise under abort is incompatible and faults. A failed
+unsafe precondition faults even when the postcondition or frame has
+no witnesses. -/
+noncomputable def runStubV2 (p : Program) (before : State)
+    (body : Body) (c : FnContract Query Val CallerMemory)
+    (q : Query) (frame caller : FrameState) (rest : List FrameState)
+    (mem : MemoryState) (r : StepResult State TerminalOut) : Prop :=
+  (¬ c.effectiveSafetyPre body.isUnsafe q ∧ r = .fault .undefined) ∨
+  (c.effectiveSafetyPre body.isUnsafe q ∧
+    ((¬ ValidEntryArgsV2 body q ∧ r = .fault .unsupported) ∨
+    (ValidEntryArgsV2 body q ∧ (
+      ((c.behaviorPre q → c.effects.terminates = false) ∧ r = .step before) ∨
+      (∃ v m, ValidMirReturnValV2 body v m ∧
+        (c.behaviorPre q → c.postReturn q v m) ∧
+        resumeStubV2 (c.behaviorPre q) mem m (fun m' =>
+          evalReturnToCallerV2 p body ⟨[], .return_, false⟩
+            { frame with locals := [.immediate (some v)] }
+            caller rest (reserveStubReturnV2 m' v) before.callerMem) r) ∨
+      (∃ m, validCallerMemory m = true ∧
+        (c.behaviorPre q → c.effects.noUnwind = false ∧ c.postUnwind q m) ∧
+        (c.behaviorPre q ∨ p.panicStrategy = .unwind) ∧
+        resumeStubV2 (c.behaviorPre q) mem m (fun m' =>
+          match p.panicStrategy with
+          | .unwind => propagateUnwindV2 p m' before.callerMem (caller :: rest)
+          | .abort => .fault .unsupported) r) ∨
+      (∃ m, validCallerMemory m = true ∧
+        (c.behaviorPre q → c.effects.noAbort = false ∧ c.postAbort q m) ∧
+        resumeStubV2 (c.behaviorPre q) mem m (fun m' =>
+          .done (.aborted (extractCallerMemory before.callerMem m'))) r)))))
+
+/-- All non-stub steps retain StepV2, including formatting choices.
+Direct calls to missing or incompatible summaries fail closed. -/
+noncomputable def StepWithStubsV2 (stubs : List MirAssumedStub)
+    (p : Program) (s : State) (r : StepResult State TerminalOut) : Prop :=
+  match startStubCallV2 p s with
+  | none => StepV2 p s r
+  | some (_, .fault k) => r = .fault k
+  | some (_, .done _) => r = .fault .unsupported
+  | some (b, .step next) =>
+    match next.frames, stubForV2 b stubs with
+    | f :: caller :: rest, some a =>
+      match extractImmediateArgs ((f.locals.drop 1).take b.argumentCount) with
+      | none => r = .fault .unsupported
+      | some args =>
+        runStubV2 p s b a.framed ⟨args, ⟨next.mem.allocations⟩⟩
+          f caller rest next.mem r
+    | _, _ => r = .fault .unsupported
+
+/-- Prefixes include the continuations of *all* contract choices. -/
+inductive ReachesWithStubsV2 (stubs : List MirAssumedStub) (p : Program) :
+    State → State → Prop where
+  | refl (s : State) : ReachesWithStubsV2 stubs p s s
+  | tail {a b c : State} :
+      ReachesWithStubsV2 stubs p a b →
+      StepWithStubsV2 stubs p b (.step c) →
+      ReachesWithStubsV2 stubs p a c
+
+/-- Observable steps after any finite prefix, including a fault at entry. -/
+noncomputable def ReachesStubResultV2 (stubs : List MirAssumedStub)
+    (p : Program) (q : Query) (r : StepResult State TerminalOut) : Prop :=
+  match initStateV2 p q with
+  | .error k => r = .fault k
+  | .ok s₀ => ∃ s, ReachesWithStubsV2 stubs p s₀ s ∧ StepWithStubsV2 stubs p s r
+
+/-- Separately require progress at every reachable state. A contract with
+no outcomes can never prove safety by removing the call edge. -/
+noncomputable def WellFormedWithStubsV2 (stubs : List MirAssumedStub)
+    (p : Program) (q : Query) : Prop :=
+  (∃ s₀, initStateV2 p q = .ok s₀ ∧
+    ∀ s, ReachesWithStubsV2 stubs p s₀ s →
+      ∃ r, StepWithStubsV2 stubs p s r) ∧
+  (∀ k, ¬ ReachesStubResultV2 stubs p q (.fault k))
+
+/-- Includes infinite repetitions at any non-terminating stub call. -/
+noncomputable def DivergesWithStubsV2 (stubs : List MirAssumedStub)
+    (p : Program) (q : Query) : Prop :=
+  ∃ s₀, initStateV2 p q = .ok s₀ ∧
+    ∃ trace : Nat → State, trace 0 = s₀ ∧
+      ∀ n, StepWithStubsV2 stubs p (trace n) (.step (trace (n + 1)))
+
+/-- Only structured Profile v2 envelopes bind assumptions to execution.
+The caller must still discharge all captured unsafe calls, including
+after a stub returns. Atomic stub steps enforce the declared safety
+precondition in runStubV2 itself. Stub effects are confined to the
+allocation snapshot, with no changes to exposed provenance. -/
+@[reducible] noncomputable def MirProfileV2WithStubs
+    (stubs : List MirAssumedStub) :
+    ExecutionModel Program Body MirSignature Query Val CallerMemory :=
+  { MirProfileV2 with
+    modelGaps := .unverifiedDownstream "stub_no_provenance_exposure" ::
+      mirProfileV2ModelGaps
+    wellFormed := WellFormedWithStubsV2 stubs
+    produces := MirProduces fun p q out =>
+      ReachesStubResultV2 stubs p q (.done out)
+    diverges := DivergesWithStubsV2 stubs
+    faultsUB := fun p q => ReachesStubResultV2 stubs p q (.fault .undefined)
+    callSafetyAt := fun p =>
+      callSiteSafetyForV2 (ReachesWithStubsV2 stubs p)
+        (StepWithStubsV2 stubs p) p }
 
 end Trusted.Framework
 

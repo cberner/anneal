@@ -17,9 +17,9 @@ use std::{env, fs, process::ExitCode};
 use anneal_mir_eval::{
     Allocation, CallerMemory, CaptureInput, Counterexample, EnumTy, EvalConfig, FaultKind,
     FindPanicReport, IntTy, IntWidth, Mutability, OrderingVal, Outcome, PanicStrategy, ProbeConfig,
-    ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val, X86Feature,
-    X86Features, encode_val, eval_body_with_caller_mem, find_panic_body_with_policy, layout_of_ty,
-    probe_body_with_policy, trace_location, validate_program_config, with_program,
+    ProbeReport, Program, PtrVal, Query, ScalarVal, TargetEndian, TerminalOut, Ty, Val,
+    X86Feature, X86Features, encode_val, eval_body_with_caller_mem, find_panic_body_with_policy,
+    layout_of_ty, probe_body_with_policy, trace_location, validate_program_config, with_program,
     with_target_layout,
 };
 
@@ -124,8 +124,6 @@ fn format_val(val: &Val) -> String {
         Val::Vec { ptr, cap, len } => format!("vec({}, len={len}, cap={cap})", fp(ptr)),
         Val::BoxPtr { ptr, len: Some(n) } => format!("box({}, len={n})", fp(ptr)),
         Val::BoxPtr { ptr, len: None } => format!("box({})", fp(ptr)),
-        Val::DynPtr { ptr, vtable } => format!("dyn({}, vtable={vtable})", fp(ptr)),
-        Val::DynMeta(vtable) => format!("vtable({vtable})"),
         Val::Bool(b) => b.to_string(),
         Val::Char(c) => format!("{c:?}"),
         Val::Ordering(OrderingVal::Less) => "Ordering::Less".into(),
@@ -481,7 +479,7 @@ fn parse_args(
     param_tys: &[Ty],
     endian: TargetEndian,
 ) -> Result<(Vec<Val>, CallerMemory), String> {
-    with_program(program, || {
+    with_target_layout(program.target.layout(), || {
         let mut args = Vec::with_capacity(raw_args.len());
         let mut allocations = Vec::new();
         let mut next_alloc_id = 2u64;

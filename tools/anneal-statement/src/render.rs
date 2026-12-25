@@ -505,13 +505,6 @@ pub fn render_statement_markdown(stmt: &VerificationStatement) -> String {
         "- **Excluded items:** {}",
         format_code_list(&stmt.assumptions.excluded_items, "none")
     );
-    if !stmt.assumptions.unverified_generic_items.is_empty() {
-        let _ = writeln!(
-            out,
-            "- **Generic items not verified for every instance:** {}",
-            format_code_list(&stmt.assumptions.unverified_generic_items, "none")
-        );
-    }
     let _ = writeln!(
         out,
         "- **Excluded traits:** {}",

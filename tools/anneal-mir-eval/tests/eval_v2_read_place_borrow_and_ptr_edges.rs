@@ -18,7 +18,7 @@ use anneal_mir_eval::{
     AllocByte, Allocation, BinOp, Block, Body, CallerMemory, EvalConfig, FaultDetail, FaultKind,
     IntTy, IntWidth, LocalSlot, MachineState, Mutability, Operand, Outcome, PanicStrategy, Place,
     Program, ProjectionElem, PtrVal, Rvalue, Scope, Statement, StepOutcome, TargetEndian,
-    TerminalOut, Terminator, Ty, UbClass, UnOp, Val, eval_body_with_caller_mem,
+    Terminator, Ty, UbClass, UnOp, Val, eval_body_with_caller_mem,
 };
 
 const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
@@ -249,12 +249,7 @@ fn read_place_v2_deref_tuple_and_downcast_edges() {
 
     let dc_prj = vec![ProjectionElem::Downcast { variant_idx: 1 }, field(0, U8_TY)];
     let s5 = Val::OptionVal(Some(Box::new(Val::u8(5))));
-    let mv_dc = assign0(use_op(move_proj(1, dc_prj.clone())));
-    let mv_out = run_v2(body_of(1, pair(&U8_TY, &opt_u8), vec![mv_dc]), &[s5], &empty);
-    let Outcome::Returned(TerminalOut::Returned { ret, .. }) = mv_out else {
-        panic!("moving the only field out of `Some`: {mv_out:?}");
-    };
-    assert_eq!(ret, Val::u8(5));
+    u_one(pair(&U8_TY, &opt_u8), s5, use_op(move_proj(1, dc_prj.clone())), "Move through Downcast");
     let dc_cp = use_op(copy_proj(1, dc_prj));
     live_ub(pair(&U8_TY, &opt_u8), dc_cp.clone(), UB_UNINIT_LOC, "projected copy from uninit");
     let seed_opt = body_of(0, pair(&U8_TY, &opt_u8), Vec::new());
@@ -403,6 +398,8 @@ fn use_retag_offset_and_ptr_metadata_edges() {
     pm_u(U8_TY, ref_ty(SHARED, Ty::Str), &s1, &ro, "str PtrMetadata");
     pm_u(U8_TY, r_u8, &p1, &ro, "thin PtrMetadata");
     pm_u(U8_TY, p_u8, &ptr_val(None, 0), &empty, "thin PtrMetadata");
-    live_ub(pair(&USIZE_TY, &ref_ty(MUT, Ty::Str)), meta.clone(), UB_UNINIT_LOC, "PtrMetadata");
+    let b_mstr = body_of(0, pair(&USIZE_TY, &ref_ty(MUT, Ty::Str)), vec![assign0(meta.clone())]);
+    let s_mstr = body_of(0, pair(&USIZE_TY, &U8_TY), Vec::new());
+    step_e(&s_mstr, (false, false), b_mstr, None, "outside Profile v2 fragment");
     unsup_rv(pair(&USIZE_TY, &U8_TY), &one, &empty, meta, "unsupported PtrMetadata operand");
 }

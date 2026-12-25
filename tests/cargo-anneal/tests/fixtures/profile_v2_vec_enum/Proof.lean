@@ -862,8 +862,7 @@ private theorem execCoreCallOpWithMem_vecDeref {m : MemoryState}
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
     execAllocCoreCallInfallible evalVecDeref
   dsimp only
-  rw [ib_false (!MirTy.beq sliceRefT sliceRefT)
-    (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
+  rw [ib_false _ (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
   dsimp only [Mutability.beq]
   rw [hRead]; dsimp only; rw [hSl]; rfl
 

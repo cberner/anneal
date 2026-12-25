@@ -55,6 +55,81 @@ fn passive_violations(dir: &Path, receipt: &Value) -> Value {
 }
 
 #[test]
+fn exact_artifacts_bind_externs_even_when_receipt_and_capture_omit_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let art = tmp.path().join("art");
+    let (clean, ..) = sample_receipt_bundle(&art);
+    let path = art.join("result.json");
+    let digest = sha256_hex(b"dependency");
+    let request = json!({
+        "schema_version": 1,
+        "compilation": {
+            "source_root": "rust", "crate_root": "src/lib.rs",
+            "crate_name": "demo", "source_files": ["src/lib.rs"],
+            "externs": {"dep": {"path": "externs/libdep.rlib", "sha256": digest}}
+        },
+        "scope": {"kind": "selected_unit", "roots": ["demo::zero"]},
+        "proof": {"source_root": "authored", "sources": []}
+    });
+    let inspect = |req: &Value, pins: &Value, captured: Option<&Value>, error: Option<&str>| {
+        let mut receipt = pinned_receipt(&clean, pins.clone(), false);
+        let mut capture = json!({"schema_version": 1, "crate_name": "demo"});
+        if let Some(deps) = captured {
+            capture["configuration"] = json!({"externs": deps});
+        }
+        // Rebind the outer hashes so only the dependency checks can fail.
+        let req = serde_json::to_vec(req).unwrap();
+        let cap = serde_json::to_vec(&capture).unwrap();
+        receipt["request_sha256"] = json!(sha256_hex(&req));
+        receipt["audit"]["bindings"]["requestSha256"] = receipt["request_sha256"].clone();
+        receipt["capture_sha256"] = json!(sha256_hex(&cap));
+        receipt["audit"]["bindings"]["captureSha256"] = receipt["capture_sha256"].clone();
+        fs::write(art.join("request.json"), req).unwrap();
+        fs::write(art.join("capture/capture.json"), cap).unwrap();
+        fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let out = run_inspect(
+            &[
+                path.to_str().unwrap(),
+                "--verify-artifacts",
+                art.to_str().unwrap(),
+                "--require-exact-artifacts",
+                "--format",
+                "json",
+            ],
+            None,
+        );
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(i32::from(error.is_some())), "{text}");
+        if let Some(message) = error {
+            assert!(text.contains(message), "{text}");
+        }
+    };
+    inspect(&request, &json!({}), None, Some("request externs disagree"));
+    fs::create_dir(art.join("externs")).unwrap();
+    fs::write(art.join("externs/libdep.rlib"), b"dependency").unwrap();
+    let pins = json!({"dep": digest});
+    inspect(&request, &pins, Some(&pins), None);
+    // The request, file and receipt still agree. Only the captured
+    // binding changed, with matching outer hashes.
+    inspect(
+        &request,
+        &pins,
+        Some(&json!({"dep": DIGEST_B})),
+        Some("`configuration.externs` disagrees with receipt"),
+    );
+    let mut changed = request.clone();
+    changed["scope"] = json!({"kind": "crate"});
+    inspect(&changed, &pins, Some(&pins), Some("selected library unit"));
+    changed = request;
+    changed["compilation"].as_object_mut().unwrap().remove("externs");
+    inspect(&changed, &pins, Some(&pins), Some("request externs disagree"));
+}
+
+#[test]
 fn pinned_externs_and_native_libraries_require_exact_disclosure_and_scope() {
     let tmp = tempfile::tempdir().unwrap();
     let (clean, ..) = sample_receipt_bundle(&tmp.path().join("artifacts"));

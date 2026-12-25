@@ -52,12 +52,6 @@ pub(crate) struct VerifyOutcome {
 
 impl VerifyOutcome {
     pub(crate) fn expect_ok(&self, expected_status: &str) {
-        self.expect_ok_with_warnings(expected_status, &[]);
-    }
-
-    /// Like `expect_ok`, for a specification that the audit warns about with
-    /// exactly the codes `warnings`.
-    pub(crate) fn expect_ok_with_warnings(&self, expected_status: &str, warnings: &[&str]) {
         assert_eq!(
             self.output.status.code(),
             Some(0),
@@ -76,8 +70,7 @@ impl VerifyOutcome {
         assert_eq!(verified.status, expected_status, "{}: {:?}", self.name, verified);
         assert_eq!(verified.audit["exactType"], true, "{}: {}", self.name, verified.audit);
         assert_eq!(verified.audit["replay"], true, "{}: {}", self.name, verified.audit);
-        let codes: Vec<_> = verified.spec_warnings.iter().map(|w| &w["code"]).collect();
-        assert_eq!(codes, warnings, "{}: {:?}", self.name, verified.spec_warnings);
+        assert!(verified.spec_warnings.is_empty(), "{}: {:?}", self.name, verified.spec_warnings);
         assert_eq!(
             verified.audit["axioms"],
             json!(["propext"]),

@@ -9,6 +9,154 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Step/CoreDispatchV2.lean`.
 
 [[guards]]
+guard_id = "page_error_bytes_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Reborrow str bytes through the protected receiver."
+anchor = "| .ok bytes => reborrowRes st1 bytes st1.mem tag"
+replacement = "| .ok bytes => (.ok bytes st1.mem, tag, st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_bytes_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_string_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Give a new String its buffer tag."
+anchor = "(.ok (.tuple [v]) m, .seq [bufTag], st2)"
+replacement = "(.ok (.tuple [v]) m, .seq [tag], st2)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_string_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_borrow_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "String views use the buffer tag."
+anchor = "| .ok () => reborrowRes st2 view st2.mem bufTag"
+replacement = "| .ok () => reborrowRes st2 view st2.mem tag"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_string_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_shared_ok"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Borrowed success needs a tag even without a buffer owner."
+anchor = "if !tbTaggedResultBranch ok err then"
+replacement = "if !isBufferOwnerTb ok && !isBufferOwnerTb err then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_shared_ok"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_branch_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Branch wraps all of the error tags in Break."
+anchor = "reborrowRes st1 result m (.some (.seq [inputTag]))"
+replacement = "reborrowRes st1 result m inputTag"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_branch_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_error_residual_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "FromResidual retains the tags of the error."
+anchor = "| .ok result m => reborrowRes st1 result m inputTag)"
+replacement = "| .ok result m => reborrowRes st1 result m .none)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_error_branch_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_bound_as_ref_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "boundAsRef must read and reborrow through the shared receiver."
+anchor = '''
+  | .boundAsRef, [(.ref .shared ty, .ptr p)], [t0] =>
+    runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>'''
+replacement = '''
+  | .boundAsRef, [(.ref .shared ty, .ptr p)], [_] =>
+    runSlice .shared .shared ty (.ptr p) (.ptrTag Option.none) fun st1 tag =>'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_bound_as_ref_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_vec_index_full_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "vecIndexFull lends the buffer through its own tag."
+anchor = "| .ok (st2, v, bufTag) => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem bufTag"
+replacement = "| .ok (st2, v, bufTag) => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem tag"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_vec_index_full_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_byte_slice_cmp_tags"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Forward with the slice tag loaded from the slot."
+anchor = "ty v inner { isFreeze := true } Option.none"
+replacement = "ty v tag { isFreeze := true } Option.none"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_byte_slice_cmp_tags"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_from_vec_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require a tag on the originating Vec buffer."
+anchor = "  if p.allocId.isSome && (tbExtractPtrTag? tag).isNone then"
+replacement = "  if false then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_cow_from_vec_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_cow_from_slice_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Preserve the inner tag in a Cow shared view."
+anchor = "| .ok v m => reborrowRes st1 v m (.some (.seq [tag]))"
+replacement = "| .ok v m => reborrowRes st1 v m (.some (.seq [.ptrTag none]))"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_cow_from_slice_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_array_as_slice_reborrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Retag an array borrowed as a slice before leaving AsRef."
+anchor = "| .ok (v, mem2) => reborrowRes st1 v mem2 tag"
+replacement = "| .ok (v, mem2) => (.ok v mem2, tag, st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_array_as_slice_reborrow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_get_unchecked_range_to_in_mut"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -209,20 +357,6 @@ replacement = '''
               | .ok p' => .ok (.ptr p')'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_get_unchecked_index_elem_stride"
-sanity_module = "StepCoreDispatchSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "step_v2_get_unchecked_index_out_elem"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
-target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "execCoreCallOp .sliceGetUncheckedIndex returns a reference to the element type"
-anchor = '''
-      if !(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) ||
-          !MirTy.beq elem outElem then'''
-replacement = "      if !(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) then"
-fixture_module = "StepCoreDispatchRefutations"
-theorem_name = "refute_step_v2_get_unchecked_index_out_elem"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
@@ -840,6 +974,93 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_option_tag_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Option<usize> discriminant tests do not read inactive payload bytes."
+anchor = "tbReadIntegerBytes st1 p selfTag IntWidth.isize.byteSize"
+replacement = "tbReadIntegerBytes st1 p selfTag lay.size"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_integer_reads"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_integer_read_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Integer-only contracts must not decode pointer offsets as data"
+anchor = "        if tbBytesHaveNoProv ((a.bytes.drop off).take size) then .ok st1"
+replacement = "        if true then .ok st1"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_integer_reads"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_range_next_start"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A successful next writes exactly the start field through the range loan"
+anchor = "          match tbAccessMem st2 p.allocId loan off 8 .write, p.allocId with"
+replacement = "          match tbAccessMem st2 p.allocId loan off 8 .read, p.allocId with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_range_next"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_range_next_exhausted"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "An exhausted next does not write through the range loan"
+anchor = "        | .ok (.optionVal Option.none) mem2 => (.ok (.optionVal Option.none) mem2, .none, st2)"
+replacement = "        -- Treat the exhausted iterator like a successful advancement."
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_range_next"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_get_range_reborrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A returned subslice reborrows the receiver tag"
+anchor = "        reborrowRes st1 resV mem2 (.some (.seq [selfTag]))"
+replacement = "        (.ok resV mem2, .some (.seq [selfTag]), st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_slice_get_range_reborrow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_from_slice_source"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "copy_from_slice validates the source tag before checking lengths"
+anchor = """
+        match tbReborrowVal st1 (Option.some fid) .fnEntry tmeta.implicitWrites
+            (.ref .shared (.slice elem)) (.slicePtr p len) tSrc { isFreeze := true }
+            Option.none vtables with"""
+replacement = "        match (Except.ok (st1, tSrc) : Except FaultKind (StateTb × TbTagVal)) with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_slice_copy_from_slice_source"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_slice_copy_within_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "copy_within writes through the destination part of the loan"
+anchor = "        tbFinishCopy st1 elem src dst selfTag selfTag count"
+replacement = "        tbFinishCopy st1 elem src src selfTag selfTag count"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_slice_copy_within_write"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_slice_as_mut_ptr_no_writable"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -1136,6 +1357,8 @@ anchor = """
         runSlice .shared inMut optTy (.ptr p) t0 fun st1 selfTag =>
           let stReadRes : Except FaultKind StateTb :=
             if Nat.beq lay.size 0 then .ok st1
+            else if MirTy.beq optTy (.option (.int .isize false)) then
+              tbReadIntegerBytes st1 p selfTag IntWidth.isize.byteSize
             else
               tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
                 p.offsetBytes.toNat lay.size .read
@@ -1178,12 +1401,72 @@ target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallTb fails closed on payload-enum Option::take over reference/heap-handle payloads"
 anchor = """
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        optionTyIsNativeV2 inner || tyHasRefV2 optTy then"""
+        (layoutOfTyV2 (.option inner)).isSome || tyHasRefV2 optTy then"""
 replacement = """
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        optionTyIsNativeV2 inner || false then"""
+        (layoutOfTyV2 (.option inner)).isSome || false then"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_tb_adt_option_guards"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_unwrap_entry"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Retag a borrowed Option payload at call entry before retagging its result."
+anchor = "tbBeginTransientSliceCall tmeta facts st inner v tag vtables sz"
+replacement = "tbBeginTransientSliceCall { tmeta with implicitWrites := false } facts st inner v tag vtables sz"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_unwrap_entry"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_types"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The operation, argument and destination agree even for None"
+anchor = "if !MirTy.beq inner inInner || !MirTy.beq inner dstTy then\n      (.fault .unsupported, .none, st)"
+replacement = "if false then\n      (.fault .unsupported, .none, st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_validates_payload"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_value"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The active payload must have the declared value type"
+anchor = "if !checkValV2 v inner then (.fault .undefined, .none, st)"
+replacement = "if false then (.fault .undefined, .none, st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_validates_payload"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Validate the active references with the destination facts"
+anchor = "else if !entryRefsValidTb tmeta st.mem dstId [inner] [v] vtables then"
+replacement = "else if false then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_validates_payload"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_tb_option_unwrap_reborrows_payload"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Unwrapping a direct Option reborrows the payload using its inner tag"
+anchor = "| .some tag => tbUnwrapSome tmeta dstId vtables st inner v tag"
+replacement = "| .some tag => (.ok v st.mem, tag, st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_tb_option_unwrap_reborrows_payload"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
@@ -1236,14 +1519,8 @@ guard_id = "step_v2_tb_adt_option_unwrap_reborrows_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallTb reborrows unwrapped payload-enum Option::Some(&T) references under Tree Borrows"
-anchor = """
-      match tbUnwrapAdtOptionTag inner t0 with
-      | .error k => (.fault k, .none, st)
-      | .ok innerTag => reborrowRes st resVal mem2 innerTag"""
-replacement = """
-      match tbUnwrapAdtOptionTag inner t0 with
-      | .error k => (.fault k, .none, st)
-      | .ok innerTag => (.ok resVal mem2, innerTag, { st with mem := mem2 })"""
+anchor = "| .ok tag => tbUnwrapSome tmeta dstId vtables st inner v tag"
+replacement = "| .ok tag => (.ok v st.mem, tag, st)"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_tb_adt_option_guards"
 sanity_module = "StepCoreDispatchSanity"
@@ -2481,22 +2758,6 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_range_next_writes"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
-target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "Range::next writes the range if there is an item"
-anchor = """
-        match tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
-            p.offsetBytes.toNat lay.size .write with"""
-replacement = """
-        match tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
-            p.offsetBytes.toNat lay.size .read with"""
-fixture_module = "StepCoreDispatchRefutations"
-theorem_name = "refute_tb_range_next_writes"
-sanity_module = "StepCoreDispatchSanity"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "step_v2_neon_tb_memory"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -2524,5 +2785,221 @@ replacement = '''
         | .big => .ok (.array [a1, b0])'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_neon_ext_byte_order"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_capacity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A full range vector requires growth outside this fragment"
+anchor = "      if !Nat.blt v.len.toNat v.cap.toNat ||"
+replacement = "      if !Nat.ble v.len.toNat v.cap.toNat ||"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A range slot must be accessed through the stored buffer tag"
+anchor = "        let bufTag := tbLookupMemTag aid (off + vecPtrOffsetV2) st1.memTags"
+replacement = "        let bufTag := v.ptr.allocId"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_buffer"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The insertion writes both words of the range"
+anchor = "        match tbAccessMem st1 v.ptr.allocId bufTag start 16 .write, v.ptr.allocId with"
+replacement = "        match tbAccessMem st1 v.ptr.allocId bufTag start 8 .write, v.ptr.allocId with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_push_length"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Push writes the length word in the handle"
+anchor = "          match tbAccessMem st2 p.allocId loan lenOff 8 .write with"
+replacement = "          match tbAccessMem st2 p.allocId loan lenOff 8 .read with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_window_tail"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Check the surviving tail loan even outside the yielded window."
+anchor = "match tbReborrowVal st1 Option.none .default_ false item tail parent"
+replacement = "match tbReborrowVal st1 Option.none .default_ false item x parent"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_window_tail"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_cow_as_bytes_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require the stored byte-slice tag when exposing a Cow."
+anchor = ".ok (st1, true, q, len, t)"
+replacement = ".ok (st1, true, q, len, tag)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_cow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_plan_window_store_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Preserve the new suffix loan in the advanced window cursor."
+anchor = "tbRecordValTags place.allocId place.offset item tail tailTag tags"
+replacement = "tbRecordValTags place.allocId place.offset item tail parent tags"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_window_tail"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_cow_clone_fresh"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "An owned clone must point at the new allocation."
+anchor = "| (.ok v m, t, st1) => (.ok (.adtVal 1 (.tuple [v])) m, .some (.seq [t]), st1)"
+replacement = "| (.ok (.vec _ cap n) m, t, st1) => (.ok (.adtVal 1 (.tuple [.vec src cap n])) m, .some (.seq [t]), st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_cow"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_vec_into_iter_start"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Begin consuming the vector at its first pair."
+anchor = "(.ok (.tuple [v, usizeScalarVal 0]) st.mem, .seq [t, .none], st)"
+replacement = "(.ok (.tuple [v, usizeScalarVal 1]) st.mem, .seq [t, .none], st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_pairs"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_vec_into_iter_next_position"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Advance after reading a pair so exhaustion is observable."
+anchor = "let next := usizeScalarVal (i.bits.toNat + 1)"
+replacement = "let next := usizeScalarVal i.bits.toNat"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_pairs"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_vec_into_iter_next_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Read through the original vector tag."
+anchor = "loadIndirectTb st2 elem ⟨bid, start⟩ (tbExtractPtrTag? t)"
+replacement = "loadIndirectTb st2 elem ⟨bid, start⟩ (tbLookupRootTag bid st2.allocRootTags)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_pairs"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_slice_take_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Preserve the caller's bound."
+anchor = "(.ok (.tuple [s, n]) st.mem, .seq [t, .none], st)"
+replacement = "(.ok (.tuple [s, usizeScalarVal 0]) st.mem, .seq [t, .none], st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_mapped"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_slice_map_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Keep the input's provenance when attaching the mapper."
+anchor = "(.ok (.tuple [s, n, .tuple []]) st.mem, .seq [t, .none, .none], st)"
+replacement = "(.ok (.tuple [s, n, .tuple []]) st.mem, .seq [.none, .none, .none], st)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_mapped"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_slice_map_input_len"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Stop when the slice is exhausted."
+anchor = "if !Nat.blt i (Nat.min n.bits.toNat len.toNat) then"
+replacement = "if !Nat.blt i n.bits.toNat then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_mapped"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_slice_map_input_limit"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A zero bound must suppress a call even on a nonempty slice."
+anchor = "if !Nat.blt i (Nat.min n.bits.toNat len.toNat) then"
+replacement = "if !Nat.blt i len.toNat then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_mapped"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_resize_capacity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Reject growth beyond the original allocation."
+anchor = "if Nat.blt v.cap.toNat n.toNat then (.fault .unsupported, .none, st1)"
+replacement = "if false then (.fault .unsupported, .none, st1)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_resize"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_resize_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require the original buffer tag to initialize the new suffix."
+anchor = "else tbAccessMem st1 v.ptr.allocId (tbExtractPtrTag? bufTag) start count .write"
+replacement = "else Except.ok st1"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_resize"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_pair_tags"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Keep the two distinct slice tags when moving pairs out of the buffer."
+anchor = "(.ok (.adtVal 1 (.tuple [v])) st3.mem, .some (.seq [tv]), st3)"
+replacement = "(.ok (.adtVal 1 (.tuple [v])) st3.mem, .some (.seq [match tv with | .seq [a, _] => .seq [a, a] | _ => tv]), st3)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_pairs"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

@@ -67,11 +67,9 @@ theorem byte_verified {has : X86Feature → Bool} {q : Query}
   subst hp
   have href : refValidInMem (entryMemoryWithCaller cm) .shared octet (.ptr p) =
       .ok () := by
-    have h := hrefs
-    unfold entryRefsValidTb at h
     have h : (match refValidInMem (entryMemoryWithCaller cm) .shared octet
       (.ptr p) with | .ok () => true | .error _ => false) = true :=
-        bool_and_left h
+        bool_and_left (bool_and_left hrefs)
     cases hr : refValidInMem (entryMemoryWithCaller cm) .shared octet
         (.ptr p) with
     | ok => rfl
@@ -132,11 +130,11 @@ theorem byte_verified {has : X86Feature → Bool} {q : Query}
     (ret := some (byte, u8 b.toNat, .none))
     (after := extractReturnMemoryV2 cm m [.immediate (some (u8 b.toNat)),
       .immediate (some (.ptr ⟨some aid, off, .isize⟩))]) rfl
-  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl h4 rfl
-    rfl rfl rfl rfl hsafe) rfl) ?_
+  refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
+    (exit_frame h4 rfl) rfl rfl rfl rfl rfl rfl hsafe) rfl) ?_
   refine ⟨u8 b.toNat, cm, congrArg (fun m => TerminalOut.returned ⟨_, m⟩)
-    hafter, ⟨u8_valid hs.lt, hcm, rfl, rfl, rfl⟩, aid, off, b, rfl, ?_, rfl,
-      rfl⟩
+    hafter, ⟨u8_valid hs.lt, hcm, rfl, rfl, rfl, rfl⟩, aid, off, b, rfl, ?_,
+      rfl, rfl⟩
   exact (readBytes_ok_of_alloc (place := ⟨aid, off.toNat⟩) hs.held.find
     hs.held.live hs.held.bounds (isAligned_zero _ _)).trans
       (congrArg Except.ok hbytes)

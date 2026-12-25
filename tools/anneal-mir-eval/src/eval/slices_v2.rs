@@ -16,54 +16,51 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 
-use super::{
-    CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indirect_tracked,
-    values_v2::int_arg,
-};
+use super::{CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indirect_tracked};
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
     memory::{
-        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, load_indirect,
+        MemPlace, MemoryState, TargetEndian, decode_val, layout_of_ty, load_indirect,
         ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
-        refs_valid_in_mem, slice_get_unchecked_check, spans_pairwise_disjoint,
+        refs_valid_in_mem, spans_pairwise_disjoint,
     },
     target::TargetLayout,
     value::{
-        FaultDetail, PtrVal, ScalarVal, UbClass, Val, check_val, has_interior_mutability_v2,
-        is_data_ty_v2, is_owned_data_ty_v2, is_sized_no_ref_v2, is_slice_iterator_state,
+        FaultDetail, PtrVal, UbClass, Val, check_val, is_data_ty_v2, is_sized_no_ref_v2,
+        is_slice_iterator_state,
     },
 };
 
-pub(super) type OpResult = Result<CoreCallValue, FaultDetail>;
+type OpResult = Result<CoreCallValue, FaultDetail>;
 
-pub(super) fn signature_mismatch() -> FaultDetail {
+fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("core slice call signature is outside the Profile v2 model")
 }
 
-pub(super) fn returned(val: Val) -> OpResult {
+fn returned(val: Val) -> OpResult {
     Ok(CoreCallValue::Returned(val))
 }
 
-pub(super) fn some(val: Val) -> Val {
+fn some(val: Val) -> Val {
     Val::OptionVal(Some(Box::new(val)))
 }
 
 /// `(mutability, element type)` of `&[T]` or `&mut [T]`.
-pub(super) fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
+fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
     let Ty::Ref { mutability, pointee } = ty else { return None };
     let Ty::Slice { elem } = pointee.as_ref() else { return None };
     Some((*mutability, elem))
 }
 
 /// A slice reference argument together with its element type.
-pub(super) struct SliceArg<'a> {
-    pub(super) mutability: Mutability,
-    pub(super) elem: &'a Ty,
-    pub(super) ptr: PtrVal,
-    pub(super) len: u64,
+struct SliceArg<'a> {
+    mutability: Mutability,
+    elem: &'a Ty,
+    ptr: PtrVal,
+    len: u64,
 }
 
-pub(super) fn slice_arg<'a>(arg: &'a (Ty, Val)) -> Option<SliceArg<'a>> {
+fn slice_arg<'a>(arg: &'a (Ty, Val)) -> Option<SliceArg<'a>> {
     let (mutability, elem) = slice_ref(&arg.0)?;
     let Val::SlicePtr { ptr, len } = arg.1 else { return None };
     Some(SliceArg { mutability, elem, ptr, len })
@@ -84,13 +81,13 @@ fn shared_slice_arg<'a>(args: &'a [(Ty, Val)]) -> Option<SliceArg<'a>> {
     slice_arg(arg).filter(|s| s.mutability == Mutability::Shared)
 }
 
-pub(super) fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
+fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
     layout_of_ty(elem, true)
         .map(|lay| lay.size)
         .ok_or_else(|| FaultDetail::unsupported("slice element has no Profile v2 layout"))
 }
 
-pub(super) fn check_slice(
+fn check_slice(
     mem: &MemoryState,
     endian: TargetEndian,
     mutability: Mutability,
@@ -141,19 +138,17 @@ pub(super) fn exec_slice_op_v2(
         }
         CoreCallOp::SliceLast { elem } => {
             let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
-            exec_slice_element(mem, endian, elem, &s, s.len.checked_sub(1), dst_ty)
+            let dst_ok = matches!(dst_ty, Ty::Option { elem: r } if matches!(r.as_ref(),
+                Ty::Ref { mutability: Mutability::Shared, pointee } if pointee.structural_eq(elem)));
+            if !is_sized_no_ref_v2(elem) || !elem.structural_eq(s.elem) || !dst_ok {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
+            let Some(last) = s.len.checked_sub(1) else {
+                return returned(Val::OptionVal(None));
+            };
+            returned(some(Val::Ptr(ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, last)?)))
         }
-        CoreCallOp::SliceGet { elem } => {
-            let [slice, index] = args else { return Err(signature_mismatch()) };
-            let s =
-                shared_slice_arg(core::slice::from_ref(slice)).ok_or_else(signature_mismatch)?;
-            let index = int_arg(index, IntTy::USIZE)?.bits as u64;
-            exec_slice_element(mem, endian, elem, &s, Some(index), dst_ty)
-        }
-        CoreCallOp::SliceGetUncheckedRangeTo
-        | CoreCallOp::SliceGetUncheckedRangeFrom
-        | CoreCallOp::SliceGetUncheckedRange
-        | CoreCallOp::SliceGetUncheckedIndex => exec_get_unchecked(mem, endian, op, args, dst_ty),
         CoreCallOp::SliceSplitAt { mutability, elem } => {
             exec_split_at(mem, endian, *mutability, elem, args, dst_ty)
         }
@@ -191,18 +186,6 @@ pub(super) fn exec_slice_op_v2(
         CoreCallOp::ArrayTryFromSlice { elem, len } => {
             exec_array_try_from_slice(mem, moved, endian, elem, *len, args, dst_ty)
         }
-        CoreCallOp::ArrayRefTryFromSlice { elem, len } => {
-            let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
-            let is_ok = |t: &Ty| {
-                matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
-                if is_array_of(pointee, elem, *len))
-            };
-            if !elem.structural_eq(s.elem) || !is_try_from_slice_result(dst_ty, is_ok) {
-                return Err(signature_mismatch());
-            }
-            chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, *len, &s)?;
-            returned(try_from_slice_result((s.len == *len).then_some(Val::Ptr(s.ptr))))
-        }
         CoreCallOp::SliceCopyFromSlice { elem } => {
             let [dst, src] = args else { return Err(signature_mismatch()) };
             let (Some(dst), Some(src)) = (slice_arg(dst), slice_arg(src)) else {
@@ -225,15 +208,6 @@ pub(super) fn exec_slice_op_v2(
             exec_ptr_copy_nonoverlapping(mem, moved, elem, src.ptr, dst.ptr, dst.len)?;
             returned(Val::Unit)
         }
-        CoreCallOp::SliceSortByKey { path } => {
-            let ([arg], Ty::Unit) = (args, dst_ty) else { return Err(signature_mismatch()) };
-            let s = slice_arg(arg)
-                .filter(|s| s.mutability == Mutability::Mut)
-                .ok_or_else(signature_mismatch)?;
-            check_slice(mem, endian, Mutability::Mut, s.elem, s.ptr, s.len)?;
-            exec_sort_by_key(mem, endian, path, &s)?;
-            returned(Val::Unit)
-        }
         CoreCallOp::SliceAsPtr { elem } => {
             exec_as_ptr(mem, endian, Mutability::Shared, elem, args, dst_ty)
         }
@@ -242,9 +216,7 @@ pub(super) fn exec_slice_op_v2(
         }
         CoreCallOp::RangeInclusiveNew => match (args, dst_ty) {
             ([(lo_ty, lo), (hi_ty, hi)], Ty::Struct(sty))
-                if range_index(dst_ty).is_some()
-                    && matches!(sty.fields.as_slice(), [a, b, Ty::Bool]
-                        if a.structural_eq(lo_ty) && b.structural_eq(hi_ty)) =>
+                if lo_ty.is_usize() && hi_ty.is_usize() && is_range_inclusive_state(sty) =>
             {
                 returned(Val::Tuple(vec![lo.clone(), hi.clone(), Val::Bool(false)]))
             }
@@ -252,7 +224,7 @@ pub(super) fn exec_slice_op_v2(
         },
         CoreCallOp::RangeRev => match (args, dst_ty) {
             ([(ty, v)], Ty::Struct(sty))
-                if range_index(ty).is_some()
+                if is_usize_range(ty)
                     && matches!(sty.fields.as_slice(), [inner] if inner.structural_eq(ty)) =>
             {
                 returned(Val::Tuple(vec![v.clone()]))
@@ -260,9 +232,7 @@ pub(super) fn exec_slice_op_v2(
             _ => Err(signature_mismatch()),
         },
         CoreCallOp::RangeIntoIter => match args {
-            [(ty, v)] if range_iter_index(ty).is_some() && ty.structural_eq(dst_ty) => {
-                returned(v.clone())
-            }
+            [(ty, v)] if is_usize_range_iter(ty) && ty.structural_eq(dst_ty) => returned(v.clone()),
             _ => Err(signature_mismatch()),
         },
         CoreCallOp::RangeNext => exec_range_next(mem, moved, endian, args, dst_ty),
@@ -274,79 +244,6 @@ pub(super) fn exec_slice_op_v2(
         | CoreCallOp::SliceChunksExact => exec_make_iterator(mem, endian, op, args, dst_ty),
         _ => Err(signature_mismatch()),
     }
-}
-
-/// `slice.get(index)` and `slice.last()` (`execSliceElement`). No index means
-/// that there is no such element.
-fn exec_slice_element(
-    mem: &MemoryState,
-    endian: TargetEndian,
-    elem: &Ty,
-    s: &SliceArg<'_>,
-    index: Option<u64>,
-    dst_ty: &Ty,
-) -> OpResult {
-    let dst_ok = matches!(dst_ty, Ty::Option { elem: r } if matches!(r.as_ref(),
-        Ty::Ref { mutability: Mutability::Shared, pointee } if pointee.structural_eq(elem)));
-    if !is_sized_no_ref_v2(elem) || !elem.structural_eq(s.elem) || !dst_ok {
-        return Err(signature_mismatch());
-    }
-    check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
-    let Some(index) = index.filter(|i| *i < s.len) else {
-        return returned(Val::OptionVal(None));
-    };
-    returned(some(Val::Ptr(ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, index)?)))
-}
-
-/// `slice.get_unchecked(index)` and `get_unchecked_mut`. An index out of bounds
-/// is undefined. The ranges are modeled for integer slices only.
-fn exec_get_unchecked(
-    mem: &MemoryState,
-    endian: TargetEndian,
-    op: &CoreCallOp,
-    args: &[(Ty, Val)],
-    dst_ty: &Ty,
-) -> OpResult {
-    let [slice, index] = args else { return Err(signature_mismatch()) };
-    let s = slice_arg(slice).ok_or_else(signature_mismatch)?;
-    let Ty::Ref { mutability: out_mut, pointee: out } = dst_ty else {
-        return Err(signature_mismatch());
-    };
-    let by_index = matches!(op, CoreCallOp::SliceGetUncheckedIndex);
-    let (start, end) = match (op, index) {
-        (CoreCallOp::SliceGetUncheckedIndex, index) => {
-            let index = int_arg(index, IntTy::USIZE)?.bits as u64;
-            (index, index.saturating_add(1))
-        }
-        (CoreCallOp::SliceGetUncheckedRange, (Ty::Range { .. }, Val::Range { start, end })) => {
-            (*start, *end)
-        }
-        (CoreCallOp::SliceGetUncheckedRangeTo, (Ty::RangeTo { .. }, Val::RangeTo(end))) => {
-            (0, *end)
-        }
-        (CoreCallOp::SliceGetUncheckedRangeFrom, (Ty::RangeFrom { .. }, Val::RangeFrom(start))) => {
-            (*start, s.len)
-        }
-        _ => return Err(signature_mismatch()),
-    };
-    let dst_ok = if by_index {
-        is_sized_no_ref_v2(s.elem) && out.structural_eq(s.elem)
-    } else {
-        matches!(s.elem, Ty::Int(_))
-            && matches!(out.as_ref(), Ty::Slice { elem } if elem.structural_eq(s.elem))
-    };
-    if !dst_ok {
-        return Err(signature_mismatch());
-    }
-    if s.mutability == Mutability::Shared && *out_mut == Mutability::Mut {
-        return Err(FaultDetail::undefined("get_unchecked makes a `&mut` from a `&`"));
-    }
-    check_slice(mem, endian, s.mutability, s.elem, s.ptr, s.len)?;
-    let part = slice_get_unchecked_check(mem, s.ptr, s.len, start, end, elem_size(s.elem)?)?;
-    returned(match part {
-        Val::SlicePtr { ptr, .. } if by_index => Val::Ptr(ptr),
-        part => part,
-    })
 }
 
 /// `s[start..end]` on a slice or array reference
@@ -385,7 +282,7 @@ fn exec_subslice(
     returned(Val::SlicePtr { ptr, len: end - start })
 }
 
-/// `execSliceSplitAtCall`, whose elements may also be owned data
+/// `execSliceSplitAtCall`, whose elements may also be integer arrays
 /// (`sliceSplitElemV2`).
 fn exec_split_at(
     mem: &MemoryState,
@@ -402,7 +299,8 @@ fn exec_split_at(
     };
     let dst_ok = matches!(dst_ty, Ty::Tuple { fields } if fields.len() == 2
         && fields.iter().all(half_ok));
-    let elem_ok = is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem);
+    let elem_ok = is_sized_no_ref_v2(elem)
+        || matches!(elem, Ty::Array { elem, .. } if matches!(elem.as_ref(), Ty::Int(_)));
     if !mid_ty.is_usize() || !dst_ok || !elem_ok || !elem.structural_eq(s.elem) {
         return Err(signature_mismatch());
     }
@@ -423,12 +321,11 @@ fn exec_split_at(
 
 /// `sliceAsChunksElemV2`: the element types of `as_chunks` and
 /// `as_chunks_mut`, which include arrays of plain data that occupy at least
-/// one byte and have no interior mutability.
+/// one byte. `is_data_ty_v2` already refuses interior mutability.
 fn is_as_chunks_elem(elem: &Ty) -> bool {
     is_sized_no_ref_v2(elem)
         || matches!(elem, Ty::Array { .. })
             && is_data_ty_v2(elem)
-            && !has_interior_mutability_v2(elem)
             && layout_of_ty(elem, true).is_some_and(|lay| lay.size > 0)
 }
 
@@ -519,13 +416,19 @@ fn exec_array_try_from_slice(
 ) -> OpResult {
     let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
     let array_ty = Ty::Array { elem: Box::new(elem.clone()), len };
-    let dst_ok = is_try_from_slice_result(dst_ty, |t| is_array_of(t, elem, len));
+    // `Result<[T; N], TryFromSliceError>`, where the error is `struct(())`.
+    let dst_ok = matches!(dst_ty, Ty::AdtEnum(aty) if matches!(aty.variants.as_slice(),
+        [Ty::Struct(ok), Ty::Struct(err)]
+            if matches!(ok.fields.as_slice(), [t] if is_array_of(t, elem, len))
+                && matches!(err.fields.as_slice(),
+                    [Ty::Struct(e)] if e.fields.as_slice() == [Ty::Unit])));
     if !elem.structural_eq(s.elem) || !dst_ok || !is_data_ty_v2(&array_ty) {
         return Err(signature_mismatch());
     }
     chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, len, &s)?;
     if s.len != len {
-        return returned(try_from_slice_result(None));
+        let err = Val::Tuple(vec![Val::Tuple(vec![Val::Unit])]);
+        return returned(Val::AdtVal { variant: 1, payload: Box::new(err) });
     }
     let (loaded, class) = match s.ptr.alloc_id {
         None => (decode_val(endian, &array_ty, &[], true)?, UbClass::UninitMemoryRead),
@@ -541,23 +444,7 @@ fn exec_array_try_from_slice(
     let array = loaded.ok_or_else(|| {
         FaultDetail::undefined_classified(class, "array conversion reads uninitialized bytes")
     })?;
-    returned(try_from_slice_result(Some(array)))
-}
-
-/// Whether `ty` is `Result<T, TryFromSliceError>` for a `T` that satisfies
-/// `is_ok`. The error is `struct(())`.
-fn is_try_from_slice_result(ty: &Ty, is_ok: impl Fn(&Ty) -> bool) -> bool {
-    matches!(ty, Ty::AdtEnum(aty) if matches!(aty.variants.as_slice(),
-        [Ty::Struct(ok), Ty::Struct(err)]
-            if matches!(ok.fields.as_slice(), [t] if is_ok(t))
-                && matches!(err.fields.as_slice(),
-                    [Ty::Struct(e)] if e.fields.as_slice() == [Ty::Unit])))
-}
-
-fn try_from_slice_result(ok: Option<Val>) -> Val {
-    let variant = usize::from(ok.is_none());
-    let field = ok.unwrap_or_else(|| Val::Tuple(vec![Val::Unit]));
-    Val::AdtVal { variant, payload: Box::new(Val::Tuple(vec![field])) }
+    returned(Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(vec![array])) })
 }
 
 fn exec_as_ptr(
@@ -584,111 +471,36 @@ fn exec_as_ptr(
     returned(Val::Ptr(s.ptr))
 }
 
-/// The index type of `Range<T>` or `RangeInclusive<T>` over an integer `T`
-/// (`rangeIndexTy?`). The fields are start, end and, for an inclusive range,
-/// the exhausted flag.
-fn range_index(ty: &Ty) -> Option<IntTy> {
+/// Fields of `RangeInclusive<usize>`: start, end, and the exhausted flag.
+fn is_range_inclusive_state(sty: &StructTy) -> bool {
+    matches!(sty.fields.as_slice(), [lo, hi, Ty::Bool] if lo.is_usize() && hi.is_usize())
+}
+
+fn is_usize_range(ty: &Ty) -> bool {
     match ty {
-        Ty::Range { elem } if elem.is_usize() => {
-            Some(IntTy { width: IntWidth::Isize, signed: false })
-        }
-        Ty::Struct(sty) => match sty.fields.as_slice() {
-            [Ty::Int(lo), Ty::Int(hi)] | [Ty::Int(lo), Ty::Int(hi), Ty::Bool] if lo == hi => {
-                Some(*lo)
-            }
-            _ => None,
-        },
-        _ => None,
+        Ty::Range { elem } => elem.is_usize(),
+        Ty::Struct(sty) => is_range_inclusive_state(sty),
+        _ => false,
     }
 }
 
-/// The index type of a range, or of the `Rev` of one (`rangeIterIndexTy?`).
-fn range_iter_index(ty: &Ty) -> Option<IntTy> {
-    match ty {
-        Ty::Struct(sty) if sty.fields.len() == 1 => range_index(&sty.fields[0]),
-        _ => range_index(ty),
-    }
+/// A range, or the `Rev` of one.
+fn is_usize_range_iter(ty: &Ty) -> bool {
+    is_usize_range(ty)
+        || matches!(ty, Ty::Struct(sty)
+            if matches!(sty.fields.as_slice(), [inner] if is_usize_range(inner)))
 }
 
-/// `rangeRank`: the number of values of the index type below `v`. Flipping the
-/// sign bit of a signed integer keeps the order and makes `MIN` rank 0.
-fn range_rank(v: ScalarVal) -> u128 {
-    let sign = if v.signed { 1 << (v.width.bits() - 1) } else { 0 };
-    v.truncated_bits() ^ sign
-}
-
-/// `rangeIndexAt`: the value of the index type with the given rank.
-fn range_index_at(IntTy { width, signed }: IntTy, rank: u128) -> Val {
-    let sign = if signed { 1 << (width.bits() - 1) } else { 0 };
-    Val::Scalar(ScalarVal::new(width, signed, rank ^ sign))
-}
-
-/// `sortKeyRankV2`: the integer at the field path `path` of `val`, as a rank in
-/// the order of its type.
-fn sort_key_rank(path: &[u64], ty: &Ty, val: &Val) -> Option<u128> {
-    match (path, ty, val) {
-        ([], Ty::Int(int), Val::Scalar(v)) if (v.width, v.signed) == (int.width, int.signed) => {
-            Some(range_rank(*v))
-        }
-        ([index, rest @ ..], Ty::Struct(sty), Val::Tuple(vals)) => {
-            let index = usize::try_from(*index).ok()?;
-            sort_key_rank(rest, sty.fields.get(index)?, vals.get(index)?)
-        }
-        _ => None,
-    }
-}
-
-/// `execSliceSortByKey`: sort the elements of `s` by their keys. The order of
-/// two different elements with equal keys is unspecified, so it is refused.
-fn exec_sort_by_key(
-    mem: &mut MemoryState,
-    endian: TargetEndian,
-    path: &[u64],
-    s: &SliceArg<'_>,
-) -> Result<(), FaultDetail> {
-    let no_key = || FaultDetail::unsupported("sorted element has no integer at the key path");
-    let lay = layout_of_ty(s.elem, true).filter(|lay| lay.size > 0).ok_or_else(no_key)?;
-    if s.len == 0 {
-        return Ok(());
-    }
-    let alloc_id = s.ptr.alloc_id.ok_or_else(|| {
-        FaultDetail::undefined_classified(
-            UbClass::NullOrNoProvPtrAccess,
-            "sort of a slice without provenance",
-        )
-    })?;
-    let place = MemPlace { alloc_id, offset: s.ptr.offset_bytes };
-    let bytes = mem.read_bytes(place, s.len * lay.size, lay.align_log2)?;
-    let mut entries = Vec::new();
-    for stored in bytes.chunks_exact(lay.size as usize) {
-        let val = decode_val(endian, s.elem, stored, true)?.ok_or_else(|| {
-            FaultDetail::undefined_classified(
-                UbClass::UninitMemoryRead,
-                "sort of an uninitialized or invalid element",
-            )
-        })?;
-        let rank = sort_key_rank(path, s.elem, &val).ok_or_else(no_key)?;
-        entries.push((rank, encode_val(endian, s.elem, &val, true)?));
-    }
-    entries.sort_by_key(|(rank, _)| *rank);
-    if entries.windows(2).any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1) {
-        return Err(FaultDetail::unsupported("sort of different elements with equal keys"));
-    }
-    let sorted: Vec<_> = entries.into_iter().flat_map(|(_, stored)| stored).collect();
-    mem.write_bytes(place, lay.align_log2, &sorted)
-}
-
-/// The iterator behind a receiver `&ty` or `&mut ty` (`execIteratorNext`): its
-/// place and value.
-pub(super) fn load_receiver(
+/// The iterator behind an `Iterator::next` receiver `&mut ty`
+/// (`execIteratorNext`): its place and value.
+fn load_receiver(
     mem: &MemoryState,
     moved: &MoveTracker<'_>,
     endian: TargetEndian,
-    mutability: Mutability,
     ty: &Ty,
     ptr: &Val,
 ) -> Result<(MemPlace, Val), FaultDetail> {
-    ref_valid_in_mem(mem, endian, mutability, ty, ptr)?;
+    ref_valid_in_mem(mem, endian, Mutability::Mut, ty, ptr)?;
     let (Some(lay), Val::Ptr(PtrVal { alloc_id: Some(alloc_id), offset_bytes, .. })) =
         (layout_of_ty(ty, true), ptr)
     else {
@@ -698,7 +510,7 @@ pub(super) fn load_receiver(
     let val = load_indirect(mem, endian, ty, place, true)?.ok_or_else(|| {
         FaultDetail::undefined_classified(
             moved.as_view().uninit_deref(place, lay.size),
-            "a call on an uninitialized iterator",
+            "Iterator::next on an uninitialized iterator",
         )
     })?;
     Ok((place, val))
@@ -714,10 +526,10 @@ fn exec_range_next(
     let [(Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
         return Err(signature_mismatch());
     };
-    let index = range_iter_index(ty)
-        .filter(|i| matches!(dst_ty, Ty::Option { elem } if **elem == Ty::Int(*i)))
-        .ok_or_else(signature_mismatch)?;
-    let (place, val) = load_receiver(mem, moved, endian, Mutability::Mut, ty, ptr)?;
+    if !is_usize_range_iter(ty) || !matches!(dst_ty, Ty::Option { elem } if elem.is_usize()) {
+        return Err(signature_mismatch());
+    }
+    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
     // `Rev` holds the range in its only field.
     let (range_ty, range_off, range, reverse) = match (ty.as_ref(), &val) {
         (Ty::Struct(sty), Val::Tuple(vs)) if sty.fields.len() == 1 && vs.len() == 1 => {
@@ -727,21 +539,14 @@ fn exec_range_next(
         _ => (ty.as_ref(), 0, &val, false),
     };
     let (lo, hi, inclusive, exhausted, offsets) = match (range_ty, range) {
-        (Ty::Range { .. }, Val::Range { start, end }) => (
-            u128::from(*start),
-            u128::from(*end),
-            false,
-            false,
-            [0, TargetLayout::current().words(1).size, 0],
-        ),
+        (Ty::Range { .. }, Val::Range { start, end }) => {
+            (*start, *end, false, false, [0, TargetLayout::current().words(1).size, 0])
+        }
         (Ty::Struct(sty), Val::Tuple(vs)) => {
             match (vs.as_slice(), sty.layout.field_offsets.as_slice()) {
-                ([Val::Scalar(lo), Val::Scalar(hi)], [a, b]) => {
-                    (range_rank(*lo), range_rank(*hi), false, false, [*a as u64, *b as u64, 0])
-                }
                 ([Val::Scalar(lo), Val::Scalar(hi), Val::Bool(done)], [a, b, flag]) => (
-                    range_rank(*lo),
-                    range_rank(*hi),
+                    lo.truncated_bits() as u64,
+                    hi.truncated_bits() as u64,
                     true,
                     *done,
                     [*a as u64, *b as u64, *flag as u64],
@@ -756,9 +561,9 @@ fn exec_range_next(
         return returned(Val::OptionVal(None));
     } else if lo < hi {
         if reverse {
-            (if inclusive { hi } else { hi - 1 }, 1, range_index_at(index, hi - 1))
+            (if inclusive { hi } else { hi - 1 }, 1, Val::usize_val(hi - 1))
         } else {
-            (lo, 0, range_index_at(index, lo + 1))
+            (lo, 0, Val::usize_val(lo + 1))
         }
     } else if inclusive && lo == hi {
         (lo, 2, Val::Bool(true))
@@ -767,12 +572,12 @@ fn exec_range_next(
     };
     let field_ty = match field {
         2 => Ty::Bool,
-        _ => Ty::Int(index),
+        _ => Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
     };
     let field_place =
         MemPlace { alloc_id: place.alloc_id, offset: place.offset + range_off + offsets[field] };
     store_indirect_tracked(mem, moved, endian, &field_ty, field_place, &new, true)?;
-    returned(some(range_index_at(index, item)))
+    returned(some(Val::usize_val(item)))
 }
 
 /// `sliceIteratorItem`: the type that `next` yields for each iterator state.
@@ -800,7 +605,7 @@ fn slice_iterator_item(sty: &StructTy) -> Option<Ty> {
 /// Split `width` elements off the front of a cursor (`sliceIteratorTake`):
 /// the pointer to them, and the remaining cursor. `None` means that the
 /// cursor holds fewer.
-pub(super) fn take_front(
+fn take_front(
     mem: &MemoryState,
     cursor_ty: &Ty,
     cursor: &Val,
@@ -817,24 +622,6 @@ pub(super) fn take_front(
     Ok(Some((*ptr, Val::SlicePtr { ptr: tail, len: len - width })))
 }
 
-/// The checks of the slice iterator `val` of type `ty` behind `receiver`
-/// (`sliceCursorValid`).
-pub(super) fn check_cursor(
-    mem: &MemoryState,
-    endian: TargetEndian,
-    receiver: &(Ty, Val),
-    ty: &Ty,
-    val: &Val,
-) -> Result<(), FaultDetail> {
-    refs_valid_in_mem(mem, endian, ty, val)?;
-    let (receiver_ty, ptr) = receiver.clone();
-    let spans = ref_access_spans_list(&[receiver_ty, ty.clone()], &[ptr, val.clone()]);
-    if !spans_pairwise_disjoint(&spans) {
-        return Err(FaultDetail::undefined("a slice iterator whose references overlap"));
-    }
-    Ok(())
-}
-
 fn exec_slice_next(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
@@ -842,7 +629,7 @@ fn exec_slice_next(
     args: &[(Ty, Val)],
     dst_ty: &Ty,
 ) -> OpResult {
-    let [(Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
+    let [(recv_ty @ Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
         return Err(signature_mismatch());
     };
     let Ty::Struct(sty) = ty.as_ref() else { return Err(signature_mismatch()) };
@@ -852,8 +639,15 @@ fn exec_slice_next(
     if !dst_ok {
         return Err(signature_mismatch());
     }
-    let (place, val) = load_receiver(mem, moved, endian, Mutability::Mut, ty, ptr)?;
-    check_cursor(mem, endian, &args[0], ty, &val)?;
+    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
+    refs_valid_in_mem(mem, endian, ty, &val)?;
+    let spans =
+        ref_access_spans_list(&[recv_ty.clone(), ty.as_ref().clone()], &[ptr.clone(), val.clone()]);
+    if !spans_pairwise_disjoint(&spans) {
+        return Err(FaultDetail::undefined(
+            "Iterator::next on a slice iterator whose references overlap",
+        ));
+    }
     let Val::Tuple(vals) = &val else { return Err(signature_mismatch()) };
     let mut next = vals.clone();
     let incremented = |count: &Val| {

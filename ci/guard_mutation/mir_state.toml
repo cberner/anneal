@@ -9,6 +9,16 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/State.lean`.
 
 [[guards]]
+guard_id = "state_single_byte_view_parameter"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Only a sole shared byte view can cross the v2 call boundary."
+anchor = "  | false, 1, ret :: .ref .shared (.ref .shared (.slice (.int .i8 false))) :: _ =>"
+replacement = "  | false, _, ret :: .ref .shared (.ref .shared (.slice (.int .i8 false))) :: _ =>"
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_single_byte_view_parameter"
+
+[[guards]]
 guard_id = "state_init_pointer_width_64"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
@@ -502,17 +512,6 @@ theorem_name = "refute_boundary_v2_fake_ptr_metadata_requires_fake_assign"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "boundary_v2_owned_slice_ptr_fake_only"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "bodyFakeAddressOfValidV2 confines raw pointers to slices of owned data to bounds checks"
-anchor = "  ownedSlicePtrsFakeLoopV2 body 0 body.locals &&"
-replacement = "  true &&"
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_v2_owned_slice_ptr_fake_only"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "boundary_v2_fake_ptr_metadata_forbids_non_metadata_use"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
@@ -876,6 +875,17 @@ theorem_name = "refute_boundary_v2_transmute_to_fn_ptr_is_prov_source"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "cursor_local_confinement"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Private iterator locals cannot escape or expose logical fields"
+anchor = "  iteratorUsesValidFromV2 body 0 body.locals"
+replacement = "  true"
+fixture_module = "StateRefutations"
+theorem_name = "refute_cursor_local_confinement"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_rejects_returned_fn_ptr_and_raw_ptrs"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
@@ -1214,4 +1224,88 @@ replacement = '''
       match done.terminator with | .return_ => true | _ => true'''
 fixture_module = "StateRefutations"
 theorem_name = "refute_state_v2_neon_blocks"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_borrow_root"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Empty shared views in a vector cannot name a sibling's unique storage."
+anchor = "roots.all (ownedRootPairOkV2 (false, Option.some s.2.1, []))"
+replacement = "true"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_borrows"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_nested_borrow"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Check a borrowed key against the other key's owned buffer."
+anchor = "here ++ borrowed ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables"
+replacement = "here ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_borrows"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_freeze"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "An immediate pointer payload keeps the local freeze map."
+anchor = "refsValidInMemTbCore vtables sff m iv inner facts"
+replacement = "refsValidInMemTbCore vtables sff m iv inner { isFreeze := true }"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_freeze"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Include borrowed buffer elements carried through Some."
+anchor = "| .option elem, .optionVal (some inner) => tbOwnerBorrowSpans m elem inner"
+replacement = "| .option _, .optionVal (some _) => .ok []"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_owner"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_depth"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Count reference depth through Some."
+anchor = "| .array elem _ | .option elem => tyRefNestDepthTb elem"
+replacement = "| .array elem _ => tyRefNestDepthTb elem"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_nested"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Follow references stored inside an active Option payload."
+anchor = "tbNestedRefsWalk m validateRefs follow elem inner"
+replacement = ".ok ()"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_nested"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_builder_read_only"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Preserve the enclosing permission when checking a shared Cow slice."
+anchor = "match tbNestedRefsWalkArray m true (tbNestedRefsValidAt m (tyRefNestDepthTb e)) e vs with"
+replacement = "match refsValidInMemTbArray [] [] m vs e with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_builder_read_only"
+sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

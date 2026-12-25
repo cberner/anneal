@@ -418,6 +418,37 @@ impl Block {
     }
 }
 
+/// Whether a move out of the place `projection` of a local takes a field of the
+/// local itself (`Trusted.MirSemantics.moveLocalPlaceV2`): the projection has
+/// only fields and variants. The first may be a variant in the sequential
+/// model.
+fn moves_out_of_local(projection: &[PlaceElem]) -> bool {
+    let from_first = match projection.first() {
+        Some(PlaceElem::Field { .. }) => true,
+        Some(PlaceElem::Downcast { .. }) => AliasingMode::current() == AliasingMode::NoAliasingV2,
+        _ => false,
+    };
+    let is_field = |e: &PlaceElem| matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. });
+    from_first && projection.iter().all(is_field)
+}
+
+/// Whether the place `projection` of an enum of type `ty` is the only field of
+/// a variant, such as `(x as Some).0` (`allowDowncastMove` in
+/// `Trusted.MirSemantics.readPlaceV2`).
+fn is_only_variant_field(ty: &Ty, projection: &[PlaceElem]) -> bool {
+    let [PlaceElem::Downcast { variant_idx }, PlaceElem::Field { index: 0, .. }] = projection
+    else {
+        return false;
+    };
+    let adt = match ty {
+        Ty::Option { .. } => return *variant_idx == 1,
+        Ty::RecAdt { defn, .. } => &**defn,
+        _ => ty,
+    };
+    matches!(adt, Ty::AdtEnum(aty)
+        if aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1))
+}
+
 pub(super) fn place_mentions_local_v2(place: &Place, lid: u32) -> bool {
     place.local == lid
         || place.projection.iter().any(|elem| match elem {
@@ -1506,20 +1537,21 @@ impl Body {
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
         // 2. `moveLocalPlaceV2` (`Operand::MovePlace` on a field chain of a
-        //    non-tuple, non-overflow-pair local with a Profile v2 layout).
+        //    non-tuple, non-overflow-pair local with a Profile v2 layout,
+        //    unless it takes the only field of an enum variant).
         // 3. `dropLocalPlaceV2` (`Terminator::Drop` on a non-deref projection
         //    of a local other than a tuple field chain).
         // Because a promoted local remains `.indirect` for the rest of the
-        // body, immediate-only `Option`/payload-enum downcast moves
-        // (`allowDowncastMove`) and unmodeled in-memory `Option` payload
-        // downcasts (`Option<bool>`, `Option<()>`, `Option<Vec<ZST>>`) stay
-        // refused on any local in `promoted_locals`.
+        // body, the unmodeled in-memory downcast of an `Option<Vec<ZST>>`
+        // stays refused on any local in `promoted_locals`.
         let mut promoted_locals = BTreeSet::new();
         let record_move_operand = |op: &Operand, promoted: &mut BTreeSet<u32>| {
             if let Operand::MovePlace { place } = op
-                && matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                && moves_out_of_local(&place.projection)
                 && local_tys.get(place.local as usize).is_some_and(|t| {
-                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_)) && t.v2_layout().is_some()
+                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_))
+                        && !is_only_variant_field(t, &place.projection)
+                        && t.v2_layout().is_some()
                 })
             {
                 promoted.insert(place.local);
@@ -1742,15 +1774,18 @@ impl Body {
                             ));
                         }
                         // An immediate-only Option has no address. Even
-                        // in memory, the payload of `Option<bool>`,
-                        // `Option<()>`, and `Option<Vec<ZST>>` has no modeled
-                        // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
-                        // and a slice element place is resolved without
-                        // downcasts (`Trusted.MirSemantics.sliceElemAddrV2`).
+                        // in memory, the payload of `Option<Vec<ZST>>` has no
+                        // modeled offset, and only the sequential model has one
+                        // for `Option<bool>` and `Option<()>`
+                        // (`Trusted.MirSemantics.optionPayloadOffsetV2`). A
+                        // slice element place is resolved without downcasts
+                        // (`Trusted.MirSemantics.sliceElemAddrV2`).
                         let in_memory =
                             saw_deref || in_memory_local || role == "ref" || role == "ref_mut";
                         let unmodeled_payload = matches!(&cur, Ty::Option { elem } if match &**elem {
-                            Ty::Bool | Ty::Unit => true,
+                            Ty::Bool | Ty::Unit => {
+                                AliasingMode::current() != AliasingMode::NoAliasingV2
+                            }
                             Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
                             _ => false,
                         });
@@ -2005,8 +2040,7 @@ impl Body {
                 // or `(x as V).0` on a single-field variant of an immediate
                 // payload-enum local (including heap-owning and recursive
                 // enums) is modeled by recording `.movedEnumDiscr`
-                // (`allowDowncastMove`), while multi-field variants and
-                // address-taken locals stay refused here.
+                // (`allowDowncastMove`).
                 Operand::MovePlace { place }
                     if local_tys.get(place.local as usize).is_some_and(|t| {
                         match (t, place.projection.as_slice()) {
@@ -2032,49 +2066,20 @@ impl Body {
                             ) if matches!(&**elem, Ty::Tuple { fields, .. }
                                 if matches!(fields.as_slice(), [Ty::Tuple { fields: pair, .. }, Ty::Ref { .. }]
                                     if matches!(pair.as_slice(), [Ty::Ref { .. }, Ty::Ref { .. }]))) => true,
-                            (
-                                Ty::Option { .. },
-                                [
-                                    PlaceElem::Downcast { variant_idx: 1 },
-                                    PlaceElem::Field { index: 0, .. },
-                                ],
-                            ) => true,
-                            (
-                                Ty::AdtEnum(aty),
-                                [
-                                    PlaceElem::Downcast { variant_idx },
-                                    PlaceElem::Field { index: 0, .. },
-                                ],
-                            ) => aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1),
-                            (
-                                Ty::RecAdt { defn, .. },
-                                [
-                                    PlaceElem::Downcast { variant_idx },
-                                    PlaceElem::Field { index: 0, .. },
-                                ],
-                            ) => matches!(
-                                &**defn,
-                                Ty::AdtEnum(aty)
-                                    if aty
-                                        .variant(*variant_idx)
-                                        .is_some_and(|v| v.fields().len() == 1)
-                            ),
-                            _ => false,
+                            (t, projection) => is_only_variant_field(t, projection),
                         }
                     }) && !promoted_locals.contains(&place.local) =>
                 {
                     check_place(local_tys, place, "operand", false, false, false)
                 }
                 // A move out of any other field chain of a local
-                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`)
-                // runs in the local's stack allocation (`moveLocalPlaceV2`),
-                // which needs a layout, and deinitializes the moved field
-                // there unless it is reached through a variant.
+                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`,
+                // `move ((_e as V).i)`) runs in the local's stack allocation
+                // (`moveLocalPlaceV2`), which needs a layout, and
+                // deinitializes the moved field there unless it is reached
+                // through a variant.
                 Operand::MovePlace { place }
-                    if matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
-                        && place.projection.iter().all(|e| {
-                            matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. })
-                        })
+                    if moves_out_of_local(&place.projection)
                         && local_tys
                             .get(place.local as usize)
                             .is_some_and(|t| t.v2_layout().is_some()) =>

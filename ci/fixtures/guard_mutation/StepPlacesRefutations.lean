@@ -277,8 +277,8 @@ noncomputable def dcAlloc (aid : AllocId) (align : Nat) (ty : MirTy) (v : Val) :
 
 /-- Allocation 1 is `Some(Box)` owning allocation 2 (a `u8`), 3 is a `None`
 `Option<Box<u8>>`, 4 is `Some(7u32)` and 5 a `None` `Option<u32>` (direct
-tag), 6 is `Some(true)` (`Option<bool>`, a niche), and 7 is an empty
-`Some(Vec<()>)`. -/
+tag), 6 is `Some(true)` (`Option<bool>`, a niche), 7 is an empty
+`Some(Vec<()>)`, 8 is a `None` `Option<bool>`, and 9 is `Some(())`. -/
 noncomputable def dcMem : MemoryState := {
   allocations := [
     dcAlloc 1 3 (.option (.box dcU8))
@@ -289,8 +289,10 @@ noncomputable def dcMem : MemoryState := {
     dcAlloc 5 2 (.option dcU32) (.optionVal none),
     dcAlloc 6 0 (.option .bool) (.optionVal (some (.bool true))),
     dcAlloc 7 3 (.option (.vec .unit))
-      (.optionVal (some (.vec ⟨none, 1, .isize⟩ 0 0)))]
-  nextAllocId := 8
+      (.optionVal (some (.vec ⟨none, 1, .isize⟩ 0 0))),
+    dcAlloc 8 0 (.option .bool) (.optionVal none),
+    dcAlloc 9 0 (.option .unit) (.optionVal (some .unit))]
+  nextAllocId := 10
 }
 
 /-- Guard `step_v2_downcast_none_undefined`: the `Some` payload of an
@@ -316,12 +318,23 @@ theorem refute_step_v2_downcast_tag_offset :
         [.downcast 1, .field 0 dcU32] = .ok (dcU32, 4) :=
   rfl
 
-/-- Guard `step_v2_downcast_bool_unit`: `Option<bool>` keeps its payload in
-the niche at offset 0, not after a tag, and is unsupported. -/
+/-- Guard `step_v2_downcast_bool_unit`: only the sequential model has an offset
+for the payload of an `Option<bool>` or `Option<()>`. -/
 theorem refute_step_v2_downcast_bool_unit :
+    optionSomeOffsetV2 .bool = none ∧ optionSomeOffsetV2 .unit = none :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `step_v2_payload_offset_bool` and `step_v2_payload_offset_unit`:
+`Option<bool>` keeps its payload in the niche at offset 0, and `Option<()>`
+after a tag. -/
+theorem refute_step_v2_payload_offset :
     projectMemoryPlaceV2 dcMem 6 0 (.option .bool) []
-        [.downcast 1, .field 0 .bool] = .error .unsupported :=
-  rfl
+        [.downcast 1, .field 0 .bool] = .ok (.bool, 0) ∧
+    projectMemoryPlaceV2 dcMem 8 0 (.option .bool) []
+        [.downcast 1, .field 0 .bool] = .error .undefined ∧
+    projectMemoryPlaceV2 dcMem 9 0 (.option .unit) []
+        [.downcast 1, .field 0 .unit] = .ok (.unit, 1) :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- Guard `step_v2_downcast_vec_zst`: in-memory payload projection of
 `Option<Vec<()>>` remains conservatively unsupported. -/
@@ -372,12 +385,11 @@ theorem refute_step_v2_downcast_read_place :
       .ok (dcU32, some (dcU32Val 7), [], dcMem) :=
   rfl
 
-/-- Guard `step_v2_move_option_downcast_indirect`: moving out of `(x as Some).0`
-when `x` lives in memory (`.indirect`) faults with `.unsupported` instead of
-leaving a live copy behind in memory. -/
-theorem refute_step_v2_move_option_downcast_indirect :
-    readPlaceV2 [.option (.box dcU8)] [.indirect ⟨1, 0⟩] dcMem true
-        ⟨0, [.downcast 1, .field 0 (.box dcU8)]⟩ =
+/-- Guard `step_v2_move_variant_fields_only`: only fields and variants of a
+local may be moved out of it, not the elements of an array. -/
+theorem refute_step_v2_move_variant_fields_only :
+    readPlaceV2 [.array dcU32 1] [.immediate (some (.array [dcU32Val 7]))]
+        MemoryState.empty true ⟨0, [.constantIndex 0 1 false]⟩ =
       .error .unsupported :=
   rfl
 
@@ -660,8 +672,8 @@ noncomputable def dmHeapEnumTy : MirTy :=
 
 /-- Guard `step_v2_adt_move_downcast_single_field_only`: moving out of an
 immediate payload enum local succeeds for a single-field variant (including on
-a heap-owning enum, recording `.movedEnumDiscr`), but fails closed with
-`.unsupported` when the variant has more than one field. -/
+a heap-owning enum, recording `.movedEnumDiscr`), and leaves the other fields
+of a variant that has more than one. -/
 theorem refute_step_v2_adt_move_downcast_guards :
     (readPlaceV2 [.unit, dmPlainEnumTy]
         [.immediate none, .immediate (some (.adtVal 0 (.tuple [srU8 7])))]
@@ -673,12 +685,18 @@ theorem refute_step_v2_adt_move_downcast_guards :
         MemoryState.empty true
         ⟨1, [.downcast 0, .field 0 (.int .i8 false)]⟩).map (·.2.1) =
       .ok (some (srU8 7)) ∧
-    readPlaceV2 [.unit, dmPlainEnumTy]
+    (match readPlaceV2 [.unit, dmPlainEnumTy]
         [.immediate none,
          .immediate (some (.adtVal 1 (.tuple [srU8 7, srU8 9])))]
         MemoryState.empty true
-        ⟨1, [.downcast 1, .field 0 (.int .i8 false)]⟩ =
-      .error .unsupported :=
+        ⟨1, [.downcast 1, .field 0 (.int .i8 false)]⟩ with
+     | .ok (_, moved, locals1, mem1) =>
+       match readPlaceV2 [.unit, dmPlainEnumTy] locals1 mem1 true
+           ⟨1, [.downcast 1, .field 1 (.int .i8 false)]⟩ with
+       | .ok (_, sibling, _, _) => Except.ok (moved, sibling)
+       | .error k => Except.error k
+     | .error k => Except.error k) =
+      .ok (some (srU8 7), some (srU8 9)) :=
   ⟨rfl, rfl, rfl⟩
 
 /-- Local drop/move fixtures for direct `readPlaceV2` refutations (decoupled
@@ -1054,6 +1072,62 @@ theorem refute_tb_downcast_rejects_prov :
       .error .unsupported :=
   rfl
 
+/-- `struct Flag(Option<bool>)`. -/
+private noncomputable def sqStructTy : MirTy :=
+  .struct_ ⟨21, 1, 0, [0]⟩ [.option .bool]
+
+/-- `enum Flags { A(Option<bool>), B(u8, Option<()>) }`. -/
+private noncomputable def sqEnumTy : MirTy :=
+  .adtEnum ⟨22, 4, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨23, 4, 0, [1]⟩ [.option .bool],
+      .struct_ ⟨24, 4, 0, [1, 2]⟩ [.int .i8 false, .option .unit]]
+
+/-- Guards `step_v2_seq_payload_bool`, `step_v2_seq_payload_unit`,
+`step_v2_seq_payload_deref`, `step_v2_seq_payload_indirect`,
+`step_v2_seq_payload_moved_struct`, `step_v2_seq_payload_tuple`,
+`step_v2_seq_payload_unreached`, `step_v2_seq_move`,
+`step_v2_seq_move_in_memory`, `step_v2_seq_move_sibling`, and
+`step_v2_seq_move_dead`: only the sequential model reads the payload of an
+`Option<bool>` or `Option<()>` in memory, or moves out of a variant in memory.
+Every model reads both in a local, and faults at the wrong variant of an enum
+around the payload. -/
+theorem refute_operand_only_sequential :
+    let mem : MemoryState :=
+      { nextAllocId := 2
+        allocations := [{
+          allocId := 1, alignLog2 := 0, mutability := .mut, live := true
+          bytes := [.init 1 none, .init 1 none, .init 1 none, .uninit] }] }
+    let opt := MirTy.option .bool
+    let ptr : LocalSlot := .immediate (some (.ptr ⟨some 1, 0, .isize⟩))
+    let some1 : Val := .optionVal (some (.bool true))
+    let bool : List ProjectionElem := [.downcast 1, .field 0 .bool]
+    let only (ty : MirTy) (slot : LocalSlot) (projs : List ProjectionElem)
+        (op : Place → Operand) : Bool :=
+      operandOnlySequentialV2 [ty] [slot] mem (op ⟨0, projs⟩)
+    only (.ref .shared opt) ptr (.deref :: bool) .copy = true ∧
+    only (.ref .shared (.option .unit)) ptr
+      [.deref, .downcast 1, .field 0 .unit] .copy = true ∧
+    only opt (.indirect ⟨1, 0⟩) bool .copy = true ∧
+    only opt (.immediate (some some1)) bool .copy = false ∧
+    only sqStructTy (.immediate (some (.tuple [some1]))) (.field 0 opt :: bool)
+      .move = true ∧
+    only sqStructTy (.immediate (some (.tuple [some1]))) (.field 0 opt :: bool)
+      .copy = false ∧
+    only (.tuple [opt, .bool]) (.immediate (some (.tuple [some1, .bool true])))
+      (.field 0 opt :: bool) .move = false ∧
+    only sqEnumTy (.indirect ⟨1, 0⟩)
+      [.downcast 1, .field 1 (.option .unit), .downcast 1, .field 0 .unit]
+      .copy = true ∧
+    only sqEnumTy (.indirect ⟨1, 0⟩) (.downcast 0 :: .field 0 opt :: bool)
+      .copy = false ∧
+    only (.option (.int .i8 false)) (.indirect ⟨1, 0⟩)
+      [.downcast 1, .field 0 (.int .i8 false)] .move = true ∧
+    only opt (.immediate (some some1)) bool .move = false ∧
+    only sqEnumTy (.immediate (some (.adtVal 1 (.tuple [srU8 7, .optionVal none]))))
+      [.downcast 1, .field 0 (.int .i8 false)] .move = true ∧
+    only opt .dead bool .move = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 private def tbMoveDeinitAlloc : Allocation :=
   { allocId := 1
     alignLog2 := 0
@@ -1153,5 +1227,40 @@ theorem canary_tb_ref_holder_places :
       | .ok _ => true
       | .error _ => false) = true :=
   ⟨rfl, rfl, rfl⟩
+
+/-- Guard `tb_move_variant_without_tree`: Tree Borrows does not support a move
+out of a variant of an enum in memory, neither of one that `readPlaceV2` puts
+there, where it has no tree, nor of one that was there before, nor of the
+`Option<bool>` of a struct. It does not project into an `Option<bool>` in memory
+either, also if that is `None`. -/
+theorem refute_tb_move_variant_without_tree :
+    readPlaceTb [dmPlainEnumTy]
+        [.immediate (some (.adtVal 1 (.tuple [srU8 7, srU8 9])))] [.none]
+        tbMoveDeinitState true
+        ⟨0, [.downcast 1, .field 0 (.int .i8 false)]⟩ =
+      .error .unsupported ∧
+    readPlaceTb [dmPlainEnumTy] [.indirect ⟨2, 0⟩] [.none]
+        { tbMoveDeinitState with
+          mem := {
+            nextAllocId := 3
+            allocations := [{
+              allocId := 2, alignLog2 := 0, mutability := .mut, live := true
+              bytes := [.init 1 none, .init 7 none, .init 9 none, .uninit] }] } }
+        true ⟨0, [.downcast 1, .field 0 (.int .i8 false)]⟩ =
+      .error .unsupported ∧
+    readPlaceTb [sqStructTy] [.immediate (some (.tuple [.optionVal (some (.bool true))]))]
+        [.none] tbMoveDeinitState true
+        ⟨0, [.field 0 (.option .bool), .downcast 1, .field 0 .bool]⟩ =
+      .error .unsupported ∧
+    readPlaceTb [.option .bool] [.indirect ⟨2, 0⟩] [.none]
+        { tbMoveDeinitState with
+          mem := {
+            nextAllocId := 3
+            allocations := [{
+              allocId := 2, alignLog2 := 0, mutability := .mut, live := true
+              bytes := [.init 2 none] }] } }
+        false ⟨0, [.downcast 1, .field 0 .bool]⟩ =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

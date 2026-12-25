@@ -1,0 +1,201 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/CollectionContracts.lean`.
+
+[[guards]]
+guard_id = "btree_set_elem_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "isBTreeSetTyV2 checks the element type"
+anchor = "  | .struct_ l [.vec t] => MirTy.beq t elem && natListBeq l.fieldOffsets [0]"
+replacement = "  | .struct_ l [.vec _] => natListBeq l.fieldOffsets [0]"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_elem_type"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_layout"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "isBTreeSetTyV2 checks that the elements are at offset 0"
+anchor = "  | .struct_ l [.vec t] => MirTy.beq t elem && natListBeq l.fieldOffsets [0]"
+replacement = "  | .struct_ _ [.vec t] => MirTy.beq t elem"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_layout"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_contains_absent"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "searchSetV2 finds only an equal element"
+anchor = "    | .ok .less => .ok (idx, false)"
+replacement = "    | .ok .less => .ok (idx, true)"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_contains_absent"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_contains_scans"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "searchSetV2 goes on past smaller elements"
+anchor = "    | .ok .greater => searchSetV2 m elem x (idx + 1) es"
+replacement = "    | .ok .greater => .ok (idx + 1, false)"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_contains_scans"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_insert_sorted"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "searchSetV2 stops at the first greater element"
+anchor = "    | .ok .less => .ok (idx, false)"
+replacement = "    | .ok .less => searchSetV2 m elem x (idx + 1) es"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_insert_sorted"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_insert_index"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "searchSetV2 counts the elements that it passes"
+anchor = "    | .ok .greater => searchSetV2 m elem x (idx + 1) es"
+replacement = "    | .ok .greater => searchSetV2 m elem x idx es"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_insert_index"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_insert_present"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "evalBTreeSetInsertOutcome returns false for a present element"
+anchor = "        | .ok m1 => .ok (.bool false) m1"
+replacement = "        | .ok m1 => .ok (.bool true) m1"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_insert_present"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_insert_unique_receiver"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "evalBTreeSetInsertOutcome needs a valid &mut BTreeSet"
+anchor = "  match readVecFromRef m true elem selfPtr with"
+replacement = "  match readVecFromRef m false elem selfPtr with"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_insert_unique_receiver"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_insert_drops_present"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "evalBTreeSetInsertOutcome drops a value that it does not insert"
+anchor = "        match dropGlueV2 m elem value with"
+replacement = "        match (.ok m : Except FaultKind MemoryState) with"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_insert_drops_present"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_pointer_width"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "execBTreeSetOpOutcome requires 64-bit pointers"
+anchor = "  if !Nat.beq tp.ptrBits 64 then"
+replacement = "  if false then"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_pointer_width"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_new_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "BTreeSetOp.new checks the type of its destination"
+anchor = "    if !isBTreeSetTyV2 elem dstTy then"
+replacement = "    if false then"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_new_type"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_len_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "BTreeSetOp.len checks the type of its set"
+anchor = "    if !isBTreeSetTyV2 elem setTy || !MirTy.beq dstTy (.int .isize false) then"
+replacement = "    if !MirTy.beq dstTy (.int .isize false) then"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_len_type"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_contains_set_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "BTreeSetOp.contains checks the type of the set"
+anchor = "    if !isBTreeSetTyV2 elem setTy || !MirTy.beq xTy elem ||"
+replacement = "    if !MirTy.beq xTy elem ||"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_contains_set_type"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_contains_value_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "BTreeSetOp.contains checks the type of the value it looks for"
+anchor = "    if !isBTreeSetTyV2 elem setTy || !MirTy.beq xTy elem ||"
+replacement = "    if !isBTreeSetTyV2 elem setTy ||"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_contains_value_type"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_insert_set_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "BTreeSetOp.insert checks the type of the set"
+anchor = "    if !isBTreeSetTyV2 elem setTy || !MirTy.beq valTy elem ||"
+replacement = "    if !MirTy.beq valTy elem ||"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_insert_set_type"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "btree_set_insert_value_type"
+target_file = "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean"
+target_module = "Trusted/MirSemantics/CollectionContracts"
+description = "BTreeSetOp.insert checks the type of the inserted value"
+anchor = "    if !isBTreeSetTyV2 elem setTy || !MirTy.beq valTy elem ||"
+replacement = "    if !isBTreeSetTyV2 elem setTy ||"
+fixture_module = "CollectionRefutations"
+theorem_name = "refute_btree_set_insert_value_type"
+sanity_module = "CollectionContractsSanity"
+needs_wf_helper = false

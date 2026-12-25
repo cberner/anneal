@@ -22,6 +22,15 @@ pub fn selected(x: u8) -> char { char::from(x) }
 expected_baseline_diagnostic = "core::convert::From<u8> for char>::from"
 
 [[guards]]
+guard_id = "extract_expand_library_comparison"
+target_file = "trusted/rustc-capture/src/extract/expand/elements.rs"
+mode = "unit"
+description = "forwards_comparison leaves == of a type of the crate to the rules for captured impls"
+anchor = "            ty::Adt(adt, _) => matches!("
+replacement = "            ty::Adt(adt, _) => true || matches!("
+unit_test_name = "extract::expand::tests::comparisons_run_library_bodies_where_capture_has_no_rule"
+
+[[guards]]
 guard_id = "extract_expand_safe_function"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "unit"

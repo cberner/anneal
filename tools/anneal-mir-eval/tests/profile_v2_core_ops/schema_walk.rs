@@ -876,6 +876,16 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let op = json!({ "ty": array(U8, 2), "copies": true });
             returned(op, &args, array(U8, 2), u8s(&[1, 2]))
         }
+        "Structural::Eq" => {
+            let op = json!({ "ty": U8, "is_ne": true });
+            let args = [(u8_ref(), ptr(1, 0)), (u8_ref(), ptr(1, 1))];
+            returned(op, &args, Ty::Bool, Val::Bool(true))
+        }
+        "Structural::Cmp" => {
+            let args = [(u8_ref(), ptr(1, 0)), (u8_ref(), ptr(1, 1))];
+            let less = Val::Ordering(anneal_mir_eval::OrderingVal::Less);
+            returned(on_ty(), &args, Ty::Ordering, less)
+        }
         // Iterators, up to their first item.
         "SliceIter" | "SliceNext" => {
             let iter = iterator(word_struct(160, 2, &[(0, bytes())]));

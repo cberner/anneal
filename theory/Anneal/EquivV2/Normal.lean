@@ -514,8 +514,23 @@ theorem reborrow_value {τ : List MirTy} {n : Nat} {d : MirTy} {w v : Val}
     {ls1 : List LocalSlot} {m1 : MemoryState}
     (he : evalRvalueV2 τ ρ m d (.ref mu ⟨n, [.deref]⟩) vt =
       .ok (v, ls1, m1)) : v = w := by
-  have he : evalRefRvalueV2 τ ρ m d mu ⟨n, [.deref]⟩ vt =
-      .ok (v, ls1, m1) := he
+  induction ref_inv he with
+  | inr hL =>
+    exact match hL with
+    | ⟨_, _, _, s, u, hs', hr, hE⟩ => by
+      injection hE with hE _
+      subst hE
+      rw [hs] at hs'
+      injection hs' with hs'
+      subst hs'
+      unfold reborrowPanicLocation at hr
+      have hr := (ok_check hr).2
+      dsimp only at hr
+      revert hr
+      induction checkValV2 w .opaquePanicLocation with
+      | true => intro hr; injection hr with hr; exact hr.symm
+      | false => intro hr; injection hr
+  | inl he =>
   unfold evalRefRvalueV2 at he
   dsimp only at he
   rw [hs] at he

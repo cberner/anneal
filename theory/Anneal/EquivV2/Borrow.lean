@@ -15,6 +15,7 @@ public import Trusted.MirAst
 public import Trusted.MirSemantics
 public import Anneal.InitLemmas
 public import Anneal.EquivV2.Discr
+public import Anneal.EquivV2.Inv
 
 public section
 
@@ -505,7 +506,21 @@ theorem ref_rn {r : Ren} {tys τ : List MirTy} {ls ρ : List LocalSlot}
   | ⟨k, ps⟩, ⟨n, qs, hpl, hn, hq⟩ => by
     subst hpl
     dsimp only at hn hq hB
-    have he' : evalRefRvalueV2 tys ls m d mu ⟨k, ps⟩ vt = .ok (v, ls1, m1) := he
+    induction ref_inv he with
+    | inr hL =>
+      exact match hL with
+      | ⟨hP, hD, ht, s, u, hs, hr, hE⟩ => by
+        subst hP
+        subst hD
+        injection hE with h1 hE
+        injection hE with h2 h3
+        subst h1
+        subst h2
+        subst h3
+        injection hq with hq
+        subst hq
+        exact ⟨rfl, .none _, location_eval (hS.ty hn ht) (hS.slot hn hs) hr⟩
+    | inl he' =>
     have hSelfQ := (rnProjs_self (T := fun _ => none) (i := fun _ => false)
       (j := fun _ => false) hq).1
     have hMain : ∀ {r' : Ren} {τ : List MirTy} {ρ : List LocalSlot}
@@ -568,7 +583,7 @@ theorem ref_rn {r : Ren} {tys τ : List MirTy} {ls ρ : List LocalSlot}
     injection hOwn with h1 h2
     subst h1
     subst h2
-    exact ⟨rfl, .none _, hMain hS hn hq⟩
+    exact ⟨rfl, .none _, ref_lift (hMain hS hn hq)⟩
 
 /-- A renamed `&raw const (fake) *p`. -/
 theorem fake_rn {r : Ren} {tys τ : List MirTy} {ls ρ : List LocalSlot}

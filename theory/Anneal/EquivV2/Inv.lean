@@ -128,7 +128,7 @@ theorem ref_inv (h : evalRvalueV2 tys ls m d (.ref mu ⟨k, ps⟩) vt = .ok x) :
                 | ok v =>
                   rw [hr] at h
                   injection h with h
-                  exact .inr ⟨rfl, rfl, rfl, s, v, rfl, hr, h.symm⟩
+                  exact .inr ⟨rfl, rfl, ht, s, v, hs, hr, h.symm⟩
             | _ => injection h
         | _ => exact .inl h
     | _ => exact .inl (hOther fun hc => by cases hc)

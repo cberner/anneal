@@ -45,7 +45,7 @@ use anneal_corpus_scan::{
     UnsafeOpClass, finalize_crate_report,
 };
 use rustc_abi::ExternAbi;
-use rustc_ast::expand::allocator::AllocatorKind;
+use rustc_ast::{Mutability, expand::allocator::AllocatorKind};
 use rustc_driver::Compilation;
 use rustc_hir::{Attribute::Parsed as PA, HirId, LangItem, attrs::*, def::DefKind, def_id::DefId};
 use rustc_interface::interface;
@@ -55,7 +55,12 @@ use rustc_middle::{
     ty::{self, FnSig, TyCtxt},
 };
 use rustc_session::config::{CrateType, ExternEntry, ExternLocation};
-use rustc_span::{DUMMY_SP, FileName, Span, def_id::LOCAL_CRATE, hygiene::*, sym};
+use rustc_span::{
+    DUMMY_SP, FileName, Span,
+    def_id::{LOCAL_CRATE, LocalDefId},
+    hygiene::*,
+    sym,
+};
 
 const PIN_STR: &str = "-Copt-level=0 -Cdebug-assertions=no -Coverflow-checks=no -Zmir-preserve-ub -Zmir-opt-level=0 -Zthreads=1";
 const TAINT_BLK: &str = "crate_tainted_errors_and_mir_phase";
@@ -283,6 +288,31 @@ fn has_unmodeled_codegen_attrs(tcx: TyCtxt<'_>, did: DefId) -> bool {
         || a.objc_selector.is_some()
 }
 
+/// Whether whole-crate capture admits the `static` item `def`, whose reads see
+/// its initializer's bytes (`capture/scope/statics.rs#admit_static_item`).
+fn is_admitted_static(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
+    let did = def.to_def_id();
+    let plain = matches!(
+        tcx.def_kind(def),
+        DefKind::Static { mutability: Mutability::Not, nested: false, .. }
+    );
+    if !plain || tcx.is_foreign_item(did) {
+        return false;
+    }
+    let a = tcx.codegen_fn_attrs(did);
+    let ty = tcx.type_of(did).instantiate_identity().skip_norm_wip();
+    a.flags.is_empty()
+        && a.symbol_name.is_none()
+        && a.linkage.is_none()
+        && a.import_linkage.is_none()
+        && a.link_section.is_none()
+        && ty.is_freeze(tcx, ty::TypingEnv::fully_monomorphized())
+        && tcx.eval_static_initializer(did).is_ok_and(|init| {
+            let init = init.inner();
+            init.mutability == Mutability::Not && init.provenance().ptrs().is_empty()
+        })
+}
+
 fn has_external_crate(tcx: TyCtxt<'_>, ctx: &SpanCtx) -> bool {
     let ok = |s: &str| matches!(s, "core" | "alloc" | "std" | "compiler_builtins");
     let cts = tcx.crate_types();
@@ -414,7 +444,9 @@ fn scan_crate_gates(tcx: TyCtxt<'_>, ctx: &SpanCtx, m: &mut ScanMetadata) {
             "item_unsafe_trait_or_impl"
         };
         match tcx.def_kind(def) {
-            Union => {
+            // Capture checks the layout of a generic union only for the
+            // instances that a body uses.
+            Union if !tcx.generics_of(def).requires_monomorphization(tcx) => {
                 let adt = tcx.adt_def(def.to_def_id());
                 let r = adt.repr();
                 let t = tcx.type_of(def).instantiate_identity().skip_norm_wip();
@@ -432,7 +464,7 @@ fn scan_crate_gates(tcx: TyCtxt<'_>, ctx: &SpanCtx, m: &mut ScanMetadata) {
                     ins("ty_union");
                 }
             }
-            Static { .. } => ins("item_statics_and_static_mut"),
+            Static { .. } if !is_admitted_static(tcx, def) => ins("item_statics_and_static_mut"),
             GlobalAsm => ins("item_global_asm"),
             ForeignMod | ForeignTy => ins(FFI_BLK),
             Macro(_)

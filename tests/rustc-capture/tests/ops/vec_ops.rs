@@ -264,7 +264,7 @@ fn refuses_unmodeled_vec_operations() {
              pub fn selected(v: &Vec<u8>, a: usize) -> &[u8] {\n\
                  &v[(Bound::Excluded(a), Bound::Unbounded)]\n\
              }",
-            "index type `(std::ops::Bound<usize>, std::ops::Bound<usize>)`",
+            "non-`usize` index type",
         ),
         (
             "pub fn selected(v: &mut Box<u8>) -> Box<u8> { core::mem::take(v) }",

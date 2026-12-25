@@ -49,8 +49,9 @@ Connects `Trusted.Framework.ExecutionModel` and `FnContract` directly to
    never reaches `.aborted`) and `MirProfileV2` requiring
    `mirProfileV2ModelGaps` (prepending
    `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` to
-   `defaultMirDownstreamGaps` because Profile v2 models `--panic abort` panics
-   as `.done (.aborted _)`), eliminating per-profile contract duplication while
+   `defaultMirDownstreamGaps` because Profile v2 models panics as
+   `.done (.aborted _)` and `.done (.unwound _)` without the code that the panic
+   runtime runs), eliminating per-profile contract duplication while
    projecting `wellFormed` directly to `WellFormed` / `WellFormedV2` with zero
    WHNF overhead.
 3. **Assumed calls (`MirProfileV2WithStubs`)** use a separate relation for
@@ -513,7 +514,7 @@ noncomputable def mirProfileV3RequiredGaps (body : Body) : List DisclosedGap :=
     withNested
 
 /-- Model-wide gaps required by Profile v3 Tree Borrows (`mir_profile_v3_tb`),
-matching `mirProfileV2ModelGaps` for `--panic abort` runtime abstraction. -/
+matching `mirProfileV2ModelGaps` for the panic runtime abstraction. -/
 @[reducible] def mirProfileV3ModelGaps : List DisclosedGap :=
   .panicRuntimeAbstraction "mir_profile_v3_tb" :: defaultMirDownstreamGaps
 

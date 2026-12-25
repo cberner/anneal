@@ -379,7 +379,7 @@ noncomputable def dropProjectedV2 (bodyLocals : List MirTy)
   | [] => .error .unsupported
 
 /-- Whether a failing `TerminatorKind.assert` with message `msg` initiates a
-modeled safe panic under `overflowChecks`, matching `evalAssertFailure`:
+modeled safe panic under `overflowChecks`:
 non-optional safe panics (`boundsCheck`, `overflow .div`, `overflow .rem`,
 `divByZero`, `remByZero`) always qualify, optional overflow checks qualify iff
 `overflowChecks = true`, and defined nounwind pointer-dereference check panics
@@ -510,16 +510,11 @@ inserted by the `-Zub-checks` passes
 pointer dereferences. In `rustc` / Miri,
 `AssertKind::MisalignedPointerDereference` and
 `AssertKind::NullPointerDereference` invoke defined non-unwinding panic lang
-items rather than raising UB directly, so `evalAssertFailure` fails closed as
+items rather than raising UB directly, so they fail closed as
 `.fault .unsupported` (never `.fault .undefined`) while panic lang-item shims
-remain unmodeled. Every failed assert delegates to `evalAssertFailure`: under
-`--panic abort` without a crate-local `#[panic_handler]` and with a non-cleanup
-unwind action, non-optional safe panics return
-`.done (.aborted (extractCallerMemory callerMem mem1))`, and so do optional
-overflow checks when `overflowChecks = true`; optional overflow checks without
-`overflowChecks`, crates with a crate-local `#[panic_handler]`, cleanup
-unwinds, pointer-dereference check panics, and `--panic unwind` stay
-`.fault .unsupported`.
+remain unmodeled. The other failed asserts are panics
+(`evalSingleFrameUnwindPanicV2`), except optional overflow checks without
+`overflowChecks`, which stay `.fault .unsupported` (`assertMsgMayPanicV2`).
 
 A returning `.coreCall op args dst (some target) unwind` validates that `dst`
 is unprojected, its operands are admitted by `coreCallOperandsAdmittedV2`
@@ -530,12 +525,12 @@ faults UB rather than aborting cleanly). When `execCoreCallOpWithMemOutcome`
 reports `.panicked` (a safe unconditional `core`/`alloc` contract panic, such
 as an out-of-bounds slice or array range or `Vec` index, `split_at` past
 length, `Option::unwrap` on `None`, or `Vec` capacity overflow), it delegates
-to `evalCorePanicAbort` carrying `extractCallerMemory callerMem mem1`.
+to `evalSingleFrameUnwindPanicV2`.
 
 Diverging `.coreCall .panicAbort args dst none unwind` validates `dst`
 (`MirTy.never` with a live local slot in `frame.locals`), evaluates `args` via
 `evalArgOperandsV2` (`validatePanicAbortArgs`), and delegates to
-`evalCorePanicAbort` carrying `extractCallerMemory callerMem mem1`. In
+`evalSingleFrameUnwindPanicV2`. In
 `vendor/lean-miri/Miri/Interpreter/Call.lean:670` and `Place.lean:80-86`,
 `evalCallTerminator` evaluates `dest` via `localToPlace`, which does not check
 slot liveness on sized locals (`MirTy.never` is sized `⟨0, 0⟩`), and a

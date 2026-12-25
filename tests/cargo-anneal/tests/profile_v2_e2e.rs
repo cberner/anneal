@@ -14,8 +14,8 @@
 //! `-Coverflow-checks=yes` arithmetic, fixed-size arrays and slice/vec
 //! indexing, mutable slice patterns and `.rodata` ZST references, structs,
 //! enums, traits, `Vec`/`Box` heap allocation contracts, `core` library
-//! contracts and scalar trap twins, `--panic abort` semantics, and fail-closed
-//! negative rejections.
+//! contracts and scalar trap twins, `--panic abort` semantics, panics that
+//! unwind, and fail-closed negative rejections.
 //!
 //! Implementations live in domain submodules under `tests/profile_v2_e2e/`,
 //! sharing harness helpers in `profile_v2_e2e/common.rs`. Thin `#[test]`
@@ -61,6 +61,8 @@ mod panic_abort;
 mod raw_ptr;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
+#[path = "profile_v2_e2e/unwind.rs"]
+mod unwind;
 #[path = "profile_v2_e2e/table_lookups.rs"]
 mod table_lookups;
 #[path = "profile_v2_e2e/vec_ops.rs"]
@@ -471,6 +473,16 @@ fn rejects_profile_v2_specification_of_the_other_byte_order() {
 #[test]
 fn verifies_profile_v2_crate_for_s390x_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_s390x_and_rejects_default_machine();
+}
+
+#[test]
+fn verifies_functions_that_return_or_unwind() {
+    unwind::verifies_functions_that_return_or_unwind();
+}
+
+#[test]
+fn rejects_unsafe_call_without_its_assertion() {
+    unwind::rejects_unsafe_call_without_its_assertion();
 }
 
 #[test]

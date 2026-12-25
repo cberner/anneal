@@ -60,8 +60,8 @@ pub(crate) enum TripwirePredicate {
     Crate(fn(&CrateFacts<'_>) -> bool),
     /// Evaluated before extraction on every visited MIR body: callable local
     /// roots, `--instantiate` targets, and transitive local callees (`Runtime`
-    /// `PostCleanup` MIR), plus whole-crate `Const`, `AssocConst`, and
-    /// `AnonConst` items (`mir_for_ctfe` MIR); never called on unvisited items
+    /// `PostCleanup` MIR), plus whole-crate `Const`, `AssocConst`, `AnonConst`,
+    /// and `Static` items (`mir_for_ctfe` MIR); never called on unvisited items
     /// or precompiled external/sysroot bodies.
     Body(fn(&CrateFacts<'_>, &str, &mir::Body<'_>) -> bool),
     /// Matches every visited MIR body covered by [`Self::Body`] whenever its

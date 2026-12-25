@@ -1378,6 +1378,23 @@ pub struct CensusItem {
     pub excluded_by: Option<ExcludedTrait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assumed_stub_reason: Option<String>,
+    /// For a function or constant with type or const parameters in whole-crate
+    /// scope, which `selected` then marks only if capture covers it completely.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generic: Option<GenericCoverage>,
+}
+
+/// The instances through which whole-crate capture covers a definition with
+/// type or const parameters. The definition has no code of its own.
+#[derive(Debug, Serialize)]
+pub struct GenericCoverage {
+    /// The canonical paths of the instances that the program contains, in
+    /// order. A constant has none, because a body that reads it holds its
+    /// value.
+    pub instances: Vec<String>,
+    /// Whether a downstream crate may instantiate the definition with
+    /// arguments that it chooses.
+    pub instantiable_downstream: bool,
 }
 
 #[derive(Debug, Serialize)]

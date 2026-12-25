@@ -10,7 +10,10 @@
 //! matching `Trusted.MirModel` and `Trusted.MirSemantics.Enum`.
 
 mod fault;
+mod keys;
+mod opaque;
 mod predicates;
+mod recursive;
 mod val;
 
-pub use self::{fault::*, predicates::*, val::*};
+pub use self::{fault::*, keys::*, opaque::*, predicates::*, recursive::*, val::*};

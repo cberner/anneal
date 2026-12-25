@@ -10,7 +10,11 @@
 
 use alloc::collections::BTreeSet;
 
-use super::{PtrVal, Val};
+use super::{
+    AllocByte, PtrVal, ScalarVal, Val, is_borrowed_bound, is_borrowed_key, is_borrowed_range_enum,
+    is_byte_cow, is_key_enum_receiver, is_opaque_handle_admitted, is_opaque_storage_ok,
+    is_opaque_val, is_rec_ty_well_formed,
+};
 use crate::{
     ir::{EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, SimdElemTy, StructTy, Ty},
     memory::{int_layout, offset_is_aligned},
@@ -92,6 +96,15 @@ pub fn val_ty(val: &Val) -> Option<Ty> {
     }
 }
 
+fn check_int(sv: ScalarVal, ity: IntTy) -> bool {
+    sv.wf() && sv.width == ity.width && sv.signed == ity.signed
+}
+
+/// Whether any of `bytes` belongs to a stored pointer.
+pub fn has_provenance(bytes: &[AllocByte]) -> bool {
+    bytes.iter().any(|b| matches!(b, AllocByte::Init { prov: Some(_), .. }))
+}
+
 /// Check that runtime value `val` is a well-formed instance of `ty`,
 /// matching `Trusted.MirSemantics.checkVal` (Profile v1) and `checkValV2`
 /// (Profile v2).
@@ -100,26 +113,42 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
         return val_ty(val).is_some_and(|inferred| inferred.structural_eq(ty));
     }
     match (val, ty) {
-        (Val::Scalar(sv), Ty::Int(ity)) => {
-            sv.wf() && sv.width == ity.width && sv.signed == ity.signed
-        }
+        (Val::Scalar(sv), Ty::Int(ity)) => check_int(*sv, *ity),
         (Val::Bool(_), Ty::Bool)
         | (Val::Char(_), Ty::Char)
         | (Val::Ordering(_), Ty::Ordering)
         | (Val::Unit, Ty::Unit) => true,
+        (Val::Scalar(sv), Ty::NonZero(ity)) => check_int(*sv, *ity) && sv.bits != 0,
+        (Val::Scalar(sv), Ty::Float { width }) => {
+            check_int(*sv, IntTy { width: width.bits_width(), signed: false })
+        }
+        (Val::Unit, Ty::FnDef { .. }) => true,
+        // A function pointer is a nonzero address or a pointer into the
+        // program's functions, which have allocation id 0.
+        (Val::Scalar(sv), Ty::FnPtr { .. }) => check_int(*sv, IntTy::USIZE) && sv.bits != 0,
+        (Val::Ptr(p), Ty::FnPtr { .. }) => {
+            p.width == IntWidth::Isize
+                && p.alloc_id.is_some_and(|id| id != 0 || p.offset_bytes != 0)
+        }
         (Val::EnumVal { ty: v_ety, variant }, Ty::Enum(t_ety)) => {
             v_ety == t_ety && enum_admitted(v_ety) && *variant < v_ety.discriminants.len()
         }
         (Val::Ptr(p), Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. }) => {
-            !pointee.is_unsized() && p.width == IntWidth::Isize
-        }
-        (Val::SlicePtr { ptr, .. }, Ty::Ref { mutability: Mutability::Shared, pointee })
-            if **pointee == Ty::Str =>
-        {
-            ptr.width == IntWidth::Isize
+            // Only `&mut Formatter` is a pointer to a formatter.
+            let formatter_ok = !matches!(pointee.as_ref(), Ty::FmtFormatter)
+                || matches!(ty, Ty::Ref { mutability: Mutability::Mut, .. });
+            formatter_ok && !pointee.is_unsized() && p.width == IntWidth::Isize
         }
         (Val::SlicePtr { ptr, .. }, Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. }) => {
-            matches!(pointee.as_ref(), Ty::Slice { .. }) && ptr.width == IntWidth::Isize
+            matches!(pointee.as_ref(), Ty::Slice { .. } | Ty::Str) && ptr.width == IntWidth::Isize
+        }
+        (Val::DynPtr { ptr, vtable }, Ty::RawPtr { pointee, .. } | Ty::Ref { pointee, .. }) => {
+            matches!(pointee.as_ref(), Ty::DynTrait { .. })
+                && ptr.width == IntWidth::Isize
+                && *vtable <= TargetLayout::current().usize_max()
+        }
+        (Val::DynMeta(vtable), Ty::DynMetadata { .. }) => {
+            *vtable <= TargetLayout::current().usize_max()
         }
         (Val::Vec { ptr, cap, .. }, Ty::Vec { .. }) => {
             ptr.width == IntWidth::Isize && *cap < TargetLayout::current().isize_max_bytes()
@@ -136,8 +165,8 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
         (Val::Array(vals), Ty::Array { elem, len }) => {
             (vals.len() as u64) == *len && vals.iter().all(|v| check_val(v, elem, true))
         }
-        (Val::Array(vals), Ty::Simd { lanes, .. }) => simd_int_elem(ty).is_some_and(|ity| {
-            vals.len() == *lanes && vals.iter().all(|v| check_val(v, &Ty::Int(ity), true))
+        (Val::Array(vals), Ty::Simd { lanes, .. }) => simd_elem(ty).is_some_and(|elem| {
+            vals.len() == *lanes && vals.iter().all(|v| check_val(v, &elem, true))
         }),
         (Val::Tuple(vals), Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }))
             if vals.len() == fields.len() =>
@@ -150,10 +179,14 @@ pub fn check_val(val: &Val, ty: &Ty, enable_profile_v2: bool) -> bool {
         (Val::OptionVal(None), Ty::Option { .. }) => true,
         (Val::OptionVal(Some(inner)), Ty::Option { elem }) => check_val(inner, elem, true),
         (v, Ty::RecAdt { defn, .. }) => check_val(v, defn, true),
+        (v, Ty::UnsafeCell { inner } | Ty::Atomic { inner }) => check_val(v, inner, true),
+        (Val::Bytes(data), Ty::Union(uty)) => {
+            is_data_ty_v2(ty) && data.len() == uty.layout.size && !has_provenance(data)
+        }
         (Val::AdtVal { variant, payload }, Ty::AdtEnum(aty)) => {
             aty.variants.get(*variant).is_some_and(|vty| check_val(payload, vty, true))
         }
-        _ => false,
+        _ => is_opaque_val(val, ty),
     }
 }
 
@@ -165,12 +198,12 @@ pub fn check_args_match(args: &[Val], param_tys: &[Ty], enable_profile_v2: bool)
 
 /// Whether the target's pointers can hold every address, length, capacity, and
 /// range bound in `val`, matching `Trusted.MirSemantics.valWordsBelowV2` at the
-/// target's pointer width.
+/// target's pointer width. [`check_val`] compares the index of a vtable.
 pub fn val_words_fit_target(val: &Val) -> bool {
     let fits = |word: u64| word <= TargetLayout::current().usize_max();
     let ptr_fits = |ptr: &PtrVal| fits(ptr.offset_bytes);
     match val {
-        Val::Ptr(ptr) => ptr_fits(ptr),
+        Val::Ptr(ptr) | Val::DynPtr { ptr, .. } => ptr_fits(ptr),
         Val::SlicePtr { ptr, len } => ptr_fits(ptr) && fits(*len),
         Val::Vec { ptr, cap, len } => ptr_fits(ptr) && fits(*cap) && fits(*len),
         Val::BoxPtr { ptr, len } => ptr_fits(ptr) && len.is_none_or(fits),
@@ -180,6 +213,7 @@ pub fn val_words_fit_target(val: &Val) -> bool {
         Val::AdtVal { payload, .. } => val_words_fit_target(payload),
         Val::Tuple(vs) | Val::Array(vs) => vs.iter().all(val_words_fit_target),
         Val::Scalar(_)
+        | Val::DynMeta(_)
         | Val::Bool(_)
         | Val::Char(_)
         | Val::Ordering(_)
@@ -201,45 +235,98 @@ pub fn is_supported_v1_local_ty(ty: &Ty) -> bool {
     }
 }
 
-/// Integer element type of an admitted packed vector, matching
-/// `Trusted.MirSemantics.simdAdmitted` for integer lanes. Float lanes are
-/// outside the evaluator's fragment.
-pub fn simd_int_elem(ty: &Ty) -> Option<IntTy> {
-    let Ty::Simd { elem: SimdElemTy::Int(ity), lanes, align_log2 } = ty else {
+/// Element type of an admitted packed vector, matching
+/// `Trusted.MirSemantics.simdAdmitted`.
+pub fn simd_elem(ty: &Ty) -> Option<Ty> {
+    let Ty::Simd { elem, lanes, align_log2 } = ty else {
         return None;
     };
-    let elem = int_layout(ity.width);
+    let (elem_ty, elem_width) = match elem {
+        SimdElemTy::Int(ity) => (Ty::Int(*ity), ity.width),
+        SimdElemTy::Float { width } => (Ty::Float { width: *width }, width.bits_width()),
+    };
+    let elem = int_layout(elem_width);
     let lanes = *lanes as u64;
     let admitted = (1..=32_768).contains(&lanes)
+        && lanes * elem.size < TargetLayout::current().obj_size_bound()
         && elem.align_log2 <= *align_log2
         && *align_log2 <= 29
         && offset_is_aligned(lanes * elem.size, *align_log2);
-    admitted.then_some(*ity)
+    admitted.then_some(elem_ty)
+}
+
+/// Integer element type of an admitted packed vector, or `None` for a vector
+/// of floats, on which no operation is modeled.
+pub fn simd_int_elem(ty: &Ty) -> Option<IntTy> {
+    match simd_elem(ty)? {
+        Ty::Int(ity) => Some(ity),
+        _ => None,
+    }
+}
+
+/// Whether a value of `ty` holds a function pointer
+/// (`Trusted.MirSemantics.tyHasFnPtrV2`).
+pub fn has_fn_ptr_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::FnPtr { .. } => true,
+        Ty::Array { elem: inner, .. }
+        | Ty::Option { elem: inner }
+        | Ty::RecAdt { defn: inner, .. }
+        | Ty::UnsafeCell { inner } => has_fn_ptr_v2(inner),
+        Ty::Tuple { fields } => fields.iter().any(has_fn_ptr_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(has_fn_ptr_v2),
+        Ty::Union(uty) => uty.fields.iter().any(has_fn_ptr_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(has_fn_ptr_v2),
+        _ => false,
+    }
 }
 
 /// Whether `ty` is pointer-free plain data, matching
-/// `Trusted.MirSemantics.isSupportedV2DataTy` without its `NonZero`, float,
-/// function, union, and interior-mutability cases, which the evaluator does
-/// not model.
+/// `Trusted.MirSemantics.isSupportedV2DataTy`.
 pub fn is_data_ty_v2(ty: &Ty) -> bool {
     match ty {
-        Ty::Simd { .. } => simd_int_elem(ty).is_some(),
+        Ty::NonZero(_) | Ty::Float { .. } | Ty::FnDef { .. } | Ty::FnPtr { .. } => true,
+        Ty::Simd { .. } => simd_elem(ty).is_some(),
         Ty::Array { elem, .. } => is_data_ty_v2(elem),
         Ty::Struct(sty) => sty.fields.iter().all(is_data_ty_v2),
+        Ty::Union(uty) => {
+            !uty.fields.is_empty()
+                && uty.fields.iter().all(|f| is_data_ty_v2(f) && !has_fn_ptr_v2(f))
+        }
         Ty::AdtEnum(aty) => aty.variants.iter().all(is_data_ty_v2),
+        Ty::UnsafeCell { inner } => is_data_ty_v2(inner),
+        Ty::Atomic { inner } => matches!(inner.as_ref(), Ty::Bool | Ty::Int(_)),
         _ => ty.as_overflow_pair().is_none() && is_supported_v1_local_ty(ty),
     }
 }
 
 /// Whether `ty` is a sized type without references or raw pointers that a
-/// slice may hold, matching `Trusted.MirSemantics.isSizedNoRefV2Ty` for the
-/// types that the evaluator models.
+/// slice may hold, matching `Trusted.MirSemantics.isSizedNoRefV2Ty`.
 pub fn is_sized_no_ref_v2(ty: &Ty) -> bool {
     match ty {
-        Ty::Bool | Ty::Int(_) | Ty::Char | Ty::Ordering | Ty::Unit | Ty::Never => true,
-        Ty::Simd { .. } => simd_int_elem(ty).is_some(),
+        Ty::Bool
+        | Ty::Int(_)
+        | Ty::NonZero(_)
+        | Ty::Float { .. }
+        | Ty::FnDef { .. }
+        | Ty::FnPtr { .. }
+        | Ty::Char
+        | Ty::Ordering
+        | Ty::Unit
+        | Ty::Never => true,
+        Ty::Simd { .. } => simd_elem(ty).is_some(),
         Ty::Enum(ety) => enum_admitted(ety),
         Ty::Option { elem } => is_sized_no_ref_v2(elem) && is_option_payload_supported_v2(elem),
+        _ => false,
+    }
+}
+
+/// Whether an `Atomic` may hold `ty`, matching
+/// `Trusted.MirSemantics.isAtomicElemTyV2`.
+pub fn is_atomic_elem_ty_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Bool | Ty::Int(_) => true,
+        Ty::RawPtr { pointee, .. } => is_sized_no_ref_v2(pointee) || is_data_ty_v2(pointee),
         _ => false,
     }
 }
@@ -247,18 +334,172 @@ pub fn is_sized_no_ref_v2(ty: &Ty) -> bool {
 /// Whether raw pointers and references may point to `ty`, matching
 /// `Trusted.MirSemantics.isSupportedV2PointeeTy`.
 pub fn is_supported_pointee_v2(ty: &Ty) -> bool {
-    is_sized_no_ref_v2(ty) || is_data_ty_v2(ty)
+    match ty {
+        Ty::Atomic { inner } => is_atomic_elem_ty_v2(inner),
+        _ => is_sized_no_ref_v2(ty) || is_data_ty_v2(ty),
+    }
 }
 
-/// Whether `ty` is owned data without a `Vec` or `Box`: the heap-free part of
-/// `Trusted.MirSemantics.isOwnedDataTyV2`. The evaluator models no heap.
+fn is_usize_range(ty: &Ty) -> bool {
+    matches!(ty, Ty::Range { elem } if elem.is_usize())
+}
+
+/// Whether `ty` contains a raw pointer to a slice of elements that no raw
+/// pointer may point to, matching `Trusted.MirSemantics.tyHasOwnedSlicePtrV2`.
+/// `is_supported_v2_local_ty` accepts it for the temporaries of bounds checks.
+pub fn has_owned_slice_ptr_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::RawPtr { pointee, .. } => {
+            matches!(pointee.as_ref(), Ty::Slice { elem }
+                if !is_supported_pointee_v2(elem) && !is_usize_range(elem))
+        }
+        Ty::Tuple { fields } => fields.iter().any(has_owned_slice_ptr_v2),
+        Ty::Option { elem } | Ty::UnsafeCell { inner: elem } => has_owned_slice_ptr_v2(elem),
+        _ => false,
+    }
+}
+
+/// Whether `ty` is owned data: plain data and the `Vec`s and `Box`es of owned
+/// data, matching `Trusted.MirSemantics.isOwnedDataTyV2`.
 pub fn is_owned_data_ty_v2(ty: &Ty) -> bool {
     match ty {
+        Ty::OpaqueBoxedError | Ty::OpaquePanicLocation => true,
+        Ty::OpaqueHandle(layout) => is_opaque_handle_admitted(layout),
+        Ty::Range { elem } => elem.is_usize(),
+        Ty::Vec { elem } => {
+            matches!(elem.as_ref(), Ty::RecSelf { .. }) || is_owned_data_ty_v2(elem)
+        }
+        Ty::Box { pointee } => match pointee.as_ref() {
+            Ty::RecSelf { .. } => true,
+            Ty::Slice { elem } => is_owned_data_ty_v2(elem),
+            other => is_owned_data_ty_v2(other),
+        },
         Ty::Struct(sty) => sty.fields.iter().all(is_owned_data_ty_v2),
         Ty::Array { elem, .. } => is_owned_data_ty_v2(elem),
-        Ty::Option { .. } => is_sized_no_ref_v2(ty),
+        Ty::Option { elem } => {
+            matches!(elem.as_ref(), Ty::Vec { .. } | Ty::Box { .. }) && is_owned_data_ty_v2(elem)
+                || is_sized_no_ref_v2(ty)
+        }
+        Ty::RecAdt { defn, .. } => is_owned_data_ty_v2(defn),
         Ty::AdtEnum(aty) => aty.variants.iter().all(is_owned_data_ty_v2),
+        Ty::UnsafeCell { inner } => is_owned_data_ty_v2(inner),
         _ => is_data_ty_v2(ty),
+    }
+}
+
+/// Whether a value of `ty` owns a heap buffer directly, not through a
+/// reference (`Trusted.MirSemantics.tyHasHeapHandleV2`).
+pub fn has_heap_handle_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Vec { .. } | Ty::Box { .. } | Ty::OpaqueBoxedError | Ty::OpaqueHandle(_) => true,
+        Ty::Array { elem: inner, .. }
+        | Ty::Option { elem: inner }
+        | Ty::UnsafeCell { inner }
+        | Ty::RecAdt { defn: inner, .. } => has_heap_handle_v2(inner),
+        Ty::Tuple { fields } => fields.iter().any(has_heap_handle_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(has_heap_handle_v2),
+        Ty::Union(uty) => uty.fields.iter().any(has_heap_handle_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(has_heap_handle_v2),
+        _ => false,
+    }
+}
+
+/// Whether a value of `ty` leads to a heap handle that is itself behind a
+/// buffer or a reference, or to a key behind two references
+/// (`Trusted.MirSemantics.tyHasNestedHeapHandleV2`).
+pub fn has_nested_heap_handle_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { pointee, .. } if is_borrowed_key(pointee) || is_borrowed_bound(pointee) => true,
+        Ty::Vec { elem } => has_heap_handle_v2(elem),
+        Ty::Box { pointee } | Ty::Ref { pointee, .. } => match pointee.as_ref() {
+            Ty::Slice { elem } => has_heap_handle_v2(elem),
+            other => has_heap_handle_v2(other),
+        },
+        Ty::Array { elem: inner, .. } | Ty::Option { elem: inner } | Ty::UnsafeCell { inner } => {
+            has_nested_heap_handle_v2(inner)
+        }
+        Ty::Tuple { fields } => fields.iter().any(has_nested_heap_handle_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(has_nested_heap_handle_v2),
+        Ty::Union(uty) => uty.fields.iter().any(has_nested_heap_handle_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(has_nested_heap_handle_v2),
+        Ty::RecAdt { defn, .. } => has_heap_handle_v2(defn),
+        _ => false,
+    }
+}
+
+/// Whether `ty` mentions a trait object (`Trusted.MirSemantics.tyHasDynV2`).
+pub fn mentions_dyn_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::DynTrait { .. } | Ty::DynMetadata { .. } => true,
+        Ty::Tuple { fields } => fields.iter().any(mentions_dyn_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(mentions_dyn_v2),
+        Ty::Union(uty) => uty.fields.iter().any(mentions_dyn_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(mentions_dyn_v2),
+        Ty::Ref { pointee: inner, .. }
+        | Ty::RawPtr { pointee: inner, .. }
+        | Ty::Slice { elem: inner }
+        | Ty::Array { elem: inner, .. }
+        | Ty::Vec { elem: inner }
+        | Ty::Box { pointee: inner }
+        | Ty::RangeTo { elem: inner }
+        | Ty::RangeFrom { elem: inner }
+        | Ty::Range { elem: inner }
+        | Ty::Option { elem: inner }
+        | Ty::UnsafeCell { inner }
+        | Ty::Atomic { inner }
+        | Ty::RecAdt { defn: inner, .. } => mentions_dyn_v2(inner),
+        _ => false,
+    }
+}
+
+/// Whether a trait object may hide a value of `ty`
+/// (`Trusted.MirSemantics.isDynV2ConcreteTyCore`).
+pub fn is_dyn_concrete_ty_v2(ty: &Ty) -> bool {
+    (is_supported_pointee_v2(ty) || is_owned_data_ty_v2(ty))
+        && !mentions_dyn_v2(ty)
+        && !ty.is_unsized()
+        && !is_uninhabited_v2(ty)
+        && is_rec_ty_well_formed(ty)
+}
+
+/// Whether dropping a value of `ty` does something
+/// (`Trusted.MirSemantics.tyNeedsDropV2`).
+pub fn needs_drop_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Vec { .. }
+        | Ty::Box { .. }
+        | Ty::RecAdt { .. }
+        | Ty::RecSelf { .. }
+        | Ty::OpaqueBoxedError
+        | Ty::OpaqueHandle(_)
+        | Ty::Unsupported => true,
+        Ty::Array { elem, len } => *len != 0 && needs_drop_v2(elem),
+        Ty::Slice { elem: inner } | Ty::Option { elem: inner } | Ty::UnsafeCell { inner } => {
+            needs_drop_v2(inner)
+        }
+        Ty::Tuple { fields } => fields.iter().any(needs_drop_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(needs_drop_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(needs_drop_v2),
+        _ => false,
+    }
+}
+
+/// Whether `ty` holds an `UnsafeCell` or `Atomic`
+/// (`Trusted.MirSemantics.tyContainsUnsafeCellOrAtomic`).
+pub fn has_interior_mutability_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::UnsafeCell { .. } | Ty::Atomic { .. } => true,
+        Ty::Tuple { fields } => fields.iter().any(has_interior_mutability_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(has_interior_mutability_v2),
+        Ty::Union(uty) => uty.fields.iter().any(has_interior_mutability_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(has_interior_mutability_v2),
+        Ty::Array { elem: inner, .. }
+        | Ty::Slice { elem: inner }
+        | Ty::Option { elem: inner }
+        | Ty::Box { pointee: inner }
+        | Ty::Vec { elem: inner }
+        | Ty::RecAdt { defn: inner, .. } => has_interior_mutability_v2(inner),
+        _ => false,
     }
 }
 
@@ -286,11 +527,12 @@ pub fn is_uninhabited_v2(ty: &Ty) -> bool {
         | Ty::RawPtr { .. }
         | Ty::Option { .. }
         | Ty::Vec { .. }
+        | Ty::OpaqueBoxedError
+        | Ty::OpaquePanicLocation
         | Ty::RecSelf { .. } => false,
+        Ty::OpaqueHandle(layout) => !is_opaque_handle_admitted(layout),
         Ty::Enum(ety) => !enum_admitted(ety),
-        // Whether a vector of floats is admitted makes no difference: the
-        // evaluator gives it no layout.
-        Ty::Simd { elem, .. } => matches!(elem, SimdElemTy::Int(_)) && simd_int_elem(ty).is_none(),
+        Ty::Simd { .. } => simd_elem(ty).is_none(),
         Ty::Array { elem, len } => *len != 0 && is_uninhabited_v2(elem),
         Ty::Tuple { fields } => fields.iter().any(is_uninhabited_v2),
         Ty::Struct(sty) => sty.fields.iter().any(is_uninhabited_v2),
@@ -333,48 +575,60 @@ fn slice_ref_elem(ty: &Ty) -> Option<(Mutability, &Ty)> {
     }
 }
 
-/// Whether `ty` has the fields of a `core::slice` iterator state
+/// Whether `ty` is a `core::slice` iterator state
 /// (`Trusted.MirSemantics.isSliceIteratorState`): one to three slice cursors,
-/// one cursor with an `enumerate` count, or a `chunks_exact` cursor with its
-/// width and either `()` or an `enumerate` count.
-///
-/// Lean tells an iterator from a crate's own struct with the same fields by a
-/// layout id above `u32::MAX`, which the capture JSON does not carry. This
-/// check goes by the fields alone; the static admission of a body refuses a
-/// `&mut` to such a struct that no iterator operation uses.
+/// one cursor with an `enumerate` count, a `chunks_exact` cursor with its width
+/// and either `()` or an `enumerate` count, or one of the cursors that only
+/// Tree Borrows captures have. Its id tells it from a crate's own struct with
+/// the same fields.
 pub fn is_slice_iterator_state(ty: &Ty) -> bool {
     let Ty::Struct(sty) = ty else { return false };
     let cursor = |f: &Ty| slice_ref_elem(f).is_some_and(|(_, e)| is_array_eq_elem_v2(e));
-    match sty.fields.as_slice() {
-        [s] => cursor(s),
-        [s, second] => cursor(s) && (second.is_usize() || cursor(second)),
-        [s, width, last] if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
-            cursor(s) && slice_ref_elem(s).is_some_and(|(m, _)| m == Mutability::Shared)
+    let shared_slice = |f: &Ty, is_elem: fn(&Ty) -> bool| {
+        slice_ref_elem(f).is_some_and(|(m, elem)| m == Mutability::Shared && is_elem(elem))
+    };
+    sty.has_reserved_id()
+        && match sty.fields.as_slice() {
+            [s] => cursor(s) || shared_slice(s, is_range_of_usize),
+            [s, Ty::NonZero(IntTy::USIZE)] => shared_slice(s, Ty::is_usize),
+            [s, second] => cursor(s) && (second.is_usize() || cursor(second)),
+            [s, width, last] if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
+                shared_slice(s, is_array_eq_elem_v2)
+            }
+            [a, b, c] => cursor(a) && cursor(b) && cursor(c),
+            _ => false,
         }
-        [a, b, c] => cursor(a) && cursor(b) && cursor(c),
-        _ => false,
-    }
+}
+
+fn is_range_of_usize(ty: &Ty) -> bool {
+    matches!(ty, Ty::Range { elem } if elem.is_usize())
 }
 
 /// Whether `&mut ty` is the receiver of a modeled `Iterator::next` that is
 /// not otherwise an admitted pointee, matching
 /// `Trusted.MirSemantics.isIteratorReceiverV2`.
 pub fn is_iterator_receiver_v2(ty: &Ty) -> bool {
-    let range_usize = |t: &Ty| matches!(t, Ty::Range { elem } if elem.is_usize());
-    range_usize(ty)
-        || matches!(ty, Ty::Struct(s) if matches!(s.fields.as_slice(), [f] if range_usize(f)))
+    is_range_of_usize(ty)
+        || matches!(ty, Ty::Struct(s) if matches!(s.fields.as_slice(), [f] if is_range_of_usize(f)))
         || is_slice_iterator_state(ty)
 }
 
-/// Whether an inner reference `&inner_pt` or `&mut inner_pt` is admitted
-/// beneath an outer shared reference in Profile v2 (`&&T`, `& &mut T`,
-/// `&&[T]`, `& &mut [T]`, `&&str`), mirroring `Trusted.MirSemantics.Enum` and
-/// `refValidInMem`.
-pub fn is_supported_nested_ref_v2(inner_mut: Mutability, inner_pt: &Ty) -> bool {
+/// Whether a reference that is itself behind a reference, in a struct or in
+/// an enum may point to sized `pointee`, matching
+/// `Trusted.MirSemantics.isNestedRefInnerPointeeV2`.
+fn is_nested_ref_pointee_v2(pointee: &Ty) -> bool {
+    !matches!(pointee, Ty::Slice { .. } | Ty::Ref { .. } | Ty::RawPtr { .. } | Ty::Range { .. })
+        && (is_supported_pointee_v2(pointee) || is_owned_data_ty_v2(pointee))
+}
+
+/// Whether an inner reference to `inner_pt` is admitted beneath an outer shared
+/// reference in Profile v2 (`&&T`, `& &mut T`, `&&[T]`, `& &mut [T]`, `&&str`),
+/// mirroring `Trusted.MirSemantics.Enum` and `refValidInMem`.
+pub fn is_supported_nested_ref_v2(inner_pt: &Ty) -> bool {
     match inner_pt {
-        Ty::Str => inner_mut == Mutability::Shared,
+        Ty::Str => true,
         Ty::Slice { elem } => is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem),
-        other => is_supported_pointee_v2(other) || is_owned_data_ty_v2(other),
+        other => is_nested_ref_pointee_v2(other),
     }
 }
 
@@ -382,11 +636,12 @@ pub fn is_supported_nested_ref_v2(inner_mut: Mutability, inner_pt: &Ty) -> bool 
 /// `Trusted.MirSemantics.isRefEnumTyV2`.
 pub fn is_ref_enum_ty_v2(ty: &Ty) -> bool {
     let Ty::AdtEnum(aty) = ty else { return false };
+    if is_borrowed_range_enum(ty) {
+        return true;
+    }
     let field_ok = |f: &Ty| match f {
-        Ty::Ref { mutability: Mutability::Shared, pointee } => {
-            is_supported_pointee_v2(pointee) || is_owned_data_ty_v2(pointee)
-        }
-        other => is_owned_data_ty_v2(other),
+        Ty::Ref { mutability: Mutability::Shared, pointee } => is_nested_ref_pointee_v2(pointee),
+        other => is_owned_data_ty_v2(other) && !has_heap_handle_v2(other),
     };
     let mut has_ref = false;
     aty.variants.iter().all(|v| {
@@ -396,77 +651,149 @@ pub fn is_ref_enum_ty_v2(ty: &Ty) -> bool {
     }) && has_ref
 }
 
-/// Whether `ty` is a struct with reference or raw-pointer fields, matching
-/// `Trusted.MirSemantics.isPtrOrRefStructTyV2` except that it refuses fields of
-/// type `&mut str` and raw `str` pointers.
-pub fn is_ptr_or_ref_struct_ty_v2(ty: &Ty) -> bool {
-    fn field_ok(ty: &Ty) -> bool {
-        match ty {
-            Ty::Ref { mutability, pointee } => match pointee.as_ref() {
-                Ty::Str => *mutability == Mutability::Shared,
-                Ty::Slice { elem } => is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem),
-                other => is_supported_pointee_v2(other) || is_owned_data_ty_v2(other),
-            },
-            Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
-                Ty::Slice { elem } => is_sized_no_ref_v2(elem),
-                other => is_supported_pointee_v2(other),
-            },
-            Ty::Struct(sty) => sty.fields.iter().all(field_ok),
-            Ty::Array { elem, .. } if matches!(elem.as_ref(), Ty::Struct(_)) => field_ok(elem),
-            other => is_owned_data_ty_v2(other),
-        }
+/// Whether a value of `ty` holds a reference, raw pointer or trait-object part
+/// without following a `Vec` or `Box`
+/// (`Trusted.MirSemantics.tyHasPtrOrRefLeafV2`).
+fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { .. } | Ty::RawPtr { .. } | Ty::DynTrait { .. } | Ty::DynMetadata { .. } => true,
+        Ty::Array { elem: inner, .. }
+        | Ty::Option { elem: inner }
+        | Ty::RangeTo { elem: inner }
+        | Ty::RangeFrom { elem: inner }
+        | Ty::Range { elem: inner }
+        | Ty::RecAdt { defn: inner, .. }
+        | Ty::UnsafeCell { inner }
+        | Ty::Atomic { inner } => has_ptr_or_ref_leaf_v2(inner),
+        Ty::Tuple { fields } => fields.iter().any(has_ptr_or_ref_leaf_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(has_ptr_or_ref_leaf_v2),
+        Ty::Union(uty) => uty.fields.iter().any(has_ptr_or_ref_leaf_v2),
+        Ty::AdtEnum(aty) => aty.variants.iter().any(has_ptr_or_ref_leaf_v2),
+        _ => false,
     }
-    matches!(ty, Ty::Struct(_)) && field_ok(ty) && (ty.has_ref_v2() || ty.has_raw_ptr_v2())
 }
 
-/// Whether `ty` belongs to the evaluator's Profile v2 local type fragment:
-/// `Trusted.MirSemantics.isSupportedV2LocalTy` without heap handles,
-/// recursive ADTs, `NonZero`, floats, functions, unions, trait objects,
-/// interior mutability, `&mut str`, `&&mut str`, raw `str` pointers, and
-/// `&mut Formatter`. A type outside the fragment is unsupported, never
-/// approximated.
-pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
+/// Whether a struct with pointers may have a field of type `ty`, matching
+/// `Trusted.MirSemantics.isPtrOrRefStructFieldTyV2`.
+pub fn is_ptr_or_ref_struct_field_v2(ty: &Ty) -> bool {
     match ty {
-        Ty::Bool | Ty::Int(_) | Ty::Char | Ty::Ordering | Ty::Unit | Ty::Never => true,
+        Ty::Ref { pointee, .. } => match pointee.as_ref() {
+            Ty::FmtFormatter => false,
+            other => is_supported_nested_ref_v2(other),
+        },
+        Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
+            Ty::Str => true,
+            Ty::Slice { elem } => is_sized_no_ref_v2(elem),
+            other => is_supported_pointee_v2(other),
+        },
+        Ty::Struct(sty) => sty.fields.iter().all(is_ptr_or_ref_struct_field_v2),
+        Ty::Array { elem, .. } if matches!(elem.as_ref(), Ty::Struct(_)) => {
+            is_ptr_or_ref_struct_field_v2(elem)
+        }
+        Ty::UnsafeCell { inner } => is_ptr_or_ref_struct_field_v2(inner),
+        Ty::Atomic { inner } => is_atomic_elem_ty_v2(inner),
+        other => is_owned_data_ty_v2(other) && !has_heap_handle_v2(other),
+    }
+}
+
+/// Whether `ty` is a struct with reference or raw-pointer fields, matching
+/// `Trusted.MirSemantics.isPtrOrRefStructTyV2`.
+pub fn is_ptr_or_ref_struct_ty_v2(ty: &Ty) -> bool {
+    matches!(ty, Ty::Struct(_)) && is_ptr_or_ref_struct_field_v2(ty) && has_ptr_or_ref_leaf_v2(ty)
+}
+
+/// Whether `ty` belongs to the Profile v2 local type fragment, matching
+/// `Trusted.MirSemantics.isSupportedV2LocalTy`. A type outside the fragment is
+/// unsupported, never approximated.
+pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
+    if !is_opaque_storage_ok(false, ty) {
+        return false;
+    }
+    match ty {
+        Ty::OpaqueBoxedError | Ty::OpaquePanicLocation => true,
+        Ty::OpaqueHandle(layout) => is_opaque_handle_admitted(layout),
+        Ty::Bool
+        | Ty::Int(_)
+        | Ty::NonZero(_)
+        | Ty::Float { .. }
+        | Ty::FnDef { .. }
+        | Ty::FnPtr { .. }
+        | Ty::Char
+        | Ty::Ordering
+        | Ty::Unit
+        | Ty::Never
+        | Ty::DynMetadata { .. }
+        | Ty::OverflowPair(_) => true,
         Ty::Enum(ety) => enum_admitted(ety),
-        Ty::Simd { .. } => simd_int_elem(ty).is_some(),
-        Ty::OverflowPair(_) => true,
+        Ty::Simd { .. } => simd_elem(ty).is_some(),
         Ty::Tuple { fields } => fields.iter().all(is_supported_v2_local_ty),
         Ty::Array { elem, .. } => is_owned_data_ty_v2(elem) || is_ptr_or_ref_struct_ty_v2(elem),
+        Ty::Vec { .. } | Ty::Box { .. } => match ty {
+            // `RecSelf` is a type only inside the definition that it names.
+            Ty::Vec { elem: inner } | Ty::Box { pointee: inner }
+                if matches!(inner.as_ref(), Ty::RecSelf { .. }) =>
+            {
+                false
+            }
+            _ => is_owned_data_ty_v2(ty),
+        },
         Ty::Struct(_) => {
             is_owned_data_ty_v2(ty) || is_ptr_or_ref_struct_ty_v2(ty) || is_iterator_receiver_v2(ty)
         }
-        Ty::AdtEnum(_) => is_owned_data_ty_v2(ty) || is_ref_enum_ty_v2(ty),
+        Ty::Union(_) => is_data_ty_v2(ty),
+        Ty::RecAdt { .. } => is_owned_data_ty_v2(ty),
+        Ty::AdtEnum(_) => is_owned_data_ty_v2(ty) || is_ref_enum_ty_v2(ty) || is_byte_cow(ty),
         Ty::Ref { mutability, pointee } => match pointee.as_ref() {
-            Ty::Str => *mutability == Mutability::Shared,
+            Ty::Str | Ty::DynTrait { .. } => true,
+            Ty::FmtFormatter => *mutability == Mutability::Mut,
             Ty::Slice { elem } => is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem),
-            Ty::Ref { mutability: inner_mut, pointee: inner_pt } => {
-                *mutability == Mutability::Shared
-                    && is_supported_nested_ref_v2(*inner_mut, inner_pt)
+            Ty::Ref { pointee: inner_pt, .. } => {
+                *mutability == Mutability::Shared && is_supported_nested_ref_v2(inner_pt)
             }
+            // Only Tree Borrows captures read a range through `&`.
+            Ty::Range { .. } if *mutability == Mutability::Shared => false,
             other => {
                 is_supported_pointee_v2(other)
                     || is_owned_data_ty_v2(other)
-                    || *mutability == Mutability::Mut && is_iterator_receiver_v2(other)
+                    || match mutability {
+                        Mutability::Shared => is_key_enum_receiver(other),
+                        Mutability::Mut => is_iterator_receiver_v2(other),
+                    }
             }
         },
-        Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
-            Ty::Slice { elem } => is_supported_pointee_v2(elem),
+        Ty::RawPtr { mutability, pointee } => match pointee.as_ref() {
+            Ty::Str | Ty::DynTrait { .. } => true,
+            Ty::Slice { elem } => {
+                is_supported_pointee_v2(elem)
+                    || *mutability == Mutability::Shared
+                        && is_owned_data_ty_v2(elem)
+                        && !is_usize_range(elem)
+            }
             other => is_supported_pointee_v2(other),
         },
         Ty::Range { elem } | Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),
         Ty::Option { elem } => {
-            is_supported_v2_local_ty(elem) && is_option_payload_supported_v2(elem)
+            is_supported_v2_local_ty(elem)
+                && (is_option_payload_supported_v2(elem) || is_immediate_option_payload_v2(elem))
+                || is_owned_data_ty_v2(ty)
         }
-        _ => false,
+        Ty::UnsafeCell { inner } => is_supported_v2_local_ty(inner),
+        Ty::Atomic { inner } => is_atomic_elem_ty_v2(inner),
+        Ty::Slice { .. }
+        | Ty::Str
+        | Ty::DynTrait { .. }
+        | Ty::FmtFormatter
+        | Ty::RecSelf { .. }
+        | Ty::Unsupported => false,
     }
 }
 
 /// Whether `inner` has a verified `rustc` layout inside `Option<inner>`,
 /// matching `Trusted.MirSemantics.isOptionPayloadSupportedV2` (the `()`,
 /// `bool`, and 1-level reference niche cases, niche-free integer and raw
-/// pointer payloads, and the tuples that `Iterator::next` yields). Nested
-/// options and nested references fail closed.
+/// pointer payloads, and the tuples that `Iterator::next` yields). An `Option`
+/// of another payload can only be an immediate value
+/// ([`is_immediate_option_payload_v2`]).
 pub fn is_option_payload_supported_v2(inner: &Ty) -> bool {
     let elem_ref = |t: &Ty| matches!(t, Ty::Ref { pointee, .. } if is_array_eq_elem_v2(pointee));
     // An enumerated `chunks_exact` yields `(usize, &[T])`.
@@ -484,6 +811,26 @@ pub fn is_option_payload_supported_v2(inner: &Ty) -> bool {
             [x, y] => (x.is_usize() || elem_ref(x)) && elem_ref(y) || x.is_usize() && chunk(y),
             _ => false,
         },
+        _ => false,
+    }
+}
+
+/// Whether an `Option<inner>` may be a local although it has no layout,
+/// matching `Trusted.MirSemantics.isImmediateOptionPayloadV2`.
+fn is_immediate_option_payload_v2(inner: &Ty) -> bool {
+    match inner {
+        Ty::OverflowPair(_) | Ty::RangeTo { .. } | Ty::RangeFrom { .. } => true,
+        Ty::Ref { mutability, pointee } => match pointee.as_ref() {
+            Ty::Ref { .. } => *mutability == Mutability::Shared,
+            Ty::FmtFormatter => *mutability == Mutability::Mut,
+            _ => false,
+        },
+        Ty::Tuple { fields } => {
+            inner.as_overflow_pair().is_some() || !fields.iter().all(is_owned_data_ty_v2)
+        }
+        Ty::Struct(_) | Ty::AdtEnum(_) | Ty::Array { .. } | Ty::Option { .. } => {
+            !is_owned_data_ty_v2(inner)
+        }
         _ => false,
     }
 }

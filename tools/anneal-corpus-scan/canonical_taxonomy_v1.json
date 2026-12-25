@@ -2460,7 +2460,7 @@
     {
       "id": "item_generics_lifetime_only_vs_mono_instantiate",
       "mir_family": "Item_Generics",
-      "variant": "Lifetime-only params (no bounds) ADMITTED vs type/const generics / bounds (`'a: 'b` or `T: Trait`) vs `--instantiate`",
+      "variant": "Lifetime-only params (no bounds) ADMITTED vs type/const generics (captured per instance: called, `--instantiate`, or found by crate scope) / bounds (`'a: 'b` or `T: Trait`)",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [],
       "status": "SUPPORTED_END_TO_END",
@@ -2469,7 +2469,7 @@
       "unsafe_class": "none",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "PROFILE_V1_UNIVERSAL_LOCKED",
-      "rustc_capture_ref": "trusted/rustc-capture/src/extract/mod.rs#body_inner; trusted/rustc-capture/src/mono.rs#instantiate_body",
+      "rustc_capture_ref": "trusted/rustc-capture/src/extract/mod.rs#body_inner; trusted/rustc-capture/src/mono.rs#instantiate_body; trusted/rustc-capture/src/capture/scope/generics.rs#GenericIndex",
       "lean_semantics_ref": "trusted/lean/Trusted/MirAst/Body.lean#Body; trusted/lean/Trusted/MirSemantics/Boundary.lean#BodyStaticAdmitted",
       "atomic_subcodes": [],
       "source_variants": []
@@ -2528,7 +2528,7 @@
     {
       "id": "item_statics_and_static_mut",
       "mir_family": "UnsafeOp",
-      "variant": "static / static mut / #[thread_local] / GlobalAlloc::Static",
+      "variant": "static mut / #[thread_local] / interior-mutable, pointer-bearing, foreign, or symbol-attributed static / GlobalAlloc::Static",
       "primary_category": "unsafe_ops",
       "secondary_categories": [],
       "status": "FAIL_CLOSED_REFUSED",
@@ -2537,7 +2537,7 @@
       "unsafe_class": "static_mut_thread_local",
       "oracle_coverage": "RUSTC_AND_MIRI",
       "correspondence_tier": "NOT_APPLICABLE",
-      "rustc_capture_ref": "trusted/rustc-capture/src/ctfe.rs#finalize_and_check; trusted/rustc-capture/src/extract/rvalues.rs#eval_mir_const; docs/alpha.md",
+      "rustc_capture_ref": "trusted/rustc-capture/src/capture/scope/statics.rs#admit_static_item; trusted/rustc-capture/src/mir_shared.rs#read_rodata_static; trusted/rustc-capture/src/ctfe.rs#finalize_and_check; trusted/rustc-capture/src/extract/rvalues.rs#eval_mir_const; docs/alpha.md",
       "lean_semantics_ref": "none",
       "atomic_subcodes": [],
       "source_variants": []
@@ -2770,7 +2770,7 @@
     {
       "id": "item_const_anon_const_and_safe_traits",
       "mir_family": "Item_Generics",
-      "variant": "Non-generic pure-value const / assoc const / AnonConst & safe trait decl/impl",
+      "variant": "Pure-value const / assoc const (generic ones checked at each use) / AnonConst & safe trait decl/impl",
       "primary_category": "scalars_control_flow",
       "secondary_categories": [],
       "status": "SUPPORTED_END_TO_END",

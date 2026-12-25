@@ -139,33 +139,25 @@ pub(in crate::extract) fn vec_core_call_op<'tcx>(
     }))
 }
 
-/// The [`ir::VecOp::IndexRange`] for `Vec::index` or `Vec::index_mut`, or `None`
-/// if the index is a `usize`.
+/// The [`ir::VecOp::IndexRange`] for `Vec::index` or `Vec::index_mut` if the
+/// index is a `core::ops` range over `usize`. These are the index types of
+/// `Trusted.MirSemantics.sliceRangeBoundsV2`.
 pub(in crate::extract) fn vec_index_range_op<'tcx>(
     tcx: TyCtxt<'tcx>,
     path: &str,
     fn_args: ty::GenericArgsRef<'tcx>,
     mutability: ir::Mutability,
 ) -> Result<Option<ir::CoreCallOp>> {
-    let index = fn_args.types().nth(1).ok_or_else(|| format!("missing index type in `{path}`"))?;
-    if index == tcx.types.usize {
+    let is_usize_range = fn_args.types().nth(1).is_some_and(|index| {
+        matches!(*index.kind(), ty::Adt(adt, args)
+            if core_range(tcx, adt.did()).is_some()
+                && args.types().all(|bound| bound == tcx.types.usize))
+    });
+    if !is_usize_range {
         return Ok(None);
     }
-    check_usize_range(tcx, index, path)?;
     check_alloc_global_arg(tcx, fn_args, 2, path)?;
     Ok(Some(ir::CoreCallOp::Vec { op: ir::VecOp::IndexRange { mutability } }))
-}
-
-/// Check that `index` is a `core::ops` range over `usize`, the only index
-/// types of `Trusted.MirSemantics.sliceRangeBoundsV2`.
-fn check_usize_range<'tcx>(tcx: TyCtxt<'tcx>, index: ty::Ty<'tcx>, path: &str) -> Result<()> {
-    if let ty::Adt(adt, args) = *index.kind()
-        && core_range(tcx, adt.did()).is_some()
-        && args.types().all(|bound| bound == tcx.types.usize)
-    {
-        return Ok(());
-    }
-    Err(format!("index type `{index:?}` in `{path}` is unsupported"))
 }
 
 /// Check that `<taken as Default>::default()` is a value that

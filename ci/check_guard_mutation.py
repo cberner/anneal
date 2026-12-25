@@ -859,14 +859,14 @@ EXCLUDE_TRAIT_POSITIVE_SANITY_TRAITS: tuple[str, ...] = ("core::fmt::Debug",)
 EXCLUDE_TRAIT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     "capture_exclude_trait_callee_queue": (
         "capture/lowering.rs collect() callee-queue exclusion check is "
-        "defense-in-depth behind check_body_disjoint(), which inspects "
-        "every Call terminator before extract_body populates callees."
+        "defense-in-depth behind check_captured_body(), which inspects "
+        "every Call terminator whose block extraction captured as a call."
     ),
     "capture_exclude_trait_mentioned_items": (
         "capture/scope.rs check_mentioned_items() (including its None "
         "fail-closed branch) is an independent rustc MentionedItems "
         "cross-check run after Runtime(PostCleanup) extraction, behind "
-        "check_body_disjoint()."
+        "check_captured_body()."
     ),
     "capture_exclude_trait_unsize_vtable": (
         "capture/scope.rs check_unsize_cast() vtable_entries loop is "
@@ -960,14 +960,14 @@ CAPTURE_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     "capture_instance_excluded": (
         "capture/lowering.rs capture_called_instance() refusal of an "
         "instance of an --exclude-trait item is defense-in-depth behind "
-        "check_body_disjoint() on the calling body, which refuses every "
-        "Call terminator that reaches an excluded item, and behind "
-        "check_mentioned_items()."
+        "check_captured_body() on the calling body, which refuses every "
+        "Call terminator that extraction captured as a call and that "
+        "reaches an excluded item, and behind check_mentioned_items()."
     ),
     "capture_instance_body_disjoint": (
         "capture/lowering.rs capture_called_instance() runs "
-        "check_body_disjoint() on the instantiated callee body behind "
-        "check_body_disjoint() on the calling body and "
+        "check_captured_body() on the instantiated callee body behind "
+        "check_captured_body() on the calling body and "
         "check_mentioned_items(..., instance) on the instantiated callee "
         "(which resolves concrete type-generic mentioned items for the "
         "call's arguments). Only associated constants not recorded in "

@@ -30,7 +30,7 @@ private noncomputable abbrev setLayout : StructLayout :=
   | some (.struct_ l _) => l
   | _ => ⟨0, 0, 0, []⟩
 
-private theorem isSet : IsSetV2 .i32 false setLayout := ⟨rfl, rfl, rfl⟩
+private theorem isSet : IsSetV2 .i32 false setLayout := ⟨rfl, rfl, rfl, rfl⟩
 
 /-- `BTreeSet::new()` -/
 private theorem new_ok (q : Query)

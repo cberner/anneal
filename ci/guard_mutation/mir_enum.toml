@@ -465,7 +465,8 @@ description = "isSupportedV2LocalTy rejects raw-pointer slices of overflow pairs
 anchor = '''
     | .rawPtr m (.slice elem) =>
       isSupportedV2PointeeTy elem ||
-        (Mutability.beq m .shared && isOwnedDataTyV2 elem)'''
+        (Mutability.beq m .shared && isOwnedDataTyV2 elem &&
+          !MirTy.beq elem (.range (.int .isize false)))'''
 replacement = "    | .rawPtr _ (.slice _) => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_slice_elem"

@@ -191,13 +191,22 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   add one to MirWp.V2Memory.RefValidCore. MirSymExec.V2.Values gains 15,
 ///   because MirWp.V2Memory.InitPlaces no longer generates the equation
 ///   lemmas of `refsValidInMem` that it uses.
-/// - `810 -> 812`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
+/// - `810 -> 820`: opaque errors in `Result` add eight splitters each to
+///   Stdlib.Alloc and Stdlib.Ptr and three to Stdlib.Common, and remove nine
+///   from Stdlib.Slice.
+/// - `820 -> 821`: opaque types in calls to stubs add one splitter to
+///   Stdlib.Common.
+/// - `821 -> 917`: bundling the 18 modules of MirSymExec.V2.Program, the
+///   symbolic execution of whole programs, adds 96 splitters.
+/// - `917 -> 920`: more checked steps add two splitters to its module Core and
+///   one to its module Steps.
+/// - `920 -> 922`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
 ///   a wildcard.
-/// - `812 -> 815`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
+/// - `922 -> 925`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
 ///   result of a comparison with wildcards.
-/// - `815 -> 819`: the wildcard case of `tableLe` in ConstTableV2 adds three
+/// - `925 -> 929`: the wildcard case of `tableLe` in ConstTableV2 adds three
 ///   splitters, and `ByteIterV2.receiver` adds one.
-const MAX_SPARSE_CASES_ON: usize = 819;
+const MAX_SPARSE_CASES_ON: usize = 929;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

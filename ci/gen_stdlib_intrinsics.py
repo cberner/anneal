@@ -22,7 +22,9 @@ This script is strictly read-only (never mutates `trusted/`):
   live `CoreCallOp` in `Terminators.lean` and `ir/terminators.rs` must be
   classified as either `implemented` or `[[excluded]]` (`rust_paths` is
   informational human-facing metadata and is not validated against
-  `extract/calls/core_ops.rs` dispatch tables).
+  `extract/calls/core_ops.rs` dispatch tables). It also fails if a
+  `CoreCallOp` constructor with fields stands below one without, or if there
+  are more of them than Lean compiles, and prints how many more fit.
 - `--dry-run` (or default output mode) prints deterministic boilerplate
   fragments for future batched `--tcb` intrinsic PR trains.
 """
@@ -86,6 +88,10 @@ VALID_EXCLUDED_REASONS = frozenset({
     "tier1_candidate",
     "existing_tier2_unmigrated",
 })
+
+# Lean caps the index of a constructor with fields at 243 (`maxCtorTag`, quoted
+# in `inductive CoreCallOp`), so 244 of them compile if they stand first.
+MAX_LEAN_CTORS_WITH_FIELDS = 244
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 LEAN_CTOR_RE = re.compile(r"^[a-z][A-Za-z0-9_]*$")
@@ -811,6 +817,51 @@ def _parse_lean_core_call_op_ctors(term_src: str) -> dict[str, str] | None:
     return ctors
 
 
+def _lean_ctors_with_fields(ctor_sigs: dict[str, str]) -> list[str]:
+    """Names of the constructors with fields, in source order.
+
+    `ctor_sigs` maps each constructor to its normalized line.
+    """
+    return [name for name, sig in ctor_sigs.items() if sig != f"| {name}"]
+
+
+def lean_ctor_tag_errors(ctor_sigs: dict[str, str]) -> list[str]:
+    """Check the `CoreCallOp` constructors against Lean's cap on heap tags."""
+    with_fields = _lean_ctors_with_fields(ctor_sigs)
+    names = list(ctor_sigs)
+    first_plain = next(
+        (i for i, name in enumerate(names) if name not in with_fields),
+        len(names),
+    )
+    errors: list[str] = []
+    late = [name for name in names[first_plain:] if name in with_fields]
+    if late:
+        errors.append(
+            "Lean CoreCallOp ctor(s) with fields below one without fields in "
+            f"Terminators.lean (move above `{names[first_plain]}`): {late}"
+        )
+    beyond = with_fields[MAX_LEAN_CTORS_WITH_FIELDS:]
+    if beyond:
+        errors.append(
+            "Lean CoreCallOp ctor(s) with fields beyond the "
+            f"{MAX_LEAN_CTORS_WITH_FIELDS} that Lean compiles (highest heap "
+            f"tag {MAX_LEAN_CTORS_WITH_FIELDS - 1}) in Terminators.lean (merge "
+            "related operations into one ctor that takes the operation as a "
+            f"field): {beyond}"
+        )
+    return errors
+
+
+def lean_ctor_room(repo_root: Path) -> tuple[int, int]:
+    """Count the `CoreCallOp` constructors with fields, and how many more fit."""
+    term_path = repo_root / "trusted/lean/Trusted/MirAst/Terminators.lean"
+    ctor_sigs = _parse_lean_core_call_op_ctors(
+        term_path.read_text(encoding="utf-8")
+    )
+    used = len(_lean_ctors_with_fields(ctor_sigs or {}))
+    return used, MAX_LEAN_CTORS_WITH_FIELDS - used
+
+
 def _normalize_rust_variant_decl(decl: str) -> str:
     """Normalize whitespace and trailing struct-field commas in a Rust variant."""
     norm = _normalize_ws(decl)
@@ -1185,6 +1236,7 @@ def check_against_repo(
             "could not parse `inductive CoreCallOp` signatures in Terminators.lean"
         )
         return specs, errors
+    errors.extend(lean_ctor_tag_errors(lean_ctor_sigs))
 
     ir_src = ir_path.read_text(encoding="utf-8")
     rust_variants = rust_enum_variants(ir_src, "CoreCallOp")
@@ -1446,11 +1498,14 @@ def main(argv: list[str] | None = None) -> int:
         _, excluded, _ = load_registry(reg_path)
         impl_n = sum(1 for s in specs if s.status == "implemented")
         plan_n = sum(1 for s in specs if s.status == "planned")
+        ctors_n, room_n = lean_ctor_room(repo_root)
         if args.json:
             print(
                 json.dumps(
                     {
                         "status": "ok",
+                        "lean_ctors_with_fields": ctors_n,
+                        "lean_ctor_room": room_n,
                         "total": len(specs),
                         "implemented": impl_n,
                         "planned": plan_n,
@@ -1464,6 +1519,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"stdlib_intrinsics: OK ({len(specs)} total: "
                 f"{impl_n} implemented, {plan_n} planned; "
                 f"{len(excluded)} excluded)"
+            )
+            print(
+                f"CoreCallOp: {ctors_n} Lean ctors with fields, room for "
+                f"{room_n} more"
             )
         return 0
 

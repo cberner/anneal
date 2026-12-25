@@ -5138,13 +5138,14 @@ fn real_capture_schema5_rvalue_drift_fixture_parses_and_evaluates() {
     let trace = eval_body_with_caller_mem(program, 4, &[Val::Ptr(ptr)], caller_mem, 64, &cfg);
     assert_returned(&trace, Val::SlicePtr { ptr, len: 4 });
 
-    // `[T; N] == [T; N]` is unmodeled, and a returned `&'static [u8]` has no
-    // address in the caller's memory. Both are unsupported after entry.
-    for (body_id, args) in [(6, vec![bytes(&[1, 2]), bytes(&[1, 2])]), (7, Vec::new())] {
-        let trace = run(body_id, &args);
-        assert_ne!(trace.steps_executed, 0, "body {body_id}");
-        assert_fault(&trace, FaultKind::Unsupported);
-    }
+    assert_returned(&run(6, &[bytes(&[1, 2]), bytes(&[1, 2])]), Val::Bool(true));
+    assert_returned(&run(6, &[bytes(&[1, 2]), bytes(&[1, 3])]), Val::Bool(false));
+
+    // A returned `&'static [u8]` has no address in the caller's memory, which
+    // is unsupported after entry.
+    let trace = run(7, &[]);
+    assert_ne!(trace.steps_executed, 0);
+    assert_fault(&trace, FaultKind::Unsupported);
 }
 
 /// One-block body `fn(u8) -> ret_ty` (local 1 is the `u8` argument) running
@@ -5183,7 +5184,8 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
     const VALUE_CALL: &str = "core call signature is outside the Profile v2 model";
     const SLICE_CALL: &str = "core slice call signature is outside the Profile v2 model";
     const VECTOR_CALL: &str = "vector core call signature is outside the Profile v2 model";
-    const CORE_CALL: &str = "invalid CoreCallOp arguments or signature";
+    // This one follows the operation and its fields.
+    const CORE_CALL: &str = " with these argument and result types";
     const CONST_LIT: &str = "unsupported constant type/literal combination";
     const V1_PROJECTION: &str = "projected operand unsupported in Profile v1";
     const V1_TERMINATOR: &str = "unmodeled Profile v1 MIR terminator";
@@ -5456,7 +5458,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
         (
             "CoreCallOp::SliceGet",
             core_call(CoreCallOp::SliceGet { elem: U8_TY }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5477,7 +5479,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
         (
             "CoreCallOp::ArrayRefTryFromSlice",
             core_call(CoreCallOp::ArrayRefTryFromSlice { elem: U8_TY, len: 8 }),
-            CORE_CALL,
+            SLICE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5489,7 +5491,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
         (
             "CoreCallOp::ArrayEq",
             core_call(CoreCallOp::ArrayEq { elem: U8_TY, len: 1 }),
-            CORE_CALL,
+            VALUE_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5533,7 +5535,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
         };
         assert_eq!(detail.kind, FaultKind::Unsupported, "{name}: v2 {detail:?}");
         assert_ne!(detail.reason, ENTRY_REASON, "{name}: v2");
-        assert_eq!(detail.reason, v2_reason, "{name}: v2");
+        assert!(detail.reason.ends_with(v2_reason), "{name}: v2 {detail:?}");
 
         // Profile v1 rejects projected operands and core calls before
         // reaching these arms, and reference locals are outside its local
@@ -6487,20 +6489,18 @@ fn str_rodata_escape_spans_codec_and_caller_args_mirror_profile_v2() {
         FaultKind::Unsupported,
     );
 
-    // Shared `&str` round-trips through the 16-byte wide-pointer encoding,
-    // while `&mut str` and `*const str` do not decode.
+    // Every pointer to `str` round-trips through the 16-byte wide-pointer
+    // encoding.
     let val = caller_str(2, 5, 3);
-    let bytes = encode_val(TargetEndian::Little, &str_ref, &val, true).unwrap();
-    assert_eq!(bytes.len(), 16);
-    assert_eq!(decode_val(TargetEndian::Little, &str_ref, &bytes, true).unwrap(), Some(val));
     for ty in [
+        str_ref,
         Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) },
         Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(Ty::Str) },
     ] {
-        assert_eq!(
-            decode_val(TargetEndian::Little, &ty, &bytes, true).unwrap_err().kind,
-            FaultKind::Unsupported
-        );
+        let bytes = encode_val(TargetEndian::Little, &ty, &val, true).unwrap();
+        assert_eq!(bytes.len(), 16, "{ty:?}");
+        let decoded = decode_val(TargetEndian::Little, &ty, &bytes, true).unwrap();
+        assert_eq!(decoded, Some(val.clone()), "{ty:?}");
     }
 }
 
@@ -8008,14 +8008,18 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(mut_str.clone()) };
 
     // 1. Local-type admission matches Lean `isSupportedV2LocalTy` and
-    //    `isOptionPayloadSupportedV2`.
+    //    `isImmediateOptionPayloadV2`.
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_slice));
     assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_ref_str));
     assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&mut_ref_slice));
-    assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_str));
+    assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&ref_mut_str));
+    // An `Option` of a nested reference is a value without a layout.
+    let opt_ref_ref_str = Ty::Option { elem: Box::new(ref_ref_str.clone()) };
+    assert!(anneal_mir_eval::value::is_supported_v2_local_ty(&opt_ref_ref_str));
+    assert_eq!(anneal_mir_eval::layout_of_ty(&opt_ref_ref_str, true), None);
     assert!(!anneal_mir_eval::value::is_supported_v2_local_ty(&Ty::Option {
-        elem: Box::new(ref_ref_str.clone()),
+        elem: Box::new(mut_ref_slice.clone()),
     }));
     assert!(ref_ref_slice.has_nested_ref_v2());
     assert!(ref_mut_slice.has_nested_ref_v2());
@@ -8023,8 +8027,8 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
 
     // 2. Direct `ref_valid_in_mem` checks mirror `BytesRefutations.lean`:
     //    valid 16-byte slots pass; 8-byte slot, OOB inner slice, immutable
-    //    inner alloc for `& &mut [u8]` fault Undefined; `&mut &[u8]` and
-    //    `& &mut str` fail closed Unsupported.
+    //    inner alloc for `& &mut [u8]` or `& &mut str` fault Undefined;
+    //    `&mut &[u8]` fails closed Unsupported.
     let mut wide_slot_mut = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
     wide_slot_mut.push(AllocByte::Init { byte: 2, prov: None });
     wide_slot_mut.extend(vec![AllocByte::Init { byte: 0, prov: None }; 7]);
@@ -8119,18 +8123,22 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         )
         .is_ok()
     );
-    for (pt, aid, expected_kind) in [
-        (&shared_str, 5, FaultKind::Undefined),
-        (&shared_str, 6, FaultKind::Undefined),
-        (&shared_slice, 5, FaultKind::Undefined),
-        (&shared_slice, 6, FaultKind::Undefined),
-        (&mut_slice, 4, FaultKind::Undefined),
-        (&mut_str, 3, FaultKind::Unsupported),
+    assert!(
+        memory::ref_valid_in_mem(&mem, TargetEndian::Little, Mutability::Shared, &mut_str, &ptr(3))
+            .is_ok()
+    );
+    for (pt, aid) in [
+        (&shared_str, 5),
+        (&shared_str, 6),
+        (&shared_slice, 5),
+        (&shared_slice, 6),
+        (&mut_slice, 4),
+        (&mut_str, 4),
     ] {
         let err =
             memory::ref_valid_in_mem(&mem, TargetEndian::Little, Mutability::Shared, pt, &ptr(aid))
                 .unwrap_err();
-        assert_eq!(err.kind, expected_kind, "{pt:?} alloc {aid}: {err:?}");
+        assert_eq!(err.kind, FaultKind::Undefined, "{pt:?} alloc {aid}: {err:?}");
     }
     let err_mut_outer = memory::ref_valid_in_mem(
         &mem,
@@ -8374,25 +8382,53 @@ fn nested_wide_refs_validity_deref_copy_and_fail_closed_parity() {
         other => panic!("expected Returned(2), got {other:?}"),
     }
 
-    // 4. Signature-level `&&[u8]` fails closed Unsupported at entry.
-    let sig_nested_prog = Program {
-        bodies: vec![Body {
-            arg_count: 1,
-            is_unsafe: false,
-            target_feature: None,
-            identity: "demo::sig_nested_slice".into(),
-            local_tys: vec![Ty::Unit, ref_ref_slice],
-            blocks: vec![Block {
-                statements: Vec::new(),
-                terminator: Terminator::Ret,
-                cleanup: false,
+    // 4. The only nested reference in a signature is a single parameter
+    //    `&&[u8]`, matching Lean `bodyHasNestedRefSignatureV2`.
+    let mut slot = vec![AllocByte::Init { byte: 0, prov: Some(1) }; 8];
+    slot.extend([2, 0, 0, 0, 0, 0, 0, 0].map(|byte| AllocByte::Init { byte, prov: None }));
+    let mut allocations = cm.allocations;
+    allocations.push(Allocation {
+        alloc_id: 2,
+        align_log2: 3,
+        mutability: Mutability::Shared,
+        bytes: slot,
+        live: true,
+    });
+    let cm = CallerMemory { allocations };
+    let run = |signature: &[Ty], args: &[Val]| {
+        let program = Program {
+            bodies: vec![Body {
+                arg_count: signature.len() - 1,
+                is_unsafe: false,
+                target_feature: None,
+                identity: "demo::sig_nested_slice".into(),
+                local_tys: signature.to_vec(),
+                blocks: vec![Block {
+                    statements: Vec::new(),
+                    terminator: Terminator::Ret,
+                    cleanup: false,
+                }],
+                ..Body::default()
             }],
-            ..Body::default()
-        }],
-        ..nested_slice_prog
+            ..nested_slice_prog.clone()
+        };
+        eval_body_with_caller_mem(&program, 0, args, cm.clone(), 32, &cfg_v2).outcome
     };
-    match eval_body_with_caller_mem(&sig_nested_prog, 0, &[ptr(1)], cm, 32, &cfg_v2).outcome {
-        Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{f:?}"),
-        other => panic!("expected Unsupported on signature &&[u8], got {other:?}"),
+    let accepted = run(&[Ty::Unit, ref_ref_slice.clone()], &[ptr(2)]);
+    assert!(matches!(accepted, Outcome::Returned(_)), "{accepted:?}");
+    match run(&[Ty::Unit, ref_ref_slice.clone()], &[ptr(1)]) {
+        Outcome::Fault(f) => assert_eq!(f.ub_class, Some(UbClass::EntryInvalidRefArg), "{f:?}"),
+        other => panic!("expected Undefined for a slot of two bytes, got {other:?}"),
+    }
+    for (signature, args) in [
+        (vec![Ty::Unit, ref_ref_str], vec![ptr(2)]),
+        (vec![Ty::Unit, ref_mut_slice], vec![ptr(2)]),
+        (vec![Ty::Unit, ref_ref_slice.clone(), u8_ty], vec![ptr(2), Val::u8(0)]),
+        (vec![ref_ref_slice.clone(), ref_ref_slice], vec![ptr(2)]),
+    ] {
+        match run(&signature, &args) {
+            Outcome::Fault(f) => assert_eq!(f.kind, FaultKind::Unsupported, "{signature:?}: {f:?}"),
+            other => panic!("expected Unsupported on signature {signature:?}, got {other:?}"),
+        }
     }
 }

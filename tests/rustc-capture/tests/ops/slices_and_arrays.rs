@@ -567,8 +567,7 @@ fn captures_byte_key_calls_in_both_profiles() {
         assert_eq!(lean.matches("CoreCallOp.arrayAsSlice").count(), 2);
 
         let bad = Capture::new(
-            b"use core::cmp::Ordering;
-              pub fn selected(a: &[Ordering], b: &[Ordering]) -> Ordering { a.cmp(b) }",
+            b"pub fn selected(a: &&mut u8, b: &&mut u8) -> core::cmp::Ordering { a.cmp(b) }",
         );
         let out = bad
             .command()

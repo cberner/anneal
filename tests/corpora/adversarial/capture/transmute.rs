@@ -7,7 +7,7 @@
 // those terms.
 
 // === case: concrete_pme_transmute ===
-//@ fail(capture): "ASSERT: whole-crate obligation is unsupported: AssocConst { is_type_const: false } (generic constants require quantified instantiation obligations)"
+//@ fail(capture): "unsupported core/alloc call `core::mem::transmute_copy`"
 
 trait SizeEq<Src, Dst> {
     const ASSERT: ();
@@ -38,7 +38,7 @@ pub fn inline_const_transmute(x: usize) -> usize {
 }
 
 // === case: public_generic_assoc_const_transmute ===
-//@ fail(capture): "ASSERT: whole-crate obligation is unsupported: AssocConst { is_type_const: false } (generic constants require quantified instantiation obligations)"
+//@ fail(capture): "a generic function is verified through its instances, and nothing in the crate uses one"
 
 pub trait SizeEq<Src, Dst> {
     const ASSERT: ();
@@ -65,14 +65,14 @@ pub fn inline_const_transmute<Src: Copy, Dst: Copy>(x: Src) -> Dst {
 }
 
 // === case: public_generic_unchecked_transmute ===
-//@ fail(capture): "quantified instantiation obligations"
+//@ fail(capture): "a generic function is verified through its instances, and nothing in the crate uses one"
 
 pub fn transmute_unchecked<Src: Copy, Dst: Copy>(x: Src) -> Dst {
     unsafe { core::mem::transmute_copy(&x) }
 }
 
 // === case: concrete_transmute_with_spec ===
-//@ fail(capture): "ASSERT: whole-crate obligation is unsupported: AssocConst { is_type_const: false } (generic constants require quantified instantiation obligations)"
+//@ fail(capture): "unsupported core/alloc call `core::mem::transmute_copy`"
 
 trait SizeEq<Src, Dst> {
     const ASSERT: ();

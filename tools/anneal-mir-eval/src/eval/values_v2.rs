@@ -13,12 +13,15 @@
 
 use alloc::{boxed::Box, vec};
 
-use super::CoreCallValue;
+use super::{
+    CoreCallValue,
+    options_v2::{check_payload, has_own_layout, is_option_enum},
+};
 use crate::{
     ir::{CastKind, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
         MemoryState, TargetEndian, decode_uint, encode_uint, int_layout, layout_of_ty,
-        ref_access_spans, refs_valid_in_mem, spans_pairwise_disjoint,
+        refs_valid_in_mem,
     },
     ops::eval_int_to_int_cast,
     target::TargetLayout,
@@ -28,18 +31,18 @@ use crate::{
     },
 };
 
-type OpResult = Result<CoreCallValue, FaultDetail>;
+pub(super) type OpResult = Result<CoreCallValue, FaultDetail>;
 
-fn signature_mismatch() -> FaultDetail {
+pub(super) fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("core call signature is outside the Profile v2 model")
 }
 
-fn returned(val: Val) -> OpResult {
+pub(super) fn returned(val: Val) -> OpResult {
     Ok(CoreCallValue::Returned(val))
 }
 
 /// The scalar behind a well-formed integer argument of type `ity`.
-fn int_arg(arg: &(Ty, Val), ity: IntTy) -> Result<ScalarVal, FaultDetail> {
+pub(super) fn int_arg(arg: &(Ty, Val), ity: IntTy) -> Result<ScalarVal, FaultDetail> {
     match arg {
         (Ty::Int(arg_ty), Val::Scalar(sv))
             if *arg_ty == ity && sv.width == ity.width && sv.signed == ity.signed && sv.wf() =>
@@ -118,7 +121,7 @@ fn byte_size(ity: IntTy) -> usize {
     int_layout(ity.width).size as usize
 }
 
-fn scalar(ity: IntTy, bits: u128) -> Val {
+pub(super) fn scalar(ity: IntTy, bits: u128) -> Val {
     Val::Scalar(ScalarVal::new(ity.width, ity.signed, bits))
 }
 
@@ -254,21 +257,16 @@ fn exec_option_unwrap(
             }
             None => Ok(CoreCallValue::Panicked(NONE)),
         },
-        [(Ty::AdtEnum(aty), Val::AdtVal { variant, payload })] => {
-            let is_option = matches!(aty.variants.as_slice(), [Ty::Struct(none), Ty::Struct(some)]
-                if none.fields.is_empty()
-                    && matches!(some.fields.as_slice(), [t] if t.structural_eq(inner)));
-            // Lean also requires that `Option<inner>` itself has no layout.
-            if !is_option || crate::value::is_option_payload_supported_v2(inner) {
+        [(ty @ Ty::AdtEnum(_), Val::AdtVal { variant, payload })] => {
+            // Lean gives an `Option` with its own layout no other form.
+            if !is_option_enum(ty, inner) || has_own_layout(inner) {
                 return Err(signature_mismatch());
             }
             match (variant, payload.as_ref()) {
                 (0, Val::Tuple(vs)) if vs.is_empty() => Ok(CoreCallValue::Panicked(NONE)),
                 (1, Val::Tuple(vs)) if vs.len() == 1 => {
-                    refs_valid_in_mem(mem, endian, inner, &vs[0])?;
-                    if !spans_pairwise_disjoint(&ref_access_spans(inner, &vs[0]))
-                        || !check_val(&vs[0], inner, true)
-                    {
+                    check_payload(mem, endian, inner, &vs[0])?;
+                    if !check_val(&vs[0], inner, true) {
                         return Err(FaultDetail::undefined("invalid Option payload in unwrap"));
                     }
                     returned(vs[0].clone())

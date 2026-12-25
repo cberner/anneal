@@ -18,6 +18,7 @@ mod int_try_from;
 mod iterators;
 mod non_null;
 mod option;
+mod panic_args;
 mod panic_format;
 mod partial_eq_ord;
 mod slice_ops;
@@ -67,6 +68,7 @@ pub(super) use self::iterators::*;
 pub(crate) use self::non_null::check_non_null_rvalue;
 pub(super) use self::non_null::*;
 pub(super) use self::option::is_static_option_map;
+pub(crate) use self::panic_args::{PanicSequence, PanicStep};
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
 pub(super) use self::slice_ops::*;
@@ -185,12 +187,11 @@ pub(super) fn futex_eff_for_path(path: &str) -> Option<ir::FutexEff> {
 /// admitted diverging `core::panicking::*` calls can lower to
 /// [`ir::CoreCallOp::PanicAbort`].
 ///
-/// Under `-Cpanic=abort`, `panic`, `panic_nounwind`, and literal-message
-/// `panic_fmt` lower to `PanicAbort`. Under `-Cpanic=unwind`, only unwinding
-/// panic entry points (`panic` and literal-message `panic_fmt`) lower to
-/// `PanicAbort` so they follow their `unwind` edge; `panic_nounwind` stays
-/// `Terminator::Unsupported` (because its MIR unwind edge is `Unreachable`,
-/// which must not be misclassified as UB).
+/// Under `-Cpanic=abort`, `panic`, `panic_nounwind`, and the panics with a
+/// message that `panic_format` admits lower to `PanicAbort`. Under
+/// `-Cpanic=unwind`, only the ones that can unwind do, so they follow their
+/// `unwind` edge; `panic_nounwind` stays `Terminator::Unsupported` (because its
+/// MIR unwind edge is `Unreachable`, which must not be misclassified as UB).
 pub(super) fn admit_core_panicking_abort(tcx: TyCtxt<'_>) -> bool {
     !tcx.lang_items().iter().any(|(lang_item, def)| {
         def.is_local() && matches!(lang_item, rustc_hir::LangItem::PanicImpl)
@@ -242,14 +243,15 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// Diverging calls (`TerminatorKind::Call { target: None, .. }`, e.g.
 /// `zx_process_exit -> !` or `_start -> !`) never return to a continuation
 /// block (`target` is "Where to go after this call returns. If none, the
-/// call necessarily diverges."). Under `-Cpanic=abort` without a crate-local
-/// `#[panic_handler]`, calls to `core::panicking::{panic, panic_nounwind}`
-/// carrying a shared `&str` operand lower 1:1 to `ir::Terminator::CoreCall`
-/// (`CoreCallOp::PanicAbort`) with that operand. A diverging
-/// `core::hint::unreachable_unchecked()` call lowers to
+/// call necessarily diverges."). Without a crate-local `#[panic_handler]`,
+/// calls to `core::panicking::{panic, panic_nounwind}` (the latter under
+/// `-Cpanic=abort` only) carrying a shared `&str` operand lower 1:1 to
+/// `ir::Terminator::CoreCall` (`CoreCallOp::PanicAbort`) with that operand. A
+/// diverging `core::hint::unreachable_unchecked()` call lowers to
 /// `ir::Terminator::Unreachable` under either panic strategy
 /// ([`is_unreachable_unchecked_call`]). Every other diverging call
-/// (after [`check_call_source`], including `core::panicking::panic_fmt`)
+/// (after [`check_call_source`], including a `core::panicking::panic_fmt` that
+/// [`compute_panic_format_erasure`] did not take)
 /// lowers to `ir::Terminator::Unsupported`
 /// (`Trusted.MirAst.TerminatorKind.unsupported`), which steps fail-closed to
 /// `.fault .unsupported` in `Trusted.MirSemantics` if reachable while

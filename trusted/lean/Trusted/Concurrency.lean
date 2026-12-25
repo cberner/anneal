@@ -2320,12 +2320,99 @@ noncomputable def termOnlySequentialV2 : TerminatorKind → Bool
     sizeOnlySequentialV2 ty
   | _ => false
 
+/-- How a statement or a terminator uses a place. -/
+inductive PlaceUse where
+  | read
+  | move
+  | borrow
+
+/-- The places that the operands `ops` use. -/
+noncomputable def operandPlaceUses : List Operand → List (PlaceUse × Place)
+  | [] => []
+  | .copy place :: ops => (.read, place) :: operandPlaceUses ops
+  | .move place :: ops => (.move, place) :: operandPlaceUses ops
+  | .constant _ :: ops => operandPlaceUses ops
+
+/-- The places that `rv` uses. -/
+noncomputable def rvaluePlaceUses : Rvalue → List (PlaceUse × Place)
+  | .use op | .useRetag op | .unaryOp _ op | .cast _ op _ | .reifyFnPtr _ op _
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op | .aggregateOption _ _ (some op) =>
+    operandPlaceUses [op]
+  | .binaryOp _ a b | .aggregateRange _ a b | .aggregateRawPtr _ _ a b =>
+    operandPlaceUses [a, b]
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops => operandPlaceUses ops
+  | .ref _ place | .addressOf _ place => [(.borrow, place)]
+  | .discriminant place | .fakeAddressOf place => [(.read, place)]
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => []
+
+/-- The places that `body` uses, apart from destinations: no machine writes to a
+variant (`resolvePlaceDestV2`). The statements and terminators without a place
+here have none, or are steps that the concurrent machine does not take
+(`stepAccessesV2`). -/
+noncomputable def bodyPlaceUses (body : Body) : List (PlaceUse × Place) :=
+  body.basicBlocks.flatMap fun bb =>
+    bb.statements.flatMap (fun stmt =>
+      match stmt with
+      | .assign _ rv => rvaluePlaceUses rv
+      | .placeMention place => [(.read, place)]
+      | .intrinsicAssume op => operandPlaceUses [op]
+      | _ => []) ++
+    match bb.terminator with
+    | .switchInt op _ | .assert op _ _ _ _ => operandPlaceUses [op]
+    | .call _ args _ _ _ | .sysrootCall _ args _ _ _ | .callNe _ args _ _ _
+    | .coreCall _ args _ _ _ | .osSync _ args _ _ _ => operandPlaceUses args
+    | _ => []
+
+/-- Return `true` when such a use of a place in a local of type `ty` can move the
+local to memory (`promoteLocalToMemory`): a borrow, or a move of a field, except
+out of a tuple (`moveLocalPlaceV2`). -/
+noncomputable def placeUseSpillsLocal (ty : MirTy) :
+    PlaceUse → List ProjectionElem → Bool
+  | _, .deref :: _ => false
+  | .borrow, _ => true
+  | .move, .field _ _ :: _ =>
+    match ty with
+    | .tuple _ => false
+    | _ => true
+  | _, _ => false
+
+/-- Return `true` when `body` uses a field of an enum variant as only the
+sequential machine can:
+- it moves the field out of a variant that has others, or out of an enum in
+  memory (`moveOnlySequentialV2`);
+- it reads or borrows the payload of an `Option<bool>` or `Option<()>` in memory
+  (`cutSequentialPayloadV2`).
+
+An enum is in memory behind a reference, and in a local that another part of
+`body` may move there (`placeUseSpillsLocal`). -/
+noncomputable def bodyUsesVariantOnlySequentialV2 (body : Body) : Bool :=
+  let uses := bodyPlaceUses body
+  let localTy (place : Place) : MirTy :=
+    (Trusted.MirSemantics.getElem? body.locals place.localId).getD .unsupported
+  let spilled (place : Place) : Bool :=
+    uses.any fun (use, other) => Nat.beq other.localId place.localId &&
+      placeUseSpillsLocal (localTy other) use other.projection
+  uses.any fun (use, place) =>
+    let ty := localTy place
+    let slot : LocalSlot :=
+      if spilled place then .indirect ⟨0, 0⟩ else .immediate none
+    (match use with
+      | .move => moveOnlySequentialV2 ty slot place.projection
+      | _ => false) ||
+    (cutSequentialPayloadV2 ty place.projection).isSome &&
+      match place.projection, slot with
+      | .deref :: _, _ | _, .indirect _ => true
+      | _, _ => false
+
 /-- Return `true` when only the sequential machine covers `body`:
 - a local has a type whose references only that machine follows
   (`tyNeedsRefHolderV2`), or the signature nests references in another way
   (`bodyHasNestedRefSignatureV2`);
 - a statement or a terminator is one that only that machine runs
-  (`stmtOnlySequentialV2`, `termOnlySequentialV2`).
+  (`stmtOnlySequentialV2`, `termOnlySequentialV2`,
+  `bodyUsesVariantOnlySequentialV2`).
 
 The concurrent machine takes most of its steps with `evalStepV2`, but its lists
 of memory accesses (`stepAccessesV2`) have no rule for such places. So its
@@ -2334,7 +2421,8 @@ noncomputable def bodyOnlySequentialV2 (body : Body) : Bool :=
   tyListNeedsRefHolderV2 body.locals || bodyHasNestedRefSignatureV2 body ||
     body.basicBlocks.any (fun bb =>
       bb.statements.any (stmtOnlySequentialV2 body.locals) ||
-        termOnlySequentialV2 bb.terminator)
+        termOnlySequentialV2 bb.terminator) ||
+    bodyUsesVariantOnlySequentialV2 body
 
 /-- Closed-world callee admission predicate for concurrent MIR execution:
 permits `unsafe fn` callees (discharged jointly in closed-world traces),

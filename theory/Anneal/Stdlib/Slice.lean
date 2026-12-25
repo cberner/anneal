@@ -621,7 +621,8 @@ private theorem evalBinOp_eq_usize_zero (len : UInt64) :
       rw [h] at ht; cases ht
     rw [decide_eq_false hNe]
 
-private theorem evalBinOp_lt_usize_u64 (idx : ScalarVal) (len : UInt64)
+/-- Compare a usize index with the length returned by slice metadata. -/
+theorem evalBinOp_lt_usize_u64 (idx : ScalarVal) (len : UInt64)
     (hW : idx.width = .isize) (hS : idx.signed = false) :
     evalBinOp .lt (.scalar idx)
       (.scalar ⟨.isize, false,
@@ -650,17 +651,18 @@ private theorem evalBinOp_lt_usize_u64 (idx : ScalarVal) (len : UInt64)
         rw [h] at ht; cases ht
       rw [decide_eq_false hNlt]
 
-private theorem evalRvalueV2_ptrMetadata_slice {bodyLocals : List MirTy}
+/-- Read slice metadata from a shared reference in any immediate local. -/
+theorem evalRvalueV2_ptrMetadata_slice (lid : Nat) {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState} {elem : MirTy}
     {p : PtrVal} {len : UInt64}
-    (hTy : Trusted.MirSemantics.getElem? bodyLocals 1 =
+    (hTy : Trusted.MirSemantics.getElem? bodyLocals lid =
       some (.ref .shared (.slice elem)))
-    (hSlot : Trusted.MirSemantics.getElem? locals 1 =
+    (hSlot : Trusted.MirSemantics.getElem? locals lid =
       some (.immediate (some (.slicePtr p len))))
     (hSupp : isSupportedV2LocalTy (.ref .shared (.slice elem)) = true)
     (hRef : refValidInMem mem .shared (.slice elem) (.slicePtr p len) = .ok ()) :
     evalRvalueV2 bodyLocals locals mem (.int .isize false)
-        (.unaryOp .ptrMetadata (.copy ⟨1, []⟩)) =
+        (.unaryOp .ptrMetadata (.copy ⟨lid, []⟩)) =
       .ok (.scalar (mkUint .isize len.toNat), locals, mem) := by
   unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
   dsimp only
@@ -749,14 +751,15 @@ private theorem loadIndirectV2_u8_ok {mem : MemoryState} {aid : AllocId}
   dsimp only
   rw [hDec]
 
-private theorem evalRvalueV2_read_u8_slice_resolved {bodyLocals : List MirTy}
+/-- Read one initialized byte at a resolved index in a shared slice local. -/
+theorem evalRvalueV2_read_u8_slice_resolved (lid : Nat) {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState}
     {p : PtrVal} {len : UInt64} {aid : AllocId} {a : Allocation}
     {p0 : ProjectionElem} {off minLen idx : Nat} {fromEnd : Bool}
     {b : UInt8}
-    (hTy : Trusted.MirSemantics.getElem? bodyLocals 1 =
+    (hTy : Trusted.MirSemantics.getElem? bodyLocals lid =
       some (.ref .shared (.slice (.int .i8 false))))
-    (hSlot : Trusted.MirSemantics.getElem? locals 1 =
+    (hSlot : Trusted.MirSemantics.getElem? locals lid =
       some (.immediate (some (.slicePtr p len))))
     (hRes : resolveIndexProjsV2 bodyLocals locals mem [p0] =
       .ok [.constantIndex off minLen fromEnd])
@@ -768,7 +771,7 @@ private theorem evalRvalueV2_read_u8_slice_resolved {bodyLocals : List MirTy}
     (hByte : Trusted.MirSemantics.getElem? a.bytes (p.offsetBytes.toNat + idx) =
       some (.init b)) :
     evalRvalueV2 bodyLocals locals mem (.int .i8 false)
-        (.use (.copy ⟨1, [.deref, p0]⟩)) =
+        (.use (.copy ⟨lid, [.deref, p0]⟩)) =
       .ok (.scalar (mkUint .i8 b.toNat), locals, mem) := by
   have hAddr : sliceElemAddrV2 mem (.int .i8 false) p len.toNat
       [.constantIndex off minLen fromEnd] =
@@ -898,7 +901,7 @@ theorem sliceIsEmpty_exec (elem : MirTy) (cm : CallerMemory) (p : PtrVal)
     [.immediate none, .immediate (some (.slicePtr p len)),
      .immediate (some (.scalar (mkUint .isize len.toNat)))])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_ptrMetadata_slice rfl rfl hSuppSlice hRef)
+      (evalRvalueV2_ptrMetadata_slice 1 rfl rfl hSuppSlice hRef)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .isize len.toNat)
         rfl rfl)
       rfl
@@ -977,7 +980,7 @@ theorem sliceGetCopiedU8_exec_none (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.scalar (mkUint .isize len.toNat))),
      .immediate none, .immediate none])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_ptrMetadata_slice rfl rfl rfl hRef)
+      (evalRvalueV2_ptrMetadata_slice 1 rfl rfl rfl hRef)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .isize len.toNat)
         rfl rfl)
       rfl
@@ -1047,7 +1050,7 @@ theorem sliceGetCopiedU8_exec_some (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.scalar (mkUint .isize len.toNat))),
      .immediate none, .immediate none])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_ptrMetadata_slice rfl rfl rfl hRef)
+      (evalRvalueV2_ptrMetadata_slice 1 rfl rfl rfl hRef)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .isize len.toNat)
         rfl rfl)
       rfl
@@ -1097,7 +1100,7 @@ theorem sliceGetCopiedU8_exec_some (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.bool true)),
      .immediate (some (.scalar (mkUint .i8 b.toNat)))])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_read_u8_slice_resolved rfl rfl hRes hOff hAid hFind
+      (evalRvalueV2_read_u8_slice_resolved 1 rfl rfl hRes hOff hAid hFind
         hLive hInB hByte)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .i8 b.toNat)
         rfl rfl)
@@ -1174,7 +1177,7 @@ theorem sliceFirstCopiedU8_exec_none (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.scalar (mkUint .isize len.toNat))),
      .immediate none, .immediate none])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_ptrMetadata_slice rfl rfl rfl hRef)
+      (evalRvalueV2_ptrMetadata_slice 1 rfl rfl rfl hRef)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .isize len.toNat)
         rfl rfl)
       rfl
@@ -1242,7 +1245,7 @@ theorem sliceFirstCopiedU8_exec_some (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.scalar (mkUint .isize len.toNat))),
      .immediate none, .immediate none])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_ptrMetadata_slice rfl rfl rfl hRef)
+      (evalRvalueV2_ptrMetadata_slice 1 rfl rfl rfl hRef)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .isize len.toNat)
         rfl rfl)
       rfl
@@ -1267,7 +1270,7 @@ theorem sliceFirstCopiedU8_exec_some (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.bool false)),
      .immediate (some (.scalar (mkUint .i8 b.toNat)))])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_read_u8_slice_resolved rfl rfl rfl hOff hAid hFind hLive
+      (evalRvalueV2_read_u8_slice_resolved 1 rfl rfl rfl hOff hAid hFind hLive
         (by rw [Nat.add_zero]; exact hInB)
         (by rw [Nat.add_zero]; exact hByte))
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .i8 b.toNat)
@@ -1313,7 +1316,7 @@ theorem sliceLastCopiedU8_exec_none (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.scalar (mkUint .isize len.toNat))),
      .immediate none, .immediate none])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_ptrMetadata_slice rfl rfl rfl hRef)
+      (evalRvalueV2_ptrMetadata_slice 1 rfl rfl rfl hRef)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .isize len.toNat)
         rfl rfl)
       rfl
@@ -1381,7 +1384,7 @@ theorem sliceLastCopiedU8_exec_some (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.scalar (mkUint .isize len.toNat))),
      .immediate none, .immediate none])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_ptrMetadata_slice rfl rfl rfl hRef)
+      (evalRvalueV2_ptrMetadata_slice 1 rfl rfl rfl hRef)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .isize len.toNat)
         rfl rfl)
       rfl
@@ -1406,7 +1409,7 @@ theorem sliceLastCopiedU8_exec_some (cm : CallerMemory) (p : PtrVal)
      .immediate (some (.bool false)),
      .immediate (some (.scalar (mkUint .i8 b.toNat)))])
   · exact stdlib_assign_local_ok rfl rfl rfl
-      (evalRvalueV2_read_u8_slice_resolved rfl rfl rfl hOff hAid hFind hLive
+      (evalRvalueV2_read_u8_slice_resolved 1 rfl rfl rfl hOff hAid hFind hLive
         hInB hByte)
       (stdlib_writePlaceDestV2_local_imm (checkValV2_mkUint .i8 b.toNat)
         rfl rfl)

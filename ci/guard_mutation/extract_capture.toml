@@ -1466,3 +1466,44 @@ pub fn selected() -> bool {
 }
 """
 expected_baseline_diagnostic = "can detect AVX-512F twice"
+
+[[guards]]
+guard_id = "capture_page_stub_handle_needs_declaration"
+target_file = "trusted/rustc-capture/src/ir/serialize.rs"
+mode = "capture"
+description = "An unused stub cannot erase field validity from an unrelated argument"
+anchor = "        if !used_handles.is_subset(&declared_handles) {"
+replacement = "        if false {"
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(anneal)]
+extern crate alloc;
+pub struct Page { mem: alloc::sync::Arc<[u8]> }
+impl Page {
+    #[anneal::assume_stub(reason = "external page store")]
+    pub fn memory(&self) -> &[u8] { &self.mem }
+}
+pub fn selected(p: Page) -> Page { p }
+"""
+expected_baseline_diagnostic = "opaque handle requires a matching external declaration"
+allow_unstable_features = ["register_tool"]
+panic_strategy = "abort"
+
+[[guards]]
+guard_id = "capture_page_stub_cpu_feature"
+target_file = "trusted/rustc-capture/src/capture/lowering.rs"
+mode = "capture"
+description = "An external call must not forget target_feature obligations"
+anchor = "            if !attrs.target_features.is_empty() || attrs.safe_target_features {"
+replacement = "            if false {"
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(anneal)]
+#[anneal::assume_stub(reason = "external CPU-specific function")]
+#[target_feature(enable = "avx2")]
+pub unsafe fn feature(x: u32) -> u32 { x }
+pub unsafe fn selected(x: u32) -> u32 { unsafe { feature(x) } }
+"""
+expected_baseline_diagnostic = "cannot erase a CPU feature requirement"
+allow_unstable_features = ["register_tool"]
+panic_strategy = "abort"

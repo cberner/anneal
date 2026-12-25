@@ -285,6 +285,15 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "scope_kind": "selected_unit",
         "roots": ("buggy_add_u8", "zero_pair"),
     },
+    "profile_v2_page_memory": {
+        "crate_name": "demo",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": ("is_leaf",),
+        "assumed_stubs": ("PageImpl::memory",),
+    },
     "profile_v2_page_stub": {
         "crate_name": "demo",
         "edition": "2024",

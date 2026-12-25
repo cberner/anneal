@@ -106,6 +106,28 @@ theorem PlainEntry.init {p : Program} {id : DefId} {b : Body} {q : Query}
   rw [hc, ha, hr, hd]
   rfl
 
+/-- Prove an entry specification by running the whole program from each
+valid argument list. A client that reuses a callee summary can instead
+supply the stronger contract to `by_contract`. -/
+theorem by_entry {p : Program} {id : DefId} {b : Body}
+    {model : Query → Option TerminalOut}
+    (hb : Trusted.MirSemantics.getElem? p.bodies id = some b)
+    (hadm : BodyStaticAdmittedV2 p b = true)
+    (hinit : PlainEntry p id b)
+    (h : ∀ q, ValidEntryArgsV2 b q →
+      ∃ out, model q = some out ∧
+        RunsV2 (entryProgForBody p id) (fun o => o = out)
+          (enter root id b q.callerMem (entryMemoryWithCaller q.callerMem)
+            q.args)) :
+    Establishes p id b model := by
+  refine ⟨hb, hadm, ?_⟩
+  intro q hq
+  let ⟨out, he, hr⟩ := h q hq
+  have hi := hinit.init hq
+  let ⟨_, hex⟩ := execProgV2_of_runsV2 hi hr
+  let ⟨hw, hbeh, hndiv, hpost⟩ := spec_and_behaviorV2_of_exec_eq hex
+  exact ⟨hw, out, he, hbeh, hndiv, hpost _ rfl⟩
+
 theorem by_contract {p : Program} {id : DefId} {b : Body}
     {model : Query → Option TerminalOut}
     (hb : Trusted.MirSemantics.getElem? p.bodies id = some b)
@@ -115,14 +137,10 @@ theorem by_contract {p : Program} {id : DefId} {b : Body}
       ∃ out, model q = some out ∧ Contract (entryProgForBody p id) id b q.callerMem
         (entryMemoryWithCaller q.callerMem) q.args out) :
     Establishes p id b model := by
-  refine ⟨hb, hadm, ?_⟩
+  apply by_entry hb hadm hinit
   intro q hq
   let ⟨out, he, hr⟩ := h q hq
-  have hi := hinit.init hq
-  have hc := hr root (fun o => o = out) (accepts_root rfl)
-  let ⟨_, hex⟩ := execProgV2_of_runsV2 hi hc
-  let ⟨hw, hbeh, hndiv, hpost⟩ := spec_and_behaviorV2_of_exec_eq hex
-  exact ⟨hw, out, he, hbeh, hndiv, hpost _ rfl⟩
+  exact ⟨out, he, hr root (fun o => o = out) (accepts_root rfl)⟩
 
 /-- Pass the caller's result through a direct call with the same abort
 condition. On success, resume at the actual successor with the returned

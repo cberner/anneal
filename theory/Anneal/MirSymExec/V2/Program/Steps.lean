@@ -48,6 +48,43 @@ theorem copyValue_sound (actual : RvResult) (ls : List LocalSlot)
         | exact Plan.represents_leaf _
         | exact Plan.represents_predict _ _
 
+/-- Evaluating the fields determines the value and the effects of moving
+them. Keep the validity check on symbolic fields as a proof obligation. -/
+@[expose] noncomputable def buildStruct (b : Body) (f : FrameState)
+    (m : MemoryState) (ty : MirTy) (l : StructLayout) (ts : List MirTy)
+    (fields : List Operand) : Plan RvResult :=
+  if !MirTy.beq ty (.struct_ l ts) then .stuck else
+  match evalArgOperandsV2 b.locals f.locals m fields with
+  | .error _ => .stuck
+  | .ok (vs, ls, mem) =>
+    if !typedArgsMatchV2 vs ts then .stuck else
+    .require (checkValV2List (argValues vs) ts = true)
+      (.leaf (.ok (.tuple (argValues vs), ls, mem)))
+
+theorem buildStruct_sound (b : Body) (f : FrameState)
+    (m : MemoryState) (ty : MirTy) (l : StructLayout) (ts : List MirTy)
+    (fields : List Operand) :
+    (buildStruct b f m ty l ts fields).Represents
+      (evalRvalueV2 b.locals f.locals m ty
+        (.aggregateStruct (.struct_ l ts) fields) b.vtables) := by
+  unfold buildStruct
+  cases ht : MirTy.beq ty (.struct_ l ts) with
+  | false => exact Plan.represents_stuck _
+  | true =>
+    rw [ite_bool_false (b := !true) rfl]
+    cases he : evalArgOperandsV2 b.locals f.locals m fields with
+    | error _ => exact Plan.represents_stuck _
+    | ok r =>
+      let ⟨vs, ls, mem⟩ := r
+      dsimp only
+      cases ha : typedArgsMatchV2 vs ts with
+      | false => exact Plan.represents_stuck _
+      | true =>
+        apply Plan.represents_require
+        intro hc
+        simp only [evalRvalueV2, ht, he, ha, hc]
+        exact Plan.represents_leaf _
+
 @[expose] noncomputable def rhs (b : Body) (f : FrameState)
     (m : MemoryState) (last : Option Val) (rv : Rvalue) (ty : MirTy) : Plan RvResult :=
   match rv with
@@ -56,6 +93,7 @@ theorem copyValue_sound (actual : RvResult) (ls : List LocalSlot)
     copyValue (evalRvalueV2 b.locals f.locals m ty rv b.vtables)
       f.locals m p.projection last
   | .binaryOp op a c => binary b.locals f.locals m op a c
+  | .aggregateStruct (.struct_ l ts) fields => buildStruct b f m ty l ts fields
   | _ => .leaf (evalRvalueV2 b.locals f.locals m ty rv b.vtables)
 
 theorem rhs_sound (b : Body) (f : FrameState)
@@ -77,6 +115,10 @@ theorem rhs_sound (b : Body) (f : FrameState)
     | copy p => exact copyValue_sound _ _ _ _ _
     | _ => exact Plan.represents_leaf _
   | binaryOp _ _ _ => exact binary_sound _ _ _ _ _ _ _ _
+  | aggregateStruct st fields =>
+    cases st with
+    | struct_ l ts => exact buildStruct_sound _ _ _ _ _ _ _
+    | _ => exact Plan.represents_leaf _
   | _ => exact Plan.represents_leaf _
 
 /-- A symbolic caller tail should not force a case split on whether

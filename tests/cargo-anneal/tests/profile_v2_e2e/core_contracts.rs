@@ -337,33 +337,82 @@ end Spec
     run_request(dir.path(), neg3_name, &request).expect_proof_failed();
 }
 
-/// Verify all four leaf occupancy functions over every valid input. The
-/// strict merge threshold matters when the used size is exactly one third.
-pub(crate) fn verifies_leaf_occupancy() {
+fn check_layout(
+    name: &str,
+    source: &str,
+    spec: &str,
+    proof: &str,
+    helpers: &[(&str, &str)],
+    mutation: Option<(&str, &str)>,
+) {
     let dir = TempDir::new().unwrap();
     let rust = dir.path().join("rust");
     let lean = dir.path().join("lean");
     fs::create_dir(&rust).unwrap();
     fs::create_dir(&lean).unwrap();
-    let source = include_str!("../fixtures/profile_v2_occupancy/lib.rs");
+    let source = match mutation {
+        None => source.to_owned(),
+        Some((original, changed)) => {
+            assert_eq!(source.matches(original).count(), 1);
+            source.replace(original, changed)
+        }
+    };
     fs::write(rust.join("lib.rs"), source).unwrap();
-    fs::write(lean.join("Spec.lean"), include_str!("../fixtures/profile_v2_occupancy/Spec.lean"))
-        .unwrap();
-    fs::write(lean.join("Proof.lean"), include_str!("../fixtures/profile_v2_occupancy/Proof.lean"))
-        .unwrap();
+    fs::write(lean.join("Spec.lean"), spec).unwrap();
+    fs::write(lean.join("Proof.lean"), proof).unwrap();
 
-    let mut request = structs_request(&rust, &lean, "occupancy", json!({"kind": "crate"}));
+    let mut request = structs_request(&rust, &lean, name, json!({"kind": "crate"}));
     request["compilation"]["edition"] = json!("2024");
     request["compilation"]["panic"] = json!("abort");
     request["compilation"]["overflow_checks"] = json!(true);
-    let ok = run_request(dir.path(), "occupancy", &request);
-    ok.expect_ok("crate_verified");
-    ok.expect_profile_v2_assumptions();
+    let modules = request["proof"]["sources"].as_array_mut().unwrap();
+    for &(module, text) in helpers {
+        let path = format!("{module}.lean");
+        fs::write(lean.join(&path), text).unwrap();
+        modules.push(json!({"module": module, "path": path, "role": "proof"}));
+    }
 
-    let changed = source.replace("used < capacity / 3", "used <= capacity / 3");
-    assert_ne!(source, changed);
-    fs::write(rust.join("lib.rs"), changed).unwrap();
-    run_request(dir.path(), "occupancy-inclusive", &request).expect_proof_failed();
+    let result = run_request(dir.path(), name, &request);
+    if mutation.is_some() {
+        result.expect_proof_failed();
+    } else {
+        result.expect_ok("crate_verified");
+        result.expect_profile_v2_assumptions();
+    }
+}
+
+/// Verify all four leaf occupancy functions over every valid input. The
+/// strict merge threshold matters when the used size is exactly one third.
+pub(crate) fn verifies_leaf_occupancy() {
+    let boundary = ("used < capacity / 3", "used <= capacity / 3");
+    for mutation in [None, Some(boundary)] {
+        check_layout(
+            "occupancy",
+            include_str!("../fixtures/profile_v2_occupancy/lib.rs"),
+            include_str!("../fixtures/profile_v2_occupancy/Spec.lean"),
+            include_str!("../fixtures/profile_v2_occupancy/Proof.lean"),
+            &[],
+            mutation,
+        );
+    }
+}
+
+/// Keep each complete verification in a separate test so the positive
+/// case and each independent mutation have their own time budget.
+pub(crate) fn check_branch_layout(mutation: Option<(&str, &str)>) {
+    check_layout(
+        "branch_layout",
+        include_str!("../fixtures/profile_v2_branch_layout/lib.rs"),
+        include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"),
+        include_str!("../fixtures/profile_v2_branch_layout/Proof.lean"),
+        &[
+            ("Tree", include_str!("../fixtures/profile_v2_branch_layout/Tree.lean")),
+            ("Occupancy", include_str!("../fixtures/profile_v2_branch_layout/Occupancy.lean")),
+            ("Decode", include_str!("../fixtures/profile_v2_branch_layout/Decode.lean")),
+            ("PageCodec", include_str!("../fixtures/profile_v2_branch_layout/PageCodec.lean")),
+        ],
+        mutation,
+    );
 }
 
 /// Verifies Profile v2 `TerminatorKind.sysrootCall` for

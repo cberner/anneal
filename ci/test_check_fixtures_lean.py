@@ -41,6 +41,20 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertEqual(by_id["mir_wp_stability_api/v1_sysroot"].panic, "unwind")
         self.assertEqual(by_id["mir_wp_stability_api/v2_calls"].panic, "abort")
         self.assertEqual(by_id["profile_v2_core_contracts"].edition, "2024")
+        branch = by_id["profile_v2_branch_layout"]
+        self.assertEqual(branch.crate_name, "branch_layout")
+        self.assertEqual(branch.edition, "2024")
+        self.assertEqual(branch.panic, "abort")
+        self.assertTrue(branch.overflow_checks)
+        self.assertEqual(
+            branch.helper_rels,
+            (
+                "profile_v2_branch_layout/Tree.lean",
+                "profile_v2_branch_layout/Occupancy.lean",
+                "profile_v2_branch_layout/Decode.lean",
+                "profile_v2_branch_layout/PageCodec.lean",
+            ),
+        )
         occupancy = by_id["profile_v2_occupancy"]
         self.assertEqual(occupancy.crate_name, "occupancy")
         self.assertEqual(occupancy.edition, "2024")

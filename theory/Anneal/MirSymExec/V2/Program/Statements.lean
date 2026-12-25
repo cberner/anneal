@@ -38,6 +38,16 @@ before the result is usable. -/
 @[expose] noncomputable def binaryValue :
     BinOp → Val → Val → Option Val
   | .offset, _, _ => none
+  -- Rust permits a signed shift count on an unsigned value. The exact
+  -- evaluation obligation below also checks the count's decoding.
+  | .shl, .scalar a, .scalar b =>
+    if a.signed then none else
+    some (scalarResult a.width
+      (Nat.shiftLeft a.bits.toNat (Nat.mod b.bits.toNat a.width.bitWidth)))
+  | .shr, .scalar a, .scalar b =>
+    if a.signed then none else
+    some (scalarResult a.width
+      (Nat.shiftRight a.bits.toNat (Nat.mod b.bits.toNat a.width.bitWidth)))
   | op, .scalar a, .scalar b =>
     let x := a.bits.toNat
     let y := b.bits.toNat
@@ -50,6 +60,8 @@ before the result is usable. -/
     | .mulWithOverflow => some (checked a.width (x * y))
     | .add => some (scalarResult a.width (x + y))
     | .mul => some (scalarResult a.width (x * y))
+    | .bitAnd => some (scalarResult a.width (Nat.land x y))
+    | .bitOr => some (scalarResult a.width (Nat.lor x y))
     | .div => some (scalarResult a.width (Nat.div x y))
     | .eq => some (.bool (decide (x = y)))
     | .lt => some (.bool (decide (x < y)))

@@ -199,6 +199,13 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
     },
     "profile_v2_box_clone": {"crate_name": "box_clone_demo"},
+    "profile_v2_branch_layout": {
+        "helper_names": ("Tree.lean", "Occupancy.lean", "Decode.lean", "PageCodec.lean"),
+        "crate_name": "branch_layout",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+    },
     "profile_v2_callne_shard": {"crate_name": "profile_v2_callne_shard"},
     "profile_v2_core_contracts": {
         "crate_name": "profile_v2_core_contracts",

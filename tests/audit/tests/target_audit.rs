@@ -199,6 +199,8 @@ mod axiom_metadata_and_failure_gates;
 mod call_safety_search;
 #[path = "target_audit/companions_and_module_mode.rs"]
 mod companions_and_module_mode;
+#[path = "target_audit/equivalence_claims.rs"]
+mod equivalence_claims;
 #[path = "target_audit/forged_library_replay.rs"]
 mod forged_library_replay;
 #[path = "target_audit/library_inventory.rs"]

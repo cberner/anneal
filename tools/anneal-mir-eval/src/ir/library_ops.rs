@@ -13,11 +13,14 @@ use serde::{Deserialize, Serialize};
 
 use super::{IntTy, Mutability, Ty};
 
-/// `Clone::clone` of a value part by part.
+/// `Clone::clone`, `PartialEq::{eq, ne}`, and `Ord::cmp` that handle a value
+/// part by part.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StructuralOp {
     Clone { ty: Ty },
+    Eq { ty: Ty, is_ne: bool },
+    Cmp { ty: Ty },
 }
 
 /// `<[T]>::{swap, reverse, binary_search}`.

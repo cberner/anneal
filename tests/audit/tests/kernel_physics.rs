@@ -207,7 +207,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   a wildcard.
 /// - `923 -> 926`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
 ///   result of a comparison with wildcards.
-const MAX_SPARSE_CASES_ON: usize = 926;
+/// - `926 -> 930`: the wildcard case of `tableLe` in ConstTableV2 adds three
+///   splitters, and `ByteIterV2.receiver` adds one.
+const MAX_SPARSE_CASES_ON: usize = 930;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

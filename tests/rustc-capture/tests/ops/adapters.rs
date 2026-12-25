@@ -158,7 +158,7 @@ fn adapters_run_the_methods_of_the_library() {
         ),
         (
             "extend",
-            "pub fn f(v: &mut Vec<u8>, w: &[u8]) { v.extend(w.iter().rev().cloned()); v.extend(w); }",
+            "pub fn f(v: &mut Vec<u8>, w: &[u8]) { v.extend(w.iter().rev().cloned()); v.extend(w.iter()); }",
             vec![next(1), ("sliceNextBack", 1), ("sizeHint", 2)],
         ),
         (
@@ -321,7 +321,7 @@ fn refuses_iterations_that_no_loop_over_next_replaces() {
         (
             "extend-with-padding",
             "#[derive(Clone, Copy)] pub struct P(pub u32, pub u8);\n\
-             pub fn selected(v: &mut Vec<P>, w: &[P]) { v.extend(w); }",
+             pub fn selected(v: &mut Vec<P>, w: &[P]) { v.extend(w.iter()); }",
             "abort",
             "the library copies the bytes of a P with padding",
         ),

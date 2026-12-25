@@ -2838,8 +2838,18 @@ impl Ty {
                         || other.is_ref_holder_v2()
                 }
             },
-            Self::RawPtr { pointee, .. } => match &**pointee {
-                Self::Slice { elem } => elem.is_supported_v2_pointee(),
+            Self::RawPtr { mutability, pointee } => match &**pointee {
+                // A bounds check of a slice of owned data reads the length
+                // through a `*const [T]` temporary, which
+                // `validate_local_tys_for_mode` admits for nothing else.
+                // `is_supported_tb_local` admits a `*const [Range<usize>]` for
+                // any use.
+                Self::Slice { elem } => {
+                    elem.is_supported_v2_pointee()
+                        || *mutability == Mutability::Shared
+                            && elem.is_owned_data()
+                            && !matches!(**elem, Self::Range { .. })
+                }
                 // A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)`
                 // pointer with no validity invariant on its target, so both
                 // mutabilities are admitted
@@ -3204,6 +3214,23 @@ impl Ty {
                 }
                 _ => false,
             }
+    }
+
+    /// Whether this type contains a raw pointer to a slice of elements that no
+    /// raw pointer may point to, mirroring
+    /// `Trusted.MirSemantics.tyHasOwnedSlicePtrV2`.
+    pub(super) fn has_owned_slice_ptr_v2(&self) -> bool {
+        match self {
+            Self::RawPtr { pointee, .. } => {
+                matches!(&**pointee, Self::Slice { elem }
+                    if !elem.is_supported_v2_pointee() && !matches!(**elem, Self::Range { .. }))
+            }
+            Self::Tuple { fields } => fields.iter().any(Self::has_owned_slice_ptr_v2),
+            Self::Option { elem } | Self::UnsafeCell { inner: elem } => {
+                elem.has_owned_slice_ptr_v2()
+            }
+            _ => false,
+        }
     }
 
     /// Whether a value of this type has drop glue, mirroring

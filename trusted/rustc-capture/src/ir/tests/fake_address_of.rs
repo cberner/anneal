@@ -1342,3 +1342,45 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
         2,
     ));
 }
+
+/// `rustc` reads the length of a `&mut [Vec<u8>]` for a bounds check through a
+/// `*const [Vec<u8>]`. Such a local is refused in any other role, even where a
+/// `*const [u8]` is admitted.
+#[test]
+fn pointers_to_slices_of_owned_data_only_serve_bounds_checks() {
+    let vec_u8 = Ty::Vec { elem: Box::new(u8_ty()) };
+    let body = |elem: Ty, make_ptr: bool| {
+        let slice = Ty::Slice { elem: Box::new(elem) };
+        let mut statements = Vec::new();
+        if make_ptr {
+            let place = Place { local: 1, projection: vec![PlaceElem::Deref] };
+            statements.push(Statement::Assign { local: 2, value: Rvalue::FakeAddressOf { place } });
+            let operand = Operand::Move { local: 2 };
+            let value = Rvalue::Unary { op: UnOp::PtrMetadata, operand };
+            statements.push(Statement::Assign { local: 0, value });
+        }
+        let first = if make_ptr { usize_ty() } else { Ty::Unit };
+        let arg = if make_ptr {
+            Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(slice.clone()) }
+        } else {
+            u8_ty()
+        };
+        Body::try_new(
+            1,
+            false,
+            vec![
+                first,
+                arg,
+                Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(slice) },
+            ],
+            vec![Block { statements, terminator: Terminator::Ret, cleanup: false }],
+            "rust-path-v1::owned_slice_ptr".into(),
+        )
+    };
+    for elem in [u8_ty(), vec_u8.clone()] {
+        body(elem, true).unwrap();
+    }
+    assert!(body(u8_ty(), false).is_ok());
+    let err = body(vec_u8, false).unwrap_err();
+    assert!(err.contains("a raw pointer to owned data"), "{err}");
+}

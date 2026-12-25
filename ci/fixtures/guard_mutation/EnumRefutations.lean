@@ -112,6 +112,44 @@ theorem refute_enum_v2_overflow_pair_slice_elem :
         (.rawPtr .mut (.slice (.tuple [.int .i16 true, .bool]))) = false :=
   ⟨rfl, rfl⟩
 
+/-- Guard `enum_v2_owned_slice_ptr_shared`: the only raw pointer to a slice of
+`Vec`s that a local may hold is the `*const` of a bounds check. -/
+theorem refute_enum_v2_owned_slice_ptr_shared :
+    isSupportedV2LocalTy (.rawPtr .mut (.slice (.vec (.int .i8 false)))) =
+        false ∧
+    isSupportedV2LocalTy (.rawPtr .shared (.slice (.vec (.int .i8 false)))) =
+        true :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `enum_v2_owned_slice_ptr_range`: a raw pointer to a slice of ranges
+is a local only under Tree Borrows, where it may serve more than bounds
+checks. -/
+theorem refute_enum_v2_owned_slice_ptr_range :
+    isSupportedV2LocalTy
+        (.rawPtr .shared (.slice (.range (.int .isize false)))) = false ∧
+    isSupportedTbLocalTy
+        (.rawPtr .shared (.slice (.range (.int .isize false)))) = true :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `enum_v2_owned_slice_ptr_found`: `tyHasOwnedSlicePtrV2` finds a raw
+pointer to a slice of `Vec`s, but not one to a slice of plain data or
+ranges. -/
+theorem refute_enum_v2_owned_slice_ptr_found :
+    tyHasOwnedSlicePtrV2 (.rawPtr .shared (.slice (.vec (.int .i8 false)))) =
+        true ∧
+    tyHasOwnedSlicePtrV2 (.rawPtr .shared (.slice (.int .i8 false))) =
+        false ∧
+    tyHasOwnedSlicePtrV2
+        (.rawPtr .shared (.slice (.range (.int .isize false)))) = false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `enum_v2_owned_slice_ptr_nested`: and it finds it in a tuple. -/
+theorem refute_enum_v2_owned_slice_ptr_nested :
+    tyHasOwnedSlicePtrV2
+        (.tuple [.bool, .rawPtr .shared (.slice (.vec (.int .i8 false)))]) =
+      true :=
+  rfl
+
 /-- Anti-overreach canary: `Vec`, `Box`, and slices of scalar elements remain
 admitted local types. -/
 theorem positive_enum_v2_vec_box_slice_scalar_elems :

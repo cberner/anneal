@@ -32,6 +32,207 @@
       "path": "theory/Anneal/Auto/LinCert.lean"
     },
     {
+      "path": "theory/Anneal/AutoV2.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Aggregate.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Apart.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Args.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Borrow.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Branch.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Buffer.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Bytes.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CallArgs.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Cell.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CellRef.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Check.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/ConstRef.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Core.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreConvert.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreRange.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreScalar.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreSlice.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreSub.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreSwap.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreTable.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreVec.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/CoreZip.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Entry.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/EntryApart.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/EntryArgs.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/EnumRef.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Follow.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Frame.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Hazard.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Infer.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Ints.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Item.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Leaves.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Lists.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Load.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Memory.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/MutSpans.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/NoRef.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Operand.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Owned.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/OwnedSpans.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/OwnerArgs.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Panic.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Pointee.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Preserve.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/PreserveCall.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Program.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Region.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Scalar.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/ScalarRvalue.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Shape.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/SliceIndex.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Sound.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Spans.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Step.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/StepCall.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Stmt.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Table.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Tagged.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Transfer.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Unsize.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Values.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/VecAccess.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/VecOwned.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Verify.lean"
+    },
+    {
+      "path": "theory/Anneal/AutoV2/Write.lean"
+    },
+    {
       "path": "theory/Anneal/Backend.lean"
     },
     {

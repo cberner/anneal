@@ -24,6 +24,7 @@ public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.Step.PlacesV2
 public import Trusted.MirSemantics.SliceSort
+public import Trusted.MirSemantics.Iterators
 
 @[expose] public section
 
@@ -2162,6 +2163,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
     execCoreContractOpOutcome m op args dstTy
   | .sliceSortByKey path => execSliceSortByKey m path args dstTy
+  | .iterator it => execIteratorOp m it args dstTy
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m
@@ -3518,6 +3520,24 @@ noncomputable def tbBoundBytes (tmeta : TbTypeMeta) (st : StateTb)
       | .ok (fid, s, loan) => tbEndTransientSliceCall fid (project s loan)
   | _, _ => (.fault .unsupported, .none, st)
 
+/-- `<Result<ok, err> as Try>::branch` of `v` in Tree Borrows, for a payload
+with references that Tree Borrows does not follow (`hasUnfollowedRefsTb`). The
+step is that of the sequential model, which sees other types for them
+(`hideUnfollowedRefsTb`). `vs` are the variants of the `Result`. -/
+noncomputable def tryBranchUnfollowedTb (m : MemoryState) (ok err : MirTy)
+    (l : AdtEnumLayout) (vs : List MirTy) (v : Val) (dstTy : MirTy) :
+    CoreCallOutcome :=
+  match dstTy with
+  | .adtEnum dl ds =>
+    if !adtResultShapeV2 ok err vs ||
+        !adtControlFlowV2 ok (adtResultResidualV2 err) dstTy then
+      .fault .unsupported
+    else
+      execCoreCallOpWithMemOutcome m (.tryBranchResult (hideUnfollowedRefsTb ok) err)
+        [(.adtEnum l (hideUnfollowedRefsListTb vs), v)]
+        (.adtEnum dl (hideUnfollowedRefsListTb ds))
+  | _ => .fault .unsupported
+
 /-- Execute `CoreCallOp` with Tree Borrows tag propagation and reborrowing,
 running a transient `FnEntry` retag over the full input slice for slice core
 calls, delegating core value/memory semantics to `execCoreCallOpWithMemOutcome`,
@@ -3626,7 +3646,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     if !MirTy.beq argPt ty then (.fault .unsupported, .none, st)
     else runSlice .shared .shared ty argVal t0 fun st1 _ =>
       -- Only the sequential model has a contract for such a pointee.
-      if tyNeedsRefHolderV2 (.ref .shared ty) then (.fault .unsupported, .none, st1)
+      if refOnlySequentialV2 (.ref .shared ty) then (.fault .unsupported, .none, st1)
       else match execCoreCallOpWithVTablesOutcome vtables st1.mem op args dstTy with
       | .fault k => (.fault k, .none, st1)
       | .panicked => (.panicked, .none, st1)
@@ -4169,7 +4189,9 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .error k => (.fault k, .none, st)
       | .ok (fid, st1, inputTag) =>
         tbEndTransientSliceCall fid (
-          match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+          match (if hasUnfollowedRefsTb ok then
+              tryBranchUnfollowedTb st1.mem ok err l vs v dstTy
+            else execCoreCallOpWithMemOutcome st1.mem op args dstTy) with
           | .fault k => (.fault k, .none, st1)
           | .panicked => (.fault .unsupported, .none, st1)
           | .ok (.adtVal 0 fields) m =>
@@ -4253,7 +4275,10 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           match stReadRes with
           | .error k => (.fault k, .none, st1)
           | .ok st2 =>
-            match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+            -- Only the sequential model has a contract for such a pointee.
+            if refOnlySequentialV2 (.ref .shared optTy) then
+              (.fault .unsupported, .none, st2)
+            else match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
             | .fault k => (.fault k, .none, st2)
             | .panicked => (.panicked, .none, st2)
             | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })

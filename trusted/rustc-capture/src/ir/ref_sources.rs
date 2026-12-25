@@ -33,7 +33,7 @@
 //! it, or a constant. The model has no `transmute` to a `&mut`.
 
 use super::{
-    Mutability, Ty,
+    IteratorOp, Mutability, Ty,
     body::Body,
     rvalues::{CastKind, Operand, Rvalue, Statement},
     terminators::{CoreCallOp, Terminator},
@@ -90,6 +90,17 @@ impl CoreCallOp {
             | Self::CowFromSlice
             | Self::CowFromVec
             | Self::BoxFromVec => RefSource::Moved,
+            Self::Iterator { op } => match op {
+                IteratorOp::ArrayIntoIter
+                | IteratorOp::ArrayNext
+                | IteratorOp::VecIntoIter
+                | IteratorOp::VecNext
+                | IteratorOp::DrainNext => RefSource::Moved,
+                IteratorOp::SliceNextBack | IteratorOp::SliceNth | IteratorOp::VecDrain => {
+                    RefSource::Reborrowed
+                }
+                IteratorOp::SizeHint | IteratorOp::DrainDrop => return None,
+            },
             Self::SliceGetUncheckedRangeTo
             | Self::SliceGetUncheckedRangeFrom
             | Self::SliceGetUncheckedRange

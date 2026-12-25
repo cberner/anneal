@@ -131,6 +131,42 @@ theorem refute_enumerate_chunks_guards :
     next 4 1 2 = .ok (.optionVal none, .tuple [s 4 1, w, iteratorUsize 2]) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guards `iterator_make_fault`, `iterator_into_iter_fault`,
+`iterator_next_fault`, `iterator_fault_scalars`, and `iterator_fault_items`: an
+iterator over scalars that dangles is undefined behavior, and there is no
+verdict about one over a slice of other items. -/
+theorem refute_iterator_fault :
+    let m : MemoryState :=
+      { allocations := [{
+          allocId := 1
+          alignLog2 := 0
+          mutability := .shared
+          bytes := [.init 1 none, .init 2 none]
+          live := true
+        }], nextAllocId := 2 }
+    let e : MirTy := .int .i8 false
+    let pair := MirTy.struct_ ⟨6, 2, 0, [0, 1]⟩ [e, e]
+    let slice (elem : MirTy) (aid : AllocId) : MirTy × Val :=
+      (.ref .shared (.slice elem), .slicePtr ⟨some aid, 0, .isize⟩ 1)
+    let iter (elem : MirTy) :=
+      MirTy.struct_ ⟨4294967296, 16, 3, [0]⟩ [(slice elem 1).1]
+    let cursor (elem : MirTy) (aid : AllocId) : MirTy × Val :=
+      (iter elem, .tuple [(slice elem aid).2])
+    let gives (op : CoreCallOp) (arg : MirTy × Val) (elem : MirTy) :=
+      match execSliceIterator m op [arg] (iter elem) with
+      | .fault k => some k
+      | _ => none
+    let next (elem : MirTy) :=
+      sliceNextValue m (iter elem) ⟨some 2, 0, .isize⟩ (cursor elem 9).2
+    gives .sliceIter (slice pair 1) pair = none ∧
+    gives .sliceIter (slice pair 9) pair = some .unsupported ∧
+    gives .sliceIter (slice e 9) e = some .undefined ∧
+    gives .sliceIntoIter (cursor pair 1) pair = none ∧
+    gives .sliceIntoIter (cursor pair 9) pair = some .unsupported ∧
+    gives .sliceIntoIter (cursor e 9) e = some .undefined ∧
+    next pair = .error .unsupported ∧ next e = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Sortedness compares overlapping pairs. A short tail yields no
 window, while a zero width panics even on an empty slice. -/
 theorem refute_page_plan_slice_windows :

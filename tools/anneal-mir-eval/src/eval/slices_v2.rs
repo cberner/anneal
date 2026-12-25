@@ -15,6 +15,7 @@
 //! is `Unsupported`, in that module's order.
 
 use alloc::{boxed::Box, vec, vec::Vec};
+use core::slice::from_ref;
 
 use super::{
     CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indirect_tracked,
@@ -23,9 +24,9 @@ use super::{
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
     memory::{
-        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, load_indirect,
-        ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
-        refs_valid_in_mem, slice_get_unchecked_check, spans_pairwise_disjoint,
+        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, iterator_fault, layout_of_ty,
+        load_indirect, ptr_add_in_mem, ref_valid_in_mem, refs_valid_in_mem,
+        slice_get_unchecked_check, values_disjoint,
     },
     target::TargetLayout,
     value::{
@@ -34,22 +35,22 @@ use crate::{
     },
 };
 
-type OpResult = Result<CoreCallValue, FaultDetail>;
+pub(super) type OpResult = Result<CoreCallValue, FaultDetail>;
 
-fn signature_mismatch() -> FaultDetail {
+pub(super) fn signature_mismatch() -> FaultDetail {
     FaultDetail::unsupported("core slice call signature is outside the Profile v2 model")
 }
 
-fn returned(val: Val) -> OpResult {
+pub(super) fn returned(val: Val) -> OpResult {
     Ok(CoreCallValue::Returned(val))
 }
 
-fn some(val: Val) -> Val {
+pub(super) fn some(val: Val) -> Val {
     Val::OptionVal(Some(Box::new(val)))
 }
 
 /// `(mutability, element type)` of `&[T]` or `&mut [T]`.
-fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
+pub(super) fn slice_ref(ty: &Ty) -> Option<(Mutability, &Ty)> {
     let Ty::Ref { mutability, pointee } = ty else { return None };
     let Ty::Slice { elem } = pointee.as_ref() else { return None };
     Some((*mutability, elem))
@@ -84,7 +85,7 @@ fn shared_slice_arg<'a>(args: &'a [(Ty, Val)]) -> Option<SliceArg<'a>> {
     slice_arg(arg).filter(|s| s.mutability == Mutability::Shared)
 }
 
-fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
+pub(super) fn elem_size(elem: &Ty) -> Result<u64, FaultDetail> {
     layout_of_ty(elem, true)
         .map(|lay| lay.size)
         .ok_or_else(|| FaultDetail::unsupported("slice element has no Profile v2 layout"))
@@ -682,16 +683,17 @@ fn exec_sort_by_key(
     mem.write_bytes(place, lay.align_log2, &sorted)
 }
 
-/// The iterator behind an `Iterator::next` receiver `&mut ty`
-/// (`execIteratorNext`): its place and value.
-fn load_receiver(
+/// The iterator behind a receiver `&ty` or `&mut ty` (`execIteratorNext`): its
+/// place and value.
+pub(super) fn load_receiver(
     mem: &MemoryState,
     moved: &MoveTracker<'_>,
     endian: TargetEndian,
+    mutability: Mutability,
     ty: &Ty,
     ptr: &Val,
 ) -> Result<(MemPlace, Val), FaultDetail> {
-    ref_valid_in_mem(mem, endian, Mutability::Mut, ty, ptr)?;
+    ref_valid_in_mem(mem, endian, mutability, ty, ptr)?;
     let (Some(lay), Val::Ptr(PtrVal { alloc_id: Some(alloc_id), offset_bytes, .. })) =
         (layout_of_ty(ty, true), ptr)
     else {
@@ -701,7 +703,7 @@ fn load_receiver(
     let val = load_indirect(mem, endian, ty, place, true)?.ok_or_else(|| {
         FaultDetail::undefined_classified(
             moved.as_view().uninit_deref(place, lay.size),
-            "Iterator::next on an uninitialized iterator",
+            "a call on an uninitialized iterator",
         )
     })?;
     Ok((place, val))
@@ -720,7 +722,7 @@ fn exec_range_next(
     let index = range_iter_index(ty)
         .filter(|i| matches!(dst_ty, Ty::Option { elem } if **elem == Ty::Int(*i)))
         .ok_or_else(signature_mismatch)?;
-    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
+    let (place, val) = load_receiver(mem, moved, endian, Mutability::Mut, ty, ptr)?;
     // `Rev` holds the range in its only field.
     let (range_ty, range_off, range, reverse) = match (ty.as_ref(), &val) {
         (Ty::Struct(sty), Val::Tuple(vs)) if sty.fields.len() == 1 && vs.len() == 1 => {
@@ -803,7 +805,7 @@ fn slice_iterator_item(sty: &StructTy) -> Option<Ty> {
 /// Split `width` elements off the front of a cursor (`sliceIteratorTake`):
 /// the pointer to them, and the remaining cursor. `None` means that the
 /// cursor holds fewer.
-fn take_front(
+pub(super) fn take_front(
     mem: &MemoryState,
     cursor_ty: &Ty,
     cursor: &Val,
@@ -820,6 +822,23 @@ fn take_front(
     Ok(Some((*ptr, Val::SlicePtr { ptr: tail, len: len - width })))
 }
 
+/// The checks of the slice iterator `val` of type `ty` behind `receiver`
+/// (`sliceCursorValid`). A step has a fault of its own if one fails.
+pub(super) fn check_cursor(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    receiver: &(Ty, Val),
+    ty: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
+    refs_valid_in_mem(mem, endian, ty, val)?;
+    let (receiver_ty, ptr) = receiver.clone();
+    if !values_disjoint(mem, endian, &[receiver_ty, ty.clone()], &[ptr, val.clone()]) {
+        return Err(FaultDetail::undefined("a slice iterator whose references overlap"));
+    }
+    Ok(())
+}
+
 fn exec_slice_next(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
@@ -827,7 +846,7 @@ fn exec_slice_next(
     args: &[(Ty, Val)],
     dst_ty: &Ty,
 ) -> OpResult {
-    let [(recv_ty @ Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
+    let [(Ty::Ref { mutability: Mutability::Mut, pointee: ty }, ptr)] = args else {
         return Err(signature_mismatch());
     };
     let Ty::Struct(sty) = ty.as_ref() else { return Err(signature_mismatch()) };
@@ -837,15 +856,8 @@ fn exec_slice_next(
     if !dst_ok {
         return Err(signature_mismatch());
     }
-    let (place, val) = load_receiver(mem, moved, endian, ty, ptr)?;
-    refs_valid_in_mem(mem, endian, ty, &val)?;
-    let spans =
-        ref_access_spans_list(&[recv_ty.clone(), ty.as_ref().clone()], &[ptr.clone(), val.clone()]);
-    if !spans_pairwise_disjoint(&spans) {
-        return Err(FaultDetail::undefined(
-            "Iterator::next on a slice iterator whose references overlap",
-        ));
-    }
+    let (place, val) = load_receiver(mem, moved, endian, Mutability::Mut, ty, ptr)?;
+    check_cursor(mem, endian, &args[0], ty, &val).map_err(|err| iterator_fault(ty, err))?;
     let Val::Tuple(vals) = &val else { return Err(signature_mismatch()) };
     let mut next = vals.clone();
     let incremented = |count: &Val| {
@@ -997,7 +1009,8 @@ fn exec_make_iterator(
         && matches!(vals[1], Val::Scalar(w) if w.truncated_bits() == 0);
     let val = Val::Tuple(vals);
     if !check_val(&val, dst_ty, true) {
-        return Err(FaultDetail::undefined("slice iterator state disagrees with its type"));
+        let err = FaultDetail::undefined("slice iterator state disagrees with its type");
+        return Err(iterator_fault(dst_ty, err));
     }
     check_payload_valid(mem, endian, dst_ty, &val)?;
     if zero_width {
@@ -1013,9 +1026,64 @@ fn check_payload_valid(
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
-    refs_valid_in_mem(mem, endian, ty, val)?;
-    if !spans_pairwise_disjoint(&ref_access_spans(ty, val)) {
-        return Err(FaultDetail::undefined("slice iterator references overlap"));
+    let is_disjoint = || values_disjoint(mem, endian, from_ref(ty), from_ref(val));
+    refs_valid_in_mem(mem, endian, ty, val)
+        .and_then(|()| match is_disjoint() {
+            true => Ok(()),
+            false => Err(FaultDetail::undefined("slice iterator references overlap")),
+        })
+        .map_err(|err| iterator_fault(ty, err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ir::StructLayout,
+        memory::Allocation,
+        value::{AllocByte, FaultKind},
+    };
+
+    /// What a `Zip` of two `IterMut<Vec<u8>>` gives access to includes the
+    /// buffers of the `Vec`s. The checks of the entry arguments keep every
+    /// program from a buffer with two owners.
+    #[test]
+    fn the_items_of_an_iterator_own_disjoint_buffers() {
+        let at =
+            |alloc_id| PtrVal { alloc_id: Some(alloc_id), offset_bytes: 0, width: IntWidth::Isize };
+        let reference = |pointee: &Ty| Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(pointee.clone()),
+        };
+        let endian = TargetEndian::Little;
+        let byte_vec = Ty::Vec { elem: Box::new(Ty::Int(IntTy::U8)) };
+        let slice = reference(&Ty::Slice { elem: Box::new(byte_vec.clone()) });
+        let zip = Ty::Struct(StructTy {
+            layout: StructLayout { id: 1, size: 32, align_log2: 3, field_offsets: vec![0, 16] },
+            fields: vec![slice.clone(), slice],
+            lean_id: Some(StructTy::ITERATOR_IDS.start),
+        });
+        let slices = [1, 2].map(|alloc_id| Val::SlicePtr { ptr: at(alloc_id), len: 1 });
+        let state = Val::Tuple(slices.to_vec());
+        let receiver = (reference(&zip), Val::Ptr(at(5)));
+        for (buffers, fits) in [([3, 4], true), ([3, 3], false)] {
+            let vec = |alloc_id| {
+                let vec = Val::Vec { ptr: at(alloc_id), cap: 1, len: 1 };
+                encode_val(endian, &byte_vec, &vec, true).unwrap()
+            };
+            let byte = || vec![AllocByte::Init { byte: 7, prov: None }];
+            let contents = [vec(buffers[0]), vec(buffers[1]), byte(), byte()];
+            let allocations = contents.into_iter().zip(1..).map(|(bytes, alloc_id)| Allocation {
+                alloc_id,
+                align_log2: if bytes.len() == 1 { 0 } else { 3 },
+                mutability: Mutability::Mut,
+                bytes,
+                live: true,
+            });
+            let mem = MemoryState::new(5, allocations.collect());
+            assert_eq!(check_cursor(&mem, endian, &receiver, &zip, &state).is_ok(), fits);
+            let fault = check_payload_valid(&mem, endian, &zip, &state).err();
+            assert_eq!(fault.map(|f| f.kind), (!fits).then_some(FaultKind::Unsupported));
+        }
     }
-    Ok(())
 }

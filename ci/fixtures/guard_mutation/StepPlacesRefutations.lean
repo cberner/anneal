@@ -1435,6 +1435,40 @@ theorem refute_tb_ref_holder_places :
     derefReadsRefHolderTb [.deref] (.rawPtr .mut (.ref .shared tbWordTy)) = true :=
   ⟨rfl, rfl⟩
 
+/-- Guards `ref_holders_tb_read_fault`, `ref_holders_tb_read_hidden`,
+`ref_holders_tb_unfollowed`, `ref_holders_tb_unfollowed_enum`, and
+`ref_holders_tb_unfollowed_struct`: a read of `*p` is undefined behavior if `p`
+is not valid. The sequential model follows the references in
+`enum Either<'a> { A, B(&'a mut u64) }` and in
+`struct Start<'a>(Bound<&'a [u8]>)`, and Tree Borrows has no check for a
+reference to one of them. So the read of such a reference is unsupported whether
+that one is valid or not. One to a `Word` that is not valid is undefined
+behavior in both models. -/
+theorem refute_tb_ref_enum_places :
+    let enum (id : Nat) (discriminants : List Nat) (variants : List (List MirTy)) : MirTy :=
+      .adtEnum ⟨id, 24, 3, .isize, true, discriminants, 0, .i8, false, 0, 1, .direct⟩
+        (variants.map fun fs => .struct_ ⟨id + 1, 24, 3, fs.map fun _ => 8⟩ fs)
+    let either := enum 12 [0, 1] [[], [.ref .mut (.int .i64 false)]]
+    let key : MirTy := .ref .shared (.slice (.int .i8 false))
+    let start : MirTy := .struct_ ⟨16, 24, 3, [0]⟩ [enum 14 [0, 1, 2] [[key], [key], []]]
+    let read (ty : MirTy) (p target : AllocId) := readPlaceTb [.ref .mut (.ref .shared ty)]
+      [.immediate (some (.ptr ⟨some p, 0, .isize⟩))] [.ptrTag (some 1)]
+      { tbStoredRefState with
+        mem := {
+          nextAllocId := 4
+          allocations := [
+            { allocId := 1, alignLog2 := 3, mutability := .mut
+              bytes := List.replicate 8 (.init 0 (some target)) },
+            { allocId := 2, alignLog2 := 3, mutability := .mut
+              bytes := .init 0 none :: List.replicate 23 .uninit }] } }
+      false ⟨0, [.deref]⟩
+    read either 1 2 = .error .unsupported ∧
+    read either 1 3 = .error .unsupported ∧
+    read either 3 2 = .error .undefined ∧
+    read start 1 3 = .error .unsupported ∧
+    read tbWordTy 1 3 = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Canary: by its own rules, Tree Borrows reads `*p` of type `&u64` or of any
 integer type and `(*p).0` of type `&Word<'_>`, and an `Option<Box<u64>>` may
 have an address. -/

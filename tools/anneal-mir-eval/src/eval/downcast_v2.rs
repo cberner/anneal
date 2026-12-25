@@ -269,6 +269,9 @@ fn field_keeps_variant(
 fn scalar_ranges(ty: &Ty, off: u64, width: u64) -> Option<Vec<(u128, u128)>> {
     match ty {
         Ty::Bool => (off == 0 && width == 1).then(|| vec![(0, 1)]),
+        // The data pointer, which comes first, is not null.
+        Ty::Ref { .. } => (off == 0 && width == TargetLayout::current().words(1).size)
+            .then(|| vec![(1, IntWidth::Isize.mask())]),
         // The tag of a directly tagged `Option`.
         Ty::Option { elem } if matches!(**elem, Ty::Int(_)) => {
             let tag_size = 1u64 << layout_of_ty(elem, true)?.align_log2;

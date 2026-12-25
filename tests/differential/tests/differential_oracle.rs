@@ -492,6 +492,8 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
 mod cell_map_split_probes;
 #[path = "differential_oracle/changed_variant_probes.rs"]
 mod changed_variant_probes;
+#[path = "differential_oracle/collected_vec_probes.rs"]
+mod collected_vec_probes;
 #[path = "differential_oracle/const_generic_adt_probes.rs"]
 mod const_generic_adt_probes;
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]
@@ -516,6 +518,8 @@ mod fnptr_indirect_call_probes;
 mod int_from_probes;
 #[path = "differential_oracle/int_try_from_probes.rs"]
 mod int_try_from_probes;
+#[path = "differential_oracle/iterator_step_probes.rs"]
+mod iterator_step_probes;
 #[path = "differential_oracle/library_call_probes.rs"]
 mod library_call_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]

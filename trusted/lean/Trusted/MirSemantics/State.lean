@@ -914,7 +914,7 @@ noncomputable def isPrefixCursorTb : MirTy → Bool
   | _ => false
 
 noncomputable def isPrivateIteratorTy (ty : MirTy) : Bool :=
-  isSliceIteratorState ty || isPairCursorTb ty || isCowCursorTb ty || isIndexMapTb ty ||
+  isScalarIteratorState ty || isPairCursorTb ty || isCowCursorTb ty || isIndexMapTb ty ||
     isPrefixCursorTb ty
 
 /-- Mirror capture's closed use list for a local cursor or its mutable
@@ -1006,6 +1006,253 @@ noncomputable def iteratorUsesValidFromV2 (body : Body) : Nat → List MirTy →
 
 noncomputable def bodyIteratorUsesValidV2 (body : Body) : Bool :=
   iteratorUsesValidFromV2 body 0 body.locals
+
+mutual
+  /-- Return `true` when `p` holds for a struct type in `ty`, or in the type
+  that a pointer in it leads to. -/
+  noncomputable def tyHasStructV2 (p : MirTy → Bool) : MirTy → Bool
+    | .struct_ l fs => p (.struct_ l fs) || tyListHasStructV2 p fs
+    | .tuple fs | .union_ _ fs | .adtEnum _ fs => tyListHasStructV2 p fs
+    | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
+    | .rangeTo t | .rangeFrom t | .range t | .option t | .recAdt _ t
+    | .unsafeCell t | .atomic t => tyHasStructV2 p t
+    | _ => false
+
+  noncomputable def tyListHasStructV2 (p : MirTy → Bool) : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasStructV2 p t || tyListHasStructV2 p ts
+end
+
+/-- Return `true` when only the library may make a value of type `ty` or get to
+its bytes: it is the private state of an iterator, or an `Enumerate`, whose
+count the loops that capture runs for `Iterator::fold` and `Iterator::count`
+rely on. -/
+noncomputable def isLibraryIteratorV2 (ty : MirTy) : Bool :=
+  isIteratorStateV2 ty || isEnumerateV2 ty
+
+/-- Return `true` when a value of type `ty` holds the private state of an
+iterator or an `Enumerate` (`isLibraryIteratorV2`), or a pointer in it leads to
+one. -/
+noncomputable def holdsIteratorStateV2 : MirTy → Bool :=
+  tyHasStructV2 isLibraryIteratorV2
+
+/-- Return `true` when a body may use a place of type `ty` only as a whole: it
+is the private state of an iterator, or a union that holds one. A field of such
+a union shows the bytes of the state in another field, or is a state that was
+built from other bytes. -/
+noncomputable def hidesIteratorStateV2 (ty : MirTy) : Bool :=
+  isIteratorStateV2 ty ||
+    match ty with
+    | .union_ _ _ => holdsIteratorStateV2 ty
+    | _ => false
+
+/-- The type of the place that `ps` projects out of a place of type `ty`, or
+`none` when it is a part of a place that `hidesIteratorStateV2` keeps whole. A
+`.field` projection with another type than the field's faults on execution
+(`projectOneElemV2`, `projectMemoryLayoutV2`, `stepProjectedTyV2`), so its own
+type is taken here. -/
+noncomputable def projectOpaqueTyV2 : MirTy → List ProjectionElem → Option MirTy
+  | ty, [] => some ty
+  | ty, p :: ps =>
+    if hidesIteratorStateV2 ty then none
+    else
+      match p, ty with
+      | .deref, .ref _ t | .deref, .rawPtr _ t | .deref, .box t
+      | .index _, .array t _ | .index _, .slice t
+      | .constantIndex _ _ _, .array t _ | .constantIndex _ _ _, .slice t
+      | .field _ t, _ => projectOpaqueTyV2 t ps
+      | .subslice _ _ _, .array t _ | .subslice _ _ _, .slice t =>
+        projectOpaqueTyV2 (.slice t) ps
+      | .downcast _, _ => projectOpaqueTyV2 ty ps
+      | _, _ => none
+
+/-- The type of `p`, unless it is a part of the state of an iterator or of a
+union that holds one. -/
+noncomputable def opaquePlaceTyV2 (locals : List MirTy) (p : Place) :
+    Option MirTy :=
+  match getElem? locals p.localId with
+  | some ty => projectOpaqueTyV2 ty p.projection
+  | none => none
+
+/-- The type of `op`, unless `opaquePlaceTyV2` has none for its place, or it is
+a constant that holds the state of an iterator. -/
+noncomputable def opaqueOperandTyV2 (locals : List MirTy) :
+    Operand → Option MirTy
+  | .copy p | .move p => opaquePlaceTyV2 locals p
+  | .constant c => if holdsIteratorStateV2 c.ty then none else some c.ty
+
+/-- Return `true` when `ty` is known and holds no private iterator state. -/
+noncomputable def isIteratorFreeV2 : Option MirTy → Bool
+  | some ty => !holdsIteratorStateV2 ty
+  | none => false
+
+/-- Return `true` when `ops` are the fields of a new `Enumerate`, whose count is
+the constant 0. -/
+noncomputable def startsAtZeroV2 : List Operand → Bool
+  | [_, .constant ⟨_, .scalar bits⟩] => Nat.beq bits.toNat 0
+  | _ => false
+
+/-- Return `true` when `rv` neither reads nor builds the private state of an
+iterator: it projects no field of one, builds none from its fields, takes no
+raw pointer or cast of a type that holds one, and builds no union that holds
+one, nor one from it. Moves, copies, borrows, and other aggregates that hold a
+whole iterator keep it opaque.
+
+The library's methods do project the fields of an `Enumerate`, and `enumerate`
+makes one (`library/core/src/iter/adapters/enumerate.rs:23-25`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "pub(in crate::iter) const fn new(iter: I) -> Enumerate<I> {
+>     Enumerate { iter, count: 0 }
+> }"
+
+So `rv` may build one with the count 0 only. -/
+noncomputable def rvalueIteratorsOpaqueV2 (locals : List MirTy) :
+    Rvalue → Bool
+  | .use op | .useRetag op | .unaryOp _ op | .repeat_ op _ _
+  | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateOption _ _ (some op) =>
+    (opaqueOperandTyV2 locals op).isSome
+  | .binaryOp _ a b | .aggregateRange _ a b =>
+    (opaqueOperandTyV2 locals a).isSome && (opaqueOperandTyV2 locals b).isSome
+  | .cast _ op ty | .reifyFnPtr _ op ty =>
+    isIteratorFreeV2 (opaqueOperandTyV2 locals op) && !holdsIteratorStateV2 ty
+  | .discriminant p | .ref _ p => (opaquePlaceTyV2 locals p).isSome
+  | .addressOf _ p | .fakeAddressOf p =>
+    isIteratorFreeV2 (opaquePlaceTyV2 locals p)
+  | .aggregateStruct ty ops =>
+    !isIteratorStateV2 ty && (!isEnumerateV2 ty || startsAtZeroV2 ops) &&
+      ops.all (fun op => (opaqueOperandTyV2 locals op).isSome)
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateAdtEnum _ _ ops =>
+    ops.all (fun op => (opaqueOperandTyV2 locals op).isSome)
+  | .aggregateUnion ty _ op =>
+    !holdsIteratorStateV2 ty && isIteratorFreeV2 (opaqueOperandTyV2 locals op)
+  | .aggregateRawPtr ty _ data metadata =>
+    !holdsIteratorStateV2 ty &&
+      isIteratorFreeV2 (opaqueOperandTyV2 locals data) &&
+      isIteratorFreeV2 (opaqueOperandTyV2 locals metadata)
+  | .aggregateOption _ _ none | .aggregateOrdering _ => true
+  | .unsupported => false
+
+/-- `rvalueIteratorsOpaqueV2` for a statement. An untyped copy would show the
+bytes of an iterator. -/
+noncomputable def stmtIteratorsOpaqueV2 (locals : List MirTy) :
+    StatementKind → Bool
+  | .assign dst rv =>
+    (opaquePlaceTyV2 locals dst).isSome && rvalueIteratorsOpaqueV2 locals rv
+  | .placeMention p | .setDiscriminant p _ => (opaquePlaceTyV2 locals p).isSome
+  | .intrinsicAssume op => (opaqueOperandTyV2 locals op).isSome
+  | .intrinsicCopyNonoverlapping ty src dst count =>
+    !holdsIteratorStateV2 ty &&
+      [src, dst, count].all (fun op => (opaqueOperandTyV2 locals op).isSome)
+  | .storageLive _ | .storageDead _ | .nop => true
+  | .unsupported => false
+
+/-- Return `true` when the contract of `op` is an operation of an iterator with
+private state, or moves a value of any type as a whole. Only Tree Borrows runs
+the others that have iterators, such as `.sliceTake`. -/
+noncomputable def coreCallTakesIteratorV2 : CoreCallOp → Bool
+  | .sliceIter | .sliceIntoIter | .sliceEnumerate | .sliceZip
+  | .sliceChunksExact | .sliceWindows | .sliceNext | .iterator _
+  | .memReplace _ | .memSwap _ | .optionTake _ | .optionUnwrap _ => true
+  | _ => false
+
+/-- `rvalueIteratorsOpaqueV2` for a terminator. Of the contracts, only those
+in `coreCallTakesIteratorV2` may take or return private iterator state.
+`.unsupported` ends a block that capture has left out, such as one that formats
+the message of a panic. An execution that reaches it faults, so it shows
+nothing. -/
+noncomputable def termIteratorsOpaqueV2 (locals : List MirTy) :
+    TerminatorKind → Bool
+  | .coreCall op args dst _ _ =>
+    if coreCallTakesIteratorV2 op then
+      (opaquePlaceTyV2 locals dst).isSome &&
+        args.all (fun arg => (opaqueOperandTyV2 locals arg).isSome)
+    else
+      isIteratorFreeV2 (opaquePlaceTyV2 locals dst) &&
+        args.all (fun arg => isIteratorFreeV2 (opaqueOperandTyV2 locals arg))
+  | .call _ args dst _ _ | .sysrootCall _ args dst _ _ | .callNe _ args dst _ _
+  | .callVia _ _ args dst _ _ | .vtableCall _ _ args dst _ _
+  | .osSync _ args dst _ _ =>
+    (opaquePlaceTyV2 locals dst).isSome &&
+      args.all (fun arg => (opaqueOperandTyV2 locals arg).isSome)
+  | .callIndirect _ func args dst _ _ =>
+    (opaquePlaceTyV2 locals dst).isSome &&
+      (func :: args).all (fun arg => (opaqueOperandTyV2 locals arg).isSome)
+  | .switchInt op _ | .assert op _ _ _ _ => (opaqueOperandTyV2 locals op).isSome
+  | .drop p _ _ => (opaquePlaceTyV2 locals p).isSome
+  | .goto _ | .return_ | .unreachable | .unwindResume | .unsupported => true
+
+/-- Return `true` when `op` is a constant that holds the private state of an
+iterator. Its type need not be that of a local. -/
+noncomputable def isIteratorConstV2 : Operand → Bool
+  | .constant c => holdsIteratorStateV2 c.ty
+  | .copy _ | .move _ => false
+
+/-- Return `true` when an operand of `rv` is such a constant. -/
+noncomputable def rvalueHasIteratorConstV2 : Rvalue → Bool
+  | .use op | .useRetag op | .unaryOp _ op | .cast _ op _ | .reifyFnPtr _ op _
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op | .aggregateOption _ _ (some op) =>
+    isIteratorConstV2 op
+  | .binaryOp _ a b | .aggregateRange _ a b | .aggregateRawPtr _ _ a b =>
+    isIteratorConstV2 a || isIteratorConstV2 b
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops => ops.any isIteratorConstV2
+  | .ref _ _ | .addressOf _ _ | .fakeAddressOf _ | .discriminant _
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => false
+
+/-- Return `true` when a statement or the terminator of `bb` has such a
+constant. -/
+noncomputable def blockHasIteratorConstV2 (bb : BasicBlock) : Bool :=
+  bb.statements.any (fun stmt =>
+    match stmt with
+    | .assign _ rv => rvalueHasIteratorConstV2 rv
+    | .intrinsicAssume op => isIteratorConstV2 op
+    | .intrinsicCopyNonoverlapping _ src dst count =>
+      [src, dst, count].any isIteratorConstV2
+    | .storageLive _ | .storageDead _ | .nop | .placeMention _
+    | .setDiscriminant _ _ | .unsupported => false) ||
+  match bb.terminator with
+  | .coreCall _ args _ _ _ | .call _ args _ _ _ | .sysrootCall _ args _ _ _
+  | .callNe _ args _ _ _ | .callVia _ _ args _ _ _ | .vtableCall _ _ args _ _ _
+  | .osSync _ args _ _ _ => args.any isIteratorConstV2
+  | .callIndirect _ func args _ _ _ => (func :: args).any isIteratorConstV2
+  | .switchInt op _ | .assert op _ _ _ _ => isIteratorConstV2 op
+  | .drop _ _ _ | .goto _ | .return_ | .unreachable | .unwindResume
+  | .unsupported => false
+
+/-- Return `true` when `body` treats the private state of every iterator that
+its locals hold or lead to (`isIteratorStateV2`) as an opaque value, and starts
+the count of every `Enumerate` at 0. This is the rule of the sequential model.
+Tree Borrows keeps the state of an iterator in a local of its own
+(`bodyIteratorUsesValidV2`).
+
+- An external stub has no body that could show how it uses an iterator, so its
+  signature may not have any.
+- An iterator that owns its items (`isOwningIteratorV2`) may not cross a
+  function boundary. The checks of arguments and results need a state that
+  claims exactly the items that are left. That of a `vec::IntoIter` or
+  `vec::Drain` claims none, and that of an `array::IntoIter` also claims those
+  that it has returned.
+- A parameter may not have an `Enumerate` or a `ChunksExact`
+  (`isCountingIteratorV2`). The checks of arguments admit every count and width,
+  so a claim about the function would cover states that no caller has.
+
+Every state of the other adapters is one that a caller can make. `skip` and
+`take` get any number, and `Chain`, `Fuse`, and `Flatten` consist of iterators
+in progress and of `None` for those that are used up. -/
+noncomputable def bodyIteratorsOpaqueV2 (body : Body) : Bool :=
+  !(tyListHasStructV2 isLibraryIteratorV2 body.locals ||
+      body.basicBlocks.any blockHasIteratorConstV2) ||
+    !body.isExternal &&
+      !tyListHasStructV2 isOwningIteratorV2
+        (body.locals.take (body.argumentCount + 1)) &&
+      !tyListHasStructV2 isCountingIteratorV2
+        ((body.locals.drop 1).take body.argumentCount) &&
+      body.basicBlocks.all (fun bb =>
+        bb.statements.all (stmtIteratorsOpaqueV2 body.locals) &&
+          termIteratorsOpaqueV2 body.locals bb.terminator)
 
 /-- Check static well-typedness of `.fakeAddressOf src` into unprojected local
 `dstId`: `src` must be `⟨baseId, [.deref]⟩` with `baseId != dstId`,
@@ -1526,6 +1773,12 @@ model-internal handle bytes, and raw pointers to `Vec` or `Box` handles are
 not admitted local types (`isSupportedV2LocalTy`), so no body can derive an
 alias of a heap buffer from raw pointers.
 
+A local that holds or leads to the private state of an iterator or an
+`Enumerate` (`isLibraryIteratorV2`) counts as a reference as well. The logical
+fields of the state of an `array::IntoIter` are plain data, but do not lie where
+the library has its own. A raw pointer to the field next to it in a struct would
+reach them. One could also change the count of an `Enumerate`.
+
 This does not cover the aliasing permission of raw-pointer arguments: a
 raw-pointer-only body that writes through a `*mut` argument the caller derived
 from a live `&T` is undefined behavior that Profile v2 does not detect. Callers
@@ -1543,7 +1796,8 @@ observing the symbolic body index instead of the address Miri reports. With
 no such source, every function pointer a raw-pointer body stores comes from
 provenance-free bits. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
+      tyListHasStructV2 isLibraryIteratorV2 body.locals) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
 /-- Reject nested references in the signatures of external stubs and of
@@ -2794,6 +3048,92 @@ noncomputable def tbRefsValidList (tmeta : TbTypeMeta) (m : MemoryState)
       | .error _ => false
     okHere && tbRefsValidList tmeta m (idx + 1) tys vs vtables
   | [], [] => true | _, _ => false
+
+mutual
+  /-- The reference data that a step of the sequential model may follow in Tree
+  Borrows: references, structs of them, and an `Option` of one that is not a
+  payload enum. `isRefDataTyV2` has more: payload enums with references, the
+  states of iterators, and references to ranges. Tree Borrows has no such check
+  for any of these. -/
+  noncomputable def isRefDataTyTb : MirTy → Bool
+    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
+    | .ref _ .str => true
+    | .ref _ .fmtFormatter | .ref _ (.range _) => false
+    | .ref _ pt => isNestedRefInnerPointeeV2 pt || isRefDataTyTb pt
+    | .option (.ref m pt) => isOptionRefPointeeV2 pt && isRefDataTyTb (.ref m pt)
+    | .struct_ l fs =>
+      !isScalarIteratorState (.struct_ l fs) && isRefDataTyListTb fs
+    | ty => isOwnedDataTyV2 ty && !tyHasHeapHandleV2 ty
+
+  noncomputable def isRefDataTyListTb : List MirTy → Bool
+    | [] => true
+    | t :: ts => isRefDataTyTb t && isRefDataTyListTb ts
+end
+
+/-- `isRefHolderTyV2` for Tree Borrows (`isRefDataTyTb`). -/
+noncomputable def isRefHolderTyTb : MirTy → Bool
+  | .ref m pt => isRefDataTyTb (.ref m pt)
+  | .option (.ref m pt) => isRefDataTyTb (.option (.ref m pt))
+  | .struct_ l fs =>
+    tyListHasPtrOrRefLeafV2 fs && isRefDataTyTb (.struct_ l fs)
+  | _ => false
+
+/-- Return `true` when the sequential model follows the references in a place of
+type `pt` that a reference leads to (`isRefHolderTyV2`), and Tree Borrows does
+not (`isRefHolderTyTb`). -/
+noncomputable def isUnfollowedPlaceTb (pt : MirTy) : Bool :=
+  isRefHolderTyV2 pt && !isRefHolderTyTb pt
+
+mutual
+  /-- Return `true` when `hideUnfollowedRefsTb` changes `ty`. -/
+  noncomputable def hasUnfollowedRefsTb : MirTy → Bool
+    | .ref _ t => isUnfollowedPlaceTb t
+    | .option t | .array t _ | .unsafeCell t => hasUnfollowedRefsTb t
+    | .tuple ts | .struct_ _ ts => listHasUnfollowedRefsTb ts
+    | .adtEnum l vs =>
+      tyNeedsRefHolderV2 (.adtEnum l vs) || listHasUnfollowedRefsTb vs
+    | _ => false
+
+  noncomputable def listHasUnfollowedRefsTb : List MirTy → Bool
+    | [] => false
+    | t :: ts => hasUnfollowedRefsTb t || listHasUnfollowedRefsTb ts
+end
+
+mutual
+  /-- `ty` as Tree Borrows shows it to a step of the sequential model that
+  judges a value by the references behind it. An `UnsafeCell` hides what that
+  model follows and Tree Borrows does not:
+  - A reference to a place that Tree Borrows does not follow
+    (`isUnfollowedPlaceTb`) has no check at all, because `refValidInMem` has
+    none for a cell around such a place. So the step is unsupported.
+  - A payload enum with its variants in cells is none with references any more
+    (`isRefHolderTyV2`), so `refsValidInMem` does not look at those. The places
+    that they cover still count for an overlap (`refAccessSpans`), but nothing
+    behind them does, because `nestedOwnedWalkSpansV2` has no arm for a cell.
+    That leaves out the references stored there, which Tree Borrows does not
+    follow, and the buffer of a `Vec` or a `Box` there. No local has such an
+    enum with a reference to a type that owns a buffer (`isSupportedTbLocalTy`).
+
+  Any other reference keeps the verdict of the sequential check: if it is not
+  valid, the step is undefined in both models. -/
+  noncomputable def hideUnfollowedRefsTb : MirTy → MirTy
+    | .ref m t =>
+      if isUnfollowedPlaceTb t then .ref m (.unsafeCell t) else .ref m t
+    | .option t => .option (hideUnfollowedRefsTb t)
+    | .array t n => .array (hideUnfollowedRefsTb t) n
+    | .unsafeCell t => .unsafeCell (hideUnfollowedRefsTb t)
+    | .tuple ts => .tuple (hideUnfollowedRefsListTb ts)
+    | .struct_ l ts => .struct_ l (hideUnfollowedRefsListTb ts)
+    | .adtEnum l vs =>
+      if tyNeedsRefHolderV2 (.adtEnum l vs) then
+        .adtEnum l ((hideUnfollowedRefsListTb vs).map .unsafeCell)
+      else .adtEnum l (hideUnfollowedRefsListTb vs)
+    | ty => ty
+
+  noncomputable def hideUnfollowedRefsListTb : List MirTy → List MirTy
+    | [] => []
+    | t :: ts => hideUnfollowedRefsTb t :: hideUnfollowedRefsListTb ts
+end
 
 /-- Return `true` when an argument of type `ty` holds a `Vec` or `Box` handle,
 or a reference that leads to one. The buffers of such arguments must be disjoint

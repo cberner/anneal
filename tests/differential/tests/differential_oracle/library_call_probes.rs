@@ -59,14 +59,20 @@ const SOURCE: &str = r#"
 const METHODS: &str =
     include_str!("../../../../trusted/rustc-capture/src/extract/expand/tests/methods.rs");
 
+/// Those for each iterator of the library.
+const ITERATORS: &str =
+    include_str!("../../../../trusted/rustc-capture/src/extract/expand/tests/iterators.rs");
+
 /// Check that each of the functions `funcs` of `source`, which have no
 /// parameters, returns `expected` in Miri, in Lean, where `lean_test` checks
-/// the outcome, and in the evaluator, if the test may run it.
+/// the outcome, and in the evaluator, if the test may run it. If there is no
+/// `expected`, check that each has undefined behavior there. If there is one
+/// and `lean_test` is `isUb`, the model is stricter than Miri.
 fn check_programs(
     source: &str,
     features: &[&str],
     funcs: &[&str],
-    expected: &MirValue,
+    expected: Option<&MirValue>,
     lean_test: &str,
 ) {
     let env = LiveV2Env::prepare();
@@ -99,9 +105,12 @@ fn check_programs(
     }
     env.check_lean_file(&cap_dir, &compiled.lean_path, "LibraryCallMatrix.lean", &lean);
 
+    let is_ub = lean_test == "isUb";
+    let is_stricter = is_ub && expected.is_some();
+    let expectation = if expected.is_some() { Expectation::Pass } else { Expectation::Ub };
     let miri_cases: Vec<_> = funcs
         .iter()
-        .map(|f| mk_miri_case(f, &src_path, f, Expectation::Pass, Some(expected.clone())))
+        .map(|f| mk_miri_case(f, &src_path, f, expectation, expected.cloned()))
         .collect();
     let miri_outcomes = env
         .miri_session
@@ -109,13 +118,17 @@ fn check_programs(
         .expect("execute live Miri batch for library call probes");
     for &func in funcs {
         let miri_leg = observed_to_leg(&miri_outcomes[func]);
-        let lean_leg = LegOutcome::Ok(canonical_mir_value(expected));
+        let lean_leg = match expected {
+            Some(value) if !is_ub => LegOutcome::Ok(canonical_mir_value(value)),
+            _ => LegOutcome::Ub("lean_kernel_ub".into()),
+        };
         let body_id = compiled.body_ids_by_fn[func];
         let mirror_leg = env
             .run_mir_eval_steps(&cap_dir, &compiled.capture_json, body_id, &query, STEPS)
             .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_opted_in".into()));
-        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, false);
+        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, is_stricter);
         let expected = match env.mir_eval {
+            _ if is_stricter => ThreeWayDisposition::ConservativeUb,
             Some(_) => ThreeWayDisposition::Pass3Way,
             None => ThreeWayDisposition::MirrorLag,
         };
@@ -148,22 +161,78 @@ private noncomputable def isTrue : Option (StepResult State TerminalOut) → Boo
 fn writes_to_places_that_a_library_call_was_given_match_miri_live() {
     let one = MirValue::Int { int_kind: IntKind::U32, bits: 1 };
     let funcs = ["write_to_argument", "write_to_destination"];
-    check_programs(SOURCE, &[], &funcs, &one, "isScalar .i32 1");
+    check_programs(SOURCE, &[], &funcs, Some(&one), "isScalar .i32 1");
+}
+
+/// Check that each public function of `source` returns `true`. Return the
+/// number of unstable features that it needs and that of its public functions.
+fn check_all(source: &str) -> (usize, usize) {
+    let features: Vec<_> = source
+        .lines()
+        .filter_map(|line| line.strip_prefix("#![feature(")?.strip_suffix(")]"))
+        .flat_map(|features| features.split(", "))
+        .collect();
+    let names = source.lines().filter_map(|line| line.strip_prefix("pub fn ")?.split('(').next());
+    let funcs: Vec<_> = names.collect();
+    check_programs(source, &features, &funcs, Some(&MirValue::Bool { value: true }), "isTrue");
+    (features.len(), funcs.len())
 }
 
 /// Each program calls one function on every variant of its arguments, and says
 /// whether the results are those of the documentation.
 #[test]
 fn library_functions_have_their_documented_results_live() {
-    let features: Vec<_> = METHODS
-        .lines()
-        .filter_map(|line| line.strip_prefix("#![feature(")?.strip_suffix(")]"))
-        .flat_map(|features| features.split(", "))
-        .collect();
-    let names = METHODS.lines().filter_map(|line| line.strip_prefix("pub fn ")?.split('(').next());
-    let funcs: Vec<_> = names.collect();
-    assert_eq!((features.len(), funcs.len()), (6, 73));
-    check_programs(METHODS, &features, &funcs, &MirValue::Bool { value: true }, "isTrue");
+    assert_eq!(check_all(METHODS), (6, 76));
+}
+
+/// Each program takes items from one iterator in several ways, and says whether
+/// they are those of the documentation.
+#[test]
+fn library_iterators_have_their_documented_items_live() {
+    assert_eq!(check_all(ITERATORS), (0, 59));
+}
+
+/// An iterator over a slice makes a reference to the next element, so a step
+/// has undefined behavior if the elements are gone.
+const FREED: &str = r#"
+    pub fn next_after_the_elements_are_freed() -> bool {
+        let mut v = Vec::new();
+        v.push(1u8);
+        let elements = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(&v) };
+        let mut iter = elements.iter();
+        drop(v);
+        match iter.next() {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    pub fn next_after_the_last_element_is_freed() -> bool {
+        let mut v = Vec::new();
+        v.push(1u8);
+        let elements = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(&v) };
+        let mut iter = elements.iter();
+        let _ = iter.next();
+        drop(v);
+        match iter.next() {
+            Some(_) => false,
+            None => true,
+        }
+    }
+"#;
+
+#[test]
+fn a_step_of_an_iterator_over_freed_elements_is_undefined_live() {
+    check_programs(FREED, &[], &["next_after_the_elements_are_freed"], None, "isUb");
+}
+
+/// An iterator that is used up has a reference to zero bytes in the freed
+/// memory. Miri accepts a step of it. The model calls the step undefined
+/// behavior, as it does each such reference. FIXME(#194): it is none.
+#[test]
+fn a_step_of_a_used_up_iterator_over_freed_elements_is_undefined_in_the_model_live() {
+    let funcs = ["next_after_the_last_element_is_freed"];
+    check_programs(FREED, &[], &funcs, Some(&MirValue::Bool { value: true }), "isUb");
 }
 
 /// A caller writes the padding of each element, sorts, and reads the padding of

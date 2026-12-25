@@ -15,7 +15,11 @@
 //! rule to the module of its neighbors in `src/eval/`, and add a witness next
 //! to theirs. An operation in a nested enum has a name such as `Outer::Inner`.
 
-use std::{env, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use anneal_mir_eval::{
     LayoutData, ProbeConfig, TargetLayout, decode_val, encode_val, layout_of_ty, probe_body,
@@ -166,6 +170,38 @@ pub enum Innermost {
             "op": { "kind": "deep", "op": { "kind": "only", "elem": 1 } },
         })
     );
+}
+
+/// The words of `list` that start with `prefix`, without it.
+fn names(list: &str, prefix: &str) -> BTreeSet<String> {
+    let word = |c: char| c.is_ascii_alphanumeric();
+    let names = list.split(prefix).skip(1).map(|rest| rest.split(|c| !word(c)).next().unwrap());
+    names.map(|name| name[..1].to_uppercase() + &name[1..]).collect()
+}
+
+/// Lean, capture, and the evaluator each list the operations that may take the
+/// private state of an iterator. The evaluator has no `SliceWindows`.
+#[test]
+fn the_lists_of_iterator_operations_agree() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let trusted = root.join("../../trusted");
+    if schema().is_none() {
+        return;
+    }
+    let list = |path: PathBuf, start: &str, end: &str| {
+        let source = fs::read_to_string(path).unwrap();
+        let (_, list) = source.split_once(start).unwrap_or_else(|| panic!("no `{start}`"));
+        list.split_once(end).unwrap().0.to_owned()
+    };
+    let lean = trusted.join("lean/Trusted/MirSemantics/State.lean");
+    let mut lean =
+        names(&list(lean, "coreCallTakesIteratorV2 : CoreCallOp → Bool", "=> true"), " .");
+    let start = "fn takes_iterator(op: &CoreCallOp) -> bool {";
+    let capture = list(trusted.join("rustc-capture/src/ir/iterators.rs"), start, "\n}");
+    assert_eq!(names(&capture, "CoreCallOp::"), lean);
+    let here = list(root.join("src/eval/iterators_v2.rs"), start, "\n}");
+    assert!(lean.remove("SliceWindows") && lean.len() == 11, "{lean:?}");
+    assert_eq!(names(&here, "CoreCallOp::"), lean);
 }
 
 /// A field of an unknown type could hide an enum of operations.
@@ -895,6 +931,29 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let make = [("slice_chunks_exact", &[1, 2][..], chunks)];
             let got = items_of("slice_next", &bytes(), &[input(), len(2)], &make);
             Some((Returned(got[1].clone()), Returned(slice_at(1, 2, 2))))
+        }
+        "Iterator::SizeHint" => {
+            let ops = [("next", None), ("size_hint", None)];
+            Some((iterators::last_of(on, &ops), iterators::hint(4)))
+        }
+        "Iterator::SliceNextBack" => {
+            Some((iterators::last_of(on, &[("slice_next_back", None)]), Returned(some(ptr(1, 4)))))
+        }
+        "Iterator::SliceNth" => {
+            Some((iterators::last_of(on, &[("slice_nth", Some(2))]), Returned(some(ptr(1, 2)))))
+        }
+        "Iterator::ArrayIntoIter" | "Iterator::ArrayNext" => {
+            let got = iterators::last_of_array(on, &["array_next", "array_next"]);
+            Some((got, Returned(some(Val::usize_val(20)))))
+        }
+        "Iterator::VecIntoIter" | "Iterator::VecNext" => {
+            let got = iterators::into_iter(on, (&U8, 1, 0), VEC, 2, &on.memory()).0;
+            Some((got, Returned(some(Val::u8(22)))))
+        }
+        "Iterator::VecDrain" | "Iterator::DrainNext" | "Iterator::DrainDrop" => {
+            let (got, kept) = iterators::drain(on, &[1, 2, 3, 4], (1, 3), 1, false);
+            assert_eq!(kept, [1, 4]);
+            Some((got, Returned(some(Val::u8(2)))))
         }
         "RangeIntoIter" | "RangeNext" => {
             let make = [("range_into_iter", &[1][..], range(USIZE))];

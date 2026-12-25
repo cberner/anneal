@@ -126,6 +126,12 @@ pub fn option_ok_or() -> bool {
 pub fn option_ok_or_else() -> bool {
     res(some().ok_or_else(|| 5)) == 3 && res(none().ok_or_else(|| 5)) == 205
 }
+pub fn option_iter() -> bool {
+    let (mut x, mut y) = (some(), none());
+    x.iter_mut().for_each(|x| *x += 1);
+    y.iter_mut().for_each(|y| *y += 1);
+    opt(x.iter().next().copied()) == 4 && opt(y.iter().next().copied()) == 100
+}
 pub fn option_as_deref() -> bool {
     let (x, y) = (some_box(), no_box());
     opt(x.as_deref().copied()) == 6 && opt(y.as_deref().copied()) == 100
@@ -309,6 +315,16 @@ pub fn result_as_ref() -> bool {
     };
     test(ok()) == 4 && test(err()) == 205
 }
+pub fn result_as_mut() -> bool {
+    let test = |mut r: Result<u32, u8>| {
+        match r.as_mut() {
+            Ok(x) => *x += 1,
+            Err(e) => *e += 1,
+        }
+        res(r)
+    };
+    test(ok()) == 5 && test(err()) == 206
+}
 pub fn result_map() -> bool {
     res(ok().map(double)) == 8 && res(err().map(double)) == 205
 }
@@ -336,6 +352,16 @@ pub fn result_as_deref() -> bool {
         Err(e) => 200 + *e as u32,
     };
     test(ok_box()) == 7 && test(err_box()) == 208
+}
+pub fn result_as_deref_mut() -> bool {
+    let test = |mut r: Result<Box<u32>, u8>| match r.as_deref_mut() {
+        Ok(x) => {
+            *x += 1;
+            *x
+        }
+        Err(e) => 200 + *e as u32,
+    };
+    test(ok_box()) == 8 && test(err_box()) == 208
 }
 pub fn result_expect() -> bool {
     ok().expect("a value") == 4
@@ -387,10 +413,16 @@ pub fn result_unwrap_or_else() -> bool {
     ok().unwrap_or_else(u32::from) == 4 && err().unwrap_or_else(u32::from) == 5
 }
 pub fn result_copied() -> bool {
-    res(Ok(&4).copied()) == 4 && res(Err::<&u32, _>(5).copied()) == 205
+    res(Ok(&4).copied()) == 4
+        && res(Err::<&u32, _>(5).copied()) == 205
+        && res(Ok(&mut 4).copied()) == 4
+        && res(Err::<&mut u32, _>(5).copied()) == 205
 }
 pub fn result_cloned() -> bool {
-    res(Ok(&4).cloned()) == 4 && res(Err::<&u32, _>(5).cloned()) == 205
+    res(Ok(&4).cloned()) == 4
+        && res(Err::<&u32, _>(5).cloned()) == 205
+        && res(Ok(&mut 4).cloned()) == 4
+        && res(Err::<&mut u32, _>(5).cloned()) == 205
 }
 pub fn result_transpose() -> bool {
     let test = |r: Result<Option<u32>, u8>| match r.transpose() {

@@ -77,6 +77,7 @@ fn library_bodies_call_the_closure_of_the_crate() {
         pub fn fold(v: &[u32]) -> u32 { v.iter().fold(0, |a, x| a ^ *x) }
         pub fn for_each(v: &mut [u32], k: u32) { v.iter_mut().for_each(|x| *x = k) }
         pub fn range_fold(n: u32) -> u32 { (0..n).fold(0, |a, x| a ^ x) }
+        pub fn find(v: &[u32], k: u32) -> bool { v.iter().find(|x| **x == k).is_some() }
         pub fn find_map(v: &[u32]) -> Option<u8> { v.iter().find_map(|x| u8::try_from(*x).ok()) }
         pub fn any(v: &[u32], k: u32) -> bool { v.iter().any(|x| *x == k) }
         pub fn all(v: &[u32], k: u32) -> bool { v.iter().all(|x| *x == k) }
@@ -107,6 +108,7 @@ fn library_bodies_call_the_closure_of_the_crate() {
         "fold",
         "for_each",
         "range_fold",
+        "find",
         "find_map",
         "any",
         "all",
@@ -192,26 +194,19 @@ fn refuses_library_calls_that_do_more_with_a_closure() {
             b"pub fn selected(v: &mut [(bool, u8)]) { v.sort_unstable_by_key(|x| x.0) }\n",
             "the key is not an integer",
         ),
-        // `try_fold` returns the item in nested enums, which the model does not
-        // have for a reference.
-        (
-            "find-a-reference",
-            b"pub fn selected(v: &[u32]) -> bool { v.iter().find(|x| **x == 3).is_some() }\n",
-            "outside the Profile v2 data fragment: std::ops::ControlFlow<std::ops::ControlFlow<",
-        ),
         // The adapter counts an item after its closure has run, and `next`
         // counts it before.
         (
             "any-with-a-count",
             b"pub fn selected(v: &[u32]) -> bool { v.iter().enumerate().any(|(i, x)| *x == 0) }\n",
-            "in library function `core::iter::traits::iterator::Iterator::any`",
+            "access to the private state of an iterator",
         ),
         (
             "find-with-a-count",
             b"pub fn selected(v: &[u32]) -> bool {\n\
                   v.iter().enumerate().find(|(_, x)| **x == 0).is_some()\n\
               }\n",
-            "in library function `core::iter::traits::iterator::Iterator::find`",
+            "enum field 0 of type (usize, &'{erased} u32) contains a reference",
         ),
     ] {
         for panic in ["abort", "unwind"] {

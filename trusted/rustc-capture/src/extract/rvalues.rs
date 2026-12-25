@@ -910,8 +910,11 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     meta,
                 }
             }
+            // An iterator adapter is built like a struct of the crate, by the
+            // library's own methods.
             mir::AggregateKind::Adt(adt_did, variant, substs, _user_ty, active_field)
-                if adt_did.is_local() && tcx.adt_def(*adt_did).is_struct() =>
+                if (adt_did.is_local() && tcx.adt_def(*adt_did).is_struct())
+                    || super::adapters::is_adapter(tcx, *adt_did) =>
             {
                 if variant.as_usize() != 0 || active_field.is_some() {
                     return Err(format!("unsupported struct aggregate: {value:?}"));

@@ -2585,8 +2585,27 @@ another place. -/
     (projs : List ProjectionElem) (base : MirTy) : Bool :=
   match projs, base with
   | [.deref], .ref _ (.ref m pt) | [.deref], .rawPtr _ (.ref m pt) =>
-    tyNeedsRefHolderV2 (.ref m pt)
+    refOnlySequentialV2 (.ref m pt)
   | _, _ => false
+
+/-- The fault of Tree Borrows for a read that `derefReadsRefHolderTb` finds, of
+`place` in a local of type `base`: the one that `readPlaceV2` has before it gets
+to a reference that Tree Borrows does not follow (`hideUnfollowedRefsTb`), or
+else none of undefined behavior. -/
+noncomputable def derefRefHolderFaultTb (bodyLocals : List MirTy)
+    (locals : List LocalSlot) (mem : MemoryState) (place : Place)
+    (base : MirTy) : FaultKind :=
+  let seen : MirTy :=
+    match base with
+    | .ref m t => .ref m (hideUnfollowedRefsTb t)
+    | .rawPtr m t => .rawPtr m (hideUnfollowedRefsTb t)
+    | ty => ty
+  match setElem? bodyLocals place.localId seen with
+  | none => .unsupported
+  | some tys =>
+    match readPlaceV2 tys locals mem false place with
+    | .error k => k
+    | .ok _ => .unsupported
 
 /-- Read a `Place` under Tree Borrows: handles whole locals directly (for
 `isSupportedTbLocalTy`) and overlays TB `.read` accesses (including `.downcast`
@@ -2652,12 +2671,14 @@ noncomputable def readPlaceTb (bodyLocals : List MirTy)
                   (Option.some (ptrVal, pTagOpt)) (.deref :: rest') with
               | .error k => .error k
               | .ok st2' =>
+                match derefReadsRefHolderTb place.projection baseTy with
+                | true =>
+                  .error (derefRefHolderFaultTb bodyLocals locals st2'.mem place
+                    baseTy)
+                | false =>
                 match readPlaceV2 bodyLocals locals st2'.mem false place with
                 | .error k => .error k
                 | .ok (leafTy, optVal, locals1, mem1) =>
-                  match derefReadsRefHolderTb place.projection baseTy with
-                  | true => .error .unsupported
-                  | false =>
                   let addrRes : Except FaultKind (Option (AllocId × Nat)) :=
                     match ptrVal, pt with
                     | .slicePtr p len, .slice elem =>

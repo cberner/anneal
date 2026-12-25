@@ -34,6 +34,17 @@ noncomputable def wraps (t : MirTy) : List MirTy :=
       [t, .option (.box (.recSelf 5))]),
     .unsafeCell t, .atomic t, .range t, .rangeTo t, .rangeFrom t]
 
+/-- Each state of a slice iterator over elements of type `t`
+(`isSliceIteratorState`), and some states that no iterator has. None if a local
+may not hold a slice of them. -/
+noncomputable def iterators (t : MirTy) : List MirTy :=
+  let state := MirTy.struct_ ⟨4294967296, 48, 3, [0, 16, 32]⟩
+  let slices := ([Mutability.shared, .mut].map fun m => MirTy.ref m (.slice t)).filter
+    isSupportedV2LocalTy
+  slices.flatMap fun a =>
+    [state [a], state [a, .nonZero .isize false], state [a, usize], state [a, usize, .unit],
+      state [a, usize, usize]] ++ slices.flatMap fun b => [state [a, b], state [a, b, a]]
+
 /-- The innermost types, each with the least number of shapes around it that are
 admitted, and that are a struct which `CoerceShared` may copy. Those of the last
 line lead to a place that holds references. -/
@@ -46,19 +57,27 @@ noncomputable def leaves : List (MirTy × Nat × Nat) :=
     (.ref .shared (.ref .mut u8), 43, 0), (.ref .shared holder, 47, 0), (.ref .mut holder, 47, 0),
     (.ref .mut (.option (.ref .shared u8)), 47, 0)]
 
-/-- `t` and the types that a value of type `t` consists of, or owns. -/
-noncomputable def parts : Nat → MirTy → List MirTy
+/-- `t` and the types that a value of type `t` consists of, or owns. A type for
+which `whole` holds has no parts. -/
+noncomputable def parts (whole : MirTy → Bool) : Nat → MirTy → List MirTy
   | 0, t => [t]
   | fuel + 1, t =>
-    t :: match t with
+    t :: if whole t then [] else match t with
     | .slice e | .array e _ | .vec e | .box e | .option e | .range e | .rangeTo e | .rangeFrom e
-    | .unsafeCell e | .atomic e | .recAdt _ e => parts fuel e
-    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs => fs.flatMap (parts fuel)
+    | .unsafeCell e | .atomic e | .recAdt _ e => parts whole fuel e
+    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs => fs.flatMap (parts whole fuel)
     | _ => []
 
 /-- `rule` finds in an admitted type whatever it finds in a part of it. -/
-noncomputable def missesNothing (rule : MirTy → Bool) (t : MirTy) : Bool :=
-  !isSupportedV2LocalTy t || rule t || !(parts 9 t).any rule
+noncomputable def missesNothing (rule : MirTy → Bool) (t : MirTy)
+    (whole : MirTy → Bool := fun _ => false) : Bool :=
+  !isSupportedV2LocalTy t || rule t || !(parts whole 9 t).any rule
+
+/-- A payload enum with references that only the sequential model follows. For a
+step that asks `valueOnlySequentialV2`, Tree Borrows hides them
+(`hideUnfollowedRefsTb`), so that question does not look into such an enum. -/
+noncomputable def isHiddenEnum (t : MirTy) : Bool :=
+  t matches .adtEnum _ _ && tyNeedsRefHolderV2 t
 
 /-- A payload enum with a reference to a key, which has a check of its own
 (`tyHasRefToHolderV2`). -/
@@ -93,23 +112,65 @@ noncomputable def isTbEnum (t : MirTy) : Bool :=
 
 example : isTbEnum (enum 10 [0, 1] [[], [.ref .shared u8]]) = true := by decide +kernel
 
+/-- Payload enums with a reference to a `t` and one to a place whose references
+only the sequential model follows. -/
+noncomputable def enumsWithPlace (t : MirTy) : List MirTy :=
+  let word (m : Mutability) := MirTy.struct_ ⟨6, 8, 3, [0]⟩ [.ref m u8]
+  [word .shared, word .mut, enum 50 [0, 1] [[], [.ref .shared u8]]].flatMap fun place =>
+    [Mutability.shared, .mut].flatMap fun m =>
+      [enum 10 [0, 1] [[], [.ref m t, .ref .shared place]],
+        enum 20 [0, 1] [[.ref .shared place], [.ref m t]]]
+
+/-- At least `least` enums with a reference to one of `types` that owns a buffer
+have references that Tree Borrows hides, and no local has one of these. The
+buffer would count for no overlap. -/
+noncomputable def hidesNoBuffer (types : List MirTy) (least : Nat) : Bool :=
+  let hidden := ((types.filter tyHasHeapHandleV2).flatMap enumsWithPlace).filter isHiddenEnum
+  Nat.ble least hidden.length && !hidden.any isTbEnum
+
+/-- No profile has an enum with a reference to one of `types` that owns a buffer.
+This is so for a type with a buffer and a reference or raw pointer in it. -/
+noncomputable def refersToNoBuffer (types : List MirTy) : Bool :=
+  !((types.filter tyHasHeapHandleV2).flatMap enumsWithPlace).any fun t =>
+    isSupportedV2LocalTy t || isTbEnum t
+
+example : (enumsWithPlace u8).all (fun t => isHiddenEnum t && isTbEnum t) = true := by
+  decide +kernel
+example : refersToNoBuffer [.vec u8] = false := by decide +kernel
+
+/-- Five of the 25 shapes around a `u8` and each shape around those. -/
+noncomputable def around (i : Nat) : List MirTy :=
+  (((wraps u8).drop (5 * i)).take 5).flatMap fun t => t :: wraps t
+
+-- One theorem for five shapes, which bounds the memory that the kernel needs.
+example : Nat.beq (wraps u8).length 25 = true := by decide +kernel
+example : refersToNoBuffer (around 0) = true := by decide +kernel
+example : hidesNoBuffer (around 1) 552 = true := by decide +kernel
+example : hidesNoBuffer (around 2) 60 = true := by decide +kernel
+example : hidesNoBuffer (around 3) 444 = true := by decide +kernel
+example : hidesNoBuffer (around 4) 120 = true := by decide +kernel
+example :
+    let cow := enum 40 [0, 1] [[.ref .shared (.slice u8)], [.vec u8]]
+    refersToNoBuffer (cow :: wraps cow) = true := by decide +kernel
+
 noncomputable def isRight (t : MirTy) : Bool :=
   (isKeyEnum t || missesNothing tyHasRefToHolderV2 t) &&
     missesNothing tyStoresRefsV2 t &&
     missesNothing tyNeedsRefHolderV2 t &&
-    missesNothing valueOnlySequentialV2 t &&
-    (!isTbEnum t || !(parts 9 t).any isRefToRef) &&
+    missesNothing valueOnlySequentialV2 t isHiddenEnum &&
+    (!isIteratorTyV2 t || isIteratorReceiverV2 t || isRefHolderTyTb t) &&
+    (!isTbEnum t || !(parts (fun _ => false) 9 t).any isRefToRef) &&
     (!isAdmittedAtAStep t || !tyFollowsStoredRefsV2 t) &&
     (!isCoerced t || !(tyFollowsStoredRefsV2 t || tyFollowsStoredRefsV2 (shared 9 t)))
 
-/-- Whether each type around leaf `i` is right, and enough of them are admitted
-and copied. -/
+/-- Whether each type around leaf `i` is right, also each iterator over it or
+over one shape around it, and enough of the types are admitted and copied. -/
 noncomputable def isCovered (i : Nat) : Bool :=
   match leaves.drop i with
   | [] => false
   | (leaf, admitted, coerced) :: _ =>
     let types := wraps leaf ++ (wraps leaf).flatMap wraps
-    types.all isRight &&
+    types.all isRight && ((leaf :: wraps leaf).flatMap iterators).all isRight &&
       Nat.ble admitted (types.filter isSupportedV2LocalTy).length &&
       Nat.ble coerced (types.filter isCoerced).length
 

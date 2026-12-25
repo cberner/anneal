@@ -93,6 +93,30 @@ fn an_option_of_a_reference_uses_the_null_niche() {
     });
 }
 
+/// An `Option<&T>` may also be a payload enum. `unwrap` runs on either form.
+/// The contract of `take` covers no references, for which the library's body
+/// runs.
+#[test]
+fn an_option_of_a_reference_may_be_a_payload_enum() {
+    let inner = reference(SHARED, U8);
+    let some_ty = strukt(131, 16, 3, &[(8, inner.clone())]);
+    let shape = tagged(130, 16, 3, &[strukt(132, 16, 3, &[]), some_ty]);
+    let val = |variant, fields| Val::AdtVal { variant, payload: Box::new(Val::Tuple(fields)) };
+    let (some, none) = (val(1, vec![ptr(1, 0)]), val(0, vec![]));
+    let op = |kind: &str| json!({ "kind": kind, "inner": inner });
+    let mem = |val: &Val| {
+        let bytes = encode_val(TargetEndian::Little, &shape, val, true).unwrap();
+        [alloc(1, SHARED, &[7]), Allocation { align_log2: 3, bytes, ..alloc(2, MUT, &[]) }]
+    };
+    let unwrap = |val: &Val| {
+        call_in(&mem(val), op("option_unwrap"), &[(shape.clone(), val.clone())], &inner)
+    };
+    assert_eq!(unwrap(&some).0, Returned(ptr(1, 0)));
+    assert_eq!(unwrap(&none).0, Unwound);
+    let args = [(reference(MUT, shape.clone()), ptr(2, 0))];
+    assert_eq!(call_in(&mem(&some), op("option_take"), &args, &shape).0, Unsupported);
+}
+
 #[test]
 fn a_method_reads_through_the_references_of_self() {
     on_each_target(|on| {
@@ -288,6 +312,141 @@ fn the_check_of_a_reference_tells_its_own_fault_from_a_stored_one() {
         }
         assert_eq!(check(SHARED, ptr(5, 0)), Ok(()));
         assert_eq!(check(MUT, ptr(5, 0)), Err(FaultKind::Unsupported));
+    });
+}
+
+/// The arguments of `fn f(iter: &mut Iter<'_, usize>, other: &usize)`, or of
+/// `f` with `IterMut` or `&mut usize`, may not share an element that one of
+/// them can write. `f` returns `iter.next()`, which counts the slice of the
+/// iterator once.
+#[test]
+fn an_iterator_is_unique_with_its_slices() {
+    on_each_target(|on| {
+        let step = |outer, inner, other, index| {
+            let iter = iterator(word_struct(121, 2, &[(0, reference(inner, slice(USIZE)))]));
+            let item = option(reference(inner, USIZE));
+            let tys = [item, reference(outer, iter), reference(other, USIZE)];
+            let next = core_call(json!({ "kind": "slice_next" }), &[mv(1)], 0, 1);
+            // The iterator has the first two of three elements left.
+            let mem = [
+                memory(1, MUT, &[on.word(5), on.word(6), on.word(7)]),
+                memory(2, MUT, &[on.pointer((1, 0)), on.word(2)]),
+            ];
+            let blocks = [block(&[], next), block(&[], ret())];
+            on.call(body(2, &tys, &blocks), &[ptr(2, 0), word_ptr(1, index)], &mem).0
+        };
+        let first = || Returned(some(ptr(1, 0)));
+        assert_eq!(step(MUT, MUT, MUT, 2), first());
+        assert_eq!(step(MUT, SHARED, SHARED, 1), first());
+        for (inner, other) in [(MUT, MUT), (MUT, SHARED), (SHARED, MUT)] {
+            assert_eq!(step(MUT, inner, other, 1), EXPIRED);
+        }
+        // Nothing is written through `&IterMut`, which has no `next`.
+        assert_eq!(step(SHARED, MUT, SHARED, 1), Unsupported);
+        assert_eq!(step(SHARED, MUT, MUT, 1), EXPIRED);
+    });
+}
+
+/// The slice that the iterator of an argument has left is valid, even if the
+/// function takes no step: `fn f(iter: &mut Iter<'_, usize>) {}`, or `f` with
+/// `(&mut Iter<'_, usize>,)`, or an array of a struct with the field, for which
+/// only this model follows the reference.
+#[test]
+fn the_slices_of_an_iterator_argument_are_valid() {
+    on_each_target(|on| {
+        let iter = iterator(word_struct(121, 2, &[(0, reference(SHARED, slice(USIZE)))]));
+        let next = core_call(json!({ "kind": "slice_next" }), &[mv(3)], 2, 2);
+        let call = |ty: &Ty, arg: Val, len| {
+            let step = option(reference(SHARED, USIZE));
+            let tys = [Ty::Unit, ty.clone(), step, reference(MUT, iter.clone())];
+            // Block 1, which no run enters, makes `iter` a slice iterator.
+            let blocks = [block(&[], ret()), block(&[], next.clone()), block(&[], ret())];
+            let mem = [
+                memory(1, MUT, &[on.word(5), on.word(6)]),
+                memory(2, MUT, &[on.pointer((1, 0)), on.word(len)]),
+            ];
+            on.call(body(1, &tys, &blocks), &[arg], &mem).0
+        };
+        let direct = reference(MUT, iter.clone());
+        let held = tuple(std::slice::from_ref(&direct));
+        let elem = word_struct(122, 1, &[(0, direct.clone())]);
+        for (ty, arg) in [
+            (&direct, ptr(2, 0)),
+            (&held, Val::Tuple(vec![ptr(2, 0)])),
+            (&array(elem, 1), Val::Array(vec![Val::Tuple(vec![ptr(2, 0)])])),
+        ] {
+            assert_eq!(call(ty, arg.clone(), 2), Returned(Val::Unit), "{ty:?}");
+            assert_eq!(call(ty, arg, 3), EXPIRED, "{ty:?}");
+        }
+    });
+}
+
+/// `if let Some(iter) = opt { iter.next() }` for an `&mut Option<Iter<'_, u8>>`
+/// as `opt`, where a data pointer of zero stands for `None`. No slice has one,
+/// so no write through `iter` makes `opt` a `None`.
+#[test]
+fn a_step_of_an_iterator_in_an_option_keeps_the_variant() {
+    on_each_target(|on| {
+        let layout = TargetLayout::current();
+        let iter = iterator(word_struct(123, 2, &[(0, reference(SHARED, slice(U8)))]));
+        let variants = [word_struct(125, 2, &[]), word_struct(126, 2, &[(0, iter.clone())])];
+        let opt = tagged(124, words(2), layout.pointer_align_log2, &variants);
+        let mut opt = serde_json::to_value(opt).unwrap();
+        opt["layout"]["tag"] = json!({ "width": "isize", "signed": false });
+        opt["layout"]["tag_valid_end"] = json!(layout.usize_max().to_string());
+        opt["layout"]["encoding"] =
+            json!({ "kind": "niche", "untagged": 1, "first": 0, "last": 0, "start": "0" });
+        let item = option(reference(SHARED, U8));
+        let tys = [item, reference(MUT, ty(opt)), reference(MUT, iter.clone())];
+        let payload = borrow("mut", 1, &[deref(), downcast(1), field(0, &iter)]);
+        let next = core_call(json!({ "kind": "slice_next" }), &[mv(2)], 0, 1);
+        let blocks = [block(&[assign(2, payload)], next), block(&[], ret())];
+        let state = [on.pointer((1, 0)), on.word(2)];
+        let mem = [alloc(1, SHARED, &[5, 6]), memory(2, MUT, &state)];
+        let got = on.call(body(1, &tys, &blocks), &[ptr(2, 0)], &mem).0;
+        assert_eq!(got, Returned(some(ptr(1, 0))));
+    });
+}
+
+/// `unwrap` moves a struct of an `&&usize` and a `&mut usize` out of an
+/// `Option` that is a payload enum, which only this model has. If the stored
+/// reference overlaps the `&mut`, no step has used it, so there is no verdict.
+#[test]
+fn a_struct_with_a_stored_reference_leaves_a_payload_enum() {
+    on_each_target(|on| {
+        let one = reference(SHARED, USIZE);
+        let unique = reference(MUT, USIZE);
+        let fields = [(0, reference(SHARED, one.clone())), (words(1), unique.clone())];
+        let align = TargetLayout::current().pointer_align_log2;
+        let both = strukt(143, words(2), align, &fields);
+        let payload = strukt(141, words(3), align, &[(words(1), both.clone())]);
+        let shape = tagged(140, words(3), align, &[strukt(142, words(3), align, &[]), payload]);
+        // _1: &mut usize, _2: usize, _3: &usize, _4: &&usize, _5: the pair
+        let nested = reference(SHARED, one.clone());
+        let tys = [Ty::Unit, unique, USIZE, one, nested, both.clone(), shape, both];
+        let run = |target: Value, other: Value| {
+            let live = |local| json!({ "kind": "storage_live", "local": local });
+            let pair = json!({
+                "kind": "aggregate_struct", "ty": tys[5], "fields": [cp(4), other],
+            });
+            let wrapped = json!({
+                "kind": "aggregate_adt_enum", "ty": tys[6], "variant_idx": 1, "fields": [cp(5)],
+            });
+            let statements = [
+                live(2),
+                assign(2, usage(constant(&USIZE, 7))),
+                live(3),
+                assign(3, target),
+                assign(4, borrow("shared", 3, &[])),
+                assign(5, pair),
+                assign(6, wrapped),
+            ];
+            let unwrap = json!({ "kind": "option_unwrap", "inner": tys[5] });
+            let blocks = [block(&statements, core_call(unwrap, &[cp(6)], 7, 1)), block(&[], ret())];
+            on.call(body(1, &tys, &blocks), &[ptr(1, 0)], &[memory(1, MUT, &[on.word(5)])]).0
+        };
+        assert_eq!(run(borrow("shared", 2, &[]), cp(1)), Returned(Val::Unit));
+        assert_eq!(run(borrow("shared", 1, &[deref()]), cp(1)), Unsupported);
     });
 }
 

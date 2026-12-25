@@ -424,8 +424,10 @@ fn an_unused_local_is_no_reference_to_a_stored_reference() {
 fn refuses_a_raw_pointer_in_a_guard() {
     let mixes = "body mixes reference and raw-pointer locals";
     let mut source = String::from(
-        "pub enum Int { A(u32), B(u32) }\n\
-         pub enum Ref<'a> { A(&'a u32), B(&'a u32) }\n",
+        "use std::{array, iter::{Enumerate, Rev}, ops::Range, slice};\n\
+         pub enum Int { A(u32), B(u32) }\n\
+         pub enum Ref<'a> { A(&'a u32), B(&'a u32) }\n\
+         pub enum Unique<'a> { A(&'a mut u32), B(u32) }\n",
     );
     let mut expected = Vec::new();
     for (name, ty, tested, new, to_enum) in [
@@ -433,6 +435,29 @@ fn refuses_a_raw_pointer_in_a_guard() {
         ("ref", "Ref<'static>", "Ref::A(&5)", "Ref::B(&9)", "of type RawPtr"),
         ("option", "Option<&'static u32>", "Some(&5)", "None", "of type RawPtr"),
         ("result", "Result<&'static u32, u8>", "Ok(&5)", "Err(9)", "of type RawPtr"),
+        (
+            "unique",
+            "Unique<'static>",
+            "Unique::A(Box::leak(Box::new(5)))",
+            "Unique::B(9)",
+            "of type RawPtr",
+        ),
+        (
+            "slice",
+            "Option<slice::Iter<'static, u32>>",
+            "Some([5].iter())",
+            "None",
+            "of type RawPtr",
+        ),
+        ("array", "Option<array::IntoIter<u32, 1>>", "Some([5].into_iter())", "None", mixes),
+        ("rev", "Option<Rev<Range<u32>>>", "Some((1..5).rev())", "None", mixes),
+        (
+            "count",
+            "Option<Enumerate<Rev<Range<u32>>>>",
+            "Some((1..5).rev().enumerate())",
+            "None",
+            mixes,
+        ),
     ] {
         let variant = tested.split('(').next().unwrap();
         for (kind, parameter, make, place, value, reason) in [

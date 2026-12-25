@@ -5774,6 +5774,7 @@ class GuardMutationShardTests(unittest.TestCase):
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
             "Trusted/MirSemantics/SliceSort",
+            "Trusted/MirSemantics/Iterators",
             "Trusted/MirSemantics/Step/PlacesV2",
             "Trusted/MirSemantics/Step/CoreDispatchV2",
             "Trusted/MirSemantics/Step/RvaluesV2",
@@ -5906,6 +5907,7 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
             "Trusted/MirSemantics/SliceSort",
+            "Trusted/MirSemantics/Iterators",
             "Trusted/MirSemantics/Step/PlacesV2",
             "Trusted/MirSemantics/Step/RvaluesV2",
             "Trusted/MirSemantics/Step/AssignV2",
@@ -6000,7 +6002,7 @@ class GuardMutationDiffConeTests(unittest.TestCase):
 
     def test_transitive_lean_and_fixture_imports_pull_dependents(self) -> None:
         # Bytes.lean pulls in dependent CoreContracts, AllocContracts,
-        # SliceSort, State, Step/*, Boundary, Contract, Layout
+        # SliceSort, Iterators, State, Step/*, Boundary, Contract, Layout
         # (LayoutRefutations/LayoutSanity import Bytes), and
         # GuardRefuteBase-dependent guards, while excluding Memory (decoupled
         # MemoryRefutations/MemorySanity) and non-MIR suites.
@@ -6017,6 +6019,7 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
             "Trusted/MirSemantics/SliceSort",
+            "Trusted/MirSemantics/Iterators",
             "Trusted/MirSemantics/State",
             "Trusted/MirSemantics/Step/V1Core",
             "Trusted/MirSemantics/Step/PlacesV2",

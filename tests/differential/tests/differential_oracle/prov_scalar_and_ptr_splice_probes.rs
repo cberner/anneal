@@ -199,9 +199,21 @@ pub(super) fn check_lean_file_with(
     name: &str,
     src: &str,
 ) {
+    check_lean_file_with_flags(lean_bin, &[], work_dir, lean_path, name, src);
+}
+
+fn check_lean_file_with_flags(
+    lean_bin: &Path,
+    more_flags: &[&str],
+    work_dir: &Path,
+    lean_path: &str,
+    name: &str,
+    src: &str,
+) {
     let file = work_dir.join(name);
     fs::write(&file, src).expect("write Lean check file");
     let res = lean_command_for(lean_bin, lean_path)
+        .args(more_flags)
         .arg(&file)
         .current_dir(work_dir)
         .output()
@@ -532,6 +544,19 @@ impl LiveV2Env {
 
     pub(super) fn check_lean_file(&self, work_dir: &Path, lean_path: &str, name: &str, src: &str) {
         check_lean_file_with(&self.lean_session.lean_bin, work_dir, lean_path, name, src);
+    }
+
+    /// [`Self::check_lean_file`] with a memory limit of 4 GiB, for proofs that
+    /// run hundreds of steps of a body with many locals.
+    pub(super) fn check_large_lean_file(
+        &self,
+        work_dir: &Path,
+        lean_path: &str,
+        name: &str,
+        src: &str,
+    ) {
+        let lean_bin = &self.lean_session.lean_bin;
+        check_lean_file_with_flags(lean_bin, &["-M4096"], work_dir, lean_path, name, src);
     }
 
     pub(super) fn run_mir_eval_query(

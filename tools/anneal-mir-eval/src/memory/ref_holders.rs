@@ -7,7 +7,7 @@
 // those terms.
 
 //! Checks that follow the references stored in a place
-//! ([`is_ref_holder_ty_v2`]) when a reference to the place is checked, aligned
+//! ([`is_ref_place_ty_v2`]) when a reference to the place is checked, aligned
 //! with `Trusted.MirSemantics.Bytes` and, for the end of a call,
 //! `Trusted.MirSemantics.Boundary`.
 
@@ -22,8 +22,8 @@ use crate::{
     ir::{Mutability, StructTy, Ty},
     value::{
         AllocByte, FaultDetail, FaultKind, PtrVal, Val, has_ptr_or_ref_leaf_v2,
-        has_ref_to_holder_v2, is_borrowed_key, is_ref_holder_ty_v2, needs_ref_holder_v2,
-        stores_refs_v2,
+        has_ref_to_holder_v2, is_borrowed_key, is_iterator_ty_v2, is_ref_place_ty_v2,
+        is_slice_iterator_state, needs_ref_holder_v2, stores_refs_v2,
     },
 };
 
@@ -74,7 +74,9 @@ impl RefCheck<'_> {
                         slice_from_raw_parts_check(inner.mem, inner.is_mut, 1, 0, *ptr, *len)
                             .map(|_| ())
                     }
-                    (pt, Val::Ptr(ptr)) if is_ref_holder_ty_v2(pt) => inner.holder(pt, *ptr),
+                    (pt, Val::Ptr(ptr)) if is_ref_place_ty_v2(pt) || is_iterator_ty_v2(pt) => {
+                        inner.holder(pt, *ptr)
+                    }
                     (pt, Val::Ptr(ptr)) => inner.thin(pt, *ptr),
                     _ => Err(FaultDetail::unsupported("malformed reference behind a reference")),
                 }
@@ -83,6 +85,12 @@ impl RefCheck<'_> {
             (Ty::Option { elem }, Val::OptionVal(Some(inner))) => self.data(elem, inner),
             (Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals)) => {
                 fields.iter().zip(vals).try_for_each(|(t, v)| self.data(t, v))
+            }
+            (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => {
+                let vty = aty.variants.get(*variant).ok_or_else(|| {
+                    FaultDetail::unsupported("payload enum value without a variant")
+                })?;
+                self.data(vty, payload)
             }
             _ if has_ptr_or_ref_leaf_v2(ty) => {
                 Err(FaultDetail::unsupported("unsupported value behind a reference"))
@@ -128,6 +136,23 @@ pub(crate) fn args_fault(tys: &[Ty], err: FaultDetail) -> FaultDetail {
         FaultDetail::unsupported(err.reason)
     } else {
         undefined(err)
+    }
+}
+
+/// Check the slices of the slice iterator behind the reference `val`, whose
+/// place [`super::ref_valid_in_mem`] has checked. A reference to anything else
+/// passes.
+pub(super) fn iterator_slices_valid(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ref_ty: &Ty,
+    val: &Val,
+) -> Result<(), FaultDetail> {
+    match ref_ty {
+        Ty::Ref { mutability, pointee } if is_slice_iterator_state(pointee) => {
+            RefCheck::new(mem, endian, *mutability).data(ref_ty, val)
+        }
+        _ => Ok(()),
     }
 }
 

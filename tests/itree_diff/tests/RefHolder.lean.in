@@ -162,6 +162,12 @@ theorem Self.valid {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
   rw [s.stored]
   rfl
 
+theorem Self.place {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i) :
+    isRefPlaceTyV2 T = true := by
+  unfold isRefPlaceTyV2
+  rw [s.holds]
+  rfl
+
 theorem stored (span : Span bs 0 n) (ws : List AllocByte) :
     sliceValidInMemFromV2 (mem ws bs i) false [1] U ⟨some 2, 0, .isize⟩ n = .ok () :=
   span.validAt 2 (m := mem ws bs i) rfl .shared
@@ -265,7 +271,7 @@ theorem Self.roots {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
         inner.map (fun r => (Mutability.beq mu .mut && r.1, r.2)) ++ rest) := by
   rw [followedRootsListV2, followedRootsV2, s.toHolder mu]
   dsimp only [me]
-  rw [s.holds, s.noKey, loadSelf _ s.size s.lay s.here, tail]
+  rw [s.place, s.noKey, loadSelf _ s.size s.lay s.here, tail]
   simp only [here, Bool.not_true, Bool.not_false, Bool.and_self, Bool.false_eq_true, ↓reduceIte]
 
 /-- A reference to a struct that holds references is valid when the place is. -/
@@ -276,10 +282,16 @@ theorem refsValid_struct (m : MemoryState) (mu : Mutability) (l : StructLayout) 
       match refHolderValidV2 m mu (.struct_ l fs) p with
       | .ok () => true
       | .error _ => false := by
-  unfold refsValidInMem refValidInMem
-  dsimp only
-  rw [other]
-  rfl
+  have e : refValidInMem m mu (.struct_ l fs) (.ptr p) =
+      refHolderValidV2 m mu (.struct_ l fs) p := by
+    unfold refValidInMem
+    dsimp only
+    rw [other]
+    rfl
+  change (match refValidInMem m mu (.struct_ l fs) (.ptr p) with
+    | .ok () => true
+    | .error _ => false) = _
+  rw [e]
 
 /-- Entry validity of a call with `self` and the arguments `vs`. -/
 theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List AllocByte}
@@ -304,7 +316,9 @@ theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List All
     (tail : followedRootsListV2 [] (mem ws bs i) tys vs = some rest)
     (tree : (let roots := (Mutability.beq mu .mut, some 1, []) ::
         inner.map (fun r => (Mutability.beq mu .mut && r.1, r.2)) ++ rest
-      roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots) = true) :
+      roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots) = true)
+    (plain : MirTy.beqList (openIteratorRefsListV2 (.ref mu (.struct_ l fs) :: tys))
+      (.ref mu (.struct_ l fs) :: tys) = true := by rfl) :
     ValidEntryArgsV2 body { args := me :: vs, callerMem := cm ws bs i } := by
   have len : (ws ++ word8 i).length = 24 := by rw [List.length_append, s.size]; rfl
   have caller : validCallerMemory (cm ws bs i) = true := by
@@ -318,11 +332,12 @@ theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List All
   refine ⟨caller, args, ?_, ?_, ?_⟩
   · rw [refsValidInMemList, refsValid_struct _ _ _ _ _ other, s.valid mu, valid]; rfl
   · rw [s.spans mu tys vs nested own]; exact apart
-  · change if tyListHasRefToHolderV2 (.ref mu (.struct_ l fs) :: tys) then
+  · change iteratorSlicesOkV2 (mem ws bs i) (.ref mu (.struct_ l fs) :: tys) (me :: vs)
+      (if tyListHasRefToHolderV2 (.ref mu (.struct_ l fs) :: tys) then
         followedTreeOkV2 [] (mem ws bs i) (.ref mu (.struct_ l fs) :: tys) (me :: vs) = true
-      else _
-    rw [tyListHasRefToHolderV2, s.toHolder mu, Bool.true_or, if_pos rfl, followedTreeOkV2,
-      s.roots mu tys vs here tail]
+      else _)
+    rw [iteratorSlicesOkV2_eq plain, tyListHasRefToHolderV2, s.toHolder mu, Bool.true_or,
+      if_pos rfl, followedTreeOkV2, s.roots mu tys vs here tail]
     exact tree
 
 abbrev un := LocalSlot.immediate none

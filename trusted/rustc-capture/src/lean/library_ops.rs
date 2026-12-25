@@ -1,0 +1,52 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Rendering of the families of `Trusted.MirAst.CoreCallOp`.
+
+use crate::ir::{StructuralOp, VecOp};
+
+use super::{TyDefs, ty_at};
+
+pub(super) fn structural_op(tys: &TyDefs, op: &StructuralOp, indent: usize) -> String {
+    match op {
+        StructuralOp::Clone { ty } => {
+            family("structural", "StructuralOp.clone", &[ty_at(tys, ty, indent)])
+        }
+    }
+}
+
+pub(super) fn vec_op(tys: &TyDefs, op: &VecOp, indent: usize) -> String {
+    let (constructor, args) = match op {
+        VecOp::IsEmpty => ("isEmpty", vec![]),
+        VecOp::Clear => ("clear", vec![]),
+        VecOp::Truncate => ("truncate", vec![]),
+        VecOp::Pop => ("pop", vec![]),
+        VecOp::Insert => ("insert", vec![]),
+        VecOp::Remove => ("remove", vec![]),
+        VecOp::SwapRemove => ("swapRemove", vec![]),
+        VecOp::ExtendVec => ("extendVec", vec![]),
+        VecOp::IndexRange { mutability } => (
+            "indexRange",
+            vec![format!("Trusted.MirAst.Mutability.{}", mutability.lean_name())],
+        ),
+        VecOp::FromElem { elem } => ("fromElem", vec![ty_at(tys, elem, indent)]),
+        VecOp::FromSlice { elem } => ("fromSlice", vec![ty_at(tys, elem, indent)]),
+        VecOp::MemTake { ty } => ("memTake", vec![ty_at(tys, ty, indent)]),
+    };
+    family("vec", &format!("VecOp.{constructor}"), &args)
+}
+
+/// The operation `constructor args` of the family `CoreCallOp.{name}`.
+fn family(name: &str, constructor: &str, args: &[String]) -> String {
+    let mut op = format!("(Trusted.MirAst.CoreCallOp.{name} (Trusted.MirAst.{constructor}");
+    for arg in args {
+        op.push(' ');
+        op.push_str(arg);
+    }
+    op + "))"
+}

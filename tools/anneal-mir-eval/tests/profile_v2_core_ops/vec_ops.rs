@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! `VecOp` and clones of values that own buffers, compared with what the
+//! `VecOp` and operations on values that own buffers, compared with what the
 //! standard library does.
 
 use std::fmt::Debug;
@@ -14,6 +14,7 @@ use std::fmt::Debug;
 use anneal_mir_eval::{FloatWidth, TargetLayout, decode_val};
 
 use super::{
+    library_ops::ordering,
     schema_walk::vec_of,
     targets::{Target, on_each_target, word_struct},
     *,
@@ -354,6 +355,24 @@ fn clones_get_buffers_of_their_own() {
         let [val @ Val::Vec { ptr, .. }] = vals.as_slice() else { panic!("{vals:?}") };
         assert_ne!(ptr.alloc_id, Some(2));
         assert_eq!((vec_elems(&mem, val), vec_at(on, &mem, 1)), (vec![1, 2, 3], vec![1, 2, 3]));
+    });
+}
+
+#[test]
+fn vecs_compare_by_elements_and_then_by_length() {
+    let vecs: [&[u8]; 5] = [&[1], &[1, 2], &[1, 3], &[2], &[1, 2, 0]];
+    on_each_target(|on| {
+        for (a, b) in vecs.into_iter().flat_map(|a| vecs.map(|b| (a, b))) {
+            let args = [1, 3].map(|id| (reference(SHARED, vec_of(U8)), ptr(id, 0)));
+            let run = |op: Value, ret: &Ty| {
+                let op = json!({ "kind": "structural", "op": op });
+                call_for(on.name, &memory(on, &[a, b]), &op, &args, ret).0
+            };
+            let cmp = json!({ "kind": "cmp", "ty": vec_of(U8) });
+            assert_eq!(run(cmp, &Ty::Ordering), ordering(a.cmp(b)), "{a:?} {b:?}");
+            let eq = json!({ "kind": "eq", "ty": vec_of(U8), "is_ne": false });
+            assert_eq!(run(eq, &Ty::Bool), Returned(Val::Bool(a == b)), "{a:?} {b:?}");
+        }
     });
 }
 

@@ -176,6 +176,7 @@ class FixtureSpec:
     source_kind: str = "local"  # "local" | "zerocopy" | "starnix"
     spec_modules: tuple[str, ...] = ()
     assumed_stubs: tuple[str, ...] = ()
+    excluded_traits: tuple[str, ...] = ()
 
 
 # Explicit compilation metadata overrides for fixtures that differ from
@@ -234,6 +235,12 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
     "profile_v2_core_contracts": {
         "crate_name": "profile_v2_core_contracts",
         "edition": "2024",
+    },
+    "profile_v2_derives": {
+        "crate_name": "derives_demo",
+        "edition": "2024",
+        "panic": "abort",
+        "excluded_traits": ("core::fmt::Debug",),
     },
     "profile_v2_drop_glue": {
         "crate_name": "drop_glue_demo",
@@ -514,6 +521,7 @@ def discover_fixtures(
                 scope_kind=str(ov.get("scope_kind") or "crate"),
                 roots=tuple(ov.get("roots") or ()),
                 assumed_stubs=tuple(ov.get("assumed_stubs") or ()),
+                excluded_traits=tuple(ov.get("excluded_traits") or ()),
                 instantiations=tuple(ov.get("instantiations") or ()),
                 cfg=tuple(ov.get("cfg") or ()),
                 env=tuple(ov.get("env") or ()),
@@ -1209,6 +1217,7 @@ def _stage_and_capture(
             "roots": spec.roots,
             "instantiations": spec.instantiations,
             "assumed_stubs": spec.assumed_stubs,
+            "excluded_traits": spec.excluded_traits,
             "cfg": spec.cfg,
             "env": spec.env,
             "files": file_hashes,
@@ -1293,6 +1302,8 @@ def _stage_and_capture(
             cmd.extend(["--instantiate", json.dumps(inst, sort_keys=True)])
     for stub in spec.assumed_stubs:
         cmd.extend(["--assume-stub", stub])
+    for excluded in spec.excluded_traits:
+        cmd.extend(["--exclude-trait", excluded])
     for c in spec.cfg:
         cmd.append(f"--cfg={c}")
     for k, v in spec.env:

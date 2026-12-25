@@ -1470,6 +1470,13 @@ noncomputable def sliceCopyAccesses (elem : MirTy) (src dst : PtrVal) (count : N
              { kind := .write, allocId := d, offset := dst.offsetBytes.toNat, size := size }]
       | _, _ => .error .undefined
 
+/-- Whether the concurrent machine runs `op`, which is `get_unchecked(_mut)` of
+an index or `split_at(_mut)`, on a slice of `elem`. The sequential machine also
+runs these calls on slices of owned data, such as structs and `Vec`s. -/
+noncomputable def concSliceElemAdmittedV2 : CoreCallOp → MirTy → Bool
+  | .sliceSplitAt _ _, .array (.int _ _) _ => true
+  | _, elem => isSizedNoRefV2Ty elem
+
 noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
   match op, argVals with
@@ -1579,6 +1586,10 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
         | some aid =>
           .ok (reads ++ [{ kind := .write, allocId := aid
                            offset := dst.offsetBytes.toNat, size := size }])
+  | .sliceGetUncheckedIndex, (.ref _ (.slice elem), _) :: _
+  | .sliceSplitAt _ elem, _ =>
+    if concSliceElemAdmittedV2 op elem then .ok (argRefValAccesses mem argVals)
+    else .error .unsupported
   | .sliceCopyWithin elem, _ =>
     match sliceCopyWithinRegion mem elem argVals .unit with
     | .error k => .error k
@@ -1586,11 +1597,11 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     | .ok (some (src, dst, count)) => sliceCopyAccesses elem src dst count
   | .sliceGetRange _, _
   | .sliceLen, _ | .sliceGetUncheckedRangeTo, _ | .sliceGetUncheckedRangeFrom, _
-  | .sliceGetUncheckedRange, _ | .sliceGetUncheckedIndex, _
+  | .sliceGetUncheckedRange, _
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
   | .sliceIndexRangeTo _ _, _ | .sliceLast _, _ | .sliceGet _, _
   | .sliceAsChunksMut _ _, _
-  | .sliceIsEmpty _, _ | .sliceSplitAt _ _, _
+  | .sliceIsEmpty _, _
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
@@ -2434,7 +2445,8 @@ noncomputable def bodyOnlySequentialV2 (body : Body) : Bool :=
 permits `unsafe fn` callees (discharged jointly in closed-world traces),
 replaces `!bodyMixesRefsAndRawPtrsV2` with `rawPtrsConfinedToUnsafeCellV2`,
 rejects bodies that only the sequential machine covers
-(`bodyOnlySequentialV2`), and admits `.osSync` terminators only when well typed
+(`bodyOnlySequentialV2`), refuses the bounds-check temporaries of
+`tyHasOwnedSlicePtrV2`, and admits `.osSync` terminators only when well typed
 (`osSyncTerminatorsWellTypedV2`). -/
 noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
   !callee.basicBlocks.isEmpty &&
@@ -2444,6 +2456,7 @@ noncomputable def bodyCallConcurrentAdmittedV2 (callee : Body) : Bool :=
     castTypesValid callee &&
     assertConditionTypesValid callee &&
     callee.locals.all isSupportedV2LocalTy &&
+    !callee.locals.any tyHasOwnedSlicePtrV2 &&
     rawPtrsConfinedToUnsafeCellV2 callee &&
     osSyncTerminatorsWellTypedV2 callee &&
     !bodyOnlySequentialV2 callee &&
@@ -3505,7 +3518,9 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .memAlignOfVal ty, [(.ref .shared _, argVal)] =>
     .ok ([], sliceRetag .shared ty argVal tmeta.implicitWrites)
   | .sliceSplitAt reqMut elem, [(.ref _ (.slice _), argVal), _] =>
-    .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+    if concSliceElemAdmittedV2 op elem then
+      .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+    else .error .unsupported
   | .sliceLen, [(.ref _ pt, argVal)]
   | .sliceAsPtr _, [(.ref .shared pt, argVal)]
   | .sliceIsEmpty _, [(.ref _ pt, argVal)] =>
@@ -3515,9 +3530,12 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
     .ok ([], sliceRetag .mut (.slice elem) argVal false)
   | .sliceGetUncheckedRangeTo, [(.ref inMut pt, argVal), _]
   | .sliceGetUncheckedRangeFrom, [(.ref inMut pt, argVal), _]
-  | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _]
-  | .sliceGetUncheckedIndex, [(.ref inMut pt, argVal), _] =>
+  | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _] =>
     .ok ([], sliceRetag inMut pt argVal tmeta.implicitWrites)
+  | .sliceGetUncheckedIndex, [(.ref inMut (.slice elem), argVal), _] =>
+    if concSliceElemAdmittedV2 op elem then
+      .ok ([], sliceRetag inMut (.slice elem) argVal tmeta.implicitWrites)
+    else .error .unsupported
   | .sliceIndexRangeTo reqMut elem, [(.ref _ pt, v), _]
   | .sliceIndexRange reqMut elem, [(.ref _ pt, v), _]
   | .sliceIndexRangeFrom reqMut elem, [(.ref _ pt, v), _] =>

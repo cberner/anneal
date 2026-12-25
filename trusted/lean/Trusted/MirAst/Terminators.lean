@@ -172,6 +172,23 @@ inductive StructuralOp where
 noncomputable def StructuralOp.types : StructuralOp → List MirTy
   | .clone ty _ => [ty]
 
+/-- Operations on the elements of a slice
+(`Trusted.MirSemantics.SliceContracts`).
+- `.swap elem` and `.reverse elem` are `<[elem]>::swap` and `<[elem]>::reverse`
+  (`library/core/src/slice/mod.rs:906-918,979-1020`).
+- `.binarySearch width signed` is `<[int]>::binary_search`, for the integer
+  type `int = .int width signed`
+  (`library/core/src/slice/mod.rs:2920-2925`). -/
+inductive SliceOp where
+  | swap (elem : MirTy)
+  | reverse (elem : MirTy)
+  | binarySearch (width : IntWidth) (signed : Bool)
+
+/-- The types that a `SliceOp` names. -/
+noncomputable def SliceOp.types : SliceOp → List MirTy
+  | .swap elem | .reverse elem => [elem]
+  | .binarySearch _ _ => []
+
 /-- Operations that clone, move, or drop the elements of a `Vec`
 (`Trusted.MirSemantics.VecContracts`).
 - `.isEmpty`, `.clear`, `.truncate`, `.pop`, `.insert`, `.remove`, and
@@ -234,7 +251,9 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.sliceGetUncheckedRange`, and `.sliceGetUncheckedIndex` are
   `core::slice::<impl [T]>::get_unchecked` with `core::ops::RangeTo<usize>`,
   `RangeFrom<usize>`, `Range<usize>` (over integer slices), and `usize` index
-  (over sized ref-free elements). `get_unchecked_mut` is not captured.
+  (over sized ref-free elements and owned data). With a mutable receiver,
+  `.sliceGetUncheckedIndex` is `get_unchecked_mut`. No other
+  `get_unchecked_mut` is captured.
 - `.ptrAdd mutability pointee` is `core::ptr::const_ptr::<impl *const T>::add`
   (`.shared`) or `core::ptr::mut_ptr::<impl *mut T>::add` (`.mut`) with
   `T = pointee` (`ptrAddInMem`).
@@ -592,6 +611,7 @@ inductive CoreCallOp where
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
+  | slice (op : SliceOp)
   | sliceAsPtr (elem : MirTy)
   | sliceAsMutPtr (elem : MirTy)
   | sliceFromRawParts (elem : MirTy)

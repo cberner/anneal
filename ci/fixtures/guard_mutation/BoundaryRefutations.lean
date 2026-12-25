@@ -1806,6 +1806,13 @@ theorem refute_boundary_v2_slice_op_dyn_trait_ids :
         (.slice (.swap (.box (.dynTrait 0)))) = false :=
   rfl
 
+/-- Guard `boundary_v2_btree_set_op_dyn_trait_ids`: a `CoreCallOp.btreeSet` on a
+trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_btree_set_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.btreeSet (.insert (.box (.dynTrait 0)))) = false :=
+  rfl
+
 /-- Guard `boundary_v2_body_dyn_trait_ids_admitted`: `BodyStaticAdmittedV2` and
 `programVTablesAdmittedV2` reject a body referencing `&dyn Trait` or
 `DynMetadata<dyn Trait>` when `vtables := []` or when the referenced `traitId`

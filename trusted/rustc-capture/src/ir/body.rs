@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::{
+    library_ops::VecOp,
     rvalues::{
         AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
         check_binary_types, check_cast_types_for_mode, check_unary_types,
@@ -4330,6 +4331,8 @@ impl Body {
                         ) if matches!(&**pointee, Ty::Vec { .. })
                             && *add_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
+                        (CoreCallOp::Vec { op }, tys) if op.types_match(tys, &dst_ty) => {}
+                        (CoreCallOp::Structural { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::BoxFromVec, [Ty::Vec { elem }])
                             if matches!(
                                 &dst_ty,
@@ -4542,6 +4545,15 @@ impl Body {
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
                             check_move_disjoint(args, dst.local)?
+                        }
+                        CoreCallOp::Vec {
+                            op:
+                                VecOp::MemTake { .. }
+                                | VecOp::Pop
+                                | VecOp::Remove
+                                | VecOp::SwapRemove,
+                        } => {
+                            check_move_definitely_disjoint(args, dst.local)?;
                         }
                         CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty } => {
@@ -5751,6 +5763,8 @@ impl Body {
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence
                         | CoreCallOp::SpinLoop => {}
+                        CoreCallOp::Vec { op } => op.types().into_iter().for_each(&mut *f),
+                        CoreCallOp::Structural { op } => op.types().into_iter().for_each(&mut *f),
                     }
                     for a in args {
                         a.for_each_ty(f);

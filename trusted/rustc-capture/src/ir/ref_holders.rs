@@ -100,7 +100,7 @@ impl Ty {
 
     /// Whether a place of this type holds a reference, or owns a buffer that
     /// does (`Trusted.MirSemantics.tyHasRefLeafV2`).
-    fn has_ref_leaf_v2(&self) -> bool {
+    pub(super) fn has_ref_leaf_v2(&self) -> bool {
         let any = |tys: &[Self]| tys.iter().any(Self::has_ref_leaf_v2);
         match self {
             Self::Ref { .. } => true,

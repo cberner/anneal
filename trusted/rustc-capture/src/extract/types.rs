@@ -10,7 +10,7 @@ mod field_view;
 pub(super) use field_view::{buffer_argument, service, unread};
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
 
@@ -53,6 +53,7 @@ thread_local! {
     // A borrowed occurrence requires one representation that is valid
     // in memory and when moved. A value-only signature can stay immediate.
     static STUB_HANDLES: RefCell<HashMap<DefId, bool>> = RefCell::new(HashMap::new());
+    static STUB_GIVES_REFS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Local structs named by a stub signature in this capture only. Restrict
@@ -63,20 +64,23 @@ pub(crate) fn enter_stub_scope(
     stubs: impl Iterator<Item = DefId>,
     mode: ir::AliasingMode,
 ) -> impl Drop {
-    struct Restore(HashMap<DefId, bool>);
+    struct Restore(HashMap<DefId, bool>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             STUB_HANDLES.replace(std::mem::take(&mut self.0));
+            STUB_GIVES_REFS.set(self.1);
         }
     }
 
+    let stubs: Vec<_> = stubs.collect();
     let mut handles = HashMap::new();
     // Concurrent calls require executable bodies. A stub signature cannot
     // make an otherwise unsupported struct opaque in that profile.
     if !matches!(mode, ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::TreeBorrowsV3) {
-        return Restore(STUB_HANDLES.replace(handles));
+        // No library body runs there, which is all that the flag is for.
+        return Restore(STUB_HANDLES.replace(handles), STUB_GIVES_REFS.replace(true));
     }
-    for def in stubs {
+    for &def in &stubs {
         let sig = tcx.fn_sig(def).instantiate_identity().skip_binder();
         if mode == ir::AliasingMode::TreeBorrowsV3 {
             // Only opaque, immutable size queries cross this boundary.
@@ -106,7 +110,24 @@ pub(crate) fn enter_stub_scope(
             }
         }
     }
-    Restore(STUB_HANDLES.replace(handles))
+    let handles = STUB_HANDLES.replace(handles);
+    let gives_refs = with_aliasing_mode(mode, || stubs.iter().any(|&def| gives_refs(tcx, def)));
+    Restore(handles, STUB_GIVES_REFS.replace(gives_refs))
+}
+
+/// Whether the result of the function `def` may hold a reference or own a
+/// buffer.
+fn gives_refs(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    let output = tcx.fn_sig(def).instantiate_identity().skip_norm_wip().output();
+    let output = tcx.instantiate_bound_regions_with_erased(output);
+    ty(tcx, output).map_or(true, |t| t.has_ref_v2())
+}
+
+/// Whether the result of an assumed function of this capture may hold a
+/// reference or own a buffer. Nothing is known then of what else leads to the
+/// same place.
+pub(in crate::extract) fn a_stub_gives_refs() -> bool {
+    STUB_GIVES_REFS.get()
 }
 
 /// Active [`ir::AliasingMode`] during MIR body extraction, which has to be
@@ -624,7 +645,11 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
             }
         }
         ir::Ty::Unit => {
-            if !matches!(tag_encoding, TagEncoding::Direct) || tag_bytes != 1 {
+            if !matches!(tag_encoding, TagEncoding::Direct)
+                || tag_bytes != 1
+                || some_variant.field_offsets.get(FieldIdx::from_usize(0)).copied().map(Size::bytes)
+                    != Some(1)
+            {
                 return Err(format!(
                     "Option<()> layout disagrees with modeled 1-byte direct tag: {t:?}"
                 ));

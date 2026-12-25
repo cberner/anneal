@@ -13,6 +13,7 @@ use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
 use super::body::{Block, Body, X86Requirement};
+use super::ref_sources::check_ref_sources;
 use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
 use super::target_layout::TargetLayout;
@@ -1012,6 +1013,7 @@ impl Program {
                 ));
             }
         }
+        check_ref_sources(&bodies)?;
         // Only the default Profile v2 predicates check hardware requirements.
         if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {
             return Err(format!("a build target feature is unsupported under {aliasing_mode:?}"));

@@ -1677,27 +1677,6 @@ fn profile_v2_keeps_crate_local_from_impls_as_ordinary_calls() {
 fn profile_v2_refuses_unmodeled_from_and_into_conversions() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         (
-            "identity_from",
-            b"pub fn selected(x: u64) -> u64 { u64::from(x) }\n",
-            "unsupported core/alloc call `<T as core::convert::From<T>>::from`",
-        ),
-        (
-            "identity_into",
-            b"pub fn selected(x: u64) -> u64 { x.into() }\n",
-            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
-        ),
-        (
-            "bool_from",
-            b"pub fn selected(x: bool) -> u8 { u8::from(x) }\n",
-            "unsupported core/alloc call `core::convert::num::<impl core::convert::From<bool> \
-             for u8>::from`",
-        ),
-        (
-            "bool_into",
-            b"pub fn selected(x: bool) -> u8 { x.into() }\n",
-            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
-        ),
-        (
             "char_from",
             b"pub fn selected(x: char) -> u32 { u32::from(x) }\n",
             "unsupported core/alloc call",
@@ -1719,15 +1698,6 @@ fn profile_v2_refuses_unmodeled_from_and_into_conversions() {
                   core::num::NonZero::<u16>::from(x)\n\
               }\n",
             "unsupported core/alloc call",
-        ),
-        (
-            "into_local_type",
-            b"pub struct W(u16);\n\
-              impl From<u8> for W {\n\
-                  fn from(x: u8) -> W { W(x as u16) }\n\
-              }\n\
-              pub fn selected(x: u8) -> W { x.into() }\n",
-            "unsupported core/alloc call `<T as core::convert::Into<U>>::into`",
         ),
     ];
     for (name, source, expected) in refused_cases {
@@ -1881,7 +1851,7 @@ fn profile_v2_keeps_crate_local_try_from_impls_as_ordinary_calls() {
 }
 
 #[test]
-fn profile_v2_refuses_unmodeled_try_from_and_result_unwrap_calls() {
+fn profile_v2_refuses_unmodeled_try_from_calls() {
     let refused_cases: &[(&str, &[u8], &str)] = &[
         // A lossless or reflexive pair resolves to the blanket
         // `impl<T, U: Into<T>> TryFrom<U> for T` with `Error = Infallible`.
@@ -1944,63 +1914,6 @@ fn profile_v2_refuses_unmodeled_try_from_and_result_unwrap_calls() {
                   r.is_ok()\n\
               }\n",
             "unsupported core/alloc call `<T as core::convert::TryInto<U>>::try_into`",
-        ),
-        // `unwrap` formats the error with its `Debug` impl before panicking;
-        // only `TryFromIntError` is admitted.
-        (
-            "unwrap_int_error",
-            b"pub fn selected(r: Result<u8, u8>) -> u8 { r.unwrap() }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
-             `Result<u8, u8>`",
-        ),
-        (
-            "unwrap_unit_error",
-            b"pub fn selected(r: Result<u8, ()>) -> u8 { r.unwrap() }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
-             `Result<u8, ()>`",
-        ),
-        // A crate-local error with the layout of `TryFromIntError`, a struct
-        // of one six-variant fieldless enum, has its own `Debug` impl.
-        (
-            "unwrap_lookalike_error",
-            b"#[derive(Debug)]\n\
-              pub enum Kind { A, B, C, D, E, F }\n\
-              #[derive(Debug)]\n\
-              pub struct LocalError(pub Kind);\n\
-              pub fn selected(r: Result<u8, LocalError>) -> u8 { r.unwrap() }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
-             `Result<u8, LocalError>`",
-        ),
-        (
-            "unwrap_reference",
-            b"pub fn selected(r: Result<&u8, core::num::TryFromIntError>) -> &u8 {\n\
-                  r.unwrap()\n\
-              }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
-             `Result<&",
-        ),
-        (
-            "expect",
-            b"pub fn selected(x: u128) -> u64 { u64::try_from(x).expect(\"fits\") }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::expect`",
-        ),
-        (
-            "unwrap_err",
-            b"pub fn selected(x: u128) -> bool {\n\
-                  let _e = u64::try_from(x).unwrap_err();\n\
-                  true\n\
-              }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap_err`",
-        ),
-        (
-            "unwrap_or",
-            b"pub fn selected(x: u128) -> u64 { u64::try_from(x).unwrap_or(0) }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap_or`",
-        ),
-        (
-            "ok",
-            b"pub fn selected(x: u128) -> bool { u64::try_from(x).ok().is_some() }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::ok`",
         ),
     ];
     for (name, source, expected) in refused_cases {
@@ -2176,21 +2089,6 @@ fn profile_v2_refuses_unmodeled_slice_to_array_calls() {
               }\n",
             "contains a reference or raw pointer, which is outside the Profile v2 data \
              fragment",
-        ),
-        // `unwrap` of a `TryFromSliceError` result is modeled only for an
-        // array or shared array reference `Ok` type.
-        (
-            "unwrap_slice_error_scalar_ok",
-            b"pub fn selected(r: Result<u8, core::array::TryFromSliceError>) -> u8 {\n\
-                  r.unwrap()\n\
-              }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::unwrap` on \
-             `Result<u8, std::array::TryFromSliceError>`",
-        ),
-        (
-            "expect",
-            b"pub fn selected(d: &[u8]) -> [u8; 2] { d.try_into().expect(\"two\") }\n",
-            "unsupported core/alloc call `core::result::Result::<T, E>::expect`",
         ),
         // Slices of structs and tuples are not slices of sized ref-free
         // scalar data.

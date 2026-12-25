@@ -140,6 +140,29 @@ fn verifies_leaf_occupancy() {
 }
 
 #[test]
+fn verifies_branch_layout() {
+    core_contracts::check_branch_layout(None);
+}
+
+#[test]
+fn rejects_short_branch_layout_offsets() {
+    core_contracts::check_branch_layout(Some(("size_of::<u32>()", "size_of::<u16>()")));
+}
+
+#[test]
+fn rejects_branch_layout_misplaced_region() {
+    core_contracts::check_branch_layout(Some((
+        "u64::from(self.region)) << 20",
+        "u64::from(self.region)) << 21",
+    )));
+}
+
+#[test]
+fn rejects_branch_layout_wrong_index_mask() {
+    core_contracts::check_branch_layout(Some(("0x000F_FFFF >> order", "0x0007_FFFF >> order")));
+}
+
+#[test]
 fn verifies_profile_v2_sysroot_arith() {
     core_contracts::verifies_profile_v2_sysroot_arith();
 }

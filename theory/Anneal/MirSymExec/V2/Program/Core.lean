@@ -53,6 +53,14 @@ Keep both the typed Ok payload and the captured conversion error. -/
       (.leaf (.adtVal 1 (.tuple [.tuple [.enumVal e 2]]))))
   | _, _ => none
 
+/-- Project bytes without splitting a symbolic list into cases. This
+only predicts the result. A proof using it must establish that the real
+call accepted every element as a byte. In particular, the default for
+a nonscalar can never justify a successful conversion. -/
+@[expose] def byteHint : Val → UInt8
+  | .scalar x => UInt8.ofNat x.bits.toNat
+  | _ => 0
+
 @[expose] noncomputable def choices (op : CoreCallOp) (last : Option Val)
     (args : List (MirTy × Val)) (ty : MirTy) : Option (Plan Val) :=
   match op with
@@ -60,7 +68,27 @@ Keep both the typed Ok payload and the captured conversion error. -/
   | .optionIsNone _ => tagChoice optionTag true last
   | .resultIsOk _ _ => tagChoice resultTag false last
   | .resultIsErr _ _ => tagChoice resultTag true last
+  | .resultUnwrap _ _ =>
+    match args with
+    | [(_, .adtVal 0 (.tuple [v]))] => some (.leaf v)
+    | _ => none
   | .intTryFrom _ false w false => tryChoice w args ty
+  | .intFrom _ false w false =>
+    match args with
+    | [(_, .scalar sv)] => some (.leaf (.scalar ⟨w, false, sv.bits⟩))
+    | _ => none
+  | .intFromLeBytes w false =>
+    match args with
+    | [(_, .array vs)] =>
+      some (.leaf (scalarResult w (natOfLeBytes (vs.map byteHint))))
+    | _ => none
+  | .intToLeBytes w _ =>
+    match args with
+    | [(_, .scalar sv)] =>
+      let bytes := encodeUInt .little w.byteSize sv.bits.toNat
+      some (.leaf (.array (bytes.map (fun b =>
+        .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩))))
+    | _ => none
   | _ => none
 
 @[expose] noncomputable def coreOutcome (b : Body) (m : MemoryState)

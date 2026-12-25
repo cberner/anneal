@@ -79,6 +79,8 @@ installed bundle), then apply structural representation shifts:
   `Anneal.AiPcc.Tnum`, `Anneal.AiPcc.WrappedInterval`, `Anneal.AiPcc.BitArith`
 - Zero-manual-WP safety of Profile v2 bodies (references, slices, `Vec`,
   structs, loops, calls): `Anneal.AutoV2`
+- Zero-manual-WP equivalence of two Profile v2 functions (`ReplacesV2`):
+  `Anneal.EquivV2`
 - Linear arithmetic Farkas certificates (replaces `omega` in restricted theory
   modules): `Anneal.LinearArith`
 - Bitvector/SAT LRAT certificates and linear `BitVec` offset normalization
@@ -143,6 +145,25 @@ and `--max-nodes` search budget.
   documentation of `Anneal.AutoV2`); prove such a body by hand. The checker is
   about little-endian machines with the data layout of `x86_64`, and
   `cargo anneal verify` refuses it for any other target.
+- **Use `Anneal.EquivV2` first for `ReplacesV2` claims on such a target:** With
+  `safe : Anneal.AutoV2.autoProgram p = true`,
+  `Anneal.EquivV2.replaces_auto safe safe (.inl rfl) (by decide +kernel)` proves
+  that one function of `p` can take the place of another.
+  The kernel runs both bodies side by side and infers what couples
+  their loops, so it suits small changes: a reordered condition, even if it
+  skips a call of a small function, a value that is computed earlier or only
+  once, an unrolled loop, a panic that is gone. Both bodies must change memory
+  in the same order. If they only take references to their own locals in a
+  different order, use `Anneal.EquivV2.Direct.replaces_direct_auto`, whose
+  hypotheses are also proved by `by decide +kernel`.
+  `Anneal.EquivV2.replaces_of_safe` takes `BodyVerifiedV2` proofs for functions
+  that `Anneal.AutoV2` does not support. No theorem of `Anneal.EquivV2` applies
+  to a function that can store a reference in the memory of its caller, for
+  example through a parameter `&mut Option<&T>`. If a large function hits the
+  memory limit, pass a higher one to `cargo anneal verify`, for example
+  `--lean-memory-mb 8192`. The default is 2048 MiB for compiling the proof and
+  4096 MiB for auditing it. The command that `cargo anneal init` prints for such
+  a claim allows 4096 MiB for both.
 - **Abstract-modulus `N` for signed casts & `BitVec 128` arithmetic:** Never
   unfold `Int.subNatNat (2^128) k` or concrete `2^64`/`2^128` numerals inside
   kernel `whnf` (Lean's C++ kernel hits `(kernel) deep recursion detected`).

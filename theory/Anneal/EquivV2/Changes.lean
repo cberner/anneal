@@ -798,30 +798,11 @@ theorem next_changes {op : CoreCallOp} (hop : op = .rangeNext ∨ op = .sliceNex
           MirTy.beq d (.option (.int .isize false)) then
         execIteratorNext m pt p rangeIteratorNextValue
           (storeRangeProgress m pt)
-        else match rangeIterIndexTy? pt with
-          | some (w, s) =>
-            if MirTy.beq d (.option (.int w s)) then
-              execIteratorNext m pt p intRangeIteratorNextValue
-                (storeRangeProgress m pt)
-            else .error .unsupported
-          | none => .error .unsupported) = .ok v m' := h
+        else .error .unsupported) = .ok v m' := h
       have h := ofExcept_ok h
       induction hG : isUsizeRangeIter pt &&
           MirTy.beq d (.option (.int .isize false)) with
-      | false =>
-        rw [hG] at h
-        induction hI : rangeIterIndexTy? pt with
-        | none => rw [hI] at h; injection h
-        | some q =>
-          induction q with
-          | mk w s =>
-            rw [hI] at h
-            dsimp only at h
-            induction hD : MirTy.beq d (.option (.int w s)) with
-            | false => rw [hD] at h; injection h
-            | true =>
-              rw [hD] at h
-              exact iterator_changes (rangeProgress_changes (hT rfl)) h
+      | false => rw [hG] at h; injection h
       | true =>
         rw [hG] at h
         exact iterator_changes (rangeProgress_changes (hT rfl)) h

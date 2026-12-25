@@ -12,7 +12,7 @@
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
 use super::{
-    check_alloc_global_arg, check_structural_clone, check_trivial_clone_arg,
+    StructuralTrait, check_alloc_global_arg, check_structural, check_trivial_clone_arg,
     core_or_alloc_def_path, core_range, is_global_allocator,
 };
 use crate::{
@@ -85,14 +85,14 @@ pub(in crate::extract) fn vec_core_call_op<'tcx>(
     Ok(Some(match path {
         "alloc::vec::from_elem" => {
             let elem = type_arg(0)?;
-            check_structural_clone(tcx, typing_env, elem, path)?;
+            check_structural(tcx, typing_env, StructuralTrait::Clone, elem, path)?;
             check_callee_drop_glue(tcx, typing_env, elem, path)?;
             vec(ir::VecOp::FromElem { elem: ty(tcx, elem)? })
         }
         "alloc::slice::<impl [T]>::to_vec"
         | "<alloc::vec::Vec<T> as core::convert::From<&[T]>>::from" => {
             let elem = type_arg(0)?;
-            check_structural_clone(tcx, typing_env, elem, path)?;
+            check_structural(tcx, typing_env, StructuralTrait::Clone, elem, path)?;
             vec(ir::VecOp::FromSlice { elem: ty(tcx, elem)? })
         }
         "alloc::vec::Vec::<T, A>::is_empty" => {

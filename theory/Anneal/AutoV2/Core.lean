@@ -35,7 +35,6 @@ public import Anneal.AutoV2.VecOwned
 public import Anneal.AutoV2.CoreRange
 public import Anneal.AutoV2.CoreTable
 public import Anneal.AutoV2.CoreSub
-public import Anneal.AutoV2.CoreSwap
 
 public section
 
@@ -90,7 +89,6 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
     | some r => some r
     | none => absZipNext st args dstTy
   | .sliceZip => absSliceZip st args dstTy
-  | .slice (.swap elem) => absSliceSwap st elem args dstTy
   | .sliceGetUncheckedIndex => absTableGet st args dstTy
   | .sliceIndexRange mu elem =>
     absSubslice st mu elem (.range (.int .isize false)) args dstTy
@@ -252,10 +250,6 @@ theorem absCore_ok (h : FrameOk W B tys st ls m) {body : Body}
       rw [h1] at ha
       exact absZipNext_ok h ha hArgs
   | sliceZip => exact absSliceZip_ok h ha hArgs
-  | slice op =>
-    induction op with
-    | swap elem => exact absSliceSwap_ok h ha hArgs
-    | _ => injection ha
   | sliceGetUncheckedIndex => exact absTableGet_ok h ha hArgs
   | sliceIndexRange mu elem => exact absIndexRange_ok h ha hArgs
   | sliceIndexRangeFrom mu elem => exact absIndexRangeFrom_ok h ha hArgs

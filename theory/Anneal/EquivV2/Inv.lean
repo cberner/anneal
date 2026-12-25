@@ -79,6 +79,18 @@ theorem ref_eval (h : ps = [.deref] → d ≠ .opaquePanicLocation) :
         | _ => rfl
     | _ => rfl
 
+/-- What `&*p` is if `p` is a panic location in local `k`. -/
+@[expose] noncomputable def borrowLocation (tys : List MirTy)
+    (ls : List LocalSlot) (m : MemoryState) (mu : Mutability) (k : LocalId) :
+    Except FaultKind (Val × List LocalSlot × MemoryState) :=
+  match Trusted.MirSemantics.getElem? tys k,
+      Trusted.MirSemantics.getElem? ls k with
+  | some .opaquePanicLocation, some slot =>
+    match reborrowPanicLocation slot .opaquePanicLocation mu with
+    | .error k => .error k
+    | .ok v => .ok (v, ls, m)
+  | _, _ => .error .unsupported
+
 /-- The borrow is a copy of the panic location in local `k`. -/
 @[expose] def BorrowsLocation (tys : List MirTy) (ls : List LocalSlot)
     (m : MemoryState) (d : MirTy) (mu : Mutability) (k : LocalId)
@@ -105,13 +117,8 @@ theorem ref_inv (h : evalRvalueV2 tys ls m d (.ref mu ⟨k, ps⟩) vt = .ok x) :
       | nil =>
         cases d with
         | opaquePanicLocation =>
-          change (match Trusted.MirSemantics.getElem? tys k,
-              Trusted.MirSemantics.getElem? ls k with
-            | some .opaquePanicLocation, some slot =>
-              match reborrowPanicLocation slot .opaquePanicLocation mu with
-              | .error k => Except.error k
-              | .ok v => Except.ok (v, ls, m)
-            | _, _ => Except.error FaultKind.unsupported) = .ok x at h
+          change borrowLocation tys ls m mu k = .ok x at h
+          unfold borrowLocation at h
           cases ht : Trusted.MirSemantics.getElem? tys k with
           | none => rw [ht] at h; injection h
           | some t =>
@@ -167,13 +174,8 @@ theorem location_eval (ht : Trusted.MirSemantics.getElem? tys k =
     (hr : reborrowPanicLocation s .opaquePanicLocation mu = .ok v) :
     evalRvalueV2 tys ls m .opaquePanicLocation (.ref mu ⟨k, [.deref]⟩) vt =
       .ok (v, ls, m) := by
-  change (match Trusted.MirSemantics.getElem? tys k,
-      Trusted.MirSemantics.getElem? ls k with
-    | some .opaquePanicLocation, some slot =>
-      match reborrowPanicLocation slot .opaquePanicLocation mu with
-      | .error k => Except.error k
-      | .ok v => Except.ok (v, ls, m)
-    | _, _ => Except.error FaultKind.unsupported) = _
+  change borrowLocation tys ls m mu k = _
+  unfold borrowLocation
   rw [ht, hs]
   dsimp only
   rw [hr]

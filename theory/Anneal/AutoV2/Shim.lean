@@ -28,8 +28,22 @@ noncomputable def loadRefHolderV2 (_ : MemoryState) (_ : Bool) (_ : MirTy)
     (_ : PtrVal) : Except FaultKind (AllocId × Val) := .error .unsupported
 noncomputable def refHolderValidV2 (_ : MemoryState) (_ : Mutability)
     (_ : MirTy) (_ : PtrVal) : Except FaultKind Unit := .error .unsupported
-noncomputable def innerRefSpanV2 (_ : Bool) (_ : MirTy) (_ : Val) :
-    List (Bool × AllocId × Nat × Nat) := []
+noncomputable def innerRefSpanV2 (isMut : Bool) (pt : MirTy) (v : Val) :
+    List (Bool × AllocId × Nat × Nat) :=
+  match pt, v with
+  | .slice elem, .slicePtr p len =>
+    match layoutOfTyV2 elem, p.allocId with
+    | some lay, some aid => [(isMut, aid, p.offsetBytes.toNat, len.toNat * lay.size)]
+    | _, _ => []
+  | .str, .slicePtr p len =>
+    match p.allocId with
+    | some aid => [(isMut, aid, p.offsetBytes.toNat, len.toNat)]
+    | none => []
+  | pt, .ptr p =>
+    match layoutOfTyV2 pt, p.allocId with
+    | some lay, some aid => [(isMut, aid, p.offsetBytes.toNat, lay.size)]
+    | _, _ => []
+  | _, _ => []
 
 end Anneal.InitLemmas
 

@@ -53,6 +53,8 @@ mod overflow;
 mod panic_abort;
 #[path = "profile_v2_e2e/raw_ptr.rs"]
 mod raw_ptr;
+#[path = "profile_v2_e2e/redb.rs"]
+mod redb;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
 #[path = "profile_v2_e2e/unwind.rs"]
@@ -137,6 +139,11 @@ fn verifies_core_contracts_and_rejects_missing_preconditions() {
 }
 
 #[test]
+fn verifies_symbolic_calls() {
+    core_contracts::verifies_symbolic_calls();
+}
+
+#[test]
 fn verifies_leaf_occupancy() {
     core_contracts::verifies_leaf_occupancy();
 }
@@ -202,6 +209,12 @@ fn rejects_branch_layout_reversed_key_order() {
         "Self::from_bytes(a).cmp(&Self::from_bytes(b))",
         "Self::from_bytes(b).cmp(&Self::from_bytes(a))",
     )));
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_leaf_occupancy() {
+    redb::verifies_pinned_redb_leaf_occupancy();
 }
 
 #[test]

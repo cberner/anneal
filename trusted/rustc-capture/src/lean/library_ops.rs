@@ -9,13 +9,27 @@
 //! Rendering of the families of `Trusted.MirAst.CoreCallOp`.
 
 use super::{TyDefs, ty_at};
-use crate::ir::{StructuralOp, VecOp};
+use crate::ir::{SliceOp, StructuralOp, VecOp};
 
 pub(super) fn structural_op(tys: &TyDefs, op: &StructuralOp, indent: usize) -> String {
     match op {
         StructuralOp::Clone { ty } => {
             family("structural", "StructuralOp.clone", &[ty_at(tys, ty, indent)])
         }
+    }
+}
+
+pub(super) fn slice_op(tys: &TyDefs, op: &SliceOp, indent: usize) -> String {
+    match op {
+        SliceOp::Swap { elem } => family("slice", "SliceOp.swap", &[ty_at(tys, elem, indent)]),
+        SliceOp::Reverse { elem } => {
+            family("slice", "SliceOp.reverse", &[ty_at(tys, elem, indent)])
+        }
+        SliceOp::BinarySearch(int) => family(
+            "slice",
+            "SliceOp.binarySearch",
+            &[format!("Trusted.MirAst.IntWidth.{}", int.width.lean_name()), int.signed.to_string()],
+        ),
     }
 }
 

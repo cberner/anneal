@@ -334,17 +334,24 @@ fn init_profile_v2_proves_safe_code_without_edits() {
     expect_verified(&run, "selected_unit_verified", true);
 }
 
-/// The starter of `init --replace` states that one function can take the place
-/// of another, and leaves the comparison of these two as a hole.
+/// The starter of `init --replace` proves that one function can take the place
+/// of another if `Anneal.EquivV2` can match the two. Otherwise it leaves their
+/// comparison as a hole.
 #[test]
 fn init_replace_states_a_claim_about_two_functions() {
-    use crate::helpers::{expect_failed, run_verify_inv};
+    use crate::helpers::{expect_failed, expect_verified, run_verify_inv};
 
-    let source = b"pub fn first(xs: &[u8; 2]) -> u8 { xs[0] }\n\
-                   pub fn last(xs: &[u8; 2]) -> u8 { xs[1] }\n";
-    let (staged, verify) = staged_starter(source, &["--replace", "first", "last"]);
-    let run =
-        run_verify_inv(&staged, &verify.arg("--select").arg("first").arg("--select").arg("last"));
+    let source = b"pub fn mix(xs: &[u8; 2]) -> u8 { xs[0] ^ xs[1] }\n\
+                   pub fn mix_swapped(xs: &[u8; 2]) -> u8 { xs[1] ^ xs[0] }\n\
+                   pub fn first(xs: &[u8; 2]) -> u8 { xs[0] }\n";
+    let starter = |replacement: &str| {
+        let (staged, verify) = staged_starter(source, &["--replace", "mix", replacement]);
+        let inv = verify.arg("--select").arg("mix").arg("--select").arg(replacement);
+        run_verify_inv(&staged, &inv)
+    };
+    expect_verified(&starter("mix_swapped"), "selected_unit_verified", true);
+
+    let run = starter("first");
     let hole = "Spec.specs.property Captured.program";
     let failure = expect_failed(&run, 1, "proof_failed", Some("audit"), hole);
     assert!(!failure.detail.contains("BodyVerifiedWithCallSafetyV2"), "{failure:?}");

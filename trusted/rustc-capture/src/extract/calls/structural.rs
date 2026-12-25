@@ -18,15 +18,15 @@ use super::{
     is_global_allocator,
 };
 use crate::{
-    extract::{Result, types::ty},
+    extract::{Result, collections::btree_set_elem, types::ty},
     ir,
 };
 
 /// Map the resolved callee `def_id`, whose path is `path`, to
 /// [`ir::StructuralOp::Clone`] if it is `Clone::clone` of a `Vec`, a `Box`, an
-/// `Option`, a `Result`, an array, or a tuple that [`check_structural`]
-/// accepts, and return `None` for any other callee. `fn_args` are its generic
-/// arguments.
+/// `Option`, a `Result`, a `BTreeSet`, an array, or a tuple that
+/// [`check_structural`] accepts. Refuse the other types of these kinds, and
+/// return `None` for any other callee. `fn_args` are its generic arguments.
 pub(in crate::extract) fn structural_clone_op<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -49,6 +49,7 @@ pub(in crate::extract) fn structural_clone_op<'tcx>(
         | "<alloc::boxed::Box<[T], A> as core::clone::Clone>::clone"
         | "<core::option::Option<T> as core::clone::Clone>::clone"
         | "<core::result::Result<T, E> as core::clone::Clone>::clone"
+        | "<alloc::collections::btree::set::BTreeSet<T, A> as core::clone::Clone>::clone"
         | "core::array::<impl core::clone::Clone for [T; N]>::clone" => {
             let Some(impl_did) = tcx.impl_of_assoc(def_id) else {
                 return Err(format!("`{path}` is not an impl method"));
@@ -113,6 +114,7 @@ pub(in crate::extract) fn structural_compare_op<'tcx>(
         _ => (lhs, false),
     };
     let is_library_type = match *compared.kind() {
+        _ if btree_set_elem(tcx, compared).is_some() => true,
         ty::Adt(adt, _) => matches!(
             core_or_alloc_def_path(tcx, adt.did()).as_deref(),
             Some(
@@ -180,6 +182,11 @@ pub(in crate::extract) enum StructuralTrait {
 ///   order (`library/alloc/src/slice.rs:425-433` and
 ///   `library/core/src/slice/cmp.rs`), or they clone the elements by copying
 ///   their bytes ([`check_structural_clone`]);
+/// - `alloc`'s `BTreeSet` with the global allocator, over an accepted type. The
+///   model represents it by the `Vec` of its elements in order
+///   ([`crate::extract::collections`]), and its impls also handle the elements
+///   in order
+///   (`library/alloc/src/collections/btree/map.rs:226-309,2605-2628`);
 /// - a crate-local type whose impl the compiler's own `#[derive]` generated
 ///   ([`TyCtxt::is_builtin_derived`], which also checks that the impl came out
 ///   of the built-in derive macro, not only for the `#[automatically_derived]`
@@ -294,7 +301,7 @@ impl<'tcx> StructuralCheck<'tcx> {
         match *part.kind() {
             ty::Tuple(fields) => fields.iter().try_for_each(|field| self.check(field))?,
             ty::Array(elem, _) => self.check(elem)?,
-            ty::Slice(elem) => self.check_buffer(elem)?,
+            ty::Slice(elem) => self.check_buffer(elem, false)?,
             ty::Adt(adt, args) if adt.did().is_local() => {
                 if !self.has_derived_impl(part)? {
                     return Err(format!("the `{wanted:?}` impl of `{part:?}` is not derived"));
@@ -306,6 +313,7 @@ impl<'tcx> StructuralCheck<'tcx> {
                     self.check(field_ty)?;
                 }
             }
+            _ if let Some(elem) = btree_set_elem(tcx, part) => self.check_buffer(elem, true)?,
             ty::Adt(adt, args) => match core_or_alloc_def_path(tcx, adt.did()).as_deref() {
                 Some("core::option::Option") => self.check(args.type_at(0))?,
                 Some("core::result::Result") => {
@@ -317,7 +325,7 @@ impl<'tcx> StructuralCheck<'tcx> {
                 {
                     match args.type_at(0) {
                         slice if slice.is_slice() => self.check(slice)?,
-                        elem => self.check_buffer(elem)?,
+                        elem => self.check_buffer(elem, false)?,
                     }
                 }
                 _ => return Err(format!("the `{wanted:?}` impl of `{part:?}` is not modeled")),
@@ -328,9 +336,11 @@ impl<'tcx> StructuralCheck<'tcx> {
         Ok(())
     }
 
-    /// Check the type `elem` of the elements of a buffer. For `Clone`, note how
-    /// the library clones them.
-    fn check_buffer(&mut self, elem: ty::Ty<'tcx>) -> Result<()> {
+    /// Check the type `elem` of the elements of a buffer, or of a set. For
+    /// `Clone`, note how the library clones them. A set clones them one by one
+    /// ("`out_node.push(k.clone(), v.clone());`",
+    /// `library/alloc/src/collections/btree/map.rs:257`).
+    fn check_buffer(&mut self, elem: ty::Ty<'tcx>, in_set: bool) -> Result<()> {
         self.check(elem)?;
         if self.wanted != StructuralTrait::Clone {
             return Ok(());
@@ -339,7 +349,7 @@ impl<'tcx> StructuralCheck<'tcx> {
         if elem_ty.is_bytewise_v2() || elem_ty.has_heap_handle_v2() {
             return Ok(());
         }
-        let copied = implements_trivial_clone(self.tcx, self.trivial_clone, elem);
+        let copied = !in_set && implements_trivial_clone(self.tcx, self.trivial_clone, elem);
         if *self.copies.get_or_insert(copied) != copied {
             return Err("the library clones some elements by copying their bytes and others \
                         one by one"

@@ -229,6 +229,16 @@ theorem refute_step_v2_get_unchecked_index_elem_stride :
       .ok (.ptr ⟨some 1, 2, .isize⟩) :=
   rfl
 
+/-- Guard `step_v2_get_unchecked_index_out_elem`: `get_unchecked(0)` on `&[u8]`
+returns no `&i8`. -/
+theorem refute_step_v2_get_unchecked_index_out_elem :
+    execCoreCallOp sharedInit2Mem .sliceGetUncheckedIndex
+      [(.ref .shared (.slice (.int .i8 false)),
+        .slicePtr ⟨some 1, 0, .isize⟩ 2),
+       (.int .isize false, .scalar ⟨.isize, false, 0⟩)]
+      (.ref .shared (.int .i8 true)) = .error .unsupported :=
+  rfl
+
 /-- Guard `step_v2_usize_unchecked_sub_underflow`: `usize::unchecked_sub(0, 1)`
 faults with `.undefined` instead of silently saturating `0 - 1 = 0`. -/
 theorem refute_step_v2_usize_unchecked_sub_underflow :
@@ -745,6 +755,58 @@ theorem refute_page_slice_copy_within_write :
      | .ok (_, st, _) =>
        match move st with | (.fault .undefined, _, _) => true | _ => false) = true :=
   ⟨rfl, rfl⟩
+
+/-- One element of 24 bytes in allocation `1`, which holds an empty `Vec<u8>`:
+capacity `0`, the dangling pointer `1`, and length `0`. -/
+private noncomputable def tbVecSliceState : StateTb :=
+  let zeros (n : Nat) : List AllocByte := List.replicate n (.init 0 none)
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut,
+      bytes := zeros 8 ++ (.init 1 none :: zeros 15), live := true }
+  { frames := []
+    nextFrameId := 2
+    nextTag := 2
+    tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24
+    memTags := []
+    allocRootTags := [(1, 1)]
+    callerMem := ⟨[a]⟩
+    mem := { nextAllocId := 2, allocations := [a] } }
+
+/-- How `op` ends under Tree Borrows on the one element of `tbVecSliceState`,
+taken as an `elem`, with the index or the middle `0`. -/
+private noncomputable def tbOneElemCall (op : CoreCallOp) (elem dstTy : MirTy) :
+    Option FaultKind :=
+  match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      tbVecSliceState op
+      [(.ref .mut (.slice elem), .slicePtr ⟨some 1, 0, .isize⟩ 1),
+       (.int .isize false, .scalar ⟨.isize, false, 0⟩)]
+      [.ptrTag (some 1), .none] dstTy with
+  | (.fault k, _, _) => some k
+  | _ => none
+
+/-- Anti-overreach canary: both calls run on an array of bytes. -/
+theorem positive_tb_slice_elem_calls :
+    let elem : MirTy := .array (.int .i8 false) 24
+    let half : MirTy := .ref .mut (.slice elem)
+    tbOneElemCall .sliceGetUncheckedIndex elem (.ref .mut elem) = none ∧
+    tbOneElemCall (.sliceSplitAt .mut elem) elem (.tuple [half, half]) = none :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `tb_get_unchecked_index_heap_elem`: under Tree Borrows,
+`get_unchecked_mut` refuses an element that owns a heap buffer. -/
+theorem refute_tb_get_unchecked_index_heap_elem :
+    let elem : MirTy := .vec (.int .i8 false)
+    tbOneElemCall .sliceGetUncheckedIndex elem (.ref .mut elem) =
+      some .unsupported :=
+  rfl
+
+/-- Guard `tb_slice_split_at_heap_elem`: so does `split_at_mut`. -/
+theorem refute_tb_slice_split_at_heap_elem :
+    let elem : MirTy := .vec (.int .i8 false)
+    let half : MirTy := .ref .mut (.slice elem)
+    tbOneElemCall (.sliceSplitAt .mut elem) elem (.tuple [half, half]) =
+      some .unsupported :=
+  rfl
 
 /-- Guard `tb_slice_as_mut_ptr_no_writable`: `sliceAsMutPtr` keeps the returned
 `*mut u8` tag in `Reserved` (not `Unique`), so a subsequent read through the

@@ -10,11 +10,12 @@
 //! the padding of the elements of a `Vec`.
 //!
 //! A program can read padding through a transmuted reference if it has a value.
-//! It keeps its value where `alloc` copies the bytes of an element: if it moves
-//! the element from one place in a buffer to another, and if it clones the
-//! element of a buffer and the type is `TrivialClone`. `vec![x; n]` makes it
-//! zero for some types of a zero `x`. Everywhere else the padding has no value,
-//! and reading it is undefined behavior.
+//! It keeps its value where the library copies the bytes of an element: if it
+//! moves the element from one place in a buffer to another (except in
+//! `reverse`), and if it clones the element of a buffer and the type is
+//! `TrivialClone`. `vec![x; n]` makes it zero for some types of a zero `x`.
+//! Everywhere else the padding has no value, and reading it is undefined
+//! behavior.
 
 #![forbid(unsafe_code)]
 
@@ -105,6 +106,8 @@ const PROGRAMS: &[(&str, &str, &str, Option<u8>)] = &[
         "let mut v: Vec<Copied> = Vec::new(); v.extend(&s.to_vec()); padding(&v[1])",
         Some(10),
     ),
+    ("swap", "Copied", "let mut v = s.to_vec(); v.swap(0, 1); padding(&v[0])", Some(10)),
+    ("reverse", "Copied", "let mut v = s.to_vec(); v.reverse(); padding(&v[0])", None),
 ];
 
 #[test]

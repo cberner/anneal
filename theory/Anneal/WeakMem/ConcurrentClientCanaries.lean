@@ -66,6 +66,8 @@ a model of it.
      models.
    - `wideBody_admission`: a pointer to a cell may be cast to a pointee of
      the same or a smaller size, but not to one that reaches beyond the cell.
+   - `oddLocal_unverified`: no harness verifies a body that branches on the
+     address of a local.
 2. **Mutants of synchronization primitives** (models of
    `tests/corpora/weakmem/*_mutant.rs`). Each mutant is statically admitted
    and has a valid entry, and a replayed trace reaches `FaultKind.undefined`
@@ -1102,6 +1104,75 @@ theorem ownedSliceCalls_fault :
     getCall (.vec byteTy) = some (.error .unsupported) ∧
     splitCall (.vec byteTy) = some (.error .unsupported) :=
   ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The body that `anneal-rustc-capture` gives to `odd_local`, with the value of
+`address` as a parameter:
+```text
+fn odd_local() {
+    let local = 0u8;
+    let address = &raw const local as usize;
+    if address & 1 == 1 {
+        unsafe { core::hint::unreachable_unchecked() }
+    }
+}
+``` -/
+@[expose] noncomputable def oddLocalBody (address : Rvalue) : Body where
+  argumentCount := 0
+  locals := [.unit, byteTy, wordTy, .rawPtr .shared byteTy, .bool, wordTy,
+    wordTy, .never]
+  basicBlocks := [
+    { statements := [.storageLive 1, .assign ⟨1, []⟩ (.use (constOp byteTy 0)),
+        .storageLive 2, .storageLive 3,
+        .assign ⟨3, []⟩ (.addressOf .shared ⟨1, []⟩),
+        .assign ⟨2, []⟩ address, .storageDead 3,
+        .storageLive 4, .storageLive 5, .storageLive 6,
+        .assign ⟨6, []⟩ (.use (.copy ⟨2, []⟩)),
+        .assign ⟨5, []⟩
+          (.binaryOp .bitAnd (.move ⟨6, []⟩) (constOp wordTy 1)),
+        .storageDead 6,
+        .assign ⟨4, []⟩ (.binaryOp .eq (.move ⟨5, []⟩) (constOp wordTy 1))]
+      terminator := .switchInt (.move ⟨4, []⟩) ⟨[(BitVec.ofNat 128 0, 2)], 1⟩ },
+    { statements := [.storageDead 5, .storageLive 7]
+      terminator := .unreachable },
+    { statements := [.storageDead 5,
+        .assign ⟨0, []⟩ (.use (.constant ⟨.unit, .zeroSized⟩)),
+        .storageDead 4, .storageDead 2, .storageDead 1]
+      terminator := .return_ }]
+  identity := "canary::odd_local"
+
+/-- `odd_local` itself. In the model, no address is odd. -/
+@[expose] noncomputable def oddLocalProg : Program :=
+  mkProg [oddLocalBody (.cast .ptrToInt (.move ⟨3, []⟩) wordTy)]
+
+/-- The same body is admitted if `address` is a constant, so only the cast is
+refused. -/
+theorem oddLocal_constant_admitted :
+    bodyCallConcurrentAdmittedV2
+      (oddLocalBody (.use (constOp wordTy 0))) = true :=
+  rfl
+
+/-- No harness with at least one thread verifies `odd_local`, if its
+precondition can hold. -/
+theorem oddLocal_unverified {n : Nat} (h : ConcurrentHarnessSpec (n + 1))
+    (cm : CallerMemory) (argss : List (List Val))
+    (hlen : argss.length = n + 1) (hpre : h.pre cm argss) :
+    ¬ ConcurrentHarnessVerified oddLocalProg h := by
+  intro hv
+  let ⟨entries, hres, hadm, _⟩ := hv cm argss hlen hpre
+  cases argss with
+  | nil => cases hlen
+  | cons args rest =>
+    unfold resolveConcEntries at hres
+    revert hres
+    cases h.threadEntry 0 with
+    | succ d => intro hres; cases hres
+    | zero =>
+      cases resolveConcEntries oddLocalProg h.threadEntry (0 + 1) rest with
+      | none => intro hres; cases hres
+      | some tl =>
+        intro hres
+        cases hres
+        cases hadm
 
 /-! ## 6. Racy Non-Atomic `UnsafeCell` Client -/
 

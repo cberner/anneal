@@ -758,6 +758,19 @@ pub(crate) fn validate_local_tys_for_mode(
     mode: AliasingMode,
 ) -> Result<(), String> {
     let _scope = mode.enter();
+    // `Trusted.MirSemantics.ownedSlicePtrsFakeLoopV2`: `rustc` reads the length
+    // of a slice of owned data through such a pointer, but no other use of it
+    // is modeled, and concurrent bodies do not admit it at all.
+    for (idx, ty) in local_tys.iter().enumerate() {
+        if ty.has_owned_slice_ptr_v2()
+            && (mode == AliasingMode::ConcurrentV2 || !fake_meta_locals.contains(&idx))
+        {
+            return Err(format!(
+                "local _{idx} of type {ty:?}, a raw pointer to owned data, is unsupported except \
+                 in the bounds checks that rustc inserts"
+            ));
+        }
+    }
     match mode {
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
@@ -3041,16 +3054,15 @@ impl Body {
                             CoreCallOp::SliceGetUncheckedIndex,
                             [Ty::Ref { mutability: in_mut, pointee }, idx_ty],
                         ) if *idx_ty == usize_ty
-                            && matches!(&**pointee, Ty::Slice { elem: e } if e.is_sized_no_ref())
-                            && *in_mut == Mutability::Shared
                             && matches!(
                                 &**pointee,
                                 Ty::Slice { elem: e }
-                                    if dst_ty
-                                        == Ty::Ref {
-                                            mutability: Mutability::Shared,
-                                            pointee: e.clone(),
-                                        }
+                                    if (e.is_sized_no_ref() || e.is_owned_data())
+                                        && dst_ty
+                                            == Ty::Ref {
+                                                mutability: *in_mut,
+                                                pointee: e.clone(),
+                                            }
                             ) => {}
                         (
                             CoreCallOp::PtrAdd { mutability, pointee },
@@ -3529,9 +3541,7 @@ impl Body {
                             CoreCallOp::SliceSplitAt { mutability, elem },
                             [input @ Ty::Ref { mutability: in_mut, pointee }, mid_ty],
                         ) if *mid_ty == usize_ty
-                            && (elem.is_sized_no_ref()
-                                || matches!(elem, Ty::Array { elem: inner, .. }
-                                    if matches!(**inner, Ty::Int(_))))
+                            && (elem.is_sized_no_ref() || elem.is_owned_data())
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && *in_mut == *mutability
                             // Tree Borrows gives shared byte pairs a
@@ -4349,6 +4359,7 @@ impl Body {
                         ) if matches!(&**pointee, Ty::Vec { .. })
                             && *add_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
+                        (CoreCallOp::Slice { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::Vec { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::Structural { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::BoxFromVec, [Ty::Vec { elem }])
@@ -5778,6 +5789,7 @@ impl Body {
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence
                         | CoreCallOp::SpinLoop => {}
+                        CoreCallOp::Slice { op } => op.types().into_iter().for_each(&mut *f),
                         CoreCallOp::Vec { op } => op.types().into_iter().for_each(&mut *f),
                         CoreCallOp::Structural { op } => op.types().into_iter().for_each(&mut *f),
                     }

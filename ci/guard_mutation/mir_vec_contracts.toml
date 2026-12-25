@@ -1,0 +1,597 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# Guard-mutation catalog for `Trusted/MirSemantics/VecContracts.lean`.
+
+[[guards]]
+guard_id = "vec_to_vec_valid_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalSliceToVec validates the slice, even an empty one"
+anchor = "    match refValidInMem m .shared (.slice elem) (.slicePtr p len),"
+replacement = "    match (.ok () : Except FaultKind Unit),"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_to_vec_valid_slice"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_owned_elem"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome admits only owned data"
+anchor = "  if !isOwnedDataTyV2 elem || !checkValV2 value elem then"
+replacement = "  if !checkValV2 value elem then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_owned_elem"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_checks_value"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome checks its value against the element type"
+anchor = "  if !isOwnedDataTyV2 elem || !checkValV2 value elem then"
+replacement = "  if !isOwnedDataTyV2 elem then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_checks_value"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_overflow_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome panics on a capacity overflow"
+anchor = '''
+      if !Nat.blt totalBytes isizeMaxBytes then
+        panicOwningV2 elem value'''
+replacement = '''
+      if !Nat.blt totalBytes isizeMaxBytes then
+        .fault .undefined'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_overflow_panics"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_zero_drops_value"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome drops its value when it creates no element"
+anchor = "        match dropGlueV2 m elem value with"
+replacement = "        match (.ok m : Except FaultKind MemoryState) with"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_zero_drops_value"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_clones"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome clones the value for every element but the last"
+anchor = """
+        match cloneValsV2 (fun m' v' => cloneValV2 m' elem v') m1
+            (List.replicate (n.toNat - 1) value) with"""
+replacement = """
+        match (.ok (List.replicate (n.toNat - 1) value, m1) :
+            Except FaultKind (List Val × MemoryState)) with"""
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_clones"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_read_elem_init"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "readBufElemV2 refuses an uninitialized element"
+anchor = "  | .ok none => .error .undefined"
+replacement = "  | .ok none => .ok .unit"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_read_elem_init"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_option_inner_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "optionOfV2 checks the payload type of the Option it builds"
+anchor = "    if MirTy.beq t inner then .ok (.optionVal v) else .error .unsupported"
+replacement = "    .ok (.optionVal v)"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_option_inner_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_option_adt_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "optionOfV2 builds a payload enum only when it is shaped like Option"
+anchor = "    if adtOptionShapeV2 inner vs then"
+replacement = "    if true then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_option_adt_shape"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_truncate_keeps_len"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecTruncate never raises the length"
+anchor = "    if Nat.ble v.len.toNat newLen.toNat then"
+replacement = "    if false then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_truncate_keeps_len"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_truncate_drops_tail"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecTruncate runs the drop glue of the elements it removes"
+anchor = "          (v.len.toNat - newLen.toNat)"
+replacement = "          0"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_truncate_drops_tail"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_pop_empty"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecPop returns None for an empty Vec"
+anchor = "    if Nat.beq v.len.toNat 0 then"
+replacement = "    if false then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_pop_empty"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_pop_unique_receiver"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecPop needs a valid &mut Vec, even an empty one"
+anchor = '''
+    (selfPtr : PtrVal) : Except FaultKind (Val × MemoryState) :=
+  match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem with
+  | .error k, _ => .error k
+  | _, none => .error .unsupported
+  | .ok v, some lay =>
+    if Nat.beq v.len.toNat 0 then'''
+replacement = '''
+    (selfPtr : PtrVal) : Except FaultKind (Val × MemoryState) :=
+  match readVecFromRef m false elem selfPtr, layoutOfTyV2 elem with
+  | .error k, _ => .error k
+  | _, none => .error .unsupported
+  | .ok v, some lay =>
+    if Nat.beq v.len.toNat 0 then'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_pop_unique_receiver"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_pop_shrinks"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecPop shortens the Vec by the popped element"
+anchor = "          writeVecToRef m selfPtr { v with len := UInt64.ofNat newLen } with"
+replacement = "          writeVecToRef m selfPtr v with"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_pop_shrinks"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_remove_oob_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecRemoveOutcome panics at the index just past the last element"
+anchor = '''
+    if !Nat.blt idx.toNat v.len.toNat then
+      .panicked'''
+replacement = '''
+    if !Nat.ble idx.toNat v.len.toNat then
+      .panicked'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_remove_oob_panics"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_remove_shrinks"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecRemoveOutcome shortens the Vec by the removed element"
+anchor = "              { v with len := UInt64.ofNat last } with"
+replacement = "              v with"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_remove_shrinks"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_remove_keeps_order"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.remove closes the gap with all elements after it"
+anchor = "      let src := if swap then last else idx.toNat + 1"
+replacement = "      let src := last"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_remove_keeps_order"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_swap_remove_moves_last"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.swapRemove closes the gap with the last element only"
+anchor = "      let src := if swap then last else idx.toNat + 1"
+replacement = "      let src := idx.toNat + 1"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_swap_remove_moves_last"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_extend_vec_disjoint"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecExtendVecOutcome refuses to extend a Vec by itself"
+anchor = '''
+  if !spansPairwiseDisjoint
+      (valueAccessSpansList m refTys [.ptr selfPtr, .ptr srcPtr]) then'''
+replacement = "  if false then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_extend_vec_disjoint"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_extend_vec_source_len"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecExtendVecOutcome appends as many elements as its source has"
+anchor = "    | .ok src => evalVecExtendFromSliceOutcome m elem selfPtr src.ptr src.len"
+replacement = "    | .ok src => evalVecExtendFromSliceOutcome m elem selfPtr src.ptr src.cap"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_extend_vec_source_len"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_insert_oob_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecInsertOutcome panics at an index past the length"
+anchor = "      if !Nat.ble idx.toNat v.len.toNat then"
+replacement = "      if false then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_insert_oob_panics"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_insert_grows"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecInsertOutcome grows a full Vec before it writes"
+anchor = "        match ensureVecCapacityOutcome m lay v newLen with"
+replacement = "        match (some (.ok (m, v)) : Option (Except FaultKind (MemoryState × VecModel))) with"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_insert_grows"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_insert_keeps_tail"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecInsertOutcome moves up the elements after the new one"
+anchor = "            match writeBufBytesV2 m1 lay v1.ptr idx.toNat (valBytes ++ tail)"
+replacement = "            match writeBufBytesV2 m1 lay v1.ptr idx.toNat valBytes"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_insert_keeps_tail"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_range_order_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "sliceRangeBoundsV2 panics when the range ends before it starts"
+anchor = "    if Nat.ble lo hi && Nat.ble hi len then some (lo, hi) else none"
+replacement = "    if Nat.ble hi len then some (lo, hi) else none"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_range_order_panics"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_range_end_panics"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "sliceRangeBoundsV2 panics when the range ends past the slice"
+anchor = "    if Nat.ble lo hi && Nat.ble hi len then some (lo, hi) else none"
+replacement = "    if Nat.ble lo hi then some (lo, hi) else none"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_range_end_panics"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_range_exhausted"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "sliceRangeBoundsV2 selects nothing for an exhausted RangeInclusive"
+anchor = "      checked (if exhausted then stop else lo.bits.toNat) stop else none)"
+replacement = "      checked lo.bits.toNat stop else none)"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_range_exhausted"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_range_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "sliceRangeBoundsV2 refuses ranges of any other index type"
+anchor = "  | .range (.int .isize false), .range lo hi =>"
+replacement = "  | .range _, .range lo hi =>"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_range_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_index_range_mutability"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.indexRange refuses a receiver of another mutability"
+anchor = '''
+    if !Mutability.beq inMut reqMut ||
+        !MirTy.beq dstTy'''
+replacement = "    if !MirTy.beq dstTy"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_index_range_mutability"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_index_range_receiver"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecIndexRangeOutcome needs a valid &mut Vec for a &mut slice"
+anchor = "  match readVecFromRef m (Mutability.beq reqMut .mut) elem selfPtr,"
+replacement = "  match readVecFromRef m false elem selfPtr,"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_index_range_receiver"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_index_range_dest"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.indexRange checks the type of the slice it writes"
+anchor = '''
+    if !Mutability.beq inMut reqMut ||
+        !MirTy.beq dstTy (.ref reqMut (.slice elem)) then'''
+replacement = "    if !Mutability.beq inMut reqMut then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_index_range_dest"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_mem_take_default"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "defaultOwnedValV2 refuses types whose Default is not modeled"
+anchor = '''
+  | .adtEnum _ [.struct_ _ [], .struct_ _ [_]] => .ok (.adtVal 0 (.tuple []))
+  | _ => .error .unsupported'''
+replacement = '''
+  | .adtEnum _ [.struct_ _ [], .struct_ _ [_]] => .ok (.adtVal 0 (.tuple []))
+  | _ => .ok .unit'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_mem_take_default"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_mem_take_enum_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "defaultOwnedValV2 takes None only of an enum shaped like Option"
+anchor = "  | .adtEnum _ [.struct_ _ [], .struct_ _ [_]] => .ok (.adtVal 0 (.tuple []))"
+replacement = "  | .adtEnum _ _ => .ok (.adtVal 0 (.tuple []))"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_mem_take_enum_shape"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_mem_take_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.memTake checks the type that its argument refers to"
+anchor = "    if !MirTy.beq inTy ty || !MirTy.beq dstTy ty then"
+replacement = "    if !MirTy.beq dstTy ty then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_mem_take_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_mem_take_dest_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.memTake writes only the type that it takes"
+anchor = "    if !MirTy.beq inTy ty || !MirTy.beq dstTy ty then"
+replacement = "    if !MirTy.beq inTy ty then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_mem_take_dest_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_panic_owned_value"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "panicOwningV2 refuses a panic that would have to free a buffer"
+anchor = """
+  match dropGlueV2 MemoryState.empty ty v with
+  | .ok _ => .panicked
+  | .error _ => .fault .unsupported"""
+replacement = """
+  match dropGlueV2 MemoryState.empty ty v with
+  | .ok _ => .panicked
+  | .error _ => .panicked"""
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_panic_owned_value"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_insert_value_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.insert checks the type of the inserted value"
+anchor = "    if !MirTy.beq dstTy .unit || !MirTy.beq valTy elem then"
+replacement = "    if !MirTy.beq dstTy .unit then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_insert_value_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_remove_dest_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.remove checks the type of its destination"
+anchor = '''
+  | .remove,
+      [(.ref .mut (.vec elem), .ptr selfPtr),
+       (.int .isize false, .scalar idxSv)] =>
+    if !MirTy.beq dstTy elem then'''
+replacement = '''
+  | .remove,
+      [(.ref .mut (.vec elem), .ptr selfPtr),
+       (.int .isize false, .scalar idxSv)] =>
+    if false then'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_remove_dest_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_swap_remove_dest_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.swapRemove checks the type of its destination"
+anchor = '''
+  | .swapRemove,
+      [(.ref .mut (.vec elem), .ptr selfPtr),
+       (.int .isize false, .scalar idxSv)] =>
+    if !MirTy.beq dstTy elem then'''
+replacement = '''
+  | .swapRemove,
+      [(.ref .mut (.vec elem), .ptr selfPtr),
+       (.int .isize false, .scalar idxSv)] =>
+    if false then'''
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_swap_remove_dest_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_extend_vec_dest_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.extendVec writes only a unit"
+anchor = "    if !MirTy.beq dstTy .unit || !MirTy.beq srcElem elem then"
+replacement = "    if !MirTy.beq srcElem elem then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_extend_vec_dest_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_extend_vec_source_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.extendVec checks the element type of its source"
+anchor = "    if !MirTy.beq dstTy .unit || !MirTy.beq srcElem elem then"
+replacement = "    if !MirTy.beq dstTy .unit then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_extend_vec_source_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.fromElem checks the type of its value"
+anchor = "    if !MirTy.beq valTy elem || !MirTy.beq dstTy (.vec elem) then"
+replacement = "    if !MirTy.beq dstTy (.vec elem) then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_slice_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.fromSlice checks the element type of its slice"
+anchor = "    if !MirTy.beq inElem elem || !MirTy.beq dstTy (.vec elem) then"
+replacement = "    if !MirTy.beq dstTy (.vec elem) then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_slice_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_clear_dest_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.clear writes only a unit"
+anchor = """
+  | .clear, [(.ref .mut (.vec elem), .ptr selfPtr)] =>
+    if !MirTy.beq dstTy .unit then
+      .fault .unsupported
+    else"""
+replacement = "  | .clear, [(.ref .mut (.vec elem), .ptr selfPtr)] =>"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_clear_dest_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_is_empty_dest_type"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "VecOp.isEmpty checks the type of its destination"
+anchor = "    if !MirTy.beq dstTy .bool then"
+replacement = "    if false then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_is_empty_dest_type"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false

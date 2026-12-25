@@ -42,6 +42,13 @@ import re
 import stat
 import sys
 
+# `python3 -I` omits the script's directory from `sys.path`.
+_CI_DIR = Path(__file__).resolve().parent
+if str(_CI_DIR) not in sys.path:
+    sys.path.insert(0, str(_CI_DIR))
+
+from gen_stdlib_intrinsics import core_call_families  # noqa: E402
+
 SCHEMA_ID = "anneal-semantics-profile-card/1"
 DEFAULT_OUTPUT_REL = "docs/semantics/PROFILE_CARD.md"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -759,6 +766,9 @@ def collect_profile_card_data(repo_root: Path) -> dict[str, object]:
         root=repo_root,
     ).decode("utf-8")
 
+    # Each family is one constructor of `CoreCallOp`, and each of its operations
+    # has a contract.
+    families = sorted(set(core_call_families(terms_src).values()))
     mir_ast = {
         "IntWidth": _extract_inductive_constructors(types_src, "IntWidth"),
         "MirTy": _extract_inductive_constructors(types_src, "MirTy"),
@@ -769,6 +779,10 @@ def collect_profile_card_data(repo_root: Path) -> dict[str, object]:
         "StatementKind": _extract_inductive_constructors(stmts_src, "StatementKind"),
         "AssertKind": _extract_inductive_constructors(terms_src, "AssertKind"),
         "CoreCallOp": _extract_inductive_constructors(terms_src, "CoreCallOp"),
+        **{
+            family: _extract_inductive_constructors(terms_src, family)
+            for family in families
+        },
         "TerminatorKind": _extract_inductive_constructors(terms_src, "TerminatorKind"),
         "FaultKind": _extract_inductive_constructors(model_src, "FaultKind"),
         "AllocByte": _extract_inductive_constructors(model_src, "AllocByte"),
@@ -834,6 +848,7 @@ def collect_profile_card_data(repo_root: Path) -> dict[str, object]:
         "profile_v2_non_equiv_theorems": list(REQUIRED_NON_EQUIV_THEOREMS),
         "profile_v2_bundle_theorems": list(REQUIRED_V2_BUNDLE_THEOREMS),
         "mir_ast_constructors": mir_ast,
+        "core_call_families": families,
         "trusted_lean_paths": sorted(trusted_lean),
         "correspondence_adapter_paths": sorted(adapters),
         "correspondence_proof_paths": sorted(proofs),
@@ -921,6 +936,7 @@ def _render_profile_card_markdown_with_hash(
     locked_claims = payload["locked_claims"]
     minirust_theorems = payload["minirust_theorems"]
     mir_ast = payload["mir_ast_constructors"]
+    families = payload["core_call_families"]
     trusted_lean_paths = payload["trusted_lean_paths"]
     adapter_paths = payload["correspondence_adapter_paths"]
     proof_paths = payload["correspondence_proof_paths"]
@@ -928,6 +944,7 @@ def _render_profile_card_markdown_with_hash(
         isinstance(locked_claims, list)
         and isinstance(minirust_theorems, list)
         and isinstance(mir_ast, dict)
+        and isinstance(families, list)
         and isinstance(trusted_lean_paths, list)
         and isinstance(adapter_paths, list)
         and isinstance(proof_paths, list)
@@ -1041,6 +1058,7 @@ def _render_profile_card_markdown_with_hash(
         "AssertKind",
         "TerminatorKind",
         "CoreCallOp",
+        *families,
     ):
         ctors = mir_ast[name]
         assert isinstance(ctors, list)
@@ -1104,8 +1122,9 @@ def _render_profile_card_markdown_with_hash(
             "  bodies whose return or argument locals hold a reference behind another",
             "  pointer disclose `callerNestedRefAliasing` in receipts.",
             "- **Global Allocator Assumption:** `Vec`/`Box` operations in",
-            "  `AllocContracts.lean` assume infallible allocation (the OOM",
-            "  `handle_alloc_error` path is not modeled and is disclosed in receipts).",
+            "  `AllocContracts.lean`, and the contracts built on them, assume",
+            "  infallible allocation (the OOM `handle_alloc_error` path is not modeled",
+            "  and is disclosed in receipts).",
             "",
             "## 4. Pinned Reference Models & Differential Oracles",
             "",

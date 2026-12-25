@@ -100,10 +100,11 @@ impl Baseline {
             if compilation.experimental_tree_borrows
                 || compilation.concurrent
                 || compilation.stdlib_crate.is_some()
+                || !compilation.externs.is_empty()
             {
                 return unsupported(format!(
-                    "{side} supports neither experimental_tree_borrows, concurrent, nor \
-                     stdlib_crate"
+                    "{side} supports neither experimental_tree_borrows, concurrent, \
+                     stdlib_crate, nor externs"
                 ));
             }
         }
@@ -174,6 +175,7 @@ impl StagedBaseline {
             tools,
             &baseline.compilation,
             &request.scope,
+            &[],
             &self.sources,
             &dir.join("rust"),
             &self.source_root,
@@ -362,6 +364,9 @@ mod tests {
 
     #[test]
     fn baselines_need_the_same_build_options() {
+        fn pins() -> Value {
+            json!({"dep": {"path": "externs/libdep.rlib", "sha256": "0".repeat(64)}})
+        }
         let check = |edit: fn(&mut Value)| {
             let request = request(edit);
             request.baseline.as_ref().unwrap().check(&request).map_err(|e| e.detail)
@@ -376,7 +381,7 @@ mod tests {
             }),
             Ok(())
         );
-        let edits: [(fn(&mut Value), &str); 10] = [
+        let edits: [(fn(&mut Value), &str); 12] = [
             (|r| r["baseline"]["compilation"]["panic"] = json!("abort"), "`panic`"),
             (|r| r["compilation"]["overflow_checks"] = json!(true), "`overflow_checks`"),
             (|r| r["compilation"]["target_feature"] = json!("avx2"), "`target_feature`"),
@@ -384,6 +389,8 @@ mod tests {
             (|r| r["compilation"]["concurrent"] = json!(true), "a request with a baseline"),
             (|r| r["baseline"]["compilation"]["concurrent"] = json!(true), "the baseline supports"),
             (|r| r["compilation"]["stdlib_crate"] = json!("core"), "stdlib_crate"),
+            (|r| r["compilation"]["externs"] = pins(), "a request with a baseline supports"),
+            (|r| r["baseline"]["compilation"]["externs"] = pins(), "the baseline supports"),
             (|r| r["proof"]["spec_closure"] = json!("golden.json"), "proof.spec_closure"),
             (|r| r["scope"]["assumed_stubs"] = json!(["g"]), "no assumed stubs"),
             (|r| r["baseline"]["compilation"]["env"] = json!({"A=B": "1"}), "A=B"),

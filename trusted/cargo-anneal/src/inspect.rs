@@ -1104,6 +1104,7 @@ fn verify_retained_artifacts(
                 &mut failures,
                 &mut checked_files,
             ) {
+                baseline::verify_presence(&request, s.baseline.as_ref(), &mut failures);
                 match crate::verify::retained_externs(&request, &s.externs) {
                     Ok(files) => {
                         for (path, sha256) in files {
@@ -1345,7 +1346,6 @@ fn verify_retained_artifacts(
                 let rel = format!("rust/{}", src.relative_path);
                 check_hash(&rel, &src.sha256, &mut failures, &mut checked_files);
             }
-            baseline::verify_presence(dir, s.baseline.as_ref(), &mut failures);
             if let Some(baseline) = &s.baseline {
                 let audited = s
                     .audit_sources

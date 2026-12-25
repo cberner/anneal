@@ -22,20 +22,16 @@ use crate::{
     sha256_bytes,
 };
 
-/// Check that the receipt has a baseline exactly if the retained request, whose
-/// digest the receipt records, has one. The receipt parser only compares the
-/// parts of the receipt with each other, so a receipt that drops all of those
-/// that mention the baseline is caught here.
+/// Check that the receipt has a baseline exactly if the retained `request`,
+/// whose digest the receipt records, has one. The receipt parser only compares
+/// the parts of the receipt with each other, so a receipt that drops all of
+/// those that mention the baseline is caught here.
 pub(super) fn verify_presence(
-    dir: &Path,
+    request: &[u8],
     baseline: Option<&BaselineRecord>,
     failures: &mut Vec<String>,
 ) {
-    // The check of the digest reports a request that cannot be read.
-    let Ok(bytes) = read_artifact_under_dir(dir, "request.json", MAX_ARTIFACT_FILE_BYTES) else {
-        return;
-    };
-    match StrictJsonDom::parse_with_max_bytes(&bytes, MAX_ARTIFACT_FILE_BYTES as usize) {
+    match StrictJsonDom::parse_with_max_bytes(request, MAX_ARTIFACT_FILE_BYTES as usize) {
         Ok(request) if request.get("baseline").is_some() == baseline.is_some() => {}
         Ok(_) => failures.push(
             "the receipt must have a `baseline` exactly if the retained `request.json` has one"
@@ -176,9 +172,8 @@ mod tests {
 
         // The request says whether the run had a baseline.
         let presence = |request: &Value, baseline: Option<&BaselineRecord>| {
-            fs::write(dir.path().join("request.json"), request.to_string()).unwrap();
             let mut failures = Vec::new();
-            verify_presence(dir.path(), baseline, &mut failures);
+            verify_presence(request.to_string().as_bytes(), baseline, &mut failures);
             failures
         };
         let with = json!({"baseline": {"compilation": {}}});

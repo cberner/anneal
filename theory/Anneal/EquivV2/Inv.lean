@@ -51,26 +51,7 @@ theorem holder_live {m : MemoryState} {mu : Mutability} {pt : MirTy}
     (ha : p.allocId = some a) :
     ∃ al, findAllocation a m.allocations = some al ∧ al.live = true := by
   unfold refHolderValidV2 at h
-  have h := (ok_check h).2
-  cases hL : loadRefHolderV2 m (Mutability.beq mu .mut) pt p with
-  | error k => rw [hL] at h; injection h
-  | ok q =>
-    unfold loadRefHolderV2 at hL
-    rw [ha] at hL
-    cases hT : layoutOfTyV2 pt with
-    | none => rw [hT] at hL; injection hL
-    | some lay =>
-      rw [hT] at hL
-      dsimp only at hL
-      cases hA : findAllocation a m.allocations with
-      | none => rw [hA] at hL; injection hL
-      | some al =>
-        rw [hA] at hL
-        have hC := (ok_check hL).1
-        refine ⟨al, rfl, ?_⟩
-        cases hD : al.live with
-        | true => rfl
-        | false => rw [hD] at hC; injection hC
+  injection h
 
 /-! ## Borrows
 

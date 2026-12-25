@@ -204,10 +204,10 @@ theorem write_page (cm : CallerMemory) (hc : validCallerMemory cm = true)
     (r i o : BitVec 128) (hr : r.toNat < intWidthModulus .i32)
     (hi : i.toNat < intWidthModulus .i32)
     (ho : o.toNat < intWidthModulus .i8) :
-    RunsV2 (entryProgForBody program 2)
+    RunsV2 (entryProgForBody program 4)
       (fun out => out = .returned ⟨.array
         (bytes (leBytesOfNat 8 (packedIndex r.toNat i.toNat o.toNat))), cm⟩)
-      (enter root 2 body_2 cm (entryMemoryWithCaller cm)
+      (enter root 4 body_4 cm (entryMemoryWithCaller cm)
         [pageVal r i o]) := by
   apply run_sound (fuel := 86)
   have h32 : intWidthModulus .i32 ≤ intWidthModulus .i64 := by decide
@@ -246,7 +246,7 @@ private theorem sameBytes (w n : Nat) :
       Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide))
     rw [eq, ih]
 
-theorem writer : Establishes program 2 body_2 encodeNumber := by
+theorem writer : Establishes program 4 body_4 encodeNumber := by
   apply by_entry rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
   intro q valid
   have args := valid.2.1
@@ -285,7 +285,7 @@ private theorem bytes_ok (vs : List Val) (ok : checkValUniformV2
     rw [byteArrayVals?, hw, ih tail]
     rfl
 
-private theorem fromBytes {m : MemoryState} {vs : List Val}
+theorem fromBytes {m : MemoryState} {vs : List Val}
     (ok : checkValV2 (.array vs) (.array (.int .i8 false) 8) = true) :
     execCoreCallOpWithMemOutcome m (.intFromLeBytes .i64 false)
       [(.array (.int .i8 false) 8, .array vs)] (.int .i64 false) =
@@ -369,7 +369,7 @@ noncomputable def output (n : Nat) :=
 private theorem byte_bits (v : Val) : (byteHint v).toBitVec = inputByte v := by
   cases v <;> rfl
 
-private theorem fromArray (vs : List Val) : natOfLeBytes (vs.map byteHint) =
+theorem fromArray (vs : List Val) : natOfLeBytes (vs.map byteHint) =
     readNat vs.length (vs.map inputByte) := by
   induction vs with
   | nil => rfl
@@ -378,7 +378,7 @@ private theorem fromArray (vs : List Val) : natOfLeBytes (vs.map byteHint) =
       readNat, ← byte_bits]
     rfl
 
-private theorem rawBound {vs : List Val} (ok :
+theorem rawBound {vs : List Val} (ok :
     checkValV2 (.array vs) (.array (.int .i8 false) 8) = true) :
     vs.length = 8 ∧ natOfLeBytes (vs.map byteHint) < intWidthModulus .i64 := by
   have hn : vs.length = 8 := (nat_beq_iff _ _).mp (Bool.and_eq_true_iff.mp
@@ -474,9 +474,9 @@ theorem readFields {vs : List Val}
 private theorem finishRead (cm : CallerMemory)
     (hc : validCallerMemory cm = true)
     (vs : List Val) (n : Nat) (a b c d : Option Val) :
-    RunsV2 (entryProgForBody program 3)
+    RunsV2 (entryProgForBody program 5)
       (fun out => out = .returned ⟨output n, cm⟩)
-      (stackStateV2 [callFrameV2 3 5 0 [
+      (stackStateV2 [callFrameV2 5 5 0 [
         .immediate none, .immediate (some (.array vs)),
         .immediate (some (scalarResult .i64 n)), .dead,
         .immediate (some (u8 (orderField n))), .dead, .dead,
@@ -504,9 +504,9 @@ private theorem finishRead (cm : CallerMemory)
 theorem run_read (cm : CallerMemory) (hc : validCallerMemory cm = true)
     (vs : List Val)
     (ok : checkValV2 (.array vs) (.array (.int .i8 false) 8) = true) :
-    RunsV2 (entryProgForBody program 3)
+    RunsV2 (entryProgForBody program 5)
       (fun out => out = .returned ⟨output (natOfLeBytes (vs.map byteHint)), cm⟩)
-      (enter root 3 body_3 cm (entryMemoryWithCaller cm) [.array vs]) := by
+      (enter root 5 body_5 cm (entryMemoryWithCaller cm) [.array vs]) := by
   apply segment_sound (stop := fun _ => false) (fuel := 34)
   refine ⟨ok, fromBytes ok, scalar_ok _ _, scalar_ok _ _, rfl, rfl, rfl,
     shrConstant (fits_pack _ _) (by decide), scalar_ok _ _,
@@ -542,7 +542,7 @@ private theorem array_inv {v : Val}
   | boxPtr _ a => cases a <;> cases ok
   | _ => cases ok
 
-theorem reader : Establishes program 3 body_3 decodeNumber := by
+theorem reader : Establishes program 5 body_5 decodeNumber := by
   apply by_entry rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
   intro q valid
   have args : checkArgsMatchV2 q.args [.array (.int .i8 false) 8] = true :=
@@ -583,7 +583,7 @@ private theorem encodeValid {p : Page} (hp : p.valid) (cm : CallerMemory) :
   · dsimp only [encodeNumber, Spec.pageVal]
     rw [a, b, d, Nat.mod_eq_of_lt hr, Nat.mod_eq_of_lt hi, Nat.mod_eq_of_lt ho]
 
-private theorem byte_roundtrip (xs : Bytes) : (xs.map byteVal).map inputByte =
+theorem byte_roundtrip (xs : Bytes) : (xs.map byteVal).map inputByte =
     xs := by
   induction xs with
   | nil => rfl
@@ -595,17 +595,17 @@ private theorem byte_roundtrip (xs : Bytes) : (xs.map byteVal).map inputByte =
       exact bitVec_eq_of_toNat_eq (Nat.mod_eq_of_lt x.isLt)
     rw [h]
 
-theorem codec : CodecLaw program 2 3 := by
+theorem codec : CodecLaw program 4 5 := by
   intro p hp cm hc
   let ⟨typed, encoded⟩ := encodeValid hp cm
-  have w : ValidEntryArgsV2 body_2 ⟨[Spec.pageVal p], cm⟩ :=
+  have w : ValidEntryArgsV2 body_4 ⟨[Spec.pageVal p], cm⟩ :=
     ⟨hc, Bool.and_eq_true_iff.mpr ⟨typed, rfl⟩, rfl, rfl, rfl⟩
   have bytesTyped : checkValV2 (arrayVal p.encode)
       (.array (.int .i8 false) 8) = true := by
     unfold arrayVal Page.encode
     rw [← sameBytes]
     exact array_ok _
-  have r : ValidEntryArgsV2 body_3 ⟨[arrayVal p.encode], cm⟩ :=
+  have r : ValidEntryArgsV2 body_5 ⟨[arrayVal p.encode], cm⟩ :=
     ⟨hc, Bool.and_eq_true_iff.mpr ⟨bytesTyped, rfl⟩, rfl, rfl, rfl⟩
   have decoded : decodeNumber ⟨[arrayVal p.encode], cm⟩ =
       some (.returned ⟨Spec.pageVal p, cm⟩) := by

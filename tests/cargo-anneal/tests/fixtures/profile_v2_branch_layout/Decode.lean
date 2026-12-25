@@ -32,7 +32,7 @@ private theorem number {w n : Nat} (h : n < 256 ^ w) (tail : Bytes) :
     rw [ih small]
     exact Nat.mod_add_div n 256
 
-private theorem split {x y k : Nat} (h : x < k) :
+theorem split {x y k : Nat} (h : x < k) :
     (x + k * y) % k = x ∧ (x + k * y) / k = y := by
   refine ⟨(Nat.add_mul_mod_self_left _ _ _).trans (Nat.mod_eq_of_lt h), ?_⟩
   rw [Nat.mul_comm]
@@ -217,6 +217,64 @@ theorem branch {c : Config} {s : Store} {p : Page} {ps : List Page}
   dsimp only
   rw [n, b]
   exact congrArg some r
+
+-- Rebuild just the child arrays. The suffix starts immediately after
+-- the last child number, including when there is no offset table.
+private theorem rewrite_array {ps : List Page} (move : Page → Page)
+    (ok : ∀ p, p ∈ ps → p.valid) (head sums data fresh : Bytes)
+    (hh : head.length = 8) (hs : sums.length = 16 * ps.length) :
+    rewriteChildren move ps.length
+        (head ++ sums ++ ps.flatMap Page.encode ++ data) fresh =
+      head ++ fresh ++ (ps.map move).flatMap Page.encode ++ data := by
+  unfold rewriteChildren
+  dsimp only
+  simp only [List.append_assoc, List.take_left' hh, List.drop_left' hh,
+    List.drop_left' hs, numbers ok, List.drop_left' (Tree.pages_length ps)]
+
+theorem copied_branch {c : Config} {s next : Store} {p : Page}
+    {ps : List Page} {ks : List Bytes} {raw : Bytes} {move : Page → Page}
+    (source : Spec.branch c s p ps ks raw) (ok : ∀ q, q ∈ ps → q.valid)
+    (valid : (move p).valid) (same : (move p).order = p.order)
+    (copy : ∀ bs, s p = some bs → Copied move bs (next (move p))) :
+    ∃ used, Spec.branch c next (move p) (ps.map move) ks used := by
+  let ⟨ne, count, np, hk, store, pad, rest, sums, hr, hs, b⟩ := source
+  let ⟨_, positive, tail, data, room, fits⟩ := store
+  let head := [2, pad] ++ little 2 ks.length ++ rest
+  let pos := 8 + 24 * (ks.length + 1) + offsetBytes ks.length c.keyWidth.isSome
+  let suffix := offsets c.keyWidth pos ks ++ ks.flatten
+  have size : head.length = 8 := by
+    unfold head
+    rw [List.length_append, hr]
+    rfl
+  have form : raw = head ++ sums ++ ps.flatMap Page.encode ++ suffix :=
+    b.trans (List.append_assoc _ _ _)
+  have kind : ((raw ++ tail).headD 0).toNat = 2 := by rw [b]; rfl
+  have n : readNat 2 ((raw ++ tail).drop 2) + 1 = ps.length := by
+    rw [np, b]
+    simp only [List.append_assoc]
+    exact congrArg Nat.succ (number (w := 2) count _)
+  have result := copy _ data
+  unfold Copied at result
+  rw [kind] at result
+  dsimp only at result
+  rw [n] at result
+  let ⟨fresh, length, out⟩ := result
+  let used := head ++ fresh ++ (ps.map move).flatMap Page.encode ++ suffix
+  have total : (used ++ tail).length = (raw ++ tail).length := by
+    unfold used
+    rw [form]
+    simp only [List.length_append, Tree.pages_length, List.length_map,
+      length, hs]
+  rw [form, List.append_assoc _ suffix,
+    rewrite_array move ok head sums (suffix ++ tail) fresh size hs,
+    ← List.append_assoc _ suffix] at out
+  refine ⟨used, ne, count, (List.length_map _).trans np, hk,
+    ⟨valid, positive, tail, out, ?_, ?_⟩, pad, rest, fresh, hr, ?_, ?_⟩
+  · rw [total, same, room]
+  · rw [total]
+    exact fits
+  · rw [List.length_map, length]
+  · exact (List.append_assoc _ _ _).symm
 
 private theorem valid_root {c : Config} {s : Store} {h : Nat} {v : View}
     (tree : WellFormedTree c s h v) : v.root.valid := by

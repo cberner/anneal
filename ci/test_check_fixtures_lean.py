@@ -46,6 +46,23 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertEqual(branch.edition, "2024")
         self.assertEqual(branch.panic, "abort")
         self.assertTrue(branch.overflow_checks)
+        self.assertEqual(branch.scope_kind, "selected_unit")
+        self.assertEqual(
+            branch.roots,
+            (
+                "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
+                "tree_store::btree_cursor::Position::<'a>::from_lower_bound",
+                "tree_store::btree_cursor::Position::<'a>::from_upper_bound",
+                "tree_store::page_store::base::PageNumber::serialized_size",
+                "tree_store::page_store::base::PageNumber::to_le_bytes",
+                "tree_store::page_store::base::PageNumber::from_le_bytes",
+                "<u64 as types::Key>::compare",
+            ),
+        )
+        self.assertEqual(
+            branch.instantiations,
+            ({"path": "tree_store::btree_base::branch_separator", "args": ["u64"]},),
+        )
         self.assertEqual(
             branch.helper_rels,
             (
@@ -53,6 +70,12 @@ class TestCheckFixturesLean(unittest.TestCase):
                 "profile_v2_branch_layout/Occupancy.lean",
                 "profile_v2_branch_layout/Decode.lean",
                 "profile_v2_branch_layout/PageCodec.lean",
+                "profile_v2_branch_layout/Lex.lean",
+                "profile_v2_branch_layout/Map.lean",
+                "profile_v2_branch_layout/WordOrder.lean",
+                "profile_v2_branch_layout/WordDecode.lean",
+                "profile_v2_branch_layout/WordCompare.lean",
+                "profile_v2_branch_layout/Fixed.lean",
             ),
         )
         occupancy = by_id["profile_v2_occupancy"]

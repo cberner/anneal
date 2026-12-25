@@ -568,23 +568,558 @@ def CodecLaw (p : Program) (write read : DefId) : Prop :=
     Exact p write ⟨[pageVal page], cm⟩ (.returned ⟨arrayVal page.encode, cm⟩) ∧
     Exact p read ⟨[arrayVal page.encode], cm⟩ (.returned ⟨pageVal page, cm⟩)
 
+/-!
+## Ordered map and cursor laws
+
+The configured decoder determines the rows at a root in a store. The next laws
+describe algorithms on those rows and on individual decoded pages.
+The named MIR bodies in `specs` below cover cursor bounds and u64 key
+comparison as well as page sizing and page numbers. A walk, rebuild
+or scan is a model operation. Proving the corresponding redb function
+requires a separate link from its execution to that operation.
+-/
+
+-- The lower cut is the gap before the first admitted entry. The upper
+-- cut is the gap after the last admitted entry. The MIR functions carry
+-- the borrowed slice itself, including its pointer and length.
+inductive Endpoint (α : Type) where
+  | included (key : α)
+  | excluded (key : α)
+  | unbounded
+
+inductive Gap (α : Type) where
+  | start
+  | past
+  | before (key : α)
+  | afterKey (key : α)
+
+def lower {α : Type} : Endpoint α → Gap α
+  | .included x => .before x
+  | .excluded x => .afterKey x
+  | .unbounded => .start
+
+def upper {α : Type} : Endpoint α → Gap α
+  | .included x => .afterKey x
+  | .excluded x => .before x
+  | .unbounded => .past
+
+def fromBound : Val → Option (Endpoint Val)
+  | .adtVal 0 (.tuple [k]) => some (.included k)
+  | .adtVal 1 (.tuple [k]) => some (.excluded k)
+  | .adtVal 2 (.tuple []) => some .unbounded
+  | _ => none
+
+def gapVal : Gap Val → Val
+  | .start => .adtVal 0 (.tuple [])
+  | .past => .adtVal 1 (.tuple [])
+  | .before k => .adtVal 2 (.tuple [k])
+  | .afterKey k => .adtVal 3 (.tuple [k])
+
+def endpoint (cut : Endpoint Val → Gap Val) (q : Query) : Option TerminalOut :=
+  match q.args with
+  | [b] => match fromBound b with
+    | some arg => some (.returned ⟨gapVal (cut arg), q.callerMem⟩)
+    | none => none
+  | _ => none
+
+-- Model a read of a serialized key. In particular the gap computation
+-- cannot silently change which bytes the caller may subsequently read.
+inductive Reads (cm : CallerMemory) : Val → Bytes → Prop where
+  | slice (p : PtrVal) (n : UInt64) (xs : List UInt8)
+      (read : byteCmpRead (entryMemoryWithCaller cm) p n.toNat = .ok xs)
+      (size : xs.length = n.toNat) :
+      Reads cm (.slicePtr p n) (xs.map UInt8.toBitVec)
+
+inductive EndpointAt (cm : CallerMemory) :
+    Endpoint Val → Endpoint Bytes → Prop where
+  | included {v k} (h : Reads cm v k) :
+      EndpointAt cm (.included v) (.included k)
+  | excluded {v k} (h : Reads cm v k) :
+      EndpointAt cm (.excluded v) (.excluded k)
+  | unbounded : EndpointAt cm .unbounded .unbounded
+
+inductive GapAt (cm : CallerMemory) : Gap Val → Gap Bytes → Prop where
+  | start : GapAt cm .start .start
+  | past : GapAt cm .past .past
+  | before {v k} (h : Reads cm v k) : GapAt cm (.before v) (.before k)
+  | afterKey {v k} (h : Reads cm v k) : GapAt cm (.afterKey v) (.afterKey k)
+
+-- All map laws are conditional on the key implementation providing a
+-- strict total order on the serialized keys. Equality is byte equality.
+-- This contract fits canonical encodings, including u64 and byte strings.
+abbrev Compare := Bytes → Bytes → OrderingVal
+
+structure KeyOrder (c : Config) (cmp : Compare) : Prop where
+  trans : Transitive c
+  less : ∀ x y, cmp x y = .less ↔ c.lt x y
+  equal : ∀ x y, cmp x y = .equal ↔ x = y
+  greater : ∀ x y, cmp x y = .greater ↔ c.lt y x
+
+def lookup (q : Bytes) : List Entry → Option Bytes
+  | [] => none
+  | (k, v) :: xs => if q = k then some v else lookup q xs
+
+-- The map of a root is determined by the entries of its reachable leaves.
+-- A nonempty tree can still have a missing key.
+def View.get (t : View) (q : Bytes) := lookup q t.rows
+
+-- Search a half-open interval of key indices. The same index selects
+-- a branch child, including the final child when all separators are less
+-- than the query. Exhaustion and invalid probes are explicit failures.
+def search (cmp : Compare) (q : Bytes) (ks : List Bytes) :
+    Nat → Nat → Nat → Option (Nat × Bool)
+  | 0, _, _ => none
+  | fuel + 1, lo, hi =>
+    if lo < hi then
+      let mid := Nat.div (lo + hi) 2
+      match ks[mid]? with
+      | none => none
+      | some k =>
+        match cmp q k with
+        | .less => search cmp q ks fuel lo mid
+        | .equal => some (mid, true)
+        | .greater => search cmp q ks fuel (mid + 1) hi
+    else some (lo, false)
+
+def position (cmp : Compare) (q : Bytes) (ks : List Bytes) :=
+  search cmp q ks (ks.length + 1) 0 ks.length
+
+def Located (c : Config) (ks : List Bytes) (q : Bytes)
+    (i : Nat) (hit : Bool) : Prop :=
+  i ≤ ks.length ∧ (hit = true ↔ ks[i]? = some q) ∧
+  (∀ j k, ks[j]? = some k → j < i → c.lt k q) ∧
+  (∀ j k, ks[j]? = some k → i ≤ j → k = q ∧ i = j ∨ c.lt q k)
+
+def FindLaw (c : Config) (cmp : Compare) (t : View) : Prop :=
+  ∀ q, (∀ v, t.get q = some v ↔ (q, v) ∈ t.rows) ∧
+    ∃ i hit, position cmp q (t.rows.map Prod.fst) = some (i, hit) ∧
+      Located c (t.rows.map Prod.fst) q i hit ∧
+      t.get q = (if hit then (t.rows[i]?).map Prod.snd else none)
+
+def RouteLaw (c : Config) (cmp : Compare) : Prop :=
+  ∀ vs ks, Partition c vs ks → live vs → ∀ q,
+    ∃ i hit child, position cmp q ks = some (i, hit) ∧
+      vs[i]? = some child ∧ lookup q (contents vs) = child.get q
+
+def earlier (cmp : Compare) (e : Entry) : Gap Bytes → Bool
+  | .start => false
+  | .past => true
+  | .before k => match cmp e.1 k with | .less => true | _ => false
+  | .afterKey k => match cmp e.1 k with | .greater => false | _ => true
+
+def matchesLower (c : Config) (k : Bytes) : Endpoint Bytes → Prop
+  | .included a => a = k ∨ c.lt a k
+  | .excluded a => c.lt a k
+  | .unbounded => True
+
+def matchesUpper (c : Config) (k : Bytes) : Endpoint Bytes → Prop
+  | .included b => k = b ∨ c.lt k b
+  | .excluded b => c.lt k b
+  | .unbounded => True
+
+def forward (cmp : Compare) (lo hi : Gap Bytes) (xs : List Entry) :=
+  (xs.dropWhile (fun e => earlier cmp e lo)).takeWhile
+    (fun e => earlier cmp e hi)
+
+def backward (cmp : Compare) (lo hi : Gap Bytes) (xs : List Entry) :=
+  (xs.reverse.dropWhile (fun e => !earlier cmp e hi)).takeWhile
+    (fun e => !earlier cmp e lo)
+
+def ScanLaw (c : Config) (cmp : Compare) (t : View) : Prop :=
+  ∀ a b, let xs := forward cmp (lower a) (upper b) t.rows
+         ordered c xs ∧ backward cmp (lower a) (upper b) t.rows = xs.reverse ∧
+         ∀ k v, (k, v) ∈ xs ↔ t.get k = some v ∧
+           matchesLower c k a ∧ matchesUpper c k b
+
+def changeValue (k : Bytes) (value : Option Bytes) (xs : List Entry) :=
+  match value with
+  | none => xs
+  | some v => (k, v) :: xs
+
+-- Insert a missing key, replace a present key or remove the key. The
+-- map law relates this ordered row edit to pointwise functional update.
+def edit (cmp : Compare) (k : Bytes) (value : Option Bytes) :
+    List Entry → List Entry
+  | [] => changeValue k value []
+  | e :: es =>
+    match cmp k e.1 with
+    | .less => changeValue k value (e :: es)
+    | .equal => changeValue k value es
+    | .greater => e :: edit cmp k value es
+
+def EditLaw (c : Config) (cmp : Compare) (t : View) : Prop :=
+  ∀ k value, let ys := edit cmp k value t.rows
+             ordered c ys ∧
+             ∀ q, lookup q ys = if q = k then value else t.get q
+
+def MapLaws : Prop :=
+  ∀ c cmp, KeyOrder c cmp → RouteLaw c cmp ∧
+    ∀ s h t, WellFormedTree c s h t →
+      FindLaw c cmp t ∧ ScanLaw c cmp t ∧ EditLaw c cmp t
+
+-- Relate the exact machine output to the decoded cuts used in the two
+-- scan directions. Each encoded bound must actually occur in the query.
+def CursorLaw (p : Program) (i : Nat) (model : Endpoint Bytes → Gap Bytes) :=
+  ∀ b q arg x key, Trusted.MirSemantics.getElem? p.bodies i = some b →
+    ValidEntryArgsV2 b q → q.args = [arg] → fromBound arg = some x →
+    EndpointAt q.callerMem x key →
+    ∃ g, Exact p i q (.returned ⟨gapVal g, q.callerMem⟩) ∧
+      GapAt q.callerMem g (model key)
+
+-- Relocation copies each page, then rewrites the two arrays after
+-- the branch header. Decode the old child numbers from the source
+-- bytes. The page store may replace checksums, but it must preserve
+-- the header, key table, keys and unused tail. A branch has canonical
+-- child numbers, so re-encoding an unmoved child leaves its bytes intact.
+noncomputable def rewriteChildren (move : Page → Page) (n : Nat)
+    (bs sums : Bytes) : Bytes :=
+  let data := (bs.drop 8).drop (16 * n)
+  let children := readNumbers n data
+  bs.take 8 ++ sums ++ (children.map move).flatMap Page.encode ++
+    data.drop (8 * n)
+
+def Copied (move : Page → Page) (bs : Bytes) (out : Option Bytes) : Prop :=
+  match (bs.headD 0).toNat with
+  | 1 => out = some bs
+  | 2 =>
+    let n := readNat 2 (bs.drop 2) + 1
+    ∃ sums, sums.length = 16 * n ∧ out = some (rewriteChildren move n bs sums)
+  | _ => False
+
+-- The map describes the pages actually moved, with identity for an
+-- unchanged page. The store supplies disjoint blocks of the same size.
+def Moved (s next : Store) (move : Page → Page) (pages : List Page) : Prop :=
+  ∀ p, p ∈ pages →
+    (move p).valid ∧ (move p).order = p.order ∧
+    (∀ q, q ∈ pages → separate p q → separate (move p) (move q)) ∧
+    ∀ bs, s p = some bs → Copied move bs (next (move p))
+
+def relocate (move : Page → Page) (t : View) : View :=
+  ⟨move t.root, t.below.map move, t.rows⟩
+
+def Relocation : Prop :=
+  ∀ c s next move h t, WellFormedTree c s h t →
+    Moved s next move t.pages →
+    WellFormedTree c next h (relocate move t) ∧
+      ∀ q, (relocate move t).get q = t.get q
+
+-- Specialize the comparator contract to byte strings. The core operation
+-- reads the shorter prefix and breaks ties by length. The mathematical
+-- comparison below reads whole lists from left to right.
+def order : ByteCmp → OrderingVal
+  | .lt => .less
+  | .eq => .equal
+  | .gt => .greater
+
+noncomputable def compareBytes (a b : Bytes) : OrderingVal :=
+  order (byteListCmp (a.map UInt8.ofBitVec) (b.map UInt8.ofBitVec))
+
+noncomputable def byteKeys (c : Config) : Config :=
+  { c with lt := fun a b => compareBytes a b = .less }
+
+def ByteLaw : Prop :=
+  (∀ c, KeyOrder (byteKeys c) compareBytes) ∧
+  ∀ cm p n a r l b,
+    Reads cm (.slicePtr p n) a → Reads cm (.slicePtr r l) b →
+    execByteCmp (entryMemoryWithCaller cm) .cmp (p, n) (r, l) .ordering =
+      .ok (.ordering (compareBytes a b), entryMemoryWithCaller cm)
+
+-- Splice at a binary-search result. On a hit, skip exactly the old
+-- entry. On a miss, insert before the first strictly greater key.
+def splice (q : Bytes) (value : Option Bytes) (xs : List Entry)
+    (i : Nat) (found : Bool) : List Entry :=
+  xs.take i ++ changeValue q value (xs.drop (if found then i + 1 else i))
+
+-- A replacement can occupy one or several pages. Siblings outside the
+-- search path retain their entries in the same relative order.
+noncomputable def plug : List View → Nat → List Entry → List Entry
+  | [], _, _ => []
+  | _ :: vs, 0, ys => ys ++ contents vs
+  | v :: vs, i + 1, ys => v.rows ++ plug vs i ys
+
+-- Follow child page numbers through a well-formed tree. Each step uses
+-- the search result on that page. The walk records both the value read
+-- and the rows to be serialized if the caller applies the edit. It does
+-- not assume the result of any lookup or the effect of any map update.
+inductive Walk (c : Config) (s : Store) (cmp : Compare) (q : Bytes)
+    (value : Option Bytes) :
+    Nat → View → List Page → Option Bytes → List Entry → Prop where
+  | terminal {v : View} {i : Nat} {hit : Bool}
+      (data : leaf c s v.root v.rows)
+      (atKey : position cmp q (v.rows.map Prod.fst) = some (i, hit)) :
+      Walk c s cmp q value 0 v [v.root]
+        (if hit then v.rows[i]?.map Prod.snd else none)
+        (splice q value v.rows i hit)
+  | descend {h : Nat} {v : View} {vs : List View} {ks : List Bytes}
+      {raw : Bytes} {i : Nat} {hit : Bool} {child : View}
+      {path : List Page} {prior : Option Bytes} {ys : List Entry}
+      (data : branch c s v.root (vs.map View.root) ks raw)
+      (part : Partition c vs ks) (rows : v.rows = contents vs)
+      (below : v.below = vs.flatMap View.pages)
+      (children : subtrees c s h vs)
+      (atKey : position cmp q ks = some (i, hit))
+      (atChild : vs[i]? = some child)
+      (down : Walk c s cmp q value h child path prior ys) :
+      Walk c s cmp q value (h + 1) v (v.root :: path) prior (plug vs i ys)
+
+def WalkLaw : Prop :=
+  ∀ c cmp, KeyOrder c cmp → ∀ s h v, WellFormedTree c s h v →
+    ∀ q value,
+      (∃ path prior ys, Walk c s cmp q value h v path prior ys) ∧
+      ∀ path prior ys, Walk c s cmp q value h v path prior ys →
+        path.length = h + 1 ∧ (∀ p, p ∈ path → p ∈ v.pages) ∧
+        prior = v.get q ∧ ordered c ys ∧
+        ∀ x, lookup x ys = if x = q then value else v.get x
+
+-- A successful update can return an empty tree, replace the root or
+-- leave it at its former height. Relate the root in the new page store
+-- to every key, including the overwritten or removed entry.
+def MutationLaw : Prop :=
+  ∀ c cmp, KeyOrder c cmp → ∀ s h v, WellFormedTree c s h v →
+    ∀ q value path prior ys, Walk c s cmp q value h v path prior ys →
+      ∀ next level (root : Option View),
+        Rebuild c s next level ys root.toList →
+        prior = v.get q ∧
+        (match root with
+          | none => ys = []
+          | some t => WellFormedTree c next level t ∧ t.rows = ys) ∧
+        ∀ x, root.bind (fun t => t.get x) = if x = q then value else v.get x
+
+-- Start at a page number and decode only the selected path. Distinguish
+-- an absent key (some none) from a failed read or exhausted fuel (none).
+noncomputable def seek (c : Config) (s : Store) (cmp : Compare) (q : Bytes) :
+    Nat → Page → Option (List Page × Option Bytes)
+  | 0, _ => none
+  | fuel + 1, p =>
+    match readPage c s p with
+    | none => none
+    | some (.leaf xs) =>
+      match position cmp q (xs.map Prod.fst) with
+      | none => none
+      | some (i, hit) =>
+        some ([p], if hit then xs[i]?.map Prod.snd else none)
+    | some (.branch ps ks) =>
+      match position cmp q ks with
+      | none => none
+      | some (i, _) =>
+        match ps[i]? with
+        | none => none
+        | some child => (seek c s cmp q fuel child).map
+            (fun result => (p :: result.1, result.2))
+
+noncomputable def readKey (c : Config) (s : Store) (cmp : Compare)
+    (fuel : Nat) (root : Option Page) (q : Bytes) : Option (Option Bytes) :=
+  match root with
+  | none => some none
+  | some p => (seek c s cmp q fuel p).map Prod.snd
+
+-- A full decode followed by a scan specifies the range result. It
+-- abstracts away the cursor's incremental descent and I/O schedule.
+noncomputable def readRange (c : Config) (s : Store) (cmp : Compare)
+    (fuel : Nat) (p : Page) (a b : Endpoint Bytes) (rev : Bool) :=
+  (readTree c s fuel p).map fun t =>
+    if rev then backward cmp (lower a) (upper b) t.rows
+    else forward cmp (lower a) (upper b) t.rows
+
+-- Compare the pages actually visited with the update path. Each lookup
+-- or scan starts at the root number in the corresponding store, using
+-- the same configuration and key order before and after a move or edit.
+def AccessLaw : Prop :=
+  ∀ c cmp, KeyOrder c cmp → ∀ s h t, WellFormedTree c s h t →
+    let get := readKey c s cmp (h + 1) (some t.root)
+    (∀ q, get q = some (t.get q)) ∧
+    (∀ a b, ∃ xs,
+      readRange c s cmp (h + 1) t.root a b false = some xs ∧
+      readRange c s cmp (h + 1) t.root a b true = some xs.reverse ∧
+      ordered c xs ∧ ∀ k v, (k, v) ∈ xs ↔ get k = some (some v) ∧
+        matchesLower c k a ∧ matchesUpper c k b) ∧
+    (∀ next move, Moved s next move t.pages → ∀ q,
+      readKey c next cmp (h + 1) (some (move t.root)) q = get q) ∧
+    ∀ q value path prior ys, Walk c s cmp q value h t path prior ys →
+      seek c s cmp q (h + 1) t.root = some (path, prior) ∧
+      ∀ next level (root : Option View),
+        Rebuild c s next level ys root.toList → ∀ x,
+        readKey c next cmp (level + 1) (root.map View.root) x =
+          if x = q then some value else get x
+
+-- A u64 key has exactly eight little-endian bytes. Extend its order
+-- to arbitrary lists for KeyOrder by placing a leading 1 above the
+-- most significant byte. Equal-length inputs add the same constant.
+def rank : Bytes → Nat
+  | [] => 1
+  | b :: bs => b.toNat + 256 * rank bs
+
+def compareWords (a b : Bytes) : OrderingVal :=
+  if rank a < rank b then .less
+  else if rank a = rank b then .equal else .greater
+
+def wordKeys (c : Config) : Config :=
+  { c with keyWidth := some 8, lt := fun a b => rank a < rank b }
+
+-- The integer reader copies the initialized bytes of the slice into
+-- an array. A wrong length reaches the unwrap on the error path.
+noncomputable def wordSource (m : MemoryState) : Val → Option Bytes
+  | .slicePtr p n =>
+    if n.toNat = 8 then
+      match p.allocId with
+      | none => none
+      | some id =>
+        match readBytes m ⟨id, p.offsetBytes.toNat⟩ 8 0 with
+        | .error _ => none
+        | .ok bs => (initBytes? bs).map (List.map UInt8.toBitVec)
+    else none
+  | _ => none
+
+noncomputable def wordInput (cm : CallerMemory) :=
+  wordSource (entryMemoryWithCaller cm)
+
+def uint64 (n : Nat) : Val := .scalar ⟨.i64, false, BitVec.ofNat 128 n⟩
+
+noncomputable def fromWord (q : Query) : Option TerminalOut :=
+  match q.args with
+  | [v] => some (match wordInput q.callerMem v with
+    | none => .aborted q.callerMem
+    | some bs => .returned ⟨uint64 (readNat 8 bs), q.callerMem⟩)
+  | _ => none
+
+noncomputable def compareWord (q : Query) : Option TerminalOut :=
+  match q.args with
+  | [v, w] =>
+    some (match wordInput q.callerMem v, wordInput q.callerMem w with
+    | some a, some b => .returned ⟨.ordering (compareWords a b), q.callerMem⟩
+    | _, _ => .aborted q.callerMem)
+  | _ => none
+
+def WordLaw (p : Program) (cmp read : DefId) : Prop :=
+  (∀ c, KeyOrder (wordKeys c) compareWords) ∧
+  (∀ a b : Bytes, a.length = 8 → b.length = 8 →
+    (compareWords a b = .less ↔ readNat 8 a < readNat 8 b)) ∧
+  (∀ body q v bytes, Trusted.MirSemantics.getElem? p.bodies read = some body →
+    ValidEntryArgsV2 body q → q.args = [v] → Reads q.callerMem v bytes →
+    bytes.length = 8 →
+    Exact p read q (.returned ⟨uint64 (readNat 8 bytes), q.callerMem⟩)) ∧
+  ∀ body q v w a b, Trusted.MirSemantics.getElem? p.bodies cmp = some body →
+    ValidEntryArgsV2 body q → q.args = [v, w] →
+    Reads q.callerMem v a → Reads q.callerMem w b →
+    a.length = 8 → b.length = 8 →
+    Exact p cmp q (.returned ⟨.ordering (compareWords a b), q.callerMem⟩)
+
+-- The fixed-width case borrows the left key even when a shorter
+-- prefix would separate the two children. For &[u8], shorten the
+-- right key only if that also saves space relative to the left one.
+abbrev Separator := Bytes → Bytes → Bytes
+
+-- Number of equal bytes seen before a mismatch or either end.
+def common : Bytes → Bytes → Nat
+  | a :: xs, b :: ys => if a = b then common xs ys + 1 else 0
+  | _, _ => 0
+
+def byteSeparator (width : Option Nat) (a b : Bytes) : Bytes :=
+  if width.isSome then a else
+    let n := common a b + 1
+    if n < a.length ∧ n < b.length then b.take n else a
+
+def Separates (c : Config) (pick : Separator) : Prop :=
+  ∀ a b, c.lt a b →
+    (a = pick a b ∨ c.lt a (pick a b)) ∧ c.lt (pick a b) b ∧
+      (pick a b).length ≤ a.length ∧ (c.keyWidth.isSome → pick a b = a)
+
+-- Generate the branch's keys from the actual adjacent extrema. A
+-- missing child or empty child makes this computation fail.
+def separators (pick : Separator) : List View → Option (List Bytes)
+  | [] => none
+  | [v] => if v.rows.isEmpty then none else some []
+  | v :: w :: vs =>
+    match v.rows.getLast?, w.rows.head?, separators pick (w :: vs) with
+    | some a, some b, some ks => some (pick a.1 b.1 :: ks)
+    | _, _, _ => none
+
+def SeparatorLaw : Prop :=
+  (∀ c, Separates (byteKeys c) (byteSeparator c.keyWidth)) ∧
+  (∀ c, Separates (wordKeys c) (fun a _ => a)) ∧
+  ∀ c cmp, KeyOrder c cmp → ∀ pick, Separates c pick →
+    ∀ old next h xs vs, Rebuild c old next h xs vs → ordered c xs →
+      2 ≤ vs.length →
+      ∃ ks, separators pick vs = some ks ∧ ks.length + 1 = vs.length ∧
+        Partition c vs ks ∧ ∀ p, written c next p vs ks →
+          WellFormedTree c next (h + 1) (assemble p vs) ∧
+          ∀ q, readKey c next cmp (h + 2) (some p) q = some (lookup q xs)
+
+-- An absent root is the empty map. The first insertion needs one
+-- encoded leaf, even for a value larger than an order-zero page.
+-- The count equation distinguishes replacement and unsuccessful
+-- removal from insertion and successful removal. It describes row
+-- counts, independently of arithmetic in redb's BtreeHeader.
+def RootLaw : Prop :=
+  ∀ c cmp, KeyOrder c cmp → ∀ s,
+    (∀ q, readKey c s cmp 0 none q = some none) ∧
+    (∀ next p k v, placed c next p [(k, v)] →
+      let t : View := ⟨p, [], [(k, v)]⟩
+      Rebuild c s next 0 t.rows [t] ∧ WellFormedTree c next 0 t ∧
+      ∀ x, readKey c next cmp 1 (some p) x =
+        some (if x = k then some v else none)) ∧
+    ∀ h t, WellFormedTree c s h t →
+      ∀ q value path prior ys, Walk c s cmp q value h t path prior ys →
+        ∀ next level (root : Option View),
+          Rebuild c s next level ys root.toList →
+          (contents root.toList).length + prior.toList.length =
+            t.rows.length + value.toList.length
+
+-- At fixed width redb returns the entire left key, as a borrowed Cow.
+-- The Value and Key methods below are the u64 instantiation.
+def fixedWidth (q : Query) : Option TerminalOut :=
+  some (.returned ⟨.optionVal (some (word 8)), q.callerMem⟩)
+
+def borrowedLeft (q : Query) : Option TerminalOut :=
+  match q.args with
+  | [a, _] => some (.returned ⟨.adtVal 0 (.tuple [a]), q.callerMem⟩)
+  | _ => none
+
+def FixedLaw (p : Program) (i : Nat) : Prop :=
+  ∀ body q v w a b, Trusted.MirSemantics.getElem? p.bodies i = some body →
+    ValidEntryArgsV2 body q → q.args = [v, w] →
+    Reads q.callerMem v a → Reads q.callerMem w b →
+    a.length = 8 → b.length = 8 → compareWords a b = .less →
+    ∃ r key, Exact p i q (.returned ⟨.adtVal 0 (.tuple [r]), q.callerMem⟩) ∧
+      Reads q.callerMem r key ∧ key = a ∧ key.length = 8 ∧
+        readNat 8 key < readNat 8 b
+
 def specs : SpecsV2 :=
   { property := fun p =>
       p.pointerWidthBits = 64 ∧
       Specifies p 0
         "rust-path-v1::tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes"
         required ∧
-      Specifies p 1
+      Specifies p 3
         "rust-path-v1::tree_store::page_store::base::PageNumber::serialized_size"
         pageNumber ∧
       BranchLaw p ∧ TreeLaws ∧ BranchLaws ∧ Rebalance ∧ PackingLaw ∧
       EndpointLaw ∧ OccupancyLaw ∧ DecodingLaw ∧
-      Specifies p 2
+      Specifies p 4
         "rust-path-v1::tree_store::page_store::base::PageNumber::to_le_bytes"
         encodeNumber ∧
-      Specifies p 3
+      Specifies p 5
         "rust-path-v1::tree_store::page_store::base::PageNumber::from_le_bytes"
         decodeNumber ∧
-      CodecLaw p 2 3 ∧ FinishLaw p }
+      CodecLaw p 4 5 ∧ FinishLaw p ∧
+      Specifies p 1
+        "rust-path-v1::tree_store::btree_cursor::Position::<'a>::from_lower_bound"
+        (endpoint lower) ∧
+      Specifies p 2
+        "rust-path-v1::tree_store::btree_cursor::Position::<'a>::from_upper_bound"
+        (endpoint upper) ∧
+      CursorLaw p 1 lower ∧ CursorLaw p 2 upper ∧
+      MapLaws ∧ Relocation ∧ ByteLaw ∧ WalkLaw ∧ MutationLaw ∧ AccessLaw ∧
+      Specifies p 6 "rust-path-v1::<u64 as types::Key>::compare" compareWord ∧
+      Specifies p 8 "rust-path-v1::<u64 as types::Value>::from_bytes" fromWord ∧
+      WordLaw p 6 8 ∧ SeparatorLaw ∧ RootLaw ∧
+      Specifies p 7
+        "rust-path-v1::tree_store::btree_base::branch_separator::<u64>"
+        borrowedLeft ∧
+      Specifies p 9 "rust-path-v1::<u64 as types::Value>::fixed_width"
+        fixedWidth ∧
+      Specifies p 10 "rust-path-v1::<u64 as types::Key>::separator"
+        borrowedLeft ∧
+      FixedLaw p 7 }
 
 end Spec

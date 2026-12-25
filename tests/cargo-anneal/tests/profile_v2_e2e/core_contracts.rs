@@ -343,6 +343,7 @@ fn check_layout(
     spec: &str,
     proof: &str,
     helpers: &[(&str, &str)],
+    scope: Value,
     mutation: Option<(&str, &str)>,
 ) {
     let dir = TempDir::new().unwrap();
@@ -361,7 +362,12 @@ fn check_layout(
     fs::write(lean.join("Spec.lean"), spec).unwrap();
     fs::write(lean.join("Proof.lean"), proof).unwrap();
 
-    let mut request = structs_request(&rust, &lean, name, json!({"kind": "crate"}));
+    let expected = match scope["kind"].as_str() {
+        Some("crate") => "crate_verified",
+        Some("selected_unit") => "selected_unit_verified",
+        _ => panic!("unknown layout fixture scope"),
+    };
+    let mut request = structs_request(&rust, &lean, name, scope);
     request["compilation"]["edition"] = json!("2024");
     request["compilation"]["panic"] = json!("abort");
     request["compilation"]["overflow_checks"] = json!(true);
@@ -376,7 +382,7 @@ fn check_layout(
     if mutation.is_some() {
         result.expect_proof_failed();
     } else {
-        result.expect_ok("crate_verified");
+        result.expect_ok(expected);
         result.expect_profile_v2_assumptions();
     }
 }
@@ -392,6 +398,7 @@ pub(crate) fn verifies_leaf_occupancy() {
             include_str!("../fixtures/profile_v2_occupancy/Spec.lean"),
             include_str!("../fixtures/profile_v2_occupancy/Proof.lean"),
             &[],
+            json!({"kind": "crate"}),
             mutation,
         );
     }
@@ -400,6 +407,23 @@ pub(crate) fn verifies_leaf_occupancy() {
 /// Keep each complete verification in a separate test so the positive
 /// case and each independent mutation have their own time budget.
 pub(crate) fn check_branch_layout(mutation: Option<(&str, &str)>) {
+    // Include the u64 instantiation and every other entry in the
+    // fixture. The proof binds all eleven bodies to their identities.
+    let scope = json!({
+        "kind": "selected_unit",
+        "roots": [
+            "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
+            "tree_store::btree_cursor::Position::<'a>::from_lower_bound",
+            "tree_store::btree_cursor::Position::<'a>::from_upper_bound",
+            "tree_store::page_store::base::PageNumber::serialized_size",
+            "tree_store::page_store::base::PageNumber::to_le_bytes",
+            "tree_store::page_store::base::PageNumber::from_le_bytes",
+            "<u64 as types::Key>::compare",
+        ],
+        "instantiations": [
+            {"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}
+        ]
+    });
     check_layout(
         "branch_layout",
         include_str!("../fixtures/profile_v2_branch_layout/lib.rs"),
@@ -410,7 +434,14 @@ pub(crate) fn check_branch_layout(mutation: Option<(&str, &str)>) {
             ("Occupancy", include_str!("../fixtures/profile_v2_branch_layout/Occupancy.lean")),
             ("Decode", include_str!("../fixtures/profile_v2_branch_layout/Decode.lean")),
             ("PageCodec", include_str!("../fixtures/profile_v2_branch_layout/PageCodec.lean")),
+            ("Lex", include_str!("../fixtures/profile_v2_branch_layout/Lex.lean")),
+            ("Map", include_str!("../fixtures/profile_v2_branch_layout/Map.lean")),
+            ("WordOrder", include_str!("../fixtures/profile_v2_branch_layout/WordOrder.lean")),
+            ("WordDecode", include_str!("../fixtures/profile_v2_branch_layout/WordDecode.lean")),
+            ("WordCompare", include_str!("../fixtures/profile_v2_branch_layout/WordCompare.lean")),
+            ("Fixed", include_str!("../fixtures/profile_v2_branch_layout/Fixed.lean")),
         ],
+        scope,
         mutation,
     );
 }

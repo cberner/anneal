@@ -171,7 +171,9 @@ exhaustive.
   The [branch deletion code][redb-delete] supplied the merge rule
   and the root exception.
   Their [page layout][redb-occupancy] and [page number encoding][redb-page]
-  guided the branch sizing and subtree proofs.
+  guided the branch sizing and subtree proofs. Their
+  [cursor positions][redb-cursor] and [key types][redb-keys] informed
+  the endpoint, scan and key comparison proofs.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
   loop-header invariants.
@@ -255,6 +257,8 @@ and bundled static assets, see
 [redb-occupancy]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_base.rs
 [redb-delete]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_mutator.rs
 [redb-page]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/page_store/base.rs
+[redb-cursor]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_cursor.rs
+[redb-keys]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/types.rs
 [raptorq]: https://github.com/cberner/raptorq/tree/f5fa585754806e369b0311a23e93a5a98eb97a66
 [x86-tso-paper]: https://doi.org/10.1007/978-3-642-03359-9_27
 [xxh3-rust]: https://github.com/cberner/xxh3/tree/9a1ebc79489fdd846c5bf73cee808c26bb9219ed

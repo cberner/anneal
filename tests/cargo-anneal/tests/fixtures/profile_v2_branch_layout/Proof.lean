@@ -13,6 +13,9 @@ import Tree
 import Occupancy
 import Decode
 import PageCodec
+import Lex
+import Map
+import Fixed
 import Anneal.MirSymExec.V2.Program.Contract
 import Anneal.MirSymExec.V2.Program.Checked
 import Anneal.MirSymExec.V2.Program.Arguments
@@ -30,7 +33,7 @@ noncomputable abbrev uint := MirTy.int .isize false
 noncomputable abbrev word := unsigned .isize
 noncomputable abbrev opt := MirTy.option uint
 
-theorem page_number : Establishes program 1 body_1 Spec.pageNumber := by
+theorem page_number : Establishes program 3 body_3 Spec.pageNumber := by
   apply by_entry rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
   intro q hq
   have he : q.args = [] := checkArgsMatchV2_nil_iff.mp hq.2.1
@@ -116,7 +119,6 @@ theorem success {x : BitVec 128} {n : Nat} {cm : CallerMemory}
   rw [show BitVec.ofNat 128 x.toNat = x from
     bitVec_eq_of_toNat_eq (bv_toNat_ofNat_of_lt (bv_toNat_lt x))]
   rfl
-
 
 private theorem variable_key {b : Bool} (h : (!b) = true) : b = false := by
   cases b <;> first | rfl | cases h
@@ -268,6 +270,202 @@ theorem finish_law : Spec.FinishLaw program := by
       ite_eq_right (fun h => under (threshold.mpr h))]
     exact ⟨rfl, rfl⟩
 
+-- Both cursor endpoints carry their entire borrowed byte slice. Keep
+-- the original provenance, offset and length through the reborrow.
+abbrev bytesTy : MirTy := .slice (.int .i8 false)
+abbrev borrowedTy : MirTy := .ref .shared bytesTy
+
+def key (id : Option AllocId) (off len : UInt64) : Val :=
+  .slicePtr ⟨id, off, .isize⟩ len
+
+def tagged (i : Nat) (v : Val) : Val := .adtVal i (.tuple [v])
+
+def Readable (cm : CallerMemory) (v : Val) : Prop :=
+  refValidInMem (entryMemoryWithCaller cm) .shared bytesTy v = .ok ()
+
+inductive Input (cm : CallerMemory) : List Val → Prop where
+  | included {id off len} (h : Readable cm (key id off len)) :
+      Input cm [tagged 0 (key id off len)]
+  | excluded {id off len} (h : Readable cm (key id off len)) :
+      Input cm [tagged 1 (key id off len)]
+  | unbounded : Input cm [.adtVal 2 (.tuple [])]
+
+private theorem payload {lay : StructLayout} {v : Val}
+    (valid : checkValV2 v (.struct_ lay [borrowedTy]) = true) :
+    ∃ id off len, v = .tuple [key id off len] := by
+  let ⟨vs, eq, ok⟩ := checkValV2_struct_iff.mp valid
+  let ⟨x, xs, vals, first, rest⟩ := checkValV2List_cons_iff.mp ok
+  let ⟨p, n, found, width⟩ := checkValV2_slice_u8_inv first
+  cases p with
+  | mk id off w =>
+    change w = .isize at width
+    cases width
+    refine ⟨id, off, n, ?_⟩
+    rw [eq, vals, checkValV2List_nil_iff.mp rest, found]
+    rfl
+
+private theorem readable {cm : CallerMemory} {id : Option AllocId}
+    {off len : UInt64}
+    (h : ((refsValidInMem (entryMemoryWithCaller cm) borrowedTy
+        (key id off len) && true) && true) = true) :
+    Readable cm (key id off len) := by
+  have ok := bool_and_left (bool_and_left h)
+  change (match refValidInMem (entryMemoryWithCaller cm) .shared
+      bytesTy (key id off len) with
+    | .ok () => true
+    | .error _ => false) = true at ok
+  unfold Readable
+  cases he : refValidInMem (entryMemoryWithCaller cm) .shared
+      bytesTy (key id off len) with
+  | ok u => cases u; rfl
+  | error e => rw [he] at ok; cases ok
+
+theorem input {cm : CallerMemory} {args : List Val}
+    (typed : checkArgsMatchV2 args [ty_8] = true)
+    (valid : refsValidInMemList (entryMemoryWithCaller cm) [ty_8] args =
+      true) : Input cm args := by
+  let ⟨v, eq, h⟩ := checkArgsMatchV2_singleton_inv typed
+  let ⟨i, p, tag, fields⟩ := checkValV2_adtEnum_iff.mp h
+  rw [eq, tag] at valid
+  rw [eq, tag]
+  cases i with
+  | zero =>
+    have ok : checkValV2 p ty_5 = true := fields
+    let ⟨id, off, len, he⟩ := payload ok
+    rw [he] at valid
+    rw [he]
+    exact .included (readable valid)
+  | succ i =>
+    cases i with
+    | zero =>
+      have ok : checkValV2 p ty_6 = true := fields
+      let ⟨id, off, len, he⟩ := payload ok
+      rw [he] at valid
+      rw [he]
+      exact .excluded (readable valid)
+    | succ i =>
+      cases i with
+      | zero =>
+        have ok : checkValV2 p ty_7 = true := fields
+        let ⟨vs, same, empty⟩ := checkValV2_struct_iff.mp ok
+        rw [same, checkValV2List_nil_iff.mp empty]
+        exact .unbounded
+      | succ _ => cases fields
+
+private theorem copy_key {tys : List MirTy} {ls : List LocalSlot}
+    {m : MemoryState} {p : Place} {v : Val} {tables : List VTableDesc}
+    (h : readPlaceV2 tys ls m false p = .ok (borrowedTy, some v, ls, m))
+    (ok : refsValidInMem m borrowedTy v = true) :
+    evalRvalueV2 tys ls m borrowedTy (.useRetag (.copy p)) tables =
+      .ok (v, ls, m) := by
+  unfold evalRvalueV2 evalOperandToSlotV2
+  dsimp only
+  rw [h]
+  change (if !(refsValidInMem m borrowedTy v) then
+    (.error .undefined : RvResult)
+    else .ok (v, ls, m)) = _
+  rw [ok]
+  rfl
+
+private theorem stays {cm : CallerMemory} {id : Option AllocId}
+    {off len : UInt64} (h : Readable cm (key id off len))
+    {n : Nat} (tag : n = 2 ∨ n = 3) :
+    refsStayInCallerMem cm ty_4 (tagged n (key id off len)) = true := by
+  unfold Readable at h
+  have stay := refsStayInCallerMem_of_refValid h
+  cases tag with
+  | inl he | inr he => cases he; cases id <;> exact stay
+
+-- One execution proof handles all four arms with a key. The MIR first
+-- chooses a block by discriminant, copies the payload field with a retag,
+-- and reborrows it. Constructing the result must preserve the same slice.
+inductive CursorArm : DefId → Body → Nat → Nat → Prop where
+  | lowerInclusive : CursorArm 1 body_1 0 2
+  | lowerExclusive : CursorArm 1 body_1 1 3
+  | upperInclusive : CursorArm 2 body_2 0 3
+  | upperExclusive : CursorArm 2 body_2 1 2
+
+private theorem run_key {cm : CallerMemory} (hc : validCallerMemory cm = true)
+    {id : Option AllocId} {off len : UInt64}
+    (h : Readable cm (key id off len)) {i : DefId} {b : Body} {x y : Nat}
+    (path : CursorArm i b x y) :
+    RunsV2 (entryProgForBody program i)
+      (fun o => o = .returned ⟨tagged y (key id off len), cm⟩)
+      (enter root i b cm (entryMemoryWithCaller cm)
+        [tagged x (key id off len)]) := by
+  have tag : y = 2 ∨ y = 3 := by
+    cases path <;> first | exact .inl rfl | exact .inr rfl
+  have hv := stays h tag
+  unfold Readable at h
+  have valid := refsValidInMem_of_refValid h
+  cases path <;> (
+    refine runsV2_step rfl ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_step (evalStepV2_assign_local
+      (cm := cm) (m := entryMemoryWithCaller cm)
+      rfl rfl rfl rfl
+      (copy_key rfl valid) rfl rfl) ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_step (evalStepV2_assign_local
+      (cm := cm) (m := entryMemoryWithCaller cm)
+      rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok (srcMut := .shared) rfl rfl rfl h rfl)
+        rfl rfl) ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_step rfl ?_
+    refine runsV2_done (evalStepV2_return_entry_ok hc rfl rfl rfl rfl
+      rfl rfl rfl rfl hv ?_ ?_ rfl rfl) rfl
+    · change (refsValidInMem (entryMemoryWithCaller cm)
+        (.ref .shared bytesTy) (key id off len) && true) = true
+      rw [valid]
+      rfl
+    · cases id <;> rfl
+  )
+
+theorem lower_bound :
+    Establishes program 1 body_1 (Spec.endpoint Spec.lower) := by
+  apply by_entry rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
+  intro q hq
+  cases q with
+  | mk args cm =>
+    have bound : Input cm args := input hq.2.1 hq.2.2.1
+    cases bound with
+    | included h => exact ⟨_, rfl, run_key hq.1 h .lowerInclusive⟩
+    | excluded h => exact ⟨_, rfl, run_key hq.1 h .lowerExclusive⟩
+    | unbounded =>
+      refine ⟨.returned ⟨.adtVal 0 (.tuple []), cm⟩, rfl, ?_⟩
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      exact runsV2_done (evalStepV2_return_entry_ok hq.1 rfl rfl rfl rfl
+        rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+
+theorem upper_bound :
+    Establishes program 2 body_2 (Spec.endpoint Spec.upper) := by
+  apply by_entry rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
+  intro q hq
+  cases q with
+  | mk args cm =>
+    have bound : Input cm args := input hq.2.1 hq.2.2.1
+    cases bound with
+    | included h => exact ⟨_, rfl, run_key hq.1 h .upperInclusive⟩
+    | excluded h => exact ⟨_, rfl, run_key hq.1 h .upperExclusive⟩
+    | unbounded =>
+      refine ⟨.returned ⟨.adtVal 1 (.tuple []), cm⟩, rfl, ?_⟩
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      refine runsV2_step rfl ?_
+      exact runsV2_done (evalStepV2_return_entry_ok hq.1 rfl rfl rfl rfl
+        rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+
 theorem as_spec {i : Nat} {b : Body} {model : Query → Option TerminalOut}
     (h : Establishes program i b model)
     {name : String} (he : b.identity = name) :
@@ -278,22 +476,55 @@ theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
   · decide
   · intro i b h
-    cases i with
-    | zero => injection h with he; subst he; exact required_ok.safe
-    | succ i =>
-      cases i with
-      | zero => injection h with he; subst he; exact page_number.safe
-      | succ i =>
-        cases i with
-        | zero => injection h with he; subst he; exact PageCodec.writer.safe
-        | succ i =>
-          cases i with
-          | zero => injection h with he; subst he; exact PageCodec.reader.safe
-          | succ _ => cases h
-  · exact ⟨rfl, as_spec required_ok rfl, as_spec page_number rfl,
+    cases i
+    · injection h with he; subst he; exact required_ok.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact lower_bound.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact upper_bound.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact page_number.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact PageCodec.writer.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact PageCodec.reader.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact WordCompare.comparator.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact Fixed.branch_cut.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact WordDecode.reader.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact Fixed.width.safe
+    rename_i i
+    cases i
+    · injection h with he; subst he; exact Fixed.default_cut.safe
+    cases h
+  · have order := WordOrder.law (as_spec WordCompare.comparator rfl)
+      (as_spec WordDecode.reader rfl)
+    exact ⟨rfl, as_spec required_ok rfl, as_spec page_number rfl,
       data_law, Tree.tree_laws, Tree.branch_laws, Tree.rebalance,
       Tree.packing_law, Tree.endpoint_law, Occupancy.law, Decode.law,
       as_spec PageCodec.writer rfl, as_spec PageCodec.reader rfl,
-      PageCodec.codec, finish_law⟩
+      PageCodec.codec, finish_law,
+      as_spec lower_bound rfl, as_spec upper_bound rfl,
+      MapProof.cursor (as_spec lower_bound rfl) MapProof.lower_at,
+      MapProof.cursor (as_spec upper_bound rfl) MapProof.upper_at,
+      MapProof.map_laws, MapProof.relocation, ByteKeys.byte_law,
+      MapProof.walk_law, MapProof.mutation_law, MapProof.access_law,
+      as_spec WordCompare.comparator rfl, as_spec WordDecode.reader rfl,
+      order, MapProof.separator_law, MapProof.root_law,
+      as_spec Fixed.branch_cut rfl, as_spec Fixed.width rfl,
+      as_spec Fixed.default_cut rfl,
+      Fixed.law (as_spec Fixed.branch_cut rfl) order.2.1⟩
 
 end Proof

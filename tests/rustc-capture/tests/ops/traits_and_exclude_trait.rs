@@ -340,9 +340,8 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
         stderr(&ds_out)
     );
 
-    // Generic, recursive-ref, and interior-mutable structs stay refused.
+    // Recursive-ref and interior-mutable structs stay refused.
     for (name, source, path) in [
-        ("generic_struct", "pub struct W<T>(pub T);\npub fn ok() -> u8 { 0 }\n", "W"),
         (
             "recursive_struct",
             "pub struct L { pub next: Option<&'static L> }\npub fn ok() -> u8 { 0 }\n",
@@ -461,11 +460,11 @@ fn whole_crate_admits_safe_traits_impls_consts_and_refuses_unsafe_or_extern_obli
             "unsupported constant type",
         ),
         (
-            "generic_assoc_const",
+            "unsafe_generic_assoc_const",
             b"pub trait Tr { const C: usize; }\n\
-              impl<T> Tr for T { const C: usize = 1; }\n\
+              impl<T> Tr for T { const C: usize = unsafe { 1 }; }\n\
               pub fn ok() -> u8 { 0 }\n",
-            "generic constants require quantified instantiation obligations",
+            "unsafe blocks are unsupported in constants",
         ),
         (
             "inline_const",

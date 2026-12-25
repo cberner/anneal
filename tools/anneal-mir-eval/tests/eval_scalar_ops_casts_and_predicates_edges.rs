@@ -340,7 +340,7 @@ fn val_ty_check_val_and_supported_local_ty_edges() {
     assert!(!check_val(&Val::Ptr(ptr_bad_w), &ref_u8, true));
     assert!(!check_val(&Val::Ptr(ptr_ok), &ref_str, true));
     assert!(check_val(&Val::slice_ptr(ptr_ok, 3), &ref_str, true));
-    assert!(!check_val(&Val::slice_ptr(ptr_ok, 3), &ref_mut_str, true));
+    assert!(check_val(&Val::slice_ptr(ptr_ok, 3), &ref_mut_str, true));
     assert!(check_val(&Val::slice_ptr(ptr_ok, 2), &ref_slice_u8, true));
     assert!(!check_val(&Val::slice_ptr(ptr_ok, 2), &ref_u8, true));
     assert!(check_val(&Val::range_to(4), &Ty::RangeTo { elem: Box::new(usize_ty.clone()) }, true));
@@ -365,7 +365,7 @@ fn val_ty_check_val_and_supported_local_ty_edges() {
     let opt_opt = Ty::Option { elem: Box::new(opt_u8.clone()) };
     assert!(is_supported_v1_local_ty(&tup_ty) && !is_supported_v1_local_ty(&ref_u8));
     assert!(is_supported_local_ty(&ref_u8, true) && !is_supported_local_ty(&ref_u8, false));
-    assert!(is_supported_v2_local_ty(&ref_str) && !is_supported_v2_local_ty(&ref_mut_str));
+    assert!(is_supported_v2_local_ty(&ref_str) && is_supported_v2_local_ty(&ref_mut_str));
     assert!(!is_supported_v2_local_ty(&ref_ovf) && !is_supported_v2_local_ty(&opt_opt));
     assert!(
         is_option_payload_supported_v2(&Ty::Unit) && !is_option_payload_supported_v2(&Ty::Ordering)

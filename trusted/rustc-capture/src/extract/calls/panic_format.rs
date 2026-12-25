@@ -17,26 +17,33 @@ use crate::extract::Result;
 use crate::extract::drops::{UnwindMode, unwind_action};
 use crate::extract::places::place;
 use crate::extract::rvalues::operand;
+use crate::extract::types::current_aliasing_mode;
 use crate::ir;
 
 use super::{
     admit_core_panicking_abort, check_call_source, core_def_path, direct_core_call_callee,
     is_core_option,
+    panic_args::{PanicSequence, steps_before_panic},
 };
 
-pub(crate) struct PanicFormatErasure {
+pub(crate) struct PanicFormatErasure<'tcx> {
     pub(crate) erased_blocks: Vec<bool>,
     pub(crate) erased_locals: Vec<bool>,
     /// For each erased block, the `CoreCallOp::PanicAbort` terminator it
     /// lowers to instead of `Terminator::Unsupported` (see
     /// [`compute_panic_abort_lowering`]).
     pub(crate) abort_terminators: Vec<Option<ir::Terminator>>,
+    /// For each erased block that takes steps before it panics, these steps and
+    /// the terminator it lowers to (see [`compute_panic_abort_lowering`]). Such
+    /// a block has no entry in `abort_terminators`.
+    pub(crate) panic_sequences: Vec<Option<PanicSequence<'tcx>>>,
     /// Erased locals that are the `!` destination of some terminator in
-    /// `abort_terminators`; they keep type `!` rather than `()`.
+    /// `abort_terminators` or `panic_sequences`; they keep type `!` rather than
+    /// `()`.
     pub(crate) never_locals: Vec<bool>,
 }
 
-impl PanicFormatErasure {
+impl PanicFormatErasure<'_> {
     pub(crate) fn is_erased_storage_stmt(&self, kind: &mir::StatementKind<'_>) -> bool {
         matches!(
             kind,
@@ -187,7 +194,7 @@ fn is_erased_panic_format_stmt<'tcx>(
 /// normal edges by [`crate::extract::drops::validate_dead_cleanup_blocks`]);
 /// both fault `.unsupported` in `Trusted.MirSemantics` if ever reached. The
 /// exception is the subset of panic-erased blocks that
-/// [`compute_panic_abort_lowering`] admits, which abort instead.
+/// [`compute_panic_abort_lowering`] admits, which panic instead.
 /// `eval_required_consts`, `check_call_source`, and
 /// `ctfe::check_diverging_call_no_location` still enforce compile-time constant
 /// validity, `CallSource::Use` rejection, and `Location` hygiene.
@@ -196,7 +203,7 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
     typing_env: TypingEnv<'tcx>,
     body: &mir::Body<'tcx>,
     unwind_mode: UnwindMode<'_>,
-) -> Result<PanicFormatErasure> {
+) -> Result<PanicFormatErasure<'tcx>> {
     use mir::visit::Visitor;
     let block_count = body.basic_blocks.len();
     let mut erased_blocks = vec![false; block_count];
@@ -344,9 +351,10 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
         .map(|idx| idx > body.arg_count && in_erased.0[idx] && !in_non_erased_use.0[idx])
         .collect();
     let mut abort_terminators = vec![None; block_count];
+    let mut panic_sequences = vec![None; block_count];
     let mut never_locals = vec![false; local_count];
     if admit_core_panicking_abort(tcx) {
-        abort_terminators = compute_panic_abort_lowering(
+        (abort_terminators, panic_sequences) = compute_panic_abort_lowering(
             tcx,
             typing_env,
             body,
@@ -354,7 +362,8 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
             &erased_blocks,
             &erased_locals,
         )?;
-        for term in abort_terminators.iter().flatten() {
+        let after_steps = panic_sequences.iter().flatten().map(|sequence| &sequence.panic);
+        for term in abort_terminators.iter().flatten().chain(after_steps) {
             if let ir::Terminator::CoreCall { dst, .. } = term {
                 never_locals[dst.local as usize] = true;
             }
@@ -364,6 +373,7 @@ pub(crate) fn compute_panic_format_erasure<'tcx>(
         erased_blocks,
         erased_locals,
         abort_terminators,
+        panic_sequences,
         never_locals,
     })
 }
@@ -391,7 +401,7 @@ fn is_arguments_from_str<'tcx>(tcx: TyCtxt<'tcx>, func: &mir::Operand<'tcx>) -> 
 }
 
 /// Whether `op` is a constant of type `&str`.
-fn is_str_constant(op: &ir::Operand) -> bool {
+pub(super) fn is_str_constant(op: &ir::Operand) -> bool {
     matches!(
         op,
         ir::Operand::Constant {
@@ -472,9 +482,9 @@ fn abort_sink_message<'tcx>(
     message
 }
 
-/// Under an eligible `-Cpanic=abort` capture ([`admit_core_panicking_abort`]),
-/// select the erased panic-formatting blocks that lower to a diverging
-/// `CoreCallOp::PanicAbort` (terminating as `.aborted`) instead of
+/// In an eligible capture ([`admit_core_panicking_abort`]), select the erased
+/// panic-formatting blocks that lower to a diverging `CoreCallOp::PanicAbort`,
+/// which aborts or follows its unwind edge, instead of
 /// `Terminator::Unsupported`.
 ///
 /// The erased blocks that reach one diverging sink form a region (each erased
@@ -483,20 +493,27 @@ fn abort_sink_message<'tcx>(
 /// ([`abort_sink_message`]), every statement in the region is a storage
 /// marker or `Nop`, and every call in the region is an
 /// [`is_arguments_from_str`] call; otherwise the whole
-/// region stays `Unsupported`. Each block then aborts immediately, which
+/// region stays `Unsupported`. Each block then panics immediately, which
 /// matches the program: the dropped steps only change the storage of locals
 /// of the current frame and build `Arguments` values from `&'static str`s
 /// (which `Arguments::from_str` stores without reading), and the sink never
 /// returns.
 ///
-/// Panics whose message has arguments stay `Unsupported`. Their arguments are
-/// read only after `panic_fmt` is called, outside the model, but before the
-/// process aborts: without a crate-local `#[panic_handler]`, `std`'s handler
-/// runs the panic hook first, and the default hook formats the message. Those
-/// reads can be undefined behavior (for example, of a `bool` local whose
-/// byte a raw-pointer write made invalid), and a user `Display` or `Debug`
-/// implementation can loop or exhibit undefined behavior, none of which an
-/// abort would model.
+/// Two kinds of regions do something else before they panic that matters.
+/// Their first blocks lower to a [`PanicSequence`], the second result:
+/// - If the panic enters a cleanup block, or if there can be other threads,
+///   code that runs after the region can still have a pointer to a local whose
+///   storage ends in it, and using it is undefined behavior. The sequence keeps
+///   these storage markers.
+/// - If the message has arguments, they are read only after `panic_fmt` is
+///   called, outside the model, but before the process unwinds or aborts:
+///   without a crate-local `#[panic_handler]`, `std`'s handler runs the panic
+///   hook first, and the default hook formats the message. Those reads can be
+///   undefined behavior (for example, of a `bool` local whose byte a
+///   raw-pointer write made invalid), so the sequence has them. A user
+///   `Display` or `Debug` implementation can also loop or exhibit undefined
+///   behavior, which a panic would not model, so only a message that shows
+///   scalars has a sequence ([`steps_before_panic`]).
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std/src/panicking.rs#L776-L840
 ///
 /// The `!` destination of the sink must be an erased-only local so that, in
@@ -509,7 +526,7 @@ fn compute_panic_abort_lowering<'tcx>(
     unwind_mode: UnwindMode<'_>,
     erased_blocks: &[bool],
     erased_locals: &[bool],
-) -> Result<Vec<Option<ir::Terminator>>> {
+) -> Result<(Vec<Option<ir::Terminator>>, Vec<Option<PanicSequence<'tcx>>>)> {
     let block_count = body.basic_blocks.len();
     let erased_cleanup_blocks = unwind_mode.erased_cleanup_blocks();
     let is_region_block = |bb: mir::BasicBlock| {
@@ -584,6 +601,15 @@ fn compute_panic_abort_lowering<'tcx>(
         .map(|bb| if is_region_block(bb) { sink_of(bb) } else { None })
         .collect();
     let mut sink_term = vec![None; block_count];
+    // Where each sink with an erased `!` destination "returns" and unwinds to.
+    let mut sink_edges = vec![None; block_count];
+    let panic_abort = |message, (dst, unwind)| ir::Terminator::CoreCall {
+        op: ir::CoreCallOp::PanicAbort,
+        args: vec![message],
+        dst,
+        target: None,
+        unwind,
+    };
     for (bb, data) in body.basic_blocks.iter_enumerated() {
         let Some(mir::TerminatorKind::Call {
             func,
@@ -604,7 +630,6 @@ fn compute_panic_abort_lowering<'tcx>(
             .zip(&own_ok)
             .all(|(sink, &ok)| ok || *sink != Some(bb));
         if !is_region_block(bb)
-            || !region_ok
             || !erased_locals[dst.as_usize()]
             || !body.local_decls[dst].ty.is_never()
         {
@@ -613,21 +638,46 @@ fn compute_panic_abort_lowering<'tcx>(
         let Ok(unwind) = unwind_action(*unwind, "call", unwind_mode) else {
             continue;
         };
+        let edges = (place(tcx, destination)?, unwind);
+        sink_edges[bb.as_usize()] = Some(edges.clone());
+        if !region_ok {
+            continue;
+        }
         let in_region = |b: mir::BasicBlock| sinks[b.as_usize()] == Some(bb);
         let Some(message) = abort_sink_message(tcx, typing_env, body, in_region, func, args)
         else {
             continue;
         };
-        sink_term[bb.as_usize()] = Some(ir::Terminator::CoreCall {
-            op: ir::CoreCallOp::PanicAbort,
-            args: vec![message],
-            dst: place(tcx, destination)?,
-            target: None,
-            unwind,
-        });
+        sink_term[bb.as_usize()] = Some(panic_abort(message, edges));
     }
-    Ok(sinks
+    let mut abort_terminators: Vec<_> = sinks
         .iter()
         .map(|sink| sink.and_then(|s| sink_term[s.as_usize()].clone()))
-        .collect())
+        .collect();
+    let mut panic_sequences = vec![None; block_count];
+    let predecessors = body.basic_blocks.predecessors();
+    for bb in body.basic_blocks.indices() {
+        // The first block of a region already panics, so its other blocks are
+        // never reached unless something else jumps to them.
+        let is_first = bb == mir::START_BLOCK
+            || predecessors[bb].iter().any(|&from| !is_region_block(from));
+        let Some(sink) = sinks[bb.as_usize()].filter(|_| is_first) else {
+            continue;
+        };
+        let Some(edges) = sink_edges[sink.as_usize()].clone() else {
+            continue;
+        };
+        let other_code_runs = matches!(edges.1, ir::UnwindAction::Cleanup { .. })
+            || current_aliasing_mode() == ir::AliasingMode::ConcurrentV2;
+        if abort_terminators[bb.as_usize()].is_some() && !other_code_runs {
+            continue;
+        }
+        abort_terminators[bb.as_usize()] = None;
+        let blocks: Vec<_> =
+            std::iter::successors(Some(bb), |bb| succ[bb.as_usize()]).collect();
+        panic_sequences[bb.as_usize()] =
+            steps_before_panic(tcx, typing_env, body, erased_locals, &blocks)
+                .map(|(steps, message)| PanicSequence { steps, panic: panic_abort(message, edges) });
+    }
+    Ok((abort_terminators, panic_sequences))
 }

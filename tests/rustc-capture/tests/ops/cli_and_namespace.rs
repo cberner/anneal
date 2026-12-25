@@ -757,7 +757,7 @@ fn report_unsupported_collects_each_site_without_publishing() {
 }
 pub fn another(d: &[u8]) { let _d = d.windows(2); }
 pub fn calls(d: &[u8]) -> bool { for _ in d.iter() {} d.is_sorted() && d.is_sorted() }
-pub fn generic<T>(x: T) -> T { x }
+pub fn generic<T>(x: T) -> T { unsafe { core::arch::asm!("") } x }
 pub fn clean() {}
 "#,
     );

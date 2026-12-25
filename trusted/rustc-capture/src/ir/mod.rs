@@ -35,8 +35,8 @@ pub use rvalues::{
 pub(crate) use rvalues::is_coerce_shared_struct_pair_v2;
 pub use serialize::{
     CaptureTarget, CensusItem, Compiler, Configuration, CrateType, DriverIdentity, DriverLinkage,
-    ExcludedTrait, Instantiation, Manifest, PanicStrategy, Program, Scope, SelectedBody,
-    SourceFile, StdlibCrate, Unsupported,
+    ExcludedTrait, GenericCoverage, Instantiation, Manifest, PanicStrategy, Program, Scope,
+    SelectedBody, SourceFile, StdlibCrate, Unsupported,
 };
 pub use target_layout::{TargetLayout, with_target_layout};
 pub use terminators::{

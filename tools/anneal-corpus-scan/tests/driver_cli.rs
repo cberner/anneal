@@ -108,8 +108,25 @@ fn driver_unit_macro_gates_and_post_write_error() {
     let unw = x.lib("pub union U{a:u8,b:u8}pub static S:u32=1;unsafe extern \"C\"{fn ext()->u32;}\npub fn fl(x:f64)->f64{x+1.0}pub unsafe fn op(p:*const u8,u:U)->u32{unsafe{core::arch::asm!(\"\");*p as u32+u.a as u32+S+ext()}}\n", &[]);
     assert_eq!((unw.direct_admitted_loc, unw.transitive_admitted_loc), (0, 0));
     assert!(unw.functions.iter().all(|f| !f.direct_admissible && !f.transitive_admissible));
-    let g = x.lib("pub static S:u32=1;\npub unsafe trait M{}\npub fn f()->u32{line!()+S}", &[]);
+    let g = x.lib("pub static S:&u32=&1;\npub unsafe trait M{}\npub fn f()->u32{line!()+*S}", &[]);
     assert!(cb(&g, "item_statics_and_static_mut") && cb(&g, "item_unsafe_trait_or_impl"));
+    // Capture admits a static whose reads see its initializer's bytes.
+    for (src, blocked) in [
+        ("pub static S:[u8;2]=[1,2];pub static V:Vec<u8>=Vec::new();", false),
+        ("pub static mut S:u32=1;", true),
+        ("pub static S:core::sync::atomic::AtomicU8=core::sync::atomic::AtomicU8::new(1);", true),
+        ("#[used] static S:u32=1;", true),
+        ("pub static S:&str=\"s\";", true),
+    ] {
+        assert_eq!(cb(&x.lib(src, &[]), "item_statics_and_static_mut"), blocked, "{src}");
+    }
+    // The layout of a generic union matters only where a body uses it.
+    for (src, blocked) in [
+        ("pub union B<T:Copy>{pub t:T,pub u:u8}", false),
+        ("#[repr(packed)] pub union B{pub t:u16,pub u:u8}", true),
+    ] {
+        assert_eq!(cb(&x.lib(src, &[]), "ty_union"), blocked, "{src}");
+    }
     assert!(ub(&g, AMB) && g.unsafe_trait_or_impl_decls == 1 && g.transitive_admitted_loc == 0);
     let e = x.lib("macro_rules! w{($e:expr)=>{let _x=$e;}}\n#[macro_export] macro_rules! m{()=>{}}\npub fn g(a:u32)->u32{w!(a+1);a}\n", &[]);
     let f = e.functions.iter().find(|f| f.def_path.ends_with("g")).unwrap();

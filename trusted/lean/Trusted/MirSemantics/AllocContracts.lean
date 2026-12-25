@@ -60,9 +60,8 @@ obligations (`library/alloc/src/raw_vec/mod.rs:55-61`):
 
 A capacity overflow, like an out-of-bounds `Vec` index, is a safe
 unconditional panic. The `*Outcome` evaluators report it as
-`CoreCallOutcome.panicked`, which `evalTerminatorV2` terminates as `.aborted`
-under an eligible `--panic abort` and otherwise faults with `.unsupported`.
-Undefined behavior faults with `.undefined`.
+`CoreCallOutcome.panicked`, on which `evalTerminatorV2` aborts or unwinds
+(`evalSingleFrameUnwindPanicV2`). Undefined behavior faults with `.undefined`.
 
 **Assumption: allocation never fails.** `allocHeapBuffer` always succeeds:
 the model assumes an unbounded heap and does not model the out-of-memory path,

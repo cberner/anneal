@@ -51,6 +51,25 @@ private noncomputable def handleState (args : List (MirTy × Val))
     memTags := tags.map fun x => ⟨x.1, 8, x.2⟩
     run := { st.run with rawPtrsUsed := true } }
 
+/-! ## Owners next to raw pointers -/
+
+/-- Guards `closed_owner_box`, `closed_owner_opaque`, `closed_owner_vec`, and
+`closed_owner_text`: a body with raw pointers may have a `Vec` of plain data,
+and no other owner, also not behind a pointer or in another type. -/
+theorem refute_closed_owner :
+    let slot : StructLayout := ⟨1, 24, 3, [0]⟩
+    let cow : MirTy := .adtEnum ⟨2, 24, 3, .isize, true, [0, 1], 0, .i64, false,
+        0, 0, .direct⟩
+      [.struct_ slot [.ref .shared (.slice endByte)], .struct_ slot [vecTy]]
+    [vecTy, .ref .mut vecTy, .struct_ slot [vecTy], .slice endByte].any
+        tyHasBoxTb = false ∧
+      [.box endByte, .opaqueBoxedError, .opaqueHandle ⟨3, 8, 3, []⟩,
+          .vec (.ref .shared (.slice endByte)), .vec cow, cow,
+          .struct_ ⟨8589934592, 24, 3, [0]⟩ [vecTy]].all
+        (fun owner => tyHasBoxTb owner && tyHasBoxTb (.ref .mut owner) &&
+          tyHasBoxTb (.option owner)) = true :=
+  ⟨rfl, rfl⟩
+
 /-! ## The buffers of the caller -/
 
 private def twoVecs : List (MirTy × Val) :=

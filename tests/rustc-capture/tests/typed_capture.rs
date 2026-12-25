@@ -51,16 +51,22 @@ mod dyn_trait;
 mod enums;
 #[path = "ops/function_addresses.rs"]
 mod function_addresses;
+#[path = "ops/generic_items.rs"]
+mod generic_items;
 #[path = "ops/generics_and_mono.rs"]
 mod generics_and_mono;
 #[path = "ops/iterators.rs"]
 mod iterators;
 #[path = "ops/neon_targets.rs"]
 mod neon_targets;
+#[path = "ops/panic_args.rs"]
+mod panic_args;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
 #[path = "ops/slices_and_arrays.rs"]
 mod slices_and_arrays;
+#[path = "ops/statics.rs"]
+mod statics;
 #[path = "ops/stored_cells.rs"]
 mod stored_cells;
 #[path = "ops/structs_and_tuples.rs"]

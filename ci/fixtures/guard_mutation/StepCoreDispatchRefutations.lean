@@ -1595,26 +1595,38 @@ private noncomputable def vecShared : StateTb × TbTagVal :=
   | .ok shared => shared
   | .error _ => (vecState, .none)
 
-/-- The faults of `Vec::len`, `Vec::as_ptr`, and `Vec::as_mut_ptr`, if `self`
-has the tag `self.2`. -/
+/-- The faults of `Vec::as_ptr` and `Vec::as_mut_ptr`, if `self` has the tag
+`self.2`. -/
 private noncomputable def vecFaults (self : StateTb × TbTagVal) :
     List (Option FaultKind) :=
-  let call (m : Mutability) (op : CoreCallOp) (dst : MirTy) :=
-    rawOutcome (rawCall self.1 op [(.ref m (.vec rawByteTy), rawPtr1)] [self.2]
-      dst)
-  [call .shared .vecLen (.int .isize false),
-    call .shared (.vecAsPtr .shared rawByteTy) (.rawPtr .shared rawByteTy),
-    call .mut (.vecAsPtr .mut rawByteTy) (.rawPtr .mut rawByteTy)]
+  [Mutability.shared, .mut].map fun m =>
+    rawOutcome (rawCall self.1 (.vecAsPtr m rawByteTy)
+      [(.ref m (.vec rawByteTy), rawPtr1)] [self.2] (.rawPtr m rawByteTy))
 
-/-- Guards `tb_vec_len_self`, `tb_vec_as_ptr_self`, and
-`tb_vec_as_mut_ptr_self`: these methods read the `Vec` through `self`, and
-`as_mut_ptr` takes it by a reference that may write. -/
+/-- Guards `tb_vec_as_ptr_self` and `tb_vec_as_mut_ptr_self`: these methods read
+the `Vec` through `self`, and `as_mut_ptr` takes it by a reference that may
+write. -/
 theorem refute_tb_vec_self :
-    vecFaults (vecState, .ptrTag none) =
-        [some .undefined, some .undefined, some .undefined] ∧
-      vecFaults vecShared = [none, none, some .undefined] ∧
-      vecFaults (vecState, .ptrTag (some 1)) = [none, none, none] :=
+    vecFaults (vecState, .ptrTag none) = [some .undefined, some .undefined] ∧
+      vecFaults vecShared = [none, some .undefined] ∧
+      vecFaults (vecState, .ptrTag (some 1)) = [none, none] :=
   ⟨rfl, rfl, rfl⟩
+
+/-- Guards `tb_vec_as_ptr_mutability`, `tb_vec_as_ptr_elem`, and
+`tb_vec_as_ptr_result`: the two methods need matching types. -/
+theorem refute_tb_vec_as_ptr_types :
+    let call (m : Mutability) (elem : MirTy) (selfMut : Mutability)
+        (dst : MirTy) :=
+      rawOutcome (rawCall vecState (.vecAsPtr m elem)
+        [(.ref selfMut (.vec rawByteTy), rawPtr1)] [.ptrTag (some 1)] dst)
+    call .mut rawByteTy .mut (.rawPtr .mut rawByteTy) = none ∧
+      call .mut rawByteTy .shared (.rawPtr .mut rawByteTy) =
+        some .unsupported ∧
+      call .shared .bool .shared (.rawPtr .shared .bool) =
+        some .unsupported ∧
+      call .shared rawByteTy .shared (.rawPtr .mut rawByteTy) =
+        some .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Eight bytes in allocation 1. -/
 private noncomputable def rawEight : StateTb :=

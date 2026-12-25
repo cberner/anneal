@@ -418,3 +418,51 @@ fixture_module = "HandleRunRefutations"
 theorem_name = "refute_handle_run_lend_once"
 sanity_module = "RunEndTbSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "closed_owner_box"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isClosedOwnerTb has a Box"
+anchor = "  | .box _ | .opaqueBoxedError | .opaqueHandle _ => true"
+replacement = "  | .opaqueBoxedError | .opaqueHandle _ => true"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_closed_owner"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "closed_owner_opaque"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isClosedOwnerTb has an opaque owner"
+anchor = "  | .box _ | .opaqueBoxedError | .opaqueHandle _ => true"
+replacement = "  | .box _ => true"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_closed_owner"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "closed_owner_vec"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isClosedOwnerTb has a Vec whose elements have references"
+anchor = "  | .vec elem => !isOwnedDataTyV2 elem"
+replacement = "  | .vec _ => false"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_closed_owner"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "closed_owner_text"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "isClosedOwnerTb has a String and a byte Cow"
+anchor = "  | ty => isOwnedStringV2 ty || isByteCow ty"
+replacement = "  | _ => false"
+fixture_module = "HandleRunRefutations"
+theorem_name = "refute_closed_owner"
+sanity_module = "RunEndTbSanity"
+needs_wf_helper = false

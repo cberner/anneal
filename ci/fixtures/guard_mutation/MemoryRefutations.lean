@@ -410,18 +410,6 @@ theorem refute_mem_v2_struct_has_raw_ptr :
     tyHasRawPtrV2 (.struct_ ⟨912, 1, 0, [0]⟩ [.int .i8 false]) = false :=
   ⟨rfl, rfl⟩
 
-/-- Guards `mem_tb_box_in_vec` and `mem_tb_box_behind_ptr`: `tyHasBoxTb` finds a
-`Box` in the types that can reach one, and none in a `Vec` of bytes. -/
-theorem refute_mem_tb_box_reached :
-    let byte : MirTy := .int .i8 false
-    let box : MirTy := .box byte
-    tyHasBoxTb (.ref .mut (.vec byte)) = false ∧
-      [.vec box, .slice box, .array box 2, .option box].all tyHasBoxTb = true ∧
-      [.ref .mut box, .rawPtr .mut (.vec box)].all tyHasBoxTb = true ∧
-      [.tuple [.unit, box], .unsafeCell box, .atomic box,
-        .recAdt 1 box].all tyHasBoxTb = true :=
-  ⟨rfl, rfl, rfl, rfl⟩
-
 /-- Guard `mem_v2_entry_adt_raw_ptr_val`: `maxValPtrAllocId` looks inside the
 payload of a payload enum value, so a dangling `some 7` pointer held by a
 variant is counted. -/

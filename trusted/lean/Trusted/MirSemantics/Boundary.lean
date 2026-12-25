@@ -193,7 +193,7 @@ Explicit semantic scoping notes for human auditors:
    `CrateTheorem` checks `c.program.scope = .crate` and `ProgramVerified` over
    every body in `c.program.bodies`. Guaranteeing that `c.program.bodies`
    actually includes every executable body and reachable callee in the compiled
-   crate (apart from the `--exclude-trait` impls described on
+   crate (apart from the exceptions described on
    `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
    producer (such as a future `anneal-rustc-capture` emitter), not checked by
    `Trusted.MirSemantics` alone. -/
@@ -295,7 +295,7 @@ noncomputable def ProgramVerified (p : Program) (specs : Specs) : Prop :=
 /-- Top-level one-argument verification obligation for a whole-crate capture
 (`c.program.scope = .crate`). Completeness of `c.program.bodies` with respect
 to the compiled Rust crate (including every executable body and reachable
-callee, apart from the `--exclude-trait` impls described on
+callee, apart from the exceptions described on
 `Trusted.MirAst.VerificationScope`) is an external obligation of the capture
 producer (such as a future `anneal-rustc-capture` emitter), not checked by this
 predicate alone.
@@ -349,11 +349,10 @@ noncomputable def BehaviorV2 (p : Program) (q : Query) (out : TerminalOut) :
   ReachesResultV2 p q (.done out)
 
 /-- Profile v2 divergence of `(p, q)`: an infinite productive step trace from
-`initStateV2 p q`. Note that `.aborted` under `--panic abort` is modeled as a
-terminal outcome (`.done (.aborted _)`), not an infinite step trace, even
-though the unverified panic runtime or hook may diverge instead of aborting the
-process; accordingly, `¬ DivergesV2 p q` makes no termination claim on paths
-that reach `.aborted`. -/
+`initStateV2 p q`. Note that a panic does not make a step trace infinite
+(`.done (.aborted _)` or `.done (.unwound _)`), even though the unverified panic
+runtime or hook may diverge instead of aborting or unwinding; accordingly,
+`¬ DivergesV2 p q` makes no termination claim on paths that panic. -/
 noncomputable def DivergesV2 (p : Program) (q : Query) : Prop :=
   ∃ s₀ : State,
     initStateV2 p q = .ok s₀ ∧
@@ -1101,21 +1100,26 @@ conflicting `&mut` references from raw pointers. Bodies with raw pointers
 omit dynamic intra-body aliasing checks (`Stacked` or `Tree Borrows`,
 recorded in receipt assumptions).
 
-Under opt-in `--panic abort` (`p.panicStrategy = .abort`,
-`p.hasLocalPanicHandler = false`), failed safe `Assert`s, admitted
-`core::panicking::{panic, panic_nounwind}` calls (`CoreCallOp.panicAbort`),
-and safe panics of admitted `core`/`alloc` contracts
-(`execCoreCallOpWithMemOutcome` returning `.panicked`: out-of-bounds slice and
-array ranges and `Vec` indices, `slice::{split_at, split_at_mut}` past length,
-`Option::unwrap` on `None`, and `Vec` capacity overflow) terminate cleanly as
-`.aborted` carrying post-mutation `CallerMemory`, so `BodyVerifiedV2` alone
-permits safe-panic aborts; panic-freedom under `--panic abort` requires an
+Failed safe `Assert`s, admitted `core::panicking::{panic, panic_nounwind}`
+calls (`CoreCallOp.panicAbort`), and safe panics of admitted `core`/`alloc`
+contracts (`execCoreCallOpWithMemOutcome` returning `.panicked`: out-of-bounds
+slice and array ranges and `Vec` indices, `slice::{split_at, split_at_mut}` past
+length, `Option::unwrap` on `None`, and `Vec` capacity overflow) terminate
+cleanly in a crate without its own `#[panic_handler]`
+(`p.hasLocalPanicHandler = false`):
+- Under opt-in `--panic abort` (`p.panicStrategy = .abort`), they end as
+  `.aborted` carrying post-mutation `CallerMemory`.
+- Under `--panic unwind` (`p.panicStrategy = .unwind`), they run the cleanup
+  blocks on their unwind path and end as `.unwound`, or as `.aborted` where a
+  panic cannot unwind. A fault in a cleanup block is a fault of `body`.
+
+So `BodyVerifiedV2` alone permits safe panics; panic-freedom requires an
 explicit `EffectMaskV2.noAbort` `SafeContractV2` obligation in
 `SpecsV2.property`. Crates defining a crate-local `#[panic_handler]`
 (`p.hasLocalPanicHandler = true`) keep failing safe `Assert`s,
 `CoreCallOp.panicAbort` calls, and safe `core`/`alloc` contract panics
 fail-closed as `.fault .unsupported`. Note that Profile v2 `.assert` /
-`.panicAbort` / `.coreCall` `.aborted` paths do not yet have a `lean-miri`
+`.panicAbort` / `.coreCall` paths that panic do not yet have a `lean-miri`
 simulation proof (both `M_ref` and `ProfileV2RefMachine` fail closed via
 `PurePanicHooks` while panic lang-item shims remain unmodeled). -/
 noncomputable def BodyVerifiedV2 (p : Program) (defId : DefId) (body : Body)

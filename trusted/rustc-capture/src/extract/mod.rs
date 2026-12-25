@@ -53,7 +53,7 @@ pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, shadowed_external_crate_prefix,
     untrimmed_visible_def_path,
 };
-pub(crate) use calls::compute_panic_format_erasure;
+pub(crate) use calls::{PanicSequence, PanicStep, compute_panic_format_erasure};
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
 pub(crate) use types::{enter_stub_scope, ty_nested, with_aliasing_mode};
 pub use types::ty;
@@ -902,9 +902,10 @@ fn body_inner_in_mode<'tcx>(
     // erased-only locals keep their indices retyped to `()` (with remaining
     // live-block storage markers lowered to `Nop`), which is sound because
     // erased blocks fault `.unsupported` if reachable and erased locals have
-    // no non-storage use outside them. Under `-Cpanic=abort`, erased blocks
-    // leading to an admitted literal-message panic instead become empty
-    // `PanicAbort` blocks, and the `!` locals they write keep type `!`.
+    // no non-storage use outside them. Erased blocks leading to a panic that
+    // `calls::panic_format` admits instead become `PanicAbort` blocks, some
+    // after the steps of a `PanicSequence`, and the `!` locals they write keep
+    // type `!`.
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, body, unwind_mode)?;
     check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
@@ -1005,6 +1006,11 @@ fn body_inner_in_mode<'tcx>(
                 block.is_cleanup
             };
             if panic_erasure.erased_blocks[id.as_usize()] {
+                if let Some(sequence) = &panic_erasure.panic_sequences[id.as_usize()] {
+                    let statements = sequence.statements(tcx, typing_env, &mut closure_temps)?;
+                    let panic = RawTerminator::Resolved(sequence.panic.clone());
+                    return Ok((statements, panic, block_cleanup));
+                }
                 let abort = panic_erasure.abort_terminators[id.as_usize()].clone();
                 return Ok((
                     Vec::new(),

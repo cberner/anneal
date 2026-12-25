@@ -705,12 +705,14 @@ target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "tyPlainBytesTb is false for types that store a pointer and for types of unknown memory"
 anchor = """
-    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
     | .unsupported => false
 
   noncomputable def tyListPlainBytesTb"""
 replacement = """
-    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .fnDef _ | .fnPtr _
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
     | .unsupported => true
 
   noncomputable def tyListPlainBytesTb"""

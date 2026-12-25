@@ -36,9 +36,9 @@ private inductive RunEnd where
   | unsupported
   | other
 
-private def endOf : StepResult StateTb TerminalOut → RunEnd
-  | .done (.returned _) => .returned
-  | .done (.unwound _) => .unwound
+private def endOf : StepResult StateTb (TerminalOut × StateTb) → RunEnd
+  | .done (.returned _, _) => .returned
+  | .done (.unwound _, _) => .unwound
   | .fault .unsupported => .unsupported
   | _ => .other
 

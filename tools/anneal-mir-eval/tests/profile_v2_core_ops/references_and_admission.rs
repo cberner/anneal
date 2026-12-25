@@ -199,12 +199,13 @@ fn mutable_payload_borrows_keep_the_variant() {
     assert_eq!(borrowed(&ty(wire), "mut", MUT), Unsupported);
 }
 
-/// Slice iterators are recognized by their fields. A crate's own struct with
-/// the same fields is ordinary data, and Lean admits no `&mut` borrow of it.
+/// Capture marks the slice iterators of the standard library. A crate's own
+/// struct with the same fields is ordinary data, and Lean admits no `&mut`
+/// borrow of it.
 #[test]
 fn mutable_borrows_of_iterator_lookalikes_are_unsupported() {
     let bytes = reference(SHARED, slice(U8));
-    let iter = strukt(88, 16, 3, &[(0, bytes.clone())]);
+    let iter = iterator(strukt(88, 16, 3, &[(0, bytes.clone())]));
     let own = strukt(89, 16, 3, &[(0, bytes.clone())]);
     let own_mut = reference(MUT, own.clone());
     let iter_mut = reference(MUT, iter.clone());

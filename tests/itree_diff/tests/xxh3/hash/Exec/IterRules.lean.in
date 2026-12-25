@@ -55,7 +55,7 @@ theorem enum_valid (h1 : o < 18446744073709551616) (h2 : n < 1844674407370955161
     (hs : isSliceIteratorState (EnumT i mu e) = true)
         (hp : tyContainsUnsafeCellOrAtomic (EnumT i mu e) = false) :
     refValidInMem m .mut (EnumT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
-  (enum_codec h1 h2 h3).valid hal h rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
+  (enum_codec h1 h2 h3).valid hal h rfl rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
 
 theorem enum_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
@@ -72,7 +72,7 @@ theorem zip_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616
     (hs : isSliceIteratorState (ZipT i mu e mu' e') = true)
         (hp : tyContainsUnsafeCellOrAtomic (ZipT i mu e mu' e') = false) :
     refValidInMem m .mut (ZipT i mu e mu' e') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
-  (zip_codec h1 h2 h3 h4).valid hal h rfl (iter_admitted hs) hp rfl
+  (zip_codec h1 h2 h3 h4).valid hal h rfl rfl (iter_admitted hs) hp rfl
 
 theorem zip_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) (hal : 3 ≤ al)
@@ -91,7 +91,7 @@ theorem zip3_valid (h1 : o < 18446744073709551616) (h2 : n < 1844674407370955161
     (hs : isSliceIteratorState (Zip3T i mu e mu' e' mu'' e'') = true)
         (hp : tyContainsUnsafeCellOrAtomic (Zip3T i mu e mu' e' mu'' e'') = false) :
     refValidInMem m .mut (Zip3T i mu e mu' e' mu'' e'') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
-  (zip3_codec h1 h2 h3 h4 h5 h6).valid hal h rfl (iter_admitted hs) hp rfl
+  (zip3_codec h1 h2 h3 h4 h5 h6).valid hal h rfl rfl (iter_admitted hs) hp rfl
 
 theorem zip3_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616)
@@ -110,7 +110,7 @@ theorem chunk_valid (h1 : o < 18446744073709551616) (h2 : n < 184467440737095516
     (hs : isSliceIteratorState (ChunkT i mu e) = true)
         (hp : tyContainsUnsafeCellOrAtomic (ChunkT i mu e) = false) :
     refValidInMem m .mut (ChunkT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
-  (chunk_codec h1 h2 h3).valid hal h rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
+  (chunk_codec h1 h2 h3).valid hal h rfl rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
 
 theorem chunk_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)

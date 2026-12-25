@@ -26,9 +26,12 @@ use serde_json::json;
 
 use crate::{
     ModuleArtifacts,
-    core::inspect::schema::{
-        SpecEnvelopeSummary, SpecUserDecl, canonical_root_is_envelope,
-        validate_spec_envelope_metadata,
+    core::{
+        checker_machine::{check_checker_machine, declared_machine},
+        inspect::schema::{
+            SpecEnvelopeSummary, SpecUserDecl, canonical_root_is_envelope,
+            validate_spec_envelope_metadata,
+        },
     },
     ndjson_comparator::{
         CanonicalArena, CanonicalClosureParity, NdjsonAuditVerdict, NdjsonTimingMs,
@@ -2616,6 +2619,17 @@ impl Checker {
         }
         if imports.len() != staged.len() {
             return Err(Failure::policy("headers", "incomplete target source header inventory"));
+        }
+        let captured: Vec<String> = roles
+            .iter()
+            .filter(|(_, role)| **role == TargetRole::Capture)
+            .map(|(module, _)| fs::read_to_string(&staged[module]))
+            .collect::<Result<_, _>>()
+            .map_err(|e| Failure::operational("target-input", e.to_string()))?;
+        let machine = declared_machine(captured.iter().map(String::as_str));
+        for (module, edges) in imports.iter().filter(|(name, _)| !is_bundled_theory_module(name)) {
+            check_checker_machine(module, edges, &machine)
+                .map_err(|msg| Failure::policy("target-import", msg))?;
         }
         // Retain every non-bundled target module plus only those bundled
         // `Anneal.*` theory modules reachable from them via parsed imports.

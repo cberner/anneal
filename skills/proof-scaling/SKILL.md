@@ -77,6 +77,8 @@ installed bundle), then apply structural representation shifts:
   `Anneal.AiPcc`, `Anneal.AiPcc.MirPcc`, `Anneal.AiPcc.MirBridge`,
   `Anneal.AiPcc.MirTransfer`, `Anneal.AiPcc.ReducedProduct`,
   `Anneal.AiPcc.Tnum`, `Anneal.AiPcc.WrappedInterval`, `Anneal.AiPcc.BitArith`
+- Zero-manual-WP safety of Profile v2 bodies (references, slices, `Vec`,
+  structs, loops, calls): `Anneal.AutoV2`
 - Linear arithmetic Farkas certificates (replaces `omega` in restricted theory
   modules): `Anneal.LinearArith`
 - Bitvector/SAT LRAT certificates and linear `BitVec` offset normalization
@@ -130,6 +132,17 @@ and `--max-nodes` search budget.
   zero manual WP stepping. For loops,
   `AutoProve.bodyVerified_of_autoVerifyCutpoints` verifies caller-supplied
   Bourdoncle cutpoint `MirAbsEnv` invariants in one pass.
+- **Use `Anneal.AutoV2` first for Profile v2 safety:**
+  `Anneal.AutoV2.programVerified_auto (by decide +kernel) hProperty`
+  discharges `ProgramVerifiedV2` for a whole program, where `hProperty` proves
+  its `specs.property`, and `Anneal.AutoV2.safe_auto rfl (by decide +kernel)`
+  discharges `BodyVerifiedV2` for one body and any precondition. Loops need no
+  invariant. If a program with many bodies hits the memory limit, let
+  `Anneal.AutoV2.autoProgram_each` check each of them in a declaration of its
+  own. The check evaluates to `false` for a body outside its fragment (see the
+  documentation of `Anneal.AutoV2`); prove such a body by hand. The checker is
+  about little-endian machines with the data layout of `x86_64`, and
+  `cargo anneal verify` refuses it for any other target.
 - **Abstract-modulus `N` for signed casts & `BitVec 128` arithmetic:** Never
   unfold `Int.subNatNat (2^128) k` or concrete `2^64`/`2^128` numerals inside
   kernel `whnf` (Lean's C++ kernel hits `(kernel) deep recursion detected`).

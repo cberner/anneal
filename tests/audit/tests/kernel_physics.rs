@@ -206,7 +206,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `822 -> 825`: three proofs in MiriTreeBorrows.Vectors restate a match of a
 ///   trusted function on two values, which has a wildcard. The equation lemmas
 ///   of these functions would add more.
-const MAX_SPARSE_CASES_ON: usize = 825;
+/// - `825 -> 1196`: bundling the automatic safety proofs (`Anneal.AutoV2` and
+///   its 66 submodules) adds 371 splitters, for matches with a default case.
+///   No module has more than 32 (`Entry`).
+const MAX_SPARSE_CASES_ON: usize = 1196;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

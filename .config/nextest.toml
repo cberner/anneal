@@ -79,11 +79,12 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 
 # `kernel_physics` compiles `trusted/lean` and the bundled theory with four
 # single-threaded Lean workers before running its census; cold-compiling all
-# bundled theory modules on contended 4-vCPU CI runners can exceed 240s.
+# bundled theory modules, which include the soundness proofs of the automatic
+# checkers, can exceed 480s on contended 4-vCPU CI runners.
 [[profile.default.overrides]]
 filter = 'binary(kernel_physics)'
 threads-required = 4
-slow-timeout = { period = "120s", terminate-after = 4 }
+slow-timeout = { period = "240s", terminate-after = 4 }
 
 # `verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_bound`
 # runs multiple full Profile v2 `Vec`/`Box` verification passes and has hit
@@ -93,6 +94,14 @@ slow-timeout = { period = "120s", terminate-after = 4 }
 # keeping `threads-required = 2`.
 [[profile.default.overrides]]
 filter = 'binary(profile_v2_e2e) & test(/verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_bound/)'
+threads-required = 2
+slow-timeout = { period = "150s", terminate-after = 4 }
+
+# The proofs in these tests use the automatic checkers. Every verification pass
+# replays the soundness proof of the checker, which takes minutes, so they get
+# the same 600s budget.
+[[profile.default.overrides]]
+filter = 'test(/init_profile_v2_proves_safe_code_without_edits|refuses_automatic_profile_v2_proofs_for_other_layouts|verifies_profile_v2_safe_code_without_user_input/)'
 threads-required = 2
 slow-timeout = { period = "150s", terminate-after = 4 }
 

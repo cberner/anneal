@@ -151,6 +151,104 @@ inductive IteratorOp where
   | drainNext
   | drainDrop
 
+/-! ## Families of `CoreCallOp`
+
+The number of constructors with fields is limited (see the end of `CoreCallOp`).
+New operations therefore go into a family, which takes one constructor of
+`CoreCallOp`. In this section, every `library/` citation is `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
+
+/-- Trait methods whose impl for `ty` is structural: it handles a value part by
+part and calls no hand-written impl of the captured crate. Capture checks this
+through every part before it emits one of these
+(`Trusted.MirSemantics.StructuralContracts`).
+- `.clone ty copies` is `<ty as Clone>::clone`. `copies` says how the library
+  clones the elements of the buffers in the value: by copying their bytes, or
+  one by one (`Trusted.MirSemantics.clonesBytesV2`).
+- `.eq ty isNe` is `<ty as PartialEq>::eq`, or `ne` if `isNe`.
+- `.cmp ty` is `<ty as Ord>::cmp`.
+
+The arguments of the last two are `&ty`, or `&&ty` if the impl for `&ty`
+forwards to the one for `ty`. -/
+inductive StructuralOp where
+  | clone (ty : MirTy) (copies : Bool)
+  | eq (ty : MirTy) (isNe : Bool)
+  | cmp (ty : MirTy)
+
+/-- The types that a `StructuralOp` names. -/
+noncomputable def StructuralOp.types : StructuralOp → List MirTy
+  | .clone ty _ | .eq ty _ | .cmp ty => [ty]
+
+/-- Operations on the elements of a slice
+(`Trusted.MirSemantics.SliceContracts`).
+- `.swap elem` and `.reverse elem` are `<[elem]>::swap` and `<[elem]>::reverse`
+  (`library/core/src/slice/mod.rs:906-918,979-1020`).
+- `.binarySearch width signed` is `<[int]>::binary_search`, for the integer
+  type `int = .int width signed`
+  (`library/core/src/slice/mod.rs:2920-2925`). -/
+inductive SliceOp where
+  | swap (elem : MirTy)
+  | reverse (elem : MirTy)
+  | binarySearch (width : IntWidth) (signed : Bool)
+
+/-- The types that a `SliceOp` names. -/
+noncomputable def SliceOp.types : SliceOp → List MirTy
+  | .swap elem | .reverse elem => [elem]
+  | .binarySearch _ _ => []
+
+/-- Operations of `alloc::collections::BTreeSet<elem>`
+(`library/alloc/src/collections/btree/set.rs`), each the method of the same
+name with `Q = elem` for `contains`. They model what the documentation of the
+set promises, over a stand-in representation
+(`Trusted.MirSemantics.CollectionContracts`). -/
+inductive BTreeSetOp where
+  | new (elem : MirTy)
+  | len (elem : MirTy)
+  | contains (elem : MirTy)
+  | insert (elem : MirTy)
+
+/-- The types that a `BTreeSetOp` names. -/
+noncomputable def BTreeSetOp.types : BTreeSetOp → List MirTy
+  | .new elem | .len elem | .contains elem | .insert elem => [elem]
+
+/-- Operations that clone, move, or drop the elements of a `Vec`
+(`Trusted.MirSemantics.VecContracts`).
+- `.isEmpty`, `.clear`, `.truncate`, `.pop`, `.insert`, `.remove`, and
+  `.swapRemove` are the methods of the same names of `Vec<T>`
+  (`library/alloc/src/vec/mod.rs`). `T` is read from the receiver argument.
+- `.extendVec` is `<Vec<T> as Extend<&T>>::extend::<&Vec<T>>`.
+- `.indexRange mutability` indexes a `Vec<T>` by a range, whose kind is read
+  from the index argument. Capture has `CoreCallOp.vecIndexFull` instead for
+  `[..]` through a `&Vec<u8>`.
+- `.fromElem elem copies zeroes` is `alloc::vec::from_elem::<elem>`, which
+  `vec![x; n]` expands to. `copies` is as in `StructuralOp.clone`, for the
+  buffers in `x`. `zeroes` says whether the library fills the new buffer with
+  zero bytes if `x` is zero.
+- `.fromSlice elem copies` is `<[elem]>::to_vec`, and also
+  `<Vec<elem> as From<&[elem]>>::from`, which calls it. `copies` is as in
+  `StructuralOp.clone`, and also covers the slice.
+- `.memTake ty` is `core::mem::take::<ty>`
+  (`library/core/src/mem/mod.rs:849-851`). -/
+inductive VecOp where
+  | isEmpty
+  | clear
+  | truncate
+  | pop
+  | insert
+  | remove
+  | swapRemove
+  | extendVec
+  | indexRange (mutability : Mutability)
+  | fromElem (elem : MirTy) (copies : Bool) (zeroes : Bool)
+  | fromSlice (elem : MirTy) (copies : Bool)
+  | memTake (ty : MirTy)
+
+/-- The types that a `VecOp` names. -/
+noncomputable def VecOp.types : VecOp → List MirTy
+  | .fromElem ty _ _ | .fromSlice ty _ | .memTake ty => [ty]
+  | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
+  | .extendVec | .indexRange _ => []
+
 /-- Closed set of modeled sysroot calls shared by Profile v2 and Tree
 Borrows (`TerminatorKind.coreCall`). Each profile admits its own subset.
 Capture checks the direct `FnDef` against the pinned `core` or `alloc`
@@ -175,7 +273,9 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.sliceGetUncheckedRange`, and `.sliceGetUncheckedIndex` are
   `core::slice::<impl [T]>::get_unchecked` with `core::ops::RangeTo<usize>`,
   `RangeFrom<usize>`, `Range<usize>` (over integer slices), and `usize` index
-  (over sized ref-free elements). `get_unchecked_mut` is not captured.
+  (over sized ref-free elements and owned data). With a mutable receiver,
+  `.sliceGetUncheckedIndex` is `get_unchecked_mut`. No other
+  `get_unchecked_mut` is captured.
 - `.ptrAdd mutability pointee` is `core::ptr::const_ptr::<impl *const T>::add`
   (`.shared`) or `core::ptr::mut_ptr::<impl *mut T>::add` (`.mut`) with
   `T = pointee` (`ptrAddInMem`).
@@ -497,6 +597,8 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
 
   > "pub const fn panic(expr: &'static str) -> !"
   > "pub const fn panic_nounwind(expr: &'static str) -> !"
+- A constructor with a parameter `op`, such as `.vec op`, stands for the
+  operations of a family: the inductive type of `op`, which see.
 - `.unsafeCellNew`, `.unsafeCellGet`, `.unsafeCellRawGet`, `.unsafeCellGetMut`,
   and `.unsafeCellIntoInner` model `core::cell::UnsafeCell::<T>::{new, get,
   raw_get, get_mut, into_inner}` (`library/core/src/cell.rs`, same pin) under
@@ -533,6 +635,7 @@ inductive CoreCallOp where
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
+  | slice (op : SliceOp)
   | sliceAsPtr (elem : MirTy)
   | sliceAsMutPtr (elem : MirTy)
   | sliceFromRawParts (elem : MirTy)
@@ -656,7 +759,10 @@ inductive CoreCallOp where
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)
+  | vec (op : VecOp)
+  | structural (op : StructuralOp)
   | boxNew (pointee : MirTy)
+  | btreeSet (op : BTreeSetOp)
   | partialEqNe (ty : MirTy)
   | scalarClone (ty : MirTy)
   | unsafeCellNew (inner : MirTy)

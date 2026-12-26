@@ -24,6 +24,7 @@ mod drops_v2;
 mod enums_v2;
 mod heap_v2;
 mod iterators_v2;
+mod library_ops_v2;
 mod num_v2;
 mod options_v2;
 mod owning_iterators_v2;
@@ -32,6 +33,7 @@ mod simd_v2;
 mod slices_v2;
 mod step_v2;
 mod values_v2;
+mod vec_ops_v2;
 
 use alloc::{
     borrow::Cow, boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec,
@@ -60,9 +62,10 @@ use self::{
 };
 use crate::{
     ir::{
-        AggregateKind, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy, IntWidth,
-        Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue, Statement,
-        SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, X86Requirement,
+        AggregateKind, BTreeSetOp, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy,
+        IntWidth, Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue,
+        Statement, SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, VecOp,
+        X86Requirement,
     },
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
@@ -75,11 +78,11 @@ use crate::{
     target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
-        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_provenance,
-        is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2, is_primitive_readable_ty,
-        is_rec_ty_well_formed, is_supported_local_ty, is_supported_pointee_v2,
-        is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
-        simd_int_elem, unfolded, val_words_fit_target,
+        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_owned_slice_ptr_v2,
+        has_provenance, is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2,
+        is_primitive_readable_ty, is_rec_ty_well_formed, is_supported_local_ty,
+        is_supported_pointee_v2, is_supported_v1_local_ty, is_supported_v2_local_ty,
+        is_unicode_scalar, is_zst_enum_ty, simd_int_elem, unfolded, val_words_fit_target,
     },
 };
 
@@ -572,17 +575,22 @@ pub fn is_fake_ptr_metadata_local_v2(body: &Body, lid: usize) -> bool {
 }
 
 /// Return `true` when every `Rvalue::FakeAddressOf` in `body` writes to an
-/// unprojected local satisfying [`is_fake_ptr_metadata_local_v2`], matching
-/// `Trusted.MirSemantics.bodyFakeAddressOfValidV2`.
+/// unprojected local satisfying [`is_fake_ptr_metadata_local_v2`], and only
+/// such locals point to slices of owned data ([`has_owned_slice_ptr_v2`]),
+/// matching `Trusted.MirSemantics.bodyFakeAddressOfValidV2`.
 pub fn body_fake_address_of_valid_v2(body: &Body) -> bool {
-    body.blocks.iter().all(|bb| {
-        bb.statements.iter().all(|stmt| match stmt.as_assign() {
-            Some((dst_local, dst_proj, Rvalue::FakeAddressOf { .. })) => {
-                dst_proj.is_empty() && is_fake_ptr_metadata_local_v2(body, dst_local as usize)
-            }
-            _ => true,
+    body.local_tys
+        .iter()
+        .enumerate()
+        .all(|(lid, ty)| !has_owned_slice_ptr_v2(ty) || is_fake_ptr_metadata_local_v2(body, lid))
+        && body.blocks.iter().all(|bb| {
+            bb.statements.iter().all(|stmt| match stmt.as_assign() {
+                Some((dst_local, dst_proj, Rvalue::FakeAddressOf { .. })) => {
+                    dst_proj.is_empty() && is_fake_ptr_metadata_local_v2(body, dst_local as usize)
+                }
+                _ => true,
+            })
         })
-    })
 }
 
 /// Return `true` when `body` declares any non-`FakeForPtrMetadata` raw-pointer
@@ -2102,7 +2110,11 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::StringAsStr
         | CoreCallOp::CowAsBytes
         | CoreCallOp::CowClone
-        | CoreCallOp::CowFromSlice => {
+        | CoreCallOp::CowFromSlice
+        | CoreCallOp::Vec {
+            op: VecOp::MemTake { .. } | VecOp::Pop | VecOp::Remove | VecOp::SwapRemove,
+        }
+        | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
             disjoint() && !matches!(op, CoreCallOp::MemReplace { ty } if !takes_last(ty))
         }
         CoreCallOp::CowFromVec | CoreCallOp::CowIntoOwned => disjoint() && takes_local(),
@@ -3009,19 +3021,14 @@ fn update_val_at_proj_v2(
             Ok(())
         }
         [ProjectionElem::Field { field_idx, ty: f_ty }, rest @ ..] => {
+            if let (Ty::Union(_), Val::Bytes(bytes)) = (ty, &mut *val) {
+                let (part_ty, offset) = project_memory_layout_v2(ty, projs)?;
+                return write_union_part_v2(bytes, offset, &part_ty, &new, endian);
+            }
             let field_ty = field_ty_v2(ty, *field_idx, f_ty).ok_or_else(unsupported)?;
             if let Val::Tuple(vs) = val {
                 let field = vs.get_mut(*field_idx as usize).ok_or_else(unsupported)?;
                 return update_val_at_proj_v2(&field_ty, field, rest, new, endian);
-            }
-            if let (Ty::Union(_), Val::Bytes(bytes)) = (ty, &mut *val) {
-                let mut field = new;
-                if !rest.is_empty() {
-                    let mut old = union_field_v2(ty, bytes, &field_ty, endian)?;
-                    update_val_at_proj_v2(&field_ty, &mut old, rest, field, endian)?;
-                    field = old;
-                }
-                return write_union_field_v2(bytes, &field_ty, &field, endian);
             }
             let bound = match (val, field_idx) {
                 (Val::RangeTo(end), 0) => end,
@@ -3086,22 +3093,24 @@ fn union_field_v2(
     })
 }
 
-/// Write `val` to the field of type `field_ty` in the bytes of a union. The
-/// bytes past the end of the field keep their values.
-fn write_union_field_v2(
+/// Write `val` to the part of type `part_ty` at `offset` in the bytes of a
+/// union. The other bytes keep their values.
+fn write_union_part_v2(
     bytes: &mut [AllocByte],
-    field_ty: &Ty,
+    offset: u64,
+    part_ty: &Ty,
     val: &Val,
     endian: TargetEndian,
 ) -> Result<(), FaultDetail> {
     let new = Some(val)
-        .filter(|val| check_val(val, field_ty, true))
-        .map(|val| encode_val(endian, field_ty, val, true))
+        .filter(|val| check_val(val, part_ty, true))
+        .map(|val| encode_val(endian, part_ty, val, true))
         .transpose()?
         .filter(|new| !has_provenance(new))
         .ok_or_else(|| FaultDetail::unsupported("unmodeled write to a union field"))?;
-    bytes
-        .get_mut(..new.len())
+    let start = usize::try_from(offset).ok();
+    start
+        .and_then(|start| bytes.get_mut(start..)?.get_mut(..new.len()))
         .ok_or_else(|| FaultDetail::unsupported("union field is larger than its union"))?
         .clone_from_slice(&new);
     Ok(())
@@ -6566,7 +6575,6 @@ fn exec_core_call_op(
             | CoreCallOp::SliceGetUncheckedRangeTo
             | CoreCallOp::SliceGetUncheckedRangeFrom
             | CoreCallOp::SliceGetUncheckedRange
-            | CoreCallOp::SliceGetUncheckedIndex
             | CoreCallOp::SliceIsEmpty { .. }
             | CoreCallOp::SliceLast { .. }
             | CoreCallOp::SliceGet { .. }
@@ -6595,6 +6603,21 @@ fn exec_core_call_op(
         ) => slices_v2::exec_slice_op_v2(mem, moved, op, args, dst_ty, endian),
         (CoreCallOp::Iterator { op }, _) => {
             iterators_v2::exec_iterator_op_v2(mem, moved, *op, args, dst_ty, endian)
+        }
+        (CoreCallOp::SliceGetUncheckedIndex, _) => {
+            library_ops_v2::exec_get_unchecked_index(mem, args, dst_ty, endian)
+        }
+        (CoreCallOp::Slice { op }, _) => {
+            library_ops_v2::exec_slice(mem, moved, op, args, dst_ty, endian)
+        }
+        (CoreCallOp::Structural { op }, _) => {
+            library_ops_v2::exec_structural(mem, moved, op, args, dst_ty, endian)
+        }
+        (CoreCallOp::Vec { op }, _) => {
+            vec_ops_v2::exec_vec_op(mem, moved, op, args, dst_ty, endian)
+        }
+        (CoreCallOp::BtreeSet { op }, _) => {
+            vec_ops_v2::exec_btree_set_op(mem, moved, op, args, dst_ty, endian)
         }
         (
             CoreCallOp::IntToLeBytes { .. }

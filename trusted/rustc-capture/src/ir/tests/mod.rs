@@ -14,6 +14,7 @@ use super::types::*;
 
 mod body_places;
 mod calls_terminators;
+mod concurrent_pointers;
 mod core_calls;
 mod detection;
 mod fake_address_of;

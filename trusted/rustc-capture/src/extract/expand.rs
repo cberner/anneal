@@ -26,6 +26,8 @@
 //! - Searches such as `any` and `position` ([`search`]), and the functions that
 //!   fill a `Vec` from an iterator ([`collect`]), run a loop over `next` that
 //!   capture builds.
+//! - Clones of a `Vec` or a slice, and comparisons of them by `==`, run a loop
+//!   over the elements that capture builds ([`elements`]).
 //!
 //! A contract takes precedence over all of these ([`has_contract`]).
 //!
@@ -153,6 +155,7 @@ use crate::ir;
 mod build;
 mod collect;
 mod in_place;
+mod elements;
 mod loops;
 mod search;
 #[cfg(test)]
@@ -160,6 +163,7 @@ mod tests;
 mod variants;
 
 use collect::Collect;
+use elements::{Elements, forwards_comparison};
 use loops::{Pass, counts_in_usize};
 use search::Search;
 
@@ -266,10 +270,11 @@ impl Expansion<'_, '_> {
 /// inside a type that the model represents by other fields, such as a slice
 /// iterator (`super::calls::iterator_state_ty`).
 ///
-/// - The inherent methods of `Option` and `Result`, and the impls of
-///   `IntoIterator` for `Option`.
+/// - The inherent methods of `Option` and `Result`, their `clone`, `eq` and
+///   `cmp`, and the impls of `IntoIterator` for `Option`.
 /// - The conversions `impl<T, U: From<T>> Into<U> for T`,
 ///   `impl<T> From<T> for T`, and `impl From<bool> for $Int`.
+/// - `clone` of a shared reference.
 /// - The provided methods of `Iterator`, which reach the iterator only through
 ///   its other methods, and the closures and the `ControlFlow` methods with
 ///   which they are written.
@@ -287,6 +292,7 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
         path,
         "<T as core::convert::Into<U>>::into"
             | "<T as core::convert::From<T>>::from"
+            | "core::clone::impls::<impl core::clone::Clone for &T>::clone"
             | "core::iter::adapters::chain::and_then_or_clear"
             | "core::iter::adapters::flatten::and_then_or_clear"
             | "core::iter::adapters::fuse::and_then_or_clear"
@@ -322,6 +328,14 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
     let method = tcx.item_name(def);
     match (trait_path.as_str(), method.as_str()) {
         ("core::convert::From", _) => self_ty.is_integral() && of.args.type_at(1).is_bool(),
+        ("core::clone::Clone", "clone")
+        | ("core::cmp::PartialEq", "eq")
+        | ("core::cmp::Ord", "cmp") => {
+            matches!(
+                adt_path(self_ty).as_deref(),
+                Some("core::option::Option" | "core::result::Result")
+            )
+        }
         ("core::iter::range::Step", "steps_between")
         | ("core::cmp::PartialOrd", "lt" | "le" | "gt" | "ge")
         | ("core::iter::traits::accum::Sum" | "core::iter::traits::accum::Product", _) => {
@@ -441,6 +455,7 @@ struct Library<'tcx> {
 enum Rewrite {
     Search(Search),
     Collect(Collect),
+    Elements(Elements),
 }
 
 /// The library function that the call ending block `bb` runs, if capture
@@ -492,6 +507,11 @@ fn expandable_call<'tcx>(
     if let Some(collect) = Collect::of(&path) {
         rewrite = Some(Rewrite::Collect(collect));
         callee = ty::Instance::new_raw(def, generic_args);
+    } else if let Some(elements) = Elements::of(&path) {
+        rewrite = Some(Rewrite::Elements(elements));
+        callee = ty::Instance::new_raw(def, generic_args);
+    } else if forwards_comparison(tcx, &path, generic_args) {
+        // The library's own body runs, as for the functions of `expandable`.
     } else if !expandable(tcx, resolved, &path) {
         return None;
     }
@@ -557,6 +577,9 @@ fn library_body<'tcx>(
         Some(Rewrite::Search(search)) => return search.body(tcx, typing_env, def, callee.args),
         Some(Rewrite::Collect(collect)) => {
             return collect.body(tcx, typing_env, callee.def_id(), callee.args);
+        }
+        Some(Rewrite::Elements(elements)) => {
+            return elements.body(tcx, typing_env, callee.def_id(), callee.args);
         }
         None => {}
     }

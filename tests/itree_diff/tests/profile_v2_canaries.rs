@@ -877,6 +877,150 @@ def option (n : Option Nat) (out : Out) : Bool :=
     );
 }
 
+/// A clone or a comparison of a slice calls the hand-written impls of the
+/// elements. A comparison starts with the first element, stops at the first
+/// difference, and calls `ne`, also for `==`. `cmp` of an `Option` calls the
+/// hand-written impl of the payload, and `None` is the least.
+#[test]
+fn captured_element_impls_run() {
+    check_iterator_termination(
+        r#"
+        pub struct P { pub b: u8 }
+        impl Clone for P { fn clone(&self) -> P { P { b: self.b ^ 1 } } }
+        impl PartialEq for P {
+            fn eq(&self, other: &P) -> bool {
+                assert!(self.b != 9);
+                self.b | 1 == other.b | 1
+            }
+        }
+        pub struct Q { pub b: u8 }
+        impl PartialEq for Q {
+            fn eq(&self, _: &Q) -> bool { true }
+            fn ne(&self, _: &Q) -> bool { true }
+        }
+        impl PartialEq<Q> for P {
+            fn eq(&self, other: &Q) -> bool { self.b == other.b }
+            fn ne(&self, other: &Q) -> bool { self.b != other.b }
+        }
+        pub fn cloned(v: &[P]) -> Vec<P> { v.to_vec() }
+        pub fn equal(v: &[P], w: &[P]) -> bool { v == w }
+        pub fn unequal(v: &[P], w: &[P]) -> bool { v != w }
+        pub fn unlike(v: &[Q], w: &[Q]) -> bool { v == w }
+        pub fn mixed(v: &[P], w: &[Q]) -> bool { v == w }
+        pub fn results(v: &[P], w: &[P]) -> bool {
+            Ok::<P, u8>(P { b: v[0].b }) == Ok(P { b: w[0].b })
+        }
+        impl Eq for P {}
+        impl PartialOrd for P {
+            fn partial_cmp(&self, other: &P) -> Option<core::cmp::Ordering> { Some(self.cmp(other)) }
+        }
+        impl Ord for P {
+            fn cmp(&self, other: &P) -> core::cmp::Ordering { other.b.cmp(&self.b) }
+        }
+        pub fn less(v: &[P], w: &[P]) -> bool {
+            matches!(v.iter().next().cmp(&w.iter().next()), core::cmp::Ordering::Less)
+        }
+        "#,
+        &[
+            ("cloned", "(on [[1, 2, 4]])", "clones [0, 3, 5]"),
+            ("cloned", "(on [[]])", "clones []"),
+            ("equal", "(on [[2, 4], [3, 5]])", "truth true"),
+            ("equal", "(on [[2, 4], [3, 7]])", "truth false"),
+            ("equal", "(on [[2, 4], [3]])", "truth false"),
+            ("equal", "(on [[], []])", "truth true"),
+            ("equal", "(on [[2, 9], [7, 9]])", "truth false"),
+            ("unequal", "(on [[2, 4], [3, 5]])", "truth false"),
+            ("unequal", "(on [[2, 4], [0, 5]])", "truth true"),
+            ("unequal", "(on [[2], [2, 4]])", "truth true"),
+            ("unlike", "(on [[2], [2]])", "truth false"),
+            ("mixed", "(on [[2, 4], [2, 4]])", "truth true"),
+            ("mixed", "(on [[2, 4], [3, 4]])", "truth false"),
+            ("results", "(on [[2], [3]])", "truth true"),
+            ("results", "(on [[2], [4]])", "truth false"),
+            ("less", "(on [[3], [2]])", "truth true"),
+            ("less", "(on [[2], [3]])", "truth false"),
+            ("less", "(on [[2], [2]])", "truth false"),
+            ("less", "(on [[], [2]])", "truth true"),
+            ("less", "(on [[2], []])", "truth false"),
+            ("less", "(on [[], []])", "truth false"),
+        ],
+        r#"
+/-- One argument for each list of bytes, a slice of them. -/
+def on (slices : List (List UInt8)) : Query :=
+  { args := slices.zipIdx.map fun (l, i) =>
+      .slicePtr ⟨some (i + 1), 0, .isize⟩ (UInt64.ofNat l.length)
+    callerMem := ⟨slices.zipIdx.map fun (l, i) =>
+      { allocId := i + 1, alignLog2 := 0, mutability := .mut
+        bytes := l.map fun b => .init b none }⟩ }
+def truth (b : Bool) (out : Out) : Bool :=
+  match out.ret with
+  | .bool c => b == c
+  | _ => false
+/-- The returned `Vec` is full and has the elements `l`. -/
+def clones (l : List UInt8) (out : Out) : Bool :=
+  match out.ret with
+  | .vec p cap n =>
+    cap.toNat == l.length && n.toNat == l.length &&
+      match p.allocId with
+      | none => l.isEmpty
+      | some id => out.callerMem.allocations.any fun a =>
+        a.allocId == id && a.live && a.bytes.length == l.length &&
+          (a.bytes.zip l).all fun (x, n) =>
+            match x with
+            | .init b none => b == n
+            | _ => false
+  | _ => false
+"#,
+        |_| String::new(),
+        &[],
+    );
+}
+
+/// The model has a stand-in for `BTreeSet`, so nothing may read the bytes of a
+/// set. A transmute can give a function pointer that takes a set to a function
+/// that takes an array. Capture admits that, and the model refuses the call.
+#[test]
+fn a_transmuted_function_pointer_reads_no_set() {
+    check_iterator_termination(
+        r#"
+        use std::collections::BTreeSet;
+        fn word(words: &[usize; 3]) -> usize { words[0] }
+        pub fn read(set: &BTreeSet<u8>, call: bool) -> usize {
+            let f = word as fn(&[usize; 3]) -> usize;
+            let f: fn(&BTreeSet<u8>) -> usize = unsafe { core::mem::transmute(f) };
+            if call { f(set) } else { set.len() }
+        }
+        "#,
+        &[("read", "(empty false)", "result 0")],
+        r#"
+/-- The empty set, and `call`. -/
+def empty (call : Bool) : Query :=
+  { args := [.ptr ⟨some 1, 0, .isize⟩, .bool call]
+    callerMem := ⟨[{ allocId := 1, alignLog2 := 3, mutability := .mut
+                     bytes := [0, 1, 0].flatMap fun word =>
+                       .init word none :: List.replicate 7 (.init 0 none) }]⟩ }
+/-- Whether `f` stops at something that the model does not have. -/
+noncomputable def refused (f : DefId) (q : Query) : Bool :=
+  let p := entryProgForBody Captured.program f
+  let run : Nat → State → Bool :=
+    @Nat.rec (fun _ => State → Bool) (fun _ => false)
+      (fun _ ih s =>
+        match evalStepV2 p s with
+        | .step next => ih next
+        | .fault .unsupported => true
+        | _ => false)
+  match initStateV2 p q with
+  | .ok s => run 64 s
+  | .error _ => false
+"#,
+        |ids| {
+            let read = ids["read"];
+            format!("\nexample : refused {read} (empty true) = true := by decide +kernel\n")
+        },
+        &[],
+    );
+}
+
 /// Loops and methods over iterators of any element type, over the adapters of
 /// `core` that wrap one, and over a `Vec` by value. `IteratorRev.lean.in` and
 /// `IteratorStructs.lean.in` prove two of the loops for slices of any length.

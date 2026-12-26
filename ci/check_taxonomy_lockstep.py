@@ -177,7 +177,7 @@ def lean_inductive_ctors(files: list[Path], name: str) -> list[str] | None:
                     if not stripped:
                         continue
                     ind = len(nxt) - len(stripped)
-                    if ind <= base and not stripped.startswith("|") and not (
+                    if ind <= base and stripped[0] not in "|([{:" and not (
                         not seen_where and re.match(r"where\b", stripped)
                     ):
                         break

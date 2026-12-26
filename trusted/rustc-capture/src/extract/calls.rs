@@ -21,10 +21,13 @@ mod option;
 mod panic_args;
 mod panic_format;
 mod partial_eq_ord;
+mod slice_ops;
 mod slice_sort;
 mod slice_to_array;
+mod structural;
 mod sysroot_num;
 mod sysroot_traits;
+mod vec_ops;
 mod windows;
 
 use rustc_abi::ExternAbi;
@@ -70,10 +73,13 @@ pub(super) use self::option::is_static_option_map;
 pub(crate) use self::panic_args::{PanicSequence, PanicStep};
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
+pub(super) use self::slice_ops::*;
 pub(super) use self::slice_sort::*;
 pub(super) use self::slice_to_array::*;
+pub(super) use self::structural::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
+pub(super) use self::vec_ops::*;
 pub(super) use self::windows::is_windows_all;
 
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.

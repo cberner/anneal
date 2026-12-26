@@ -275,6 +275,65 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.StructuralContracts",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Ops",
+            "Trusted.MirSemantics.Enum",
+            "Trusted.MirSemantics.Layout",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
+            "Trusted.MirSemantics.AllocContracts",
+        ],
+    },
+    LeanDagSpec {
+        module: "Trusted.MirSemantics.VecContracts",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Enum",
+            "Trusted.MirSemantics.Layout",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
+            "Trusted.MirSemantics.AllocContracts",
+            "Trusted.MirSemantics.StructuralContracts",
+        ],
+    },
+    LeanDagSpec {
+        module: "Trusted.MirSemantics.SliceContracts",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Ops",
+            "Trusted.MirSemantics.Layout",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
+            "Trusted.MirSemantics.AllocContracts",
+            "Trusted.MirSemantics.StructuralContracts",
+        ],
+    },
+    LeanDagSpec {
+        module: "Trusted.MirSemantics.CollectionContracts",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
+            "Trusted.MirSemantics.AllocContracts",
+            "Trusted.MirSemantics.VecContracts",
+            "Trusted.MirSemantics.StructuralContracts",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.State",
         rel_tree: "trusted/lean",
         deps: &[
@@ -330,6 +389,10 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.SliceSort",
             "Trusted.MirSemantics.Iterators",
+            "Trusted.MirSemantics.StructuralContracts",
+            "Trusted.MirSemantics.VecContracts",
+            "Trusted.MirSemantics.SliceContracts",
+            "Trusted.MirSemantics.CollectionContracts",
         ],
     },
     LeanDagSpec {
@@ -466,6 +529,10 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.SliceSort",
             "Trusted.MirSemantics.Iterators",
+            "Trusted.MirSemantics.StructuralContracts",
+            "Trusted.MirSemantics.VecContracts",
+            "Trusted.MirSemantics.SliceContracts",
+            "Trusted.MirSemantics.CollectionContracts",
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.Step",
             "Trusted.MirSemantics.Boundary",
@@ -2458,9 +2525,11 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .memAlignOfVal _ | .strAsBytes
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
+              | .vec _ | .structural _ | .btreeSet _
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
               | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
+              | .slice _
               | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
               | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
               | .cellGetMut _ | .fmtWriteStr

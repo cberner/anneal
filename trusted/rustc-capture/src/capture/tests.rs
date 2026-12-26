@@ -67,8 +67,18 @@ fn valid_capture_options(crate_type: CrateType) -> Options {
     opts.cg.overflow_checks = Some(false);
     opts.unstable_opts.mir_preserve_ub = true;
     opts.unstable_opts.mir_opt_level = Some(0);
+    opts.unstable_opts.extra_const_ub_checks = true;
     opts.unstable_opts.allow_features = Some(vec![String::new()]);
     opts
+}
+
+#[test]
+fn compiler_options_gate_requires_extra_const_ub_checks() {
+    let mut opts = valid_capture_options(CrateType::Rlib);
+    assert_eq!(validate_profile_options(&opts, false).unwrap(), 0);
+    opts.unstable_opts.extra_const_ub_checks = false;
+    let err = validate_profile_options(&opts, false).unwrap_err();
+    assert!(err.contains("-Zextra-const-ub-checks"), "{err}");
 }
 
 #[test]
@@ -2139,4 +2149,16 @@ fn validate_constant_admits_plain_struct_slices_and_only_zero_sized_mut_refs() {
     for (ty, slice_len) in refused {
         assert!(ir::validate_constant(&ty, &rodata(vec![7], 0, 0, slice_len)).is_err(), "{ty:?}");
     }
+}
+
+/// A claim covers every run of every function only if it is not about a
+/// concurrent harness and the program has no trait objects.
+#[test]
+fn some_claims_leave_out_runs() {
+    use ir::AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
+    let is_complete = |mode, objects| ExclusionIndex::runs_outside_claim(mode, objects).is_none();
+    for mode in [NoAliasingV2, TreeBorrowsV3] {
+        assert!(is_complete(mode, false) && !is_complete(mode, true), "{mode:?}");
+    }
+    assert!(!is_complete(ConcurrentV2, false) && !is_complete(ConcurrentV2, true));
 }

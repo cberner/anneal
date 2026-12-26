@@ -127,7 +127,7 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "#[repr(u8)] pub enum Tag { A = 0, B = 1 }\n\
              impl PartialEq for Tag { fn eq(&self, _: &Self) -> bool { true } }\n\
              pub fn selected(a: &[Tag; 2], b: &[Tag; 2]) -> bool { *a == *b }\n",
-            "unsupported PartialEq::eq types",
+            "the `PartialEq` impl of `Tag` is not derived",
         ),
         (
             "wrapper-unsize",
@@ -356,8 +356,12 @@ fn captures_bound_payloads_and_range_endpoints() {
         for (src, reason) in [
             ("pub fn selected(x: std::ops::Bound<&[u16]>) { let _ = x; }", "Bound"),
             ("pub fn selected(x: std::ops::Bound<&mut [u8]>) { let _ = x; }", "Bound"),
-            ("pub fn selected(x: &Vec<u8>) -> &[u8] { &x[1..] }", "index type"),
-            ("pub fn selected(x: &Vec<u16>) -> &[u16] { &x[..] }", "index type"),
+            (
+                "use std::ops::Bound; pub fn selected(x: &Vec<u8>) -> &[u8] {
+                     &x[(Bound::Excluded(1), Bound::Unbounded)]
+                 }",
+                "index type",
+            ),
         ] {
             let bad = Capture::new(src.as_bytes());
             let out = bad
@@ -563,7 +567,7 @@ fn captures_byte_key_calls_in_both_profiles() {
         assert_eq!(lean.matches("CoreCallOp.arrayAsSlice").count(), 2);
 
         let bad = Capture::new(
-            b"pub fn selected(a: &[i8], b: &[i8]) -> core::cmp::Ordering { a.cmp(b) }",
+            b"pub fn selected(a: &&mut u8, b: &&mut u8) -> core::cmp::Ordering { a.cmp(b) }",
         );
         let out = bad
             .command()

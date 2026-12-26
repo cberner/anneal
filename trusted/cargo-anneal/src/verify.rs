@@ -7925,9 +7925,13 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         let traits_list = excluded_traits.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
         assumptions.push(format!(
             "trait impls excluded via --exclude-trait ({traits_list}) are unverified and were \
-             proven unreachable from all verified bodies by rustc-capture, which also keeps any \
-             item containing unsafe code or inline assembly out of the exclusion; the \
-             whole-crate claim does not cover excluded trait impls or their nested definitions"
+             proven unreachable from all verified bodies: rustc-capture refuses every reference \
+             to them in a verified body, except in code that formats a panic message and that, \
+             by the kernel-checked claim, no run enters unless a caller breaks the safety \
+             precondition of an `unsafe` function or an assumed stub breaks its contract; \
+             rustc-capture also keeps any item containing unsafe code or inline assembly out \
+             of the exclusion; the whole-crate claim does not cover excluded trait impls or \
+             their nested definitions"
         ));
     }
     if !unverified_generic_items.is_empty() {
@@ -7945,6 +7949,11 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 ));
             }
         }
+    }
+    if let Some(types) = manifest.configuration.get("modeled_library_types") {
+        let types: Vec<String> = serde_json::from_value(types.clone())
+            .map_err(|e| error("tool_failed", "capture", e))?;
+        assumptions.push(crate::core::inspect::schema::modeled_library_types_assumption(&types));
     }
     let captured_stubs: BTreeSet<&str> = manifest
         .configuration

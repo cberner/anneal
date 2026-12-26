@@ -805,6 +805,10 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
+  | .slice op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
+  | .vec op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
+  | .btreeSet op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
+  | .structural op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
 
 /-- Check `tyDynTraitIdsAdmittedV2` on any `MirTy` carried by `CallVia`. -/
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
@@ -1136,7 +1140,8 @@ executable body), exact signature-only `locals`
 (`locals.length = argumentCount + 1`), no reference/raw-pointer mixing or
 two-level `&&int` references, no other reference to a place that holds
 references (`tyNeedsRefHolderV2`), because the assumptions about a stub do not
-follow the inner ones, all signature types in `isSupportedV2LocalTy`, and
+follow the inner ones, all signature types in `isSupportedV2LocalTy` and none
+that only a bounds-check temporary may have (`tyHasOwnedSlicePtrV2`), and
 coherent self-recursive struct types and vtable descriptors in `p`. -/
 noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits tp.ptrBits &&
@@ -1149,6 +1154,7 @@ noncomputable def StubBodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     !bodyMixesRefsAndRawPtrsV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
     !tyListNeedsRefHolderV2 body.locals &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedV2LocalTy &&
     programRecTysAndVTablesAdmittedV2 p body
 
@@ -1269,6 +1275,84 @@ program this reduces (`rfl`) to `claim`. -/
   match Nat.beq p.mirProfileVersion 2 && p.bodies.any bodyStoresRefsV2 with
   | false => claim
   | true => claim ∧ exits
+
+/-! ## Extents of raw pointers in concurrent programs -/
+
+/-- Whether a raw pointer of type `src` that becomes one of type `dst` reaches
+no further than before: the pointee stays the same type, or both pointees have
+a known layout and the new one is not larger. -/
+noncomputable def rawPtrExtentKeptV2 (src dst : Option MirTy) : Bool :=
+  match src, dst with
+  | some (.rawPtr _ srcPt), some (.rawPtr _ dstPt) =>
+    MirTy.beq srcPt dstPt ||
+      match layoutOfTyV2 srcPt, layoutOfTyV2 dstPt with
+      | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size
+      | _, _ => false
+  | _, _ => false
+
+/-- Whether no operation in `body` gives a raw pointer more reach than the
+pointer or reference that it is made from. `Trusted.Concurrency` requires this
+of the entry bodies of a client and of every body that a direct call runs. A
+pointer from `UnsafeCell::get` or `Atomic::as_ptr` may be used only for the
+memory of its cell, but the concurrent machine does not check that: through a
+wider pointer, a body could reach the bytes next to the cell, which a reference
+may borrow.
+
+- `<*mut T>::cast::<U>`, which is also `NonNull::cast` and `NonNull::as_ptr`
+  (`CoreCallOp.ptrCast`), and `mem::transmute` to a raw pointer keep the extent
+  as `rawPtrExtentKeptV2` says.
+- `ptr::slice_from_raw_parts` and `ptr::slice_from_raw_parts_mut`, with the
+  aggregate that they are made of, take a length that is known only at run
+  time. The body may not use them.
+- Nor may it use `<[T]>::as_ptr` and `<[T]>::as_mut_ptr`: they point to a whole
+  element, but the slice may be empty, with other memory behind it. -/
+noncomputable def rawPtrsKeepExtentV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ (.cast .transmute opnd (.rawPtr mutability pt)) =>
+        rawPtrExtentKeptV2 (operandTy? body.locals opnd)
+          (some (.rawPtr mutability pt))
+      | .assign _ (.aggregateRawPtr _ _ _ _) => false
+      | _ => true) &&
+    match bb.terminator with
+    | .coreCall (.ptrCast _) args dst _ _ =>
+      args.all (fun arg =>
+        rawPtrExtentKeptV2 (operandTy? body.locals arg)
+          (operandTy? body.locals (.copy dst)))
+    | .coreCall (.ptrSliceFromRawParts _ _) _ _ _ _
+    | .coreCall (.sliceAsPtr _) _ _ _ _
+    | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false
+    | _ => true)
+
+/-! ## Addresses in concurrent programs -/
+
+/-- Whether `body` casts no pointer to an integer. `Trusted.Concurrency`
+requires this of the entry bodies of a client and of every body that a direct
+call runs.
+
+The model gives allocation `n` the address `n * 2^32` (`allocBaseAddr`). In a
+real run, any address that has the alignment of the allocation is possible, and
+two allocations may be neighbors. If a body branches on an address, the model
+follows one of its ways only, and a claim about all runs would leave out the
+others.
+
+The other operations on pointers need no rule here:
+- A comparison of raw pointers and a transmute of one to an integer fault.
+- `is_null` and `is_aligned` answer only what holds at every address that the
+  allocation may have, and fault otherwise.
+- `compare_exchange` on an `AtomicPtr` returns a `Result` of raw pointers, which
+  no local may hold.
+
+One gap is left (#151): two arguments may name the same memory, one as a
+pointer and one as an integer. The model then reads the offset of the pointer in
+its allocation as the integer. -/
+noncomputable def noPtrToIntCastV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ (.cast .ptrToInt _ _) => false
+      | _ => true))
 
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory
@@ -1648,13 +1732,16 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body
 
-/-- Static admission for external stub bodies under `mirProfileVersion = 3`. -/
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`. As
+in `StubBodyStaticAdmittedV2`, no signature type is one that only a bounds-check
+temporary may have (`tyHasOwnedSlicePtrV2`). -/
 noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 3 &&
     !stringIsEmpty body.identity &&
     body.isExternal && body.basicBlocks.isEmpty &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
+    !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
     !bodyMixesHeapHandleAndRawPtrTb body &&

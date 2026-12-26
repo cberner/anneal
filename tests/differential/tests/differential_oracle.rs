@@ -536,6 +536,8 @@ mod num_rotate_probes;
 mod num_saturating_endian_bits_probes;
 #[path = "differential_oracle/packed_struct_probes.rs"]
 mod packed_struct_probes;
+#[path = "differential_oracle/padding_probes.rs"]
+mod padding_probes;
 #[path = "differential_oracle/page_builder_probes.rs"]
 mod page_builder_probes;
 #[path = "differential_oracle/page_index_probes.rs"]
@@ -570,6 +572,8 @@ mod rvalues_v2_widening_litmus;
 mod set_discriminant_probes;
 #[path = "differential_oracle/simd_lanewise_probes.rs"]
 mod simd_lanewise_probes;
+#[path = "differential_oracle/slice_elem_tb_probes.rs"]
+mod slice_elem_tb_probes;
 #[path = "differential_oracle/slice_iterator_probes.rs"]
 mod slice_iterator_probes;
 #[path = "differential_oracle/slice_raw_parts_tb_probes.rs"]
@@ -594,6 +598,8 @@ mod track_caller_probes;
 mod transmute_probes;
 #[path = "differential_oracle/union_and_rawptr_probes.rs"]
 mod union_and_rawptr_probes;
+#[path = "differential_oracle/union_copy_probes.rs"]
+mod union_copy_probes;
 #[path = "differential_oracle/unreachable_unchecked_probes.rs"]
 mod unreachable_unchecked_probes;
 #[path = "differential_oracle/unsafe_callee_probes.rs"]
@@ -604,3 +610,5 @@ mod unsafe_cell_probes;
 mod unwind_cleanup_probes;
 #[path = "differential_oracle/user_drop_elaboration_probes.rs"]
 mod user_drop_elaboration_probes;
+#[path = "differential_oracle/vec_padding_probes.rs"]
+mod vec_padding_probes;

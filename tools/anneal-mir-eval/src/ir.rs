@@ -28,11 +28,13 @@ use crate::{memory::TargetEndian, target::TargetLayout, value::is_slice_iterator
 
 mod adt;
 mod call_via;
+mod library_ops;
 mod vtable;
 
 pub use self::{
     adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy, UnionTy},
     call_via::CallVia,
+    library_ops::{BTreeSetOp, SliceOp, StructuralOp, VecOp},
     vtable::{VtableDesc, VtableMethod},
 };
 
@@ -1347,6 +1349,9 @@ pub enum CoreCallOp {
         mutability: Mutability,
         elem: Ty,
     },
+    Slice {
+        op: SliceOp,
+    },
     /// `{integer}::is_multiple_of`.
     NumIsMultipleOf(IntTy),
     NumNextMultipleOf(IntTy),
@@ -1659,6 +1664,9 @@ pub enum CoreCallOp {
     },
     /// `<[T; N] as AsRef<[T]>>::as_ref`.
     ArrayAsSlice,
+    Structural {
+        op: StructuralOp,
+    },
     UnitPartialEq {
         is_ne: bool,
     },
@@ -1909,6 +1917,12 @@ pub enum CoreCallOp {
     VecDeref,
     VecDerefMut,
     VecReserve,
+    Vec {
+        op: VecOp,
+    },
+    BtreeSet {
+        op: BTreeSetOp,
+    },
     BoxFromVec,
     BoxDeref,
     BoxDerefMut,

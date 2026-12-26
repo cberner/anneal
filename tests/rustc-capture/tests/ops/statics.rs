@@ -248,6 +248,96 @@ fn statics_have_the_memory_of_the_target() {
     }
 }
 
+/// A table that is long enough to get a name holds the same bytes.
+#[test]
+fn named_tables_have_the_memory_of_the_target() {
+    let source = "#![no_std]
+        static CODES: [u16; 130] = {
+            let mut codes = [0; 130];
+            let mut i = 0;
+            while i < 130 {
+                codes[i] = 0x0100 + i as u16;
+                i += 1;
+            }
+            codes
+        };
+        pub fn code(i: usize) -> u16 { CODES[i % 130] }
+        pub fn last() -> u16 { CODES[129] }
+    ";
+    for (target, stored) in [
+        ("x86_64-unknown-linux-gnu", u16::to_le_bytes as fn(u16) -> [u8; 2]),
+        ("armv7-unknown-linux-gnueabihf", u16::to_le_bytes),
+        ("powerpc-unknown-linux-gnu", u16::to_be_bytes),
+    ] {
+        let capture = captured_with_core(target, source, &[]);
+        let lean = capture.lean_source();
+        let (_, table) = lean.split_once("def rodata_0 ").expect(target);
+        let bytes: Vec<u8> = table[..table.find("\n\n").unwrap()]
+            .split("RodataByte.init ")
+            .skip(1)
+            .map(|byte| byte[..byte.find(')').unwrap()].parse().unwrap())
+            .collect();
+        let want: Vec<u8> = (0..130).flat_map(|i| stored(0x0100 + i)).collect();
+        assert_eq!(bytes, want, "{target}");
+        assert_eq!(lean.matches("rodataRef rodata_0 1 0 none").count(), 2, "{target}: {lean}");
+        compile_captured_lean_if_trusted_sources_present(&capture.output.join("Captured.lean"));
+    }
+}
+
+/// The padding of a static, of a borrowed constant, and of a constant used by
+/// value has no value, although all bytes of the initializer have one. `rustc`
+/// drops it in the typed copy to the constant (`-Zextra-const-ub-checks`).
+#[test]
+fn constants_have_no_values_in_padding() {
+    let fixture = Capture::new(
+        br#"
+use core::mem::{MaybeUninit, transmute};
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Padded { pub a: u16, pub b: u32 }
+
+static STATIC: Padded = unsafe { transmute([0x0403_0201u32, 0x0807_0605]) };
+const CONST: MaybeUninit<Padded> = unsafe { transmute([0x0403_0201u32, 0x0807_0605]) };
+
+pub fn read_static() -> u32 { STATIC.b }
+pub fn borrow_const() -> u32 { unsafe { (&CONST).assume_init_ref() }.b }
+pub fn use_const() -> u32 { let value = CONST; unsafe { value.assume_init() }.b }
+"#,
+    );
+    let output = fixture
+        .command()
+        .args(["--select=read_static", "--select=borrow_const", "--select=use_const"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
+    let lean = fixture.lean_source();
+    let byte = |b: u32| match b {
+        3 | 4 => "Trusted.MirAst.RodataByte.uninit".to_owned(),
+        _ => format!("(Trusted.MirAst.RodataByte.init {b})"),
+    };
+    let bytes: Vec<_> = (1..=8).map(byte).collect();
+    let bytes = format!("[{}]", bytes.join(", "));
+    assert_eq!(lean.matches(&bytes).count(), 3, "`{bytes}` in {lean}");
+}
+
+/// `rustc` rejects a constant whose evaluation has undefined behavior
+/// (`-Zextra-const-ub-checks`), even if its value is valid.
+#[test]
+fn refuses_a_constant_whose_evaluation_has_undefined_behavior() {
+    let fixture = Capture::new(
+        br#"
+use core::mem::transmute;
+const BYTES: [u8; 1] = unsafe { let flags: [bool; 1] = transmute([2u8]); transmute(flags) };
+pub fn byte() -> u8 { BYTES[0] }
+"#,
+    );
+    let output = fixture.command().args(["--select=byte"]).output().unwrap();
+    assert_eq!(status(&output)["status"], "compiler_failed", "{output:?}");
+    assert!(stderr(&output).contains("constructing invalid value"), "{output:?}");
+    fixture.assert_no_capture_artifacts();
+}
+
 /// `--exclude-trait` never leaves out a `static`, wherever it is nested.
 #[test]
 fn exclude_trait_keeps_nested_statics_required() {

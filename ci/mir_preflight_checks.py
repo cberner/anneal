@@ -79,7 +79,10 @@ from check_taxonomy_lockstep import (  # noqa: E402
     _strip_comments_and_strings,
     rust_enum_variants,
 )
-from gen_stdlib_intrinsics import load_registry  # noqa: E402
+from gen_stdlib_intrinsics import (  # noqa: E402
+    core_call_families,
+    load_registry,
+)
 from pr_preflight import (  # noqa: E402
     _DIFF_BASE_FLAGS,
     _run_git,
@@ -93,6 +96,8 @@ MECHANICAL_SPLIT_MAX_NET_LOC = 150
 MECHANICAL_SPLIT_MIN_DEL_RATIO = 0.90
 
 TERMINATORS_LEAN_PATH = "trusted/lean/Trusted/MirAst/Terminators.lean"
+# The families of `CoreCallOp` are declared anywhere in this directory.
+MIR_AST_DIR = "trusted/lean/Trusted/MirAst"
 TERMINATORS_RS_PATH = "trusted/rustc-capture/src/ir/terminators.rs"
 CALLS_TERM_V2_PATH = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 INTRINSICS_TOML_PATH = "ci/stdlib_intrinsics.toml"
@@ -163,18 +168,47 @@ CORE_DISPATCH_V2_PATH = (
 )
 
 # `CoreCallOp` constructors that `execCoreCallWithMemOutcome` hands to an
-# executor of their own, as `(constructor, file, executor)`. The whole body of
-# that function counts as the arm of the constructor.
-_CORE_CALL_OWN_EXECUTORS: tuple[tuple[str, str, str], ...] = (
+# executor of their own, as `(constructor, file, executor, family)`. The whole
+# body of that function counts as the arm of the constructor. A family such as
+# `VecOp` is the inductive type of the operations that share the constructor,
+# and `_check_new_family_ops` checks each of them. `None` stands for a
+# constructor that is a single operation.
+_CORE_CALL_OWN_EXECUTORS: tuple[tuple[str, str, str, str | None], ...] = (
     (
         "sliceSortByKey",
         "trusted/lean/Trusted/MirSemantics/SliceSort.lean",
         "execSliceSortByKey",
+        None,
     ),
     (
         "iterator",
         "trusted/lean/Trusted/MirSemantics/Iterators.lean",
         "execIteratorOp",
+        "IteratorOp",
+    ),
+    (
+        "structural",
+        "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean",
+        "execStructuralOpOutcome",
+        "StructuralOp",
+    ),
+    (
+        "vec",
+        "trusted/lean/Trusted/MirSemantics/VecContracts.lean",
+        "execVecOpOutcome",
+        "VecOp",
+    ),
+    (
+        "slice",
+        "trusted/lean/Trusted/MirSemantics/SliceContracts.lean",
+        "execSliceOpOutcome",
+        "SliceOp",
+    ),
+    (
+        "btreeSet",
+        "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean",
+        "execBTreeSetOpOutcome",
+        "BTreeSetOp",
     ),
 )
 
@@ -518,7 +552,7 @@ def lean_inductive_ctors_from_text(src: str, name: str) -> list[str] | None:
                 ind = len(nxt) - len(stripped)
                 if (
                     ind <= base
-                    and not stripped.startswith("|")
+                    and stripped[0] not in "|([{:"
                     and not (not seen_where and re.match(r"where\b", stripped))
                 ):
                     break
@@ -747,14 +781,34 @@ def _ctor_has_guard_mutation(
     helper_freq: dict[str, int],
     declared_syms: set[str],
     def_bodies_by_file: dict[str, dict[str, str]],
+    owner: str | None = None,
+    siblings: list[str] | None = None,
 ) -> bool:
+    """Whether some guard mutation is about the constructor `ctor`. If `ctor` is
+    an operation of a family, `owner` is the constructor of `CoreCallOp` that
+    takes the family, and only the qualified name of `ctor` counts. `siblings`
+    are the operations of the family. A guard named after one of them, such as
+    `vec_extend_vec_disjoint` after `extendVec`, does not count for `extend`."""
     snake = _camel_to_snake(ctor)
     helpers: set[str] = set()
     for _, arm in arms:
         helpers |= _extract_dedicated_helpers(arm, helper_freq, declared_syms)
 
     ctor_dot_re = re.compile(rf"(?:CoreCallOp)?\.{re.escape(ctor)}\b")
-    snake_re = re.compile(rf"(?<![a-z0-9]){re.escape(snake)}(?![a-z0-9])")
+    longer, others = "", None
+    if owner is not None:
+        prefix = f"{_camel_to_snake(owner)}_"
+        snake = prefix + snake
+        ctor_dot_re = re.compile(rf"\|\s*\.{re.escape(ctor)}\b")
+        names = [prefix + _camel_to_snake(op) for op in siblings or ()]
+        longer = "".join(
+            rf"(?!{re.escape(name)}(?![a-z0-9]))"
+            for name in names
+            if name.startswith(f"{snake}_")
+        )
+        rest = "|".join(re.escape(name) for name in names if name != snake)
+        others = re.compile(rf"(?<![a-z0-9])(?:{rest})(?![a-z0-9])") if rest else None
+    snake_re = re.compile(rf"(?<![a-z0-9]){longer}{re.escape(snake)}(?![a-z0-9])")
     rust_re = (
         re.compile(rf"CoreCallOp::{re.escape(rust_variant)}\b")
         if rust_variant
@@ -765,13 +819,16 @@ def _ctor_has_guard_mutation(
         id_only = " ".join(
             str(g.get(k) or "") for k in ("guard_id", "theorem_name")
         )
+        if snake_re.search(id_only.lower()):
+            return True
+        # Its anchor may well contain something that `ctor` uses, too.
+        if others and others.search(id_only.lower()):
+            continue
         anchor = str(g.get("anchor") or "")
         id_and_anchor = f"{id_only} {anchor}"
         if ctor_dot_re.search(id_and_anchor):
             return True
         if rust_re and rust_re.search(id_and_anchor):
-            return True
-        if snake_re.search(id_only.lower()):
             return True
         for h in helpers:
             if re.search(rf"\b{re.escape(h)}\b", id_and_anchor):
@@ -791,6 +848,148 @@ def _ctor_has_guard_mutation(
     return False
 
 
+def _mir_ast_text(repo_dir: Path, ref: str, *, working_tree: bool) -> str:
+    """Return the text of all files in `MIR_AST_DIR` at `ref`."""
+    return "\n".join(
+        _target_file_text(repo_dir, ref, rel, working_tree=working_tree) or ""
+        for rel in _list_target_files(
+            repo_dir, ref, MIR_AST_DIR, ".lean", working_tree=working_tree
+        )
+    )
+
+
+def _family_op_gated_false(calls_term_src: str, ctor: str, op: str) -> bool:
+    """Whether `coreCallOperandsAdmittedV2` refuses `.ctor (.op ..)`."""
+    clean = _strip_comments_and_strings(
+        calls_term_src, LEAN_TOK_RE, LEAN_BLOCK_RE, "/-"
+    )
+    body = _extract_lean_def_body(clean, "coreCallOperandsAdmittedV2") or ""
+    named = re.compile(rf"\.{re.escape(ctor)}\s*\(?\s*(?:\.{re.escape(op)}\b|_)")
+    return any(
+        named.search(arm.partition("=>")[0])
+        and " ".join(_arm_rhs_after_arrow(arm).split()) == "false"
+        for _, arm in _extract_lean_match_arms(body, ctor)
+    )
+
+
+def _new_family_ops(
+    base_ast: str, head_ast: str
+) -> list[tuple[str, str, str, str, str]]:
+    """Return `(constructor, file, executor, family, operation)` for every
+    operation that a family of `CoreCallOp` has at the target but not at the
+    base."""
+    return [
+        (ctor, rel, fn_name, family, op)
+        for ctor, rel, fn_name, family in _CORE_CALL_OWN_EXECUTORS
+        if family is not None
+        for op in lean_inductive_ctors_from_text(head_ast, family) or ()
+        if op not in (lean_inductive_ctors_from_text(base_ast, family) or ())
+    ]
+
+
+def _check_new_family_ops(
+    new_ops: list[tuple[str, str, str, str, str]],
+    *,
+    head_ast: str,
+    classified: set[tuple[str, str]],
+    calls_term_src: str,
+    extract_clean: str,
+    sem_clean: dict[str, str],
+    guards: list[dict[str, Any]],
+    helper_freq: dict[str, int],
+    declared_syms: set[str],
+    def_bodies_by_file: dict[str, dict[str, str]],
+) -> list[Finding]:
+    """Hold new operations of a family to the rules for a new `CoreCallOp`:
+    a registry entry, an executor arm, a guard mutation in the file of the
+    executor, operands that are not always refused, and a use in capture."""
+    findings: list[Finding] = []
+
+    def report(code: str, path: str, message: str) -> None:
+        findings.append(
+            Finding(
+                check="core_call_op",
+                severity="error",
+                code=code,
+                path=path,
+                line=None,
+                message=message,
+            )
+        )
+
+    arms_of: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    # The names that several operations of a family use, old or new. A guard on
+    # one of them says nothing about a single operation.
+    shared: set[str] = set()
+    for rel, fn_name, family in {new_op[1:4] for new_op in new_ops}:
+        body = _extract_lean_def_body(sem_clean.get(rel, ""), fn_name)
+        used: set[str] = set()
+        for op in lean_inductive_ctors_from_text(head_ast, family) or ():
+            arms = [(rel, arm) for _, arm in _extract_lean_match_arms(body, op)]
+            arms_of[family, op] = arms
+            names = {
+                name
+                for _, arm in arms
+                for name in re.findall(
+                    r"\b([a-z][A-Za-z0-9_']{3,})\b", _arm_rhs_after_arrow(arm)
+                )
+            }
+            shared |= used & names
+            used |= names
+    for ctor, rel, fn_name, family, op in new_ops:
+        name, arms = f"{family}.{op}", arms_of[family, op]
+        if _family_op_gated_false(calls_term_src, ctor, op):
+            report(
+                "core_call_op_gated_false",
+                CALLS_TERM_V2_PATH,
+                f"coreCallOperandsAdmittedV2 refuses every use of new {name}",
+            )
+        if (family, op) not in classified:
+            report(
+                "core_call_op_missing_classification",
+                INTRINSICS_TOML_PATH,
+                f"new {name} is not among the `ops` of its family in "
+                "ci/stdlib_intrinsics.toml",
+            )
+        if not _arm_dispatches_meaningfully(arms):
+            report(
+                "core_call_op_dead_arm",
+                rel,
+                f"new {name} has no arm in {fn_name} that does more than "
+                "fault",
+            )
+        family_guards = [
+            g
+            for g in guards
+            if _normalize_repo_path(str(g.get("target_file") or "")) == rel
+        ]
+        if not _ctor_has_guard_mutation(
+            op,
+            None,
+            arms,
+            family_guards,
+            helper_freq,
+            declared_syms - shared,
+            def_bodies_by_file,
+            owner=ctor,
+            siblings=lean_inductive_ctors_from_text(head_ast, family),
+        ):
+            report(
+                "core_call_op_no_guard_mutation",
+                "ci/guard_mutation",
+                f"new {name} has no guard-mutation entry for {rel}",
+            )
+        variant = op[0].upper() + op[1:]
+        if not re.search(rf"\b{family}::{variant}\b", extract_clean):
+            report(
+                "core_call_op_unused_in_extract",
+                rel,
+                f"new {family}::{variant} is never constructed in "
+                "trusted/rustc-capture/src/extract/",
+            )
+    return findings
+
+
 def check_core_call_ops(
     repo_dir: Path,
     base_ref: str,
@@ -798,7 +997,8 @@ def check_core_call_ops(
     *,
     working_tree: bool,
 ) -> list[Finding]:
-    """Check newly added `CoreCallOp` variants for wiring and guard coverage."""
+    """Check newly added `CoreCallOp` variants, and operations of its families,
+    for wiring and guard coverage."""
     findings: list[Finding] = []
     base_lean = _git_blob_text(repo_dir, base_ref, TERMINATORS_LEAN_PATH) or ""
     head_lean = (
@@ -824,7 +1024,30 @@ def check_core_call_ops(
 
     new_ctors = [c for c in head_ctors if c not in base_ctors]
     new_vars = [v for v in head_vars if v not in base_vars]
-    if not new_ctors and not new_vars:
+    head_ast = _mir_ast_text(repo_dir, head_ref, working_tree=working_tree)
+    new_family_ops = _new_family_ops(
+        _mir_ast_text(repo_dir, base_ref, working_tree=False), head_ast
+    )
+    listed = {ctor: family for ctor, _, _, family in _CORE_CALL_OWN_EXECUTORS}
+    for ctor, family in core_call_families(head_lean).items():
+        if listed.get(ctor) != family:
+            findings.append(
+                Finding(
+                    check="core_call_op",
+                    severity="error",
+                    code="core_call_op_unlisted_family",
+                    path=TERMINATORS_LEAN_PATH,
+                    line=None,
+                    message=(
+                        f"CoreCallOp.{ctor} takes the family {family}, whose "
+                        "operations no check covers: list it in "
+                        "`_CORE_CALL_OWN_EXECUTORS` "
+                        "(ci/mir_preflight_checks.py)"
+                    ),
+                )
+            )
+
+    if not new_ctors and not new_vars and not new_family_ops:
         return findings
 
     # Load `ci/stdlib_intrinsics.toml` from target snapshot (via temp file for
@@ -835,6 +1058,7 @@ def check_core_call_ops(
     classified_lean: set[str] = set()
     classified_rust: set[str] = set()
     dispatch: dict[str, str] = {}
+    classified_family_ops: set[tuple[str, str]] = set()
     if toml_txt is None:
         findings.append(
             Finding(
@@ -870,6 +1094,9 @@ def check_core_call_ops(
             classified_lean.add(e.lean_ctor)
             classified_rust.add(e.rust_variant)
             dispatch[e.lean_ctor] = e.dispatch
+            classified_family_ops.update(
+                (e.family, op) for op in e.ops if e.family
+            )
 
     for ctor in new_ctors:
         if ctor not in classified_lean:
@@ -946,7 +1173,7 @@ def check_core_call_ops(
     router_body = _extract_lean_def_body(
         sem_clean.get(CORE_DISPATCH_V2_PATH, ""), "execCoreCallWithMemOutcome"
     )
-    for ctor, rel, fn_name in _CORE_CALL_OWN_EXECUTORS:
+    for ctor, rel, fn_name, _ in _CORE_CALL_OWN_EXECUTORS:
         body = _extract_lean_def_body(sem_clean.get(rel, ""), fn_name)
         forwarded = any(
             re.search(rf"\b{re.escape(fn_name)}\b", _arm_rhs_after_arrow(arm))
@@ -1083,6 +1310,20 @@ def check_core_call_ops(
                 )
             )
 
+    findings.extend(
+        _check_new_family_ops(
+            new_family_ops,
+            head_ast=head_ast,
+            classified=classified_family_ops,
+            calls_term_src=calls_term_src or "",
+            extract_clean=extract_clean,
+            sem_clean=sem_clean,
+            guards=guards,
+            helper_freq=helper_freq,
+            declared_syms=declared_syms,
+            def_bodies_by_file=def_bodies_by_file,
+        )
+    )
     return findings
 
 

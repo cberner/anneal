@@ -1729,28 +1729,6 @@ tier1_ineligible_reason = "Reads private length field of abstract Vec model."
 params = []
 
 [[intrinsics]]
-id = "vec_as_ptr"
-tier = "tier2_intrinsic"
-status = "implemented"
-category = "alloc_intrinsic"
-lean_ctor = "vecAsPtr"
-rust_variant = "VecAsPtr"
-rust_style = "struct"
-taxonomy_construct = "term_call_alloc_vec_box"
-rust_paths = [
-  "alloc::vec::Vec::as_ptr",
-  "alloc::vec::Vec::as_mut_ptr",
-]
-can_panic = false
-diverges = false
-requires_unsafe = false
-tier1_ineligible_reason = "Reads the private buffer pointer of abstract Vec model."
-params = [
-  { name = "mutability", kind = "mutability" },
-  { name = "elem", kind = "ty" },
-]
-
-[[intrinsics]]
 id = "vec_push"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -2570,6 +2548,13 @@ rust_variant = "CowClone"
 dispatch = "both"
 reason = "tier1_candidate"
 note = "Borrow the same slice or clone the owned bytes."
+
+[[excluded]]
+lean_ctor = "vecAsPtr"
+rust_variant = "VecAsPtr"
+dispatch = "tree_borrows"
+reason = "existing_tier2_unmigrated"
+note = "Pointer to the buffer of a vector, with the borrow tag of its handle."
 
 [[excluded]]
 lean_ctor = "vecIntoIter"

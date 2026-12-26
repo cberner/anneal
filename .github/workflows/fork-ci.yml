@@ -11,9 +11,10 @@
 # `ci-pr.yml` and `ci-trusted.yml` are skipped because the `anneal-ci` engine
 # release, GHCR registry and signing identity exist only in `google/anneal`.
 #
-# Each job but `audit` loads its image from an artifact that
+# Each job but the audit jobs loads its image from an artifact that
 # `fork-images.yml` built on the trunk, or builds it from the check's
-# Dockerfile if there is none for these sources; `audit` always builds it.
+# Dockerfile if there is none for these sources; the audit jobs always build
+# it.
 # It then vendors the locked crates and runs the check's
 # command through `ci/scripts/fork_container.sh`, which explains how its
 # container compares with the engine's sandbox. The
@@ -22,6 +23,10 @@
 # `pinned-redb` job tests the pinned redb sources. Nothing is signed or
 # published, and no job writes what a later run reads, so a pass here is not
 # an `anneal-ci` receipt.
+#
+# A pull request runs a check only if it changes a file that the check reads,
+# by the paths in `ci/checks.toml`; the `plan` job decides, and
+# `ci/fork_plan.py` explains. The trunk runs every check on every commit.
 
 name: Fork CI
 
@@ -40,9 +45,57 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  audit:
-    name: ${{ matrix.name }}
+  plan:
+    name: plan
     if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    outputs:
+      audit_pass1: ${{ steps.plan.outputs.audit_pass1 }}
+      audit_pass2: ${{ steps.plan.outputs.audit_pass2 }}
+      lint_and_tools: ${{ steps.plan.outputs.lint_and_tools }}
+      guard_mutation_extract: ${{ steps.plan.outputs.guard_mutation_extract }}
+      ws_test: ${{ steps.plan.outputs.ws_test }}
+      pinned_redb: ${{ steps.plan.outputs.pinned_redb }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request's checkout is its merge into the base branch, and
+          # the first parent of that commit is the base.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Plan the checks
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          base=()
+          if [ "${EVENT_NAME}" = pull_request ]; then
+            if git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
+              base=(--base 'HEAD^1')
+            fi
+          fi
+          python3 -I -B ci/fork_plan.py plan "${base[@]}" \
+            >> "${GITHUB_OUTPUT}"
+
+  # Each job below that names a check of `plan` runs unless `plan` says that
+  # the check is not needed, so a missing answer runs the check.
+  audit-pass1:
+    name: audit-pass1 (${{ matrix.shard }})
+    needs: plan
+    if: >-
+      github.repository != 'google/anneal'
+      && needs.plan.outputs.audit_pass1 != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -50,22 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: audit-pass1 (1/4)
-            pass: '1'
-            shard: 1/4
-          - name: audit-pass1 (2/4)
-            pass: '1'
-            shard: 2/4
-          - name: audit-pass1 (3/4)
-            pass: '1'
-            shard: 3/4
-          - name: audit-pass1 (4/4)
-            pass: '1'
-            shard: 4/4
-          - name: audit-pass2
-            pass: '2'
-            shard: ''
+        shard: [1/4, 2/4, 3/4, 4/4]
     # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
     # or artifacts.
     env:
@@ -89,24 +127,60 @@ jobs:
 
       - name: Run audit
         env:
-          AUDIT_PASS: ${{ matrix.pass }}
           AUDIT_SHARD: ${{ matrix.shard }}
         run: |
-          set -euo pipefail
-          opts=()
-          if [ -n "${AUDIT_SHARD}" ]; then
-            opts+=(--env "ANNEAL_CI_SHARD=${AUDIT_SHARD}")
-          fi
-          # Pass 2 requires `anneal-audit` to contain Lean in its own `bwrap`
-          # sandbox.
-          if [ "${AUDIT_PASS}" = 2 ]; then
-            opts+=(--nested-sandbox)
-          fi
           ci/scripts/fork_container.sh run anneal-verify \
             --env ANNEAL_RUST_STABLE_BIN=/opt/anneal-rust-stable/bin \
             --env RUSTUP_HOME=/opt/anneal-rust-stable-rustup \
-            "${opts[@]}" \
-            -- python3 -I -B /work/ci/checks/audit.py --pass "${AUDIT_PASS}"
+            --env "ANNEAL_CI_SHARD=${AUDIT_SHARD}" \
+            -- python3 -I -B /work/ci/checks/audit.py --pass 1
+
+  # The audit and its canaries take 10 and 5 minutes, so each has a job.
+  audit-pass2:
+    name: audit-pass2 (${{ matrix.part }})
+    needs: plan
+    if: >-
+      github.repository != 'google/anneal'
+      && needs.plan.outputs.audit_pass2 != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [audit, canaries]
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-verify image
+        # Always built here: the audit runs in no image from an earlier run.
+        run: ci/scripts/fork_container.sh image anneal-verify
+
+      - name: Vendor locked crates
+        run: ci/scripts/fork_container.sh blobs
+
+      - name: Run audit
+        env:
+          AUDIT_PART: ${{ matrix.part }}
+        run: |
+          # Pass 2 requires `anneal-audit` to contain Lean in its own `bwrap`
+          # sandbox.
+          ci/scripts/fork_container.sh run anneal-verify \
+            --env ANNEAL_RUST_STABLE_BIN=/opt/anneal-rust-stable/bin \
+            --env RUSTUP_HOME=/opt/anneal-rust-stable-rustup \
+            --nested-sandbox \
+            -- python3 -I -B /work/ci/checks/audit.py --pass 2 \
+              --pass2-part "${AUDIT_PART}"
 
   # Build from the same fileset as the release archive. Workspace tests
   # have the entire checkout and cannot detect missing Nix inputs.
@@ -144,7 +218,10 @@ jobs:
 
   lint-and-tools:
     name: lint-and-tools
-    if: github.repository != 'google/anneal'
+    needs: plan
+    if: >-
+      github.repository != 'google/anneal'
+      && needs.plan.outputs.lint_and_tools != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -184,15 +261,24 @@ jobs:
             --nested-sandbox --zerocopy \
             -- python3 -I -B /work/ci/checks/lint_and_tools.py --jobs 16
 
+  # The 23 tests take 20 minutes in one job, with two at a time on account
+  # of their memory, so three jobs share them.
   pinned-redb:
-    name: pinned-redb
-    if: github.repository != 'google/anneal'
+    name: pinned-redb (${{ matrix.shard }})
+    needs: plan
+    if: >-
+      github.repository != 'google/anneal'
+      && needs.plan.outputs.pinned_redb != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       # To download an image that `fork-images.yml` built on the trunk.
       actions: read
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/3, 2/3, 3/3]
     env:
       ACTIONS_CACHE_URL: ''
       ACTIONS_RESULTS_URL: ''
@@ -225,18 +311,24 @@ jobs:
           persist-credentials: false
 
       - name: Check captures and proofs against pinned redb
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           ci/scripts/fork_container.sh run anneal-verify \
             --nested-sandbox --env ANNEAL_TEST_REDB=/work/pinned-redb \
+            --env "ANNEAL_CI_SHARD=${SHARD}" \
             -- bash /work/ci/scripts/run_pinned_redb.sh
 
   # Each guard run disables one guard of `trusted/rustc-capture/` in a copy
   # of its source and expects the guard's test to fail. The check has more
-  # shards than in `ci/checks.toml`, so that a shard takes about 20 minutes on
+  # shards than in `ci/checks.toml`, so that a shard takes about 15 minutes on
   # a runner's four cores, as the rest of this workflow does.
   guard-mutation-extract:
     name: guard-mutation-extract (${{ matrix.shard }})
-    if: github.repository != 'google/anneal'
+    needs: plan
+    if: >-
+      github.repository != 'google/anneal'
+      && needs.plan.outputs.guard_mutation_extract != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -246,7 +338,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
+        shard: [1/10, 2/10, 3/10, 4/10, 5/10, 6/10, 7/10, 8/10, 9/10, 10/10]
     # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
     # or artifacts with them. Only the image step gets a token, which can read
     # artifacts.
@@ -284,7 +376,10 @@ jobs:
 
   ws-bundle:
     name: ws-bundle (${{ matrix.name }})
-    if: github.repository != 'google/anneal'
+    needs: plan
+    if: >-
+      github.repository != 'google/anneal'
+      && needs.plan.outputs.ws_test != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -365,8 +460,10 @@ jobs:
 
   ws-test:
     name: ws-test (${{ matrix.shard }})
-    needs: ws-bundle
-    if: github.repository != 'google/anneal'
+    needs: [plan, ws-bundle]
+    if: >-
+      github.repository != 'google/anneal'
+      && needs.plan.outputs.ws_test != 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -376,9 +473,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # More shards than in `ci/checks.toml`: the tests start only after
+        # `ws-bundle`, so a shard has to be shorter than the other jobs.
         shard:
-          [1/16, 2/16, 3/16, 4/16, 5/16, 6/16, 7/16, 8/16,
-           9/16, 10/16, 11/16, 12/16, 13/16, 14/16, 15/16, 16/16]
+          [1/22, 2/22, 3/22, 4/22, 5/22, 6/22, 7/22, 8/22,
+           9/22, 10/22, 11/22, 12/22, 13/22, 14/22, 15/22, 16/22,
+           17/22, 18/22, 19/22, 20/22, 21/22, 22/22]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -435,3 +535,14 @@ jobs:
             --nested-sandbox --zerocopy \
             --env "ANNEAL_CI_SHARD=${SHARD}" \
             -- python3 -I -B /work/ci/checks/ws_test.py
+
+      - name: Upload test durations
+        # The durations that balance the shards in `ci/anneal_ci_lib.py` are
+        # measured from these files.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ws-test-junit-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/scratch/**/nextest/ws-test/junit.xml
+          if-no-files-found: warn
+          retention-days: 1

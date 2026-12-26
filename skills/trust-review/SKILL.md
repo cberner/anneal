@@ -324,8 +324,8 @@ or audit them is permitted).
   write or OIDC scopes for release jobs in `.github/workflows/release.yml`
   (`ci-*.yml` and `anneal-pr-hygiene.yml`:
   [`references/ci-core.md`](references/ci-core.md); `fork-ci.yml`:
-  `actions: read`, only on the jobs that load an image, never on `audit`);
-  strip
+  `actions: read`, only on the jobs that load an image, never on an audit
+  job); strip
   `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`, and `ACTIONS_RUNTIME_TOKEN` in
   jobs running scripts outside `trusted/`; allow no new in-checkout caches or
   PR-writable trusted substituters, and verify caches cannot bypass
@@ -347,9 +347,9 @@ or audit them is permitted).
   `ci/fork_image.py` takes it only from a successful run of that workflow in
   the same repository, on its trunk branch, that a push, a schedule or a
   manual dispatch started, never a pull request; that the artifact's name
-  covers every checkout file the image is built from; and that `audit` holds
-  no `FORK_IMAGE_TOKEN` and always builds its image. Whoever may push to the
-  repository can publish such an image.
+  covers every checkout file the image is built from; and that no audit job
+  holds `FORK_IMAGE_TOKEN`, so each always builds its image. Whoever may push
+  to the repository can publish such an image.
 - **Shell `set -e` fail-open traps:** Audit every shell guard in `ci/` and
   `.github/workflows/` for `errexit` suppression—especially `&&`, `||`, `!`,
   `if`, `while`, or `local x=$(cmd)` (command-substitution exit masking) where

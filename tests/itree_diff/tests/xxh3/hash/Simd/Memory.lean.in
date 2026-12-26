@@ -140,7 +140,7 @@ theorem init_array {m c al mu mu'} {b : List AllocByte} {r}
   rw [hd] at e
   have ho : (b.take o).length = o := by rw [List.length_take]; omega
   exact cell_ref hm (decodeArr hl hb) (by rw [hl]; exact lay_bytes k) ho (by rw [ho, hl]; omega) e
-    (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl (owned_bytes ..)
+    (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl rfl (owned_bytes ..)
 
 /-- A slice of byte arrays in an initialized cell. -/
 theorem init_chunks {m c al mu mu'} {b : List AllocByte} {r}

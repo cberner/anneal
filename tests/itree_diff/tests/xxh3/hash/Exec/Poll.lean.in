@@ -18,6 +18,7 @@ theorem Codec.valid {m ty v b c al} (C : Codec ty v b) (hal : 3 ≤ al)
     (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
     (h1 : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = V2Memory.Internal.refPtrBody m .mut
         ty ⟨some c, 0, .isize⟩)
+    (h0 : isKeyEnumReceiverV2 ty = false)
     (h2 : (!isSupportedV2PointeeTy ty && !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
     (h3 : tyContainsUnsafeCellOrAtomic ty = false)
         (hr : recOwnedValidFromV2 m true [c] ty v = .ok ()) :
@@ -25,7 +26,7 @@ theorem Codec.valid {m ty v b c al} (C : Codec ty v b) (hal : 3 ≤ al)
   obtain ⟨k, hl, hk⟩ := C.lay
   rw [h1]
   unfold V2Memory.Internal.refPtrBody
-  rw [h2, hl]
+  rw [h0, h2, hl]
   dsimp only
   rw [e]
   dsimp only

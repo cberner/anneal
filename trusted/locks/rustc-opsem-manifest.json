@@ -4,7 +4,8 @@
   "required_capture_opts": {
     "opt_level": 0,
     "mir_opt_level": 0,
-    "mir_preserve_ub": true
+    "mir_preserve_ub": true,
+    "extra_const_ub_checks": true
   },
   "overflow_checks_policy": "explicit_checked_or_wrapping_mir",
   "ub_checks_policy": "preserved_in_mir",

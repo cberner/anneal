@@ -203,8 +203,8 @@ impl SessionCrateAdmission {
 /// - `-Coverflow-checks=no` (`expected_overflow_checks = false`, matching
 ///   `Trusted.MirSemantics.evalTerminatorV2`'s `overflowChecks := false`),
 ///   `-Copt-level=0`, `-Cdebug-assertions=no`, `-Zmir-preserve-ub`,
-///   `-Zmir-opt-level=0`, `-Zallow-features=`, no `-Ctarget-feature` or
-///   `-Ctarget-cpu`, non-incremental compilation
+///   `-Zmir-opt-level=0`, `-Zextra-const-ub-checks`, `-Zallow-features=`, no
+///   `-Ctarget-feature` or `-Ctarget-cpu`, non-incremental compilation
 ///   (`opts.incremental.is_none()`), fixed MIR-pass and UB-check flags (no
 ///   `-Zmir-enable-passes`, `-Zinline-mir`, `-Zunsound-mir-opts`, or
 ///   `-Zub-checks=yes` / `tcx.sess.ub_checks()`), and banned raw `--env-set`

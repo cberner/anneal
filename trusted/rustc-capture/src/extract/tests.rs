@@ -1226,6 +1226,27 @@ pub struct Buf<const N: usize>(pub [u8; N]);
     });
 }
 
+/// A generic definition's own type has its parameters as arguments. Capture
+/// translates only instances of it.
+#[test]
+fn generic_adt_non_concrete_args_are_refused() {
+    let src = "pub enum G<T> { A(T), N }\npub struct S<const N: usize>(pub [u8; N]);\n";
+    crate::family::lower::tests::run_unit_tcx("generic_adt_non_concrete", src, |tcx| {
+        for (name, kind) in [("G", "enum"), ("S", "struct")] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .unwrap_or_else(|| panic!("find {name}"));
+            let own_ty = tcx.type_of(def).instantiate_identity().skip_norm_wip();
+            let err = super::ty(tcx, own_ty).expect_err("non-concrete arguments must fail closed");
+            let expected =
+                format!("{kind} instantiations with non-concrete arguments are unsupported");
+            assert!(err.contains(&expected), "unexpected error: {err}");
+        }
+    });
+}
+
 #[test]
 fn generic_adt_non_scalar_const_arg_is_refused() {
     let src = "pub struct S<const N: usize>(pub u8);\n";

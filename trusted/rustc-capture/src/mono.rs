@@ -1688,7 +1688,6 @@ pub(crate) fn instantiate_resolved<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
 ) -> Result<ResolvedMonoBody<'tcx>, String> {
-    let typing_env = ty::TypingEnv::fully_monomorphized();
     let InstanceKind::Item(resolved_def) = instance.def else {
         return Err(format!("unsupported non-item monomorphic instance kind {:?}", instance.def));
     };
@@ -1705,7 +1704,19 @@ pub(crate) fn instantiate_resolved<'tcx>(
             crate::extract::canonical_def_path_with_args(tcx, resolved_def, instance.args)
         ));
     }
-    let raw_body = raw_steal.borrow();
+    instantiate_mir(tcx, instance, resolved_local, &raw_steal.borrow())
+}
+
+/// Instantiate and normalize `raw_body`, the `Runtime(PostCleanup)` MIR of the
+/// definition `resolved_local` of `instance`, for `instance`.
+pub(crate) fn instantiate_mir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    resolved_local: LocalDefId,
+    raw_body: &mir::Body<'tcx>,
+) -> Result<ResolvedMonoBody<'tcx>, String> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    let resolved_def = resolved_local.to_def_id();
     let inst_body = instance
         .try_instantiate_mir_and_normalize_erasing_regions(
             tcx,

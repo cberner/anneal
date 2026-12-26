@@ -10,6 +10,7 @@ mod collisions;
 mod consts;
 mod exclusion;
 mod exclusion_body;
+mod generics;
 mod statics;
 mod stubs;
 
@@ -22,7 +23,7 @@ use rustc_hir::{
 use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{def_id::LocalDefId, sym};
 
-pub(super) use self::{collisions::*, consts::*, exclusion::*, statics::*, stubs::*};
+pub(super) use self::{collisions::*, consts::*, exclusion::*, generics::*, statics::*, stubs::*};
 use crate::{extract, tripwires};
 
 pub(super) fn callable(kind: DefKind) -> bool {
@@ -106,10 +107,14 @@ pub(super) fn required(tcx: TyCtxt<'_>, def: LocalDefId, kind: DefKind, has_body
 // - Fieldless enums without explicit discriminant `AnonConst`s are admitted
 //   via the type adapter.
 // - Pure array-length, repeat-count, and discriminant `AnonConst`s,
-//   non-generic pure-value `Const`/`AssocConst` items, safe `Trait`
-//   declarations (plus their bodyless safe Rust-ABI `AssocFn` and
-//   `AssocConst` items), and safe `Impl` blocks whose child items are
-//   checked separately are admitted fail-closed below with no fabricated body.
+//   pure-value `Const`/`AssocConst` items, safe `Trait` declarations (plus
+//   their bodyless safe Rust-ABI `AssocFn` and `AssocConst` items), and safe
+//   `Impl` blocks whose child items are checked separately are admitted
+//   fail-closed below with no fabricated body.
+// - Functions, constants, and types with type or const parameters have code, a
+//   value, or a layout only for each set of arguments. The [`generics`] module
+//   finds the instances that capture verifies. The checks below cover what
+//   holds for the definition whatever its arguments are.
 // - `Static` items are admitted by `admit_static_item` if bodies read them as
 //   their initializer's bytes. Statics that can change at run time
 //   (`static mut` or interior mutability), hold a pointer, or are foreign,
@@ -128,15 +133,18 @@ pub(super) fn required(tcx: TyCtxt<'_>, def: LocalDefId, kind: DefKind, has_body
 //   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/hygiene.rs#L920-L938
 //   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/lint.rs#L440-L475
 //   https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_lint/src/builtin.rs#L192-L230
-// - `Struct` owners whose type `extract::ty` admits (non-generic crate-local
-//   structs without `Drop`, unsafe fields, interior mutability, unmodeled
+// - `Struct` and `Union` owners whose type `extract::ty` admits (crate-local
+//   ones without `Drop`, unsafe fields, interior mutability, unmodeled
 //   representations, or fields outside the Profile v2 data fragment), and
-//   their function-like constructors, are admitted with no fabricated body.
-// - `InlineConst`, `Union`, `ForeignMod`, `ForeignTy`, `GlobalAsm`, and
-//   bodyless free `Fn` items remain explicit refusals in whole-crate scope.
-// - Callables with bodies are only candidates here: `collect` publishes one
-//   only if `extract::body` translates it, refusing intrinsics, generics,
-//   unsupported entry conditions, and unmodeled codegen attributes.
+//   the function-like constructors of structs, are admitted with no
+//   fabricated body.
+// - `InlineConst`, `ForeignTy`, `GlobalAsm`, and bodyless free `Fn` items
+//   remain explicit refusals in whole-crate scope, as does a `ForeignMod`
+//   unless every function in it is stubbed.
+// - Callables with bodies are only candidates here: `collect` publishes one,
+//   or an instance of one, only if `extract::body` translates it, refusing
+//   intrinsics, unsupported entry conditions, and unmodeled codegen
+//   attributes.
 
 /// One attribute kind that a caller of [`check_non_callable_attrs`] has
 /// validated (or shown to be inert) for its item, beyond the benign set that
@@ -330,6 +338,9 @@ pub(super) fn whole_crate_item(
         return Ok(());
     }
     match kind {
+        DefKind::Fn | DefKind::AssocFn if is_generic_item(tcx, def, kind, has_body) => {
+            admit_generic_callable(tcx, def)
+        }
         DefKind::Fn | DefKind::AssocFn if has_body => Ok(()),
         // A static closure's body runs only when a body calls it, but it is
         // compiled (with any assembly in it) whenever its enclosing function
@@ -418,18 +429,29 @@ pub(super) fn whole_crate_item(
         }
         DefKind::Static { .. } => admit_static_item(tcx, def, exclusion_index, crate_facts),
         DefKind::AnonConst => admit_anon_const(tcx, def, has_body, exclusion_index, crate_facts),
+        // A generic type definition has no layout, and no code either.
+        // Captured bodies translate the instances of it that they use, or are
+        // refused.
+        DefKind::Enum | DefKind::Struct | DefKind::Union
+            if tcx.generics_of(def).requires_monomorphization(tcx) =>
+        {
+            check_non_callable_attrs(
+                tcx,
+                def,
+                ExtraAttr::Repr,
+                &format!("whole-crate obligation is unsupported: {kind:?}"),
+            )
+        }
         // `instantiate_identity` "Makes the identity replacement
-        // `T0 => T0, ..., TN => TN`", so a generic enum keeps its own
-        // parameters and `extract::ty` refuses it. The enum's own type has no
-        // projection for normalization to resolve.
+        // `T0 => T0, ..., TN => TN`". The enum's own type has no projection for
+        // normalization to resolve.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/binder.rs#L665-L673
         DefKind::Enum => {
             extract::ty(tcx, tcx.type_of(def).instantiate_identity().skip_norm_wip()).map(|_| ())
         }
-        // As for `Enum`, `instantiate_identity` keeps a generic struct's own
-        // parameters, so `extract::ty` refuses it, as it refuses structs
-        // with `Drop`, unsafe or interior-mutable fields, unmodeled
-        // representations, and unsupported (including recursive) fields.
+        // `extract::ty` refuses structs with `Drop`, unsafe or
+        // interior-mutable fields, unmodeled representations, and unsupported
+        // (including recursive) fields.
         DefKind::Struct => {
             check_non_callable_attrs(
                 tcx,

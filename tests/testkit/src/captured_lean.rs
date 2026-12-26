@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Compiles emitted Lean against the checkout's `Trusted.*` modules.
+//! Compiles emitted Lean and test proofs against the checkout's Lean modules.
 
 use std::{
     collections::BTreeSet,
@@ -28,7 +28,12 @@ fn compile_module(lean: &Path, src_root: &Path, module: &str, lean_path: &Path, 
     let src = src_root.join(format!("{module}.lean"));
     let olean = lib.join(format!("{module}.olean"));
     fs::create_dir_all(olean.parent().unwrap()).expect("create Lean module directory");
-    let out = Command::new(lean)
+    let mut cmd = Command::new(lean);
+    if module.starts_with("Anneal/") {
+        // Match the theory runner on long symbolic reductions.
+        cmd.args(["-j1", "-t0", "-M2048", "-DElab.async=false", "-Ddebug.skipKernelTC=false"]);
+    }
+    let out = cmd
         .current_dir(src_root)
         .env("LEAN_PATH", lean_path)
         .arg("-DwarningAsError=true")
@@ -50,14 +55,20 @@ fn compile_with_imports(lean: &Path, module: &str, lib: &Path, compiled: &mut BT
     if compiled.contains(module) {
         return;
     }
-    let root = trusted_lean_root();
+    let root = if module.starts_with("Anneal/") {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../theory")
+    } else {
+        trusted_lean_root()
+    };
     let src = root.join(format!("{module}.lean"));
     let text = fs::read_to_string(&src)
         .unwrap_or_else(|e| panic!("cannot read Lean module {}: {e}", src.display()));
     for line in text.lines().map(str::trim) {
         let import = line.strip_prefix("public import ").or_else(|| line.strip_prefix("import "));
-        let import = import.and_then(|names| names.split_whitespace().next()).unwrap_or("");
-        if import == "Trusted" || import.starts_with("Trusted.") {
+        let import = import
+            .and_then(|names| names.strip_prefix("all ").unwrap_or(names).split_whitespace().next())
+            .unwrap_or("");
+        if import == "Trusted" || import.starts_with("Trusted.") || import.starts_with("Anneal.") {
             compile_with_imports(lean, &import.replace('.', "/"), lib, compiled);
         }
     }
@@ -65,17 +76,20 @@ fn compile_with_imports(lean: &Path, module: &str, lib: &Path, compiled: &mut BT
     compiled.insert(module.to_owned());
 }
 
-/// Compiles `modules` and the `Trusted.*` modules that they import, and returns
-/// the library directory that holds them.
-///
-/// Each module is a path below `trusted/lean`, such as `Trusted/MirAst`. All
-/// tests in this process share the directory, so a module is compiled at most
-/// once.
+/// Compiles the named `Trusted` modules for capture tests.
+pub fn trusted_lean_lib(lean: &Path, modules: &[&str]) -> PathBuf {
+    workspace_lean_lib(lean, modules)
+}
+
+/// Compiles imports from the checkout for standalone proof fixtures.
+/// Each name is a path below `trusted/lean` or `theory`, such as
+/// `Trusted/MirAst` or `Anneal/MirWp/TbGetter`. All tests in this process
+/// share this directory. Compiling an example does not issue a receipt.
 ///
 /// # Panics
 ///
 /// Panics if a module is missing or does not compile.
-pub fn trusted_lean_lib(lean: &Path, modules: &[&str]) -> PathBuf {
+pub fn workspace_lean_lib(lean: &Path, modules: &[&str]) -> PathBuf {
     static SHARED: Mutex<Option<(PathBuf, BTreeSet<String>)>> = Mutex::new(None);
     let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     let (lib, compiled) = shared.get_or_insert_with(|| {

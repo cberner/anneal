@@ -6,9 +6,9 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Capture the default usize sum over a borrowed byte-Cow iterator,
-//! bounded by Take and mapped by a capture-free FnMut. The caller
-//! retains its MIR call and the callback remains a separate body.
+//! Capture default usize sum on two private Map cursors. A bounded
+//! byte-Cow iterator uses a capture-free FnMut. A whole usize iterator
+//! uses an FnMut with one shared struct borrow. Both call the actual body.
 
 use rustc_middle::{
     mir,
@@ -47,7 +47,24 @@ pub(super) fn cow_take<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty:
     cow_iter(tcx, args.types().next()?)
 }
 
+fn map_item<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> {
+    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+        return None;
+    }
+    let ty::Adt(adt, args) = *raw.kind() else { return None };
+    if core_def_path(tcx, adt.did()).as_deref() == Some("core::slice::iter::Iter")
+        && args.types().next() == Some(tcx.types.usize)
+    {
+        return Some(tcx.types.usize);
+    }
+    cow_take(tcx, raw)
+}
+
 fn static_mapper<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>, elem: ty::Ty<'tcx>) -> bool {
+    if elem == tcx.types.usize {
+        return super::super::closures::shared_index_mapper(tcx, raw)
+            && closure_target(tcx, raw).is_ok();
+    }
     let ty::Closure(_, params) = *raw.kind() else { return false };
     let params = params.as_closure();
     let input = ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, elem);
@@ -62,7 +79,7 @@ fn static_mapper<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>, elem: ty::Ty<'tcx>)
         && sig.output() == tcx.types.usize
 }
 
-pub(in crate::extract) fn cow_map<'tcx>(
+pub(in crate::extract) fn slice_map<'tcx>(
     tcx: TyCtxt<'tcx>,
     raw: ty::Ty<'tcx>,
 ) -> Option<(ty::Ty<'tcx>, ty::Ty<'tcx>)> {
@@ -70,15 +87,15 @@ pub(in crate::extract) fn cow_map<'tcx>(
     if core_def_path(tcx, adt.did()).as_deref() != Some("core::iter::adapters::map::Map") {
         return None;
     }
-    let elem = cow_take(tcx, args.type_at(0))?;
+    let elem = map_item(tcx, args.type_at(0))?;
     let f = args.type_at(1);
     static_mapper(tcx, f, elem).then_some((elem, f))
 }
 
 pub(super) fn map_args<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>) -> bool {
-    matches!(args.as_slice(), [take, out, f]
+    matches!(args.as_slice(), [iter, out, f]
         if out.as_type() == Some(tcx.types.usize) &&
-            take.as_type().and_then(|t| cow_take(tcx, t)).is_some_and(|elem|
+            iter.as_type().and_then(|t| map_item(tcx, t)).is_some_and(|elem|
                 f.as_type().is_some_and(|callback| static_mapper(tcx, callback, elem))))
 }
 
@@ -95,10 +112,10 @@ pub(in crate::extract) fn is_mapped_sum<'tcx>(
         && ga.len() == 2
         && ga[0].as_type() == Some(input)
         && ga[1].as_type() == Some(tcx.types.usize)
-        && cow_map(tcx, input).is_some()
+        && slice_map(tcx, input).is_some()
 }
 
-pub(in crate::extract) fn is_cow_map_call<'tcx>(
+pub(in crate::extract) fn is_slice_map_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     decls: &mir::LocalDecls<'tcx>,
     func: &mir::Operand<'tcx>,
@@ -111,7 +128,7 @@ pub(in crate::extract) fn is_cow_map_call<'tcx>(
         && map_args(tcx, ga)
         && it.node.ty(decls, tcx) == ga.type_at(0)
         && f.node.ty(decls, tcx) == ga.type_at(2)
-        && cow_map(tcx, dst) == cow_take(tcx, ga.type_at(0)).map(|e| (e, ga.type_at(2)))
+        && slice_map(tcx, dst) == map_item(tcx, ga.type_at(0)).map(|e| (e, ga.type_at(2)))
 }
 
 /// Follow the specialized Take::spec_fold on slice Iter. Each index
@@ -135,6 +152,18 @@ pub(in crate::extract) fn is_cow_map_call<'tcx>(
 /// > for i in 0..end {
 /// >     let val = unsafe { self.iter.__iterator_get_unchecked(i) };
 /// >     acc = f(acc, val);
+///
+/// The direct Iter<usize> case visits every element, including when
+/// the closure's environment is a non-zero-sized shared borrow.
+/// At the same pin, library/core/src/slice/iter/macros.rs:259-288
+/// > if is_empty!(self) {
+/// >     return init;
+/// > }
+/// > acc = f(acc, unsafe { & $( $mut_ )? *self.ptr.add(i).as_ptr() });
+/// > i = unsafe { i.unchecked_add(1) };
+/// > if i == len {
+/// >     break;
+/// > }
 pub(super) fn mapped_sum<'tcx>(
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,
@@ -159,7 +188,7 @@ pub(super) fn mapped_sum<'tcx>(
     {
         return Err("non-default Iterator::sum".into());
     }
-    let (elem, callback) = cow_map(tcx, ga.type_at(0)).ok_or("missing Cow mapper")?;
+    let (elem, callback) = slice_map(tcx, ga.type_at(0)).ok_or("missing slice mapper")?;
     let item = ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, elem);
     let callee =
         static_callback(tcx, env, callback, item, tcx.types.usize, ty::ClosureKind::FnMut)?;

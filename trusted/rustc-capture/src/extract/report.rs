@@ -149,7 +149,7 @@ fn probe_sites<'tcx>(
         }
         let used = mentioned.as_ref().is_none_or(|m| m[idx]);
         let check =
-            super::local_decl_ty(tcx, decl.ty, idx, body.arg_count, used).and_then(|t| {
+            super::local_decl_ty(tcx, decl.ty, idx, body, used).and_then(|t| {
                 check_fragment(t.clone(), idx, body.arg_count, mode)?;
                 Ok(t)
             });

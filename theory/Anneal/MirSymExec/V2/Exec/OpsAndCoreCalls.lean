@@ -434,6 +434,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .vecIntoIterNext
   | .sliceTake
   | .sliceMap
+  | .sliceTakeWhile
   | .rangeLen
   | .rangeClone
   | .sliceWindows
@@ -733,6 +734,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .vecIntoIterNext
   | .sliceTake
   | .sliceMap
+  | .sliceTakeWhile
   | .rangeLen
   | .rangeClone
   | .sliceWindows

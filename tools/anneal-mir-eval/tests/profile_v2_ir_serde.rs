@@ -164,6 +164,8 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
 
     for raw in [
         r#"{"kind":"call_ne","eq_callee":2,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"mapped_sum"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"prefix_count"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"ref_partial_eq","negate":true},"callee":3,"args":[],"dst":0,"target":1,"unwind":"terminate"}"#,
         r#"{"kind":"call_via","via":{"kind":"box_clone","pointee":{"kind":"bool"}},"callee":4,"args":[],"dst":0,"target":null,"unwind":"unreachable"}"#,
         r#"{"kind":"call_via","via":{"kind":"partial_ord","greater":false,"or_equal":true},"callee":5,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
@@ -197,6 +199,8 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     for k in ["try_branch_result", "from_residual_result"] {
         ops.push(json!({"kind": k, "ok": u8_j, "err": {"kind": "bool"}}));
     }
+    ops.push(json!({"kind": "slice_map"}));
+    ops.push(json!({"kind": "slice_take_while"}));
     for k in ["try_branch_option", "from_residual_option"] {
         ops.push(json!({"kind": k, "inner": u8_j}));
     }
@@ -314,7 +318,7 @@ fn x86_requirement_round_trips_and_gates_calls() {
 fn every_core_call_op_round_trips() {
     const PLAIN: &str = "slice_len slice_get_unchecked_range_to slice_get_unchecked_range_from \
         slice_get_unchecked_range slice_get_unchecked_index str_as_bytes fmt_write_str \
-        usize_unchecked_sub slice_iter slice_into_iter slice_enumerate slice_zip \
+        usize_unchecked_sub slice_iter slice_into_iter slice_enumerate slice_zip slice_map slice_take_while \
         slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next \
         vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
         vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone atomic_fence \
@@ -393,7 +397,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    assert_eq!(seen.len(), 228);
+    assert_eq!(seen.len(), 230);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

@@ -65,6 +65,7 @@ fn shared_iter_element(elem: &Ty) -> bool {
     matches!(elem, Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false }))
         || elem.is_half_open_usize_range()
         || elem.is_byte_cow()
+        || elem.is_byte()
 }
 
 /// Authenticate the concrete shared iterator, not just a trait method
@@ -152,6 +153,14 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         return checked_iterator_op(tcx, env, def, args, &path, CoreCallOp::SliceMap);
     }
     let zip = path == "core::iter::traits::iterator::Iterator::zip";
+    if zip && super::zip_prefix::zip_args(tcx, args) {
+        return checked_iterator_op(tcx, env, def, args, &path, CoreCallOp::SliceZip);
+    }
+    if path == "core::iter::traits::iterator::Iterator::take_while"
+        && super::zip_prefix::prefix_args(tcx, args)
+    {
+        return checked_iterator_op(tcx, env, def, args, &path, CoreCallOp::SliceTakeWhile);
+    }
     if args.len() != if zip { 2 } else { 1 } {
         return Ok(None);
     }
@@ -324,15 +333,32 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     let u = Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false });
     let fields = match core_def_path(tcx, adt.did()).as_deref() {
         _ if tb
+            && (super::zip_prefix::byte_zip(tcx, inner)
+                || super::prefix_predicate(tcx, inner).is_some()) =>
+        {
+            let slice = Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(lower_ty(tcx, tcx.types.u8)?) }),
+            };
+            let mut fields = vec![slice.clone(), slice];
+            if let Some(f) = super::prefix_predicate(tcx, inner) {
+                fields.push(lower_ty(tcx, f)?);
+            }
+            fields
+        }
+        _ if tb
             && let Some(elem) = super::folds::cow_take(tcx, inner)
-                .or_else(|| super::cow_map(tcx, inner).map(|(e, _)| e)) =>
+                .or_else(|| super::slice_map(tcx, inner).map(|(e, _)| e)) =>
         {
             let slice = Ty::Ref {
                 mutability: Mutability::Shared,
                 pointee: Box::new(Ty::Slice { elem: Box::new(lower_ty(tcx, elem)?) }),
             };
-            let mut fields = vec![slice, u.clone()];
-            if let Some((_, f)) = super::cow_map(tcx, inner) {
+            let mut fields = vec![slice];
+            if elem != tcx.types.usize {
+                fields.push(u.clone());
+            }
+            if let Some((_, f)) = super::slice_map(tcx, inner) {
                 fields.push(lower_ty(tcx, f)?);
             }
             fields
@@ -404,10 +430,14 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
         .map_err(|e| format!("cannot determine iterator layout: {e}"))?;
     // The debug spelling of a closure can contain a source location.
     // Use the same identity as its captured body. The accepted adapter
-    // chain and callback signature are fixed by cow_map.
-    let key = if let Some((_, f)) = super::cow_map(tcx, inner) {
+    // chain and callback signature are fixed by the cursor checks.
+    let key = if let Some((elem, f)) = super::slice_map(tcx, inner) {
         let identity = super::super::closures::closure_identity(tcx, f)?;
-        format!("anneal:iterator:cow-map:v1:{identity}")
+        let kind = if elem == tcx.types.usize { "index" } else { "cow" };
+        format!("anneal:iterator:{kind}-map:v1:{identity}")
+    } else if let Some(f) = super::prefix_predicate(tcx, inner) {
+        let identity = super::super::closures::closure_identity(tcx, f)?;
+        format!("anneal:iterator:zip-prefix:v1:{identity}")
     } else {
         format!("anneal:iterator:{}", std_adt_key(inner))
     };
@@ -418,7 +448,7 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     let word = ir::TargetLayout::current().pointer_bytes();
     let offsets = match fields.as_slice() {
         [Ty::Vec { .. }, _] => vec![0, 3 * word],
-        [_, _, Ty::Ref { .. }] => vec![0, 2 * word, 4 * word],
+        [_, _, Ty::Ref { .. }] | [_, Ty::Ref { .. }, _] => vec![0, 2 * word, 4 * word],
         _ => [0, 2 * word, 3 * word][..fields.len()].to_vec(),
     };
     let checked_struct = if tb {
@@ -511,6 +541,7 @@ pub(in crate::extract) fn iter_use_errors<'tcx>(
                 && let Some((def, params, _)) = super::direct_core_call_callee(self.tcx, func)
                 && (super::is_windows_all(self.tcx, &self.body.local_decls, func, args)
                     || super::is_mapped_sum(self.tcx, &self.body.local_decls, func, args)
+                    || super::is_prefix_count(self.tcx, &self.body.local_decls, func, args)
                     || matches!(
                         iterator_call(self.tcx, self.env, def, params),
                         Ok(Some(
@@ -520,6 +551,7 @@ pub(in crate::extract) fn iter_use_errors<'tcx>(
                                 | CoreCallOp::SliceWindows
                                 | CoreCallOp::SliceTake
                                 | CoreCallOp::SliceMap
+                                | CoreCallOp::SliceTakeWhile
                                 | CoreCallOp::SliceChunksExact
                                 | CoreCallOp::SliceEnumerate
                                 | CoreCallOp::SliceZip

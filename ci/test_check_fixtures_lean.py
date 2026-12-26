@@ -78,6 +78,18 @@ class TestCheckFixturesLean(unittest.TestCase):
                 "profile_v2_branch_layout/Fixed.lean",
             ),
         )
+        branch_occupancy = by_id["profile_v2_branch_occupancy"]
+        self.assertEqual(branch_occupancy.crate_name, "branch_occupancy")
+        self.assertEqual(branch_occupancy.scope_kind, "crate")
+        self.assertEqual(branch_occupancy.edition, "2024")
+        self.assertEqual(branch_occupancy.panic, "abort")
+        self.assertTrue(branch_occupancy.overflow_checks)
+        deleted_pairs = by_id["profile_v2_deleted_pairs"]
+        self.assertEqual(deleted_pairs.crate_name, "deleted_pairs")
+        self.assertEqual(deleted_pairs.scope_kind, "selected_unit")
+        self.assertEqual(deleted_pairs.edition, "2024")
+        self.assertEqual(deleted_pairs.panic, "abort")
+        self.assertTrue(deleted_pairs.overflow_checks)
         occupancy = by_id["profile_v2_occupancy"]
         self.assertEqual(occupancy.crate_name, "occupancy")
         self.assertEqual(occupancy.edition, "2024")
@@ -131,6 +143,86 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertNotIn("\nmodule\n", out_v2)
         self.assertIn("Trusted.MirSemantics.UnitTheoremV2", out_v2)
         self.assertIn("Trusted.MirSemantics.CrateV2.mk", out_v2)
+
+    def test_page_size_tree_borrows_capture(self) -> None:
+        repo = _CI_DIR.parent
+        (spec,) = cfl.discover_fixtures(repo, filters=("profile_v3_page_size",))
+        rust_dir = (repo / cfl.FIXTURES_REL / spec.proof_rel).parent
+        request = json.loads((rust_dir / "input.json").read_text(encoding="utf-8"))
+        cfg = request["compilation"]
+        for key in (
+            "crate_name", "crate_root", "edition", "panic", "overflow_checks",
+            "experimental_tree_borrows",
+        ):
+            self.assertEqual(getattr(spec, key), cfg[key])
+        self.assertEqual(spec.source_files, tuple(cfg["source_files"]))
+        scope = request["scope"]
+        self.assertEqual(spec.scope_kind, scope["kind"])
+        self.assertEqual(spec.roots, tuple(scope["roots"]))
+        self.assertEqual(spec.assumed_stubs, tuple(scope["assumed_stubs"]))
+        helpers = tuple(
+            f"{spec.fixture_id}/{src['path']}"
+            for src in request["proof"]["sources"]
+            if src["role"] == "proof" and src["module"] != "Proof"
+        )
+        self.assertEqual(spec.helper_rels, helpers)
+        capture = {
+            "program": {"mir_profile_version": 3},
+            "configuration": {"experimental_tree_borrows": True},
+        }
+        self.assertEqual(cfl._capture_profile(spec, capture), 3)
+        with self.assertRaisesRegex(RuntimeError, "Tree Borrows mode"):
+            cfl._capture_profile(spec, {"program": capture["program"]})
+        with self.assertRaisesRegex(RuntimeError, "MIR profile"):
+            cfl._capture_profile(
+                spec, dict(capture, program={"mir_profile_version": 2})
+            )
+
+        claim = dict(
+            profile_version=3,
+            scope_kind=spec.scope_kind,
+            spec_module=spec.spec_module,
+            spec_decl=spec.spec_decl,
+            captured_bytes=b"module\nprelude\n",
+            spec_bytes=b"prelude\n",
+        )
+        with self.assertRaisesRegex(ValueError, "MIR envelope"):
+            cfl.render_expected_lean(**claim)
+        expected = cfl.render_expected_lean(envelope=True, **claim)
+        self.assertIn("Trusted.Framework.UnitMirEnvelopeTheorem", expected)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def run(cmd, **kwargs):
+                self.assertNotIn("--scope", cmd)
+                self.assertIn("--experimental-tree-borrows", cmd)
+                self.assertEqual(cmd[cmd.index("--select") + 1], "page_size")
+                self.assertEqual(
+                    cmd[cmd.index("--assume-stub") + 1], "Storage::size"
+                )
+                out = Path(cmd[cmd.index("--out-dir") + 1])
+                out.mkdir()
+                (out / "Captured.lean").write_bytes(b"module\nprelude\n")
+                (out / "capture.json").write_text(
+                    json.dumps(capture), encoding="utf-8"
+                )
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def stage(fixture, name, cached):
+                return cfl._stage_and_capture(
+                    spec=fixture, rust_src_dir=rust_dir, work_dir=root / name,
+                    capture_bin=root / "capture", capture_sha="capture",
+                    sysroot=root / "sysroot", sysroot_id="sysroot",
+                    capture_cache_dir=root / "cache", no_capture=cached,
+                )
+
+            with mock.patch.object(cfl.subprocess, "run", side_effect=run):
+                self.assertFalse(stage(spec, "cold", False)[1])
+            self.assertTrue(stage(spec, "hit", True)[1])
+            sequential = replace(spec, experimental_tree_borrows=False)
+            with self.assertRaisesRegex(RuntimeError, "cache miss"):
+                stage(sequential, "miss", True)
 
     def test_page_memory_uses_a_checked_abort(self) -> None:
         repo = _CI_DIR.parent

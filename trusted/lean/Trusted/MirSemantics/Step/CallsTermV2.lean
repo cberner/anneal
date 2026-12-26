@@ -121,7 +121,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
       | [.move ⟨_, []⟩] => true
       | _ => false)
   | .cowFromVec | .cowIntoOwned
-  | .vecIntoIter | .sliceTake | .sliceMap =>
+  | .vecIntoIter | .sliceTake | .sliceMap | .sliceTakeWhile =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId &&
       match args with
       | .move ⟨_, []⟩ :: _ => true
@@ -1488,7 +1488,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
           | none => .fault .unsupported
           | some retTy =>
             match via with
-            | .optionMap | .windowsAll | .mappedSum => .fault .unsupported
+            | .optionMap | .windowsAll | .mappedSum | .prefixCount => .fault .unsupported
             | .refPartialEq _ =>
               if !MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
                   !Nat.beq args.length 2 then
@@ -2339,12 +2339,15 @@ noncomputable def tbCoreRecvFacts (tmeta : TbTypeMeta) (args : List Operand)
       if tmeta.localFacts.isEmpty then .ok { isFreeze := true } else .error .unsupported
     | _ => .ok { isFreeze := true }
 
-/-- The outer call owns the borrow of the cursor. Drop its protector on
-normal completion and on propagation out of a callback. -/
+/-- The fold owns the Windows loan or the mapper environment. Release it
+on completion and on propagation out of a callback. -/
 noncomputable def releaseFoldTb (st : StateTb) (pending : Option IteratorFoldTb) :
     Except FaultKind StateTb :=
   match pending with
   | Option.none | Option.some (.mapped _ _ _ _ _) => .ok st
+  | Option.some (.borrowedMap _ _ _ slot _ _) =>
+    deallocateLocalTb st (.indirect slot)
+  | Option.some (.zipPrefix _ _ _ _ mp) => deallocateLocalTb st (.indirect mp)
   | Option.some (.windows fid _ _ _ _) =>
     match miriExitCallFrame st.mem st.tbState fid with
     | .err _ _ => .error .undefined
@@ -2442,9 +2445,166 @@ noncomputable def advanceMappedSumTb (progMeta : TbProgramMeta) (p : Program)
       | _, _ => .fault .unsupported
   | _, _ => .fault .unsupported
 
-/-- Evaluate intra-crate call under Tree Borrows (pushing protector frame
-and retagging arguments with `.fnEntry`). -/
-noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
+/-- The direct slice fold uses every element, in order. The caller owns
+one stable, stack-backed FnMut environment across all callbacks. Reborrow
+it as mutable on every iteration for the concrete FnMut body. The callback
+frame protects both arguments, and a failed load in the callback remains a
+failure of that body.
+
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/slice/iter/macros.rs:259-288
+> acc = f(acc, unsafe { & $( $mut_ )? *self.ptr.add(i).as_ptr() });
+> i = unsafe { i.unchecked_add(1) };
+> if i == len {
+>     break;
+> }
+library/core/src/iter/adapters/map.rs:84-89,124-129
+> mut f: impl FnMut(T) -> B,
+> move |acc, elt| g(acc, f(elt))
+> self.iter.fold(init, map_fold(self.f, g))
+
+Capture checks FnMut resolution in `closures::resolve_adapter`. -/
+noncomputable def advanceBorrowedMapTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (dst : Place) (dstTy : MirTy)
+    (target : BasicBlockId) (ty : MirTy) (v : Val) (tags : TbTagVal)
+    (slot : MemPlace) (index total : Nat) : StepResult StateTb TerminalOut :=
+  let word := MirTy.int .isize false
+  let pending := IteratorFoldTb.borrowedMap ty v tags slot index total
+  match ty, v, tags, cb.locals, layoutOfTyV2 word with
+  | .struct_ _ [_, envTy], .tuple [.slicePtr q len, _], .seq [parent, _],
+      ret :: param :: input :: _, Option.some lay =>
+    if !isIndexMapTb ty || !Nat.beq cb.argumentCount 2 || !MirTy.beq ret word ||
+        !MirTy.beq dstTy word || !MirTy.beq param (.ref .mut envTy) ||
+        !MirTy.beq input (.ref .shared word) || !Nat.beq slot.offset 0 then
+      .fault .unsupported
+    else if Nat.beq index len.toNat then
+      match releaseFoldTb st (Option.some pending) with
+      | .error k => .fault k
+      | .ok s =>
+        finishCallbackTb body { f with pending := Option.none } rest s dst
+          dstTy target (usizeScalarVal total)
+    else if !Nat.blt index len.toNat then .fault .unsupported
+    else
+      match ptrAdvanceElem st.mem lay.size q index with
+      | .error k => .fault k
+      | .ok ptr =>
+        let item := Val.ptr ptr
+        let env := Val.ptr ⟨Option.some slot.allocId, 0, .isize⟩
+        let root := tbStampValFromRoots st.allocRootTags env
+        match tbReborrowVal st Option.none .default_ false input item parent
+            { isFreeze := true } Option.none p.vtables with
+        | .error k => .fault k
+        | .ok (s, itemTag) =>
+          match tbReborrowVal s Option.none .default_ false param env root
+              { isFreeze := true } Option.none p.vtables with
+          | .error k => .fault k
+          | .ok (s1, envTag) =>
+            enterCalleeTb progMeta p { f with pending := Option.some pending }
+              rest s1 callee cb [(param, env), (input, item)]
+              [envTag, itemTag] dst (Option.some target)
+  | _, _, _, _, _ => .fault .unsupported
+
+/-- Move the borrowed mapper into one private slot. The ordinary
+`promoteLocalToMemoryTb` copies its field tag together with its bytes.
+See `advanceBorrowedMapTb` for the pinned use of the same mapper. -/
+noncomputable def startMappedSumTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (dst : Place) (dstTy : MirTy)
+    (target : BasicBlockId) (ty : MirTy) (v : Val) (tags : TbTagVal) :
+    StepResult StateTb TerminalOut :=
+  if isIndexMapTb ty then
+    match ty, v, tags with
+    | .struct_ _ [_, envTy], .tuple [_, env], .seq [_, envTag] =>
+      match promoteLocalToMemoryTb [envTy] [.immediate (Option.some env)] [envTag] st 0 with
+      | .error k => .fault k
+      | .ok (_, slot, _, _, s) =>
+        advanceBorrowedMapTb progMeta p body f rest s callee cb dst dstTy
+          target ty v tags slot 0 0
+    | _, _, _ => .fault .unsupported
+  else advanceMappedSumTb progMeta p body f rest st callee cb dst dstTy target ty v tags 0 0
+
+
+/-- Slice Iter implements the trusted random access used by Zip.
+The successful branch forms a fresh shared reference at this index
+with its parent slice's provenance.
+"self.a.__iterator_get_unchecked(i)" and
+"self.b.__iterator_get_unchecked(i)" in
+library/core/src/iter/adapters/zip.rs:297-315, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
+noncomputable def prefixItemTb (st : StateTb) (p : PtrVal)
+    (parent : TbTagVal) (i : Nat) : Except FaultKind (StateTb × Val × TbTagVal) :=
+  match ptrAdvanceElem st.mem 1 p i with
+  | .error k => .error k
+  | .ok q =>
+    match tbReborrowVal st Option.none .default_ false
+        (.ref .shared (.int .i8 false)) (.ptr q) parent { isFreeze := true } Option.none with
+    | .error k => .error k
+    | .ok (st1, t) => .ok (st1, .ptr q, t)
+
+/-- Create the local pair in the body of TakeWhile's fold and borrow it
+as in "if p(&x)". Its two pointer tags are written to the actual tuple
+field offsets. A normal return or an unwind must retire this stack slot
+after the predicate's own protector has gone away. -/
+noncomputable def prefixPairTb (st : StateTb) (pair : MirTy)
+    (left right : PtrVal) (lt rt : TbTagVal) (i : Nat) :
+    Except FaultKind (StateTb × Val × TbTagVal × MemPlace) :=
+  match pair with
+  | .struct_ l [.ref .shared (.int .i8 false), .ref .shared (.int .i8 false)] =>
+    if !Nat.ble l.id 4294967295 || !Nat.beq l.size 16 || !Nat.beq l.alignLog2 3 ||
+        !(l.fieldOffsets == [0, 8] || l.fieldOffsets == [8, 0]) then .error .unsupported
+    else
+      match prefixItemTb st left lt i with
+      | .error k => .error k
+      | .ok (st1, a, atag) =>
+        match prefixItemTb st1 right rt i with
+        | .error k => .error k
+        | .ok (st2, b, btag) =>
+          let slot := LocalSlot.immediate (Option.some (.tuple [a, b]))
+          match evalRefRvalueTb { localFacts := [] } 0 [pair] [slot] [.seq [atag, btag]] st2
+              (.ref .shared pair) .shared ⟨0, []⟩ with
+          | .error k => .error k
+          | .ok (arg, tag, [.indirect mp], _, st3) => .ok (st3, arg, tag, mp)
+          | .ok _ => .error .unsupported
+  | _ => .error .unsupported
+
+/-- Run the captured predicate on one pair. The current index is
+also the count of successful invocations. It never exceeds the shorter
+slice length, so neither the addition nor the final conversion can
+overflow. Never borrow the next element on a false result. -/
+noncomputable def advancePrefixCountTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (dst : Place) (dstTy : MirTy)
+    (target : BasicBlockId) (ty : MirTy) (cursor : Val) (tag : TbTagVal)
+    (i : Nat) (keepGoing : Bool) : StepResult StateTb TerminalOut :=
+  match ty, cursor, tag, cb.locals with
+  | .struct_ _ [_, _, env], .tuple [.slicePtr a n, .slicePtr b m, .tuple []],
+      .seq [lt, rt, _], .bool :: param :: (.ref .shared pair) :: _ =>
+    if !isPrefixCursorTb ty || !Nat.beq cb.argumentCount 2 ||
+        !MirTy.beq dstTy (.int .isize false) then .fault .unsupported
+    else
+      let bound := Nat.min n.toNat m.toNat
+      match param, emptyCallbackReceiverTb env param with
+      | .ref _ _, Option.some receiver =>
+        if !Nat.ble i bound then .fault .unsupported
+        else if !keepGoing || Nat.beq i bound then
+          finishCallbackTb body { f with pending := Option.none } rest st dst dstTy
+            target (usizeScalarVal i)
+        else match prefixPairTb st pair a b lt rt i with
+          | .error k => .fault k
+          | .ok (st1, arg, argTag, slot) =>
+            let pending := IteratorFoldTb.zipPrefix ty cursor tag i slot
+            enterCalleeTb progMeta p { f with pending := Option.some pending }
+              rest st1 callee cb [(param, receiver), (.ref .shared pair, arg)]
+              [.none, argTag] dst (Option.some target)
+      | _, _ => .fault .unsupported
+  | _, _, _, _ => .fault .unsupported
+
+/-- Call setup is shared with direct signature-only calls. Their
+admission test differs but they must check the same arguments, moves,
+transient frame, stack restrictions and Tree Borrows protectors. -/
+noncomputable def evalCallWithTb (admitted : Body → Bool)
+    (progMeta : TbProgramMeta) (p : Program)
     (callerBody : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
     (callee : DefId) (args : List Operand) (dst : Place)
     (target : Option BasicBlockId) (unwind : UnwindAction)
@@ -2462,7 +2622,7 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
     else
       match getElem? callerBody.locals dst.localId, getElem? p.bodies callee with
       | Option.some dstTy, Option.some calleeBody =>
-        if !bodyCallAdmittedTb calleeBody ||
+        if !admitted calleeBody ||
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
@@ -2499,11 +2659,17 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                   | Option.none =>
                     enterCalleeTb progMeta p caller rest st1 callee calleeBody
                       typedArgs argTags dst target
+                  | Option.some .prefixCount =>
+                    match args, typedArgs, argTags with
+                    | [.move ⟨_, []⟩], [(ty, v)], [tags] =>
+                      advancePrefixCountTb progMeta p callerBody caller rest st1
+                        callee calleeBody dst dstTy exit ty v tags 0 true
+                    | _, _, _ => .fault .unsupported
                   | Option.some .mappedSum =>
                     match args, typedArgs, argTags with
                     | [.move ⟨_, []⟩], [(ty, v)], [tags] =>
-                      advanceMappedSumTb progMeta p callerBody caller rest st1
-                        callee calleeBody dst dstTy exit ty v tags 0 0
+                      startMappedSumTb progMeta p callerBody caller rest st1
+                        callee calleeBody dst dstTy exit ty v tags
                     | _, _, _ => .fault .unsupported
                   | Option.some .windowsAll =>
                     evalWindowsAllTb progMeta p callerBody caller rest st1 callee
@@ -2513,6 +2679,17 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
                       calleeBody typedArgs dst dstTy exit
                   | _ => .fault .unsupported
       | _, _ => .fault .unsupported
+
+/-- Evaluate intra-crate call under Tree Borrows (pushing protector frame
+and retagging arguments with `.fnEntry`). -/
+noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
+    (callerBody : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (args : List Operand) (dst : Place)
+    (target : Option BasicBlockId) (unwind : UnwindAction)
+    (via : Option CallVia := Option.none) :
+    StepResult StateTb TerminalOut :=
+  evalCallWithTb bodyCallAdmittedTb progMeta p callerBody f rest st
+    callee args dst target unwind via
 
 /-- Evaluate virtual trait-object method dispatch `TerminatorKind.vtableCall`
 under Tree Borrows (`MirProfileV3Tb`), validating `&dyn`/`&mut dyn` receiver,
@@ -2796,6 +2973,7 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
             match callerBb.terminator with
             | .call _ _ _ _ uw | .callNe _ _ _ _ uw | .vtableCall _ _ _ _ _ uw
             | .callVia .windowsAll _ _ _ _ uw | .callVia .optionMap _ _ _ _ uw
+            | .callVia .prefixCount _ _ _ _ uw
             | .callVia .mappedSum _ _ _ _ uw | .callIndirect _ _ _ _ _ uw =>
               match uw with
               | .cleanup tgt =>
@@ -2860,7 +3038,7 @@ noncomputable def resumeMappedSumTb (progMeta : TbProgramMeta) (p : Program)
     (target : BasicBlockId) (unwind : UnwindAction) (pending : IteratorFoldTb)
     (value : ScalarVal) : StepResult StateTb (TerminalOut × StateTb) :=
   match pending with
-  | .mapped ty cursor tag index total =>
+  | .mapped ty cursor tag index total | .borrowedMap ty cursor tag _ index total =>
     if !checkValV2 (.scalar value) (.int .isize false) then .fault .unsupported
     else
       match truncateScalarWithHostOverflow .isize false
@@ -2868,10 +3046,17 @@ noncomputable def resumeMappedSumTb (progMeta : TbProgramMeta) (p : Program)
       | .error k => .fault k
       | .ok (next, overflow) =>
         if p.overflowChecks && overflow then
-          evalUnwindPanicTb p body { f with pending := Option.none } rest st unwind
+          match releaseFoldTb st (Option.some pending) with
+          | .error k => .fault k
+          | .ok s => evalUnwindPanicTb p body { f with pending := Option.none } rest s unwind
         else
-          tbContinueStep (advanceMappedSumTb progMeta p body f rest st
-            callee cb dst dstTy target ty cursor tag (index + 1) next.bits.toNat)
+          match pending with
+          | .borrowedMap _ _ _ slot _ _ =>
+            tbContinueStep (advanceBorrowedMapTb progMeta p body f rest st
+              callee cb dst dstTy target ty cursor tag slot (index + 1) next.bits.toNat)
+          | _ =>
+            tbContinueStep (advanceMappedSumTb progMeta p body f rest st
+              callee cb dst dstTy target ty cursor tag (index + 1) next.bits.toNat)
   | _ => .fault .unsupported
 
 /-- Check the return value's ownership forest before handing it to the
@@ -2923,6 +3108,17 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                   match caller.pending with
                   | Option.some pending =>
                     match callerBb.terminator, retVal with
+                    | .callVia .prefixCount callee _ _ _ _, .bool keep =>
+                      if !Nat.beq callee f.frame.defId then .fault .unsupported
+                      else match pending with
+                        | .zipPrefix ty cursor tag i _ =>
+                          match releaseFoldTb st2' caller.pending with
+                          | .error k => .fault k
+                          | .ok st3 =>
+                            tbContinueStep (advancePrefixCountTb progMeta p callerBody
+                              caller rest st3 callee body dst dstTy t ty cursor tag
+                              (if keep then i + 1 else i) keep)
+                        | _ => .fault .unsupported
                     | .callVia .mappedSum callee _ _ _ uw, .scalar v =>
                       if !Nat.beq callee f.frame.defId then .fault .unsupported
                       else

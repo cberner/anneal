@@ -25,6 +25,7 @@ mod slice_to_array;
 mod sysroot_num;
 mod sysroot_traits;
 mod windows;
+mod zip_prefix;
 
 use rustc_abi::ExternAbi;
 use rustc_hir::def::DefKind;
@@ -58,7 +59,7 @@ pub(super) use self::callees::*;
 pub(super) use self::cell_map_split::*;
 pub(super) use self::core_ops::*;
 pub(crate) use self::core_paths::*;
-pub(super) use self::folds::{cow_map, is_cow_map_call, is_mapped_sum};
+pub(super) use self::folds::{is_mapped_sum, is_slice_map_call, slice_map};
 pub(super) use self::int_from::*;
 pub(super) use self::int_try_from::*;
 pub(super) use self::iterators::*;
@@ -72,6 +73,7 @@ pub(super) use self::slice_to_array::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
 pub(super) use self::windows::is_windows_all;
+pub(super) use self::zip_prefix::{is_prefix_count, is_take_while, prefix_predicate};
 
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
 /// Fail closed on `TerminatorKind::Call` with `CallSource::Use` before any
@@ -580,6 +582,11 @@ pub(super) fn terminator<'tcx>(
                 ));
             }
             if let Some(term) = windows::windows_all(
+                tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
+                return Ok(term);
+            }
+            if let Some(term) = zip_prefix::prefix_count(
                 tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
             )? {
                 return Ok(term);

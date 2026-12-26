@@ -631,8 +631,8 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
         "SliceGetRange" | "SliceCopyWithin" | "OptionFallback" | "VecIntoIter"
-        | "VecIntoIterNext" | "SliceTake" | "SliceMap" | "RangeLen" | "RangeClone"
-        | "SliceWindows" => "only Tree Borrows captures contain this call",
+        | "VecIntoIterNext" | "SliceTake" | "SliceMap" | "SliceTakeWhile" | "RangeLen"
+        | "RangeClone" | "SliceWindows" => "only Tree Borrows captures contain this call",
         _ => return None,
     })
 }

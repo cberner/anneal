@@ -2081,4 +2081,179 @@ theorem refute_page_error_bytes_tag :
       | _ => false) = true :=
   by decide +kernel
 
+/-- Each input slot points at a field in the pair. Different allocations
+back the final bytes, so equality of the intermediate addresses cannot
+decide equality of the bytes. -/
+private noncomputable def prefixCompare (byte : AllocByte) (ne missing : Bool) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  let one := MirTy.ref .shared (.int .i8 false)
+  let two := MirTy.ref .shared one
+  let three := MirTy.ref .shared two
+  let atOff := fun i => Val.ptr ⟨some 1, i, .isize⟩
+  let slots := bufferBytes two (atOff 16) ++ bufferBytes two (atOff 24) ++
+    bufferBytes one (.ptr (pagePtr 2)) ++ bufferBytes one (.ptr (pagePtr 3))
+  let tags := [⟨1, 0, 1⟩, ⟨1, 8, 1⟩, ⟨1, 16, 2⟩] ++
+    (if missing then [] else [⟨1, 24, 3⟩] : List MemPtrTag)
+  execCoreCallTb {} 0 {} (pageState 0 slots [byte] tags) (.refIntPartialEq .i8 false ne)
+    [(three, atOff 0), (three, atOff 8)] [.ptrTag (some 1), .ptrTag (some 1)] .bool
+
+private noncomputable def prefixCompared (b : UInt8) (ne expected : Bool) : Bool :=
+  match prefixCompare (.init b none) ne false with
+  | (.ok (.bool r) _, .none, s) =>
+    r == expected && Nat.beq s.nextFrameId 4 && s.tbState.frames.isEmpty
+  | _ => false
+
+/-- The three calls made by double forwarding must retire their
+protectors. Reject both a missing stored tag and pointer provenance on
+the byte being compared. -/
+theorem refute_zip_forward :
+    prefixCompared 88 false true = true ∧ prefixCompared 89 false false = true ∧
+    prefixCompared 89 true true = true ∧
+    (match (prefixCompare (.init 88 none) false true).1 with
+     | .fault .undefined => true
+     | _ => false) = true ∧
+    (match (prefixCompare (.init 88 (some 1)) false false).1 with
+     | .fault _ => true
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- Check the individual loans of both input slices. Zip receives a
+slice on its right. IntoIterator::into_iter and slice::iter each borrow
+it. TakeWhile packages those loans with exactly the declared predicate. -/
+private noncomputable def prefixCursor (wrongClosure : Bool) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  let view := MirTy.ref .shared (.slice (.int .i8 false))
+  let env := MirTy.struct_ ⟨1, 0, 0, []⟩ []
+  let arg := if wrongClosure then MirTy.struct_ ⟨2, 0, 0, []⟩ [] else env
+  let iter := MirTy.struct_ ⟨4294967301, 16, 3, [0]⟩ [view]
+  let zip := MirTy.struct_ ⟨4294967302, 48, 3, [0, 16]⟩ [view, view]
+  let dst := MirTy.struct_ ⟨4294967303, 56, 3, [0, 16, 32]⟩ [view, view, env]
+  let page := pageState 0 [.init 1 none] [.init 2 none, .init 3 none] []
+  let a := Val.slicePtr (pagePtr 1) 1
+  let b := Val.slicePtr (pagePtr 2) 2
+  match execCoreCallTb {} 0 {} page .sliceIter [(view, a)] [.ptrTag (some 1)] iter with
+  | (.ok it _, tag, st) =>
+    match execCoreCallTb {} 0 {} st .sliceZip [(iter, it), (view, b)]
+        [tag, .ptrTag (some 2)] zip with
+    | (.ok zipped _, t, s) =>
+      execCoreCallTb {} 0 {} s .sliceTakeWhile [(zip, zipped), (arg, .tuple [])] [t, .none] dst
+    | other => other
+  | other => other
+
+theorem refute_zip_loans :
+    (match prefixCursor false with
+     | (.ok (.tuple [.slicePtr a 1, .slicePtr b 2, .tuple []]) _,
+        .seq [.ptrTag (some 4), .ptrTag (some 6), .none], s) =>
+       Nat.beq (a.allocId.getD 0) 1 && Nat.beq (b.allocId.getD 0) 2 &&
+         s.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    (match (prefixCursor true).1 with
+     | .fault .unsupported => true
+     | _ => false) = true :=
+  by decide +kernel
+
+private def pageChild : MirTy :=
+  .struct_ ⟨8041, 32, 4, [0, 16]⟩
+    [.struct_ ⟨8042, 4, 2, [0]⟩ [.int .i32 false], .int .i128 false]
+
+private def childValue : Val :=
+  .tuple [.tuple [.scalar ⟨.i32, false, 7⟩], .scalar ⟨.i128, false, 20⟩]
+
+/-- Mutable vector projections require an integer record, the dedicated
+owner id range and a hidden service referent. -/
+theorem refute_page_vector_view :
+    let view (outer inner : Nat) (e : MirTy) : MirTy :=
+      .struct_ ⟨outer, 32, 3, [0, 24]⟩
+        [.vec e, .ref .shared (.struct_ ⟨inner, 8, 3, []⟩ [])]
+    let valid := view 17179869184 12884901888
+    isBufferRefTb .mut (valid pageChild) = true ∧
+      isVectorViewTb (view 17179869183 12884901888 pageChild) = false ∧
+      isVectorViewTb (view 21474836480 12884901888 pageChild) = false ∧
+      isVectorViewTb (view 17179869184 12884901887 pageChild) = false ∧
+      isVectorViewTb (view 17179869184 17179869184 pageChild) = false ∧
+      isVectorViewTb (valid (.int .i8 false)) = false ∧
+      isIntegerRecordTb (.struct_ ⟨8042, 8, 3, [0]⟩ [.rawPtr .shared .bool]) = false ∧
+      isIntegerRecordTb (.struct_ ⟨8042, 0, 0, []⟩ []) = false :=
+  by decide +kernel
+
+private noncomputable def childInput : StateTb :=
+  pageState 4 (encodeVecHandleV2 profileV2TargetEndian (pagePtr 2) 2 1)
+    (bufferBytes pageChild childValue ++ List.replicate 32 .uninit) [⟨1, 8, 2⟩]
+
+private noncomputable def childPush (s : StateTb) :=
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } s .vecPush
+    [(.ref .mut (.vec pageChild), .ptr (pagePtr 1)), (pageChild, childValue)]
+    [.ptrTag (some 1), .none] .unit
+
+/-- Protecting the end of the spare slot blocks the push. Protecting
+the first record must allow the push. The handle's pointer word carries
+the allocation tag, so clearing that tag fails even on an unused slot. -/
+theorem refute_page_vector_push :
+    let guard (off : UInt64) :=
+      match tbBeginTransientSliceCall {} { isFreeze := true } childInput
+          (.ref .shared (.int .isize false)) (.ptr ⟨some 2, off, .isize⟩)
+          (.ptrTag (some 2)) with
+      | .error _ => CoreCallOutcome.fault .unsupported
+      | .ok (_, st, _) => (childPush st).1
+    (match guard 56 with | .fault .undefined => true | _ => false) = true ∧
+      (match (childPush { childInput with memTags := [] }).1 with
+       | .fault .undefined => true
+       | _ => false) = true ∧
+      (match guard 0 with
+       | .ok .unit m =>
+         match loadIndirectV2 m pageChild ⟨2, 32⟩ with
+         | .ok (some (.tuple [_, .scalar x])) => Nat.beq x.bits.toNat 20
+         | _ => false
+       | _ => false) = true :=
+  by decide +kernel
+
+private noncomputable def childIndex (s : StateTb) (i : Nat) :=
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } s .vecIndexMut
+    [(.ref .mut (.vec pageChild), .ptr (pagePtr 1)), (.int .isize false, usizeScalarVal i)]
+    [.ptrTag (some 1), .none] (.ref .mut pageChild)
+
+/-- A mutable index must be below the live length. The returned loan
+descends from the stored pointer and permits a write of the whole record. -/
+theorem refute_page_vector_index :
+    (match (childIndex childInput 1).1 with | .panicked => true | _ => false) = true ∧
+      (match (childIndex { childInput with memTags := [] } 0).1 with
+       | .fault .undefined => true
+       | _ => false) = true ∧
+      (match childIndex childInput 0 with
+       | (.ok (.ptr ⟨some 2, 0, _⟩) _, .ptrTag (some tag), s) =>
+         match tbAccessMem s (some 2) (some tag) 0 32 .write with
+         | .ok _ => Nat.blt 4 tag && s.tbState.frames.isEmpty
+         | _ => false
+       | _ => false) = true :=
+  by decide +kernel
+
+private def bytePair : MirTy :=
+  let view := MirTy.ref .shared (.slice (.int .i8 false))
+  .struct_ ⟨8043, 32, 3, [0, 16]⟩ [view, view]
+
+private noncomputable def pairPush (source : Nat) :=
+  let s := pageState 3 (encodeVecHandleV2 profileV2TargetEndian (pagePtr 2) 1 0)
+    (List.replicate 32 .uninit) [⟨1, 8, 2⟩]
+  let x := Val.slicePtr (pagePtr source) 1
+  let t := TbTagVal.ptrTag (some source)
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } s .vecPush
+    [(.ref .mut (.vec bytePair), .ptr (pagePtr 1)), (bytePair, .tuple [x, x])]
+    [.ptrTag (some 1), .seq [t,t]] .unit
+
+private noncomputable def pairSlots (source : Nat) : List Nat :=
+  match pairPush source with
+  | (.ok .unit _, _, st) =>
+    [(tbLookupMemTag 2 0 st.memTags).getD 0, (tbLookupMemTag 2 16 st.memTags).getD 0,
+      st.nextFrameId, st.tbState.frames.length]
+  | (.fault .undefined, _, _) => [0]
+  | (.fault .unsupported, _, _) => [1]
+  | _ => [2]
+
+/-- The two shared fields can overlap. Each receives its own tag and
+the call frame is released. Neither the vector handle nor the target
+slot may double as the source slice. -/
+theorem refute_page_pair_push :
+    pairSlots 3 = [5, 6, 2, 0] ∧ pairSlots 1 = [0] ∧ pairSlots 2 = [0] :=
+  by decide +kernel
+
 end GuardMutation

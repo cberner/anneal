@@ -692,6 +692,8 @@ pub enum CoreCallOp {
     VecIntoIterNext,
     SliceTake,
     SliceMap,
+    /// Attach a static predicate to a zip of two shared byte iterators.
+    SliceTakeWhile,
     RangeLen,
     RangeClone,
     SliceWindows,
@@ -1007,8 +1009,11 @@ pub enum CallVia {
     OptionMap,
     /// Iterator::all on a borrowed Windows<usize>, calling FnMut per item.
     WindowsAll,
-    /// Default Iterator::sum over a private Map<Take<Iter<Cow<[u8]>>>, F>.
+    /// Default Iterator::sum over a private Map cursor on a shared
+    /// usize slice or a Take-bounded byte-Cow slice.
     MappedSum,
+    /// Invoke a static predicate until it fails or one input is exhausted.
+    PrefixCount,
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
     /// `A::ne`) with the two dereferenced arguments; `negate` negates the
     /// result for the provided `ne`.
@@ -1223,17 +1228,42 @@ pub(super) fn check_call_via_callee(
     };
     let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
     match via {
+        CallVia::PrefixCount => {
+            let [Operand::Move { local }] = args else {
+                return Err("prefix count consumes its iterator".into());
+            };
+            let Some(env) = local_tys.get(*local as usize).and_then(Ty::prefix_env) else {
+                return Err("invalid prefix count cursor".into());
+            };
+            let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+            let [
+                Ty::Bool,
+                Ty::Ref { pointee: closure, .. },
+                Ty::Ref { mutability: Mutability::Shared, pointee: item },
+                ..,
+            ] = callee_body.local_tys.as_slice()
+            else {
+                return Err("invalid prefix predicate parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || local_tys.get(dst as usize) != Some(&word)
+                || closure.as_ref() != env
+                || !item.is_prefix_pair()
+            {
+                return Err("prefix count predicate signature mismatch".into());
+            }
+        }
         CallVia::MappedSum => {
             let [Operand::Move { local }] = args else {
                 return Err("mapped sum consumes its iterator".into());
             };
-            let Some((elem, env)) = local_tys.get(*local as usize).and_then(Ty::mapped_cow) else {
+            let Some((elem, env)) = local_tys.get(*local as usize).and_then(Ty::mapped_slice) else {
                 return Err("invalid mapped sum cursor".into());
             };
             let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
             let [
                 ret,
-                Ty::Ref { pointee: closure, .. },
+                Ty::Ref { pointee: closure, mutability },
                 Ty::Ref { mutability: Mutability::Shared, pointee: item },
                 ..,
             ] = callee_body.local_tys.as_slice()
@@ -1244,6 +1274,7 @@ pub(super) fn check_call_via_callee(
                 || local_tys.get(dst as usize) != Some(&word)
                 || *ret != word
                 || closure.as_ref() != env
+                || (*elem == word && *mutability != Mutability::Mut)
                 || item.as_ref() != elem
             {
                 return Err("mapped sum callback signature mismatch".into());
@@ -1555,6 +1586,7 @@ impl Terminator {
                     | CoreCallOp::VecIntoIterNext
                     | CoreCallOp::SliceTake
                     | CoreCallOp::SliceMap
+                    | CoreCallOp::SliceTakeWhile
                     | CoreCallOp::RangeLen
                     | CoreCallOp::RangeClone
                     | CoreCallOp::SliceWindows

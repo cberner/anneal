@@ -94,8 +94,21 @@ fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
                 if *n == usize_ty && elem.is_byte_pair() && dst.adt_option_payload() == Some(elem))
         }
         (CoreCallOp::SliceIter, [s]) => {
-            (*s == indices || *s == ranges || s.cow_slice_element().is_some())
+            (*s == indices
+                || *s == ranges
+                || s.is_shared_bytes()
+                || s.cow_slice_element().is_some())
                 && dst.slice_iterator_fields() == Some(std::slice::from_ref(s))
+        }
+        (CoreCallOp::SliceZip, [it, rhs]) => {
+            matches!(it.slice_iterator_fields(), Some([left])
+                if left.is_shared_bytes() && rhs.is_shared_bytes()
+                    && dst.slice_iterator_fields() == Some(&[left.clone(), rhs.clone()]))
+        }
+        (CoreCallOp::SliceTakeWhile, [it, f]) => {
+            matches!(it.slice_iterator_fields(), Some([left, right])
+                if left.is_shared_bytes() && right.is_shared_bytes()
+                    && dst.prefix_env() == Some(f))
         }
         (CoreCallOp::SliceTake, [it, n]) => {
             matches!(it.slice_iterator_fields(), Some([view]) if view.cow_slice_element().is_some()
@@ -105,6 +118,8 @@ fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
             matches!(it.slice_iterator_fields(), Some([view, n])
                 if view.cow_slice_element().is_some() && *n == usize_ty && dst.is_cow_cursor()
                     && dst.slice_iterator_fields() == Some(&[view.clone(), n.clone(), f.clone()]))
+                || (it.slice_iterator_fields() == Some(std::slice::from_ref(&indices))
+                    && dst.mapped_slice() == Some((&usize_ty, f)))
         }
         (CoreCallOp::SliceWindows, [s, n]) => {
             *s == indices && *n == usize_ty && dst.slice_iterator_fields() == Some(&windows)
@@ -1433,6 +1448,16 @@ impl Body {
                 if pointee.is_shared_bytes())
         {
             return Ok(());
+        }
+        // A comparison of borrowed tuple fields takes references to
+        // two local slots. This does not extend the entry or return
+        // invariant to chains of three caller-provided references.
+        let mut nested = ty;
+        while let Ty::Option { elem } = nested {
+            nested = elem;
+        }
+        if nested.is_triple_byte_ref() {
+            return Err(format!("triple byte reference outside a temporary at _{idx}"));
         }
         if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
             return Err(format!(
@@ -3246,6 +3271,7 @@ impl Body {
                             | CoreCallOp::VecIntoIter
                             | CoreCallOp::VecIntoIterNext
                             | CoreCallOp::SliceTake
+                            | CoreCallOp::SliceTakeWhile
                             | CoreCallOp::SliceMap
                             | CoreCallOp::SliceWindows
                             | CoreCallOp::SliceChunksExact
@@ -3796,6 +3822,13 @@ impl Body {
                                     || dst_ty.adt_option_payload() == Some(inner)) => {}
                         (CoreCallOp::DefaultVal { ty }, [])
                             if matches!(ty, Ty::Int(_) | Ty::Bool) && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::RefIntPartialEq {
+                                int_ty: IntTy { width: IntWidth::I8, signed: false }, ..
+                            },
+                            [left, right],
+                        ) if mode == AliasingMode::TreeBorrowsV3 && dst_ty == Ty::Bool
+                            && left == right && left.is_triple_byte_ref() => {}
                         (
                             CoreCallOp::RefIntPartialEq { int_ty, .. },
                             [
@@ -4439,6 +4472,7 @@ impl Body {
                         | CoreCallOp::CowIntoOwned
                         | CoreCallOp::VecIntoIter
                         | CoreCallOp::SliceTake
+                        | CoreCallOp::SliceTakeWhile
                         | CoreCallOp::SliceMap => {
                             check_move_disjoint(args, dst.local)?;
                             if !matches!(args.first(), Some(Operand::Move { .. })) {
@@ -4674,13 +4708,24 @@ impl Body {
                     let dst_ty = check_local(&local_tys, *dst, "call destination")?;
                     check_move_disjoint(args, *dst)?;
                     match via {
+                        CallVia::PrefixCount => {
+                            let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+                            if mode != AliasingMode::TreeBorrowsV3
+                                || target.is_none()
+                                || *dst_ty != word
+                                || !matches!(args.as_slice(), [Operand::Move { .. }])
+                                || !matches!(arg_tys.as_slice(), [it] if it.prefix_env().is_some())
+                            {
+                                return Err("invalid prefix Iterator::count signature".into());
+                            }
+                        }
                         CallVia::MappedSum => {
                             let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
                             if mode != AliasingMode::TreeBorrowsV3
                                 || target.is_none()
                                 || *dst_ty != word
                                 || !matches!(args.as_slice(), [Operand::Move { .. }])
-                                || !matches!(arg_tys.as_slice(), [map] if map.mapped_cow().is_some())
+                                || !matches!(arg_tys.as_slice(), [map] if map.mapped_slice().is_some())
                             {
                                 return Err("invalid mapped Iterator::sum signature".into());
                             }
@@ -5607,6 +5652,7 @@ impl Body {
                         | CoreCallOp::VecIntoIter
                         | CoreCallOp::VecIntoIterNext
                         | CoreCallOp::SliceTake
+                        | CoreCallOp::SliceTakeWhile
                         | CoreCallOp::SliceMap
                         | CoreCallOp::RangeLen
                         | CoreCallOp::RangeClone
@@ -5694,6 +5740,7 @@ impl Body {
                         CallVia::OptionMap
                         | CallVia::WindowsAll
                         | CallVia::MappedSum
+                        | CallVia::PrefixCount
                         | CallVia::RefPartialEq { .. }
                         | CallVia::PartialOrd { .. } => {}
                         CallVia::BoxClone { pointee } => f(pointee),

@@ -344,7 +344,115 @@
       "path": "theory/Anneal/MirWp/Scalars.lean"
     },
     {
+      "path": "theory/Anneal/MirWp/TbBorrowRanges.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbCalls.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbCore.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusiveAccess.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusiveBegin.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusiveCallback.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusivePath.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusiveRetag.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusiveRoute.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusiveRun.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbExclusiveSlot.lean"
+    },
+    {
       "path": "theory/Anneal/MirWp/TbFraming.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbGetter.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbPromote.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbPromoteFrame.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbQueries.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadAccess.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadCall.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadCover.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadFrames.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadNodes.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadParams.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadPointer.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadRef.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadRelease.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadSegments.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadState.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadTransfer.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbReadTree.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbRetire.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbRootCover.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbRootEvents.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbRootSegment.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbShared.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbStack.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbSteps.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/TbTransient.lean"
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory.lean"
@@ -393,6 +501,75 @@
     },
     {
       "path": "theory/Anneal/PushElemV2.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/BinarySearch.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Contents.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Decode.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Encode.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/EncodeBranch.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/EncodeLeaf.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/EncodedWrites.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Extents.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/KeyOrder.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/LeafCount.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/LeafField.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/LeafHeader.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/LeafKeys.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Mutation.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/PageStore.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Prefix.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/PrefixCompare.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Rebuild.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Retained.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/RetainedArithmetic.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/RetainedFold.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Search.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Tree.lean"
     },
     {
       "path": "theory/Anneal/RepAlgebra/Core.lean"

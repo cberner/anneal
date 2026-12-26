@@ -2487,6 +2487,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .vecIntoIterNext
               | .sliceTake
               | .sliceMap
+              | .sliceTakeWhile
               | .rangeLen
               | .rangeClone
               | .sliceWindows

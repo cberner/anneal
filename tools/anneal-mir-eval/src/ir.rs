@@ -1789,8 +1789,10 @@ pub enum CoreCallOp {
     VecIntoIterNext,
     /// `Iterator::take` on a slice iterator over byte `Cow`s.
     SliceTake,
-    /// `Iterator::map` on what `SliceTake` makes.
+    /// `Iterator::map` on a slice iterator or the result of `SliceTake`.
     SliceMap,
+    /// `Iterator::take_while` on a zipped byte iterator.
+    SliceTakeWhile,
     /// `<Range<usize> as ExactSizeIterator>::len`.
     RangeLen,
     RangeClone,

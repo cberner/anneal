@@ -783,6 +783,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIntoIterNext
   | .sliceTake
   | .sliceMap
+  | .sliceTakeWhile
   | .rangeLen
   | .rangeClone
   | .sliceWindows
@@ -805,7 +806,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .optionMap | .windowsAll | .mappedSum | .refPartialEq _ | .partialOrd _ _ => true
+  | .optionMap | .windowsAll | .mappedSum | .prefixCount
+  | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via
 `.vtableCall`, or via types in operands, destination place, `CoreCallOp`, or
@@ -1621,12 +1623,15 @@ Borrows (`MirProfileV3Tb`): whenever a reachable step `s → s'` from `(p, q)`
 pushes a new frame `calleeTb` for an intra-crate `unsafe fn` body `calleeBody`,
 the evaluated call-site arguments and current memory (`⟨s'.mem.allocations⟩`)
 must satisfy `safetyFn calleeBody.identity callQ`. -/
-noncomputable def CallSiteSafetyTbWith (p : Program) (progMeta : TbProgramMeta)
+noncomputable def callSiteSafetyForTb
+    (reach : StateTb → StateTb → Prop)
+    (step : StateTb → StepResult StateTb TerminalOut → Prop)
+    (p : Program) (progMeta : TbProgramMeta)
     (safetyFn : String → Query → Prop) (q : Query) : Prop :=
   ∀ s₀ s s' : StateTb,
     initStateTbWith p progMeta q = .ok s₀ →
-    ReachesTbWith p progMeta s₀ s →
-    StepTbWith p progMeta s (.step s') →
+    reach s₀ s →
+    step s (.step s') →
     Nat.blt s.frames.length s'.frames.length = true →
     ∀ calleeTb rest,
       s'.frames = calleeTb :: rest →
@@ -1639,6 +1644,12 @@ noncomputable def CallSiteSafetyTbWith (p : Program) (progMeta : TbProgramMeta)
           safetyFn calleeBody.identity
             { args := argVals, callerMem := ⟨s'.mem.allocations⟩ }
         | none => False
+
+/-- Use ordinary Profile v3 reachability when no stub contract is in scope. -/
+noncomputable def CallSiteSafetyTbWith (p : Program) (progMeta : TbProgramMeta)
+    (safetyFn : String → Query → Prop) (q : Query) : Prop :=
+  callSiteSafetyForTb (ReachesTbWith p progMeta) (StepTbWith p progMeta) p progMeta
+    safetyFn q
 
 -- The machine that specifications and proofs speak about unless they declare
 -- another instance. It follows every definition of the semantics, so none of

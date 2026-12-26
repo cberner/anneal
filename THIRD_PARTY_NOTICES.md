@@ -111,6 +111,20 @@ unvendored build and toolchain dependencies fetched at build time.
 - **Copied functions:** `gf256_mul_11b` from `src/octets_gfni.rs`, made public
   and without its `cfg` attribute.
 
+### redb B-tree tests in `tests/cargo-anneal/tests/fixtures`
+
+Christopher Berner and the redb contributors publish
+[redb at c64caaa](https://github.com/cberner/redb/tree/c64caaa41b960e0daa5bb3e06e91f88387c39dda)
+under the MIT or Apache License, Version 2.0. Copyright (c) 2021 Christopher
+Berner. See [the Apache license](LICENSE-APACHE).
+
+The `profile_v2_delete_plan` fixture adapts the leaf deletion plan and its
+result types from `src/tree_store/btree_mutator.rs`, the sizing helpers
+from `src/tree_store/btree_base.rs`, and fixed widths from `src/types.rs`.
+The fixture supplies the allocator's page size and the summary of retained
+entries as inputs. The other redb fixtures adapt small selected helpers
+from these sources to run offline.
+
 ## Unvendored Package & Toolchain Dependencies
 
 Build, verification, and toolchain dependencies are resolved and fetched when

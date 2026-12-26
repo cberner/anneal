@@ -174,6 +174,8 @@ exhaustive.
   guided the branch sizing and subtree proofs. Their
   [cursor positions][redb-cursor] and [key types][redb-keys] informed
   the endpoint, scan and key comparison proofs.
+  The pinned B-tree implementation also guided the decoded tree model
+  and the selected-unit proofs.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
   loop-header invariants.

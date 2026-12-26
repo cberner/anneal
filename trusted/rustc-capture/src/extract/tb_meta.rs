@@ -571,6 +571,44 @@ fn collect_struct_field_facts<'tcx>(
     Ok(())
 }
 
+/// Field views are produced only by `buffer_argument` after checking
+/// every use of the owner in MIR. A shallow entry retag covers the
+/// frozen owner, including its pointer slots, but never descends into
+/// an unread referent. Keep the full recursive check on every field
+/// that could contribute a nested pointer to an actual access.
+fn visible_non_freeze<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    idx: usize,
+    raw: ty::Ty<'tcx>,
+    ir: Option<&Ty>,
+) -> Result<bool> {
+    if idx > 0
+        && let Some(Ty::Ref { mutability, pointee }) = ir
+        && let Ty::Struct(view) = &**pointee
+        && view.is_field_view()
+        && (idx == 1 || view.is_vector_view())
+        && (*mutability == crate::ir::Mutability::Mut) == view.is_vector_view()
+        && let ty::Adt(adt, args) = *raw.kind()
+        && adt.is_struct()
+        && raw.is_freeze(tcx, env)
+        && adt.non_enum_variant().fields.len() == view.fields().len()
+    {
+        for (field, ty) in adt.non_enum_variant().fields.iter().zip(view.fields()) {
+            if super::types::unread(ty) {
+                continue;
+            }
+            let source = tcx.try_normalize_erasing_regions(env, field.ty(tcx, args))
+                .map_err(|_| format!("failed to normalize field in nested !Freeze scan: {raw:?}"))?;
+            if contains_ref_or_box_to_non_freeze(tcx, env, source, MAX_FREEZE_VISIT_DEPTH - 1)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    contains_ref_or_box_to_non_freeze(tcx, env, raw, MAX_FREEZE_VISIT_DEPTH)
+}
+
 fn inspect_local_tb_facts<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -592,7 +630,7 @@ fn inspect_local_tb_facts<'tcx>(
         if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
             out.push((idx, facts));
         }
-        if contains_ref_or_box_to_non_freeze(tcx, typing_env, pointee, MAX_FREEZE_VISIT_DEPTH)? {
+        if visible_non_freeze(tcx, typing_env, idx, pointee, ir_ty)? {
             return Err(format!(
                 "local _{idx} has nested reference/Box to `!Freeze` pointee, which is \
                  unsupported until per-field TbTypeMeta lands: {raw_ty:?}"

@@ -147,5 +147,13 @@ path_prefix = "theory/Anneal/Framework/"
 reason = "Proves Lean linking and canary theorems over Trusted.Framework.AssumedStub rather than parsing JSON envelopes"
 
 [[exemptions]]
+path_prefix = "theory/Anneal/MirWp/TbQueries.lean"
+reason = "Proves Tree Borrows transitions over MirAssumedStub without parsing receipt JSON"
+
+[[exemptions]]
+path_prefix = "theory/Anneal/Redb/PageStore.lean"
+reason = "Proves read-after-write for Trusted.Framework.AssumedStub at the page store boundary without reading receipt JSON"
+
+[[exemptions]]
 path_prefix = "ci/guard_mutation/"
 reason = "Embedded negative-test source fixture string in TOML guard-mutation shards; not a runtime assume_stub consumer"

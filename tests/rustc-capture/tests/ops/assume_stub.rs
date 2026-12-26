@@ -846,6 +846,7 @@ fn opaque_stub_handle_requires_a_matching_stub_and_forbids_inspection() {
         ("destroy", vec![stub], "Drop of an opaque stub handle"),
         ("raw", vec![stub], "unsupported type: alloc::sync::Arc"),
         ("is_leaf", vec![], "unsupported type: alloc::sync::Arc"),
+        ("is_leaf", vec!["--concurrent", stub], "unsupported type: alloc::sync::Arc"),
         ("is_leaf", vec!["--assume-stub=auxiliary"], "unsupported type: alloc::sync::Arc"),
         (
             "is_leaf",

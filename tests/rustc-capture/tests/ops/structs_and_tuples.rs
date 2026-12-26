@@ -1362,3 +1362,107 @@ pub fn write_through_ref_ref(p: &mut &mut u64) -> u64 {
         v2.assert_no_capture_artifacts();
     }
 }
+#[test]
+fn shared_size_read_preserves_the_unread_reference_layout() {
+    let fixture = Capture::new(
+        br#"
+        #[repr(align(16))]
+        pub struct Alloc(std::sync::Arc<usize>);
+        pub struct Counter(std::sync::atomic::AtomicBool);
+        pub struct Builder<'a> {
+            keys: Vec<(&'a [u8], &'a [u8])>,
+            size: usize,
+            alloc: &'a Alloc,
+            count: &'a Counter,
+        }
+        pub fn selected(b: &Builder, x: usize) -> usize { b.size + x }
+    "#,
+    );
+    let out = fixture
+        .selected_command()
+        .args(["--experimental-tree-borrows", "--overflow-checks"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let manifest = fixture.manifest();
+    let s = &manifest["program"]["bodies"][0]["local_tys"][1]["pointee"];
+    assert_eq!(s["layout"]["size"], 48);
+    assert_eq!(s["fields"][0]["kind"], "vec");
+    assert_eq!(s["fields"][1]["kind"], "int");
+    let lean = fixture.lean_source();
+    for (i, n, align) in [(2, 16, 4), (3, 1, 0)] {
+        let t = &s["fields"][i as usize]["pointee"];
+        assert_eq!(t["kind"], "struct");
+        assert_eq!(t["layout"]["size"], n);
+        assert_eq!(t["layout"]["align_log2"], align);
+        assert_eq!(t["fields"], serde_json::json!([]));
+        let id = (3_u64 << 32) + t["layout"]["id"].as_u64().unwrap();
+        assert_eq!(t["lean_id"], id);
+        assert!(lean.contains(&format!("StructLayout.mk {id} {n} {align} []")));
+    }
+}
+
+#[test]
+fn shared_size_read_refuses_observable_storage() {
+    let owner = r#"
+        pub struct Alloc(std::sync::Arc<usize>);
+        pub struct Owner<'a> { data: Vec<u8>, n: usize, alloc: &'a Alloc }
+    "#;
+    for item in [
+        "pub fn selected(b: &Owner) -> usize { *b.alloc.0 + b.n }",
+        "pub fn selected(b: &Owner) -> usize { std::hint::black_box(b); b.n }",
+        "pub fn selected(b: &Owner) -> usize { selected(b) + b.n }",
+        "pub fn selected(b: &mut Owner) -> usize { b.n }",
+        "pub fn selected(b: Owner) -> usize { b.n }",
+        "pub fn selected(b: &Owner, out: &mut usize) -> usize { *out = b.n; b.n }",
+        "pub fn selected<'a>(b: &'a Owner<'a>) -> &'a Alloc { b.alloc }",
+        "pub fn selected(b: &Owner) -> usize {
+            let alias = b as *const Owner;
+            unsafe { (*alias).n }
+        }",
+    ] {
+        let source = format!("{owner}\n{item}");
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture
+            .selected_command()
+            .arg("--experimental-tree-borrows")
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["status"], "unsupported", "{item}: {report}");
+    }
+}
+
+#[test]
+fn vector_view_exposes_only_the_integer_record_write() {
+    let owner = r#"
+        pub struct Alloc(std::sync::Arc<usize>);
+        pub struct Page { id: u32, order: u8 }
+        pub struct Builder<'a> {
+            entries: Vec<(Page, u128)>, n: u64, alloc: &'a Alloc
+        }
+    "#;
+    for (body, accepted) in [
+        ("b.entries.push((p, 7));", true),
+        ("b.entries[0] = (p, 9);", true),
+        ("b.n += 1; b.entries.push((p, 7));", false),
+        ("let _a = b.alloc; b.entries.push((p, 7));", false),
+        ("std::hint::black_box(b);", false),
+    ] {
+        let source = format!("{owner}\npub fn selected(b: &mut Builder, p: Page) {{ {body} }}");
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if !accepted {
+            assert_eq!(report["status"], "unsupported", "{body}: {report}");
+            continue;
+        }
+        assert!(out.status.success(), "{body}: {out:?}");
+        let manifest = fixture.manifest();
+        let owner = &manifest["program"]["bodies"][0]["local_tys"][1]["pointee"];
+        let id = (4_u64 << 32) + owner["layout"]["id"].as_u64().unwrap();
+        assert_eq!(owner["lean_id"], id);
+        assert_eq!(owner["fields"][0]["kind"], "vec");
+        assert_eq!(owner["fields"][2]["pointee"]["fields"], serde_json::json!([]));
+    }
+}

@@ -751,6 +751,7 @@ inductive CoreCallOp where
   | vecIndexFull
   | strToString
   | stringAsStr
+  | sliceTakeWhile
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s
@@ -853,6 +854,16 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   >     accum = f(accum, x)?;
   > if f(x) { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
   > self.try_fold((), check(f)) == ControlFlow::Continue(())
+- `.prefixCount` counts a zipped byte prefix under a captured
+  predicate. TakeWhile::fold uses try_fold. Only a true result
+  increments the counter, which is bounded by both slice lengths.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/iter/adapters/take_while.rs:69-99
+  > if p(&x) {
+  >     ControlFlow::from_try(fold(acc, x))
+  >     ControlFlow::Break(try { acc })
+  library/core/src/iter/traits/iterator.rs:224-233
+  > const |accum, _elem| accum + 1,
 - `.mappedSum` applies the mapper to each element of a bounded slice
   iterator, in order, and adds its result with the caller's overflow
   checks. See `tbCowMapInput` for the specialized Take loop.
@@ -870,6 +881,7 @@ inductive CallVia where
   | optionMap
   | windowsAll
   | mappedSum
+  | prefixCount
   | refPartialEq (negate : Bool)
   | boxClone (pointee : MirTy)
   | partialOrd (greater : Bool) (orEqual : Bool)

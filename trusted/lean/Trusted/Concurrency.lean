@@ -3438,7 +3438,8 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .boundAsRef, _ | .vecIndexFull, _
   | .strToString, _ | .stringAsStr, _
   | .cowFromSlice, _ | .cowFromVec, _ | .cowIntoOwned, _
-  | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _ =>
+  | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _
+  | .sliceTakeWhile, _ =>
     .error .unsupported
   | .sliceIter, [(.ref .shared ty, v)] =>
     .ok ([], sliceRetag .shared ty v tmeta.implicitWrites)

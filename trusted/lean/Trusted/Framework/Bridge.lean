@@ -237,15 +237,17 @@ structure MirEnvelope where
 `MirProfileV1` for Profile v1 captures (`p.mirProfileVersion = 1`, retaining
 Pass-2 `lean-miri` correspondence and intra-crate `.call`/`.sysrootCall`
 semantics), `MirProfileV3Tb` for experimental Profile v3 Tree Borrows captures
-(`p.mirProfileVersion = 3`), and Profile v2 otherwise. Profile v2
-binds the declared stubs only for direct external calls (where
-`MirProfileV2.programAdmitted` enforces `p.mirProfileVersion = 2`, rejecting
-`0` or `≥ 4` fail-closed). -/
+(`p.mirProfileVersion = 3`), and Profile v2 otherwise. Both bind the declared
+stubs only for direct external calls. The Tree Borrows model accepts
+only read-only queries. `MirProfileV2.programAdmitted` requires
+`p.mirProfileVersion = 2`, rejecting `0` and `≥ 4`. -/
 @[reducible] noncomputable def mirEnvelopeModel (p : Program)
     (stubs : List MirAssumedStub := []) :
     ExecutionModel Program Body MirSignature Query Val CallerMemory :=
   if Nat.beq p.mirProfileVersion 1 then MirProfileV1
-  else if Nat.beq p.mirProfileVersion 3 then MirProfileV3Tb
+  else if Nat.beq p.mirProfileVersion 3 then
+    if !stubs.isEmpty && callsExternalV2 p then MirProfileV3WithStubs stubs
+    else MirProfileV3Tb
   else if !stubs.isEmpty && callsExternalV2 p then MirProfileV2WithStubs stubs
   else MirProfileV2
 

@@ -920,4 +920,233 @@ theorem refute_tb_struct_field_refuses_ref_to_pointer :
     isSupportedTbStructFieldTy (.ref .shared (.rawPtr .mut (.int .i64 false))) = false :=
   ⟨rfl, rfl⟩
 
+/-- The cursor is either just about to move into sum, or suspended
+with a given running total and a mapper returning 1. Allocation 1 is
+the referent, 2 the index slice, and 3 the private mapper slot. -/
+private noncomputable def indexDispatch (length : UInt64) (resume : Option Nat) :
+    StepResult StateTb (TerminalOut × StateTb) :=
+  let word := MirTy.int .isize false
+  let value := MirTy.struct_ ⟨22, 8, 3, [0]⟩ [word]
+  let env := MirTy.struct_ ⟨21, 8, 3, [0]⟩ [.ref .shared value]
+  let ty := MirTy.struct_ ⟨4294967307, 24, 3, [0, 16]⟩
+    [.ref .shared (.slice word), env]
+  let cursor := Val.tuple
+    [.slicePtr ⟨some 2, 0, .isize⟩ length, .tuple [.ptr ⟨some 1, 0, .isize⟩]]
+  let caller : Body :=
+    { argumentCount := 0, locals := [word, ty]
+      basicBlocks := [
+        { statements := [], terminator := .callVia .mappedSum 1
+            [.move ⟨1, []⟩] ⟨0, []⟩ (some 1) .unreachable },
+        { statements := [], terminator := .return_ }] }
+  let mapper : Body :=
+    { argumentCount := 2, locals := [word, .ref .mut env, .ref .shared word]
+      basicBlocks := [{ statements := [], terminator := .return_ }] }
+  let p : Program :=
+    { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+      panicStrategy := .abort, hasLocalPanicHandler := false
+      overflowChecks := true, bodies := [caller, mapper] }
+  let saved : FrameTb :=
+    { frameId := 1
+      frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                 locals := [.immediate (some (usizeScalarVal 17)), .immediate (some cursor)] }
+      localTags := [.none, .seq [.ptrTag (some 2), .seq [.ptrTag (some 1)]]] }
+  let bytes := match encodeValV2 profileV2TargetEndian word (usizeScalarVal 1) with
+    | .ok bs => bs
+    | .error _ => []
+  let keys : Allocation :=
+    { allocId := 2, alignLog2 := 3, mutability := .shared, bytes := bytes ++ bytes }
+  let page : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .shared, bytes := bytes }
+  let st : StateTb :=
+    { frames := [saved], nextFrameId := 2, nextTag := 3
+      mem := { nextAllocId := 3, allocations := [page, keys] }, callerMem := ⟨[page, keys]⟩
+      allocRootTags := [(1, 1), (2, 2)], memTags := []
+      tbState := miriInitAllocTree (miriInitAllocTree
+        { frames := [⟨1, []⟩], allocTrees := [] } 1 1 8) 2 2 16 }
+  match resume with
+  | none => evalStepTbWithState p ⟨[]⟩ 0 st
+  | some acc =>
+    let pending := IteratorFoldTb.borrowedMap ty cursor
+      (.seq [.ptrTag (some 2), .seq [.ptrTag (some 1)]]) ⟨3, 0⟩ 0 acc
+    let waiting : FrameTb :=
+      { saved with
+        frame := { saved.frame with
+          locals := [.immediate (some (usizeScalarVal 17)), .immediate none] }
+        pending := some pending, localTags := [.none, .none] }
+    let cb : FrameTb :=
+      { frameId := 2
+        frame := { defId := 1, blockIdx := 0, stmtIdx := 0
+                   locals := [.immediate (some (usizeScalarVal 1)),
+                              .immediate (some (.ptr ⟨some 3, 0, .isize⟩)),
+                              .immediate (some (.ptr ⟨some 2, 0, .isize⟩))]
+                   retDst? := some ⟨0, []⟩, retTarget? := some 1 }
+        localTags := [.none, .ptrTag (some 3), .ptrTag (some 2)] }
+    let payload := match encodeValV2 profileV2TargetEndian (.ref .shared value)
+        (.ptr ⟨some 1, 0, .isize⟩) with
+      | .ok bs => bs
+      | .error _ => []
+    let slot : Allocation :=
+      { allocId := 3, alignLog2 := 3, mutability := .mut, bytes := payload }
+    let tb := { st.tbState with frames := [⟨2, []⟩, ⟨1, []⟩] }
+    evalStepTbWithState p ⟨[]⟩ 0
+      { st with
+        frames := [cb, waiting], nextFrameId := 3, nextTag := 4
+        mem := { nextAllocId := 4, allocations := [page, keys, slot] }
+        allocRootTags := (3, 3) :: st.allocRootTags, memTags := [⟨3, 0, 1⟩]
+        tbState := miriInitAllocTree tb 3 3 8 }
+
+private noncomputable def indexVisit (resume : Option Nat) (i acc : Nat) : Bool :=
+  match indexDispatch 2 resume with
+  | .step s =>
+    match s.frames, s.memTags with
+    | [cb, f], [⟨3, 0, 1⟩] =>
+      match cb.frame.locals, f.pending with
+      | [.immediate none, .immediate (some (.ptr ⟨some 3, 0, _⟩)),
+          .immediate (some (.ptr ⟨some 2, off, _⟩))],
+          some (.borrowedMap _ _ _ ⟨3, 0⟩ j total) =>
+        Nat.beq j i && Nat.beq off.toNat (i * 8) && Nat.beq total acc
+      | _, _ => false
+    | _, _ => false
+  | _ => false
+
+private noncomputable def indexResult (length : UInt64) (resume : Option Nat)
+    (expected : Nat) : Bool :=
+  match indexDispatch length resume with
+  | .step s =>
+    match s.frames, s.memTags, s.mem.allocations.map Allocation.live with
+    | [f], [], [true, true, false] =>
+      match f.frame.locals, f.frame.blockIdx, f.pending with
+      | [.immediate (some (.scalar n)), .immediate none], 1, none =>
+        Nat.beq n.bits.toNat expected
+      | _, _, _ => false
+    | _, _, _ => false
+  | _ => false
+
+/-- Check the first and second calls, both empty and nonempty completion,
+and that overflow retires the slot and preserves the destination. -/
+theorem refute_index_map :
+    indexVisit none 0 0 = true ∧ indexVisit (some 0) 1 1 = true ∧
+    indexResult 0 none 0 = true ∧ indexResult 1 (some 0) 1 = true ∧
+    (match indexDispatch 1 (some 18446744073709551615) with
+     | .done (.aborted _, s) =>
+       match s.frames, s.memTags, s.mem.allocations.map Allocation.live with
+       | [f], [], [true, true, false] =>
+         match f.pending, f.frame.locals with
+         | none, [.immediate (some (.scalar n)), .immediate none] => Nat.beq n.bits.toNat 17
+         | _, _ => false
+       | _, _, _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
+
+/-- Start a real count call on two initialized slices. For a callback
+return test, fill its result slot with the given bit. An unwind uses
+the callback's cleanup block instead. -/
+private noncomputable def prefixRun (n m : UInt64) (resume : Option Bool)
+    (unwind : Bool := false) : StepResult StateTb (TerminalOut × StateTb) :=
+  let word := MirTy.int .isize false
+  let byte := MirTy.int .i8 false
+  let view := MirTy.ref .shared (.slice byte)
+  let env := MirTy.struct_ ⟨21, 0, 0, []⟩ []
+  let pair := MirTy.struct_ ⟨22, 16, 3, [8, 0]⟩ [.ref .shared byte, .ref .shared byte]
+  let ty := MirTy.struct_ ⟨4294967307, 56, 3, [0, 16, 32]⟩ [view, view, env]
+  let cursor := Val.tuple
+    [.slicePtr ⟨some 1, 0, .isize⟩ n, .slicePtr ⟨some 2, 1, .isize⟩ m, .tuple []]
+  let caller : Body :=
+    { argumentCount := 0, locals := [word, ty]
+      basicBlocks := [
+        { statements := [], terminator := .callVia .prefixCount 1
+            [.move ⟨1, []⟩] ⟨0, []⟩ (some 1) (.cleanup 2) },
+        { statements := [], terminator := .return_ },
+        { statements := [], terminator := .unwindResume, cleanup := true }] }
+  let predicate : Body :=
+    { argumentCount := 2, locals := [.bool, .ref .mut env, .ref .shared pair]
+      basicBlocks := [
+        { statements := [], terminator := .return_ },
+        { statements := [], terminator := .unwindResume, cleanup := true }] }
+  let p : Program :=
+    { scope := .crate, pointerWidthBits := 64, mirProfileVersion := 3
+      panicStrategy := .unwind, hasLocalPanicHandler := false
+      overflowChecks := true, bodies := [caller, predicate] }
+  let saved : FrameTb :=
+    { frameId := 1
+      frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                 locals := [.immediate (some (usizeScalarVal 17)), .immediate (some cursor)] }
+      localTags := [.none, .seq [.ptrTag (some 1), .ptrTag (some 2), .none]] }
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 0, mutability := .shared, bytes := [.init 1 none, .init 2 none] }
+  let b : Allocation :=
+    { allocId := 2, alignLog2 := 0, mutability := .shared
+      bytes := [.uninit, .init 1 none, .init 3 none] }
+  let st : StateTb :=
+    { frames := [saved], nextFrameId := 2, nextTag := 3
+      mem := { nextAllocId := 3, allocations := [a, b] }, callerMem := ⟨[a, b]⟩
+      allocRootTags := [(1, 1), (2, 2)], memTags := []
+      tbState := miriInitAllocTree (miriInitAllocTree
+        { frames := [⟨1, []⟩], allocTrees := [] } 1 1 2) 2 2 3 }
+  let step := evalStepTbWithState p ⟨[]⟩ 0
+  match resume, step st with
+  | some keep, .step s =>
+    match s.frames with
+    | [cb, f] =>
+      let frame := { cb.frame with
+                      blockIdx := if unwind then 1 else 0
+                      locals := .immediate (some (.bool keep)) :: cb.frame.locals.drop 1 }
+      step { s with frames := [{ cb with frame := frame }, f] }
+    | _ => .fault .unsupported
+  | _, out => out
+
+/-- The field layout here is reversed. Each byte reference must carry
+its own stored provenance, including on resumption at index 1. -/
+private noncomputable def prefixVisit (resume : Option Bool) (i : Nat) : Bool :=
+  match prefixRun 2 2 resume with
+  | .step s =>
+    match s.frames with
+    | [cb, f] =>
+      match cb.frame.locals, f.pending with
+      | [_, _, .immediate (some (.ptr ⟨some id, 0, _⟩))],
+          some (.zipPrefix _ _ _ j mp) =>
+        match findAllocation id s.mem.allocations with
+        | some a =>
+          let get := fun off aid pos =>
+            match decodeValV2 profileV2TargetEndian (.ref .shared (.int .i8 false))
+                ((a.bytes.drop off).take 8), tbLookupMemTag id off s.memTags with
+            | .ok (some (.ptr ⟨some k, b, _⟩)), some tag =>
+              Nat.beq k aid && Nat.beq b.toNat pos &&
+                match tbAccessMem s (some aid) (some tag) pos 1 .read with
+                | .ok _ => true
+                | _ => false
+            | _, _ => false
+          Nat.beq id mp.allocId && Nat.beq i j && get 8 1 i && get 0 2 (i + 1)
+        | none => false
+      | _, _ => false
+    | _ => false
+  | _ => false
+
+private noncomputable def prefixDone (n m : UInt64) (resume : Option Bool)
+    (expected : Nat) (unwind : Bool := false) : Bool :=
+  match prefixRun n m resume unwind with
+  | .step s =>
+    match s.frames, s.memTags, s.tbState.frames with
+    | [f], [], [⟨1, []⟩] =>
+      match f.frame.locals, f.pending with
+      | [.immediate (some (.scalar count)), .immediate none], none =>
+        Nat.beq f.frame.blockIdx (if unwind then 2 else 1) &&
+        Nat.beq count.bits.toNat expected &&
+          match s.mem.allocations.map Allocation.live, resume with
+          | [true, true], none | [true, true, false], some _ => true
+          | _, _ => false
+      | _, _ => false
+    | _, _, _ => false
+  | _ => false
+
+/-- Count only successful calls and stop before the shorter slice ends.
+On false or unwinding the next call must never be made. In the latter
+case the count's destination remains untouched. -/
+theorem refute_zip_prefix :
+    prefixDone 0 2 none 0 = true ∧ prefixVisit none 0 = true ∧
+    prefixVisit (some true) 1 = true ∧ prefixDone 2 1 (some true) 1 = true ∧
+    prefixDone 2 2 (some false) 0 = true ∧ prefixDone 2 2 (some true) 17 true = true :=
+  by decide +kernel
+
 end GuardMutation

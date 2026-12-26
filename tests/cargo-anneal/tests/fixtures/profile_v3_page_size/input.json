@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": ".",
+    "crate_root": "lib.rs",
+    "crate_name": "demo",
+    "edition": "2024",
+    "target": "x86_64-unknown-linux-gnu",
+    "panic": "abort",
+    "overflow_checks": true,
+    "cfg": [],
+    "source_files": [
+      "lib.rs"
+    ],
+    "experimental_tree_borrows": true
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "page_size"
+    ],
+    "assumed_stubs": [
+      "Storage::size"
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "SizeInput",
+        "path": "SizeInput.lean",
+        "role": "proof"
+      },
+      {
+        "module": "SizeStart",
+        "path": "SizeStart.lean",
+        "role": "proof"
+      },
+      {
+        "module": "SizeDispatch",
+        "path": "SizeDispatch.lean",
+        "role": "proof"
+      },
+      {
+        "module": "SizeReturn",
+        "path": "SizeReturn.lean",
+        "role": "proof"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ],
+    "spec_closure": "spec-surface.golden.json"
+  }
+}

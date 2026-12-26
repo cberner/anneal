@@ -29,7 +29,9 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
             mir::ProjectionElem::Deref => projection.push(ir::PlaceElem::Deref),
             mir::ProjectionElem::Field(idx, field_ty) => projection.push(ir::PlaceElem::Field {
                 index: idx.as_usize(),
-                ty: ty_nested(tcx, field_ty)?,
+                ty: ty_nested(tcx, field_ty).or_else(|err| {
+                    super::types::service(tcx, field_ty).ok_or(err)
+                })?,
             }),
             mir::ProjectionElem::ConstantIndex { offset, min_length, from_end } => {
                 let offset_usize = usize::try_from(offset).map_err(|_| {

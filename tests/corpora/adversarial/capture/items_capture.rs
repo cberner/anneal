@@ -9,15 +9,15 @@
 // === case: empty_crate_no_pub_fns ===
 //@ fail(capture): "captured program contains no executable bodies"
 
-// === case: generic_enum_payload_rejected ===
-//@ fail(capture): "enum instantiations with non-concrete arguments are unsupported"
+// === case: interior_mutable_enum_payload_rejected ===
+//@ fail(capture): "interior-mutable or unsafe-field enums are unsupported"
 
 pub enum E<T> {
     A(T),
     B,
 }
 
-pub fn f(_e: E<usize>) {}
+pub fn f(_e: E<core::cell::UnsafeCell<usize>>) {}
 
 // === case: unsafe_trait_rejected ===
 //@ fail(capture): "whole-crate obligation is unsupported: Trait"

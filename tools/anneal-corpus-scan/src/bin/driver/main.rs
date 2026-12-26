@@ -444,7 +444,9 @@ fn scan_crate_gates(tcx: TyCtxt<'_>, ctx: &SpanCtx, m: &mut ScanMetadata) {
             "item_unsafe_trait_or_impl"
         };
         match tcx.def_kind(def) {
-            Union => {
+            // Capture checks the layout of a generic union only for the
+            // instances that a body uses.
+            Union if !tcx.generics_of(def).requires_monomorphization(tcx) => {
                 let adt = tcx.adt_def(def.to_def_id());
                 let r = adt.repr();
                 let t = tcx.type_of(def).instantiate_identity().skip_norm_wip();

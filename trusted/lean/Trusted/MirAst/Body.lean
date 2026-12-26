@@ -370,14 +370,24 @@ reachable callee in the compiled crate is an external obligation of the
 capture producer (such as a future `anneal-rustc-capture` emitter), not
 checked by the Lean semantics alone.
 
-The one sanctioned exception is `anneal-rustc-capture --exclude-trait`, which
-may omit the local impls of `core::fmt::Debug`, `core::fmt::Display`, and
-`core::error::Error` (and items nested in them) from a `.crate` capture. The
-omitted items must contain no `unsafe` functions, user-written `unsafe`
-blocks, or inline assembly, the producer must show that no included body,
-constant, or promoted body can reach an omitted item, and the receipt must
-list the excluded traits and items as unverified. Such a capture covers every
-executable body except those omitted impls. -/
+There are two sanctioned exceptions, and the receipt must list what each
+leaves unverified:
+
+- `anneal-rustc-capture --exclude-trait` may omit the local impls of
+  `core::fmt::Debug`, `core::fmt::Display`, and `core::error::Error` (and
+  items nested in them) from a `.crate` capture. The omitted items must
+  contain no `unsafe` functions, user-written `unsafe` blocks, or inline
+  assembly, and the producer must show that no included body, constant, or
+  promoted body can reach an omitted item.
+- A function with type or const parameters has an executable body only for
+  each set of arguments. A `.crate` capture includes every such instance whose
+  arguments the crate itself determines, even if only a downstream crate runs
+  it, but not those that a downstream crate creates with arguments of its own.
+  The producer must report each function with a body in the crate's source that
+  a downstream crate may instantiate, and each that has no instance at all.
+
+Such a capture covers every executable body except those omitted impls and
+downstream instances. -/
 inductive VerificationScope where
   | unit
   | crate
@@ -985,7 +995,7 @@ fields—`pointerWidthBits` (from the compiled target's data layout),
 `!Freeze`), `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
 completeness of `bodies` (ensuring every executable body and reachable callee
-in the crate is included, apart from the `--exclude-trait` impls described on
+in the crate is included, apart from the exceptions described on
 `VerificationScope`) is an external producer obligation, not checked by
 `Trusted.MirSemantics` alone. -/
 structure Program where

@@ -984,11 +984,36 @@ fn check_sites(
     Ok(())
 }
 
+/// Checks `Trusted.MirSemantics.rawPtrExtentKeptV2`: a raw pointer of type
+/// `src` that becomes one of type `dst` reaches no further than before. The
+/// pointee stays the same type, or both pointees have a known layout and the
+/// new one is not larger.
+fn check_raw_ptr_extent(what: &str, src: Option<Ty>, dst: Option<Ty>) -> Result<(), String> {
+    let (Some(Ty::RawPtr { pointee: src, .. }), Some(Ty::RawPtr { pointee: dst, .. })) = (src, dst)
+    else {
+        return Err(format!("concurrent {what} requires raw pointers"));
+    };
+    if src == dst {
+        return Ok(());
+    }
+    let (Some((src_size, _)), Some((dst_size, _))) = (src.v2_layout(), dst.v2_layout()) else {
+        return Err(format!("concurrent {what} requires sized pointees"));
+    };
+    if dst_size > src_size {
+        return Err(format!("concurrent {what} cannot widen pointee size"));
+    }
+    Ok(())
+}
+
 /// Checks `Trusted.Concurrency.rawPtrsConfinedToUnsafeCellV2`: raw pointers in
 /// a concurrent body may come from `UnsafeCell::get` / `Atomic::as_ptr`, but
 /// never from `BinOp::Offset`, `CastKind::IntToPtr`, size-widening
 /// `CastKind::PtrToPtr`, `Rvalue::AddressOf` on a ref-bearing local, or
-/// `CoreCallOp::PtrAdd`.
+/// `CoreCallOp::PtrAdd`. Nor may the other operations that
+/// `Trusted.MirSemantics.rawPtrsKeepExtentV2` covers give a pointer more reach:
+/// `CoreCallOp::PtrCast`, `CastKind::Transmute`,
+/// `CoreCallOp::PtrSliceFromRawParts`, `Rvalue::AggregateRawPtr`,
+/// `CoreCallOp::SliceAsPtr`, and `CoreCallOp::SliceAsMutPtr`.
 fn check_raw_ptrs_confined_to_unsafe_cell(
     local_tys: &[Ty],
     blocks: &[Block],
@@ -1055,6 +1080,14 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
                             return Err("concurrent PtrToPtr cast cannot widen pointee size".into());
                         }
                     }
+                    Rvalue::Cast {
+                        cast_kind: CastKind::Transmute,
+                        operand,
+                        ty: ty @ Ty::RawPtr { .. },
+                    } => check_raw_ptr_extent("Transmute", check_op_ty(operand), Some(ty.clone()))?,
+                    Rvalue::AggregateRawPtr { .. } => {
+                        return Err("concurrent raw pointers prohibit AggregateRawPtr".into());
+                    }
                     Rvalue::AddressOf { place, .. } => {
                         let Some(root_ty) = local_tys.get(place.local as usize) else {
                             return Err("AddressOf base local out of bounds".into());
@@ -1079,7 +1112,22 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
             ) {
                 return Err("concurrent raw pointers prohibit CoreCallOp::PtrAdd".into());
             }
-            Ok(())
+            match &block.terminator {
+                Terminator::CoreCall { op: CoreCallOp::PtrCast { .. }, args, dst, .. } => {
+                    let dst = check_op_ty(&Operand::CopyPlace { place: dst.clone() });
+                    check_raw_ptr_extent("PtrCast", args.first().and_then(check_op_ty), dst)
+                }
+                Terminator::CoreCall { op: CoreCallOp::PtrSliceFromRawParts { .. }, .. } => {
+                    Err("concurrent raw pointers prohibit CoreCallOp::PtrSliceFromRawParts".into())
+                }
+                Terminator::CoreCall { op: CoreCallOp::SliceAsPtr { .. }, .. } => {
+                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsPtr".into())
+                }
+                Terminator::CoreCall { op: CoreCallOp::SliceAsMutPtr { .. }, .. } => {
+                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsMutPtr".into())
+                }
+                _ => Ok(()),
+            }
         },
         errors,
     )

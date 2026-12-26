@@ -566,7 +566,8 @@ structs. Returns `none` when any step is ill-typed or lacks layout. -/
 noncomputable def placeAlignAlongProjsV2 :
     MirTy → Nat → List ProjectionElem → Option (MirTy × Nat)
   | ty, curAlign, [] => some (ty, curAlign)
-  | .struct_ l fs, curAlign, .field idx fTy :: rest =>
+  | .struct_ l fs, curAlign, .field idx fTy :: rest
+  | .union_ l fs, curAlign, .field idx fTy :: rest =>
     match getElem? fs idx, getElem? l.fieldOffsets idx with
     | some elemTy, some off =>
       if !MirTy.beq elemTy fTy then
@@ -774,6 +775,41 @@ noncomputable def downcastAlignAtV2 (curAlign? : Option Nat) (ty : MirTy)
     | none => some curAlign
   | none => underAlignedPlaceAlignV2 ty pre
 
+/-- Whether the payload enum of type `ty` at `place`, of alignment `align?` if
+that is less than the one of its type, can be accessed and its tag says that it
+holds variant `vi`. The payload may have no value (`adtDecodeVariantV2`). -/
+noncomputable def memTagIsVariantV2 (mem : MemoryState) (ty : MirTy)
+    (place : MemPlace) (align? : Option Nat) (vi : Nat) : Bool :=
+  match ty, layoutOfTyV2 ty with
+  | .adtEnum l _, some lay =>
+    match readBytes mem place lay.size (align?.getD lay.alignLog2) with
+    | .ok bytes =>
+      match adtDecodeVariantV2 profileV2TargetEndian l bytes with
+      | .ok (some w) => Nat.beq w vi
+      | _ => false
+    | .error _ => false
+  | _, _ => false
+
+/-- Load the payload enum of type `ty` at `place`, as `loadOptAlignV2` does, for
+a place that goes into its variant `vi`, whose payload has type `pTy`. One field
+of the payload can be read although another one has no value. So if the enum has
+no valid value as a whole, its tag decides, and the result is the variant `vi`
+without its payload. This is for enums of plain data, as a union can hold them.
+Any other enum needs a valid value. -/
+noncomputable def loadVariantV2 (mem : MemoryState) (ty pTy : MirTy)
+    (vi : Nat) (place : MemPlace) (align? : Option Nat) :
+    Except FaultKind (Option Val) :=
+  match isSupportedV2DataTy ty with
+  | false => loadOptAlignV2 mem ty place align?
+  | true =>
+    match loadOptAlignV2 mem ty place align? with
+    | .error .undefined | .ok none =>
+      if isInhabitedV2Ty pTy && memTagIsVariantV2 mem ty place align? vi then
+        .ok (some (.adtVal vi .unit))
+      else
+        .error .undefined
+    | res => res
+
 /-- Core implementation of `projectMemoryPlaceV2` carrying an optional reduced
 place alignment exponent `curAlign?` after crossing an under-aligned
 `#[repr(packed)]` prefix so nested `Option` and payload-enum downcasts read
@@ -819,7 +855,7 @@ noncomputable def projectMemoryPlaceAuxV2 (mem : MemoryState) (aid : AllocId) :
       | none => .error .unsupported
       | some pTy =>
         let midAlign? := downcastAlignAtV2 curAlign? ty pre
-        match loadOptAlignV2 mem eTy ⟨aid, base + off⟩ midAlign? with
+        match loadVariantV2 mem eTy pTy vi ⟨aid, base + off⟩ midAlign? with
         | .error k => .error k
         | .ok (some (.adtVal w _)) =>
           if !Nat.beq w vi then
@@ -846,14 +882,89 @@ packed prefix), which faults on uninitialized or out-of-bounds memory, and
 a `None` (or uninitialized) discriminant is `.undefined`. This is stricter
 than Rust, where projecting a place does not read the discriminant, but the
 MIR that `rustc` builds for a `match` downcasts only after testing it. A
-payload enum likewise is read whole, and a variant other than `v` is
-`.undefined`; variant `v`'s payload struct starts at the enum's first byte,
-with its fields at their offsets in the enum. Any other downcast is
+payload enum likewise is read, and a variant other than `v` is `.undefined`.
+If an enum of plain data has no valid value as a whole, its tag decides
+(`loadVariantV2`). Variant `v`'s payload struct starts at the enum's first
+byte, with its fields at their offsets in the enum. Any other downcast is
 unsupported. -/
 noncomputable def projectMemoryPlaceV2 (mem : MemoryState) (aid : AllocId)
     (base : Nat) (ty : MirTy) (pre rest : List ProjectionElem) :
     Except FaultKind (MirTy × Nat) :=
   projectMemoryPlaceAuxV2 mem aid base none ty pre rest
+
+/-- The first union that the place `projs` of the value `v` of type `ty` goes
+into: its type, its bytes, and the projections from there on. -/
+noncomputable def unionOnPlaceV2 : MirTy → Val → List ProjectionElem →
+    Option (MirTy × List AllocByte × List ProjectionElem)
+  | _, _, [] => none
+  | .union_ l fs, .bytes bytes, proj :: rest =>
+    some (.union_ l fs, bytes, proj :: rest)
+  | ty, v, .downcast vi :: .field fi fTy :: rest =>
+    match projectValFieldV2 ty v [.downcast vi, .field fi fTy] with
+    | .error _ => none
+    | .ok (elemTy, elemVal) => unionOnPlaceV2 elemTy elemVal rest
+  | ty, v, proj :: rest =>
+    match projectOneElemV2 ty v proj with
+    | .error _ => none
+    | .ok (elemTy, elemVal) => unionOnPlaceV2 elemTy elemVal rest
+
+/-- The place `projs` of the value `v` of type `ty` as a place in memory that
+holds only the first union the place goes into, at the start of allocation `1`:
+that memory, the type of the union, the projections from there on, and the type
+and offset of the place (`projectMemoryPlaceV2`, which refuses a union that the
+model does not support). It is `none` if the place goes into no union. -/
+noncomputable def unionPlaceV2 (ty : MirTy) (v : Val)
+    (projs : List ProjectionElem) :
+    Except FaultKind
+      (Option (MemoryState × MirTy × List ProjectionElem × MirTy × Nat)) :=
+  match unionOnPlaceV2 ty v projs with
+  | none => .ok none
+  | some (uTy, bytes, projs') =>
+    match layoutOfTyV2 uTy with
+    | none => .error .unsupported
+    | some lay =>
+      if !Nat.beq bytes.length lay.size || !unionBytesNoProv bytes then
+        .error .unsupported
+      else
+        let mem : MemoryState := {
+          nextAllocId := 2
+          allocations := [{ allocId := 1, alignLog2 := lay.alignLog2
+                            mutability := .shared, bytes := bytes }] }
+        match projectMemoryPlaceV2 mem 1 0 uTy [] projs' with
+        | .error k => .error k
+        | .ok (leafTy, off) => .ok (some (mem, uTy, projs', leafTy, off))
+
+/-- Read the place `projs` of the value `v` of type `ty` if projecting the value
+(`projectValFieldV2`) faults with `k`. That decodes a whole field of a union
+before it goes into the field. But a field without a valid value does not make a
+place inside it undefined: Rust projects the place, and then reads only the
+bytes of that place
+(`compiler/rustc_const_eval/src/interpret/operand.rs:798-802`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "let mut op = self.local_to_op(mir_place.local, layout)?;
+> // Using `try_fold` turned out to be bad for performance, hence the loop.
+> for elem in mir_place.projection.iter() {
+>     op = self.project(&op, elem)?
+> }"
+
+So a place in a union is read as it is in memory. The result has no value if the
+bytes of the place are not a valid value of its type, which is undefined only if
+the value is used. -/
+noncomputable def readUnionPartV2 (ty : MirTy) (v : Val)
+    (projs : List ProjectionElem) (k : FaultKind) :
+    Except FaultKind (MirTy × Option Val) :=
+  match k with
+  | .unsupported => .error .unsupported
+  | .undefined =>
+    match unionPlaceV2 ty v projs with
+    | .error k' => .error k'
+    | .ok none => .error .undefined
+    | .ok (some (mem, uTy, projs', leafTy, off)) =>
+      match loadPlaceLeafAtV2 mem uTy projs' leafTy ⟨1, off⟩ with
+      | .error .unsupported => .error .unsupported
+      | .error .undefined => .ok (leafTy, none)
+      | .ok optVal => .ok (leafTy, optVal)
 
 /-- Step a static `MirTy` along a tail of field, `ConstantIndex`, and `Index`
 projections. -/
@@ -1275,8 +1386,8 @@ allocation
 (`promoteLocalToMemory`, as taking a reference to it does; a local already
 there stays put). The leaf at `rest`, whose projections may be field,
 constant-index, and variant (`.downcast v` then `.field i`) ones
-(`projectMemoryPlaceV2`, which reads the whole enum at a downcast and faults
-with `.undefined` unless it holds `v`), is loaded (`loadIndirectV2`
+(`projectMemoryPlaceV2`, which reads the enum at a downcast and faults with
+`.undefined` unless it holds `v`), is loaded (`loadIndirectV2`
 validates it; an uninitialized leaf is `.undefined`, as reading a moved-out
 local is).
 
@@ -1285,11 +1396,11 @@ Without a downcast the leaf is deinitialized, the stricter reading: the
 place is a local rather than caller memory, and a body that reads the moved
 field again faults rather than reading the stale bytes. Through a downcast
 the leaf is left in place, the reading Miri implements: a variant's field may
-hold a niche enum's tag, and a later downcast reads the whole enum, so
-deinitializing the field would make both fault. MIR never reads a moved
-field again, and drop elaboration never drops an enum whole after a partial
-move out of it, so leaving the bytes changes no execution of a body `rustc`
-emits. The locals returned are those after the promotion. -/
+hold a niche enum's tag, which a later downcast needs, and one of an `Option`
+reads the whole enum. So deinitializing the field could make both fault. MIR
+never reads a moved field again, and drop elaboration never drops an enum whole
+after a partial move out of it, so leaving the bytes changes no execution of a
+body `rustc` emits. The locals returned are those after the promotion. -/
 noncomputable def moveLocalPlaceV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
     Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=
@@ -1460,7 +1571,9 @@ immediate tuple/range/array `.field`/`.constantIndex` projections, and `.deref`
 indirect stack moves). A `move` of a `.deref` place fails closed with
 `.unsupported`. Projections of an `.indirect` local resolve with
 `projectMemoryPlaceV2`, as those of a deref place do, so an `Option` payload
-downcast (`(x as Some).0`) reads the whole `Option` first.
+downcast (`(x as Some).0`) reads the whole `Option` first. A place that goes
+into a field of a union in an immediate local is read as in memory, too, if the
+field has no valid value (`readUnionPartV2`).
 
 A `move` of a single-level `.field` of a tuple held directly in a local
 deinitializes only that field, leaving the local as a
@@ -1679,7 +1792,10 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
           | .dead | .immediate none | .movedEnumDiscr _ => .error .undefined
           | .immediate (some v) =>
             match projectValFieldV2 baseTy v projs with
-            | .error k => .error k
+            | .error k =>
+              match readUnionPartV2 baseTy v projs k with
+              | .error k' => .error k'
+              | .ok (fty, optVal) => .ok (fty, optVal, locals, mem)
             | .ok (fty, fv) => .ok (fty, some fv, locals, mem)
           | .indirect mplace =>
             -- As for a deref place, an `Option` payload downcast reads the
@@ -1745,7 +1861,12 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
             | .partialTuple _ => .error .unsupported
             | .immediate (some v) =>
               match projectValFieldV2 baseTy v projs with
-              | .error k => .error k
+              | .error k =>
+                if isMove then .error k
+                else
+                  match readUnionPartV2 baseTy v projs k with
+                  | .error k' => .error k'
+                  | .ok (fty, optVal) => .ok (fty, optVal, locals, mem)
               | .ok (fty, fv) =>
                 if isMove then
                   let movedSlot : LocalSlot :=

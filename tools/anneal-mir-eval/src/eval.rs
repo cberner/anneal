@@ -31,6 +31,7 @@ mod pointers_v2;
 mod simd_v2;
 mod slices_v2;
 mod step_v2;
+mod unions_v2;
 mod values_v2;
 
 use alloc::{
@@ -57,6 +58,7 @@ use self::{
     },
     enums_v2::{mem_discriminant_v2, variant_discriminant_v2},
     iterators_v2::{body_iterator_uses_valid_v2, contains_iterator},
+    unions_v2::{read_union_part_v2, union_discriminant_v2},
 };
 use crate::{
     ir::{
@@ -3009,19 +3011,14 @@ fn update_val_at_proj_v2(
             Ok(())
         }
         [ProjectionElem::Field { field_idx, ty: f_ty }, rest @ ..] => {
+            if let (Ty::Union(_), Val::Bytes(bytes)) = (ty, &mut *val) {
+                let (part_ty, offset) = project_memory_layout_v2(ty, projs)?;
+                return write_union_part_v2(bytes, offset, &part_ty, &new, endian);
+            }
             let field_ty = field_ty_v2(ty, *field_idx, f_ty).ok_or_else(unsupported)?;
             if let Val::Tuple(vs) = val {
                 let field = vs.get_mut(*field_idx as usize).ok_or_else(unsupported)?;
                 return update_val_at_proj_v2(&field_ty, field, rest, new, endian);
-            }
-            if let (Ty::Union(_), Val::Bytes(bytes)) = (ty, &mut *val) {
-                let mut field = new;
-                if !rest.is_empty() {
-                    let mut old = union_field_v2(ty, bytes, &field_ty, endian)?;
-                    update_val_at_proj_v2(&field_ty, &mut old, rest, field, endian)?;
-                    field = old;
-                }
-                return write_union_field_v2(bytes, &field_ty, &field, endian);
             }
             let bound = match (val, field_idx) {
                 (Val::RangeTo(end), 0) => end,
@@ -3086,22 +3083,24 @@ fn union_field_v2(
     })
 }
 
-/// Write `val` to the field of type `field_ty` in the bytes of a union. The
-/// bytes past the end of the field keep their values.
-fn write_union_field_v2(
+/// Write `val` to the part of type `part_ty` at `offset` in the bytes of a
+/// union. The other bytes keep their values.
+fn write_union_part_v2(
     bytes: &mut [AllocByte],
-    field_ty: &Ty,
+    offset: u64,
+    part_ty: &Ty,
     val: &Val,
     endian: TargetEndian,
 ) -> Result<(), FaultDetail> {
     let new = Some(val)
-        .filter(|val| check_val(val, field_ty, true))
-        .map(|val| encode_val(endian, field_ty, val, true))
+        .filter(|val| check_val(val, part_ty, true))
+        .map(|val| encode_val(endian, part_ty, val, true))
         .transpose()?
         .filter(|new| !has_provenance(new))
         .ok_or_else(|| FaultDetail::unsupported("unmodeled write to a union field"))?;
-    bytes
-        .get_mut(..new.len())
+    let start = usize::try_from(offset).ok();
+    start
+        .and_then(|start| bytes.get_mut(start..)?.get_mut(..new.len()))
         .ok_or_else(|| FaultDetail::unsupported("union field is larger than its union"))?
         .clone_from_slice(&new);
     Ok(())
@@ -4237,8 +4236,10 @@ fn copy_projected_local_v2(
             ))
         }
         LocalSlot::Immediate { val: Some(v) } => {
-            let (leaf_ty, leaf) = project_val_field_v2(base_ty, v, &projs, endian)?;
-            Ok((leaf_ty, ReadSlotVal::Init(leaf)))
+            match project_val_field_v2(base_ty, v, &projs, endian) {
+                Ok((leaf_ty, leaf)) => Ok((leaf_ty, ReadSlotVal::Init(leaf))),
+                Err(err) => read_union_part_v2(base_ty, v, &projs, err, endian),
+            }
         }
         LocalSlot::Indirect { place } => {
             let (leaf_ty, leaf) =
@@ -6189,8 +6190,8 @@ fn eval_rvalue_v2(
             endian,
             true,
         ),
-        // An enum in memory whose payload was moved out or is invalid still has
-        // a tag (`readProjMemDiscriminantV2`).
+        // An enum in memory or in a union whose payload was moved out or is
+        // invalid still has a tag (`readProjMemDiscriminantV2`).
         Rvalue::Discriminant { place } => {
             let whole = read_place_v2(
                 body_locals,
@@ -6205,13 +6206,25 @@ fn eval_rvalue_v2(
             if let Ok((src_ty, ReadSlotVal::Init(val))) = &whole {
                 return discriminant_of_val_v2(src_ty, dst_ty, Some(val), None);
             }
-            let leaf =
-                place_in_memory_v2(body_locals, locals, moved.as_view(), mem, place, endian)?;
-            match (leaf, whole) {
-                (Some((src_ty, leaf)), _) => {
+            let view = moved.as_view();
+            let base = place.local as usize;
+            let tag = match place_in_memory_v2(body_locals, locals, view, mem, place, endian)? {
+                Some((src_ty, leaf)) => {
                     let class = UbClass::UninitMemoryRead;
-                    mem_discriminant_v2(mem, endian, &src_ty, dst_ty, leaf, class)
+                    Some(mem_discriminant_v2(mem, endian, &src_ty, dst_ty, leaf, class)?)
                 }
+                None => match (body_locals.get(base), locals.get(base)) {
+                    (Some(ty), Some(LocalSlot::Immediate { val: Some(val) })) => {
+                        let projs = &place.projection;
+                        let projs =
+                            resolve_index_projs_v2(body_locals, locals, view, mem, projs, endian)?;
+                        union_discriminant_v2(ty, val, &projs, dst_ty, endian)?
+                    }
+                    _ => None,
+                },
+            };
+            match (tag, whole) {
+                (Some(tag), _) => Ok(tag),
                 (None, Err(err)) => Err(err),
                 (None, Ok((src_ty, ReadSlotVal::Uninit(class)))) => {
                     discriminant_of_val_v2(&src_ty, dst_ty, None, Some(class))

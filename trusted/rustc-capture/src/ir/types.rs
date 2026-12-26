@@ -591,14 +591,12 @@ impl StructTy {
         })
     }
 
-    /// An uninhabited payload enum variant's payload struct
-    /// (`rustc_abi::LayoutCalculator::uninhabited_variant`,
-    /// `FieldsShape::Union`), matching the uninhabited branch of
-    /// `Trusted.MirSemantics.adtVariantWfV2`. At least one field must be
-    /// uninhabited (`!f.is_inhabited_v2()`), and every field must belong to
-    /// the admitted variant-field fragment and have a Profile v2 layout, while
-    /// field offsets are not required to fit within or be disjoint from the
-    /// enum's size/alignment (e.g. `B(u64, Empty)` inside a 4-byte enum).
+    /// An uninhabited payload enum variant's payload struct, matching the
+    /// uninhabited branch of `Trusted.MirSemantics.adtVariantWfV2`. At least
+    /// one field must be uninhabited (`!f.is_inhabited_v2()`), and every field
+    /// must belong to the admitted variant-field fragment and have a Profile v2
+    /// layout, while the fields are not required to fit within the enum or to
+    /// be disjoint from each other or its tag.
     pub fn try_new_uninhabited_variant(
         id: u32,
         size: usize,
@@ -1479,8 +1477,7 @@ impl AdtEnumTy {
             if !variant_inhabited {
                 // `Trusted.MirSemantics.adtVariantWfV2`: an uninhabited variant
                 // cannot be `Single`'s selected variant or `Niche`'s untagged
-                // variant, and its unlaid-out fields (`FieldsShape::Union`)
-                // need not be disjoint from the tag.
+                // variant, and its fields need not be disjoint from the tag.
                 if encoding == AdtTagEncoding::Single && i as u128 == tag_valid_range.0 {
                     return Err(format!(
                         "payload enum variant {i} is uninhabited but is the untagged variant"

@@ -1169,6 +1169,225 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a payload enum in memory whose payload has no value holds only the variant that its tag names"
+anchor = '''
+      | .ok (some w) => Nat.beq w vi
+      | _ => false'''
+replacement = '''
+      | .ok (some _) => true
+      | _ => false'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag_invalid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a payload enum in memory whose tag names no variant holds none"
+anchor = '''
+      | .ok (some w) => Nat.beq w vi
+      | _ => false'''
+replacement = '''
+      | .ok (some w) => Nat.beq w vi
+      | _ => true'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag_inhabited"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a payload enum in memory does not hold an uninhabited variant, whatever its tag is"
+anchor = "      if isInhabitedV2Ty pTy && memTagIsVariantV2 mem ty place align? vi then"
+replacement = "      if memTagIsVariantV2 mem ty place align? vi then"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "the tag of a payload enum in memory is read where the enum is"
+anchor = "        match loadVariantV2 mem eTy pTy vi ⟨aid, base + off⟩ midAlign? with"
+replacement = "        match loadVariantV2 mem eTy pTy vi ⟨aid, base⟩ midAlign? with"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag_data"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a payload enum in memory that holds a pointer needs a valid value as a whole"
+anchor = "  match isSupportedV2DataTy ty with\n  | false => loadOptAlignV2 mem ty place align?"
+replacement = "  match true with\n  | false => loadOptAlignV2 mem ty place align?"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "the tag of a payload enum in memory is read only if the enum can be accessed"
+anchor = '''
+    match readBytes mem place lay.size (align?.getD lay.alignLog2) with
+    | .ok bytes =>
+      match adtDecodeVariantV2 profileV2TargetEndian l bytes with
+      | .ok (some w) =>'''
+replacement = '''
+    match readBytes mem place lay.size 0 with
+    | .ok bytes =>
+      match adtDecodeVariantV2 profileV2TargetEndian l bytes with
+      | .ok (some w) =>'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_place_align"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a field of a union has the alignment of the place that holds the union"
+anchor = '''
+  | .struct_ l fs, curAlign, .field idx fTy :: rest
+  | .union_ l fs, curAlign, .field idx fTy :: rest =>
+'''
+replacement = '''
+  | .struct_ l fs, curAlign, .field idx fTy :: rest =>
+'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_place_align"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_place_length"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "unionPlaceV2 rejects a union with a wrong number of bytes"
+anchor = '''
+      if !Nat.beq bytes.length lay.size || !unionBytesNoProv bytes then
+        .error .unsupported
+      else
+        let mem'''
+replacement = '''
+      if !unionBytesNoProv bytes then
+        .error .unsupported
+      else
+        let mem'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_place_no_prov"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "unionPlaceV2 rejects a union that has a byte with provenance"
+anchor = '''
+      if !Nat.beq bytes.length lay.size || !unionBytesNoProv bytes then
+        .error .unsupported
+      else
+        let mem'''
+replacement = '''
+      if !Nat.beq bytes.length lay.size then
+        .error .unsupported
+      else
+        let mem'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_place"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_part_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a place in a union is read at its offset"
+anchor = "      match loadPlaceLeafAtV2 mem uTy projs' leafTy ⟨1, off⟩ with"
+replacement = "      match loadPlaceLeafAtV2 mem uTy projs' leafTy ⟨1, 0⟩ with"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_part_read"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_part_invalid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a place in a union whose bytes are not a valid value is read without a value"
+anchor = "      | .error .undefined => .ok (leafTy, none)"
+replacement = "      | .error .undefined => .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_part_read"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_part_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a place in a union that the model does not support stays .unsupported"
+anchor = '''
+  | .unsupported => .error .unsupported
+  | .undefined =>
+    match unionPlaceV2 ty v projs with'''
+replacement = '''
+  | .unsupported => .error .undefined
+  | .undefined =>
+    match unionPlaceV2 ty v projs with'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_part_read"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_part_read"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 reads only the bytes of a place in a union, if the field of the union has no valid value"
+anchor = '''
+            | .error k =>
+              match readUnionPartV2 baseTy v projs k with
+              | .error k' => .error k'
+              | .ok (fty, optVal) => .ok (fty, optVal, locals, mem)'''
+replacement = "            | .error k => .error k"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_part_read"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_union_part_read_element"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "readPlaceV2 does so also for a union in an array"
+anchor = '''
+                else
+                  match readUnionPartV2 baseTy v projs k with
+                  | .error k' => .error k'
+                  | .ok (fty, optVal) => .ok (fty, optVal, locals, mem)'''
+replacement = "                else .error k"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_union_part_read_element"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_moved_enum_discr_whole_read_ub"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"

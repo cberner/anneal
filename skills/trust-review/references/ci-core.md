@@ -109,7 +109,8 @@ Every caller, and `anneal-pr-hygiene.yml`, sets workflow-level
   rules that keep `permissions: contents: read` on PR- and comment-triggered
   jobs and reserve write or OIDC scopes for release jobs in `release.yml`.
   Reject any broader or additional scope, and any job that runs PR-controlled
-  code while holding a write or OIDC token.
+  code while holding a write or OIDC token. `fork-ci.yml`, which is not part
+  of `ci-core`, has one exception of its own, listed in `AGENTS.md`.
 
 ## Gate integrity and `CODEOWNERS`
 

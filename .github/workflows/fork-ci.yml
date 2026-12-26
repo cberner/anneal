@@ -11,13 +11,17 @@
 # `ci-pr.yml` and `ci-trusted.yml` are skipped because the `anneal-ci` engine
 # release, GHCR registry and signing identity exist only in `google/anneal`.
 #
-# Each job builds its image from the check's Dockerfile, vendors the locked
-# crates, and runs the check's command through `ci/scripts/fork_container.sh`,
-# which explains how its container compares with the engine's sandbox. The
+# Each job but `audit` loads its image from an artifact that
+# `fork-images.yml` built on the trunk, or builds it from the check's
+# Dockerfile if there is none for these sources; `audit` always builds it.
+# It then vendors the locked crates and runs the check's
+# command through `ci/scripts/fork_container.sh`, which explains how its
+# container compares with the engine's sandbox. The
 # `ws-bundle` jobs stand in for the engine's `build-workspace` stage and hand
 # their outputs to `ws-test` as artifacts kept for one day. The separate
-# `pinned-redb` job tests the pinned redb sources. Nothing is cached,
-# signed or published, so a pass here is not an `anneal-ci` receipt.
+# `pinned-redb` job tests the pinned redb sources. Nothing is signed or
+# published, and no job writes what a later run reads, so a pass here is not
+# an `anneal-ci` receipt.
 
 name: Fork CI
 
@@ -77,6 +81,7 @@ jobs:
           persist-credentials: false
 
       - name: Build anneal-verify image
+        # Always built here: the audit runs in no image from an earlier run.
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
@@ -143,9 +148,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
+      # To download an image that `fork-images.yml` built on the trunk.
+      actions: read
       contents: read
     # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
-    # or artifacts.
+    # or artifacts with them. Only the image step gets a token, which can read
+    # artifacts.
     env:
       ACTIONS_CACHE_URL: ''
       ACTIONS_RESULTS_URL: ''
@@ -160,6 +168,8 @@ jobs:
 
       - name: Build anneal-base and anneal-verify images
         # The check runs in `anneal-base`; `anneal-verify` vendors the crates.
+        env:
+          FORK_IMAGE_TOKEN: ${{ github.token }}
         run: ci/scripts/fork_container.sh image anneal-base anneal-verify
 
       - name: Vendor locked crates and fetch zerocopy
@@ -180,6 +190,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
+      # To download an image that `fork-images.yml` built on the trunk.
+      actions: read
       contents: read
     env:
       ACTIONS_CACHE_URL: ''
@@ -193,10 +205,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Build anneal-verify image and vendor locked crates
-        run: |
-          ci/scripts/fork_container.sh image anneal-verify
-          ci/scripts/fork_container.sh blobs
+      - name: Build anneal-verify image
+        env:
+          FORK_IMAGE_TOKEN: ${{ github.token }}
+        run: ci/scripts/fork_container.sh image anneal-verify
+
+      - name: Vendor locked crates
+        run: ci/scripts/fork_container.sh blobs
 
       - name: Checkout pinned redb sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -225,13 +240,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
+      # To download an image that `fork-images.yml` built on the trunk.
+      actions: read
       contents: read
     strategy:
       fail-fast: false
       matrix:
         shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
     # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
-    # or artifacts.
+    # or artifacts with them. Only the image step gets a token, which can read
+    # artifacts.
     env:
       ACTIONS_CACHE_URL: ''
       ACTIONS_RESULTS_URL: ''
@@ -245,6 +263,8 @@ jobs:
           persist-credentials: false
 
       - name: Build anneal-verify image
+        env:
+          FORK_IMAGE_TOKEN: ${{ github.token }}
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
@@ -268,6 +288,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
+      # To download an image that `fork-images.yml` built on the trunk.
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -299,6 +321,7 @@ jobs:
           ACTIONS_RESULTS_URL: ''
           ACTIONS_RUNTIME_TOKEN: ''
           ACTIONS_RUNTIME_URL: ''
+          FORK_IMAGE_TOKEN: ${{ github.token }}
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
@@ -347,6 +370,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
+      # To download an image that `fork-images.yml` built on the trunk.
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -367,6 +392,7 @@ jobs:
           ACTIONS_RESULTS_URL: ''
           ACTIONS_RUNTIME_TOKEN: ''
           ACTIONS_RUNTIME_URL: ''
+          FORK_IMAGE_TOKEN: ${{ github.token }}
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates and fetch zerocopy

@@ -1,0 +1,89 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Builds the two images of `fork-ci.yml` on this fork's trunk and uploads
+# each as an artifact, so that the jobs of `fork-ci.yml` load an image instead
+# of building it. `ci/fork_image.py` names the artifact after the files that
+# the image is built from, and explains which runs' artifacts a job accepts.
+#
+# A run starts when one of those files changes on the trunk, and every week,
+# because an image also holds packages that no file in the checkout pins. An
+# artifact is kept for 30 days. Without one, a job builds its image as before.
+
+name: Fork images
+
+on:
+  push:
+    # This fork's trunk; `main` mirrors upstream.
+    branches: [my_fork]
+    paths:
+      - .github/workflows/fork-images.yml
+      - ci/docker/anneal-base.Dockerfile
+      - ci/docker/anneal-verify.Dockerfile
+      - ci/fork_image.py
+      - ci/pins/rust-stable.toml
+      - ci/pins/rustfmt-nightly.toml
+      - ci/scripts/fork_container.sh
+      - trusted/lean/foundation-lock.json
+      - trusted/lean/lean-toolchain
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: image (${{ matrix.env }})
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [anneal-base, anneal-verify]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build and save the image
+        id: image
+        # Strip workflow runtime credentials so `ci/` scripts cannot touch
+        # caches or artifacts. No `FORK_IMAGE_TOKEN` is set, so the image is
+        # always built here.
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          ENV_NAME: ${{ matrix.env }}
+        run: |
+          set -euo pipefail
+          key="$(python3 -I -B ci/fork_image.py key "${ENV_NAME}")"
+          ci/scripts/fork_container.sh image "${ENV_NAME}"
+          ci/scripts/fork_container.sh save "${ENV_NAME}" \
+            "${RUNNER_TEMP}/${ENV_NAME}.tar.zst"
+          echo "artifact=fork-image-${ENV_NAME}-${key}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.image.outputs.artifact }}
+          path: ${{ runner.temp }}/${{ matrix.env }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

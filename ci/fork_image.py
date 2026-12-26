@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+#
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+"""Find a fork CI image that a trunk run already built.
+
+    ci/fork_image.py key ENV
+    ci/fork_image.py paths ENV
+    ci/fork_image.py fetch ENV --out FILE
+
+`fork-ci.yml` builds each job's image from `ci/docker/<ENV>.Dockerfile`.
+Every build downloads toolchains, so many jobs at once are slow and now and
+then one download fails. `fork-images.yml` therefore builds each image on the
+trunk branch and uploads it as an artifact, and `ci/scripts/fork_container.sh`
+asks this script for it before it builds.
+
+`key` prints a digest of everything in the checkout that the image is built
+from: the Dockerfile, the files it copies from the build context, and the two
+scripts that build and select images. `paths` prints those files. The
+artifact of an image is named after its key, so a checkout that changes any of
+these files finds no artifact and builds the image itself. The key does not
+cover what a build downloads without a pinned digest, such as Ubuntu packages.
+`fork-images.yml` rebuilds the images every week, and an artifact expires
+after a month.
+
+`fetch` downloads the newest such artifact, but only from a run that
+
+- belongs to this repository and names its trunk branch,
+- ran `fork-images.yml`,
+- was started by a push, a schedule or a manual dispatch, and
+- has succeeded.
+
+A pull request can upload an artifact with any name, and its run shows the
+pull request's branch or the `pull_request` event, so `fetch` does not take
+it. Whoever may push to this repository is trusted: they can start such a
+run, also from a tag that has the trunk's name, just as they can push to the
+trunk. This is why the images are artifacts and not entries of the Actions
+cache: a cache entry that one head of a pull request writes is served to its
+later heads, and nothing tells which head wrote it.
+
+`fetch` exits 0 after it has written FILE, and 3 when there is no such
+artifact or GitHub cannot be reached; the caller then builds the image. It
+reads the token from `FORK_IMAGE_TOKEN`, and the repository, its ID and the
+API address from the variables that GitHub Actions sets. A fetch makes three
+API requests, of the thousand an hour that a workflow token may make in a
+repository; past that limit jobs build their images.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_RE = re.compile(r"^anneal-[a-z0-9-]+$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+KEY_VERSION = "fork-image/v1"
+# The scripts that decide how an image is built and which one is loaded.
+SCRIPTS = ("ci/fork_image.py", "ci/scripts/fork_container.sh")
+TRUNK_BRANCH = "my_fork"
+IMAGE_WORKFLOW = ".github/workflows/fork-images.yml"
+# The events of a run that someone with push access started. Not among
+# them: `pull_request`, which a fork can cause.
+TRUSTED_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
+# Runs to look at before giving up; the newest trunk run normally matches.
+MAX_CANDIDATES = 5
+MAX_IMAGE_BYTES = 16 * 1024**3
+TIMEOUT_SECS = 60
+NO_IMAGE = 3
+
+
+class NoImage(Exception):
+    """There is no trusted image; the caller builds one."""
+
+
+def dockerfile(env_name: str) -> str:
+    if not ENV_RE.fullmatch(env_name):
+        raise ValueError(f"invalid environment name: {env_name!r}")
+    return f"ci/docker/{env_name}.Dockerfile"
+
+
+def instructions(text: str) -> list[list[str]]:
+    """Split a Dockerfile into instructions, each a list of words."""
+    logical: list[str] = []
+    pending = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            # This directive changes the line-continuation character.
+            if re.match(r"#\s*escape\s*=", stripped, re.IGNORECASE):
+                raise ValueError("the `escape` directive is not supported")
+            continue
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        if not stripped and pending:
+            continue  # Docker skips an empty line inside an instruction.
+        pending += stripped
+        if pending:
+            logical.append(pending)
+        pending = ""
+    if pending:
+        logical.append(pending)
+    return [line.split() for line in logical]
+
+
+def context_files(env_name: str, root: Path = ROOT) -> list[str]:
+    """Return the checkout files that the image of `env_name` is built from.
+
+    Raises `ValueError` for a Dockerfile whose use of the build context this
+    function cannot enumerate; such an image has no key.
+    """
+    name = dockerfile(env_name)
+    files = {name, *SCRIPTS}
+    text = (root / name).read_text(encoding="utf-8")
+    try:
+        parsed = instructions(text)
+    except ValueError as error:
+        raise ValueError(f"{name}: {error}") from error
+    for words in parsed:
+        keyword = words[0].upper()
+        if keyword in ("ADD", "ONBUILD"):
+            raise ValueError(f"{name}: `{keyword}` is not supported")
+        if any(word.startswith("--mount") for word in words):
+            raise ValueError(f"{name}: `--mount` is not supported")
+        if keyword != "COPY":
+            continue
+        flags = [word for word in words[1:] if word.startswith("--")]
+        if any(flag.startswith("--from=") for flag in flags):
+            continue  # Copies from another stage, not from the checkout.
+        sources = [word for word in words[1:] if not word.startswith("--")][:-1]
+        if not sources:
+            raise ValueError(f"{name}: `COPY` without a source")
+        files.update(sources)
+    for rel in sorted(files):
+        path = root / rel
+        if (re.search(r"[*?\[\]$]", rel) or Path(rel).is_absolute()
+                or ".." in Path(rel).parts
+                or path.is_symlink() or not path.is_file()):
+            raise ValueError(f"{name}: not a plain file in the checkout: {rel}")
+    return sorted(files)
+
+
+def image_key(env_name: str, root: Path = ROOT) -> str:
+    digest = hashlib.sha256(KEY_VERSION.encode())
+    for rel in context_files(env_name, root):
+        content = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+        digest.update(f"\0{rel}\0{content}".encode())
+    return digest.hexdigest()[:32]
+
+
+def artifact_name(env_name: str, key: str) -> str:
+    return f"fork-image-{env_name}-{key}"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Report a redirect as an error instead of following it."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+class GitHub:
+    """The few read-only API calls that `fetch` needs."""
+
+    def __init__(self, api_url: str, repo: str, token: str) -> None:
+        if not REPO_RE.fullmatch(repo):
+            raise NoImage(f"invalid repository name: {repo!r}")
+        self.base = f"{api_url.rstrip('/')}/repos/{repo}"
+        self.token = token
+        # No request that carries the token follows a redirect, which could
+        # lead to another host.
+        self.opener = urllib.request.build_opener(NoRedirect)
+
+    def request(self, path: str) -> Any:
+        return urllib.request.Request(f"{self.base}{path}", headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {self.token}",
+        })
+
+    def json(self, path: str) -> Any:
+        with self.opener.open(
+                self.request(path), timeout=TIMEOUT_SECS) as response:
+            return json.load(response)
+
+    def download(self, artifact_id: int, out: Path) -> None:
+        """Save the artifact's zip archive to `out`."""
+        # GitHub answers with a redirect to a signed storage address, which
+        # is fetched without the token.
+        request = self.request(f"/actions/artifacts/{artifact_id}/zip")
+        try:
+            self.opener.open(request, timeout=TIMEOUT_SECS).close()
+        except urllib.error.HTTPError as error:
+            location = error.headers.get("Location")
+            if error.code not in (302, 303, 307) or not location:
+                raise
+        else:
+            raise NoImage("the artifact download did not redirect")
+        # Plain HTTP only where the API itself is, as in the tests.
+        schemes = {"https", urllib.parse.urlsplit(self.base).scheme}
+        if urllib.parse.urlsplit(location).scheme not in schemes:
+            raise NoImage("the artifact download redirects to another scheme")
+        storage = urllib.request.Request(location)
+        with urllib.request.urlopen(
+                storage, timeout=TIMEOUT_SECS) as response, \
+                open(out, "wb") as archive:
+            copy_limited(response, archive)
+
+
+def copy_limited(source: Any, target: Any) -> None:
+    total = 0
+    while chunk := source.read(1024 * 1024):
+        total += len(chunk)
+        if total > MAX_IMAGE_BYTES:
+            raise NoImage("the image is larger than expected")
+        target.write(chunk)
+
+
+def trusted_run(run: Any, repo_id: int) -> bool:
+    """Whether a trunk run of `fork-images.yml` in this repository passed."""
+    try:
+        return (
+            run["repository"]["id"] == repo_id
+            and run["head_repository"]["id"] == repo_id
+            and run["head_branch"] == TRUNK_BRANCH
+            and run["event"] in TRUSTED_EVENTS
+            and run["path"] == IMAGE_WORKFLOW
+            and run["status"] == "completed"
+            and run["conclusion"] == "success"
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def select_artifact(github: GitHub, name: str, repo_id: int) -> int:
+    """Return the ID of the newest artifact `name` from a trusted run."""
+    query = urllib.parse.urlencode({"name": name, "per_page": 100})
+    listed = github.json(f"/actions/artifacts?{query}")["artifacts"]
+    candidates = []
+    for artifact in listed:
+        run = artifact.get("workflow_run") or {}
+        if (artifact.get("name") == name and artifact.get("expired") is False
+                and run.get("repository_id") == repo_id
+                and run.get("head_repository_id") == repo_id
+                and run.get("head_branch") == TRUNK_BRANCH
+                and type(artifact.get("id")) is int
+                and type(run.get("id")) is int):
+            candidates.append(artifact)
+    candidates.sort(key=lambda a: str(a.get("created_at")), reverse=True)
+    for artifact in candidates[:MAX_CANDIDATES]:
+        # The listing does not say which event or workflow started the run.
+        try:
+            run = github.json(
+                f"/actions/runs/{artifact['workflow_run']['id']}")
+        except (OSError, ValueError):
+            continue
+        if trusted_run(run, repo_id):
+            return artifact["id"]
+    raise NoImage(f"no trunk run has built {name}")
+
+
+def extract_image(archive: Path, env_name: str, out: Path) -> None:
+    """Write the image that the artifact's archive holds to `out`."""
+    member = f"{env_name}.tar.zst"
+    with zipfile.ZipFile(archive) as bundle:
+        if bundle.namelist() != [member]:
+            raise NoImage(f"the artifact does not hold exactly {member}")
+        with bundle.open(member) as source, open(out, "wb") as target:
+            copy_limited(source, target)
+
+
+def fetch(env_name: str, out: Path, env: dict[str, str]) -> None:
+    token = env.get("FORK_IMAGE_TOKEN", "")
+    repo = env.get("GITHUB_REPOSITORY", "")
+    repo_id = env.get("GITHUB_REPOSITORY_ID", "")
+    if not token or not repo or not repo_id.isascii() or not repo_id.isdigit():
+        raise NoImage("`FORK_IMAGE_TOKEN`, `GITHUB_REPOSITORY` or "
+                      "`GITHUB_REPOSITORY_ID` is not set")
+    try:
+        name = artifact_name(env_name, image_key(env_name))
+    except (OSError, ValueError) as error:
+        raise NoImage(f"the image has no key: {error}") from error
+    github = GitHub(env.get("GITHUB_API_URL", "https://api.github.com"),
+                    repo, token)
+    archive = out.with_name(out.name + ".zip")
+    try:
+        artifact_id = select_artifact(github, name, int(repo_id))
+        github.download(artifact_id, archive)
+        extract_image(archive, env_name, out)
+    except (OSError, ValueError, KeyError, TypeError,
+            zipfile.BadZipFile) as error:
+        out.unlink(missing_ok=True)
+        raise NoImage(f"cannot fetch {name}: {error}") from error
+    except NoImage:
+        out.unlink(missing_ok=True)
+        raise
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("key", "paths", "fetch"):
+        sub = commands.add_parser(command)
+        sub.add_argument("env_name", metavar="ENV")
+        if command == "fetch":
+            sub.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "key":
+            print(image_key(args.env_name))
+        elif args.command == "paths":
+            print("\n".join(context_files(args.env_name)))
+        else:
+            fetch(args.env_name, args.out, dict(os.environ))
+            print(f"fork_image: fetched {args.out}", file=sys.stderr)
+    except NoImage as error:
+        print(f"fork_image: {error}", file=sys.stderr)
+        return NO_IMAGE
+    except (OSError, ValueError) as error:
+        print(f"fork_image: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -12,7 +12,14 @@
 # `anneal-ci` engine. Each subcommand is one step of a `fork-ci.yml` job:
 #
 #   fork_container.sh image <env>...
-#     Build `ci/docker/<env>.Dockerfile` as the local image `<env>:fork`.
+#     Build `ci/docker/<env>.Dockerfile` as the local image `<env>:fork`. If
+#     `FORK_IMAGE_TOKEN` is set, first look for the image that a trunk run of
+#     `fork-images.yml` built from the same inputs, and load that instead;
+#     `ci/fork_image.py` explains which runs it accepts.
+#
+#   fork_container.sh save <env> <file>
+#     Write the local image `<env>:fork` to `<file>`, compressed with `zstd`,
+#     for `fork-images.yml` to upload.
 #
 #   fork_container.sh blobs [zerocopy]
 #     Vendor the locked crates with the `anneal-verify:fork` image and, when
@@ -53,19 +60,58 @@ require_env_name() {
   fi
 }
 
+# Load `<env>:fork` from a trunk run's artifact. Print `loaded` on success;
+# print nothing if there is no such artifact or it cannot be loaded, so that
+# the caller builds the image.
+load_trunk_image() {
+  local env_name="$1"
+  local archive="${RUNNER_TEMP}/${env_name}.tar.zst"
+  local status=0
+  if [ -z "${FORK_IMAGE_TOKEN:-}" ]; then
+    return 0
+  fi
+  python3 -I -B "${GITHUB_WORKSPACE}/ci/fork_image.py" \
+    fetch "${env_name}" --out "${archive}" || status=$?
+  if [ "${status}" -eq 0 ]; then
+    # In the pipeline, `pipefail` reports a failure of either command.
+    zstd --decompress --stdout "${archive}" | docker load >&2 || status=$?
+    if [ "${status}" -eq 0 ]; then
+      docker image inspect "${env_name}:fork" >/dev/null || status=$?
+    fi
+  fi
+  rm -f "${archive}"
+  if [ "${status}" -eq 0 ]; then
+    echo loaded
+  else
+    echo "fork_container.sh: building ${env_name}:fork here" >&2
+  fi
+}
+
 build_images() {
   if [ "$#" -eq 0 ]; then
     die "image: expected at least one environment name"
   fi
-  local env_name
+  local env_name loaded
   for env_name in "$@"; do
     require_env_name "${env_name}"
-    docker build \
-      --file "${GITHUB_WORKSPACE}/ci/docker/${env_name}.Dockerfile" \
-      --tag "${env_name}:fork" \
-      "${GITHUB_WORKSPACE}"
+    loaded="$(load_trunk_image "${env_name}")"
+    if [ "${loaded}" != loaded ]; then
+      docker build \
+        --file "${GITHUB_WORKSPACE}/ci/docker/${env_name}.Dockerfile" \
+        --tag "${env_name}:fork" \
+        "${GITHUB_WORKSPACE}"
+    fi
     docker image ls "${env_name}:fork"
   done
+}
+
+save_image() {
+  if [ "$#" -ne 2 ]; then
+    die "save: expected an environment name and a file"
+  fi
+  require_env_name "$1"
+  docker save "$1:fork" | zstd -T0 -3 --quiet -o "$2"
+  ls -l "$2"
 }
 
 vendor_crates() {
@@ -260,12 +306,13 @@ run_check() {
 }
 
 if [ "$#" -eq 0 ]; then
-  die "expected a subcommand: image, blobs or run"
+  die "expected a subcommand: image, save, blobs or run"
 fi
 subcommand="$1"
 shift
 case "${subcommand}" in
   image) build_images "$@" ;;
+  save) save_image "$@" ;;
   blobs) fetch_blobs "$@" ;;
   run) run_check "$@" ;;
   *) die "unknown subcommand: ${subcommand}" ;;

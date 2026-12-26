@@ -5184,6 +5184,7 @@ pub fn drop_two_boxes<T>(x: Box<T>, y: Box<T>) -> Box<T> {
         opts.cg.panic = Some(PanicStrategy::Unwind);
         opts.unstable_opts.mir_preserve_ub = true;
         opts.unstable_opts.mir_opt_level = Some(0);
+        opts.unstable_opts.extra_const_ub_checks = true;
         opts.unstable_opts.allow_features = Some(Vec::new());
         crate::ctfe::clear_staged_session_declared_env();
         let config = rustc_interface::Config {
@@ -5391,6 +5392,7 @@ pub fn require_non_zst<T>() -> usize {
         opts.cg.panic = Some(PanicStrategy::Abort);
         opts.unstable_opts.mir_preserve_ub = true;
         opts.unstable_opts.mir_opt_level = Some(0);
+        opts.unstable_opts.extra_const_ub_checks = true;
         opts.unstable_opts.allow_features = Some(Vec::new());
         crate::ctfe::clear_staged_session_declared_env();
         let config = rustc_interface::Config {
@@ -5530,6 +5532,7 @@ pub unsafe fn call_generic_unsafe<T>(p: *mut T) -> usize {
         opts.cg.panic = Some(PanicStrategy::Abort);
         opts.unstable_opts.mir_preserve_ub = true;
         opts.unstable_opts.mir_opt_level = Some(0);
+        opts.unstable_opts.extra_const_ub_checks = true;
         opts.unstable_opts.allow_features = Some(Vec::new());
         crate::ctfe::clear_staged_session_declared_env();
         let config = rustc_interface::Config {

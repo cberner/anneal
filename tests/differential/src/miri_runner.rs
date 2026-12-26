@@ -889,6 +889,9 @@ fn compile_miri_rlib_status(
         // storage markers and unused reads, and undefined behavior with them.
         .arg("-Zmir-preserve-ub")
         .arg("-Zmir-opt-level=0")
+        // The metadata of a dependency has the values of its statics. rustc
+        // otherwise keeps values in their padding.
+        .arg("-Zextra-const-ub-checks")
         .arg("-C")
         .arg("opt-level=0")
         .arg("-C")

@@ -1,0 +1,387 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Guards for whole-crate coverage of generic items (`capture::scope::generics`).
+# The witnesses of the `extract_generic_capture_*` guards have an unsupported
+# body in the one instance that the guarded code finds.
+
+[[guards]]
+guard_id = "extract_generic_reject_inline_asm"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "capture"
+description = "admit_generic_callable refuses inline assembly, which acts when any crate compiles an instance"
+anchor = "    if intravisit::Visitor::visit_body(&mut AsmVisitor(tcx), tcx.hir_body_owned_by(def)).is_break()"
+replacement = """
+    if false
+        && intravisit::Visitor::visit_body(&mut AsmVisitor(tcx), tcx.hir_body_owned_by(def)).is_break()"""
+negative_source = """
+pub fn generic<T>(_t: T) { unsafe { core::arch::asm!("nop") } }
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "inline assembly is unsupported in generic functions"
+
+[[guards]]
+guard_id = "extract_generic_reject_symbol_attributes"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "capture"
+description = "admit_generic_callable refuses attributes that give instances a symbol, section, or linkage"
+anchor = "    extract::codegen_attrs(tcx, def)?;"
+replacement = "    let _ = extract::codegen_attrs(tcx, def);"
+negative_source = """
+#[unsafe(export_name = "memcpy")]
+pub fn generic<T>(_t: T) {}
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "exported symbol name `memcpy` is unsupported"
+
+[[guards]]
+guard_id = "extract_generic_type_reject_unmodeled_attr"
+target_file = "trusted/rustc-capture/src/capture/scope.rs"
+mode = "capture"
+description = "whole_crate_item checks the attributes of a generic type definition"
+anchor = """
+            if tcx.generics_of(def).requires_monomorphization(tcx) =>
+        {
+            check_non_callable_attrs("""
+replacement = """
+            if tcx.generics_of(def).requires_monomorphization(tcx) =>
+        {
+            return Ok(());
+            #[allow(unreachable_code)]
+            check_non_callable_attrs("""
+negative_source = """
+#![feature(register_tool)]
+#![register_tool(tool)]
+#[tool::unknown]
+pub struct Wrap<T>(pub T);
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "unmodeled attribute `tool::unknown` is unsupported"
+allow_unstable_features = ["register_tool"]
+
+[[guards]]
+guard_id = "extract_generic_reject_constant_fn_pointer"
+target_file = "trusted/rustc-capture/src/capture/scope/consts.rs"
+mode = "capture"
+description = "check_const_value_pure refuses a constant pointer to an instance, which any reader can call"
+anchor = """
+                if tcx.generics_of(owner).requires_monomorphization(tcx) {"""
+replacement = """
+                if false && tcx.generics_of(owner).requires_monomorphization(tcx) {"""
+negative_source = """
+fn id<T: Copy>(t: T) -> T { t }
+pub const F: fn(u8) -> u8 = id::<u8>;
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "a constant pointer to an instance of the generic function `id` is unsupported"
+
+[[guards]]
+guard_id = "extract_generic_capture_inherited_methods"
+target_file = "trusted/rustc-capture/src/capture/lowering.rs"
+mode = "capture"
+description = "collect captures the methods that impls inherit, called or not"
+anchor = "        for (method, args) in methods {"
+replacement = "        for (method, args) in methods.into_iter().take(0) {"
+negative_source = """
+trait Hidden { fn m(&self) { let _: &'static dyn Send = &1u8; } }
+#[allow(dead_code)] struct X;
+impl Hidden for X {}
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "marker-only trait objects without a principal trait are unsupported"
+
+[[guards]]
+guard_id = "extract_generic_capture_used_instances"
+target_file = "trusted/rustc-capture/src/capture/lowering.rs"
+mode = "capture"
+description = "collect captures the instances that only code outside the captured bodies uses"
+anchor = "                    for instance in instances {"
+replacement = "                    for instance in instances.into_iter().take(0) {"
+negative_source = """
+struct Wrap<T>(T);
+impl PartialEq for Wrap<u8> { fn eq(&self, other: &Self) -> bool { self.0 == other.0 } }
+impl<T> core::fmt::Debug for Wrap<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let _: &'static dyn Send = &1u8;
+        f.write_str("w")
+    }
+}
+pub fn f(x: u8) { assert_eq!(Wrap(x), Wrap(x)); }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "marker-only trait objects without a principal trait are unsupported"
+
+[[guards]]
+guard_id = "extract_generic_capture_fixed_arguments"
+target_file = "trusted/rustc-capture/src/capture/lowering.rs"
+mode = "capture"
+description = "collect captures the instances that a generic function uses whatever its own arguments are"
+anchor = "captured.chain(downstream.fixed.iter().copied()).collect();"
+replacement = "captured.chain(downstream.fixed.iter().copied().take(0)).collect();"
+negative_source = """
+pub fn api<T: Copy>(_t: T) { on_u8(7u8) }
+fn on_u8<T: Copy>(_t: T) { let _: &'static dyn Send = &1u8; }
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "marker-only trait objects without a principal trait are unsupported"
+
+[[guards]]
+guard_id = "extract_generic_used_by_uncompiled_functions"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "used_instances walks from functions that rustc does not compile for the crate itself"
+anchor = "compiled.chain(not_generic).chain(roots)"
+replacement = "compiled.chain(not_generic.take(0)).chain(roots)"
+unit_test_name = "capture::scope::generics::tests::used_instances_include_those_of_code_that_capture_does_not_read"
+
+[[guards]]
+guard_id = "extract_generic_used_by_compiled_shims"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "used_instances walks from the functions that rustc adds, such as the one that calls main"
+anchor = "compiled.chain(not_generic).chain(roots)"
+replacement = "compiled.take(0).chain(not_generic).chain(roots)"
+unit_test_name = "capture::scope::generics::tests::used_instances_include_those_of_code_that_capture_does_not_read"
+
+[[guards]]
+guard_id = "extract_generic_covered_only_with_every_instance"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "coverage does not select a definition that downstream crates can instantiate"
+anchor = "            !instantiable_downstream && (is_const("
+replacement = "            (is_const("
+unit_test_name = "capture::scope::generics::tests::coverage_is_complete_only_with_every_instance"
+
+[[guards]]
+guard_id = "extract_generic_covered_only_with_an_instance"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "coverage does not select a function of which nothing was verified"
+anchor = "(is_const(tcx.def_kind(def)) || !instances.is_empty());"
+replacement = "(true || !instances.is_empty());"
+unit_test_name = "capture::scope::generics::tests::coverage_is_complete_only_with_every_instance"
+
+[[guards]]
+guard_id = "extract_generic_open_through_impl_trait"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "calls_hidden_impls counts a returned impl Trait, which has methods of private types"
+anchor = "    tcx.hir_crate_items(()).opaques().next().is_some()"
+replacement = "    false"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_through_computed_types"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use counts what belongs to a type that a private name leads to"
+anchor = "        let computes_types = computes_public_types(tcx);"
+replacement = "        let computes_types = false;"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_computed_types_of_defaults"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "visit_interface reads the defaults of type parameters"
+anchor = "                    default.instantiate_identity().skip_norm_wip().visit_with(self)?;"
+replacement = "                    let _ = default;"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_computed_types_of_predicates"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "visit_interface reads where clauses, from which rustc infers types"
+anchor = "            PrivateNames(tcx).visit_predicates(tcx.explicit_predicates_of(def))?;"
+replacement = "            let _ = PrivateNames(tcx).visit_predicates(tcx.explicit_predicates_of(def));"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_computed_types_of_bounds"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "visit_interface reads the bounds of associated types"
+anchor = "                    PrivateNames(tcx).visit_clauses(bounds)?;"
+replacement = "                    let _ = PrivateNames(tcx).visit_clauses(bounds);"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_computed_types_of_impl_trait"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "ComputedTypes reads the bounds of impl Trait"
+anchor = "        if let ty::Alias(_) = ty.kind() {"
+replacement = "        if let ty::Alias(alias) = ty.kind() && !matches!(alias.kind, ty::Opaque { .. }) {"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_computed_types_of_impls"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "visit_interface reads the header of an impl, from which rustc infers types"
+anchor = "                tcx.impl_trait_ref(def).instantiate_identity().skip_norm_wip().visit_with(self)"
+replacement = "                ControlFlow::Continue(())"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_used_by_name"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "used_instances follows the functions that a body names, such as one that it returns"
+anchor = "            let named = named_functions(tcx, instance)?;"
+replacement = "            let named = named_functions(tcx, instance)?.into_iter().take(0);"
+unit_test_name = "capture::scope::generics::tests::used_instances_include_those_that_provided_items_name"
+
+[[guards]]
+guard_id = "extract_generic_used_by_name_in_a_type"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "capture"
+description = "Mentions finds the functions that the arguments of a type name"
+anchor = "        for arg in ty.walk() {"
+replacement = "        for arg in ty.walk().take(1) {"
+negative_source = """
+fn helper<T: Copy>(_t: T) { let _: &'static dyn Send = &1u8; }
+#[allow(unreachable_code)]
+pub fn get() -> Option<impl Fn(u8)> { return None; Some(helper::<u8>) }
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "marker-only trait objects without a principal trait are unsupported"
+
+[[guards]]
+guard_id = "extract_generic_fixed_through_public_constants"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use reads the constants of a trait that downstream crates can read for each impl"
+anchor = "inherited.into_iter().filter(|&def| is_public(def)).collect();"
+replacement = "inherited.into_iter().filter(|&def| is_public(def)).take(0).collect();"
+unit_test_name = "capture::scope::generics::tests::used_instances_include_those_that_provided_items_name"
+
+[[guards]]
+guard_id = "extract_generic_open_with_unstable_features"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use does not reason about crates that enable an unstable language feature"
+anchor = "        if features.any(|feature| feature.stable_since.is_none()) {"
+replacement = "        if features.any(|feature| feature.stable_since.is_none()) && false {"
+unit_test_name = "capture::scope::generics::tests::every_definition_is_open_with_an_unstable_language_feature"
+
+[[guards]]
+guard_id = "extract_generic_fixed_through_constants"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "Mentions finds the functions that a constant with fixed arguments points to"
+anchor = "                Ok(found) => self.fixed.extend(found),"
+replacement = "                Ok(_) => {}"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_the_functions_that_constants_point_to"
+
+[[guards]]
+guard_id = "extract_generic_fixed_through_inherited_constants"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use finds the functions that a private trait's constant points to for each impl"
+anchor = "                    found.fixed.extend(pointees_of_inherited_const(tcx, def)?);"
+replacement = "                    pointees_of_inherited_const(tcx, def)?;"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_the_functions_that_constants_point_to"
+
+[[guards]]
+guard_id = "extract_generic_fixed_through_constant_memory"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "pointees follows pointers to memory that holds pointers to functions"
+anchor = "                queue.extend(pointers.values().map(|provenance| provenance.alloc_id()));"
+replacement = "                let _ = pointers;"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_the_functions_that_constants_point_to"
+
+[[guards]]
+guard_id = "extract_generic_fixed_through_constant_vtables"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "pointees reads the vtables of trait objects in constants"
+anchor = "                queue.push(tcx.vtable_allocation((ty, principal)));"
+replacement = "                let _ = (ty, principal);"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_the_functions_that_constants_point_to"
+
+[[guards]]
+guard_id = "extract_generic_open_through_drop"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use counts a generic Drop impl, which runs for private fields"
+anchor = "                || is_drop_impl_item(tcx, def)"
+replacement = "                || (false && is_drop_impl_item(tcx, def))"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_through_traits"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use counts trait methods, which generic code calls without naming them"
+anchor = "is_public(def) || (calls_impls && is_called_through_trait(tcx, def))"
+replacement = "is_public(def) || (calls_impls && false)"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_through_arguments"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use follows the arguments that an open definition passes on"
+anchor = "                } else if self.contains(local) {"
+replacement = "                } else if false && self.contains(local) {"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_through_closures"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use reads the closures of an open definition"
+anchor = "matches!(tcx.def_kind(local), DefKind::Closure | DefKind::InlineConst)"
+replacement = "matches!(tcx.def_kind(local), DefKind::InlineConst)"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_through_promoteds"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "downstream_use reads the constants that rustc promotes out of an open definition"
+anchor = "            self.visit_body(promoted);"
+replacement = "            let _ = promoted;"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_if_others_can_implement"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "has_one_instance_per_impl does not hold for a trait that downstream crates can implement"
+anchor = "        && !tcx.effective_visibilities(()).is_exported(parent)"
+replacement = ""
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_if_method_is_generic"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "has_one_instance_per_impl does not hold for a method with parameters of its own"
+anchor = "        && !tcx.generics_of(def).own_requires_monomorphization()"
+replacement = ""
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"
+
+[[guards]]
+guard_id = "extract_generic_open_if_impl_is_generic"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "has_one_instance_per_impl does not hold for a method that a generic impl inherits"
+anchor = "        && !is_called_through_trait(tcx, def)"
+replacement = ""
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_what_other_crates_can_instantiate"

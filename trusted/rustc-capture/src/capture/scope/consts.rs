@@ -248,6 +248,17 @@ pub(in crate::capture) fn check_const_value_pure<'tcx>(
                 && instance.def_id().is_local()
                 && !tcx.is_foreign_item(instance.def_id())
             {
+                // Any reader of the constant can call the function. Capture
+                // verifies every function that is not generic, but it takes
+                // the instances of a generic one from the code that uses them.
+                let owner = tcx.typeck_root_def_id(instance.def_id());
+                if tcx.generics_of(owner).requires_monomorphization(tcx) {
+                    return Err(format!(
+                        "{context}: a constant pointer to an instance of the generic function \
+                         `{}` is unsupported",
+                        extract::canonical_def_path(tcx, owner)
+                    ));
+                }
                 Ok(())
             } else {
                 Err(format!("{context}: provenance-bearing scalar constant is unsupported"))
@@ -410,19 +421,23 @@ pub(in crate::capture) fn admit_const_item(
         }
         return Err(format!("{context} (missing constant body)"));
     }
-    if tcx.generics_of(def).count() != 0 {
-        return Err(format!(
-            "{context} (generic constants require quantified instantiation obligations)"
-        ));
-    }
-    let raw_ty = tcx.type_of(def).instantiate_identity();
-    let ty = tcx
-        .try_normalize_erasing_regions(TypingEnv::fully_monomorphized(), raw_ty)
-        .map_err(|_| format!("{context}: failed to normalize constant type"))?;
-    if ty.has_non_region_param() || ty.has_non_region_infer() || ty.references_error() {
-        return Err(format!("{context}: generic or erroneous constant type {ty:?}"));
-    }
-    const_ty_is_pure_value(tcx, ty, &context)?;
+    // A generic constant has a type and a value for each set of arguments. A
+    // captured body that reads one holds the value for its own arguments, and
+    // extraction has translated that, so there is no type or value to check
+    // here.
+    let ty = if tcx.generics_of(def).requires_monomorphization(tcx) {
+        None
+    } else {
+        let raw_ty = tcx.type_of(def).instantiate_identity();
+        let ty = tcx
+            .try_normalize_erasing_regions(TypingEnv::fully_monomorphized(), raw_ty)
+            .map_err(|_| format!("{context}: failed to normalize constant type"))?;
+        if ty.has_non_region_param() || ty.has_non_region_infer() || ty.references_error() {
+            return Err(format!("{context}: generic or erroneous constant type {ty:?}"));
+        }
+        const_ty_is_pure_value(tcx, ty, &context)?;
+        Some(ty)
+    };
     check_const_hir_safety(tcx, def, false, &context)?;
     let ctfe_mir = tcx.mir_for_ctfe(def.to_def_id());
     if ctfe_mir.tainted_by_errors.is_some() {
@@ -433,6 +448,7 @@ pub(in crate::capture) fn admit_const_item(
     exclusion_index
         .check_body_disjoint(tcx, TypingEnv::fully_monomorphized(), ctfe_mir)
         .map_err(|reason| format!("{context}: {reason}"))?;
+    let Some(ty) = ty else { return Ok(()) };
     let val = tcx
         .const_eval_poly(def.to_def_id())
         .map_err(|err| format!("{context}: constant failed CTFE: {err:?}"))?;

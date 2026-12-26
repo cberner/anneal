@@ -61,7 +61,7 @@ unit_test_name = "extract::tests::generic_adt_non_scalar_const_arg_is_refused"
 [[guards]]
 guard_id = "extract_generic_adt_reject_non_concrete_args"
 target_file = "trusted/rustc-capture/src/extract/types.rs"
-mode = "capture"
+mode = "unit"
 description = "local_instance_key refuses instantiations whose arguments remain generic"
 anchor = """
     if t.has_non_region_param()
@@ -71,14 +71,7 @@ replacement = """
     if false
         || t.has_non_region_infer()
         || t.has_aliases()"""
-negative_source = """
-pub enum G<T> { A(T), N }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "enum instantiations with non-concrete arguments are unsupported"
-expected_fallback_diagnostic = "trait or well-formedness predicates unsatisfied"
-allow_downstream_fallback = true
-panic_strategy = "abort"
+unit_test_name = "extract::tests::generic_adt_non_concrete_args_are_refused"
 
 [[guards]]
 guard_id = "extract_generic_adt_reject_unsatisfied_predicates"

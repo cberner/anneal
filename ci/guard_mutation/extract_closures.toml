@@ -27,7 +27,7 @@ pub fn selected() -> u32 {
 }
 """
 expected_baseline_diagnostic = "closures in generic functions"
-expected_fallback_diagnostic = "generic functions require quantified instantiation obligations"
+expected_fallback_diagnostic = "has unexpected type"
 allow_downstream_fallback = true
 panic_strategy = "abort"
 

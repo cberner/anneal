@@ -289,3 +289,165 @@ fixture_module = "StructuralRefutations"
 theorem_name = "refute_structural_clone_dest_type"
 sanity_module = "StructuralContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_prefix"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cmpValsV2 orders a proper prefix before the longer sequence"
+anchor = "  | [], _ :: _ => .ok .less"
+replacement = "  | [], _ :: _ => .ok .equal"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_prefix"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_first_difference"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cmpValsV2 returns the first difference"
+anchor = '''
+    match cmp x y with
+    | .ok .equal => cmpValsV2 cmp xs ys
+    | res => res'''
+replacement = '''
+    match cmp x y with
+    | .ok _ => cmpValsV2 cmp xs ys
+    | res => res'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_first_difference"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_discriminants"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cmpVariantsV2 compares discriminants, not variant indices"
+anchor = '''
+    .ok (cmpOrderingOfInt (decodeScalar ⟨w, s, BitVec.ofNat 128 a⟩)
+      (decodeScalar ⟨w, s, BitVec.ofNat 128 b⟩))'''
+replacement = "    .ok (cmpOrderingOfInt (Int.ofNat i) (Int.ofNat j))"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_discriminants"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_variant_range"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cmpVariantsV2 refuses a variant without a discriminant"
+anchor = """
+  | _, _ => .error .unsupported
+
+mutual
+  /-- `T::cmp` of the values"""
+replacement = """
+  | _, _ => .ok .equal
+
+mutual
+  /-- `T::cmp` of the values"""
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_variant_range"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "structCmpFieldsV2 compares every field"
+anchor = "      | .ok .equal => structCmpFieldsV2 m ts xs ys"
+replacement = "      | .ok .equal => .ok .equal"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_fields"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_option_none"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "structCmpV2 orders None before Some"
+anchor = "    | .option _, .optionVal none, .optionVal (some _) => .ok .less"
+replacement = "    | .option _, .optionVal none, .optionVal (some _) => .ok .equal"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_option_none"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_unsupported"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "structCmpV2 refuses types outside the structural model"
+anchor = '''
+      | .ok .equal => structCmpNthV2 m vs i x y
+      | res => res
+    | _, _, _ => .error .unsupported'''
+replacement = '''
+      | .ok .equal => structCmpNthV2 m vs i x y
+      | res => res
+    | _, _, _ => .ok .equal'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_unsupported"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_arg_type"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "readCmpArgV2 checks the type that a reference refers to"
+anchor = "    if !MirTy.beq t ty then .error .unsupported else readRef r"
+replacement = "    readRef r"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_arg_type"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_outer_ref_type"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "readCmpArgV2 checks the type behind both references"
+anchor = '''
+    if !MirTy.beq t ty then
+      .error .unsupported
+    else
+      match refValidInMem m .shared (.ref .shared ty) (.ptr p), p.allocId with'''
+replacement = '''
+    if false then
+      .error .unsupported
+    else
+      match refValidInMem m .shared (.ref .shared ty) (.ptr p), p.allocId with'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_outer_ref_type"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_cmp_slice_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "readCmpArgV2 validates a slice, even an empty one"
+anchor = "      match refValidInMem m .shared (.slice elem) r with"
+replacement = "      match (.ok () : Except FaultKind Unit) with"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_cmp_slice_valid"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_ne_negates"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "StructuralOp.eq negates its result for ne"
+anchor = "    | .ok .equal => .ok (.bool (!isNe)) m"
+replacement = "    | .ok .equal => .ok (.bool true) m"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_ne_negates"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false

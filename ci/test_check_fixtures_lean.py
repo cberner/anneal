@@ -192,6 +192,44 @@ class TestCheckFixturesLean(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "cache miss"):
                 stage(without_stub, "miss", True)
 
+    def test_excluded_traits_reach_capture_and_cache_key(self) -> None:
+        repo = _CI_DIR.parent
+        (spec,) = cfl.discover_fixtures(repo, filters=("profile_v2_derives",))
+        self.assertEqual(spec.scope_kind, "crate")
+        self.assertEqual(spec.excluded_traits, ("core::fmt::Debug",))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def capture(cmd, **kwargs):
+                self.assertEqual(
+                    cmd[cmd.index("--exclude-trait") + 1], "core::fmt::Debug"
+                )
+                out = Path(cmd[cmd.index("--out-dir") + 1])
+                out.mkdir()
+                (out / "Captured.lean").write_bytes(b"prelude\n")
+                (out / "capture.json").write_bytes(b"{}")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def stage(fixture, name, cached):
+                return cfl._stage_and_capture(
+                    spec=fixture,
+                    rust_src_dir=(repo / cfl.FIXTURES_REL / spec.proof_rel).parent,
+                    work_dir=root / name,
+                    capture_bin=root / "capture",
+                    capture_sha="capture",
+                    sysroot=root / "sysroot",
+                    sysroot_id="sysroot",
+                    capture_cache_dir=root / "cache",
+                    no_capture=cached,
+                )
+
+            with mock.patch.object(cfl.subprocess, "run", side_effect=capture):
+                self.assertFalse(stage(spec, "cold", False)[1])
+            self.assertTrue(stage(spec, "hit", True)[1])
+            with self.assertRaisesRegex(RuntimeError, "cache miss"):
+                stage(replace(spec, excluded_traits=()), "miss", True)
+
     def test_compile_lean_module_enforces_canonical_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

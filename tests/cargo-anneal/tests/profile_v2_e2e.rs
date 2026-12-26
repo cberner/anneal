@@ -37,6 +37,8 @@ mod common;
 mod core_contracts;
 #[path = "profile_v2_e2e/core_scalar_ops.rs"]
 mod core_scalar_ops;
+#[path = "profile_v2_e2e/derived_impls.rs"]
+mod derived_impls;
 #[path = "profile_v2_e2e/ebpf_assert.rs"]
 mod ebpf_assert;
 #[path = "profile_v2_e2e/enums_and_traits.rs"]
@@ -263,6 +265,11 @@ fn verifies_profile_v2_fieldless_enum_and_rejects_wrong_variant() {
 #[test]
 fn verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return() {
     enums_and_traits::verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return();
+}
+
+#[test]
+fn verifies_derived_impls_and_names_the_rest() {
+    derived_impls::verifies_derived_impls_and_names_the_rest();
 }
 
 #[test]

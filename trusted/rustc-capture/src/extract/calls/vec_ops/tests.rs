@@ -35,6 +35,9 @@ fn only_the_sequential_model_has_library_operations() {
         pub fn swap(s: &mut [u8]) { s.swap(0, 1) }
         pub fn reverse(s: &mut [u8]) { s.reverse() }
         pub fn binary_search(s: &[u8]) -> bool { s.binary_search(&1).is_ok() }
+        pub fn eq_vec(v: &Vec<u16>, w: &Vec<u16>) -> bool { v == w }
+        pub fn eq_bool(a: &bool, b: &bool) -> bool { a == b }
+        pub fn cmp_option(a: &Option<u8>, b: &Option<u8>) -> core::cmp::Ordering { a.cmp(b) }
     ";
     let options = |opts: &mut rustc_session::config::Options| {
         opts.unstable_opts.mir_preserve_ub = true;

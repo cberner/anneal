@@ -20,7 +20,8 @@ use crate::extract::types::ty;
 use crate::ir;
 
 use super::{
-    check_trivial_clone_arg, core_or_alloc_def_path, implements_trivial_clone, is_global_allocator,
+    check_trivial_clone_arg, core_or_alloc_def_path, has_library_ops, implements_trivial_clone,
+    is_global_allocator,
 };
 
 /// Map the resolved callee `def_id`, whose path is `path`, to
@@ -35,6 +36,9 @@ pub(in crate::extract) fn structural_clone_op<'tcx>(
     path: &str,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
+    if !has_library_ops() {
+        return Ok(None);
+    }
     let cloned = match path {
         // The compiler makes up the impl of a tuple, so this is the method of
         // the trait itself.
@@ -86,6 +90,9 @@ pub(in crate::extract) fn structural_compare_op<'tcx>(
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
+    if !has_library_ops() {
+        return Ok(None);
+    }
     let is_method = |name| tcx.get_diagnostic_item(name) == Some(def_id);
     let is_ne = is_method(sym::cmp_partialeq_ne);
     let (compare, path) = if is_method(sym::cmp_partialeq_eq) {

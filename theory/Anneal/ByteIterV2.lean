@@ -546,7 +546,7 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
         !(isIteratorReceiverV2 (iterTy l c) ||
           isOwnedDataTyV2 (iterTy l c))) = false := by
       have hR : isIteratorReceiverV2 (iterTy l c) =
-          isSliceIteratorState (iterTy l c) := by
+          (isSliceIteratorState (iterTy l c) && true) := by
         cases c <;> rfl
       rw [hR, h.ty.state]
       cases isSupportedV2PointeeTy (iterTy l c) <;> rfl
@@ -604,7 +604,11 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
       rfl
     -- The slice in the state is not one that a reference to the state leads to.
     have hH : tyHasNestedHeapHandleV2 (.ref .mut (iterTy l c)) = false := by
-      cases c <;> rfl
+      have hN : tyHasNestedHeapHandleV2 (.ref .mut (iterTy l c)) =
+          (!isSliceIteratorState (iterTy l c) && true || false || false) := by
+        cases c <;> rfl
+      rw [hN, h.ty.state]
+      rfl
     have hV : valueAccessSpansList m [.ref .mut (iterTy l c), iterTy l c]
         [.ptr (cellPtr it), iterVal p n c] =
           refAccessSpans (.ref .mut (iterTy l c)) (.ptr (cellPtr it)) ++

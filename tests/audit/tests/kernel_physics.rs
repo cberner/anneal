@@ -215,7 +215,11 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `934 -> 1311`: bundling the automatic safety proofs (`Anneal.AutoV2` and
 ///   its 66 submodules) adds 377 splitters, for matches with a default case.
 ///   No module has more than 32 (`Entry`).
-const MAX_SPARSE_CASES_ON: usize = 1311;
+/// - `1311 -> 1644`: bundling the equivalence proofs (`Anneal.EquivV2` and its
+///   78 submodules) adds 333 splitters of the same kind. No module has more
+///   than 20 (`Value`). `Beq` compares code by numbered forms, which needs
+///   none.
+const MAX_SPARSE_CASES_ON: usize = 1644;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

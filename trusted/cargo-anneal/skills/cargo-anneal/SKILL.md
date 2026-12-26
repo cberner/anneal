@@ -152,10 +152,11 @@ complete runnable `v1` or `v2` example). On `init`, pass `--profile v2`
 (default `v1`; not with `--standalone`) for a `SpecsV2` starter when capture
 emits MIR Profile v2. That starter first tries the automatic safety checker
 `Anneal.AutoV2`, so it passes as it is if the checker supports every captured
-body. The checker supports only little-endian targets with the data layout of
-`x86_64`, and `verify` refuses it for any other target. Pass
-`--replace <original> <replacement>` instead for a specification that
-one function can take the place of another (`ReplacesV2`). Save standalone
+body. Pass `--replace <original> <replacement>` instead for a specification that
+one function can take the place of another (`ReplacesV2`). Its proof passes as
+it is if `Anneal.EquivV2` can match the two functions. Both checkers support
+only little-endian targets with the data layout of `x86_64`, and `verify`
+refuses them for any other target. Save standalone
 files in a temporary directory to test your environment; it proves termination
 and a zero return for a safe no-argument function in the captured MIR model.
 
@@ -195,7 +196,7 @@ and a zero return for a safe no-argument function in the captured MIR model.
    `public theorem Proof.verify : Expected.claim`. Proof modules (never
    `specification` modules) may import bundled 3-axiom `Anneal.*` libraries
    shipped with `cargo anneal` (`Anneal.MirWp`, `Anneal.AutoV2`,
-   `Anneal.LoopInv`, `Anneal.BitVec`, `Anneal.LinearArith`,
+   `Anneal.EquivV2`, `Anneal.LoopInv`, `Anneal.BitVec`, `Anneal.LinearArith`,
    `Anneal.BitTrieLrat`; category guide
    in `cargo anneal skill proof-scaling`, authoritative list in
    `bundle-manifest.json` under the installed `share/anneal/theory/` dir),

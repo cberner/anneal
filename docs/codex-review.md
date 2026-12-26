@@ -52,7 +52,10 @@ PR's identity—and its review evidence—is unchanged. The
 identity omits author and committer metadata, and GitHub reports CI per commit
 SHA, so every new head still needs its own SHA-bound deterministic preflight
 (including the authorship and trailer checks in
-[`AGENTS.md`](../AGENTS.md#standing-rules)) and its own Gate 3 CI. Any change to
+[`AGENTS.md`](../AGENTS.md#standing-rules); tree-only builds and tests may be
+reused per
+[`change-review`](../skills/change-review/SKILL.md#key-every-result-to-its-inputs))
+and its own Gate 3 CI. Any change to
 either tree or to the commit message changes a one-commit PR's identity, and any
 change of SHA changes a multi-commit PR's identity; re-confirm every affected
 gate whenever the identity changes:

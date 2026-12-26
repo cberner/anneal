@@ -16,7 +16,7 @@ import Tree
 namespace Decode
 open Spec
 
-private theorem number {w n : Nat} (h : n < 256 ^ w) (tail : Bytes) :
+theorem number {w n : Nat} (h : n < 256 ^ w) (tail : Bytes) :
     readNat w (little w n ++ tail) = n := by
   induction w generalizing n with
   | zero =>

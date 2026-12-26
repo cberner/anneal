@@ -175,7 +175,10 @@ exhaustive.
   [cursor positions][redb-cursor] and [key types][redb-keys] informed
   the endpoint, scan and key comparison proofs.
   The pinned B-tree implementation also guided the decoded tree model
-  and the selected-unit proofs.
+  and the selected-unit proofs. The
+  [leaf accessor][redb-accessor] supplied the constructor, count,
+  boundary, range and entry methods for the page reader fixture. Its
+  [branch counterpart][redb-branch] supplied the child and key readers.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
   loop-header invariants.
@@ -256,6 +259,8 @@ and bundled static assets, see
 [p0668r5]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0668r5.html
 [p0982r1]: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0982r1.html
 [redb]: https://github.com/cberner/redb/tree/9203dbccaaf0021baab2898820f32888c4120197
+[redb-branch]: https://github.com/cberner/redb/blob/9203dbccaaf0021baab2898820f32888c4120197/src/tree_store/btree_base.rs#L1891-L2029
+[redb-accessor]: https://github.com/cberner/redb/blob/9203dbccaaf0021baab2898820f32888c4120197/src/tree_store/btree_base.rs#L508-L720
 [redb-occupancy]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_base.rs
 [redb-delete]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_mutator.rs
 [redb-page]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/page_store/base.rs

@@ -8,20 +8,17 @@
 
 //! Rendering of the families of `Trusted.MirAst.CoreCallOp`.
 
-use crate::ir::{BTreeSetOp, SliceOp, StructuralOp, VecOp};
-
 use super::{TyDefs, ty_at};
+use crate::ir::{BTreeSetOp, SliceOp, StructuralOp, VecOp};
 
 pub(super) fn structural_op(tys: &TyDefs, op: &StructuralOp, indent: usize) -> String {
     match op {
         StructuralOp::Clone { ty } => {
             family("structural", "StructuralOp.clone", &[ty_at(tys, ty, indent)])
         }
-        StructuralOp::Eq { ty, is_ne } => family(
-            "structural",
-            "StructuralOp.eq",
-            &[ty_at(tys, ty, indent), is_ne.to_string()],
-        ),
+        StructuralOp::Eq { ty, is_ne } => {
+            family("structural", "StructuralOp.eq", &[ty_at(tys, ty, indent), is_ne.to_string()])
+        }
         StructuralOp::Cmp { ty } => {
             family("structural", "StructuralOp.cmp", &[ty_at(tys, ty, indent)])
         }
@@ -37,10 +34,7 @@ pub(super) fn slice_op(tys: &TyDefs, op: &SliceOp, indent: usize) -> String {
         SliceOp::BinarySearch(int) => family(
             "slice",
             "SliceOp.binarySearch",
-            &[
-                format!("Trusted.MirAst.IntWidth.{}", int.width.lean_name()),
-                int.signed.to_string(),
-            ],
+            &[format!("Trusted.MirAst.IntWidth.{}", int.width.lean_name()), int.signed.to_string()],
         ),
     }
 }
@@ -55,10 +49,9 @@ pub(super) fn vec_op(tys: &TyDefs, op: &VecOp, indent: usize) -> String {
         VecOp::Remove => ("remove", vec![]),
         VecOp::SwapRemove => ("swapRemove", vec![]),
         VecOp::ExtendVec => ("extendVec", vec![]),
-        VecOp::IndexRange { mutability } => (
-            "indexRange",
-            vec![format!("Trusted.MirAst.Mutability.{}", mutability.lean_name())],
-        ),
+        VecOp::IndexRange { mutability } => {
+            ("indexRange", vec![format!("Trusted.MirAst.Mutability.{}", mutability.lean_name())])
+        }
         VecOp::FromElem { elem } => ("fromElem", vec![ty_at(tys, elem, indent)]),
         VecOp::FromSlice { elem } => ("fromSlice", vec![ty_at(tys, elem, indent)]),
         VecOp::MemTake { ty } => ("memTake", vec![ty_at(tys, ty, indent)]),

@@ -232,13 +232,16 @@ impl ExclusionIndex {
     ///   this crate. A downstream crate can pass a type of its own.
     ///
     /// This does not count the runs in which a caller breaks the safety
-    /// precondition of an `unsafe` function, although no claim covers them.
+    /// precondition of an `unsafe` function, or an assumed stub its contract,
+    /// although no claim covers them.
     pub(in crate::capture) fn runs_outside_claim(
         mode: ir::AliasingMode,
         has_trait_objects: bool,
     ) -> Option<&'static str> {
         if mode == ir::AliasingMode::ConcurrentV2 {
-            Some("the claim does not rule this out, as a `--concurrent` claim only covers a harness")
+            Some(
+                "the claim does not rule this out, as a `--concurrent` claim only covers a harness",
+            )
         } else if has_trait_objects {
             Some("the claim does not rule this out, as it only covers trait objects of local types")
         } else {
@@ -267,10 +270,7 @@ impl ExclusionIndex {
         tcx: TyCtxt<'tcx>,
         typing_env: TypingEnv<'tcx>,
         body: &mir::Body<'tcx>,
-        extracted: &mut extract::Result<(
-            extract::ExtractedBody<'tcx>,
-            extract::BodyDynInfo<'tcx>,
-        )>,
+        extracted: &mut extract::Result<(extract::ExtractedBody<'tcx>, extract::BodyDynInfo<'tcx>)>,
     ) -> extract::Result<()> {
         let Err(reason) = self.check_body_disjoint(tcx, typing_env, body) else {
             return Ok(());

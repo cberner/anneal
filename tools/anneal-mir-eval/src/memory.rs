@@ -1876,7 +1876,9 @@ fn is_evaluator_limit(err: &FaultDetail) -> bool {
 /// Lean's `refsValidInMem` is `false` whenever `refValidInMem` returns an
 /// error, and its callers then fault `undefined`. So every failure here is
 /// [`FaultKind::Undefined`], except that a limit of the evaluator stays
-/// [`FaultKind::Unsupported`].
+/// [`FaultKind::Unsupported`]. A load of a reference calls
+/// [`ref_valid_in_mem`] itself, to keep the fault that it names
+/// (`Trusted.MirSemantics.loadedRefFaultV2`).
 pub fn refs_valid_in_mem(
     mem: &MemoryState,
     endian: TargetEndian,

@@ -191,8 +191,8 @@ fn edges_without<'a>(
     }
 }
 
-/// The blocks of `body` that control can enter if all `detectors` answer `false`
-/// (`Trusted.MirSemantics.reachWithout`).
+/// The blocks of `body` that control can enter if all `detectors` answer
+/// `false` (`Trusted.MirSemantics.reachWithout`).
 fn reach_without(detectors: X86Features, body: &Body) -> BTreeSet<u32> {
     let borrowed = borrowed_locals(body);
     let mut seen: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();

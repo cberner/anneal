@@ -1173,9 +1173,10 @@ fn may_hold_mut_ref<'tcx>(
 /// through a shared reference `g = &b` (`& &mut T`), and `&self` views a
 /// `&mut T` field of the struct the same way. To read through such a
 /// reference, the `Derefer` pass copies the `&mut T` out into a temporary,
-/// `_k = copy (*g)` or `_k = copy ((*g).f)` ("`deref_copy`"), and the body then
-/// reborrows that copy: `&(*_k)`. `Trusted.MirSemantics.readPlaceV2` admits
-/// that copy, but the model has no aliasing semantics, so two `&mut T` values
+/// `_k = copy (*g)` or `_k = copy ((*g).f)`
+/// ("`Rvalue::CopyForDeref(deref_place)`"), and the body then reborrows that
+/// copy: `&(*_k)`. `Trusted.MirSemantics.readPlaceV2` admits that copy, but
+/// the model has no aliasing semantics, so two `&mut T` values
 /// to the same place would be indistinguishable from unique ones. This check
 /// keeps the copy read-only: besides its single definition and storage or
 /// debuginfo markers, `_k` may appear only as `&(*_k)` or `&((*_k).f...)` (a

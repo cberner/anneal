@@ -23,8 +23,9 @@ caller can have another reference to the place, and such a write ends it. Each
 theorem refuses the end of a run that wrote to such a place, and accepts a
 similar run that is sound.
 
-The kernel evaluates these runs much faster than `rfl`. If one is false, `exact
-rfl` gives the diagnostic that the guard runner expects from a failed proof.
+The kernel evaluates these runs much faster than `rfl`. If one is false,
+`exact rfl` gives the diagnostic that the guard runner expects from a failed
+proof.
 -/
 
 namespace GuardMutation

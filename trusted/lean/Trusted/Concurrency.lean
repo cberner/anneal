@@ -2385,9 +2385,9 @@ noncomputable def bodyPlaceUses (body : Body) : List (PlaceUse × Place) :=
     | .coreCall _ args _ _ _ | .osSync _ args _ _ _ => operandPlaceUses args
     | _ => []
 
-/-- Return `true` when such a use of a place in a local of type `ty` can move the
-local to memory (`promoteLocalToMemory`): a borrow, or a move of a field, except
-out of a tuple (`moveLocalPlaceV2`). -/
+/-- Return `true` when such a use of a place in a local of type `ty` can move
+the local to memory (`promoteLocalToMemory`): a borrow, or a move of a field,
+except out of a tuple (`moveLocalPlaceV2`). -/
 noncomputable def placeUseSpillsLocal (ty : MirTy) :
     PlaceUse → List ProjectionElem → Bool
   | _, .deref :: _ => false

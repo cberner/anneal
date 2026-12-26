@@ -2308,8 +2308,8 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
 }
 
 /// Under Tree Borrows, the metadata of a body says whether it leads to a `Vec`
-/// with an `UnsafeCell` inside or around it, because the types in the program do
-/// not. Capture refuses such a body if it has raw pointers.
+/// with an `UnsafeCell` inside or around it, because the types in the program
+/// do not. Capture refuses such a body if it has raw pointers.
 #[test]
 fn vecs_with_cells_are_recorded_or_refused() {
     let src = "use std::cell::Cell;

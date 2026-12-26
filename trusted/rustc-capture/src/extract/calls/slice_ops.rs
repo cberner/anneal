@@ -11,9 +11,11 @@
 
 use rustc_middle::ty::{self, TyCtxt};
 
-use crate::extract::Result;
-use crate::extract::types::ty;
-use crate::ir;
+use super::has_library_ops;
+use crate::{
+    extract::{Result, types::ty},
+    ir,
+};
 
 /// Map the resolved `core` callee whose path is `path` to an operation on the
 /// elements of a slice, or return `None` for any other callee. `fn_args` are
@@ -25,12 +27,17 @@ pub(in crate::extract) fn slice_core_call_op<'tcx>(
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
     let type_arg = |i: usize| {
-        fn_args
-            .types()
-            .nth(i)
-            .ok_or_else(|| format!("missing type argument {i} in `{path}`"))
+        fn_args.types().nth(i).ok_or_else(|| format!("missing type argument {i} in `{path}`"))
     };
     Ok(Some(match path {
+        "core::slice::<impl [T]>::get_unchecked_mut" => {
+            let index = type_arg(1)?;
+            if index != tcx.types.usize {
+                return Err(format!("index type `{index:?}` in `{path}` is unsupported"));
+            }
+            ir::CoreCallOp::SliceGetUncheckedIndex
+        }
+        _ if !has_library_ops() => return Ok(None),
         "core::slice::<impl [T]>::swap" => {
             ir::CoreCallOp::Slice { op: ir::SliceOp::Swap { elem: ty(tcx, type_arg(0)?)? } }
         }
@@ -43,13 +50,6 @@ pub(in crate::extract) fn slice_core_call_op<'tcx>(
                 return Err(format!("`{path}` over `{elem:?}`, not an integer, is unsupported"));
             };
             ir::CoreCallOp::Slice { op: ir::SliceOp::BinarySearch(int) }
-        }
-        "core::slice::<impl [T]>::get_unchecked_mut" => {
-            let index = type_arg(1)?;
-            if index != tcx.types.usize {
-                return Err(format!("index type `{index:?}` in `{path}` is unsupported"));
-            }
-            ir::CoreCallOp::SliceGetUncheckedIndex
         }
         _ => return Ok(None),
     }))

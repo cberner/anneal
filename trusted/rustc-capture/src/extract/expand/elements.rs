@@ -86,7 +86,7 @@ pub(super) enum Elements {
     /// both drop the clones that were made and then the buffer. For a
     /// `TrivialClone` type, the library copies all elements at once, which has
     /// the same result.
-    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/slice.rs#L396-L462
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/slice.rs#L396-L461
     Clone,
     /// `eq` or `ne` of a `Vec` and a `Vec`, a `[T]`, or a `&[T]`, which is
     /// "self[..] == other[..]" or "self[..] != other[..]".
@@ -116,9 +116,9 @@ pub(super) enum Elements {
     /// A slice of zero-sized elements may have none, and that of a `Vec` has
     /// none. So a comparison of two such slices captures, but the model refuses
     /// a run that gets to an element.
-    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/cmp.rs#L12-L30
-    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/cmp.rs#L114-L162
-    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp/bytewise.rs#L14-L23
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/cmp.rs#L12-L29
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/cmp.rs#L114-L160
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp/bytewise.rs#L13-L23
     CompareSlices,
 }
 

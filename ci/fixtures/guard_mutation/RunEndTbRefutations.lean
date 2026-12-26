@@ -63,8 +63,9 @@ theorem refute_end_run_gate :
 
 /-- Guards `end_run_clash` and `end_run_clash_moved`: the end asks nothing of a
 run whose caller had two places of which one excludes the other, here `*flag`
-and `**p`, or `*v` and `**p`. The entry domain admits such callers, and otherwise
-no function with these parameters could write to `flag` or free `v`. -/
+and `**p`, or `*v` and `**p`. The entry domain admits such callers, and
+otherwise no function with these parameters could write to `flag` or free
+`v`. -/
 theorem refute_end_run_impossible_start :
     endsWith 2 1 (start := 1) = true ∧ endsWith 1 3 (start := 3) = true :=
   ⟨rfl, rfl⟩
@@ -484,8 +485,8 @@ theorem refute_end_run_owned :
     returns 7 = true ∧ returns 1 = false :=
   ⟨rfl, rfl⟩
 
-/-- Guard `end_run_spare`: all of its buffer belongs to a `Vec`, and not only the
-part with elements. Here `x: &mut [u8]` has the bytes from 2 on. -/
+/-- Guard `end_run_spare`: all of its buffer belongs to a `Vec`, and not only
+the part with elements. Here `x: &mut [u8]` has the bytes from 2 on. -/
 theorem refute_end_run_spare_capacity :
     let returns (cap : UInt64) :=
       mayReturn (endMut (.slice endByte)) (bytes 2 2) (.vec endByte)
@@ -590,9 +591,9 @@ theorem refute_end_run_stored_in :
     stores 1 = true ∧ stores 2 = false :=
   ⟨rfl, rfl⟩
 
-/-- Guard `end_run_before`: the places that the caller had count, even if it does
-not have them any more. Here the run makes `p: &mut &u8` point elsewhere, but
-others can still have a copy of the old `*p`. -/
+/-- Guard `end_run_before`: the places that the caller had count, even if it
+does not have them any more. Here the run makes `p: &mut &u8` point elsewhere,
+but others can still have a copy of the old `*p`. -/
 theorem refute_end_run_before :
     let returns (k : Mutability) :=
       let memory (p : AllocId) :=

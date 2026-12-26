@@ -151,8 +151,8 @@ theorem refute_end_run_body_slice :
       calls (.sliceFromRawPartsMut endByte) = true ∧ calls .sliceLen = false :=
   ⟨rfl, rfl, rfl⟩
 
-/-- Guards `end_run_body_transmute` and `end_run_body_transmute_fn`: and so can a
-body that makes a reference, a `Box`, a `Vec`, or a function pointer with
+/-- Guards `end_run_body_transmute` and `end_run_body_transmute_fn`: and so can
+a body that makes a reference, a `Box`, a `Vec`, or a function pointer with
 `transmute`. -/
 theorem refute_end_run_body_transmute :
     let makes (ty : MirTy) :=

@@ -11,15 +11,28 @@
 
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
-use crate::extract::Result;
-use crate::extract::drops::check_callee_drop_glue;
-use crate::extract::types::ty;
-use crate::ir;
-
 use super::{
     StructuralTrait, check_alloc_global_arg, check_structural, check_trivial_clone_arg,
     core_or_alloc_def_path, core_range, is_global_allocator,
 };
+use crate::{
+    extract::{
+        Result,
+        drops::check_callee_drop_glue,
+        types::{current_aliasing_mode, ty},
+    },
+    ir,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// Whether capture knows the operations of `ir/library_ops.rs`. Only the
+/// sequential model has rules for them. In the other modes the calls stay
+/// refused, because every run that gets to one would fault.
+pub(super) fn has_library_ops() -> bool {
+    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+}
 
 /// Map the resolved `core` or `alloc` callee whose path is `path` to an
 /// operation that clones, moves, or drops elements, or return `None` for any
@@ -54,6 +67,9 @@ pub(in crate::extract) fn vec_core_call_op<'tcx>(
     path: &str,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
+    if !has_library_ops() {
+        return Ok(None);
+    }
     let types: Vec<ty::Ty<'tcx>> = fn_args.types().collect();
     let type_arg = |i: usize| {
         types.get(i).copied().ok_or_else(|| format!("missing type argument {i} in `{path}`"))
@@ -153,7 +169,7 @@ pub(in crate::extract) fn vec_index_range_op<'tcx>(
             if core_range(tcx, adt.did()).is_some()
                 && args.types().all(|bound| bound == tcx.types.usize))
     });
-    if !is_usize_range {
+    if !is_usize_range || !has_library_ops() {
         return Ok(None);
     }
     check_alloc_global_arg(tcx, fn_args, 2, path)?;

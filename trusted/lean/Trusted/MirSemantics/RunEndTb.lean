@@ -32,7 +32,17 @@ variable [tp : TargetLayoutProfile]
 
 A function can run without undefined behavior and still leave its caller
 references with which safe code causes some, for example a `&mut u8` to a
-`bool`. `tbCallerSafe` refuses such a run. It asks four things:
+`bool`. The Reference calls the `unsafe` code of such a function unsound
+(`src/behavior-considered-undefined.md:12-16`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+> "It is the programmer's responsibility when writing `unsafe` code to ensure
+> that any safe code interacting with the `unsafe` code cannot trigger these
+> behaviors. `unsafe` code that satisfies this property for any safe client is
+> called *sound*; if `unsafe` code can be misused by safe code to exhibit
+> undefined behavior, it is *unsound*."
+
+`tbCallerSafe` refuses such a run. It asks four things:
 
 - Every reference that the caller passed, or finds behind one, is still valid
   (`tbArgsValidAfter`).

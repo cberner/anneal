@@ -212,8 +212,35 @@ fn downstream_use_finds_what_other_crates_can_instantiate() {
     }
 }
 
-/// Downstream code can use a public item whose type names something private if
-/// the type that rustc computes from it is public.
+/// Whether downstream crates can instantiate `m::Un::g` in a crate that also
+/// has `item`. No name but the private ones leads to `m::Un`.
+fn opens_unnamed_type(item: &str) -> bool {
+    let source = format!(
+        "#![allow(private_bounds, private_interfaces, dead_code)]
+         mod m {{
+             pub struct Un;
+             impl Un {{ pub fn g<T>(&self, _t: T) {{}} fn private<T>(&self, _t: T) {{}} }}
+         }}
+         trait Leads {{ type To; }}
+         trait Convert<T> {{}}
+         struct Private;
+         impl Leads for Private {{ type To = m::Un; }}
+         impl Convert<m::Un> for Private {{}}
+         impl Convert<m::Un> for u8 {{}}
+         {item}"
+    );
+    let mut is_open = false;
+    with_generics(&source, CrateType::Rlib, |tcx, generics, _| {
+        let downstream = generics.downstream_use(tcx, ir::CrateType::Lib).unwrap();
+        let mut paths = downstream.open.iter().map(|&def| extract::canonical_def_path(tcx, def));
+        assert!(!paths.clone().any(|path| path == "m::Un::private"), "{item}");
+        is_open = paths.any(|path| path == "m::Un::g");
+    });
+    is_open
+}
+
+/// Downstream code can use a public item that names something private if rustc
+/// computes or infers a public type from it.
 #[test]
 fn downstream_use_finds_types_that_a_private_name_leads_to() {
     for item in [
@@ -233,27 +260,26 @@ fn downstream_use_finds_types_that_a_private_name_leads_to() {
         "pub trait T { const X: Option<<Private as Leads>::To>; }",
         "pub struct S<T = <Private as Leads>::To>(pub T);",
         "pub struct S<T: Leads>(pub T::To);",
+        "pub trait T<X> {} impl T<<Private as Leads>::To> for u8 {}",
+        "pub trait T {} impl T for <Private as Leads>::To {}",
+        "pub struct S<T>(T); impl S<<Private as Leads>::To> { pub fn f() {} }",
+        "pub trait T<X> {} impl<X> T<X> for u8 where Private: Leads<To = X> {}",
+        "pub trait T<X> {} impl<X> T<X> for u8 where Private: Convert<X> {}",
+        "pub trait T<X>: Convert<X> {}",
+        "pub fn f<X>() -> X where Private: Convert<X> { loop {} }",
+        "pub fn f<T: Convert<X>, X>(_: T) -> X { loop {} }",
     ] {
-        let source = format!(
-            "#![allow(private_bounds, private_interfaces, dead_code)]
-             mod m {{
-                 pub struct Un;
-                 impl Un {{ pub fn g<T>(&self, _t: T) {{}} fn private<T>(&self, _t: T) {{}} }}
-             }}
-             trait Leads {{ type To; }}
-             struct Private;
-             impl Leads for Private {{ type To = m::Un; }}
-             {item}"
-        );
-        with_generics(&source, CrateType::Rlib, |tcx, generics, _| {
-            let downstream = generics.downstream_use(tcx, ir::CrateType::Lib).unwrap();
-            let is_open = |path: &str| {
-                let paths = downstream.open.iter().map(|&def| extract::canonical_def_path(tcx, def));
-                paths.into_iter().any(|open| open == path)
-            };
-            assert!(is_open("m::Un::g"), "{item}");
-            assert!(!is_open("m::Un::private"), "{item}");
-        });
+        assert!(opens_unnamed_type(item), "{item}");
+    }
+    // rustc refuses downstream code whose types name something private, and
+    // such code never sees the type of a private function.
+    for item in [
+        "",
+        "pub struct S; impl From<Private> for S { fn from(_: Private) -> S { S } }",
+        "pub fn f(_: Private) {}",
+        "fn f() -> impl Iterator<Item = <Private as Leads>::To> { None.into_iter() }",
+    ] {
+        assert!(!opens_unnamed_type(item), "{item}");
     }
 }
 

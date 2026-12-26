@@ -1030,15 +1030,16 @@ fn window() -> LeanAllocation {
     window
 }
 
-/// `Config { verbose, level: 1 }` in allocation 6, with `verbose` at `offset` of
-/// allocation `verbose`.
+/// `Config { verbose, level: 1 }` in allocation 6, with `verbose` at `offset`
+/// of allocation `verbose`.
 fn config(verbose: u64, offset: u8) -> LeanAllocation {
     let mut config = allocation(6, 3, &[offset, 0, 0, 0, 0, 0, 0, 0], Some(verbose));
     config.bytes.extend(le_bytes_with_prov(&[1, 0, 0, 0, 0, 0, 0, 0], None));
     config
 }
 
-/// The allocation that the reference `arg`, or the one in its `Some`, points to.
+/// The allocation that the reference `arg`, or the one in its `Some`, points
+/// to.
 fn target(arg: &LeanVal) -> Option<u64> {
     match arg {
         LeanVal::Ptr(ptr) | LeanVal::SlicePtr { ptr, .. } => ptr.alloc_id,
@@ -1047,8 +1048,8 @@ fn target(arg: &LeanVal) -> Option<u64> {
     }
 }
 
-/// `query` with only the memory that its arguments lead to. The entry domain has
-/// no caller with pointers in other memory (`callerBytesPlainTb`).
+/// `query` with only the memory that its arguments lead to. The entry domain
+/// has no caller with pointers in other memory (`callerBytesPlainTb`).
 fn reached(query: &LeanQuery) -> LeanQuery {
     let mut ids: Vec<_> = query.args.iter().filter_map(target).collect();
     let mut next = 0;

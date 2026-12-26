@@ -543,8 +543,8 @@ impl StructTy {
     }
 
     /// A payload enum variant's payload struct, whose fields may also hold
-    /// references ([`Ty::is_enum_field_v2`]); [`AdtEnumTy`] then admits the enum
-    /// only as owned data or as an enum of such fields
+    /// references ([`Ty::is_enum_field_v2`]); [`AdtEnumTy`] then admits the
+    /// enum only as owned data or as an enum of such fields
     /// ([`Ty::is_supported_v2_local`]).
     pub fn try_new_variant(
         id: u32,

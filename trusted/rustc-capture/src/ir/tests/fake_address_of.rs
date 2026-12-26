@@ -1368,7 +1368,11 @@ fn pointers_to_slices_of_owned_data_only_serve_bounds_checks() {
         Body::try_new(
             1,
             false,
-            vec![first, arg, Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(slice) }],
+            vec![
+                first,
+                arg,
+                Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(slice) },
+            ],
             vec![Block { statements, terminator: Terminator::Ret, cleanup: false }],
             "rust-path-v1::owned_slice_ptr".into(),
         )

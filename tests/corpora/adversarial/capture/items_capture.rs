@@ -9,7 +9,7 @@
 // === case: empty_crate_no_pub_fns ===
 //@ fail(capture): "captured program contains no executable bodies"
 
-// === case: generic_enum_payload_rejected ===
+// === case: interior_mutable_enum_payload_rejected ===
 //@ fail(capture): "interior-mutable or unsafe-field enums are unsupported"
 
 pub enum E<T> {

@@ -200,22 +200,19 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   symbolic execution of whole programs, adds 96 splitters.
 /// - `917 -> 920`: more checked steps add two splitters to its module Core and
 ///   one to its module Steps.
-/// - `920 -> 921`: `isSupportedV2LocalTy` has one arm for shared and mutable
-///   references to the same types. This adds one splitter to its equation
-///   lemmas, which Stdlib.Slice generates.
-/// - `921 -> 923`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
+/// - `920 -> 922`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
 ///   a wildcard.
-/// - `923 -> 926`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
+/// - `922 -> 925`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the
 ///   result of a comparison with wildcards.
-/// - `926 -> 930`: the wildcard case of `tableLe` in ConstTableV2 adds three
+/// - `925 -> 929`: the wildcard case of `tableLe` in ConstTableV2 adds three
 ///   splitters, and `ByteIterV2.receiver` adds one.
-/// - `930 -> 932`: the proofs about Tree Borrows use the memory frames of
+/// - `929 -> 931`: the proofs about Tree Borrows use the memory frames of
 ///   Generic.MemFrameExt, which is now bundled. Its `SizedRefValidInMem` and
 ///   `clearPaddingByMask` match with wildcards.
-/// - `932 -> 935`: three proofs in MiriTreeBorrows.Vectors restate a match of a
+/// - `931 -> 934`: three proofs in MiriTreeBorrows.Vectors restate a match of a
 ///   trusted function on two values, which has a wildcard. The equation lemmas
 ///   of these functions would add more.
-const MAX_SPARSE_CASES_ON: usize = 935;
+const MAX_SPARSE_CASES_ON: usize = 934;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

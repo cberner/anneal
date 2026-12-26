@@ -6,8 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! A crate that makes a `str` out of bytes with `transmute`. The machine refuses
-//! a run in which they are not UTF-8.
+//! A crate that makes a `str` out of bytes with `transmute`. The machine
+//! refuses a run in which they are not UTF-8.
 
 use std::fs;
 

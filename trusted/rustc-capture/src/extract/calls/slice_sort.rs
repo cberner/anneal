@@ -11,7 +11,10 @@
 //!
 //! The library sorts with unsafe code that the model cannot run, so the call
 //! has a contract (`Trusted.MirSemantics.execSliceSortByKey`), which needs to
-//! know the key. [`sort_key_path`] reads it off the MIR of the closure.
+//! know the key. [`sort_key_path`] reads it off the MIR of the closure, which
+//! the library runs for the keys that it compares:
+//! "`sort::unstable::sort(self, &mut |a, b| f(a).lt(&f(b)));`".
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L3241-L3247
 
 use std::collections::BTreeMap;
 

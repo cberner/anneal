@@ -193,7 +193,7 @@ mutual
     exactly `len` elements;
   - a struct, tuple, or array clones its fields or elements in order, and an
     enum the fields of its active variant, as `#[derive(Clone)]` does
-    (`library/core/src/clone.rs:63-66`):
+    (`library/core/src/clone.rs:64-65`):
 
     > "This trait can be used with `#[derive]` if all fields are `Clone`. The
     > `derive`d implementation of [`Clone`] calls [`clone`] on each field."

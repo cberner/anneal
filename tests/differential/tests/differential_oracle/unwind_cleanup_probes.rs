@@ -37,6 +37,8 @@
 //!      (`BorrowRef`/`BorrowRefMut` counter restored in `unwound.callerMem`).
 //!    - Cleanup block that reads a local through a raw pointer, whose storage
 //!      ended before the panic (UB) or not.
+//!    - Panic whose message shows an integer through a reference, or through a
+//!      copy of the reference, which a write has disabled (UB) or not.
 
 #![forbid(unsafe_code)]
 
@@ -640,6 +642,38 @@ pub fn tb_local_alive_at_panic_ok() {
     panic!("boom");
 }
 
+pub unsafe fn tb_message_disabled_ref_ub(x: &mut u32) {
+    let raw: *mut u32 = &raw mut *x;
+    let shown = unsafe { &*raw };
+    unsafe { *raw = 7 };
+    trigger_panic(false);
+    panic!("{shown}");
+}
+
+pub unsafe fn tb_message_ref_ok(x: &mut u32) {
+    let raw: *mut u32 = &raw mut *x;
+    unsafe { *raw = 7 };
+    let shown = unsafe { &*raw };
+    trigger_panic(false);
+    panic!("{shown}");
+}
+
+pub unsafe fn tb_message_copied_disabled_ref_ub(x: &mut u32) {
+    let raw: *mut u32 = &raw mut *x;
+    let shown = unsafe { &*raw };
+    unsafe { *raw = 7 };
+    trigger_panic(false);
+    panic!("{}", { shown });
+}
+
+pub unsafe fn tb_message_copied_ref_ok(x: &mut u32) {
+    let raw: *mut u32 = &raw mut *x;
+    unsafe { *raw = 7 };
+    let shown = unsafe { &*raw };
+    trigger_panic(false);
+    panic!("{}", { shown });
+}
+
 pub fn tb_unwind_cell_ref<'a>(_r: Ref<'a, u32>, should_panic: bool) {
     trigger_panic(should_panic);
 }
@@ -692,6 +726,29 @@ pub fn miri_tb_local_alive_at_panic_ok() -> u32 {
     let res = std::panic::catch_unwind(tb_local_alive_at_panic_ok);
     assert!(res.is_err());
     1
+}
+
+fn miri_tb_message(shows: unsafe fn(&mut u32)) -> u32 {
+    let mut x = core::hint::black_box(0u32);
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { shows(&mut x) }));
+    assert!(res.is_err());
+    x
+}
+
+pub fn miri_tb_message_disabled_ref_ub() -> u32 {
+    miri_tb_message(tb_message_disabled_ref_ub)
+}
+
+pub fn miri_tb_message_ref_ok() -> u32 {
+    miri_tb_message(tb_message_ref_ok)
+}
+
+pub fn miri_tb_message_copied_disabled_ref_ub() -> u32 {
+    miri_tb_message(tb_message_copied_disabled_ref_ub)
+}
+
+pub fn miri_tb_message_copied_ref_ok() -> u32 {
+    miri_tb_message(tb_message_copied_ref_ok)
 }
 
 pub fn miri_tb_unwind_cell_ref() -> u32 {
@@ -1246,6 +1303,10 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         "tb_protector_caller_cleanup_ok",
         "tb_local_dead_before_panic_ub",
         "tb_local_alive_at_panic_ok",
+        "tb_message_disabled_ref_ub",
+        "tb_message_ref_ok",
+        "tb_message_copied_disabled_ref_ub",
+        "tb_message_copied_ref_ok",
         "tb_unwind_cell_ref",
         "tb_unwind_cell_ref_mut",
     ];
@@ -1295,7 +1356,16 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
            by decide +kernel\n\
          theorem case_tb_local_alive_at_panic_ok : isUnwoundTb \
            (runCaseTb prog_tb_local_alive_at_panic_ok {{ args := [] }}) = true := \
-           by decide +kernel\n",
+           by decide +kernel\n\
+         theorem case_tb_message_disabled_ref_ub : isUbTb \
+           (runCaseTb prog_tb_message_disabled_ref_ub {q_x}) = true := by decide +kernel\n\
+         theorem case_tb_message_ref_ok : isUnwoundWithAllocTb 1 7 \
+           (runCaseTb prog_tb_message_ref_ok {q_x}) = true := by decide +kernel\n\
+         theorem case_tb_message_copied_disabled_ref_ub : isUbTb \
+           (runCaseTb prog_tb_message_copied_disabled_ref_ub {q_x}) = true := \
+           by decide +kernel\n\
+         theorem case_tb_message_copied_ref_ok : isUnwoundWithAllocTb 1 7 \
+           (runCaseTb prog_tb_message_copied_ref_ok {q_x}) = true := by decide +kernel\n",
         q_multi_raw(false),
         q_multi_raw(true),
     );
@@ -1357,6 +1427,34 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
             Some(MirValue::Int { int_kind: IntKind::U32, bits: 1 }),
         ),
         mk_miri_case(
+            "tb_message_disabled_ref_ub",
+            &v3_miri_path,
+            "miri_tb_message_disabled_ref_ub",
+            Expectation::Ub,
+            None,
+        ),
+        mk_miri_case(
+            "tb_message_ref_ok",
+            &v3_miri_path,
+            "miri_tb_message_ref_ok",
+            Expectation::Pass,
+            Some(MirValue::Int { int_kind: IntKind::U32, bits: 7 }),
+        ),
+        mk_miri_case(
+            "tb_message_copied_disabled_ref_ub",
+            &v3_miri_path,
+            "miri_tb_message_copied_disabled_ref_ub",
+            Expectation::Ub,
+            None,
+        ),
+        mk_miri_case(
+            "tb_message_copied_ref_ok",
+            &v3_miri_path,
+            "miri_tb_message_copied_ref_ok",
+            Expectation::Pass,
+            Some(MirValue::Int { int_kind: IntKind::U32, bits: 7 }),
+        ),
+        mk_miri_case(
             "tb_unwind_cell_ref",
             &v3_miri_path,
             "miri_tb_unwind_cell_ref",
@@ -1377,6 +1475,8 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
         ("tb_multi_frame_raw_unwind", 25),
         ("tb_protector_caller_cleanup_ok", 77),
         ("tb_local_alive_at_panic_ok", 1),
+        ("tb_message_ref_ok", 7),
+        ("tb_message_copied_ref_ok", 7),
         ("tb_unwind_cell_ref", 1),
         ("tb_unwind_cell_ref_mut", 1),
     ] {
@@ -1392,7 +1492,12 @@ fn unwind_cleanup_v2_and_tb_v3_differential_probes_pass_live() {
             "v3 {id}: miri={miri_leg:?} lean={lean_leg:?} verdict={v:?}"
         );
     }
-    for ub_id in ["tb_protector_callee_cleanup_ub", "tb_local_dead_before_panic_ub"] {
+    for ub_id in [
+        "tb_protector_callee_cleanup_ub",
+        "tb_local_dead_before_panic_ub",
+        "tb_message_disabled_ref_ub",
+        "tb_message_copied_disabled_ref_ub",
+    ] {
         assert!(
             matches!(v3_miri_out[ub_id], ObservedOutcome::UndefinedBehavior { .. }),
             "{ub_id}: live Miri (-Zmiri-tree-borrows) must report UB, got {:?}",

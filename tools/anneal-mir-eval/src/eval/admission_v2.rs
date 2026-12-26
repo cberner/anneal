@@ -512,3 +512,30 @@ pub(super) fn check_reachable_targets_v2(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::IntTy;
+
+    /// A parameter may refer to a place that holds references. The result may
+    /// not, not even inside an `Option`.
+    #[test]
+    fn the_result_refers_to_no_place_with_references() {
+        let shared =
+            |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+        let bytes = shared(Ty::Slice { elem: Box::new(Ty::Int(IntTy::U8)) });
+        let nested = shared(bytes.clone());
+        for (local_tys, refused) in [
+            (vec![Ty::Unit, nested.clone()], false),
+            (vec![Ty::Unit, nested.clone(), bytes.clone()], false),
+            (vec![bytes.clone(), nested.clone()], false),
+            (vec![nested.clone(), bytes.clone()], true),
+            (vec![Ty::Option { elem: Box::new(nested) }, bytes], true),
+        ] {
+            let arg_count = local_tys.len() - 1;
+            let body = Body { arg_count, local_tys, ..Body::default() };
+            assert_eq!(body_returns_nested_ref_v2(&body), refused, "{body:?}");
+        }
+    }
+}

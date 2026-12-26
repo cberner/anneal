@@ -11,13 +11,15 @@
 use super::*;
 
 /// `Level::level` has one instance, which `Low` inherits. Downstream crates can
-/// instantiate `first`, and this crate does not.
+/// instantiate `first` and `reinterpret`, which is unsound, and this crate does
+/// not.
 const GENERIC_CRATE_LIB: &str = "
 trait Level { fn level() -> u64 { 3 } }
 #[allow(dead_code)]
 enum Low { A }
 impl Level for Low {}
 pub fn first<T: Copy>(a: T, _b: T) -> T { a }
+pub fn reinterpret<S: Copy, D: Copy>(s: S) -> D { unsafe { core::mem::transmute_copy(&s) } }
 pub fn zero() -> u64 { 0 }
 ";
 
@@ -59,15 +61,29 @@ fn crate_receipt_names_the_verified_instances_and_the_generic_residual() {
     assert_eq!(level["selected"], true, "{level}");
     let instances = json!(["<Low as Level>::level"]);
     assert_eq!(level["generic"], json!({"instances": instances, "instantiable_downstream": false}));
-    let first = entry("first");
-    assert_eq!(first["selected"], false, "{first}");
-    assert_eq!(first["generic"], json!({"instances": [], "instantiable_downstream": true}));
-    assert_eq!(receipt["unverified_generic_items"], json!([first]));
+    let residual = ["first", "reinterpret"].map(entry);
+    for item in &residual {
+        assert_eq!(item["selected"], false, "{item}");
+        assert_eq!(item["generic"], json!({"instances": [], "instantiable_downstream": true}));
+    }
+    assert_eq!(receipt["unverified_generic_items"], json!(residual));
     let assumptions = receipt["assumptions"].as_array().unwrap();
     assert!(
         assumptions.iter().any(|assumption| {
-            assumption.as_str().unwrap().contains("the 1 generic definition(s) in")
+            assumption.as_str().unwrap().contains("the 2 generic definition(s) in")
         }),
         "{assumptions:?}"
     );
+
+    // A consumer that needs every instance has to ask for it.
+    let path = dir.path().join("receipt.json");
+    fs::write(&path, receipt.to_string()).unwrap();
+    let inspect = |args: &[&str]| {
+        Command::new(&tools.cli).arg("inspect").arg(&path).args(args).output().unwrap()
+    };
+    assert_eq!(inspect(&[]).status.code(), Some(0));
+    let strict = inspect(&["--require-crate-scope"]);
+    assert_eq!(strict.status.code(), Some(1));
+    let report = String::from_utf8_lossy(&strict.stdout);
+    assert!(report.contains("leaves 2 generic item(s) unverified"), "{report}");
 }

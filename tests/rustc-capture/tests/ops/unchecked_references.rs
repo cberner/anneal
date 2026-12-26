@@ -6,8 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Ways to get a reference, a `Box`, or a `Vec` that the borrow checker does not
-//! check.
+//! Ways to get a reference, a `Box`, or a `Vec` that the borrow checker does
+//! not check.
 
 use crate::common::*;
 

@@ -1040,7 +1040,7 @@ signature, and any mismatch is `.unsupported`.
   `&[Int] -> &mut [Int]` arm (`.undefined`) is unreachable.
 - `.sliceGetUncheckedIndex`: `<[T]>::get_unchecked(idx: usize) -> &T` and
   `<[T]>::get_unchecked_mut(idx: usize) -> &mut T` for sized ref-free elements
-  and owned data (`library/core/src/slice/index.rs:237-268`,
+  and owned data (`library/core/src/slice/index.rs:237-267`,
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), UB when
   `idx >= len`.
 - `.ptrAdd`: see `ptrAddInMem`.

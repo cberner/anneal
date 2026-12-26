@@ -11,16 +11,15 @@
 //! calling them (`Trusted.MirSemantics.StructuralContracts`).
 
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
-use rustc_span::def_id::DefId;
-use rustc_span::sym;
-
-use crate::extract::Result;
-use crate::extract::collections::btree_set_elem;
-use crate::extract::types::ty;
-use crate::ir;
+use rustc_span::{def_id::DefId, sym};
 
 use super::{
-    check_trivial_clone_arg, core_or_alloc_def_path, implements_trivial_clone, is_global_allocator,
+    check_trivial_clone_arg, core_or_alloc_def_path, has_library_ops, implements_trivial_clone,
+    is_global_allocator,
+};
+use crate::{
+    extract::{Result, collections::btree_set_elem, types::ty},
+    ir,
 };
 
 /// Map the resolved callee `def_id`, whose path is `path`, to
@@ -35,6 +34,9 @@ pub(in crate::extract) fn structural_clone_op<'tcx>(
     path: &str,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
+    if !has_library_ops() {
+        return Ok(None);
+    }
     let cloned = match path {
         // The compiler makes up the impl of a tuple, so this is the method of
         // the trait itself.
@@ -86,6 +88,9 @@ pub(in crate::extract) fn structural_compare_op<'tcx>(
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
+    if !has_library_ops() {
+        return Ok(None);
+    }
     let is_method = |name| tcx.get_diagnostic_item(name) == Some(def_id);
     let is_ne = is_method(sym::cmp_partialeq_ne);
     let (compare, path) = if is_method(sym::cmp_partialeq_eq) {
@@ -112,8 +117,12 @@ pub(in crate::extract) fn structural_compare_op<'tcx>(
         _ if btree_set_elem(tcx, compared).is_some() => true,
         ty::Adt(adt, _) => matches!(
             core_or_alloc_def_path(tcx, adt.did()).as_deref(),
-            Some("core::option::Option" | "core::result::Result" | "alloc::vec::Vec"
-                | "alloc::boxed::Box")
+            Some(
+                "core::option::Option"
+                    | "core::result::Result"
+                    | "alloc::vec::Vec"
+                    | "alloc::boxed::Box"
+            )
         ),
         ty::Slice(_) | ty::Array(..) | ty::Bool | ty::Char => true,
         // Generic code calls this `eq`, for example the derived impl for `T`.
@@ -215,7 +224,9 @@ pub(in crate::extract) fn check_structural<'tcx>(
     StructuralCheck { tcx, typing_env, wanted, method, trivial_clone, open: Vec::new() }
         .check(ty)
         .map_err(|reason| {
-            format!("`{path}` uses the `{wanted:?}` impl of `{ty:?}`, which is unsupported: {reason}")
+            format!(
+                "`{path}` uses the `{wanted:?}` impl of `{ty:?}`, which is unsupported: {reason}"
+            )
         })
 }
 

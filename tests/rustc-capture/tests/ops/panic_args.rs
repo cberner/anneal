@@ -44,6 +44,8 @@ const SHOWN: &[(&str, &[&[&str]])] = &[
         &[&["copy _1"], &["copy _1"]],
     ),
     ("unused_constant() -> ! { let _five = 5u32; panic!(\"literal\") }", &[&[]]),
+    // A copied reference would not be allowed next to the raw pointer.
+    ("pointer(p: *const u8, x: u32) { assert!(!p.is_null(), \"x={x}\") }", &[&["copy _2"]]),
     // `_16` is the reference to the first length, and `_33` is the copy of it.
     (
         "lengths(a: &[u8], b: &[u8]) { assert!(a[0] == b[0], \"{} vs {}\", a.len(), b.len()) }",
@@ -77,6 +79,7 @@ const POINTEES: &[(&str, bool)] = &[
     ("exported() -> ! { panic!(\"{}\", EXPORTED) }", false),
     ("foreign() -> ! { panic!(\"{}\", FOREIGN) }", false),
     ("dangling() -> ! { unsafe { panic!(\"{}\", *DANGLING) } }", false),
+    ("behind_static() -> ! { panic!(\"{}\", POINTER) }", false),
 ];
 
 const STATICS: &str = "
@@ -87,6 +90,35 @@ static mut MUTABLE: bool = true;
 static EXPORTED: bool = true;
 unsafe extern \"C\" { safe static FOREIGN: bool; }
 const DANGLING: *const bool = core::ptr::dangling();
+static POINTER: &bool = &EXPORTED;
+";
+
+/// Statics, and an expression for a reference to each.
+const STATIC_REFERENCES: &[(&str, &str)] = &[
+    ("static mut S: bool = true;", "unsafe { &*&raw const S }"),
+    ("#[unsafe(no_mangle)] static S: bool = true;", "&S"),
+    ("unsafe extern \"C\" { safe static S: bool; }", "&S"),
+    ("static S: bool = true;", "&S"),
+];
+
+/// Items with a function `f` whose message shows the constant `REFERENCE`.
+const SHOWN_CONSTANTS: &[&str] = &[
+    "const C: &bool = REFERENCE;
+     pub fn f(c: bool) { if c { panic!(\"{}\", C) } }",
+    "pub fn f(c: bool) { if c { panic!(\"{}\", const { REFERENCE }) } }",
+    "pub trait Has { const C: &'static bool; }
+     impl Has for u8 { const C: &'static bool = REFERENCE; }
+     pub fn f(c: bool) { if c { panic!(\"{}\", u8::C) } }",
+    "pub trait Has { const C: &'static bool; }
+     impl Has for u8 { const C: &'static bool = REFERENCE; }
+     fn generic<T: Has>(c: bool) { if c { panic!(\"{}\", T::C) } }
+     pub fn f(c: bool) { generic::<u8>(c) }",
+];
+
+/// The same for an argument for a const parameter, which cannot be a reference.
+const SHOWN_CONST_ARGUMENT: &str = "
+    fn generic<const B: bool, const N: usize>(c: bool) { if c { panic!(\"{B} {N}\") } }
+    pub fn f(c: bool) { generic::<true, 3>(c) }
 ";
 
 const TYPES: &str = "
@@ -256,6 +288,36 @@ fn a_panic_that_shows_what_a_constant_points_to_needs_fixed_memory() {
             let expected = if *is_fixed { "core_call" } else { "unsupported" };
             assert_eq!(kinds, [expected], "{panic} {name}");
         }
+    }
+}
+
+/// Capture refuses a constant that points to a static, whatever the static is.
+/// So a message cannot show memory that changes through one.
+#[test]
+fn a_panic_cannot_show_a_static_through_a_constant() {
+    let run = |source: String| {
+        let capture = Capture::new(source.as_bytes());
+        let out = capture.command().args(["--edition=2024", "--select=f"]).output().unwrap();
+        (capture, out)
+    };
+    for (item, reference) in STATIC_REFERENCES {
+        for items in SHOWN_CONSTANTS {
+            let source = format!("{item}\n{}", items.replace("REFERENCE", reference));
+            let (_capture, out) = run(source);
+            assert_eq!(out.status.code(), Some(1), "{item} {items}: {}", stdout(&out));
+            let refusal = "constant references to static `S`";
+            assert!(stdout(&out).contains(refusal), "{item} {items}: {}", stdout(&out));
+        }
+    }
+    // Without a static, the same functions panic.
+    for items in SHOWN_CONSTANTS.iter().chain([&SHOWN_CONST_ARGUMENT]) {
+        let (capture, out) = run(items.replace("REFERENCE", "&true"));
+        assert!(out.status.success(), "{items}: {}", stdout(&out));
+        let manifest = capture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let blocks: Vec<_> = bodies.iter().flat_map(last_blocks).collect();
+        assert_eq!(blocks.len(), 1, "{items}");
+        assert_eq!(blocks[0]["terminator"]["op"]["kind"], "panic_abort", "{items}");
     }
 }
 

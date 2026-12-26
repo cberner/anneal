@@ -296,8 +296,8 @@ fn store_in(slot: usize, src: Value) -> Value {
 }
 
 /// The caller's memory may keep no reference to one of its own buffers that the
-/// call freed: `v` dropped on the way out of `fn keep<'a>(v: Box<usize>, slot:
-/// &mut Option<&'a usize>, other: &'a usize)`.
+/// call freed: `v` dropped on the way out of a function with the parameters
+/// `v: Box<usize>, slot: &mut Option<&'a usize>, other: &'a usize`.
 #[test]
 fn a_stored_reference_may_not_point_into_a_buffer_that_the_call_frees() {
     let shared = reference(SHARED, USIZE);

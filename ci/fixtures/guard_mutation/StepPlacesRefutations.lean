@@ -1228,6 +1228,33 @@ theorem canary_tb_ref_holder_places :
       | .error _ => false) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Allocation 1 is a `u8`, 2 points to 1, 3 to 2, and 4 to no allocation. -/
+private noncomputable def loadedRefMem : MemoryState :=
+  let slot (aid target : AllocId) : Allocation :=
+    { allocId := aid, alignLog2 := 3, mutability := .shared
+      bytes := List.replicate 8 (.init 0 (some target)) }
+  { nextAllocId := 6
+    allocations := [
+      { allocId := 1, alignLog2 := 0, mutability := .shared
+        bytes := [.init 5 none] },
+      slot 2 1, slot 3 2, slot 4 5] }
+
+/-- Guard `ref_holders_load_fault`: a load of a reference is undefined behavior
+if the reference is invalid. If the model has no check for the place that it
+points to, here a raw pointer, the load is unsupported. -/
+theorem refute_loaded_ref_fault :
+    let load (aid : AllocId) (ty : MirTy) : Except FaultKind Val :=
+      match readPlaceV2 [.ref .shared (.ref .shared ty)]
+          [.immediate (some (.ptr ⟨some aid, 0, .isize⟩))] loadedRefMem false
+          ⟨0, [.deref]⟩ with
+      | .ok (_, some v, _, _) => .ok v
+      | .ok _ => .error .unsupported
+      | .error k => .error k
+    load 2 (.int .i8 false) = .ok (.ptr ⟨some 1, 0, .isize⟩) ∧
+    load 4 (.int .i8 false) = .error .undefined ∧
+    load 3 (.rawPtr .shared (.int .i8 false)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guard `tb_move_variant_without_tree`: Tree Borrows does not support a move
 out of a variant of an enum in memory, neither of one that `readPlaceV2` puts
 there, where it has no tree, nor of one that was there before, nor of the

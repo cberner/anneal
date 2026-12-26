@@ -65,7 +65,8 @@ fn verify(name: &str, source: &str) -> VerifyOutcome {
 }
 
 /// The contracts say for which arguments each function returns, and that it
-/// unwinds for all others. The receipt says what a verified function may do.
+/// unwinds for all others. The proof also refutes two contracts that rule out
+/// the panics of `checked`. The receipt says what a verified function may do.
 pub(crate) fn verifies_functions_that_return_or_unwind() {
     let ok = verify("unwind", LIB);
     ok.expect_ok("crate_verified");

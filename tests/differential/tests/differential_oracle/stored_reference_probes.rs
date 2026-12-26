@@ -299,8 +299,8 @@ const SHARED_WRITES: &str = r#"
 /// Under Tree Borrows, `held` above dies when `rewrite` writes, so no claim may
 /// hold about these safe functions. The machine refuses `rewrite` at the end of
 /// the run (`tbReadOnlyKept`). In an entry state in which `p.m` leads back to
-/// `*p`, the write itself is undefined. `rewrite_behind_mut` has such states too,
-/// but the model already refuses it when it reads `*p`, in every state.
+/// `*p`, the write itself is undefined. `rewrite_behind_mut` has such states
+/// too, but the model already refuses it when it reads `*p`, in every state.
 #[test]
 fn writes_behind_shared_references_have_no_tree_borrows_claim_live() {
     let env = LiveV2Env::prepare();

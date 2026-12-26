@@ -32,10 +32,15 @@ fn packed() -> Ty {
     strukt(6, 4, 0, &[(0, Ty::Bool), (1, U16), (3, U8)])
 }
 
-/// `union { raw: [u8; 4], shape: Shape, packed: Packed }`.
+/// `#[repr(C)] struct { head: u8, shape: Shape }`.
+fn later() -> Ty {
+    strukt(7, 4, 0, &[(0, U8), (1, shape())])
+}
+
+/// `union { raw: [u8; 4], shape: Shape, packed: Packed, later: Later }`.
 fn of_shape() -> Ty {
-    let layout = json!({ "id": 5, "size": 4, "align_log2": 0, "field_offsets": [0, 0, 0] });
-    let fields = [array(U8, 4), shape(), packed()];
+    let layout = json!({ "id": 5, "size": 4, "align_log2": 0, "field_offsets": [0, 0, 0, 0] });
+    let fields = [array(U8, 4), shape(), packed(), later()];
     ty(json!({ "kind": "union", "layout": layout, "fields": fields }))
 }
 
@@ -70,14 +75,15 @@ fn a_place_in_a_union_is_read_alone() {
         let started = [Some(7), None, None, None];
         assert_eq!(read(&[raw.clone(), element(0)], &U8, &started), Returned(Val::u8(7)));
         assert_eq!(read(&[raw.clone(), element(1)], &U8, &started), uninit);
-        assert_eq!(read(&[raw.clone()], &array(U8, 4), &started), uninit);
-        let whole = read(&[raw.clone()], &array(U8, 4), &[Some(1), Some(2), Some(3), Some(4)]);
-        assert_eq!(whole, Returned(u8s(&[1, 2, 3, 4])));
+        let whole = |vals: &[Option<u8>]| read(std::slice::from_ref(&raw), &array(U8, 4), vals);
+        assert_eq!(whole(&started), uninit);
+        let all = whole(&[Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(all, Returned(u8s(&[1, 2, 3, 4])));
         // The same in an array of unions.
         let both = Val::Array(vec![bytes(&started), bytes(&[None, Some(8), None, None])]);
         let last =
             json!({ "kind": "constant_index", "offset": 1, "min_length": 2, "from_end": false });
-        let nested = usage(copy_place(1, &[last, raw, element(1)]));
+        let nested = usage(copy_place(1, &[last, raw.clone(), element(1)]));
         assert_eq!(run(&U8, nested, &array(union_ty.clone(), 2), both), Returned(Val::u8(8)));
 
         // The tag decides which variant the enum holds.
@@ -112,6 +118,21 @@ fn a_place_in_a_union_is_read_alone() {
         assert_eq!(discriminant(Some(3)), uninit);
         assert_eq!(discriminant(None), uninit);
         assert_eq!(discriminant(Some(2)), uninit);
+
+        // The tag is the one of the enum, wherever the enum is in the union.
+        let in_later = [field(3, &later()), field(1, &shape())];
+        let held = |tags: [u8; 2]| {
+            let vals = [Some(tags[0]), Some(tags[1]), None, Some(5)];
+            let place = [&in_later[..], &[downcast(0), field(1, &U8)]].concat();
+            let discriminant = json!({
+                "kind": "discriminant", "place": { "local": 1, "projection": in_later }
+            });
+            (read(&place, &U8, &vals), run(&isize_ty, discriminant, &union_ty, bytes(&vals)))
+        };
+        assert_eq!(held([1, 0]), (Returned(Val::u8(5)), Returned(Val::isize_val(0))));
+        let (other, discriminant) = held([0, 1]);
+        assert!(matches!(other, Undefined(_)), "{other:?}");
+        assert_eq!(discriminant, Returned(Val::isize_val(1)));
 
         // The evaluator refuses a field that is not aligned, as everywhere.
         let of_packed = |index, ty: &Ty| {

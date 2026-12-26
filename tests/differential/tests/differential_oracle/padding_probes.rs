@@ -98,6 +98,8 @@ const PROGRAMS: &[Program] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Machine {
     Default,
+    /// The default machine, for programs that `anneal-mir-eval` refuses.
+    KernelOnly,
     TreeBorrows,
 }
 
@@ -121,7 +123,7 @@ pub(super) fn check_byte_programs(
     fs::write(&src_path, src).expect("write programs");
     let ids: Vec<_> = programs.iter().map(|program| program.0).collect();
     let (compiled, preamble, tb) = match machine {
-        Machine::Default => {
+        Machine::Default | Machine::KernelOnly => {
             (env.capture_and_compile_v2(&work_dir, name, &src_path, &ids), BATCH_LEAN_PREAMBLE, "")
         }
         Machine::TreeBorrows => (
@@ -193,7 +195,7 @@ pub(super) fn check_programs(
     programs: &[Program],
 ) {
     let byte = match machine {
-        Machine::Default => BY_REFERENCE,
+        Machine::Default | Machine::KernelOnly => BY_REFERENCE,
         Machine::TreeBorrows => BY_POINTER,
     };
     let mut src = format!("{TYPES}{byte}{definitions}");

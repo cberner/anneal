@@ -566,7 +566,8 @@ structs. Returns `none` when any step is ill-typed or lacks layout. -/
 noncomputable def placeAlignAlongProjsV2 :
     MirTy → Nat → List ProjectionElem → Option (MirTy × Nat)
   | ty, curAlign, [] => some (ty, curAlign)
-  | .struct_ l fs, curAlign, .field idx fTy :: rest =>
+  | .struct_ l fs, curAlign, .field idx fTy :: rest
+  | .union_ l fs, curAlign, .field idx fTy :: rest =>
     match getElem? fs idx, getElem? l.fieldOffsets idx with
     | some elemTy, some off =>
       if !MirTy.beq elemTy fTy then
@@ -897,8 +898,8 @@ noncomputable def unionOnPlaceV2 : MirTy → Val → List ProjectionElem →
 /-- The place `projs` of the value `v` of type `ty` as a place in memory that
 holds only the first union the place goes into, at the start of allocation `1`:
 that memory, the type of the union, the projections from there on, and the type
-and offset of the place (`projectMemoryPlaceV2`). It is `none` if the place
-goes into no union. A union has the same limits as in `projectOneElemV2`. -/
+and offset of the place (`projectMemoryPlaceV2`, which refuses a union that the
+model does not support). It is `none` if the place goes into no union. -/
 noncomputable def unionPlaceV2 (ty : MirTy) (v : Val)
     (projs : List ProjectionElem) :
     Except FaultKind
@@ -909,8 +910,7 @@ noncomputable def unionPlaceV2 (ty : MirTy) (v : Val)
     match layoutOfTyV2 uTy with
     | none => .error .unsupported
     | some lay =>
-      if !isSupportedV2DataTy uTy || !Nat.beq bytes.length lay.size ||
-          !unionBytesNoProv bytes then
+      if !Nat.beq bytes.length lay.size || !unionBytesNoProv bytes then
         .error .unsupported
       else
         let mem : MemoryState := {
@@ -1383,11 +1383,11 @@ Without a downcast the leaf is deinitialized, the stricter reading: the
 place is a local rather than caller memory, and a body that reads the moved
 field again faults rather than reading the stale bytes. Through a downcast
 the leaf is left in place, the reading Miri implements: a variant's field may
-hold a niche enum's tag, and a later downcast reads the whole enum, so
-deinitializing the field would make both fault. MIR never reads a moved
-field again, and drop elaboration never drops an enum whole after a partial
-move out of it, so leaving the bytes changes no execution of a body `rustc`
-emits. The locals returned are those after the promotion. -/
+hold a niche enum's tag, which a later downcast needs, and one of an `Option`
+reads the whole enum. So deinitializing the field could make both fault. MIR
+never reads a moved field again, and drop elaboration never drops an enum whole
+after a partial move out of it, so leaving the bytes changes no execution of a
+body `rustc` emits. The locals returned are those after the promotion. -/
 noncomputable def moveLocalPlaceV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
     Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState) :=

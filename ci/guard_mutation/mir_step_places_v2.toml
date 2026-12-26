@@ -1185,12 +1185,40 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag_invalid"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a payload enum in memory whose tag names no variant holds none"
+anchor = '''
+      | .ok (some w) => Nat.beq w vi
+      | _ => false'''
+replacement = '''
+      | .ok (some w) => Nat.beq w vi
+      | _ => true'''
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_adt_mem_downcast_tag_inhabited"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "a payload enum in memory does not hold an uninhabited variant, whatever its tag is"
 anchor = "          if !(isInhabitedV2Ty pTy &&"
 replacement = "          if !(true &&"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_step_v2_adt_mem_downcast_tag"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_adt_mem_downcast_tag_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "the tag of a payload enum in memory is read where the enum is"
+anchor = "              memTagIsVariantV2 mem eTy ⟨aid, base + off⟩ midAlign? vi) then"
+replacement = "              memTagIsVariantV2 mem eTy ⟨aid, base⟩ midAlign? vi) then"
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_adt_mem_downcast_tag"
 sanity_module = "StepPlacesSanity"
@@ -1217,18 +1245,19 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_union_place_data_ty"
+guard_id = "step_v2_union_place_align"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
-description = "unionPlaceV2 rejects a union with a field that the model does not support in one"
+description = "a field of a union has the alignment of the place that holds the union"
 anchor = '''
-      if !isSupportedV2DataTy uTy || !Nat.beq bytes.length lay.size ||
-          !unionBytesNoProv bytes then'''
+  | .struct_ l fs, curAlign, .field idx fTy :: rest
+  | .union_ l fs, curAlign, .field idx fTy :: rest =>
+'''
 replacement = '''
-      if !Nat.beq bytes.length lay.size ||
-          !unionBytesNoProv bytes then'''
+  | .struct_ l fs, curAlign, .field idx fTy :: rest =>
+'''
 fixture_module = "StepPlacesRefutations"
-theorem_name = "refute_step_v2_union_place"
+theorem_name = "refute_step_v2_union_place_align"
 sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
@@ -1238,11 +1267,15 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "unionPlaceV2 rejects a union with a wrong number of bytes"
 anchor = '''
-      if !isSupportedV2DataTy uTy || !Nat.beq bytes.length lay.size ||
-          !unionBytesNoProv bytes then'''
+      if !Nat.beq bytes.length lay.size || !unionBytesNoProv bytes then
+        .error .unsupported
+      else
+        let mem'''
 replacement = '''
-      if !isSupportedV2DataTy uTy ||
-          !unionBytesNoProv bytes then'''
+      if !unionBytesNoProv bytes then
+        .error .unsupported
+      else
+        let mem'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_union_place"
 sanity_module = "StepPlacesSanity"
@@ -1254,9 +1287,15 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "unionPlaceV2 rejects a union that has a byte with provenance"
 anchor = '''
-      if !isSupportedV2DataTy uTy || !Nat.beq bytes.length lay.size ||
-          !unionBytesNoProv bytes then'''
-replacement = "      if !isSupportedV2DataTy uTy || !Nat.beq bytes.length lay.size then"
+      if !Nat.beq bytes.length lay.size || !unionBytesNoProv bytes then
+        .error .unsupported
+      else
+        let mem'''
+replacement = '''
+      if !Nat.beq bytes.length lay.size then
+        .error .unsupported
+      else
+        let mem'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_union_place"
 sanity_module = "StepPlacesSanity"

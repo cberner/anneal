@@ -93,7 +93,11 @@ a model of it.
      whose data pointer is the tag of an enum.
    - `inequality_of_iterators_rejected`: a `!=` whose `==` takes a slice
      iterator.
-4. **Copies of unions.** `union_copy_leaves_padding`: a copy of a union from
+4. **Reads through a variant of an enum.** `variant_read_accesses`: such a read
+   is an access to the bytes of the field and to no others.
+   `variant_read_races`: so it is a data race with a write of the enum by
+   another thread.
+5. **Copies of unions.** `union_copy_leaves_padding`: a copy of a union from
    memory has no value in the bytes that no field covers, as in the other
    machines.
 
@@ -2553,7 +2557,99 @@ theorem inequality_of_iterators_rejected :
     admits 1 = true :=
   ⟨rfl, rfl, rfl⟩
 
-/-! ## 12. Copies of Unions -/
+/-! ## 12. Reads Through a Variant of an Enum -/
+
+/-- Allocations `1` and `2`, each with a `Msg::Pair` whose first field has no
+value. -/
+@[expose] noncomputable def halfPairCm : CallerMemory :=
+  let pair (allocId : AllocId) : Allocation :=
+    { allocId, alignLog2 := 0, mutability := .mut
+      bytes := [.init 1 none, .uninit, .init 5 none] }
+  ⟨[pair 1, pair 2]⟩
+
+/-- A read of `((*p) as Pair).i`, or of the same field of a local in memory, is
+an access to that byte. Only the second read is defined, because the first field
+has no value. The enum is not a `Msg::Quit`, so a read of a field of that
+variant faults and needs no access. -/
+theorem variant_read_accesses :
+    let mem := entryMemoryWithCaller halfPairCm
+    let holder : MirTy := .struct_ ⟨7040, 6, 0, [0, 3]⟩ [msgTy, msgTy]
+    let field (i : Nat) : List ProjectionElem :=
+      [.downcast 1, .field i byteTy]
+    let behind (projs : List ProjectionElem) := placeReadAccesses
+      [.unit, .rawPtr .mut msgTy] [.immediate none, .immediate (some cellPtr)]
+      mem ⟨1, .deref :: projs⟩
+    let inLocal (bytes : List AllocByte) (projs : List ProjectionElem) :=
+      placeReadAccesses [.unit, holder] [.immediate none, .indirect ⟨3, 0⟩]
+        { nextAllocId := 4
+          allocations := [{ allocId := 3, alignLog2 := 0, mutability := .mut
+                            bytes }] }
+        ⟨1, .field 1 msgTy :: projs⟩
+    behind (field 0) = [MemAccess.mk .read 1 1 1] ∧
+    behind (field 1) = [MemAccess.mk .read 1 2 1] ∧
+    behind [.downcast 0, .field 0 byteTy] = [] ∧
+    inLocal [.uninit, .uninit, .uninit, .init 1 none, .uninit, .init 5 none]
+      (field 1) = [MemAccess.mk .read 3 5 1] :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- ```text
+fn read_pair(_1: &UnsafeCell<Msg>) {
+  bb0: _2 = UnsafeCell::get(copy _1) -> bb1
+  bb1: _3 = copy (((*_2) as Pair).1: u8); return
+}
+``` -/
+@[expose] noncomputable def readPairBody : Body where
+  argumentCount := 1
+  locals := [.unit, .ref .shared (.unsafeCell msgTy), .rawPtr .mut msgTy,
+    byteTy]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.unsafeCellGet msgTy) [.copy ⟨1, []⟩]
+        ⟨2, []⟩ (some 1) .continue_ },
+    { statements := [.assign ⟨3, []⟩
+        (.use (.copy ⟨2, [.deref, .downcast 1, .field 1 byteTy]⟩))]
+      terminator := .return_ }]
+  identity := "canary::read_pair"
+
+/-- ```text
+fn write_pair(_1: &UnsafeCell<Msg>) {
+  bb0: _2 = UnsafeCell::get(copy _1) -> bb1
+  bb1: (*_2) = Msg::Pair(const 8_u8, const 9_u8); return
+}
+``` -/
+@[expose] noncomputable def writePairBody : Body where
+  argumentCount := 1
+  locals := [.unit, .ref .shared (.unsafeCell msgTy), .rawPtr .mut msgTy]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.unsafeCellGet msgTy) [.copy ⟨1, []⟩]
+        ⟨2, []⟩ (some 1) .continue_ },
+    { statements := [.assign ⟨2, [.deref]⟩
+        (.aggregateAdtEnum msgTy 1 [byteOp 8, byteOp 9])]
+      terminator := .return_ }]
+  identity := "canary::write_pair"
+
+/-- One thread reads a field of a `Msg::Pair` in an `UnsafeCell`, and another
+one writes the enum. Without synchronization, this is a data race in either
+order, although the reader never reads the tag. The same schedules complete if
+the threads have a cell each. -/
+theorem variant_read_races :
+    let prog := mkProg [readPairBody, writePairBody]
+    let start (cell : Val) :=
+      initOr emptyConcState halfPairCm
+        [⟨0, readPairBody, [cellPtr]⟩, ⟨1, writePairBody, [cell]⟩]
+    let readFirst := [stepT0, stepT0, stepT1, stepT1]
+    let writeFirst := [stepT1, stepT1, stepT0, stepT0]
+    let returns := [stepT0, stepT1]
+    concurrentAdmits readPairBody = true ∧
+    concurrentAdmits writePairBody = true ∧
+    traceFault prog readFirst (start cellPtr) = some .undefined ∧
+    traceFault prog writeFirst (start cellPtr) = some .undefined ∧
+    traceCompletes prog (readFirst ++ returns) (start atomPtr) = true ∧
+    traceCompletes prog (writeFirst ++ returns) (start atomPtr) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## 13. Copies of Unions -/
 
 /-- ```text
 fn read_as_u32(_1: &UnsafeCell<ty>) {

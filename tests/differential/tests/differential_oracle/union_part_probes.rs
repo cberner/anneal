@@ -68,9 +68,33 @@ const DEFINITIONS: &str = "
         pub inner: Inner,
     }
 
+    /// The enum is at byte 4.
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    pub struct Later { pub head: [u8; 4], pub tagged: Tagged }
+
+    /// `word` is at byte 3 and `last` at byte 5, which are not aligned.
+    #[derive(Clone, Copy)]
+    #[repr(C, packed)]
+    pub struct Packed { pub head: [u8; 3], pub word: u16, pub last: u16 }
+
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    pub union Wide {
+        pub halves: [Half; 2],
+        pub later: Later,
+        pub tags: [Tagged; 2],
+        pub packed: Packed,
+    }
+
     #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Holder { pub byte: u8, pub slot: Slot }
+
+    /// The fields of `slot` are not aligned.
+    #[derive(Clone, Copy)]
+    #[repr(C, packed)]
+    pub struct PackedHolder { pub byte: u8, pub slot: Slot }
 
     #[derive(Clone, Copy)]
     #[repr(C)]
@@ -83,6 +107,14 @@ const DEFINITIONS: &str = "
     /// and 3 have the values 2 and 3.
     macro_rules! slot {
         ($a:literal) => { Slot { half: MaybeUninit::new(Half { a: $a, b: 0x0302 }) } };
+    }
+
+    /// The same, followed by four bytes in which byte 0 has the value `b`, byte
+    /// 1 has none, and bytes 2 and 3 have the values 4 and 5.
+    macro_rules! wide {
+        ($a:literal, $b:literal) => {
+            Wide { halves: [Half { a: $a, b: 0x0302 }, Half { a: $b, b: 0x0504 }] }
+        };
     }
 ";
 
@@ -166,6 +198,31 @@ const PROGRAMS: &[(&str, &str, Option<u8>)] = &[
         "let slot = slot!(1); match slot.single { Single::Data(Half { b, .. }) => b as u8 }",
         Some(2),
     ),
+    // The tag is byte 4 of the union, and byte 0 is another valid tag.
+    (
+        "later",
+        "let wide = wide!(1, 0);
+         match wide.later.tagged { Tagged::Data(_, word) => word as u8, Tagged::Empty => 9 }",
+        Some(4),
+    ),
+    (
+        "later_other",
+        "let wide = wide!(0, 1);
+         match wide.later.tagged { Tagged::Data(_, word) => word as u8, Tagged::Empty => 9 }",
+        Some(9),
+    ),
+    (
+        "later_invalid",
+        "let wide = wide!(0, 2);
+         match wide.later.tagged { Tagged::Data(_, word) => word as u8, Tagged::Empty => 9 }",
+        None,
+    ),
+    (
+        "later_element",
+        "let wide = wide!(1, 0);
+         match wide.tags[1] { Tagged::Data(_, word) => word as u8, Tagged::Empty => 9 }",
+        Some(4),
+    ),
     (
         "mention",
         "let slot = Slot { start: 2 }; let _ = slot.flagged; let _ = slot.raw[3]; 7",
@@ -188,6 +245,13 @@ const PROGRAMS: &[(&str, &str, Option<u8>)] = &[
         None,
     ),
     (
+        "later_in_memory",
+        "let wide = wide!(1, 0);
+         let wide = &raw const wide;
+         match (*wide).later.tagged { Tagged::Data(_, word) => word as u8, Tagged::Empty => 9 }",
+        Some(4),
+    ),
+    (
         "tagged_after_borrow",
         "let slot = slot!(0);
          let _borrow = &raw const slot;
@@ -196,21 +260,70 @@ const PROGRAMS: &[(&str, &str, Option<u8>)] = &[
     ),
 ];
 
-fn check(name: &str, machine: Machine) {
+/// Programs with a place that its type does not align, which `anneal-mir-eval`
+/// refuses.
+const PACKED_PROGRAMS: &[(&str, &str, Option<u8>)] = &[
+    ("packed", "let wide = wide!(1, 7); wide.packed.word as u8", Some(3)),
+    ("packed_uninit", "let wide = wide!(1, 7); wide.packed.last as u8", None),
+    (
+        "packed_in_memory",
+        "let wide = wide!(1, 7); let wide = &raw const wide; (*wide).packed.word as u8",
+        Some(3),
+    ),
+    (
+        "packed_write",
+        "let mut wide = wide!(1, 7);
+         let wide = &raw mut wide;
+         (*wide).packed.word = 0x0906;
+         (*wide).halves[1].a",
+        Some(9),
+    ),
+    (
+        "in_packed",
+        "let holder = PackedHolder { byte: 9, slot: slot!(1) }; holder.slot.pair.word as u8",
+        Some(2),
+    ),
+    (
+        "in_packed_in_memory",
+        "let holder = PackedHolder { byte: 9, slot: slot!(1) };
+         let holder = &raw const holder;
+         (*holder).slot.pair.word as u8",
+        Some(2),
+    ),
+];
+
+/// The same with an enum in a packed struct. Under Tree Borrows, the model
+/// reads the tag of an enum only if the enum is aligned.
+const PACKED_ENUM_PROGRAMS: &[(&str, &str, Option<u8>)] = &[(
+    "in_packed_tagged",
+    "let holder = PackedHolder { byte: 1, slot: slot!(0) };
+     let holder = &raw const holder;
+     match (*holder).slot.tagged { Tagged::Data(_, word) => word as u8, Tagged::Empty => 9 }",
+    Some(2),
+)];
+
+fn check(name: &str, machine: Machine, programs: &[&[(&str, &str, Option<u8>)]]) {
     let mut src = DEFINITIONS.to_owned();
-    for (id, body, _) in PROGRAMS {
+    let programs = programs.concat();
+    for (id, body, _) in &programs {
         src.push_str(&format!("\n    pub fn {id}() -> u8 {{ unsafe {{ {body} }} }}\n"));
     }
-    let results: Vec<_> = PROGRAMS.iter().map(|program| (program.0, program.2)).collect();
+    let results: Vec<_> = programs.iter().map(|program| (program.0, program.2)).collect();
     check_byte_programs(name, machine, &src, &results);
 }
 
 #[test]
 fn reads_of_a_place_in_a_union_read_only_its_bytes() {
-    check("union_part", Machine::Default);
+    check("union_part", Machine::Default, &[PROGRAMS]);
+}
+
+#[test]
+fn reads_of_a_packed_place_in_a_union_read_only_its_bytes() {
+    let programs = &[PACKED_PROGRAMS, PACKED_ENUM_PROGRAMS];
+    check("union_part_packed", Machine::KernelOnly, programs);
 }
 
 #[test]
 fn reads_of_a_place_in_a_union_read_only_its_bytes_under_tree_borrows() {
-    check("union_part_tb", Machine::TreeBorrows);
+    check("union_part_tb", Machine::TreeBorrows, &[PROGRAMS, PACKED_PROGRAMS]);
 }

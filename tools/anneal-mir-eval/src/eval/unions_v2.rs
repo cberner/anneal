@@ -24,7 +24,7 @@ use super::{
 use crate::{
     ir::{Mutability, ProjectionElem, Ty},
     memory::{Allocation, MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect},
-    value::{FaultDetail, FaultKind, UbClass, Val, has_provenance, is_data_ty_v2},
+    value::{FaultDetail, FaultKind, UbClass, Val, has_provenance},
 };
 
 /// A place in memory that holds only the union the place goes into.
@@ -46,8 +46,7 @@ fn union_place_v2(
         let prefix = project_val_field_v2(ty, val, &projs[..at], endian);
         let Ok((union_ty @ Ty::Union(_), Val::Bytes(bytes))) = prefix else { continue };
         let lay = layout_of_ty(&union_ty, true)
-            .filter(|lay| lay.size == bytes.len() as u64)
-            .filter(|_| is_data_ty_v2(&union_ty) && !has_provenance(&bytes))
+            .filter(|lay| lay.size == bytes.len() as u64 && !has_provenance(&bytes))
             .ok_or_else(|| FaultDetail::unsupported("unmodeled read of a union field"))?;
         let align_log2 = lay.align_log2;
         let mutability = Mutability::Shared;

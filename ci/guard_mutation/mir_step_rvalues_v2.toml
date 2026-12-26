@@ -598,6 +598,18 @@ sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_union_discriminant_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "the discriminant of an enum in a union is read at the offset of the enum"
+anchor = "      match readMemDiscriminantV2 mem 1 off effAlign leafTy dstTy with"
+replacement = "      match readMemDiscriminantV2 mem 1 0 effAlign leafTy dstTy with"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_union_discriminant"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_union_discriminant"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"

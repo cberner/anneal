@@ -11,10 +11,10 @@
 # `ci-pr.yml` and `ci-trusted.yml` are skipped because the `anneal-ci` engine
 # release, GHCR registry and signing identity exist only in `google/anneal`.
 #
-# Each job but the audit jobs loads its image from an artifact that
-# `fork-images.yml` built on the trunk, or builds it from the check's
-# Dockerfile if there is none for these sources; the audit jobs always build
-# it.
+# Each job but the audit jobs mounts the files of its image from an artifact
+# that `fork-images.yml` built on the trunk, or builds the image from the
+# check's Dockerfile if there is none for these sources; the audit jobs
+# always build it.
 # It then vendors the locked crates and runs the check's
 # command through `ci/scripts/fork_container.sh`, which explains how its
 # container compares with the engine's sandbox. The

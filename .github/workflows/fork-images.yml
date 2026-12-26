@@ -76,14 +76,39 @@ jobs:
           key="$(python3 -I -B ci/fork_image.py key "${ENV_NAME}")"
           ci/scripts/fork_container.sh image "${ENV_NAME}"
           ci/scripts/fork_container.sh save "${ENV_NAME}" \
-            "${RUNNER_TEMP}/${ENV_NAME}.tar.zst"
-          echo "artifact=fork-image-${ENV_NAME}-${key}" >> "${GITHUB_OUTPUT}"
+            "${RUNNER_TEMP}/${ENV_NAME}.squashfs"
+          echo "artifact=fork-tree-${ENV_NAME}-${key}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check that a job can use the saved image
+        # As a job of `fork-ci.yml` uses it, so that a tree that cannot be
+        # mounted, or that a check cannot run in, is never uploaded.
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          ENV_NAME: ${{ matrix.env }}
+        run: |
+          set -euo pipefail
+          docker image rm "${ENV_NAME}:fork"
+          ci/scripts/fork_container.sh use "${ENV_NAME}" \
+            "${RUNNER_TEMP}/${ENV_NAME}.squashfs"
+          mkdir -p "${RUNNER_TEMP}/vendor"
+          ci/scripts/fork_container.sh run "${ENV_NAME}" --nested-sandbox \
+            -- sh -ec '
+              cargo --version
+              rustc --version
+              if [ -x /opt/anneal-lean/bin/lean ]; then lean --version; fi
+              unshare --user --map-root-user --mount true
+              touch /scratch/written
+              if touch /usr/bin/written 2>/dev/null; then exit 1; fi
+            '
 
       - name: Upload the image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.image.outputs.artifact }}
-          path: ${{ runner.temp }}/${{ matrix.env }}.tar.zst
+          path: ${{ runner.temp }}/${{ matrix.env }}.squashfs
           if-no-files-found: error
           compression-level: 0
           retention-days: 30

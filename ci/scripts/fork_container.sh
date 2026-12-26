@@ -13,13 +13,18 @@
 #
 #   fork_container.sh image <env>...
 #     Build `ci/docker/<env>.Dockerfile` as the local image `<env>:fork`. If
-#     `FORK_IMAGE_TOKEN` is set, first look for the image that a trunk run of
-#     `fork-images.yml` built from the same inputs, and load that instead;
-#     `ci/fork_image.py` explains which runs it accepts.
+#     `FORK_IMAGE_TOKEN` is set, first look for the tree that a trunk run of
+#     `fork-images.yml` saved of the image with the same inputs, and use that
+#     instead; `ci/fork_image.py` explains which runs it accepts.
 #
 #   fork_container.sh save <env> <file>
-#     Write the local image `<env>:fork` to `<file>`, compressed with `zstd`,
-#     for `fork-images.yml` to upload.
+#     Write the files of the local image `<env>:fork` to `<file>` as a
+#     squashfs tree, for `fork-images.yml` to upload.
+#
+#   fork_container.sh use <env> <file>
+#     Make `<env>:fork` from a tree that `save` wrote, without unpacking it:
+#     mount `<file>`, import the small part of the tree as the image, and
+#     have `run` mount the rest into the container. `use_tree` explains.
 #
 #   fork_container.sh blobs [zerocopy]
 #     Vendor the locked crates with the `anneal-verify:fork` image and, when
@@ -53,6 +58,11 @@ die() {
 
 VENDOR_DIR="${RUNNER_TEMP}/vendor"
 ZEROCOPY_DIR="${RUNNER_TEMP}/zerocopy"
+# Where `use` mounts the tree of `<env>:fork`, as `${TREE_DIR}/<env>`.
+TREE_DIR="${RUNNER_TEMP}/tree"
+# The image's configuration, in the tree that `save` writes.
+TREE_CONFIG=.fork-image.json
+FORK_IMAGE_PY="${GITHUB_WORKSPACE}/ci/fork_image.py"
 
 require_env_name() {
   if [[ ! "$1" =~ ^anneal-[a-z0-9-]+$ ]]; then
@@ -60,29 +70,105 @@ require_env_name() {
   fi
 }
 
-# Load `<env>:fork` from a trunk run's artifact. Print `loaded` on success;
-# print nothing if there is no such artifact or it cannot be loaded, so that
-# the caller builds the image.
+# Set `TREE_MOUNTS` to the `docker run` options that mount the large
+# directories of the tree of `<env>:fork`, and `TREE_PATHS` to these
+# directories, relative to the tree. Both are empty if the image was built
+# here and so has all its files.
+#
+# The large directories are those in `/usr` and `/opt`, which hold the
+# toolchains. `/usr/sbin` stays in the image: `docker run --init` mounts its
+# init program there, and Docker cannot add a file to a read-only mount.
+tree_mounts() {
+  local root="${TREE_DIR}/$1"
+  local dir rel
+  TREE_MOUNTS=()
+  TREE_PATHS=()
+  if ! mountpoint -q "${root}"; then
+    return 0
+  fi
+  for dir in "${root}"/usr/*/ "${root}"/opt/*/; do
+    dir="${dir%/}"
+    rel="${dir#"${root}"/}"
+    if [ ! -d "${dir}" ] || [ -L "${dir}" ] || [ "${rel}" = usr/sbin ]; then
+      continue
+    fi
+    TREE_MOUNTS+=(-v "${dir}:/${rel}:ro")
+    TREE_PATHS+=("${rel}")
+  done
+}
+
+# `docker load` of an image of these sizes takes a minute, most of a job's
+# set-up. A squashfs tree needs no unpacking: the kernel reads from it what a
+# check opens. Docker runs no container from a directory, so the image
+# `<env>:fork` becomes the tree without its large directories, with the
+# environment and working directory of the image that `save` saw, and
+# `tree_mounts` adds the large directories to each container, read-only as
+# the whole image is under `run`.
+use_tree() {
+  if [ "$#" -ne 2 ]; then
+    die "use: expected an environment name and a file"
+  fi
+  local env_name="$1" file="$2"
+  local root="${TREE_DIR}/${env_name}"
+  local changes="${RUNNER_TEMP}/${env_name}.changes"
+  local rel
+  local -a excludes=("--exclude=./${TREE_CONFIG}") import_args=()
+  require_env_name "${env_name}"
+  sudo mkdir -p "${root}"
+  sudo mount -t squashfs -o loop,ro "${file}" "${root}"
+  tree_mounts "${env_name}"
+  if [ "${#TREE_PATHS[@]}" -eq 0 ]; then
+    die "use: ${file} holds no directory of /usr or /opt"
+  fi
+  for rel in "${TREE_PATHS[@]}"; do
+    excludes+=("--exclude=./${rel}/*")
+  done
+  python3 -I -B "${FORK_IMAGE_PY}" import-args "${root}/${TREE_CONFIG}" \
+    > "${changes}"
+  mapfile -d '' -t import_args < "${changes}"
+  rm -f "${changes}"
+  # In the pipeline, `pipefail` reports a failure of either command. Only
+  # root can read every file of the tree.
+  sudo tar -C "${root}" --anchored "${excludes[@]}" -cf - . \
+    | docker import "${import_args[@]}" - "${env_name}:fork" >&2
+}
+
+# Stop using a tree that `use_tree` could not make an image of.
+drop_tree() {
+  local root="${TREE_DIR}/$1"
+  if mountpoint -q "${root}"; then
+    sudo umount "${root}"
+  fi
+  docker image rm --force "$1:fork" >/dev/null 2>&1 || true
+}
+
+# Use the tree of `<env>:fork` from a trunk run's artifact. Print `loaded` on
+# success; print nothing if there is no such artifact or it cannot be used,
+# so that the caller builds the image.
 load_trunk_image() {
   local env_name="$1"
-  local archive="${RUNNER_TEMP}/${env_name}.tar.zst"
+  local archive="${RUNNER_TEMP}/${env_name}.squashfs"
   local status=0
   if [ -z "${FORK_IMAGE_TOKEN:-}" ]; then
     return 0
   fi
-  python3 -I -B "${GITHUB_WORKSPACE}/ci/fork_image.py" \
+  python3 -I -B "${FORK_IMAGE_PY}" \
     fetch "${env_name}" --out "${archive}" || status=$?
   if [ "${status}" -eq 0 ]; then
-    # In the pipeline, `pipefail` reports a failure of either command.
-    zstd --decompress --stdout "${archive}" | docker load >&2 || status=$?
+    # A process of its own: in a function called left of `||`, `set -e`
+    # does not stop at a command that fails.
+    bash "${BASH_SOURCE[0]}" use "${env_name}" "${archive}" || status=$?
     if [ "${status}" -eq 0 ]; then
       docker image inspect "${env_name}:fork" >/dev/null || status=$?
     fi
+    if [ "${status}" -ne 0 ]; then
+      drop_tree "${env_name}"
+    fi
   fi
-  rm -f "${archive}"
   if [ "${status}" -eq 0 ]; then
     echo loaded
   else
+    rm -f "${archive}"
     echo "fork_container.sh: building ${env_name}:fork here" >&2
   fi
 }
@@ -110,7 +196,24 @@ save_image() {
     die "save: expected an environment name and a file"
   fi
   require_env_name "$1"
-  docker save "$1:fork" | zstd -T0 -3 --quiet -o "$2"
+  local config="${RUNNER_TEMP}/$1.config.json"
+  local container
+  if ! command -v mksquashfs >/dev/null; then
+    sudo apt-get update
+    sudo apt-get install --yes --no-install-recommends squashfs-tools
+  fi
+  # `use_tree` gives the image it imports this environment and working
+  # directory, which a tree of files does not record.
+  docker image inspect --format '{{json .Config}}' "$1:fork" > "${config}"
+  container="$(docker create "$1:fork" true)"
+  docker cp "${config}" "${container}:/${TREE_CONFIG}"
+  rm -f "$2"
+  # In the pipeline, `pipefail` reports a failure of either command.
+  docker export "${container}" \
+    | mksquashfs - "$2" -tar -comp zstd -Xcompression-level 9 -b 1M \
+        -noappend -no-progress -quiet
+  docker rm "${container}" >/dev/null
+  rm -f "${config}"
   ls -l "$2"
 }
 
@@ -119,9 +222,11 @@ vendor_crates() {
   mkdir -p "${blob_dir}" "${VENDOR_DIR}"
   # The script strips Cargo configuration and credentials from the tree it
   # packs.
+  tree_mounts anneal-verify
   docker run --rm \
     -v "${GITHUB_WORKSPACE}:/work:ro" \
     -v "${blob_dir}:/out:rw" \
+    "${TREE_MOUNTS[@]}" \
     -w /work \
     anneal-verify:fork \
     python3 -I -B /work/ci/docker/vendor_crates_blob.py \
@@ -277,6 +382,7 @@ run_check() {
   # run programs from it, and a `tmpfs` would take its space from the
   # runner's memory.
   mkdir -p "${RUNNER_TEMP}/scratch/home" "${RUNNER_TEMP}/tmp"
+  tree_mounts "${env_name}"
   # Without capabilities, root in the container cannot write to the runner's
   # scratch directory, so run as the runner's user.
   local runner_uid runner_gid
@@ -297,6 +403,7 @@ run_check() {
     -v "${RUNNER_TEMP}/scratch:/scratch:rw" \
     -v "${RUNNER_TEMP}/tmp:/tmp:rw" \
     -v "${VENDOR_DIR}:/opt/anneal-cargo-vendor:ro" \
+    "${TREE_MOUNTS[@]}" \
     -w /work \
     -e HOME=/scratch/home \
     -e TMPDIR=/tmp \
@@ -306,13 +413,14 @@ run_check() {
 }
 
 if [ "$#" -eq 0 ]; then
-  die "expected a subcommand: image, save, blobs or run"
+  die "expected a subcommand: image, save, use, blobs or run"
 fi
 subcommand="$1"
 shift
 case "${subcommand}" in
   image) build_images "$@" ;;
   save) save_image "$@" ;;
+  use) use_tree "$@" ;;
   blobs) fetch_blobs "$@" ;;
   run) run_check "$@" ;;
   *) die "unknown subcommand: ${subcommand}" ;;

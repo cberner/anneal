@@ -244,9 +244,9 @@ class FetchTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.out = Path(tmp.name) / f"{ENV}.tar.zst"
+        self.out = Path(tmp.name) / f"{ENV}.squashfs"
         self.name = fork_image.artifact_name(ENV, fork_image.image_key(ENV))
-        self.good = archive({f"{ENV}.tar.zst": IMAGE})
+        self.good = archive({f"{ENV}.squashfs": IMAGE})
 
     def fetch(self, runs: list[dict[str, Any]],
               artifacts: list[dict[str, Any]],
@@ -276,11 +276,11 @@ class FetchTests(unittest.TestCase):
             artifact(10, self.name, runs[0], created_at="2026-01-01T00:00:00Z"),
             artifact(20, self.name, runs[1], created_at="2026-01-08T00:00:00Z"),
             artifact(30, self.name, runs[2], created_at="2026-01-09T00:00:00Z"),
-            artifact(40, "fork-image-anneal-base-" + "0" * 32, runs[1],
+            artifact(40, "fork-tree-anneal-base-" + "0" * 32, runs[1],
                      created_at="2026-01-10T00:00:00Z"),
         ]
-        archives = {10: archive({f"{ENV}.tar.zst": b"old"}), 20: self.good,
-                    30: archive({f"{ENV}.tar.zst": b"untrusted"})}
+        archives = {10: archive({f"{ENV}.squashfs": b"old"}), 20: self.good,
+                    30: archive({f"{ENV}.squashfs": b"untrusted"})}
         found, seen = self.fetch(runs, artifacts, archives)
         self.assertTrue(found)
         self.assertEqual(self.out.read_bytes(), IMAGE)
@@ -368,9 +368,9 @@ class FetchTests(unittest.TestCase):
 
     def test_archive_must_hold_exactly_the_image(self) -> None:
         cases = {
-            "other name": archive({"other.tar.zst": IMAGE}),
-            "extra member": archive({f"{ENV}.tar.zst": IMAGE, "x": b""}),
-            "path": archive({f"../{ENV}.tar.zst": IMAGE}),
+            "other name": archive({"other.squashfs": IMAGE}),
+            "extra member": archive({f"{ENV}.squashfs": IMAGE, "x": b""}),
+            "path": archive({f"../{ENV}.squashfs": IMAGE}),
             "empty": archive({}),
             "not a zip": b"not a zip",
         }
@@ -440,101 +440,266 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(fork_image.main(["paths", ENV]), 0)
 
 
+class ImportArgsTests(unittest.TestCase):
+    def test_options_restore_environment_and_working_directory(self) -> None:
+        config = {
+            "Env": ["PATH=/opt/lean/bin:/usr/bin", "LANG=C.UTF-8",
+                    'ODD=a b "c" \\ $d', "EMPTY="],
+            "Cmd": ["/bin/bash"], "WorkingDir": "/work",
+            "Entrypoint": None, "Labels": {"x": "y"}, "Volumes": None,
+        }
+        self.assertEqual(fork_image.import_args(config), [
+            "--change", 'ENV PATH="/opt/lean/bin:/usr/bin"',
+            "--change", 'ENV LANG="C.UTF-8"',
+            "--change", 'ENV ODD="a b \\"c\\" \\\\ $d"',
+            "--change", 'ENV EMPTY=""',
+            "--change", 'WORKDIR "/work"',
+        ])
+        self.assertEqual(fork_image.import_args({}), [])
+        self.assertEqual(fork_image.import_args({"Env": None}), [])
+
+    def test_settings_that_are_not_restored_are_refused(self) -> None:
+        for config in (
+                [], "x", {"Env": ["NOVALUE"]}, {"Env": ["1A=b"]},
+                {"Env": ["A=b\nENV C=d"]}, {"Env": [["A=b"]]},
+                {"Env": ["A=b\tc"]}, {"WorkingDir": "/work\nUSER 0"},
+                {"WorkingDir": ["/work"]}, {"Entrypoint": ["/bin/sh"]},
+                {"User": "0"}, {"Volumes": {"/data": {}}},
+                {"Shell": ["/bin/sh"]}, {"OnBuild": ["RUN x"]}):
+            with self.subTest(config=config):
+                with self.assertRaises(ValueError):
+                    fork_image.import_args(config)
+
+    def test_command_prints_each_option_with_a_nul(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        config = Path(tmp.name) / "config.json"
+        config.write_text('{"Env": ["A=b c"], "WorkingDir": "/work"}')
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", str(ROOT / "ci/fork_image.py"),
+             "import-args", str(config)], capture_output=True, check=True)
+        self.assertEqual(
+            done.stdout,
+            b'--change\0ENV A="b c"\0--change\0WORKDIR "/work"\0')
+        for text in ("{", '{"User": "0"}'):
+            config.write_text(text)
+            done = subprocess.run(
+                [sys.executable, "-I", "-B", str(ROOT / "ci/fork_image.py"),
+                 "import-args", str(config)], capture_output=True)
+            self.assertEqual((done.returncode, done.stdout), (2, b""))
+
+
 FAKE_DOCKER = """#!/bin/sh
 echo "docker $*" >> "$FAKE_LOG"
 case "$1" in
-  load) cat > /dev/null; echo "Loaded image: x"; exit "${FAKE_LOAD_RC:-0}" ;;
+  import) tar -tf - | sort > "$FAKE_IMPORTED"; exit "${FAKE_IMPORT_RC:-0}" ;;
   image) [ "$2" = inspect ] && exit "${FAKE_INSPECT_RC:-0}"; exit 0 ;;
-  save) printf image; exit 0 ;;
+  create) echo container; exit 0 ;;
+  export) printf tree; exit 0 ;;
 esac
 exit 0
 """
 
-# Stands in for `zstd`: copies its input, from a file or from standard input.
-FAKE_ZSTD = """#!/bin/sh
-out=
-for arg in "$@"; do
-  case "$arg" in
-    -o) out=next ;;
-    -*) ;;
-    *) if [ "$out" = next ]; then out="$arg"; else in="$arg"; fi ;;
-  esac
+# Stands in for `mount` of a tree that `save` wrote: makes the tree's
+# directories where the script wants it mounted. `mountpoint` and `umount`
+# go by the file `.mounted`.
+FAKE_MOUNT = """#!/bin/sh
+echo "mount $*" >> "$FAKE_LOG"
+[ "${FAKE_MOUNT_RC:-0}" = 0 ] || exit "$FAKE_MOUNT_RC"
+for root; do :; done
+mkdir -p "$root/etc" "$root/work"
+files="etc/passwd .fork-image.json"
+if [ -z "${FAKE_SMALL_TREE:-}" ]; then
+  mkdir -p "$root/usr/bin" "$root/usr/lib" "$root/usr/sbin"
+  mkdir -p "$root/opt/tool/bin"
+  ln -s lib "$root/usr/lib64"
+  files="$files usr/bin/sh usr/lib/libc usr/sbin/init opt/tool/bin/tool"
+  files="$files opt/note"
+fi
+for file in $files; do
+  echo x > "$root/$file"
 done
-if [ -n "$out" ]; then cat > "$out"; else cat "$in"; fi
+touch "$root/.mounted"
 """
+
+FAKE_TOOLS = {
+    "docker": FAKE_DOCKER,
+    "mount": FAKE_MOUNT,
+    "sudo": '#!/bin/sh\nexec "$@"\n',
+    "mountpoint": '#!/bin/sh\n[ -e "$2/.mounted" ]\n',
+    "umount": ('#!/bin/sh\necho "umount $*" >> "$FAKE_LOG"\n'
+               'mv "$1/.mounted" "$1/.unmounted"\n'),
+    "mksquashfs": ('#!/bin/sh\necho "mksquashfs $*" >> "$FAKE_LOG"\n'
+                   'cat > "$2"\n'),
+}
 
 # Stands in for `ci/fork_image.py`.
 FAKE_FETCH = """import os, sys
 with open(os.environ["FAKE_LOG"], "a") as log:
-    log.write("fetch " + " ".join(sys.argv[1:]) + "\\n")
+    log.write("fork_image " + " ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "import-args":
+    sys.stdout.write('--change\\0ENV A="b c"\\0')
+    sys.exit(int(os.environ.get("FAKE_ARGS_RC", "0")))
 rc = int(os.environ.get("FAKE_FETCH_RC", "0"))
 if rc == 0:
     with open(sys.argv[sys.argv.index("--out") + 1], "w") as out:
-        out.write("image")
+        out.write("tree")
 sys.exit(rc)
 """
 
 
 class ContainerScriptTests(unittest.TestCase):
-    """`fork_container.sh image` and `save`, with a fake Docker."""
+    """`fork_container.sh` with a fake Docker and a fake `mount`."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.workspace = self.tmp / "work"
-        self.runner_temp = self.tmp / "temp"
         self.log = self.tmp / "log"
+        self.imported = self.tmp / "imported"
         bin_dir = self.tmp / "bin"
-        for directory in (self.workspace / "ci", self.runner_temp, bin_dir):
+        for directory in (self.workspace / "ci", bin_dir):
             directory.mkdir(parents=True)
         (self.workspace / "ci/fork_image.py").write_text(FAKE_FETCH)
-        for name, text in (("docker", FAKE_DOCKER), ("zstd", FAKE_ZSTD)):
+        for name, text in FAKE_TOOLS.items():
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
         self.env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "GITHUB_WORKSPACE": str(self.workspace),
-            "RUNNER_TEMP": str(self.runner_temp),
             "FAKE_LOG": str(self.log),
+            "FAKE_IMPORTED": str(self.imported),
         }
+        self.fresh_runner_temp("temp")
+
+    def fresh_runner_temp(self, name: str) -> None:
+        self.runner_temp = self.tmp / name
+        self.runner_temp.mkdir()
+        self.env["RUNNER_TEMP"] = str(self.runner_temp)
+        self.tree = self.runner_temp / "tree/anneal-base"
+        self.archive = self.runner_temp / "anneal-base.squashfs"
 
     def run_script(self, *args: str, **env: str) -> list[str]:
-        """Run the script; return what it asked Docker and the fetcher."""
+        """Run the script; return the commands that the fakes saw."""
         self.log.write_text("")
         subprocess.run(
             ["bash", str(ROOT / "ci/scripts/fork_container.sh"), *args],
             env={**self.env, **env}, check=True, capture_output=True)
-        return [" ".join(line.split()[:2])
-                for line in self.log.read_text().splitlines()]
+        return self.log.read_text().splitlines()
 
-    def test_image_is_built_unless_a_trunk_image_loads(self) -> None:
+    def short(self, *args: str, **env: str) -> list[str]:
+        return [" ".join(line.split()[:2])
+                for line in self.run_script(*args, **env)]
+
+    def left_over(self) -> list[str]:
+        return sorted(path.name for path in self.runner_temp.iterdir())
+
+    def mounted(self) -> bool:
+        return (self.tree / ".mounted").exists()
+
+    def test_image_is_built_unless_a_trunk_tree_is_used(self) -> None:
         build = ["docker build", "docker image"]
-        fetch = ["fetch fetch"]
-        loaded = fetch + ["docker load", "docker image"]
+        fetch = ["fork_image fetch"]
+        mount = fetch + ["mount -t"]
+        used = mount + ["fork_image import-args", "docker import"]
+        drop = ["umount " + str(self.tmp), "docker image"]
         cases = [
             ("no token", {}, build),
             ("no artifact", {"FAKE_FETCH_RC": "3"}, fetch + build),
             ("fetch fails", {"FAKE_FETCH_RC": "1"}, fetch + build),
-            ("loaded", {}, loaded + ["docker image"]),
-            ("load fails", {"FAKE_LOAD_RC": "1"},
-             fetch + ["docker load"] + build),
-            ("archive holds another image", {"FAKE_INSPECT_RC": "1"},
-             loaded + build),
+            ("used", {}, used + ["docker image", "docker image"]),
+            ("mount fails", {"FAKE_MOUNT_RC": "32"},
+             mount + ["docker image"] + build),
+            ("no large directory", {"FAKE_SMALL_TREE": "1"},
+             mount + drop + build),
+            ("no settings", {"FAKE_ARGS_RC": "2"},
+             mount + ["fork_image import-args"] + drop + build),
+            ("import fails", {"FAKE_IMPORT_RC": "1"}, used + drop + build),
+            ("no image", {"FAKE_INSPECT_RC": "1"},
+             used + ["docker image"] + drop + build),
         ]
-        for label, env, expected in cases:
+        for number, (label, env, expected) in enumerate(cases):
             with self.subTest(label):
+                self.fresh_runner_temp(f"temp{number}")
                 if label != "no token":
                     env = {"FORK_IMAGE_TOKEN": "tok", **env}
+                log = self.short("image", "anneal-base", **env)
                 self.assertEqual(
-                    self.run_script("image", "anneal-base", **env), expected)
-                self.assertEqual(list(self.runner_temp.iterdir()), [])
+                    [line.replace(str(self.tree), str(self.tmp))
+                     for line in log],
+                    expected)
+                # Only a tree that is used stays mounted, with its file.
+                self.assertEqual(self.mounted(), label == "used")
+                self.assertEqual(self.archive.exists(), label == "used")
 
-    def test_save_writes_the_compressed_image(self) -> None:
-        out = self.runner_temp / "anneal-base.tar.zst"
+    def test_use_imports_the_small_part_and_run_mounts_the_rest(self) -> None:
+        self.archive.write_text("tree")
+        log = self.run_script("use", "anneal-base", str(self.archive))
+        self.assertEqual(log, [
+            f"mount -t squashfs -o loop,ro {self.archive} {self.tree}",
+            f"fork_image import-args {self.tree}/.fork-image.json",
+            'docker import --change ENV A="b c" - anneal-base:fork',
+        ])
+        # The large directories are empty in the image; `/usr/sbin`, where
+        # Docker mounts its init program, and the rest are whole.
+        self.assertEqual(self.imported.read_text().split(), [
+            "./", "./.mounted", "./etc/", "./etc/passwd", "./opt/",
+            "./opt/note", "./opt/tool/", "./usr/", "./usr/bin/", "./usr/lib/",
+            "./usr/lib64", "./usr/sbin/", "./usr/sbin/init", "./work/"])
+        (self.runner_temp / "vendor").mkdir()
+        run = self.run_script("run", "anneal-base", "--", "true")
+        self.assertEqual(len(run), 1)
+        mounts = [arg for arg in run[0].split() if str(self.tree) in arg]
+        self.assertEqual(mounts, [
+            f"{self.tree}/usr/bin:/usr/bin:ro",
+            f"{self.tree}/usr/lib:/usr/lib:ro",
+            f"{self.tree}/opt/tool:/opt/tool:ro"])
+        # Another image has no tree, so nothing more is mounted for it.
+        other = self.run_script("run", "anneal-verify", "--", "true")[0]
+        self.assertNotIn(str(self.tree), other)
+        (self.tree / ".mounted").unlink()
+        built = self.run_script("run", "anneal-base", "--", "true")[0]
+        self.assertNotIn(str(self.tree), built)
+
+    def test_vendoring_mounts_the_tree_of_its_image(self) -> None:
+        archive = self.runner_temp / "anneal-verify.squashfs"
+        archive.write_text("tree")
+        self.run_script("use", "anneal-verify", str(archive))
+        tree = self.runner_temp / "tree/anneal-verify"
+        # The fake Docker vendors nothing, so the script then fails.
+        self.log.write_text("")
+        subprocess.run(
+            ["bash", str(ROOT / "ci/scripts/fork_container.sh"), "blobs"],
+            env=self.env, check=False, capture_output=True)
+        vendor = self.log.read_text().splitlines()[0]
+        self.assertIn(f"-v {tree}/usr/bin:/usr/bin:ro", vendor)
+        self.assertIn(f"-v {tree}/opt/tool:/opt/tool:ro", vendor)
+
+    def test_save_writes_the_tree_with_the_image_settings(self) -> None:
+        out = self.runner_temp / "anneal-base.squashfs"
+        config = self.runner_temp / "anneal-base.config.json"
         self.assertEqual(
-            self.run_script("save", "anneal-base", str(out)), ["docker save"])
-        self.assertEqual(out.read_text(), "image")
+            self.run_script("save", "anneal-base", str(out)), [
+                "docker image inspect --format {{json .Config}} "
+                "anneal-base:fork",
+                "docker create anneal-base:fork true",
+                f"docker cp {config} container:/.fork-image.json",
+                "docker export container",
+                f"mksquashfs - {out} -tar -comp zstd -Xcompression-level 9 "
+                "-b 1M -noappend -no-progress -quiet",
+                "docker rm container",
+            ])
+        self.assertEqual(out.read_text(), "tree")
+        self.assertEqual(self.left_over(), ["anneal-base.squashfs"])
+
+    def test_use_and_save_reject_bad_arguments(self) -> None:
+        for args in (["use"], ["use", "anneal-base"], ["use", "x", "y"],
+                     ["save", "anneal-base"], ["save", "../x", "y"]):
+            with self.subTest(args=args):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.run_script(*args)
+                self.assertEqual(self.log.read_text(), "")
 
 
 if __name__ == "__main__":

@@ -220,7 +220,9 @@ fn neon_intrinsics_capture_operations_and_immediates() {
                 let (low, high) = (vmovn_u64(a), vshrn_n_u64::<32>(a));
                 let sum = vmlal_u32(vmull_u32(low, vdup_n_u32(c)), high, low);
                 let mixed = vextq_u64::<1>(sum, bytes);
-                vaddq_u64(vshlq_n_u64::<63>(mixed), veorq_u64(vshrq_n_u64::<64>(a), bytes))
+                let top = vshlq_n_u64::<63>(mixed);
+                let sum = vaddq_u64(top, veorq_u64(vshrq_n_u64::<64>(a), bytes));
+                vaddq_u64(sum, vdupq_n_u64(c as u64))
             }}
             // A caller needs no `target_feature` of its own.
             pub fn first_immediates(a: uint64x2_t) -> uint32x2_t {{
@@ -268,6 +270,8 @@ fn neon_intrinsics_capture_operations_and_immediates() {
                 json!({"kind": "neon_shl_u64", "imm": 63}),
                 json!({"kind": "neon_shr_u64", "imm": 64}),
                 json!({"kind": "simd_xor", "ty": u64x2}),
+                json!({"kind": "simd_add", "ty": u64x2}),
+                json!({"kind": "simd_splat", "ty": u64x2}),
                 json!({"kind": "simd_add", "ty": u64x2}),
             ],
         ),

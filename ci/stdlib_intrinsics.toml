@@ -703,6 +703,7 @@ rust_paths = [
   "core::core_simd::vector::Simd::<T, N>::splat",
   "core::simd::Simd::<T, N>::splat",
   "core::core_arch::arm_shared::neon::generated::vdup_n_u32",
+  "core::core_arch::arm_shared::neon::generated::vdupq_n_u64",
 ]
 can_panic = false
 diverges = false

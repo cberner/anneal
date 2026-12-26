@@ -126,6 +126,8 @@ fn x86_call<'tcx>(
 /// library/stdarch/crates/core_arch/src/:
 /// - arm_shared/neon/generated.rs:12463-12465: `vdup_n_u32` is
 ///   "uint32x2_t::splat(value)".
+/// - arm_shared/neon/generated.rs:12715-12717: `vdupq_n_u64` is
+///   "uint64x2_t::splat(value)".
 /// - arm_shared/neon/generated.rs:13194-13196,13320-13322: `veorq_u8` and
 ///   `veorq_u64` are "unsafe { simd_xor(a, b) }".
 /// - arm_shared/neon/generated.rs:2020-2022: `vaddq_u64` is
@@ -182,6 +184,7 @@ fn neon_call<'tcx>(
         "arm_shared::neon::generated::vdup_n_u32" => {
             ir::CoreCallOp::SimdSplat { ty: vector(IntWidth::I32, 2, 3) }
         }
+        "arm_shared::neon::generated::vdupq_n_u64" => ir::CoreCallOp::SimdSplat { ty: u64x2 },
         "arm_shared::neon::generated::veorq_u8" => ir::CoreCallOp::SimdXor { ty: u8x16 },
         "arm_shared::neon::generated::veorq_u64" => ir::CoreCallOp::SimdXor { ty: u64x2 },
         "arm_shared::neon::generated::vaddq_u64" => ir::CoreCallOp::SimdAdd { ty: u64x2 },

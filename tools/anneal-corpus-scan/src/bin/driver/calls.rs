@@ -154,6 +154,7 @@ fn neon_intrinsic_supported<'tcx>(
             | "arm_shared::neon::generated::vmull_u32"
             | "arm_shared::neon::generated::vmlal_u32"
             | "arm_shared::neon::generated::vdup_n_u32"
+            | "arm_shared::neon::generated::vdupq_n_u64"
             | "arm_shared::neon::generated::veorq_u8"
             | "arm_shared::neon::generated::veorq_u64"
             | "arm_shared::neon::generated::vaddq_u64",

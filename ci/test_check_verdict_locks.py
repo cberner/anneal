@@ -181,6 +181,25 @@ class VerdictLocksTests(unittest.TestCase):
             )
             self.assertTrue(any("rustc_private" in e for e in errs), errs)
 
+    def test_requires_extra_const_ub_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _stage_tree(root)
+            op = root / "trusted/locks/rustc-opsem-manifest.json"
+            op_data = json.loads(op.read_text(encoding="utf-8"))
+            options = op_data["required_capture_opts"]
+            for value in (False, 1, None):
+                options.pop("extra_const_ub_checks", None)
+                if value is not None:
+                    options["extra_const_ub_checks"] = value
+                op.write_text(
+                    json.dumps(op_data, indent=2) + "\n", encoding="utf-8"
+                )
+                _reseal_verdict_locks(root)
+                errs = cvl.validate_verdict_locks(root)
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("extra_const_ub_checks=true", errs[0])
+
     def test_rejects_bool_as_int_and_invalid_opsem_policy_strings(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

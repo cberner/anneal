@@ -39,8 +39,9 @@ authoritative repository sources:
 - `trusted/locks/allowed-features.json` enforces strict schema, disjoint
   admitted vs. banned features, and `register_tool`/`rustc_private` invariants.
 - `trusted/locks/rustc-opsem-manifest.json` enforces strict schema,
-  `opt_level=0`/`mir_opt_level=0`/`mir_preserve_ub=true`, and target-triple
-  coverage against `trusted/lean/foundation-lock.json` distributions.
+  `opt_level=0`/`mir_opt_level=0`/`mir_preserve_ub=true`/
+  `extra_const_ub_checks=true`, and target-triple coverage against
+  `trusted/lean/foundation-lock.json` distributions.
 - `trusted/locks/ring0-policy-ledger.seed.json` is valid duplicate-free JSON
   consistent with `trusted/toolchain-epoch-lock.json`.
 """
@@ -818,14 +819,22 @@ def validate_verdict_locks(repo_root: Path) -> list[str]:
     cap_opts = opsem.get("required_capture_opts")
     if (
         not isinstance(cap_opts, dict)
-        or set(cap_opts.keys()) != {"opt_level", "mir_opt_level", "mir_preserve_ub"}
+        or set(cap_opts.keys())
+        != {
+            "opt_level",
+            "mir_opt_level",
+            "mir_preserve_ub",
+            "extra_const_ub_checks",
+        }
         or not _is_exact_int(cap_opts.get("opt_level"), 0)
         or not _is_exact_int(cap_opts.get("mir_opt_level"), 0)
         or cap_opts.get("mir_preserve_ub") is not True
+        or cap_opts.get("extra_const_ub_checks") is not True
     ):
         errors.append(
             "trusted/locks/rustc-opsem-manifest.json: `required_capture_opts` "
-            "must enforce opt_level=0, mir_opt_level=0, mir_preserve_ub=true"
+            "must enforce opt_level=0, mir_opt_level=0, mir_preserve_ub=true, "
+            "extra_const_ub_checks=true"
         )
     if opsem.get("overflow_checks_policy") != EXPECTED_OVERFLOW_CHECKS_POLICY:
         errors.append(

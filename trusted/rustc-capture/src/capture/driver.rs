@@ -1184,9 +1184,9 @@ pub(super) fn rustc_crate_type(crate_type: ir::CrateType) -> CrateType {
 }
 
 /// Validate the captured compilation's optimization level (`-Copt-level=0`),
-/// `-Zmir-opt-level=0`, debug-assertion, overflow-check, and UB-preservation
-/// flags, returning the numeric optimization level encoded in
-/// `ir::Configuration`.
+/// `-Zmir-opt-level=0`, debug-assertion, overflow-check, UB-preservation, and
+/// constant-check (`-Zextra-const-ub-checks`) flags, returning the numeric
+/// optimization level encoded in `ir::Configuration`.
 ///
 /// `rustc` defines `OptLevel::No` as `"-Copt-level=0"`, computes
 /// `"let debug_assertions = cg.debug_assertions.unwrap_or(opt_level ==`
@@ -1225,6 +1225,10 @@ pub(super) fn validate_profile_options(opts: &Options, expected_overflow_checks:
     // RUSTC-WORKAROUND(#4365): MIR UB checks survive only under this flag.
     if !opts.unstable_opts.mir_preserve_ub {
         return Err("-Zmir-preserve-ub must be enabled during capture".into());
+    }
+    // RUSTC-WORKAROUND(#183): constants lose padding only under this flag.
+    if !opts.unstable_opts.extra_const_ub_checks {
+        return Err("-Zextra-const-ub-checks must be enabled during capture".into());
     }
     if opts.unstable_opts.mir_opt_level != Some(0) {
         return Err(format!(
@@ -2602,6 +2606,15 @@ pub(crate) fn run(
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/src/tools/miri/src/lib.rs#L183-L188
         "-Zmir-preserve-ub".into(),
         "-Zmir-opt-level=0".into(),
+        // RUSTC-WORKAROUND(#183): constants lose padding only under this flag.
+        // A typed copy does not keep padding. The constant evaluator applies
+        // this rule only when it checks validity:
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/const_eval/machine.rs#L410-L412
+        // Without the flag, a `static` or a constant can have values in its
+        // padding, which capture would record. But a program that reads them
+        // has undefined behavior. Miri passes the flag, too:
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/src/tools/miri/src/lib.rs#L183-L188
+        "-Zextra-const-ub-checks".into(),
         // Enforce the closed positive feature allowlist inside `rustc`'s own
         // expansion-time feature collector as defense in depth alongside
         // `validate_active_crate_features` and `check_allowed_features`. For

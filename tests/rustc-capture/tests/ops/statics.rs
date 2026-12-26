@@ -248,6 +248,99 @@ fn statics_have_the_memory_of_the_target() {
     }
 }
 
+/// The Lean list of recorded bytes. `None` is a byte without a value.
+pub(super) fn recorded_bytes(bytes: &[Option<u8>]) -> String {
+    let byte = |byte: &Option<u8>| match byte {
+        Some(b) => format!("(Trusted.MirAst.RodataByte.init {b})"),
+        None => "Trusted.MirAst.RodataByte.uninit".to_owned(),
+    };
+    format!("[{}]", bytes.iter().map(byte).collect::<Vec<_>>().join(", "))
+}
+
+/// Check the bytes that capture records for a static, a borrowed constant, and
+/// a constant used by value. All have the type `Padded`, whose field `b` is a
+/// `u32`, and are made from `init` with `transmute`.
+fn check_padded_constants(types: &str, init: &str, bytes: &[Option<u8>]) {
+    let src = format!(
+        "use core::mem::{{MaybeUninit, transmute}};
+         {types}
+         static STATIC: Padded = unsafe {{ transmute({init}) }};
+         const CONST: MaybeUninit<Padded> = unsafe {{ transmute({init}) }};
+         pub fn read_static() -> u32 {{ STATIC.b }}
+         pub fn borrow_const() -> u32 {{ unsafe {{ (&CONST).assume_init_ref() }}.b }}
+         pub fn use_const() -> u32 {{ let value = CONST; unsafe {{ value.assume_init() }}.b }}\n"
+    );
+    let fixture = Capture::new(src.as_bytes());
+    let output = fixture
+        .command()
+        .args(["--select=read_static", "--select=borrow_const", "--select=use_const"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
+    let lean = fixture.lean_source();
+    let bytes = recorded_bytes(bytes);
+    assert_eq!(lean.matches(&bytes).count(), 3, "`{bytes}` in {lean}");
+}
+
+/// The padding of a static, of a borrowed constant, and of a constant used by
+/// value has no value, although all bytes of the initializer have one. `rustc`
+/// drops it in the typed copy to the constant (`-Zextra-const-ub-checks`).
+#[test]
+fn constants_have_no_values_in_padding() {
+    check_padded_constants(
+        "#[derive(Clone, Copy)] #[repr(C)] pub struct Padded { pub a: u16, pub b: u32 }",
+        "[0x0403_0201u32, 0x0807_0605]",
+        &[Some(1), Some(2), None, None, Some(5), Some(6), Some(7), Some(8)],
+    );
+}
+
+/// The copy drops a pointer in the padding, too. So capture records a constant
+/// whose initializer has a pointer there and nowhere else.
+#[test]
+fn constants_have_no_pointers_in_padding() {
+    let types = "
+        #[derive(Clone, Copy)] #[repr(C, align(16))] pub struct Padded { pub b: u32 }
+        #[repr(C)] pub struct Source(pub [u32; 2], pub &'static u8);";
+    let word = [Some(1), Some(0), Some(0), Some(0)];
+    let bytes: Vec<_> = word.into_iter().chain([None; 12]).collect();
+    check_padded_constants(types, "Source([1, 2], &7)", &bytes);
+}
+
+/// If only a part of a pointer lies in the padding, the copy would leave the
+/// rest of the pointer. `rustc` rejects such a constant.
+#[test]
+fn refuses_a_constant_with_a_part_of_a_pointer() {
+    let fixture = Capture::new(
+        br#"
+use core::mem::{MaybeUninit, transmute};
+#[repr(C, align(8))] pub struct Padded { pub b: MaybeUninit<u32> }
+static STATIC: Padded = unsafe { transmute(&7u8) };
+pub fn borrow_static() -> &'static MaybeUninit<u32> { &STATIC.b }
+"#,
+    );
+    let output = fixture.command().args(["--select=borrow_static"]).output().unwrap();
+    assert_eq!(status(&output)["status"], "compiler_failed", "{output:?}");
+    assert!(stderr(&output).contains("partial pointer in final value"), "{output:?}");
+    fixture.assert_no_capture_artifacts();
+}
+
+/// `rustc` rejects a constant whose evaluation has undefined behavior
+/// (`-Zextra-const-ub-checks`), even if its value is valid.
+#[test]
+fn refuses_a_constant_whose_evaluation_has_undefined_behavior() {
+    let fixture = Capture::new(
+        br#"
+use core::mem::transmute;
+const BYTES: [u8; 1] = unsafe { let flags: [bool; 1] = transmute([2u8]); transmute(flags) };
+pub fn byte() -> u8 { BYTES[0] }
+"#,
+    );
+    let output = fixture.command().args(["--select=byte"]).output().unwrap();
+    assert_eq!(status(&output)["status"], "compiler_failed", "{output:?}");
+    assert!(stderr(&output).contains("constructing invalid value"), "{output:?}");
+    fixture.assert_no_capture_artifacts();
+}
+
 /// `--exclude-trait` never leaves out a `static`, wherever it is nested.
 #[test]
 fn exclude_trait_keeps_nested_statics_required() {

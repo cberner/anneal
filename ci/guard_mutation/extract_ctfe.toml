@@ -420,3 +420,21 @@ const OUTER: u32 = *FIRST;
 pub fn selected(x: u32) -> u32 { x }
 """
 expected_baseline_diagnostic = "static `TABLE`"
+
+[[guards]]
+guard_id = "ctfe_reject_external_static_reads"
+target_file = "trusted/rustc-capture/src/ctfe.rs"
+mode = "unit"
+description = "hook_eval_static_extern refuses the initializer of a static that reads a static of another crate, not only a constant"
+anchor = """
+) -> EvalStaticInitializerRawResult<'tcx> {
+    let _guard = EvalGuard::enter(EvalKind::Static);
+    with_state(|s| {"""
+replacement = """
+) -> EvalStaticInitializerRawResult<'tcx> {
+    if !in_const_eval() {
+        return (orig_providers().eval_static_extern)(tcx, def_id);
+    }
+    let _guard = EvalGuard::enter(EvalKind::Static);
+    with_state(|s| {"""
+unit_test_name = "ctfe::tests::evaluations_read_no_static_of_another_crate"

@@ -14,7 +14,7 @@ use std::{
     process::{Command, Output},
 };
 
-use crate::common::*;
+use crate::{common::*, statics::recorded_bytes};
 
 #[test]
 fn pre_capture_identity_check_rejects_missing_or_mismatched_sysroot_as_tool_failed() {
@@ -887,6 +887,53 @@ fn selected_unit_refuses_runtime_calls_types_and_drop_glue_from_pinned_externs()
     let (fixture, out) = capture_with_externs(src, "diverges", &flag);
     assert!(out.status.success(), "{}", stdout(&out));
     assert!(fixture.lean_source().contains("unsupported"), "{}", fixture.lean_source());
+}
+
+/// The value of a static of another crate can have values in its padding,
+/// because the options of capture do not apply where it was computed. So no
+/// static of the captured crate may copy bytes from it. A pointer to it is no
+/// copy.
+#[test]
+fn a_static_copies_nothing_from_a_static_of_another_crate() {
+    let deps = tempfile::tempdir().unwrap();
+    let dep = "#[repr(C)] pub struct Padded { pub a: u16, pub b: u32 }\n\
+        pub static STATIC: Padded =\n\
+        unsafe { core::mem::transmute([0x0403_0201u32, 0x0807_0605]) };\n";
+    let rlib = compile_extern_dep(deps.path(), "dep", dep, "libdep.rlib", &[]);
+    let flag = [extern_flag("dep", &rlib)];
+    let src = "#[derive(Clone, Copy)] pub union Byte { pub none: (), pub value: u8 }\n\
+        static BYTES: [Byte; 8] =\n\
+        unsafe { *core::mem::transmute::<&_, &[Byte; 8]>(&dep::STATIC) };\n\
+        pub fn selected() -> u8 { unsafe { BYTES[2].value } }\n";
+    let (fixture, out) = capture_with_externs(src, "selected", &flag);
+    let reason = "CTFE read of external static `dep::STATIC` is unsupported";
+    assert_extern_refusal(&fixture, &out, reason);
+    let src = "pub static POINTER: &dep::Padded = &dep::STATIC;\n\
+        pub fn selected() -> u8 { 1 }\n";
+    let (_, out) = capture_with_externs(src, "selected", &flag);
+    assert!(out.status.success(), "{}", stdout(&out));
+}
+
+/// `rustc` evaluates a constant of another crate in the session of capture. It
+/// does not take the value from the metadata of that crate, which is compiled
+/// without `-Zextra-const-ub-checks`: the padding would have values then. No
+/// constant of the captured crate copies the values once more.
+#[test]
+fn a_constant_of_another_crate_has_no_values_in_padding() {
+    let deps = tempfile::tempdir().unwrap();
+    let dep = "pub const VALUE: (u16, u32) =\n\
+        unsafe { core::mem::transmute([0x0403_0201u32, 0x0807_0605]) };\n\
+        pub const REFERENCE: &(u16, u32) = &VALUE;\n";
+    let rlib = compile_extern_dep(deps.path(), "dep", dep, "libdep.rlib", &[]);
+    let src = "pub fn selected() -> (u32, u32) {\n\
+        let value = dep::VALUE;\n\
+        (value.1, dep::REFERENCE.1)\n\
+        }\n";
+    let (fixture, out) = capture_with_externs(src, "selected", &[extern_flag("dep", &rlib)]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let bytes = [Some(1), Some(2), None, None, Some(5), Some(6), Some(7), Some(8)];
+    let (lean, bytes) = (fixture.lean_source(), recorded_bytes(&bytes));
+    assert_eq!(lean.matches(&bytes).count(), 2, "`{bytes}` in {lean}");
 }
 
 /// Each declared artifact passes the metadata admission gates even when

@@ -818,46 +818,55 @@ pub(crate) fn check_non_null_rvalue<'tcx>(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L156-L214
 const ADMITTED_CODEGEN_FLAGS: CodegenFnAttrFlags = CodegenFnAttrFlags::COLD;
 
-/// "Implied target features have already been applied." Classify only
-/// explicit roots. The closed AVX-512F requirement includes AVX2 via
-/// `("avx512f", Stable, &["avx2", "fma", "f16c"])`. Never erase a forced
-/// feature or assume that an unknown root is implied.
+/// The x86 features that the `#[target_feature]` attributes of `def` enable.
+///
+/// The compiler lists them with everything that they imply: "Implied target
+/// features have already been applied." Only the explicit ones are returned.
+/// The closure of those in the table that Lean uses must be the compiler's
+/// list, so a feature that the table lacks or relates differently is refused.
+/// So is one that "is added by the unsafe `force_target_feature` attribute".
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L82-L87
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/middle/codegen_fn_attrs.rs#L115-L131
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L451
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/target_features.rs#L77-L112
 ///
 /// On aarch64 only `neon` is admitted. The target has it for every function
 /// ([`check_neon_session`]), so `#[target_feature(enable = "neon")]` adds no
 /// requirement on callers, and none is returned.
-pub(crate) fn x86_requirement(
-    tcx: TyCtxt<'_>,
-    def: DefId,
-) -> Result<Option<ir::X86Requirement>> {
-    use ir::X86Requirement::{Avx2, Avx512f};
+pub(crate) fn x86_requirement(tcx: TyCtxt<'_>, def: DefId) -> Result<ir::X86Requirement> {
     let attrs = tcx.codegen_fn_attrs(def);
     if attrs.target_features.is_empty() && !attrs.safe_target_features {
-        return Ok(None);
+        return Ok(ir::X86Requirement::new());
     }
-    if tcx.sess.target.arch == rustc_target::spec::Arch::AArch64 {
-        check_neon_session(tcx)?;
-        if !enables_only_neon(attrs.target_features.iter().map(|f| (f.kind, f.name.as_str()))) {
-            return Err("target-feature entry obligations are unsupported".into());
+    let features = attrs.target_features.iter().map(|f| (f.kind, f.name.as_str()));
+    let required = match &tcx.sess.target.arch {
+        rustc_target::spec::Arch::AArch64 => {
+            check_neon_session(tcx)?;
+            enables_only_neon(features).then(ir::X86Requirement::new)
         }
-        return Ok(None);
-    }
-    let mut root = None;
-    for f in &attrs.target_features {
-        match (f.kind, f.name.as_str()) {
-            (TargetFeatureKind::Implied, _) => {}
-            (TargetFeatureKind::Enabled, "avx512f") => root = Some(Avx512f),
-            (TargetFeatureKind::Enabled, "avx2") => { root.get_or_insert(Avx2); }
-            _ => return Err("target-feature entry obligations are unsupported".into()),
+        arch if is_x86(arch) => enabled_x86_features(features),
+        _ => None,
+    };
+    required.ok_or_else(|| "target-feature entry obligations are unsupported".into())
+}
+
+/// The explicit features of a nonempty list, unless [`x86_requirement`]
+/// refuses it.
+pub(crate) fn enabled_x86_features<'a>(
+    features: impl Iterator<Item = (TargetFeatureKind, &'a str)>,
+) -> Option<ir::X86Requirement> {
+    let (mut listed, mut enabled) = (ir::X86Requirement::new(), ir::X86Requirement::new());
+    for (kind, name) in features {
+        let feature = ir::X86Feature::from_name(name)?;
+        listed.insert(feature);
+        match kind {
+            TargetFeatureKind::Enabled => {
+                enabled.insert(feature);
+            }
+            TargetFeatureKind::Implied => {}
+            TargetFeatureKind::Forced => return None,
         }
     }
-    if root.is_none() || !is_x86(&tcx.sess.target.arch) {
-        return Err("target-feature entry obligations are unsupported".into());
-    }
-    Ok(root)
+    (!enabled.is_empty() && ir::x86_closure(enabled.iter().copied()) == listed).then_some(enabled)
 }
 
 /// Whether the architecture has the instructions that [`ir::X86Requirement`]

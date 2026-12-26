@@ -55,6 +55,8 @@ mod dyn_trait;
 mod element_impls;
 #[path = "ops/enums.rs"]
 mod enums;
+#[path = "ops/function_addresses.rs"]
+mod function_addresses;
 #[path = "ops/generic_items.rs"]
 mod generic_items;
 #[path = "ops/generics_and_mono.rs"]
@@ -79,6 +81,8 @@ mod ref_holders;
 mod slices_and_arrays;
 #[path = "ops/statics.rs"]
 mod statics;
+#[path = "ops/stored_cells.rs"]
+mod stored_cells;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
 #[path = "ops/structural.rs"]
@@ -89,8 +93,21 @@ mod sysroot_and_externs;
 mod targets;
 #[path = "ops/traits_and_exclude_trait.rs"]
 mod traits_and_exclude_trait;
+#[path = "ops/unchecked_references.rs"]
+mod unchecked_references;
 #[path = "ops/vec_ops.rs"]
 mod vec_ops;
+#[path = "ops/vec_raw_pointers.rs"]
+mod vec_raw_pointers;
+#[path = "ops/x86_features.rs"]
+#[cfg(target_arch = "x86_64")]
+mod x86_features;
+#[path = "ops/x86_intrinsics.rs"]
+#[cfg(target_arch = "x86_64")]
+mod x86_intrinsics;
+#[path = "ops/x86_tree_borrows.rs"]
+#[cfg(target_arch = "x86_64")]
+mod x86_tree_borrows;
 
 // Keep the five `ci/contracts/assume_stub.toml` capture-property entrypoints
 // directly in `typed_capture.rs` so contract lockstep checks stay satisfied

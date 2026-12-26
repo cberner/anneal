@@ -758,6 +758,12 @@ private noncomputable def rhTbQuery (target : AllocId) (args : List Val) :
     rhSlot 5 4]⟩
 }
 
+/-- As `rhTbQuery` for arguments that do not lead to the slots 1, 2, and 3. A
+safe caller has no pointer in such a place (`callerBytesPlainTb`), so these
+slots are left out. -/
+private noncomputable def rhTbQueryFrom4 (args : List Val) : Query :=
+  { args := args, callerMem := ⟨(rhTbQuery 3 []).callerMem.allocations.drop 3⟩ }
+
 private abbrev rhPtr (aid : AllocId) : Val := .ptr ⟨some aid, 0, .isize⟩
 
 /-- Guards `ref_holders_tb_spans` and `ref_holders_tb_behind`: a claim about a
@@ -769,7 +775,8 @@ theorem refute_tb_entry_overlap :
       (rhTbQuery 3 [rhPtr 1]) ∧
     ValidEntryArgsTb (rhTbBody [.ref .mut (.ref .shared rhWords)] [] [])
       (rhTbQuery 1 [rhPtr 1]) :=
-  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
 
 /-- Guard `ref_holders_tb_key`: a byte key behind a reference counts as every
 model counts it. The slice behind `&&[u8]` must not overlap a `&mut [u8]`
@@ -801,9 +808,9 @@ theorem refute_tb_entry_gate :
     ValidEntryArgsTb
       (rhTbBody [.ref .mut rhU64, .ref .mut rhU64, .ref .mut rhWord] [] []
         (implicitWrites := false))
-      (rhTbQuery 3 [rhPtr 4, rhPtr 4, rhPtr 5]) :=
+      (rhTbQueryFrom4 [rhPtr 4, rhPtr 4, rhPtr 5]) :=
   ⟨rfl, rfl, rfl, rfl, rfl,
-    fun h => absurd h (fun h : false = true => nomatch h), rfl⟩
+    fun h => absurd h (fun h : false = true => nomatch h), rfl, rfl⟩
 
 /-- `dyn Tr` for `u64`. -/
 private noncomputable def rhVTable : VTableDesc :=
@@ -813,13 +820,14 @@ private noncomputable def rhVTable : VTableDesc :=
 reference may lead into the buffer that another argument owns. -/
 theorem refute_tb_entry_forest :
     ValidEntryArgsTb (rhTbBody [.ref .shared rhWord, .box rhU64] [] [])
-      (rhTbQuery 3 [rhPtr 5, .boxPtr ⟨some 4, 0, .isize⟩ none]) ∧
+      (rhTbQueryFrom4 [rhPtr 5, .boxPtr ⟨some 4, 0, .isize⟩ none]) ∧
     ValidEntryArgsTb
       (rhTbBody [.ref .shared rhWord, .box rhU64, .ref .shared (.dynTrait 1)] []
         [] (vtables := [rhVTable]))
       (rhTbQuery 3 [rhPtr 5, .boxPtr ⟨some 4, 0, .isize⟩ none,
         .dynPtr ⟨some 3, 0, .isize⟩ 0]) :=
-  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩, ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩⟩
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
 
 /-- Guard `ref_holders_tb_view_forest`: a view in a `Vec` of slices may lead
 into the buffer that a `Box` behind a stored reference owns. Slot 4 refers to

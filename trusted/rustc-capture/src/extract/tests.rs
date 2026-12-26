@@ -15,8 +15,8 @@ use rustc_middle::mir::interpret::{AllocRange, Allocation};
 
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
 use crate::mir_shared::{
-    check_neon_target, enables_only_neon, is_x86, read_rodata_bytes_from_alloc,
-    read_rodata_scalar_from_alloc,
+    check_neon_target, enabled_x86_features, enables_only_neon, is_x86,
+    read_rodata_bytes_from_alloc, read_rodata_scalar_from_alloc,
 };
 
 use super::calls::*;
@@ -61,6 +61,35 @@ fn x86_features_belong_to_both_x86_architectures() {
     assert!(is_x86(&Arch::X86) && is_x86(&Arch::X86_64));
     for arch in [Arch::AArch64, Arch::Arm, Arch::Arm64EC, Arch::PowerPC, Arch::Wasm32] {
         assert!(!is_x86(&arch), "{arch:?}");
+    }
+}
+
+/// `x86_requirement` records the explicit features of an x86 function. It
+/// refuses a list that is not their closure in the table that Lean uses.
+#[test]
+fn x86_functions_record_their_explicit_features() {
+    use ir::X86Feature::{Bmi1, Gfni, Sse};
+    use rustc_middle::middle::codegen_fn_attrs::TargetFeatureKind::{Enabled, Forced, Implied};
+    let enabled = |features: &[_]| enabled_x86_features(features.iter().copied());
+    let gfni = [(Enabled, "gfni"), (Implied, "sse2"), (Implied, "sse")];
+    assert_eq!(enabled(&gfni), Some([Gfni].into()));
+    assert_eq!(enabled(&[&gfni[..], &[(Enabled, "bmi1")]].concat()), Some([Bmi1, Gfni].into()));
+    assert_eq!(enabled(&[(Enabled, "sse")]), Some([Sse].into()));
+    for features in [
+        &[][..],
+        &[(Implied, "sse")],
+        &[(Forced, "sse")],
+        &[(Enabled, "bmi1"), (Forced, "sse")],
+        &[(Enabled, "gfni"), (Implied, "sse2"), (Forced, "sse")],
+        &[(Enabled, "nosuch")],
+        &[(Enabled, "bmi1"), (Implied, "nosuch")],
+        &[(Enabled, "soft-float")],
+        // Something that the table says is implied is missing.
+        &gfni[..2],
+        // Something is listed that the table does not relate to the rest.
+        &[(Enabled, "sse"), (Implied, "sse2")],
+    ] {
+        assert_eq!(enabled(features), None, "{features:?}");
     }
 }
 
@@ -2457,6 +2486,49 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
             });
         },
     );
+}
+
+/// Under Tree Borrows, the metadata of a body says whether it leads to a `Vec`
+/// with an `UnsafeCell` inside or around it, because the types in the program
+/// do not. Capture refuses such a body if it has raw pointers.
+#[test]
+fn vecs_with_cells_are_recorded_or_refused() {
+    let src = "use std::cell::Cell;
+        pub fn cells(_: &Vec<Cell<u8>>) {}
+        pub fn in_cell(_: &Cell<Vec<u8>>) {}
+        pub fn plain(_: &Vec<u8>, _: &Cell<u8>) {}
+        pub fn with_raw(_: &Vec<Cell<u8>>, _: *const u8) {}";
+    let options = |opts: &mut rustc_session::config::Options| {
+        opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+        opts.unstable_opts.mir_preserve_ub = true;
+        opts.unstable_opts.mir_opt_level = Some(0);
+    };
+    crate::family::lower::tests::run_unit_tcx_with("cell_vecs", src, options, |tcx| {
+        let features = crate::capture::FeaturePolicy::Normal(&[]);
+        let mode = ir::AliasingMode::TreeBorrowsV3;
+        let extract = |name: &str| {
+            let mut defs = tcx.hir_crate_items(()).definitions();
+            let def = defs.find(|d| tcx.def_path_str(d.to_def_id()) == name).unwrap();
+            let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+            super::extract_body_with_aliasing(tcx, def, &body, features, false, mode)
+                .and_then(|(body, _)| body.resolve(&Default::default(), &[]))
+                .map(|(body, _)| body)
+        };
+        for (name, recorded) in [("cells", true), ("in_cell", true), ("plain", false)] {
+            let program = ir::Program::try_new_with_aliasing_mode(
+                ir::Scope::Crate { excluded_traits: BTreeSet::new() },
+                false,
+                ir::PanicStrategy::Abort,
+                false,
+                mode,
+                vec![extract(name).unwrap()],
+            );
+            let lean = crate::lean::render(&program.unwrap());
+            assert_eq!(lean.contains("cellVecs := true"), recorded, "{name}: {lean}");
+        }
+        let refusal = extract("with_raw").err().unwrap();
+        assert!(refusal.contains("mixes raw-pointer locals and a Vec"), "{refusal}");
+    });
 }
 
 #[test]

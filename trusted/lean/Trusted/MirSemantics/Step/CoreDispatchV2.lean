@@ -26,6 +26,7 @@ public import Trusted.MirSemantics.StructuralContracts
 public import Trusted.MirSemantics.VecContracts
 public import Trusted.MirSemantics.SliceContracts
 public import Trusted.MirSemantics.CollectionContracts
+public import Trusted.MirSemantics.X86Ops
 public import Trusted.MirSemantics.Step.PlacesV2
 public import Trusted.MirSemantics.SliceSort
 public import Trusted.MirSemantics.Iterators
@@ -722,15 +723,6 @@ noncomputable def execSimdLanewiseV2 (op : BinOp) (ty : MirTy)
         | .ok vs => .ok (.array vs)
   | _, _ => .error .unsupported
 
-/-- The x86 vector storage types use signed i64 lanes. Each lane stores
-the low 64 bits, even for logical shifts and unsigned products.
-rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
-`library/stdarch/crates/core_arch/src/x86/mod.rs:192,309`:
-> "pub struct __m256i(4 x i64);"
-> "pub struct __m512i(8 x i64);" -/
-noncomputable def x86Lane (n : Nat) : Val :=
-  .scalar ⟨.i64, true, BitVec.ofNat 128 (Nat.mod n (Nat.pow 2 64))⟩
-
 /-- Shuffle four dwords in each 128-bit block independently. The two
 adjacent i64 lanes form one little-endian block. For output dword `i`,
 the corresponding two bits of `imm` select its input within this block.
@@ -757,11 +749,13 @@ noncomputable def x86Shuffle (imm : Nat) :
 
 /-- Logical shifts operate on bits and zero counts of 64 or more.
 rust-lang/rust `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
-`library/stdarch/crates/core_arch/src/x86/`, `avx2.rs:2865-2874,3284-3293`
-and `avx512f.rs:20341-20350,20499-20508`:
+`library/stdarch/crates/core_arch/src/x86/`, `sse2.rs:830-838`,
+`avx2.rs:2865-2874,3284-3293`, and `avx512f.rs:20341-20350,20499-20508`:
 > "if IMM8 >= 64 {"
+> "_mm_setzero_si128()"
 > "_mm256_setzero_si256()"
 > "_mm512_setzero_si512()"
+> "transmute(simd_shr(a.as_u64x2(), u64x2::splat(IMM8 as u64)))"
 > "transmute(simd_shr(a.as_u64x4(), u64x4::splat(IMM8 as u64)))"
 > "transmute(simd_shl(a.as_u64x8(), u64x8::splat(IMM8 as u64)))" -/
 noncomputable def x86Shift (left : Bool) (imm : Nat) :
@@ -775,6 +769,16 @@ noncomputable def x86Shift (left : Bool) (imm : Nat) :
     | .ok tail => .ok (x86Lane n :: tail)
     | .error k => .error k
   | _ => .error .unsupported
+
+/-- Whether `execX86V2` models `op` for vectors of this layout. All its
+operations have versions for `__m256i` and `__m512i`. The one for `__m128i` is
+`_mm_srli_epi64`. -/
+noncomputable def x86LayoutAdmitted (op : CoreCallOp) (lanes align : Nat) :
+    Bool :=
+  Nat.beq lanes 4 && Nat.beq align 5 || Nat.beq lanes 8 && Nat.beq align 6 ||
+    (match op with
+     | .x86SrliEpi64 _ _ => Nat.beq lanes 2 && Nat.beq align 4
+     | _ => false)
 
 /-- Integer x86 stdarch operations. Reject any mismatch in input and
 result types, layout, lane validity, arity or 8-bit immediate. The caller
@@ -796,8 +800,8 @@ noncomputable def execX86V2 (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
   match dstTy with
   | .simd (.int .i64 true) lanes align =>
-    if !(Nat.beq lanes 4 && Nat.beq align 5 || Nat.beq lanes 8 && Nat.beq align 6)
-        || !args.all (fun a => checkValV2 a.2 a.1) then
+    if !x86LayoutAdmitted op lanes align ||
+        !args.all (fun a => checkValV2 a.2 a.1) then
       .error .unsupported
     else
       match op, args with
@@ -2152,7 +2156,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
   | .unitPartialEq _
   | .scalarClone _ | .vecNew _
-  | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
+  | .vecWithCapacity _ | .vecLen | .vecAsPtr _ _
+  | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
@@ -2168,6 +2173,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .vec op => execVecOpOutcome m op args dstTy
   | .btreeSet op => execBTreeSetOpOutcome m op args dstTy
   | .structural op => execStructuralOpOutcome m op args dstTy
+  | .x86 op =>
+    match execX86OpV2 m op args dstTy with
+    | .ok (v, m') => .ok v m'
+    | .error k => .fault k
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m
@@ -2437,9 +2446,9 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _
-  | .simdSplat _ | .simdFromArray _ | .simdToArray _
+  | .simdSplat _ | .simdFromArray _ | .simdToArray _ | .memZeroed _
   | .maybeUninitUninit _ | .maybeUninitNew _ | .maybeUninitZeroed _
-  | .maybeUninitAssumeInit _
+  | .maybeUninitAssumeInit _ | .x86Detect _ _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
@@ -2449,6 +2458,7 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
   | .tryBranchResult _ _ | .tryBranchOption _
   | .fromResidualResult _ _ | .fromResidualOption _ | .panicAbort => true
+  | .x86 op => !x86OpAccessesMemory op
   | _ => false
 
 /-- Commit a validated byte copy only after the source read and destination
@@ -2491,6 +2501,105 @@ noncomputable def execPtrCopyTb (st : StateTb) (op : CoreCallOp)
     CoreCallOutcome × TbTagVal × StateTb :=
   tbFinishCopy st elem srcPtr dstPtr tSrc tDst count
     (execCoreCallOpWithMemOutcome st.mem op args dstTy)
+
+/-- The Tree Borrows accesses of a call that reads or writes through a raw
+pointer without a reference: their kind, the tag of the pointer, the size of
+each access, and where they start, in order. `none` for every other call.
+
+`ptr::{read, write}`, the unaligned forms, and the vector loads and stores that
+capture lowers to them access `size_of::<T>()` bytes at once.
+`library/core/src/ptr/mod.rs:1821,2019` and `x86/avx.rs:1725-1729` in
+`library/stdarch/crates/core_arch/src/`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1` (the first two rewrapped here):
+> "copy_nonoverlapping(src as *const u8, tmp.as_mut_ptr() as *mut u8,
+>  size_of::<T>());"
+> "copy_nonoverlapping((&raw const src) as *const u8, dst as *mut u8,
+>  size_of::<T>());"
+> "ptr::copy_nonoverlapping(
+>     mem_addr as *const u8,
+>     ptr::addr_of_mut!(dst) as *mut u8,
+>     mem::size_of::<__m256i>(),
+> );"
+
+`compiler/rustc_const_eval/src/interpret/memory.rs:775-787`, same pin, calls
+the aliasing model for the whole range and skips an access of 0 bytes, for which
+`ptr_and_alloc` is `None`:
+> "if let Some((alloc_id, offset, prov, alloc)) = ptr_and_alloc {
+>     let range = alloc_range(offset, size);
+>     if !self.memory.validation_in_progress.get() {
+>         M::before_memory_read("
+
+The masked intrinsics access one byte for each bit of the mask that is set, see
+`x86MaskedLoad` and `x86MaskedStore`.
+
+`memTags` holds the tags of pointers in memory, which none of this reads or
+records, so a value that contains a pointer is not covered. A function pointer
+has no tag, and nothing would show that an unaligned write has left half of
+one. -/
+noncomputable def tbRawAccesses? (op : CoreCallOp)
+    (args : List (MirTy × Val)) (argTags : List TbTagVal) :
+    Option (MiriAccessKind × Option Nat × Nat × List MemPlace) :=
+  let whole (kind : MiriAccessKind) (ty : MirTy) (p : PtrVal) (tag : TbTagVal) :=
+    match layoutOfTyV2 ty with
+    | Option.none => Option.none
+    | Option.some lay =>
+      if tyHasRefV2 ty || tyHasRawPtrTb ty || tyHasFnPtrV2 ty then Option.none
+      else
+        Option.some (kind, tbExtractPtrTag? tag, lay.size,
+          match p.allocId with
+          | Option.some aid =>
+            if Nat.beq lay.size 0 then [] else [⟨aid, p.offsetBytes.toNat⟩]
+          | Option.none => [])
+  let masked (kind : MiriAccessKind) (k : ScalarVal) (p : PtrVal)
+      (tag : TbTagVal) :=
+    Option.some (kind, tbExtractPtrTag? tag, 1,
+      (List.range 64).filterMap (fun i =>
+        if Nat.beq (x86Bit k.bits.toNat i) 0 then Option.none
+        else x86ElementPlace p i))
+  match op, args, argTags with
+  | .ptrRead _ ty, [(_, .ptr p)], [t]
+  | .ptrReadUnaligned _ ty, [(_, .ptr p)], [t] => whole .read ty p t
+  | .ptrWrite ty, [(_, .ptr p), _], [t, _]
+  | .ptrWriteUnaligned ty, [(_, .ptr p), _], [t, _] => whole .write ty p t
+  | .x86 .mm512MaskzLoaduEpi8, [(_, .scalar k), (_, .ptr p)], [_, t] =>
+    masked .read k p t
+  | .x86 .mm512MaskStoreuEpi8, [(_, .ptr p), (_, .scalar k), _], [t, _, _] =>
+    masked .write k p t
+  | _, _, _ => Option.none
+
+/-- Make Tree Borrows accesses of `size` bytes at `places`. A write overwrites
+the pointers that were there, and so their tags. -/
+noncomputable def tbAccessPlaces (kind : MiriAccessKind) (tag : Option Nat)
+    (size : Nat) : List MemPlace → StateTb → Except FaultKind StateTb
+  | [], st => .ok st
+  | place :: rest, st =>
+    match tbAccessMem st (Option.some place.allocId) tag place.offset size
+        kind with
+    | .error k => .error k
+    | .ok st1 =>
+      tbAccessPlaces kind tag size rest
+        (match kind with
+        | .read => st1
+        | .write =>
+          { st1 with memTags :=
+              tbClearMemTagsRange place.allocId place.offset size st1.memTags })
+
+/-- Execute a call of `tbRawAccesses?` under Tree Borrows. The call checks the
+pointer, the bytes and the types, and gives the result as in Profile v2. Its
+accesses must then be permitted for the tag of the pointer. -/
+noncomputable def execRawAccessTb (st : StateTb) (op : CoreCallOp)
+    (args : List (MirTy × Val)) (argTags : List TbTagVal) (dstTy : MirTy) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  match tbRawAccesses? op args argTags with
+  | Option.none => (.fault .unsupported, .none, st)
+  | Option.some (kind, tag, size, places) =>
+    match execCoreCallOpWithMemOutcome st.mem op args dstTy with
+    | .fault k => (.fault k, .none, st)
+    | .panicked => (.panicked, .none, st)
+    | .ok resVal mem2 =>
+      match tbAccessPlaces kind tag size places st with
+      | .error k => (.fault k, .none, st)
+      | .ok st1 => (.ok resVal mem2, .none, { st1 with mem := mem2 })
 
 /-- Whether `wrapperTy` is a single-field `#[repr(transparent)]` struct
 wrapping `inner` at offset `0` with identical size and alignment (matching
@@ -2604,6 +2713,31 @@ noncomputable def tbCellWriteVal (st : StateTb) (inner : MirTy) (p : PtrVal)
           let cleared := tbClearMemTagsRange aid off lay.size st1.memTags
           let tags2 := tbRecordValTags aid off inner newVal newTag cleared
           .ok { st1 with mem := mem2, memTags := tags2 }
+
+/-- The tag of a pointer through which `Vec::as_ptr` gives read access to the
+buffer that `tval` may also write
+(`library/alloc/src/vec/mod.rs:1922-1924,1930-1932`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "The caller must also ensure that the memory the pointer (non-transitively)
+> points to is never written to (except inside an `UnsafeCell`) using this
+> pointer or any pointer derived from it."
+
+> "Note that calling other methods that materialize mutable references to the
+> slice, or mutable references to specific elements you are planning on
+> accessing through this pointer, as well as writing to those elements, may
+> still invalidate this pointer."
+
+(Rewrapped here.) Those are the permissions of a shared reference to no bytes at
+the start of the buffer. It makes no access, and may read any byte that nobody
+else has written since. Miri returns `tval` itself, which permits more. -/
+noncomputable def tbReadOnlyPtr (st : StateTb) (ptr : Val) (tval : TbTagVal) :
+    Except FaultKind (StateTb × TbTagVal) :=
+  match ptr with
+  | .ptr p =>
+    tbReborrowOnePtr st Option.none .default_ false .shared false p tval
+      { isFreeze := true } 0
+  | _ => .error .unsupported
 
 /-- Extract inner provenance tag from a 1-layer transparent wrapper tag
 (`.seq [tv]`), failing closed if `inner` carries references or raw pointers
@@ -3072,6 +3206,31 @@ noncomputable def tbCmpReads (st : StateTb) (p q : PtrVal) (lt rt : TbTagVal)
     | .error k => .error k
     | .ok st1 => tbReadIntegerBytes st1 q rt size
 
+/-- Whether the raw pointer that is the first of `args` is the address of a
+function (or of a vtable).
+
+Function number `k` has offset `k + 1` in the reserved allocation `0`
+(`Rvalue.reifyFnPtr`). A pointer that moves by some bytes from there looks like
+the address of another function, and a call through it would run that. Really it
+points to no function at all
+(`compiler/rustc_const_eval/src/interpret/memory.rs:1020-1023`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "let (alloc_id, offset, _prov) = self.ptr_get_alloc_id(ptr, 0)?;
+> if offset.bytes() != 0 {
+>     throw_ub!(InvalidFunctionPointer(Pointer::new(alloc_id, offset)))
+> }"
+
+Only the `wrapping_*` methods can move it. The others need an allocation that
+has the bytes in between, and there is none for the address of a function. -/
+noncomputable def movesFnAddressTb (args : List (MirTy × Val)) : Bool :=
+  match args with
+  | (_, .ptr p) :: _ | (_, .slicePtr p _) :: _ =>
+    match p.allocId with
+    | Option.some aid => Nat.beq aid 0
+    | Option.none => false
+  | _ => false
+
 /-- Execute `CoreCallOp` with Tree Borrows tag propagation and reborrowing,
 running a transient `FnEntry` retag over the full input slice for slice core
 calls, delegating core value/memory semantics to `execCoreCallOpWithMemOutcome`,
@@ -3242,6 +3401,23 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       match execCoreCallOp st.mem op args dstTy with
       | .error k => (.fault k, .none, st)
       | .ok resV => reborrowRes st resV st.mem t0
+  -- "// We shadow the slice method of the same name to avoid going through
+  -- // `deref_mut`, which creates an intermediate reference."
+  -- "self.buf.ptr()", which is dangling without a buffer, as in the handle.
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/alloc/src/vec/mod.rs:1972-1976,2056-2060.
+  | .vecAsPtr mutability elem, [(.ref inMut (.vec inElem), .ptr p)], [t0] =>
+    if !Mutability.beq mutability inMut || !MirTy.beq elem inElem ||
+        !MirTy.beq dstTy (.rawPtr mutability elem) then
+      (.fault .unsupported, .none, st)
+    else runSlice mutability mutability (.vec elem) (.ptr p) t0 fun st1 tag =>
+      match tbReadVector st1 elem p tag vecPtrOffsetV2, mutability with
+      | .error k, _ => (.fault k, .none, st1)
+      | .ok (st2, v, bufTag), .mut => (.ok (.ptr v.ptr) st2.mem, bufTag, st2)
+      | .ok (st2, v, bufTag), .shared =>
+        match tbReadOnlyPtr st2 (.ptr v.ptr) bufTag with
+        | .error k => (.fault k, .none, st2)
+        | .ok (st3, ptrTag) => (.ok (.ptr v.ptr) st3.mem, ptrTag, st3)
   | .sliceIsEmpty elem, [(.ref _ (.slice inElem), .slicePtr p len)], t0 :: _ =>
     if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
     else runSlice .shared .shared (.slice elem) (.slicePtr p len) t0 fun st1 _ =>
@@ -3898,21 +4074,30 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
                 tbClearMemTagsRange aid p.offsetBytes.toNat lay.size st2.memTags
               | Option.none => st2.memTags
             reborrowRes { st2 with memTags := tags2 } resV mem2 selfTag
+  | .ptrRead _ _, _, _
+  | .ptrReadUnaligned _ _, _, _
+  | .ptrWrite _, _, _
+  | .ptrWriteUnaligned _, _, _
+  | .x86 .mm512MaskzLoaduEpi8, _, _
+  | .x86 .mm512MaskStoreuEpi8, _, _ => execRawAccessTb st op args argTags dstTy
   | .ptrAdd _ _, _, t0 :: _
   | .ptrOffset _ _, _, t0 :: _
   | .ptrSub _ _, _, t0 :: _
-  | .ptrWrappingOffset _ _, _, t0 :: _
-  | .ptrWrappingAdd _ _, _, t0 :: _
-  | .ptrWrappingSub _ _, _, t0 :: _
   | .ptrByteOffset _ _, _, t0 :: _
   | .ptrByteAdd _ _, _, t0 :: _
   | .ptrByteSub _ _, _, t0 :: _
-  | .ptrWrappingByteOffset _ _, _, t0 :: _
-  | .ptrWrappingByteAdd _ _, _, t0 :: _
-  | .ptrWrappingByteSub _ _, _, t0 :: _
   | .ptrSliceFromRawParts _ _, _, t0 :: _
   | .ptrCast _, _, t0 :: _
   | .nonNullNewUnchecked _, _, t0 :: _ => execPure t0
+  | .ptrWrappingOffset _ _, _, t0 :: _
+  | .ptrWrappingAdd _ _, _, t0 :: _
+  | .ptrWrappingSub _ _, _, t0 :: _
+  | .ptrWrappingByteOffset _ _, _, t0 :: _
+  | .ptrWrappingByteAdd _ _, _, t0 :: _
+  | .ptrWrappingByteSub _ _, _, t0 :: _ =>
+    if st.run.fnPtrs && movesFnAddressTb args then
+      (.fault .unsupported, .none, st)
+    else execPure t0
   | .ptrNull _ _, _, _ => execPure (.ptrTag Option.none)
   | .ptrIsNull _ _, _, _
   | .ptrIsAligned _ _, _, _ => execPure .none

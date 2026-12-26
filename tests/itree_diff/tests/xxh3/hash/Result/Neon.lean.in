@@ -28,7 +28,7 @@ set_option maxHeartbeats 4000000
 theorem arm_pair {r f g D} (h : EquivalentOnV2 (P arm) r f g D) :
     EquivalentBodiesV2 Captured.program r f g D := h
 
-theorem Neon.scramble_accumulators : EquivalentBodiesV2 Captured.program .baseline
+theorem Neon.scramble_accumulators : EquivalentBodiesV2 Captured.program []
     (fn% scramble_accumulators_neon)
     (fn% scramble_accumulators_generic) OwnAccumulators :=
   arm_pair <| pair (w := arm) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _ (sample_scramble _)
@@ -36,7 +36,7 @@ theorem Neon.scramble_accumulators : EquivalentBodiesV2 Captured.program .baseli
     rintro q h1 h2 ⟨c, al, A, ha⟩
     exact ⟨_, scramble_neon_query _ h1 ha, scramble_generic_query _ h2 ha⟩
 
-theorem Neon.accumulate_stripe : EquivalentBodiesV2 Captured.program .baseline
+theorem Neon.accumulate_stripe : EquivalentBodiesV2 Captured.program []
     (fn% accumulate_stripe_neon)
     (fn% accumulate_stripe_generic) OwnAccumulators :=
   arm_pair <| pair (w := arm) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
@@ -44,14 +44,14 @@ theorem Neon.accumulate_stripe : EquivalentBodiesV2 Captured.program .baseline
     rintro q h1 h2 ⟨c, al, A, ha⟩
     exact ⟨_, accumulate_neon_query _ h1 ha, accumulate_generic_query _ h2 ha⟩
 
-theorem Neon.hash64_large : EquivalentBodiesV2 Captured.program .baseline (fn% hash64_large_neon)
+theorem Neon.hash64_large : EquivalentBodiesV2 Captured.program [] (fn% hash64_large_neon)
     (fn% hash64_large_generic) Striped :=
   arm_pair <| pair (w := arm) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
       (sample_large64 _) sample_striped fun _ h1 h2 h =>
     ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_neon _) h1 h).2,
       (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_generic _) h2 h).2⟩
 
-theorem Neon.hash128_large : EquivalentBodiesV2 Captured.program .baseline (fn% hash128_large_neon)
+theorem Neon.hash128_large : EquivalentBodiesV2 Captured.program [] (fn% hash128_large_neon)
     (fn% hash128_large_generic) Striped :=
   arm_pair <| pair (w := arm) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
       (sample_large128 _) sample_striped fun _ h1 h2 h =>

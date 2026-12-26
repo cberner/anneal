@@ -56,12 +56,13 @@ private def isZeroBody (b : Body) : Bool :=
         terminator := .return_
         cleanup := false }]
     , isUnsafe := false
-    , targetFeature := .baseline
+    , targetFeature := []
     , identity := _
     , isExternal := false
     , abi := .rust, vtables := []
     , tbMeta := { localFacts := [], pointeeSizes := [], structFieldFacts := []
-                , implicitWrites := true, retagSafeUse := true } } =>
+                , implicitWrites := true, retagSafeUse := true
+                , cellVecs := false } } =>
       k == BitVec.ofNat 128 0
   | _ => false
 

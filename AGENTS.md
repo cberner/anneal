@@ -364,9 +364,10 @@ never proves defect absence or substitutes for CI or merge gates.
     `merge_group` and push to `main`, `packages`/`id-token` write (used only
     by its reusable `publish` job) and `actions`/`pull-requests` read;
     `anneal-pr-hygiene.yml`, on `pull_request` and `merge_group`,
-    `pull-requests` read; `ci-review-signal.yml`, none; and
-    `ci-review-rerun.yml`, on `workflow_run`, `actions` write and
-    `contents`/`pull-requests` read. Reject any other or broader scope. Strip
+    `pull-requests` read; `fork-ci.yml`, `actions` read;
+    `ci-review-signal.yml`, none; and `ci-review-rerun.yml`, on
+    `workflow_run`, `actions` write and `contents`/`pull-requests` read.
+    Reject any other or broader scope. Strip
     `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`, and `ACTIONS_RUNTIME_TOKEN`
     when running scripts outside `trusted/`. Allow no new in-checkout caches or
     PR-writable trusted substituters, and verify caches cannot bypass
@@ -379,7 +380,8 @@ never proves defect absence or substitutes for CI or merge gates.
     stay mounted outside the checkout and never published on `pull_request`
     runs, with `publish` writing only on `merge_group`/`main`, where in-check
     writers may populate entries that persist across reverts while key inputs
-    match and must never reach `anneal-audit` or releases). Flag shell
+    match and must never reach `anneal-audit` or releases). Non-audit
+    `fork-ci.yml` jobs may load `fork-images.yml` images. Flag shell
     `set -e` / `errexit` traps (`&&`, `||`, `!`, `if`, `while`, or
     `local x=$(cmd)` masking non-zero exit).
 - **General pass:** Check correctness, error/boundary handling, cross-file

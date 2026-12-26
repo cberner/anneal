@@ -323,7 +323,9 @@ or audit them is permitted).
   while secrets are available, require `persist-credentials: false`, and reserve
   write or OIDC scopes for release jobs in `.github/workflows/release.yml`
   (`ci-*.yml` and `anneal-pr-hygiene.yml`:
-  [`references/ci-core.md`](references/ci-core.md)); strip
+  [`references/ci-core.md`](references/ci-core.md); `fork-ci.yml`:
+  `actions: read`, only on the jobs that load an image, never on `audit`);
+  strip
   `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`, and `ACTIONS_RUNTIME_TOKEN` in
   jobs running scripts outside `trusted/`; allow no new in-checkout caches or
   PR-writable trusted substituters, and verify caches cannot bypass
@@ -340,6 +342,14 @@ or audit them is permitted).
   [`references/ci-core.md`](references/ci-core.md#attested-anneal-bundled-oleans-v1-cache)
   and
   [`references/ci-core.md`](references/ci-core.md#attested-anneal-rustc-capture-v1-and-anneal-ws-nextest-archive-v1-caches)).
+  The one other unpinned input is Fork CI's image: a non-audit `fork-ci.yml`
+  job may load the image that `fork-images.yml` uploaded. Verify that
+  `ci/fork_image.py` takes it only from a successful run of that workflow in
+  the same repository, on its trunk branch, that a push, a schedule or a
+  manual dispatch started, never a pull request; that the artifact's name
+  covers every checkout file the image is built from; and that `audit` holds
+  no `FORK_IMAGE_TOKEN` and always builds its image. Whoever may push to the
+  repository can publish such an image.
 - **Shell `set -e` fail-open traps:** Audit every shell guard in `ci/` and
   `.github/workflows/` for `errexit` suppression—especially `&&`, `||`, `!`,
   `if`, `while`, or `local x=$(cmd)` (command-substitution exit masking) where

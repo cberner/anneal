@@ -621,6 +621,40 @@ class TestFastChecks(unittest.TestCase):
                     (on, prs, errs_hyg))
             hyg_wf.unlink()
 
+            # 3c. The image-loading jobs of fork-ci.yml may read workflow
+            # runs and artifacts, and nothing more, only on its own triggers.
+            fork_wf = wf_dir / "fork-ci.yml"
+
+            def write_fork(on: str, job: str, scope: str) -> None:
+                fork_wf.write_text(
+                    f"name: Fork CI\non: {on}\npermissions: {{}}\njobs:\n"
+                    f"  {job}:\n    permissions:\n      contents: read\n"
+                    f"      {scope}\n"
+                    "    steps:\n      - run: echo ok\n"
+                )
+
+            write_fork("[pull_request, push]", "ws-test", "actions: read")
+            self.assertEqual(man_chk.check_repo(root), [])
+            for on, job, scope in (
+                    ("[pull_request, push]", "ws-test", "actions: write"),
+                    ("[pull_request, push]", "ws-test", "packages: read"),
+                    ("[pull_request, push]", "ws-test", "pull-requests: read"),
+                    ("[pull_request, push]", "audit", "actions: read"),
+                    ("[pull_request, push]", "nix-rustc-capture",
+                     "actions: read"),
+                    ("[pull_request, push]", "other", "actions: read"),
+                    ("[pull_request, workflow_run]", "ws-test",
+                     "actions: read"),
+                    ("[pull_request, merge_group]", "ws-test",
+                     "actions: read"),
+                    ("pull_request_target", "ws-test", "actions: read")):
+                write_fork(on, job, scope)
+                errs_fork = man_chk.check_repo(root)
+                self.assertTrue(
+                    any(f"`{scope}`" in e for e in errs_fork),
+                    (on, job, scope, errs_fork))
+            fork_wf.unlink()
+
             # 4. Escaping symlinks under workflows/ or actions/ report errors
             # rather than raising ValueError.
             ext_wf = ext / "outside.yml"

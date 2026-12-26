@@ -1321,11 +1321,28 @@ noncomputable def isOptionOfRefV2 : MirTy → Bool
   | .unsafeCell t => isOptionOfRefV2 t
   | _ => false
 
+mutual
+  /-- Return `true` when the layout of `ty` depends on that of an `Option` of a
+  reference (`layoutOfOptionRefV2`), because `ty` is one or has one inside it.
+  Such a type has no layout in the other models. -/
+  noncomputable def layoutNeedsOptionOfRefV2 : MirTy → Bool
+    | .option (.ref _ _) => true
+    | .array t _ | .unsafeCell t | .atomic t | .recAdt _ t =>
+      layoutNeedsOptionOfRefV2 t
+    | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
+      layoutListNeedsOptionOfRefV2 fs
+    | _ => false
+
+  noncomputable def layoutListNeedsOptionOfRefV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => layoutNeedsOptionOfRefV2 t || layoutListNeedsOptionOfRefV2 ts
+end
+
 /-- Return `true` when only the sequential Profile v2 model gives values of type
 `ty` a size: the other models have no such value in memory
-(`isOptionOfRefV2`, `tyNeedsRefHolderV2`). -/
+(`layoutNeedsOptionOfRefV2`, `tyNeedsRefHolderV2`). -/
 noncomputable def sizeOnlySequentialV2 (ty : MirTy) : Bool :=
-  isOptionOfRefV2 ty || tyNeedsRefHolderV2 ty
+  layoutNeedsOptionOfRefV2 ty || tyNeedsRefHolderV2 ty
 
 /-- Return `true` when only the sequential Profile v2 model checks a value of
 type `ty` by the references behind it (`tyNeedsRefHolderV2`). Of a reference to

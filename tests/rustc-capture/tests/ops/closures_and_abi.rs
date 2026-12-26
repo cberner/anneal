@@ -709,6 +709,7 @@ fn a_selected_function_brings_the_closures_that_it_returns() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let refused = &status(&out)["unsupported"][0];
     assert_eq!(refused["path"], "selected::{closure#0}", "{refused}");
+    assert!(refused["reason"].as_str().unwrap().contains("asm!"), "{refused}");
     fixture.assert_no_capture_artifacts();
 }
 

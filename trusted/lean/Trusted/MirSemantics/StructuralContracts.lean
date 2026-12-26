@@ -167,9 +167,8 @@ once is the same as writing them one by one. No bytes are allocated for zero
 elements or for zero-sized ones.
 
 A clone that is written like this is a new encoding of its value
-(`encodeValV2`), where the padding of a struct is uninitialized and integers
-have no provenance. Elements whose bytes the library copies (`clonesBytesV2`)
-keep both. -/
+(`encodeValV2`), where padding is uninitialized and integers have no provenance.
+Elements whose bytes the library copies (`clonesBytesV2`) keep both. -/
 noncomputable def cloneBufV2 (copies : Bool)
     (cloneVal : MemoryState → Val → Except FaultKind (Val × MemoryState))
     (m : MemoryState) (elem : MirTy) (lay : LayoutData) (ptr : PtrVal)

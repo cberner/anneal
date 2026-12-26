@@ -19,19 +19,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::fs;
-
-use anneal_differential_tests::{
-    lean_v2_kernel::{LeanQuery, LegOutcome, ThreeWayDisposition, classify_three_way},
-    verdict::{Expectation, IntKind, MirValue},
-};
-
-use super::prov_scalar_and_ptr_splice_probes::{
-    BATCH_LEAN_PREAMBLE, LiveV2Env, canonical_mir_value, mk_miri_case, observed_to_leg,
-    render_lean_query_literal,
-};
+use super::union_copy_probes::{Machine, check_byte_programs};
 
 const DEFS: &str = "
+    use core::mem::MaybeUninit;
+
     #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Copied { pub a: u32, pub b: u8 }
@@ -60,6 +52,7 @@ const DEFS: &str = "
 const PROGRAMS: &[(&str, &str, &str, Option<u8>)] = &[
     ("to_vec", "Copied", "padding(&s.to_vec()[0])", Some(6)),
     ("to_vec_one_by_one", "OneByOne", "padding(&s.to_vec()[0])", None),
+    ("to_vec_union", "MaybeUninit<Copied>", "padding(&s.to_vec()[0])", Some(6)),
     ("to_vec_generic", "Generic<u32>", "padding(&s.to_vec()[0])", None),
     ("from_slice", "(u32, u8)", "padding(&Vec::from(s)[1])", Some(10)),
     ("clone_vec", "Copied", "padding(&s.to_vec().clone()[1])", Some(10)),
@@ -73,6 +66,7 @@ const PROGRAMS: &[(&str, &str, &str, Option<u8>)] = &[
         None,
     ),
     ("clone_elements", "Copied", "padding(&vec![s[0]; 2][0])", None),
+    ("clone_unions", "MaybeUninit<Copied>", "padding(&vec![s[0]; 2][0])", None),
     ("zero_tuples", "Copied", "padding(&vec![(0u32, 0u8); 2][1])", Some(0)),
     ("zero_options", "Copied", "padding(&vec![None::<u32>; 2][1])", Some(0)),
     ("zero_arrays", "Copied", "padding(&vec![[(0u32, 0u8); 16]; 1][0][3])", Some(0)),
@@ -92,7 +86,20 @@ const PROGRAMS: &[(&str, &str, &str, Option<u8>)] = &[
         "let mut v = s.to_vec(); v.insert(0, s[1]); padding(&v[1])",
         Some(6),
     ),
+    (
+        "insert_union",
+        "MaybeUninit<Copied>",
+        "let mut v = s.to_vec(); v.insert(0, s[1]); padding(&v[0])",
+        None,
+    ),
+    (
+        "insert_moves_unions",
+        "MaybeUninit<Copied>",
+        "let mut v = s.to_vec(); v.insert(0, s[1]); padding(&v[1])",
+        Some(6),
+    ),
     ("remove", "Copied", "padding(&s.to_vec().remove(0))", None),
+    ("remove_union", "MaybeUninit<Copied>", "padding(&s.to_vec().remove(0))", None),
     ("remove_moves", "Copied", "let mut v = s.to_vec(); v.remove(0); padding(&v[0])", Some(10)),
     (
         "swap_remove_moves",
@@ -112,12 +119,6 @@ const PROGRAMS: &[(&str, &str, &str, Option<u8>)] = &[
 
 #[test]
 fn padding_of_vec_elements_passes_live() {
-    let env = LiveV2Env::prepare();
-    let work = tempfile::Builder::new()
-        .prefix("anneal-diff-vec-padding-")
-        .tempdir()
-        .expect("create Vec padding differential tempdir");
-    let work_dir = fs::canonicalize(work.path()).expect("canonicalize tempdir");
     let mut src = DEFS.to_owned();
     for (id, elem, body, _) in PROGRAMS {
         src.push_str(&format!(
@@ -131,57 +132,6 @@ fn padding_of_vec_elements_passes_live() {
 "
         ));
     }
-    let src_path = work_dir.join("vec_padding.rs");
-    fs::write(&src_path, src).expect("write vec_padding.rs");
-    let ids: Vec<_> = PROGRAMS.iter().map(|program| program.0).collect();
-    let compiled = env.capture_and_compile_v2(&work_dir, "vec_padding", &src_path, &ids);
-
-    let query = LeanQuery { args: Vec::new(), caller_mem: Vec::new() };
-    let query_lean = render_lean_query_literal(&query);
-    let mut lean = BATCH_LEAN_PREAMBLE.to_owned();
-    for (id, _, _, result) in PROGRAMS {
-        let outcome = match result {
-            Some(value) => format!("isScalar .i8 {value}"),
-            None => "isUb".to_owned(),
-        };
-        lean.push_str(&format!(
-            "\ntheorem case_{id} : {outcome} (runCase prog_{id} {query_lean}) = true := by\n\
-             \x20 decide +kernel\n"
-        ));
-    }
-    env.check_lean_file(&work_dir, &compiled.lean_path, "VecPaddingMatrix.lean", &lean);
-
-    let value = |value: u8| MirValue::Int { int_kind: IntKind::U8, bits: value.into() };
-    let miri_cases: Vec<_> = PROGRAMS
-        .iter()
-        .map(|(id, _, _, result)| {
-            let expected = if result.is_some() { Expectation::Pass } else { Expectation::Ub };
-            mk_miri_case(id, &src_path, id, expected, result.map(value))
-        })
-        .collect();
-    let miri_outcomes = env
-        .miri_session
-        .run_cases(&miri_cases)
-        .expect("execute live Miri batch for Vec padding probes");
-    for (id, _, _, result) in PROGRAMS {
-        let miri_leg = observed_to_leg(&miri_outcomes[*id]);
-        let lean_leg = match result {
-            Some(result) => LegOutcome::Ok(canonical_mir_value(&value(*result))),
-            None => LegOutcome::Ub("undefined behavior".to_owned()),
-        };
-        let body_id = compiled.body_ids_by_fn[*id];
-        let mirror_leg = env
-            .run_mir_eval_query(&work_dir, &compiled.capture_json, body_id, &query)
-            .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_opted_in".into()));
-        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, false);
-        let expected = if env.mir_eval.is_some() {
-            ThreeWayDisposition::Pass3Way
-        } else {
-            ThreeWayDisposition::MirrorLag
-        };
-        assert!(
-            !v.blocks_merge && v.disposition == expected,
-            "{id}: miri={miri_leg:?} lean={lean_leg:?} mirror={mirror_leg:?} verdict={v:?}"
-        );
-    }
+    let results: Vec<_> = PROGRAMS.iter().map(|program| (program.0, program.3)).collect();
+    check_byte_programs("vec_padding", Machine::Default, &src, &results);
 }

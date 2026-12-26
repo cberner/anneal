@@ -98,7 +98,7 @@ theorem start_ok {l : Layout} {old : Bytes} {xs : List Entry}
 
 -- Restrict a whole-column budget to a prefix. The bases and the space
 -- reserved for *all* items stay fixed as the two prefixes grow.
-private structure Bounds (a : Column) (n capacity : Nat) (xs : List Bytes) :
+structure Bounds (a : Column) (n capacity : Nat) (xs : List Bytes) :
     Prop where
   count : xs.length ≤ n
   bytes : xs.flatten.length ≤ a.bytes
@@ -358,8 +358,10 @@ private theorem boundaries {l : Layout} {old : Bytes} {ks vs : List Bytes}
   exact ⟨rfl, rfl, rfl⟩
 
 private theorem of_snapshot {l : Layout} {old : Bytes}
-    {xs done rest : List Entry} {s : State} (h : Sized l old xs)
-    (split : xs = done ++ rest) (count : s.written = done.length)
+    {done : List Entry} {s : State} (narrow : l.count < 65536)
+    (both : Bounds l.keys l.count old.length (done.map Prod.fst) ∧
+      Bounds l.values l.count old.length (done.map Prod.snd))
+    (count : s.written = done.length)
     (len : s.page.length = old.length) (shape : s.page = snapshot l old done) :
     Prefix l old done s := by
   let ks := done.map Prod.fst
@@ -370,14 +372,14 @@ private theorem of_snapshot {l : Layout} {old : Bytes}
   let k := body l.keys old ks
   let v := body l.values old vs
   let tail := old.drop l.size
-  let ⟨rk, rv⟩ := prefix_bounds h split
+  let ⟨rk, rv⟩ := both
   let ⟨vtable, kdata, vdata⟩ := boundaries rk rv
   change s.page = head ++ kt ++ vt ++ k ++ v ++ tail at shape
   refine ⟨count, len, shape, ?_, ?_, ?_⟩
   · rw [shape]
     unfold head headerBytes
     simp only [List.append_assoc]
-    exact Decode.number (w := 2) h.narrow _
+    exact Decode.number (w := 2) narrow _
   · apply indexed
     · rw [len]
       exact rk
@@ -426,7 +428,7 @@ private theorem empty_snapshot (l : Layout) (old : Bytes) :
 
 -- The debug loop fills exactly the contiguous pair of reserved tables.
 -- In release mode these tables still contain the original bytes.
-private theorem new_bytes (l : Layout) (old : Bytes) (h : 4 ≤ old.length) :
+theorem new_bytes (l : Layout) (old : Bytes) (h : 4 ≤ old.length) :
     (l.new old).page = snapshot l old [] := by
   let nk := offsetBytes l.count l.config.keyWidth.isSome
   let nv := offsetBytes l.count l.config.valueWidth.isSome
@@ -458,7 +460,8 @@ theorem new_prefix {l : Layout} {old : Bytes} {xs : List Entry}
   have four := Nat.le_trans ready.tables.1
     (Nat.le_trans ready.tables.2
       (Nat.le_trans (Nat.le_add_right _ _) ready.capacity))
-  apply of_snapshot h (rest := xs) rfl rfl _ (new_bytes l old four)
+  apply of_snapshot h.narrow (prefix_bounds h (rest := xs) rfl) rfl _
+    (new_bytes l old four)
   have len := ready.header.length.trans ready.tag.length
   unfold Layout.new
   dsimp only
@@ -527,22 +530,29 @@ theorem EmitOK.length {a : Column} {page x : Bytes} {i pos : Nat}
     (a.emit page i pos x).length = page.length :=
   h.2.length.trans (mark_length h.1)
 
-private theorem emit_ok {a : Column} {page x : Bytes} {n i pos : Nat}
-    (r : Room a n i pos x) (budget : a.base + a.bytes ≤ page.length) :
+theorem emit_bounded {a : Column} {page x : Bytes} {i pos : Nat}
+    (slot : a.width = none → a.slot i + 4 ≤ page.length)
+    (data : pos + x.length ≤ page.length) :
     EmitOK a page i pos x := by
   have mark : a.width = none →
       WriteOK page (a.slot i) (little 4 (pos + x.length)) := by
     intro width
-    have bound := r.2.2
-    rw [width] at bound
     apply write_ok
     rw [Tree.little_length]
-    exact Nat.le_trans bound.1 (Nat.le_trans bound.2.1
-      (Nat.le_trans (Nat.le_add_right _ _) budget))
+    exact slot width
   refine ⟨mark, write_ok ?_⟩
-  have safe := Nat.le_trans r.2.1 budget
   rw [mark_length mark]
-  exact safe
+  exact data
+
+private theorem emit_ok {a : Column} {page x : Bytes} {n i pos : Nat}
+    (r : Room a n i pos x) (budget : a.base + a.bytes ≤ page.length) :
+    EmitOK a page i pos x := by
+  refine emit_bounded ?_ (Nat.le_trans r.2.1 budget)
+  intro width
+  have bound := r.2.2
+  rw [width] at bound
+  exact Nat.le_trans bound.1 (Nat.le_trans bound.2.1
+    (Nat.le_trans (Nat.le_add_right _ _) budget))
 
 theorem Indexed.next {a : Column} {n : Nat} {page : Bytes}
     {xs : List Bytes} {i : Nat} (r : Indexed a n page xs)
@@ -579,15 +589,16 @@ private theorem append_bytes {l : Layout} {old : Bytes}
     l.values.emit pg done.length (l.values.base + vs.flatten.length) e.2)
     key).trans value
 
-theorem append_prefix {l : Layout} {old : Bytes}
-    {xs done rest : List Entry} {s : State} {e : Entry}
-    (h : Sized l old xs) (split : xs = done ++ e :: rest)
+-- Only the rows through this call need representable ends. Keep the
+-- reservations for the complete request, including all later rows.
+theorem append_bounded {l : Layout} {old : Bytes}
+    {done : List Entry} {s : State} {e : Entry}
+    (narrow : l.count < 65536)
+    (both : Bounds l.keys l.count old.length ((done ++ [e]).map Prod.fst) ∧
+      Bounds l.values l.count old.length ((done ++ [e]).map Prod.snd))
     (p : Prefix l old done s) :
     AppendOK l s e ∧ Prefix l old (done ++ [e]) (l.append s e) := by
-  have cut : xs = (done ++ [e]) ++ rest := by
-    rw [List.append_assoc]
-    exact split
-  have both := prefix_bounds h cut
+  have boundsNext := both
   simp only [List.map_append, List.map_singleton] at both
   let ⟨rk, rv⟩ := both
   have count := rk.count
@@ -606,7 +617,7 @@ theorem append_prefix {l : Layout} {old : Bytes}
     rw [p.count, p.keys.next (List.length_map _),
       p.values.next (List.length_map _)]
     exact ⟨count, key, value, Nat.sub_le_iff_le_add'.mpr key.2.1, k, v⟩
-  · refine of_snapshot h cut ?_ ?_ (append_bytes p rk rv)
+  · refine of_snapshot narrow boundsNext ?_ ?_ (append_bytes p rk rv)
     · change s.written + 1 = _
       rw [p.count, List.length_append, List.length_singleton]
     · unfold Layout.append
@@ -614,6 +625,16 @@ theorem append_prefix {l : Layout} {old : Bytes}
       rw [p.count, p.keys.next (List.length_map _),
         p.values.next (List.length_map _)]
       exact v.length.trans (k.length.trans p.length)
+
+theorem append_prefix {l : Layout} {old : Bytes}
+    {xs done rest : List Entry} {s : State} {e : Entry}
+    (h : Sized l old xs) (split : xs = done ++ e :: rest)
+    (p : Prefix l old done s) :
+    AppendOK l s e ∧ Prefix l old (done ++ [e]) (l.append s e) := by
+  have cut : xs = (done ++ [e]) ++ rest := by
+    rw [List.append_assoc]
+    exact split
+  exact append_bounded h.narrow (prefix_bounds h cut) p
 
 private theorem advance {l : Layout} {old : Bytes}
     {xs done rest : List Entry} {s : State} (h : Sized l old xs)

@@ -119,15 +119,16 @@ theorem retire (c : Field)
 -- little-endian endpoint, release its backing array and restore the
 -- page tag for the payload write.
 theorem writeEnd (c : Field) (h : Running d (some a) (page c d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a) (var : c.width d = none)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a) (var : c.width d = none)
+    (fit : stop c d a < 4294967296)
     (next : ∀ st y, Running d (some a) (output c d a) st y →
       (y.path 1).tip = 2 → stored c d a st y) :
     loaded c d a s x := by
   refine LeafTable.index c h tip p var ?_
   intro y t u hy dest
-  refine LeafLength.measure c hy dest p var ?_
+  refine LeafLength.measure c hy dest p ?_
   intro z hz owned
-  refine LeafEncode.run c (narrow c p var) ?_
+  refine LeafEncode.run c fit ?_
   refine LeafArray.borrow c hz owned ?_
   intro w st hw held read active
   refine LeafArray.reborrow c hw active held read ?_
@@ -139,6 +140,19 @@ theorem writeEnd (c : Field) (h : Running d (some a) (page c d a) s x)
   exact retire c hr alive h.next next
 
 end LeafMark
+
+namespace LeafPlan
+open Trusted.MirSemantics Spec LeafContext
+
+theorem Plan.returned {d : Data} {a : Entry} (p : Plan d a) :
+    outcome d a = .returned ⟨.unit, result d a⟩ := by
+  unfold outcome
+  have key := LeafOffset.narrow .key p
+  have value := LeafOffset.narrow .value p
+  rw [ite_eq_right (fun h => Nat.not_le_of_gt (key h.1) h.2),
+    ite_eq_right (fun h => Nat.not_le_of_gt (value h.1) h.2)]
+
+end LeafPlan
 
 namespace LeafComplete
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Spec TbTrace
@@ -173,6 +187,8 @@ private theorem last {d : Data} {a : Entry} {s : StateTb} {x : Heap}
       ((LeafLocals.finish d a).set 176
         (.partialTuple [some (word (d.index + 1)), none])) (finalTags d) := by
   have le : d.index + 1 ≤ d.count := p.safe.1
+  unfold LeafPlan.run
+  rw [p.returned]
   refine LeafIncrement.store h le rfl rfl rfl rfl ?_
   intro z ok saved image
   refine steps 5 (t := atFrame (LeafIncrement.updated d s) {id := 1} z 1 79 6
@@ -213,21 +229,28 @@ private theorem value (p : Plan d a)
     (h : Running d (some a) (markedValue d a) s x)
     (tip : (x.path 1).tip = 2) :
     LeafPlan.run d a s x 74 2 (valueData d a) (valueTags d) := by
-  refine LeafPayload.value h tip p ?_
+  refine LeafPayload.value h tip p.toAttempt ?_
   intro st y hy root
   exact LeafComplete.run hy root p
 
-private theorem key (p : Plan d a)
+private theorem key (p : Attempt d a)
     (h : Running d (some a) (markedKey d a) s x)
-    (tip : (x.path 1).tip = 2) :
+    (tip : (x.path 1).tip = 2)
+    (next : ∀ u y, Running d (some a) (mid d a) u y → (y.path 1).tip = 2 →
+      LeafPlan.run d a u y 50 5 (valueTable d a) (budgetTags d)) :
     LeafPlan.run d a s x 41 2 (keyData d a) (keyTags d) := by
   refine LeafPayload.key h tip p ?_
   intro u y hy root
-  refine LeafBudget.check hy root p ?_
-  intro z hz tipZ
-  refine LeafMarkSlot.value hz tipZ p ?_ ?_
+  exact LeafBudget.check hy root p (next u)
+
+private theorem valueTableRun (p : Plan d a)
+    (hz : Running d (some a) (mid d a) s x)
+    (tipZ : (x.path 1).tip = 2) :
+    LeafPlan.run d a s x 50 5 (valueTable d a) (budgetTags d) := by
+  refine LeafMarkSlot.value hz tipZ p.toAttempt ?_ ?_
   · intro w hw tw var
-    refine LeafMark.writeEnd .value hw tw p var ?_
+    refine LeafMark.writeEnd .value hw tw p.toAttempt var
+      (LeafOffset.narrow .value p var) ?_
     intro st r hr tr
     have page : markedValue d a = LeafOffset.output .value d a := by
       unfold markedValue Column.mark
@@ -246,29 +269,35 @@ private theorem key (p : Plan d a)
     rw [← page] at hw
     exact value p hw tw
 
--- The calls cover both width choices and the first and subsequent rows.
--- A fixed-width column skips the table write and its temporary loans.
-theorem run (p : Plan d a) : LeafExec.Returns 1
-    "rust-path-v1::tree_store::btree_base::RawLeafBuilder::<'a>::append"
-    (LeafInput.append d.page d.bs a) (result d a) := by
-  refine LeafStart.append (d := d) p.stored p.keySmall p.valueSmall ?_
-  intro s x h tip
+theorem positions (p : Attempt d a)
+    (h : Running d (some a) d.page s x) (tip : (x.path 1).tip = 2)
+    (next : ∀ u y, Running d (some a) d.page u y → (y.path 1).tip = 2 →
+      LeafPlan.run d a u y 25 1 (LeafMarkSlot.placed a (k d) (v d))) :
+    Runs (api 1) tbProgramMeta (fun o => o = LeafPlan.outcome d a)
+      (appendStart s x a) := by
   unfold appendStart LeafContext.first SharedFrame.first
   rw [LeafSlots.init, LeafSlots.initTags]
   refine LeafCheckWidths.run h tip p ?_
   intro u y hy root
-  refine LeafPositions.place hy root p ?_
-  intro z hz tipZ
+  exact LeafPositions.place hy root p (next u)
+
+-- The value conversion can fail after the key has already been written.
+theorem throughKey (p : Attempt d a)
+    (fit : d.c.keyWidth = none → k d + a.1.length < 4294967296)
+    (hz : Running d (some a) d.page s x) (tipZ : (x.path 1).tip = 2)
+    (next : ∀ u y, Running d (some a) (mid d a) u y → (y.path 1).tip = 2 →
+      LeafPlan.run d a u y 50 5 (valueTable d a) (budgetTags d)) :
+    LeafPlan.run d a s x 25 1 (LeafMarkSlot.placed a (k d) (v d)) := by
   refine LeafMarkSlot.key hz tipZ p ?_ ?_
   · intro w hw tw var
-    refine LeafMark.writeEnd .key hw tw p var ?_
+    refine LeafMark.writeEnd .key hw tw p var (fit var) ?_
     intro st r hr tr
     have page : markedKey d a = LeafOffset.output .key d a := by
       unfold markedKey Column.mark
       rw [show d.layout.keys.width = none from var]
       rfl
     rw [← page] at hr
-    have go := key p hr tr
+    have go := key p hr tr next
     unfold keyData keyTags keyPtr keyTag at go
     rw [var] at go
     exact go
@@ -278,6 +307,21 @@ theorem run (p : Plan d a) : LeafExec.Returns 1
       rw [show d.layout.keys.width = some n from fixed]
       rfl
     rw [← page] at hw
-    exact key p hw tw
+    exact key p hw tw next
+
+-- The calls cover both width choices and the first and subsequent rows.
+-- A fixed-width column skips the table write and its temporary loans.
+theorem run (p : Plan d a) : LeafExec.Returns 1
+    "rust-path-v1::tree_store::btree_base::RawLeafBuilder::<'a>::append"
+    (LeafInput.append d.page d.bs a) (result d a) := by
+  have attempt := p.toAttempt
+  refine LeafStart.append (d := d) p.stored attempt.keySmall attempt.valueSmall ?_
+  intro s x h tip
+  unfold post
+  rw [← p.returned]
+  refine positions attempt h tip ?_
+  intro u y hy root
+  exact throughKey attempt (LeafOffset.narrow .key p) hy root
+    (fun _ _ h tip => valueTableRun p h tip)
 
 end LeafAppend

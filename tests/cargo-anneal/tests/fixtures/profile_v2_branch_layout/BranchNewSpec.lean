@@ -77,6 +77,18 @@ def ReadableUpdate : Prop :=
         Fields.BranchFields c out
           (out.take (BranchBuild.size c.keyWidth ks)) (ps.set i child) ks
 
+-- A large count must abort on the actual constructor, including its
+-- initial tag write. No table offsets or writer result are assumed.
+def CountAbort (p : Program) : Prop :=
+  ∀ b, Trusted.MirSemantics.getElem? p.bodies 0 = some b →
+    ∀ (old : Bytes) count kw,
+      4 ≤ old.length → old.length < 2^63 → 65536 ≤ count → count < 2^64 →
+      fits kw →
+      let q : Query := ⟨[view old, word count, width kw],
+        PageInput.supplied .mut old⟩
+      ValidEntryArgsV2 b q ∧
+        Exact p 0 q (.aborted (PageInput.supplied .mut (2 :: old.drop 1)))
+
 noncomputable def specs : SpecsV2 :=
   { property := fun p =>
       p.pointerWidthBits = 64 ∧
@@ -85,6 +97,6 @@ noncomputable def specs : SpecsV2 :=
         model ∧ HeaderLaw p ∧ Begins p ∧
       BranchBuild.BuildLaw ∧ ReadableBuild ∧
       BranchBuild.ReplaceLaw ∧ ReadableUpdate ∧
-      RawExec.BuildCalls ∧ RawExec.ReplaceCall }
+      RawExec.BuildCalls ∧ RawExec.ReplaceCall ∧ CountAbort p }
 
 end BranchNew

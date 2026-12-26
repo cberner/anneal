@@ -59,6 +59,41 @@ theorem children (h : Ready d s) :
   exact next z valid (grows.trans more) 2 2 _ _ _ rfl rfl rfl rfl rfl rfl
     (fun _ => rfl)
 
+open BranchEntry (state)
+
+-- A retained suffix can include the final child. The controller still
+-- calls key for it, then observes None before reading any key offsets.
+theorem lastKey (h : Ready d (state d (some d.keys.length))) :
+    BranchReader.Result 3 "key" (query d.page d.ws d.bs (some d.keys.length))
+      (.adtVal 0 (.tuple [])) := by
+  refine BranchEntry.run (b := body_3) h (ReaderBounds.fits h.bound)
+    rfl rfl BranchTypes.key rfl rfl rfl rfl ?_
+  intro x prior active live
+  refine steps 3 rfl ?_
+  refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
+    (word_ok h.bound) rfl rfl ?_
+  refine steps 2 rfl ?_
+  refine SharedSteps.read (x := x) (m := (state d (some d.keys.length)).mem) rfl rfl rfl rfl rfl rfl
+    rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
+  intro y ok more fresh
+  refine BranchCall.invoke h (live.extend ok more) fresh (keys h)
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
+  intro z valid counted
+  refine steps 1 rfl ?_
+  have cmp := ge h.bound h.bound
+  rw [decide_eq_true (Nat.le_refl _)] at cmp
+  refine TbTrace.assign rfl rfl rfl rfl rfl
+    (binary rfl rfl cmp) rfl rfl rfl ?_
+  refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
+  refine steps 4 rfl ?_
+  refine SharedFinish.deliver (s := state d (some d.keys.length))
+    (fn := 3) (b := body_3) (ty := ty_15) (tv := .some (.seq []))
+    prior h.receiver (active.extend (more.trans counted)) rfl rfl rfl rfl
+    h.entry.1 rfl rfl rfl rfl rfl rfl ?_
+    z valid (.refl _) 13 0 _ _ _ rfl rfl rfl rfl rfl rfl (fun _ => rfl)
+  exact fun _ _ _ _ _ => ⟨_, _, rfl⟩
+
 end BranchCounts
 
 namespace BranchEntry
@@ -275,7 +310,7 @@ private theorem reads {d : Data} (h : Source d) :
     Reads d.c d.page d.used d.children d.keys d.ws d.bs := by
   have root := h.ready none
   refine ⟨h.fields, result root (BranchCounts.keys root) rfl BranchTypes.keys rfl,
-    ?_, ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_, ?_⟩
   · rw [h.fields.count]
     exact result root (BranchCounts.children root) rfl BranchTypes.children rfl
   · intro i hi
@@ -284,6 +319,8 @@ private theorem reads {d : Data} (h : Source d) :
     have start := BranchSection.run ready counts (BranchCounts.keys ready)
     have ends := fun j hj => BranchEnd.run ready (i := j) hj counts start
     exact readKey ready hi (BranchOffset.run ready hi start ends) (ends i hi)
+  · have ready := h.ready (some d.keys.length)
+    exact BranchCounts.lastKey ready
   · intro i hi
     let ⟨p, get, slot⟩ := h.fields.child i hi
     have valid := h.valid p (List.mem_of_getElem? get)

@@ -48,7 +48,7 @@ abbrev starting (c : Field) (d : Data) (a : Entry) :=
   borrowed c d a (dead 10 ++ (blank :: suffix c d (pointer d)))
 
 theorem index (c : Field) (h : Running d (some a) (page c d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a) (var : c.width d = none)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a) (var : c.width d = none)
     (next : ∀ y t u, Running d (some a) (page c d a) s y → Owner y t →
       LeafPlan.run d a s y (pick c 33 66) 3
         (starting c d a) (localTags c d t u)) :
@@ -254,13 +254,12 @@ private theorem readLength (c : Field)
       (next w (hz.extend ok growth) (owner.extend growth))
 
 theorem measure (c : Field) (h : Running d (some a) (page c d a) s x)
-    (owner : Owner x t) (p : Plan d a) (var : c.width d = none)
+    (owner : Owner x t) (p : Attempt d a)
     (next : ∀ y, Running d (some a) (page c d a) s y → Owner y t →
       summed c d a s y t u) :
     LeafPlan.run d a s x (pick c 33 66) 3
       (starting c d a) (localTags c d t u) := by
-  have last : pos c d + (input c a).length < 2 ^ 64 :=
-    Nat.lt_trans (narrow c p var) (by decide)
+  have last : pos c d + (input c a).length < 2 ^ 64 := wide c p
   have first := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) last
   have fit := small c p
   refine prepare c first ?_

@@ -17,6 +17,7 @@ open Trusted.MirAst
 -- every occurrence. Separate the event from evidence for its callee.
 inductive Event where
   | call (id : Nat) (inputs : List Data) (result : Data)
+  | copy (dst : Spec.Bytes) (lo hi : Nat) (src : Spec.Bytes)
   | sum (id : Nat) (values : List Data) (total : Nat)
   | windowsAll (id : Nat) (items : List Data) (answer : Bool)
   | cursors (id : Nat) (page : Spec.Bytes) (source dest : Nat) (span : Data)
@@ -28,6 +29,7 @@ inductive Exit where
   | choice (p : Prop) (yes no : Nat)
   | cursors (id : Nat) (page : Spec.Bytes) (x y src dst : Nat)
       (span : Data) (ret pc : Nat)
+  | copy (dst : Spec.Bytes) (lo hi : Nat) (src : Spec.Bytes) (ret pc : Nat)
   | invoke (id : Nat) (args : List Data) (dst pc : Nat)
   | index (items : List Data) (i dst pc : Nat)
   | range (start stop it dst pc : Nat)
@@ -53,12 +55,21 @@ def core (s : Regs) (dst pc : Nat) : CoreCallOp → List Data → Block
     result s dst pc (.word (a - b))
   | .memSizeOf (.int .i128 false), [] => result s dst pc (.word 16)
   | .memSizeOf (.int .i32 false), [] => result s dst pc (.word 4)
-  | .optionIsNone _, [.column none] => result s dst pc (.word 1)
+  | .optionIsNone _, [.column none]
+  | .optionIsNone _, [.tagged 0 []]
+  | .optionIsSome _, [.tagged 1 [_]] => result s dst pc (.word 1)
+  | .optionIsNone _, [.tagged 1 [_]]
+  | .optionIsSome _, [.tagged 0 []] => result s dst pc (.word 0)
   | .optionIsNone _, [.column (some _)] => result s dst pc (.word 0)
   | .optionUnwrap _, [.tagged 1 [v]]
   | .optionFallback false, [.tagged 1 [v], _]
   | .optionFallback true, [.tagged 1 [v]] => result s dst pc v
   | .optionFallback false, [.tagged 0 [], v] => result s dst pc v
+  | .intTryFrom .isize false .i16 false, [.word n] =>
+    let v := if n ≤ 65535 then Data.tagged 0 [.word n] else .tagged 1 [.fields []]
+    result s dst pc v
+  | .resultIsOk (.int .i16 false) _, [.tagged 0 [_]] => result s dst pc (.word 1)
+  | .resultIsOk (.int .i16 false) _, [.tagged 1 [_]] => result s dst pc (.word 0)
   | .intTryFrom .isize false .isize true, [.word n] =>
     let t := put s dst (some (.tagged 0 [.signed (Int.ofNat n)]))
     some (t, .assert_ (n < 2 ^ 63) pc)
@@ -68,12 +79,22 @@ def core (s : Regs) (dst pc : Nat) : CoreCallOp → List Data → Block
   | .sliceLast _, [.vector vs] => some (s, .last vs dst pc)
   | .rangeLen, [.range lo hi] => result s dst pc (.word (hi - lo))
   | .rangeClone, [.range lo hi] => result s dst pc (.range lo hi)
-  | .vecWithCapacity (.range (.int .isize false)), [.word n] =>
-    result s dst pc (.buffer n [])
+  | .numCheckedSub .i64 false, [.word n, .word k] =>
+    let t := put s dst (some (.tagged 1 [.word (n - k)]))
+    some (t, .assert_ (k ≤ n) pc)
+  | .vecNew (.range (.int .isize false)), []
+  | .vecNew (.struct_ ..), [] => result s dst pc (.vector [])
+  | .vecWithCapacity (.range (.int .isize false)), [.word n]
+  | .vecWithCapacity (.struct_ ..), [.word n] => result s dst pc (.buffer n [])
   | .vecPush, [.alias i, v] => do
-    let .buffer cap xs ← s i | none
-    let t := put s i (some (.buffer cap (xs ++ [v])))
-    some (put t dst (some (.fields [])), .assert_ (xs.length < cap) pc)
+    let (after, room) ← match ← s i with
+      | .buffer cap xs => some (.buffer cap (xs ++ [v]), xs.length < cap)
+      | .vector xs => some (.vector (xs ++ [v]), xs.length < 2 ^ 63)
+      | _ => none
+    let t := put s i (some after)
+    some (put t dst (some (.fields [])), .assert_ room pc)
+  | .vecLen, [.buffer _ xs] => result s dst pc (.word xs.length)
+  | .vecIndex, [.buffer _ xs, .word i] => some (s, .index xs i dst pc)
   | .vecDeref, [.buffer _ xs] => result s dst pc (.vector xs)
   | .vecWithCapacity (.int .i8 false), [.word n] =>
     result s dst pc (.emptyVec n)
@@ -88,11 +109,24 @@ def core (s : Regs) (dst pc : Nat) : CoreCallOp → List Data → Block
   | .vecIndex, [.vector vs, .word i] => some (s, .index vs i dst pc)
   | .vecIntoIter, [.vector vs] | .vecDeref, [.vector vs]
   | .sliceIter, [.vector vs] => result s dst pc (.vector vs)
+  | .vecDeref, [.bytes bs]
+  | .cowIntoOwned, [.tagged 0 [.bytes bs]]
+  | .cowIntoOwned, [.bytes bs] => result s dst pc (.bytes bs)
+  | .cmpMin .isize false, [.word i, .word j] => result s dst pc (.word (min i j))
+  | .cmpMax .isize false, [.word i, .word j] => result s dst pc (.word (max i j))
+  | .sliceIndexRange .mut (.int .i8 false), [.page bs, .range i j] =>
+    let t := put s dst (some (.fields [.page bs, .range i j]))
+    some (t, .assert_ (i ≤ j ∧ j ≤ bs.length) pc)
+  | .sliceCopyFromSlice (.int .i8 false), [.page bs, .page old] =>
+    some (s, .copy bs 0 bs.length old dst pc)
+  | .sliceCopyFromSlice (.int .i8 false), [.fields [.page bs, .range i j], .bytes v] =>
+    some (s, .copy bs i j v dst pc)
   | .sliceTake, [.vector vs, .word n] =>
     result s dst pc (.vector (vs.take n))
   | .sliceMap, [.vector vs, .fields []] => result s dst pc (.vector vs)
   | .sliceLen, [.page xs]
   | .sliceLen, [.bytes xs] => result s dst pc (.word xs.length)
+  | .cowFromSlice, [.bytes xs]
   | .cowAsBytes, [.bytes xs] | .cowClone, [.bytes xs] =>
     result s dst pc (.bytes xs)
   | .sliceNext, [.alias i]

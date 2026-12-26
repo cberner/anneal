@@ -9,10 +9,10 @@
 prelude
 import LeafAppend
 import LeafDrop
-import WriteInput
+import WriterFields
 
 namespace LeafExecProof
-open LeafBuild Spec PageInput Write LeafContext LeafPlan
+open LeafBuild Spec PageInput LeafContext LeafPlan
 
 theorem bounds {l : Layout} {old : Bytes} {xs : List Entry}
     (h : Sized l old xs) (small : old.length < 9223372036854775808) :

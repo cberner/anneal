@@ -66,7 +66,10 @@ def access (s : Regs) (v : Data) : List ProjectionElem → Option Data
     let .tagged i vs := v | none
     if d = i then access s (.fields vs) ps else none
   | .field i _ :: ps => do
-    let .fields vs := v | none
+    let vs ← match v with
+      | .fields xs => some xs
+      | .range lo hi => some [.word lo, .word hi]
+      | _ => none
     access s (← vs[i]?) ps
   | _ => none
 
@@ -82,6 +85,8 @@ def operand (s : Regs) : Operand → Option Data
     else none
   | .constant ⟨_, .scalar bits⟩ => some (.word bits.toNat)
   | .constant ⟨_, .rodataRef [.init n] 0 0 none⟩ => some (.word n.toNat)
+  | .constant ⟨.ref .shared (.array (.int .isize false) 0), .rodataRef [] 3 0 none⟩ =>
+    some (.vector [])
   | .constant ⟨_, .zeroSized⟩ => some (.fields [])
   | _ => none
 
@@ -137,6 +142,13 @@ def expr (s : Regs) : Rvalue → Option Data
     | .page xs => some (.word xs.length)
     | .vector vs => some (.word vs.length)
     | _ => none
+  | .aggregateArray (.int .isize false) ops => do
+    some (.vector (← operands s ops))
+  | .cast .unsize o (.ref .shared (.slice (.int .isize false))) => do
+    let .vector vs ← operand s o | none
+    some (.vector vs)
+  | .aggregateOption 0 _ none => some (.tagged 0 [])
+  | .aggregateOption 1 _ (some v) => do some (.tagged 1 [← operand s v])
   | .ref .mut ⟨i, []⟩ => do
     let _ ← s i
     some (.alias i)
@@ -167,6 +179,17 @@ def statements (s : Regs) : List StatementKind → Option Regs
     statements (put s i none) rest
   | .assign ⟨i, []⟩ rv :: rest => do
     statements (put s i (some (← expr s rv))) rest
+  -- The builder receiver is the sole mutable argument. A field
+  -- assignment updates its projected value in place.
+  | .assign ⟨1, [.deref, .field j _]⟩ rv :: rest => do
+    let .fields xs ← s 1 | none
+    let _ ← xs[j]?
+    let ys := xs.set j (← expr s rv)
+    statements (put s 1 (some (.fields ys))) rest
+  | .assign ⟨i, [.deref]⟩ rv :: rest => do
+    let .alias j ← s i | none
+    let _ ← s j
+    statements (put s j (some (← expr s rv))) rest
   | _ => none
 
 end Dispatch

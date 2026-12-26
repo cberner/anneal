@@ -42,6 +42,8 @@ structure Reads (c : Config) (page used : Bytes) (ps : List Page)
     let k := boundary page c.keyWidth (branchTable ks.length)
       (branchKeyStart c ks.length)
     Result 3 "key" (query page ws bs (some i)) (keySlice (k i) (k (i + 1)))
+  noSeparator : Result 3 "key" (query page ws bs (some ks.length))
+    (.adtVal 0 (.tuple []))
   child : ∀ i, i ≤ ks.length → ∃ p, ps[i]? = some p ∧
     Result 1 "child_page" (query page ws bs (some i))
       (.adtVal 1 (.tuple [pageVal p]))

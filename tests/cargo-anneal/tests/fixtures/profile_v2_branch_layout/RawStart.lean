@@ -123,9 +123,27 @@ private theorem retag {s : StateTb} (stored : RawShape.Stored kind page bs)
         lookupLocalFacts, lookupPointeeSize, step, keyStep, next, plain]
       rfl
 
+-- Keep the admission and determinism checks when the captured method
+-- reaches a terminal other than a normal return.
+structure Completes (fn : Nat) (name : String) (q : Query)
+    (result : TerminalOut) : Prop where
+  admitted : ∃ b, Trusted.MirSemantics.getElem? program.bodies fn =
+    some b ∧ b.identity = name ∧ BodyStaticAdmittedTb program b = true ∧
+      ValidEntryArgsTb b q
+  exactResult :
+    WellFormedTbWith (api fn) tbProgramMeta q ∧
+    ¬ DivergesTbWith (api fn) tbProgramMeta q ∧
+    BehaviorTbWith (api fn) tbProgramMeta q result ∧
+    ∀ o, BehaviorTbWith (api fn) tbProgramMeta q o → o = result
+
+private theorem returned {fn : Nat} {name : String} {q : Query}
+    (h : Completes fn name q (.returned ⟨.unit, out⟩)) :
+    RawExec.Returns fn name q out := ⟨h.admitted, h.exactResult⟩
+
 -- Establish the exact initial frame before asking for the body trace.
 -- This keeps registration and entry retagging out of the body proofs.
-private theorem enter {fn : Nat} {name : String} {b : Body} {q : Query}
+private theorem enter {result : TerminalOut} {fn : Nat} {name : String}
+    {b : Body} {q : Query}
     (stored : RawShape.Stored kind page bs)
     (small : ∀ xs, e = some xs → xs.length < 2 ^ 63)
     (rest : List (MirTy × Val)) (ts : TbTrace.Tags)
@@ -149,10 +167,10 @@ private theorem enter {fn : Nat} {name : String} {b : Body} {q : Query}
     (seeded : (seed q.callerMem (argTypes (typedArgs kind e rest))
       q.args).memTags = [⟨2, kind.offset, 2⟩])
     (exec : ∀ s x, Running ⟨kind, page, bs, bs⟩ e page s x →
-      (x.path 1).tip = 2 → Runs (api fn) tbProgramMeta (post out)
+      (x.path 1).tip = 2 → Runs (api fn) tbProgramMeta (fun o => o = result)
         (RawContext.first s {id := 1} x fn b q.args
           (tags e (receiverTag e) 5 ts))) :
-    RawExec.Returns fn name q out := by
+    Completes fn name q result := by
   refine ⟨⟨b, body, identity, static, valid⟩, ?_⟩
   subst q
   let m := caller page bs e
@@ -183,11 +201,29 @@ theorem first (stored : RawShape.Stored (.branch w n i) page bs)
           (RawInput.first page bs p sum).args
           [tag 3, .seq [.none, .none, .none], .none])) :
     RawExec.Returns 1 RawExec.firstName (RawInput.first page bs p sum) out := by
+  apply returned
   apply enter (e := none) stored (fun _ h => nomatch h)
     [(ty_6, pageVal p), (.int .i128 false, check sum)]
     [.seq [.none, .none, .none], .none] (fun _ _ => rfl)
     RawTypes.first (RawTypes.validFirst stored p ok sum)
     (seeded := RawTypes.seedFirst stored p sum) (exec := exec) <;> rfl
+
+theorem nthResult {result : TerminalOut}
+    (stored : RawShape.Stored (.branch w n i) page bs)
+    (xs : Bytes) (small : xs.length < 2 ^ 63)
+    (p : Page) (ok : p.valid) (sum : BitVec 128)
+    (exec : ∀ s x, Running ⟨.branch w n i, page, bs, bs⟩ (some xs) page s x →
+      (x.path 1).tip = 2 → Runs (api 2) tbProgramMeta (fun o => o = result)
+        (RawContext.first s {id := 1} x 2 body_2
+          (RawInput.nth page bs xs p sum i).args
+          [tag 4, tag 5, .seq [.none, .none, .none], .none, .none])) :
+    Completes 2 RawExec.nthName (RawInput.nth page bs xs p sum i) result := by
+  apply enter (e := some xs) stored (fun _ h => Option.some.inj h ▸ small)
+    [(ty_6, pageVal p), (.int .i128 false, check sum),
+      (.int .isize false, word i)]
+    [.seq [.none, .none, .none], .none, .none] (fun _ _ => rfl)
+    RawTypes.nth (RawTypes.validNth stored xs small p ok sum)
+    (seeded := RawTypes.seedNth stored xs p sum) (exec := exec) <;> rfl
 
 theorem nth (stored : RawShape.Stored (.branch w n i) page bs)
     (xs : Bytes) (small : xs.length < 2 ^ 63)
@@ -198,13 +234,8 @@ theorem nth (stored : RawShape.Stored (.branch w n i) page bs)
           (RawInput.nth page bs xs p sum i).args
           [tag 4, tag 5, .seq [.none, .none, .none], .none, .none])) :
     RawExec.Returns 2 RawExec.nthName (RawInput.nth page bs xs p sum i)
-      out := by
-  apply enter (e := some xs) stored (fun _ h => Option.some.inj h ▸ small)
-    [(ty_6, pageVal p), (.int .i128 false, check sum),
-      (.int .isize false, word i)]
-    [.seq [.none, .none, .none], .none, .none] (fun _ _ => rfl)
-    RawTypes.nth (RawTypes.validNth stored xs small p ok sum)
-    (seeded := RawTypes.seedNth stored xs p sum) (exec := exec) <;> rfl
+      out :=
+  returned (nthResult stored xs small p ok sum exec)
 
 theorem finish (stored : RawShape.Stored (.branch w n i) page bs)
     (exec : ∀ s x, Running ⟨.branch w n i, page, bs, bs⟩ none page s x →
@@ -212,6 +243,7 @@ theorem finish (stored : RawShape.Stored (.branch w n i) page bs)
         (RawContext.first s {id := 1} x 3 body_3
           (RawInput.finish page bs).args [tag 3])) :
     RawExec.Returns 3 RawExec.dropName (RawInput.finish page bs) out := by
+  apply returned
   apply enter (e := none) stored (fun _ h => nomatch h) [] [] (fun _ _ => rfl)
     RawTypes.finish (RawTypes.validFinish stored)
     (seeded := RawTypes.seedFinish stored) (exec := exec) <;> rfl
@@ -226,6 +258,7 @@ theorem replace (stored : RawShape.Stored .mutator page bs)
           [tag 3, .none, .seq [.none, .none, .none], .none])) :
     RawExec.Returns 4 RawExec.replaceName (RawInput.replace page bs i p sum)
       out := by
+  apply returned
   apply enter (e := none) stored (fun _ h => nomatch h)
     [(.int .isize false, word i), (ty_6, pageVal p),
       (.int .i128 false, check sum)]

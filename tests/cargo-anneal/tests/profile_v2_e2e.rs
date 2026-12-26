@@ -301,6 +301,121 @@ fn rejects_leaf_removals_wrong_tail_length() {
 }
 
 #[test]
+fn rejects_page_sequence_misplaced_right_key() {
+    core_contracts::check_page_sequence(Some(("i - division - 1,", "i - division,")));
+}
+
+#[test]
+fn rejects_page_sequence_recounting_values_as_keys() {
+    core_contracts::check_page_sequence(Some((
+        "first_split_key_bytes += self.pairs[i].0.len();",
+        "first_split_key_bytes += self.pairs[i].1.len();",
+    )));
+}
+
+#[test]
+fn verifies_mutation_routes() {
+    core_contracts::check_mutation_routes(None);
+}
+
+#[test]
+fn rejects_mutation_routes_recounting_keys_as_values() {
+    core_contracts::check_mutation_routes(Some((
+        "self.total_value_bytes += value.len();",
+        "self.total_value_bytes += key.len();",
+    )));
+}
+
+#[test]
+fn rejects_mutation_routes_skipping_the_wrong_rows() {
+    core_contracts::check_mutation_routes(Some((
+        "except[next_except] == i",
+        "except[next_except] != i",
+    )));
+}
+
+#[test]
+fn rejects_mutation_routes_copying_one_key_per_child() {
+    core_contracts::check_mutation_routes(Some((
+        "for i in 0..(accessor.count_children() - 1)",
+        "for i in 0..accessor.count_children()",
+    )));
+}
+
+#[test]
+fn rejects_mutation_routes_merging_at_threshold() {
+    core_contracts::check_mutation_routes(Some((
+        "required < page_size / 3",
+        "required <= page_size / 3",
+    )));
+}
+
+#[test]
+fn rejects_mutation_routes_wrong_deferred_span() {
+    core_contracts::check_mutation_routes(Some(("end - start,", "end,")));
+}
+
+#[test]
+fn rejects_mutation_routes_redirecting_first_child() {
+    core_contracts::check_mutation_routes(Some((
+        "builder.replace_child(child_index, new_child, DEFERRED);",
+        "builder.replace_child(0, new_child, DEFERRED);",
+    )));
+}
+
+#[test]
+fn rejects_mutation_routes_resetting_root_length() {
+    core_contracts::check_mutation_routes(Some((
+        "BtreeHeader::new(remaining_child, checksum, new_length)",
+        "BtreeHeader::new(remaining_child, checksum, 0)",
+    )));
+}
+
+#[test]
+fn rejects_mutation_routes_releasing_first_leaf_repeatedly() {
+    core_contracts::check_mutation_routes(Some(("removed_leaf_pages[i]", "removed_leaf_pages[0]")));
+}
+
+#[test]
+fn rejects_mutation_routes_freeing_an_unreplaced_parent() {
+    core_contracts::check_mutation_routes(Some(("if replaced_page {", "if !replaced_page {")));
+}
+
+#[test]
+fn rejects_page_sequence_truncating_branch_ends() {
+    core_contracts::check_page_sequence(Some((
+        "u32::try_from(data_offset + key.len()).unwrap()",
+        "((data_offset + key.len()) as u32)",
+    )));
+}
+
+#[test]
+fn rejects_page_sequence_splitting_a_single_row() {
+    core_contracts::check_page_sequence(Some(("&& num_pairs > 1", "&& num_pairs > 0")));
+}
+
+#[test]
+fn rejects_page_sequence_splitting_at_the_maximum_key_count() {
+    core_contracts::check_page_sequence(Some((
+        "self.keys.len() > usize::from(u16::MAX)",
+        "self.keys.len() >= usize::from(u16::MAX)",
+    )));
+}
+
+#[test]
+fn verifies_page_sequence() {
+    core_contracts::check_page_sequence(None);
+}
+
+#[test]
+fn rejects_page_sequence_shifted_checksum() {
+    core_contracts::check_page_sequence(Some((
+        "let offset = 8 + size_of::<Checksum>() * n;",
+        "let offset = 9 + size_of::<Checksum>() * n;",
+    )));
+}
+
+#[test]
 fn verifies_raw_leaf_builder() {
     core_contracts::check_raw_leaf_builder(None);
 }

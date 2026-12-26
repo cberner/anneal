@@ -156,15 +156,14 @@ theorem drop (stored : LeafRecord.Stored d.layout d.state d.bs)
 noncomputable abbrev appendStart (s : StateTb) (x : Heap) (a : Entry) :=
   first s {id := 1} x 1 body_1 (values (some a)) [tag 5, tag 6, tag 7]
 
-theorem append {out : CallerMemory}
+theorem enterAppend
     (stored : LeafRecord.Stored d.layout d.state d.bs)
     (key : a.1.length < 9223372036854775808)
-    (value : a.2.length < 9223372036854775808)
-    (exec : ∀ s x, Running d (some a) d.page s x → (x.path 1).tip = 2 →
-      Runs (api 1) tbProgramMeta (post out) (appendStart s x a)) :
-    LeafExec.Returns 1
-      "rust-path-v1::tree_store::btree_base::RawLeafBuilder::<'a>::append"
-      (LeafInput.append d.page d.bs a) out := by
+    (value : a.2.length < 9223372036854775808) :
+    ValidEntryArgsTb body_1 (LeafInput.append d.page d.bs a) ∧
+    ∃ s x, initStateTbWith (api 1) tbProgramMeta
+        (LeafInput.append d.page d.bs a) = .ok (appendStart s x a) ∧
+      Running d (some a) d.page s x ∧ (x.path 1).tip = 2 := by
   let m := cm (some a) d.page d.bs
   let s := start d (some a)
   let x := initial m
@@ -172,7 +171,6 @@ theorem append {out : CallerMemory}
   have valid := LeafTypes.validAppend d.state d.layout d.bs stored.length
     stored.decoded stored.small a key value
   have static := LeafTypes.append
-  refine ⟨⟨body_1, rfl, rfl, static, valid⟩, ?_⟩
   let ⟨y, step, ok, forked, stack⟩ := protectedBuilder stored (some a)
   have y3 : (y.path 3).active 3 := by
     rw [forked.away (show 2 ≠ 3 by decide)]
@@ -223,6 +221,19 @@ theorem append {out : CallerMemory}
       exact .inr rfl
   have run := running stored vw saved
     (fun i f => va.fresh i (ky.fresh i (forked.fresh i f)))
-  exact TbTrace.outcome init (exec s w run (by rw [page]; rfl))
+  exact ⟨valid, s, w, init, run, by rw [page]; rfl⟩
+
+theorem append {out : CallerMemory}
+    (stored : LeafRecord.Stored d.layout d.state d.bs)
+    (key : a.1.length < 9223372036854775808)
+    (value : a.2.length < 9223372036854775808)
+    (exec : ∀ s x, Running d (some a) d.page s x → (x.path 1).tip = 2 →
+      Runs (api 1) tbProgramMeta (post out) (appendStart s x a)) :
+    LeafExec.Returns 1
+      "rust-path-v1::tree_store::btree_base::RawLeafBuilder::<'a>::append"
+      (LeafInput.append d.page d.bs a) out := by
+  let ⟨valid, s, w, init, run, tip⟩ := enterAppend (d := d) stored key value
+  exact ⟨⟨body_1, rfl, rfl, LeafTypes.append, valid⟩,
+    TbTrace.outcome init (exec s w run tip)⟩
 
 end LeafStart

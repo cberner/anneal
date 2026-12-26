@@ -1252,7 +1252,7 @@ private theorem insert_image (c : Config) (pad : BitVec 8) (l r : List Entry)
   simp only [pre, ab, bk, kv, List.append_assoc] at moved ⊢
   exact moved
 
-private theorem insert_order {c : Config} {k v : Bytes} {l r : List Entry}
+theorem insert_order {c : Config} {k v : Bytes} {l r : List Entry}
     (h : ordered c (l ++ r)) (whereKey : gap c l r k) :
     ordered c (l ++ (k, v) :: r) := by
   induction l with

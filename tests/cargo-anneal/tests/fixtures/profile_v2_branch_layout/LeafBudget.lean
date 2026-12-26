@@ -21,7 +21,7 @@ variable {d : Data} {a : Entry} {s : StateTb} {x : Heap}
 /-- Append checks the bytes used since the start of the key section.
 Local 112 retains that count when the value table code begins. -/
 theorem check (h : Running d (some a) (mid d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a)
     (next : ∀ y, Running d (some a) (mid d a) s y → (y.path 1).tip = 2 →
       LeafPlan.run d a s y 50 5 (valueTable d a) (budgetTags d)) :
     LeafPlan.run d a s x 45 4 (budget d a) (budgetTags d) := by
@@ -69,9 +69,9 @@ theorem check (h : Running d (some a) (mid d a) s x)
   intro b vb sectionCall
   have returned := borrowed.trans sectionCall
   have bound : d.layout.keys.base ≤ k d + a.1.length :=
-    Nat.le_trans p.key.1 (Nat.le_add_right _ _)
+    Nat.le_trans p.key.start (Nat.le_add_right _ _)
   have base := Nat.lt_of_le_of_lt bound stop
-  have within : usage d a ≤ d.budget := p.safe.2.2.2.1
+  have within : usage d a ≤ d.budget := Nat.sub_le_iff_le_add'.mpr p.key.stop
   have used := Nat.lt_of_le_of_lt within p.stored.budget
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl

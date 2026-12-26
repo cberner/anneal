@@ -53,30 +53,11 @@ theorem Plan.make {old : Bytes} {done : List Entry}
     fun _ h => LeafEnds.key p h stored.bound,
     fun _ h => LeafEnds.value p h stored.bound⟩
 
-theorem Plan.index (p : Plan d a) : d.index < 18446744073709551616 :=
-  Nat.lt_of_le_of_lt p.stored.bound (Nat.lt_trans p.stored.narrow (by decide))
-
 theorem Plan.key (p : Plan d a) :
     Room d.layout.keys d.count d.index (k d) a.1 := p.safe.2.1
 
 theorem Plan.value (p : Plan d a) :
     Room d.layout.values d.count d.index (v d) a.2 := p.safe.2.2.1
-
-theorem Plan.keyBound (p : Plan d a) :
-    k d + a.1.length ≤ d.page.length :=
-  Nat.le_trans p.key.2.1 p.keyBudget
-
-theorem Plan.valueBound (p : Plan d a) :
-    v d + a.2.length ≤ d.page.length :=
-  Nat.le_trans p.value.2.1 p.valueBudget
-
-theorem Plan.keySmall (p : Plan d a) : a.1.length < 9223372036854775808 :=
-  Nat.lt_of_le_of_lt (Nat.le_add_left _ _)
-    (Nat.lt_of_le_of_lt p.keyBound p.stored.small)
-
-theorem Plan.valueSmall (p : Plan d a) : a.2.length < 9223372036854775808 :=
-  Nat.lt_of_le_of_lt (Nat.le_add_left _ _)
-    (Nat.lt_of_le_of_lt p.valueBound p.stored.small)
 
 theorem Plan.keyMatches (p : Plan d a) {n : Nat}
     (w : d.c.keyWidth = some n) : n = a.1.length := by
@@ -98,6 +79,49 @@ theorem Plan.valueEmit (p : Plan d a) :
     EmitOK d.layout.values (mid d a) d.index (v d) a.2 :=
   p.safe.2.2.2.2.2
 
+-- A write can be in bounds even when its end cannot fit on the wire.
+-- The space and width checks suffice to reach the narrowing operation.
+structure Space (c : Column) (pos : Nat) (data : Bytes) : Prop where
+  start : c.base ≤ pos
+  stop : pos + data.length ≤ c.base + c.bytes
+  width : ∀ {w}, c.width = some w → w = data.length
+
+structure Attempt (d : Data) (a : Entry) : Prop where
+  stored : LeafRecord.Stored d.layout d.state d.bs
+  key : Space d.layout.keys (k d) a.1
+  value : Space d.layout.values (v d) a.2
+  keyBudget : d.layout.keys.base + d.budget ≤ d.page.length
+  valueBudget : d.layout.values.base + d.layout.valueBytes ≤ d.page.length
+  keyEnd : ∀ i, i < d.index → LeafEnds.Endpoint d d.layout.keys i
+  valueEnd : ∀ i, i < d.index → LeafEnds.Endpoint d d.layout.values i
+  keyEmit : EmitOK d.layout.keys d.page d.index (k d) a.1
+  valueEmit : EmitOK d.layout.values (mid d a) d.index (v d) a.2
+
+theorem Plan.toAttempt (p : Plan d a) : Attempt d a :=
+  ⟨p.stored, ⟨p.key.1, p.key.2.1, p.keyMatches⟩,
+    ⟨p.value.1, p.value.2.1, p.valueMatches⟩, p.keyBudget, p.valueBudget,
+    p.keyEnd, p.valueEnd, p.keyEmit, p.valueEmit⟩
+
+theorem Attempt.index (p : Attempt d a) : d.index < 18446744073709551616 :=
+  Nat.lt_of_le_of_lt p.stored.bound (Nat.lt_trans p.stored.narrow (by decide))
+
+theorem Attempt.keyBound (p : Attempt d a) :
+    k d + a.1.length ≤ d.page.length :=
+  Nat.le_trans p.key.stop p.keyBudget
+
+theorem Attempt.valueBound (p : Attempt d a) :
+    v d + a.2.length ≤ d.page.length :=
+  Nat.le_trans p.value.stop p.valueBudget
+
+theorem Attempt.keySmall (p : Attempt d a) : a.1.length < 9223372036854775808 :=
+  Nat.lt_of_le_of_lt (Nat.le_add_left _ _)
+    (Nat.lt_of_le_of_lt p.keyBound p.stored.small)
+
+theorem Attempt.valueSmall (p : Attempt d a) :
+    a.2.length < 9223372036854775808 :=
+  Nat.lt_of_le_of_lt (Nat.le_add_left _ _)
+    (Nat.lt_of_le_of_lt p.valueBound p.stored.small)
+
 theorem emitted {c : Column} {page data : Bytes} {i pos : Nat}
     (ok : EmitOK c page i pos data) :
     (c.emit page i pos data).length = page.length := by
@@ -114,9 +138,18 @@ theorem Plan.afterLength (p : Plan d a) :
     (after d a).page.length = d.page.length :=
   (emitted p.valueEmit).trans p.midLength
 
+-- With panic=abort a failed conversion leaves the caller memory at
+-- that point. The value conversion follows the key table and payload.
+noncomputable def outcome (d : Data) (a : Entry) : TerminalOut :=
+  if d.c.keyWidth = none ∧ 4294967296 ≤ k d + a.1.length then
+    .aborted (cm (some a) d.page d.bs)
+  else if d.c.valueWidth = none ∧ 4294967296 ≤ v d + a.2.length then
+    .aborted (cm (some a) (mid d a) d.bs)
+  else .returned ⟨.unit, result d a⟩
+
 abbrev run (d : Data) (a : Entry) (s : StateTb) (x : Heap)
     (pc stmt : Nat) (ls : Slots) (ts : TbTrace.Tags := tags) :=
-  Runs (api 1) tbProgramMeta (post (result d a))
+  Runs (api 1) tbProgramMeta (fun o => o = outcome d a)
     (atFrame s {id := 1} x 1 pc stmt ls ts)
 
 end LeafPlan

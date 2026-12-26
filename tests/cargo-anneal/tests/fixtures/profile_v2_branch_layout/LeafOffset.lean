@@ -70,7 +70,7 @@ abbrev stored (c : Field) (d : Data) (a : Entry) (s : StateTb) (x : Heap) :=
 
 variable {d : Data} {a : Entry}
 
-theorem tableBound (c : Field) (p : Plan d a) (var : c.width d = none) :
+theorem tableBound (c : Field) (p : Attempt d a) (var : c.width d = none) :
     off c d + 4 ≤ (page c d a).length := by
   have fit : WriteOK (page c d a) (off c d) (little 4 (stop c d a)) := by
     cases c with
@@ -79,6 +79,14 @@ theorem tableBound (c : Field) (p : Plan d a) (var : c.width d = none) :
   have bound := fit.bound
   rw [Tree.little_length] at bound
   exact bound
+
+-- The checked sum itself is a usize even on the Err path of TryFrom.
+theorem wide (c : Field) (p : Attempt d a) : stop c d a < 2 ^ 64 := by
+  have bound : stop c d a ≤ d.page.length := by
+    cases c with
+    | key => exact p.keyBound
+    | value => exact p.valueBound
+  exact Nat.lt_trans (Nat.lt_of_le_of_lt bound p.stored.small) (by decide)
 
 theorem narrow (c : Field) (p : Plan d a) (var : c.width d = none) :
     stop c d a < 4294967296 := by
@@ -90,7 +98,7 @@ theorem narrow (c : Field) (p : Plan d a) (var : c.width d = none) :
   rw [show (column c d).width = none by cases c <;> exact var] at fit
   exact fit.2.2
 
-theorem small (c : Field) (p : Plan d a) :
+theorem small (c : Field) (p : Attempt d a) :
     (input c a).length < 9223372036854775808 := by
   cases c with
   | key => exact p.keySmall

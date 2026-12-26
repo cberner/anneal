@@ -107,7 +107,7 @@ slow-timeout = { period = "60s", terminate-after = 30 }
 # These redb proofs can also exceed the local 360s limit. Give them
 # the usual ws-test budget and retain the local two-slot throttle.
 [[profile.default.overrides]]
-filter = 'binary_id(=cargo-anneal-tests::profile_v2_e2e) & test(/^(verifies_leaf_removals|rejects_leaf_removals_copying_deleted_value)$/)'
+filter = 'binary_id(=cargo-anneal-tests::profile_v2_e2e) & test(/^(verifies_leaf_removals|rejects_leaf_removals_copying_deleted_value|verifies_mutation_routes|verifies_page_sequence)$/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 20 }
 

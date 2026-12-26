@@ -39,7 +39,7 @@ private abbrev locals (field : Field) (d : Data) (a : Entry)
 variable {d : Data} {a : Entry} {s : StateTb} {x : Heap}
 
 private theorem testIndex (field : Field) (h : Ready d s) (live : Live s x 5)
-    (p : Plan d a)
+    (p : Attempt d a)
     (next : ∀ y, Valid s.mem y → Preserves x y →
       run d a s y (pick field 12 18) 6
         (locals field d a blank (slot (.bool (decide (d.index = 0)))) blank)) :
@@ -77,7 +77,7 @@ private theorem firstKey (h : Backing d s) (live : Live s x 5)
   exact steps 3 rfl (next z ok (grows.trans called))
 
 private theorem firstValue (h : Backing d s) (live : Live s x 5)
-    (p : Plan d a) (zero : d.index = 0)
+    (p : Attempt d a) (zero : d.index = 0)
     (next : ∀ y, Valid s.mem y → Preserves x y →
       run d a s y 25 1 (locals .value d a (slot (word (v d))) .dead .dead)) :
     run d a s x 18 6 (locals .value d a blank (slot (.bool true)) blank) := by
@@ -112,7 +112,7 @@ private theorem firstValue (h : Backing d s) (live : Live s x 5)
   exact steps 4 rfl (next w vw (pastSection.trans read))
 
 private theorem previous (field : Field) (h : Backing d s) (live : Live s x 5)
-    (p : Plan d a) (pos : 0 < d.index)
+    (p : Attempt d a) (pos : 0 < d.index)
     (next : ∀ y, Valid s.mem y → Preserves x y →
       run d a s y (pick field 18 25) 1
         (locals field d a (slot (word (pick field (k d) (v d)))) .dead .dead)) :
@@ -164,7 +164,7 @@ private theorem previous (field : Field) (h : Backing d s) (live : Live s x 5)
   )
 
 private theorem column (field : Field) (h : Backing d s) (live : Live s x 5)
-    (p : Plan d a)
+    (p : Attempt d a)
     (next : ∀ y, Valid s.mem y → Preserves x y →
       run d a s y (pick field 18 25) 1
         (locals field d a (slot (word (pick field (k d) (v d)))) .dead .dead)) :
@@ -184,7 +184,7 @@ private theorem column (field : Field) (h : Backing d s) (live : Live s x 5)
     | value => exact firstValue h active p zero resume
 
 theorem place (h : Running d (some a) d.page s x) (tip : (x.path 1).tip = 2)
-    (p : Plan d a)
+    (p : Attempt d a)
     (next : ∀ y, Running d (some a) d.page s y → (y.path 1).tip = 2 →
       run d a s y 25 1 (placed a (k d) (v d))) :
     run d a s x 12 1 (LeafSlots.initial a) := by

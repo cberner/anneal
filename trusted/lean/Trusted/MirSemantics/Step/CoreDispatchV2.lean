@@ -22,6 +22,8 @@ public import Trusted.MirSemantics.Memory
 public import Trusted.MirSemantics.Bytes
 public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
+public import Trusted.MirSemantics.StructuralContracts
+public import Trusted.MirSemantics.VecContracts
 public import Trusted.MirSemantics.Step.PlacesV2
 public import Trusted.MirSemantics.SliceSort
 public import Trusted.MirSemantics.Iterators
@@ -2158,6 +2160,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     execCoreContractOpOutcome m op args dstTy
   | .sliceSortByKey path => execSliceSortByKey m path args dstTy
   | .iterator it => execIteratorOp m it args dstTy
+  | .vec op => execVecOpOutcome m op args dstTy
+  | .structural op => execStructuralOpOutcome m op args dstTy
   | .neonLd1 ty =>
     match execNeonLd1V2 m ty args dstTy with
     | .ok v => .ok v m
@@ -2262,8 +2266,9 @@ noncomputable def validatePanicAbortArgs (m : MemoryState) :
 
 /-- Execute a Profile v2 `CoreCallOp` in `m`, returning `CoreCallOutcome`.
 Heap-allocating contracts go through `execAllocCoreCallOutcome` and every other
-op through `execCoreCallWithMemOutcome`. Safe unconditional panics (`Vec`
-indexing out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
+op through `execCoreCallWithMemOutcome`, which hands each family of operations
+to its own executor. Safe unconditional panics (`Vec` indexing, insertion, and
+removal out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
 ranges, `split_at` past length, `Option::unwrap` on `None`, and
 `Result::unwrap` on `Err`) return `.panicked` for `evalTerminatorV2` to
 dispatch via `evalSingleFrameUnwindPanicV2`. -/

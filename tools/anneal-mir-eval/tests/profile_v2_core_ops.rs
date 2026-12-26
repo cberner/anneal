@@ -28,6 +28,8 @@ mod calls;
 mod indirect_calls;
 #[path = "profile_v2_core_ops/iterators.rs"]
 mod iterators;
+#[path = "profile_v2_core_ops/library_ops.rs"]
+mod library_ops;
 #[path = "profile_v2_core_ops/neon.rs"]
 mod neon;
 #[path = "profile_v2_core_ops/ownership.rs"]
@@ -44,6 +46,8 @@ mod slice_sort;
 mod targets;
 #[path = "profile_v2_core_ops/union_parts.rs"]
 mod union_parts;
+#[path = "profile_v2_core_ops/vec_ops.rs"]
+mod vec_ops;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;

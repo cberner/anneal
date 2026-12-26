@@ -25,9 +25,10 @@
 # an `anneal-ci` receipt.
 #
 # A pull request runs a check only if it changes a file that the check reads,
-# by the paths in `ci/checks.toml`; the `plan` job decides, and
-# `ci/fork_plan.py` explains. `lint-and-tools` and `nix-rustc-capture` always
-# run, and the trunk runs every check on every commit.
+# by the paths in `ci/checks.toml`; the first step of the check's jobs
+# decides, and `ci/fork_plan.py` explains. A job of a check that is not
+# needed passes without running it. `lint-and-tools` and `nix-rustc-capture`
+# always run, and the trunk runs every check on every commit.
 
 name: Fork CI
 
@@ -46,57 +47,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  plan:
-    name: plan
-    if: github.repository != 'google/anneal'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      ACTIONS_CACHE_URL: ''
-      ACTIONS_RESULTS_URL: ''
-      ACTIONS_RUNTIME_TOKEN: ''
-      ACTIONS_RUNTIME_URL: ''
-    outputs:
-      audit_pass1: ${{ steps.plan.outputs.audit_pass1 }}
-      audit_pass2: ${{ steps.plan.outputs.audit_pass2 }}
-      guard_mutation_extract: ${{ steps.plan.outputs.guard_mutation_extract }}
-      ws_test: ${{ steps.plan.outputs.ws_test }}
-      pinned_redb: ${{ steps.plan.outputs.pinned_redb }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # A pull request's checkout is its merge into the base branch, and
-          # the first parent of that commit is the base.
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Plan the checks
-        id: plan
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          base=()
-          if [ "${EVENT_NAME}" = pull_request ]; then
-            if git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
-              base=(--base 'HEAD^1')
-            fi
-          fi
-          python3 -I -B ci/fork_plan.py plan "${base[@]}" \
-            | tee -a "${GITHUB_OUTPUT}"
-
-  # Each job below that names a check of `plan` runs unless `plan` says that
-  # the check is not needed, so a missing answer runs the check. If the `plan`
-  # job itself fails, these jobs do not run, and the run fails.
+  # A job that names a check of `ci/fork_plan.py` asks in its first step
+  # whether the pull request needs the check, and does nothing more if not.
+  # The step is in each job, not in a job of its own: jobs that wait for
+  # another job queue for a runner a second time.
   audit-pass1:
     name: audit-pass1 (${{ matrix.shard }})
-    needs: plan
-    if: >-
-      github.repository != 'google/anneal'
-      && needs.plan.outputs.audit_pass1 != 'false'
+    if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -116,17 +73,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # A pull request's checkout is its merge into the base branch,
+          # and the plan compares it with its first parent, the base.
+          fetch-depth: 2
           persist-credentials: false
+
+      - name: Plan the check
+        id: plan
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I -B ci/fork_plan.py plan \
+            --event "${EVENT_NAME}" --check audit-pass1 \
+            | tee -a "${GITHUB_OUTPUT}"
 
       - name: Build anneal-verify image
         # Always built here: the audit runs in no image from an earlier run.
+        if: steps.plan.outputs.run != 'false'
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
+        if: steps.plan.outputs.run != 'false'
         run: ci/scripts/fork_container.sh blobs
 
       - name: Run audit
+        if: steps.plan.outputs.run != 'false'
         env:
           AUDIT_SHARD: ${{ matrix.shard }}
         run: |
@@ -139,10 +114,7 @@ jobs:
   # The audit and its canaries take 10 and 5 minutes, so each has a job.
   audit-pass2:
     name: audit-pass2 (${{ matrix.part }})
-    needs: plan
-    if: >-
-      github.repository != 'google/anneal'
-      && needs.plan.outputs.audit_pass2 != 'false'
+    if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -160,17 +132,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # A pull request's checkout is its merge into the base branch,
+          # and the plan compares it with its first parent, the base.
+          fetch-depth: 2
           persist-credentials: false
+
+      - name: Plan the check
+        id: plan
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I -B ci/fork_plan.py plan \
+            --event "${EVENT_NAME}" --check audit-pass2 \
+            | tee -a "${GITHUB_OUTPUT}"
 
       - name: Build anneal-verify image
         # Always built here: the audit runs in no image from an earlier run.
+        if: steps.plan.outputs.run != 'false'
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
+        if: steps.plan.outputs.run != 'false'
         run: ci/scripts/fork_container.sh blobs
 
       - name: Run audit
+        if: steps.plan.outputs.run != 'false'
         env:
           AUDIT_PART: ${{ matrix.part }}
         run: |
@@ -264,10 +254,7 @@ jobs:
   # of their memory, so four jobs share them.
   pinned-redb:
     name: pinned-redb (${{ matrix.shard }})
-    needs: plan
-    if: >-
-      github.repository != 'google/anneal'
-      && needs.plan.outputs.pinned_redb != 'false'
+    if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -287,18 +274,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # A pull request's checkout is its merge into the base branch,
+          # and the plan compares it with its first parent, the base.
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Plan the check
+        id: plan
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I -B ci/fork_plan.py plan \
+            --event "${EVENT_NAME}" --check pinned-redb \
+            | tee -a "${GITHUB_OUTPUT}"
+
       - name: Build anneal-verify image
+        if: steps.plan.outputs.run != 'false'
         env:
           FORK_IMAGE_TOKEN: ${{ github.token }}
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
+        if: steps.plan.outputs.run != 'false'
         run: ci/scripts/fork_container.sh blobs
 
       - name: Checkout pinned redb sources
+        if: steps.plan.outputs.run != 'false'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: cberner/redb
@@ -310,6 +315,7 @@ jobs:
           persist-credentials: false
 
       - name: Check captures and proofs against pinned redb
+        if: steps.plan.outputs.run != 'false'
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -324,10 +330,7 @@ jobs:
   # a runner's four cores, as the rest of this workflow does.
   guard-mutation-extract:
     name: guard-mutation-extract (${{ matrix.shard }})
-    needs: plan
-    if: >-
-      github.repository != 'google/anneal'
-      && needs.plan.outputs.guard_mutation_extract != 'false'
+    if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -350,18 +353,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # A pull request's checkout is its merge into the base branch,
+          # and the plan compares it with its first parent, the base.
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Plan the check
+        id: plan
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I -B ci/fork_plan.py plan \
+            --event "${EVENT_NAME}" --check guard-mutation-extract \
+            | tee -a "${GITHUB_OUTPUT}"
+
       - name: Build anneal-verify image
+        if: steps.plan.outputs.run != 'false'
         env:
           FORK_IMAGE_TOKEN: ${{ github.token }}
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
+        if: steps.plan.outputs.run != 'false'
         run: ci/scripts/fork_container.sh blobs
 
       - name: Run guard-mutation-extract shard
+        if: steps.plan.outputs.run != 'false'
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -375,10 +396,7 @@ jobs:
 
   ws-bundle:
     name: ws-bundle (${{ matrix.name }})
-    needs: plan
-    if: >-
-      github.repository != 'google/anneal'
-      && needs.plan.outputs.ws_test != 'false'
+    if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -403,13 +421,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # A pull request's checkout is its merge into the base branch,
+          # and the plan compares it with its first parent, the base.
+          fetch-depth: 2
           persist-credentials: false
+
+      - name: Plan the check
+        id: plan
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I -B ci/fork_plan.py plan \
+            --event "${EVENT_NAME}" --check ws-test \
+            | tee -a "${GITHUB_OUTPUT}"
 
       - name: Build anneal-verify image
         # This job uploads an artifact, so strip the workflow runtime
         # credentials from each step that runs `ci/` scripts instead of from
         # the whole job.
+        if: steps.plan.outputs.run != 'false'
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
@@ -419,6 +453,7 @@ jobs:
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates
+        if: steps.plan.outputs.run != 'false'
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
@@ -427,6 +462,7 @@ jobs:
         run: ci/scripts/fork_container.sh blobs
 
       - name: Build sub-sandbox
+        if: steps.plan.outputs.run != 'false'
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
@@ -449,6 +485,7 @@ jobs:
           ls -l "${RUNNER_TEMP}/${SUB_SANDBOX}.tar"
 
       - name: Upload sub-sandbox outputs
+        if: steps.plan.outputs.run != 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ws-bundle-${{ matrix.sub-sandbox }}
@@ -459,10 +496,8 @@ jobs:
 
   ws-test:
     name: ws-test (${{ matrix.shard }})
-    needs: [plan, ws-bundle]
-    if: >-
-      github.repository != 'google/anneal'
-      && needs.plan.outputs.ws_test != 'false'
+    needs: ws-bundle
+    if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -482,10 +517,26 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # A pull request's checkout is its merge into the base branch,
+          # and the plan compares it with its first parent, the base.
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Plan the check
+        id: plan
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I -B ci/fork_plan.py plan \
+            --event "${EVENT_NAME}" --check ws-test \
+            | tee -a "${GITHUB_OUTPUT}"
+
       - name: Build anneal-verify image
+        if: steps.plan.outputs.run != 'false'
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
@@ -495,6 +546,7 @@ jobs:
         run: ci/scripts/fork_container.sh image anneal-verify
 
       - name: Vendor locked crates and fetch zerocopy
+        if: steps.plan.outputs.run != 'false'
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
@@ -503,6 +555,7 @@ jobs:
         run: ci/scripts/fork_container.sh blobs zerocopy
 
       - name: Download workspace bundle
+        if: steps.plan.outputs.run != 'false'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: ws-bundle-*
@@ -510,6 +563,7 @@ jobs:
           merge-multiple: true
 
       - name: Run ws-test shard
+        if: steps.plan.outputs.run != 'false'
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
@@ -539,7 +593,7 @@ jobs:
         # The durations that balance the shards in `ci/anneal_ci_lib.py` are
         # measured from these files, which `ci/checks/ws_test.py` has nextest
         # write.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.plan.outputs.run != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ws-test-junit-${{ strategy.job-index }}

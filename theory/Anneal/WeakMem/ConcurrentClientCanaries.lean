@@ -79,6 +79,20 @@ a model of it.
    - `option_take_accesses`, `take_refuted`: `Option::take` is an access to
      the whole `Option`, so it races with a read of the payload by another
      thread. `take_after_read_completes` waits for that read.
+4. **References in the arguments of core operations.** A call reads the byte
+   behind such a reference, as a call of a user function does. So it races with
+   a write by a thread that got to know the reference before the call.
+   - `ref_calls_race`: this for each operation of `refCalls`, such as `==` on
+     arrays, `ne`, and `clone`. `ref_calls_complete` publishes the reference
+     after the call.
+   - `array_eq_refuted`: the claim of a program that compares two arrays.
+   - `struct_call_races`: `ManuallyDrop::new` of a struct with two fields. The
+     first one is the reference, and the value of the second one publishes it.
+     `kept_reference_reported`: the machine reports the same race if the first
+     field is a `ManuallyDrop` with the reference, though Rust has none.
+   - `moved_reference_accesses_tb`: the lists of `Cell::new`,
+     `Cell::into_inner`, `UnsafeCell::new` and `slice::from_raw_parts` on the
+     machine with Tree Borrows.
 
 ## What this module does not prove
 
@@ -2516,6 +2530,282 @@ theorem take_after_read_completes :
       (takeTrace ++ [sel 1 0 tsB tsC, sel 0 2 tsA tsA, stepT0, stepT0, stepT1])
       (takeS0 ordAcquire ordRelease) = true :=
   rfl
+
+/-! ## 12. References in the Arguments of Core Operations -/
+
+/-- A call `op(copy _2, …)` of a core operation, with `args` such arguments. The
+argument has type `argTy` and the value `arg`, which holds a reference to the
+byte of allocation `1`. The result has type `resTy`. -/
+structure RefCall where
+  op : CoreCallOp
+  args : Nat
+  argTy : MirTy
+  arg : Val
+  resTy : MirTy
+
+/-- `[u8; 1]`. -/
+@[expose] noncomputable def oneByteTy : MirTy := .array byteTy 1
+
+/-- An enum of two variants with one field each, of types `a` and `b`. Its tag
+is at byte `0` and the field at byte `8`. -/
+@[expose] noncomputable def twoTy (a b : MirTy) : MirTy :=
+  .adtEnum ⟨7080, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7081, 16, 3, [8]⟩ [a], .struct_ ⟨7082, 16, 3, [8]⟩ [b]]
+
+/-- `Option<Infallible>`. -/
+@[expose] noncomputable def neverOptionTy : MirTy :=
+  .adtEnum ⟨7083, 0, 0, .isize, true, [0, 1], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨7084, 0, 0, []⟩ [], .struct_ ⟨7085, 0, 0, [0]⟩ [.never]]
+
+/-- `ManuallyDrop<&u8>`. -/
+@[expose] noncomputable def keptRefTy : MirTy :=
+  .struct_ ⟨7086, 8, 3, [0]⟩ [shrByteTy]
+
+/-- One call of each operation that takes a reference to plain bytes, or a value
+that holds one, and has no list of its own in `nonAtomicCoreOpAccesses`. The
+first three read through the reference. The others only move it. -/
+@[expose] noncomputable def refCalls : List RefCall :=
+  [⟨.arrayEq byteTy 1, 2, .ref .shared oneByteTy, cellPtr, .bool⟩,
+   ⟨.partialEqNe byteTy, 2, shrByteTy, cellPtr, .bool⟩,
+   ⟨.scalarClone byteTy, 1, shrByteTy, cellPtr, byteTy⟩,
+   ⟨.tryBranchOption shrByteTy, 1, .option shrByteTy, .optionVal (some cellPtr),
+     twoTy shrByteTy neverOptionTy⟩,
+   ⟨.resultUnwrap (.ref .shared oneByteTy) byteTy, 1,
+     twoTy (.ref .shared oneByteTy) byteTy, .adtVal 0 (.tuple [cellPtr]),
+     .ref .shared oneByteTy⟩,
+   ⟨.fromResidualResult byteTy shrByteTy, 1, twoTy .never shrByteTy,
+     .adtVal 1 (.tuple [cellPtr]), twoTy byteTy shrByteTy⟩,
+   ⟨.manuallyDropNew shrByteTy, 1, shrByteTy, cellPtr, keptRefTy⟩,
+   ⟨.manuallyDropIntoInner shrByteTy, 1, keptRefTy, .tuple [cellPtr],
+     shrByteTy⟩,
+   ⟨.unsafeCellNew shrByteTy, 1, shrByteTy, cellPtr, .unsafeCell shrByteTy⟩,
+   ⟨.unsafeCellIntoInner shrByteTy, 1, .unsafeCell shrByteTy, cellPtr,
+     shrByteTy⟩]
+
+/-- A function that publishes its argument and then calls the operation, or the
+other way round if `early`.
+
+```text
+fn publish_and_call(_1: &Atomic<u8>, _2: argTy) {
+  bb0: _3 = Atomic::store(copy _1, const 1_u8, Release) -> bb1
+  bb1: _4 = op(copy _2, …) -> bb2
+  bb2: return
+}
+```
+
+`rustc` has this order for `*r == { flag.store(1, Release); [0] }`, because it
+makes both references of the call first. -/
+@[expose] noncomputable def refCallBody (c : RefCall) (early : Bool) : Body :=
+  let store (next : BasicBlockId) : TerminatorKind :=
+    .coreCall (.atomicStore byteTy) [.copy ⟨1, []⟩, byteOp 1, ordRelease]
+      ⟨3, []⟩ (some next) .continue_
+  let call (next : BasicBlockId) : TerminatorKind :=
+    .coreCall c.op (List.replicate c.args (.copy ⟨2, []⟩)) ⟨4, []⟩ (some next)
+      .continue_
+  { argumentCount := 2
+    locals := [.unit, atomTy, c.argTy, .unit, c.resTy]
+    basicBlocks := [
+      { statements := [], terminator := if early then call 1 else store 1 },
+      { statements := [], terminator := if early then store 2 else call 2 },
+      { statements := [], terminator := .return_ }]
+    identity := "canary::publish_and_call" }
+
+/-- ```text
+fn write_if_published(_1: &Atomic<u8>, _2: &UnsafeCell<u8>) {
+  bb0: _3 = UnsafeCell::get(copy _2) -> bb1
+  bb1: _4 = Atomic::load(copy _1, Acquire) -> bb2
+  bb2: switchInt(copy _4) -> [0: bb4, otherwise: bb3]
+  bb3: (*_3) = const 9_u8; goto -> bb4
+  bb4: return
+}
+``` -/
+@[expose] noncomputable def writeIfBody : Body where
+  argumentCount := 2
+  locals := [.unit, atomTy, cellTy, rawTy, byteTy]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.unsafeCellGet byteTy) [.copy ⟨2, []⟩]
+        ⟨3, []⟩ (some 1) .continue_ },
+    { statements := []
+      terminator := .coreCall (.atomicLoad byteTy)
+        [.copy ⟨1, []⟩, ordAcquire] ⟨4, []⟩ (some 2) .continue_ },
+    { statements := []
+      terminator := .switchInt (.copy ⟨4, []⟩)
+        ⟨[(BitVec.ofNat 128 0, 4)], 3⟩ },
+    { statements := [.assign ⟨3, [.deref]⟩ (.use (byteOp 9))]
+      terminator := .goto 4 },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::write_if_published"
+
+@[expose] noncomputable def refCallProg (c : RefCall) (early : Bool) :
+    Program :=
+  mkProg [refCallBody c early, writeIfBody]
+
+@[expose] noncomputable def refCallArgss (c : RefCall) : List (List Val) :=
+  [[atomPtr, c.arg], [atomPtr, cellPtr]]
+
+@[expose] noncomputable def refCallEntries (c : RefCall) (early : Bool) :
+    List ConcThreadEntry :=
+  [⟨0, refCallBody c early, [atomPtr, c.arg]⟩,
+    ⟨1, writeIfBody, [atomPtr, cellPtr]⟩]
+
+@[expose] noncomputable def refCallS0 (c : RefCall) (early : Bool) :
+    ConcurrentState :=
+  initOr emptyConcState (syncCm 0) (refCallEntries c early)
+
+/-- Thread `0` publishes the reference, thread `1` sees that and writes the
+byte, and thread `0` then does the call. -/
+@[expose] def lateCallTrace : List ConcChoice :=
+  [sel 0 0 tsA tsB, stepT1, sel 1 1 tsA tsA, stepT1, stepT1, stepT0]
+
+/-- The same schedule for a thread `0` that does the call first, until both
+threads have returned. -/
+@[expose] def earlyCallTrace : List ConcChoice :=
+  [stepT0, sel 0 0 tsA tsB, stepT1, sel 1 1 tsA tsA, stepT1, stepT1, stepT0,
+    stepT1, stepT1]
+
+/-- Each program runs from an entry that the claims about concurrent programs
+admit. -/
+theorem ref_calls_admitted :
+    refCalls.map (fun c => concEntriesAdmittedV2 (refCallProg c false)
+      (refCallEntries c false)) = List.replicate 10 true := rfl
+
+/-- The call is an access to the byte, so it races with the write that the
+published reference allows. -/
+theorem ref_calls_race :
+    refCalls.map (fun c => traceFault (refCallProg c false) lateCallTrace
+      (refCallS0 c false)) = List.replicate 10 (some .undefined) := rfl
+
+/-- Paired control: if the call comes before the store, the write is ordered
+after it, and the program runs to its end. -/
+theorem ref_calls_complete :
+    refCalls.map (fun c => traceCompletes (refCallProg c true) earlyCallTrace
+      (refCallS0 c true)) = List.replicate 10 true := rfl
+
+/-- `==` on two arrays, the first of `refCalls`. -/
+@[expose] noncomputable def arrayEqCall : RefCall :=
+  ⟨.arrayEq byteTy 1, 2, .ref .shared oneByteTy, cellPtr, .bool⟩
+
+/-- Negative control: a comparison of an array after it is published refutes the
+claim. -/
+theorem array_eq_refuted :
+    ¬ ConcurrentClientClaim ⟨refCallProg arrayEqCall false,
+      pinnedSpec (fun tid => tid) (syncCm 0) (refCallArgss arrayEqCall)
+        concGaps⟩ :=
+  pinned_refuted (refCallProg arrayEqCall false) (fun tid => tid) (syncCm 0)
+    (refCallArgss arrayEqCall) concGaps (refCallEntries arrayEqCall false)
+    lateCallTrace .undefined
+    (validConcArgs_intro (entries := refCallEntries arrayEqCall false) rfl rfl
+      rfl rfl rfl rfl rfl rfl rfl) rfl rfl rfl
+
+/-- `struct With<T> { v: T, b: u8 }`, where `T` has the type `ty`. -/
+@[expose] noncomputable def withTy (ty : MirTy) : MirTy :=
+  .struct_ ⟨7088, 16, 3, [0, 8]⟩ [ty, byteTy]
+
+/-- A function that calls `ManuallyDrop::new(With { v, b })` and publishes `v`
+in the expression for `b`, or after the call if `early`. `rustc` has this order
+for `With { v, b: { flag.store(1, Release); 0 } }`, because it copies `v` first.
+
+```text
+fn publish_in_argument(_1: &Atomic<u8>, _2: ty) {
+  bb0: _3 = copy _2     // and a retag
+       _4 = Atomic::store(copy _1, const 1_u8, Release) -> bb1
+  bb1: _5 = With { v: move _3, b: const 0_u8 }
+       _6 = ManuallyDrop::new(move _5) -> bb2
+  bb2: return
+}
+``` -/
+@[expose] noncomputable def structCallBody (ty : MirTy) (early : Bool) : Body :=
+  let part : StatementKind := .assign ⟨3, []⟩ (.useRetag (.copy ⟨2, []⟩))
+  let whole : StatementKind := .assign ⟨5, []⟩
+    (.aggregateStruct (withTy ty) [.move ⟨3, []⟩, byteOp 0])
+  let store (next : BasicBlockId) : TerminatorKind :=
+    .coreCall (.atomicStore byteTy) [.copy ⟨1, []⟩, byteOp 1, ordRelease]
+      ⟨4, []⟩ (some next) .continue_
+  let call (next : BasicBlockId) : TerminatorKind :=
+    .coreCall (.manuallyDropNew (withTy ty)) [.move ⟨5, []⟩] ⟨6, []⟩ (some next)
+      .continue_
+  { argumentCount := 2
+    locals := [.unit, atomTy, ty, ty, .unit, withTy ty,
+      .struct_ ⟨7089, 16, 3, [0]⟩ [withTy ty]]
+    basicBlocks := [
+      { statements := if early then [part, whole] else [part]
+        terminator := if early then call 1 else store 1 },
+      { statements := if early then [] else [whole]
+        terminator := if early then store 2 else call 2 },
+      { statements := [], terminator := .return_ }]
+    identity := "canary::publish_in_argument" }
+
+@[expose] noncomputable def structCallProg (ty : MirTy) (early : Bool) :
+    Program :=
+  mkProg [structCallBody ty early, writeIfBody]
+
+@[expose] noncomputable def structCallEntries (ty : MirTy) (v : Val)
+    (early : Bool) : List ConcThreadEntry :=
+  [⟨0, structCallBody ty early, [atomPtr, v]⟩,
+    ⟨1, writeIfBody, [atomPtr, cellPtr]⟩]
+
+@[expose] noncomputable def structCallS0 (ty : MirTy) (v : Val)
+    (early : Bool) : ConcurrentState :=
+  initOr emptyConcState (syncCm 0) (structCallEntries ty v early)
+
+/-- Thread `0` publishes the reference, thread `1` sees that and writes the
+byte, and thread `0` then makes the struct and does the call. -/
+@[expose] def structCallTrace : List ConcChoice :=
+  [stepT0, sel 0 0 tsA tsB, stepT1, sel 1 1 tsA tsA, stepT1, stepT1, stepT0,
+    stepT0]
+
+/-- The same schedule for a thread `0` that does the call first, until both
+threads have returned. -/
+@[expose] def structCallEarlyTrace : List ConcChoice :=
+  [stepT0, stepT0, stepT0, sel 0 0 tsA tsB, stepT1, sel 1 1 tsA tsA, stepT1,
+    stepT1, stepT0, stepT1, stepT1]
+
+/-- Only the call reads the byte after the store. It retags the reference in the
+struct, so it races with the write. If it comes before the store, the program
+runs to its end. -/
+theorem struct_call_races :
+    concEntriesAdmittedV2 (structCallProg shrByteTy false)
+      (structCallEntries shrByteTy cellPtr false) = true ∧
+    traceFault (structCallProg shrByteTy false) structCallTrace
+      (structCallS0 shrByteTy cellPtr false) = some .undefined ∧
+    traceCompletes (structCallProg shrByteTy true) structCallEarlyTrace
+      (structCallS0 shrByteTy cellPtr true) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The same program with a `ManuallyDrop<&u8>` as `v`. Rust does not retag this
+reference, so the program has no race. The machine reports one, as it does for a
+call of a captured function with the same struct. This theorem shows a limit of
+the machine, and not what it should do. -/
+theorem kept_reference_reported :
+    concEntriesAdmittedV2 (structCallProg keptRefTy false)
+      (structCallEntries keptRefTy (.tuple [cellPtr]) false) = true ∧
+    traceFault (structCallProg keptRefTy false) structCallTrace
+      (structCallS0 keptRefTy (.tuple [cellPtr]) false) = some .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- On the machine with Tree Borrows, `Cell::new` and `Cell::into_inner` read
+the byte behind a reference that they move, as `UnsafeCell::new` does. And
+`slice::from_raw_parts` retags the slice that it makes, which is a read, too. -/
+theorem moved_reference_accesses_tb :
+    let mem := entryMemoryWithCaller (syncCm 0)
+    let trace (op : CoreCallOp) (args : List (MirTy × Val)) :=
+      nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem op [] args
+    let cell : MirTy := .struct_ ⟨7087, 8, 3, [0]⟩ [keptRefTy]
+    let raw (m : Mutability) : List (MirTy × Val) :=
+      [(.rawPtr m byteTy, cellPtr),
+        (.int .isize false, .scalar ⟨.isize, false, 1⟩)]
+    let read : MemAccess := ⟨.read, 1, 0, 1⟩
+    let retag : TbMemAccess :=
+      { kind := .read, allocId := 1, offset := 0, size := 1 }
+    trace (.cellNew shrByteTy) [(shrByteTy, cellPtr)] = .ok ([read], []) ∧
+    trace (.cellIntoInner shrByteTy) [(cell, .tuple [.tuple [cellPtr]])] =
+      .ok ([read], []) ∧
+    trace (.unsafeCellNew shrByteTy) [(shrByteTy, cellPtr)] =
+      .ok ([read], []) ∧
+    trace (.sliceFromRawParts byteTy) (raw .shared) = .ok ([], [retag]) ∧
+    trace (.sliceFromRawPartsMut byteTy) (raw .mut) = .ok ([], [retag]) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

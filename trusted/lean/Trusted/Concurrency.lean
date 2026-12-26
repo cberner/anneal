@@ -1498,6 +1498,53 @@ noncomputable def sliceCopyAccesses (elem : MirTy) (src dst : PtrVal) (count : N
              { kind := .write, allocId := d, offset := dst.offsetBytes.toNat, size := size }]
       | _, _ => .error .undefined
 
+/-- The memory that a core operation other than an atomic one accesses, apart
+from the locals in memory that hold its operands or take its result.
+
+A call reads the bytes behind every reference in its arguments
+(`argRefValAccesses`), also if the function only moves the reference. Rust
+retags the references that a function receives
+(`compiler/rustc_const_eval/src/interpret/call.rs:457-458`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// During argument passing, we want retagging with protectors.
+> M::with_retag_mode(self, RetagMode::FnEntry, |ecx| {"
+
+For the search for data races, Miri takes the retag of a `&T` for a read of the
+bytes of `T` outside of cells, and calls it a "retag read"
+(`src/tools/miri/src/borrow_tracker/stacked_borrows/mod.rs:106` and
+`src/tools/miri/src/concurrency/data_race.rs:221` at the same commit):
+
+> "freeze_access: Some(AccessKind::Read),"
+
+The retag of a `&mut T` is a read, too, under Tree Borrows
+(`borrow_tracker/tree_borrows/perms.rs:311-319`). By default it is a write
+(`borrow_tracker/stacked_borrows/mod.rs:80`). The lists have a read for it
+(FIXME(#199)).
+
+Rust does not retag a reference in a `ManuallyDrop`
+(`compiler/rustc_const_eval/src/interpret/validity.rs:1549`). `refValAccesses`
+lists it all the same, because the type of the model is that of any struct with
+one field. So the machine can report a race that Rust does not have.
+
+`stepAccessesV2` lists the same bytes for a call of a captured function. So an
+operation lists nothing only if the types of its arguments, which the machine
+checks when it runs the operation, leave no such reference:
+
+| Operations that list nothing | References and pointers in the arguments | Why nothing is read |
+| --- | --- | --- |
+| `unsafeCellGet`, `atomicAsPtr` | A shared reference to a cell | A retag does not read the inside of a cell, and the function only makes a raw pointer. |
+| `unsafeCellRawGet`, `ptrCast`, `ptrIsNull`, `ptrIsAligned`, `ptrSliceFromRawParts`, `nonNullNewUnchecked` | Raw pointers | They are not retagged, and the function uses only the address. |
+| `atomicNew`, `atomicIntoInner` | At most a raw pointer | It is not retagged. |
+| `unitPartialEq` | Two references to `()` | `()` has no bytes. |
+| `fromResidualOption`, `optionFallback`, `orderingTest`, `cmpMin`, `cmpMax`, `cmpClamp`, `usizeUncheckedSub`, `num…`, `nonZero…`, `int…`, `simd…`, `spinLoop`, `defaultVal`, `memSizeOf`, `memZeroed`, `ptrNull` | None | |
+
+`optionBorrow`, `optionExpect` and `unwrap_or` with a reference are refused.
+
+`sliceCopyWithin` is an exception. It lists the bytes that it moves, or none if
+the range is empty or the call panics, and not the whole slice behind its
+`&mut [T]`. Capture has it only for Tree Borrows, and the machine for that adds
+the retag of the slice (`nonAtomicCoreOpAccessesTb`). -/
 noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
   match op, argVals with
@@ -1505,12 +1552,11 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   -- Tree Borrows calls. nonAtomicCoreOpAccessesTb delegates these here.
   | .optionBorrow _ _, _ | .optionExpect _, _
   | .optionFallback false, [_, (.ref _ _, _)] => .error .unsupported
-  | .unsafeCellNew _, _ | .unsafeCellIntoInner _, _
   | .unsafeCellGet _, _ | .unsafeCellRawGet _, _
   | .atomicNew _, _ | .atomicIntoInner _, _
   | .atomicAsPtr _, _ | .spinLoop, _
   | .orderingTest _, _
-  | .defaultVal _, _ | .unitPartialEq _, _ | .scalarClone _, _
+  | .defaultVal _, _ | .unitPartialEq _, _
   | .numIsMultipleOf _ _, _ | .numNextMultipleOf _ _, _ | .numDivCeil _ _, _
   | .numMidpoint _ _, _
   | .numCheckedAdd _ _, _ | .numCheckedMul _ _, _ | .numCheckedSub _ _, _
@@ -1530,13 +1576,10 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .intToLeBytes _ _, _ | .intFromLeBytes _ _, _
   | .intToBeBytes _ _, _ | .intFromBeBytes _ _, _
   | .intToNeBytes _ _, _ | .intFromNeBytes _ _, _ | .intFrom _ _ _ _, _
-  | .intTryFrom _ _ _ _, _ | .resultUnwrap _ _, _
-  | .arrayEq _ _, _ | .partialEqNe _, _ | .ptrCast _, _
+  | .intTryFrom _ _ _ _, _ | .ptrCast _, _
   | .ptrNull _ _, _ | .ptrIsNull _ _, _ | .ptrIsAligned _ _, _
   | .ptrSliceFromRawParts _ _, _ | .nonNullNewUnchecked _, _
-  | .manuallyDropNew _, _ | .manuallyDropIntoInner _, _
-  | .optionFallback _, _ | .tryBranchOption _, _ | .fromResidualOption _, _
-  | .fromResidualResult _ _, _
+  | .optionFallback _, _ | .fromResidualOption _, _
   | .simdSplat _, _ | .simdFromArray _, _ | .simdToArray _, _ =>
     .ok []
   -- Try::branch validates the active payload before transferring it.
@@ -1631,7 +1674,13 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
   | .byteSliceCmp _ _, _ | .orderingEq _, _ | .arrayAsSlice, _
   | .refIntPartialEq _ _ _, _ | .refIntOrdCmp _ _, _
-  | .manuallyDropDeref _ _, _ | .strAsBytes, _ =>
+  | .manuallyDropDeref _ _, _ | .strAsBytes, _
+  -- These read through their references.
+  | .arrayEq _ _, _ | .partialEqNe _, _ | .scalarClone _, _
+  -- These move a value that can hold references.
+  | .tryBranchOption _, _ | .resultUnwrap _ _, _ | .fromResidualResult _ _, _
+  | .manuallyDropNew _, _ | .manuallyDropIntoInner _, _
+  | .unsafeCellNew _, _ | .unsafeCellIntoInner _, _ =>
     .ok (argRefValAccesses mem argVals)
   | _, _ => .error .unsupported
 
@@ -3359,6 +3408,14 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   let cmpRetag (arg : MirTy × Val) : List TbMemAccess :=
     tbReborrowValAccesses vtables [] (some 1) .fnEntry tmeta.implicitWrites
       arg.1 arg.2 { isFreeze := true } none
+  let newSliceRetag (reqMut : Mutability) (elem : MirTy) :=
+    let dst := MirTy.ref reqMut (.slice elem)
+    match execCoreCallOpWithMemOutcome mem op argVals dst with
+    | .fault k => .error k
+    | .panicked => .error .unsupported
+    | .ok view _ =>
+      .ok ([], tbReborrowValAccesses vtables tmeta.structFieldFacts none
+        .default_ false dst view (lookupLocalFacts dstId tmeta.localFacts) none)
   match op, argVals with
   | .orderingEq _, [lhs, rhs] | .refIntOrdCmp _ _, [lhs, rhs] =>
     .ok (argRefValAccesses mem argVals, cmpRetag lhs ++ cmpRetag rhs)
@@ -3573,8 +3630,12 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
     match nonAtomicCoreOpAccesses mem op argVals with
     | .error k => .error k
     | .ok accs => .ok (accs, sliceRetag .mut (.slice elem) argVal tmeta.implicitWrites)
-  | .sliceFromRawParts _, _ | .sliceFromRawPartsMut _, _
-  | .cellNew _, _ | .cellIntoInner _, _ => .ok ([], [])
+  -- The result is a new reference, which execCoreCallTb reborrows.
+  | .sliceFromRawParts elem, _ => newSliceRetag .shared elem
+  | .sliceFromRawPartsMut elem, _ => newSliceRetag .mut elem
+  -- The moved value can hold references, as for `unsafeCellNew`.
+  | .cellNew _, _ | .cellIntoInner _, _ =>
+    .ok (argRefValAccesses mem argVals, [])
   | .unsafeCellGet _, [(.ref .shared wrapperTy, argVal)]
   | .cellAsPtr _, [(.ref .shared wrapperTy, argVal)] =>
     .ok ([], sliceRetag .shared wrapperTy argVal tmeta.implicitWrites)

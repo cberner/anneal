@@ -13,16 +13,7 @@ use std::{fs, path::Path};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::common::{MIXED_REFS_AND_RAW_PTRS, run_request, run_request_with_args};
-
-/// Lean memory limit for the `into_byte_slice` requests. Their proof depends
-/// on `symExecV2_identity_verified`, and auditing it needs more than the
-/// 2048 MiB that `cargo-anneal` allows by default when the libraries a proof
-/// imports include no `Std` module.
-///
-/// FIXME: Lower the memory that the audit uses or raise the default limit,
-/// so that these requests pass without the flag.
-const SYMEXEC_V2_LEAN_MEMORY_ARGS: &[&str] = &["--lean-memory-mb", "4096"];
+use crate::common::{MIXED_REFS_AND_RAW_PTRS, run_request};
 
 const ZEROCOPY_SPEC: &str = include_str!("../fixtures/profile_v2_zerocopy/Spec.lean");
 const ZEROCOPY_PROOF: &str = include_str!("../fixtures/profile_v2_zerocopy/Proof.lean");
@@ -233,12 +224,7 @@ pub(crate) fn verifies_verbatim_zerocopy_into_byte_slice_via_v2_symexec() {
         ZEROCOPY_INTO_BYTE_SLICE_PROOF,
         "<&'a [u8] as byte_slice::IntoByteSlice<'a>>::into_byte_slice",
     );
-    let ok = run_request_with_args(
-        dir.path(),
-        "zerocopy-into-byte-slice-symexec-ok",
-        &request,
-        SYMEXEC_V2_LEAN_MEMORY_ARGS,
-    );
+    let ok = run_request(dir.path(), "zerocopy-into-byte-slice-symexec-ok", &request);
     ok.expect_ok("selected_unit_verified");
     ok.expect_profile_v2_assumptions();
     let capture_json: Value = serde_json::from_slice(
@@ -264,11 +250,5 @@ pub(crate) fn rejects_verbatim_zerocopy_into_byte_slice_wrong_return_via_v2_syme
         ZEROCOPY_INTO_BYTE_SLICE_PROOF,
         "<&'a [u8] as byte_slice::IntoByteSlice<'a>>::into_byte_slice",
     );
-    run_request_with_args(
-        dir.path(),
-        "zerocopy-into-byte-slice-wrong-ret",
-        &request,
-        SYMEXEC_V2_LEAN_MEMORY_ARGS,
-    )
-    .expect_proof_failed();
+    run_request(dir.path(), "zerocopy-into-byte-slice-wrong-ret", &request).expect_proof_failed();
 }

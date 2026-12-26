@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::{
+    baseline::{BASELINE_MODULE, BaselineRecord, describe_sources},
     digest::{
         SPECIFICATION_MANIFEST_VERSION, is_sha256_hex, sha256_bytes,
         specification_manifest_sha256 as compute_specification_manifest_sha256,
@@ -783,6 +784,9 @@ pub struct SuccessReceipt {
     pub selected: Vec<ReceiptSelectedBody>,
     pub census: Vec<ReceiptCensusItem>,
     pub sources: Vec<ReceiptSourceIdentity>,
+    /// The other revision that the specification compares with, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audit_sources: Vec<AuditSourceEntry>,
     pub theorem: String,
@@ -849,6 +853,22 @@ impl SuccessReceipt {
             || self.has_kernels_skipped
             || self.audit_mode.is_some()
             || self.paranoid_quorum.is_some()
+    }
+
+    /// What `inspect` says about the baseline: its crate, and what
+    /// [`describe_sources`] says.
+    pub fn baseline_summary(&self) -> Option<(&BaselineRecord, String)> {
+        let baseline = self.baseline.as_ref()?;
+        let captured = serde_json::json!({
+            "sources": self.sources,
+            "configuration": {
+                "cfg": self.cfg,
+                "crate_type": self.crate_type,
+                "edition": self.edition,
+                "env": self.env,
+            },
+        });
+        Some((baseline, describe_sources(&serde_json::json!(baseline), &captured)))
     }
 }
 
@@ -1513,8 +1533,19 @@ fn parse_success_receipt(
         Some(_) => return Err("field `/unverified_generic_items` must be an array".into()),
     };
     let sources = parse_sources(root.req_array("sources")?, unknown, violations)?;
+    let baseline = match root.opt_obj("baseline")? {
+        Some(obj) => {
+            let record: BaselineRecord = serde_json::from_value(Value::Object(obj.clone()))
+                .map_err(|e| format!("malformed `/baseline`: {e}"))?;
+            Some(record)
+        }
+        None => None,
+    };
 
     let cfg_obj = root.req_obj("configuration")?;
+    if let Some(Err(msg)) = baseline.as_ref().map(|record| record.validate(cfg_obj)) {
+        violations.push(format!("`baseline` invalid: {msg}"));
+    }
     let mut cfg = ObjectCursor::nested("/configuration", cfg_obj);
     let crate_root = cfg.req_str("crate_root")?.to_owned();
     check_trimmed_nonempty("/configuration", "crate_root", &crate_root, violations);
@@ -1757,10 +1788,25 @@ fn parse_success_receipt(
         Some(obj) => Some(parse_unstable_features(obj, unknown, violations)?),
         None => None,
     };
+    let mut baseline_list = |key: &str| match &baseline {
+        Some(record) => record.configured_list(key).unwrap_or_else(|msg| {
+            violations.push(format!("`baseline` invalid: {msg}"));
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
+    // `unstable_features` covers both programs of a run with a baseline.
+    let mut either_program = |captured: &[String], key: &str| -> Vec<String> {
+        let names: BTreeSet<String> = captured.iter().cloned().chain(baseline_list(key)).collect();
+        names.into_iter().collect()
+    };
+    let observed_unstable = either_program(&cfg_observed_unstable, "observed_unstable_features");
+    let incomplete_unstable =
+        either_program(&cfg_incomplete_unstable, "incomplete_observed_unstable_features");
     check_unstable_features_envelope(
         &taint_reasons,
         unstable_features.as_ref(),
-        [&cfg_allowed_unstable, &cfg_observed_unstable, &cfg_incomplete_unstable],
+        [&cfg_allowed_unstable, &observed_unstable, &incomplete_unstable],
         &assumptions,
         violations,
     );
@@ -2217,7 +2263,7 @@ fn parse_success_receipt(
                         .map_err(|e| format!("malformed `/audit/replacements/{i}`: {e}"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            if let Err(msg) = validate_replacements(&claims) {
+            if let Err(msg) = validate_replacements(&claims, baseline.is_some()) {
                 violations.push(format!("`audit.replacements` invalid: {msg}"));
             }
             claims
@@ -2236,6 +2282,22 @@ fn parse_success_receipt(
         Some(Value::Array(arr)) => parse_audit_sources(arr, unknown, violations)?,
         Some(_) => return Err("field `/audit/sources` must be an array".into()),
     };
+    // The auditors apply the specification to a baseline exactly when the
+    // target has this module, so a receipt that says less would hide what was
+    // proved.
+    let is_captured =
+        audit_sources.iter().any(|e| e.module == BASELINE_MODULE && e.role == "capture");
+    let is_claimed = subject_closure.iter().any(|node| node.module == BASELINE_MODULE);
+    for (has_module, field) in
+        [(is_captured, "audit.sources"), (is_claimed, "audit.subjectClosure")]
+    {
+        if has_module != baseline.is_some() {
+            violations.push(format!(
+                "`baseline` must be present exactly if `{field}` has the capture module \
+                 `{BASELINE_MODULE}`"
+            ));
+        }
+    }
     let mut spec_entries: BTreeMap<String, String> = BTreeMap::new();
     let mut spec_entry_count = 0usize;
     for entry in &audit_sources {
@@ -2563,6 +2625,7 @@ fn parse_success_receipt(
         selected,
         census,
         sources,
+        baseline,
         audit_sources,
         theorem,
         canonical_root,
@@ -4704,6 +4767,34 @@ pub(crate) mod tests {
         }
         receipt["assumptions"] =
             json!(["faithful pinned compiler capture", UNSTABLE_FEATURES_ASSUMPTION]);
+        receipt
+    }
+
+    /// `sample_success_json` for a specification that compares the captured
+    /// function with a baseline. `digit` stands for the program of the
+    /// baseline.
+    pub fn baseline_receipt_json(digit: &str) -> Value {
+        let digest = digit.repeat(64);
+        let mut receipt = sample_success_json();
+        receipt["baseline"] = json!({
+            "capture_sha256": digest,
+            "sources": [{"relative_path": "lib.rs", "sha256": digest}],
+            "configuration": receipt["configuration"],
+            "selected": receipt["selected"],
+        });
+        receipt["audit"]["replacements"] = json!([{
+            "original": {"program": "baseline", "function": "rust-path-v1::zero"},
+            "replacement": {"program": "captured", "function": "rust-path-v1::zero"},
+        }]);
+        receipt["audit"]["sources"].as_array_mut().unwrap().push(json!({
+            "module": BASELINE_MODULE,
+            "role": "capture",
+            "sourceSha256": digest,
+        }));
+        receipt["audit"]["subjectClosure"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "Captured.Baseline.program", "module": BASELINE_MODULE}));
         receipt
     }
 

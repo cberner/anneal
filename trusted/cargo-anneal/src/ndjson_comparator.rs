@@ -73,7 +73,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::{Failure, ImportEdge, sha256_bytes};
+use crate::core::{
+    Failure, ImportEdge,
+    baseline::{BASELINE_MODULE, BASELINE_PROGRAM},
+    sha256_bytes,
+};
 
 /// Supported Lean 4 NDJSON export format version emitted by `leanexport`.
 pub const SUPPORTED_EXPORT_FORMAT_VERSION: &str = "3.1.0";
@@ -1113,13 +1117,15 @@ impl CanonicalArena {
     }
 
     /// Build the canonical `Expected.claim` application expression:
-    /// `canonical_root (crate_ctor subject specification)`.
+    /// `canonical_root (crate_ctor subject specification)`. A run with a
+    /// `baseline` applies the specification to it.
     fn build_canonical_claim_expr(
         &mut self,
         canonical_root: &str,
         crate_ctor: &str,
         subject: &str,
         specification: &str,
+        baseline: Option<&str>,
     ) -> CanonExprId {
         let root_id = self.intern_dotted_name(canonical_root);
         let crate_mk_id = self.intern_dotted_name(crate_ctor);
@@ -1129,7 +1135,12 @@ impl CanonicalArena {
         let root_expr = self.intern_expr(CanonExpr::Const(root_id, Vec::new()));
         let crate_mk_expr = self.intern_expr(CanonExpr::Const(crate_mk_id, Vec::new()));
         let subject_expr = self.intern_expr(CanonExpr::Const(subject_id, Vec::new()));
-        let spec_expr = self.intern_expr(CanonExpr::Const(spec_id, Vec::new()));
+        let mut spec_expr = self.intern_expr(CanonExpr::Const(spec_id, Vec::new()));
+        if let Some(baseline) = baseline {
+            let baseline_id = self.intern_dotted_name(baseline);
+            let baseline_expr = self.intern_expr(CanonExpr::Const(baseline_id, Vec::new()));
+            spec_expr = self.intern_expr(CanonExpr::App(spec_expr, baseline_expr));
+        }
 
         let crate_arg1 = self.intern_expr(CanonExpr::App(crate_mk_expr, subject_expr));
         let crate_val = self.intern_expr(CanonExpr::App(crate_arg1, spec_expr));
@@ -3552,13 +3563,34 @@ pub fn verify_ndjson_structure(
             format!("unexpected canonical root `{}`", req.canonical_root),
         ));
     };
+    // As in `TrustedBoundary.lean`, a target with the runner-owned capture
+    // module `Captured.Baseline` passes the program of that revision to the
+    // specification.
+    let has_baseline = req
+        .target_const_origins
+        .values()
+        .any(|o| o.role == TargetOriginRole::Capture && o.module == BASELINE_MODULE);
+    let baseline_roots =
+        ["Trusted.MirSemantics.UnitTheoremV2", "Trusted.MirSemantics.CrateTheoremV2"];
+    if has_baseline && !baseline_roots.contains(&req.canonical_root) {
+        return Err(Failure::policy(
+            phase,
+            format!("canonical root `{}` does not support a baseline", req.canonical_root),
+        ));
+    }
+    let baseline = has_baseline.then_some(BASELINE_PROGRAM);
+    let baseline_input =
+        baseline.map(|name| (name, TargetOriginRole::Capture, Some(BASELINE_MODULE)));
     for (name, required_role, required_module) in [
         (req.expected_declaration, TargetOriginRole::Expected, Some(req.expected_module)),
         (req.canonical_root, TargetOriginRole::Model, None),
         (crate_mk_name, TargetOriginRole::Model, None),
         (req.subject_declaration, TargetOriginRole::Capture, None),
         (req.specification_declaration, TargetOriginRole::Specification, None),
-    ] {
+    ]
+    .into_iter()
+    .chain(baseline_input)
+    {
         let cid = arena.intern_dotted_name(name);
         let origin_ok = target_origin(arena, cid).is_some_and(|o| {
             o.role == required_role && required_module.is_none_or(|m| o.module == m)
@@ -3588,6 +3620,7 @@ pub fn verify_ndjson_structure(
         crate_mk_name,
         req.subject_declaration,
         req.specification_declaration,
+        baseline,
     );
     let expected_body = match expected_ci {
         CanonConstInfo::Defn { level_params, ty, value, safety, .. } => {
@@ -3925,8 +3958,11 @@ pub fn verify_ndjson_structure(
     };
     let model_roots = reached_roots(TargetOriginRole::Model);
     let spec_report_roots = reached_roots(TargetOriginRole::Specification);
-    let subject_id = arena.intern_dotted_name(req.subject_declaration);
-    let subject_bfs = bfs_cone(arena, expected_cone, &[subject_id], "expected_cone")?;
+    let subject_ids: Vec<CanonNameId> = std::iter::once(req.subject_declaration)
+        .chain(baseline)
+        .map(|name| arena.intern_dotted_name(name))
+        .collect();
+    let subject_bfs = bfs_cone(arena, expected_cone, &subject_ids, "expected_cone")?;
     let model_bfs = bfs_cone(arena, expected_cone, &model_roots, "expected_cone")?;
     let spec_report_bfs = bfs_cone(arena, expected_cone, &spec_report_roots, "expected_cone")?;
     let (subject_closure, canon_subject_closure) =
@@ -4356,6 +4392,86 @@ mod tests {
         assert!(!summary.sorry_used);
         assert_eq!(summary.expected_cone_declarations, 5);
         assert_eq!(summary.checked_declarations, 6);
+    }
+
+    /// `export`, whose indices start at `base`, with a claim that applies the
+    /// specification to `Captured.Baseline.program`.
+    fn with_baseline(export: &str, base: u32) -> String {
+        let (module, program, constant, spec) = (base + 13, base + 14, base + 20, base + 21);
+        let (crate_fn, spec_fn, crate_value) = (base + 5, base + 4, base + 6);
+        let claim_arg =
+            |arg: u32| format!(r#"{{"ie":{crate_value},"app":{{"arg":{arg},"fn":{crate_fn}}}}}"#);
+        assert!(export.contains(&claim_arg(spec_fn)));
+        let lines = [
+            format!(r#"{{"in":{module},"str":{{"pre":{crate_fn},"str":"Baseline"}}}}"#),
+            format!(r#"{{"in":{program},"str":{{"pre":{module},"str":"program"}}}}"#),
+            format!(
+                r#"{{"def":{{"all":[{program}],"hints":"abbrev","levelParams":[],"name":{program},"safety":"safe","type":{base},"value":{base}}}}}"#
+            ),
+            format!(r#"{{"ie":{constant},"const":{{"name":{program},"us":[]}}}}"#),
+            format!(r#"{{"ie":{spec},"app":{{"arg":{constant},"fn":{spec_fn}}}}}"#),
+            claim_arg(spec),
+        ];
+        export.replace(&claim_arg(spec_fn), &lines.join("\n"))
+    }
+
+    #[test]
+    fn a_baseline_is_the_argument_of_the_specification() {
+        let (init_s, v1_expected, v1_proof) = synthetic_ndjson_fixture();
+        let v2 = |s: &str| {
+            s.replace(r#""str":"UnitTheorem"}"#, r#""str":"UnitTheoremV2"}"#)
+                .replace(r#""str":"Crate"}"#, r#""str":"CrateV2"}"#)
+        };
+        let (plain_expected, plain_proof) = (v2(&v1_expected), v2(&v1_proof));
+        let expected_s = with_baseline(&plain_expected, 10);
+        let proof_s = with_baseline(&plain_proof, 100);
+        let sysroot = default_sysroot_map();
+        let compare_with = |root, expected_s: &str, proof_s: &str, baseline| {
+            let mut origins = default_origins();
+            for name in ["UnitTheoremV2", "CrateV2.mk"] {
+                let model = origin("Trusted.MirSemantics", TargetOriginRole::Model);
+                origins.insert(format!("Trusted.MirSemantics.{name}"), model);
+            }
+            origins.extend(baseline.map(|o: TargetConstOrigin| (BASELINE_PROGRAM.to_owned(), o)));
+            let req = StructuralCompareRequest {
+                canonical_root: root,
+                ..default_req(false, &sysroot, &origins)
+            };
+            run_compare_with(&init_s, expected_s, proof_s, &req)
+        };
+        let compare = |expected_s: &str, proof_s: &str, baseline| {
+            compare_with("Trusted.MirSemantics.UnitTheoremV2", expected_s, proof_s, baseline)
+        };
+        let captured = || Some(origin(BASELINE_MODULE, TargetOriginRole::Capture));
+
+        // The baseline belongs to the captured subject of the claim.
+        let summary = compare(&expected_s, &proof_s, captured()).unwrap();
+        assert!(summary.subject_closure.iter().any(|e| e.module == BASELINE_MODULE), "{summary:?}");
+
+        // The claim cannot leave out a captured baseline.
+        let err = compare(&plain_expected, &plain_proof, captured()).unwrap_err();
+        assert!(err.message.contains("missing from expected_cone"), "{err}");
+        // Only the module of the baseline can supply it, and only the runner
+        // can supply that module.
+        for (other, refusal) in [
+            (
+                origin("Captured", TargetOriginRole::Capture),
+                "differs from canonical root application",
+            ),
+            (origin(BASELINE_MODULE, TargetOriginRole::Specification), "reserved root `Captured`"),
+            (origin("Spec", TargetOriginRole::Specification), "reserved root `Captured`"),
+        ] {
+            let err = compare(&expected_s, &proof_s, Some(other)).unwrap_err();
+            assert!(err.message.contains(refusal), "{refusal}: {err}");
+        }
+        assert!(compare(&expected_s, &proof_s, None).is_err());
+
+        // Another root does not support a baseline.
+        let (expected_s, proof_s) =
+            (with_baseline(&v1_expected, 10), with_baseline(&v1_proof, 100));
+        let v1 = "Trusted.MirSemantics.UnitTheorem";
+        let err = compare_with(v1, &expected_s, &proof_s, captured()).unwrap_err();
+        assert!(err.message.contains("does not support a baseline"), "{err}");
     }
 
     #[test]

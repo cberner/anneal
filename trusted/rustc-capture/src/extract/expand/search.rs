@@ -9,8 +9,9 @@
 //! The methods of `Iterator` that stop at the first item their closure picks,
 //! as loops over `next`.
 //!
-//! The trait writes these methods with `try_fold` and nested `ControlFlow`
-//! values. The slice iterators override them by a plain loop:
+//! The trait writes these methods with `try_fold`, which returns through nested
+//! `ControlFlow` values that the type fragment refuses when an item holds a
+//! reference. The slice iterators override them by a plain loop:
 //!
 //! > // We override the default implementation, which uses `try_fold`,
 //! > // because this simple implementation generates less LLVM IR and is
@@ -37,9 +38,9 @@
 //! `while let Some(x) = self.next() { accum = f(accum, x)?; }`. An iterator
 //! that overrides `try_fold` gets the loop only if that does the same, too
 //! ([`Pass::is_loop`]).
-//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter/macros.rs#L305-L393
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter/macros.rs#L278-L392
 //! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/iterator.rs#L2484-L2497
-//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/iterator.rs#L2791-L3157
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/iterator.rs#L2795-L3157
 
 use rustc_hir::LangItem;
 use rustc_middle::{

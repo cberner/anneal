@@ -22,6 +22,10 @@ public import Trusted.MirSemantics.Memory
 public import Trusted.MirSemantics.Bytes
 public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
+public import Trusted.MirSemantics.StructuralContracts
+public import Trusted.MirSemantics.VecContracts
+public import Trusted.MirSemantics.SliceContracts
+public import Trusted.MirSemantics.CollectionContracts
 public import Trusted.MirSemantics.X86Ops
 public import Trusted.MirSemantics.Step.PlacesV2
 public import Trusted.MirSemantics.SliceSort
@@ -1034,8 +1038,9 @@ signature, and any mismatch is `.unsupported`.
   validated at its own mutability `inMut`. Capture produces these only for
   `get_unchecked(&self)` on `[Int]`, as `&[Int] -> &[Int]`, so the
   `&[Int] -> &mut [Int]` arm (`.undefined`) is unreachable.
-- `.sliceGetUncheckedIndex`: `<[T]>::get_unchecked(idx: usize) -> &T` for
-  sized ref-free elements (`library/core/src/slice/index.rs:237-255`,
+- `.sliceGetUncheckedIndex`: `<[T]>::get_unchecked(idx: usize) -> &T` and
+  `<[T]>::get_unchecked_mut(idx: usize) -> &mut T` for sized ref-free elements
+  and owned data (`library/core/src/slice/index.rs:237-268`,
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), UB when
   `idx >= len`.
 - `.ptrAdd`: see `ptrAddInMem`.
@@ -1349,7 +1354,8 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
        (.int .isize false, .scalar idxSv)] =>
     match dstTy with
     | .ref outMut outElem =>
-      if !isSizedNoRefV2Ty elem || !MirTy.beq elem outElem then
+      if !(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) ||
+          !MirTy.beq elem outElem then
         .error .unsupported
       else if Mutability.beq inMut .shared && Mutability.beq outMut .mut then
         .error .undefined
@@ -2155,6 +2161,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     execCoreContractOpOutcome m op args dstTy
   | .sliceSortByKey path => execSliceSortByKey m path args dstTy
   | .iterator it => execIteratorOp m it args dstTy
+  | .slice op => execSliceOpOutcome m op args dstTy
+  | .vec op => execVecOpOutcome m op args dstTy
+  | .btreeSet op => execBTreeSetOpOutcome m op args dstTy
+  | .structural op => execStructuralOpOutcome m op args dstTy
   | .x86 op =>
     match execX86OpV2 m op args dstTy with
     | .ok (v, m') => .ok v m'
@@ -2263,11 +2273,12 @@ noncomputable def validatePanicAbortArgs (m : MemoryState) :
 
 /-- Execute a Profile v2 `CoreCallOp` in `m`, returning `CoreCallOutcome`.
 Heap-allocating contracts go through `execAllocCoreCallOutcome` and every other
-op through `execCoreCallWithMemOutcome`. Safe unconditional panics (`Vec`
-indexing out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
-ranges, `split_at` past length, `Option::unwrap` on `None`, and
-`Result::unwrap` on `Err`) return `.panicked` for `evalTerminatorV2` to
-dispatch via `evalSingleFrameUnwindPanicV2`. -/
+op through `execCoreCallWithMemOutcome`, which hands each family of operations
+to its own executor. Safe unconditional panics (`Vec` indexing, insertion, and
+removal out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
+ranges, slice swaps out of bounds, `split_at` past length, `Option::unwrap` on
+`None`, and `Result::unwrap` on `Err`) return `.panicked` for
+`evalTerminatorV2` to dispatch via `evalSingleFrameUnwindPanicV2`. -/
 noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     CoreCallOutcome :=
@@ -3216,6 +3227,8 @@ noncomputable def movesFnAddressTb (args : List (MirTy × Val)) : Bool :=
 running a transient `FnEntry` retag over the full input slice for slice core
 calls, delegating core value/memory semantics to `execCoreCallOpWithMemOutcome`,
 and failing closed on unmodeled memory-accessing or heap-allocating core calls.
+`split_at(_mut)`, and `get_unchecked(_mut)` with an index, also fail closed on
+elements that own heap memory, for which no test compares these rules with Miri.
 -/
 noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     (recvFacts : MiriTypeFacts) (st : StateTb) (op : CoreCallOp)
@@ -3312,7 +3325,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .ok v mem2 => (.ok v mem2, .none, { st1 with mem := mem2 })
   | .sliceSplitAt reqMut elem,
       [(.ref inMut (.slice inElem), .slicePtr p len), _], t0 :: _ =>
-    if !MirTy.beq elem inElem then (.fault .unsupported, .none, st)
+    if !MirTy.beq elem inElem || tyHasHeapHandleV2 elem then
+      (.fault .unsupported, .none, st)
     else runSlice reqMut inMut (.slice elem) (.slicePtr p len) t0 fun st1 selfTag =>
       -- The same pair of shared byte slices also occurs inside Vec.
       -- Capture then supplies its layout. Check both result fields as
@@ -3408,8 +3422,9 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .sliceGetUncheckedRange, [(.ref inMut pt, .slicePtr p len), _], t0 :: _
   | .sliceGetUncheckedIndex, [(.ref inMut pt, .slicePtr p len), _], t0 :: _ =>
     match dstTy with
-    | .ref outMut _ =>
-      runSlice outMut inMut pt (.slicePtr p len) t0 fun st1 selfTag =>
+    | .ref outMut outPt =>
+      if tyHasHeapHandleV2 outPt then (.fault .unsupported, .none, st)
+      else runSlice outMut inMut pt (.slicePtr p len) t0 fun st1 selfTag =>
         match execCoreCallOp st1.mem op args dstTy with
         | .error k => (.fault k, .none, st1)
         | .ok resV => reborrowRes st1 resV st1.mem selfTag

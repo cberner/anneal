@@ -111,6 +111,19 @@ unvendored build and toolchain dependencies fetched at build time.
 - **Copied functions:** `gf256_mul_11b` from `src/octets_gfni.rs`, made public
   and without its `cfg` attribute.
 
+### `tests/cargo-anneal/tests/fixtures/profile_v2_octet_tables/lib.rs` (`raptorq`)
+
+- **Upstream repository:** `https://github.com/cberner/raptorq`
+- **Upstream commit:** `5bb2cd4e8d59cb9a1ff625e1f8a6846b5b9f9856`
+- **Copyright / authors:** Christopher Berner
+- **License:** Apache License, Version 2.0
+- **Copied functions:** `Octet::byte`, `Octet::fma`, and `Mul` for `&Octet` from
+  `src/octet.rs`, with the constants `OCT_EXP`, `OCT_LOG`, and `OCTET_MUL` and
+  the `const fn`s that compute the last one, and `mulassign_scalar_fallback` and
+  `fused_addassign_mul_scalar_fallback` from `src/octets.rs`. The struct `Octet`
+  lacks its `derive` and `cfg_attr` attributes. The last two functions are made
+  public, and `fused_addassign_mul_scalar_fallback` is declared `unsafe`.
+
 ### `tests/cargo-anneal/tests/fixtures/profile_v3_simd_kernel/lib.rs` (`raptorq`)
 
 - **Upstream repository:** `https://github.com/cberner/raptorq`

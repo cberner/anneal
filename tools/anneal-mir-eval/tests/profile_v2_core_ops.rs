@@ -28,6 +28,8 @@ mod calls;
 mod indirect_calls;
 #[path = "profile_v2_core_ops/iterators.rs"]
 mod iterators;
+#[path = "profile_v2_core_ops/library_ops.rs"]
+mod library_ops;
 #[path = "profile_v2_core_ops/neon.rs"]
 mod neon;
 #[path = "profile_v2_core_ops/ownership.rs"]
@@ -42,6 +44,8 @@ mod schema_walk;
 mod slice_sort;
 #[path = "profile_v2_core_ops/targets.rs"]
 mod targets;
+#[path = "profile_v2_core_ops/vec_ops.rs"]
+mod vec_ops;
 #[path = "profile_v2_core_ops/x86_dispatch.rs"]
 mod x86_dispatch;
 #[cfg(target_arch = "x86_64")]

@@ -307,6 +307,21 @@ expected_fallback_diagnostic = "is not `core::array::<impl core::convert::TryFro
 allow_downstream_fallback = true
 
 [[guards]]
+guard_id = "extract_structural_impl_requires_derive"
+target_file = "trusted/rustc-capture/src/extract/calls/structural.rs"
+mode = "capture"
+description = "A structural operation is refused if the impl of a crate-local part is hand-written"
+anchor = "                .is_some_and(|imp| self.tcx.is_builtin_derived(imp))),"
+replacement = "                .is_some()),"
+negative_source = """
+pub struct S(pub Vec<u8>);
+impl Clone for S { fn clone(&self) -> S { S(Vec::new()) } }
+pub fn selected(v: &Vec<S>) -> Vec<S> { v.clone() }
+"""
+expected_baseline_diagnostic = "impl of `S` is not derived"
+panic_strategy = "abort"
+
+[[guards]]
 guard_id = "capture_neon_unlisted_intrinsic"
 target_file = "trusted/rustc-capture/src/extract/calls/core_ops.rs"
 mode = "capture"

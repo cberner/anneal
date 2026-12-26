@@ -935,7 +935,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         CoreCallOp::SliceGetUncheckedRange,
     );
 
-    // 2. `SliceGetUncheckedIndex` over sized ref-free elements.
+    // 2. `SliceGetUncheckedIndex` over sized ref-free elements and owned data.
     let bool_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) };
     let bool_ref_mut = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(Ty::Bool) };
     let arr_u8_ref = Ty::Ref {
@@ -981,12 +981,27 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         vec![bool_sl, usize_ty()],
         CoreCallOp::SliceGetUncheckedIndex,
     );
-    // Struct slice elements are also rejected (`!Pair.is_sized_no_ref()`).
     let pair = pair_ty();
+    for elem in [
+        pair.clone(),
+        Ty::Array { elem: Box::new(u8_ty()), len: 4 },
+        Ty::Vec { elem: Box::new(u8_ty()) },
+    ] {
+        for mutability in [Mutability::Shared, Mutability::Mut] {
+            call_body(
+                Ty::Ref { mutability, pointee: Box::new(elem.clone()) },
+                vec![slice_ref(mutability, elem.clone()), usize_ty()],
+                CoreCallOp::SliceGetUncheckedIndex,
+            )
+            .unwrap();
+        }
+    }
+    // An overflow pair is neither.
+    let overflow_pair = Ty::Tuple { fields: vec![u8_ty(), Ty::Bool] };
     assert!(
         call_body(
-            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair.clone()) },
-            vec![slice_ref(Mutability::Shared, pair.clone()), usize_ty()],
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(overflow_pair.clone()) },
+            vec![slice_ref(Mutability::Shared, overflow_pair), usize_ty()],
             CoreCallOp::SliceGetUncheckedIndex,
         )
         .is_err()

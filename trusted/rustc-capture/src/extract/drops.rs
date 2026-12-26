@@ -20,6 +20,7 @@ use super::calls::{
 #[cfg(test)]
 use super::calls::{core_or_alloc_def_path, is_global_allocator};
 use super::closures::ClosureTemps;
+use super::collections::btree_set_elem;
 use super::generics::{LocalCallTarget, instance_slot};
 use super::types::{current_aliasing_mode, ty};
 use super::{RawTerminator, Result};
@@ -389,7 +390,7 @@ pub(super) fn model_needs_drop_ignoring_manually_drop<'tcx>(
                 let _ = ty(tcx, t)?;
                 return Ok(false);
             }
-            if visiting.contains(&t) {
+            if visiting.contains(&t) || btree_set_elem(tcx, t).is_some() {
                 return Ok(true);
             }
             let model = ty(tcx, t)?;
@@ -1771,9 +1772,11 @@ pub(super) fn mentions_user_dtor<'tcx>(
 /// reaches:
 ///
 /// - `Vec<T>`, `Box<P>`, and `vec::IntoIter<T>` (with the `Global` allocator)
-///   are the only `Drop` impls the model runs
+///   have the only `Drop` impls whose code the model runs
 ///   (`Trusted.MirSemantics.dropVecV2`, `dropBoxV2`, and `dropGlueItemsV2`);
 ///   their elements, pointee, or items are walked in turn.
+/// - `BTreeSet<T>` drops as the `Vec<T>` that represents it
+///   (`Trusted.MirSemantics.CollectionContracts`), so its elements are walked.
 /// - A boxed backend error inside an enum keeps the live `Drop`.
 ///   Both interpreters select the active payload, and fail closed when
 ///   they reach the opaque box. Never elaborate that box's private fields.
@@ -1861,6 +1864,10 @@ pub(super) fn check_drop_glue_tree<'tcx>(
                 return Ok(());
             }
             let model = ty(tcx, t)?;
+            // The model drops a `BTreeSet` as the `Vec` of its elements.
+            if let Some(elem) = btree_set_elem(tcx, t) {
+                return check_drop_glue_tree(tcx, typing_env, elem, visiting);
+            }
             match model {
                 // "The fields of the active [enum variant] are dropped in
                 // declaration order."
@@ -1919,4 +1926,25 @@ pub(super) fn check_drop_glue_tree<'tcx>(
         }
         _ => Err(format!("unsupported type in drop glue: {t:?}")),
     }
+}
+
+/// Refuse a call of the library function `path`, which may drop values of type
+/// `t`, unless the model runs the same drop glue for them as Rust. This is what
+/// capture checks for a `Drop` terminator. The contract of `path` cannot check
+/// it, because `MirTy` does not record which types have a `Drop` impl.
+pub(super) fn check_callee_drop_glue<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+    path: &str,
+) -> Result<()> {
+    check_drop_glue_tree(tcx, typing_env, t, &mut Vec::new())
+        .map_err(|reason| format!("`{path}` may drop a value of type `{t:?}`: {reason}"))?;
+    if t.needs_drop(tcx, typing_env) != ty(tcx, t)?.needs_drop_v2() {
+        return Err(format!(
+            "`{path}` may drop a value of type `{t:?}`, on whose drop glue the model and rustc \
+             disagree"
+        ));
+    }
+    Ok(())
 }

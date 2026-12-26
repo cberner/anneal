@@ -37,6 +37,8 @@ mod casts_and_pointers;
 mod cli_and_namespace;
 #[path = "ops/closures_and_abi.rs"]
 mod closures_and_abi;
+#[path = "ops/collections.rs"]
+mod collections;
 #[path = "ops/control_flow_and_drops.rs"]
 mod control_flow_and_drops;
 #[path = "ops/core_calls.rs"]
@@ -49,6 +51,8 @@ mod ctfe_and_consts;
 mod ctfe_audit_regressions;
 #[path = "ops/dyn_trait.rs"]
 mod dyn_trait;
+#[path = "ops/element_impls.rs"]
+mod element_impls;
 #[path = "ops/enums.rs"]
 mod enums;
 #[path = "ops/function_addresses.rs"]
@@ -69,6 +73,8 @@ mod neon_targets;
 mod panic_args;
 #[path = "ops/primitives_and_arith.rs"]
 mod primitives_and_arith;
+#[path = "ops/slice_ops.rs"]
+mod slice_ops;
 #[path = "ops/ref_holders.rs"]
 mod ref_holders;
 #[path = "ops/slices_and_arrays.rs"]
@@ -79,6 +85,8 @@ mod statics;
 mod stored_cells;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
+#[path = "ops/structural.rs"]
+mod structural;
 #[path = "ops/sysroot_and_externs.rs"]
 mod sysroot_and_externs;
 #[path = "ops/targets.rs"]
@@ -87,6 +95,8 @@ mod targets;
 mod traits_and_exclude_trait;
 #[path = "ops/unchecked_references.rs"]
 mod unchecked_references;
+#[path = "ops/vec_ops.rs"]
+mod vec_ops;
 #[path = "ops/vec_raw_pointers.rs"]
 mod vec_raw_pointers;
 #[path = "ops/x86_features.rs"]

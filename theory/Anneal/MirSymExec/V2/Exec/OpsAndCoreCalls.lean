@@ -400,6 +400,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
+  | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
@@ -495,8 +496,12 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen
   | .vecAsPtr _ _ | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
-  | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
-  | .boxClone | .boxNew _ | .partialEqNe _
+  | .vecDerefMut | .vecReserve
+  | .vec _ | .structural _
+  | .boxFromVec | .boxDeref | .boxDerefMut
+  | .boxClone | .boxNew _
+  | .btreeSet _
+  | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
@@ -702,6 +707,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
+  | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
@@ -781,8 +787,12 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen
   | .vecAsPtr _ _ | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
-  | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
-  | .boxClone | .boxNew _ | .partialEqNe _
+  | .vecDerefMut | .vecReserve
+  | .vec _ | .structural _
+  | .boxFromVec | .boxDeref | .boxDerefMut
+  | .boxClone | .boxNew _
+  | .btreeSet _
+  | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _

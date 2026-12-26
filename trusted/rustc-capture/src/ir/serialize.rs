@@ -1090,6 +1090,7 @@ impl Program {
                 }
             }
         }
+        super::library_ops::check_foreign_signatures(&bodies)?;
         // Profile v1 (`callsAdmitted`) refuses every `Call` whose callee is an
         // `unsafe fn`, while Profile v2 (`bodyCallAdmittedV2` + call-site
         // `CallSiteSafetyV2` discharge in `ProgramVerifiedV2`/`MirProfileV2`)
@@ -1271,6 +1272,12 @@ pub struct Configuration {
     /// Omitted when empty so default captures keep their exact manifest bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assumed_stubs: Vec<String>,
+    /// Library types that the captured program mentions and whose operations
+    /// have trusted contracts over a stand-in for their representation
+    /// ([`super::modeled_library_types`]), by public path and sorted. Omitted
+    /// when empty so other captures keep their exact manifest bytes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modeled_library_types: Vec<&'static str>,
     /// True only when `--allow-foreign-exports` was explicitly passed to
     /// `anneal-rustc-capture` to admit non-variadic, non-unwinding foreign-ABI
     /// export definitions and emit `ffi_exports.json`. Omitted when false so

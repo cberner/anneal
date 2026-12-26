@@ -65,7 +65,7 @@ pub(super) enum Collect {
     ///
     /// The others override it by the number that their `size_hint` returns for
     /// both bounds.
-    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/exact_size.rs#L116-L124
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/exact_size.rs#L114-L122
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter/macros.rs#L141-L144
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/iter/iter_inner.rs#L223-L227
     Len,
@@ -88,7 +88,7 @@ enum Room {
     /// Only a panic that aborts could show the difference, in the memory of the
     /// caller at that point ([`may_panic`]).
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L4056-L4085
-    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/set_len_on_drop.rs#L28-L33
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/set_len_on_drop.rs#L34-L39
     Exact,
     /// Nothing for an iterator whose size hint always has the lower bound 0
     /// ([`has_no_lower_bound`]). A full `Vec` then makes room for one more
@@ -144,10 +144,7 @@ impl Collect {
                     ty::Mutability::Mut => (LangItem::DerefMut, "iter_mut"),
                 };
                 let deref = tcx.associated_item_def_ids(tcx.require_lang_item(deref, DUMMY_SP));
-                let deref = *deref
-                    .iter()
-                    .find(|&&d| tcx.def_kind(d).is_fn_like())
-                    .ok_or("the trait has no method")?;
+                let deref = *deref.iter().find(|&&d| tcx.def_kind(d).is_fn_like()).unwrap();
                 let slice = ty::Ty::new_ref(
                     tcx,
                     tcx.lifetimes.re_erased,
@@ -228,7 +225,7 @@ impl Collect {
                     let reserve = method_of(tcx, tcx.inherent_impls(vec_adt), "reserve")?;
                     let vec = b.reference(ty::Mutability::Mut, vec);
                     let unit = b.local(tcx.types.unit);
-                    b.call(reserve, &vec_args(self_ty)?, vec![b.mov(vec), upper], unit);
+                    b.call(reserve, &vec_args(tcx, self_ty), vec![b.mov(vec), upper], unit);
                 }
                 push_all(&mut b, vec_adt, elem, vec, iter)?;
                 b.unwind_dropping(&[]);
@@ -244,7 +241,7 @@ impl Collect {
                 let by_ref = b.reference(ty::Mutability::Not, tcx.mk_place_deref(vec.into()));
                 let (vec_adt, _) = vec_elem(tcx, vec_ty)?;
                 let len_of = method_of(tcx, tcx.inherent_impls(vec_adt), "len")?;
-                b.call(len_of, &vec_args(vec_ty)?, vec![b.mov(by_ref)], len);
+                b.call(len_of, &vec_args(tcx, vec_ty), vec![b.mov(by_ref)], len);
                 let range_ty = b.ty(range);
                 let bound = tcx.mk_place_field(range.into(), FieldIdx::ZERO, tcx.types.usize);
                 let bound = mir::Operand::Copy(bound);
@@ -266,7 +263,7 @@ impl Collect {
                 let range = b.local(range_ty);
                 let fields = IndexVec::from_raw(vec![start, end]);
                 b.assign(range, mir::Rvalue::Aggregate(Box::new(kind), fields));
-                let mut generic_args = vec_args(vec_ty)?;
+                let mut generic_args = vec_args(tcx, vec_ty);
                 generic_args.push(range_ty.into());
                 b.call(method, &generic_args, vec![b.mov(vec), b.mov(range)], mir::RETURN_PLACE);
             }
@@ -293,7 +290,7 @@ impl Collect {
 }
 
 /// `Vec` and `T`, if `t` is `Vec<T>` with the global allocator.
-fn vec_elem<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<(DefId, ty::Ty<'tcx>)> {
+pub(super) fn vec_elem<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<(DefId, ty::Ty<'tcx>)> {
     match *t.kind() {
         ty::Adt(adt, args)
             if core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::vec::Vec")
@@ -306,25 +303,25 @@ fn vec_elem<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<(DefId, ty::Ty<'
 }
 
 /// The generic arguments `[T, Global]` of `Vec<T>`.
-fn vec_args<'tcx>(vec: ty::Ty<'tcx>) -> Result<Vec<ty::GenericArg<'tcx>>> {
+fn vec_args<'tcx>(_: TyCtxt<'tcx>, vec: ty::Ty<'tcx>) -> Vec<ty::GenericArg<'tcx>> {
     match *vec.kind() {
-        ty::Adt(_, args) => Ok(args.to_vec()),
-        _ => Err(format!("{vec:?} is not a `Vec`")),
+        ty::Adt(_, args) => args.to_vec(),
+        _ => Vec::new(),
     }
 }
 
 /// The method `name` in one of the inherent impls `impls`.
-fn method_of(tcx: TyCtxt<'_>, impls: &[DefId], name: &str) -> Result<DefId> {
+pub(super) fn method_of(tcx: TyCtxt<'_>, impls: &[DefId], name: &str) -> Result<DefId> {
     impls.iter().find_map(|&i| named(tcx, i, name)).ok_or_else(|| format!("no method `{name}`"))
 }
 
-fn named(tcx: TyCtxt<'_>, parent: DefId, name: &str) -> Option<DefId> {
+pub(super) fn named(tcx: TyCtxt<'_>, parent: DefId, name: &str) -> Option<DefId> {
     let items = tcx.associated_items(parent);
     items.in_definition_order().find(|i| i.is_fn() && i.name().as_str() == name).map(|i| i.def_id)
 }
 
 /// The trait of `core` with the path `path`.
-fn core_trait(tcx: TyCtxt<'_>, path: &str) -> Result<DefId> {
+pub(super) fn core_trait(tcx: TyCtxt<'_>, path: &str) -> Result<DefId> {
     let core = tcx.require_lang_item(LangItem::IteratorNext, DUMMY_SP).krate;
     let traits = tcx.traits(core).iter().copied();
     traits
@@ -537,7 +534,7 @@ fn push<'tcx>(
     let vec_ty = b.place_ty(vec);
     let vec = b.reference(ty::Mutability::Mut, vec);
     let unit = b.local(tcx.types.unit);
-    b.call(method, &vec_args(vec_ty)?, vec![b.mov(vec), item], unit);
+    b.call(method, &vec_args(tcx, vec_ty), vec![b.mov(vec), item], unit);
     Ok(())
 }
 

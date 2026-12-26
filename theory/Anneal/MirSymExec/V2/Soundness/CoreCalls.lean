@@ -68,6 +68,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
+  | .slice _ => false
   | .numIsMultipleOf _ _ => false
   | .numNextMultipleOf _ _ => false
   | .numDivCeil _ _ => false
@@ -262,11 +263,14 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .vecDeref => false
   | .vecDerefMut => false
   | .vecReserve => false
+  | .vec _ => false
+  | .structural _ => false
   | .boxFromVec => false
   | .boxDeref => false
   | .boxDerefMut => false
   | .boxClone => false
   | .boxNew _ => false
+  | .btreeSet _ => false
   | .partialEqNe _ => false
   | .unsafeCellNew _ => false
   | .unsafeCellGet _ => false
@@ -835,6 +839,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | slice _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
@@ -936,8 +941,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | usizeUncheckedSub | arrayEq _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecAsPtr _ _ | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _
+  | vecDerefMut | vecReserve
+  | vec _ | structural _
+  | boxFromVec | boxDeref | boxDerefMut
+  | boxClone | boxNew _
+  | btreeSet _
+  | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _
   | unsafeCellNew _ | unsafeCellGet _ | unsafeCellRawGet _
@@ -981,6 +990,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
+  | .slice _ => false
   | .numIsMultipleOf _ _ => false
   | .numNextMultipleOf _ _ => false
   | .numDivCeil _ _ => false
@@ -1161,11 +1171,14 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .vecDeref => false
   | .vecDerefMut => false
   | .vecReserve => false
+  | .vec _ => false
+  | .structural _ => false
   | .boxFromVec => false
   | .boxDeref => false
   | .boxDerefMut => false
   | .boxClone => false
   | .boxNew _ => false
+  | .btreeSet _ => false
   | .partialEqNe _ => false
   | .unsafeCellNew _ => false
   | .unsafeCellGet _ => false
@@ -2146,6 +2159,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceLen | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | slice _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
@@ -2223,8 +2237,12 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | intFromBeBytes _ _ | intToNeBytes _ _ | intFromNeBytes _ _
   | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecAsPtr _ _ | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _
+  | vecDerefMut | vecReserve
+  | vec _ | structural _
+  | boxFromVec | boxDeref | boxDerefMut
+  | boxClone | boxNew _
+  | btreeSet _
+  | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _
   | unsafeCellNew _ | unsafeCellGet _ | unsafeCellRawGet _

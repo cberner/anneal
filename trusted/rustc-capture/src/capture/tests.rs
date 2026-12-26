@@ -2140,3 +2140,15 @@ fn validate_constant_admits_plain_struct_slices_and_only_zero_sized_mut_refs() {
         assert!(ir::validate_constant(&ty, &rodata(vec![7], 0, 0, slice_len)).is_err(), "{ty:?}");
     }
 }
+
+/// A claim covers every run of every function only if it is not about a
+/// concurrent harness and the program has no trait objects.
+#[test]
+fn some_claims_leave_out_runs() {
+    use ir::AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
+    let is_complete = |mode, objects| ExclusionIndex::runs_outside_claim(mode, objects).is_none();
+    for mode in [NoAliasingV2, TreeBorrowsV3] {
+        assert!(is_complete(mode, false) && !is_complete(mode, true), "{mode:?}");
+    }
+    assert!(!is_complete(ConcurrentV2, false) && !is_complete(ConcurrentV2, true));
+}

@@ -375,7 +375,17 @@ leaves unverified:
   items nested in them) from a `.crate` capture. The omitted items must
   contain no `unsafe` functions, user-written `unsafe` blocks, or inline
   assembly, and the producer must show that no included body, constant, or
-  promoted body can reach an omitted item.
+  promoted body can reach an omitted item. To show this, it may assume that
+  the included bodies are verified, as `CrateTheorem` requires. A MIR block
+  may therefore refer to an omitted item if the program enters it only where
+  the captured body enters an empty `BasicBlock` that ends in
+  `TerminatorKind.unsupported`. A run that enters that block faults with
+  `.fault .unsupported`. A verified body has no such run, unless a caller
+  breaks the safety precondition of an `unsafe` function. This argument needs
+  a claim about every other run. It is not open to a program with trait
+  objects, whose claim covers only the vtables in `Body.vtables`, nor to one
+  that is verified by a `Trusted.Concurrency.ConcurrentClientClaim`, which
+  covers only the threads of a harness.
 - A function with type or const parameters has an executable body only for
   each set of arguments. A `.crate` capture includes every such instance that
   the crate itself can run, but not those that a downstream crate creates with

@@ -697,34 +697,8 @@ guard_id = "ref_holders_size_option"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "only the sequential model has the size of an Option<&T>"
-anchor = "  layoutNeedsOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
+anchor = "  isOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
 replacement = "  tyNeedsRefHolderV2 ty"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_size_only_sequential"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_size_array"
-target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
-target_module = "Trusted/MirSemantics/Enum"
-description = "only the sequential model has the size of an array of Option<&T>"
-anchor = '''
-      layoutNeedsOptionOfRefV2 t
-    | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>'''
-replacement = '''
-      false
-    | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>'''
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_size_only_sequential"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "ref_holders_size_field"
-target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
-target_module = "Trusted/MirSemantics/Enum"
-description = "only the sequential model has the size of a type with an Option<&T> field"
-anchor = "      layoutListNeedsOptionOfRefV2 fs"
-replacement = "      false"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_size_only_sequential"
 needs_wf_helper = false
@@ -734,8 +708,8 @@ guard_id = "ref_holders_size_holder"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "only the sequential model has the size of a type whose stored references it follows"
-anchor = "  layoutNeedsOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
-replacement = "  layoutNeedsOptionOfRefV2 ty"
+anchor = "  isOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
+replacement = "  isOptionOfRefV2 ty"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_size_only_sequential"
 needs_wf_helper = false

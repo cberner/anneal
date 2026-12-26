@@ -1137,6 +1137,7 @@ mod tests {
                 incomplete_observed_unstable_features: Vec::new(),
                 stabilized_features_present: Vec::new(),
                 assumed_stubs: Vec::new(),
+                modeled_library_types: Vec::new(),
                 allow_foreign_exports: false,
                 externs: BTreeMap::new(),
                 pruned_native_libraries: false,

@@ -26,6 +26,8 @@
 //! - Searches such as `any` and `position` ([`search`]), and the functions that
 //!   fill a `Vec` from an iterator ([`collect`]), run a loop over `next` that
 //!   capture builds.
+//! - Clones of a `Vec` or a slice, and comparisons of them by `==`, run a loop
+//!   over the elements that capture builds ([`elements`]).
 //!
 //! A contract takes precedence over all of these ([`has_contract`]).
 //!
@@ -35,7 +37,7 @@
 //! of the call." It differs in always passing the arguments and the result
 //! through fresh locals, as a call does, and in leaving out the blocks of the
 //! callee that never run ([`splice`]).
-//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L867-L1051
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L862-L1057
 
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -66,12 +68,14 @@ use crate::ir;
 
 mod build;
 mod collect;
+mod elements;
 mod loops;
 mod search;
 #[cfg(test)]
 mod tests;
 
 use collect::Collect;
+use elements::{Elements, forwards_comparison};
 use loops::{Pass, counts_in_usize};
 use search::Search;
 
@@ -178,10 +182,11 @@ impl Expansion<'_, '_> {
 /// inside a type that the model represents by other fields, such as a slice
 /// iterator (`super::calls::iterator_state_ty`).
 ///
-/// - The inherent methods of `Option` and `Result`, and the impls of
-///   `IntoIterator` for `Option`.
+/// - The inherent methods of `Option` and `Result`, their `clone`, `eq` and
+///   `cmp`, and the impls of `IntoIterator` for `Option`.
 /// - The conversions `impl<T, U: From<T>> Into<U> for T`,
 ///   `impl<T> From<T> for T`, and `impl From<bool> for $Int`.
+/// - `clone` of a shared reference.
 /// - The provided methods of `Iterator`, which reach the iterator only through
 ///   its other methods, and the closures and the `ControlFlow` methods with
 ///   which they are written.
@@ -199,6 +204,7 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
         path,
         "<T as core::convert::Into<U>>::into"
             | "<T as core::convert::From<T>>::from"
+            | "core::clone::impls::<impl core::clone::Clone for &T>::clone"
             | "core::iter::adapters::chain::and_then_or_clear"
             | "core::iter::adapters::flatten::and_then_or_clear"
             | "core::iter::adapters::fuse::and_then_or_clear"
@@ -234,6 +240,14 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
     let method = tcx.item_name(def);
     match (trait_path.as_str(), method.as_str()) {
         ("core::convert::From", _) => self_ty.is_integral() && of.args.type_at(1).is_bool(),
+        ("core::clone::Clone", "clone")
+        | ("core::cmp::PartialEq", "eq")
+        | ("core::cmp::Ord", "cmp") => {
+            matches!(
+                adt_path(self_ty).as_deref(),
+                Some("core::option::Option" | "core::result::Result")
+            )
+        }
         ("core::iter::range::Step", "steps_between")
         | ("core::cmp::PartialOrd", "lt" | "le" | "gt" | "ge")
         | ("core::iter::traits::accum::Sum" | "core::iter::traits::accum::Product", _) => {
@@ -344,6 +358,7 @@ struct Library<'tcx> {
 enum Rewrite {
     Search(Search),
     Collect(Collect),
+    Elements(Elements),
 }
 
 /// The library function that the call ending block `bb` runs, if capture
@@ -380,7 +395,7 @@ fn expandable_call<'tcx>(
         // "`<[FnMut/Fn closure] as FnOnce>::call_once`. The `DefId` is the ID
         // of the `call_once` method in `FnOnce`." The adapter borrows the
         // closure and calls its body.
-        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L119-L125
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L117-L127
         ty::InstanceKind::ClosureOnceShim { .. } => match *generic_args.type_at(0).kind() {
             ty::Closure(closure, _) => closure,
             _ => return None,
@@ -403,6 +418,11 @@ fn expandable_call<'tcx>(
     if let Some(collect) = Collect::of(&path) {
         rewrite = Some(Rewrite::Collect(collect));
         callee = ty::Instance::new_raw(def, generic_args);
+    } else if let Some(elements) = Elements::of(&path) {
+        rewrite = Some(Rewrite::Elements(elements));
+        callee = ty::Instance::new_raw(def, generic_args);
+    } else if forwards_comparison(tcx, &path, generic_args) {
+        // The library's own body runs, as for the functions of `expandable`.
     } else if !expandable(tcx, resolved, &path) {
         return None;
     }
@@ -438,6 +458,9 @@ fn library_body<'tcx>(
         Some(Rewrite::Search(search)) => return search.body(tcx, typing_env, def, callee.args),
         Some(Rewrite::Collect(collect)) => {
             return collect.body(tcx, typing_env, callee.def_id(), callee.args);
+        }
+        Some(Rewrite::Elements(elements)) => {
+            return elements.body(tcx, typing_env, callee.def_id(), callee.args);
         }
         None => {}
     }
@@ -779,7 +802,7 @@ fn debug_is_plain(tcx: TyCtxt<'_>, t: ty::Ty<'_>) -> bool {
 /// "`<fn() as FnTrait>::call_*` (generated `FnTrait` implementation for `fn()`
 /// pointers)", whose body calls the function with the fields of the argument
 /// tuple. The function item itself has no contents.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L104-L107
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L103-L107
 fn function_item_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -933,7 +956,7 @@ impl<'tcx> Visitor<'tcx> for Storage {
 ///   The edges of the switch into them lead to an `unreachable` block instead,
 ///   so the model would report undefined behavior if one were taken.
 ///
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1053-L1127
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1059-L1131
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/traversal.rs#L290-L305
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L277
 fn splice<'tcx>(
@@ -1091,7 +1114,7 @@ fn splice<'tcx>(
     }
     // "Constants that are required to evaluate successfully for this MIR to be
     // well-formed." They are now this body's.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L265-L271
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L262-L268
     body.required_consts.get_or_insert_default().extend(consts);
     let own_blocks = body.basic_blocks_mut();
     own_blocks[bb].statements.extend(entry);

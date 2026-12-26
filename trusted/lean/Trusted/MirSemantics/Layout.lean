@@ -662,7 +662,7 @@ For addressable `Option<T>` (where both `isSizedNoRefV2Ty inner` and
 `Option<&T>`, `Option<&[T]>`, and `Option<&str>`
 (`isOptionRefPointeeV2`) have the layout of the reference. For a sized `T` the
 library guarantees it, and that `None` is all zeros
-(`library/core/src/option.rs:118-119,126-127,136-137`, same pin, for "`&U`" and
+(`library/core/src/option.rs:118-119,126-127`, same pin, for "`&U`" and
 "`&mut U`" "when `U: Sized`"):
 
 > "Rust guarantees to optimize the following types `T` such that [`Option<T>`]

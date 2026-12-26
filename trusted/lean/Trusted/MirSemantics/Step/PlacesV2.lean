@@ -2394,7 +2394,7 @@ noncomputable def tbCheckDowncastProjs (st : StateTb) (baseTy : MirTy)
 /-- Return `true` when `readPlaceV2` judges the value of type `ty` that it reads
 at `projs` by the references behind it (`refHolderValidV2`), as only the
 sequential model does: a thin reference `*p` to a place that holds references.
-Tree Borrows has no rule of its own for one and refuses to read it (#158). -/
+Tree Borrows refuses to read one there. -/
 noncomputable def derefReadsRefHolderTb (projs : List ProjectionElem)
     (ty : MirTy) : Bool :=
   match projs, ty with

@@ -376,7 +376,7 @@ fn vec_elem<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> {
 ///
 /// Nothing drops the items that are left, so an item may not have drop glue,
 /// whether from an impl of `Drop` or from a `Vec` or `Box` in it.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/iter.rs#L15-L22
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/iter.rs#L15-L23
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/iter/iter_inner.rs#L30-L60
 fn array_iter_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -398,7 +398,7 @@ fn array_iter_fields<'tcx>(
 /// one of slots with the size and alignment of an item, the index of the next
 /// item, and `[item; 0]`, which names the item type. The library keeps "buf",
 /// "cap", "ptr", and "end" instead, in as many bytes.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/into_iter.rs#L45-L61
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/into_iter.rs#L43-L60
 fn vec_iter_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     item: ty::Ty<'tcx>,

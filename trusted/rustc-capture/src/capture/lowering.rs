@@ -943,35 +943,41 @@ fn collect_crate<'tcx>(
                     tripwires::check_mir_body(self.crate_facts, &canon_path, &body_ref)
                 {
                     Err(reason)
-                } else if let Err(reason) = self.exclusion_index.check_body_disjoint(
-                    tcx,
-                    TypingEnv::fully_monomorphized(),
-                    &body_ref,
-                ) {
-                    Err(reason)
                 } else {
-                    extract::extract_body_with_aliasing(
+                    let mut extracted = extract::extract_body_with_aliasing(
                         tcx,
                         target,
                         &body_ref,
                         self.features,
                         self.allow_foreign_exports,
                         self.aliasing_mode,
-                    )
-                    .inspect_err(|_| {
-                        if let Some(report) = &mut self.report
-                            && (tcx.def_kind(target) == DefKind::Closure
-                                || extract::is_uninstantiated_callable(tcx, target.to_def_id()))
-                        {
-                            report.probe(
-                                tcx,
-                                &path,
-                                &body_ref,
-                                TypingEnv::fully_monomorphized(),
-                                self.aliasing_mode,
-                            );
-                        }
-                    })
+                    );
+                    self.exclusion_index
+                        .check_captured_body(
+                            tcx,
+                            TypingEnv::fully_monomorphized(),
+                            &body_ref,
+                            &mut extracted,
+                        )
+                        .and_then(|()| {
+                            extracted.inspect_err(|_| {
+                                if let Some(report) = &mut self.report
+                                    && (tcx.def_kind(target) == DefKind::Closure
+                                        || extract::is_uninstantiated_callable(
+                                            tcx,
+                                            target.to_def_id(),
+                                        ))
+                                {
+                                    report.probe(
+                                        tcx,
+                                        &path,
+                                        &body_ref,
+                                        TypingEnv::fully_monomorphized(),
+                                        self.aliasing_mode,
+                                    );
+                                }
+                            })
+                        })
                 }
             };
             match result {
@@ -1076,31 +1082,29 @@ fn collect_crate<'tcx>(
                 tripwires::check_mir_body(self.crate_facts, &inst_path, &resolved.body)
             {
                 Err(reason)
-            } else if let Err(reason) = self.exclusion_index.check_body_disjoint(
-                tcx,
-                resolved.typing_env,
-                &resolved.body,
-            ) {
-                Err(reason)
             } else {
-                extract::extract_instantiated_body_with_aliasing(
+                let mut extracted = extract::extract_instantiated_body_with_aliasing(
                     tcx,
                     &resolved,
                     self.features,
                     self.allow_foreign_exports,
                     self.aliasing_mode,
-                )
-                .inspect_err(|_| {
-                    if let Some(report) = &mut self.report {
-                        report.probe(
-                            tcx,
-                            &inst_path,
-                            &resolved.body,
-                            resolved.typing_env,
-                            self.aliasing_mode,
-                        );
-                    }
-                })
+                );
+                self.exclusion_index
+                    .check_captured_body(tcx, resolved.typing_env, &resolved.body, &mut extracted)
+                    .and_then(|()| {
+                        extracted.inspect_err(|_| {
+                            if let Some(report) = &mut self.report {
+                                report.probe(
+                                    tcx,
+                                    &inst_path,
+                                    &resolved.body,
+                                    resolved.typing_env,
+                                    self.aliasing_mode,
+                                );
+                            }
+                        })
+                    })
             };
             match extracted {
                 Ok((extracted, dyn_info)) => {
@@ -1291,19 +1295,20 @@ fn collect_crate<'tcx>(
                     return Err("compiler did not provide Runtime(PostCleanup) MIR".into());
                 }
                 tripwires::check_mir_body(self.crate_facts, &path, &resolved.body)?;
-                self.exclusion_index.check_body_disjoint(
-                    tcx,
-                    TypingEnv::fully_monomorphized(),
-                    &resolved.body,
-                )?;
-                extract::extract_instantiated_body_with_aliasing(
+                let mut extracted = extract::extract_instantiated_body_with_aliasing(
                     tcx,
                     &resolved,
                     self.features,
                     self.allow_foreign_exports,
                     self.aliasing_mode,
-                )
-                .inspect_err(|_| {
+                );
+                self.exclusion_index.check_captured_body(
+                    tcx,
+                    TypingEnv::fully_monomorphized(),
+                    &resolved.body,
+                    &mut extracted,
+                )?;
+                extracted.inspect_err(|_| {
                     if let Some(report) = &mut self.report {
                         report.probe(
                             tcx,
@@ -1984,17 +1989,24 @@ fn collect_crate<'tcx>(
         }
     }
     if !exclusion_index.is_empty() {
+        let outside_claim =
+            ExclusionIndex::runs_outside_claim(aliasing_mode, !state.dyn_traits.is_empty());
         for ((def, path, extracted), instance) in state.raw_bodies.iter().zip(&state.raw_instances)
         {
             if extracted.is_external() {
                 continue;
             }
-            if let Err(reason) = exclusion_index.check_mentioned_items(
-                tcx,
-                *def,
-                *instance,
-                TypingEnv::fully_monomorphized(),
-            ) {
+            let result = match extracted.faulting_reference().zip(outside_claim) {
+                Some((reference, why)) => Err(format!("{reference}; {why}")),
+                None => exclusion_index.check_mentioned_items(
+                    tcx,
+                    *def,
+                    *instance,
+                    TypingEnv::fully_monomorphized(),
+                    extracted.faulting_items(),
+                ),
+            };
+            if let Err(reason) = result {
                 state.unsupported.push(ir::Unsupported {
                     def_id: def.local_def_index.as_u32(),
                     path: path.clone(),
@@ -2339,6 +2351,7 @@ fn collect_crate<'tcx>(
                 stabilized_features_present: observed_features.manifest_stabilized,
                 assumed_stubs: stub_index
                     .sorted_paths_with_visible_owners(tcx, &visible_param_owners),
+                modeled_library_types: ir::modeled_library_types(program.bodies()),
                 allow_foreign_exports: args.allow_foreign_exports,
                 externs: declared_externs
                     .iter()

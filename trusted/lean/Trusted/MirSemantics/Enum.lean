@@ -1321,28 +1321,11 @@ noncomputable def isOptionOfRefV2 : MirTy → Bool
   | .unsafeCell t => isOptionOfRefV2 t
   | _ => false
 
-mutual
-  /-- Return `true` when the layout of `ty` depends on that of an `Option` of a
-  reference (`layoutOfOptionRefV2`), because `ty` is one or has one inside it.
-  Such a type has no layout in the other models. -/
-  noncomputable def layoutNeedsOptionOfRefV2 : MirTy → Bool
-    | .option (.ref _ _) => true
-    | .array t _ | .unsafeCell t | .atomic t | .recAdt _ t =>
-      layoutNeedsOptionOfRefV2 t
-    | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
-      layoutListNeedsOptionOfRefV2 fs
-    | _ => false
-
-  noncomputable def layoutListNeedsOptionOfRefV2 : List MirTy → Bool
-    | [] => false
-    | t :: ts => layoutNeedsOptionOfRefV2 t || layoutListNeedsOptionOfRefV2 ts
-end
-
 /-- Return `true` when only the sequential Profile v2 model gives values of type
 `ty` a size: the other models have no such value in memory
-(`layoutNeedsOptionOfRefV2`, `tyNeedsRefHolderV2`). -/
+(`isOptionOfRefV2`, `tyNeedsRefHolderV2`). -/
 noncomputable def sizeOnlySequentialV2 (ty : MirTy) : Bool :=
-  layoutNeedsOptionOfRefV2 ty || tyNeedsRefHolderV2 ty
+  isOptionOfRefV2 ty || tyNeedsRefHolderV2 ty
 
 /-- Return `true` when only the sequential Profile v2 model checks a value of
 type `ty` by the references behind it (`tyNeedsRefHolderV2`). Of a reference to
@@ -1469,7 +1452,8 @@ mutual
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
   are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
   encoding of a handle (`encodeValV2`) must not be observable by
-  reinterpreting its bytes.
+  reinterpreting its bytes. The one exception is a `*const [T]` that serves
+  only to read the length of a slice (`bodyFakeAddressOfValidV2`).
 
   Overflow-pair pointees and array elements (`&(T, bool)`, `*const (T, bool)`,
   `[(T, bool); N]`, and `Vec`, `Box`, and slice elements) are rejected too.
@@ -1503,7 +1487,14 @@ mutual
     | .box (.slice elem) => isOwnedDataTyV2 elem
     | .box pt => isOwnedDataTyV2 pt
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
-    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem
+    -- `rustc` reads the length of a slice for a bounds check through a
+    -- `*const [T]` temporary. If no raw pointer may point to `T` itself,
+    -- `bodyFakeAddressOfValidV2` admits such a local for nothing else.
+    -- `isSupportedTbLocalTy` admits a `*const [Range<usize>]` for any use.
+    | .rawPtr m (.slice elem) =>
+      isSupportedV2PointeeTy elem ||
+        (Mutability.beq m .shared && isOwnedDataTyV2 elem &&
+          !MirTy.beq elem (.range (.int .isize false)))
     | .ref _ .str => true
     | .ref _ (.dynTrait _) => true
     | .rawPtr _ (.dynTrait _) => true
@@ -1556,6 +1547,24 @@ mutual
   noncomputable def isSupportedV2LocalTyList : List MirTy → Bool
     | [] => true
     | t :: ts => isSupportedV2LocalTy t && isSupportedV2LocalTyList ts
+end
+
+mutual
+  /-- Return `true` when `ty` contains a raw pointer to a slice of elements
+  that no raw pointer may point to (`isSupportedV2PointeeTy`), such as
+  `*const [Vec<u8>]`. `isSupportedV2LocalTy` admits it only for the bounds-check
+  temporaries that `bodyFakeAddressOfValidV2` confines. -/
+  noncomputable def tyHasOwnedSlicePtrV2 : MirTy → Bool
+    | .rawPtr _ (.slice elem) =>
+      !isSupportedV2PointeeTy elem &&
+        !MirTy.beq elem (.range (.int .isize false))
+    | .tuple fs => tyListHasOwnedSlicePtrV2 fs
+    | .option inner | .unsafeCell inner => tyHasOwnedSlicePtrV2 inner
+    | _ => false
+
+  noncomputable def tyListHasOwnedSlicePtrV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasOwnedSlicePtrV2 t || tyListHasOwnedSlicePtrV2 ts
 end
 
 mutual

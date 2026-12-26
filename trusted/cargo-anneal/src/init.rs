@@ -171,9 +171,22 @@ end
 /// The Profile v2 starter proof. `replacement` proves a property about two
 /// functions; without one, the property is `True`.
 fn cargo_proof_lean_v2(replacement: Option<&Replacement>) -> String {
-    let (property_proof, property) = match replacement {
-        None => ("", "True.intro"),
-        Some(_) => (replacement::PROPERTY_PROOF, "property"),
+    let (import, theorems, check, property) = match replacement {
+        None => (
+            "",
+            "",
+            "    | refine Anneal.AutoV2.programVerified_auto
+        (Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) True.intro
+      repeat (first | exact .nil | refine .cons (by decide +kernel) ?_)
+      done",
+            "True.intro",
+        ),
+        Some(_) => (
+            replacement::PROOF_IMPORT,
+            replacement::THEOREMS,
+            "    | exact Anneal.AutoV2.programVerified_auto safe property",
+            "property",
+        ),
     };
     // With a replacement, the property is a part of the hole.
     let machine = if replacement.is_none() { "?_, True.intro" } else { "?_" };
@@ -182,13 +195,13 @@ module
 prelude
 public import Expected
 import Anneal.AutoV2
-import Anneal.MirWp
+@IMPORT@import Anneal.MirWp
 
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
--- `programVerified_auto` proves that every captured body is safe if
+@THEOREMS@-- `programVerified_auto` proves that every captured body is safe if
 -- `Anneal.AutoV2` can check all of them. Its last argument proves the property
 -- of `Spec.specs`. If the check fails, the second alternative leaves a hole.
 -- `autoProgram_each` checks each body in a declaration of its own, so that a
@@ -203,12 +216,9 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 -- `Query`.
 public theorem verify : Expected.claim := by
   refine ⟨rfl, ?_⟩
-@PROPERTY_PROOF@  have captured : ProgramVerifiedV2 Captured.program Spec.specs := by
+  have captured : ProgramVerifiedV2 Captured.program Spec.specs := by
     first
-    | refine Anneal.AutoV2.programVerified_auto
-        (Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) @PROPERTY@
-      repeat (first | exact .nil | refine .cons (by decide +kernel) ?_)
-      done
+@CHECK@
     | refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, @PROPERTY@⟩
       exact ?_
 
@@ -236,7 +246,9 @@ public theorem verify : Expected.claim := by
 
 end Proof
 "
-    .replace("@PROPERTY_PROOF@", property_proof)
+    .replace("@IMPORT@", import)
+    .replace("@THEOREMS@", theorems)
+    .replace("@CHECK@", check)
     .replace("@PROPERTY@", property)
     .replace("@MACHINE@", machine)
 }
@@ -491,7 +503,7 @@ pub fn run(args: InitArgs) -> Result<String, String> {
     ];
     let created = write_create_new_files(&proof_dir, &files)?;
     let select_flag = match &replacement {
-        Some(pair) => pair.select_flags(),
+        Some(pair) => pair.select_flags() + replacement::LEAN_MEMORY_FLAG,
         None => args.select.as_deref().map(|s| format!(" --select {s}")).unwrap_or_default(),
     };
     let list = created.iter().map(|p| format!("  {}", p.display())).collect::<Vec<_>>().join("\n");
@@ -1063,15 +1075,22 @@ mod tests {
             ..parsed
         })
         .unwrap();
-        assert!(summary.contains(" --select sum::slow --select sum::fast\n"), "{summary}");
-        assert!(summary.contains("comparison of the\n  two functions"), "{summary}");
+        let flags = " --select sum::slow --select sum::fast --lean-memory-mb 4096\n";
+        assert!(summary.contains(flags), "{summary}");
+        assert!(summary.contains("can match the two functions"), "{summary}");
         let spec = fs::read_to_string(proof_dir.join("Spec.lean")).unwrap();
         assert!(spec.contains("      p \"rust-path-v1::sum::slow\"\n"), "{spec}");
         assert!(spec.contains("      p \"rust-path-v1::sum::fast\"\n"), "{spec}");
         let proof = fs::read_to_string(proof_dir.join("Proof.lean")).unwrap();
         for part in [
-            "  have property : Spec.specs.property Captured.program := by\n    exact ?_\n",
-            "(Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) property\n",
+            "import Anneal.AutoV2\nimport Anneal.EquivV2\nimport Anneal.MirWp\n",
+            "theorem safe : Anneal.AutoV2.autoProgram Captured.program = true :=\n",
+            "theorem property : Spec.specs.property Captured.program := by\n  first\n",
+            "  | exact Anneal.EquivV2.replaces_auto safe safe\n      \
+             ⟨rfl, rfl, rfl, rfl⟩ (by decide +kernel)\n",
+            "  | exact Anneal.EquivV2.Direct.replaces_direct_auto (by decide +kernel)\n      safe safe",
+            "  | exact ?«no automatic proof: wrong name in Spec, or low --lean-memory-mb?»\n\n-- `programVerified_auto`",
+            "    | exact Anneal.AutoV2.programVerified_auto safe property\n",
             "?_, property⟩\n",
             "    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_⟩\n",
             "        ⟨(⟨rfl, rfl, rfl, rfl, rfl, ?_⟩ : ProgramVerifiedV2\n",
@@ -1081,6 +1100,7 @@ mod tests {
         for generated in [&proof, &cargo_proof_lean_v2(None)] {
             assert!(!generated.contains('@'), "{generated}");
         }
+        assert!(!cargo_proof_lean_v2(None).contains("EquivV2"));
 
         for argv in [
             &["--replace", "only_one"][..],

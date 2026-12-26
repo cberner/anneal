@@ -3091,6 +3091,19 @@ mutual
 
 end
 
+/-- The fault of a load that finds the reference `v` of type `ty` in memory,
+but not a valid one (`refsValidInMem`). It is undefined behavior, unless
+`refValidInMem` has no check for the place that the reference points to. Then
+the model knows nothing about the reference, and the load is unsupported. -/
+noncomputable def loadedRefFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    FaultKind :=
+  match ty with
+  | .ref reqMut pt =>
+    match refValidInMem m reqMut pt v with
+    | .error k => k
+    | .ok () => .undefined
+  | _ => .undefined
+
 mutual
   /-- Extract provenance-backed `(isMut, allocId, offset, byteSize)` access
   spans for every reference component inside `(ty, v)`, and the mutable span of

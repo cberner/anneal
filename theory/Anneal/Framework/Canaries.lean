@@ -17,6 +17,7 @@ public import Trusted.Framework.Bridge
 public import Trusted.MirSemantics.CanaryFixtures
 public import Anneal.MirWp
 public import Anneal.MirWp.V2Memory
+public import Anneal.MirWp.V2StepShield
 public import Anneal.Framework
 
 public section
@@ -2661,6 +2662,108 @@ private theorem store_after_stub_has_no_ordinary_end (scope : VerificationScope)
   have hSame := reachesV2_only_self hReach (fun _ => rfl)
   subst hSame
   cases hStep
+
+/-! ## Loads of References Behind References
+
+A valid program has no refutation (`BodyRefutesUB`). A load of a reference needs
+a check of the place that the reference points to. The default model has one for
+a struct that holds references. Tree Borrows has none, so there the load is
+unsupported. It was undefined behavior (#158), which would refute every function
+with such a load.
+-/
+
+/-- `struct Shared<'a> { value: &'a u8, count: u8 }`. -/
+@[expose] noncomputable def canarySharedTy : MirTy :=
+  .struct_ { id := 9120, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+    [.ref .shared (.int .i8 false), .int .i8 false]
+
+/-- `fn read_count(x: &&Shared<'_>) -> u8 { x.count }`, which copies the inner
+reference before it reads through it. -/
+@[expose] noncomputable def canaryReadCountBody : Body := {
+  argumentCount := 1
+  locals := [.int .i8 false, .ref .shared (.ref .shared canarySharedTy),
+    .ref .shared canarySharedTy]
+  basicBlocks := [{
+    statements := [
+      .assign ⟨2, []⟩ (.use (.copy ⟨1, [.deref]⟩)),
+      .assign ⟨0, []⟩ (.use (.copy ⟨2, [.deref, .field 1 (.int .i8 false)]⟩))]
+    terminator := .return_ }]
+  identity := "canary::read_count"
+}
+
+/-- A program with only that body, for Profile v2 or v3. -/
+@[expose] noncomputable def canaryReadCountProg (profile : Nat) : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := profile
+  bodies := [canaryReadCountBody]
+}
+
+/-- A valid argument: a slot that points to a `Shared`, which points to a
+byte. -/
+@[expose] noncomputable def canaryReadCountQuery : Query :=
+  let pointer (target : AllocId) : List AllocByte :=
+    List.replicate 8 (.init 0 (some target))
+  { args := [.ptr ⟨some 3, 0, .isize⟩]
+    callerMem := ⟨[
+      { allocId := 1, alignLog2 := 0, mutability := .shared
+        bytes := [.init 5 none] },
+      { allocId := 2, alignLog2 := 3, mutability := .shared
+        bytes := pointer 1 ++ .init 7 none :: List.replicate 7 .uninit },
+      { allocId := 3, alignLog2 := 3, mutability := .shared
+        bytes := pointer 2 }]⟩ }
+
+/-- A state whose step is a fault reaches only itself. -/
+private theorem reachesTbWith_only_self {p : Program} {progMeta : TbProgramMeta}
+    {s₀ s : StateTb} (hReach : ReachesTbWith p progMeta s₀ s)
+    (hStuck : evalStepTbWith p progMeta 0 s₀ = .fault .unsupported) :
+    s = s₀ := by
+  induction hReach with
+  | refl => rfl
+  | tail _ hOne ih =>
+    subst ih
+    let ⟨c, hChoice, hEq⟩ := hOne
+    cases hChoice
+    rw [hStuck] at hEq
+    cases hEq
+
+/-- The argument is valid, and nothing refutes `read_count` for it. -/
+theorem canary_load_behind_two_refs_is_no_refutation
+    {gaps : List DisclosedGap} {r : RefutationEntry MirSignature Query}
+    (hWitness : ∀ q, r.witnessPre q → q = canaryReadCountQuery) :
+    ValidEntryArgsV2 canaryReadCountBody canaryReadCountQuery ∧
+    BehaviorV2 (canaryReadCountProg 2) canaryReadCountQuery
+      (.returned ⟨.scalar ⟨.i8, false, 7⟩, canaryReadCountQuery.callerMem⟩) ∧
+    ¬ BodyRefutesUB MirProfileV2 (canaryReadCountProg 2) 0 gaps
+        canaryReadCountBody r ∧
+    ¬ BodyRefutesUB MirProfileV3Tb (canaryReadCountProg 3) 0 gaps
+        canaryReadCountBody r := by
+  have hRuns : ∃ s₀, initStateV2 (canaryReadCountProg 2) canaryReadCountQuery =
+      .ok s₀ ∧ RunsV2 (canaryReadCountProg 2)
+        (fun out => out = .returned ⟨.scalar ⟨.i8, false, 7⟩,
+          canaryReadCountQuery.callerMem⟩) s₀ := ⟨_, rfl, 3, rfl⟩
+  let ⟨_, hInit, hRun⟩ := hRuns
+  have hV2 := wellFormed_and_behaviorV2_of_runsV2 hInit hRun
+  refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, hV2.2, fun hRef => ?_, fun hRef => ?_⟩
+  · let ⟨q, _, _, hPre, hFault⟩ := hRef.2.2.2.2
+    cases hWitness q hPre
+    exact hV2.1.2 .undefined hFault
+  · let ⟨q, _, _, hPre, hFault⟩ := hRef.2.2.2.2
+    cases hWitness q hPre
+    have hStuck : ∃ s₀, initStateTbWith (canaryReadCountProg 3)
+        { bodyMeta := [] } canaryReadCountQuery = .ok s₀ ∧
+        evalStepTbWith (canaryReadCountProg 3) { bodyMeta := [] } 0 s₀ =
+          .fault .unsupported := ⟨_, rfl, rfl⟩
+    let ⟨s₀, hInit3, hStep3⟩ := hStuck
+    change ReachesResultTbWith (canaryReadCountProg 3) { bodyMeta := [] }
+      canaryReadCountQuery (.fault .undefined) at hFault
+    unfold ReachesResultTbWith at hFault
+    rw [hInit3] at hFault
+    let ⟨s, hReach, c, hChoice, hStep⟩ := hFault
+    cases hChoice
+    cases reachesTbWith_only_self hReach hStep3
+    rw [hStep3] at hStep
+    cases hStep
 
 /-! ## Intra-Crate `unsafe fn` Callee Call-Site Safety Canaries (`T2-05`)
 

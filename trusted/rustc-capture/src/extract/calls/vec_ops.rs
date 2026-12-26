@@ -11,14 +11,17 @@
 
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
 
-use crate::extract::Result;
-use crate::extract::drops::check_callee_drop_glue;
-use crate::extract::types::{current_aliasing_mode, ty};
-use crate::ir;
-
 use super::{
     StructuralTrait, check_alloc_global_arg, check_structural, check_trivial_clone_arg,
     core_or_alloc_def_path, core_range, is_global_allocator,
+};
+use crate::{
+    extract::{
+        Result,
+        drops::check_callee_drop_glue,
+        types::{current_aliasing_mode, ty},
+    },
+    ir,
 };
 
 #[cfg(test)]

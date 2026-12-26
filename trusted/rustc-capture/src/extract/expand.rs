@@ -37,7 +37,7 @@
 //! of the call." It differs in always passing the arguments and the result
 //! through fresh locals, as a call does, and in leaving out the blocks of the
 //! callee that never run ([`splice`]).
-//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L862-L1057
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L867-L1051
 
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -395,7 +395,7 @@ fn expandable_call<'tcx>(
         // "`<[FnMut/Fn closure] as FnOnce>::call_once`. The `DefId` is the ID
         // of the `call_once` method in `FnOnce`." The adapter borrows the
         // closure and calls its body.
-        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L117-L127
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L119-L125
         ty::InstanceKind::ClosureOnceShim { .. } => match *generic_args.type_at(0).kind() {
             ty::Closure(closure, _) => closure,
             _ => return None,
@@ -802,7 +802,7 @@ fn debug_is_plain(tcx: TyCtxt<'_>, t: ty::Ty<'_>) -> bool {
 /// "`<fn() as FnTrait>::call_*` (generated `FnTrait` implementation for `fn()`
 /// pointers)", whose body calls the function with the fields of the argument
 /// tuple. The function item itself has no contents.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L103-L107
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L104-L107
 fn function_item_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -956,7 +956,7 @@ impl<'tcx> Visitor<'tcx> for Storage {
 ///   The edges of the switch into them lead to an `unreachable` block instead,
 ///   so the model would report undefined behavior if one were taken.
 ///
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1059-L1131
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1053-L1127
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/traversal.rs#L290-L305
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L277
 fn splice<'tcx>(
@@ -1114,7 +1114,7 @@ fn splice<'tcx>(
     }
     // "Constants that are required to evaluate successfully for this MIR to be
     // well-formed." They are now this body's.
-    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L262-L268
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L265-L271
     body.required_consts.get_or_insert_default().extend(consts);
     let own_blocks = body.basic_blocks_mut();
     own_blocks[bb].statements.extend(entry);

@@ -10,9 +10,8 @@
 
 use std::{cell::RefCell, fmt::Write as _};
 
-use crate::ir::RodataByte;
-
 use super::{join_balanced_slice, list_chunk_lines};
+use crate::ir::RodataByte;
 
 /// A constant of at least this many bytes is named. Shorter ones, such as most
 /// string literals, stay in the statement that uses them. So does the 192-byte
@@ -140,8 +139,10 @@ mod tests {
         assert_eq!(text.matches("def ").count(), 4);
         assert!(at("def rodata_0_p0 ") < at("def rodata_0_p1 "));
         assert!(at("def rodata_0_p2 ") < at("def rodata_0 "));
-        let parts: Vec<&str> =
-            whole.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.contains("_p")).collect();
+        let parts: Vec<&str> = whole
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|w| w.contains("_p"))
+            .collect();
         assert_eq!(parts, ["rodata_0_p0", "rodata_0_p1", "rodata_0_p2"]);
     }
 }

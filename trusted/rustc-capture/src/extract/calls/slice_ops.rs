@@ -11,11 +11,11 @@
 
 use rustc_middle::ty::{self, TyCtxt};
 
-use crate::extract::Result;
-use crate::extract::types::ty;
-use crate::ir;
-
 use super::has_library_ops;
+use crate::{
+    extract::{Result, types::ty},
+    ir,
+};
 
 /// Map the resolved `core` callee whose path is `path` to an operation on the
 /// elements of a slice, or return `None` for any other callee. `fn_args` are
@@ -27,10 +27,7 @@ pub(in crate::extract) fn slice_core_call_op<'tcx>(
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<Option<ir::CoreCallOp>> {
     let type_arg = |i: usize| {
-        fn_args
-            .types()
-            .nth(i)
-            .ok_or_else(|| format!("missing type argument {i} in `{path}`"))
+        fn_args.types().nth(i).ok_or_else(|| format!("missing type argument {i} in `{path}`"))
     };
     Ok(Some(match path {
         "core::slice::<impl [T]>::get_unchecked_mut" => {

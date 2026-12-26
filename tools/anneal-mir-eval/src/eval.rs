@@ -4433,8 +4433,8 @@ fn read_place_v2(
                     let mp = MemPlace { alloc_id: aid, offset: pv.offset_bytes };
                     let slot_val = match load_indirect(mem, endian, pointee, mp, true)? {
                         Some(v) => {
-                            if matches!(pointee, Ty::Ref { .. }) {
-                                refs_valid_in_mem(mem, endian, pointee, &v)?;
+                            if let Ty::Ref { mutability, pointee: inner } = pointee {
+                                ref_valid_in_mem(mem, endian, *mutability, inner, &v)?;
                             }
                             ReadSlotVal::Init(v)
                         }

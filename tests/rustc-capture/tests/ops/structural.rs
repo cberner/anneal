@@ -118,10 +118,7 @@ fn captures_structural_comparisons_of_library_types() {
         ("Option<Vec<u8>>", json!({"kind": "option", "elem": vec_of(int("i8"))})),
         // `[u8]` has operations of its own, but `[i8]` has none.
         ("[u16]", json!({"kind": "slice", "elem": int("i16")})),
-        (
-            "[i8]",
-            json!({"kind": "slice", "elem": {"kind": "int", "width": "i8", "signed": true}}),
-        ),
+        ("[i8]", json!({"kind": "slice", "elem": {"kind": "int", "width": "i8", "signed": true}})),
         ("bool", json!({"kind": "bool"})),
         ("char", json!({"kind": "char"})),
     ] {

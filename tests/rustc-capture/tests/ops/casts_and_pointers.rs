@@ -1138,7 +1138,10 @@ fn profile_v2_admits_nested_wide_refs_and_owned_primitive_tuples_and_fails_close
         assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
         let fail = status(&bad_out);
         assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
-        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+        assert!(
+            fail.to_string().contains(needle),
+            "{name}: expected {needle:?} in {fail}"
+        );
         bad.assert_no_capture_artifacts();
     }
 }

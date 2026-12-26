@@ -9,9 +9,10 @@
 //! MIR blocks that no fault-free run enters, because capture replaces them with
 //! a faulting block, and what they refer to.
 
-use rustc_middle::mir::{self, visit::Visitor};
-use rustc_middle::ty::TyCtxt;
-use rustc_middle::ty::adjustment::PointerCoercion;
+use rustc_middle::{
+    mir::{self, visit::Visitor},
+    ty::{TyCtxt, adjustment::PointerCoercion},
+};
 
 /// For each block of `body`, whether no fault-free run of the program enters
 /// it.

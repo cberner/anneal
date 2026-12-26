@@ -239,7 +239,9 @@ impl ExclusionIndex {
         has_trait_objects: bool,
     ) -> Option<&'static str> {
         if mode == ir::AliasingMode::ConcurrentV2 {
-            Some("the claim does not rule this out, as a `--concurrent` claim only covers a harness")
+            Some(
+                "the claim does not rule this out, as a `--concurrent` claim only covers a harness",
+            )
         } else if has_trait_objects {
             Some("the claim does not rule this out, as it only covers trait objects of local types")
         } else {
@@ -268,10 +270,7 @@ impl ExclusionIndex {
         tcx: TyCtxt<'tcx>,
         typing_env: TypingEnv<'tcx>,
         body: &mir::Body<'tcx>,
-        extracted: &mut extract::Result<(
-            extract::ExtractedBody<'tcx>,
-            extract::BodyDynInfo<'tcx>,
-        )>,
+        extracted: &mut extract::Result<(extract::ExtractedBody<'tcx>, extract::BodyDynInfo<'tcx>)>,
     ) -> extract::Result<()> {
         let Err(reason) = self.check_body_disjoint(tcx, typing_env, body) else {
             return Ok(());

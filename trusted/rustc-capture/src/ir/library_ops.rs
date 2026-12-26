@@ -87,10 +87,7 @@ impl SliceOp {
                     && is_slice_of(pointee, elem)
                     && *dst == Ty::Unit
             }
-            (
-                Self::BinarySearch(int),
-                [Ty::Ref { mutability: Mutability::Shared, pointee }, x],
-            ) => {
+            (Self::BinarySearch(int), [Ty::Ref { mutability: Mutability::Shared, pointee }, x]) => {
                 let elem = Ty::Int(*int);
                 is_slice_of(pointee, &elem)
                     && is_ref_to(x, Mutability::Shared, &elem)
@@ -152,10 +149,9 @@ impl VecOp {
                 elem.is_owned_data() && is_slice_of(pointee, elem) && is_vec_of(dst, elem)
             }
             (Self::MemTake { ty }, [arg]) => {
-                let has_modeled_default = matches!(
-                    ty,
-                    Ty::Int(_) | Ty::Bool | Ty::Vec { .. } | Ty::Option { .. }
-                ) || ty.adt_option_payload().is_some();
+                let has_modeled_default =
+                    matches!(ty, Ty::Int(_) | Ty::Bool | Ty::Vec { .. } | Ty::Option { .. })
+                        || ty.adt_option_payload().is_some();
                 has_modeled_default
                     && (ty.is_sized_no_ref() || ty.is_owned_data())
                     && is_ref_to(arg, Mutability::Mut, ty)

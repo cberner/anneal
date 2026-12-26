@@ -1814,10 +1814,10 @@ impl Body {
                         // A payload enum variant's fields are read through
                         // `Trusted.MirSemantics.projectValFieldV2` or
                         // `projectMemoryPlaceV2`. Writing one, or borrowing it
-                        // mutably, could store bytes at the tag of a niche enum
-                        // without `adtFinishEncodeV2`'s check, so both are
-                        // refused, except a mutable borrow of a field of a
-                        // `Direct` enum, whose every variant's fields lie
+                        // mutably, could store bytes at the tag of a niche
+                        // enum without `adtFinishEncodeV2`'s check, so both
+                        // are refused, except a mutable borrow of a field of
+                        // a `Direct` enum, whose every variant's fields lie
                         // outside the tag, or of a field of a niche enum's
                         // untagged variant through which no valid store can
                         // change the variant ([`niche_field_untagged`])
@@ -1825,9 +1825,10 @@ impl Body {
                         // Only the sequential model borrows one where the tag
                         // is the data pointer of a wide reference or of a
                         // reference in a struct
-                        // ([`niche_field_only_sequential`]). A recursive
-                        // payload enum's variants are those of its one-step
-                        // unfolding (`Trusted.MirSemantics.adtVariantsV2`).
+                        // ([`niche_field_only_sequential`]).
+                        // A recursive payload enum's variants are those of
+                        // its one-step unfolding
+                        // (`Trusted.MirSemantics.adtVariantsV2`).
                         if let Some(aty) = cur.as_adt_enum() {
                             let direct_ref_mut = role == "ref_mut"
                                 && matches!(aty.layout.encoding, AdtTagEncoding::Direct);
@@ -4616,10 +4617,7 @@ impl Body {
                         }
                         CoreCallOp::Vec {
                             op:
-                                VecOp::MemTake { .. }
-                                | VecOp::Pop
-                                | VecOp::Remove
-                                | VecOp::SwapRemove,
+                                VecOp::MemTake { .. } | VecOp::Pop | VecOp::Remove | VecOp::SwapRemove,
                         }
                         | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
                             check_move_definitely_disjoint(args, dst.local)?;

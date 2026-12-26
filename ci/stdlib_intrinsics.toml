@@ -2818,6 +2818,14 @@ ops = [
 ]
 
 [[excluded]]
+lean_ctor = "btreeSet"
+rust_variant = "BtreeSet"
+reason = "operation_family"
+note = "Contracts that state what the documentation of `alloc` promises."
+family = "BTreeSetOp"
+ops = ["new", "len", "contains", "insert"]
+
+[[excluded]]
 lean_ctor = "structural"
 rust_variant = "Structural"
 reason = "operation_family"

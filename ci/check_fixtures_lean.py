@@ -231,6 +231,11 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "panic": "abort",
         "overflow_checks": True,
     },
+    "profile_v2_btree_set": {
+        "crate_name": "btree_set_demo",
+        "edition": "2024",
+        "panic": "abort",
+    },
     "profile_v2_callne_shard": {"crate_name": "profile_v2_callne_shard"},
     "profile_v2_core_contracts": {
         "crate_name": "profile_v2_core_contracts",

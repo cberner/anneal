@@ -49,6 +49,8 @@ mod ebpf_assert;
 mod enums_and_traits;
 #[path = "profile_v2_e2e/library_fixture.rs"]
 mod library_fixture;
+#[path = "profile_v2_e2e/equivalence.rs"]
+mod equivalence;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
 #[path = "profile_v2_e2e/narrow_targets.rs"]
@@ -167,8 +169,18 @@ fn rejects_profile_v2_unchecked_index_without_user_input() {
 }
 
 #[test]
+fn fails_an_automatic_profile_v2_proof_at_the_memory_limit() {
+    auto_safety::fails_at_the_memory_limit();
+}
+
+#[test]
 fn refuses_automatic_profile_v2_proofs_for_other_layouts() {
     auto_safety::refuses_other_layouts();
+}
+
+#[test]
+fn verifies_profile_v2_optimized_functions_without_user_input() {
+    equivalence::verifies_optimized_functions_without_user_input();
 }
 
 #[cfg(unix)]

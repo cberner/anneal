@@ -505,6 +505,10 @@ class TestDriverWiring(unittest.TestCase):
         ge = guard_mutation.build_steps(guard_mutation.parse_args(["--suite", "extract_guards", "--jobs", "16"]))
         self.assertEqual([s[0] for s in ge], ["build-extract-unwind-baseline", "guard-mutation-extract"])
         self.assertIn("--rustc", ge[1][1])
+        self.assertNotIn("--incremental", ge[1][1])
+        gi = guard_mutation.build_steps(guard_mutation.parse_args(["--suite", "extract_guards", "--incremental"]))
+        self.assertEqual(gi[1][1][-1], "--incremental")
+        self.assertNotIn("--incremental", gi[0][1])
 
         # dogfood & installed_smoke
         zc = dogfood.build_steps(dogfood.parse_args(["--target", "zerocopy"]))

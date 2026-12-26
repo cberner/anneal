@@ -16,6 +16,7 @@ verify the `ci-core` check wiring in `ci/checks.toml` and
 `anneal/ci/run_anneal_check.sh`.
 """
 
+import dataclasses
 from dataclasses import asdict
 import fnmatch
 import hashlib
@@ -1551,6 +1552,7 @@ class GuardMutationUnitTests(unittest.TestCase):
         filter_name: str,
         outcome: str,
         timeout_sec: int = 60,
+        extra_args: tuple[str, ...] = (),
     ) -> tuple[int, str, str, dict[str, object] | None, dict[str, str], dict[str, str]]:
         """Run `extract_guards` against deterministic fake `rustc`/`cargo`."""
         pinned_commit = check_guard_mutation._read_pinned_compiler_commit(
@@ -1760,6 +1762,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                     str(timeout_sec),
                     "--json-out",
                     str(json_out),
+                    *extra_args,
                 ],
                 env=ext_env,
                 capture_output=True,
@@ -5147,6 +5150,219 @@ class GuardMutationUnitTests(unittest.TestCase):
                     probe_mock.assert_not_called()
             finally:
                 os.chdir(old_cwd)
+
+
+class GuardMutationIncrementalTests(unittest.TestCase):
+    """`--incremental`: mutants of a worker share a directory and a cache."""
+
+    GUARD = check_guard_mutation.ExtractGuard(
+        guard_id="extract_example",
+        target_file="trusted/rustc-capture/src/lib.rs",
+        mode="unit",
+        description="example",
+        anchor="a",
+        replacement="b",
+    )
+
+    def test_default_work_dir_is_fresh_and_has_no_cache(self):
+        with check_guard_mutation._extract_work_dir(self.GUARD, None) as (
+            first,
+            cache,
+        ):
+            self.assertIsNone(cache)
+            self.assertIn("anneal-gmut-extract_example-", first.name)
+            self.assertEqual(list(first.iterdir()), [])
+        self.assertFalse(first.exists())
+        with check_guard_mutation._extract_work_dir(self.GUARD, None) as (
+            second,
+            _,
+        ):
+            self.assertNotEqual(first, second)
+        self.assertEqual(
+            check_guard_mutation._incremental_args(None, "unit"), []
+        )
+
+    def test_slot_gives_every_mutant_the_same_empty_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = Path(tmp) / "slot"
+            slot.mkdir()
+            slots = check_guard_mutation.queue.SimpleQueue()
+            slots.put(slot)
+            with check_guard_mutation._extract_work_dir(self.GUARD, slots) as (
+                work,
+                cache,
+            ):
+                # The one slot is taken while a mutant builds in it.
+                self.assertTrue(slots.empty())
+                self.assertEqual(
+                    (work, cache), (slot / "work", slot / "incremental")
+                )
+                (work / "src").mkdir()
+                (work / "src/lib.rs").write_text("mutant one")
+                (work / "mut_unit").write_text("binary of mutant one")
+                (cache / "unit").mkdir(parents=True)
+                (cache / "unit/state").write_text("compiled crate")
+            self.assertEqual(slots.qsize(), 1)
+            other = dataclasses.replace(self.GUARD, guard_id="extract_other")
+            with check_guard_mutation._extract_work_dir(other, slots) as (
+                again,
+                cache_again,
+            ):
+                # The same paths, nothing of the mutant before, and its cache.
+                self.assertEqual((again, cache_again), (work, cache))
+                self.assertEqual(list(again.iterdir()), [])
+                self.assertEqual(
+                    (cache / "unit/state").read_text(), "compiled crate"
+                )
+            self.assertEqual(slots.qsize(), 1)
+
+    def test_slot_is_returned_after_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = Path(tmp) / "slot"
+            slot.mkdir()
+            slots = check_guard_mutation.queue.SimpleQueue()
+            slots.put(slot)
+            with self.assertRaisesRegex(KeyError, "boom"):
+                with check_guard_mutation._extract_work_dir(self.GUARD, slots):
+                    raise KeyError("boom")
+            self.assertEqual(slots.qsize(), 1)
+            # A work directory that is a symlink is not emptied or used.
+            (slot / "work").rmdir()
+            elsewhere = Path(tmp) / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "keep").write_text("x")
+            (slot / "work").symlink_to(elsewhere)
+            with self.assertRaisesRegex(RuntimeError, "symlinked work"):
+                with check_guard_mutation._extract_work_dir(self.GUARD, slots):
+                    self.fail("a symlinked work directory was used")
+            self.assertEqual((elsewhere / "keep").read_text(), "x")
+            self.assertEqual(slots.qsize(), 1)
+
+    def _compile_commands(self, cache: Path | None) -> list[list[str]]:
+        """Return the `rustc` commands of a unit build and a capture build."""
+        commands: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        work = Path("/slot/work")
+        common = dict(
+            host_triple="x86_64-unknown-linux-gnu",
+            deps_dirs=(Path("/deps"),),
+            extern_rlibs={
+                name: Path(f"/deps/lib{name}.rlib")
+                for name in check_guard_mutation.EXTRACT_DIRECT_DEPS
+            },
+            sysroot="/sysroot",
+            env={},
+            timeout_sec=60,
+        )
+        if cache is not None:
+            common["incremental_dir"] = cache
+        with mock.patch.object(
+            check_guard_mutation.subprocess, "run", side_effect=fake_run
+        ):
+            self.assertEqual(
+                check_guard_mutation._compile_mutated_extract_unit(
+                    Path("/rustc"), work / "src", work / "mut_unit", **common
+                ),
+                (True, ""),
+            )
+            self.assertEqual(
+                check_guard_mutation._compile_mutated_extract_capture(
+                    Path("/rustc"),
+                    work / "src",
+                    work,
+                    work / "mut_capture",
+                    **common,
+                ),
+                (True, ""),
+            )
+        return commands
+
+    def test_compiles_name_a_cache_for_each_kind_of_build(self):
+        plain = self._compile_commands(None)
+        self.assertEqual(len(plain), 3)
+        for cmd in plain:
+            self.assertFalse(any("incremental" in arg for arg in cmd), cmd)
+        unit, lib, binary = self._compile_commands(Path("/slot/incremental"))
+        # The options are the plain ones, and one more for the two builds of
+        # the crate that a guard mutates.
+        self.assertEqual(
+            [arg for arg in unit if arg not in plain[0]],
+            ["incremental=/slot/incremental/unit"],
+        )
+        self.assertEqual(
+            unit[unit.index("incremental=/slot/incremental/unit") - 1], "-C"
+        )
+        self.assertEqual(
+            [arg for arg in lib if arg not in plain[1]],
+            ["incremental=/slot/incremental/lib"],
+        )
+        self.assertEqual(binary, plain[2])
+        # A slot's commands are the same for every mutant, as `rustc` needs
+        # to reuse the cache.
+        self.assertEqual(
+            self._compile_commands(Path("/slot/incremental")),
+            [unit, lib, binary],
+        )
+
+    def test_dependencies_are_optimized_as_in_the_test_profile(self):
+        with open(ANNEAL_ROOT / "ci/test-profile.toml", "rb") as handle:
+            packages = tomllib.load(handle)["profile"]["dev"]["package"]
+        expected: list[str] = []
+        for name, settings in sorted(packages.items()):
+            self.assertEqual(list(settings), ["opt-level"], name)
+            expected += [
+                "--config",
+                f"profile.dev.package.{name}.opt-level={settings['opt-level']}",
+            ]
+        self.assertEqual(list(check_guard_mutation._HASH_OPT_CONFIG), expected)
+        # The crate that the guards mutate is not among them.
+        self.assertNotIn("rustc-capture", " ".join(expected))
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertEqual(source.count("*_HASH_OPT_CONFIG,"), 2)
+
+    def test_suite_runs_with_incremental_slots(self):
+        suite = GuardMutationUnitTests("_run_synthetic_extract_suite")
+        for filter_name in (
+            "extract_reject_fn_alignment",
+            "extract_rodata_reject_provenance",
+        ):
+            with self.subTest(guard=filter_name):
+                rc, out, err, report, before, after = (
+                    suite._run_synthetic_extract_suite(
+                        filter_name=filter_name,
+                        outcome="kill",
+                        extra_args=("--incremental",),
+                    )
+                )
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(before, after)
+                assert report is not None
+                self.assertEqual(
+                    (report["killed"], report["survived"], report["errors"]),
+                    (1, 0, 0),
+                )
+                rc, _, _, report, _, _ = suite._run_synthetic_extract_suite(
+                    filter_name=filter_name,
+                    outcome="survive",
+                    extra_args=("--incremental",),
+                )
+                self.assertEqual(rc, 1)
+                assert report is not None
+                self.assertEqual(report["survived"], 1)
+                rc, _, _, report, _, _ = suite._run_synthetic_extract_suite(
+                    filter_name=filter_name,
+                    outcome="compile_fail",
+                    extra_args=("--incremental",),
+                )
+                self.assertEqual(rc, 1)
+                assert report is not None
+                self.assertEqual(
+                    (report["killed"], report["errors"]), (0, 1)
+                )
 
 
 class GuardMutationShardTests(unittest.TestCase):

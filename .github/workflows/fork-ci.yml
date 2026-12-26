@@ -325,9 +325,12 @@ jobs:
             -- bash /work/ci/scripts/run_pinned_redb.sh
 
   # Each guard run disables one guard of `trusted/rustc-capture/` in a copy
-  # of its source and expects the guard's test to fail. The check has more
-  # shards than in `ci/checks.toml`, so that a shard takes about 15 minutes on
-  # a runner's four cores, as the rest of this workflow does.
+  # of its source and expects the guard's test to fail. A pull request builds
+  # the mutants incrementally, which takes a tenth of the time: a worker
+  # reuses what it compiled for the mutant before, on the word of `rustc`'s
+  # incremental compilation. The trunk compiles every mutant from scratch,
+  # as upstream does. A shard then takes about 9 minutes on a pull request
+  # and 18 on the trunk.
   guard-mutation-extract:
     name: guard-mutation-extract (${{ matrix.shard }})
     if: github.repository != 'google/anneal'
@@ -340,7 +343,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/10, 2/10, 3/10, 4/10, 5/10, 6/10, 7/10, 8/10, 9/10, 10/10]
+        shard: [1/5, 2/5, 3/5, 4/5, 5/5]
     # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
     # or artifacts with them. Only the image step gets a token, which can read
     # artifacts.
@@ -384,15 +387,20 @@ jobs:
       - name: Run guard-mutation-extract shard
         if: steps.plan.outputs.run != 'false'
         env:
+          EVENT_NAME: ${{ github.event_name }}
           SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
+          mode=()
+          if [ "${EVENT_NAME}" = pull_request ]; then
+            mode=(--incremental)
+          fi
           # A hosted runner can need more than the 60 seconds that the
           # mutation runner allows one command by default.
           ci/scripts/fork_container.sh run anneal-verify \
             --env "ANNEAL_CI_SHARD=${SHARD}" \
             -- python3 -I -B /work/ci/checks/guard_mutation.py \
-              --suite extract_guards --jobs 16 --timeout-sec 300
+              --suite extract_guards --jobs 16 --timeout-sec 300 "${mode[@]}"
 
   ws-bundle:
     name: ws-bundle (${{ matrix.name }})

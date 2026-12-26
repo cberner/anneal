@@ -889,6 +889,31 @@ fn selected_unit_refuses_runtime_calls_types_and_drop_glue_from_pinned_externs()
     assert!(fixture.lean_source().contains("unsupported"), "{}", fixture.lean_source());
 }
 
+/// The value of a static of another crate can have values in its padding,
+/// because the options of capture do not apply where it was computed. So no
+/// static of the captured crate may copy bytes from it. A pointer to it is no
+/// copy.
+#[test]
+fn a_static_copies_nothing_from_a_static_of_another_crate() {
+    let deps = tempfile::tempdir().unwrap();
+    let dep = "#[repr(C)] pub struct Padded { pub a: u16, pub b: u32 }\n\
+        pub static STATIC: Padded =\n\
+        unsafe { core::mem::transmute([0x0403_0201u32, 0x0807_0605]) };\n";
+    let rlib = compile_extern_dep(deps.path(), "dep", dep, "libdep.rlib", &[]);
+    let flag = [extern_flag("dep", &rlib)];
+    let src = "#[derive(Clone, Copy)] pub union Byte { pub none: (), pub value: u8 }\n\
+        static BYTES: [Byte; 8] =\n\
+        unsafe { *core::mem::transmute::<&_, &[Byte; 8]>(&dep::STATIC) };\n\
+        pub fn selected() -> u8 { unsafe { BYTES[2].value } }\n";
+    let (fixture, out) = capture_with_externs(src, "selected", &flag);
+    let reason = "CTFE read of external static `dep::STATIC` is unsupported";
+    assert_extern_refusal(&fixture, &out, reason);
+    let src = "pub static POINTER: &dep::Padded = &dep::STATIC;\n\
+        pub fn selected() -> u8 { 1 }\n";
+    let (_, out) = capture_with_externs(src, "selected", &flag);
+    assert!(out.status.success(), "{}", stdout(&out));
+}
+
 /// Each declared artifact passes the metadata admission gates even when
 /// nothing names it: proc-macro, reserved-name, language-item,
 /// global-allocator, panic-runtime, duplicate, and sysroot-artifact

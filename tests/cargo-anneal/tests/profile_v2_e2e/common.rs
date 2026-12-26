@@ -21,6 +21,7 @@ use anneal_testkit::{
     assert_verified_untainted, no_std_sysroot,
 };
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 /// Capture refusal for bodies mixing reference and raw-pointer locals.
 pub(crate) const MIXED_REFS_AND_RAW_PTRS: &str = "body mixes reference and raw-pointer locals";
@@ -246,6 +247,37 @@ pub(crate) fn structs_request(
             ]
         }
     })
+}
+
+pub(crate) const X86_64: &str = "x86_64-unknown-linux-gnu";
+
+/// Verify all functions of a one-file crate on x86-64.
+pub(crate) fn verify_crate(name: &str, lib: &str, spec: &str, proof: &str) -> VerifyOutcome {
+    verify_crate_for(X86_64, name, lib, spec, proof, &[])
+}
+
+/// Like [`verify_crate`], but for `target`, and with more arguments for
+/// `cargo-anneal verify`.
+pub(crate) fn verify_crate_for(
+    target: &str,
+    name: &str,
+    lib: &str,
+    spec: &str,
+    proof: &str,
+    args: &[&str],
+) -> VerifyOutcome {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+    fs::write(rust_dir.join("lib.rs"), lib).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), spec).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), proof).unwrap();
+    let crate_name = name.replace('-', "_");
+    let mut request = structs_request(&rust_dir, &lean_dir, &crate_name, json!({"kind": "crate"}));
+    request["compilation"]["target"] = json!(target);
+    run_request_with_args(dir.path(), name, &request, args)
 }
 
 #[cfg(unix)]

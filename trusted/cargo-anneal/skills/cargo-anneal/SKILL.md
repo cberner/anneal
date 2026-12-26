@@ -150,7 +150,10 @@ placeholders in `Proof.lean` that you must prove before `verify` exits `0`; use
 `zero()` example, or `cargo anneal skill --example [--profile v2]` to print a
 complete runnable `v1` or `v2` example). On `init`, pass `--profile v2`
 (default `v1`; not with `--standalone`) for a `SpecsV2` starter when capture
-emits MIR Profile v2. Save standalone
+emits MIR Profile v2. That starter first tries the automatic safety checker
+`Anneal.AutoV2`, so it passes as it is if the checker supports every captured
+body. The checker supports only little-endian targets with the data layout of
+`x86_64`, and `verify` refuses it for any other target. Save standalone
 files in a temporary directory to test your environment; it proves termination
 and a zero return for a safe no-argument function in the captured MIR model.
 
@@ -189,8 +192,9 @@ and a zero return for a safe no-argument function in the captured MIR model.
    `public import Expected`, non-public `import Anneal.*`, and
    `public theorem Proof.verify : Expected.claim`. Proof modules (never
    `specification` modules) may import bundled 3-axiom `Anneal.*` libraries
-   shipped with `cargo anneal` (`Anneal.MirWp`, `Anneal.LoopInv`,
-   `Anneal.BitVec`, `Anneal.LinearArith`, `Anneal.BitTrieLrat`; category guide
+   shipped with `cargo anneal` (`Anneal.MirWp`, `Anneal.AutoV2`,
+   `Anneal.LoopInv`, `Anneal.BitVec`, `Anneal.LinearArith`,
+   `Anneal.BitTrieLrat`; category guide
    in `cargo anneal skill proof-scaling`, authoritative list in
    `bundle-manifest.json` under the installed `share/anneal/theory/` dir),
    compiled and audited on demand when imported.

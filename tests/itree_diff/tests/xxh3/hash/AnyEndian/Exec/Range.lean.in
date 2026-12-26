@@ -132,6 +132,7 @@ theorem ref_at {ty v} {pre b post : List AllocByte} {o k : Nat} (hk : k ≤ 3) (
     (hb : pre.length + b.length < 9223372036854775808) (ha : Nat.mod o (Nat.pow 2 k) = 0)
     (e : findAllocation c m.allocations = some ⟨c, al, mu, pre ++ b ++ post, true⟩)
     (h1 : ∀ p, refValidInMem m mu' ty (.ptr p) = V2Memory.Internal.refPtrBody m mu' ty p)
+    (h0 : isKeyEnumReceiverV2 ty = false)
     (h2 : (!isSupportedV2PointeeTy ty && !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
     (h3 : tyContainsUnsafeCellOrAtomic ty = false)
         (hr : recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v = .ok ()) :
@@ -139,7 +140,7 @@ theorem ref_at {ty v} {pre b post : List AllocByte} {o k : Nat} (hk : k ≤ 3) (
   rw [h1]
   unfold V2Memory.Internal.refPtrBody
   dsimp only
-  rw [h2, hl]
+  rw [h0, h2, hl]
   dsimp only
   rw [e, un (n := o) (by omega)]
   dsimp only
@@ -170,7 +171,8 @@ theorem wv_refArr (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n 
   exact ref_at (Nat.le_refl 3) hal hm (arr_codec (A := from' A j) h3).dec
       (by rw [wv_len]; exact lay_arr w) (wv_len _ _)
     (by rw [wv_len, wv_len]; omega) (mul8 j) e
-        (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl (arr_owned ..)
+        (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl rfl
+        (arr_owned ..)
 
 theorem wv_ref (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (o : Nat)
     (hal : 3 ≤ al) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)
@@ -180,7 +182,7 @@ theorem wv_ref (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, 
   rw [wv_split A (j := j) (by omega)] at e
   exact ref_at (Nat.le_refl 3) hal hm (dec_u64 _) (by rw [word_len]; rfl) (wv_len _ _)
     (by rw [wv_len, word_len]; omega) (mul8 j) e
-        (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl
+        (fun _ => V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl rfl) rfl rfl rfl
         (by rw [u64_def]; rfl)
 
 theorem wv_loadAt (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (o j : Nat)

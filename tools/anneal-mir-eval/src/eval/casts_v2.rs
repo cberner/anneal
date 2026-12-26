@@ -16,7 +16,7 @@ use crate::{
     ir::{IntWidth, Mutability, StructTy, Ty},
     memory::{
         MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, ref_valid_in_mem,
-        refs_valid_in_mem,
+        refs_valid_in_mem, str_slice_utf8_in_mem,
     },
     value::{
         AllocByte, FaultDetail, UbClass, Val, check_val, has_fn_ptr_v2, has_heap_handle_v2,
@@ -69,10 +69,26 @@ fn wide_elem_size(pointee: &Ty) -> Option<u64> {
     }
 }
 
+/// Whether a transmute makes function pointers out of something else, such as
+/// an integer (`transmuteMakesFnPtrV2`).
+fn makes_fn_ptr(src: &Ty, dst: &Ty) -> bool {
+    let both_fn_ptrs = matches!((src, dst), (Ty::FnPtr { .. }, Ty::FnPtr { .. }));
+    !both_fn_ptrs && has_fn_ptr_v2(dst) && !src.structural_eq(dst)
+}
+
+/// Whether a transmute makes a `str` out of bytes that are not UTF-8
+/// (`transmuteMakesBadStrV2`).
+fn makes_bad_str(mem: &MemoryState, src: &Ty, val: &Val, dst: &Ty) -> bool {
+    let is_str = |ty: &Ty| matches!(ty, Ty::Ref { pointee, .. } if **pointee == Ty::Str);
+    let is_utf8 =
+        matches!(val, Val::SlicePtr { ptr, len } if str_slice_utf8_in_mem(mem, *ptr, *len));
+    is_str(dst) && !is_str(src) && !is_utf8
+}
+
 /// Whether a `&src` may become a `&dst` (`isSharedRefTransmutePairV2`).
 fn is_shared_ref_pair(src: &Ty, dst: &Ty) -> bool {
-    let src_data = if let Ty::Slice { elem } = src { elem } else { src };
-    if has_fn_ptr_v2(src_data) && !src.structural_eq(dst) {
+    let has_fn_ptr = |ty: &Ty| has_fn_ptr_v2(if let Ty::Slice { elem } = ty { elem } else { ty });
+    if (has_fn_ptr(src) || has_fn_ptr(dst)) && !src.structural_eq(dst) {
         return false;
     }
     match (wide_elem_size(src), wide_elem_size(dst)) {
@@ -155,6 +171,12 @@ pub(super) fn transmute_v2(
     };
     if shared_ref.is_none() && !coerces_struct && !plain_bits {
         return Err(unsupported("transmute between types that the model does not relate"));
+    }
+    if shared_ref.is_none() && !coerces_struct && makes_fn_ptr(src_ty, cast_ty) {
+        return Err(unsupported("transmute that makes a function pointer out of something else"));
+    }
+    if makes_bad_str(mem, src_ty, val, cast_ty) {
+        return Err(unsupported("transmute that makes a `str` out of bytes that are not UTF-8"));
     }
     if coerces_struct {
         refs_valid_in_mem(mem, endian, src_ty, val)?;

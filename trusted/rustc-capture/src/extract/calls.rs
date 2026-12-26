@@ -797,25 +797,34 @@ pub(super) fn terminator<'tcx>(
                 // defining crate. Ignore local spellings and reexports.
                 // "Check for the presence of a CPU feature at runtime."
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L19-L26
+                // "Each function performs run-time feature detection for a
+                // single feature." It has the name of the feature.
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/macros.rs#L180-L201
                 // The detector for "neon" has the name `asimd`:
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/aarch64.rs#L115
                 let path = canonical_def_path(tcx, callee_did);
                 let arch = &tcx.sess.target.arch;
-                let (op, known) = match path.as_str() {
-                    "std_detect::detect::arch::x86::__is_feature_detected::avx512f" => {
-                        (ir::CoreCallOp::X86Detect { avx512f: true }, is_x86(arch))
-                    }
-                    "std_detect::detect::arch::x86::__is_feature_detected::avx2" => {
-                        (ir::CoreCallOp::X86Detect { avx512f: false }, is_x86(arch))
-                    }
-                    "std_detect::detect::arch::aarch64::__is_feature_detected::asimd" => {
+                let x86 = path
+                    .strip_prefix("std_detect::detect::arch::x86::__is_feature_detected::")
+                    .and_then(ir::X86Feature::from_detector);
+                let (op, known) = match (x86, path.as_str()) {
+                    (Some(feature), _) => (ir::CoreCallOp::X86Detect { feature }, is_x86(arch)),
+                    (None, "std_detect::detect::arch::aarch64::__is_feature_detected::asimd") => {
                         (ir::CoreCallOp::NeonDetect, *arch == rustc_target::spec::Arch::AArch64)
                     }
                     _ => return Err(format!("unsupported CPU feature detector {path}")),
                 };
+                // Only the claims about sequential programs quantify over the
+                // answers (`everyX86Machine`). Both of their profiles run the
+                // x86 detectors. The default one alone has the NEON detector.
+                let mode_ok = match current_aliasing_mode() {
+                    ir::AliasingMode::NoAliasingV2 => true,
+                    ir::AliasingMode::TreeBorrowsV3 => x86.is_some(),
+                    ir::AliasingMode::ConcurrentV2 => false,
+                };
                 if !generic_args.is_empty() || !args.is_empty()
                     || !known
-                    || current_aliasing_mode() != ir::AliasingMode::NoAliasingV2
+                    || !mode_ok
                 {
                     return Err(format!("unsupported CPU detection context for {path}"));
                 }
@@ -838,22 +847,21 @@ pub(super) fn terminator<'tcx>(
                 // The pinned compiler checks the "Target features enabled
                 // in callee's `#[target_feature]` but missing in caller's
                 // `#[target_feature]`". An unsafe block alone is insufficient.
-                // Require AVX2 even for the subset only needing AVX.
+                // An intrinsic states what it needs in its own attribute.
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L658-L659
-                let required = match path.rsplit("::").next() {
-                    Some(name) if name.starts_with("_mm256_") => Some(ir::X86Requirement::Avx2),
-                    Some(name) if name.starts_with("_mm512_") => Some(ir::X86Requirement::Avx512f),
-                    _ => None,
-                };
-                // A function also has the features of the session's build, as
-                // for calls in `ir/serialize.rs`. `verified_profile_config`
-                // checked this text and the feature set, and `Program` records
-                // the build.
-                if let Some(feature) = required {
+                // A function also has the features of the session, as for calls
+                // in `ir/serialize.rs`. `verified_profile_config` checked that
+                // these are the ones of the target and of the build, both of
+                // which the program records.
+                if path.starts_with("core::core_arch::x86") {
+                    let required = crate::mir_shared::x86_requirement(tcx, callee_did)?;
                     let own = crate::mir_shared::x86_requirement(tcx, body.source.def_id())?;
-                    let build = ir::X86Requirement::from_flag(&tcx.sess.opts.cg.target_feature);
-                    if !feature.covered_by(own) && !feature.covered_by(build) {
-                        return Err(format!("intrinsic {path} requires target-feature {feature:?}"));
+                    let session = tcx.sess.unstable_target_features.iter();
+                    let session = session.filter_map(|f| ir::X86Feature::from_name(f.as_str()));
+                    let available = ir::x86_closure(own.into_iter().chain(session));
+                    if let Some(feature) = ir::x86_missing(&available, &required) {
+                        let feature = feature.as_str();
+                        return Err(format!("intrinsic {path} requires target-feature {feature}"));
                     }
                 }
                 match core_call_op(tcx, typing_env, callee_did, generic_args).and_then(|op| {

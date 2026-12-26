@@ -27,7 +27,7 @@ use super::{
         NEON_TARGETS, PTR64_TARGETS, TARGETS, Target, X86_TARGETS, machine, on_each_target,
         on_targets, word_struct, words,
     },
-    vec_ops, *,
+    vec_ops, x86_ops, *,
 };
 
 /// The Rust files in `dir`, one after the other.
@@ -98,7 +98,8 @@ fn variants<'a>(source: &'a str, name: &str) -> Vec<(&'a str, Vec<&'a str>)> {
 
 /// The types of the parameters of core operations. A field of any other type
 /// must be an enum that has operations of its own.
-const PARAMETERS: &[&str] = &["Ty", "IntTy", "IntWidth", "Mutability", "Ordering", "BinOp", "Vec"];
+const PARAMETERS: &[&str] =
+    &["Ty", "IntTy", "IntWidth", "Mutability", "Ordering", "BinOp", "Vec", "X86Feature", "X86Vector"];
 
 /// The enum of operations in the fields of an operation, if there is one.
 fn nested<'a>(types: &[&'a str]) -> Option<&'a str> {
@@ -628,7 +629,8 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "UnsafeCellGet"
         | "AtomicAsPtr"
         | "SliceFromRawParts"
-        | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
+        | "SliceFromRawPartsMut"
+        | "VecAsPtr" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
         "SliceGetRange" | "SliceCopyWithin" | "OptionFallback" | "VecIntoIter"
         | "VecIntoIterNext" | "SliceTake" | "SliceMap" | "RangeLen" | "RangeClone"
@@ -1134,7 +1136,7 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         }
         "SpinLoop" => returned(no_fields(), &[], Ty::Unit, Val::Unit),
         // Vectors.
-        "X86Detect" => returned(json!({ "avx512f": false }), &[], Ty::Bool, Val::Bool(false)),
+        "X86Detect" => returned(json!({ "feature": "avx512f" }), &[], Ty::Bool, Val::Bool(false)),
         "SimdSplat" => {
             let want = lanes(&[5; 4]);
             returned(json!({ "ty": v }), &[(int(IntWidth::I64, true), lane(5))], v.clone(), want)
@@ -1188,6 +1190,7 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             returned(json!({ "ty": v, "imm": 0b11_11_01_01 }), &args, v.clone(), want)
         }
         _ if name.starts_with("Neon") => neon_witness(name),
+        _ if name.starts_with("X86::") => x86_witness(on, name),
         // Pointers.
         "PtrCast" => {
             let arg = (raw(SHARED, U8), ptr(1, 0));
@@ -1491,9 +1494,42 @@ fn neon_witness(name: &str) -> Option<(Got, Got)> {
     }
 }
 
+fn x86_witness(on: Target, name: &str) -> Option<(Got, Got)> {
+    let mem = [alloc(1, MUT, &[1, 2, 3, 4])];
+    let elem = |mutability| (raw(mutability, int(IntWidth::I8, true)), ptr(1, 0));
+    let vector = |first: &[u8]| {
+        let mut out = [0; 64];
+        out[..first.len()].copy_from_slice(first);
+        x86_ops::bytes(&out)
+    };
+    // Elements 0 and 2.
+    let k = x86_ops::mask(0b101);
+    let kind = wire_name(name.strip_prefix("X86::")?);
+    match &*kind {
+        "mm512_maskz_loadu_epi8" => {
+            let args = [k, elem(SHARED)];
+            let got = call_for(on.name, &mem, &x86_ops::x86(&kind), &args, &x86_ops::ZMM).0;
+            Some((got, Returned(vector(&[1, 0, 3]).1)))
+        }
+        "mm512_mask_storeu_epi8" => {
+            let args = [elem(MUT), k, vector(&[7, 8, 9])];
+            let (got, after) = call_for(on.name, &mem, &x86_ops::x86(&kind), &args, &Ty::Unit);
+            assert_eq!(after, [alloc(1, MUT, &[7, 2, 9, 4])], "memory after `{name}`");
+            Some((got, Returned(Val::Unit)))
+        }
+        _ => {
+            let (op, args, (ret, want)) =
+                x86_ops::cases().into_iter().find(|(op, _, _)| op["op"]["kind"] == json!(kind))?;
+            Some((call_for(on.name, &[], &op, &args, &ret).0, Returned(want)))
+        }
+    }
+}
+
 /// Why the evaluator refuses the core operation `name`.
 fn refusal(on: Target, name: &str) -> String {
-    let op = op_json(name, json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false }));
+    let fields =
+        json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false, "mutability": "shared" });
+    let op = op_json(name, fields);
     let blocks = [block(&[], core_call(op, &[], 0, 1)), block(&[], json!({ "kind": "ret" }))];
     let program = on.load(program(&[body(0, &[Ty::Unit], &blocks)]));
     let config = EvalConfig::for_program(&program, None).unwrap();
@@ -1530,7 +1566,7 @@ fn every_target_of_the_capture_schema_has_a_machine_that_the_walk_uses() {
 #[test]
 fn x86_operations_need_an_x86_program() {
     on_targets(&[BIG_ENDIAN, ARMV7], |on| {
-        for name in ["X86Detect", "X86Set1Epi32"] {
+        for name in ["X86Detect", "X86Set1Epi32", "X86::Bextr2U32"] {
             assert_eq!(op_witness(on, name).unwrap().0, Unsupported, "{name}");
         }
     });

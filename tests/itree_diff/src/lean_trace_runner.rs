@@ -161,15 +161,26 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         rel_tree: "trusted/lean",
         deps: &["Trusted.MirAst.Types", "Trusted.MirAst.Places", "Trusted.MirAst.Rvalues"],
     },
+    LeanDagSpec { module: "Trusted.MirAst.X86", rel_tree: "trusted/lean", deps: &[] },
     LeanDagSpec {
         module: "Trusted.MirAst.Terminators",
         rel_tree: "trusted/lean",
-        deps: &["Trusted.MirAst.Types", "Trusted.MirAst.Places", "Trusted.MirAst.Rvalues"],
+        deps: &[
+            "Trusted.MirAst.Types",
+            "Trusted.MirAst.Places",
+            "Trusted.MirAst.Rvalues",
+            "Trusted.MirAst.X86",
+        ],
     },
     LeanDagSpec {
         module: "Trusted.MirAst.Body",
         rel_tree: "trusted/lean",
-        deps: &["Trusted.MirAst.Types", "Trusted.MirAst.Statements", "Trusted.MirAst.Terminators"],
+        deps: &[
+            "Trusted.MirAst.Types",
+            "Trusted.MirAst.Statements",
+            "Trusted.MirAst.X86",
+            "Trusted.MirAst.Terminators",
+        ],
     },
     LeanDagSpec {
         module: "Trusted.MirAst",
@@ -179,6 +190,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirAst.Places",
             "Trusted.MirAst.Rvalues",
             "Trusted.MirAst.Statements",
+            "Trusted.MirAst.X86",
             "Trusted.MirAst.Terminators",
             "Trusted.MirAst.Body",
         ],
@@ -346,6 +358,28 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.RunEndTb",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.TreeBorrows",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.State",
+        ],
+    },
+    LeanDagSpec {
+        module: "Trusted.MirSemantics.X86Ops",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Enum",
+            "Trusted.MirSemantics.Memory",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.Step.V1Core",
         rel_tree: "trusted/lean",
         deps: &[
@@ -393,6 +427,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.VecContracts",
             "Trusted.MirSemantics.SliceContracts",
             "Trusted.MirSemantics.CollectionContracts",
+            "Trusted.MirSemantics.X86Ops",
         ],
     },
     LeanDagSpec {
@@ -444,6 +479,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Memory",
             "Trusted.MirSemantics.Bytes",
             "Trusted.MirSemantics.State",
+            "Trusted.MirSemantics.RunEndTb",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.Step.V1Core",
@@ -485,6 +521,11 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.X86Dispatch",
+        rel_tree: "trusted/lean",
+        deps: &["Trusted.MirAst", "Trusted.MirModel", "Trusted.MirSemantics.State"],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.Boundary",
         rel_tree: "trusted/lean",
         deps: &[
@@ -493,6 +534,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Enum",
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.Step",
+            "Trusted.MirSemantics.X86Dispatch",
         ],
     },
     LeanDagSpec {
@@ -534,7 +576,10 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.SliceContracts",
             "Trusted.MirSemantics.CollectionContracts",
             "Trusted.MirSemantics.State",
+            "Trusted.MirSemantics.RunEndTb",
+            "Trusted.MirSemantics.X86Ops",
             "Trusted.MirSemantics.Step",
+            "Trusted.MirSemantics.X86Dispatch",
             "Trusted.MirSemantics.Boundary",
             "Trusted.MirSemantics.CanaryFixtures",
             "Trusted.MirSemantics.Contract",
@@ -2502,6 +2547,10 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .simdXor _ | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _
               | .simdGt _ | .simdGe _ =>
                 "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
+              | .x86 .mm512MaskzLoaduEpi8 | .x86 .mm512MaskStoreuEpi8 =>
+                "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
+              | .x86 _ =>
+                "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
@@ -2523,7 +2572,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
               | .nonNullNewUnchecked _
               | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .memAlignOfVal _ | .strAsBytes
-              | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
+              | .vecWithCapacity _ | .vecLen | .vecAsPtr _ _ | .vecPush | .vecResize
+              | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .vec _ | .structural _ | .btreeSet _
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _

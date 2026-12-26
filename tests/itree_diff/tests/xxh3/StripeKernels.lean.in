@@ -37,10 +37,10 @@ def Scrambles (p : Program) (id : DefId) (b : Body) : Prop :=
     ReturnsExactlyV2 (entryProgForBody p id) (scrambleQuery a k) (scrambled a k)
 
 def Kernels (p : Program) : Prop :=
-  Entry p 16 Captured.body_16 "rust-path-v1::xxh3::scramble_accumulators_avx2" .avx2 ∧
-  Entry p 17 Captured.body_17 "rust-path-v1::xxh3::scramble_accumulators_avx512" .avx512f ∧
-  Entry p 27 Captured.body_27 "rust-path-v1::xxh3::accumulate_stripe_avx2" .avx2 ∧
-  Entry p 28 Captured.body_28 "rust-path-v1::xxh3::accumulate_stripe_avx512" .avx512f ∧
+  Entry p 16 Captured.body_16 "rust-path-v1::xxh3::scramble_accumulators_avx2" [.avx2] ∧
+  Entry p 17 Captured.body_17 "rust-path-v1::xxh3::scramble_accumulators_avx512" [.avx512f] ∧
+  Entry p 27 Captured.body_27 "rust-path-v1::xxh3::accumulate_stripe_avx2" [.avx2] ∧
+  Entry p 28 Captured.body_28 "rust-path-v1::xxh3::accumulate_stripe_avx512" [.avx512f] ∧
   Scrambles p 16 Captured.body_16 ∧ Scrambles p 17 Captured.body_17 ∧
   Accumulates p 27 Captured.body_27 ∧ Accumulates p 28 Captured.body_28
 
@@ -54,10 +54,18 @@ theorem detectors (u v : Bool) : Kernels (machine u v) :=
 
 theorem defaults : machine false false = Captured.program := rfl
 
+theorem machines (has : X86Feature → Bool) :
+    onX86Machine Captured.program has = machine (has .avx2) (has .avx512f) := rfl
+
+/-- A claim for all answers to the two questions covers every CPU. -/
+theorem every_machine {F : Program → Prop} (h : ∀ u v, F (machine u v)) :
+    everyX86Machine Captured.program F :=
+  ⟨defaults ▸ h false false, fun has => machines has ▸ h _ _⟩
+
 /-- Both stripe operations return normally with their exact specified
 memory for all input values under the fixed caller layout. -/
 theorem x86_kernels : everyX86Machine Captured.program Kernels :=
-  ⟨defaults ▸ detectors false false, detectors⟩
+  every_machine detectors
 
 /-- info: 'StripeProof.coversBytes' depends on axioms: [propext] -/
 #guard_msgs in

@@ -545,40 +545,40 @@ theorem refute_tb_sysroot_call_rejects_inplace_args :
       .fault .unsupported :=
   rfl
 
-private def tbExecHeapRawMixBody : Body :=
+private def tbExecBoxRawMixBody : Body :=
   { argumentCount := 0
     isUnsafe := false
-    identity := "guard::tb_exec_heap_raw_mix"
-    locals := [.unit, .vec (.int .i8 false), .rawPtr .mut (.int .i64 false)]
+    identity := "guard::tb_exec_box_raw_mix"
+    locals := [.unit, .box (.int .i8 false), .rawPtr .mut (.int .i64 false)]
     basicBlocks := [{ statements := [], terminator := .return_ }] }
 
-private def tbExecHeapRawMixProg : Program :=
+private def tbExecBoxRawMixProg : Program :=
   { scope := .unit
-    bodies := [tbExecHeapRawMixBody]
+    bodies := [tbExecBoxRawMixBody]
     entryDefId := 0
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `tb_init_state_rejects_heap_handle_raw_ptr_mix`: `initStateTbWith`
-fails closed `.error .unsupported` when the entry body mixes a `Vec` local with
-a raw pointer local. -/
-theorem refute_tb_init_state_rejects_heap_handle_raw_ptr_mix :
-    initStateTbWith tbExecHeapRawMixProg { bodyMeta := [] }
+/-- Guard `tb_init_state_rejects_box_raw_ptr_mix`: `initStateTbWith` fails
+closed `.error .unsupported` when the entry body mixes a `Box` local with a raw
+pointer local. -/
+theorem refute_tb_init_state_rejects_box_raw_ptr_mix :
+    initStateTbWith tbExecBoxRawMixProg { bodyMeta := [] }
         { args := [], callerMem := ⟨[]⟩ } =
       .error .unsupported :=
   rfl
 
-/-- Guard `tb_call_rejects_heap_handle_raw_ptr_mix`: `bodyCallAdmittedTb`
-rejects a callee mixing a `Vec` local with a raw pointer local. -/
-theorem refute_tb_call_rejects_heap_handle_raw_ptr_mix :
-    bodyCallAdmittedTb tbExecHeapRawMixBody = false :=
+/-- Guard `tb_call_rejects_box_raw_ptr_mix`: `bodyCallAdmittedTb` rejects a
+callee mixing a `Box` local with a raw pointer local. -/
+theorem refute_tb_call_rejects_box_raw_ptr_mix :
+    bodyCallAdmittedTb tbExecBoxRawMixBody = false :=
   rfl
 
-private def tbCallerHeapBody : Body :=
+private def tbCallerBoxBody : Body :=
   { argumentCount := 0
     isUnsafe := false
-    identity := "guard::tb_caller_heap"
-    locals := [.unit, .vec (.int .i8 false)]
+    identity := "guard::tb_caller_box"
+    locals := [.unit, .box (.int .i8 false)]
     basicBlocks := [{
       statements := []
       terminator := .call 1 [] ⟨0, []⟩ (some 0) .continue_
@@ -591,14 +591,14 @@ private def tbCalleeRawBody : Body :=
     locals := [.unit, .rawPtr .mut (.int .i64 false)]
     basicBlocks := [{ statements := [], terminator := .return_ }] }
 
-private def tbCrossHeapRawProg : Program :=
+private def tbCrossBoxRawProg : Program :=
   { scope := .unit
-    bodies := [tbCallerHeapBody, tbCalleeRawBody]
+    bodies := [tbCallerBoxBody, tbCalleeRawBody]
     entryDefId := 0
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-private def tbCallerHeapFrame : FrameTb :=
+private def tbCallerBoxFrame : FrameTb :=
   { frameId := 1
     frame := {
       defId := 0
@@ -608,12 +608,12 @@ private def tbCallerHeapFrame : FrameTb :=
     }
     localTags := [.none, .none] }
 
-/-- Guard `tb_call_rejects_caller_heap_callee_raw`: `evalCallTb` fails closed
-`.fault .unsupported` when an active caller frame reaches a `Vec`/`Box` handle
-and the callee uses a raw pointer. -/
-theorem refute_tb_call_rejects_caller_heap_callee_raw :
-    evalCallTb { bodyMeta := [] } tbCrossHeapRawProg tbCallerHeapBody
-        tbCallerHeapFrame [] emptyTbState 1 [] ⟨0, []⟩ (some 0) .continue_ =
+/-- Guard `tb_call_rejects_caller_box_callee_raw`: `evalCallTb` fails closed
+`.fault .unsupported` when an active caller frame reaches a `Box` and the callee
+uses a raw pointer. -/
+theorem refute_tb_call_rejects_caller_box_callee_raw :
+    evalCallTb { bodyMeta := [] } tbCrossBoxRawProg tbCallerBoxBody
+        tbCallerBoxFrame [] emptyTbState 1 [] ⟨0, []⟩ (some 0) .continue_ =
       .fault .unsupported :=
   rfl
 
@@ -919,5 +919,45 @@ theorem refute_tb_struct_field_refuses_ref_to_pointer :
     isSupportedTbStructFieldTy (.ref .mut (.ref .mut (.int .i64 false))) = false ∧
     isSupportedTbStructFieldTy (.ref .shared (.rawPtr .mut (.int .i64 false))) = false :=
   ⟨rfl, rfl⟩
+
+/-- A `#[repr(C)]` struct with a `u32` and a `p`, which follows directly if the
+struct is packed. -/
+private def pairTy (packed : Bool) (p : MirTy) : MirTy :=
+  .struct_ (match packed with
+    | true => ⟨9920, 12, 2, [0, 4]⟩
+    | false => ⟨9921, 16, 3, [0, 8]⟩) [.int .i32 false, p]
+
+/-- Guards `tb_local_packs_pointer`, `tb_packs_reference`, `tb_packs_raw_ptr`,
+and `tb_packs_fn_ptr`: no local may reach a packed struct with a pointer. -/
+theorem refute_tb_local_packs_pointer :
+    let u8Ty : MirTy := .int .i8 false
+    let admits (p : MirTy) :=
+      [false, true].map fun packed =>
+        isSupportedTbLocalTy (.rawPtr .mut (pairTy packed p))
+    admits (.ref .shared u8Ty) = [true, false] ∧
+      admits (.rawPtr .shared u8Ty) = [true, false] ∧
+      admits (.fnPtr 1) = [true, false] ∧
+      admits (.int .i64 false) = [true, true] ∧
+      isSupportedTbLocalTy (pairTy true (.fnPtr 1)) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `tb_init_state_counts_fn_ptrs`: a run knows whether its program can
+read a function pointer, also through a raw pointer. -/
+theorem refute_tb_run_counts_fn_ptrs :
+    let body : Body := {
+      argumentCount := 0
+      isUnsafe := false
+      identity := "guard::tb_fn_ptrs"
+      locals := [.unit]
+      basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let counts (ty : MirTy) :=
+      match initStateTbWith (dummyTbProg { body with locals := [.unit, ty] })
+          { bodyMeta := [] } ⟨[], ⟨[]⟩⟩ with
+      | .ok st => some st.run.fnPtrs
+      | .error _ => none
+    counts (.fnPtr 1) = some true ∧
+      counts (.rawPtr .mut (.fnPtr 1)) = some true ∧
+      counts (.rawPtr .mut (.int .i64 false)) = some false :=
+  ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

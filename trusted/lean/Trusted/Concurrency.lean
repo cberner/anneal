@@ -3168,7 +3168,9 @@ noncomputable def ConcThreadStateTb.withV2Views (th : ConcThreadStateTb)
     scMixed := thV2.scMixed, scFenced := thV2.scFenced
     waitEpisodeDepth := thV2.waitEpisodeDepth }
 
-/-- Project thread `th`'s sequential `StateTb` view from `s`. -/
+/-- Project thread `th`'s sequential `StateTb` view from `s`. It has no
+arguments of a run, so the end of a thread checks no references of a caller
+(`tbCallerSafe`). No claim about a program uses this machine. -/
 noncomputable def ConcurrentStateTb.toStateTb (s : ConcurrentStateTb)
     (th : ConcThreadStateTb) : StateTb :=
   { frames := th.frames
@@ -4076,6 +4078,20 @@ noncomputable def tbReleaseFramesOnDone (mem : MemoryState)
       | .err _ _ => tb
     tbReleaseFramesOnDone mem tb1 rest
 
+/-- Whether the bodies of `frames` have both a local that reaches a `Vec` or
+`Box` and a raw pointer. The sequential machine checks at the end of a run what
+raw pointers did to the caller's `Vec`s (`tbEndRun`). A thread does not record
+its arguments, so this machine keeps the two apart. -/
+noncomputable def framesMixHeapHandleAndRawPtrTb (p : Program)
+    (frames : List FrameTb) : Bool :=
+  let someBody (q : Body → Bool) :=
+    frames.any (fun f =>
+      match Trusted.MirSemantics.getElem? p.bodies f.frame.defId with
+      | some body => q body
+      | none => true)
+  someBody (fun b => b.locals.any tyHasHeapHandleTb) &&
+    someBody bodyHasRawPtrLocalTb
+
 /-- Execute one non-atomic MIR + Tree Borrows step for thread `tid` via
 `evalStepTbWithState`, checking weak-memory data-race freedom and updating
 `MemoryCellClocks` for BOTH normal MIR memory accesses and synthetic Tree
@@ -4090,7 +4106,8 @@ noncomputable def evalNonAtomicConcStepV3Tb (p : Program)
     | none => .fault .unsupported
     | some body =>
       let st0 := s.toStateTb th
-      match stepAccessesV3Tb p progMeta body f restFrames st0 with
+      if framesMixHeapHandleAndRawPtrTb p th.frames then .fault .unsupported
+      else match stepAccessesV3Tb p progMeta body f restFrames st0 with
       | .error k => .fault k
       | .ok (normAccs, tbAccs) =>
         match applyMemAccesses tid th.hbClocks.hbCur normAccs

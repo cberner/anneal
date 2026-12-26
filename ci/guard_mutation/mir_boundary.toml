@@ -254,8 +254,8 @@ guard_id = "boundary_v2_target_machine_x86_feature"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "An aarch64 program has no body with an x86 entry feature"
-anchor = "      coversX86 .baseline body.targetFeature) &&"
-replacement = "      true) &&"
+anchor = "  (x86 || p.targetFeature.isEmpty && body.targetFeature.isEmpty) &&"
+replacement = "  (x86 || p.targetFeature.isEmpty) &&"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_x86_feature"
 needs_wf_helper = false
@@ -265,8 +265,8 @@ guard_id = "boundary_v2_target_machine_x86_build_feature"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "An aarch64 program was not compiled with an x86 feature"
-anchor = "  (x86 || coversX86 .baseline p.targetFeature &&"
-replacement = "  (x86 || true &&"
+anchor = "  (x86 || p.targetFeature.isEmpty && body.targetFeature.isEmpty) &&"
+replacement = "  (x86 || body.targetFeature.isEmpty) &&"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_x86_build_feature"
 needs_wf_helper = false
@@ -287,8 +287,11 @@ guard_id = "boundary_v2_target_machine_x86_intrinsics"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
 description = "An aarch64 program calls no x86 intrinsic"
-anchor = "  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ => true"
-replacement = "  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ => true"
+anchor = """
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
+  | .x86 _ => true"""
+replacement = """
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ => true"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_machine_x86_intrinsics"
 needs_wf_helper = false
@@ -677,15 +680,15 @@ theorem_name = "refute_stub_boundary_tb_requires_profile_v3"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "boundary_tb_rejects_heap_handle_raw_ptr_mix"
+guard_id = "boundary_tb_rejects_box_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
-description = "BodyStaticAdmittedTb rejects mixing Vec/Box heap handles with raw pointers"
+description = "BodyStaticAdmittedTb rejects mixing Box with raw pointers"
 anchor = """
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
-    !bodyMixesHeapHandleAndRawPtrTb body &&
+    !bodyMixesBoxAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
@@ -696,19 +699,19 @@ replacement = """
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_tb_rejects_heap_handle_raw_ptr_mix"
+theorem_name = "refute_boundary_tb_rejects_box_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "stub_boundary_tb_rejects_heap_handle_raw_ptr_mix"
+guard_id = "stub_boundary_tb_rejects_box_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
-description = "StubBodyStaticAdmittedTb rejects mixing Vec/Box heap handles with raw pointers"
+description = "StubBodyStaticAdmittedTb rejects mixing Box with raw pointers"
 anchor = """
     !body.locals.any tyHasOwnedSlicePtrV2 &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
-    !bodyMixesHeapHandleAndRawPtrTb body &&
+    !bodyMixesBoxAndRawPtrTb body &&
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 replacement = """
@@ -719,7 +722,7 @@ replacement = """
     !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
     programRecTysAndVTablesAdmittedV2 p body"""
 fixture_module = "BoundaryRefutations"
-theorem_name = "refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix"
+theorem_name = "refute_stub_boundary_tb_rejects_box_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
@@ -744,6 +747,119 @@ anchor = "    ownedTreeOkV2 tbEntryMem (storedRefsAsRawListTb false paramTys) q.
 replacement = "    True"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_tb_entry_owned_tree"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_pointer_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "callerBytesPlainTb allows provenance where a reference or raw pointer is stored"
+anchor = "      if tyPlainBytesTb pt then some [0] else none"
+replacement = "      if tyPlainBytesTb pt then some [] else none"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_pointer_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_unsafe_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "ValidEntryArgsTbWith has no condition on the bytes in caller memory for an unsafe function"
+anchor = "  (body.isUnsafe || callerBytesPlainTb paramTys q.args q.callerMem) = true ∧"
+replacement = "  callerBytesPlainTb paramTys q.args q.callerMem = true ∧"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_unsafe_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_pointer_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "argPtrWordsTb counts from the byte that the argument points to"
+anchor = "          some (ws.map (fun w => ⟨aid, p.offsetBytes.toNat + w⟩))"
+replacement = "          some (ws.map (fun w => ⟨aid, w⟩))"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_pointer_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_vec_pointer_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "callerBytesPlainTb allows provenance in the pointer of a Vec"
+anchor = "    | .vec elem => if tyPlainBytesTb elem then some [vecPtrOffsetV2] else none"
+replacement = "    | .vec elem => if tyPlainBytesTb elem then some [vecCapOffsetV2] else none"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_vec_pointer_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_field_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyListPtrWordsTb adds the offset of the field"
+anchor = "      | some here, some rest => some (here.map (fun w => off + w) ++ rest)"
+replacement = "      | some here, some rest => some (here ++ rest)"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_vec_pointer_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_pointee_pointers"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyPtrWordsTb is none if a stored pointer points to other pointers"
+anchor = "      if tyPlainBytesTb pt then some [0] else none"
+replacement = "      if true then some [0] else none"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_unknown_pointers"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_unknown_words"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "callerBytesPlainTb has no condition if the places of the pointers are not known"
+anchor = """
+      provOnlyInWordsTb ptrWords a.allocId 0 a.bytes)
+  | none => true"""
+replacement = """
+      provOnlyInWordsTb ptrWords a.allocId 0 a.bytes)
+  | none => cm.allocations.all (fun a => tbBytesHaveNoProv a.bytes)"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_unknown_pointers"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_entry_value_pointers"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "argPtrWordsTb is none for other arguments that lead to stored pointers"
+anchor = "      | _, _ => if tyPlainPointeesTb ty then some [] else none"
+replacement = "      | _, _ => some []"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_entry_unknown_pointers"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_tb_pointer_types"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyPlainBytesTb is false for types that store a pointer and for types of unknown memory"
+anchor = """
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
+    | .unsupported => false
+
+  noncomputable def tyListPlainBytesTb"""
+replacement = """
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
+    | .unsupported => true
+
+  noncomputable def tyListPlainBytesTb"""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_pointer_types"
 needs_wf_helper = false
 
 [[guards]]
@@ -1005,12 +1121,33 @@ theorem_name = "refute_boundary_v2_args_fit_target"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_tb_target_calls_admitted"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "BodyStaticAdmittedTb checks the hardware that callees need"
+anchor = """
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAndVTablesAdmittedV2 p body
+
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`."""
+replacement = """
+    !(bodyHasRawPtrLocalTb body && vtablesHaveHeapHandleTb p.vtables) &&
+    programRecTysAdmittedV2 p && programVTablesAdmittedV2 p body
+
+/-- Static admission for external stub bodies under `mirProfileVersion = 3`."""
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_tb_target_calls_admitted"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_target_direct_call"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
-description = "targetCallsAdmittedV2 checks the feature or guarding branch of a direct call"
-anchor = "      | some b => buildCoversX86 p body b.targetFeature ||"
-replacement = "      | some b => true ||"
+description = "targetCallsAdmittedV2 checks the features and detectors that a direct call relies on"
+anchor = """
+      | some b =>
+        x86CallCovered (x86Available p body) b.targetFeature body e.2"""
+replacement = "      | some _ => true"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_target_direct_call"
 needs_wf_helper = false
@@ -1049,22 +1186,11 @@ needs_wf_helper = false
 guard_id = "boundary_v2_build_feature"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"
-description = "buildCoversX86 consults the recorded build feature"
-anchor = "  coversX86 body.targetFeature required || coversX86 p.targetFeature required"
-replacement = "  coversX86 body.targetFeature required || true"
+description = "buildCoversX86 compares the requirement with the build and the body"
+anchor = "  coversX86 (x86Available p body) required"
+replacement = "  true"
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_build_feature"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "boundary_v2_x86_order"
-target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
-target_module = "Trusted/MirSemantics/Boundary"
-description = "coversX86 does not let AVX2 cover AVX-512F"
-anchor = "  | .baseline, _ | .avx2, .avx2 | _, .avx512f => true"
-replacement = "  | .baseline, _ | _, .avx2 | _, .avx512f => true"
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_v2_x86_order"
 needs_wf_helper = false
 
 [[guards]]

@@ -250,7 +250,8 @@ theorem allAt_getElem {α : Type} {P : Nat → α → Prop} :
 metadata that `canonicalUnitMarkerBody` carries. -/
 @[expose] def isDefaultTbTypeMeta (m : TbTypeMeta) : Bool :=
   m.localFacts.isEmpty && m.pointeeSizes.isEmpty &&
-  m.structFieldFacts.isEmpty && m.implicitWrites && m.retagSafeUse
+  m.structFieldFacts.isEmpty && m.implicitWrites && m.retagSafeUse &&
+  !m.cellVecs
 
 @[expose] noncomputable def isCanonicalUnitMarkerBody (body : Body)
     (identity : String) (expectedUnsafe : Bool := false) : Bool :=
@@ -260,7 +261,7 @@ metadata that `canonicalUnitMarkerBody` carries. -/
   isSingleton isCanonicalUnitMarkerBlock body.basicBlocks &&
   (!body.isExternal) && AbiKind.beq body.abi .rust && body.vtables.isEmpty &&
   isDefaultTbTypeMeta body.tbMeta &&
-    (match body.targetFeature with | .baseline => true | .avx2 => false | .avx512f => false)
+    body.targetFeature.isEmpty
 
 private theorem bool_and_split {a b : Bool} (h : (a && b) = true) :
     a = true ∧ b = true :=
@@ -278,23 +279,27 @@ private theorem eq_singleton_of_isSingleton {α : Type} {p : α → Bool} {a : �
 private theorem eq_default_of_isDefaultTbTypeMeta {m : TbTypeMeta}
     (h : isDefaultTbTypeMeta m = true) : m = { localFacts := [] } := by
   cases m with
-  | mk lf ps sf iw rs =>
+  | mk lf ps sf iw rs cv =>
     unfold isDefaultTbTypeMeta at h
-    have ⟨h1, hRs⟩ := bool_and_split h
+    have ⟨h0, hCv⟩ := bool_and_split h
+    have ⟨h1, hRs⟩ := bool_and_split h0
     have ⟨h2, hIw⟩ := bool_and_split h1
     have ⟨h3, hSf⟩ := bool_and_split h2
     have ⟨hLf, hPs⟩ := bool_and_split h3
-    dsimp only at hLf hPs hSf hIw hRs
+    dsimp only at hLf hPs hSf hIw hRs hCv
     subst hIw; subst hRs
-    cases lf with
-    | cons _ _ => nomatch hLf
-    | nil =>
-      cases ps with
-      | cons _ _ => nomatch hPs
+    cases cv with
+    | true => nomatch hCv
+    | false =>
+      cases lf with
+      | cons _ _ => nomatch hLf
       | nil =>
-        cases sf with
-        | cons _ _ => nomatch hSf
-        | nil => rfl
+        cases ps with
+        | cons _ _ => nomatch hPs
+        | nil =>
+          cases sf with
+          | cons _ _ => nomatch hSf
+          | nil => rfl
 
 private theorem eq_unit_of_isUnitTy {ty : MirTy} (h : isUnitTy ty = true) :
     ty = .unit := by cases ty <;> first | rfl | nomatch h
@@ -373,8 +378,10 @@ theorem eq_canonicalUnitMarkerBody_of_check {body : Body} {identity : String}
   cases body with
   | mk argCount locals bbs isUns feature idStr isExt abi vtables tbMeta =>
     dsimp only at hArgc hUns hIdBeq hLoc hBB hNotExt hAbi hVt hTb hFeature
-    have hFeatureEq : feature = .baseline := by
-      cases feature <;> first | rfl | nomatch hFeature
+    have hFeatureEq : feature = [] := by
+      cases feature with
+      | nil => rfl
+      | cons _ _ => nomatch hFeature
     have hAbiEq : abi = .rust := by
       cases abi with
       | rust => rfl
@@ -660,7 +667,7 @@ evaluating `stringBeq` or `stringIsEmpty`. -/
   (!body.isExternal) &&
   (match body.abi with | .rust => true | .c _ => false | .system _ => false) &&
   body.vtables.isEmpty && isDefaultTbTypeMeta body.tbMeta &&
-    (match body.targetFeature with | .baseline => true | .avx2 => false | .avx512f => false)
+    body.targetFeature.isEmpty
 
 /-- Reconstruct `isCanonicalUnitMarkerBody` from a string-free shape check,
 a structural non-emptiness proof, and an identity equality. -/

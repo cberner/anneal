@@ -143,7 +143,7 @@ pub(crate) enum RawTerminator {
 pub(crate) struct ExtractedBody<'tcx> {
     arg_count: usize,
     is_unsafe: bool,
-    target_feature: Option<ir::X86Requirement>,
+    target_feature: ir::X86Requirement,
     local_tys: Vec<ir::Ty>,
     blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
     /// See [`Self::faulting_blocks`].
@@ -170,6 +170,7 @@ pub(crate) struct ExtractedBody<'tcx> {
     aliasing_mode: ir::AliasingMode,
     tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
     tb_struct_field_facts: Vec<((u32, usize), ir::TbLocalFacts)>,
+    tb_cell_vecs: bool,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
@@ -371,7 +372,8 @@ impl<'tcx> ExtractedBody<'tcx> {
             vtables,
         )?
         .with_tb_local_facts(self.tb_local_facts)?
-        .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
+        .with_tb_struct_field_facts(self.tb_struct_field_facts)?
+        .with_tb_cell_vecs(self.tb_cell_vecs)?;
         body.target_feature = self.target_feature;
         Ok((body, self.ffi_export))
     }
@@ -577,7 +579,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     let extracted = ExtractedBody {
         arg_count,
         is_unsafe: signature.safety().is_unsafe(),
-        target_feature: None,
+        target_feature: ir::X86Requirement::new(),
         local_tys,
         blocks: Vec::new(),
         faulting_blocks: Vec::new(),
@@ -594,6 +596,7 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
+        tb_cell_vecs: false,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -889,7 +892,7 @@ fn body_inner_in_mode<'tcx>(
     // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
     // do not supply) and keeping every other codegen attribute refused.
     let admit_feature = abi.is_rust() && instance.is_none()
-        && aliasing_mode == ir::AliasingMode::NoAliasingV2
+        && aliasing_mode != ir::AliasingMode::ConcurrentV2
         && tcx.def_kind(def) == rustc_hir::def::DefKind::Fn;
     codegen_attrs_for_def_with_options(
         tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust(), admit_feature,
@@ -1155,6 +1158,14 @@ fn body_inner_in_mode<'tcx>(
         &extra_raw_tys,
         aliasing_mode,
     )?;
+    let tb_cell_vecs = tb_meta::body_has_cell_vec(
+        tcx,
+        typing_env,
+        body,
+        &local_tys,
+        &extra_raw_tys,
+        aliasing_mode,
+    )?;
     // fn_sig lowers ordinary declarations with "sig.header.safety()";
     // lower_fn_ty preserves it with ".set_safety(safety)". FnSig::safety
     // delegates to the getter documented as "Returns the safety mode."
@@ -1255,6 +1266,7 @@ fn body_inner_in_mode<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
+        tb_cell_vecs,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

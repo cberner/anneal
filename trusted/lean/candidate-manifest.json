@@ -14,6 +14,7 @@
     "trusted/lean/Trusted/MirAst/TargetProfile.lean",
     "trusted/lean/Trusted/MirAst/Terminators.lean",
     "trusted/lean/Trusted/MirAst/Types.lean",
+    "trusted/lean/Trusted/MirAst/X86.lean",
     "trusted/lean/Trusted/MirModel.lean",
     "trusted/lean/Trusted/MirSemantics.lean",
     "trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
@@ -28,6 +29,7 @@
     "trusted/lean/Trusted/MirSemantics/Layout.lean",
     "trusted/lean/Trusted/MirSemantics/Memory.lean",
     "trusted/lean/Trusted/MirSemantics/Ops.lean",
+    "trusted/lean/Trusted/MirSemantics/RunEndTb.lean",
     "trusted/lean/Trusted/MirSemantics/SliceContracts.lean",
     "trusted/lean/Trusted/MirSemantics/SliceSort.lean",
     "trusted/lean/Trusted/MirSemantics/State.lean",
@@ -41,6 +43,8 @@
     "trusted/lean/Trusted/MirSemantics/Step/V1Core.lean",
     "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean",
     "trusted/lean/Trusted/MirSemantics/TreeBorrows.lean",
-    "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+    "trusted/lean/Trusted/MirSemantics/VecContracts.lean",
+    "trusted/lean/Trusted/MirSemantics/X86Dispatch.lean",
+    "trusted/lean/Trusted/MirSemantics/X86Ops.lean"
   ]
 }

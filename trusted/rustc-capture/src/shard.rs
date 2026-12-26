@@ -1423,14 +1423,15 @@ mod tests {
         }
         let mut checked = dummy_manifest(checked_bodies.clone());
         checked.configuration.overflow_checks = true;
-        checked.configuration.target_feature = Some(ir::X86Requirement::Avx2);
+        checked.configuration.target_feature = Some(ir::X86Feature::Avx2);
         checked.configuration.target = ir::CaptureTarget::Aarch64UnknownLinuxGnu;
         checked.program = ir::Program::try_new_with_options_mode_and_vtables(
             Scope::Crate { excluded_traits: BTreeSet::new() },
             true,
             ir::PanicStrategy::Abort,
             true,
-            Some(ir::X86Requirement::Avx2),
+            checked.configuration.target,
+            Some(ir::X86Feature::Avx2),
             ir::AliasingMode::NoAliasingV2,
             checked_bodies,
             Vec::new(),
@@ -1440,11 +1441,11 @@ mod tests {
         assert!(checked.program.overflow_checks());
         assert_eq!(checked.program.panic(), ir::PanicStrategy::Abort);
         assert!(checked.program.has_local_panic_handler());
-        assert_eq!(checked.program.target_feature(), Some(ir::X86Requirement::Avx2));
+        assert_eq!(checked.program.target_feature(), Some(ir::X86Feature::Avx2));
         assert!(
             checked_sharded
                 .root_lean
-                .contains("hasLocalPanicHandler := true,\n    targetFeature := .avx2,\n"),
+                .contains("hasLocalPanicHandler := true,\n    targetFeature := [.avx2],\n"),
             "expected the build feature in the sharded root:\n{}",
             checked_sharded.root_lean
         );

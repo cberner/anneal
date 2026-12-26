@@ -27,44 +27,8 @@ use super::{
         check_place_mention, check_use_retag, niche_field_only_sequential, niche_field_untagged,
         validate_constant,
     },
+    x86::X86Requirement,
 };
-
-/// See `Trusted.MirAst.X86Requirement`. Absence means the target baseline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum X86Requirement {
-    Avx2,
-    Avx512f,
-}
-
-impl X86Requirement {
-    /// The `rustc` feature name, also the constructor name in Lean.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Avx2 => "avx2",
-            Self::Avx512f => "avx512f",
-        }
-    }
-
-    /// The whole `-Ctarget-feature` value of a build. Empty is the default.
-    pub(crate) const fn flag(build: Option<Self>) -> &'static str {
-        match build {
-            None => "",
-            Some(Self::Avx2) => "+avx2",
-            Some(Self::Avx512f) => "+avx512f",
-        }
-    }
-
-    /// The build whose whole `-Ctarget-feature` value is `flag`, the inverse of
-    /// [`Self::flag`].
-    pub(crate) fn from_flag(flag: &str) -> Option<Self> {
-        [Self::Avx2, Self::Avx512f].into_iter().find(|build| Self::flag(Some(*build)) == flag)
-    }
-
-    pub(crate) fn covered_by(self, caller: Option<Self>) -> bool {
-        caller == Some(self) || caller == Some(Self::Avx512f)
-    }
-}
 
 /// Match the two representations in `execCoreContractOpOutcome`.
 /// The layout-carrying enum is only valid for a payload without
@@ -211,6 +175,9 @@ fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], ds
 
 /// Match the vector layouts and immediate bounds cited in `x86_call`.
 fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
+    if let CoreCallOp::X86 { op } = op {
+        return op.admits(args, dst);
+    }
     let Ty::Simd {
         elem: super::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
         lanes,
@@ -218,8 +185,10 @@ fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     } = dst else {
         return false;
     };
-    if !matches!((*lanes, *align_log2), (4, 5) | (8, 6)) {
-        return false;
+    // `Trusted.MirSemantics.x86LayoutAdmitted`.
+    match (*lanes, *align_log2, op) {
+        (4, 5, _) | (8, 6, _) | (2, 4, CoreCallOp::X86SrliEpi64 { .. }) => {}
+        _ => return false,
     }
     let signed = |width| Ty::Int(IntTy { width, signed: true });
     match op {
@@ -303,7 +272,7 @@ fn is_dead_detector(blocks: &[Block], block: &Block) -> bool {
     blocks
         .iter()
         .position(|bb| std::ptr::eq(bb, block))
-        .is_some_and(|arm| super::serialize::dead_cfg_arm(blocks, arm, true))
+        .is_some_and(|arm| super::serialize::dead_cfg_arm(blocks, arm))
 }
 
 /// Whether `mu` is the pointer-free lowering of `core::mem::MaybeUninit<inner>`
@@ -732,6 +701,12 @@ pub(crate) fn validate_local_tb_fragment(local_tys: &[Ty]) -> Result<(), String>
         if !lty.is_sized() {
             return Err(format!("unsized local _{idx} of type {lty:?} is unsupported"));
         }
+        if lty.packs_pointer_tb() {
+            return Err(format!(
+                "local _{idx} of type {lty:?} reaches a pointer in a packed struct, which Profile \
+                 v3 Tree Borrows refuses because an access to it can split another pointer"
+            ));
+        }
         if !lty.is_supported_tb_local() {
             return Err(format!(
                 "local _{idx} of type {lty:?} is outside the Profile v3 Tree Borrows type fragment"
@@ -775,12 +750,10 @@ pub(crate) fn validate_local_tys_for_mode(
                 .iter()
                 .enumerate()
                 .any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx));
-            if local_tys.iter().any(Ty::has_heap_handle_tb) && has_non_fake_raw_ptr {
-                return Err(
-                    "body mixes Vec/Box heap-handle and raw-pointer locals, which Profile v3 \
-                     Tree Borrows refuses to preserve heap-handle layout encapsulation"
-                        .to_string(),
-                );
+            if local_tys.iter().any(Ty::has_box_tb) && has_non_fake_raw_ptr {
+                return Err("body mixes Box and raw-pointer locals, which Profile v3 Tree \
+                     Borrows refuses because a raw pointer could reach the Box"
+                    .to_string());
             }
             Ok(())
         }
@@ -803,6 +776,27 @@ pub(crate) fn validate_local_tys_with_exemptions(
     if local_tys.iter().any(Ty::has_ref_v2) && has_non_fake_raw_ptr {
         return Err("body mixes reference and raw-pointer locals, which Profile v2 \
              refuses because it does not model Rust's pointer aliasing rules"
+            .to_string());
+    }
+    Ok(())
+}
+
+/// Refuses a body with raw-pointer locals that returns a function pointer
+/// (`Trusted.MirSemantics.bodyReturnsFnPtrV2`). A raw pointer can read any
+/// bytes as one. Under Tree Borrows the machine looks at the end of a run
+/// instead (`Trusted.MirSemantics.tbPromisesKept`).
+fn refuse_returned_fn_ptr(
+    local_tys: &[Ty],
+    fake_meta_locals: &BTreeSet<usize>,
+    mode: AliasingMode,
+) -> Result<(), String> {
+    let mut locals = local_tys.iter().enumerate();
+    if mode == AliasingMode::NoAliasingV2
+        && local_tys.first().is_some_and(Ty::has_fn_ptr_v2)
+        && locals.any(|(idx, ty)| ty.has_raw_ptr_v2() && !fake_meta_locals.contains(&idx))
+    {
+        return Err("body with raw-pointer locals returns a function pointer, which Profile v2 \
+             refuses because it need not point to a function"
             .to_string());
     }
     Ok(())
@@ -1150,8 +1144,8 @@ pub(crate) fn validate_local_tys(local_tys: &[Ty]) -> Result<(), String> {
 pub struct Body {
     pub(super) arg_count: usize,
     pub(super) is_unsafe: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) target_feature: Option<X86Requirement>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) target_feature: X86Requirement,
     pub(super) local_tys: Vec<Ty>,
     pub(super) blocks: Vec<Block>,
     /// Source contract key, attached to the same body produced for its DefId.
@@ -1199,6 +1193,10 @@ pub struct Body {
     /// `core::cell::BorrowRef`). Omitted from `capture.json` when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) tb_struct_field_facts: Vec<((u32, usize), TbLocalFacts)>,
+    /// Whether a local leads to a `Vec` with an `UnsafeCell` inside or around
+    /// it (`TbTypeMeta.cellVecs`). Omitted from `capture.json` when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) tb_cell_vecs: bool,
 }
 
 impl Body {
@@ -1335,6 +1333,7 @@ impl Body {
             ));
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
+        refuse_returned_fn_ptr(&local_tys, &BTreeSet::new(), mode)?;
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
         // references behind references in signatures under Tree Borrows. The
         // assumptions about any other stub do not follow the inner references
@@ -1360,7 +1359,7 @@ impl Body {
             ));
         }
         Ok(Self {
-            target_feature: None,
+            target_feature: X86Requirement::new(),
             arg_count,
             is_unsafe,
             local_tys,
@@ -1373,6 +1372,7 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
+            tb_cell_vecs: false,
         })
     }
     #[cfg(test)]
@@ -1527,8 +1527,9 @@ impl Body {
             Self::check_signature_local(idx, arg_count, ty, mode)?;
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
+        refuse_returned_fn_ptr(&local_tys, &fake_meta_locals, mode)?;
         Ok(Self {
-            target_feature: None,
+            target_feature: X86Requirement::new(),
             arg_count,
             is_unsafe,
             local_tys,
@@ -1541,6 +1542,7 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
+            tb_cell_vecs: false,
         })
     }
 
@@ -4321,6 +4323,19 @@ impl Body {
                                 && matches!(&dst_ty, Ty::Vec { elem } if elem.is_byte()) => {}
                         (CoreCallOp::VecLen, [Ty::Ref { pointee, .. }])
                             if matches!(&**pointee, Ty::Vec { .. }) && dst_ty == usize_ty => {}
+                        // The other modes keep a `Vec` apart from raw
+                        // pointers.
+                        (
+                            CoreCallOp::VecAsPtr { mutability, elem },
+                            [Ty::Ref { mutability: self_mut, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && self_mut == mutability
+                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
+                            && dst_ty
+                                == Ty::RawPtr {
+                                    mutability: *mutability,
+                                    pointee: Box::new(elem.clone()),
+                                } => {}
                         (
                             CoreCallOp::VecPush,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }, val_ty],
@@ -4640,6 +4655,11 @@ impl Body {
                                 ));
                             }
                         }
+                        CoreCallOp::X86 { op } => {
+                            if op.accesses_memory() {
+                                check_move_definitely_disjoint(args, dst.local)?;
+                            }
+                        }
                         CoreCallOp::PtrIsNull { .. }
                         | CoreCallOp::PtrNull { .. }
                         | CoreCallOp::PtrSliceFromRawParts { .. }
@@ -4659,6 +4679,7 @@ impl Body {
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::SliceAsPtr { .. }
                         | CoreCallOp::SliceAsMutPtr { .. }
+                        | CoreCallOp::VecAsPtr { .. }
                         | CoreCallOp::SliceFromRawParts { .. }
                         | CoreCallOp::SliceFromRawPartsMut { .. }
                         | CoreCallOp::MaybeUninitAsPtr { .. }
@@ -5169,6 +5190,41 @@ impl Body {
         &self.tb_struct_field_facts
     }
 
+    /// Records whether a local leads to a `Vec` with an `UnsafeCell` inside or
+    /// around it. Refuses that next to raw-pointer locals, because no run of
+    /// such a body could end (`Trusted.MirSemantics.tbCallerSafe`).
+    pub fn with_tb_cell_vecs(mut self, cell_vecs: bool) -> Result<Self, String> {
+        if !cell_vecs {
+            return Ok(self);
+        }
+        if self.aliasing_mode != AliasingMode::TreeBorrowsV3 {
+            return Err("TbProgramMeta is only valid under AliasingMode::TreeBorrowsV3".into());
+        }
+        let fake_meta_locals =
+            collect_fake_ptr_metadata_locals_v2(self.arg_count, &self.local_tys, &self.blocks);
+        let mut locals = self.local_tys.iter().enumerate();
+        if locals.any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx)) {
+            return Err("body mixes raw-pointer locals and a Vec with an UnsafeCell inside or \
+                 around it, which Profile v3 Tree Borrows refuses because it does not track \
+                 such cells"
+                .to_string());
+        }
+        self.tb_cell_vecs = true;
+        Ok(self)
+    }
+
+    pub fn tb_cell_vecs(&self) -> bool {
+        self.tb_cell_vecs
+    }
+
+    /// Whether the body has type metadata other than the default
+    /// (`Trusted.MirAst.TbTypeMeta`).
+    pub fn has_tb_type_meta(&self) -> bool {
+        !self.tb_local_facts.is_empty()
+            || !self.tb_struct_field_facts.is_empty()
+            || self.tb_cell_vecs
+    }
+
     pub fn arg_count(&self) -> usize {
         self.arg_count
     }
@@ -5216,7 +5272,7 @@ impl Body {
     /// construct when it refuses a Profile v1 call, so users can find which
     /// body selected Profile v2.
     pub fn profile_v2_trigger(&self) -> Option<String> {
-        if self.target_feature.is_some() {
+        if !self.target_feature.is_empty() {
             return Some("target-feature entry obligation".into());
         }
         if self.is_external {
@@ -5676,6 +5732,7 @@ impl Body {
                         | CoreCallOp::FromResidualOption { inner: ty }
                         | CoreCallOp::VecNew { elem: ty }
                         | CoreCallOp::VecWithCapacity { elem: ty }
+                        | CoreCallOp::VecAsPtr { elem: ty, .. }
                         | CoreCallOp::PartialEqNe { ty }
                         | CoreCallOp::ScalarClone { ty }
                         | CoreCallOp::UnsafeCellNew { inner: ty }
@@ -5795,6 +5852,7 @@ impl Body {
                         | CoreCallOp::IntTryFrom { .. }
                         | CoreCallOp::StrAsBytes
                         | CoreCallOp::X86Detect { .. }
+                        | CoreCallOp::X86 { .. }
                         | CoreCallOp::NeonDetect
                         | CoreCallOp::NeonReinterpretU64U8
                         | CoreCallOp::NeonMovnU64

@@ -258,6 +258,33 @@ theorem refute_boundary_v2_transmute_to_fn_ptr_is_prov_source :
       transmuteToFnRawBodyV2 (fun _ => False) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- Profile v2 body of a function that returns its `usize` argument as a
+function pointer, which it reads through a raw pointer. -/
+noncomputable def returnedFnRawBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.fnPtr 0, .int .isize false, .rawPtr .shared (.int .isize false),
+    .rawPtr .shared (.fnPtr 0)]
+  basicBlocks := [{
+    statements := [
+      .assign ⟨2, []⟩ (.addressOf .shared ⟨1, []⟩),
+      .assign ⟨3, []⟩
+        (.cast .ptrToPtr (.copy ⟨2, []⟩) (.rawPtr .shared (.fnPtr 0))),
+      .assign ⟨0, []⟩ (.use (.copy ⟨3, [.deref]⟩))
+    ]
+    terminator := .return_
+  }]
+  isUnsafe := false
+  identity := "guard_mutation::returned_fn_raw_v2"
+}
+
+/-- Guard `boundary_v2_rejects_returned_fn_ptr_and_raw_ptrs`: safe code could
+call the function pointer, which need not point to a function. So the body must
+refute `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_rejects_returned_fn_ptr_and_raw_ptrs :
+    ¬ BodyVerifiedV2 (singleBodyProgV2 returnedFnRawBodyV2) 0
+      returnedFnRawBodyV2 (fun _ => False) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
 /-- Anti-overreach canary: a raw-pointer body whose function pointers can only
 come from integer bits (an integer parameter, a raw pointer to a function
 pointer, and a function-pointer local, with no reification, function-pointer
@@ -1090,44 +1117,44 @@ noncomputable def machineProgV2 (target : CaptureTarget)
 }
 
 /-- The AVX2 detector on a CPU that has AVX2. -/
-def detectAvx2 : CoreCallOp := .x86Detect false true
+def detectAvx2 : CoreCallOp := .x86Detect .avx2 true
 
 /-- Every x86 vector intrinsic of `CoreCallOp`. -/
 def x86Intrinsics : List CoreCallOp :=
   let ty := .simd (.int .i64 true) 4 5
   [.x86MulEpu32 ty, .x86Set1Epi32 ty, .x86SetEpi64 ty, .x86SrliEpi64 ty 1,
-    .x86SlliEpi64 ty 1, .x86ShuffleEpi32 ty 1]
+    .x86SlliEpi64 ty 1, .x86ShuffleEpi32 ty 1, .x86 .bextr2U32]
 
 /-- Guard `boundary_v2_target_machine_admitted`: an `aarch64` program that
 queries an x86 CPU refutes `BodyVerifiedV2`. -/
 theorem refute_boundary_v2_target_machine_admitted :
     ¬ BodyVerifiedV2
-        (machineProgV2 .aarch64UnknownLinuxGnu .avx2 (some detectAvx2)) 0
-        (machineBodyV2 .avx2 (some detectAvx2)) (fun _ => True) :=
+        (machineProgV2 .aarch64UnknownLinuxGnu [.avx2] (some detectAvx2)) 0
+        (machineBodyV2 [.avx2] (some detectAvx2)) (fun _ => True) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
 /-- Guard `boundary_v2_target_machine_x86_feature`: an `aarch64` body that
 requires an x86 feature on entry refutes `BodyVerifiedV2`. -/
 theorem refute_boundary_v2_target_machine_x86_feature :
-    ¬ BodyVerifiedV2 (machineProgV2 .aarch64UnknownLinuxGnu .avx2 none) 0
-        (machineBodyV2 .avx2 none) (fun _ => True) :=
+    ¬ BodyVerifiedV2 (machineProgV2 .aarch64UnknownLinuxGnu [.avx2] none) 0
+        (machineBodyV2 [.avx2] none) (fun _ => True) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
 /-- Guard `boundary_v2_target_machine_x86_build_feature`: an `aarch64` program
 that records an x86 build feature refutes `BodyVerifiedV2`. -/
 theorem refute_boundary_v2_target_machine_x86_build_feature :
     ¬ BodyVerifiedV2
-        { machineProgV2 .aarch64UnknownLinuxGnu .baseline none with
-          targetFeature := .avx2 } 0
-        (machineBodyV2 .baseline none) (fun _ => True) :=
+        { machineProgV2 .aarch64UnknownLinuxGnu [] none with
+          targetFeature := [.avx2] } 0
+        (machineBodyV2 [] none) (fun _ => True) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
 /-- Guard `boundary_v2_target_machine_x86_detector`: a baseline `aarch64` body
 that calls the x86 detector refutes `BodyVerifiedV2`. -/
 theorem refute_boundary_v2_target_machine_x86_detector :
     ¬ BodyVerifiedV2
-        (machineProgV2 .aarch64UnknownLinuxGnu .baseline (some detectAvx2)) 0
-        (machineBodyV2 .baseline (some detectAvx2)) (fun _ => True) :=
+        (machineProgV2 .aarch64UnknownLinuxGnu [] (some detectAvx2)) 0
+        (machineBodyV2 [] (some detectAvx2)) (fun _ => True) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
 /-- Guard `boundary_v2_target_machine_x86_intrinsics`: no baseline `aarch64`
@@ -1136,28 +1163,28 @@ body that calls an x86 intrinsic passes the static admission that
 theorem refute_boundary_v2_target_machine_x86_intrinsics :
     x86Intrinsics.any (fun op =>
       BodyStaticAdmittedV2
-        (machineProgV2 .aarch64UnknownLinuxGnu .baseline (some op))
-        (machineBodyV2 .baseline (some op))) = false :=
+        (machineProgV2 .aarch64UnknownLinuxGnu [] (some op))
+        (machineBodyV2 [] (some op))) = false :=
   rfl
 
 /-- Anti-overreach canary: the `aarch64` program without x86 parts and every
 one of these `x86_64` programs are admitted. -/
 theorem positive_boundary_v2_target_machine_admitted :
-    BodyStaticAdmittedV2 (machineProgV2 .aarch64UnknownLinuxGnu .baseline none)
-        (machineBodyV2 .baseline none) = true ∧
-      BodyStaticAdmittedV2 (machineProgV2 .x86_64UnknownLinuxGnu .avx2 none)
-        (machineBodyV2 .avx2 none) = true ∧
+    BodyStaticAdmittedV2 (machineProgV2 .aarch64UnknownLinuxGnu [] none)
+        (machineBodyV2 [] none) = true ∧
+      BodyStaticAdmittedV2 (machineProgV2 .x86_64UnknownLinuxGnu [.avx2] none)
+        (machineBodyV2 [.avx2] none) = true ∧
       (detectAvx2 :: x86Intrinsics).all (fun op =>
         BodyStaticAdmittedV2
-            (machineProgV2 .x86_64UnknownLinuxGnu .avx2 (some op))
-            (machineBodyV2 .avx2 (some op)) &&
+            (machineProgV2 .x86_64UnknownLinuxGnu [.avx2] (some op))
+            (machineBodyV2 [.avx2] (some op)) &&
           BodyStaticAdmittedV2
-            (machineProgV2 .x86_64UnknownLinuxGnu .baseline (some op))
-            (machineBodyV2 .baseline (some op))) = true ∧
+            (machineProgV2 .x86_64UnknownLinuxGnu [] (some op))
+            (machineBodyV2 [] (some op))) = true ∧
       BodyStaticAdmittedV2
-        { machineProgV2 .x86_64UnknownLinuxGnu .baseline none with
-          targetFeature := .avx2 }
-        (machineBodyV2 .baseline none) = true :=
+        { machineProgV2 .x86_64UnknownLinuxGnu [] none with
+          targetFeature := [.avx2] }
+        (machineBodyV2 [] none) = true :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Guards `boundary_v2_target_machine_byte_order` and
@@ -1165,8 +1192,8 @@ theorem positive_boundary_v2_target_machine_admitted :
 order than the machine refutes `BodyVerifiedV2`, whichever of the two is
 big-endian. -/
 theorem refute_boundary_v2_target_machine_byte_order :
-    let prog := fun target => machineProgV2 target .baseline none
-    let body := machineBodyV2 .baseline none
+    let prog := fun target => machineProgV2 target [] none
+    let body := machineBodyV2 [] none
     let verified := fun order target =>
       @BodyVerifiedV2 order lp64Layout (prog target) 0 body (fun _ => True)
     ¬ verified ⟨.little⟩ .aarch64BeUnknownLinuxGnu ∧
@@ -1182,13 +1209,13 @@ x86 part either. -/
 theorem refute_boundary_v2_target_machine_be_x86 :
     let target := CaptureTarget.aarch64BeUnknownLinuxGnu
     let admitted := @BodyStaticAdmittedV2 ⟨.big⟩ lp64Layout
-    admitted (machineProgV2 target .avx2 none) (machineBodyV2 .avx2 none) =
+    admitted (machineProgV2 target [.avx2] none) (machineBodyV2 [.avx2] none) =
         false ∧
-      admitted { machineProgV2 target .baseline none with
-          targetFeature := .avx2 } (machineBodyV2 .baseline none) = false ∧
+      admitted { machineProgV2 target [] none with
+          targetFeature := [.avx2] } (machineBodyV2 [] none) = false ∧
       (detectAvx2 :: x86Intrinsics).any (fun op =>
-        admitted (machineProgV2 target .baseline (some op))
-          (machineBodyV2 .baseline (some op))) = false :=
+        admitted (machineProgV2 target [] (some op))
+          (machineBodyV2 [] (some op))) = false :=
   ⟨rfl, rfl, rfl⟩
 
 /-- Guard `boundary_v2_target_layout_admitted`: at the default layout, which has
@@ -1196,36 +1223,36 @@ theorem refute_boundary_v2_target_machine_be_x86 :
 64-bit pointers. The program that states its own width is admitted at the layout
 of its target. -/
 theorem refute_boundary_v2_target_layout_admitted :
-    ¬ BodyVerifiedV2 (machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none) 0
-        (machineBodyV2 .baseline none) (fun _ => True) ∧
+    ¬ BodyVerifiedV2 (machineProgV2 .armv7UnknownLinuxGnueabihf [] none) 0
+        (machineBodyV2 [] none) (fun _ => True) ∧
       @BodyStaticAdmittedV2 littleEndian arm32Layout
-        { machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none with
+        { machineProgV2 .armv7UnknownLinuxGnueabihf [] none with
           pointerWidthBits := 32 }
-        (machineBodyV2 .baseline none) = true :=
+        (machineBodyV2 [] none) = true :=
   ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl⟩
 
 /-- Guard `boundary_v2_target_layout_width`: a layout with 64-bit pointers and
 the alignments of `armv7` does not admit an `armv7` program. -/
 theorem refute_boundary_v2_target_layout_width :
     @BodyStaticAdmittedV2 littleEndian { arm32Layout with ptrWidth := .p64 }
-        (machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none)
-        (machineBodyV2 .baseline none) = false :=
+        (machineProgV2 .armv7UnknownLinuxGnueabihf [] none)
+        (machineBodyV2 [] none) = false :=
   rfl
 
 /-- Guard `boundary_v2_target_layout_alignments`: a layout with 32-bit pointers
 and the alignments of `x86_64` does not admit an `armv7` program. -/
 theorem refute_boundary_v2_target_layout_alignments :
     @BodyStaticAdmittedV2 littleEndian { arm32Layout with aligns := lp64Layout.aligns }
-        { machineProgV2 .armv7UnknownLinuxGnueabihf .baseline none with
+        { machineProgV2 .armv7UnknownLinuxGnueabihf [] none with
           pointerWidthBits := 32 }
-        (machineBodyV2 .baseline none) = false :=
+        (machineBodyV2 [] none) = false :=
   rfl
 
 /-- Guard `boundary_v2_args_fit_target`: an empty slice at address `2^32` is no
 argument on a target with 32-bit pointers. The address below it is one. -/
 theorem refute_boundary_v2_args_fit_target :
     let body : Body :=
-      { machineBodyV2 .baseline none with
+      { machineBodyV2 [] none with
         argumentCount := 1
         locals := [.unit, .ref .shared (.slice (.int .i8 false))] }
     let query := fun a => (⟨[.slicePtr ⟨none, a, .isize⟩ 0], ⟨[]⟩⟩ : Query)
@@ -1248,7 +1275,7 @@ theorem refute_boundary_v2_target_machine_neon :
           { statements := [], terminator := .return_ }]
         identity := "guard_mutation::neon_shift" }
     let prog := fun target =>
-      { machineProgV2 target .baseline none with bodies := [body] }
+      { machineProgV2 target [] none with bodies := [body] }
     ¬ BodyVerifiedV2 (prog .x86_64UnknownLinuxGnu) 0 body (fun _ => True) ∧
       BodyStaticAdmittedV2 (prog .aarch64UnknownLinuxGnu) body = true :=
   ⟨fun hVer => Bool.noConfusion hVer.2.1, rfl⟩
@@ -1262,16 +1289,16 @@ entry feature, a build feature, the detector and every intrinsic, and rejects
 a NEON call. -/
 theorem positive_boundary_v2_target_machine_other_x86_64 :
     otherX8664Targets.all (fun target =>
-      BodyStaticAdmittedV2 (machineProgV2 target .avx2 none)
-          (machineBodyV2 .avx2 none) &&
+      BodyStaticAdmittedV2 (machineProgV2 target [.avx2] none)
+          (machineBodyV2 [.avx2] none) &&
         BodyStaticAdmittedV2
-          { machineProgV2 target .baseline none with targetFeature := .avx2 }
-          (machineBodyV2 .baseline none) &&
+          { machineProgV2 target [] none with targetFeature := [.avx2] }
+          (machineBodyV2 [] none) &&
         (detectAvx2 :: x86Intrinsics).all (fun op =>
-          BodyStaticAdmittedV2 (machineProgV2 target .baseline (some op))
-            (machineBodyV2 .baseline (some op))) &&
-        !BodyStaticAdmittedV2 (machineProgV2 target .baseline (some .neonDetect))
-          (machineBodyV2 .baseline (some .neonDetect))) = true :=
+          BodyStaticAdmittedV2 (machineProgV2 target [] (some op))
+            (machineBodyV2 [] (some op))) &&
+        !BodyStaticAdmittedV2 (machineProgV2 target [] (some .neonDetect))
+          (machineBodyV2 [] (some .neonDetect))) = true :=
   rfl
 
 /-- The targets that admit neither x86 nor NEON operations. -/
@@ -1304,21 +1331,21 @@ static admission that `BodyVerifiedV2` requires with an x86 entry feature, an
 x86 build feature, or a call of an x86 or NEON operation. -/
 theorem refute_boundary_v2_target_machine_plain :
     plainTargets.any (fun target =>
-      ownMachineAdmits (machineProgV2 target .avx2 none)
-          (machineBodyV2 .avx2 none) ||
+      ownMachineAdmits (machineProgV2 target [.avx2] none)
+          (machineBodyV2 [.avx2] none) ||
         ownMachineAdmits
-          { machineProgV2 target .baseline none with targetFeature := .avx2 }
-          (machineBodyV2 .baseline none) ||
+          { machineProgV2 target [] none with targetFeature := [.avx2] }
+          (machineBodyV2 [] none) ||
         (.neonDetect :: detectAvx2 :: x86Intrinsics).any (fun op =>
-          ownMachineAdmits (machineProgV2 target .baseline (some op))
-            (machineBodyV2 .baseline (some op)))) = false :=
+          ownMachineAdmits (machineProgV2 target [] (some op))
+            (machineBodyV2 [] (some op)))) = false :=
   rfl
 
 /-- Anti-overreach canary: each of them admits a body without any of these. -/
 theorem positive_boundary_v2_target_machine_plain :
     plainTargets.all (fun target =>
-      ownMachineAdmits (machineProgV2 target .baseline none)
-        (machineBodyV2 .baseline none)) = true :=
+      ownMachineAdmits (machineProgV2 target [] none)
+        (machineBodyV2 [] none)) = true :=
   rfl
 
 /-- Whether static admission accepts `machineBodyV2 feature op` in a program for
@@ -1334,30 +1361,30 @@ noncomputable def machineAdmitted32 (tp : TargetLayoutProfile)
 feature, the detector and every intrinsic of x86, and no NEON call. -/
 theorem refute_boundary_v2_target_machine_i686 :
     let admitted := machineAdmitted32 i686Layout .i686UnknownLinuxGnu
-    admitted .avx2 none = true ∧
+    admitted [.avx2] none = true ∧
       (detectAvx2 :: x86Intrinsics).all
-        (fun op => admitted .baseline (some op)) = true ∧
-      admitted .baseline (some .neonDetect) = false :=
+        (fun op => admitted [] (some op)) = true ∧
+      admitted [] (some .neonDetect) = false :=
   ⟨rfl, rfl, rfl⟩
 
 /-- Guard `boundary_v2_target_machine_x32`: the same holds for an x32 program.
 -/
 theorem refute_boundary_v2_target_machine_x32 :
     let admitted := machineAdmitted32 ilp32Layout .x86_64UnknownLinuxGnux32
-    admitted .avx2 none = true ∧
+    admitted [.avx2] none = true ∧
       (detectAvx2 :: x86Intrinsics).all
-        (fun op => admitted .baseline (some op)) = true ∧
-      admitted .baseline (some .neonDetect) = false :=
+        (fun op => admitted [] (some op)) = true ∧
+      admitted [] (some .neonDetect) = false :=
   ⟨rfl, rfl, rfl⟩
 
 /-- Guard `boundary_v2_target_machine_ilp32`: an ILP32 program may have a NEON
 call, and no entry feature, detector or intrinsic of x86. -/
 theorem refute_boundary_v2_target_machine_ilp32 :
     let admitted := machineAdmitted32 ilp32Layout .aarch64UnknownLinuxGnuIlp32
-    admitted .baseline (some .neonDetect) = true ∧
-      admitted .avx2 none = false ∧
+    admitted [] (some .neonDetect) = true ∧
+      admitted [.avx2] none = false ∧
       (detectAvx2 :: x86Intrinsics).all
-        (fun op => !admitted .baseline (some op)) = true :=
+        (fun op => !admitted [] (some op)) = true :=
   ⟨rfl, rfl, rfl⟩
 
 /-- Guards `boundary_v2_neon_detector_listed`,
@@ -1715,8 +1742,8 @@ theorem refute_stub_boundary_tb_requires_profile_v3 :
   rfl
 
 private def tbHeapRawMixStructTy : MirTy :=
-  .struct_ { id := 9105, size := 32, alignLog2 := 3, fieldOffsets := [0, 8] }
-    [.int .i64 false, .vec (.int .i8 false)]
+  .struct_ { id := 9105, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+    [.int .i64 false, .box (.int .i8 false)]
 
 private def tbHeapRawMixBody : Body :=
   { argumentCount := 1
@@ -1733,10 +1760,10 @@ private def tbHeapRawMixProg : Program :=
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `boundary_tb_rejects_heap_handle_raw_ptr_mix`: `BodyStaticAdmittedTb`
-rejects a Profile v3 body mixing a `Vec`-bearing struct reference with a raw
+/-- Guard `boundary_tb_rejects_box_raw_ptr_mix`: `BodyStaticAdmittedTb` rejects
+a Profile v3 body mixing a reference to a struct that stores a `Box` with a raw
 pointer local. -/
-theorem refute_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+theorem refute_boundary_tb_rejects_box_raw_ptr_mix :
     BodyStaticAdmittedTb tbHeapRawMixProg tbHeapRawMixBody = false :=
   rfl
 
@@ -1746,7 +1773,7 @@ private def tbStubHeapRawMixBody : Body :=
     isExternal := true
     identity := "guard::tb_stub_heap_raw_mix"
     locals :=
-      [.unit, .ref .shared (.vec (.int .i8 false)),
+      [.unit, .ref .shared (.box (.int .i8 false)),
        .rawPtr .shared (.int .i64 false)]
     basicBlocks := [] }
 
@@ -1757,10 +1784,9 @@ private def tbStubHeapRawMixProg : Program :=
     pointerWidthBits := 64
     mirProfileVersion := 3 }
 
-/-- Guard `stub_boundary_tb_rejects_heap_handle_raw_ptr_mix`:
-`StubBodyStaticAdmittedTb` rejects a Profile v3 stub mixing `&Vec<u8>` with
-`*const u64`. -/
-theorem refute_stub_boundary_tb_rejects_heap_handle_raw_ptr_mix :
+/-- Guard `stub_boundary_tb_rejects_box_raw_ptr_mix`: `StubBodyStaticAdmittedTb`
+rejects a Profile v3 stub mixing `&Box<u8>` with `*const u64`. -/
+theorem refute_stub_boundary_tb_rejects_box_raw_ptr_mix :
     StubBodyStaticAdmittedTb tbStubHeapRawMixProg tbStubHeapRawMixBody = false :=
   rfl
 
@@ -1803,7 +1829,89 @@ theorem refute_boundary_tb_entry_owned_tree :
         sharedZeroCapQuery.args)
       ((sharedZeroCapBody.locals.drop 1).take sharedZeroCapBody.argumentCount)
       sharedZeroCapQuery.args = false := rfl
-  exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2)
+  exact Bool.noConfusion (hFalse.symm.trans h.2.2.2.2.2)
+
+private def pointerByte : MirTy := .int .i8 false
+
+private def pointerBody (ty : MirTy) : Body :=
+  { argumentCount := 1
+    locals := [.unit, ty]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::pointer_bytes" }
+
+/-- Allocation `aid` with eight-byte words of the given provenance, whose bytes
+are the given number and then zeros. -/
+private noncomputable def pointerWords (aid : AllocId)
+    (words : List (Option AllocId × UInt8)) : Allocation :=
+  { allocId := aid, alignLog2 := 3, mutability := .shared
+    bytes := words.flatMap fun (prov, n) =>
+      .init n prov :: List.replicate 7 (.init 0 prov) }
+
+/-- Guards `boundary_tb_entry_pointer_bytes` and
+`boundary_tb_entry_pointer_offset`: a caller can pass a reference to a pointer.
+The bytes of that pointer have provenance, which `callerBytesPlainTb` must not
+rule out. -/
+theorem refute_boundary_tb_entry_pointer_bytes :
+    ValidEntryArgsTb (pointerBody (.ref .shared (.ref .shared pointerByte)))
+      ⟨[.ptr ⟨some 2, 8, .isize⟩], ⟨[pointerWords 1 [(none, 5)],
+        pointerWords 2 [(none, 0), (some 1, 0)]]⟩⟩ :=
+  ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩
+
+/-- Guard `boundary_tb_entry_unsafe_bytes`: the contract of an unsafe function
+can say that its `*const u8` points to a pointer, or its `*const *const u8` to
+two. A caller for which that holds is a valid entry, or the claim would not
+cover it. -/
+theorem refute_boundary_tb_entry_unsafe_bytes :
+    let entry (pointee : MirTy) (words : List (Option AllocId × UInt8)) : Prop :=
+      ValidEntryArgsTb
+        { pointerBody (.rawPtr .shared pointee) with isUnsafe := true }
+        ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[pointerWords 1 [(none, 5)],
+          pointerWords 2 words]⟩⟩
+    entry pointerByte [(some 1, 0)] ∧
+      entry (.rawPtr .shared pointerByte) [(some 1, 0), (some 1, 0)] :=
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
+
+/-- Guards `boundary_tb_entry_vec_pointer_bytes` and
+`boundary_tb_entry_field_offset`: as above, for the pointer of a `Vec<u8>` in
+the second field of a struct. -/
+theorem refute_boundary_tb_entry_vec_pointer_bytes :
+    let layout : StructLayout :=
+      { id := 9106, size := 32, alignLog2 := 3, fieldOffsets := [0, 8] }
+    ValidEntryArgsTb
+      (pointerBody (.ref .shared
+        (.struct_ layout [.int .i64 false, .vec pointerByte])))
+      ⟨[.ptr ⟨some 2, 0, .isize⟩], ⟨[
+        { pointerWords 1 [(none, 5)] with alignLog2 := 0, mutability := .mut },
+        pointerWords 2 [(none, 7), (none, 8), (some 1, 0), (none, 8)]]⟩⟩ :=
+  ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩
+
+/-- Guards `boundary_tb_entry_pointee_pointers`,
+`boundary_tb_entry_unknown_words`, and `boundary_tb_entry_value_pointers`: the
+condition does not follow a `Box` to another `Box`, or one that is passed by
+value, so it must accept every such caller. -/
+theorem refute_boundary_tb_entry_unknown_pointers :
+    let boxes : MirTy := .box (.box (.int .i64 false))
+    let word (aid : AllocId) (x : Option AllocId × UInt8) : Allocation :=
+      { pointerWords aid [x] with mutability := .mut }
+    let two : List Allocation := [word 1 (none, 5), word 2 (some 1, 0)]
+    ValidEntryArgsTb (pointerBody (.ref .shared boxes))
+        ⟨[.ptr ⟨some 3, 0, .isize⟩], ⟨two ++ [word 3 (some 2, 0)]⟩⟩ ∧
+      ValidEntryArgsTb (pointerBody boxes)
+        ⟨[.boxPtr ⟨some 2, 0, .isize⟩ none], ⟨two⟩⟩ :=
+  ⟨⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩,
+    ⟨rfl, rfl, rfl, fun _ => rfl, rfl, rfl⟩⟩
+
+/-- Guard `boundary_tb_pointer_types`: `callerBytesPlainTb` has no condition if
+one of these types is behind a parameter. They store a pointer, or the model
+does not know what they store. -/
+theorem refute_boundary_tb_pointer_types :
+    let byte : MirTy := .int .i8 false
+    [.ref .shared byte, .rawPtr .shared byte, .vec byte, .box byte,
+        .recAdt 1 byte, .recSelf 1, .dynTrait 1, .dynMetadata 1, .fmtFormatter,
+        .fnDef 0, .fnPtr 0, .unsupported, .tuple [byte, .box byte]].any
+          tyPlainBytesTb = false :=
+  rfl
 
 /-- Guard `boundary_v2_vtable_desc_layout`: `vtableDescAdmittedV2` rejects a
 vtable descriptor whose `size` (`8`) disagrees with
@@ -2244,20 +2352,29 @@ noncomputable def x86Call : TerminatorKind :=
 /-- Guard `boundary_v2_target_calls_admitted`: Profile v2 admission includes
 the hardware requirement of every callee. -/
 theorem refute_boundary_v2_target_calls_admitted :
-    BodyStaticAdmittedV2 (x86Prog .baseline .avx2 x86Call)
+    BodyStaticAdmittedV2 (x86Prog [] [.avx2] x86Call)
       (x86Caller x86Call) = false :=
   rfl
 
 /-- Anti-overreach canary: a build with the feature admits the same call. -/
 theorem positive_boundary_v2_target_calls_admitted :
-    BodyStaticAdmittedV2 (x86Prog .avx2 .avx2 x86Call)
+    BodyStaticAdmittedV2 (x86Prog [.avx2] [.avx2] x86Call)
       (x86Caller x86Call) = true :=
   rfl
+
+/-- Guard `boundary_tb_target_calls_admitted`: Tree Borrows admission has the
+same requirement. -/
+theorem refute_boundary_tb_target_calls_admitted :
+    let prog (build : X86Requirement) : Program :=
+      { x86Prog build [.avx2] x86Call with mirProfileVersion := 3 }
+    BodyStaticAdmittedTb (prog []) (x86Caller x86Call) = false ∧
+      BodyStaticAdmittedTb (prog [.avx2]) (x86Caller x86Call) = true :=
+  ⟨rfl, rfl⟩
 
 /-- Guard `boundary_v2_target_direct_call`: a direct call to an AVX2 body is
 refused without the feature and without a guarding branch. -/
 theorem refute_boundary_v2_target_direct_call :
-    targetCallsAdmittedV2 (x86Prog .baseline .avx2 x86Call)
+    targetCallsAdmittedV2 (x86Prog [] [.avx2] x86Call)
       (x86Caller x86Call) = false :=
   rfl
 
@@ -2265,7 +2382,7 @@ theorem refute_boundary_v2_target_direct_call :
 derived `ne` needs the feature. -/
 theorem refute_boundary_v2_target_via_call :
     let term := TerminatorKind.callNe 0 [] ⟨0, []⟩ (some 1) .continue_
-    targetCallsAdmittedV2 (x86Prog .baseline .avx2 term)
+    targetCallsAdmittedV2 (x86Prog [] [.avx2] term)
       (x86Caller term) = false :=
   rfl
 
@@ -2274,21 +2391,15 @@ body, so every one of them must be covered. -/
 theorem refute_boundary_v2_target_indirect_call :
     let term := TerminatorKind.callIndirect .rust (.copy ⟨0, []⟩) [] ⟨0, []⟩
       (some 1) .continue_
-    targetCallsAdmittedV2 (x86Prog .baseline .avx2 term)
+    targetCallsAdmittedV2 (x86Prog [] [.avx2] term)
       (x86Caller term) = false :=
   rfl
 
 /-- Guard `boundary_v2_build_feature`: a build licenses only what its recorded
 feature covers. -/
 theorem refute_boundary_v2_build_feature :
-    buildCoversX86 (x86Prog .baseline .avx2 x86Call) (x86Caller x86Call)
-      .avx2 = false :=
-  rfl
-
-/-- Guard `boundary_v2_x86_order`: AVX2 does not imply AVX-512F. -/
-theorem refute_boundary_v2_x86_order :
-    targetCallsAdmittedV2 (x86Prog .avx2 .avx512f x86Call)
-      (x86Caller x86Call) = false :=
+    buildCoversX86 (x86Prog [] [.avx2] x86Call) (x86Caller x86Call)
+      [.avx2] = false :=
   rfl
 
 end GuardMutation

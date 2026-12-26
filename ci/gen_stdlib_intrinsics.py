@@ -90,7 +90,8 @@ FAMILY_KEYS = frozenset({"family", "ops"})
 # The types of the parameters that only describe an operation. A `CoreCallOp`
 # constructor with a parameter of any other type takes a family of operations.
 DATA_PARAM_TYPES = frozenset({
-    "MirTy", "IntWidth", "Mutability", "BinOp", "Bool", "Nat", "List Nat"
+    "MirTy", "IntWidth", "Mutability", "BinOp", "Bool", "Nat", "List Nat",
+    "X86Feature", "X86Vector"
 })
 VALID_EXCLUDED_REASONS = frozenset({
     "tier1_candidate",

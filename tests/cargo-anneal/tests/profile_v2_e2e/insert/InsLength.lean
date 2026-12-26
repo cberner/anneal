@@ -8,8 +8,7 @@
 
 module
 prelude
-public import InsMemory
-public import RetPage
+public import ReadBase
 public import Anneal.MirWp.TbTransient
 
 @[expose] public section
@@ -17,7 +16,7 @@ public import Anneal.MirWp.TbTransient
 namespace Insert
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
-open Anneal.MirWp.Borrowed Anneal.MirWp.ReadState Captured Anneal.Redb
+open Anneal.MirWp.Borrowed Anneal.MirWp.ReadState Anneal.Redb
 open Anneal.Redb.LeafField Anneal.Redb.BinarySearch Anneal.Redb.KeyOrder Search
 
 

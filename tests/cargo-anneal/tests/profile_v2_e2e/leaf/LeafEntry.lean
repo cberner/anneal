@@ -8,6 +8,7 @@
 
 module
 prelude
+public import ReadMethods
 public import LeafWidths
 public import LeafTags
 public import ReadRoots

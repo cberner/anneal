@@ -8,7 +8,7 @@
 
 module
 prelude
-public import Captured
+public import ByteMir
 public import Anneal.MirWp.TbCalls
 public import Anneal.Redb.PrefixCompare
 
@@ -16,7 +16,7 @@ public import Anneal.Redb.PrefixCompare
 
 namespace RedbPredicate
 
-open Trusted.MirAst Trusted.MirSemantics Captured
+open Trusted.MirAst Trusted.MirSemantics ByteMir
 open Anneal.MirWp.Borrowed Anneal.MirWp.ReadState Anneal.Redb.KeyOrder.Prefix
 
 /-!
@@ -40,7 +40,7 @@ abbrev Pair.pc (p : Pair) (s : StateTb) (b i : Nat) (out l r : LocalSlot)
     (lt rt : TbTagVal) :=
   p.k.atPc s 4 b i
     [out, live receiver, live p.arg, .indirect p.first, .indirect p.second, l, r]
-    [.none, .none, p.tag, p.t, p.u, lt, rt]
+    [.none, .ptrTag none, p.tag, p.t, p.u, lt, rt]
 
 abbrev Pair.call (p : Pair) (s : StateTb) (l r : Val) (lt rt : TbTagVal) :=
   p.pc s 0 8 unset (live l) (live r) lt rt
@@ -98,7 +98,7 @@ def site (caller : FrameTb) (rest : List FrameTb)
   locals := ⟨[two, two, three, three], rfl⟩
   receiver := rfl
 
-example (caller : FrameTb) (rest : List FrameTb)
+theorem cursor_type (caller : FrameTb) (rest : List FrameTb)
     (l r : PtrVal) (n m : UInt64) (lt rt : TbTagVal) :
     (site caller rest l r n m lt rt).ty = ty_4 := rfl
 

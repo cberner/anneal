@@ -75,34 +75,6 @@ open Anneal.Redb Anneal.Redb.BinarySearch Anneal.Redb.KeyOrder Captured
 variable {p : PtrVal} {len : UInt64} {s : StateTb} {tv : TbTagVal} {raw : Bytes}
   {x y : Nat}
 
-abbrev indexOp := CoreCallOp.sliceIndexRange .shared byte
-
-theorem index_memory {m : MemoryState} (plain : PlainSlice m (p,len) raw)
-    (le : x ≤ y) (bound : y ≤ raw.length) :
-    execCoreCallOpWithMemOutcome m indexOp
-      [(slice, .slicePtr p len), (.range uint, halfOpen x y)] slice =
-        .ok (portion p x y) m := by
-  have fit := Nat.le_trans bound (Nat.le_of_eq plain.size.symm)
-  have small := Nat.lt_of_le_of_lt fit (u64_toNat_lt _)
-  have left := Nat.lt_of_le_of_lt le small
-  have shift := ptrAddInMem_u8_of_sliceCheck x (sliceCheck_of_refValidInMem plain.valid)
-    (Nat.le_trans le fit)
-  change execSliceSubsliceOutcome m .shared .shared byte p len (UInt64.ofNat x).toNat
-    (UInt64.ofNat y).toNat = _
-  rw [toNat_uint64_ofNat_lt left, toNat_uint64_ofNat_lt small]
-  unfold execSliceSubsliceOutcome
-  rw [ite_bool_false (show (!isSizedNoRefV2Ty byte) = false from rfl),
-    ite_bool_false (show (Mutability.beq .shared .shared && Mutability.beq .shared .mut) =
-      false from rfl)]
-  have valid : refValidInMem m .shared bytes (.slicePtr p len) = .ok () := plain.valid
-  unfold bytes at valid
-  rw [valid]
-  dsimp only
-  rw [nat_ble_true le, nat_ble_true fit, ite_bool_false (show (!true || !true) = false from rfl),
-    show layoutOfTyV2 byte = some ⟨1,0⟩ from rfl]
-  dsimp only
-  rw [shift]
-
 theorem get_memory {m : MemoryState} (plain : PlainSlice m (p,len) raw)
     (le : x ≤ y) (bound : y ≤ raw.length) :
     execSliceGetRange m byte
@@ -221,35 +193,6 @@ theorem try_core (page : View s v t raw) (below : Below s.nextFrameId s.tbState.
       | .ok (z,t) => (.ok (packedSlice true v) z.mem,t,z)) = _
   rw [wrap]
   exact endOk
-
-end Search
-
-namespace Search
-open Anneal.Redb.LeafHeader (Header CountField)
-open Anneal.Redb.LeafField
-open Anneal.MirWp.Borrowed
-open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.ReadState Anneal.InitLemmas
-open Anneal.Redb Anneal.Redb.BinarySearch Anneal.Redb.KeyOrder Captured
-
-theorem use_slice {s : StateTb} {v : Val} {t : TbTagVal} {raw : Bytes}
-    {tys : List MirTy} {ls : List LocalSlot} {ts : List TbTagVal} {op : Operand}
-    (view : View s v t raw) (dst : Nat)
-    (operand : evalOperandToSlotTb tys ls ts s op = .ok (slice,some v,t,ls,ts,s)) :
-    ∃ u w, evalRvalueTb {} (some dst) tys ls ts s slice (.useRetag op) [] =
-      .ok (v,w,ls,ts,u) ∧ Stable s u ∧ View u v w raw := by
-  let ⟨u,w,share,keep,fresh⟩ := view.live.share
-  have ok : refsValidInMemTb s.mem slice v (lookupLocalFacts dst [])
-      (lookupPointeeSize dst []) [] [] = .ok () := view.ref.valid
-  refine ⟨u,w,?_,keep,view.retag keep.mem fresh⟩
-  dsimp only [evalRvalueTb]
-  rw [operand]
-  dsimp only
-  rw [ok]
-  dsimp only
-  have step : tbReborrowVal s none .default_ false slice v t (lookupLocalFacts dst [])
-      (lookupPointeeSize dst []) [] [] = .ok (u,w) := share
-  rw [step]
-  rfl
 
 end Search
 

@@ -299,6 +299,128 @@ pub(crate) fn captures_pinned_redb_page_builders() {
     );
 }
 
+// Use a second namespace for a Tree Borrows capture in a Profile v2
+// specification. The standalone kernel check compares the resulting
+// program and its metadata with the original by definitional equality.
+fn supplemental_mir(capture: &Path, module: &str) -> String {
+    let input = fs::read_to_string(capture.join("Captured.lean")).unwrap();
+    assert_eq!(input.lines().filter(|s| *s == "namespace Captured").count(), 1);
+    assert_eq!(input.lines().filter(|s| *s == "end Captured").count(), 1);
+    input
+        .replace("_root_.List", "List")
+        .replace("_root_.Char.ofNat", "Char.ofNat")
+        .replace("_root_.String.ofList", "String.ofList")
+        .replace("\nnamespace Captured\n", &format!("\nnamespace {module}\n"))
+        .replace("\nend Captured\n", &format!("\nend {module}\n"))
+}
+
+// Run the branch layout unit on the pinned library. Its u64 separator
+// and the byte specialization below come from the same no_std sources.
+// The byte method has a conditional contract on ordered input slices.
+// It needs no page-store assumptions.
+fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
+    request["scope"]["roots"] = json!([
+        "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
+        CURSOR_BOUNDS[0],
+        CURSOR_BOUNDS[1],
+        "tree_store::page_store::base::PageNumber::serialized_size",
+        "tree_store::page_store::base::PageNumber::to_le_bytes",
+        "tree_store::page_store::base::PageNumber::from_le_bytes",
+        "<u64 as types::Key>::compare",
+    ]);
+    request["scope"]["instantiations"] =
+        json!([{"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}]);
+
+    let mut sources = Vec::new();
+    let mut add = |role: &str, module: &str, source: &str| {
+        let path = format!("{module}.lean");
+        fs::write(dir.path().join(&path), source).unwrap();
+        sources.push(json!({"module": module, "role": role, "path": path}));
+    };
+    add("specification", "Spec", include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"));
+    add("specification", "ByteMir", bytes);
+    add("specification", "SeparatorSpec", include_str!("separator/SeparatorSpec.lean"));
+    macro_rules! proofs {
+        ($dir:literal, $($module:literal),+ $(,)?) => {
+            $(add("proof", $module, include_str!(concat!($dir, $module, ".lean")));)+
+        };
+    }
+    proofs!(
+        "../fixtures/profile_v2_branch_layout/",
+        "Tree",
+        "Occupancy",
+        "Decode",
+        "PageCodec",
+        "Lex",
+        "Map",
+        "WordOrder",
+        "WordDecode",
+        "WordCompare",
+        "Fixed",
+        "Proof",
+    );
+    proofs!("leaf/", "ReadBase", "ReadFrame", "ReadRoots", "ReadWidth", "WidthSlot", "WidthRead");
+    proofs!("search/", "LeafGrow", "ReadStart", "Advance");
+    proofs!("insert/", "InsLength");
+    proofs!("", "RedbPredicate");
+    proofs!(
+        "separator/",
+        "SeparatorKeys",
+        "SeparatorBase",
+        "SeparatorStack",
+        "SeparatorItem",
+        "SeparatorCodec",
+        "SeparatorSave",
+        "SeparatorField",
+        "SeparatorProject",
+        "SeparatorLoans",
+        "SeparatorPredicate",
+        "SeparatorCallback",
+        "SeparatorPrefix",
+        "SeparatorIterators",
+        "SeparatorStart",
+        "SeparatorZip",
+        "SeparatorCount",
+        "SeparatorCandidate",
+        "SeparatorLengths",
+        "SeparatorRange",
+        "SeparatorSlice",
+        "SeparatorCow",
+        "SeparatorReturn",
+        "SeparatorBorrowed",
+        "SeparatorMethod",
+        "SeparatorWrapper",
+        "SeparatorOption",
+        "SeparatorWidth",
+        "SeparatorEnter",
+        "SeparatorResume",
+        "SeparatorForward",
+        "SeparatorExit",
+        "SeparatorVerify",
+    );
+    request["proof"] = json!({
+        "source_root": ".",
+        "specification_module": "SeparatorSpec",
+        "specification": "Separator.specs",
+        "theorem_module": "SeparatorVerify",
+        "theorem": "Separator.verify",
+        "sources": sources,
+    });
+    let args = ["--child-timeout-secs", "2400", "--lean-memory-mb", "4096"];
+    let ok = run_request_with_args(dir.path(), "separator", &request, &args);
+    ok.expect_ok("selected_unit_verified");
+    ok.expect_profile_v2_assumptions();
+    let VerifyReceipt::Verified(receipt) = &ok.receipt else { unreachable!() };
+    assert_eq!(receipt.audit["canonicalRoot"], "Trusted.MirSemantics.UnitTheoremV2");
+    assert_eq!(receipt.selected.as_array().unwrap().len(), 8);
+    assert_eq!(receipt.audit["theorem"], "Separator.verify");
+    assert_eq!(receipt.audit["specification"], "Separator.specs");
+    let closure = receipt.audit["specificationClosure"].as_array().unwrap();
+    for name in ["ByteMir.program", "ByteMir.tbProgramMeta"] {
+        assert!(closure.iter().any(|d| d["module"] == "ByteMir" && d["name"] == name));
+    }
+}
+
 /// Check both the comparison predicate and the complete separator.
 /// The fixed-width version uses the left key directly.
 pub(crate) fn checks_pinned_redb_byte_separator() {
@@ -315,15 +437,18 @@ pub(crate) fn checks_pinned_redb_byte_separator() {
         manifest["program"]["bodies"][4]["identity"],
         "rust-path-v1::<&[u8] as types::Key>::separator::{closure#0}"
     );
+    let bytes = supplemental_mir(&capture, "ByteMir");
     check_tb_lemmas(
         &capture,
         &["Anneal/MirWp/TbCalls", "Anneal/Redb/PrefixCompare"],
         &[
             ("RedbTb", include_str!("RedbTb.lean")),
+            ("ByteMir", &bytes),
             ("RedbPredicate", include_str!("RedbPredicate.lean")),
             ("RedbSeparator", include_str!("RedbSeparator.lean")),
         ],
     );
+    verify_separator(&dir, request, &bytes);
 }
 
 /// Exercise calls to the raw sizing helpers through the actual buffer
@@ -432,6 +557,7 @@ fn retained_modules(ids: [(&'static str, &'static str); 2]) -> Vec<(&'static str
         leaf!("LeafEnd"),
         leaf!("LeafWidths"),
         leaf!("ReadFrame"),
+        leaf!("ReadMethods"),
         leaf!("ReadRoots"),
         leaf!("LeafEntry"),
         leaf!("LeafFrame"),
@@ -1087,6 +1213,7 @@ pub(crate) fn checks_pinned_redb_leaf_search() {
             search!("ReadCompare"),
             search!("ReadDecode"),
             leaf!("ReadFrame"),
+            leaf!("ReadMethods"),
             search!("LeafGrow"),
             search!("Advance"),
             search!("ReadLoan"),

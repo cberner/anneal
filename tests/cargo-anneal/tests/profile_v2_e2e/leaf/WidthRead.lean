@@ -23,6 +23,23 @@ open Anneal.MirSymExec.V2.ProgramExec
 
 variable {s v : StateTb} {t : TbTagVal}
 
+theorem load (f : Slot) (fresh : Fresh s.mem) :
+    loadOptionRefV2 (f.save s).mem .shared uint (addressOf s.mem.nextAllocId) =
+      .ok (f.width.map usize) := by
+  let a := s.mem.nextAllocId
+  let m := (f.save s).mem
+  have valid : refValidInMem m .shared widthTy (addr a) = .ok () :=
+    valid_spill fresh f.readable
+  have read : loadIndirectV2 m widthTy ⟨a,0⟩ = .ok (some f.widthVal) :=
+    load_fresh fresh f.readable.1
+  change (match refValidInMem m .shared widthTy (addr a) with
+    | .error k => Except.error k
+    | .ok () => match loadIndirectV2 m widthTy ⟨a,0⟩ with
+      | .error k => .error k
+      | .ok (some (.optionVal x)) => .ok x
+      | .ok _ => .error .undefined) = _
+  rw [valid,read]
+
 /-- The core read validates the option payload but its TB access is
 just to the first eight bytes, containing the discriminant. -/
 theorem slot_memory (f : Slot) (fresh : Fresh s.mem) :
@@ -31,22 +48,10 @@ theorem slot_memory (f : Slot) (fresh : Fresh s.mem) :
         .ok (.bool f.width.isNone) (f.save s).mem := by
   let a := s.mem.nextAllocId
   let m := (f.save s).mem
-  have valid : refValidInMem m .shared widthTy (addr a) = .ok () :=
-    valid_spill fresh f.readable
-  have read : loadIndirectV2 m widthTy ⟨a,0⟩ = .ok (some f.widthVal) :=
-    load_fresh fresh f.readable.1
-  have load : loadOptionRefV2 m .shared uint (addressOf a) = .ok (f.width.map usize) := by
-    change (match refValidInMem m .shared widthTy (addr a) with
-      | .error k => Except.error k
-      | .ok () => match loadIndirectV2 m widthTy ⟨a,0⟩ with
-        | .error k => .error k
-        | .ok (some (.optionVal x)) => .ok x
-        | .ok _ => .error .undefined) = _
-    rw [valid,read]
   change CoreCallOutcome.ofExcept (match loadOptionRefV2 m .shared uint (addressOf a) with
     | .error k => Except.error k
     | .ok x => .ok (Val.bool x.isNone, m)) = _
-  rw [load]
+  rw [f.load fresh]
   cases f.width <;> rfl
 
 theorem slot_read (f : Slot) (fresh : Fresh s.mem) (mem : v.mem = (f.save s).mem)

@@ -9,6 +9,7 @@
 prelude
 import Init.NotationExtra
 import RedbTb
+import ByteMir
 
 /-!
 Pinned c64caaa branch_separator::<&[u8]> with debug assertions off.
@@ -19,6 +20,9 @@ calling the real predicate, and compare the full returned memory.
 namespace RedbSeparator
 
 open RedbTb Trusted.MirAst Trusted.MirSemantics
+
+example : Captured.program = ByteMir.program := rfl
+example : Captured.tbProgramMeta = ByteMir.tbProgramMeta := rfl
 
 private def bytes (id : Nat) (values : List UInt8) : Allocation :=
   { allocId := id, alignLog2 := 0, mutability := .shared,
@@ -46,7 +50,11 @@ example : ValidEntryArgsTb Captured.body_0 (query [4, 9, 0] [4, 10, 1, 2]) := by
 -- One equal pair, then a mismatch. Borrow the two-byte prefix on the right.
 example : borrowed [4, 9, 0] [4, 10, 1, 2] 2 2 = true := by decide +kernel
 
--- Truncating the right key would not save space over the left one.
+-- A late mismatch still saves one byte over the left key.
+example : borrowed [0, 0, 0, 40, 99] [0, 0, 0, 41, 0] 2 4 = true := by decide +kernel
+
+-- Either equality at the candidate length disallows shortening.
+example : borrowed [1, 255] [2] 1 2 = true := by decide +kernel
 example : borrowed [4, 9] [4, 10, 1] 1 2 = true := by decide +kernel
 
 -- Exhaustion, including the empty left key, always returns the left view.

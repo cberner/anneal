@@ -51,7 +51,7 @@ theorem Frame.Source.grow (h : Source f s ptr tag) (g : Grows s u)
     (located : Located s.mem ptr) : Source f u ptr tag := by
   let ⟨aid,off,shape,range,field,tagOk⟩ := h.resident
   let ⟨a,base,rest⟩ := field.backing
-  refine ⟨⟨h.key.live.grow g,?_,h.key.check⟩,aid,off,shape,range.grow g,
+  refine ⟨⟨g.shared h.key.live,?_,h.key.check⟩,aid,off,shape,g.range range,
     ⟨field.layout,field.fits,a,g.inMemory base,rest⟩,?_⟩
   · rw [located.preserve g,h.key.valid]
   · change TbTagVal.ptrTag (tbLookupMemTag aid (startByte off 1) u.memTags) = _

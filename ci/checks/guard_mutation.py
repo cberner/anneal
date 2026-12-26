@@ -30,6 +30,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--jobs", type=int, default=64)
     ap.add_argument("--shard", default=None, help="Optional `<i/n>` shard (defaults to `ANNEAL_CI_SHARD`).")
     ap.add_argument("--timeout-sec", type=int, default=None, help="Optional limit for each command of the mutation runner (defaults to the runner's own).")
+    ap.add_argument("--incremental", action="store_true", help="Build the Rust mutants incrementally (the runner's `--incremental`).")
     ap.add_argument("--work-dir", type=pathlib.Path, default=_common.CANONICAL_WORK)
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
     ap.add_argument("--lean-bin", type=pathlib.Path, default=_common.DEFAULT_LEAN_BIN)
@@ -92,6 +93,7 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
         "--rustc", rustc_bin,
         "--jobs", jobs,
         *shard_args,
+        *(["--incremental"] if args.incremental else []),
     ]
     return [
         ("build-extract-unwind-baseline", baseline_cmd, work, env),

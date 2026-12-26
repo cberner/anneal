@@ -424,9 +424,39 @@ class WorkflowTests(unittest.TestCase):
             name: f"run={'false' if 'guard' in name else 'true'}\n"
             for name in self.planned})
 
+    def test_only_a_pull_request_builds_mutants_incrementally(self) -> None:
+        step = self.jobs["guard-mutation-extract"]["steps"][-1]
+        self.assertEqual(
+            step["env"]["EVENT_NAME"], "${{ github.event_name }}")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        scripts = Path(tmp.name) / "ci/scripts"
+        scripts.mkdir(parents=True)
+        # Stands in for the container: prints its arguments.
+        (scripts / "fork_container.sh").write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        (scripts / "fork_container.sh").chmod(0o755)
+        for event in ("pull_request", "push", "schedule", ""):
+            with self.subTest(event=event):
+                done = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                     step["run"]],
+                    cwd=tmp.name, capture_output=True, text=True, check=True,
+                    env={"PATH": os.environ["PATH"], "EVENT_NAME": event,
+                         "SHARD": "2/5"})
+                args = done.stdout.split("\n")[:-1]
+                expected = [
+                    "run", "anneal-verify", "--env", "ANNEAL_CI_SHARD=2/5",
+                    "--", "python3", "-I", "-B",
+                    "/work/ci/checks/guard_mutation.py", "--suite",
+                    "extract_guards", "--jobs", "16", "--timeout-sec", "300"]
+                if event == "pull_request":
+                    expected.append("--incremental")
+                self.assertEqual(args, expected)
+
     def test_shards_of_a_job_are_complete(self) -> None:
         shards = {"audit-pass1": 4, "pinned-redb": 4,
-                  "guard-mutation-extract": 10, "ws-test": 22}
+                  "guard-mutation-extract": 5, "ws-test": 22}
         for name, job in self.jobs.items():
             matrix = job.get("strategy", {}).get("matrix", {})
             with self.subTest(job=name):

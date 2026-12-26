@@ -85,12 +85,15 @@ guard lands in `trusted/rustc-capture/src/`:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+import contextlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import MISSING, asdict, dataclass, fields
 import functools
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import stat
@@ -4258,6 +4261,19 @@ def _parse_cargo_json_artifacts(
     return capture_bin, unit_bin
 
 
+# A capture hashes the whole Rust toolchain, and an unoptimized `sha2` hashes
+# about 12 times slower than an optimized one: a capture of a one-line crate
+# then takes 19 seconds, not 2. The baseline and every mutant link these
+# dependencies, so they are built optimized, with the settings of
+# `ci/test-profile.toml`, as in the other checks. `anneal-rustc-capture`
+# itself, which the guards mutate, stays unoptimized.
+_HASH_OPT_CONFIG = tuple(
+    arg
+    for package in ("cpufeatures", "digest", "sha2", "zstd-sys")
+    for arg in ("--config", f"profile.dev.package.{package}.opt-level=3")
+)
+
+
 def _build_extract_baseline(
     *,
     anneal_root: Path,
@@ -4303,6 +4319,7 @@ def _build_extract_baseline(
                     host_triple,
                     "--config",
                     'profile.dev.panic="unwind"',
+                    *_HASH_OPT_CONFIG,
                     "--target-dir",
                     str(base_target_dir),
                     "--message-format=json",
@@ -4355,6 +4372,7 @@ def _build_extract_baseline(
                     host_triple,
                     "--config",
                     'profile.dev.panic="unwind"',
+                    *_HASH_OPT_CONFIG,
                     "--target-dir",
                     str(base_target_dir),
                     "--message-format=json",
@@ -4556,6 +4574,55 @@ def _run_extract_unit_test(
     return proc.returncode, (proc.stdout + "\n" + proc.stderr).strip()
 
 
+def _incremental_args(incremental_dir: Path | None, kind: str) -> list[str]:
+    """Return the `rustc` options that reuse the work of earlier mutants.
+
+    A unit-test build and a library build have different command lines, and
+    `rustc` ignores a cache that another command line wrote, so each kind has
+    a cache of its own.
+    """
+    if incremental_dir is None:
+        return []
+    return ["-C", f"incremental={incremental_dir / kind}"]
+
+
+@contextlib.contextmanager
+def _extract_work_dir(
+    guard: ExtractGuard,
+    slots: queue.SimpleQueue[Path] | None,
+) -> Iterator[tuple[Path, Path | None]]:
+    """Yield the directory to build one mutant in, and its incremental cache.
+
+    Without `slots` (the default), every mutant gets a fresh temporary
+    directory and `rustc` compiles the whole crate, which takes most of a
+    guard's time. With `slots` (`--incremental`), a worker takes one of the
+    slot directories instead and builds the mutant in `<slot>/work`, which is
+    emptied first. `rustc` reuses an incremental cache only for the command
+    line that wrote it, and the paths of the source and of the output are
+    part of that command line, so they have to be the same for every mutant
+    that a slot builds. The cache in `<slot>/incremental` then holds the
+    compiled crate, and `rustc` compiles again only what the mutation
+    changed: it compares the contents of the sources, not their times.
+    """
+    if slots is None:
+        with tempfile.TemporaryDirectory(
+            prefix=f"anneal-gmut-{guard.guard_id}-"
+        ) as tmp:
+            yield Path(tmp), None
+        return
+    slot = slots.get()
+    try:
+        work = slot / "work"
+        if work.is_symlink():
+            raise RuntimeError(f"refusing symlinked work directory {work}")
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir()
+        yield work, slot / "incremental"
+    finally:
+        slots.put(slot)
+
+
 def _copy_mutated_extract_src(
     anneal_root: Path,
     guard: ExtractGuard,
@@ -4621,6 +4688,7 @@ def _compile_mutated_extract_unit(
     sysroot: str,
     env: dict[str, str],
     timeout_sec: int,
+    incremental_dir: Path | None = None,
 ) -> tuple[bool, str]:
     """Compile mutated `anneal-rustc-capture` lib unit tests directly."""
     cmd = [
@@ -4635,6 +4703,7 @@ def _compile_mutated_extract_unit(
         "panic=unwind",
         "-C",
         "debuginfo=0",
+        *_incremental_args(incremental_dir, "unit"),
     ]
     for d_dir in deps_dirs:
         cmd.extend(["-L", f"dependency={d_dir}"])
@@ -4680,6 +4749,7 @@ def _compile_mutated_extract_capture(
     sysroot: str,
     env: dict[str, str],
     timeout_sec: int,
+    incremental_dir: Path | None = None,
 ) -> tuple[bool, str]:
     """Compile mutated `anneal-rustc-capture` library + binary directly."""
     mut_rlib = tmp_path / "libanneal_rustc_capture.rlib"
@@ -4696,6 +4766,7 @@ def _compile_mutated_extract_capture(
         "panic=unwind",
         "-C",
         "debuginfo=0",
+        *_incremental_args(incremental_dir, "lib"),
     ]
     for d_dir in deps_dirs:
         lib_cmd.extend(["-L", f"dependency={d_dir}"])
@@ -4776,12 +4847,10 @@ def _check_one_extract_guard(
     deps_dirs: tuple[Path, ...],
     extern_rlibs: dict[str, Path],
     timeout_sec: int,
+    slots: queue.SimpleQueue[Path] | None = None,
 ) -> GuardResult:
     t0 = time.monotonic()
-    with tempfile.TemporaryDirectory(
-        prefix=f"anneal-gmut-{guard.guard_id}-"
-    ) as tmp:
-        tmp_path = Path(tmp)
+    with _extract_work_dir(guard, slots) as (tmp_path, incremental_dir):
         env = _extract_subprocess_env(
             rustc_bin, sysroot, tmp_path, host_triple
         )
@@ -4809,6 +4878,7 @@ def _check_one_extract_guard(
                 sysroot=sysroot,
                 env=env,
                 timeout_sec=timeout_sec,
+                incremental_dir=incremental_dir,
             )
             if not ok:
                 return GuardResult(
@@ -4891,6 +4961,7 @@ def _check_one_extract_guard(
             sysroot=sysroot,
             env=env,
             timeout_sec=timeout_sec,
+            incremental_dir=incremental_dir,
         )
         if not ok:
             return GuardResult(
@@ -6957,6 +7028,7 @@ def run_guard_mutation_suite(
     _precomputed_cone: DiffConeSelection | None = None,
     jobs: int = 4,
     timeout_sec: int = 60,
+    incremental: bool = False,
 ) -> dict[str, object]:
     """Run baseline verification and all selected single-guard mutations."""
     t_start = time.monotonic()
@@ -7536,6 +7608,15 @@ def run_guard_mutation_suite(
                 baseline_sec += time.monotonic() - t_ext_base
 
                 ext_workers = max(1, min(jobs, len(extract_guards)))
+                # One slot per worker, so that no two mutants build in the
+                # same directory at a time (`_extract_work_dir`).
+                slots: queue.SimpleQueue[Path] | None = None
+                if incremental:
+                    slots = queue.SimpleQueue()
+                    for index in range(ext_workers):
+                        slot = base_path / f"extract-slot-{index}"
+                        slot.mkdir()
+                        slots.put(slot)
                 with ThreadPoolExecutor(max_workers=ext_workers) as pool:
                     e_future_map = {
                         pool.submit(
@@ -7548,6 +7629,7 @@ def run_guard_mutation_suite(
                             deps_dirs=deps_dirs,
                             extern_rlibs=extern_rlibs,
                             timeout_sec=timeout_sec,
+                            slots=slots,
                         ): guard
                         for guard in extract_guards
                     }
@@ -7795,6 +7877,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help=(
+            "Build the extract mutants with rustc's incremental compilation, "
+            "each worker in a directory of its own, so that a mutant "
+            "compiles only what its mutation changed."
+        ),
+    )
+    parser.add_argument(
         "--list-selected",
         action="store_true",
         help=(
@@ -8004,6 +8095,7 @@ def main(argv: list[str] | None = None) -> int:
             _precomputed_cone=precomputed_cone,
             jobs=args.jobs,
             timeout_sec=args.timeout_sec,
+            incremental=args.incremental,
         )
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

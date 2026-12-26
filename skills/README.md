@@ -79,7 +79,7 @@ is verified.
 | Iterating on a proof | `cargo anneal verify --fast-check` | Stage `[6/6]` kernel replay and the target audit. It exits with code `3` and prints `UNVERIFIED_DEV_ONLY`. |
 | Finding where a Lean file fails or is slow | [`ci/anneal-lsp`](../docs/contributing/anneal-lsp.md) (`diag`, `goal`, `try`, `diagnose`) | Every file but the one it is asked about. Its answers are advisory. |
 | Editing `theory/` | `anneal-audit --pass1-scope=trusted-and-canary`, with `--changed-file <path>` for each edited file | Every `theory/` module that is neither in the canary cone, nor an edited file, nor imported by one. Modules that import an edited file are among them. All of Pass 2. |
-| Editing code that guard mutation covers | `ci/check_guard_mutation.py --diff-base <base>` | Guards that the diff from `<base>` cannot affect. |
+| Editing code that guard mutation covers | `ci/check_guard_mutation.py --diff-base <base> --incremental` | Guards that the diff from `<base>` cannot affect. With `--incremental`, a Rust mutant compiles only what its mutation changed. |
 
 CI runs the audit, the workspace tests and guard mutation in parallel shards
 on every pull request: `ci/checks.toml` in `google/anneal` and

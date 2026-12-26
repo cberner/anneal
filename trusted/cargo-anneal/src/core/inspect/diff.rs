@@ -1513,6 +1513,25 @@ pub fn diff_receipts(
             &h.foreign_entry_contracts,
             require_unchanged_specs,
         );
+        if b.replacements != h.replacements {
+            let lost = b.replacements.iter().any(|claim| !h.replacements.contains(claim));
+            let list = |claims: &[crate::core::replacements::FunctionReplacement]| {
+                let claims: Vec<String> = claims.iter().map(ToString::to_string).collect();
+                if claims.is_empty() { "<none>".to_owned() } else { claims.join(", ") }
+            };
+            push(
+                &mut changes,
+                if lost { DiffTier::TierA } else { DiffTier::TierB },
+                "audit.replacements",
+                list(&b.replacements),
+                list(&h.replacements),
+                if lost {
+                    "head no longer lists an equivalence claim of base"
+                } else {
+                    "head proves other equivalence claims"
+                },
+            );
+        }
         let b_warn_counts = count_warnings(&b.spec_warnings);
         let h_warn_counts = count_warnings(&h.spec_warnings);
         if b_warn_counts != h_warn_counts {
@@ -2577,6 +2596,50 @@ mod tests {
             "{:?}",
             bounded_diff.changes
         );
+    }
+
+    /// Receipts carry `audit.replacements`, reject malformed claims, and
+    /// report a lost claim as a regression.
+    #[test]
+    fn compares_and_validates_equivalence_claims() {
+        let claim = |program: &str| {
+            json!([{
+                "original": {"program": "captured", "function": "rust-path-v1::slow"},
+                "replacement": {"program": program, "function": "rust-path-v1::fast"},
+            }])
+        };
+        let parse = |replacements: Option<serde_json::Value>| {
+            let mut receipt = sample_success_json();
+            if let Some(value) = replacements {
+                receipt["audit"]["replacements"] = value;
+            }
+            parse_and_validate_receipt(&serde_json::to_vec(&receipt).unwrap())
+        };
+        let without = parse(None).unwrap();
+        let with = parse(Some(claim("captured"))).unwrap();
+        assert!(with.invariant_violations.is_empty(), "{:?}", with.invariant_violations);
+        assert!(with.unrecognized_fields.is_empty(), "{:?}", with.unrecognized_fields);
+
+        for (base, head, tier) in
+            [(&without, &with, DiffTier::TierB), (&with, &without, DiffTier::TierA)]
+        {
+            let diff = diff_receipts(base, head, false);
+            let change = diff.changes.iter().find(|c| c.field == "audit.replacements").unwrap();
+            assert_eq!(change.tier, tier, "{change:?}");
+            let listed = format!("{}{}", change.base, change.head);
+            assert!(
+                listed.contains("rust-path-v1::slow (captured) -> rust-path-v1::fast (captured)"),
+                "{change:?}"
+            );
+        }
+
+        let unknown = parse(Some(claim("other"))).unwrap();
+        assert!(
+            unknown.invariant_violations.iter().any(|v| v.contains("unknown program `other`")),
+            "{:?}",
+            unknown.invariant_violations
+        );
+        assert!(parse(Some(json!([{"original": 1}]))).is_err());
     }
 
     #[test]

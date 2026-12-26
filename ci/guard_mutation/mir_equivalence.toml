@@ -1,0 +1,540 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+# MIR semantics guards for Trusted/MirSemantics/Equivalence.
+[[guards]]
+guard_id = "equivalence_machine"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesV2 is about the machine that the claim names"
+anchor = """
+variable [ByteOrder]
+variable [tp : TargetLayoutProfile]
+"""
+replacement = ""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_machine"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_other_outcome"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysReturnsV2 allows only the expected outcome"
+anchor = """
+  SatisfiesPostV2 p q (fun outcome => outcome = .returned out) ∧"""
+replacement = """
+  WellFormedV2 p q ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_other_outcome"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_undefined_behavior"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysReturnsV2 excludes undefined behavior"
+anchor = """
+  SatisfiesPostV2 p q (fun outcome => outcome = .returned out) ∧"""
+replacement = """
+  (∀ outcome, BehaviorV2 p q outcome → outcome = .returned out) ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_undefined_behavior"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_divergence"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysReturnsV2 excludes divergence"
+anchor = """
+  ¬ DivergesV2 p q ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_divergence"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_no_return"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysReturnsV2 requires the return to be reached"
+anchor = """
+  ¬ DivergesV2 p q ∧
+  BehaviorV2 p q (.returned out)"""
+replacement = """
+  ¬ DivergesV2 p q ∧
+  True"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_no_return"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_undefined_call"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysSafeV2 excludes undefined behavior"
+anchor = """
+  BodyVerifiedV2 p defId body (fun _ => True) ∧"""
+replacement = """
+  getElem? p.bodies defId = some body ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_undefined_call"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_unsafe_fn"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysSafeV2 covers every valid call of an unsafe fn"
+anchor = """
+  BodyVerifiedV2 p defId body (fun _ => True) ∧"""
+replacement = """
+  BodyVerifiedV2 p defId body (fun _ => False) ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_unsafe_fn"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_address"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysSafeV2 covers callers with any allocation numbers"
+anchor = """
+  BodyVerifiedV2 p defId body (fun _ => True) ∧"""
+replacement = """
+  BodyVerifiedV2 p defId body (fun q =>
+    Nat.blt (maxAllocId q.callerMem.allocations) allocBaseAddrStride = true) ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_address"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_dangling"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysSafeV2 excludes dangling references in caller memory"
+anchor = """
+    BodyLeavesCallerSafeV2 p defId body (fun _ => True))"""
+replacement = """
+    True)"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_dangling"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_dangling_unsafe_fn"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "AlwaysSafeV2 excludes them for every valid call of an unsafe fn"
+anchor = """
+    BodyLeavesCallerSafeV2 p defId body (fun _ => True))"""
+replacement = """
+    BodyLeavesCallerSafeV2 p defId body (fun _ => False))"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_dangling"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_target"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameBuildV2 compares the target"
+anchor = """
+  old.target = new.target ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_target"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_target_feature"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameBuildV2 compares the CPU features of the build"
+anchor = """
+  old.targetFeature = new.targetFeature ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_target_feature"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_overflow_checks"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameBuildV2 compares overflow checks"
+anchor = """
+  old.overflowChecks = new.overflowChecks ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_overflow_checks"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_panic_strategy"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameBuildV2 compares the panic strategy"
+anchor = """
+  old.panicStrategy = new.panicStrategy"""
+replacement = """
+  True"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_panic_strategy"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_arity"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameInterfaceV2 compares the arity"
+anchor = """
+  a.argumentCount = b.argumentCount ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_arity"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_types"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameInterfaceV2 compares parameter and return types"
+anchor = """
+  a.locals.take (a.argumentCount + 1) = b.locals.take (b.argumentCount + 1) ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_types"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_trait_object"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameInterfaceV2 refuses trait objects"
+anchor = """
+  tyListHasDynV2 (a.locals.take (a.argumentCount + 1)) = false ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_trait_object"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_function_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameInterfaceV2 refuses types that ReplacesV2 cannot compare"
+anchor = """
+  tyListHasIncomparableV2 (a.locals.take (a.argumentCount + 1)) = false ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_function_pointer"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_function_pointer_leaf"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "tyHasIncomparableV2 finds function pointers and formatters"
+anchor = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter | .unsafeCell _ | .atomic _
+    | .opaqueHandle _ => true"""
+replacement = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter => false
+    | .unsafeCell _ | .atomic _ | .opaqueHandle _ => true"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_function_pointer_leaf"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_cell"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "tyHasIncomparableV2 finds cells"
+anchor = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter | .unsafeCell _ | .atomic _
+    | .opaqueHandle _ => true"""
+replacement = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter | .atomic _ | .opaqueHandle _ => true
+    | .unsafeCell p => tyHasIncomparableV2 p"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_cell"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_atomic"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "tyHasIncomparableV2 finds atomics"
+anchor = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter | .unsafeCell _ | .atomic _
+    | .opaqueHandle _ => true"""
+replacement = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter | .unsafeCell _
+    | .opaqueHandle _ => true
+    | .atomic p => tyHasIncomparableV2 p"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_atomic"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_handle"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "tyHasIncomparableV2 finds opaque handles"
+anchor = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter | .unsafeCell _ | .atomic _
+    | .opaqueHandle _ => true"""
+replacement = """
+    | .fnDef _ | .fnPtr _ | .fmtFormatter | .unsafeCell _ | .atomic _ => true
+    | .opaqueHandle _ => false"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_handle"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_function_pointer_inside"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "tyHasIncomparableV2 looks inside other types"
+anchor = """
+    | .rangeTo p | .rangeFrom p | .range p | .option p | .recAdt _ p =>
+      tyHasIncomparableV2 p"""
+replacement = """
+    | .rangeTo p | .rangeFrom p | .range p | .option p | .recAdt _ p =>
+      !tyHasIncomparableV2 p"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_function_pointer_inside"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_function_pointer_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "tyHasIncomparableV2 looks at every field"
+anchor = """
+    | t :: ts => tyHasIncomparableV2 t || tyListHasIncomparableV2 ts"""
+replacement = """
+    | t :: ts => tyHasIncomparableV2 t && tyListHasIncomparableV2 ts"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_function_pointer_field"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_abi"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameInterfaceV2 compares the calling convention"
+anchor = """
+  a.abi = b.abi ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_abi"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_cpu_feature"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "SameInterfaceV2 refuses additional CPU features"
+anchor = """
+  coversX86 a.targetFeature b.targetFeature = true"""
+replacement = """
+  True"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_cpu_feature"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_build"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 requires the same build"
+anchor = """
+  SameBuildV2 old new ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_build"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_unique_original"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 requires unique names in the original program"
+anchor = """
+  bodiesHaveUniqueIdentities old.bodies = true ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_unique_original"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_unique_replacement"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 requires unique names in the new program"
+anchor = """
+  bodiesHaveUniqueIdentities new.bodies = true ∧"""
+replacement = """
+  True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_unique_replacement"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_original_name"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 binds the name of the original"
+anchor = """
+    stringBeq a.identity f = true ∧"""
+replacement = """
+    True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_original_name"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_replacement_name"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 binds the name of the replacement"
+anchor = """
+    stringBeq b.identity g = true ∧"""
+replacement = """
+    True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_replacement_name"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_interface"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 requires the same interface"
+anchor = """
+    SameInterfaceV2 a b ∧"""
+replacement = """
+    True ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_interface"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_unsafe_original"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 requires that calls of the original are safe"
+anchor = """
+    AlwaysSafeV2 old i a ∧"""
+replacement = """
+    getElem? old.bodies i = some a ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_unsafe_original"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_unsafe_replacement"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 requires that calls of the replacement are safe"
+anchor = """
+    AlwaysSafeV2 new j b ∧"""
+replacement = """
+    getElem? new.bodies j = some b ∧"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_unsafe_replacement"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_result"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesOnMachineV2 preserves the result of the original"
+anchor = """
+      AlwaysReturnsV2 (entryProgForBody new j) q out"""
+replacement = """
+      WellFormedV2 (entryProgForBody new j) q"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_result"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_detection_original"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesV2 gives the original the CPU features of each machine"
+anchor = """
+    ReplacesOnMachineV2 (onX86Machine old has) f (onX86Machine new has) g"""
+replacement = """
+    ReplacesOnMachineV2 old f (onX86Machine new has) g"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_detection_original"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "equivalence_detection_replacement"
+target_file = "trusted/lean/Trusted/MirSemantics/Equivalence.lean"
+target_module = "Trusted/MirSemantics/Equivalence"
+description = "ReplacesV2 gives the replacement the CPU features of each machine"
+anchor = """
+    ReplacesOnMachineV2 (onX86Machine old has) f (onX86Machine new has) g"""
+replacement = """
+    ReplacesOnMachineV2 (onX86Machine old has) f new g"""
+fixture_module = "EquivalenceRefutations"
+theorem_name = "refute_equivalence_detection_replacement"
+sanity_module = "EquivalenceSanity"
+needs_wf_helper = false

@@ -6,14 +6,16 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-# Runs the `audit-pass1`, `audit-pass2`, `lint-and-tools` and `ws-test` checks
-# from `ci/checks.toml` in forks, where `ci-pr.yml` and `ci-trusted.yml` are
+# Runs the `audit-pass1`, `audit-pass2`, `lint-and-tools`, `ws-test`,
+# `guard-mutation-lean` and `guard-mutation-extract` checks from
+# `ci/checks.toml` in forks, where `ci-pr.yml` and `ci-trusted.yml` are
 # skipped because the `anneal-ci` engine release, GHCR registry and signing
 # identity exist only in `google/anneal`.
 #
 # Each job builds its image from the check's Dockerfile, vendors the locked
-# crates, and runs the check's command through `ci/scripts/fork_container.sh`,
-# which explains how its container compares with the engine's sandbox. The
+# crates if its check reads them, and runs the check's command through
+# `ci/scripts/fork_container.sh`, which explains how its container compares
+# with the engine's sandbox. The
 # `ws-bundle` jobs stand in for the engine's `build-workspace` stage and hand
 # their outputs to `ws-test` as artifacts kept for one day. The separate
 # `pinned-redb` job tests the pinned redb sources. Nothing is cached,
@@ -214,6 +216,94 @@ jobs:
           ci/scripts/fork_container.sh run anneal-verify \
             --nested-sandbox --env ANNEAL_TEST_REDB=/work/pinned-redb \
             -- bash /work/ci/scripts/run_pinned_redb.sh
+
+  # Each guard run disables one guard in a copy of its source and expects the
+  # guard's test to fail. This check and the next one have more shards than
+  # in `ci/checks.toml`, so that a shard takes about 20 minutes on a runner's
+  # four cores, as the rest of this workflow does.
+  guard-mutation-lean:
+    name: guard-mutation-lean (${{ matrix.shard }})
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/10, 2/10, 3/10, 4/10, 5/10, 6/10, 7/10, 8/10, 9/10, 10/10]
+    # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
+    # or artifacts.
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-base image
+        run: ci/scripts/fork_container.sh image anneal-base
+
+      - name: Run guard-mutation-lean shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          # The check has no `vendor-crates` data blob in `ci/checks.toml`.
+          # With four Lean processes on a runner, one file can take longer
+          # than the runner's limit of 60 seconds for a command.
+          ci/scripts/fork_container.sh run anneal-base --no-vendor \
+            --env "ANNEAL_CI_SHARD=${SHARD}" \
+            -- python3 -I -B /work/ci/checks/guard_mutation.py \
+              --lean-only --jobs 16 --timeout-sec 300
+
+  # The same for the guards in `trusted/rustc-capture/`, whose tests Cargo
+  # builds from the vendored crates.
+  guard-mutation-extract:
+    name: guard-mutation-extract (${{ matrix.shard }})
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
+    # Strip workflow runtime credentials so `ci/` scripts cannot touch caches
+    # or artifacts.
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-verify image
+        run: ci/scripts/fork_container.sh image anneal-verify
+
+      - name: Vendor locked crates
+        run: ci/scripts/fork_container.sh blobs
+
+      - name: Run guard-mutation-extract shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          ci/scripts/fork_container.sh run anneal-verify \
+            --env "ANNEAL_CI_SHARD=${SHARD}" \
+            -- python3 -I -B /work/ci/checks/guard_mutation.py \
+              --suite extract_guards --jobs 16 --timeout-sec 300
 
   ws-bundle:
     name: ws-bundle (${{ matrix.name }})

@@ -896,6 +896,22 @@ class GuardMutationUnitTests(unittest.TestCase):
         self.assertEqual(report["survived"], 0)
         self.assertEqual(report["errors"], 0)
 
+    def test_check_driver_passes_timeout_only_when_asked(self):
+        spec = importlib.util.spec_from_file_location(
+            "guard_mutation_driver", ANNEAL_ROOT / "ci/checks/guard_mutation.py"
+        )
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        for mode in (["--lean-only"], ["--suite", "extract_guards"]):
+            with self.subTest(mode=mode):
+                default = driver.build_steps(driver.parse_args(mode))[-1][1]
+                self.assertNotIn("--timeout-sec", default)
+                longer = driver.build_steps(
+                    driver.parse_args([*mode, "--timeout-sec", "300"])
+                )[-1][1]
+                at = longer.index("--timeout-sec")
+                self.assertEqual(longer[at + 1], "300")
+
     def test_checks_toml_wires_guard_mutation(self):
         checks = tomllib.loads(
             (ANNEAL_ROOT / "ci/checks.toml").read_text(encoding="utf-8")

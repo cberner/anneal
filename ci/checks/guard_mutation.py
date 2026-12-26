@@ -29,6 +29,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--suite", choices=("extract_guards",), help="Run Rust extract_guards suite.")
     ap.add_argument("--jobs", type=int, default=64)
     ap.add_argument("--shard", default=None, help="Optional `<i/n>` shard (defaults to `ANNEAL_CI_SHARD`).")
+    ap.add_argument("--timeout-sec", type=int, default=None, help="Optional limit for each command of the mutation runner (defaults to the runner's own).")
     ap.add_argument("--work-dir", type=pathlib.Path, default=_common.CANONICAL_WORK)
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
     ap.add_argument("--lean-bin", type=pathlib.Path, default=_common.DEFAULT_LEAN_BIN)
@@ -58,6 +59,8 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
     offline_env = _common.cargo_offline_env(args.vendor_dir, cargo_home=cargo_home)
     shard = args.shard or os.environ.get("ANNEAL_CI_SHARD") or ""
     shard_args = ["--shard", shard] if shard else []
+    if args.timeout_sec is not None:
+        shard_args += ["--timeout-sec", str(args.timeout_sec)]
 
     if args.lean_only:
         cmd = [

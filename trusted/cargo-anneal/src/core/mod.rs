@@ -24,6 +24,7 @@ pub mod foreign_entry;
 pub mod generic_items;
 pub mod identifiers;
 pub mod inspect;
+pub mod replacements;
 pub mod sanitize;
 pub mod unstable;
 

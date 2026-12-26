@@ -29,6 +29,7 @@ use crate::core::{
             DEFAULT_MAX_RECEIPT_JSON_BYTES, ObjectCursor, StrictJsonDom, escape_json_pointer_token,
         },
     },
+    replacements::{FunctionReplacement, validate_replacements},
     unstable::{
         ObservedUnstableFeature, ObservedUnstableSource, StabilityChannel,
         evaluate_unstable_channel,
@@ -811,6 +812,10 @@ pub struct SuccessReceipt {
     pub assumptions: Vec<String>,
     pub deferred: Vec<String>,
     pub spec_warnings: Vec<SpecWarningEntry>,
+    /// `audit.replacements`: the equivalence claims that the specification
+    /// proves about two functions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replacements: Vec<FunctionReplacement>,
     pub artifacts: Option<String>,
     pub unpinned_lean: Option<UnpinnedLeanRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2202,6 +2207,23 @@ fn parse_success_receipt(
     if audit_spec_warnings != spec_warnings {
         violations.push("top-level `spec_warnings` differs from `audit.specWarnings`".into());
     }
+    let replacements = match audit.opt_array("replacements")? {
+        Some(arr) => {
+            let claims = arr
+                .iter()
+                .enumerate()
+                .map(|(i, val)| {
+                    serde_json::from_value::<FunctionReplacement>(val.clone())
+                        .map_err(|e| format!("malformed `/audit/replacements/{i}`: {e}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Err(msg) = validate_replacements(&claims) {
+                violations.push(format!("`audit.replacements` invalid: {msg}"));
+            }
+            claims
+        }
+        None => Vec::new(),
+    };
     let audit_sources = match audit.get("sources") {
         None => {
             violations.push(
@@ -2567,6 +2589,7 @@ fn parse_success_receipt(
         assumptions,
         deferred,
         spec_warnings,
+        replacements,
         artifacts,
         unpinned_lean,
         shards,

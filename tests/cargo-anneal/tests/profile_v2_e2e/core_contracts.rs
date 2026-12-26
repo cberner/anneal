@@ -351,6 +351,8 @@ macro_rules! layout_modules {
     };
 }
 
+pub(crate) use layout_modules;
+
 // The combined theorem reuses the same reader and writer proofs as
 // the individual contracts. Keep each shared module in just one list.
 type LayoutFile = (&'static str, &'static str);
@@ -1622,7 +1624,8 @@ fn check_packing_source(dir: &Path) {
 
 // Share both M1 capture selections and all common inputs. Require
 // byte-for-byte agreement on every module present in both units.
-pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value) {
+pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, bytes: Option<&str>) {
+    let unit = if bytes.is_some() { "TreeCheck" } else { "PackingCheck" };
     check_packing_source(dir.path());
     with_page_sequence(|_, pages, assembly, scope| {
         with_mutation_routes(|_, source, routes, other| {
@@ -1682,6 +1685,51 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value) {
             ) {
                 add(name, "proof", body.to_owned());
             }
+            if let Some(bytes) = bytes {
+                crate::redb::separator_inputs(bytes, |role, module, text| {
+                    add(module, role, text.to_owned());
+                });
+                for &(name, body) in
+                    layout_modules!(TreeEditSpec, InsertTreeSpec, DeleteTreeSpec, TreeCheckSpec)
+                {
+                    add(name, "specification", body.to_owned());
+                }
+                for &(name, body) in layout_modules!(
+                    TreeImage,
+                    TreeReach,
+                    TreeUnique,
+                    TreeCount,
+                    TreeForest,
+                    TreeBoundary,
+                    TreeSplice,
+                    TreeSlot,
+                    TreeLeaves,
+                    InsertLeaves,
+                    InsertSlots,
+                    InsertRejoin,
+                    InsertPath,
+                    InsertRoot,
+                    DeleteResult,
+                    DeleteSlot,
+                    DeleteLocal,
+                    TreeInterval,
+                    DeleteNeighbor,
+                    DeleteArrays,
+                    DeleteJoin,
+                    DeleteInner,
+                    DeleteLeaves,
+                    TreeDelay,
+                    DeletePath,
+                    DeleteRoot,
+                    TreeExample,
+                    TreeEdits,
+                    TreeReplace,
+                    TreeGuard,
+                    TreeCheckVerify
+                ) {
+                    add(name, "proof", body.to_owned());
+                }
+            }
             let sources: Vec<_> = files
                 .into_iter()
                 .map(|(module, (role, body))| {
@@ -1692,10 +1740,10 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value) {
                 .collect();
             request["proof"] = json!({
                 "source_root": ".",
-                "specification_module": "PackingCheckSpec",
-                "specification": "PackingCheck.specs",
-                "theorem_module": "PackingCheckVerify",
-                "theorem": "PackingCheck.verify",
+                "specification_module": format!("{unit}Spec"),
+                "specification": format!("{unit}.specs"),
+                "theorem_module": format!("{unit}Verify"),
+                "theorem": format!("{unit}.verify"),
                 "sources": sources,
             });
         });
@@ -1706,9 +1754,15 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value) {
     ok.expect_profile_v2_assumptions();
     let VerifyReceipt::Verified(receipt) = &ok.receipt else { unreachable!() };
     assert_eq!(receipt.audit["canonicalRoot"], "Trusted.MirSemantics.UnitTheoremV2");
-    assert_eq!(receipt.audit["theorem"], "PackingCheck.verify");
+    assert_eq!(receipt.audit["theorem"], format!("{unit}.verify"));
+    assert_eq!(receipt.audit["specification"], format!("{unit}.specs"));
     assert_eq!(receipt.selected.as_array().unwrap().len(), 1);
     let closure = receipt.audit["specificationClosure"].as_array().unwrap();
+    if bytes.is_some() {
+        for name in ["ByteMir.program", "ByteMir.tbProgramMeta"] {
+            assert!(closure.iter().any(|d| d["module"] == "ByteMir" && d["name"] == name));
+        }
+    }
     for name in ["GateMir", "SplitMir", "BuildMir", "PlanMir", "FlowMir", "FillMir"] {
         assert!(closure.iter().any(|d| d["module"] == name), "missing {name}");
     }

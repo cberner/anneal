@@ -112,3 +112,20 @@ theorem execute {a b : Key} (valid : validCallerMemory cm = true)
   exact ⟨args, SharedBorrow.Run.exact_result start run⟩
 
 end Separator.Entry
+
+namespace Separator
+open Trusted.MirSemantics
+
+theorem law : Law ByteMir.program ByteMir.tbProgramMeta := by
+  refine ⟨rfl, rfl, ?_, rfl, ByteMir.body_0, ByteMir.body_3, rfl, rfl, rfl, rfl, ?_⟩
+  · decide
+  intro cm l n r m xs ys ok x y
+  dsimp only
+  intro lt
+  let ⟨valid, exactRun⟩ := Entry.execute (a := ⟨l, n⟩) (b := ⟨r, m⟩) ok x y
+  let ⟨same, contents⟩ := reads x y
+  refine ⟨valid, ?_, contents, routes lt⟩
+  rw [same]
+  exact exactRun
+
+end Separator

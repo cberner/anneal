@@ -8,7 +8,7 @@
 
 prelude
 import SeparatorMethod
-import WidthRead
+import LeafWidthRead
 
 namespace Separator
 

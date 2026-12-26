@@ -106,7 +106,7 @@ pub(crate) fn verifies_pinned_redb_leaf_occupancy() {
         include_str!("../fixtures/profile_v2_occupancy/Proof.lean"),
         4,
     );
-    crate::core_contracts::check_pinned_packing(&dir, request);
+    crate::core_contracts::check_pinned_packing(&dir, request, None);
 }
 
 fn tree_borrows_capture(dir: &TempDir, request: &Value) -> Command {
@@ -316,30 +316,8 @@ fn supplemental_mir(capture: &Path, module: &str) -> String {
         .replace("\nend Captured\n", &format!("\nend {module}\n"))
 }
 
-// Run the branch layout unit on the pinned library. Its u64 separator
-// and the byte specialization below come from the same no_std sources.
-// The byte method has a conditional contract on ordered input slices.
-// It needs no page-store assumptions.
-fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
-    request["scope"]["roots"] = json!([
-        "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
-        CURSOR_BOUNDS[0],
-        CURSOR_BOUNDS[1],
-        "tree_store::page_store::base::PageNumber::serialized_size",
-        "tree_store::page_store::base::PageNumber::to_le_bytes",
-        "tree_store::page_store::base::PageNumber::from_le_bytes",
-        "<u64 as types::Key>::compare",
-    ]);
-    request["scope"]["instantiations"] =
-        json!([{"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}]);
-
-    let mut sources = Vec::new();
-    let mut add = |role: &str, module: &str, source: &str| {
-        let path = format!("{module}.lean");
-        fs::write(dir.path().join(&path), source).unwrap();
-        sources.push(json!({"module": module, "role": role, "path": path}));
-    };
-    add("specification", "Spec", include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"));
+// Use the same byte capture and proof files for both receipts.
+pub(crate) fn separator_inputs(bytes: &str, mut add: impl FnMut(&str, &str, &str)) {
     add("specification", "ByteMir", bytes);
     add("specification", "SeparatorSpec", include_str!("separator/SeparatorSpec.lean"));
     macro_rules! proofs {
@@ -347,21 +325,10 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
             $(add("proof", $module, include_str!(concat!($dir, $module, ".lean")));)+
         };
     }
-    proofs!(
-        "../fixtures/profile_v2_branch_layout/",
-        "Tree",
-        "Occupancy",
-        "Decode",
-        "PageCodec",
-        "Lex",
-        "Map",
-        "WordOrder",
-        "WordDecode",
-        "WordCompare",
-        "Fixed",
-        "Proof",
-    );
-    proofs!("leaf/", "ReadBase", "ReadFrame", "ReadRoots", "ReadWidth", "WidthSlot", "WidthRead");
+    proofs!("../fixtures/profile_v2_branch_layout/", "Lex", "Map", "WordOrder");
+    // The branch reader already uses the module name WidthRead.
+    add("proof", "LeafWidthRead", include_str!("leaf/WidthRead.lean"));
+    proofs!("leaf/", "ReadBase", "ReadFrame", "ReadRoots", "ReadWidth", "WidthSlot");
     proofs!("search/", "LeafGrow", "ReadStart", "Advance");
     proofs!("insert/", "InsLength");
     proofs!("", "RedbPredicate");
@@ -398,8 +365,47 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
         "SeparatorResume",
         "SeparatorForward",
         "SeparatorExit",
-        "SeparatorVerify",
     );
+}
+
+// Run the branch layout unit on the pinned library. Its u64 separator
+// and the byte specialization below come from the same no_std sources.
+// The byte method has a conditional contract on ordered input slices.
+// It needs no page-store assumptions.
+fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
+    request["scope"]["roots"] = json!([
+        "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
+        CURSOR_BOUNDS[0],
+        CURSOR_BOUNDS[1],
+        "tree_store::page_store::base::PageNumber::serialized_size",
+        "tree_store::page_store::base::PageNumber::to_le_bytes",
+        "tree_store::page_store::base::PageNumber::from_le_bytes",
+        "<u64 as types::Key>::compare",
+    ]);
+    request["scope"]["instantiations"] =
+        json!([{"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}]);
+
+    let mut sources = Vec::new();
+    let mut add = |role: &str, module: &str, source: &str| {
+        let path = format!("{module}.lean");
+        fs::write(dir.path().join(&path), source).unwrap();
+        sources.push(json!({"module": module, "role": role, "path": path}));
+    };
+    add("specification", "Spec", include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"));
+    separator_inputs(bytes, &mut add);
+    add("proof", "SeparatorVerify", include_str!("separator/SeparatorVerify.lean"));
+    for &(module, body) in crate::core_contracts::layout_modules!(
+        Tree,
+        Occupancy,
+        Decode,
+        PageCodec,
+        WordDecode,
+        WordCompare,
+        Fixed,
+        Proof
+    ) {
+        add("proof", module, body);
+    }
     request["proof"] = json!({
         "source_root": ".",
         "specification_module": "SeparatorSpec",
@@ -451,6 +457,11 @@ pub(crate) fn checks_pinned_redb_byte_separator() {
         ],
     );
     verify_separator(&dir, request, &bytes);
+
+    // Compose both specializations with the controller's recursive
+    // insertion and deletion paths in the same pinned source tree.
+    let (dir, request) = stage_redb();
+    crate::core_contracts::check_pinned_packing(&dir, request, Some(&bytes));
 }
 
 /// Exercise calls to the raw sizing helpers through the actual buffer

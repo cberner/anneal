@@ -93,12 +93,49 @@ class TestCheckFixturesLean(unittest.TestCase):
             by_id["profile_v2_structs_index_drop/DropProof"].crate_root,
             "drop.rs",
         )
+        unwind = by_id["profile_v2_unwind"]
+        self.assertEqual(unwind.crate_name, "unwind_demo")
+        self.assertEqual(unwind.edition, "2024")
+        self.assertEqual(unwind.panic, "unwind")
+        self.assertEqual(unwind.scope_kind, "crate")
+        self.assertEqual(
+            unwind.helper_rels, ("profile_v2_unwind/Lemmas.lean",)
+        )
         self.assertEqual(by_id["profile_v2_zerocopy"].source_kind, "zerocopy")
         self.assertEqual(by_id["starnix/proof"].source_kind, "starnix")
         self.assertEqual(
             by_id["starnix/proof/ExecutionProof"].spec_decl,
             "ExecutionSpec.specs",
         )
+
+    def test_live_fixtures_stage_every_module_they_import(self) -> None:
+        # No CI job elaborates the fixtures with the script, so nothing else
+        # would notice that `_FIXTURE_OVERRIDES` lacks a helper module.
+        repo_root = _CI_DIR.parent
+        fix_root = repo_root / cfl.FIXTURES_REL
+        libraries = {"Anneal", "Init", "Lean", "Std", "Trusted"}
+        for spec in cfl.discover_fixtures(repo_root):
+            staged = {
+                "Captured",
+                "Expected",
+                spec.spec_module,
+                spec.proof_module,
+                *(Path(rel).stem for rel in spec.helper_rels),
+            }
+            for rel in (spec.spec_rel, *spec.helper_rels, spec.proof_rel):
+                source = cfl._strip_comments_and_strings(
+                    (fix_root / rel).read_text(encoding="utf-8"),
+                    cfl.LEAN_TOK_RE,
+                    cfl.LEAN_BLOCK_RE,
+                    "/-",
+                )
+                imported = {
+                    module
+                    for module in cfl.IMPORT_LINE_RE.findall(source)
+                    if module.split(".")[0] not in libraries
+                }
+                with self.subTest(fixture=spec.fixture_id, file=rel):
+                    self.assertLessEqual(imported, staged)
 
     def test_render_expected_lean_module_vs_prelude(self) -> None:
         mod_cap = b"-- comment\nmodule\nprelude\n"

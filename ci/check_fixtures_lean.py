@@ -354,6 +354,11 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "crate_name": "unit_agg_demo",
         "panic": "abort",
     },
+    "profile_v2_unwind": {
+        "helper_names": ("Lemmas.lean",),
+        "crate_name": "unwind_demo",
+        "edition": "2024",
+    },
     "profile_v2_vec_enum": {"crate_name": "vec_enum_demo", "panic": "abort"},
     "profile_v2_vec_ops": {
         "crate_name": "vec_ops_demo",

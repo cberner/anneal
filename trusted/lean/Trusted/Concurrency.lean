@@ -1226,6 +1226,32 @@ noncomputable def loadSlotPtrVal (mem : MemoryState) (ty : MirTy) :
     | .error _ => none
   | _ => none
 
+/-- The read of the place `projs` in a place of type `ty` at byte `base` of
+allocation `aid`, if it goes through a variant of an enum. The type does not say
+which variant the enum holds, so `projectMemoryLayoutV2` refuses such a place.
+`projectMemoryPlaceV2` finds it, as it does for the read itself, which faults if
+there is none. Going into a variant reads no tag
+(`compiler/rustc_const_eval/src/interpret/projection.rs:219-222`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// Downcasts only change the layout.
+> // (In particular, no check about whether this is even the active variant ...)
+> // So we just "offset" by 0."
+
+For a read of the discriminant of an enum at the place, the list has the whole
+enum, as in the other cases of `placeReadAccesses`. Rust reads only the tag, so
+the list can be too long there, but not too short. -/
+noncomputable def variantReadAccesses (mem : MemoryState) (aid : AllocId)
+    (base : Nat) (ty : MirTy) (projs : List ProjectionElem) :
+    List MemAccess :=
+  match projectMemoryPlaceV2 mem aid base ty [] projs with
+  | .ok (leafTy, off) =>
+    match layoutOfTyV2 leafTy with
+    | some lay =>
+      [{ kind := .read, allocId := aid, offset := off, size := lay.size }]
+    | none => []
+  | .error _ => []
+
 noncomputable def placeReadAccesses (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
     List MemAccess :=
@@ -1274,7 +1300,8 @@ noncomputable def placeReadAccesses (bodyLocals : List MirTy)
                   [{ kind := .read, allocId := aid
                      offset := p.offsetBytes.toNat + subOff, size := lay.size }]
                 | none => []
-              | .error _ => []
+              | .error _ =>
+                variantReadAccesses mem aid p.offsetBytes.toNat pt rest'
             | _, _ => []
           | _, _ => []
         ptrSlotRead ++ targetRead
@@ -1290,7 +1317,8 @@ noncomputable def placeReadAccesses (bodyLocals : List MirTy)
                 [{ kind := .read, allocId := mp.allocId
                    offset := mp.offset + subOff, size := lay.size }]
               | none => []
-            | .error _ => []
+            | .error _ =>
+              variantReadAccesses mem mp.allocId mp.offset baseTy projs'
           | .error _ => []
         | _ => []
     | _, _ => []
@@ -1543,8 +1571,11 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
       .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
              size := lay.size }]
     | _, _ => .ok []
+  -- `Option::take` replaces the whole `Option` and not only its payload
+  -- (`library/core/src/option.rs:1902`, `rust-lang/rust`
+  -- `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): "mem::replace(self, None)".
   | .memReplace ty, [(.ref _ _, .ptr p), _]
-  | .optionTake ty, [(.ref _ _, .ptr p)] =>
+  | .optionTake _, [(.ref _ ty, .ptr p)] =>
     match p.allocId, layoutOfTyV2 ty with
     | some aid, some lay =>
       .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat

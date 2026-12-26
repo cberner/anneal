@@ -68,6 +68,17 @@ a model of it.
    - `arcMutant_refuted`: `ArcCountCore` without `fence(Acquire)` before
      the final write.
    - `seqMutant_refuted`: `SeqLock` with a non-atomic payload read.
+3. **Accesses to an enum.**
+   - `variant_read_accesses`: a read through a variant is an access to the
+     bytes of the field and to no others.
+   - `one_refuted`: such a read races with a write by another thread. The
+     enum has one variant, so no read of a tag shows the race.
+   - `lateRead_refuted`: a field that a thread reads after it has published
+     the enum races with a write by another thread, although the read of the
+     tag does not. `early_read_completes` reads the field in time.
+   - `option_take_accesses`, `take_refuted`: `Option::take` is an access to
+     the whole `Option`, so it races with a read of the payload by another
+     thread. `take_after_read_completes` waits for that read.
 
 ## What this module does not prove
 
@@ -2107,6 +2118,404 @@ theorem page_str_as_bytes_accesses (mem : MemoryState) :
     nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem .strAsBytes
       [] [arg] = .ok ([], [tag, tag]) :=
   ⟨rfl, rfl⟩
+
+/-! ## 11. Accesses to an Enum -/
+
+/-- `enum Pair { Both(u8, u8), Neither }` with a direct `u8` tag at offset `0`.
+-/
+@[expose] noncomputable def pairTy : MirTy :=
+  .adtEnum ⟨7050, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7051, 3, 0, [1, 2]⟩ [byteTy, byteTy],
+     .struct_ ⟨7052, 3, 0, []⟩ []]
+
+/-- The place of field `i` of `Pair::Both`. -/
+@[expose] noncomputable def bothField (i : Nat) : List ProjectionElem :=
+  [.downcast 0, .field i byteTy]
+
+/-- `enum Nest { In(Pair), Out }`. Its tag is a niche in the tag of the `Pair`:
+`2` stands for `Out`. -/
+@[expose] noncomputable def nestTy : MirTy :=
+  .adtEnum ⟨7053, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, 2,
+    .niche 0 1 1 2⟩
+    [.struct_ ⟨7054, 3, 0, [0]⟩ [pairTy], .struct_ ⟨7055, 3, 0, []⟩ []]
+
+/-- `Option<u16>`: a tag of two bytes and the payload. -/
+@[expose] noncomputable def optTy : MirTy := .option (.int .i16 false)
+
+/-- The accesses of a read of the place `projs` in a value of type `ty` with the
+four bytes `bytes` at byte `4` of allocation `3`. The value is behind a pointer,
+in a local in memory, and in the second field of such a local. The stack slot of
+a local starts at byte `0` (`allocateStack`), so no run has the second case. It
+shows that the offset of the slot counts. -/
+@[expose] noncomputable def variantAccesses (ty : MirTy)
+    (bytes : List AllocByte) (projs : List ProjectionElem) :
+    List (List MemAccess) :=
+  let holder : MirTy := .struct_ ⟨7056, 8, 2, [0, 4]⟩ [.int .i32 false, ty]
+  let mem : MemoryState :=
+    { nextAllocId := 4
+      allocations :=
+        [{ allocId := 3, alignLog2 := 2, mutability := .mut
+           bytes := List.replicate 4 (.init 0 none) ++ bytes }] }
+  [placeReadAccesses [.unit, .rawPtr .mut ty]
+     [.immediate none, .immediate (some (.ptr ⟨some 3, 4, .isize⟩))] mem
+     ⟨1, .deref :: projs⟩,
+   placeReadAccesses [.unit, ty] [.immediate none, .indirect ⟨3, 4⟩] mem
+     ⟨1, projs⟩,
+   placeReadAccesses [.unit, holder] [.immediate none, .indirect ⟨3, 0⟩] mem
+     ⟨1, .field 1 ty :: projs⟩]
+
+/-- A read of a field of a variant is an access to the bytes of the field, and
+not to the tag or to another field. This holds for a `Pair`, for the `Pair` in a
+`Nest`, and for the payload of an `Option`. The read of a field of a variant
+that the enum does not hold faults, so it needs no access. -/
+theorem variant_read_accesses :
+    let read (offset size : Nat) :=
+      List.replicate 3 [MemAccess.mk .read 3 offset size]
+    let both : List AllocByte :=
+      [.init 0 none, .init 4 none, .init 5 none, .uninit]
+    let some_ : List AllocByte :=
+      [.init 1 none, .init 0 none, .init 7 none, .init 0 none]
+    variantAccesses pairTy both (bothField 0) = read 5 1 ∧
+    variantAccesses pairTy both (bothField 1) = read 6 1 ∧
+    variantAccesses nestTy both
+      (.downcast 0 :: .field 0 pairTy :: bothField 1) = read 6 1 ∧
+    variantAccesses optTy some_ [.downcast 1, .field 0 (.int .i16 false)] =
+      read 6 2 ∧
+    variantAccesses pairTy (.init 1 none :: both.drop 1) (bothField 0) =
+      List.replicate 3 [] :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `enum One { A(u8) }`, which has no tag. -/
+@[expose] noncomputable def oneTy : MirTy :=
+  .adtEnum ⟨7057, 1, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+    [.struct_ ⟨7058, 1, 0, [0]⟩ [byteTy]]
+
+/-- `let One::A(x) = *cell.get(); x`, or `*cell.get() = One::A(1)` if `write`.
+
+```text
+fn one(_1: &UnsafeCell<One>) -> u8 {
+  bb0: _2 = UnsafeCell::get(copy _1) -> bb1
+  bb1: _0 = copy (((*_2) as A).0: u8); return
+    // if `write`: (*_2) = One::A(const 1_u8); return
+}
+``` -/
+@[expose] noncomputable def oneBody (write : Bool) : Body :=
+  { argumentCount := 1
+    locals := [if write then .unit else byteTy,
+      .ref .shared (.unsafeCell oneTy), .rawPtr .mut oneTy]
+    basicBlocks := [
+      { statements := []
+        terminator := .coreCall (.unsafeCellGet oneTy) [.copy ⟨1, []⟩]
+          ⟨2, []⟩ (some 1) .continue_ },
+      { statements := [
+          if write then
+            .assign ⟨2, [.deref]⟩ (.aggregateAdtEnum oneTy 0 [byteOp 1])
+          else .assign ⟨0, []⟩ (.use (.copy ⟨2, .deref :: bothField 0⟩))]
+        terminator := .return_ }]
+    identity := if write then "canary::write_one" else "canary::read_one" }
+
+@[expose] noncomputable def oneProg : Program :=
+  mkProg [oneBody false, oneBody true]
+
+@[expose] noncomputable def oneEntries : List ConcThreadEntry :=
+  [⟨0, oneBody false, [cellPtr]⟩, ⟨1, oneBody true, [cellPtr]⟩]
+
+@[expose] noncomputable def oneClient : ConcurrentClient :=
+  ⟨oneProg,
+    pinnedSpec (fun tid => tid) (syncCm 0) [[cellPtr], [cellPtr]] concGaps⟩
+
+/-- The two accesses are a data race, whichever comes first. -/
+theorem one_fault_traces :
+    let start := initOr emptyConcState (syncCm 0) oneEntries
+    traceFault oneProg [stepT0, stepT0, stepT1, stepT1] start =
+      some .undefined ∧
+    traceFault oneProg [stepT1, stepT1, stepT0, stepT0] start =
+      some .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Negative control: a read of the only variant of an enum that another thread
+replaces refutes the claim. -/
+theorem one_refuted : ¬ ConcurrentClientClaim oneClient :=
+  pinned_refuted oneProg (fun tid => tid) (syncCm 0) [[cellPtr], [cellPtr]]
+    concGaps oneEntries [stepT0, stepT0, stepT1, stepT1] .undefined
+    (validConcArgs_intro (entries := oneEntries) rfl rfl rfl rfl rfl rfl
+      rfl rfl rfl) rfl rfl one_fault_traces.1
+
+/-- Caller memory with `Pair::Both(first, 5)` in allocation `1` and an atomic
+word, initially `0`, in allocation `2`. -/
+@[expose] noncomputable def pairCm (first : AllocByte) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none, first, .init 5 none] },
+    { allocId := 2, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none] }]⟩
+
+/-- A function that shows its argument to another thread after it has looked at
+the variant. It reads the field before that if `early`, and after it otherwise.
+A `match` with a guard that does the store has the second order.
+
+```text
+fn publish(_1: &Atomic<u8>, _2: &UnsafeCell<Pair>) {
+  bb0: _3 = UnsafeCell::get(copy _2) -> bb1
+  bb1: _4 = discriminant((*_3)); switchInt(copy _4) -> [0: bb2, otherwise: bb4]
+  bb2: [_6 = copy (((*_3) as Both).1: u8)];              // if `early`
+       _5 = Atomic::store(copy _1, const 1_u8, Release) -> bb3
+  bb3: [_6 = copy (((*_3) as Both).1: u8)]; goto -> bb4  // if not
+  bb4: return
+}
+``` -/
+@[expose] noncomputable def publishBody (early : Bool) : Body :=
+  let read : StatementKind :=
+    .assign ⟨6, []⟩ (.use (.copy ⟨3, .deref :: bothField 1⟩))
+  { argumentCount := 2
+    locals := [.unit, atomTy, .ref .shared (.unsafeCell pairTy),
+      .rawPtr .mut pairTy, .int .isize true, .unit, byteTy]
+    basicBlocks := [
+      { statements := []
+        terminator := .coreCall (.unsafeCellGet pairTy) [.copy ⟨2, []⟩]
+          ⟨3, []⟩ (some 1) .continue_ },
+      { statements := [.assign ⟨4, []⟩ (.discriminant ⟨3, [.deref]⟩)]
+        terminator := .switchInt (.copy ⟨4, []⟩)
+          ⟨[(BitVec.ofNat 128 0, 2)], 4⟩ },
+      { statements := if early then [read] else []
+        terminator := .coreCall (.atomicStore byteTy)
+          [.copy ⟨1, []⟩, byteOp 1, ordRelease] ⟨5, []⟩ (some 3) .continue_ },
+      { statements := if early then [] else [read], terminator := .goto 4 },
+      { statements := [], terminator := .return_ }]
+    identity := "canary::publish" }
+
+/-- ```text
+fn replace_if_published(_1: &Atomic<u8>, _2: &UnsafeCell<Pair>) {
+  bb0: _3 = UnsafeCell::get(copy _2) -> bb1
+  bb1: _4 = Atomic::load(copy _1, Acquire) -> bb2
+  bb2: switchInt(copy _4) -> [0: bb4, otherwise: bb3]
+  bb3: (*_3) = Pair::Both(const 8_u8, const 9_u8); goto -> bb4
+  bb4: return
+}
+``` -/
+@[expose] noncomputable def replaceBody : Body where
+  argumentCount := 2
+  locals := [.unit, atomTy, .ref .shared (.unsafeCell pairTy),
+    .rawPtr .mut pairTy, byteTy]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.unsafeCellGet pairTy) [.copy ⟨2, []⟩]
+        ⟨3, []⟩ (some 1) .continue_ },
+    { statements := []
+      terminator := .coreCall (.atomicLoad byteTy)
+        [.copy ⟨1, []⟩, ordAcquire] ⟨4, []⟩ (some 2) .continue_ },
+    { statements := []
+      terminator := .switchInt (.copy ⟨4, []⟩)
+        ⟨[(BitVec.ofNat 128 0, 4)], 3⟩ },
+    { statements := [.assign ⟨3, [.deref]⟩
+        (.aggregateAdtEnum pairTy 0 [byteOp 8, byteOp 9])]
+      terminator := .goto 4 },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::replace_if_published"
+
+@[expose] noncomputable def publishProg (early : Bool) : Program :=
+  mkProg [publishBody early, replaceBody]
+
+@[expose] noncomputable def publishEntries (early : Bool) :
+    List ConcThreadEntry :=
+  [⟨0, publishBody early, [atomPtr, cellPtr]⟩,
+    ⟨1, replaceBody, [atomPtr, cellPtr]⟩]
+
+@[expose] noncomputable def publishS0 (early : Bool) (first : AllocByte) :
+    ConcurrentState :=
+  initOr emptyConcState (pairCm first) (publishEntries early)
+
+/-- Thread `0` reads the tag and publishes the enum, thread `1` sees that and
+replaces the enum, and thread `0` then reads the field. -/
+@[expose] def lateReadTrace : List ConcChoice :=
+  [stepT0, stepT0, stepT0, sel 0 0 tsA tsB,
+    stepT1, sel 1 1 tsA tsA, stepT1, stepT1, stepT0]
+
+@[expose] noncomputable def lateReadClient (first : AllocByte) :
+    ConcurrentClient :=
+  ⟨publishProg false,
+    pinnedSpec (fun tid => tid) (pairCm first) syncArgss concGaps⟩
+
+theorem lateRead_admitted :
+    concEntriesAdmittedV2 (publishProg false) (publishEntries false) = true :=
+  rfl
+
+theorem lateRead_valid_entry :
+    ValidConcurrentEntryArgsV2 (publishProg false)
+      (pinnedHarness (fun tid => tid) (pairCm (.init 4 none)) syncArgss)
+      (pairCm (.init 4 none)) syncArgss :=
+  validConcArgs_intro (entries := publishEntries false) rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl
+
+/-- The read of the tag happens before the write, so only the access to the
+field shows the race. -/
+theorem lateRead_fault_trace :
+    traceFault (publishProg false) lateReadTrace
+      (publishS0 false (.init 4 none)) = some .undefined := rfl
+
+/-- Negative control: a read of a field after the enum is published refutes the
+claim. -/
+theorem lateRead_refuted :
+    ¬ ConcurrentClientClaim (lateReadClient (.init 4 none)) :=
+  pinned_refuted (publishProg false) (fun tid => tid) (pairCm (.init 4 none))
+    syncArgss concGaps (publishEntries false) lateReadTrace .undefined
+    lateRead_valid_entry rfl rfl lateRead_fault_trace
+
+/-- The same schedule for a thread `0` that reads the field before it publishes
+the enum, until both threads have returned. -/
+@[expose] def earlyReadTrace : List ConcChoice :=
+  [stepT0, stepT0, stepT0, stepT0, sel 0 0 tsA tsB,
+    stepT1, sel 1 1 tsA tsA, stepT1, stepT1, stepT0, stepT1, stepT0, stepT1]
+
+/-- Paired control: the early read takes every step without a fault. -/
+theorem early_read_completes :
+    traceCompletes (publishProg true) earlyReadTrace
+      (publishS0 true (.init 4 none)) = true := rfl
+
+/-- `Option::take` reads and writes the whole `Option`, on both concurrent
+machines. -/
+theorem option_take_accesses (mem : MemoryState) :
+    let args : List (MirTy × Val) :=
+      [(.ref .mut optTy, .ptr ⟨some 3, 4, .isize⟩)]
+    let whole : List MemAccess := [.mk .read 3 4 4, .mk .write 3 4 4]
+    nonAtomicCoreOpAccesses mem (.optionTake (.int .i16 false)) args =
+      .ok whole ∧
+    (nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem
+      (.optionTake (.int .i16 false)) [] args).map (·.1) = .ok whole :=
+  ⟨rfl, rfl⟩
+
+/-- A thread that shows an `Option` of its own to another thread, and takes the
+value out of it when that thread says that it has read the payload. It returns,
+which ends the life of the `Option`, only when the other thread is done.
+
+```text
+fn take_when_read(_1: &Atomic<u8>, _2: &Atomic<*mut Option<u16>>) {
+  bb0: _3 = Option::<u16>::Some(const 5_u16); _4 = &raw mut _3;
+       _5 = Atomic::store(copy _2, copy _4, Release) -> bb1
+  bb1: _6 = Atomic::load(copy _1, load) -> bb2
+  bb2: switchInt(copy _6) -> [0: bb1, otherwise: bb3]
+  bb3: _7 = &mut _3; _8 = Option::<u16>::take(move _7) -> bb4
+  bb4: _6 = Atomic::load(copy _1, Acquire) -> bb5
+  bb5: switchInt(copy _6) -> [2: bb6, otherwise: bb4]
+  bb6: return
+}
+``` -/
+@[expose] noncomputable def takeBody (load : Operand) : Body where
+  argumentCount := 2
+  locals := [.unit, atomTy, .ref .shared (.atomic (.rawPtr .mut optTy)),
+    optTy, .rawPtr .mut optTy, .unit, byteTy, .ref .mut optTy, optTy]
+  basicBlocks := [
+    { statements := [.assign ⟨3, []⟩ (.aggregateOption 1 (.int .i16 false)
+          (some (.constant ⟨.int .i16 false, .scalar (BitVec.ofNat 128 5)⟩))),
+        .assign ⟨4, []⟩ (.addressOf .mut ⟨3, []⟩)]
+      terminator := .coreCall (.atomicStore (.rawPtr .mut optTy))
+        [.copy ⟨2, []⟩, .copy ⟨4, []⟩, ordRelease] ⟨5, []⟩ (some 1)
+        .continue_ },
+    { statements := []
+      terminator := .coreCall (.atomicLoad byteTy)
+        [.copy ⟨1, []⟩, load] ⟨6, []⟩ (some 2) .continue_ },
+    { statements := []
+      terminator := .switchInt (.copy ⟨6, []⟩)
+        ⟨[(BitVec.ofNat 128 0, 1)], 3⟩ },
+    { statements := [.assign ⟨7, []⟩ (.ref .mut ⟨3, []⟩)]
+      terminator := .coreCall (.optionTake (.int .i16 false))
+        [.move ⟨7, []⟩] ⟨8, []⟩ (some 4) .continue_ },
+    { statements := []
+      terminator := .coreCall (.atomicLoad byteTy)
+        [.copy ⟨1, []⟩, ordAcquire] ⟨6, []⟩ (some 5) .continue_ },
+    { statements := []
+      terminator := .switchInt (.copy ⟨6, []⟩)
+        ⟨[(BitVec.ofNat 128 2, 6)], 4⟩ },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::take_when_read"
+
+/-- The other thread. It waits for the `Option` and reads only its payload,
+through a pointer to the same bytes with another type, and not the tag. Then it
+says so with `1`, in the order `store`, and that it is done with `2`.
+
+```text
+fn read_payload(_1: &Atomic<u8>, _2: &Atomic<*mut Option<u16>>) {
+  bb0: _3 = Atomic::load(copy _2, Acquire) -> bb1
+  bb1: _7 = <*mut Option<u16>>::is_null(copy _3) -> bb2
+  bb2: switchInt(copy _7) -> [0: bb3, otherwise: bb0]
+  bb3: _4 = copy _3 as *mut [u16; 2] (PtrToPtr);
+       _5 = copy (*_4)[1 of 2];
+       _6 = Atomic::store(copy _1, const 1_u8, store) -> bb4
+  bb4: _6 = Atomic::store(copy _1, const 2_u8, Release) -> bb5
+  bb5: return
+}
+``` -/
+@[expose] noncomputable def readPayloadBody (store : Operand) : Body where
+  argumentCount := 2
+  locals := [.unit, atomTy, .ref .shared (.atomic (.rawPtr .mut optTy)),
+    .rawPtr .mut optTy, .rawPtr .mut (.array (.int .i16 false) 2),
+    .int .i16 false, .unit, .bool]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.atomicLoad (.rawPtr .mut optTy))
+        [.copy ⟨2, []⟩, ordAcquire] ⟨3, []⟩ (some 1) .continue_ },
+    { statements := []
+      terminator := .coreCall (.ptrIsNull .mut optTy)
+        [.copy ⟨3, []⟩] ⟨7, []⟩ (some 2) .continue_ },
+    { statements := []
+      terminator := .switchInt (.copy ⟨7, []⟩)
+        ⟨[(BitVec.ofNat 128 0, 3)], 0⟩ },
+    { statements := [.assign ⟨4, []⟩ (.cast .ptrToPtr (.copy ⟨3, []⟩)
+          (.rawPtr .mut (.array (.int .i16 false) 2))),
+        .assign ⟨5, []⟩ (.use (.copy ⟨4, [.deref, .constantIndex 1 2 false]⟩))]
+      terminator := .coreCall (.atomicStore byteTy)
+        [.copy ⟨1, []⟩, byteOp 1, store] ⟨6, []⟩ (some 4) .continue_ },
+    { statements := []
+      terminator := .coreCall (.atomicStore byteTy)
+        [.copy ⟨1, []⟩, byteOp 2, ordRelease] ⟨6, []⟩ (some 5) .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::read_payload"
+
+/-- A null `*mut Option<u16>` in allocation `1` and an atomic word, initially
+`0`, in allocation `2`. -/
+@[expose] noncomputable def takeCm : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 3, mutability := .mut
+      bytes := List.replicate 8 (.init 0 none) },
+    { allocId := 2, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none] }]⟩
+
+@[expose] noncomputable def takeProg (load store : Operand) : Program :=
+  mkProg [takeBody load, readPayloadBody store]
+
+@[expose] noncomputable def takeEntries (load store : Operand) :
+    List ConcThreadEntry :=
+  [⟨0, takeBody load, [atomPtr, cellPtr]⟩,
+    ⟨1, readPayloadBody store, [atomPtr, cellPtr]⟩]
+
+@[expose] noncomputable def takeS0 (load store : Operand) : ConcurrentState :=
+  initOr emptyConcState takeCm (takeEntries load store)
+
+/-- Thread `0` shows its `Option`, thread `1` reads the payload, and thread `0`
+then takes the value. -/
+@[expose] def takeTrace : List ConcChoice :=
+  [stepT0, stepT0, sel 0 0 tsA tsB,
+    sel 1 1 tsA tsA, stepT1, stepT1, stepT1, stepT1, sel 1 0 tsA tsB,
+    sel 0 1 tsA tsA, stepT0, stepT0, stepT0]
+
+@[expose] noncomputable def takeClient : ConcurrentClient :=
+  ⟨takeProg ordRelaxed ordRelaxed,
+    pinnedSpec (fun tid => tid) takeCm syncArgss concGaps⟩
+
+/-- Negative control: `Relaxed` orders nothing, so the `take` races with the
+read of the payload. Nothing else in the program is a race: it orders the rest
+by the pointer and by the value `2`. -/
+theorem take_refuted : ¬ ConcurrentClientClaim takeClient :=
+  pinned_refuted (takeProg ordRelaxed ordRelaxed) (fun tid => tid) takeCm
+    syncArgss concGaps (takeEntries ordRelaxed ordRelaxed) takeTrace .undefined
+    (validConcArgs_intro (entries := takeEntries ordRelaxed ordRelaxed) rfl rfl
+      rfl rfl rfl rfl rfl rfl rfl) rfl rfl rfl
+
+/-- Paired control: with `Release` and `Acquire` the same schedule runs to its
+end. -/
+theorem take_after_read_completes :
+    traceCompletes (takeProg ordAcquire ordRelease)
+      (takeTrace ++ [sel 1 0 tsB tsC, sel 0 2 tsA tsA, stepT0, stepT0, stepT1])
+      (takeS0 ordAcquire ordRelease) = true :=
+  rfl
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

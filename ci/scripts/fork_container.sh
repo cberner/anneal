@@ -30,6 +30,8 @@
 #                           from `PATH`, as the engine does for a sub-sandbox
 #                           with `disable_lean_elab = true`.
 #       --zerocopy          Mount the zerocopy tree that `blobs` fetched.
+#       --no-vendor         Mount no vendored crates, for a check that has no
+#                           `vendor-crates` data blob in `ci/checks.toml`.
 #       --env NAME=VALUE    Set one more environment variable.
 
 set -euo pipefail
@@ -155,7 +157,7 @@ run_check() {
   shift
   require_env_name "${env_name}"
 
-  local nested_sandbox=0 mask_lean=0
+  local nested_sandbox=0 mask_lean=0 vendor=1
   local -a opts=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -181,6 +183,10 @@ run_check() {
         )
         shift
         ;;
+      --no-vendor)
+        vendor=0
+        shift
+        ;;
       --env)
         if [ "$#" -lt 2 ]; then
           die "run: --env needs NAME=VALUE"
@@ -200,8 +206,11 @@ run_check() {
   if [ "$#" -eq 0 ]; then
     die "run: expected a command after \`--\`"
   fi
-  if [ ! -d "${VENDOR_DIR}" ]; then
-    die "run: no vendored crates; run \`blobs\` first"
+  if [ "${vendor}" -eq 1 ]; then
+    if [ ! -d "${VENDOR_DIR}" ]; then
+      die "run: no vendored crates; run \`blobs\` first"
+    fi
+    opts+=(-v "${VENDOR_DIR}:/opt/anneal-cargo-vendor:ro")
   fi
   if [ "${mask_lean}" -eq 1 ]; then
     local lean_free_path
@@ -250,7 +259,6 @@ run_check() {
     -v "${GITHUB_WORKSPACE}:/work:ro" \
     -v "${RUNNER_TEMP}/scratch:/scratch:rw" \
     -v "${RUNNER_TEMP}/tmp:/tmp:rw" \
-    -v "${VENDOR_DIR}:/opt/anneal-cargo-vendor:ro" \
     -w /work \
     -e HOME=/scratch/home \
     -e TMPDIR=/tmp \

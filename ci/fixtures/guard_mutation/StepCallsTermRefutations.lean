@@ -3388,4 +3388,156 @@ theorem refute_page_builder_consume :
     allowed .sliceMap [copy, arg] = false :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+private def mapOrWord := MirTy.int .i64 false
+
+private def mapOrHeader : MirTy := .struct_ ⟨31, 8, 3, [0]⟩ [mapOrWord]
+
+private def mapOrOption : MirTy :=
+  .adtEnum ⟨32, 16, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+    [.struct_ ⟨33, 16, 3, []⟩ [], .struct_ ⟨34, 16, 3, [8]⟩ [mapOrHeader]]
+
+private def mapOrEnv : MirTy := .struct_ ⟨35, 0, 0, []⟩ []
+
+private def mapOrCallback : Body :=
+  { argumentCount := 2, locals := [mapOrWord, .ref .shared mapOrEnv, mapOrHeader]
+    basicBlocks := [
+      { statements := [.assign ⟨0, []⟩ (.use (.copy ⟨2, [.field 0 mapOrWord]⟩))]
+        terminator := .return_ }] }
+
+private def mapOrProgram (version : Nat) : Program :=
+  let caller : Body :=
+    { argumentCount := 3, locals := [mapOrWord, mapOrOption, mapOrWord, mapOrEnv]
+      basicBlocks := [
+        { statements := [], terminator := .callVia .optionMapOr 1
+            [.move ⟨1, []⟩, .copy ⟨2, []⟩, .move ⟨3, []⟩]
+            ⟨0, []⟩ (some 1) .unreachable },
+        { statements := [], terminator := .return_ }] }
+  { scope := .unit, pointerWidthBits := 64, mirProfileVersion := version
+    panicStrategy := .abort, hasLocalPanicHandler := false, bodies := [caller, mapOrCallback] }
+
+private def mapOrSome : Val :=
+  .adtVal 1 (.tuple [.tuple [.scalar ⟨.i64, false, 43⟩]])
+
+private def mapOrQuery (opt : Val) : Query :=
+  { args := [opt, .scalar ⟨.i64, false, 17⟩, .tuple []] }
+
+private noncomputable def mapOrSteps : Nat → State → Option Nat
+  | 0, _ => none
+  | n + 1, st =>
+    match evalStepV2 (mapOrProgram 2) st with
+    | .step st1 => mapOrSteps n st1
+    | .done (.returned ⟨.scalar v, ⟨[]⟩⟩) => some v.bits.toNat
+    | _ => none
+
+/-- None returns its evaluated default directly. Some invokes the
+closure with its empty receiver and the original header in both profiles. -/
+theorem refute_page_option_map_or :
+    let legacy := fun opt =>
+      match initStateV2 (mapOrProgram 2) (mapOrQuery opt) with
+      | .ok st => mapOrSteps 8 st
+      | _ => none
+    let tb := fun opt =>
+      let p := mapOrProgram 3
+      match initStateTbWith p { bodyMeta := [] } (mapOrQuery opt) with
+      | .ok st =>
+        match gmExecTb 8 p { bodyMeta := [] } st with
+        | some (.done (.returned ⟨.scalar v, ⟨[]⟩⟩)) => some v.bits.toNat
+        | _ => none
+      | _ => none
+    let absent := Val.adtVal 0 (.tuple [])
+    legacy absent = some 17 ∧ legacy mapOrSome = some 43 ∧
+      tb absent = some 17 ∧ tb mapOrSome = some 43 :=
+  by decide +kernel
+
+/-- An invalid eager default must not be skipped even on Some. -/
+theorem refute_page_option_map_or_eager :
+    (match selectOptionMapOrV2 mapOrCallback mapOrWord
+        [(mapOrOption, mapOrSome), (mapOrWord, .bool false), (mapOrEnv, .tuple [])] with
+     | .error .undefined => true
+     | _ => false) = true :=
+  by decide +kernel
+
+
+private def mapPageNumber : MirTy := .struct_ ⟨45, 8, 3, [0]⟩ [mapOrWord]
+
+private def mapTreeHeader : MirTy := .struct_ ⟨46, 16, 3, [8, 0]⟩ [mapPageNumber, mapOrWord]
+
+private def mapTreeRoot : MirTy :=
+  .adtEnum ⟨47, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+    [.struct_ ⟨48, 24, 3, []⟩ [], .struct_ ⟨49, 24, 3, [8]⟩ [mapTreeHeader]]
+
+private def mapPage : MirTy :=
+  .adtEnum ⟨50, 16, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+    [.struct_ ⟨51, 16, 3, []⟩ [], .struct_ ⟨52, 16, 3, [8]⟩ [mapPageNumber]]
+
+private def mapRootProgram : Program :=
+  let caller : Body :=
+    { argumentCount := 2, locals := [mapPage, mapTreeRoot, mapOrEnv]
+      basicBlocks := [
+        { statements := [], terminator := .callVia .optionMap 1
+            [.move ⟨1, []⟩, .move ⟨2, []⟩] ⟨0, []⟩ (some 1) .unreachable },
+        { statements := [], terminator := .return_ }] }
+  let callee : Body :=
+    { argumentCount := 2, locals := [mapPageNumber, .ref .shared mapOrEnv, mapTreeHeader]
+      basicBlocks := [
+        { statements := [.assign ⟨0, []⟩ (.use (.copy ⟨2, [.field 0 mapPageNumber]⟩))]
+          terminator := .return_ }] }
+  { scope := .unit, pointerWidthBits := 64, mirProfileVersion := 3,
+    panicStrategy := .abort, hasLocalPanicHandler := false, bodies := [caller, callee] }
+
+/-- The callback projects the nested page number and wraps it
+as the result on Some. None skips the callback. -/
+theorem refute_page_option_map_root :
+    let run := fun opt =>
+      let q : Query := { args := [opt, .tuple []] }
+      match initStateTbWith mapRootProgram { bodyMeta := [] } q with
+      | .ok st =>
+        match gmExecTb 8 mapRootProgram { bodyMeta := [] } st with
+        | some (.done (.returned ⟨.adtVal 1 (.tuple [.tuple [.scalar n]]), ⟨[]⟩⟩)) =>
+          some n.bits.toNat
+        | some (.done (.returned ⟨.adtVal 0 (.tuple []), ⟨[]⟩⟩)) => some 0
+        | _ => none
+      | _ => none
+    let page := Val.tuple [.scalar ⟨.i64, false, 43⟩]
+    let header := Val.tuple [page, .scalar ⟨.i64, false, 9⟩]
+    run (.adtVal 0 (.tuple [])) = some 0 ∧
+      run (.adtVal 1 (.tuple [header])) = some 43 :=
+  by decide +kernel
+
+/-- Only a checked direct getter can cross a borrowed-bound frame.
+Keep the exclusion for writes, unsafe calls, raw peers and every
+other caller, even if its local types happen to match. -/
+theorem refute_page_arc_view_call :
+    let bytes := MirTy.vec (.int .i8 false)
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let arc := MirTy.struct_ ⟨8589934593,16,3,[0]⟩ [.rawPtr .shared (.slice (.int .i8 false))]
+    let bound := MirTy.adtEnum ⟨11,32,3,.isize,true,[0,1,2],0,.i64,false,0,2,.direct⟩
+      [.struct_ ⟨12,32,3,[8]⟩ [bytes], .struct_ ⟨13,32,3,[8]⟩ [bytes],
+        .struct_ ⟨14,32,3,[]⟩ []]
+    let owner := MirTy.struct_ ⟨76,64,3,[0,32]⟩ [bound,bound]
+    let page := MirTy.struct_ ⟨77,16,3,[0]⟩ [arc]
+    let entry := MirTy.struct_ ⟨78,16,3,[0]⟩ [page]
+    let side := MirTy.enum ⟨79,.isize,true,.scalar .i8 false,[0,1]⟩
+    let root : Body :=
+      { argumentCount := 3, locals := [.bool,.ref .shared owner,.ref .shared entry,side],
+        basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let getter : Body :=
+      { argumentCount := 1, locals := [slice,.ref .shared page,slice,.ref .shared arc],
+        basicBlocks := [
+          { statements := [.assign ⟨3,[]⟩ (.ref .shared ⟨1,[.deref,.field 0 arc]⟩)],
+            terminator := .coreCall .arcAsBytes [.move ⟨3,[]⟩] ⟨2,[]⟩ (.some 1) .unreachable },
+          { statements := [.assign ⟨0,[]⟩ (.ref .shared ⟨2,[.deref]⟩)],
+            terminator := .return_ }] }
+    let write : BasicBlock :=
+      { statements := [.assign ⟨1,[.deref]⟩ (.use (.move ⟨2,[]⟩))], terminator := .return_ }
+    let raw := { getter with locals := getter.locals ++ [.rawPtr .shared .bool] }
+    tbArcViewConflict root getter true = false ∧
+      tbArcViewConflict root getter false = true ∧
+      tbArcViewConflict { root with isExternal := true } getter true = true ∧
+      tbArcViewConflict root { getter with isUnsafe := true } true = true ∧
+      tbArcViewConflict root { getter with isExternal := true } true = true ∧
+      tbArcViewConflict root { getter with basicBlocks := [write] } true = true ∧
+      tbArcViewConflict root raw true = true :=
+  by decide +kernel
+
 end GuardMutation

@@ -1295,6 +1295,16 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "state_seeds_deep_arc"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Nested references within one allocation retain the backing Arc tag."
+anchor = "let fuel := Nat.max (m.allocations.length + 2) (tyListRefNestDepthTb tys)"
+replacement = "let fuel := m.allocations.length + 2"
+fixture_module = "StateRefutations"
+theorem_name = "refute_state_seeds_deep_arc"
+
+[[guards]]
 guard_id = "page_vector_view_owner"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
@@ -1327,5 +1337,67 @@ anchor = "| .vec e => isIntegerRecordTb e"
 replacement = "| .vec _ => true"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_vector_view"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_option_validity"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A length word with address provenance cannot describe an Arc payload."
+anchor = "isByteArcTb (.struct_ l fs) && !anyByteHasProv ((bs.drop 8).take 8) &&"
+replacement = "isByteArcTb (.struct_ l fs) &&"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_option_validity"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_move_validity"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A record passed by value must carry a live byte Arc even at length zero."
+anchor = "if !tbArcFieldsValid m ty v [] then .error .undefined"
+replacement = "if false then .error .undefined"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_move_validity"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_copy_result"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "No storage marker may invalidate a fresh vector return."
+anchor = """e.statements.all (fun s => match s with
+          | .storageDead i => Nat.blt 1 i"""
+replacement = """e.statements.all (fun s => match s with
+          | .storageDead _ => true"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_copy_result"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_map_bound_readonly"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Reject writes through a bound receiver."
+anchor = "bb.statements.all tbBoundQueryStatement"
+replacement = "bb.statements.all (fun _ => true)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_bound_query"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_map_bound_external"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "No opaque callee can observe mixed handle layouts."
+anchor = "Nat.beq body.argumentCount 3 && !body.isUnsafe && !body.isExternal"
+replacement = "Nat.beq body.argumentCount 3 && !body.isUnsafe"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_bound_query"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

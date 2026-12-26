@@ -1945,3 +1945,76 @@ replacement = "| .callVia .mappedSum"
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_zip_prefix"
 needs_wf_helper = false
+
+
+[[guards]]
+guard_id = "page_option_map_or"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Some passes the empty receiver first and the actual header second."
+anchor = ".ok (d, Option.some [(param, receiver), (input, x)])"
+replacement = ".ok (d, Option.some [(input, x), (param, receiver)])"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_option_map_or"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_map_or_eager"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "The default is an evaluated u64 even if the callback will run."
+anchor = "!checkValV2 opt ty || !checkValV2 d fallback ||"
+replacement = "!checkValV2 opt ty ||"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_option_map_or_eager"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_map_root"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Option::map wraps the actual callback result using the output Option layout."
+anchor = "wrapMapOptionTb dstTy (Option.some retVal)"
+replacement = "wrapMapOptionTb dstTy Option.none"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_option_map_root"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_getter_direct"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Do not grant the getter exception through indirect calls."
+anchor = "!(direct && (tbBoundQuery parent || tbArcCopyResult parent) && tbArcViewCallee callee)"
+replacement = "!((tbBoundQuery parent || tbArcCopyResult parent) && tbArcViewCallee callee)"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_arc_view_call"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_getter_locals"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A separate raw pointer invalidates the getter exception."
+anchor = "callee.vtables.isEmpty && tbArcViewLocals callee.locals &&"
+replacement = "callee.vtables.isEmpty &&"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_arc_view_call"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_getter_safe"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Unsafe callees cannot use the immutable getter exception."
+anchor = "Nat.beq callee.argumentCount 1 && !callee.isUnsafe && !callee.isExternal &&"
+replacement = "Nat.beq callee.argumentCount 1 && !callee.isExternal &&"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_page_arc_view_call"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false

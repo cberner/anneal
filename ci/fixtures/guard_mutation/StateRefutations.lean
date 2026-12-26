@@ -733,4 +733,33 @@ theorem refute_state_stub_byte_view_parameter :
     bodyHasNestedRefSignatureV2 { byteViewBody with isExternal := true } =
       true := rfl
 
+/-- Four wrappers and a shared byte Arc occupy a single allocation.
+The stored Arc pointer must retain the backing allocation's root tag,
+even though the chain has more links than there are allocations. -/
+theorem refute_state_seeds_deep_arc :
+    let arc := MirTy.struct_ ⟨8589934593, 16, 3, [0]⟩
+      [.rawPtr .shared (.slice (.int .i8 false))]
+    let wrapper := fun (id : Nat) (t : MirTy) =>
+      MirTy.struct_ ⟨id, 8, 3, [0]⟩ [.ref .shared t]
+    let chain := wrapper 1 (wrapper 2 (wrapper 3 (wrapper 4 arc)))
+    let link := fun (off : UInt64) =>
+      match encodeValV2 .little (.ref .shared (.int .i8 false))
+          (.ptr ⟨some 1, off, .isize⟩) with
+      | .ok bs => bs
+      | .error _ => []
+    let last := match encodeValV2 .little arc
+        (.tuple [.slicePtr ⟨some 2, 0, .isize⟩ 0]) with
+      | .ok bs => bs
+      | .error _ => []
+    let bytes := link 8 ++ link 16 ++ link 24 ++ link 32 ++ last
+    let cm : CallerMemory := ⟨[⟨1, 3, .shared, bytes, true⟩,
+      ⟨2, 3, .shared, List.replicate 16 (.init 1 none), true⟩]⟩
+    let m := entryMemoryWithCaller cm
+    let args := [Val.ptr ⟨some 1, 0, .isize⟩]
+    let ts := [MirTy.ref .shared chain]
+    let tags := tbSeedEntryMemTags [(1, 1), (2, 2)] m ts args []
+    entryRefsValidTb { localFacts := [] } m 1 ts args = true ∧
+      tbLookupMemTag 1 32 tags = some 2 :=
+  by decide +kernel
+
 end GuardMutation

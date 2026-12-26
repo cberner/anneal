@@ -40,20 +40,24 @@ theorem read (h : Tag s aid t) (find : findAllocation aid s.mem.allocations = so
       (miriPerformRangedAccess_preserves_other_alloc _ _ _ i _ _ _ _ _
         (no_beq (Ne.symm ne)) step).2
 
-theorem reborrow {fid : Option Nat} {mode : MiriRetagMode}
+private theorem reborrow_with {fid : Option Nat} {mode : MiriRetagMode}
     (h : Tag s aid t) (alloc : p.allocId = some aid) (parent : tbExtractPtrTag? tv = some t)
     (find : findAllocation aid s.mem.allocations = some a)
-    (bound : p.offsetBytes.toNat + size ≤ a.bytes.length)
-    (frame : miriCheckFrameOpt fid s.tbState.frames = .ok ())
-    (kind : mode = if fid.isSome then .fnEntry else .default_) (writes : Bool) :
-    ∃ v, tbReborrowOnePtr s fid mode writes .shared false p tv { isFreeze := true } size =
+    (facts : MiriTypeFacts) (writes : Bool)
+    (step : ∀ {r tree}, Live s.tbState aid r a.bytes.length tree → Known tree t →
+      ¬Known tree s.nextTag → a.live = true →
+      ∃ st, miriReborrowTagRanged s.mem s.tbState fid aid s.nextTag t .shared false mode writes
+          facts p.offsetBytes.toNat size = .ok (st,s.nextTag) ∧
+        Live st aid r a.bytes.length (miriInsertChildTopo tree t s.nextTag) ∧
+        st.frames = (miriRegisterProtectorOpt s.tbState fid aid s.nextTag).frames) :
+    ∃ v, tbReborrowOnePtr s fid mode writes .shared false p tv facts size =
         .ok (v, .ptrTag (some s.nextTag)) ∧ Preserve s v ∧ Tag v aid s.nextTag true ∧
       v.tbState.frames = (miriRegisterProtectorOpt s.tbState fid aid s.nextTag).frames := by
   let ⟨_, r, tree, found, live, ok, tag, smaller, _⟩ := h
   rw [find] at found
   cases found
   have fresh : ¬Known tree s.nextTag := fun known => Nat.lt_irrefl _ (smaller _ known)
-  let ⟨st, step, valid, frames⟩ := ReadTree.reborrow ok tag fresh bound find live frame mode kind writes
+  let ⟨st, step, valid, frames⟩ := step ok tag fresh live
   let v := {s with tbState := st, nextTag := s.nextTag + 1}
   have next := child_bounds smaller t
   refine ⟨v, ?_, ⟨?_, Nat.le_refl _, Nat.le_succ _, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩,
@@ -78,5 +82,29 @@ theorem reborrow {fid : Option Nat} {mode : MiriRetagMode}
   · exact moveOrigins (u := v) find ok valid fun i ne =>
       miriReborrowTagRanged_preserves_other_alloc _ _ _ _ _ i _ _ _ _ _ _ _ _ _ _
         (no_beq (Ne.symm ne)) step
+
+theorem reborrow {fid : Option Nat} {mode : MiriRetagMode}
+    (h : Tag s aid t) (alloc : p.allocId = some aid) (parent : tbExtractPtrTag? tv = some t)
+    (find : findAllocation aid s.mem.allocations = some a)
+    (bound : p.offsetBytes.toNat + size ≤ a.bytes.length)
+    (frame : miriCheckFrameOpt fid s.tbState.frames = .ok ())
+    (kind : mode = if fid.isSome then .fnEntry else .default_) (writes : Bool) :
+    ∃ v, tbReborrowOnePtr s fid mode writes .shared false p tv { isFreeze := true } size =
+        .ok (v, .ptrTag (some s.nextTag)) ∧ Preserve s v ∧ Tag v aid s.nextTag true ∧
+      v.tbState.frames = (miriRegisterProtectorOpt s.tbState fid aid s.nextTag).frames := by
+  exact reborrow_with h alloc parent find { isFreeze := true } writes (fun ok tag fresh live =>
+    ReadTree.reborrow ok tag fresh bound find live frame mode kind writes)
+
+theorem reborrow_buffer {n : Nat}
+    (h : Tag s aid t) (alloc : p.allocId = some aid) (parent : tbExtractPtrTag? tv = some t)
+    (find : findAllocation aid s.mem.allocations = some a)
+    (bound : p.offsetBytes.toNat + (16 + n) ≤ a.bytes.length) (writes : Bool) :
+    ∃ v, tbReborrowOnePtr s none .default_ writes .shared false p tv
+        (bufferFacts n) (16 + n) = .ok (v,.ptrTag (some s.nextTag)) ∧
+      Stable s v ∧ Tag v aid s.nextTag true := by
+  let ⟨v,loan,keep,child,frames⟩ := reborrow_with (fid := none) (mode := .default_)
+    (size := 16 + n) h alloc parent find (bufferFacts n) writes (fun ok tag fresh live =>
+      ReadTree.reborrow_buffer ok tag fresh bound find live writes)
+  exact ⟨v,loan,⟨keep,frames⟩,child⟩
 
 end Anneal.MirWp.ReadState

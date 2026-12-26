@@ -35,6 +35,144 @@ fn captures_usize_range_iterators() {
 }
 
 #[test]
+fn tb_range_root_map_keeps_both_instantiated_closures() {
+    // Isolate Btree::range_bounds' root projection. The real range also
+    // constructs the cursor and clones a page resolver.
+    let fixture = Capture::new(
+        br#"
+        #![no_std]
+        pub mod tree_store {
+            pub mod btree {
+                use core::marker::PhantomData;
+                #[derive(Clone, Copy)]
+                pub struct PageNumber { region: u32, page_index: u32, page_order: u8 }
+                #[derive(Clone, Copy)]
+                pub struct BtreeHeader { root: PageNumber, checksum: u128, length: u64 }
+                pub struct Btree<K, V> {
+                    root: Option<BtreeHeader>,
+                    _key_type: PhantomData<K>,
+                    _value_type: PhantomData<V>,
+                }
+                impl<K, V> Btree<K, V> {
+                    pub fn range_bounds(&self) -> Option<PageNumber> {
+                        self.root.map(|x| x.root)
+                    }
+                }
+            }
+        }
+        "#,
+    );
+    let mut cmd = fixture.command();
+    cmd.args(["--experimental-tree-borrows", "--panic=abort"]);
+    for ty in ["u64", "&[u8]"] {
+        cmd.arg("--instantiate").arg(
+            serde_json::json!({
+                "path": "tree_store::btree::Btree::<K, V>::range_bounds",
+                "args": [ty, ty],
+            })
+            .to_string(),
+        );
+    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(manifest["selected"].as_array().unwrap().len(), 2);
+    assert_eq!(bodies.len(), 4);
+    for ty in ["u64", "&[u8]"] {
+        let path = format!("rust-path-v1::tree_store::btree::Btree::<{ty}, {ty}>::range_bounds");
+        let caller = bodies.iter().find(|b| b["identity"] == path).expect("range_bounds");
+        let call = &caller["blocks"][0]["terminator"];
+        assert_eq!(call["via"]["kind"], "option_map", "{caller}");
+        let callee = call["callee"].as_u64().unwrap() as usize;
+        assert_eq!(bodies[callee]["identity"], format!("{path}::{{closure#0}}"));
+    }
+    assert_eq!(fixture.lean_source().matches("CallVia.optionMap").count(), 2);
+}
+
+#[test]
+fn tb_range_root_map_refuses_mixed_callbacks() {
+    for src in [
+        "pub struct H(usize); pub fn selected(x: Option<H>) -> Option<usize> {
+            x.map(|h| h.0)
+        }",
+        "pub struct H(usize); pub fn selected(x: Option<usize>) -> Option<H> {
+            x.map(|n| H(n))
+        }",
+        "pub struct H(u64); pub fn selected(x: Option<H>, n: u64) -> Option<H> {
+            x.map(|h| H(h.0 + n))
+        }",
+        "pub struct H(u64); pub struct V(Vec<u64>);
+         pub fn selected(x: Option<H>) -> Option<V> { x.map(|h| V(vec![h.0])) }",
+        "pub struct H<'a>(&'a u64); pub fn selected(x: Option<H<'_>>) -> Option<H<'_>> {
+            x.map(|h| h)
+        }",
+    ] {
+        let fixture = Capture::new(src.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{src}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{src}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn option_map_or_captures_a_static_callback_in_both_profiles() {
+    // Btree::len. Keep a generic parent and check the concrete closure
+    // reached from the selected instance.
+    let src = br#"
+        #![no_std]
+        #[derive(Clone, Copy)]
+        pub struct PageNumber { pub region: u32, pub page_index: u32, pub page_order: u8 }
+        #[derive(Clone, Copy)]
+        pub struct Header { pub root: PageNumber, pub checksum: u128, pub length: u64 }
+        pub struct Tree<K> { pub root: Option<Header>, pub hint: K }
+        impl<K> Tree<K> {
+            pub fn len(&self) -> Result<u64, u8> {
+                Ok(self.root.map_or(0, |x| x.length))
+            }
+        }
+        pub fn selected(tree: &Tree<u64>) -> Result<u64, u8> { tree.len() }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(src);
+        let out = fixture.selected_command().args(flags).output().unwrap();
+        assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = fixture.lean_source();
+        assert_eq!(lean.matches("CallVia.optionMapOr").count(), 1, "{lean}");
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        assert!(bodies.iter().any(|b| {
+            let name = b["identity"].as_str().unwrap();
+            name.contains("len") && name.contains("{closure#0}")
+        }), "{manifest}");
+    }
+}
+
+#[test]
+fn option_map_or_rejects_captures_owners_and_other_outputs() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        for src in [
+            "pub struct H(u64); pub fn selected(x: Option<H>, n: u64) -> u64 {
+                x.map_or(0, |h| h.0 + n)
+            }",
+            "pub struct H(Vec<u8>); pub fn selected(x: Option<H>) -> u64 {
+                x.map_or(0, |_| 3)
+            }",
+            "pub struct H(u8); pub fn selected(x: Option<H>) -> u8 {
+                x.map_or(0, |h| h.0)
+            }",
+        ] {
+            let fixture = Capture::new(src.as_bytes());
+            let out = fixture.selected_command().args(flags).output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{src}: {out:?}");
+            assert_eq!(status(&out)["status"], "unsupported", "{src}: {out:?}");
+            fixture.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
 fn tree_borrows_index_loops_capture_the_some_callback_and_fallback() {
     let fixture = Capture::new(
         br#"

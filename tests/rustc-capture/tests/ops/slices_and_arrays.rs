@@ -460,6 +460,423 @@ fn instantiates_cow_conversions_with_implicit_type_parameters() {
 }
 
 #[test]
+fn tb_borrows_shared_arc_records_through_their_pointer_niche() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::sync::Arc;
+        #[derive(Clone, Copy)]
+        pub struct Number { region: u32, index: u32, order: u8 }
+        pub struct Page { bytes: Arc<[u8]>, number: Number }
+        pub struct Entry { page: Page, position: usize, len: usize }
+        pub struct Cursor { entry: Option<Entry>, service: Arc<usize> }
+        pub fn number(c: &Cursor) -> Number {
+            c.entry.as_ref().expect("positioned").page.number
+        }
+        pub fn position(c: &Cursor) -> usize {
+            c.entry.as_ref().expect("positioned").position
+        }
+        pub fn direct(x: &Option<Entry>) -> usize {
+            x.as_ref().expect("positioned").len
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort"])
+        .args(["--select=position", "--select=number", "--select=direct"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert!(lean.contains("StructLayout.mk 8589934593 16 3 [0]"));
+    assert_eq!(lean.matches("CoreCallOp.optionBorrow").count(), 3);
+    assert_eq!(lean.matches("CoreCallOp.optionExpect").count(), 3);
+    assert!(!lean.contains("CoreCallOp.arcAsBytes"));
+}
+
+#[test]
+fn tb_refuses_arc_option_moves_mutable_peers_and_other_payloads() {
+    let src = br#"
+        use std::sync::{Arc, atomic::AtomicUsize};
+        pub struct Record { bytes: Arc<[u8]>, position: usize }
+        pub struct Other { bytes: Arc<[u16]>, position: usize }
+        pub struct Extra { bytes: Arc<[u8]>, counter: AtomicUsize }
+        pub struct Raw { bytes: Arc<[u8]>, cell: *mut u8 }
+        pub struct Cursor { entry: Option<Record>, service: Arc<usize> }
+        pub fn moved(x: Option<Record>) -> usize { x.expect("present").position }
+        pub fn mutable(x: &mut Option<Record>) -> usize {
+            x.as_mut().expect("present").position
+        }
+        pub fn peer(x: &Option<Record>, p: &mut u8) -> usize {
+            *p = 3;
+            x.as_ref().expect("present").position
+        }
+        pub fn other(x: &Option<Other>) -> usize {
+            x.as_ref().expect("present").position
+        }
+        pub fn atomic(x: &Option<Extra>) -> bool { x.as_ref().is_some() }
+        pub fn raw(x: &Option<Raw>) -> *mut u8 { x.as_ref().expect("present").cell }
+        pub fn leak(c: &Cursor) -> &Record { c.entry.as_ref().expect("present") }
+        pub fn mixed(c: &Cursor) -> usize {
+            let n = c.entry.as_ref().expect("present").position;
+            n + *c.service
+        }
+    "#;
+    for name in ["moved", "mutable", "peer", "other", "atomic", "raw", "leak", "mixed"] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(["--experimental-tree-borrows", "--panic=abort", "--select", name])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn tb_selects_or_transfers_a_single_optional_page() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::sync::Arc;
+        pub struct Page { bytes: Arc<[u8]>, index: usize }
+        pub fn choose<'a>(p: &'a Option<Page>, root: &'a Page) -> &'a Page {
+            p.as_ref().unwrap_or(root)
+        }
+        pub fn descend(p: Page) -> Option<Page> { Some(p) }
+        pub fn transfer(p: Option<Page>) -> Option<Page> { p }
+        pub fn replace(p: Option<Page>, q: Page) -> Option<Page> { Some(q) }
+        pub fn discard(p: Option<Page>) -> Option<Page> { None }
+        pub fn take(p: &mut Option<Page>) -> Option<Page> { p.take() }
+        pub fn split(p: Option<Page>) -> Page { p.unwrap() }
+        pub fn borrow<'a>(p: &'a mut Option<Page>, root: &'a mut Page) -> &'a mut Page {
+            p.as_mut().unwrap_or(root)
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort"])
+        .args(["--select=choose", "--select=descend", "--select=transfer"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.optionBorrow").count(), 1);
+    assert_eq!(lean.matches("CoreCallOp.optionFallback").count(), 1);
+    assert!(!lean.contains("CoreCallOp.arcCloneBytes"));
+
+    for name in ["replace", "discard", "take", "split", "borrow"] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(["--experimental-tree-borrows", "--panic=abort", "--select", name])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn tb_moves_one_arc_record_into_and_out_of_wrappers() {
+    let fixture = Capture::new(br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::sync::Arc;
+        use core::{marker::PhantomData, ops::Range};
+        pub struct Page { bytes: Arc<[u8]>, number: u32 }
+        pub struct Entry { page: Page, span: Range<usize>, marker: PhantomData<u64> }
+        pub fn pack(page: Page, span: Range<usize>) -> Entry {
+            Entry { page, span, marker: PhantomData }
+        }
+        pub fn unpack(e: Entry) -> (Page, Range<usize>) { (e.page, e.span) }
+    "#);
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort"])
+        .args(["--select=pack", "--select=unpack"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert!(lean.contains("StructLayout.mk 8589934593 16 3 [0]"));
+    assert!(!lean.contains("CoreCallOp."));
+}
+
+#[test]
+fn tb_refuses_arc_record_drops_calls_and_aliases() {
+    let src = br#"
+        use std::{mem, sync::Arc};
+        pub struct Page { bytes: Arc<[u8]>, number: u32 }
+        pub struct Pair { first: Page, second: Page }
+        pub struct Raw { page: Page, peer: *mut u8 }
+        pub fn count(p: Page) -> Page { let _ = Arc::strong_count(&p.bytes); p }
+        pub fn drop_page(p: Page) -> u32 { p.number }
+        pub fn sub(p: Page) -> Page { p }
+        pub fn call(p: Page) -> Page { sub(p) }
+        pub fn borrow(p: Page) -> Page { let _r = &p; p }
+        pub fn raw(p: Raw) -> Raw { p }
+        pub fn mutable(p: Page, _x: &mut u8) -> Page { p }
+        pub fn pair(first: Page, second: Page) -> Pair { Pair { first, second } }
+        pub fn duplicate(p: Page) -> Pair {
+            let second = unsafe { std::ptr::read(&p) };
+            Pair { first: p, second }
+        }
+        pub fn forged(p: Page) -> Page {
+            unsafe { mem::transmute::<Page, Page>(p) }
+        }
+        pub fn choose(p: Page, q: Page, b: bool) -> Page { if b { p } else { q } }
+    "#;
+    for name in [
+        "count", "drop_page", "call", "borrow", "raw", "mutable", "pair", "duplicate",
+        "forged", "choose",
+    ] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(["--experimental-tree-borrows", "--panic=abort", "--select", name])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn tb_clones_an_arc_byte_wrapper_only_as_a_standalone_root() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::sync::Arc;
+        pub struct Page { bytes: Arc<[u8]>, number: u64 }
+        pub struct Word { bytes: Arc<[u16]>, number: u64 }
+        pub fn checked(p: &Page) -> Page {
+            Page { bytes: p.bytes.clone(), number: p.number }
+        }
+        pub fn bare(p: &Page) -> Arc<[u8]> { p.bytes.clone() }
+        pub fn indirect(p: &Page) -> Page { checked(p) }
+        pub fn other(p: &Word) -> Word {
+            Word { bytes: p.bytes.clone(), number: p.number }
+        }
+        pub fn extra(p: &Page, _peer: &usize) -> Page {
+            Page { bytes: p.bytes.clone(), number: p.number }
+        }
+        pub fn count(p: &Page) -> Page {
+            let _ = Arc::strong_count(&p.bytes);
+            Page { bytes: p.bytes.clone(), number: p.number }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort", "--select=checked"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.arcCloneBytes").count(), 1);
+    assert!(!lean.contains("CoreCallOp.arcAsBytes"));
+
+    for (name, panic) in [
+        ("bare", "abort"), ("indirect", "abort"), ("other", "abort"),
+        ("extra", "abort"), ("count", "abort"), ("checked", "unwind"),
+    ] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(["--experimental-tree-borrows", "--panic", panic, "--select", name])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        if name == "bare" {
+            assert!(stdout(&out).contains("Arc<[u8]> requires a shared reference"));
+        }
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn tb_reads_a_scalar_in_a_shared_arc_record_only_by_copy() {
+    let src = br#"
+        use std::sync::Arc;
+        pub enum Dir { Next, Prev }
+        pub struct Page { pub buf: Arc<[u8]>, pub num: u32 }
+        pub struct Leaf { pub page: Page, pub pos: usize, pub len: usize }
+        pub struct Cursor { pub path: Vec<Page>, pub leaf: Leaf }
+        pub fn index(c: &Cursor, d: Dir) -> usize {
+            match d { Dir::Next => c.leaf.pos, Dir::Prev => c.leaf.pos - 1 }
+        }
+        pub fn has(c: &Cursor, d: Dir) -> bool {
+            match d { Dir::Next => c.leaf.pos < c.leaf.len, Dir::Prev => c.leaf.pos > 0 }
+        }
+        pub fn hidden(c: &Cursor, _: Dir) -> usize { c.path.len() }
+        pub fn alias(c: &Cursor, _: Dir) -> usize { let x = &c.leaf.pos; *x }
+        pub fn entire(c: &Cursor, _: Dir) -> usize { let _x = &c.leaf; c.leaf.pos }
+        pub fn mutable(c: &mut Cursor, _: Dir) -> usize { c.leaf.pos }
+        pub fn peer(c: &Cursor, _: &usize) -> usize { c.leaf.pos }
+        pub fn ret(c: &Cursor, _: Dir) -> &usize { &c.leaf.pos }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort", "--select=index", "--select=has"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    assert!(fixture.lean_source().contains("8589934593"));
+
+    for name in ["hidden", "alias", "entire", "mutable", "peer", "ret"] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(["--experimental-tree-borrows", "--panic=abort", "--select", name])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn tb_copies_an_arc_range_only_to_a_fresh_return_slot() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::{sync::Arc, vec::Vec};
+        use core::ops::Range;
+        pub struct Page { bytes: Arc<[u8]>, number: u64 }
+        impl Page {
+            fn memory(&self) -> &[u8] { &self.bytes }
+        }
+        pub struct Entry { page: Page, range: Range<usize> }
+        pub fn checked(e: &Entry) -> Vec<u8> {
+            e.page.memory()[e.range.clone()].to_vec()
+        }
+        pub fn whole(e: &Entry) -> Vec<u8> { e.page.memory().to_vec() }
+        pub fn indirect(e: &Entry) -> Vec<u8> { checked(e) }
+        pub fn observe(e: &Entry) -> usize {
+            let v = e.page.memory()[e.range.clone()].to_vec();
+            v.len()
+        }
+        pub fn reuse(e: &Entry) -> Vec<u8> {
+            let mut v = e.page.memory()[e.range.clone()].to_vec();
+            v.push(0);
+            v
+        }
+        pub fn other(s: &[u16]) -> Vec<u16> { s.to_vec() }
+        pub fn bytes(s: &[u8]) -> Vec<u8> { s.to_vec() }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort", "--select=checked", "--select=bytes"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.sliceToVecBytes").count(), 2);
+    assert_eq!(lean.matches("CoreCallOp.arcAsBytes").count(), 1);
+
+    for name in ["whole", "indirect", "observe", "reuse", "other"] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(["--experimental-tree-borrows", "--panic=abort", "--select", name])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn tb_captures_only_shared_arc_byte_views() {
+    let src = br#"
+        #![no_std]
+        extern crate alloc;
+        use alloc::sync::Arc;
+        pub struct Page { bytes: Arc<[u8]>, number: u64 }
+        pub struct Accessor<'a> { page: &'a Page }
+        pub fn memory(p: &Page) -> &[u8] { p.bytes.as_ref() }
+        pub fn deref(p: &Page) -> &[u8] { &p.bytes }
+        pub fn nested<'a>(a: &'a Accessor<'a>) -> &'a [u8] { a.page.bytes.as_ref() }
+        pub fn owned(p: Arc<[u8]>) -> Arc<[u8]> { p }
+        pub fn clone(p: &Page) -> Arc<[u8]> { p.bytes.clone() }
+        pub fn mutable(p: &mut Page) -> &[u8] { p.bytes.as_ref() }
+        pub fn raw(_p: *const Page) -> usize { 0 }
+        pub fn other(p: &Arc<[u16]>) -> &[u16] { p.as_ref() }
+        pub fn strong(p: &Page) -> usize { Arc::strong_count(&p.bytes) }
+        pub fn shared(p: &Page, q: &Page) -> bool { memory(p).len() == deref(q).len() }
+        pub fn independent(s: &[u8]) -> usize { unsafe { *s.as_ptr() as usize } }
+        pub fn direct(p: &Page, dst: &mut u8) -> usize { *dst = 1; memory(p).len() }
+        pub fn alias(p: &Page, dst: *mut u8) -> usize {
+            unsafe { *dst = 1 };
+            memory(p).len()
+        }
+        pub fn transitive(p: &Page) -> usize { independent(memory(p)) }
+        pub fn indirect(p: &Page, f: fn(&[u8]) -> usize) -> usize { f(memory(p)) }
+        #[repr(transparent)]
+        pub struct Other(*const [u8]);
+        pub fn forged(p: &Other) -> &Arc<[u8]> { unsafe { core::mem::transmute(p) } }
+        pub fn erased(p: &Page) -> &u128 { unsafe { core::mem::transmute(&p.bytes) } }
+        pub fn cast(p: &Page) -> *const u8 { &p.bytes as *const _ as *const u8 }
+        pub fn moved(p: &Page) -> Arc<[u8]> { unsafe { core::ptr::read(&p.bytes) } }
+    "#;
+    let good = Capture::new(src);
+    let out = good
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort"])
+        .args(["--select=memory", "--select=deref", "--select=nested"])
+        .args(["--select=shared", "--select=independent"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = good.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.arcAsBytes").count(), 3);
+    assert!(lean.contains("StructLayout.mk 8589934593 16 3 [0]"));
+    assert!(lean.contains("MirTy.rawPtr Trusted.MirAst.Mutability.shared"));
+    for name in ["direct", "alias", "transitive", "indirect"] {
+        let bad = Capture::new(src);
+        let mut command = bad.command();
+        command.args(["--experimental-tree-borrows", "--panic=abort", "--select", name]);
+        // Supply a compatible target for the caller’s function pointer.
+        if name == "indirect" {
+            command.arg("--select=independent");
+        }
+        let out = command.output().unwrap();
+        let fail = status(&out);
+        assert_eq!(out.status.code(), Some(1), "{name}: {fail}");
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(stdout(&out).contains("writable or raw alias"), "{name}: {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+    for name in [
+        "memory", "owned", "clone", "mutable", "raw", "other", "strong", "forged", "erased",
+        "cast", "moved",
+    ] {
+        let bad = Capture::new(src);
+        let mut command = bad.command();
+        if name != "memory" {
+            command.arg("--experimental-tree-borrows");
+        }
+        let out = command.args(["--panic=abort", "--select", name]).output().unwrap();
+        let fail = status(&out);
+        assert_eq!(out.status.code(), Some(1), "{name}: {fail}");
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn captures_cow_byte_conversions_without_erasing_the_variant() {
     let src = br#"
         #![no_std]
@@ -1683,4 +2100,121 @@ fn checked_slice_calls_refuse_non_integer_tree_borrows_elements() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(stdout(&out).contains("expected an integer slice in Tree Borrows"), "{out:?}");
     fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn maps_byte_bounds_only_with_the_checked_vec_view() {
+    let src = br#"
+        use std::ops::Bound;
+        pub fn view(b: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+            b.as_ref().map(Vec::as_slice)
+        }
+        pub fn custom(b: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+            fn fake(_: &Vec<u8>) -> &[u8] { &[] }
+            b.as_ref().map(fake)
+        }
+        pub fn indirect(b: &Bound<Vec<u8>>, f: fn(&Vec<u8>) -> &[u8]) -> Bound<&[u8]> {
+            b.as_ref().map(f)
+        }
+        pub fn wrong(b: &Bound<Vec<u16>>) -> Bound<&[u16]> {
+            b.as_ref().map(Vec::as_slice)
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort", "--select=view"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.boundMapBytes").count(), 1);
+    assert_eq!(lean.matches("CoreCallOp.boundAsRef").count(), 1);
+    for name in ["custom", "indirect", "wrong", "view"] {
+        let fixture = Capture::new(src);
+        let mut cmd = fixture.command();
+        if name != "view" {
+            cmd.arg("--experimental-tree-borrows");
+        }
+        let out = cmd.args(["--panic=abort", "--select", name]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn tb_constructs_only_the_live_variant_of_a_page_guard() {
+    let src = br#"
+        #![allow(dead_code)]
+        use std::{marker::PhantomData, ops::Range, sync::{Arc, Mutex}};
+        pub struct Page { bytes: Arc<[u8]>, index: usize }
+        pub struct Mutable { lock: Arc<Mutex<Vec<u8>>>, bytes: Arc<[u8]> }
+        pub enum Storage {
+            Immutable(Page),
+            Mutable(Mutable),
+            Owned(Vec<u8>),
+            Raw(Arc<[u8]>),
+        }
+        pub enum End { Idle, Remove { offset: usize, width: Option<usize> } }
+        pub struct View {
+            page: Storage,
+            start: usize,
+            len: usize,
+            end: End,
+            marker: PhantomData<u64>,
+        }
+        impl Drop for View {
+            fn drop(&mut self) {}
+        }
+        pub fn pack(p: Page, r: Range<usize>) -> View {
+            View {
+                page: Storage::Immutable(p),
+                start: r.start,
+                len: r.len(),
+                end: End::Idle,
+                marker: PhantomData,
+            }
+        }
+
+        pub fn forward(p: Page, r: Range<usize>) -> View { pack(p, r) }
+        pub fn pass(v: View) -> View { v }
+        pub fn mutable(p: Mutable) -> Storage { Storage::Mutable(p) }
+        pub fn owned(p: Vec<u8>) -> Storage { Storage::Owned(p) }
+        pub fn raw(p: Arc<[u8]>) -> Storage { Storage::Raw(p) }
+        pub fn unpack(s: Storage) -> bool { matches!(s, Storage::Immutable(_)) }
+        pub fn inspect(v: &View) -> bool { matches!(&v.page, Storage::Owned(_)) }
+        pub fn discard(v: View) { drop(v) }
+        pub unsafe fn unsafe_pack(p: Page, r: Range<usize>) -> View {
+            View {
+                page: Storage::Immutable(p),
+                start: r.start,
+                len: r.len(),
+                end: End::Idle,
+                marker: PhantomData,
+            }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--panic=abort", "--experimental-tree-borrows", "--select=pack"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    assert!(fixture.lean_source().contains("CoreCallOp.rangeLen"));
+    for name in [
+        "forward", "pass", "mutable", "owned", "raw", "unpack", "inspect", "discard",
+        "unsafe_pack", "pack",
+    ] {
+        let fixture = Capture::new(src);
+        let mut cmd = fixture.command();
+        if name != "pack" {
+            cmd.arg("--experimental-tree-borrows");
+        }
+        let out = cmd.args(["--panic=abort", "--select", name]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
 }

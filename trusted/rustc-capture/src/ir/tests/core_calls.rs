@@ -2677,6 +2677,50 @@ fn ptr_read_write_copy_swap_ir_validation_and_move_disjoint() {
 }
 
 #[test]
+fn option_calls_require_matching_mutability_and_payload() {
+    let call = |tys: Vec<Ty>, op: CoreCallOp| {
+        let args = (1..tys.len() as u32).map(|local| Operand::Move { local }).collect();
+        Body::try_new_with_mode(
+            tys.len() - 1,
+            true,
+            tys,
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CoreCall {
+                        op,
+                        args,
+                        dst: Place { local: 0, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Continue,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+            ],
+            "test::option_calls".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            AliasingMode::TreeBorrowsV3,
+        )
+    };
+    let option = |elem| Ty::Option { elem: Box::new(elem) };
+    let shared = |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let borrow = |mutability| CoreCallOp::OptionBorrow { mutability, inner: Ty::Bool };
+    let tys = vec![option(shared(Ty::Bool)), shared(option(Ty::Bool))];
+    call(tys.clone(), borrow(Mutability::Shared)).unwrap();
+    assert!(call(tys, borrow(Mutability::Mut)).is_err());
+    let expect = CoreCallOp::OptionExpect { inner: Ty::Bool };
+    let args = |msg| vec![Ty::Bool, option(Ty::Bool), shared(msg)];
+    call(args(Ty::Str), expect.clone()).unwrap();
+    assert!(call(args(Ty::Bool), expect).is_err());
+    let fallback = CoreCallOp::OptionFallback { use_default: false };
+    let args = |default| vec![shared(Ty::Bool), option(shared(Ty::Bool)), shared(default)];
+    call(args(Ty::Bool), fallback.clone()).unwrap();
+    assert!(call(args(Ty::Str), fallback).is_err());
+}
+
+#[test]
 fn slice_as_ptr_and_from_raw_parts_ir_validation() {
     let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
     let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });

@@ -2900,7 +2900,24 @@ theorem tb_v3_protector_released_on_unwind_resume_canary :
         allocId := 1, alignLog2 := 0, mutability := .mut,
         bytes := [.init 7 none], live := true
       }]⟩)) :=
-  rfl
+  by
+    intro u8Ty refMutU8 rawMutU8 initAlloc callerBody calleeBody prog sCallee
+    -- Check the two transfers independently of the caller's final write.
+    -- The callee still protects tag 2 after the panic enters cleanup.
+    let cleanup := { sCallee with
+      frames := match sCallee.frames with
+        | f :: fs => { f with frame := { f.frame with blockIdx := 1 } } :: fs
+        | [] => [] }
+    let resumed := { sCallee with
+      frames := match sCallee.frames with
+        | _ :: g :: gs => { g with frame := { g.frame with blockIdx := 2 } } :: gs
+        | _ => []
+      tbState := { sCallee.tbState with frames := [⟨1,[]⟩] } }
+    have enterCleanup : evalStepTbWith prog { bodyMeta := [] } 0 sCallee = .step cleanup := rfl
+    have resume : evalStepTbWith prog { bodyMeta := [] } 0 cleanup = .step resumed := rfl
+    rw [unwindCanaryExecTb.eq_2, enterCleanup]
+    change unwindCanaryExecTb 5 prog { bodyMeta := [] } cleanup = _
+    rw [unwindCanaryExecTb.eq_2, resume] <;> rfl
 
 /-! ## Slice-to-array conversions
 
@@ -3215,8 +3232,9 @@ theorem arrayTryFromSlice_u8x8_ok (m : MemoryState) (p : PtrVal) (aid : Nat)
       (canarySliceArg p 8) (canaryArrayResultTy 8) =
       .ok (.adtVal 0 (.tuple [arr])) m := by
   have hPre := sliceChunkPrecheck_u8x8_of_valid m p 8 hRef
-  unfold execCoreContractOpOutcome canarySliceArg canaryArrayResultTy
-    canarySliceResultTy
+  change execSliceToArrayCall m (.arrayTryFromSlice canaryU8Ty 8)
+    (canarySliceArg p 8) (canaryArrayResultTy 8) = _
+  unfold canarySliceArg canaryArrayResultTy canarySliceResultTy
   unfold execSliceToArrayCall
   simp only [hPre, hAid, hLoad, hChk]
   rfl
@@ -3236,8 +3254,9 @@ theorem arrayTryFromSlice_u8x8_err_of_len_ne (m : MemoryState) (p : PtrVal)
     cases h : Nat.beq len.toNat 8
     · rfl
     · exact absurd (Nat.eq_of_beq_eq_true h) hLen
-  unfold execCoreContractOpOutcome canarySliceArg canaryArrayResultTy
-    canarySliceResultTy
+  change execSliceToArrayCall m (.arrayTryFromSlice canaryU8Ty 8)
+    (canarySliceArg p len) (canaryArrayResultTy 8) = _
+  unfold canarySliceArg canaryArrayResultTy canarySliceResultTy
   unfold execSliceToArrayCall
   simp only [hPre, hBeq]
   rfl
@@ -3258,7 +3277,9 @@ theorem sliceFirstChunk_u8x8_some_of_le (m : MemoryState) (p : PtrVal)
     · rfl
     · rw [Nat.blt_eq] at h
       exact absurd h (Nat.not_lt.mpr hLe)
-  unfold execCoreContractOpOutcome canarySliceArg canaryChunkOptTy
+  change execSliceChunkCall m (.sliceFirstChunk canaryU8Ty 8)
+    (canarySliceArg p len) (canaryChunkOptTy 8) = _
+  unfold canarySliceArg canaryChunkOptTy
   unfold execSliceChunkCall
   simp only [hPre, hBlt]
   rfl
@@ -3276,7 +3297,9 @@ theorem sliceFirstChunk_u8x8_none_of_lt (m : MemoryState) (p : PtrVal)
   have hPre := sliceChunkPrecheck_u8x8_of_valid m p len hRef
   have hBlt : Nat.blt len.toNat 8 = true := by
     simp [hLt]
-  unfold execCoreContractOpOutcome canarySliceArg canaryChunkOptTy
+  change execSliceChunkCall m (.sliceFirstChunk canaryU8Ty 8)
+    (canarySliceArg p len) (canaryChunkOptTy 8) = _
+  unfold canarySliceArg canaryChunkOptTy
   unfold execSliceChunkCall
   simp only [hPre, hBlt]
   rfl

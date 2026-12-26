@@ -1473,6 +1473,10 @@ noncomputable def sliceCopyAccesses (elem : MirTy) (src dst : PtrVal) (count : N
 noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     (argVals : List (MirTy × Val)) : Except FaultKind (List MemAccess) :=
   match op, argVals with
+  -- No concurrent trace models the transient loans of these sequential
+  -- Tree Borrows calls. nonAtomicCoreOpAccessesTb delegates these here.
+  | .optionBorrow _ _, _ | .optionExpect _, _
+  | .optionFallback false, [_, (.ref _ _, _)] => .error .unsupported
   | .unsafeCellNew _, _ | .unsafeCellIntoInner _, _
   | .unsafeCellGet _, _ | .unsafeCellRawGet _, _
   | .atomicNew _, _ | .atomicIntoInner _, _
@@ -3435,8 +3439,8 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   -- owned buffers. Do not omit any heap accesses from the trace.
   | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ | .vecDerefMut, _
   | .vecResize, _ | .vecLen, _ | .vecIndex, _ | .cowAsBytes, _ | .cowClone, _
-  | .boundAsRef, _ | .vecIndexFull, _
-  | .strToString, _ | .stringAsStr, _
+  | .boundAsRef, _ | .boundMapBytes, _ | .vecIndexFull, _
+  | .arcAsBytes, _ | .arcCloneBytes, _ | .sliceToVecBytes, _ | .strToString, _ | .stringAsStr, _
   | .cowFromSlice, _ | .cowFromVec, _ | .cowIntoOwned, _
   | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _
   | .sliceTakeWhile, _ =>

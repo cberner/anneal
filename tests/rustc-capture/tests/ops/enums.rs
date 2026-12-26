@@ -14,6 +14,92 @@ use sha2::{Digest, Sha256};
 use crate::common::*;
 
 #[test]
+fn rejects_then_some_without_a_core_call_operation() {
+    // Keep the MIR call intact. Capture cannot synthesize a switch and
+    // option constructors in place of the unsupported sysroot operation.
+    for src in [
+        "pub fn selected(b: bool, n: usize) -> Option<usize> { b.then_some(n) }",
+        "pub fn selected(b: bool, n: u8) -> Option<u8> { b.then_some(n) }",
+    ] {
+        for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+            let cap = Capture::new(src.as_bytes());
+            let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{src} {flags:?}: {out:?}");
+            assert_eq!(status(&out)["status"], "unsupported");
+            let error = "unsupported core/alloc call `core::bool::<impl bool>::then_some`";
+            assert!(stdout(&out).contains(error), "{src} {flags:?}: {out:?}");
+            cap.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
+fn tb_redb_option_access() {
+    // Reduced calls from build_replacement_leaves, get_helper and Cursor.
+    let fixture = Capture::new(
+        br#"
+        #![no_std]
+        use core::ops::Range;
+
+        pub struct PageNumber { pub region: u32, pub page: u32, pub order: u8 }
+        pub struct Header { pub root: PageNumber, pub checksum: u128, pub length: u64 }
+        pub fn header(x: Option<Header>) -> u64 { x.expect("root").length }
+        pub fn length(x: Option<u64>) -> u64 { x.expect("nonempty") }
+        pub fn balance(x: &Option<Range<usize>>) -> Option<&Range<usize>> { x.as_ref() }
+        pub fn flag(x: &Option<bool>) -> Option<&bool> { x.as_ref() }
+        pub fn slot(x: &mut Option<u64>) -> Option<&mut u64> { x.as_mut() }
+        pub fn at(x: &Option<u64>) -> &u64 { x.as_ref().expect("positioned") }
+        pub fn at_mut(x: &mut Option<u64>) -> &mut u64 { x.as_mut().expect("positioned") }
+        pub fn fallback<'a>(x: &'a Option<u64>, page: &'a u64) -> &'a u64 {
+            x.as_ref().unwrap_or(page)
+        }
+        "#,
+    );
+    let out = fixture
+        .command()
+        .args(["--scope=crate", "--panic=abort", "--experimental-tree-borrows"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    for (op, count) in [
+        ("optionExpect", 4),
+        ("optionBorrow Trusted.MirAst.Mutability.shared", 4),
+        ("optionBorrow Trusted.MirAst.Mutability.mut", 2),
+        ("optionFallback false", 1),
+    ] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+    }
+}
+
+#[test]
+fn tb_redb_option_rejects_unsupported_receivers() {
+    for (tb, src) in [
+        (false, "pub fn selected(x: Option<u64>) -> u64 { x.expect(\"empty\") }"),
+        (false, "pub fn selected(x: &Option<u64>) -> Option<&u64> { x.as_ref() }"),
+        (true, "pub fn selected(x: &Option<()>) -> Option<&()> { x.as_ref() }"),
+        (true, "pub fn selected(x: &Option<Vec<u8>>) -> Option<&Vec<u8>> { x.as_ref() }"),
+        (true, "pub fn selected(x: Option<Vec<u8>>) -> Vec<u8> { x.expect(\"empty\") }"),
+        (
+            true,
+            "pub fn selected<'a>(x: Option<&'a mut u64>, b: &'a mut u64) -> &'a mut u64 {
+                x.unwrap_or(b)
+            }",
+        ),
+    ] {
+        let fixture = Capture::new(src.as_bytes());
+        let mut cmd = fixture.command();
+        if tb {
+            cmd.arg("--experimental-tree-borrows");
+        }
+        let out = cmd.args(["--select=selected", "--panic=abort"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{src}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{src}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn captures_storage_error_payloads_and_propagation() {
     let src = br#"
         #![no_std]

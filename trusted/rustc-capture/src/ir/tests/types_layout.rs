@@ -2422,3 +2422,323 @@ fn simd_ty_predicates_layout_and_fail_closed_matrix() {
         assert!(!ty.is_transmute_data_v2(), "transmute must reject {label}");
     }
 }
+
+#[test]
+fn byte_arc_option_checks_the_exact_pointer_niche() {
+    let slot = Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let arc = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref_tb(
+            Ty::BYTE_ARC_KEY.into(),
+            16,
+            3,
+            vec![0],
+            vec![slot.clone()],
+        )
+        .unwrap(),
+    );
+    let record = |field| {
+        Ty::Struct(
+            StructTy::try_new_ptr_or_ref_tb(40, 24, 3, vec![8, 0], vec![field, usize_ty()])
+                .unwrap(),
+        )
+    };
+    let option = |field, tag_offset| {
+        Ty::AdtEnum(Box::new(
+            AdtEnumTy::try_new(
+                41,
+                false,
+                24,
+                3,
+                IntTy { width: IntWidth::Isize, signed: true },
+                vec![0, 1],
+                tag_offset,
+                IntTy { width: IntWidth::Isize, signed: false },
+                (0, u64::MAX as u128),
+                AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start: 0 },
+                vec![
+                    Ty::Struct(StructTy::try_new(42, 24, 3, vec![], vec![]).unwrap()),
+                    Ty::Struct(
+                        StructTy::try_new_variant_tb(43, 24, 3, vec![0], vec![record(field)])
+                            .unwrap(),
+                    ),
+                ],
+            )
+            .unwrap(),
+        ))
+    };
+    let own = option(arc.clone(), 8);
+    assert!(own.byte_arc_transfer());
+    assert!(!option(arc.clone(), 0).byte_arc_transfer());
+    assert!(!option(arc.clone(), 16).byte_arc_transfer());
+    let mode = AliasingMode::TreeBorrowsV3;
+    let check = |src, value| {
+        Body::try_new_with_mode(
+            1,
+            false,
+            vec![own.clone(), src],
+            vec![Block {
+                statements: vec![Statement::Assign { local: 0, value }],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+            "test::option_transfer".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            mode,
+        )
+    };
+    let some = |op| Rvalue::AggregateAdtEnum {
+        ty: own.clone(),
+        variant_idx: 1,
+        fields: vec![op],
+    };
+    check(record(arc.clone()), some(Operand::Move { local: 1 })).unwrap();
+    check(
+        own.clone(),
+        Rvalue::Use { operand: Operand::Move { local: 1 }, with_retag: false },
+    )
+    .unwrap();
+    for bad in [
+        check(record(arc.clone()), some(Operand::Copy { local: 1 })),
+        check(own.clone(), Rvalue::Use { operand: Operand::Copy { local: 1 }, with_retag: false }),
+        check(own.clone(), Rvalue::AggregateAdtEnum {
+            ty: own.clone(),
+            variant_idx: 0,
+            fields: vec![],
+        }),
+    ] {
+        let err = bad.unwrap_err();
+        assert!(err.contains("single move chain"), "{err}");
+    }
+    assert!(Body::try_new_external_stub_with_mode(
+        1,
+        false,
+        vec![own; 2],
+        "test::external".into(),
+        mode,
+    )
+    .is_err());
+    assert!(option(arc.clone(), 8).byte_arc_option(true));
+    assert!(!option(arc.clone(), 8).byte_arc_option(false));
+    assert!(!option(arc.clone(), 0).byte_arc_option(true));
+    assert!(!option(arc, 16).byte_arc_option(true));
+    let mimic = Ty::Struct(StructTy::try_new_ptr_or_ref_tb(44, 16, 3, vec![0], vec![slot]).unwrap());
+    assert!(!option(mimic, 8).byte_arc_option(true));
+}
+
+#[test]
+fn byte_arc_records_require_one_move_chain() {
+    let arc = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref_tb(
+            Ty::BYTE_ARC_KEY.into(),
+            16,
+            3,
+            vec![0],
+            vec![Ty::RawPtr {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+            }],
+        )
+        .unwrap(),
+    );
+    let page = Ty::Struct(
+        StructTy::try_new_ptr_or_ref_tb(21, 24, 3, vec![0, 16], vec![arc, usize_ty()])
+            .unwrap(),
+    );
+    let mode = AliasingMode::TreeBorrowsV3;
+    let check = |statements| {
+        Body::try_new_with_mode(
+            1,
+            false,
+            vec![page.clone(); 3],
+            vec![Block { statements, terminator: Terminator::Ret, cleanup: false }],
+            "test::transfer".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            mode,
+        )
+    };
+    let assign = |local, operand| Statement::Assign {
+        local,
+        value: Rvalue::Use { operand, with_retag: false },
+    };
+    let temp = assign(2, Operand::Move { local: 1 });
+    let ret = assign(0, Operand::Move { local: 2 });
+    check(vec![temp.clone(), ret.clone()]).unwrap();
+    for bad in [
+        vec![assign(0, Operand::Copy { local: 1 })],
+        vec![temp.clone(), assign(0, Operand::Move { local: 1 })],
+        vec![temp.clone(), Statement::StorageDead { local: 2 }, ret],
+        vec![temp],
+    ] {
+        let err = check(bad).unwrap_err();
+        assert!(err.contains("single move chain"), "{err}");
+    }
+    assert!(Body::try_new_external_stub_with_mode(
+        1,
+        false,
+        vec![page; 2],
+        "test::external".into(),
+        mode,
+    )
+    .is_err());
+}
+
+#[test]
+fn byte_arc_clone_requires_the_consuming_aggregate() {
+    let handle = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref_tb(
+            Ty::BYTE_ARC_KEY.into(),
+            16,
+            3,
+            vec![0],
+            vec![Ty::RawPtr {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+            }],
+        )
+        .unwrap(),
+    );
+    let page = Ty::Struct(
+        StructTy::try_new_ptr_or_ref_tb(25, 24, 3, vec![0, 16], vec![handle.clone(), usize_ty()])
+            .unwrap(),
+    );
+    let shared = |t: &Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(t.clone()) };
+    let field = |index, ty| Place {
+        local: 1,
+        projection: vec![PlaceElem::Deref, PlaceElem::Field { index, ty }],
+    };
+    let check = |arc| {
+        Body::try_new_with_mode(
+            1,
+            false,
+            vec![page.clone(), shared(&page), handle.clone(), shared(&handle), usize_ty()],
+            vec![
+                Block {
+                    statements: vec![
+                        Statement::StorageLive { local: 2 },
+                        Statement::StorageLive { local: 3 },
+                        Statement::Assign {
+                            local: 3,
+                            value: Rvalue::Ref {
+                                mutability: Mutability::Shared,
+                                place: field(0, handle.clone()),
+                            },
+                        },
+                    ],
+                    terminator: Terminator::CoreCall {
+                        op: CoreCallOp::ArcCloneBytes,
+                        args: vec![Operand::Move { local: 3 }],
+                        dst: Place { local: 2, projection: vec![] },
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                    cleanup: false,
+                },
+                Block {
+                    statements: vec![
+                        Statement::StorageDead { local: 3 },
+                        Statement::StorageLive { local: 4 },
+                        Statement::Assign {
+                            local: 4,
+                            value: Rvalue::Use {
+                                operand: Operand::CopyPlace { place: field(1, usize_ty()) },
+                                with_retag: true,
+                            },
+                        },
+                        Statement::Assign {
+                            local: 0,
+                            value: Rvalue::AggregateStruct {
+                                ty: page.clone(), fields: vec![arc, Operand::Move { local: 4 }],
+                            },
+                        },
+                        Statement::StorageDead { local: 4 },
+                        Statement::StorageDead { local: 2 },
+                    ],
+                    terminator: Terminator::Ret,
+                    cleanup: false,
+                },
+            ],
+            "test::clone".into(),
+            BTreeSet::new(),
+            AbiKind::Rust,
+            AliasingMode::TreeBorrowsV3,
+        )
+    };
+    check(Operand::Move { local: 2 }).unwrap();
+    let err = check(Operand::Copy { local: 2 }).unwrap_err();
+    assert!(err.contains("checked wrapper return"), "{err}");
+}
+
+#[test]
+fn arc_copy_must_not_expose_the_return_place() {
+    let arc = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref_tb(
+            Ty::BYTE_ARC_KEY.into(),
+            16,
+            3,
+            vec![0],
+            vec![Ty::RawPtr {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+            }],
+        )
+        .unwrap(),
+    );
+    let page = Ty::Struct(
+        StructTy::try_new_ptr_or_ref_tb(61, 24, 3, vec![0, 16], vec![arc, usize_ty()]).unwrap(),
+    );
+    let range = Ty::Range { elem: Box::new(usize_ty()) };
+    let entry = Ty::Struct(
+        StructTy::try_new_ptr_or_ref_tb(62, 40, 3, vec![0, 24], vec![page.clone(), range.clone()])
+            .unwrap(),
+    );
+    let shared = |ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(ty) };
+    let bytes = shared(Ty::Slice { elem: Box::new(u8_ty()) });
+    let tys = vec![
+        Ty::Vec { elem: Box::new(u8_ty()) }, shared(entry), bytes.clone(), bytes.clone(),
+        bytes.clone(), bytes, shared(page), range.clone(), shared(range),
+    ];
+    let block = |terminator| Block { statements: vec![], terminator, cleanup: false };
+    let core = |op, args, local, target| {
+        block(Terminator::CoreCall {
+            op,
+            args,
+            dst: Place { local, projection: vec![] },
+            target: Some(target),
+            unwind: UnwindAction::Unreachable,
+        })
+    };
+    let take = |local| Operand::Move { local };
+    let mut blocks = vec![
+        block(Terminator::Call {
+            callee: 1, args: vec![take(6)], dst: 5, target: Some(1),
+            unwind: UnwindAction::Unreachable,
+        }),
+        core(CoreCallOp::RangeClone, vec![take(8)], 7, 2),
+        core(
+            CoreCallOp::SliceIndexRange { mutability: Mutability::Shared, elem: u8_ty() },
+            vec![take(4), take(7)],
+            3,
+            3,
+        ),
+        core(CoreCallOp::SliceToVecBytes, vec![take(2)], 0, 4),
+        block(Terminator::Ret),
+    ];
+    let check = |blocks: &[Block]| crate::ir::body::byte_arc_copy(&tys, 1, blocks);
+    assert!(check(&blocks));
+    blocks[4].statements.push(Statement::StorageDead { local: 0 });
+    assert!(!check(&blocks));
+    blocks[4].statements.clear();
+    blocks[2].statements.push(Statement::Assign {
+        local: 4,
+        value: Rvalue::Ref {
+            mutability: Mutability::Shared,
+            place: Place { local: 0, projection: vec![PlaceElem::Deref] },
+        },
+    });
+    assert!(!check(&blocks));
+}

@@ -1594,6 +1594,13 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    OptionBorrow {
+        mutability: Mutability,
+        inner: Ty,
+    },
+    OptionExpect {
+        inner: Ty,
+    },
     /// `Option::unwrap_or` or `Option::unwrap_or_default`.
     OptionFallback {
         use_default: bool,
@@ -1777,6 +1784,10 @@ pub enum CoreCallOp {
     CowIntoOwned,
     /// `core::ops::Bound::as_ref`.
     BoundAsRef,
+    BoundMapBytes,
+    ArcAsBytes,
+    ArcCloneBytes,
+    SliceToVecBytes,
     /// `<Vec<u8> as Index<RangeFull>>::index`.
     VecIndexFull,
     /// `<str as ToString>::to_string`.

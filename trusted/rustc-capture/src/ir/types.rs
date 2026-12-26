@@ -516,10 +516,20 @@ impl StructTy {
         self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:field-view:v1:"))
     }
 
+    pub(crate) fn is_bound_view(&self) -> bool {
+        self.synthetic
+            .as_deref()
+            .is_some_and(|key| key.starts_with("anneal:field-view:v1:bounds:"))
+    }
+
     pub(crate) fn is_vector_view(&self) -> bool {
         self.synthetic
             .as_deref()
             .is_some_and(|key| key.starts_with("anneal:field-view:v1:vector:"))
+    }
+
+    fn inactive_payload(&self) -> bool {
+        self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:unread:v1:inactive:"))
     }
 
     pub(crate) fn is_unread_storage(&self) -> bool {
@@ -530,7 +540,7 @@ impl StructTy {
         self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:iterator:"))
     }
 
-    /// A String and a cursor have stronger invariants than ordinary
+    /// Strings, byte Arcs and cursors have stronger invariants than ordinary
     /// structs with the same fields. Give each its own id range.
     pub(crate) fn lean_data_id(&self) -> u64 {
         let id = u64::from(self.layout.id());
@@ -540,6 +550,8 @@ impl StructTy {
             (4 << 32) + id
         } else if self.is_unread_storage() {
             (3 << 32) + id
+        } else if self.synthetic.as_deref() == Some(Ty::BYTE_ARC_KEY) {
+            (2 << 32) + 1
         } else if self.is_slice_iterator() {
             (1 << 32) + id
         } else {
@@ -2011,6 +2023,24 @@ impl Ty {
         }
     }
 
+    /// A nonempty, pointer-free struct for a map or map_or callback.
+    /// Keep the pinned Option layout and discriminants on this path.
+    pub(super) fn struct_option_payload(&self) -> Option<&Ty> {
+        let inner = self.adt_option_payload()?;
+        (matches!(inner, Self::Struct(_))
+            && super::body::tb_option_data(inner)
+            && super::body::tb_option_input(self, inner))
+        .then_some(inner)
+    }
+
+    /// Keep the two map families separate. Each struct has its own
+    /// checked Option representation and field layout.
+    pub(super) fn option_map_types<'a>(&'a self, dst: &'a Ty) -> Option<(&'a Ty, &'a Ty)> {
+        self.index_option_payload()
+            .zip(dst.index_option_payload())
+            .or_else(|| self.struct_option_payload().zip(dst.struct_option_payload()))
+    }
+
     /// Item passed to the predicate of the closed Windows<usize> fold.
     pub(super) fn window_item(&self) -> Option<&Ty> {
         let Self::Ref { mutability: Mutability::Mut, pointee } = self else {
@@ -2942,6 +2972,207 @@ impl Ty {
         .then_some(inner)
     }
 
+    pub(crate) const BYTE_ARC_KEY: &str = "anneal:adt:v1:alloc::sync::Arc<[u8],Global>";
+
+    pub(crate) fn is_byte_arc(&self) -> bool {
+        matches!(self, Self::Struct(sty) if sty.synthetic.as_deref() == Some(Self::BYTE_ARC_KEY)
+            && sty.layout().field_offsets() == [0]
+            && self.v2_layout() == Some((16, 3))
+            && matches!(sty.fields(), [Self::RawPtr { mutability: Mutability::Shared, pointee }]
+                if matches!(&**pointee, Self::Slice { elem } if elem.is_byte())))
+    }
+
+    /// A frozen record with exactly one inline byte Arc, optionally in
+    /// another record. All siblings are nonempty plain data. Return the
+    /// offset of ArcInner's NonNull word using rustc's actual field order.
+    /// Exclude a bare Arc, hidden storage, and all reference, owner and
+    /// raw-pointer peers. The authenticated Arc's private slot is the sole
+    /// exception. See byte_arc_ty for the pinned layout checks.
+    pub(crate) fn byte_arc_record_offset(&self) -> Option<usize> {
+        let Self::Struct(s) = self else { return None };
+        if self.is_byte_arc() || self.has_interior_mutability_tb() {
+            return None;
+        }
+        let mut found = None;
+        for (offset, field) in s.layout().field_offsets().iter().zip(s.fields()) {
+            if super::body::tb_option_data(field) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            let rel = if field.is_byte_arc() { 0 } else { field.byte_arc_record_offset()? };
+            found = Some(offset.checked_add(rel)?);
+        }
+        found
+    }
+
+    /// The pinned null niche must be exactly the pointer word of the
+    /// nested Arc, or of the thin shared reference returned by as_ref.
+    /// Outside a checked transfer allow only the latter by value.
+    /// Reject raw and mutable references, custom discriminants and
+    /// other niches.
+    /// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+    /// library/alloc/src/sync.rs:269-276 and
+    /// compiler/rustc_const_eval/src/interpret/discriminant.rs:105-207:
+    /// > ptr: NonNull<ArcInner<T>>,
+    /// > The niche must be just 0, and the ptr not null, then we
+    /// > know this is okay.
+    pub(crate) fn byte_arc_option(&self, shared: bool) -> bool {
+        let Self::AdtEnum(adt) = self else { return false };
+        let Some(inner) = self.adt_option_payload() else { return false };
+        let offset = match inner {
+            Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.byte_arc_record_offset().is_some() => 0,
+            _ if shared => {
+                let Some(pos) = inner.byte_arc_record_offset() else { return false };
+                pos
+            }
+            _ => return false,
+        };
+        let l = adt.layout();
+        !adt.local
+            && super::body::tb_option_input(self, inner)
+            && l.tag() == (IntTy { width: IntWidth::Isize, signed: false })
+            && l.tag_span() == (offset, 8)
+            && l.tag_valid_range() == (0, u64::MAX as u128)
+            && l.encoding() == (AdtTagEncoding::Niche {
+                untagged: 1, first: 0, last: 0, start: 0,
+            })
+            && inner.v2_layout() == Some((l.size(), l.align_log2()))
+            && matches!(adt.variants(), [_, Self::Struct(payload)]
+                if payload.layout().field_offsets() == [0])
+    }
+
+    /// Only the first variant of a checked constructor can be live.
+    /// Keep the other payloads' layout but never admit a value of
+    /// these types as an input, temporary operand or observable place.
+    pub(crate) fn byte_arc_choice(&self) -> bool {
+        let Self::AdtEnum(adt) = self else { return false };
+        let [Self::Struct(first), rest @ ..] = adt.variants() else { return false };
+        adt.local
+            && adt.layout().encoding() == AdtTagEncoding::Direct
+            && adt.layout().discriminants() == [0, 1, 2, 3]
+            && matches!(first.fields(), [page] if page.byte_arc_move_record())
+            && rest.len() == 3
+            && rest.iter().all(|v| matches!(v, Self::Struct(s)
+                if matches!(s.fields(), [Self::Struct(t)] if t.inactive_payload())))
+    }
+
+    pub(super) fn has_inactive_payload(&self) -> bool {
+        let mut found = false;
+        self.for_each_nested(&mut |t| {
+            found |= matches!(t, Self::Struct(s) if s.inactive_payload());
+        });
+        found
+    }
+
+    pub(super) fn byte_arc_guard(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        let [page, start, len, end, Self::Unit] = s.fields() else { return false };
+        page.byte_arc_choice()
+            && *start == Self::Int(IntTy { width: IntWidth::Isize, signed: false })
+            && start == len
+            && !s.is_tb_unsafe_cell()
+            && matches!(end, Self::AdtEnum(adt)
+                if end.is_owned_data() && !end.has_heap_handle_v2()
+                    && !end.has_interior_mutability_tb()
+                    && !end.has_inactive_payload()
+                    && adt.variant(0).is_some_and(|v| v.fields().is_empty()))
+    }
+
+    /// A movable wrapper has one inline checked handle. Other fields
+    /// contain only plain data or zero-sized Unit (including PhantomData).
+    /// Never admit a standalone Arc, another owner, a borrowed peer, or
+    /// interior mutability here. The full body must also pass
+    /// check_byte_arc_moves, independently of the shared Option path.
+    pub(crate) fn byte_arc_move_record(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        if self.is_byte_arc() || self.has_interior_mutability_tb() {
+            return false;
+        }
+        let mut found = false;
+        for field in s.fields() {
+            if matches!(field, Self::Unit) || super::body::tb_option_data(field) {
+                continue;
+            }
+            if found || !(field.is_byte_arc() || field.byte_arc_move_record()) {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+
+    /// An owned Option uses the pointer of the inline handle. An
+    /// Option<&Record> carries a loan instead and must not be counted as
+    /// a move. The single-chain check treats None as a possible input
+    /// and only passes that value through without reinterpreting it.
+    pub(super) fn byte_arc_transfer(&self) -> bool {
+        self.byte_arc_move_record()
+            || (self.byte_arc_option(true)
+                && self.adt_option_payload().is_some_and(Self::byte_arc_move_record))
+    }
+
+    /// Outside a checked transfer, the handle requires shared access through
+    /// structs such as a borrowed page accessor. Refuse moving the owner,
+    /// borrowing it mutably or through raw pointers, and any container
+    /// other than the specifically checked null-niche Option.
+    pub(super) fn byte_arc_storage_ok(&self, shared: bool) -> bool {
+        match self {
+            Self::Struct(s) if s.synthetic.as_deref() == Some(Self::BYTE_ARC_KEY) => {
+                shared && self.is_byte_arc()
+            }
+            Self::AdtEnum(_) if self.byte_arc_option(shared) => true,
+            Self::Struct(s) => s.fields().iter().all(|f| f.byte_arc_storage_ok(shared)),
+            Self::Ref { mutability: Mutability::Shared, pointee } => {
+                pointee.byte_arc_storage_ok(true)
+            }
+            _ => {
+                let mut ok = true;
+                self.for_each_nested(&mut |ty| {
+                    if matches!(ty, Self::Struct(s)
+                        if s.synthetic.as_deref() == Some(Self::BYTE_ARC_KEY))
+                    {
+                        ok = false;
+                    }
+                });
+                ok
+            }
+        }
+    }
+
+    /// An independent raw pointer, writable reference, interior-mutable
+    /// value or heap owner may alias an Arc allocation supplied by the
+    /// caller. Only the checked handle's private NonNull slot is exempt.
+    pub(super) fn byte_arc_peer_ok(&self) -> bool {
+        match self {
+            Self::AdtEnum(_) if self.byte_arc_option(true) || self.byte_arc_choice() => true,
+            Self::Struct(_) if self.is_byte_arc() => true,
+            Self::Struct(s) => {
+                !s.is_tb_unsafe_cell() && s.fields().iter().all(Self::byte_arc_peer_ok)
+            }
+            Self::Ref { mutability: Mutability::Shared, pointee } => pointee.byte_arc_peer_ok(),
+            _ => {
+                let mut safe = true;
+                self.for_each_nested(&mut |ty| match ty {
+                    Self::RawPtr { .. }
+                    | Self::Ref { mutability: Mutability::Mut, .. }
+                    | Self::UnsafeCell { .. }
+                    | Self::Atomic { .. }
+                    | Self::DynTrait { .. }
+                    | Self::OpaqueBoxedError
+                    | Self::OpaqueHandle(_)
+                    | Self::Box { .. }
+                    | Self::Vec { .. } => safe = false,
+                    Self::Struct(s) if s.is_tb_unsafe_cell() => safe = false,
+                    _ => {}
+                });
+                safe
+            }
+        }
+    }
+
     pub(crate) const STRING_KEY: &str = "anneal:adt:v1:alloc::string::String";
 
     pub(crate) fn is_owned_string(&self) -> bool {
@@ -2958,6 +3189,22 @@ impl Ty {
         self.is_shared_bytes()
             || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
                 if pointee.is_byte_vec())
+    }
+
+    pub(crate) fn is_byte_bound(&self) -> bool {
+        self.bound_payload().is_some_and(Self::is_byte_vec)
+    }
+
+    /// In an authenticated bound query these are the only additional
+    /// field, borrow and discriminant types the graph check may observe.
+    pub(super) fn byte_arc_bound_peer(&self) -> bool {
+        match self {
+            Self::Ref { mutability: Mutability::Shared, pointee } => {
+                matches!(&**pointee, Self::Struct(s) if s.is_bound_view())
+                    || pointee.is_byte_bound() || pointee.is_byte_vec()
+            }
+            t => t.is_byte_bound() || t.bound_payload().is_some_and(Self::is_borrowed_key),
+        }
     }
 
     /// Inputs of Bound::as_ref. The output holds a reference to the active
@@ -3111,6 +3358,8 @@ impl Ty {
 
     pub(crate) fn byte_tuple_tb(fields: &[Self]) -> bool {
         Self::byte_refs(fields)
+            || matches!(fields, [first, tail @ ..]
+                if first.byte_arc_move_record() && tail.iter().all(super::body::tb_option_data))
             || (fields.len() == 2 && fields.iter().all(Self::is_shared_bytes))
             || (fields.iter().any(Self::is_byte_cow)
                 && fields.iter().all(|t| t.is_owned_data() || t.is_buffer_owner_tb()))

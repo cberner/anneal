@@ -1321,3 +1321,71 @@ fn os_sync_futex_validation_and_lean_rendering() {
         assert!(err.contains("invalid OsSync"), "{err}");
     }
 }
+
+#[test]
+fn option_map_or_requires_its_captured_closure_signature() {
+    let word = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+    let env = Ty::Struct(StructTy::try_new(93, 0, 0, vec![], vec![]).unwrap());
+    let header = Ty::Struct(StructTy::try_new(94, 8, 3, vec![0], vec![word.clone()]).unwrap());
+    let opt = Ty::AdtEnum(Box::new(
+        AdtEnumTy::try_new(
+            90,
+            false,
+            16,
+            3,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I64, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![
+                Ty::Struct(StructTy::try_new(91, 16, 3, vec![], vec![]).unwrap()),
+                Ty::Struct(StructTy::try_new(92, 16, 3, vec![8], vec![header.clone()]).unwrap()),
+            ],
+        )
+        .unwrap(),
+    ));
+    let index = Ty::Option { elem: Box::new(usize_ty()) };
+    assert_eq!(opt.option_map_types(&opt), Some((&header, &header)));
+    assert!(opt.option_map_types(&index).is_none());
+    assert!(index.option_map_types(&opt).is_none());
+    let callback = |receiver: Ty, payload: Ty| {
+        single_block_body(
+            2,
+            vec![word.clone(), receiver, payload],
+            vec![],
+            Terminator::Ret,
+            "rust-path-v1::len::{closure#0}",
+        )
+        .unwrap()
+    };
+    let caller = |fallback: Ty| {
+        single_block_body(
+            3,
+            vec![word.clone(), opt.clone(), fallback, env.clone()],
+            vec![],
+            Terminator::CallVia {
+                via: CallVia::OptionMapOr,
+                callee: 1,
+                args: vec![
+                    Operand::Move { local: 1 },
+                    Operand::Copy { local: 2 },
+                    Operand::Move { local: 3 },
+                ],
+                dst: 0,
+                target: Some(1),
+                unwind: UnwindAction::Continue,
+            },
+            "rust-path-v1::len",
+        )
+    };
+    let program = |recv, param| {
+        let scope = Scope::Crate { excluded_traits: BTreeSet::new() };
+        Program::try_new(scope, vec![caller(word.clone()).unwrap(), callback(recv, param)])
+    };
+    assert!(program(env.clone(), header.clone()).is_ok());
+    assert!(program(env.clone(), pair_ty()).is_err());
+    assert!(program(pair_ty(), header.clone()).is_err());
+    assert!(caller(u8_ty()).is_err());
+}

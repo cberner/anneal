@@ -1522,8 +1522,8 @@ guard_id = "capture_unread_storage_peer"
 target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
 mode = "unit"
 description = "A second mutable input could alias the hidden storage"
-anchor = "i == idx || matches!(d.ty.kind(), ty::Int(_) | ty::Uint(_) | ty::Bool)"
-replacement = "i == idx || matches!(d.ty.kind(), ty::Int(_) | ty::Uint(_) | ty::Bool | ty::Ref(..))"
+anchor = "matches!(d.ty.kind(), ty::Int(_) | ty::Uint(_) | ty::Bool)"
+replacement = "matches!(d.ty.kind(), ty::Int(_) | ty::Uint(_) | ty::Bool | ty::Ref(..))"
 unit_test_name = "extract::tests::unread_storage_is_limited_to_disjoint_scalar_queries"
 
 [[guards]]
@@ -1534,6 +1534,24 @@ description = "Do not pass the entire owner to another function"
 anchor = "if visitor.invalid || !visitor.seen {"
 replacement = "if !visitor.seen {"
 unit_test_name = "extract::tests::unread_storage_is_limited_to_disjoint_scalar_queries"
+
+[[guards]]
+guard_id = "capture_unread_adt_borrow"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "Reject a shared borrow of an unread field even when the result only reports status"
+anchor = "matches!(field, ir::Ty::Struct(s) if s.is_unread_storage())"
+replacement = "matches!(field, ir::Ty::Struct(s) if s.is_unread_storage() && false)"
+unit_test_name = "extract::tests::shared_status_rejects_aliases_to_the_hidden_adt"
+
+[[guards]]
+guard_id = "capture_unread_adt_result"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "A read-only status projection cannot return a loan"
+anchor = "(i == 0 && status(tcx, d.ty))"
+replacement = "(i == 0 && (status(tcx, d.ty) || true))"
+unit_test_name = "extract::tests::shared_status_rejects_aliases_to_the_hidden_adt"
 
 [[guards]]
 guard_id = "capture_vector_view_record"
@@ -1561,6 +1579,15 @@ description = "Do not mix scalar reads with projected vector borrows"
 anchor = "if visitor.vector != vector || (vector && visitor.read) {"
 replacement = "if visitor.vector != vector {"
 unit_test_name = "extract::tests::vector_view_requires_a_projected_integer_record_and_unit_result"
+
+[[guards]]
+guard_id = "capture_scalar_view_copy"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "A scalar copy must not be replaced by a borrow from the page record."
+anchor = "if matches!(ctx, PlaceContext::NonMutatingUse(Read::Copy))"
+replacement = "if matches!(ctx, PlaceContext::NonMutatingUse(Read::Copy | Read::SharedBorrow))"
+unit_test_name = "extract::tests::scalar_view_rejects_borrows_and_field_escapes"
 
 [[guards]]
 guard_id = "capture_pair_view_forward"

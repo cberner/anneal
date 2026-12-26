@@ -22,7 +22,7 @@ def KeyInterval (raw : Bytes) (pos : Nat → Option Nat) (i : Nat) (key : Bytes)
   ∃ lo hi, pos i = some lo ∧ pos (i + 1) = some hi ∧ lo ≤ hi ∧ hi ≤ raw.length ∧
     key = (raw.drop lo).take (hi - lo)
 
-private theorem column_key {raw : Bytes} {w : Option Nat} {table base n i cursor last a : Nat}
+theorem column_key {raw : Bytes} {w : Option Nat} {table base n i cursor last a : Nat}
     {ks : List Bytes} {key : Bytes}
     (start : boundary raw w table base cursor = some a)
     (column : readColumn raw w n (table + 4 * cursor) a = some (ks,last))
@@ -111,5 +111,48 @@ theorem key_interval {fmt : Layout} {raw : Bytes} {xs : List Entry} {i : Nat} {k
   have found := column_key (i := i) first col atKey
   rw [Nat.zero_add] at found
   exact found
+
+private theorem zipped_value {ks vs : List Bytes} {i : Nat} {e : Entry}
+    (h : readAt (ks.zip vs) i = some e) : readAt vs i = some e.2 := by
+  induction ks generalizing i vs with
+  | nil => cases h
+  | cons k ks ih =>
+    cases vs with
+    | nil => cases h
+    | cons v vs =>
+      cases i with
+      | zero =>
+        change some (k,v) = some e at h
+        cases h
+        rfl
+      | succ i => exact ih (i := i) (vs := vs) h
+
+theorem row_bound {xs : List Entry} {i : Nat} {e : Entry}
+    (h : readAt xs i = some e) : i < xs.length := by
+  induction xs generalizing i with
+  | nil => cases h
+  | cons x xs ih =>
+    cases i with
+    | zero => exact Nat.succ_pos _
+    | succ i => exact Nat.succ_lt_succ (ih (i := i) h)
+
+/-- A found row has exact byte endpoints. The base of the value column
+is recovered from the keys on this same page. -/
+theorem value_interval {fmt : Layout} {raw : Bytes} {xs : List Entry} {i : Nat} {e : Entry}
+    (decode : decodePage fmt raw = some (.leaf xs)) (fit : LeafFits fmt raw xs)
+    (atRow : readAt xs i = some e) :
+    ∃ base, keyPositions fmt raw xs.length xs.length = some base ∧
+      KeyInterval raw (valuePositions fmt raw xs.length base) i e.2 := by
+  let ⟨ks,vs,last,_,_,col,vals,rows⟩ := leaf_columns decode
+  have start : 4 + offsets fmt.keyWidth xs.length + offsets fmt.valueWidth xs.length ≤
+      raw.length := Nat.le_trans (Nat.le_add_right _ _) fit.2.2.2
+  refine ⟨last,column_end start col,?_⟩
+  rw [rows] at atRow
+  let table := 4 + offsets fmt.keyWidth xs.length
+  have first : boundary raw fmt.valueWidth table last 0 = some last := by
+    cases fmt.valueWidth <;> rfl
+  have interval := column_key (i := i) first vals (zipped_value atRow)
+  rw [Nat.zero_add] at interval
+  exact interval
 
 end Anneal.Redb.BinarySearch

@@ -96,7 +96,7 @@ impl MachineState {
         &mut self.frames[idx]
     }
 
-    fn jump(&mut self, block: u32, summary: String) -> StepOutcome {
+    pub(super) fn jump(&mut self, block: u32, summary: String) -> StepOutcome {
         let frame = self.active_frame();
         frame.block_idx = block as usize;
         frame.stmt_idx = 0;

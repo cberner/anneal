@@ -678,6 +678,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .optionIsSome ty
   | .optionIsNone ty
   | .optionTake ty
+  | .optionBorrow _ ty | .optionExpect ty
   | .optionUnwrap ty
   | .tryBranchOption ty
   | .fromResidualOption ty
@@ -777,6 +778,10 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .arcAsBytes
+  | .arcCloneBytes
+  | .boundMapBytes
+  | .sliceToVecBytes
   | .strToString
   | .stringAsStr
   | .vecIntoIter
@@ -806,7 +811,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .optionMap | .windowsAll | .mappedSum | .prefixCount
+  | .optionMap | .optionMapOr | .windowsAll | .mappedSum | .prefixCount
   | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via

@@ -133,9 +133,46 @@ fn ordering_operators(on: Target) {
     }
 }
 
+/// `Option::map_or` calls the empty closure only on `Some(header)`.
+#[test]
+fn option_map_or_selects_the_default_or_calls_the_closure() {
+    on_each_target(|on| {
+        let header = strukt(300, 8, 3, &[(0, U64)]);
+        let variants = [strukt(301, 16, 3, &[]), strukt(302, 16, 3, &[(8, header.clone())])];
+        let maybe = tagged(303, 16, 3, &variants);
+        let env = strukt(304, 0, 0, &[]);
+        let none = Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(vec![])) };
+        let data = Val::Tuple(vec![Val::u64(42)]);
+        let some = Val::AdtVal { variant: 1, payload: Box::new(Val::Tuple(vec![data])) };
+        let run = |value: &Val, receiver: Ty, first: Value| {
+            let result = assign(0, usage(copy_place(2, &[field(0, &U64)])));
+            let callee =
+                body(2, &[U64, receiver, header.clone()], &[first, block(&[result], ret())]);
+            let call =
+                call("call_via", json!({ "via": { "kind": "option_map_or" }, "callee": 1 }), 3);
+            let program = calling(&U64, &[maybe.clone(), U64, env.clone()], call, callee);
+            on.run(program, &[value.clone(), Val::u64(9), Val::Tuple(vec![])], &[]).0
+        };
+        let read = block(&[], json!({ "kind": "goto", "block": 1 }));
+        let panic = block(
+            &[],
+            json!({
+                "kind": "assert", "cond": constant(&Ty::Bool, 0), "expected": true,
+                "msg": { "kind": "bounds_check" }, "target": 1, "unwind": "continue",
+            }),
+        );
+        for receiver in [env.clone(), reference(SHARED, env.clone())] {
+            assert_eq!(run(&some, receiver.clone(), read.clone()), Returned(Val::u64(42)));
+            assert_eq!(run(&some, receiver.clone(), panic.clone()), Unwound);
+            assert_eq!(run(&none, receiver, panic.clone()), Returned(Val::u64(9)));
+        }
+        assert_eq!(run(&none, U8, read), Unsupported);
+    });
+}
+
 /// `Option::map` and the like have a rule only for Tree Borrows.
 #[test]
-fn wrappers_that_call_a_closure_are_refused() {
+fn tree_borrows_only_wrappers_are_refused() {
     on_each_target(|on| {
         let callee = body(1, &[U8, U8], &[block(&[assign(0, usage(cp(1)))], ret())]);
         for kind in ["option_map", "windows_all", "mapped_sum", "prefix_count"] {

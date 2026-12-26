@@ -62,6 +62,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceLast _ => false
   | .sliceAsChunksMut _ _ => false
   | .sliceCopyFromSlice _ => false
+  | .optionBorrow _ _ => false
+  | .optionExpect _ => false
   | .optionFallback _ => false
   | .sliceCopyWithin _ => false
   | .sliceGetRange _ => false
@@ -116,6 +118,10 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cowIntoOwned => false
   | .boundAsRef => false
   | .vecIndexFull => false
+  | .arcAsBytes => false
+  | .arcCloneBytes => false
+  | .boundMapBytes => false
+  | .sliceToVecBytes => false
   | .strToString => false
   | .stringAsStr => false
   | .vecIntoIter => false
@@ -833,6 +839,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRange | sliceGetUncheckedIndex
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
+  | optionBorrow _ _
+  | optionExpect _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
@@ -858,6 +866,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowIntoOwned
   | boundAsRef
   | vecIndexFull
+  | arcAsBytes
+  | arcCloneBytes
+  | boundMapBytes
+  | sliceToVecBytes
   | strToString
   | stringAsStr
   | vecIntoIter
@@ -971,6 +983,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceLast _ => false
   | .sliceAsChunksMut _ _ => false
   | .sliceCopyFromSlice _ => false
+  | .optionBorrow _ _ => false
+  | .optionExpect _ => false
   | .optionFallback _ => false
   | .sliceCopyWithin _ => false
   | .sliceGetRange _ => false
@@ -1025,6 +1039,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .cowIntoOwned => false
   | .boundAsRef => false
   | .vecIndexFull => false
+  | .arcAsBytes => false
+  | .arcCloneBytes => false
+  | .boundMapBytes => false
+  | .sliceToVecBytes => false
   | .strToString => false
   | .stringAsStr => false
   | .vecIntoIter => false
@@ -2124,6 +2142,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
+  | optionBorrow _ _
+  | optionExpect _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
@@ -2149,6 +2169,10 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowIntoOwned
   | boundAsRef
   | vecIndexFull
+  | arcAsBytes
+  | arcCloneBytes
+  | boundMapBytes
+  | sliceToVecBytes
   | strToString
   | stringAsStr
   | vecIntoIter

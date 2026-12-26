@@ -630,9 +630,12 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "SliceFromRawParts"
         | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
-        "SliceGetRange" | "SliceCopyWithin" | "OptionFallback" | "VecIntoIter"
-        | "VecIntoIterNext" | "SliceTake" | "SliceMap" | "SliceTakeWhile" | "RangeLen"
-        | "RangeClone" | "SliceWindows" => "only Tree Borrows captures contain this call",
+        "SliceGetRange" | "SliceCopyWithin" | "OptionBorrow" | "OptionExpect"
+        | "OptionFallback" | "BoundMapBytes" | "ArcAsBytes" | "ArcCloneBytes"
+        | "SliceToVecBytes" | "VecIntoIter" | "VecIntoIterNext" | "SliceTake" | "SliceMap"
+        | "SliceTakeWhile" | "RangeLen" | "RangeClone" | "SliceWindows" => {
+            "only Tree Borrows captures contain this call"
+        }
         _ => return None,
     })
 }
@@ -1393,7 +1396,10 @@ fn neon_witness(name: &str) -> Option<(Got, Got)> {
 
 /// Why the evaluator refuses the core operation `name`.
 fn refusal(on: Target, name: &str) -> String {
-    let op = op_json(name, json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false }));
+    let op = op_json(
+        name,
+        json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false, "mutability": SHARED }),
+    );
     let blocks = [block(&[], core_call(op, &[], 0, 1)), block(&[], json!({ "kind": "ret" }))];
     let program = on.load(program(&[body(0, &[Ty::Unit], &blocks)]));
     let config = EvalConfig::for_program(&program, None).unwrap();

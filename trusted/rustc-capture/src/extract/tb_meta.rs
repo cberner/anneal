@@ -470,6 +470,12 @@ fn collect_struct_field_facts<'tcx>(
         }
         _ => None,
     };
+    // Only variant zero can be live in a checked constructor. Its
+    // payload is a frozen byte Arc record without reference fields.
+    // The other variants occupy layout space but carry no values.
+    if ir_ty.byte_arc_choice() {
+        return Ok(());
+    }
     if let Some((variant, args, sty)) = fields
         && variant.fields.len() == sty.fields().len()
     {

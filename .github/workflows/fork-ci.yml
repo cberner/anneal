@@ -15,7 +15,8 @@
 # crates, and runs the check's command through `ci/scripts/fork_container.sh`,
 # which explains how its container compares with the engine's sandbox. The
 # `ws-bundle` jobs stand in for the engine's `build-workspace` stage and hand
-# their outputs to `ws-test` as artifacts kept for one day. Nothing is cached,
+# their outputs to `ws-test` as artifacts kept for one day. The separate
+# `pinned-redb` job tests the pinned redb sources. Nothing is cached,
 # signed or published, so a pass here is not an `anneal-ci` receipt.
 
 name: Fork CI
@@ -172,6 +173,47 @@ jobs:
           ci/scripts/fork_container.sh run anneal-base \
             --nested-sandbox --zerocopy \
             -- python3 -I -B /work/ci/checks/lint_and_tools.py --jobs 16
+
+  pinned-redb:
+    name: pinned-redb
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      ACTIONS_CACHE_URL: ''
+      ACTIONS_RESULTS_URL: ''
+      ACTIONS_RUNTIME_TOKEN: ''
+      ACTIONS_RUNTIME_URL: ''
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Build anneal-verify image and vendor locked crates
+        run: |
+          ci/scripts/fork_container.sh image anneal-verify
+          ci/scripts/fork_container.sh blobs
+
+      - name: Checkout pinned redb sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cberner/redb
+          ref: c64caaa41b960e0daa5bb3e06e91f88387c39dda
+          path: pinned-redb
+          sparse-checkout: /src/
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check captures and proofs against pinned redb
+        run: |
+          ci/scripts/fork_container.sh run anneal-verify \
+            --nested-sandbox --env ANNEAL_TEST_REDB=/work/pinned-redb \
+            -- bash /work/ci/scripts/run_pinned_redb.sh
 
   ws-bundle:
     name: ws-bundle (${{ matrix.name }})

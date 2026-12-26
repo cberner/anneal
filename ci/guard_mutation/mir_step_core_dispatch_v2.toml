@@ -9,6 +9,78 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Step/CoreDispatchV2.lean`.
 
 [[guards]]
+guard_id = "page_arc_loan"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The returned slice borrows from the ArcInner loan."
+anchor = "| .ok (st2, v, loan) => reborrowRes st2 v st2.mem loan"
+replacement = "| .ok (st2, v, loan) => (.ok v st2.mem, loan, st2)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Skip both counters when viewing the data."
+anchor = "let data := { inner with offsetBytes := UInt64.ofNat (inner.offsetBytes.toNat + 16) }"
+replacement = "let data := { inner with offsetBytes := UInt64.ofNat (inner.offsetBytes.toNat + 8) }"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_tag"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Do not invent a missing ArcInner pointer tag."
+anchor = "let t := tbLookupMemTag aid off st1.memTags"
+replacement = "let t := Option.some ((tbLookupMemTag aid off st1.memTags).getD 2)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_validity"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Use the loan for the actual Arc handle offset."
+anchor = "let t := tbLookupMemTag aid off st1.memTags"
+replacement = "let t := tbLookupMemTag aid (off + 16) st1.memTags"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_shared"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_freeze"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Only the ArcInner counters are unfrozen."
+anchor = "let spans := [{ offset := 0, size := 16, frozen := false : MiriFreezeSpan }] ++"
+replacement = "let spans := [{ offset := 0, size := 16, frozen := true : MiriFreezeSpan }] ++"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_freeze"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_identity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A caller-defined lookalike cannot use the private byte Arc operation."
+anchor = "if !isByteArcTb ty then .error .unsupported"
+replacement = "if false then .error .unsupported"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_identity"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_error_bytes_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -2797,6 +2869,55 @@ theorem_name = "refute_zip_forward"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
+
+[[guards]]
+guard_id = "page_option_loan"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Check the receiver mutability before deriving a loan on the active field."
+anchor = "if !Mutability.beq m inMut || !(ordinary || borrowedArc)"
+replacement = "if !(ordinary || borrowedArc)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_loan"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_offset"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A Some projection uses the payload offset even when it follows the tag."
+anchor = "| [off] => Option.some (l.tagOffset, l.tagWidth.byteSize, off)"
+replacement = "| [_] => Option.some (l.tagOffset, l.tagWidth.byteSize, 0)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_offset"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_expect"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Option::expect on None checks UTF-8 before displaying the message."
+anchor = "match validatePanicAbortArgs st1.mem [other] with"
+replacement = "match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_expect"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_option_default"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Use the fallback loan for unwrap_or on None."
+anchor = "else ret other.2 u"
+replacement = "else ret other.2 t"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_option_default"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
 [[guards]]
 guard_id = "page_vector_push_extent"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
@@ -2834,6 +2955,66 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "page_arc_option_niche"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The niche offset must match the checked NonNull word."
+anchor = "Nat.beq l.tagOffset off && IntWidth.beq l.tagWidth .isize"
+replacement = "Nat.ble off l.size && IntWidth.beq l.tagWidth .isize"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_option_niche"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_option_loan"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The shared loan preserves provenance through a pointer niche."
+anchor = "tbAccessMem st discr.allocId (tbExtractPtrTag? tag) discr.offsetBytes.toNat width .read"
+replacement = "tbReadIntegerBytes st discr tag width"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_option_loan"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_clone_count"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The clone increments strong and retains the original NonNull tag."
+anchor = "let inc := usizeScalarVal (old + 1)"
+replacement = "let inc := usizeScalarVal old"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_clone_count"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_clone_max"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The overflow check compares the original count to isize::MAX."
+anchor = "if Nat.ble isizeMaxBytes old then (.panicked, .none, st3)"
+replacement = "if Nat.blt isizeMaxBytes old then (.panicked, .none, st3)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_clone_max"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_clone_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A strong count increment must be a tagged write."
+anchor = "tbAccessMem st1 inner.allocId t off 8 .write"
+replacement = "tbAccessMem st1 inner.allocId t off 8 .read"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_clone_write"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_pair_field_tags"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -2866,5 +3047,83 @@ anchor = "tbEndTransientSliceCall fid (tbPushInCapacity e s p tag v pair)"
 replacement = "tbPushInCapacity e s p tag v pair"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_pair_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_clone_facts"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The cloned wrapper must also have its authenticated default facts."
+anchor = """if !isByteArcTb ty || !MirTy.beq dstTy ty ||
+        !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts then"""
+replacement = """if !isByteArcTb ty || !MirTy.beq dstTy ty ||
+        !tbFactsIsDefault recvFacts then"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_clone_facts"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_fallback"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A borrowed page fallback uses the authenticated pointer niche."
+anchor = """else MirTy.beq other.1 inner &&
+      match inner with
+      | .ref .shared t => tbOptionData t || tbByteArcOption inner arg.1"""
+replacement = """else MirTy.beq other.1 inner &&
+      match inner with
+      | .ref .shared t => tbOptionData t || tbOptionMatches inner arg.1"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_fallback"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_arc_copy_bytes"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The copied slice must retain its actual length."
+anchor = "      tbCopyByteVec st1 p n tag"
+replacement = "      tbCopyByteVec st1 p 0 tag"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_arc_copy_bytes"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_map_bound_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Mapping a bound preserves Included and Excluded."
+anchor = "let output := Val.adtVal i (.tuple [result])"
+replacement = "let output := Val.adtVal 0 (.tuple [result])"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_map_bound"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_map_bound_length"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The byte view ends at the initialized length."
+anchor = "let view := Val.slicePtr data.ptr data.len"
+replacement = "let view := Val.slicePtr data.ptr data.cap"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_map_bound"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_map_bound_origin"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "The loan follows the byte buffer rather than the header."
+anchor = "tbReborrowVal s1 Option.none .default_ false bytes view loan frozen Option.none"
+replacement = "tbReborrowVal s1 Option.none .default_ false bytes view (let _ := loan; tag) frozen Option.none"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_map_bound"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

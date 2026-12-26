@@ -1028,7 +1028,7 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     entry retags (retaining callerNestedRefAliasing on bodies whose return or \
     argument locals hold a reference behind another pointer); \
     field views of frozen owners assume valid Rust inputs. Unread \
-    referents retain their size and alignment, \
+    referents and unread ADT fields retain their size and alignment, \
     with no interpretation of their contents. The owner may only \
     be used through checked read-only projections or, separately, \
     mutable borrows of a vector of integer records or byte-slice \
@@ -1036,7 +1036,14 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     requires a checked reborrow. Push requires \
     spare capacity. Private iterator \
     cursors model logical positions and captured callback arguments, \
-    and cannot cross the verification boundary. The \
+    and cannot cross the verification boundary. \
+    Where shared Arc<[u8], Global> handles occur, entry assumes root-tagged \
+    backing pointers to live, aligned ArcInner objects with space for tail \
+    padding, initialized data and two nonzero provenance-free reference \
+    counts. The model does not reconstruct external owners or check other \
+    threads. Shared borrows are read-only. A move of a record with \
+    one inline handle must transfer it from a single input to the \
+    return value without copying it or changing either count. The \
     async Pass 2 lean-miri Tree Borrows correspondence is unbridged \
     (OracleGrade.unbridged mir_profile_v3_tb)";
 
@@ -11871,9 +11878,27 @@ mod tests {
     }
 
     #[test]
+    fn profile_v3_receipt_discloses_shared_arc_entry_requirements() {
+        for requirement in [
+            "shared Arc<[u8], Global>",
+            "root-tagged backing pointers",
+            "live, aligned ArcInner",
+            "tail padding",
+            "initialized data",
+            "nonzero provenance-free reference counts",
+            "Shared borrows are read-only",
+            "single input to the return value",
+            "without copying it or changing either count",
+        ] {
+            assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
+        }
+    }
+
+    #[test]
     fn profile_v3_receipt_discloses_field_views_and_private_cursors() {
         for requirement in [
             "field views of frozen owners assume valid Rust inputs",
+            "unread ADT fields",
             "retain their size and alignment",
             "no interpretation of their contents",
             "checked read-only projections",

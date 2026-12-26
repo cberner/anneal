@@ -261,6 +261,12 @@ fn checks_pinned_redb_leaf_planner() {
 
 #[test]
 #[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_insertion_space() {
+    redb::checks_pinned_redb_insertion_space();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
 fn verifies_pinned_redb_deleted_pairs() {
     redb::verifies_pinned_redb_deleted_pairs();
 }
@@ -272,6 +278,30 @@ fn verifies_pinned_redb_branch_occupancy() {
 }
 
 #[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_cursor_bounds() {
+    redb::verifies_pinned_redb_cursor_bounds();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_key() {
+    redb::verifies_pinned_redb_key();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_slice() {
+    redb::verifies_pinned_redb_slice();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn captures_pinned_redb_leaf_accessors() {
+    redb::captures_pinned_redb_leaf_accessors();
+}
+
+#[test]
 fn verifies_delete_plan_and_rejects_skipping_delete() {
     redb::verifies_delete_plan_and_rejects_skipping_delete();
 }
@@ -280,6 +310,58 @@ fn verifies_delete_plan_and_rejects_skipping_delete() {
 #[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
 fn matches_pinned_redb_delete_plan_source() {
     redb::matches_pinned_redb_delete_plan_source();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_page_number() {
+    redb::verifies_pinned_redb_page_number();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn captures_pinned_redb_branch_accessors() {
+    redb::captures_pinned_redb_branch_accessors();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_entry_queries() {
+    redb::checks_pinned_redb_entry_queries();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_leaf_search() {
+    redb::checks_pinned_redb_leaf_search();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_leaf_count() {
+    redb::checks_pinned_redb_leaf_count();
+}
+
+#[test]
+fn verifies_leaf_new_and_rejects_wrong_count() {
+    redb::verifies_leaf_new_and_rejects_wrong_count();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_leaf_new() {
+    redb::verifies_pinned_redb_leaf_new();
+}
+
+#[test]
+fn verifies_slice_compare_and_rejects_reversed_order() {
+    redb::verifies_slice_compare_and_rejects_reversed_order();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_compare() {
+    redb::verifies_pinned_redb_compare();
 }
 
 #[test]

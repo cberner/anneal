@@ -854,7 +854,7 @@ noncomputable def terminatorMentionsLocalV2 (lid : LocalId) :
   | .drop place _ _ => placeMentionsLocalV2 lid place
 
 /-- A pair of shared byte slices carries two independent borrow tags.
-Only private cursor structs have ids above the 32-bit type namespace. -/
+Ids above the 32-bit type namespace are reserved for private layouts. -/
 noncomputable def isBytePairTb : MirTy → Bool
   | .struct_ l [.ref .shared (.slice (.int .i8 false)),
       .ref .shared (.slice (.int .i8 false))] => Nat.ble l.id 4294967295
@@ -1128,13 +1128,121 @@ containing a raw pointer directly or behind a reference (`tyHasRawPtrTb`). -/
 noncomputable def bodyHasRawPtrLocalTb (body : Body) : Bool :=
   bodyHasRawPtrLocalLoopTb body 0 body.locals
 
+/-- The private slot of a byte Arc, with a reserved synthetic identity.
+The layout profile is checked by isByteArcTb at validation and use. -/
+noncomputable def byteArcSlotTb (ty : MirTy) : Bool :=
+  MirTy.beq ty (.struct_ ⟨8589934593, 16, 3, [0]⟩
+    [.rawPtr .shared (.slice (.int .i8 false))])
+
+/-- The only raw slot belongs to a byte Arc behind shared references.
+The only heap handle is the return value. -/
+noncomputable def tbArcCopyLocals : List MirTy → Bool
+  | [.vec (.int .i8 false), .ref .shared (.struct_ _ (page :: rest)),
+      a, b, c, d, .ref .shared recv, .range (.int .isize false),
+      .ref .shared (.range (.int .isize false))] =>
+    match page with
+    | .struct_ _ (slot :: siblings) =>
+      byteArcSlotTb slot && MirTy.beq recv page &&
+        siblings.all (fun t => !tyHasRawPtrTb t && !tyHasHeapHandleTb t && !tyHasRefV2 t) &&
+        rest.all (fun t => match t with
+          | .unit | .range (.int .isize false) => true
+          | _ => false) &&
+        [a, b, c, d].all (fun t => MirTy.beq t (.ref .shared (.slice (.int .i8 false))))
+    | _ => false
+  | _ => false
+
+/-- Neither source nor destination may access the return slot.
+An index projection could read a separate local, so exclude it too. -/
+def tbArcCopySetup : StatementKind → Bool
+  | .storageLive i | .storageDead i => Nat.blt 1 i
+  | .assign ⟨i, []⟩ (.ref .shared ⟨j, [.deref]⟩)
+  | .assign ⟨i, []⟩ (.ref .shared ⟨j, [.deref, .field _ _]⟩) =>
+    Nat.blt 1 i && Nat.blt 0 j
+  | _ => false
+
+/-- A fresh copy into the return slot after the final slice operation.
+At no point can a live Vec be observed by the body. No statement
+after its initialization may borrow it, read it, or access the page.
+Capture also checks the immutable callee graph and excludes callers. -/
+noncomputable def tbArcCopyResult (body : Body) : Bool :=
+  Nat.beq body.argumentCount 1 && tbArcCopyLocals body.locals &&
+    match body.basicBlocks with
+    | [a, b, c, d, e] =>
+      !e.cleanup && [a, b, c, d].all (fun bb => !bb.cleanup && bb.statements.all tbArcCopySetup) &&
+        e.statements.all (fun s => match s with
+          | .storageDead i => Nat.blt 1 i
+          | _ => false) &&
+        match a.terminator, b.terminator, c.terminator, d.terminator, e.terminator with
+        | .call _ [.move ⟨6, []⟩] ⟨5, []⟩ (.some 1) .unreachable,
+          .coreCall .rangeClone [.move ⟨8, []⟩] ⟨7, []⟩ (.some 2) .unreachable,
+          .coreCall (.sliceIndexRange .shared (.int .i8 false))
+            [.move ⟨4, []⟩, .move ⟨7, []⟩] ⟨3, []⟩ (.some 3) .unreachable,
+          .coreCall .sliceToVecBytes [.move ⟨2, []⟩] ⟨0, []⟩ (.some 4) .unreachable,
+          .return_ => true
+        | _, _, _, _, _ => false
+    | _ => false
+
+/-- A directional range query observes only two shared bound fields
+and a borrowed entry. The raw slot is private to the entry's byte Arc.
+No caller, indirect call, writable alias or opaque service call can be
+combined with this exception at capture. -/
+noncomputable def tbBoundOwner (t : MirTy) : Bool :=
+  match boundPayload t with
+  | some (.vec (.int .i8 false)) => true
+  | _ => false
+
+noncomputable def tbBoundQueryTypes : List MirTy → Bool
+  | .bool :: .ref .shared (.struct_ _ fields) :: entry :: .enum _ :: rest =>
+    match entry with
+    | .ref .shared (.struct_ _ (.struct_ _ (slot :: siblings) :: parts)) =>
+      let inert := fun t => !tyHasRawPtrTb t && !tyHasHeapHandleTb t &&
+        !tyHasRefV2 t && !tyContainsUnsafeCellOrAtomic t
+      byteArcSlotTb slot &&
+        siblings.all inert &&
+        parts.all (fun t => match t with
+          | .unit | .range (.int .isize false) => true
+          | _ => false) &&
+        Nat.beq (fields.filter tbBoundOwner).length 2 &&
+        fields.all (fun t => tbBoundOwner t || inert t) &&
+        rest.all (fun t => match t with
+          | .bool | .int _ _ | .ordering | .unit => true
+          | .ref .shared inner =>
+            MirTy.beq t entry || tbBoundOwner inner || isBorrowedKey t
+          | _ => isBorrowedBound t)
+    | _ => false
+  | _ => false
+
+def tbBoundQueryStatement : StatementKind → Bool
+  | .storageLive _ | .storageDead _ | .nop | .placeMention _ => true
+  | .assign ⟨_, []⟩ (.ref .shared _)
+  | .assign ⟨_, []⟩ (.use _)
+  | .assign ⟨_, []⟩ (.useRetag _)
+  | .assign ⟨_, []⟩ (.discriminant _) => true
+  | _ => false
+
+noncomputable def tbBoundQuery (body : Body) : Bool :=
+  Nat.beq body.argumentCount 3 && !body.isUnsafe && !body.isExternal &&
+    tbBoundQueryTypes body.locals &&
+    body.basicBlocks.all (fun bb => !bb.cleanup &&
+      bb.statements.all tbBoundQueryStatement &&
+      match bb.terminator with
+      | .goto _ | .switchInt _ _ | .return_ | .unreachable => true
+      | .call _ _ ⟨_, []⟩ _ _
+      | .coreCall .boundAsRef _ ⟨_, []⟩ _ _
+      | .coreCall .boundMapBytes _ ⟨_, []⟩ _ _
+      | .coreCall (.orderingTest _) _ ⟨_, []⟩ _ _ => true
+      | _ => false)
+
 /-- Return `true` when `body` declares both a `Vec`/`Box`-reaching local
 (`tyHasHeapHandleTb`) and a non-`FakeForPtrMetadata` raw-pointer local
 (`bodyHasRawPtrLocalTb`). Profile v3 Tree Borrows rejects this combination
 fail-closed so sibling-field raw pointers cannot observe or corrupt Anneal's
-hardcoded `Vec`/`Box` handle layouts. -/
+hardcoded `Vec`/`Box` handle layouts. A single terminal copy from
+an immutable page is safe because no heap handle can be observed.
+A range predicate can only borrow immutable owners and entries. -/
 noncomputable def bodyMixesHeapHandleAndRawPtrTb (body : Body) : Bool :=
-  body.locals.any tyHasHeapHandleTb && bodyHasRawPtrLocalTb body
+  body.locals.any tyHasHeapHandleTb && bodyHasRawPtrLocalTb body &&
+    !tbArcCopyResult body && !tbBoundQuery body
 
 /-- Return `true` when any `VTableDesc` concrete receiver type in `vtables`
 reaches a `Vec`/`Box` heap handle (`tyHasHeapHandleTb`). Used by Profile v3
@@ -2053,12 +2161,83 @@ noncomputable def tbRefArrayChunksValid
       tbRefArrayChunksValid check chunkSize n (off + chunkSize)
         (bs.drop chunkSize)
 
+/-- The checked Arc<[u8], Global> handle on the pinned 64-bit layout.
+The private slot preserves NonNull's allocation provenance and metadata.
+It points at ArcInner, so it is never itself the returned slice. -/
+noncomputable def isByteArcTb (ty : MirTy) : Bool :=
+  Nat.beq tp.ptrBytes 8 && Nat.beq tp.ptrAlignLog2 3 &&
+    byteArcSlotTb ty
+
+/-- Size of the dynamically sized repr(C) ArcInner, including tail padding.
+See byte_arc_ty for rustc's checks on the header and data offset. -/
+def tbByteArcSize (n : UInt64) : Nat :=
+  16 + Nat.div (n.toNat + 7) 8 * 8
+
+/-- A live Arc keeps the strong count nonzero and one implicit weak count.
+The weak counter may also hold usize::MAX while locked. These are validity
+conditions, not loads by the program or assumptions of unique ownership.
+"the implicit weak reference (present whenever any strong references
+are alive)" (rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/sync.rs:1998-2002,3341-3346). -/
+noncomputable def tbByteArcValid (m : MemoryState) (p : PtrVal) (n : UInt64) : Bool :=
+  let sz := tbByteArcSize n
+  let validCount (bs : List AllocByte) :=
+    !anyByteHasProv bs &&
+      match initBytes? bs with
+      | Option.none => false
+      | Option.some raw => Nat.blt 0 (decodeUInt profileV2TargetEndian raw)
+  match p.allocId with
+  | Option.none => false
+  | Option.some aid =>
+    IntWidth.beq p.width .isize && !Nat.beq aid 0 &&
+      Nat.blt (p.offsetBytes.toNat + sz) isizeMaxBytes &&
+      match readBytes m ⟨aid, p.offsetBytes.toNat⟩ sz 3 with
+      | .error _ => false
+      | .ok bs =>
+        Nat.beq bs.length sz && validCount (bs.take 8) &&
+          validCount ((bs.drop 8).take 8) &&
+          (initBytes? ((bs.drop 16).take n.toNat)).isSome
+
+mutual
+  /-- Follow inline struct fields and the active variant only. The
+  reserved handle's NonNull word must decode with uniform provenance,
+  its length must be provenance-free, and the pointed-to allocation
+  must contain the counts and initialized byte slice. References are
+  checked separately by tbEntryNestedRefsValid. -/
+  noncomputable def tbArcFieldsValid (m : MemoryState) :
+      MirTy → Val → List AllocByte → Bool
+    | .struct_ l fs, .tuple vs, bs =>
+      if Nat.beq l.id 8589934593 then
+        isByteArcTb (.struct_ l fs) && !anyByteHasProv ((bs.drop 8).take 8) &&
+          match vs with
+          | [.slicePtr p n] => tbByteArcValid m p n
+          | _ => false
+      else tbArcFieldListValid m fs vs l.fieldOffsets bs
+    | .adtEnum _ vs, .adtVal i x, bs => tbArcVariantValid m vs i x bs
+    | _, _, _ => true
+
+  noncomputable def tbArcFieldListValid (m : MemoryState) :
+      List MirTy → List Val → List Nat → List AllocByte → Bool
+    | [], [], [], _ => true
+    | t :: ts, v :: vs, off :: offs, bs =>
+      tbArcFieldsValid m t v (bs.drop off) && tbArcFieldListValid m ts vs offs bs
+    | _, _, _, _ => false
+
+  noncomputable def tbArcVariantValid (m : MemoryState) :
+      List MirTy → Nat → Val → List AllocByte → Bool
+    | [], _, _, _ => false
+    | t :: _, 0, v, bs => tbArcFieldsValid m t v bs
+    | _ :: ts, i + 1, v, bs => tbArcVariantValid m ts i v bs
+end
+
 /-- Decode and validate fully-frozen pointee bytes `bs` at type `ty`. -/
 noncomputable def tbDecodeOwnedValid (m : MemoryState) (isMut : Bool)
     (visited : List AllocId) (ty : MirTy) (bs : List AllocByte) :
     Except FaultKind Unit :=
   match decodeValV2 profileV2TargetEndian ty bs with
-  | .ok (Option.some decVal) => recOwnedValidFromV2 m isMut visited ty decVal
+  | .ok (Option.some decVal) =>
+    if tbArcFieldsValid m ty decVal bs then recOwnedValidFromV2 m isMut visited ty decVal
+    else .error .undefined
   | .ok Option.none => .error .undefined
   | .error k => .error k
 
@@ -2343,7 +2522,14 @@ noncomputable def refsValidInMemTb (m : MemoryState) (ty : MirTy) (v : Val)
     (facts : MiriTypeFacts) (ptSizeOpt : Option Nat)
     (vtables : List VTableDesc := [])
     (sff : List ((Nat × Nat) × MiriTypeFacts) := []) : Except FaultKind Unit :=
-  if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok ()
+  -- A moved byte Arc is an inline record with a private raw pointer,
+  -- not a Rust reference. Check the backing allocation at argument and
+  -- return boundaries before the reference-free fast path. An immediate
+  -- Val.slicePtr carries a UInt64 length, so there are no metadata
+  -- bytes with provenance here. Loads from memory still check the
+  -- original bytes in tbDecodeOwnedValid.
+  if !tbArcFieldsValid m ty v [] then .error .undefined
+  else if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok ()
   else match ty with
     | .ref reqMut pt => refValidInMemTb m reqMut pt v facts ptSizeOpt vtables
     | .rawPtr _ (.dynTrait traitId) =>
@@ -2862,11 +3048,13 @@ end
 owned heap buffers contain raw pointers or heap handles (e.g.
 `&mut WriteBackOnDrop`, `*mut WriteBackOnDrop`, `&Box<T>`, `Box<Box<T>>`),
 stamping each provenance-bearing pointer with its target allocation's root
-tag. -/
+tag. Multiple stored references can point into disjoint parts of the same
+allocation. Budget at least the reference depth even for a tiny heap. -/
 noncomputable def tbSeedEntryMemTags (roots : List (AllocId × Nat))
     (m : MemoryState) (tys : List MirTy) (vs : List Val)
     (acc : List MemPtrTag) (vtables : List VTableDesc := []) : List MemPtrTag :=
-  tbSeedEntryMemTagsList vtables roots m (m.allocations.length + 2) vs tys acc
+  let fuel := Nat.max (m.allocations.length + 2) (tyListRefNestDepthTb tys)
+  tbSeedEntryMemTagsList vtables roots m fuel vs tys acc
 
 /-- Entry state initialization under Tree Borrows (`mirProfileVersion = 3`):
 registers root borrow trees for caller allocations, seeds `memTags` for

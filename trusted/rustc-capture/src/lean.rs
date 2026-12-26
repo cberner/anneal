@@ -1299,6 +1299,14 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::OptionTake { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionTake {})", ty_at(tys, inner, indent))
         }
+        CoreCallOp::OptionBorrow { mutability, inner } => format!(
+            "(Trusted.MirAst.CoreCallOp.optionBorrow Trusted.MirAst.Mutability.{} {})",
+            mutability.lean_name(),
+            ty_at(tys, inner, indent)
+        ),
+        CoreCallOp::OptionExpect { inner } => {
+            format!("(Trusted.MirAst.CoreCallOp.optionExpect {})", ty_at(tys, inner, indent))
+        }
         CoreCallOp::OptionFallback { use_default } => {
             format!("(Trusted.MirAst.CoreCallOp.optionFallback {use_default})")
         }
@@ -1472,7 +1480,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::CowFromVec => "Trusted.MirAst.CoreCallOp.cowFromVec".into(),
         CoreCallOp::CowIntoOwned => "Trusted.MirAst.CoreCallOp.cowIntoOwned".into(),
         CoreCallOp::BoundAsRef => "Trusted.MirAst.CoreCallOp.boundAsRef".into(),
+        CoreCallOp::BoundMapBytes => "Trusted.MirAst.CoreCallOp.boundMapBytes".into(),
         CoreCallOp::VecIndexFull => "Trusted.MirAst.CoreCallOp.vecIndexFull".into(),
+        CoreCallOp::SliceToVecBytes => "Trusted.MirAst.CoreCallOp.sliceToVecBytes".into(),
+        CoreCallOp::ArcCloneBytes => "Trusted.MirAst.CoreCallOp.arcCloneBytes".into(),
+        CoreCallOp::ArcAsBytes => "Trusted.MirAst.CoreCallOp.arcAsBytes".into(),
         CoreCallOp::StrToString => "Trusted.MirAst.CoreCallOp.strToString".into(),
         CoreCallOp::StringAsStr => "Trusted.MirAst.CoreCallOp.stringAsStr".into(),
         CoreCallOp::VecIntoIter => "Trusted.MirAst.CoreCallOp.vecIntoIter".into(),
@@ -1683,6 +1695,7 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                 crate::ir::CallVia::WindowsAll => "Trusted.MirAst.CallVia.windowsAll".into(),
                 crate::ir::CallVia::PrefixCount => "Trusted.MirAst.CallVia.prefixCount".into(),
                 crate::ir::CallVia::MappedSum => "Trusted.MirAst.CallVia.mappedSum".into(),
+                crate::ir::CallVia::OptionMapOr => "Trusted.MirAst.CallVia.optionMapOr".into(),
                 crate::ir::CallVia::OptionMap => "Trusted.MirAst.CallVia.optionMap".into(),
                 crate::ir::CallVia::RefPartialEq { negate } => {
                     format!("(Trusted.MirAst.CallVia.refPartialEq {negate})")

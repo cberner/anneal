@@ -50,10 +50,9 @@ field is a `&'a mut State<'a>`) and `State.head: Option<&'a mut gz_header>`.
 
 Each run first proves, by `rfl`, that `initStateTbWith` produces a literal
 initial state, and then checks a Boolean summary of the run from that literal,
-again by `rfl`. The sibling-reborrow and `Option<&mut u64>` runs also step
-through literal intermediate states (`runLoop_step`). Elaborating `rfl` over
-unnormalized states would re-evaluate them at every later step and exhaust
-memory.
+again by `rfl`. The longer runs use literal intermediate states
+(`runLoop_step`). Elaborating `rfl` over unnormalized states would
+re-evaluate them at every later step and exhaust memory.
 -/
 
 namespace Anneal.MiriTreeBorrows.NestedRef
@@ -201,9 +200,52 @@ private theorem refPair_dangling_init :
     initStateTbWith (nestedRefProg false) { bodyMeta := [] } (nestedRefQuery 3) =
       .error .undefined := rfl
 
-/-- State of `nestedRefProg true` after `_2 = &mut *((*_1).r)`. -/
+/-- The reborrow gives local `_2` tag 4. Writing through it activates
+that tag, updates allocation 1 and leaves the outer allocation alone.
+The pair has an extra local and a sibling field, absent for `&mut &mut`. -/
+private noncomputable def reborrowState (initial : StateTb) (pair : Bool)
+    (pc value : Nat) (perm : MiriPerm) (sifa : MiriSifa)
+    (other : Nat) (result : Option Val) : StateTb :=
+  let locals : List LocalSlot := [.immediate result,
+    .immediate (some (.ptr ⟨some 2,0,.isize⟩)),
+    .immediate (some (.ptr ⟨some 1,0,.isize⟩))]
+  let tags : List TbTagVal := [.none,.ptrTag (some 3),.ptrTag (some 4)]
+  let outer : List MiriTagEntry := [⟨2,⟨.unique, true, .none⟩⟩, ⟨3,⟨.unique, true, .none⟩⟩]
+  { initial with
+    frames := [FrameTb.mk 1
+      { defId := 0, blockIdx := 0, stmtIdx := pc
+        locals := if pair then locals ++ [.immediate none] else locals }
+      (if pair then tags ++ [.none] else tags)]
+    nextTag := 5
+    tbState := ⟨[⟨1,[(2,3)]⟩],[
+      ⟨1,[⟨1,none,[4]⟩,⟨4,some 1,[]⟩],
+         [⟨0,8,[⟨1,⟨.unique,true,.none⟩⟩,⟨4,⟨perm,true,sifa⟩⟩]⟩]⟩,
+      ⟨2,[⟨2,none,[3]⟩,⟨3,some 2,[]⟩],
+         if pair then [⟨0,8,outer⟩,⟨8,8,outer⟩] else [⟨0,8,outer⟩]⟩]⟩
+    mem := ⟨3,[⟨1,3,.mut,u64LeBytes value,true⟩,
+      ⟨2,3,.mut,if pair then ptrBytesTo 1 ++ u64LeBytes other else ptrBytesTo 1,true⟩],[]⟩ }
+
 private noncomputable def siblingS1 : StateTb :=
-  (@Trusted.MirSemantics.StateTb.mk [(@Trusted.MirSemantics.FrameTb.mk 1 (@Trusted.MirSemantics.FrameState.mk 0 0 1 [(@Trusted.MirSemantics.LocalSlot.immediate (@Option.none _)), (@Trusted.MirSemantics.LocalSlot.immediate (@Option.some _ (@Trusted.MirSemantics.Val.ptr (@Trusted.MirSemantics.PtrVal.mk (@Option.some _ 2) (UInt64.ofNat 0) Trusted.MirAst.IntWidth.isize)))), (@Trusted.MirSemantics.LocalSlot.immediate (@Option.some _ (@Trusted.MirSemantics.Val.ptr (@Trusted.MirSemantics.PtrVal.mk (@Option.some _ 1) (UInt64.ofNat 0) Trusted.MirAst.IntWidth.isize)))), (@Trusted.MirSemantics.LocalSlot.immediate (@Option.none _))] (@Option.none _) (@Option.none _) (@Option.none _)) [Trusted.MirSemantics.TbTagVal.none, (@Trusted.MirSemantics.TbTagVal.ptrTag (@Option.some _ 3)), (@Trusted.MirSemantics.TbTagVal.ptrTag (@Option.some _ 4)), Trusted.MirSemantics.TbTagVal.none])] 2 5 (@Trusted.MirSemantics.MiriTbState.mk [(@Trusted.MirSemantics.MiriFrameProtectors.mk 1 [(@Prod.mk _ _ 2 3)])] [(@Trusted.MirSemantics.MiriAllocTree.mk 1 [(@Trusted.MirSemantics.MiriTopoNode.mk 1 (@Option.none _) [4]), (@Trusted.MirSemantics.MiriTopoNode.mk 4 (@Option.some _ 1) [])] [(@Trusted.MirSemantics.MiriSegment.mk 0 8 [(@Trusted.MirSemantics.MiriTagEntry.mk 1 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none)), (@Trusted.MirSemantics.MiriTagEntry.mk 4 (@Trusted.MirSemantics.MiriLocState.mk (@Trusted.MirSemantics.MiriPerm.reservedFrz Bool.false) Bool.true Trusted.MirSemantics.MiriSifa.read))])]), (@Trusted.MirSemantics.MiriAllocTree.mk 2 [(@Trusted.MirSemantics.MiriTopoNode.mk 2 (@Option.none _) [3]), (@Trusted.MirSemantics.MiriTopoNode.mk 3 (@Option.some _ 2) [])] [(@Trusted.MirSemantics.MiriSegment.mk 0 8 [(@Trusted.MirSemantics.MiriTagEntry.mk 2 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none)), (@Trusted.MirSemantics.MiriTagEntry.mk 3 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none))]), (@Trusted.MirSemantics.MiriSegment.mk 8 8 [(@Trusted.MirSemantics.MiriTagEntry.mk 2 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none)), (@Trusted.MirSemantics.MiriTagEntry.mk 3 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none))])])]) [(@Trusted.MirSemantics.MemPtrTag.mk 2 0 1)] [(@Prod.mk _ _ 2 2), (@Prod.mk _ _ 1 1)] (@Trusted.MirSemantics.CallerMemory.mk [(@Trusted.MirSemantics.Allocation.mk 1 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 42) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true), (@Trusted.MirSemantics.Allocation.mk 2 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true)]) (@Trusted.MirSemantics.MemoryState.mk 3 [(@Trusted.MirSemantics.Allocation.mk 1 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 42) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true), (@Trusted.MirSemantics.Allocation.mk 2 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true)] []) [])
+  reborrowState refFieldS0 true 1 42 (.reservedFrz false) .read 0 none
+
+private noncomputable def pairS2 : StateTb :=
+  reborrowState refFieldS0 true 2 7 .unique .none 0 none
+
+private theorem pair_step2 :
+    evalStepTbWith (nestedRefProg false) { bodyMeta := [] } 0 siblingS1 = .step pairS2 := rfl
+
+private noncomputable def pairS3 : StateTb :=
+  reborrowState refFieldS0 true 3 7 .unique .none 5 none
+
+private noncomputable def pairS4 : StateTb :=
+  reborrowState refFieldS0 true 4 7 .unique .none 5
+    (some (.scalar ⟨.i64,false,BitVec.ofNat 128 7⟩))
+
+private theorem pair_step3 :
+    evalStepTbWith (nestedRefProg false) { bodyMeta := [] } 0 pairS2 = .step pairS3 := rfl
+
+private theorem pair_step4 :
+    evalStepTbWith (nestedRefProg false) { bodyMeta := [] } 0 pairS3 = .step pairS4 := rfl
 
 /-- State after `_3 = &mut *((*_1).r)`, which disables `_2`. -/
 private noncomputable def siblingS2 : StateTb :=
@@ -213,8 +255,10 @@ private noncomputable def siblingS2 : StateTb :=
 private noncomputable def siblingS3 : StateTb :=
   (@Trusted.MirSemantics.StateTb.mk [(@Trusted.MirSemantics.FrameTb.mk 1 (@Trusted.MirSemantics.FrameState.mk 0 0 3 [(@Trusted.MirSemantics.LocalSlot.immediate (@Option.none _)), (@Trusted.MirSemantics.LocalSlot.immediate (@Option.some _ (@Trusted.MirSemantics.Val.ptr (@Trusted.MirSemantics.PtrVal.mk (@Option.some _ 2) (UInt64.ofNat 0) Trusted.MirAst.IntWidth.isize)))), (@Trusted.MirSemantics.LocalSlot.immediate (@Option.some _ (@Trusted.MirSemantics.Val.ptr (@Trusted.MirSemantics.PtrVal.mk (@Option.some _ 1) (UInt64.ofNat 0) Trusted.MirAst.IntWidth.isize)))), (@Trusted.MirSemantics.LocalSlot.immediate (@Option.some _ (@Trusted.MirSemantics.Val.ptr (@Trusted.MirSemantics.PtrVal.mk (@Option.some _ 1) (UInt64.ofNat 0) Trusted.MirAst.IntWidth.isize))))] (@Option.none _) (@Option.none _) (@Option.none _)) [Trusted.MirSemantics.TbTagVal.none, (@Trusted.MirSemantics.TbTagVal.ptrTag (@Option.some _ 3)), (@Trusted.MirSemantics.TbTagVal.ptrTag (@Option.some _ 4)), (@Trusted.MirSemantics.TbTagVal.ptrTag (@Option.some _ 5))])] 2 6 (@Trusted.MirSemantics.MiriTbState.mk [(@Trusted.MirSemantics.MiriFrameProtectors.mk 1 [(@Prod.mk _ _ 2 3)])] [(@Trusted.MirSemantics.MiriAllocTree.mk 1 [(@Trusted.MirSemantics.MiriTopoNode.mk 1 (@Option.none _) [4, 5]), (@Trusted.MirSemantics.MiriTopoNode.mk 4 (@Option.some _ 1) []), (@Trusted.MirSemantics.MiriTopoNode.mk 5 (@Option.some _ 1) [])] [(@Trusted.MirSemantics.MiriSegment.mk 0 8 [(@Trusted.MirSemantics.MiriTagEntry.mk 1 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none)), (@Trusted.MirSemantics.MiriTagEntry.mk 4 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.disabled Bool.true Trusted.MirSemantics.MiriSifa.write)), (@Trusted.MirSemantics.MiriTagEntry.mk 5 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none))])]), (@Trusted.MirSemantics.MiriAllocTree.mk 2 [(@Trusted.MirSemantics.MiriTopoNode.mk 2 (@Option.none _) [3]), (@Trusted.MirSemantics.MiriTopoNode.mk 3 (@Option.some _ 2) [])] [(@Trusted.MirSemantics.MiriSegment.mk 0 8 [(@Trusted.MirSemantics.MiriTagEntry.mk 2 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none)), (@Trusted.MirSemantics.MiriTagEntry.mk 3 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none))]), (@Trusted.MirSemantics.MiriSegment.mk 8 8 [(@Trusted.MirSemantics.MiriTagEntry.mk 2 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none)), (@Trusted.MirSemantics.MiriTagEntry.mk 3 (@Trusted.MirSemantics.MiriLocState.mk Trusted.MirSemantics.MiriPerm.unique Bool.true Trusted.MirSemantics.MiriSifa.none))])])]) [(@Trusted.MirSemantics.MemPtrTag.mk 2 0 1)] [(@Prod.mk _ _ 2 2), (@Prod.mk _ _ 1 1)] (@Trusted.MirSemantics.CallerMemory.mk [(@Trusted.MirSemantics.Allocation.mk 1 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 42) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true), (@Trusted.MirSemantics.Allocation.mk 2 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true)]) (@Trusted.MirSemantics.MemoryState.mk 3 [(@Trusted.MirSemantics.Allocation.mk 1 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 9) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true), (@Trusted.MirSemantics.Allocation.mk 2 3 Trusted.MirAst.Mutability.mut [(@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.some _ 1)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _)), (@Trusted.MirSemantics.AllocByte.init (UInt8.ofNat 0) (@Option.none _))] Bool.true)] []) [])
 
-private theorem sibling_step1 :
-    evalStepTbWith (nestedRefProg true) { bodyMeta := [] } 0 refFieldS0 = .step siblingS1 := rfl
+private theorem sibling_step1 (secondReborrow : Bool) :
+    evalStepTbWith (nestedRefProg secondReborrow) { bodyMeta := [] } 0 refFieldS0 =
+      .step siblingS1 := by
+  cases secondReborrow <;> rfl
 
 private theorem sibling_step2 :
     evalStepTbWith (nestedRefProg true) { bodyMeta := [] } 0 siblingS1 = .step siblingS2 := rfl
@@ -232,8 +276,10 @@ theorem canary_nested_ref_struct :
     faultedUndefined (runProg (nestedRefProg true) (nestedRefQuery 1) 20) = true ∧
     faultedUndefined (runProg (nestedRefProg false) (nestedRefQuery 3) 20) = true := by
   refine ⟨rfl, rfl, ?_, ?_, ?_⟩
-  · rw [runProg_of_init _ _ _ _ (refPair_init false)] <;> rfl
-  · rw [runProg_of_init _ _ _ _ (refPair_init true), runLoop_step _ _ _ _ sibling_step1,
+  · rw [runProg_of_init _ _ _ _ (refPair_init false),
+      runLoop_step _ _ _ _ (sibling_step1 false), runLoop_step _ _ _ _ pair_step2,
+      runLoop_step _ _ _ _ pair_step3, runLoop_step _ _ _ _ pair_step4] <;> rfl
+  · rw [runProg_of_init _ _ _ _ (refPair_init true), runLoop_step _ _ _ _ (sibling_step1 true),
       runLoop_step _ _ _ _ sibling_step2, runLoop_step _ _ _ _ sibling_step3] <;> rfl
   · rw [runProg_of_init_error _ _ _ _ refPair_dangling_init] <;> rfl
 
@@ -278,6 +324,25 @@ private noncomputable def refRefS0 : StateTb :=
 private theorem refRef_init :
     initStateTbWith refRefProg { bodyMeta := [] } refRefQuery = .ok refRefS0 := rfl
 
+private noncomputable def refRefS1 : StateTb :=
+  reborrowState refRefS0 false 1 42 (.reservedFrz false) .read 0 none
+
+private noncomputable def refRefS2 : StateTb :=
+  reborrowState refRefS0 false 2 3 .unique .none 0 none
+
+private theorem refRef_step1 :
+    evalStepTbWith refRefProg { bodyMeta := [] } 0 refRefS0 = .step refRefS1 := rfl
+
+private theorem refRef_step2 :
+    evalStepTbWith refRefProg { bodyMeta := [] } 0 refRefS1 = .step refRefS2 := rfl
+
+private noncomputable def refRefS3 : StateTb :=
+  reborrowState refRefS0 false 3 3 .unique .none 0
+    (some (.scalar ⟨.i64,false,BitVec.ofNat 128 3⟩))
+
+private theorem refRef_step3 :
+    evalStepTbWith refRefProg { bodyMeta := [] } 0 refRefS2 = .step refRefS3 := rfl
+
 /-- See the module docstring, item 4. -/
 theorem canary_ref_ref_signature :
     BodyStaticAdmittedTb refRefProg refRefBody = true ∧
@@ -285,7 +350,8 @@ theorem canary_ref_ref_signature :
     returnedU64 3 (fun mem => memByteIs mem 1 0 3) (runProg refRefProg refRefQuery 20) =
       true := by
   refine ⟨rfl, rfl, ?_⟩
-  rw [runProg_of_init _ _ _ _ refRef_init] <;> rfl
+  rw [runProg_of_init _ _ _ _ refRef_init, runLoop_step _ _ _ _ refRef_step1,
+    runLoop_step _ _ _ _ refRef_step2, runLoop_step _ _ _ _ refRef_step3] <;> rfl
 
 -- ============================================================================
 -- `Option<&mut u64>` struct field

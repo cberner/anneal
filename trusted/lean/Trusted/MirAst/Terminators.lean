@@ -384,7 +384,8 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.numOverflowingAdd`, `.numOverflowingSub`, `.numOverflowingMul`,
   `.nonZeroGet`, `.nonZeroNew`, `.nonZeroNewUnchecked`, `.cmpMin`, `.cmpMax`,
   `.cmpClamp`, `.memReplace`, `.memSwap`, `.optionIsSome`, `.optionIsNone`,
-  `.optionTake`, `.optionUnwrap`, `.optionFallback`, `.defaultVal`,
+  `.optionTake`, `.optionUnwrap`, `.optionBorrow`, `.optionExpect`,
+  `.optionFallback`, `.defaultVal`,
   `.refIntPartialEq`,
   `.byteSliceCmp`, `.orderingTest`, `.orderingEq`, `.arrayAsSlice`,
   `.refIntOrdCmp`, and `.unitPartialEq`
@@ -567,6 +568,8 @@ inductive CoreCallOp where
   | optionIsNone (inner : MirTy)
   | optionTake (inner : MirTy)
   | optionUnwrap (inner : MirTy)
+  | optionBorrow (mutability : Mutability) (inner : MirTy)
+  | optionExpect (inner : MirTy)
   | optionFallback (useDefault : Bool)
   | tryBranchResult (ok err : MirTy)
   | tryBranchOption (inner : MirTy)
@@ -752,6 +755,10 @@ inductive CoreCallOp where
   | strToString
   | stringAsStr
   | sliceTakeWhile
+  | arcAsBytes
+  | arcCloneBytes
+  | boundMapBytes
+  | sliceToVecBytes
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s
@@ -838,8 +845,16 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   `false` (`Option::is_some_and`, `library/core/src/option.rs:658-663`), and
   `Some(o)` gives `greater` for `Greater`, `orEqual` for `Equal`, and
   `!greater` for `Less`.
+- `.optionMapOr` evaluates the default eagerly and enters the
+  capture-free FnOnce body only on Some. See `selectOptionMapOrV2`.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/option.rs:1221-1230:
+  > F: [const] FnOnce(T) -> U + [const] Destruct,
+  > Some(t) => f(t),
+  > None => default,
 - `.optionMap` is the selected Tree Borrows contract for the inherent
-  `Option::map` on indices. The callback is a capture-free closure.
+  `Option::map` on indices or a pair of nonempty, pointer-free struct
+  types. The callback is a capture-free closure.
   rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   library/core/src/option.rs:1157-1165:
   > Some(x) => Some(f(x)),
@@ -879,6 +894,7 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
 -/
 inductive CallVia where
   | optionMap
+  | optionMapOr
   | windowsAll
   | mappedSum
   | prefixCount

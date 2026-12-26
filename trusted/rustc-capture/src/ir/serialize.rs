@@ -19,6 +19,110 @@ use super::target_layout::TargetLayout;
 use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
 
+/// Every entry reaching a byte Arc must exclude writable peers all
+/// the way down. A raw pointer or mutable reference could alias
+/// ArcInner through a sibling call. Propagate both properties to callers
+/// over resolved program indices. A common pure leaf does not connect two
+/// independent entry points. For indirect calls include every possible
+/// target under the ABI and arity checks in evalCallIndirectTb, even if
+/// the function pointer arrives from the caller.
+fn check_byte_arc_calls(bodies: &[Body], vtables: &[VTableDesc]) -> Result<(), String> {
+    let mut arcs = vec![false; bodies.len()];
+    for (id, body) in bodies.iter().enumerate() {
+        let mut dormant = false;
+        body.for_each_body_ty(&mut |ty| {
+            dormant |= ty.has_inactive_payload();
+            ty.for_each_nested(&mut |t| arcs[id] |= t.is_byte_arc());
+        });
+        // Also check types mentioned in operands, projected places
+        // and constants, not just the list of local declarations.
+        if dormant && (body.is_external || body.is_unsafe
+            || !super::body::byte_arc_constructor(&body.local_tys, body.arg_count, &body.blocks))
+        {
+            return Err("inactive variant storage outside a move constructor".into());
+        }
+    }
+    if !arcs.contains(&true) {
+        return Ok(());
+    }
+    let mut writes = vec![false; bodies.len()];
+    let mut callers = vec![Vec::new(); bodies.len()];
+    for (id, body) in bodies.iter().enumerate() {
+        writes[id] = body.is_external;
+        // A terminal copy constructs fresh storage. A bound query
+        // reads a borrowed owner and never transfers a vector.
+        // All other types still contribute to the transitive check.
+        let fresh = super::body::byte_arc_copy(&body.local_tys, body.arg_count, &body.blocks);
+        let query = super::body::byte_arc_bound_types(&body.local_tys);
+        body.for_each_body_ty(&mut |ty| {
+            writes[id] |= !(ty.byte_arc_peer_ok()
+                || fresh && ty.is_byte_vec()
+                || query && ty.byte_arc_bound_peer());
+        });
+        for block in &body.blocks {
+            match &block.terminator {
+                Terminator::Call { callee, .. }
+                | Terminator::CallNe { eq_callee: callee, .. }
+                | Terminator::CallVia { callee, .. } => callers[*callee].push(id),
+                Terminator::CallIndirect { abi, args, .. } => {
+                    for (callee, target) in bodies.iter().enumerate() {
+                        if target.abi == *abi && target.arg_count == args.len() {
+                            callers[callee].push(id);
+                        }
+                    }
+                }
+                Terminator::VtableCall { trait_id, slot_idx, .. } => {
+                    for vt in vtables.iter().filter(|vt| vt.trait_id == *trait_id) {
+                        for entry in vt.methods.iter().filter(|m| m.slot_idx == *slot_idx) {
+                            callers[entry.callee].push(id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Only a directly selected root can update a strong count. No
+    // possibly compatible direct or indirect caller may reach this
+    // special case with additional live aliases.
+    for (id, body) in bodies.iter().enumerate() {
+        if !callers[id].is_empty()
+            && super::body::byte_arc_copy(&body.local_tys, body.arg_count, &body.blocks)
+        {
+            return Err("Arc<[u8]> fresh byte copy requires a standalone entry".into());
+        }
+        if !callers[id].is_empty() && body.local_tys.iter().any(Ty::has_inactive_payload) {
+            return Err("a variant move constructor requires a standalone entry".into());
+        }
+        if !callers[id].is_empty() && super::body::byte_arc_bound_types(&body.local_tys) {
+            return Err("borrowed page bounds require a standalone entry".into());
+        }
+        if !callers[id].is_empty() && body.blocks.iter().any(|b| matches!(b.terminator,
+            Terminator::CoreCall { op: CoreCallOp::ArcCloneBytes, .. }))
+        {
+            return Err("Arc<[u8]> wrapper clone requires a standalone entry".into());
+        }
+    }
+    for flags in [&mut arcs, &mut writes] {
+        let mut pending: Vec<_> = (0..bodies.len()).filter(|&id| flags[id]).collect();
+        while let Some(id) = pending.pop() {
+            for &caller in &callers[id] {
+                if !flags[caller] {
+                    flags[caller] = true;
+                    pending.push(caller);
+                }
+            }
+        }
+    }
+    if let Some(id) = (0..bodies.len()).find(|&id| arcs[id] && writes[id]) {
+        return Err(format!(
+            "body `{}` combines Arc<[u8]> with a potentially writable or raw alias in its call graph",
+            bodies[id].identity
+        ));
+    }
+    Ok(())
+}
+
 fn ends_in_bool(block: &Block, local: u32, value: bool) -> bool {
     use super::rvalues::{Rvalue, Statement};
     use super::types::ConstLit;
@@ -1181,6 +1285,9 @@ impl Program {
                     }
                 }
             }
+        }
+        if aliasing_mode == AliasingMode::TreeBorrowsV3 {
+            check_byte_arc_calls(&bodies, &vtables)?;
         }
         // Profile v1 (`callsAdmitted`) refuses every `Call` whose callee is an
         // `unsafe fn`, while Profile v2 (`bodyCallAdmittedV2` + call-site

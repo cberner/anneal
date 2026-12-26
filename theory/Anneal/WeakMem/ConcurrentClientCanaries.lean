@@ -1683,6 +1683,56 @@ theorem copy_panic_exits_only_on_continue :
     copy .terminate = .ok ([], [readSrc]) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+-- Normalize each outcome separately. In particular, returning
+-- from the successful call retires the indirect local only after
+-- the thread has resumed at block 1.
+private noncomputable def copySteps (hi : UInt64) :=
+  let byte := MirTy.int .i8 false
+  let word := MirTy.int .isize false
+  sliceCallState (.sliceCopyWithin byte) .unit
+    [(.ref .mut (.slice byte), .slicePtr ⟨none, 1, .isize⟩ 0),
+     (.range word, .range 0 hi), (word, .scalar ⟨.isize, false, 0⟩)]
+
+-- The success continuation has one immediate return value and
+-- one indirect local. Make the normal form of that frame explicit.
+private def returningFrame : FrameTb :=
+  { frameId := 1
+    frame := {
+      defId := 0, blockIdx := 1, stmtIdx := 0
+      locals := [
+        .immediate (some .unit), .indirect ⟨1, 0⟩,
+        .immediate (some (.slicePtr ⟨none, 1, .isize⟩ 0)),
+        .immediate (some (.range 0 0)),
+        .immediate (some (.scalar ⟨.isize, false, 0⟩))] }
+    localTags := [.none, .none, .ptrTag none, .none, .none] }
+
+private noncomputable def beforeExit : StateTb :=
+  { (copySteps 0 .continue_).2.2.2 with frames := [returningFrame] }
+
+private def liveBytes : List Allocation :=
+  [2, 3].map (fun id =>
+    { allocId := id, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none], live := true })
+
+private noncomputable def afterExit : StateTb :=
+  { beforeExit with
+    frames := []
+    memTags := []
+    tbState := { beforeExit.tbState with frames := [] }
+    mem := {
+      nextAllocId := 4
+      allocations :=
+        { allocId := 1, alignLog2 := 3, mutability := .mut
+          bytes := List.replicate 8 (.init 0 (some 3)), live := false } :: liveBytes } }
+
+private theorem return_step (p : Program) (s : StateTb)
+    (prog : p = (copySteps 0 .continue_).1) (input : s = beforeExit) :
+    evalStepTbWithState p ⟨[]⟩ 0 s =
+      .done (.returned ⟨.unit, ⟨liveBytes⟩⟩, afterExit) := by
+  subst p
+  subst s
+  rfl
+
 /-- Direct termination does not unwind. A propagated panic and a
 successful return both release the frame and retire its tagged slot.
 Check the successful call and root return separately, to bound the
@@ -1717,8 +1767,9 @@ theorem copy_thread_exit :
      | .done (.returned _, finalState) =>
        some (finalState.mem.allocations.map Allocation.live, finalState.memTags,
          finalState.tbState.frames.length)
-     | _ => none) = some ([false, true, true], [], 0) :=
-  ⟨rfl, rfl, rfl, rfl⟩
+     | _ => none) = some ([false, true, true], [], 0) := by
+  refine ⟨rfl, rfl, rfl, ?_⟩
+  rw [return_step] <;> rfl
 
 /-- The prefix read is separate from the full-slice shared loans.
 Different lengths decide equality without reading any element. -/

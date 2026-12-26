@@ -492,6 +492,16 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    /// Option::as_ref or Option::as_mut returns a loan on the
+    /// active field.
+    OptionBorrow {
+        mutability: Mutability,
+        inner: Ty,
+    },
+    /// Option::expect. Preserve the message as the second argument.
+    OptionExpect {
+        inner: Ty,
+    },
     /// Option::unwrap_or (explicit argument) or Option::unwrap_or_default.
     OptionFallback {
         use_default: bool,
@@ -685,7 +695,14 @@ pub enum CoreCallOp {
     CowFromVec,
     CowIntoOwned,
     BoundAsRef,
+    /// Bound<&Vec<u8>>::map(Vec::as_slice), with a checked function item.
+    BoundMapBytes,
     VecIndexFull,
+    ArcAsBytes,
+    /// Checked sequential clone of a byte Arc into a returned wrapper.
+    ArcCloneBytes,
+    /// Copy a shared byte slice into a fresh Vec in sequential Tree Borrows.
+    SliceToVecBytes,
     StrToString,
     StringAsStr,
     VecIntoIter,
@@ -1007,6 +1024,8 @@ pub struct SysrootNumOp {
 pub enum CallVia {
     /// Option::map calls the static FnOnce body only on Some.
     OptionMap,
+    /// Option::map_or uses the default on None and calls the mapper on Some.
+    OptionMapOr,
     /// Iterator::all on a borrowed Windows<usize>, calling FnMut per item.
     WindowsAll,
     /// Default Iterator::sum over a private Map cursor on a shared
@@ -1298,14 +1317,39 @@ pub(super) fn check_call_via_callee(
                 return Err("Windows predicate signature mismatch".into());
             }
         }
+        CallVia::OptionMapOr => {
+            let [opt, fallback, closure] = args else {
+                return Err("Option::map_or expects an Option, default and closure".into());
+            };
+            let src = arg_ty(opt);
+            let (Some(input), Some(env)) = (src.as_ref().and_then(Ty::struct_option_payload), arg_ty(closure))
+            else {
+                return Err("invalid Option::map_or operands".into());
+            };
+            let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
+                return Err("missing Option::map_or callback parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || !matches!(ret, Ty::Int(IntTy { width: IntWidth::I64, signed: false }))
+                || local_tys.get(dst as usize) != Some(ret)
+                || arg_ty(fallback).as_ref() != Some(ret)
+                || param != input
+                || !env.is_empty_env()
+                || !(receiver == &env
+                    || matches!(receiver, Ty::Ref { pointee, .. } if **pointee == env))
+            {
+                return Err("Option::map_or callback signature mismatch".into());
+            }
+        }
         CallVia::OptionMap => {
             let [opt, closure] = args else {
                 return Err("Option::map expects an Option and a closure".into());
             };
             let src = arg_ty(opt);
-            let input = src.as_ref().and_then(Ty::index_option_payload);
-            let output = local_tys.get(dst as usize).and_then(Ty::index_option_payload);
-            let (Some(input), Some(output), Some(env)) = (input, output, arg_ty(closure)) else {
+            let types = src.as_ref().and_then(|ty| {
+                ty.option_map_types(local_tys.get(dst as usize)?)
+            });
+            let (Some((input, output)), Some(env)) = (types, arg_ty(closure)) else {
                 return Err("invalid Option::map operands".into());
             };
             let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
@@ -1489,6 +1533,8 @@ impl Terminator {
                     CoreCallOp::OptionIsSome { inner }
                     | CoreCallOp::OptionIsNone { inner }
                     | CoreCallOp::OptionTake { inner }
+                    | CoreCallOp::OptionBorrow { inner, .. }
+                    | CoreCallOp::OptionExpect { inner }
                     | CoreCallOp::OptionUnwrap { inner }
                     | CoreCallOp::TryBranchOption { inner }
                     | CoreCallOp::FromResidualOption { inner }
@@ -1579,7 +1625,11 @@ impl Terminator {
                     | CoreCallOp::CowFromVec
                     | CoreCallOp::CowIntoOwned
                     | CoreCallOp::BoundAsRef
+                    | CoreCallOp::BoundMapBytes
                     | CoreCallOp::VecIndexFull
+                    | CoreCallOp::SliceToVecBytes
+                    | CoreCallOp::ArcCloneBytes
+                    | CoreCallOp::ArcAsBytes
                     | CoreCallOp::StrToString
                     | CoreCallOp::StringAsStr
                     | CoreCallOp::VecIntoIter

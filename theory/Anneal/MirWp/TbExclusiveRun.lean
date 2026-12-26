@@ -56,9 +56,11 @@ private theorem unique_root {es : List MiriTagEntry} {F : Nat → Prop}
   have perm : loc.perm = .unique := own onPath
   cases safe with
   | inl h =>
-    have impossible : loc.perm = .frozen := h.1
+    have impossible : loc.perm = .frozen ∨ loc.perm = .cell := h.1
     rw [perm] at impossible
-    cases impossible
+    cases impossible with
+    | inl bad => cases bad
+    | inr bad => cases bad
   | inr h => exact h.1
 
 /-- A protected mutable slot has two distinct unique permissions.

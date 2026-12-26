@@ -176,6 +176,7 @@ class FixtureSpec:
     source_kind: str = "local"  # "local" | "zerocopy" | "starnix"
     spec_modules: tuple[str, ...] = ()
     assumed_stubs: tuple[str, ...] = ()
+    experimental_tree_borrows: bool = False
 
 
 # Explicit compilation metadata overrides for fixtures that differ from
@@ -260,6 +261,34 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
     "profile_v2_moved_enum_discr": {
         "crate_name": "moved_enum_discr_demo",
         "panic": "abort",
+    },
+    "profile_v2_branch_occupancy": {
+        "crate_name": "branch_occupancy",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+    },
+    "profile_v2_delete_plan": {
+        "crate_name": "redb",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "instantiations": tuple(
+            {
+                "path": "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::plan_leaf_delete",
+                "args": [key, key],
+            }
+            for key in ("u64", "&[u8]")
+        ),
+    },
+    "profile_v2_deleted_pairs": {
+        "crate_name": "deleted_pairs",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": ("tree_store::btree_mutator::DeletedPairs::len",),
     },
     "profile_v2_symbolic_calls": {
         "crate_name": "symexec",
@@ -346,6 +375,22 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "panic": "abort",
     },
     "profile_v2_vec_enum": {"crate_name": "vec_enum_demo", "panic": "abort"},
+    "profile_v3_page_size": {
+        "crate_name": "demo",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": ("page_size",),
+        "assumed_stubs": ("Storage::size",),
+        "experimental_tree_borrows": True,
+        "helper_names": (
+            "SizeInput.lean",
+            "SizeStart.lean",
+            "SizeDispatch.lean",
+            "SizeReturn.lean",
+        ),
+    },
     "profile_v2_zerocopy": {
         "crate_name": "zerocopy",
         "source_kind": "zerocopy",
@@ -524,6 +569,9 @@ def discover_fixtures(
                 scope_kind=str(ov.get("scope_kind") or "crate"),
                 roots=tuple(ov.get("roots") or ()),
                 assumed_stubs=tuple(ov.get("assumed_stubs") or ()),
+                experimental_tree_borrows=bool(
+                    ov.get("experimental_tree_borrows", False)
+                ),
                 instantiations=tuple(ov.get("instantiations") or ()),
                 cfg=tuple(ov.get("cfg") or ()),
                 env=tuple(ov.get("env") or ()),
@@ -609,6 +657,19 @@ def _resolve_starnix_src(
     return None
 
 
+def _capture_profile(spec: FixtureSpec, capture: dict[str, Any]) -> int:
+    """Check fresh and cached captures against the requested aliasing mode."""
+    profile = capture["program"]["mir_profile_version"]
+    config = capture.get("configuration", {})
+    tree_borrows = spec.experimental_tree_borrows
+    if config.get("experimental_tree_borrows", False) is not tree_borrows:
+        raise RuntimeError("capture differs from fixture Tree Borrows mode")
+    versions = (3,) if tree_borrows else (1, 2)
+    if type(profile) is not int or profile not in versions:
+        raise RuntimeError("capture differs from fixture MIR profile")
+    return profile
+
+
 def render_expected_lean(
     *,
     profile_version: int,
@@ -620,6 +681,8 @@ def render_expected_lean(
     envelope: bool = False,
 ) -> str:
     """Render `Expected.lean` matching `cargo-anneal::verify`."""
+    if profile_version == 3 and not envelope:
+        raise ValueError("Tree Borrows fixtures require a MIR envelope")
     namespace = "Trusted.MirSemantics"
     imports = [namespace]
     if envelope:
@@ -1219,6 +1282,10 @@ def _stage_and_capture(
             "roots": spec.roots,
             "instantiations": spec.instantiations,
             "assumed_stubs": spec.assumed_stubs,
+            **(
+                {"experimental_tree_borrows": True}
+                if spec.experimental_tree_borrows else {}
+            ),
             "cfg": spec.cfg,
             "env": spec.env,
             "files": file_hashes,
@@ -1309,6 +1376,8 @@ def _stage_and_capture(
         cmd.append(f"--env={k}={v}")
     for rel in spec.source_files:
         cmd.extend(["--source-file", str(rust_stage / rel)])
+    if spec.experimental_tree_borrows:
+        cmd.append("--experimental-tree-borrows")
     if spec.overflow_checks:
         cmd.append("--overflow-checks")
     cmd.extend([
@@ -1585,7 +1654,7 @@ def run_single_fixture(
             cap_json = json.loads(
                 (cap_out / "capture.json").read_text(encoding="utf-8")
             )
-            profile_ver = int(cap_json["program"]["mir_profile_version"])
+            profile_ver = _capture_profile(spec, cap_json)
 
             # Stage `Captured.lean` and any `Captured/Shard_*.lean` modules.
             staged_mods: dict[str, Path] = {}
@@ -1621,8 +1690,8 @@ def run_single_fixture(
             expected_text = render_expected_lean(
                 profile_version=profile_ver,
                 scope_kind=spec.scope_kind,
-                # Stub contracts are part of the structured envelope.
-                envelope=bool(spec.assumed_stubs),
+                # Tree Borrows and stub contracts require a structured envelope.
+                envelope=spec.experimental_tree_borrows or bool(spec.assumed_stubs),
                 spec_module=spec.spec_module,
                 spec_decl=spec.spec_decl,
                 captured_bytes=captured_bytes,

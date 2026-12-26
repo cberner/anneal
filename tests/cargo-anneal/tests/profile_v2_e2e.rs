@@ -218,6 +218,71 @@ fn verifies_pinned_redb_leaf_occupancy() {
 }
 
 #[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_header() {
+    redb::verifies_pinned_redb_header();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn captures_pinned_redb_page_builders() {
+    redb::captures_pinned_redb_page_builders();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_byte_separator() {
+    redb::checks_pinned_redb_byte_separator();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_builder_sizes() {
+    redb::checks_pinned_redb_builder_sizes();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_child_updates() {
+    redb::checks_pinned_redb_child_updates();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn captures_pinned_redb_retained_bytes() {
+    redb::captures_pinned_redb_retained_bytes();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_leaf_planner() {
+    redb::checks_pinned_redb_leaf_planner();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_deleted_pairs() {
+    redb::verifies_pinned_redb_deleted_pairs();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_branch_occupancy() {
+    redb::verifies_pinned_redb_branch_occupancy();
+}
+
+#[test]
+fn verifies_delete_plan_and_rejects_skipping_delete() {
+    redb::verifies_delete_plan_and_rejects_skipping_delete();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn matches_pinned_redb_delete_plan_source() {
+    redb::matches_pinned_redb_delete_plan_source();
+}
+
+#[test]
 fn verifies_profile_v2_sysroot_arith() {
     core_contracts::verifies_profile_v2_sysroot_arith();
 }

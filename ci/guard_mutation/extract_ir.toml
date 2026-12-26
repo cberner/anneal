@@ -1847,3 +1847,12 @@ replacement = """
                 buf[..bytes.len()].copy_from_slice(bytes);
                 u128::from_le_bytes(buf)"""
 unit_test_name = "ir::tests::types_layout::validate_constant_reads_enum_tags_in_the_byte_order_of_the_target"
+
+[[guards]]
+guard_id = "ir_zip_prefix_comparison_temporaries"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Keep temporary references to the two borrowed byte fields local"
+anchor = "if nested.is_triple_byte_ref() {"
+replacement = "if nested.is_triple_byte_ref() && false {"
+unit_test_name = "ir::tests::core_calls::byte_comparison_forwarding_is_local"

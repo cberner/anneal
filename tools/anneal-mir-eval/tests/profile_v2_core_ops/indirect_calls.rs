@@ -138,7 +138,7 @@ fn ordering_operators(on: Target) {
 fn wrappers_that_call_a_closure_are_refused() {
     on_each_target(|on| {
         let callee = body(1, &[U8, U8], &[block(&[assign(0, usage(cp(1)))], ret())]);
-        for kind in ["option_map", "windows_all", "mapped_sum"] {
+        for kind in ["option_map", "windows_all", "mapped_sum", "prefix_count"] {
             let call = call("call_via", json!({ "via": { "kind": kind }, "callee": 1 }), 1);
             let program = calling(&option(U8), &[option(U8)], call, callee.clone());
             assert_eq!(on.run(program, &[some(Val::u8(7))], &[]).0, Unsupported, "{kind}");

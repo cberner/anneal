@@ -774,6 +774,162 @@ allocation snapshot, with no changes to exposed provenance. -/
       callSiteSafetyForV2 (ReachesWithStubsV2 stubs p)
         (StepWithStubsV2 stubs p) p }
 
+/-! ## Read-only queries in structured Profile v3 envelopes
+
+A summary abstracts an immutable observation through a shared opaque
+token, with a scalar result. Besides the checked memory frame, this
+requires a disclosed external assumption that the call performs no
+other observable operations, including changes to permissions, tags,
+thread state, allocation history or exposed provenance. The query
+cannot manufacture or return any reference.
+
+Use the interpreter's call setup and return, including its normal
+protector scope. This is an external assumption, not an implementation
+of the callee or permission to skip the real call boundary. -/
+
+/-- Authenticate the whole signature. The only parameter is a shared
+reference to a nominal opaque handle and the output is a usize. -/
+noncomputable def readOnlyQueryTb (p : Program) (b : Body) : Bool :=
+  match b.locals with
+  | [.int .isize false, .ref .shared (.opaqueHandle l)] =>
+    !b.isUnsafe && AbiKind.beq b.abi .rust && opaqueHandleAdmitted l &&
+      StubBodyStaticAdmittedTb p b
+  | _ => false
+
+/-- The ordinary direct Call rule checks moves and destination, captures
+argument tags, opens the new frame and retags the argument at entry.
+Only this alternative rule accepts a signature without executable MIR. -/
+noncomputable def startQueryTb (p : Program) (s : StateTb) :
+    Option (Body × StepResult StateTb TerminalOut) :=
+  match s.frames with
+  | [] => none
+  | f :: rest =>
+    match activeFrameBody p f.frame with
+    | none => none
+    | some b =>
+      match MirSemantics.getElem? b.basicBlocks f.frame.blockIdx with
+      | none => none
+      | some bb =>
+        if !Nat.beq f.frame.stmtIdx bb.statements.length then none
+        else match bb.terminator with
+        | .call id args dst tgt uw =>
+          match MirSemantics.getElem? p.bodies id with
+          | some callee =>
+            if !callee.isExternal then none
+            else if bb.cleanup || f.pending.isSome then some (callee, .fault .unsupported)
+            else some (callee, evalCallWithTb (readOnlyQueryTb p) { bodyMeta := [] }
+              p b f rest s id args dst tgt uw)
+          | none => none
+        | _ => none
+
+/-- An immediate scalar result has no provenance or borrow tag. The
+return slot is fresh, and this declaration has no temporaries. Use the
+actual return rule for the caller destination, frame exit and cleanup. -/
+noncomputable def returnQueryTb (p : Program) (body : Body)
+    (st : StateTb) (f caller : FrameTb) (rest : List FrameTb)
+    (v : Val) : StepResult StateTb TerminalOut :=
+  match f.frame.locals, f.localTags with
+  | [.immediate none, arg], [.none, _] =>
+    let done := { f with frame :=
+      { f.frame with locals := [.immediate (some v),arg] } }
+    let s := { st with frames := done :: caller :: rest }
+    match evalReturnToCallerTb { bodyMeta := [] } p body
+        { statements := [], terminator := .return_ } done caller rest s with
+    | .step u => .step u
+    | .fault k => .fault k
+    | .done _ => .fault .unsupported
+  | _, _ => .fault .unsupported
+
+/-- A missing premise is a fault. The complete summary must be total
+on this input. Every valid result permitted by the contract and its
+explicit footprint is a choice. Any such result that changes memory
+is an unsupported effect, never silently discarded. -/
+noncomputable def runQueryTb (p : Program) (b : Body) (a : MirAssumedStub)
+    (q : Query) (st : StateTb) (f caller : FrameTb) (rest : List FrameTb)
+    (r : StepResult StateTb TerminalOut) : Prop :=
+  let c := a.framed
+  let covered := ValidEntryArgsTb b q ∧ c.effectiveBehaviorPre b.isUnsafe q ∧
+    c.effects.terminates = true ∧ c.effects.noAbort = true ∧
+    c.effects.noUnwind = true ∧ a.footprint.isSome = true
+  (¬ covered ∧ r = .fault .unsupported) ∨
+    (covered ∧ ∃ v m, ValidMirReturnValTb b v m ∧ c.postReturn q v m ∧
+      ((m ≠ q.callerMem ∧ r = .fault .unsupported) ∨
+       (m = q.callerMem ∧ r = returnQueryTb p b st f caller rest v)))
+
+/-- Any direct external call without a matching declaration and contract
+fails. Indirect calls and callbacks keep their ordinary rules, including
+their rejection of external targets. -/
+noncomputable def resolveQueryTb (stubs : List MirAssumedStub)
+    (p : Program) (s : StateTb) (r : StepResult StateTb TerminalOut) : Prop :=
+  match startQueryTb p s with
+  | none => r = .fault .unsupported
+  | some (_, .fault k) => r = .fault k
+  | some (_, .done _) => r = .fault .unsupported
+  | some (b, .step next) =>
+    match next.frames, stubForV2 b stubs with
+    | f :: caller :: rest, some a =>
+      match extractImmediateArgs ((f.frame.locals.drop 1).take b.argumentCount) with
+      | none => r = .fault .unsupported
+      | some args =>
+        runQueryTb p b a ⟨args, ⟨next.mem.allocations⟩⟩ next f caller rest r
+    | _, _ => r = .fault .unsupported
+
+/-- A query may only fill an unsupported edge. With the single current
+Tree Borrows choice, a successful step or undefined behavior always
+keeps its ordinary semantics, even in an envelope with contracts. -/
+noncomputable def StepWithQueriesTb (stubs : List MirAssumedStub)
+    (p : Program) (s : StateTb) (r : StepResult StateTb TerminalOut) : Prop :=
+  match evalStepTbWith p { bodyMeta := [] } 0 s with
+  | .fault .unsupported => resolveQueryTb stubs p s r
+  | _ => StepTbWith p { bodyMeta := [] } s r
+
+/-- Prefixes include continuations following every possible answer. -/
+inductive ReachesWithQueriesTb (stubs : List MirAssumedStub) (p : Program) :
+    StateTb → StateTb → Prop where
+  | refl (s : StateTb) : ReachesWithQueriesTb stubs p s s
+  | tail {a b c : StateTb} :
+      ReachesWithQueriesTb stubs p a b →
+      StepWithQueriesTb stubs p b (.step c) →
+      ReachesWithQueriesTb stubs p a c
+
+noncomputable def ReachesQueryResultTb (stubs : List MirAssumedStub)
+    (p : Program) (q : Query) (r : StepResult StateTb TerminalOut) : Prop :=
+  match initStateTbWith p { bodyMeta := [] } q with
+  | .error k => r = .fault k
+  | .ok s₀ => ∃ s, ReachesWithQueriesTb stubs p s₀ s ∧ StepWithQueriesTb stubs p s r
+
+/-- Require progress as well as absence of faults. In particular a
+contradictory query contract cannot remove a reachable call edge. -/
+noncomputable def WellFormedWithQueriesTb (stubs : List MirAssumedStub)
+    (p : Program) (q : Query) : Prop :=
+  (∃ s₀, initStateTbWith p { bodyMeta := [] } q = .ok s₀ ∧
+    ∀ s, ReachesWithQueriesTb stubs p s₀ s →
+      ∃ r, StepWithQueriesTb stubs p s r) ∧
+  (∀ k, ¬ ReachesQueryResultTb stubs p q (.fault k))
+
+noncomputable def DivergesWithQueriesTb (stubs : List MirAssumedStub)
+    (p : Program) (q : Query) : Prop :=
+  ∃ s₀, initStateTbWith p { bodyMeta := [] } q = .ok s₀ ∧
+    ∃ trace : Nat → StateTb, trace 0 = s₀ ∧
+      ∀ n, StepWithQueriesTb stubs p (trace n) (.step (trace (n + 1)))
+
+/-- Only structured envelopes can opt into these read-only queries.
+Unsafe calls in any continuation still require their own precondition. -/
+@[reducible] noncomputable def MirProfileV3WithStubs
+    (stubs : List MirAssumedStub) :
+    ExecutionModel Program Body MirSignature Query Val CallerMemory :=
+  { MirProfileV3Tb with
+    modelGaps := .unverifiedDownstream "stub_read_only_query_tb" ::
+      mirProfileV3ModelGaps
+    wellFormed := WellFormedWithQueriesTb stubs
+    produces := MirProduces fun p q out =>
+      ReachesQueryResultTb stubs p q (.done out)
+    diverges := DivergesWithQueriesTb stubs
+    faultsUB := fun p q => ReachesQueryResultTb stubs p q (.fault .undefined)
+    callSafetyAt := fun p =>
+      callSiteSafetyForTb (ReachesWithQueriesTb stubs p)
+        (StepWithQueriesTb stubs p) p { bodyMeta := [] } }
+
 end Trusted.Framework
 
 end

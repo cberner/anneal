@@ -7185,6 +7185,7 @@ fn exec_core_call_op(
             | CoreCallOp::VecIntoIterNext
             | CoreCallOp::SliceTake
             | CoreCallOp::SliceMap
+            | CoreCallOp::SliceTakeWhile
             | CoreCallOp::RangeLen
             | CoreCallOp::RangeClone
             | CoreCallOp::SliceWindows,

@@ -419,6 +419,15 @@ pub struct SpecStubContract {
     no_abort: String,
 }
 
+/// In addition to a read-only allocation snapshot the interpreter
+/// must assume that the opaque service has no hidden effects. Argument
+/// and return retags are still performed by the Tree Borrows machine.
+const READ_ONLY_QUERY_TB: &str = "\
+    direct Profile v3 queries to assumed Rust bodies use the disclosed \
+    read-only contracts. The callee observes only the shared opaque \
+    service, respects the active loans and leaves allocation history, \
+    permissions, tags, exposed provenance and thread state unchanged";
+
 const STUB_CONTRACT_PREFIX: &str = "assumed MIR contract for ";
 
 impl SpecStubContract {
@@ -456,6 +465,12 @@ pub struct SpecEnvelopeSummary {
 }
 
 impl SpecEnvelopeSummary {
+    pub fn query_assumption(&self) -> Option<&'static str> {
+        (!self.stubs.is_empty()
+            && self.gaps.iter().any(|g| g == "unverifiedDownstream(stub_read_only_query_tb)"))
+        .then_some(READ_ONLY_QUERY_TB)
+    }
+
     pub fn check_stub_contracts(&self, contracts: &[SpecStubContract]) -> Result<(), String> {
         if !self.stubs.iter().eq(contracts.iter().map(|c| &c.identity)) {
             return Err("stub contracts differ from specificationEnvelope.stubs".into());
@@ -2274,6 +2289,15 @@ fn parse_success_receipt(
         }
     } else if !contracts.is_empty() {
         violations.push("stub contracts require a structured envelope".into());
+    }
+    let required = specification_envelope.as_ref().and_then(SpecEnvelopeSummary::query_assumption);
+    if !assumptions
+        .iter()
+        .map(String::as_str)
+        .filter(|s| *s == READ_ONLY_QUERY_TB)
+        .eq(required)
+    {
+        violations.push("read-only Tree Borrows query assumption differs from envelope".into());
     }
     let expected_contracts = contracts.iter().map(SpecStubContract::assumption);
     if !assumptions
@@ -4497,6 +4521,26 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn query_disclosure_requires_both_the_gap_and_a_stub() {
+        let mut env = SpecEnvelopeSummary {
+            entries: Vec::new(),
+            stubs: Vec::new(),
+            refutations: Vec::new(),
+            claim_shapes: Vec::new(),
+            gaps: vec!["unverifiedDownstream(stub_read_only_query_tb)".into()],
+            law_heads: Vec::new(),
+            has_step_bounds: false,
+        };
+        assert_eq!(env.query_assumption(), None);
+        env.stubs.push("read_size".into());
+        let text = env.query_assumption().unwrap();
+        assert!(text.contains("respects the active loans"));
+        assert!(text.contains("exposed provenance"));
+        env.gaps.clear();
+        assert_eq!(env.query_assumption(), None);
+    }
 
     pub fn sample_success_json() -> Value {
         let h = "a".repeat(64);

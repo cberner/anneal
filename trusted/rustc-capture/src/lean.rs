@@ -1478,6 +1478,7 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::VecIntoIter => "Trusted.MirAst.CoreCallOp.vecIntoIter".into(),
         CoreCallOp::VecIntoIterNext => "Trusted.MirAst.CoreCallOp.vecIntoIterNext".into(),
         CoreCallOp::SliceTake => "Trusted.MirAst.CoreCallOp.sliceTake".into(),
+        CoreCallOp::SliceTakeWhile => "Trusted.MirAst.CoreCallOp.sliceTakeWhile".into(),
         CoreCallOp::SliceMap => "Trusted.MirAst.CoreCallOp.sliceMap".into(),
         CoreCallOp::RangeLen => "Trusted.MirAst.CoreCallOp.rangeLen".into(),
         CoreCallOp::RangeClone => "Trusted.MirAst.CoreCallOp.rangeClone".into(),
@@ -1680,6 +1681,7 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
             let child_pad = " ".repeat(indent + 2);
             let via = match via {
                 crate::ir::CallVia::WindowsAll => "Trusted.MirAst.CallVia.windowsAll".into(),
+                crate::ir::CallVia::PrefixCount => "Trusted.MirAst.CallVia.prefixCount".into(),
                 crate::ir::CallVia::MappedSum => "Trusted.MirAst.CallVia.mappedSum".into(),
                 crate::ir::CallVia::OptionMap => "Trusted.MirAst.CallVia.optionMap".into(),
                 crate::ir::CallVia::RefPartialEq { negate } => {

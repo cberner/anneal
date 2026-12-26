@@ -512,6 +512,20 @@ impl Serialize for StructTy {
 }
 
 impl StructTy {
+    pub(crate) fn is_field_view(&self) -> bool {
+        self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:field-view:v1:"))
+    }
+
+    pub(crate) fn is_vector_view(&self) -> bool {
+        self.synthetic
+            .as_deref()
+            .is_some_and(|key| key.starts_with("anneal:field-view:v1:vector:"))
+    }
+
+    pub(crate) fn is_unread_storage(&self) -> bool {
+        self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:unread:v1:"))
+    }
+
     fn is_slice_iterator(&self) -> bool {
         self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:iterator:"))
     }
@@ -522,6 +536,10 @@ impl StructTy {
         let id = u64::from(self.layout.id());
         if self.synthetic.as_deref() == Some(Ty::STRING_KEY) {
             2 << 32
+        } else if self.is_vector_view() {
+            (4 << 32) + id
+        } else if self.is_unread_storage() {
+            (3 << 32) + id
         } else if self.is_slice_iterator() {
             (1 << 32) + id
         } else {
@@ -2792,6 +2810,8 @@ impl Ty {
                 Self::Slice { elem } => elem.is_sized_no_ref() && !elem.has_heap_handle_v2(),
                 other => other.is_supported_v2_pointee() && !other.has_heap_handle_v2(),
             },
+            Self::Ref { mutability: Mutability::Shared, pointee }
+                if matches!(&**pointee, Self::OpaqueHandle(_)) => true,
             Self::Ref { pointee, .. } => {
                 let heap_free_pointee =
                     || pointee.is_supported_v2_pointee() && !pointee.has_heap_handle_v2();
@@ -2886,6 +2906,19 @@ impl Ty {
         }
     }
 
+    /// Comparison of fields bound by reference from &(&u8, &u8).
+    /// Keep raw and mutable references out of this local type.
+    pub(super) fn is_triple_byte_ref(&self) -> bool {
+        let mut t = self;
+        for _ in 0..3 {
+            let Self::Ref { mutability: Mutability::Shared, pointee } = t else {
+                return false;
+            };
+            t = pointee;
+        }
+        t.is_byte()
+    }
+
     pub(crate) fn is_shared_bytes(&self) -> bool {
         matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
             if matches!(&**pointee, Self::Slice { elem } if elem.is_byte()))
@@ -2969,14 +3002,47 @@ impl Ty {
         elem.is_byte_cow().then_some(&**elem)
     }
 
-    /// The item and closure of a private Map<Take<Iter<Cow<[u8]>>>, F>.
-    pub(super) fn mapped_cow(&self) -> Option<(&Self, &Self)> {
-        let [view, n, f] = self.slice_iterator_fields()? else { return None };
+    /// Private TakeWhile over two borrowed byte slices. The cursor
+    /// keeps the predicate identity even though its value is empty.
+    pub(super) fn prefix_env(&self) -> Option<&Self> {
+        let [left, right, env] = self.slice_iterator_fields()? else { return None };
+        (left.is_shared_bytes()
+            && right.is_shared_bytes()
+            && env.is_empty_env()
+            && matches!(env, Self::Struct(s) if s.is_synthetic()))
+        .then_some(env)
+    }
+
+    /// The closure receives a reference to two thin shared pointers.
+    /// Capture uses rustc's actual field offsets for the pair.
+    pub(super) fn is_prefix_pair(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic() && Self::byte_refs(s.fields()))
+    }
+
+    fn byte_refs(fields: &[Self]) -> bool {
+        fields.len() == 2 && fields.iter().all(|x| matches!(x,
+            Self::Ref { mutability: Mutability::Shared, pointee } if pointee.is_byte()))
+    }
+
+    /// The item and closure of a private Map cursor. A whole usize
+    /// slice carries its shared mapper borrow in place of a Take limit.
+    pub(super) fn mapped_slice(&self) -> Option<(&Self, &Self)> {
         let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
-        if *n != word || !f.is_empty_env() || !self.is_cow_cursor() {
-            return None;
+        match self.slice_iterator_fields()? {
+            [view, n, f] if *n == word && f.is_empty_env() && self.is_cow_cursor() => {
+                Some((view.cow_slice_element()?, f))
+            }
+            [Self::Ref { mutability: Mutability::Shared, pointee }, f @ Self::Struct(env)]
+                if env.is_synthetic() && matches!(env.fields(),
+                    [t @ Self::Ref { mutability: Mutability::Shared, pointee }]
+                        if matches!(&**pointee, Self::Struct(_)) &&
+                            t.is_supported_tb_struct_field()) =>
+            {
+                let Self::Slice { elem } = &**pointee else { return None };
+                (**elem == word).then_some((&**elem, f))
+            }
+            _ => None,
         }
-        Some((view.cow_slice_element()?, f))
     }
 
     pub(crate) fn is_cow_cursor(&self) -> bool {
@@ -3015,6 +3081,7 @@ impl Ty {
                 match t {
                     Ty::Ref { mutability: Mutability::Shared, pointee } => {
                         t.is_shared_bytes()
+                            || matches!(&**pointee, Self::OpaqueHandle(_))
                             || (pointee.is_owned_data()
                                 && !pointee.has_heap_handle_v2()
                                 && !pointee.has_interior_mutability_tb())
@@ -3043,7 +3110,8 @@ impl Ty {
     }
 
     pub(crate) fn byte_tuple_tb(fields: &[Self]) -> bool {
-        (fields.len() == 2 && fields.iter().all(Self::is_shared_bytes))
+        Self::byte_refs(fields)
+            || (fields.len() == 2 && fields.iter().all(Self::is_shared_bytes))
             || (fields.iter().any(Self::is_byte_cow)
                 && fields.iter().all(|t| t.is_owned_data() || t.is_buffer_owner_tb()))
     }
@@ -3057,6 +3125,7 @@ impl Ty {
         self.is_supported_v2_local()
             || self.is_buffer_owner_tb()
             || self.is_cow_cursor()
+            || self.is_triple_byte_ref()
             || match self {
                 Self::Struct(_) => self.is_supported_tb_struct(),
                 Self::AdtEnum(_) => self.is_supported_tb_struct_field(),
@@ -3071,6 +3140,11 @@ impl Ty {
                 },
                 Self::Ref { mutability, pointee } => {
                     pointee.is_half_open_usize_range() || pointee.is_supported_tb_pointee()
+                        || (*mutability == Mutability::Mut
+                            && matches!(&**pointee, Ty::Struct(s) if s.is_vector_view())
+                            && pointee.is_buffer_owner_tb())
+                        || (*mutability == Mutability::Mut
+                            && matches!(&**pointee, Ty::Vec { elem } if elem.is_byte_pair()))
                         || (*mutability == Mutability::Mut && pointee.is_cow_cursor())
                         || (*mutability == Mutability::Mut
                             && matches!(pointee.slice_iterator_fields(), Some([Ty::Vec { elem }, _])

@@ -3324,3 +3324,145 @@ pub fn uc_stub(c: &UnsafeCell<u32>) -> u32 {
         },
     );
 }
+#[test]
+fn unread_storage_is_limited_to_disjoint_scalar_queries() {
+    let src = r#"
+        pub struct Alloc { pub mem: std::sync::Arc<usize> }
+        pub struct Owner<'a> { pub data: Vec<u8>, pub len: usize, pub alloc: &'a Alloc }
+        pub fn size(b: &Owner) -> usize { b.len }
+        pub fn peer(b: &Owner, w: &mut usize) -> usize { *w = b.len; b.len }
+        pub fn inspect(b: &Owner) -> usize {
+            let _alloc = b.alloc;
+            b.len
+        }
+        pub fn helper(b: &Owner) -> usize { size(b) + b.len }
+        pub fn change(b: &mut Owner) -> usize { b.len += 1; b.len }
+        pub fn take(b: Owner) -> usize { b.len }
+    "#;
+    crate::family::lower::tests::run_unit_tcx("unread_storage", src, |tcx| {
+        for name in ["size", "peer", "inspect", "helper", "change", "take"] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .expect("function");
+            let body = tcx.mir_built(def).borrow();
+            for mode in [
+                crate::ir::AliasingMode::TreeBorrowsV3,
+                crate::ir::AliasingMode::NoAliasingV2,
+            ] {
+                let got = super::types::with_aliasing_mode(mode, || {
+                    super::types::buffer_argument(tcx, &body, 1)
+                });
+                let yes = mode == crate::ir::AliasingMode::TreeBorrowsV3 && name == "size";
+                assert_eq!(got.is_some(), yes, "{name} {mode:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn vector_view_requires_a_projected_integer_record_and_unit_result() {
+    let src = r#"
+        use std::sync::Arc;
+        #[derive(Copy, Clone)]
+        pub struct Page { pub num: u32, pub order: u8 }
+        pub struct Alloc { pub mem: Arc<usize> }
+        pub struct Builder<'a> {
+            pub data: Vec<(Page, u128)>, pub stamp: u32, pub alloc: &'a Alloc
+        }
+        pub struct Bytes<'a> { pub data: Vec<u8>, pub alloc: &'a Alloc }
+        pub fn append(b: &mut Builder, p: Page) { b.data.push((p, 99)); }
+        pub fn update(b: &mut Builder, p: Page) { b.data[0] = (p, 42); }
+        pub fn only(b: &Builder) -> Option<(Page, u128)> { Some(b.data[0]) }
+        pub fn first<'a>(b: &'a Builder<'_>) -> Option<&'a (Page, u128)> { b.data.first() }
+        pub fn wrong(b: &mut Bytes) { b.data.push(42); }
+        pub fn returned(b: &mut Builder, p: Page) -> u32 { b.data.push((p, 99)); 1 }
+        pub fn inspect(b: &mut Builder, p: Page) { let _n = b.stamp; b.data.push((p, 99)); }
+        pub fn peer(b: &mut Builder, p: &Page) { b.data.push((*p, 99)); }
+        pub fn tamper(b: &mut Builder) { b.stamp += 1; }
+    "#;
+    crate::family::lower::tests::run_unit_tcx("vector_view", src, |tcx| {
+        for name in [
+            "append", "update", "only", "first", "wrong", "returned", "inspect", "peer", "tamper",
+        ] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .expect("function");
+            let body = tcx.mir_built(def).borrow();
+            let result = super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                super::types::buffer_argument(tcx, &body, 1)
+            });
+            let writable = matches!(name, "append" | "update");
+            assert_eq!(result.is_some(), writable || name == "only", "{name}");
+            if let Some(crate::ir::Ty::Ref { pointee, .. }) = result {
+                let crate::ir::Ty::Struct(view) = *pointee else { panic!("expected owner") };
+                assert!(view.is_field_view());
+                assert_eq!(view.is_vector_view(), writable, "{name}");
+            }
+        }
+    });
+}
+
+#[test]
+fn pair_view_checks_counters_slices_and_reborrows() {
+    let src = r#"
+        use std::sync::Arc;
+        pub struct Context { owner: Arc<u8> }
+        pub struct Rows<'a> {
+            pub rows: Vec<(&'a [u8], &'a [u8])>,
+            pub service: &'a Context,
+            pub len: usize,
+        }
+        pub struct Other<'a> { rows: Vec<u8>, service: &'a Context }
+        pub fn push<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) {
+            b.len += k.len();
+            b.rows.push((k,v));
+        }
+        pub fn forward<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) {
+            push(b,k,v);
+        }
+        pub fn counter<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) {
+            b.len += 1;
+        }
+        pub fn leak<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) {
+            let _ctx = b.service;
+            b.rows.push((k,v));
+        }
+        pub fn borrow<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) {
+            let _p = &mut b.len;
+            b.rows.push((k,v));
+        }
+        pub fn mixed<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) {
+            b.len += 1;
+            push(b,k,v);
+        }
+        pub fn wrong<'a>(b: &mut Other<'a>, k: &'a [u8], v: &'a [u8]) {
+            b.rows.push(0);
+        }
+        pub fn wrong_arg<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u16]) {
+            b.rows.push((k,k));
+        }
+    "#;
+    crate::family::lower::tests::run_unit_tcx("pair_view", src, |tcx| {
+        for name in ["push", "forward", "counter", "leak", "borrow", "mixed", "wrong", "wrong_arg"] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .expect("function");
+            let body = tcx.mir_built(def).borrow();
+            let check = |mode| super::types::with_aliasing_mode(mode, || {
+                super::types::buffer_argument(tcx, &body, 1)
+            });
+            assert_eq!(
+                check(crate::ir::AliasingMode::TreeBorrowsV3).is_some(),
+                matches!(name, "push" | "forward"),
+                "{name}"
+            );
+            assert!(check(crate::ir::AliasingMode::NoAliasingV2).is_none());
+        }
+    });
+}

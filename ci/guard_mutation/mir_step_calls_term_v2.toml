@@ -1818,8 +1818,8 @@ guard_id = "page_builder_sum_unwind"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "Checked overflow after the mapper returns takes the original cleanup edge."
-anchor = "if p.overflowChecks && overflow then\n          evalUnwindPanicTb p body { f with pending := Option.none } rest st unwind"
-replacement = "if false then\n          evalUnwindPanicTb p body { f with pending := Option.none } rest st unwind"
+anchor = "if p.overflowChecks && overflow then\n          match releaseFoldTb st (Option.some pending) with"
+replacement = "if false then\n          match releaseFoldTb st (Option.some pending) with"
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_page_builder_sum"
 needs_wf_helper = false
@@ -1856,4 +1856,92 @@ replacement = "| .move ⟨_, []⟩ :: _ | .copy ⟨_, []⟩ :: _ => true"
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_page_builder_consume"
 sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_index_map_environment"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "The promoted index mapper keeps the tag of its captured shared borrow."
+anchor = "promoteLocalToMemoryTb [envTy] [.immediate (Option.some env)] [envTag] st 0"
+replacement = "promoteLocalToMemoryTb [envTy] [.immediate (Option.some env)] [if false then envTag else .none] st 0"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_index_map"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_index_map_release"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "The mapper slot is retired before a checked addition propagates a panic."
+anchor = "match releaseFoldTb st (Option.some pending) with\n          | .error k => .fault k\n          | .ok s => evalUnwindPanicTb"
+replacement = "match releaseFoldTb st Option.none with\n          | .error k => .fault k\n          | .ok s => evalUnwindPanicTb"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_index_map"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "zip_prefix_shorter"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Never call the predicate past the shorter input."
+anchor = "let bound := Nat.min n.toNat m.toNat"
+replacement = "let bound := Nat.max n.toNat m.toNat"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_zip_prefix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "zip_prefix_stop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Stop at the first false without counting the failed pair."
+anchor = "(if keep then i + 1 else i) keep"
+replacement = "(if keep then i + 1 else i + 1) keep"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_zip_prefix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "zip_prefix_resume"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A true callback advances to the next pair."
+anchor = "prefixItemTb st1 right rt i"
+replacement = "prefixItemTb st1 right rt 0"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_zip_prefix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "zip_prefix_tags"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Store each field tag in the correct slot of the temporary."
+anchor = "[slot] [.seq [atag, btag]] st2"
+replacement = "[slot] [.seq [btag, atag]] st2"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_zip_prefix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "zip_prefix_release"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Retire the borrowed pair on completion and unwind."
+anchor = "| Option.some (.zipPrefix _ _ _ _ mp) => deallocateLocalTb st (.indirect mp)"
+replacement = "| Option.some (.zipPrefix _ _ _ _ _mp) => .ok st"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_zip_prefix"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "zip_prefix_unwind"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A panic returns control to the count call cleanup block."
+anchor = "| .callVia .prefixCount _ _ _ _ uw\n            | .callVia .mappedSum"
+replacement = "| .callVia .mappedSum"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_zip_prefix"
 needs_wf_helper = false

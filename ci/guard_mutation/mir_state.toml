@@ -1293,3 +1293,39 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_builder_read_only"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_vector_view_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Check both bounds of the reserved id range for mutable vector views."
+anchor = "Nat.ble 17179869184 l.id && Nat.blt l.id 21474836480 &&"
+replacement = "true &&"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_vector_view"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_vector_view_service"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "The hidden referent must have an unread storage identity."
+anchor = "Nat.ble 12884901888 h.id && Nat.blt h.id 17179869184"
+replacement = "true"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_vector_view"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "page_vector_view_shape"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A mutable projection must contain an integer record vector."
+anchor = "| .vec e => isIntegerRecordTb e"
+replacement = "| .vec _ => true"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_vector_view"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false

@@ -248,8 +248,15 @@ theorem v3_envelope_claim_runs_on_target (specs : MirEnvelopeSpec)
       ⟨programV3 .aarch64BeUnknownLinuxGnu, specs⟩) :
     EnvelopeTheorem (mkEnvelope (@MirProfileV3Tb bigEndian)
       (programV3 .aarch64BeUnknownLinuxGnu) specs.entries specs.stubs
-      specs.refutations specs.claimShapes specs.gaps) :=
-  h.2.2.1
+      specs.refutations specs.claimShapes specs.gaps) := by
+  -- This program has no external calls. Supplying a stub list cannot
+  -- change the execution model, even when that list is nonempty.
+  have model : @mirEnvelopeModel bigEndian
+      (programV3 .aarch64BeUnknownLinuxGnu) specs.stubs =
+      @MirProfileV3Tb bigEndian := by
+    cases specs.stubs <;> rfl
+  rw [← model]
+  exact h.2.2.1
 
 /-!
 ## Loops over chunks

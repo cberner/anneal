@@ -1478,8 +1478,91 @@ fn check_page_contract(case: PageContract<'_>) {
         run_verify(root, &args.into_iter().map(OsStr::new).collect::<Vec<_>>())
     };
     let (out, receipt) = verify(spec, "positive");
+    inspect_page_contract(root, &out, &receipt, &identity, post, false);
+
+    // Keep the caller, witness proof, footprint and capture fixed. Match
+    // the golden to the weaker spec to test the universal obligation.
+    assert_ne!(weaker, spec);
+    let (out, rejected) = verify(&weaker, "weaker");
+    assert!(!out.status.success());
+    assert_rejected(&rejected, "proof_failed", None, "Proof").unwrap();
+}
+
+/// Only the stub postcondition changes between runs. Check that
+/// weakening it to allow any size invalidates the caller proof.
+#[test]
+fn page_size_query_uses_a_read_only_contract() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    macro_rules! stage {
+        ($file:literal) => {
+            fs::write(
+                root.join($file),
+                include_str!(concat!("../fixtures/profile_v3_page_size/", $file)),
+            )
+            .unwrap()
+        };
+    }
+    stage!("lib.rs");
+    stage!("input.json");
+    stage!("Proof.lean");
+    stage!("SizeInput.lean");
+    stage!("SizeStart.lean");
+    stage!("SizeDispatch.lean");
+    stage!("SizeReturn.lean");
+    let spec = include_str!("../fixtures/profile_v3_page_size/Spec.lean");
+    let verify = |source: &str, artifacts: &str| {
+        let mut golden: Value = serde_json::from_str(include_str!(
+            "../fixtures/profile_v3_page_size/spec-surface.golden.json"
+        ))
+        .unwrap();
+        fs::write(root.join("Spec.lean"), source).unwrap();
+        if source != spec {
+            golden["root_spec_module"] = spec_module_golden("Spec", source);
+        }
+        fs::write(root.join("spec-surface.golden.json"), serde_json::to_vec(&golden).unwrap())
+            .unwrap();
+        run_verify(
+            root,
+            &[
+                OsStr::new("--child-timeout-secs"),
+                OsStr::new("3600"),
+                OsStr::new("--artifacts"),
+                OsStr::new(artifacts),
+                OsStr::new("--request"),
+                OsStr::new("input.json"),
+            ],
+        )
+    };
+    let (out, receipt) = verify(spec, "positive");
+    inspect_page_contract(
+        root,
+        &out,
+        &receipt,
+        "rust-path-v1::Storage::size",
+        "Spec.allowed",
+        true,
+    );
+    let weaker = spec.replace(
+        "actual expected : Val) : Prop := actual = expected",
+        "actual _expected : Val) : Prop := actual = actual",
+    );
+    assert_ne!(weaker, spec);
+    let (out, rejected) = verify(&weaker, "weaker");
+    assert!(!out.status.success());
+    assert_rejected(&rejected, "proof_failed", None, "Proof").unwrap();
+}
+
+fn inspect_page_contract(
+    root: &Path,
+    out: &Output,
+    receipt: &VerifyReceipt,
+    identity: &str,
+    post: &str,
+    query: bool,
+) {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    let checked = assert_verified_untainted(&receipt).unwrap();
+    let checked = assert_verified_untainted(receipt).unwrap();
     assert_eq!(checked.status, "selected_unit_verified");
     let contracts = checked.audit["specificationStubContracts"].as_array().unwrap();
     assert_eq!(contracts.len(), 1);
@@ -1508,6 +1591,20 @@ fn check_page_contract(case: PageContract<'_>) {
     };
     let ok = inspect("positive");
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stdout));
+    if query {
+        let mut edited: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let assumptions = edited["assumptions"].as_array_mut().unwrap();
+        let before = assumptions.len();
+        assumptions.retain(|v| !v.as_str().unwrap().starts_with("direct Profile v3 queries"));
+        assert_eq!(assumptions.len() + 1, before);
+        fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        let missing = inspect("positive");
+        assert!(!missing.status.success());
+        assert!(
+            String::from_utf8_lossy(&missing.stdout)
+                .contains("read-only Tree Borrows query assumption differs from envelope")
+        );
+    }
     let mut tampered: Value = serde_json::from_slice(&out.stdout).unwrap();
     tampered["audit"]["specificationStubContracts"][0]["footprint"] = json!("unrestricted");
     fs::write(&path, serde_json::to_vec(&tampered).unwrap()).unwrap();
@@ -1522,11 +1619,4 @@ fn check_page_contract(case: PageContract<'_>) {
         String::from_utf8_lossy(&missing.stdout)
             .contains("stub contracts differ from specificationEnvelope.stubs")
     );
-
-    // Keep the caller, witness proof, footprint and capture fixed. Match
-    // the golden to the weaker spec to test the universal obligation.
-    assert_ne!(weaker, spec);
-    let (out, rejected) = verify(&weaker, "weaker");
-    assert!(!out.status.success());
-    assert_rejected(&rejected, "proof_failed", None, "Proof").unwrap();
 }

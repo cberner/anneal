@@ -1027,6 +1027,16 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     and root-tagged references stored inside caller pointees under shallow \
     entry retags (retaining callerNestedRefAliasing on bodies whose return or \
     argument locals hold a reference behind another pointer); \
+    field views of frozen owners assume valid Rust inputs. Unread \
+    referents retain their size and alignment, \
+    with no interpretation of their contents. The owner may only \
+    be used through checked read-only projections or, separately, \
+    mutable borrows of a vector of integer records or byte-slice \
+    pairs. Pair writers can update integer counters. Forwarding \
+    requires a checked reborrow. Push requires \
+    spare capacity. Private iterator \
+    cursors model logical positions and captured callback arguments, \
+    and cannot cross the verification boundary. The \
     async Pass 2 lean-miri Tree Borrows correspondence is unbridged \
     (OracleGrade.unbridged mir_profile_v3_tb)";
 
@@ -7983,6 +7993,9 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             env.check_stub_contracts(&contracts).map_err(|e| error("tool_failed", "audit", e))?;
             assumptions.extend(contracts.iter().map(|c| c.assumption()));
         }
+        if let Some(query) = env.query_assumption() {
+            assumptions.push(query.to_owned());
+        }
         if !env.stubs.is_empty()
             && env.gaps.iter().any(|g| g == "unverifiedDownstream(stub_no_provenance_exposure)")
         {
@@ -11854,6 +11867,24 @@ mod tests {
             let text = unwind_assumption(overflow_checks);
             assert!(text.contains("returns or unwinds, no undefined behavior"), "{text}");
             assert_eq!(text.contains("overflow checks"), overflow_checks, "{text}");
+        }
+    }
+
+    #[test]
+    fn profile_v3_receipt_discloses_field_views_and_private_cursors() {
+        for requirement in [
+            "field views of frozen owners assume valid Rust inputs",
+            "retain their size and alignment",
+            "no interpretation of their contents",
+            "checked read-only projections",
+            "mutable borrows of a vector of integer records or byte-slice pairs",
+            "Pair writers can update integer counters",
+            "Forwarding requires a checked reborrow",
+            "Push requires spare capacity",
+            "Private iterator cursors model logical positions",
+            "cannot cross the verification boundary",
+        ] {
+            assert!(PROFILE_V3_TB_SEMANTICS_ASSUMPTION.contains(requirement), "{requirement}");
         }
     }
 

@@ -28,6 +28,8 @@ pub enum CallVia {
     OptionMap,
     /// `Iterator::all` over `core::slice::Windows`.
     WindowsAll,
-    /// `Iterator::sum` over a `Map` of byte `Cow`s.
+    /// `Iterator::sum` over mapped slice elements.
     MappedSum,
+    /// Count a prefix of a zipped byte iterator under a captured predicate.
+    PrefixCount,
 }

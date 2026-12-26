@@ -87,7 +87,10 @@ pub(super) fn call_result(bb: &Block) -> Option<(CallResult<'_>, UnwindAction)> 
                 }
                 CallVia::BoxClone { pointee } => CallResult::IntoBox { pointee },
                 // No run makes such a call.
-                CallVia::OptionMap | CallVia::WindowsAll | CallVia::MappedSum => return None,
+                CallVia::OptionMap
+                | CallVia::WindowsAll
+                | CallVia::MappedSum
+                | CallVia::PrefixCount => return None,
             };
             (result, *unwind)
         }
@@ -318,7 +321,10 @@ impl MachineState {
                     && !pointee.is_unsized()
                     && is_owned_data_ty_v2(pointee)
             }
-            CallVia::OptionMap | CallVia::WindowsAll | CallVia::MappedSum => {
+            CallVia::OptionMap
+            | CallVia::WindowsAll
+            | CallVia::MappedSum
+            | CallVia::PrefixCount => {
                 return Err(unsupported(TREE_BORROWS_ONLY_MSG));
             }
         };

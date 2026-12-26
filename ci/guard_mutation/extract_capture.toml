@@ -1507,3 +1507,84 @@ pub unsafe fn selected(x: u32) -> u32 { unsafe { feature(x) } }
 expected_baseline_diagnostic = "cannot erase a CPU feature requirement"
 allow_unstable_features = ["register_tool"]
 panic_strategy = "abort"
+
+[[guards]]
+guard_id = "capture_unread_storage_access"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "A view of a buffer owner must never project the hidden reference"
+anchor = "if self.fields.get(i.as_usize()).is_some_and(|f| !unread(f)))"
+replacement = "if self.fields.get(i.as_usize()).is_some())"
+unit_test_name = "extract::tests::unread_storage_is_limited_to_disjoint_scalar_queries"
+
+[[guards]]
+guard_id = "capture_unread_storage_peer"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "A second mutable input could alias the hidden storage"
+anchor = "i == idx || matches!(d.ty.kind(), ty::Int(_) | ty::Uint(_) | ty::Bool)"
+replacement = "i == idx || matches!(d.ty.kind(), ty::Int(_) | ty::Uint(_) | ty::Bool | ty::Ref(..))"
+unit_test_name = "extract::tests::unread_storage_is_limited_to_disjoint_scalar_queries"
+
+[[guards]]
+guard_id = "capture_unread_storage_escape"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "Do not pass the entire owner to another function"
+anchor = "if visitor.invalid || !visitor.seen {"
+replacement = "if !visitor.seen {"
+unit_test_name = "extract::tests::unread_storage_is_limited_to_disjoint_scalar_queries"
+
+[[guards]]
+guard_id = "capture_vector_view_record"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "Do not extend the mutable receiver rule to arbitrary Vec elements"
+anchor = "else { record(elem) })"
+replacement = "else { record(elem) || true })"
+unit_test_name = "extract::tests::vector_view_requires_a_projected_integer_record_and_unit_result"
+
+[[guards]]
+guard_id = "capture_vector_view_unit"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "Do not return results from a mutable vector view"
+anchor = "return d.ty.is_unit();"
+replacement = "return true;"
+unit_test_name = "extract::tests::vector_view_requires_a_projected_integer_record_and_unit_result"
+
+[[guards]]
+guard_id = "capture_vector_view_mixed_access"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "Do not mix scalar reads with projected vector borrows"
+anchor = "if visitor.vector != vector || (vector && visitor.read) {"
+replacement = "if visitor.vector != vector {"
+unit_test_name = "extract::tests::vector_view_requires_a_projected_integer_record_and_unit_result"
+
+[[guards]]
+guard_id = "capture_pair_view_forward"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "A forwarding reborrow may not also project a counter."
+anchor = "!f.invalid && !f.calls.is_empty() && f.locals.iter().enumerate().all"
+replacement = "!f.calls.is_empty() && f.locals.iter().enumerate().all"
+unit_test_name = "extract::tests::pair_view_checks_counters_slices_and_reborrows"
+
+[[guards]]
+guard_id = "capture_pair_view_slices"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "The two additional arguments must both be shared byte slices."
+anchor = ".skip(2).take(2).all(|d| super::ty(tcx, d.ty).is_ok_and(|t| t.is_shared_bytes()));"
+replacement = ".skip(2).take(1).all(|d| super::ty(tcx, d.ty).is_ok_and(|t| t.is_shared_bytes()));"
+unit_test_name = "extract::tests::pair_view_checks_counters_slices_and_reborrows"
+
+[[guards]]
+guard_id = "capture_pair_view_elem"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "Only the byte pair vector accepts two shared slice parameters."
+anchor = "if self.pairs { elem.is_byte_pair() } else { record(elem) }"
+replacement = "if self.pairs { true } else { record(elem) }"
+unit_test_name = "extract::tests::pair_view_checks_counters_slices_and_reborrows"

@@ -412,7 +412,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Vec/Box heap handle"
 anchor = """
-        if !bodyCallAdmittedTb calleeBody ||
+        if !admitted calleeBody ||
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
@@ -420,7 +420,7 @@ anchor = """
                 | Option.none => true)) then
           .fault .unsupported"""
 replacement = """
-        if !bodyCallAdmittedTb calleeBody then
+        if !admitted calleeBody then
           .fault .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_call_rejects_caller_heap_callee_raw"

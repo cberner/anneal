@@ -2551,6 +2551,13 @@ reason = "tier1_candidate"
 note = "Retain a noncapturing adapter for a usize sum."
 
 [[excluded]]
+lean_ctor = "sliceTakeWhile"
+rust_variant = "SliceTakeWhile"
+dispatch = "tree_borrows"
+reason = "tier1_candidate"
+note = "Attach a static predicate to a private zip of borrowed byte iterators."
+
+[[excluded]]
 lean_ctor = "rangeNext"
 rust_variant = "RangeNext"
 reason = "tier1_candidate"

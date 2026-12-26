@@ -652,13 +652,15 @@ fn local_decl_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     raw: ty::Ty<'tcx>,
     idx: usize,
-    arg_count: usize,
+    body: &mir::Body<'tcx>,
     used: bool,
 ) -> Result<ir::Ty> {
+    let arg_count = body.arg_count;
     if idx > arg_count && used && let Some(iter) = calls::slice_iter_local(tcx, raw)? {
         return Ok(iter);
     }
     ir::dead_local_ty(idx, arg_count, used, ty(tcx, raw))
+        .or_else(|err| types::buffer_argument(tcx, body, idx).ok_or(err))
 }
 
 fn body_inner_in_mode<'tcx>(
@@ -917,7 +919,7 @@ fn body_inner_in_mode<'tcx>(
             } else if panic_erasure.erased_locals[idx] {
                 Ok(ir::Ty::Unit)
             } else {
-                local_decl_ty(tcx, decl.ty, idx, body.arg_count, mentioned[idx])
+                local_decl_ty(tcx, decl.ty, idx, body, mentioned[idx])
             }
         })
         .collect::<Result<Vec<_>>>()?;

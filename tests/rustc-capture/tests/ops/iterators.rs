@@ -219,6 +219,64 @@ fn tree_borrows_builder_keeps_both_borrows_and_the_map_body() {
 }
 
 #[test]
+fn mapped_sum_keeps_the_index_slice_and_borrowed_accessor() {
+    let fixture = Capture::new(
+        br#"
+        pub struct Accessor<'a> { ends: &'a [usize] }
+        impl Accessor<'_> {
+            fn length_of_pairs(&self, start: usize, end: usize) -> usize {
+                self.ends[end] - self.ends[start]
+            }
+            fn num_pairs(&self) -> usize { self.ends.len() - 1 }
+        }
+        pub fn selected(accessor: &Accessor<'_>, indexes: &[usize]) -> (usize, usize) {
+            let cut: usize = indexes.iter().map(|&i| accessor.length_of_pairs(i, i + 1)).sum();
+            let n = accessor.num_pairs();
+            (n - indexes.len(), accessor.length_of_pairs(0, n) - cut)
+        }
+        "#,
+    );
+    let out = fixture
+        .selected_command()
+        .args(["--experimental-tree-borrows", "--overflow-checks"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for op in ["CoreCallOp.sliceIter", "CoreCallOp.sliceMap", "CallVia.mappedSum"] {
+        assert_eq!(lean.matches(op).count(), 1, "{op}");
+    }
+    assert!(!lean.contains("CoreCallOp.sliceTake"));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for name in ["selected", "selected::{closure#0}", "length_of_pairs", "num_pairs"] {
+        assert!(bodies.iter().any(|b| b["identity"].as_str().unwrap().ends_with(name)), "{name}");
+    }
+    assert_eq!(bodies.len(), 4);
+}
+
+#[test]
+fn mapped_sum_refuses_other_environments_and_escapes() {
+    for code in [
+        "let f = |i: &usize| a.len(*i); f(&v[0])",
+        "v.iter().map(|&i| a.len(i)).count()",
+        "v.iter().map(|&i| a.len(i) + b.len(i)).sum()",
+        "v.iter().take(1).map(|&i| a.len(i)).sum()",
+        "v.iter().map(|&i| { b.0 += a.len(i); b.0 }).sum()",
+    ] {
+        let source = format!(
+            "pub struct A(usize);
+             impl A {{ fn len(&self, i: usize) -> usize {{ self.0 + i }} }}
+             pub fn selected(a: &A, b: &mut A, v: &[usize]) -> usize {{ {code} }}"
+        );
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{code}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn mapped_sum_distinguishes_instances_of_the_same_parent() {
     let fixture = Capture::new(
         br#"
@@ -492,4 +550,78 @@ fn rejects_iteration_over_nested_reference_elements() {
     assert_eq!(result["status"], "unsupported", "{out:?}");
     assert!(result["unsupported"][0]["reason"].as_str().unwrap().contains("slice"), "{result}");
     fixture.assert_no_capture_artifacts();
+}
+
+#[test]
+fn byte_prefix_count_keeps_each_predicate_and_borrow() {
+    let fixture = Capture::new(
+        br#"
+        #![no_std]
+        pub fn same(left: &[u8], right: &[u8]) -> usize {
+            left.iter().zip(right).take_while(|(x,y)| x == y).count()
+        }
+        pub fn different(left: &[u8], right: &[u8]) -> usize {
+            left.iter().zip(right).take_while(|(x,y)| x != y).count()
+        }
+        "#,
+    );
+    let out = fixture
+        .command()
+        .args(["--experimental-tree-borrows", "--panic=abort", "--overflow-checks"])
+        .args(["--select=same", "--select=different"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 4);
+    assert!(bodies.iter().all(|b| b["is_external"] != true));
+    for name in ["same", "different"] {
+        let id = format!("rust-path-v1::{name}::{{closure#0}}");
+        assert!(bodies.iter().any(|b| b["identity"] == id), "{bodies:?}");
+    }
+    let lean = fixture.lean_source();
+    for op in ["sliceZip", "sliceTakeWhile"] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 2, "{lean}");
+    }
+    assert_eq!(lean.matches("CallVia.prefixCount").count(), 2);
+    for negate in ["false", "true"] {
+        let op = format!("CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.i8 false {negate}");
+        assert_eq!(lean.matches(&op).count(), 1, "{lean}");
+    }
+}
+
+#[test]
+fn byte_prefix_count_refuses_unsupported_adapters() {
+    for src in [
+        "pub fn selected(x: &&&u8) -> u8 { ***x }",
+        "pub fn selected(l: &[u16], r: &[u16]) -> usize {
+            l.iter().zip(r).take_while(|(x,y)| x == y).count()
+        }",
+        "pub fn selected(l: &[u8], r: &[u8], n: u8) -> usize {
+            l.iter().zip(r).take_while(|(x,_)| **x == n).count()
+        }",
+        "pub fn selected(l: &[u8], r: &mut [u8]) -> usize {
+            l.iter().zip(r).take_while(|_| true).count()
+        }",
+        "pub fn selected(l: &[u8], r: &[u8]) -> usize {
+            l.iter().zip(r).take_while(|_| true).take(1).count()
+        }",
+        "pub fn selected(l: &[u8], r: &[u8]) -> bool {
+            l.iter().zip(r).take_while(|_| true).next().is_some()
+        }",
+        "pub fn selected<'a>(l: &'a [u8], r: &'a [u8])
+            -> impl Iterator<Item=(&'a u8, &'a u8)> {
+            l.iter().zip(r).take_while(|_| true)
+        }",
+        "pub fn selected(l: &[u8], r: &[u8]) -> [usize; 7] {
+            unsafe { core::mem::transmute(l.iter().zip(r).take_while(|_| true)) }
+        }",
+    ] {
+        let fixture = Capture::new(src.as_bytes());
+        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{src}: {out:?}");
+        assert_eq!(status(&out)["status"], "unsupported", "{src}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
 }

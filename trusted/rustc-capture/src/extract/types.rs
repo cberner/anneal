@@ -6,6 +6,9 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+mod field_view;
+pub(super) use field_view::{buffer_argument, service, unread};
+
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -70,20 +73,38 @@ pub(crate) fn enter_stub_scope(
     }
 
     let mut handles = HashMap::new();
-    if mode == ir::AliasingMode::NoAliasingV2 {
-        for def in stubs {
-            let sig = tcx.fn_sig(def).instantiate_identity().skip_binder();
-            for t in sig.inputs_and_output.iter() {
-                let (t, borrowed) = match *t.kind() {
-                    ty::Ref(_, inner, _) => (inner, true),
-                    _ => (t, false),
-                };
-                if let ty::Adt(adt, _) = *t.kind()
-                    && adt.is_struct()
-                    && adt.did().is_local()
-                {
-                    *handles.entry(adt.did()).or_insert(false) |= borrowed;
-                }
+    // Concurrent calls require executable bodies. A stub signature cannot
+    // make an otherwise unsupported struct opaque in that profile.
+    if !matches!(mode, ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::TreeBorrowsV3) {
+        return Restore(STUB_HANDLES.replace(handles));
+    }
+    for def in stubs {
+        let sig = tcx.fn_sig(def).instantiate_identity().skip_binder();
+        if mode == ir::AliasingMode::TreeBorrowsV3 {
+            // Only opaque, immutable size queries cross this boundary.
+            if let [arg, ret] = sig.inputs_and_output.as_slice()
+                && !sig.safety().is_unsafe()
+                && sig.abi() == rustc_abi::ExternAbi::Rust
+                && !sig.c_variadic()
+                && matches!(*ret.kind(), ty::Uint(ty::UintTy::Usize))
+                && let ty::Ref(_, t, rustc_ast::Mutability::Not) = *arg.kind()
+                && let ty::Adt(adt, args) = *t.kind()
+                && adt.did().is_local() && adt.is_struct() && args.is_empty()
+            {
+                handles.insert(adt.did(), true);
+            }
+            continue;
+        }
+        for t in sig.inputs_and_output.iter() {
+            let (t, borrowed) = match *t.kind() {
+                ty::Ref(_, inner, _) => (inner, true),
+                _ => (t, false),
+            };
+            if let ty::Adt(adt, _) = *t.kind()
+                && adt.is_struct()
+                && adt.did().is_local()
+            {
+                *handles.entry(adt.did()).or_insert(false) |= borrowed;
             }
         }
     }
@@ -700,7 +721,10 @@ pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
         }
         return Ok(option);
     }
-    ty_in_position(tcx, t, &mut Vec::new(), true)
+    // In Tree Borrows only a shared reference may carry a service.
+    let direct = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        || matches!(*t.kind(), ty::Ref(_, _, rustc_ast::Mutability::Not));
+    ty_in_position(tcx, t, &mut Vec::new(), direct)
 }
 
 /// Translate `t` in a nested type position (inside tuples, arrays, slices,
@@ -2465,6 +2489,7 @@ fn union_ty_with_args<'tcx>(
         .map_err(|_| format!("union size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
     let uty = match identity {
+        StructIdentity::FieldView(_) => return Err("unions do not support field views".into()),
         StructIdentity::Local { id, .. } => ir::UnionTy::try_new(id, size, align_log2, fields),
         StructIdentity::LocalInstance(key) | StructIdentity::Synthetic(key) => {
             ir::UnionTy::try_new_synthetic(key, size, align_log2, fields)
@@ -2515,8 +2540,8 @@ pub(super) fn adt_enum_aggregate<'tcx>(
 /// the struct's fields stay in source order: `.k` projects the `k`th element,
 /// and drop glue drops the elements in order, as for the tuple. Each element's
 /// model layout must agree with `rustc`'s, and uninhabited tuples fail closed.
-/// Under Tree Borrows, pairs of shared byte slices and tuples mixing
-/// byte Cows with owned data also need the actual offsets. They use the
+/// Under Tree Borrows, pairs of shared references to bytes or byte
+/// slices and tuples mixing byte Cows with owned data use offsets and the
 /// same layout checks through [`ir::StructTy::try_new_byte_tuple_tb`].
 /// All remaining tuples stay a `.tuple`.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
@@ -3251,6 +3276,7 @@ fn maybe_uninit_ty<'tcx>(
 /// struct keyed by its canonical pre-hash string
 /// ([`ir::StructTy::try_new_synthetic`]).
 pub(super) enum StructIdentity {
+    FieldView(String),
     Local { id: u32, stub: bool },
     LocalInstance(String),
     Synthetic(String),
@@ -3267,7 +3293,10 @@ fn struct_ty<'tcx>(
     visiting: &mut Vec<RecVisit>,
     allow_handle: bool,
 ) -> Result<ir::Ty> {
-    let stub = if allow_handle && current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 {
+    let stub = if allow_handle
+        && (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+            || (t.is_freeze(tcx, TypingEnv::fully_monomorphized()) && !adt.repr().packed()))
+    {
         STUB_HANDLES.with_borrow(|handles| handles.get(&adt.did()).copied())
     } else {
         None
@@ -3384,7 +3413,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
         return Err(format!("struct layout field count disagrees with {t:?}"));
     }
     let is_synthetic =
-        matches!(identity, StructIdentity::LocalInstance(_) | StructIdentity::Synthetic(_));
+        matches!(identity, StructIdentity::LocalInstance(_) | StructIdentity::Synthetic(_) | StructIdentity::FieldView(_));
     let refuse_ptr_or_ref = matches!(identity, StructIdentity::Synthetic(_));
     let mut fields = Vec::with_capacity(offsets.len());
     let mut field_offsets = Vec::with_capacity(offsets.len());
@@ -3432,13 +3461,29 @@ pub(super) fn struct_ty_with_args<'tcx>(
         }
         // A field can translate as a local but lack a memory layout
         // or be inadmissible as a struct field (such as RangeFrom).
-        let field = ty_in(tcx, field_raw, visiting).and_then(|ty| {
+        let field_ty = if let StructIdentity::FieldView(ref key) = identity
+            && key.starts_with("anneal:field-view:v1:query:")
+        {
+            field_view::query_slot(tcx, field_raw, key, index.as_usize())
+                .ok_or_else(|| format!("unsupported query receiver slot {field_raw:?}"))
+        } else {
+            ty_in(tcx, field_raw, visiting).or_else(|err| {
+                if matches!(identity, StructIdentity::FieldView(_)) {
+                    field_view::service(tcx, field_raw)
+                        .or_else(|| field_view::storage(tcx, field_raw))
+                        .ok_or(err)
+                } else {
+                    Err(err)
+                }
+            })
+        };
+        let field = field_ty.and_then(|ty| {
             let layout = ty
                 .v2_layout()
                 .ok_or_else(|| format!("struct field {index:?} in {t:?} lacks layout"))?;
             Ok((ty, layout))
         });
-        // A matching v2 stub may abstract unsupported fields only after
+        // A matching stub may abstract unsupported fields only after
         // the ordinary Freeze, Unpin, representation and layout checks
         // above. Preserve the allocation size, alignment and nominal key.
         if let StructIdentity::Local { id, stub: true } = identity
@@ -3484,7 +3529,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
         StructIdentity::Local { id, .. } => {
             ir::StructTy::try_new_ptr_or_ref(id, size, align_log2, field_offsets, fields)
         }
-        StructIdentity::LocalInstance(key) if tree_borrows => {
+        StructIdentity::LocalInstance(key) | StructIdentity::FieldView(key) if tree_borrows => {
             ir::StructTy::try_new_synthetic_ptr_or_ref_tb(
                 key,
                 size,
@@ -3493,6 +3538,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
                 fields,
             )
         }
+        StructIdentity::FieldView(_) => return Err("field view requires Tree Borrows".into()),
         StructIdentity::LocalInstance(key) => {
             ir::StructTy::try_new_synthetic_ptr_or_ref(key, size, align_log2, field_offsets, fields)
         }

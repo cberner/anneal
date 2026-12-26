@@ -813,6 +813,31 @@ pub(in crate::extract) fn try_verify_sysroot_partial_eq_call<'tcx>(
                     "unsupported PartialEq::{method_name} types ({pt0:?}, {pt1:?})"
                 ));
             };
+            // Matching a borrowed pair of byte references binds each
+            // field by reference. The comparison then passes &&&u8 to
+            // the forwarding impl. Check each forwarding call and the
+            // final integer operation against the sysroot MIR.
+            if super::current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && let ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee } = &**inner0
+                && pointee.is_byte()
+                && inner0 == inner1
+            {
+                let forwarded = verify_sysroot_ref_forwarding_shape(
+                    tcx, typing_env, impl_method_did, inst.args, trait_item_did, context,
+                )?;
+                let next = ty::Instance::try_resolve(tcx, typing_env, trait_item_did, forwarded)
+                    .map_err(|e| format!("{context}: nested forwarding resolution: {e:?}"))?
+                    .ok_or_else(|| format!("{context}: unresolved nested forwarding impl"))?;
+                if !matches!(next.def, ty::InstanceKind::Item(id) if id == impl_method_did) {
+                    return Err(format!("{context}: unexpected nested forwarding impl"));
+                }
+                let byte = IntTy { width: ir::IntWidth::I8, signed: false };
+                verify_sysroot_ref_forwarding_partial_eq_mir(
+                    tcx, typing_env, impl_method_did, next.args, peq_trait,
+                    trait_item_did, byte, is_ne, context,
+                )?;
+                return Ok(Some(ir::CoreCallOp::RefIntPartialEq { int_ty: byte, is_ne }));
+            }
             let (ir::Ty::Int(ity0), ir::Ty::Int(ity1)) = (&**inner0, &**inner1) else {
                 return Err(format!(
                     "unsupported PartialEq::{method_name} types ({pt0:?}, {pt1:?})"

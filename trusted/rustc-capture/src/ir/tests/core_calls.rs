@@ -12,6 +12,21 @@ use super::*;
 use crate::ir::{TargetLayout, with_target_layout};
 
 #[test]
+fn byte_comparison_forwarding_is_local() {
+    let shared = |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+    let mode = AliasingMode::TreeBorrowsV3;
+    let slot = shared(shared(u8_ty()));
+    assert!(Body::check_signature_local(1, 1, &slot, mode).is_ok());
+    let tmp = shared(slot);
+    assert!(tmp.is_supported_tb_local());
+    assert!(!tmp.is_supported_v2_local());
+    assert!(Body::check_signature_local(1, 1, &tmp, mode).is_err());
+    assert!(Body::check_signature_local(0, 1, &tmp, mode).is_err());
+    let opt = Ty::Option { elem: Box::new(tmp) };
+    assert!(Body::check_signature_local(0, 1, &opt, mode).is_err());
+}
+
+#[test]
 fn core_panic_ops_validate_diverging_signatures() {
     let usize_ty = Ty::Int(IntTy {
         width: IntWidth::Isize,

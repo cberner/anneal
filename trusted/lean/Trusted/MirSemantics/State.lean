@@ -877,8 +877,45 @@ noncomputable def isCowCursorTb : MirTy → Bool
     Nat.blt 4294967295 id && isByteCow e
   | _ => false
 
+/-- A private Map on a whole usize slice stores the slice loan and
+the mapper's single shared struct borrow. Capture verifies the closure
+identity and the unobservable cursor's size and alignment.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/iter/adapters/map.rs:61-65
+> pub struct Map<I, F> {
+>     pub(crate) iter: I,
+>     f: F,
+-/
+noncomputable def isIndexMapTb : MirTy → Bool
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.ref .shared (.slice (.int .isize false)),
+      .struct_ ⟨env, 8, 3, [0]⟩ [.ref .shared (.struct_ _ _)]] =>
+    Nat.blt 4294967295 id && Nat.ble env 4294967295
+  | _ => false
+
+
+/-- Logical states for Iter<u8>, Zip and TakeWhile. The first two
+fields of Zip denote the two slice iterators. Its actual length and
+index are private. TakeWhile starts with its flag clear and stores the
+identity of a zero-sized predicate. We admit no projected uses. -/
+noncomputable def isByteIterTb : MirTy → Bool
+  | .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))] =>
+    Nat.blt 4294967295 id
+  | _ => false
+
+noncomputable def isByteZipTb : MirTy → Bool
+  | .struct_ ⟨id, 48, 3, [0, 16]⟩ [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] => Nat.blt 4294967295 id
+  | _ => false
+
+noncomputable def isPrefixCursorTb : MirTy → Bool
+  | .struct_ ⟨id, 56, 3, [0, 16, 32]⟩ [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false)), .struct_ ⟨_, 0, 0, []⟩ []] =>
+    Nat.blt 4294967295 id
+  | _ => false
+
 noncomputable def isPrivateIteratorTy (ty : MirTy) : Bool :=
-  isSliceIteratorState ty || isPairCursorTb ty || isCowCursorTb ty
+  isSliceIteratorState ty || isPairCursorTb ty || isCowCursorTb ty || isIndexMapTb ty ||
+    isPrefixCursorTb ty
 
 /-- Mirror capture's closed use list for a local cursor or its mutable
 borrow. Only whole moves and reborrows can propagate the private state.
@@ -922,12 +959,15 @@ noncomputable def iteratorTermValidV2 (ty : MirTy) (lid : LocalId)
         match op with
         | .sliceIter | .sliceChunksExact | .sliceEnumerate | .sliceZip
         | .sliceIntoIter | .sliceNext | .sliceWindows
-        | .sliceTake | .sliceMap | .vecIntoIter
+        | .sliceTake | .sliceMap | .sliceTakeWhile | .vecIntoIter
         | .vecIntoIterNext => true
         | _ => false
+    | .callVia .prefixCount _ [.move ⟨id, []⟩] dst _ _ =>
+      Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
+        isPrefixCursorTb ty
     | .callVia .mappedSum _ [.move ⟨id, []⟩] dst _ _ =>
       Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
-        isCowCursorTb ty
+        (isCowCursorTb ty || isIndexMapTb ty)
     | .callVia .windowsAll _ [.move ⟨id, []⟩, f] dst _ _
     | .callVia .windowsAll _ [.copy ⟨id, []⟩, f] dst _ _ =>
       Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
@@ -1463,11 +1503,15 @@ noncomputable def lookupPointeeSize (lid : LocalId) :
 
 /-- State of a suspended iterator contract, private to its caller.
 The outer mutable borrow survives each invocation of the predicate
-(`CallVia.windowsAll`). The closure environment has no fields. -/
+(`CallVia.windowsAll`). For mapped sums, only the borrowed mapper
+needs storage. Its stack slot lives for the entire fold. -/
 inductive IteratorFoldTb where
   | windows (frameId : Nat) (ty : MirTy) (cursor : PtrVal)
       (tag : TbTagVal) (envTy : MirTy)
   | mapped (ty : MirTy) (cursor : Val) (tag : TbTagVal) (index total : Nat)
+  | borrowedMap (ty : MirTy) (cursor : Val) (tag : TbTagVal)
+      (env : MemPlace) (index total : Nat)
+  | zipPrefix (ty : MirTy) (cursor : Val) (tag : TbTagVal) (index : Nat) (pair : MemPlace)
 
 /-- Stack frame carrying Tree Borrows protector `frameId` and per-local
 provenance tag trees parallel to `frame.locals`. A caller can suspend at
@@ -1789,6 +1833,7 @@ mutual
   induction on the field type, every admitted field is free of `Vec`/`Box`
   handles. -/
   noncomputable def isSupportedTbStructFieldTy : MirTy → Bool
+    | .ref .shared (.opaqueHandle l) => opaqueHandleAdmitted l
     | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem && !tyHasHeapHandleV2 elem
     | .rawPtr _ pt => isSupportedV2PointeeTy pt && !tyHasHeapHandleV2 pt
     | .ref _ (.slice (.range (.int .isize false)))
@@ -1871,6 +1916,7 @@ mutual
       (if tyHasHeapHandleV2 f then isBufferOwnerTb f
        else match f with
        | .ref .shared (.slice (.int .i8 false)) => true
+       | .ref .shared (.opaqueHandle l) => opaqueHandleAdmitted l
        | .ref .shared pt =>
          isOwnedDataTyV2 pt && !tyHasHeapHandleV2 pt &&
            !tyHasRawPtrTb pt && !tyContainsUnsafeCellOrAtomic pt
@@ -1883,10 +1929,47 @@ mutual
     | _ :: _ => false
 end
 
+/-- Integer-only records in a branch's child vector. No field can
+contain borrowed data, provenance, an owned buffer or an UnsafeCell.
+The second layer accounts for the page number paired with a checksum. -/
+noncomputable def isIntegerRecordTb : MirTy → Bool
+  | .struct_ _ fs => !fs.isEmpty && fs.all fun f =>
+    match f with
+    | .int _ _ => true
+    | .struct_ _ xs => !xs.isEmpty && xs.all fun x =>
+      match x with
+      | .int _ _ => true
+      | _ => false
+    | _ => false
+  | _ => false
+
+/-- Only capture's dedicated vector views carry this id prefix.
+A view has an inert shared referent alongside a visible vector. -/
+noncomputable def isVectorViewTb : MirTy → Bool
+  | .struct_ l fs =>
+    Nat.ble 17179869184 l.id && Nat.blt l.id 21474836480 &&
+    isBufferOwnerTb (.struct_ l fs) &&
+    (fs.any fun f => match f with
+      | .vec e => isIntegerRecordTb e || isBytePairTb e
+      | _ => false) &&
+    (fs.any fun f => match f with
+      | .ref .shared (.struct_ h []) =>
+        Nat.ble 12884901888 h.id && Nat.blt h.id 17179869184
+      | _ => false)
+  | _ => false
+
 noncomputable def isBufferRefTb : Mutability → MirTy → Bool
-  | .mut, pt => isPairCursorTb pt || isCowCursorTb pt
+  | .mut, .vec e => isBytePairTb e
+  | .mut, pt => isPairCursorTb pt || isCowCursorTb pt || isVectorViewTb pt
   | .shared, .slice e => isByteCow e
   | .shared, pt => isBufferOwnerTb pt
+
+/-- A borrowed pair of byte references yields &&u8 for each bound
+field. The two forwarding impls take one more reference. Admit this
+shared local without widening struct fields or raw pointees. -/
+noncomputable def isTripleByteRefTb : Mutability → MirTy → Bool
+  | .shared, .ref .shared (.ref .shared (.int .i8 false)) => true
+  | _, _ => false
 
 /-- Profile v3 Tree Borrows local type admission: extends
 `isSupportedV2LocalTy` with `isSupportedTbStructTy` structs, payload enums
@@ -1911,7 +1994,7 @@ noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
         !isOwnedDataTyV2 elem && isSupportedTbLocalTy elem
       | _ => false
     | .ref _ (.range (.int .isize false)) => true
-    | .ref m pt => isSupportedTbPointeeTy pt || isBufferRefTb m pt
+    | .ref m pt => isSupportedTbPointeeTy pt || isBufferRefTb m pt || isTripleByteRefTb m pt
     | .rawPtr .shared (.slice (.range (.int .isize false))) => true
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
     | _ => false)
@@ -1921,7 +2004,8 @@ behind a reference that Profile v2 does not already admit as a local, so
 Profile v2 references to references (`& &T`) keep `refValidInMem`'s checks
 under `refValidInMemTb`. -/
 noncomputable def isTbOnlyPointeeTy (reqMut : Mutability) (pointee : MirTy) : Bool :=
-  (isSupportedTbPointeeTy pointee || isBufferRefTb reqMut pointee) &&
+  (isSupportedTbPointeeTy pointee || isBufferRefTb reqMut pointee ||
+    isTripleByteRefTb reqMut pointee) &&
     !isSupportedV2LocalTy (.ref reqMut pointee)
 
 /-- Check liveness, bounds, optional alignment, and optional mutability of

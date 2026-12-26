@@ -29,7 +29,7 @@ open Spec
 -- Use the list constructors directly. Some general list lemmas prove
 -- extensional equalities of predicates and would add quotient soundness
 -- to the checked claims.
-private theorem member {α β : Type} {xs : List α} {f : α → List β} {y : β} :
+theorem member {α β : Type} {xs : List α} {f : α → List β} {y : β} :
     y ∈ xs.flatMap f ↔ ∃ x, x ∈ xs ∧ y ∈ f x := by
   induction xs with
   | nil =>
@@ -324,7 +324,7 @@ private theorem still_live {c : Config} {s : Store} {h : Nat} {vs : List View}
     (kids : subtrees c s h vs) : live vs :=
   fun v hv => (tree_laws c s h v (kids v hv)).1
 
-private theorem through_last {c : Config} (tr : Transitive c)
+theorem through_last {c : Config} (tr : Transitive c)
     {a : Entry} {k : Bytes} {xs : List Entry} (asc : ordered c xs)
     (last : xs.getLast? = some a) (le : a.1 = k ∨ c.lt a.1 k) :
     ∀ x, x ∈ xs → x.1 = k ∨ c.lt x.1 k := by

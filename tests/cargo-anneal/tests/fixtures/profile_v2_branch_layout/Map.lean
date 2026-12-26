@@ -1076,7 +1076,7 @@ theorem access_law : AccessLaw := by
 -- Prove the local comparisons needed by check_tree directly from the
 -- ordering of the new rows. This works for a whole run of children,
 -- including the new left and right halves after a split.
-private theorem across {c : Config} {xs ys : List Entry} {x y : Entry}
+theorem across {c : Config} {xs ys : List Entry} {x y : Entry}
     (sorted : ordered c (xs ++ ys)) (left : x ∈ xs) (right : y ∈ ys) :
     c.lt x.1 y.1 := by
   induction xs with

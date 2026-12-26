@@ -36,6 +36,8 @@ mod references_and_admission;
 mod schema_walk;
 #[path = "profile_v2_core_ops/targets.rs"]
 mod targets;
+#[path = "profile_v2_core_ops/union_parts.rs"]
+mod union_parts;
 
 const SHARED: Mutability = Mutability::Shared;
 const MUT: Mutability = Mutability::Mut;

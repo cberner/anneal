@@ -168,46 +168,26 @@ noncomputable def updateValAtProjV2 :
       | _, _ => .error .unsupported
     | _ => .error .unsupported
   | .union_ l fs, .bytes bs, .field idx fTy :: rest, newVal =>
-    if !isSupportedV2DataTy (.union_ l fs) then
-      .error .unsupported
-    else
-      match layoutOfTyV2 (.union_ l fs), getElem? fs idx with
-      | some uLay, some elemTy =>
-        if !Nat.beq bs.length uLay.size || !unionBytesNoProv bs ||
-            !MirTy.beq elemTy fTy then
-          .error .unsupported
-        else
-          match layoutOfTyV2 elemTy with
-          | none => .error .unsupported
-          | some fLay =>
-            if !Nat.ble fLay.size bs.length then
-              .error .unsupported
-            else
-              let updRes : Except FaultKind Val :=
-                match rest with
-                | [] =>
-                  if checkValV2 newVal elemTy then .ok newVal
-                  else .error .unsupported
-                | _ :: _ =>
-                  match decodeValV2 profileV2TargetEndian elemTy
-                      (bs.take fLay.size) with
-                  | .error k => .error k
-                  | .ok none => .error .undefined
-                  | .ok (some oldElem) =>
-                    updateValAtProjV2 elemTy oldElem rest newVal
-              match updRes with
-              | .error k => .error k
-              | .ok elem' =>
-                match encodeValV2 profileV2TargetEndian elemTy elem' with
-                | .error k => .error k
-                | .ok fBytes =>
-                  if !unionBytesNoProv fBytes then
-                    .error .unsupported
-                  else
-                    match overwriteBytesAt bs 0 fBytes with
-                    | some bs' => .ok (.bytes bs')
-                    | none => .error .unsupported
-      | _, _ => .error .unsupported
+    -- Only the bytes of the place that is written change. The rest of field
+    -- `idx` need not have a value, and its padding keeps the one it has.
+    match layoutOfTyV2 (.union_ l fs),
+        projectMemoryLayoutV2 (.union_ l fs) (.field idx fTy :: rest) with
+    | none, _ => .error .unsupported
+    | some _, .error k => .error k
+    | some uLay, .ok (leafTy, off) =>
+      if !Nat.beq bs.length uLay.size || !unionBytesNoProv bs ||
+          !checkValV2 newVal leafTy then
+        .error .unsupported
+      else
+        match encodeValV2 profileV2TargetEndian leafTy newVal with
+        | .error k => .error k
+        | .ok leafBytes =>
+          if !unionBytesNoProv leafBytes then
+            .error .unsupported
+          else
+            match overwriteBytesAt bs off leafBytes with
+            | some bs' => .ok (.bytes bs')
+            | none => .error .unsupported
   | _, _, _, _ => .error .unsupported
 
 /-- Validate a non-deref `.field` / `.constantIndex` projection tail against
@@ -1851,9 +1831,10 @@ and each index local, offsets fields with `OffsetMode::Inbounds`
 evaluates the place as a non-moving read (`readPlaceV2 .. false place`),
 keeps the locals and memory unchanged, and discards the value. That read
 does everything `eval_place` does and more: it also requires the base
-local to be live, checks the active variant of a downcast, and loads and
-validates the value. So every fault of `eval_place` (a dead or
-uninitialized pointer local, a dangling or misaligned deref, an
+local to be live, checks the active variant of a downcast, and loads the
+value, which faults if its bytes are initialized but not valid (except in a
+union in a local, `readUnionPartV2`). So every fault of `eval_place` (a dead
+or uninitialized pointer local, a dangling or misaligned deref, an
 out-of-bounds index) is also a fault here, and the model may fault where
 Miri does not. That is conservative for proving the absence of undefined
 behavior.

@@ -353,6 +353,18 @@ sanity_module = "StepAssignSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_union_update_part"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
+target_module = "Trusted/MirSemantics/Step/AssignV2"
+description = "updateValAtProjV2 writes a part of a union at the offset of that part"
+anchor = "            match overwriteBytesAt bs off leafBytes with"
+replacement = "            match overwriteBytesAt bs 0 leafBytes with"
+fixture_module = "StepAssignRefutations"
+theorem_name = "refute_step_v2_union_update_part"
+sanity_module = "StepAssignSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_rec_norm_imm_proj_overlap"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/AssignV2.lean"
 target_module = "Trusted/MirSemantics/Step/AssignV2"

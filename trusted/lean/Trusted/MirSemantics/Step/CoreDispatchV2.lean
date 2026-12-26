@@ -1865,10 +1865,18 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
   -- "let mut u = MaybeUninit::<T>::uninit();
   --  unsafe { u.as_mut_ptr().write_bytes(0u8, 1) };
   --  u"
+  -- Returning `u` is a typed copy (`:439-440`): "Note that if `T` has padding
+  -- bytes, those bytes are *not* preserved when the `MaybeUninit<T>` value is
+  -- returned from this function, so those bytes will *not* be zeroed."
   | .maybeUninitZeroed ty, [] =>
     match maybeUninitSizeV2 ty dstTy with
     | none => .error .unsupported
-    | some sz => .ok (.bytes (List.replicate sz (AllocByte.init 0 none)))
+    | some sz =>
+      match decodeValV2 profileV2TargetEndian dstTy
+          (List.replicate sz (AllocByte.init 0 none)) with
+      | .ok (some v) => .ok v
+      | .ok none => .error .undefined
+      | .error k => .error k
   -- `MaybeUninit::<T>::as_ptr(&self) -> *const T` and
   -- `MaybeUninit::<T>::as_mut_ptr(&mut self) -> *mut T`
   -- (`library/core/src/mem/maybe_uninit.rs:616-619,658-661`, same pin):

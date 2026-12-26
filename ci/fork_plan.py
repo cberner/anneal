@@ -9,7 +9,7 @@
 
 """Say which checks of `fork-ci.yml` a pull request has to run.
 
-    ci/fork_plan.py plan [--base REV]
+    ci/fork_plan.py plan [--base REV | --event NAME] [--check CHECK]
     ci/fork_plan.py inputs CHECK
 
 `ci/checks.toml` lists for each check the paths that it reads: its
@@ -27,13 +27,18 @@ check. And the trunk runs every check on every commit, so what a list lacks
 shows there at the latest.
 
 `plan` prints one `<check>=true` or `<check>=false` line for each check in
-`CHECKS`, in the form that `$GITHUB_OUTPUT` takes. Without `--base` every
-check runs; `fork-ci.yml` gives no base for a push to the trunk. With
-`--base REV`, a check runs if a file that differs between REV and `HEAD`
-matches one of its paths. Every check runs if such a file matches one of
-`ALWAYS`, the files that decide how every job runs, or no pattern at all, or
-if the changed files cannot be listed. `inputs` prints the patterns of one
-check.
+`CHECKS`, in the form that `$GITHUB_OUTPUT` takes; with `--check` it prints
+`run=true` or `run=false` for that check alone. With `--base REV`, a check
+runs if a file that differs between REV and `HEAD` matches one of its paths.
+Every check runs if such a file matches one of `ALWAYS`, the files that
+decide how every job runs, or no pattern at all, or if the changed files
+cannot be listed. Without a base every check runs.
+
+`fork-ci.yml` passes `--event` with the name of the event that started the
+run. For `pull_request`, `HEAD` is the merge of the pull request into its
+base branch, and the base is its first parent. For any other event, and for
+a `HEAD` that is no merge, there is no base, so a push to the trunk runs
+every check. `inputs` prints the patterns of one check.
 
 A pattern is a path relative to the repository root. `*` matches within one
 component, `**` matches any number of components, and `?` one character.
@@ -216,11 +221,24 @@ def plan(root: Path, base: str | None) -> tuple[dict[str, bool], str]:
     return needed, f"{reason} from {base}"
 
 
+def event_base(root: Path, event: str) -> str | None:
+    """Return the base of the run that `event` started, if it has one."""
+    if event != "pull_request":
+        return None
+    merge = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "HEAD^2"],
+        cwd=root, capture_output=True, check=False)
+    return "HEAD^1" if merge.returncode == 0 else None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     plan_parser = commands.add_parser("plan")
-    plan_parser.add_argument("--base")
+    base = plan_parser.add_mutually_exclusive_group()
+    base.add_argument("--base")
+    base.add_argument("--event")
+    plan_parser.add_argument("--check", choices=sorted(CHECKS))
     inputs_parser = commands.add_parser("inputs")
     inputs_parser.add_argument(
         "check", choices=sorted({**CHECKS, **UNPLANNED}))
@@ -233,12 +251,17 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print("\n".join(patterns))
         return 0
+    if args.event is not None:
+        args.base = event_base(ROOT, args.event)
     needed, reason = plan(ROOT, args.base or None)
     print(f"fork_plan: {reason}", file=sys.stderr)
     for check, run in needed.items():
         verb = "run " if run else "skip"
         print(f"fork_plan: {verb} {check}", file=sys.stderr)
-        print(f"{output_name(check)}={'true' if run else 'false'}")
+        if args.check is None:
+            print(f"{output_name(check)}={'true' if run else 'false'}")
+    if args.check is not None:
+        print(f"run={'true' if needed[args.check] else 'false'}")
     return 0
 
 

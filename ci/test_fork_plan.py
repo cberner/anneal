@@ -207,38 +207,6 @@ class ManifestTests(unittest.TestCase):
                 self.assertEqual(fork_plan.check_inputs(manifest, check),
                                  sorted(always | patterns))
 
-    def test_every_planned_job_of_the_workflow_has_a_check(self) -> None:
-        import yaml
-        workflow = yaml.safe_load(
-            (ROOT / ".github/workflows/fork-ci.yml").read_text("utf-8"))
-        jobs = workflow["jobs"]
-        outputs = {fork_plan.output_name(check) for check in fork_plan.CHECKS}
-        self.assertEqual(set(jobs["plan"]["outputs"]), outputs)
-        for name, value in jobs["plan"]["outputs"].items():
-            self.assertEqual(
-                value, "${{ steps.plan.outputs." + name + " }}")
-        # The job of a check, where its name is not the check's.
-        job_check = {"ws-bundle": "ws-test"}
-        unplanned = {"plan", "nix-rustc-capture", *fork_plan.UNPLANNED}
-        for name, job in jobs.items():
-            with self.subTest(job=name):
-                condition = " ".join(str(job["if"]).split())
-                if name in unplanned:
-                    self.assertEqual(
-                        condition, "github.repository != 'google/anneal'")
-                    self.assertNotIn("needs", job)
-                    continue
-                check = job_check.get(name, name)
-                self.assertIn(check, fork_plan.CHECKS)
-                needs = job["needs"]
-                self.assertIn("plan", [needs] if isinstance(needs, str)
-                              else needs)
-                # A missing answer runs the check.
-                self.assertEqual(
-                    condition,
-                    "github.repository != 'google/anneal' && needs.plan."
-                    f"outputs.{fork_plan.output_name(check)} != 'false'")
-
     def test_broken_manifest_has_no_inputs(self) -> None:
         for broken in (
                 {},
@@ -340,6 +308,11 @@ class GitTests(unittest.TestCase):
         self.assertIn(fork_plan.MANIFEST, reason)
 
 
+# The job of a check, where its name is not the check's.
+JOB_CHECK = {"ws-bundle": "ws-test"}
+NEEDED = "steps.plan.outputs.run != 'false'"
+
+
 class WorkflowTests(unittest.TestCase):
     """The jobs of `fork-ci.yml` that the plan relies on."""
 
@@ -348,14 +321,45 @@ class WorkflowTests(unittest.TestCase):
         self.jobs = yaml.safe_load(
             (ROOT / ".github/workflows/fork-ci.yml").read_text("utf-8")
         )["jobs"]
+        self.planned = {
+            name: JOB_CHECK.get(name, name) for name in self.jobs
+            if JOB_CHECK.get(name, name) in fork_plan.CHECKS}
+
+    def test_each_check_has_a_job_that_asks_the_plan(self) -> None:
+        self.assertEqual(set(self.planned.values()), set(fork_plan.CHECKS))
+        self.assertEqual(
+            set(self.jobs) - set(self.planned),
+            {"nix-rustc-capture", *fork_plan.UNPLANNED})
+        for name, job in self.jobs.items():
+            steps = job["steps"]
+            with self.subTest(job=name):
+                # No job waits for a plan: its answer is a step's.
+                self.assertEqual(
+                    job["if"], "github.repository != 'google/anneal'")
+                self.assertEqual(
+                    job.get("needs"),
+                    "ws-bundle" if name == "ws-test" else None)
+                if name not in self.planned:
+                    self.assertNotIn("plan", str(steps))
+                    continue
+                self.assertEqual(steps[0]["with"]["fetch-depth"], 2)
+                self.assertEqual(steps[1]["id"], "plan")
+                self.assertEqual(
+                    steps[1]["env"]["EVENT_NAME"], "${{ github.event_name }}")
+                self.assertEqual(
+                    steps[1]["run"].split(),
+                    ["python3", "-I", "-B", "ci/fork_plan.py", "plan", "\\",
+                     "--event", '"${EVENT_NAME}"', "--check",
+                     self.planned[name], "\\",
+                     "|", "tee", "-a", '"${GITHUB_OUTPUT}"'])
+                self.assertNotIn("if", steps[0])
+                self.assertNotIn("if", steps[1])
+                # A missing answer runs the step.
+                for step in steps[2:]:
+                    self.assertIn(step["if"], (
+                        NEEDED, "${{ !cancelled() && " + NEEDED + " }}"))
 
     def test_only_a_pull_request_skips_checks(self) -> None:
-        steps = self.jobs["plan"]["steps"]
-        self.assertEqual(steps[0]["with"]["fetch-depth"], 2)
-        step = steps[1]
-        self.assertEqual(step["id"], "plan")
-        self.assertEqual(
-            step["env"], {"EVENT_NAME": "${{ github.event_name }}"})
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name) / "repo"
@@ -370,17 +374,23 @@ class WorkflowTests(unittest.TestCase):
                 cwd=root, check=True, capture_output=True)
 
         def outputs(event: str) -> dict[str, str]:
-            out = Path(tmp.name) / "output"
-            out.write_text("")
-            subprocess.run(
-                ["bash", "-c", step["run"]], cwd=root, check=True,
-                capture_output=True,
-                env={"PATH": os.environ["PATH"], "EVENT_NAME": event,
-                     "GITHUB_OUTPUT": str(out)})
-            return dict(line.split("=") for line in out.read_text().split())
+            """Run the plan step of each job as the runner does."""
+            answers = {}
+            for name in self.planned:
+                out = Path(tmp.name) / "output"
+                out.write_text("")
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail",
+                     "-c", self.jobs[name]["steps"][1]["run"]],
+                    cwd=root, check=True, capture_output=True,
+                    env={"PATH": os.environ["PATH"], "EVENT_NAME": event,
+                         "GITHUB_OUTPUT": str(out)})
+                answers[name] = out.read_text()
+            return answers
 
-        everything = {
-            fork_plan.output_name(check): "true" for check in fork_plan.CHECKS}
+        def all_jobs(answer: str) -> dict[str, str]:
+            return {name: f"run={answer}\n" for name in self.planned}
+
         git("init", "-q", "-b", "trunk")
         git("add", "-A")
         git("commit", "-q", "-m", "base")
@@ -390,7 +400,7 @@ class WorkflowTests(unittest.TestCase):
         git("add", "-A")
         git("commit", "-q", "-m", "docs")
         # A pull request's head that is not merged into its base.
-        self.assertEqual(outputs("pull_request"), everything)
+        self.assertEqual(outputs("pull_request"), all_jobs("true"))
         git("checkout", "-q", "trunk")
         (root / "theory").mkdir()
         (root / "theory/A.lean").write_text("x\n")
@@ -398,11 +408,21 @@ class WorkflowTests(unittest.TestCase):
         git("commit", "-q", "-m", "theory on the trunk")
         git("merge", "-q", "--no-ff", "-m", "merge", "change")
         # The merge differs from the base by the pull request alone.
-        self.assertEqual(
-            outputs("pull_request"), {name: "false" for name in everything})
+        self.assertEqual(outputs("pull_request"), all_jobs("false"))
         for event in ("push", "schedule", "workflow_dispatch", ""):
             with self.subTest(event=event):
-                self.assertEqual(outputs(event), everything)
+                self.assertEqual(outputs(event), all_jobs("true"))
+        # A pull request that changes the proofs.
+        git("checkout", "-q", "change")
+        (root / "theory").mkdir()
+        (root / "theory/B.lean").write_text("x\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "theory")
+        git("checkout", "-q", "trunk")
+        git("merge", "-q", "--no-ff", "-m", "merge again", "change")
+        self.assertEqual(outputs("pull_request"), {
+            name: f"run={'false' if 'guard' in name else 'true'}\n"
+            for name in self.planned})
 
     def test_shards_of_a_job_are_complete(self) -> None:
         shards = {"audit-pass1": 4, "pinned-redb": 4,
@@ -487,6 +507,15 @@ class CommandLineTests(unittest.TestCase):
             [f"{fork_plan.output_name(check)}=true"
              for check in fork_plan.CHECKS])
         self.assertEqual(self.run_main("plan", "--base", ""), (code, out))
+        self.assertEqual(self.run_main("plan", "--event", "push"), (code, out))
+        for check in fork_plan.CHECKS:
+            self.assertEqual(
+                self.run_main("plan", "--event", "push", "--check", check),
+                (0, "run=true\n"))
+        for bad in (["--check", "lint-and-tools"], ["--check", "other"],
+                    ["--base", "HEAD", "--event", "push"]):
+            with self.assertRaises(SystemExit):
+                self.run_main("plan", *bad)
 
     def test_inputs_prints_the_patterns_of_a_check(self) -> None:
         code, out = self.run_main("inputs", "guard-mutation-extract")

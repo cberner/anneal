@@ -149,7 +149,9 @@ and `--max-nodes` search budget.
   `safe : Anneal.AutoV2.autoProgram p = true` and
   `build : SameBuildV2 p p := ⟨rfl, rfl, rfl, rfl⟩`,
   `Anneal.EquivV2.replaces_auto safe safe build (by decide +kernel)` proves
-  that one function of `p` can take the place of another.
+  that one function of `p` can take the place of another. For a function of a
+  baseline, the first `safe` is about the program of the baseline, and `build`
+  is about both programs.
   The kernel runs both bodies side by side and infers what couples
   their loops, so it suits small changes: a reordered condition, even if it
   skips a call of a small function, a value that is computed earlier or only

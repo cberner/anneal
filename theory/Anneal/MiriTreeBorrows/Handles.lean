@@ -19,6 +19,7 @@ namespace Anneal.MiriTreeBorrows.Handles
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas
 open Anneal.MiriTreeBorrows.Fields Anneal.MiriTreeBorrows.Vectors
+open Anneal.MiriTreeBorrows.Entry (owned_roots_cons)
 
 /-- `rs'` has only roots of `rs`, and is as disjoint as `rs`. -/
 private def Part (rs' rs : List OwnedRootV2) : Prop :=
@@ -87,6 +88,7 @@ private theorem roots_filter {m : MemoryState} (p : MirTy × Val → Bool) :
           refine ⟨first ++ rs', ?_, hpart.keep first⟩
           dsimp only [List.map]
           rw [owned_roots_cons, hx, h']
+          rfl
         | false => exact ⟨rs', h', hpart.drop first⟩
 
 private theorem contains_self : ∀ {xs : List AllocId} {x : AllocId}, x ∈ xs →

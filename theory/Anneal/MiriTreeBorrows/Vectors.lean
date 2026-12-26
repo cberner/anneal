@@ -21,6 +21,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.InitLemmas Anneal.MirWp
 open Anneal.Generic
 open Anneal.MiriTreeBorrows Anneal.MiriTreeBorrows.Script
 open Anneal.MiriTreeBorrows.Steps Anneal.MiriTreeBorrows.Fields
+open Anneal.MiriTreeBorrows.Entry (owned_roots_cons)
 
 /-! ## Vectors -/
 
@@ -208,13 +209,6 @@ private theorem seed_int_args {fuel : Nat} {acc : List MemPtrTag} :
       (tbSeedEntryValMemTags [] roots m fuel v (.int w s) acc) = acc
     rw [hv]
     exact seed_int_args fun t ht => h t (.tail _ ht)
-
-theorem owned_roots_cons {ty : MirTy} {tys : List MirTy} {v : Val}
-    {vs : List Val} :
-    ownedRootsListV2 m (ty :: tys) (v :: vs) =
-      match ownedRootsV2 m ty v, ownedRootsListV2 m tys vs with
-      | some rs, some others => some (rs ++ others)
-      | _, _ => none := rfl
 
 private theorem seed_place {fuel aid off : Nat} {pt : MirTy} {lay : LayoutData}
     {a : Allocation} {v : Val} {acc : List MemPtrTag}

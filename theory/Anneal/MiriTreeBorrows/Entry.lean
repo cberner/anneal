@@ -564,7 +564,8 @@ mutual
       cases behind with
       | true => rfl
       | false =>
-        unfold storedRefsAsRawTb
+        change tyHasDynV2 (if (isRefHolderTyV2 t && !isBorrowedKey t) = true
+          then .ref m (storedRefsAsRawTb true t) else .ref m t) = _
         cases isRefHolderTyV2 t && !isBorrowedKey t with
         | true => exact dyn_as_raw true t
         | false => rfl
@@ -586,6 +587,34 @@ mutual
       rw [dyn_as_raw behind t, dyn_list_as_raw behind ts]
 end
 
+/-- What a value owns together with what the later ones own, if the model knows
+both. -/
+@[expose] noncomputable def joinRoots (first others : Option (List OwnedRootV2)) :
+    Option (List OwnedRootV2) :=
+  match first, others with
+  | some rs, some others => some (rs ++ others)
+  | _, _ => none
+
+theorem owned_roots_cons {m : MemoryState} {ty : MirTy} {tys : List MirTy}
+    {v : Val} {vs : List Val} :
+    ownedRootsListV2 m (ty :: tys) (v :: vs) =
+      joinRoots (ownedRootsV2 m ty v) (ownedRootsListV2 m tys vs) := by
+  unfold joinRoots
+  rfl
+
+private theorem owned_root {vtables : List VTableDesc} {m : MemoryState}
+    {ty : MirTy} {v : Val} (h : tyHasDynV2 ty = false) :
+    ownedRootsWithVTablesV2 vtables m ty v = ownedRootsV2 m ty v := by
+  have h : (!tyHasDynV2 ty) = true := by rw [h]; rfl
+  -- Not `unfold`: its equation would add 14 `_sparseCasesOn` helpers.
+  cases ty with
+  | ref _ t => cases t <;> cases v <;> exact ite_true_of h
+  | option t =>
+    cases v with
+    | optionVal o => cases o <;> exact ite_true_of h
+    | _ => exact ite_true_of h
+  | _ => cases v <;> exact ite_true_of h
+
 /-- Without trait objects, the vtables do not matter for ownership. -/
 theorem owned_roots {vtables : List VTableDesc} {m : MemoryState} :
     ∀ {tys : List MirTy} {vs : List Val}, tyListHasDynV2 tys = false →
@@ -595,11 +624,13 @@ theorem owned_roots {vtables : List VTableDesc} {m : MemoryState} :
   | _ :: _, [], _ => rfl
   | t :: ts, v :: vs, h => by
     let ⟨ht, hts⟩ := no_dyn h
-    unfold ownedRootsListWithVTablesV2 ownedRootsListV2
-    rw [owned_roots hts]
-    unfold ownedRootsWithVTablesV2
-    rw [ht]
-    rfl
+    have hjoin : joinRoots (ownedRootsWithVTablesV2 vtables m t v)
+        (ownedRootsListWithVTablesV2 vtables m ts vs) =
+          ownedRootsListWithVTablesV2 vtables m (t :: ts) (v :: vs) := by
+      unfold joinRoots
+      rfl
+    rw [← hjoin, owned_root ht, owned_roots hts]
+    exact owned_roots_cons.symm
 
 /-- The initial state of a valid entry, given the reborrows of its arguments. -/
 theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}

@@ -206,10 +206,11 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   result of a comparison with wildcards.
 /// - `925 -> 929`: the wildcard case of `tableLe` in ConstTableV2 adds three
 ///   splitters, and `ByteIterV2.receiver` adds one.
-/// - `929 -> 931`: the proofs about Tree Borrows use the memory frames of
+/// - `929 -> 932`: the proofs about Tree Borrows use the memory frames of
 ///   Generic.MemFrameExt, which is now bundled. Its `SizedRefValidInMem` and
-///   `clearPaddingByMask` match with wildcards.
-/// - `931 -> 934`: three proofs in MiriTreeBorrows.Vectors restate a match of a
+///   `clearPaddingByMask` match with wildcards. So does `joinRoots` in
+///   MiriTreeBorrows.Entry, which restates a match of a trusted function.
+/// - `932 -> 934`: two proofs in MiriTreeBorrows.Vectors restate a match of a
 ///   trusted function on two values, which has a wildcard. The equation lemmas
 ///   of these functions would add more.
 const MAX_SPARSE_CASES_ON: usize = 934;

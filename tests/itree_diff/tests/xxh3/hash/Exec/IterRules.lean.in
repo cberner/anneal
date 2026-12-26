@@ -36,7 +36,7 @@ theorem Codec.poll {m ty v b c al step store} (C : Codec ty v b) (hal : 3 ≤ al
   rw [C.take hal e hl]
   rfl
 
-theorem iter_admitted {l fs} (h : isSliceIteratorState (.struct_ l fs) = true) :
+theorem iter_admitted {l fs} (h : isScalarIteratorState (.struct_ l fs) = true) :
     (!isSupportedV2PointeeTy (.struct_ l fs) && !(isIteratorReceiverV2
         (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) = false := by
   have : isIteratorReceiverV2 (.struct_ l fs) = true := by
@@ -52,7 +52,7 @@ variable {m : MemoryState} {c : AllocId} {al i : Nat} {mu mu' mu'' : Mutability}
 theorem enum_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, enumS p o n k, true⟩)
-    (hs : isSliceIteratorState (EnumT i mu e) = true)
+    (hs : isScalarIteratorState (EnumT i mu e) = true)
         (hp : tyContainsUnsafeCellOrAtomic (EnumT i mu e) = false) :
     refValidInMem m .mut (EnumT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (enum_codec h1 h2 h3).valid hal h rfl rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
@@ -60,7 +60,7 @@ theorem enum_valid (h1 : o < 18446744073709551616) (h2 : n < 1844674407370955161
 theorem enum_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, enumS p o n k, true⟩)
-    (hs : isSliceIteratorState (EnumT i mu e) = true)
+    (hs : isScalarIteratorState (EnumT i mu e) = true)
         (hp : tyContainsUnsafeCellOrAtomic (EnumT i mu e) = false) :
     execIteratorNext m (EnumT i mu e) ⟨some c, 0, .isize⟩ step store = pollR m c store
         (step (.tuple [sp p o n, usz k])) :=
@@ -69,7 +69,7 @@ theorem enum_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 1844674
 theorem zip_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, zipS p o n p' o' n', true⟩)
-    (hs : isSliceIteratorState (ZipT i mu e mu' e') = true)
+    (hs : isScalarIteratorState (ZipT i mu e mu' e') = true)
         (hp : tyContainsUnsafeCellOrAtomic (ZipT i mu e mu' e') = false) :
     refValidInMem m .mut (ZipT i mu e mu' e') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (zip_codec h1 h2 h3 h4).valid hal h rfl rfl (iter_admitted hs) hp rfl
@@ -77,7 +77,7 @@ theorem zip_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616
 theorem zip_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, zipS p o n p' o' n', true⟩)
-    (hs : isSliceIteratorState (ZipT i mu e mu' e') = true)
+    (hs : isScalarIteratorState (ZipT i mu e mu' e') = true)
         (hp : tyContainsUnsafeCellOrAtomic (ZipT i mu e mu' e') = false) :
     execIteratorNext m (ZipT i mu e mu' e') ⟨some c, 0, .isize⟩ step store = pollR m c store
         (step (.tuple [sp p o n, sp p' o' n'])) :=
@@ -88,7 +88,7 @@ theorem zip3_valid (h1 : o < 18446744073709551616) (h2 : n < 1844674407370955161
     (h5 : o'' < 18446744073709551616) (h6 : n'' < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, zip3S p o n p' o' n' p'' o'' n'',
         true⟩)
-    (hs : isSliceIteratorState (Zip3T i mu e mu' e' mu'' e'') = true)
+    (hs : isScalarIteratorState (Zip3T i mu e mu' e' mu'' e'') = true)
         (hp : tyContainsUnsafeCellOrAtomic (Zip3T i mu e mu' e' mu'' e'') = false) :
     refValidInMem m .mut (Zip3T i mu e mu' e' mu'' e'') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (zip3_codec h1 h2 h3 h4 h5 h6).valid hal h rfl rfl (iter_admitted hs) hp rfl
@@ -98,7 +98,7 @@ theorem zip3_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 1844674
     (h5 : o'' < 18446744073709551616) (h6 : n'' < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, zip3S p o n p' o' n' p'' o'' n'',
         true⟩)
-    (hs : isSliceIteratorState (Zip3T i mu e mu' e' mu'' e'') = true)
+    (hs : isScalarIteratorState (Zip3T i mu e mu' e' mu'' e'') = true)
         (hp : tyContainsUnsafeCellOrAtomic (Zip3T i mu e mu' e' mu'' e'') = false) :
     execIteratorNext m (Zip3T i mu e mu' e' mu'' e'') ⟨some c, 0, .isize⟩ step store =
         pollR m c store (step (.tuple [sp p o n, sp p' o' n', sp p'' o'' n''])) :=
@@ -107,7 +107,7 @@ theorem zip3_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 1844674
 theorem chunk_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, chunkS p o n k, true⟩)
-    (hs : isSliceIteratorState (ChunkT i mu e) = true)
+    (hs : isScalarIteratorState (ChunkT i mu e) = true)
         (hp : tyContainsUnsafeCellOrAtomic (ChunkT i mu e) = false) :
     refValidInMem m .mut (ChunkT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (chunk_codec h1 h2 h3).valid hal h rfl rfl (iter_admitted hs) hp (by rw [usz_def]; rfl)
@@ -115,7 +115,7 @@ theorem chunk_valid (h1 : o < 18446744073709551616) (h2 : n < 184467440737095516
 theorem chunk_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
     (h : findAllocation c m.allocations = some ⟨c, al, .mut, chunkS p o n k, true⟩)
-    (hs : isSliceIteratorState (ChunkT i mu e) = true)
+    (hs : isScalarIteratorState (ChunkT i mu e) = true)
         (hp : tyContainsUnsafeCellOrAtomic (ChunkT i mu e) = false) :
     execIteratorNext m (ChunkT i mu e) ⟨some c, 0, .isize⟩ step store = pollR m c store
         (step (.tuple [sp p o n, usz k, .unit])) :=

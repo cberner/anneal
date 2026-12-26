@@ -1309,10 +1309,11 @@ fn main() {
         Mode::Word => &word_imports,
         _ => &stripe_imports,
     };
-    for &name in imports {
-        let source = if name.starts_with("Trusted.") { "trusted/lean" } else { "theory" };
-        compile(&root.join(source), name);
+    let mut modules = Vec::new();
+    for name in imports {
+        collect(&root, &dir, name, target, &mut modules);
     }
+    compile_all(&modules, |m| lean(&m.base, &m.name, &[], 300));
     let stripe_proofs = [
         "ArrayLoads",
         "StripeInputs",

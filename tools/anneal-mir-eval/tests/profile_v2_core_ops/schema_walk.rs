@@ -98,8 +98,17 @@ fn variants<'a>(source: &'a str, name: &str) -> Vec<(&'a str, Vec<&'a str>)> {
 
 /// The types of the parameters of core operations. A field of any other type
 /// must be an enum that has operations of its own.
-const PARAMETERS: &[&str] =
-    &["Ty", "IntTy", "IntWidth", "Mutability", "Ordering", "BinOp", "Vec", "X86Feature", "X86Vector"];
+const PARAMETERS: &[&str] = &[
+    "Ty",
+    "IntTy",
+    "IntWidth",
+    "Mutability",
+    "Ordering",
+    "BinOp",
+    "Vec",
+    "X86Feature",
+    "X86Vector",
+];
 
 /// The enum of operations in the fields of an operation, if there is one.
 fn nested<'a>(types: &[&'a str]) -> Option<&'a str> {

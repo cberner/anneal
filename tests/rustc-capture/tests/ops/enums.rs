@@ -1638,6 +1638,37 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
     }
 }
 
+/// A union keeps the bytes of the fields of an enum that has no value
+/// (`Trusted.MirSemantics.isDataByteV2`), so capture records rustc's offsets of
+/// these fields, too.
+#[test]
+fn enums_without_values_keep_the_offsets_of_their_fields() {
+    let fixture = Capture::new(
+        b"
+        #[derive(Clone, Copy)]
+        pub enum Void {}
+
+        #[derive(Clone, Copy)]
+        pub enum NoValue { Fields(u8, u32, Void), Left(Void) }
+
+        #[derive(Clone, Copy)]
+        pub union Slot { pub no_value: NoValue, pub word: u64 }
+
+        pub fn selected(slot: Slot) -> Slot { slot }
+        ",
+    );
+    let output = fixture.selected_command().output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let manifest = fixture.manifest();
+    let slot = &manifest["program"]["bodies"][0]["local_tys"][1];
+    let no_value = &slot["fields"][0];
+    assert_eq!(no_value["layout"]["encoding"]["kind"], "empty", "{slot}");
+    let offsets = |variant: usize| &no_value["variants"][variant]["layout"]["field_offsets"];
+    assert_eq!(offsets(0)[0], 4, "{slot}");
+    assert_eq!(offsets(0)[1], 0, "{slot}");
+    assert_eq!(*offsets(1), serde_json::json!([0]), "{slot}");
+}
+
 #[test]
 fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
     let src = br#"

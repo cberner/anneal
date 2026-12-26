@@ -1333,6 +1333,24 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_core_call_maybe_uninit_zeroed_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "maybeUninitZeroed returns no value in the padding of the payload type"
+anchor = """
+      match decodeValV2 profileV2TargetEndian dstTy
+          (List.replicate sz (AllocByte.init 0 none)) with
+      | .ok (some v) => .ok v
+      | .ok none => .error .undefined
+      | .error k => .error k"""
+replacement = """
+      .ok (.bytes (List.replicate sz (AllocByte.init 0 none)))"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_maybe_uninit_zeroed_padding"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "tb_ptr_arith_preserves_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

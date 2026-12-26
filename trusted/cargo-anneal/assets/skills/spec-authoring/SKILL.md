@@ -68,6 +68,19 @@ properties that an independent reader can verify: bounds, conservation laws,
 bit-exact equivalence to a simpler scalar/reference model, order preservation,
 or round-trip invertibility.
 
+To compare two captured Profile v2 functions, state
+`ReplacesV2 p "<original>" p "<replacement>"` (`Trusted.MirSemantics`) for their
+identity keys. It covers every valid input and caller memory. Where the original
+panics or runs forever, it only requires that the replacement is safe: no
+undefined behavior, and no dangling reference for the caller. If the claim also
+holds in the other direction, then the replacement does not return there, but it
+can still run forever or panic in another way. The signature must not contain
+trait objects, function pointers, function items, cells, atomics, a `Formatter`
+or a struct that a stub contract keeps opaque.
+`cargo anneal init --replace <original> <replacement>` writes this
+specification. The receipt lists in `audit.replacements` each conjunct of the
+property that is a claim about the captured programs.
+
 Check **client sufficiency** before freezing the spec:
 - Identify real caller expectations (tests, callers, or downstream invariants).
 - Write a temporary scratch `theorem` (note: `spec-preflight` permits `theorem`

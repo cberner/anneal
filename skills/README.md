@@ -67,6 +67,41 @@ spans below are relative to the repository root.
 | Leading ambiguous efforts, recovering requirements, evaluating architecture, or recovering context | [`tech-lead`](https://github.com/google/zerocopy/blob/main/skills/tech-lead/SKILL.md), plus writing skills |
 | Multi-round research on Rust/`rustc`/Lean 4 or harvesting findings into the reference corpus (with user approval) | [`reference-research`](https://github.com/google/zerocopy/blob/reference/skills/reference-research/SKILL.md) (`google/zerocopy` `reference` branch; see [Technical reference corpus](#technical-reference-corpus)) |
 
+## Fast local checks
+
+A full local run of the audit, the workspace tests and guard mutation takes
+hours on a four-core machine. While developing, run the narrower checks in
+this table. Each leaves something out, so none of them shows that a change
+is verified.
+
+| Task | Fast check | What it leaves out |
+| :--- | :--- | :--- |
+| Iterating on a proof | `cargo anneal verify --fast-check` | Stage `[6/6]` kernel replay and the target audit. It exits with code `3` and prints `UNVERIFIED_DEV_ONLY`. |
+| Finding where a Lean file fails or is slow | [`ci/anneal-lsp`](../docs/contributing/anneal-lsp.md) (`diag`, `goal`, `try`, `diagnose`) | Every file but the one it is asked about. Its answers are advisory. |
+| Editing `theory/` | `anneal-audit --pass1-scope=trusted-and-canary`, with `--changed-file <path>` for each edited file | Every `theory/` module that is neither in the canary cone, nor an edited file, nor imported by one. Modules that import an edited file are among them. All of Pass 2. |
+| Editing code that guard mutation covers | `ci/check_guard_mutation.py --diff-base <base>` | Guards that the diff from `<base>` cannot affect. |
+
+CI runs the audit, the workspace tests and both guard-mutation suites in
+parallel shards on every pull request: `ci/checks.toml` in `google/anneal`
+and `.github/workflows/fork-ci.yml` in a fork. For guard mutation, run the
+`--diff-base` selection locally and leave the full suites to CI on the draft
+pull request. The [preflight checklist](../AGENTS.md#standing-rules) still
+decides which other builds, tests and audits run on the frozen commit.
+
+`ci/run_cached_check.py -- <command>` runs a check and records a pass under
+the Git tree of `HEAD`. Called again on the same tree, it prints the record
+and does not run the command, so a commit whose message alone changed does
+not repeat a build, test or audit that has passed. Use it only for a check
+that reads nothing but tracked files, within the
+[evidence-reuse rules](change-review/SKILL.md#key-every-result-to-its-inputs).
+Name what else the result depends on, such as a toolchain variable, with
+`--env` or `--key`. Never pass it a check of commit messages, history or a
+base branch: it runs the ones it knows by name, such as `ci/check_todo.sh`,
+but cannot recognize others. Reuse only records of your own runs, and check a
+worker's or third party's tree with `--no-reuse`, because whoever can write
+to the cache directory can forge a record. In a Review Receipt, list a reused
+pass among the checks that were not run again.
+
 ## Architecture and trust boundary
 
 Anneal's design checks `Trusted.CrateTheorem` in Lean 4 over typed

@@ -60,13 +60,23 @@ pub(super) fn mem_discriminant_v2(
         let val = load_indirect(mem, endian, ty, place, true)?;
         return discriminant_of_val_v2(ty, dst_ty, val.as_ref(), Some(uninit_class));
     }
-    let lay = layout_of_ty(ty, true)
-        .ok_or_else(|| FaultDetail::unsupported("enum has no Profile v2 layout"))?;
-    let bytes = mem.read_bytes(place, lay.size, lay.align_log2)?;
-    let variant = decode_variant(endian, ty, &bytes)?.ok_or_else(|| {
+    let variant = mem_variant_v2(mem, endian, ty, place)?.ok_or_else(|| {
         FaultDetail::undefined_classified(uninit_class, "Discriminant of an enum without a tag")
     })?;
     variant_discriminant_v2(ty, dst_ty, variant)
+}
+
+/// The variant that the enum of type `ty` at `place` holds by its tag, or
+/// `None` if the tag is not valid. The payload is not read.
+pub(super) fn mem_variant_v2(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    place: MemPlace,
+) -> Result<Option<usize>, FaultDetail> {
+    let lay = layout_of_ty(ty, true)
+        .ok_or_else(|| FaultDetail::unsupported("enum has no Profile v2 layout"))?;
+    decode_variant(endian, ty, &mem.read_bytes(place, lay.size, lay.align_log2)?)
 }
 
 /// The memory behind the pointer of a destination. The pointer must be valid

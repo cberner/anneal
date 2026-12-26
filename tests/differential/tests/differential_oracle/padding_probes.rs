@@ -96,8 +96,10 @@ const PROGRAMS: &[Program] = &[
 
 /// The machine of the model that runs a program.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Machine {
+pub(super) enum Machine {
     Default,
+    /// The default machine, for programs that `anneal-mir-eval` refuses.
+    KernelOnly,
     TreeBorrows,
 }
 
@@ -105,7 +107,12 @@ enum Machine {
 /// default machine in `anneal-mir-eval` if it is opted in. `programs` has the
 /// name of each function and the `u8` that it returns, or `None` if it has
 /// undefined behavior.
-fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&str, Option<u8>)]) {
+pub(super) fn check_byte_programs(
+    name: &str,
+    machine: Machine,
+    src: &str,
+    programs: &[(&str, Option<u8>)],
+) {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix(&format!("anneal-diff-{name}-"))
@@ -116,7 +123,7 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
     fs::write(&src_path, src).expect("write programs");
     let ids: Vec<_> = programs.iter().map(|program| program.0).collect();
     let (compiled, preamble, tb) = match machine {
-        Machine::Default => {
+        Machine::Default | Machine::KernelOnly => {
             (env.capture_and_compile_v2(&work_dir, name, &src_path, &ids), BATCH_LEAN_PREAMBLE, "")
         }
         Machine::TreeBorrows => (
@@ -155,7 +162,8 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
         let miri_leg = observed_to_leg(&miri_outcomes[*id]);
         // A wrong program can have undefined behavior for another reason.
         if let LegOutcome::Ub(reason) = &miri_leg {
-            assert!(reason.contains("uninitialized"), "{id}: {reason}");
+            let known = ["uninitialized", "invalid tag"].iter().any(|part| reason.contains(part));
+            assert!(known, "{id}: {reason}");
         }
         let lean_leg = match result {
             Some(result) => LegOutcome::Ok(canonical_mir_value(&value(*result))),
@@ -182,7 +190,7 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
 /// `definitions`.
 fn check_programs(name: &str, machine: Machine, definitions: &str, programs: &[Program]) {
     let byte = match machine {
-        Machine::Default => BY_REFERENCE,
+        Machine::Default | Machine::KernelOnly => BY_REFERENCE,
         Machine::TreeBorrows => BY_POINTER,
     };
     let mut src = format!("{TYPES}{byte}{definitions}");

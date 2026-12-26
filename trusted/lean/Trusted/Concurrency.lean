@@ -1226,6 +1226,22 @@ noncomputable def loadSlotPtrVal (mem : MemoryState) (ty : MirTy) :
     | .error _ => none
   | _ => none
 
+/-- The read of the place `projs` in a place of type `ty` at byte `base` of
+allocation `aid`, if it goes through a variant of an enum. The type does not say
+which variant the enum holds, so `projectMemoryLayoutV2` refuses such a place.
+`projectMemoryPlaceV2` finds it, as it does for the read itself, which faults if
+there is none. Rust reads the bytes of the place, but not the tag. -/
+noncomputable def variantReadAccesses (mem : MemoryState) (aid : AllocId)
+    (base : Nat) (ty : MirTy) (projs : List ProjectionElem) :
+    List MemAccess :=
+  match projectMemoryPlaceV2 mem aid base ty [] projs with
+  | .ok (leafTy, off) =>
+    match layoutOfTyV2 leafTy with
+    | some lay =>
+      [{ kind := .read, allocId := aid, offset := off, size := lay.size }]
+    | none => []
+  | .error _ => []
+
 noncomputable def placeReadAccesses (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (place : Place) :
     List MemAccess :=
@@ -1274,7 +1290,8 @@ noncomputable def placeReadAccesses (bodyLocals : List MirTy)
                   [{ kind := .read, allocId := aid
                      offset := p.offsetBytes.toNat + subOff, size := lay.size }]
                 | none => []
-              | .error _ => []
+              | .error _ =>
+                variantReadAccesses mem aid p.offsetBytes.toNat pt rest'
             | _, _ => []
           | _, _ => []
         ptrSlotRead ++ targetRead
@@ -1290,7 +1307,8 @@ noncomputable def placeReadAccesses (bodyLocals : List MirTy)
                 [{ kind := .read, allocId := mp.allocId
                    offset := mp.offset + subOff, size := lay.size }]
               | none => []
-            | .error _ => []
+            | .error _ =>
+              variantReadAccesses mem mp.allocId mp.offset baseTy projs'
           | .error _ => []
         | _ => []
     | _, _ => []

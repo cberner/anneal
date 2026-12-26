@@ -1851,9 +1851,10 @@ and each index local, offsets fields with `OffsetMode::Inbounds`
 evaluates the place as a non-moving read (`readPlaceV2 .. false place`),
 keeps the locals and memory unchanged, and discards the value. That read
 does everything `eval_place` does and more: it also requires the base
-local to be live, checks the active variant of a downcast, and loads and
-validates the value. So every fault of `eval_place` (a dead or
-uninitialized pointer local, a dangling or misaligned deref, an
+local to be live, checks the active variant of a downcast, and loads the
+value, which faults if its bytes are initialized but not valid (except in a
+union in a local, `readUnionPartV2`). So every fault of `eval_place` (a dead
+or uninitialized pointer local, a dangling or misaligned deref, an
 out-of-bounds index) is also a fault here, and the model may fault where
 Miri does not. That is conservative for proving the absence of undefined
 behavior.

@@ -82,6 +82,16 @@ const DEFINITIONS: &str = "
     #[repr(C)]
     pub union OfEnum { pub variants: Variants, pub byte: u8 }
 
+    /// The tag is byte 0.
+    #[derive(Clone, Copy)]
+    #[repr(u8)]
+    pub enum Tagged { Data(u8, u16), Empty }
+
+    /// `raw` and `tagged` cover the padding of `half`.
+    #[derive(Clone, Copy)]
+    #[repr(C)]
+    pub union Slot { pub half: MaybeUninit<Half>, pub raw: [u8; 4], pub tagged: Tagged }
+
     #[derive(Clone, Copy)]
     pub enum Void {}
 
@@ -154,6 +164,28 @@ const PROGRAMS: &[Program] = &[
     ("zeroed_data", "let zero = MaybeUninit::<Padded>::zeroed(); byte!(zero[4])", Some(0)),
     ("new", "let new = MaybeUninit::new(Padded { a: 1, b: 2 }); byte!(new[2])", None),
     ("new_data", "let new = MaybeUninit::new(Padded { a: 1, b: 2 }); byte!(new[4])", Some(2)),
+    // The other bytes of a field can be read if a copy dropped one of them.
+    ("part", "let slot = Slot { half: MaybeUninit::zeroed() }; unsafe { slot.raw[2] }", Some(0)),
+    (
+        "part_padding",
+        "let slot = Slot { half: MaybeUninit::zeroed() }; unsafe { slot.raw[1] }",
+        None,
+    ),
+    (
+        "variant",
+        "let slot = Slot { half: MaybeUninit::zeroed() };
+         match unsafe { slot.tagged } {
+             Tagged::Data(_, word) => word as u8,
+             Tagged::Empty => 9,
+         }",
+        None,
+    ),
+    (
+        "variant_part",
+        "let slot = Slot { half: MaybeUninit::zeroed() };
+         unsafe { match slot.tagged { Tagged::Data(_, word) => word as u8, Tagged::Empty => 9 } }",
+        Some(0),
+    ),
     // A write to a field, or to a part of one, keeps the other bytes. They need
     // not have a value.
     ("write", "let mut copy = copied!(WORDS as Narrow); copy.word = 9; byte!(copy[4])", Some(5)),
@@ -165,6 +197,13 @@ const PROGRAMS: &[Program] = &[
     (
         "part_write_after_start",
         "let mut copy = Start { byte: 1 }; copy.padded.b = 0x0807_0605; byte!(copy[4])",
+        Some(5),
+    ),
+    (
+        "part_write_read",
+        "let mut start = Start { byte: 1 };
+         start.padded.b = 0x0807_0605;
+         unsafe { start.padded.b as u8 }",
         Some(5),
     ),
     (

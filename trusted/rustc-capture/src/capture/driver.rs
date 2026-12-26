@@ -1226,7 +1226,7 @@ pub(super) fn validate_profile_options(opts: &Options, expected_overflow_checks:
     if !opts.unstable_opts.mir_preserve_ub {
         return Err("-Zmir-preserve-ub must be enabled during capture".into());
     }
-    // RUSTC-WORKAROUND(#4365): constants lose padding only under this flag.
+    // RUSTC-WORKAROUND(#183): constants lose padding only under this flag.
     if !opts.unstable_opts.extra_const_ub_checks {
         return Err("-Zextra-const-ub-checks must be enabled during capture".into());
     }
@@ -2606,7 +2606,7 @@ pub(crate) fn run(
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/src/tools/miri/src/lib.rs#L183-L188
         "-Zmir-preserve-ub".into(),
         "-Zmir-opt-level=0".into(),
-        // RUSTC-WORKAROUND(#4365): constants lose padding only under this flag.
+        // RUSTC-WORKAROUND(#183): constants lose padding only under this flag.
         // A typed copy does not keep padding. The constant evaluator applies
         // this rule only when it checks validity:
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_const_eval/src/const_eval/machine.rs#L410-L412

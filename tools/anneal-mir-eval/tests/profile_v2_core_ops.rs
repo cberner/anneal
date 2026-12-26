@@ -44,6 +44,8 @@ mod schema_walk;
 mod slice_sort;
 #[path = "profile_v2_core_ops/targets.rs"]
 mod targets;
+#[path = "profile_v2_core_ops/union_parts.rs"]
+mod union_parts;
 #[path = "profile_v2_core_ops/vec_ops.rs"]
 mod vec_ops;
 

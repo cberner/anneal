@@ -160,7 +160,8 @@ pub(super) fn check_byte_programs(
         let miri_leg = observed_to_leg(&miri_outcomes[*id]);
         // A wrong program can have undefined behavior for another reason.
         if let LegOutcome::Ub(reason) = &miri_leg {
-            assert!(reason.contains("uninitialized"), "{id}: {reason}");
+            let known = ["uninitialized", "invalid tag"].iter().any(|part| reason.contains(part));
+            assert!(known, "{id}: {reason}");
         }
         let lean_leg = match result {
             Some(result) => LegOutcome::Ok(canonical_mir_value(&value(*result))),

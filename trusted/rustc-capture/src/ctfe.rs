@@ -1387,6 +1387,7 @@ fn hook_eval_static_local<'tcx>(
     res
 }
 
+// RUSTC-WORKAROUND(#183): metadata holds statics evaluated without the flag.
 /// Refuse every evaluation that reads a `static` of another crate, also that of
 /// a `static` of this crate. The value comes from the metadata of the other
 /// crate, whose session computed it without the options that capture requires.

@@ -1977,6 +1977,233 @@ theorem refute_page_vec_index_full_tag :
      | _ => false) = true :=
   by decide +kernel
 
+private def byteArcTy : MirTy :=
+  .struct_ ⟨8589934593, 16, 3, [0]⟩ [.rawPtr .shared (.slice (.int .i8 false))]
+
+private noncomputable def arcHandle (p : PtrVal) (len : UInt64) : List AllocByte :=
+  bufferBytes byteArcTy (.tuple [.slicePtr p len])
+
+private noncomputable def arcHeader (strong weak : Nat) : List AllocByte :=
+  bufferBytes (.int .isize false) (usizeScalarVal strong) ++
+    bufferBytes (.int .isize false) (usizeScalarVal weak)
+
+private noncomputable def arcInput : StateTb :=
+  pageState 3 (arcHandle (pagePtr 2) 1)
+    (arcHeader 2 1 ++ [.init 42 none] ++ List.replicate 7 .uninit) [⟨1, 0, 2⟩]
+
+/-- A one-byte Arc can have uninitialized tail padding. The shared result
+carries a loan on the data, with the handle's transient protector released.
+The returned tag cannot authorize a write to the data. -/
+theorem refute_page_arc_tag :
+    let run := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      arcInput .arcAsBytes [(.ref .shared byteArcTy, .ptr (pagePtr 1))]
+        [.ptrTag (some 1)] slice
+    (match run with
+     | (.ok (.slicePtr p 1) m, .ptrTag (some t), s) =>
+       Nat.beq (p.allocId.getD 0) 2 && Nat.beq p.offsetBytes.toNat 16 &&
+         Nat.beq t 6 && s.tbState.frames.isEmpty &&
+         match readBytes m ⟨2, 16⟩ 1 0, tbAccessMem s (some 2) (some t) 16 1 .read,
+             tbAccessMem s (some 2) (some t) 16 1 .write with
+         | .ok [.init 42 none], .ok _, .error .undefined => true
+         | _, _, _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- Entry checks the handle, both live counters, the dynamic allocation
+bounds and exactly the initialized prefix. A shared view can be empty.
+No implicit tag may replace a missing stored pointer tag. -/
+theorem refute_page_arc_validity :
+    let check := fun a b =>
+      entryRefsValidTb { localFacts := [] } (pageState 3 a b []).mem 1
+        [.ref .shared byteArcTy] [.ptr (pagePtr 1)]
+    let h := arcHandle (pagePtr 2) 1
+    let padding := List.replicate 7 AllocByte.uninit
+    let data := [.init 42 none] ++ padding
+    let head := arcHeader 2 1
+    check h (head ++ data) = true ∧
+    check (arcHandle (pagePtr 2) 0) head = true ∧
+    check (arcHandle ⟨none, 0, .isize⟩ 1) (head ++ data) = false ∧
+    check h (arcHeader 0 1 ++ data) = false ∧
+    check h (arcHeader 2 0 ++ data) = false ∧
+    check h (head ++ [.init 42 none]) = false ∧
+    check h (head ++ [.uninit] ++ padding) = false ∧
+    (match tbReadByteArc { arcInput with memTags := [] } byteArcTy
+        (pagePtr 1) (.ptrTag (some 1)) with
+     | .error .undefined => true
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- Two separate Arc handles may share one allocation. Seed both stored
+tags at their actual offsets, then check that reading the second Arc
+leaves the first shared slice readable. -/
+theorem refute_page_arc_shared :
+    let h := arcHandle (pagePtr 2) 1
+    let p := Val.ptr (pagePtr 1)
+    let q := Val.ptr ⟨some 1, 16, .isize⟩
+    let ty := MirTy.ref .shared byteArcTy
+    let st := pageState 3 (h ++ h)
+      (arcHeader 2 1 ++ [.init 42 none] ++ List.replicate 7 .uninit) []
+    let tags := tbSeedEntryMemTags st.allocRootTags st.mem [ty, ty] [p, q] []
+    let call := fun s v => execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      s .arcAsBytes [(ty, v)] [.ptrTag (some 1)] slice
+    entryRefsValidTb { localFacts := [] } st.mem 1 [ty, ty] [p, q] = true ∧
+    tbLookupMemTag 1 0 tags = some 2 ∧ tbLookupMemTag 1 16 tags = some 2 ∧
+    (match call { st with memTags := tags } p with
+     | (.ok _ _, .ptrTag (some t), first) =>
+       match call first q with
+       | (.ok _ _, .ptrTag (some u), second) =>
+         Nat.blt t u &&
+           match tbAccessMem second (some 2) (some t) 16 1 .read with
+           | .ok _ => true
+           | _ => false
+       | _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- The empty data view still requires a live tag for the ArcInner
+header. Check the loan's cell and frozen spans independently. -/
+theorem refute_page_arc_freeze :
+    let read := fun s => tbReadByteArc s byteArcTy (pagePtr 1) (.ptrTag (some 1))
+    let zero := pageState 3 (arcHandle (pagePtr 2) 0) (arcHeader 1 1) []
+    (match read zero with
+     | .error .undefined => true
+     | _ => false) = true ∧
+    (match read arcInput with
+     | .ok (st, _, .ptrTag (some t)) =>
+       match tbAccessMem st (some 2) (some t) 0 16 .write,
+           tbAccessMem st (some 2) (some t) 16 1 .write with
+       | .ok _, .error .undefined => true
+       | _, _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- A plain struct with the same storage cannot access the private op.
+A tag from another allocation and pointer provenance in the length word
+cannot be used in place of a well-formed handle. -/
+theorem refute_page_arc_identity :
+    let other := MirTy.struct_ ⟨7, 16, 3, [0]⟩ [.rawPtr .shared (.slice (.int .i8 false))]
+    let read := fun st ty => tbReadByteArc st ty (pagePtr 1) (.ptrTag (some 1))
+    let h := arcHandle (pagePtr 2) 1
+    let bad := pageState 3 (h.take 8 ++ [.init 1 (some 2)] ++ h.drop 9)
+      (arcHeader 1 1 ++ [.init 42 none] ++ List.replicate 7 .uninit) [⟨1, 0, 2⟩]
+    (match read arcInput other, read { arcInput with memTags := [⟨1, 0, 1⟩] } byteArcTy,
+        read bad byteArcTy with
+     | .error .unsupported, .error .undefined, .error .unsupported => true
+     | _, _, _ => false) = true :=
+  by decide +kernel
+
+
+private noncomputable def optionBorrowCall (ty inner : MirTy)
+    (a : List AllocByte) (receiver result : Mutability) :=
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } (pageState 0 a [] [])
+    (.optionBorrow result inner) [(.ref receiver ty, .ptr (pagePtr 1))]
+      [.ptrTag (some 1)] (pageSome (.ref result inner) 8)
+
+/-- Some projects exactly the active field, releasing the receiver's
+protector. The resulting mutable loan can write and a shared one cannot. -/
+theorem refute_page_option_loan :
+    let word := MirTy.int .isize false
+    let ty := MirTy.option word
+    let a := bufferBytes ty (.optionVal (some (usizeScalarVal 41)))
+    let run := optionBorrowCall ty word a
+    let check := fun m =>
+      match run m m with
+      | (.ok (.adtVal 1 (.tuple [.ptr p])) _, .some (.seq [.ptrTag (some t)]), st) =>
+        Nat.beq (p.allocId.getD 0) 1 && Nat.beq p.offsetBytes.toNat 8 &&
+        Nat.blt 4 t && st.tbState.frames.isEmpty &&
+        match tbAccessMem st (some 1) (some t) 8 8 .read,
+            tbAccessMem st (some 1) (some t) 8 8 .write with
+        | .ok _, .ok _ => Mutability.beq m .mut
+        | .ok _, .error .undefined => Mutability.beq m .shared
+        | _, _ => false
+      | _ => false
+    check .mut = true ∧ check .shared = true ∧
+    (match run .mut .shared with
+     | (.fault .unsupported, _, _) => true
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- Compact bool niches use offset zero. A field-carrying Range enum
+uses its checked Some field offset. An absent variant can leave the
+entire inactive field uninitialized. -/
+theorem refute_page_option_offset :
+    let flag := fun v => optionBorrowCall (.option .bool) .bool [v] .shared .shared
+    let r := MirTy.range (.int .isize false)
+    let ty := MirTy.adtEnum ⟨7, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+      [.struct_ ⟨8, 24, 3, []⟩ [], .struct_ ⟨9, 24, 3, [8]⟩ [r]]
+    let run := fun v => optionBorrowCall ty r (bufferBytes ty v) .shared .shared
+    let someAt := fun (call : CoreCallOutcome × TbTagVal × StateTb) off =>
+      match call with
+      | (CoreCallOutcome.ok (.adtVal 1 (.tuple [.ptr p])) _, _, _) =>
+        Nat.beq (p.allocId.getD 0) 1 && Nat.beq p.offsetBytes.toNat off
+      | _ => false
+    let absent := fun (call : CoreCallOutcome × TbTagVal × StateTb) =>
+      match call with
+      | (CoreCallOutcome.ok (.adtVal 0 (.tuple [])) _, TbTagVal.some (.seq []), _) => true
+      | _ => false
+    someAt (flag (.init 1 none)) 0 = true ∧ absent (flag (.init 2 none)) = true ∧
+    someAt (run (.adtVal 1 (.tuple [.range 2 5]))) 8 = true ∧
+    absent (run (.adtVal 0 (.tuple []))) = true ∧
+    (match flag .uninit with | (.fault .undefined, _, _) => true | _ => false) = true :=
+  by decide +kernel
+
+/-- Even on Some the message must be a valid tagged shared borrow. A
+mutable payload cannot overlap it. None panics after the message is
+protected, then releases the call frame. -/
+theorem refute_page_option_expect :
+    let st := pageState 0 [.init 1 none] [.init 255 none] []
+    let run := fun arg msg tag =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+        (.optionExpect .bool)
+        [(.option .bool, .optionVal arg), (.ref .shared .str, .slicePtr (pagePtr msg) 1)]
+        [.none, tag] .bool
+    let good := TbTagVal.ptrTag (some 3)
+    let ty := MirTy.ref .mut .bool
+    let loan := fun msg =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+        (.optionExpect ty)
+        [(pageSome ty 8, .adtVal 1 (.tuple [.ptr (pagePtr 1)])),
+         (.ref .shared .str, .slicePtr (pagePtr msg) 1)]
+        [.some (.seq [.ptrTag (some 1)]), .ptrTag (some msg)] ty
+    (match run (some (.bool true)) 3 good with
+     | (.ok (.bool true) _, .none, out) => out.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    (match run none 3 good with
+     | (.panicked, _, out) => out.tbState.frames.isEmpty && Nat.blt 4 out.nextTag
+     | _ => false) = true ∧
+    (match run none 2 (.ptrTag (some 2)) with
+     | (.fault .unsupported, _, _) => true | _ => false) = true ∧
+    (match run (some (.bool true)) 3 .none with
+     | (.fault .undefined, _, _) => true | _ => false) = true ∧
+    (match loan 3 with
+     | (.ok (.ptr p) _, .ptrTag (some t), out) =>
+       Nat.beq (p.allocId.getD 0) 1 && Nat.blt 5 t && out.tbState.frames.isEmpty
+     | _ => false) = true ∧
+    (match loan 1 with | (.fault .undefined, _, _) => true | _ => false) = true :=
+  by decide +kernel
+
+/-- Both borrowed arguments require tags even though only one loan is
+returned. The chosen pointer and its tag must have the same provenance. -/
+theorem refute_page_option_default :
+    let ty := MirTy.ref .shared .bool
+    let st := pageState 0 [.init 1 none] [.init 0 none] []
+    let run := fun (present : Bool) tag =>
+      let arg := if present then some (Val.ptr (pagePtr 1)) else none
+      let t := if present then TbTagVal.some (.ptrTag (some 1)) else .none
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+        (.optionFallback false)
+        [(.option ty, .optionVal arg), (ty, .ptr (pagePtr 2))] [t, tag] ty
+    let check := fun b i =>
+      match run b (.ptrTag (some 2)) with
+      | (.ok (.ptr p) _, .ptrTag (some t), out) =>
+        Nat.beq (p.allocId.getD 0) i && Nat.blt 4 t && out.tbState.frames.isEmpty &&
+        match tbAccessMem out (some i) (some t) 0 1 .read with
+        | .ok _ => true | .error _ => false
+      | _ => false
+    check true 1 = true ∧ check false 2 = true ∧
+    (match run true .none with | (.fault .undefined, _, _) => true | _ => false) = true :=
+  by decide +kernel
+
 private def messageTy : MirTy :=
   .struct_ ⟨8589934592, 24, 3, [0]⟩ [bytes]
 
@@ -2227,6 +2454,145 @@ theorem refute_page_vector_index :
        | _ => false) = true :=
   by decide +kernel
 
+private def arcRecord : MirTy :=
+  .struct_ ⟨45, 24, 3, [8, 0]⟩ [byteArcTy, .int .isize false]
+
+private def arcOption (off : Nat) : MirTy :=
+  .adtEnum ⟨46, 24, 3, .isize, true, [0, 1], off, .isize, false,
+    0, 18446744073709551615, .niche 1 0 0 0⟩
+    [.struct_ ⟨47, 24, 3, []⟩ [], .struct_ ⟨48, 24, 3, [0]⟩ [arcRecord]]
+
+/-- The null niche of the Arc's pointer is eight bytes into the
+record. Neither the preceding integer nor the metadata may be the tag. -/
+theorem refute_page_arc_option_niche :
+    tbByteArcOption arcRecord (arcOption 8) = true ∧
+      tbByteArcOption arcRecord (arcOption 0) = false ∧
+      tbByteArcOption arcRecord (arcOption 16) = false :=
+  by decide +kernel
+
+/-- None leaves the non-tag bytes unread. In Some a missing or
+mixed allocation id, provenance on the length, or an invalid count
+must prevent entry. -/
+theorem refute_page_arc_option_validity :
+    let check := fun bytes backing =>
+      entryRefsValidTb { localFacts := [] } (pageState 3 bytes backing []).mem 1
+        [.ref .shared (arcOption 8)] [.ptr (pagePtr 1)]
+    let h := arcHandle (pagePtr 2) 0
+    let head := arcHeader 2 1
+    let n := bufferBytes (.int .isize false) (usizeScalarVal 5)
+    let absent := List.replicate 8 AllocByte.uninit ++
+      List.replicate 8 (.init 0 none) ++ List.replicate 8 .uninit
+    check absent [] = true ∧
+      check (n ++ h) head = true ∧
+      check (n ++ h) (arcHeader 0 1) = false ∧
+      check (n ++ arcHandle ⟨none, 8, .isize⟩ 0) head = false ∧
+      check (n ++ [.init 0 none] ++ h.drop 1) head = false ∧
+      check (n ++ h.take 8 ++ List.replicate 8 (.init 0 (some 2))) head = false :=
+  by decide +kernel
+
+/-- A pointer niche can be read through a shared borrow without
+reinterpreting the pointer as an integer. The returned loan covers
+the whole active record and cannot be used to write it. -/
+theorem refute_page_arc_option_loan :
+    let n := bufferBytes (.int .isize false) (usizeScalarVal 5)
+    let st := pageState 3 (n ++ arcHandle (pagePtr 2) 0) (arcHeader 2 1) [⟨1, 8, 2⟩]
+    let loan := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+      (.optionBorrow .shared arcRecord) [(.ref .shared (arcOption 8), .ptr (pagePtr 1))]
+      [.ptrTag (some 1)] (pageSome (.ref .shared arcRecord) 8)
+    (match loan with
+     | (.ok (.adtVal 1 (.tuple [.ptr q])) _, .some (.seq [.ptrTag (some t)]), s) =>
+       Nat.beq (q.allocId.getD 0) 1 && Nat.beq q.offsetBytes.toNat 0 &&
+       Nat.blt 4 t && s.tbState.frames.isEmpty &&
+         match tbAccessMem s (some 1) (some t) 0 24 .read,
+             tbAccessMem s (some 1) (some t) 0 24 .write with
+         | .ok _, .error .undefined => true
+         | _, _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- An inline page can be moved without borrowing it. On both input
+and return its Arc still needs live, aligned backing with allocation
+provenance, valid counters and initialized data, including at length
+zero where no data bytes need be read. -/
+theorem refute_page_arc_move_validity :
+    let check := fun idx p n align backing =>
+      entryRefsValidTb { localFacts := [] } (pageState align [] backing []).mem idx
+        [arcRecord] [.tuple [.tuple [.slicePtr p n], usizeScalarVal 41]]
+    let h := arcHeader 2 1
+    let one := h ++ [.init 7 none] ++ List.replicate 7 .uninit
+    let p := pagePtr 2
+    check 1 p 0 3 h = true ∧
+      check 0 p 1 3 one = true ∧
+      check 1 ⟨none, 8, .isize⟩ 0 3 h = false ∧
+      check 1 (pagePtr 4) 0 3 h = false ∧
+      check 1 p 0 2 h = false ∧
+      check 0 p 0 3 (arcHeader 0 1) = false ∧
+      check 1 p 0 3 (arcHeader 1 0) = false ∧
+      check 1 p 1 3 h = false ∧
+      check 0 p 2 3 one = false :=
+  by decide +kernel
+
+private noncomputable def arcCopy (st : StateTb) :=
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+    st .arcCloneBytes [(.ref .shared byteArcTy, .ptr (pagePtr 1))]
+      [.ptrTag (some 1)] byteArcTy
+
+private noncomputable def countsOk (m : MemoryState) (strong : Nat) : Bool :=
+  match readBytes m ⟨2, 0⟩ 16 3 with
+  | .ok bs =>
+    match initBytes? bs with
+    | some raw =>
+      !anyByteHasProv bs && Nat.beq (decodeUInt profileV2TargetEndian (raw.take 8)) strong &&
+        Nat.beq (decodeUInt profileV2TargetEndian (raw.drop 8)) 1
+    | _ => false
+  | _ => false
+
+/-- The wrapper clone increments only strong, retains the original
+pointer tag, and releases both temporary protectors. -/
+theorem refute_page_arc_clone_count :
+    (match arcCopy arcInput with
+     | (.ok (.tuple [.slicePtr p 1]) m, .seq [.ptrTag (some t)], s) =>
+       Nat.beq (p.allocId.getD 0) 2 && Nat.beq p.offsetBytes.toNat 0 &&
+         Nat.beq t 2 && s.tbState.frames.isEmpty && countsOk m 3 && countsOk s.mem 3 &&
+           match readBytes m ⟨2, 16⟩ 1 0 with
+           | .ok [.init 42 none] => true
+           | _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- Arc tests the previous value strictly above isize::MAX. The update,
+including wrapping to zero, has already taken effect before abort. -/
+theorem refute_page_arc_clone_max :
+    let run := fun old => arcCopy (pageState 3 (arcHandle (pagePtr 2) 0)
+      (arcHeader old 1) [⟨1, 0, 2⟩])
+    (match run 9223372036854775807 with
+     | (.ok _ m, _, _) => countsOk m 9223372036854775808
+     | _ => false) = true ∧
+    (match run 9223372036854775808 with
+     | (.panicked, _, s) => countsOk s.mem 9223372036854775809
+     | _ => false) = true ∧
+    (match run 18446744073709551615 with
+     | (.panicked, _, s) => countsOk s.mem 0
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- The stored pointer's own tag is required even for an empty
+payload. A protected shared loan on the counter forbids the write. -/
+theorem refute_page_arc_clone_write :
+    let noTag := pageState 3 (arcHandle (pagePtr 2) 0) (arcHeader 1 1) []
+    let source := TbTagVal.ptrTag (some 2)
+    (match arcCopy noTag with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true ∧
+    (match tbBeginTransientSliceCall { implicitWrites := true } { isFreeze := true }
+        arcInput (.ref .shared (.int .isize false)) (.ptr (pagePtr 2)) source with
+     | .ok (_, st, _) =>
+       match tbArcStrongAdd st (pagePtr 2) 1 source source with
+       | (.fault .undefined, _, _) => true
+       | _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
 private def bytePair : MirTy :=
   let view := MirTy.ref .shared (.slice (.int .i8 false))
   .struct_ ⟨8043, 32, 3, [0, 16]⟩ [view, view]
@@ -2254,6 +2620,144 @@ the call frame is released. Neither the vector handle nor the target
 slot may double as the source slice. -/
 theorem refute_page_pair_push :
     pairSlots 3 = [5, 6, 2, 0] ∧ pairSlots 1 = [0] ∧ pairSlots 2 = [0] :=
+  by decide +kernel
+
+/-- Forged metadata cannot relax the loan over the shared wrapper
+or change the facts of the result. -/
+theorem refute_page_arc_clone_facts :
+    let frozen : MiriTypeFacts := { isFreeze := true }
+    let invalid : MiriTypeFacts := { isFreeze := false }
+    let rejects := fun recv dst =>
+      match execCoreCallTb { implicitWrites := true, localFacts := [(0, dst)] } 0 recv
+          arcInput .arcCloneBytes [(.ref .shared byteArcTy, .ptr (pagePtr 1))]
+          [.ptrTag (some 1)] byteArcTy with
+      | (.fault .unsupported, _, _) => true
+      | _ => false
+    rejects frozen invalid = true ∧ rejects invalid frozen = true :=
+  by decide +kernel
+
+/-- A fallback for a borrowed page needs the exact pointer niche.
+A plain u64 tag has the same size but cannot stand in for a pointer. -/
+theorem refute_page_arc_fallback :
+    let ref := MirTy.ref .shared arcRecord
+    let fake := MirTy.adtEnum ⟨4, 8, 3, .isize, true, [0, 1], 0, .i64, false,
+      0, 18446744073709551615, .niche 1 0 0 0⟩
+      [.struct_ ⟨5, 8, 3, []⟩ [], .struct_ ⟨6, 8, 3, [0]⟩ [ref]]
+    let n := bufferBytes (.int .isize false) (usizeScalarVal 5)
+    let st := pageState 3 (n ++ arcHandle (pagePtr 2) 0) (arcHeader 2 1) [⟨1, 8, 2⟩]
+    let choose := fun opt =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+        (.optionFallback false) [(opt, .adtVal 0 (.tuple [])), (ref, .ptr (pagePtr 1))]
+        [.some (.seq []), .ptrTag (some 1)] ref
+    (match choose (pageSome ref 8), choose fake with
+     | (.ok (.ptr q) _, .ptrTag (some t), out), (.fault .unsupported, _, _) =>
+       Nat.beq (q.allocId.getD 0) 1 && Nat.blt 4 t && out.tbState.frames.isEmpty &&
+         match tbAccessMem out (some 1) (some t) 0 24 .read,
+             tbAccessMem out (some 1) (some t) 0 24 .write with
+         | .ok _, .error .undefined => true
+         | _, _ => false
+     | _, _ => false) = true :=
+  by decide +kernel
+
+private def arcCopyShape (tail : List StatementKind) : Body :=
+  let page := MirTy.struct_ ⟨41, 24, 3, [0, 16]⟩ [byteArcTy, .int .isize false]
+  let range := MirTy.range (.int .isize false)
+  let entry := MirTy.struct_ ⟨42, 40, 3, [0, 24]⟩ [page, range]
+  let bytes := MirTy.ref .shared (.slice (.int .i8 false))
+  { argumentCount := 1
+    locals := [.vec (.int .i8 false), .ref .shared entry, bytes, bytes, bytes, bytes,
+      .ref .shared page, range, .ref .shared range]
+    basicBlocks := [
+      { statements := []
+        terminator := .call 1 [.move ⟨6, []⟩] ⟨5, []⟩ (.some 1) .unreachable },
+      { statements := []
+        terminator := .coreCall .rangeClone [.move ⟨8, []⟩] ⟨7, []⟩ (.some 2) .unreachable },
+      { statements := []
+        terminator := .coreCall (.sliceIndexRange .shared (.int .i8 false))
+          [.move ⟨4, []⟩, .move ⟨7, []⟩] ⟨3, []⟩ (.some 3) .unreachable },
+      { statements := []
+        terminator := .coreCall .sliceToVecBytes [.move ⟨2, []⟩] ⟨0, []⟩ (.some 4) .unreachable },
+      { statements := tail, terminator := .return_ }] }
+
+/-- The structural exception is only for a fresh terminal copy.
+No access to the return slot is permitted after the copy. -/
+theorem refute_page_arc_copy_result :
+    bodyMixesHeapHandleAndRawPtrTb (arcCopyShape [.storageDead 2]) = false ∧
+    bodyMixesHeapHandleAndRawPtrTb (arcCopyShape [.storageDead 0]) = true ∧
+    bodyMixesHeapHandleAndRawPtrTb
+      (arcCopyShape [.assign ⟨2, []⟩ (.ref .shared ⟨0, []⟩)]) = true :=
+  by decide +kernel
+
+/-- A copy of an arbitrary byte does not require UTF-8. It does require
+the original source tag, and returns a fresh allocation and root tag. -/
+theorem refute_page_arc_copy_bytes :
+    let source := pageState 0 [] [.init 255 none] []
+    let copy := fun t =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } source
+        .sliceToVecBytes [(.ref .shared (.slice (.int .i8 false)), .slicePtr (pagePtr 2) 1)]
+        [.ptrTag t] (.vec (.int .i8 false))
+    (match copy (some 2) with
+     | (.ok (.vec p 1 1) m, .ptrTag (some t), s) =>
+       p.allocId == some 4 && p.offsetBytes == 0 && tbLookupRootTag 4 s.allocRootTags == some t &&
+         s.tbState.frames.isEmpty &&
+         match readBytes m ⟨2, 0⟩ 1 0, readBytes m ⟨4, 0⟩ 1 0 with
+         | .ok [.init 255 none], .ok [.init 255 none] => true
+         | _, _ => false
+     | _ => false) = true ∧
+    (match copy none with
+     | (.fault .undefined, _, _) => true
+     | _ => false) = true :=
+  by decide +kernel
+
+/-- Map a byte vector only in the active variant. The result loan
+follows the vector pointer, with its initialized length. The caller
+keeps both allocations and no transient protector remains. -/
+theorem refute_page_map_bound :
+    let ty := keyBound (.ref .shared bytes) 16
+    let dst := keyBound slice 24
+    let st := pageState 0 (bufferBytes bytes (.vec (pagePtr 2) 2 1))
+      [.init 17 none, .uninit] [⟨1, 8, 2⟩]
+    let run := fun v tag =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        st .boundMapBytes [(ty, v)] [tag] dst
+    let check := fun i =>
+      match run (.adtVal i (.tuple [.ptr (pagePtr 1)])) (.some (.seq [.ptrTag (some 1)])) with
+      | (.ok (.adtVal j (.tuple [.slicePtr p 1])) _, .some (.seq [.ptrTag (some t)]), s) =>
+        Nat.beq i j && Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 t &&
+          Nat.beq s.nextFrameId 3 && s.tbState.frames.isEmpty &&
+          match tbAccessMem s (some 2) (some t) 0 1 .read,
+              tbAccessMem s (some 2) (some t) 0 1 .write with
+          | .ok _, .error .undefined => true
+          | _, _ => false
+      | _ => false
+    let openEnd :=
+      match run (.adtVal 2 (.tuple [])) (.some (.seq [])) with
+      | (.ok (.adtVal 2 (.tuple [])) _, .some (.seq []), s) =>
+        Nat.beq s.nextFrameId 2 && s.tbState.frames.isEmpty
+      | _ => false
+    check 0 = true ∧ check 1 = true ∧ openEnd = true :=
+  by decide +kernel
+
+/-- Only an immutable view and a borrowed entry can mix the Arc's
+private raw slot with a pair of vector bounds. External stubs, stores
+and other raw peers remain outside the fragment. -/
+theorem refute_page_bound_query :
+    let bound := keyBound bytes 32
+    let owner := MirTy.struct_ ⟨76,64,3,[0,32]⟩ [bound,bound]
+    let page := MirTy.struct_ ⟨77,16,3,[0]⟩ [byteArcTy]
+    let entry := MirTy.struct_ ⟨78,16,3,[0]⟩ [page]
+    let side := MirTy.enum ⟨79,.isize,true,.scalar .i8 false,[0,1]⟩
+    let locals := [MirTy.bool,.ref .shared owner,.ref .shared entry,side]
+    let root : Body :=
+      { argumentCount := 3, locals := locals,
+        basicBlocks := [{ statements := [], terminator := .return_ }] }
+    let write : BasicBlock :=
+      { statements := [.assign ⟨1,[.deref]⟩ (.use (.move ⟨4,[]⟩))], terminator := .return_ }
+    bodyMixesHeapHandleAndRawPtrTb root = false ∧
+      bodyMixesHeapHandleAndRawPtrTb { root with isExternal := true } = true ∧
+      bodyMixesHeapHandleAndRawPtrTb { root with basicBlocks := [write] } = true ∧
+      bodyMixesHeapHandleAndRawPtrTb { root with locals := locals ++ [.rawPtr .shared .bool] } = true ∧
+      bodyMixesHeapHandleAndRawPtrTb { root with locals := locals ++ [.ref .mut bytes] } = true :=
   by decide +kernel
 
 end GuardMutation

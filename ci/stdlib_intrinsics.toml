@@ -2316,6 +2316,24 @@ reason = "tier1_candidate"
 note = "Copy borrowed bytes or reuse the owned Vec."
 
 [[excluded]]
+lean_ctor = "arcAsBytes"
+rust_variant = "ArcAsBytes"
+reason = "tier1_candidate"
+note = "Tree Borrows shared byte view of an Arc<[u8], Global>."
+
+[[excluded]]
+lean_ctor = "arcCloneBytes"
+rust_variant = "ArcCloneBytes"
+reason = "tier1_candidate"
+note = "Sequential Tree Borrows only, with one checked byte Arc clone in a returned wrapper."
+
+[[excluded]]
+lean_ctor = "sliceToVecBytes"
+rust_variant = "SliceToVecBytes"
+reason = "tier1_candidate"
+note = "Sequential Tree Borrows byte slice copy using the pinned TrivialClone specialization."
+
+[[excluded]]
 lean_ctor = "strToString"
 rust_variant = "StrToString"
 dispatch = "both"
@@ -2328,6 +2346,12 @@ rust_variant = "StringAsStr"
 dispatch = "both"
 reason = "tier1_candidate"
 note = "Borrow the UTF-8 contents of an owned String."
+
+[[excluded]]
+lean_ctor = "boundMapBytes"
+rust_variant = "BoundMapBytes"
+reason = "tier1_candidate"
+note = "Tree Borrows map of a borrowed byte vector through the sysroot Vec::as_slice function item."
 
 [[excluded]]
 lean_ctor = "boundAsRef"
@@ -2672,11 +2696,23 @@ reason = "tier1_candidate"
 note = "Pure Option helper; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "optionBorrow"
+rust_variant = "OptionBorrow"
+reason = "tier1_candidate"
+note = "Tree Borrows shared and mutable projections of the active Option field."
+
+[[excluded]]
+lean_ctor = "optionExpect"
+rust_variant = "OptionExpect"
+reason = "tier1_candidate"
+note = "Tree Borrows Option::expect with a protected panic message."
+
+[[excluded]]
 lean_ctor = "optionFallback"
 rust_variant = "OptionFallback"
 dispatch = "both"
 reason = "tier1_candidate"
-note = "Index Option defaults or explicit fallbacks, with capture restricted to Tree Borrows."
+note = "Tree Borrows index defaults and explicit index or shared-reference fallbacks."
 
 [[excluded]]
 lean_ctor = "tryBranchResult"

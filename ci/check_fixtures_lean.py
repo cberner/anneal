@@ -177,6 +177,7 @@ class FixtureSpec:
     spec_modules: tuple[str, ...] = ()
     assumed_stubs: tuple[str, ...] = ()
     experimental_tree_borrows: bool = False
+    concurrent: bool = False
 
 
 # Explicit compilation metadata overrides for fixtures that differ from
@@ -262,6 +263,17 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "crate_name": "moved_enum_discr_demo",
         "panic": "abort",
     },
+    "profile_v2_cursor_bounds": {
+        "crate_name": "cursor_bounds",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": (
+            "tree_store::btree_cursor::Position::<'a>::from_lower_bound",
+            "tree_store::btree_cursor::Position::<'a>::from_upper_bound",
+        ),
+    },
     "profile_v2_branch_occupancy": {
         "crate_name": "branch_occupancy",
         "edition": "2024",
@@ -289,6 +301,45 @@ _FIXTURE_OVERRIDES: dict[str, dict[str, Any]] = {
         "overflow_checks": True,
         "scope_kind": "selected_unit",
         "roots": ("tree_store::btree_mutator::DeletedPairs::len",),
+    },
+    "profile_v2_leaf_new": {
+        "crate_name": "redb",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": ("tree_store::btree_base::LeafAccessor::<'a>::new",),
+    },
+    "profile_v2_redb_compare": {
+        "crate_name": "redb",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": ("<&[u8] as types::Key>::compare",),
+        "concurrent": True,
+    },
+    "profile_v2_redb_key": {
+        "crate_name": "redb",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": (
+            "<u64 as types::Value>::from_bytes",
+            "<u64 as types::Key>::compare",
+        ),
+        "instantiations": (
+            {"path": "tree_store::btree_base::branch_separator", "args": ["u64"]},
+        ),
+    },
+    "profile_v2_redb_slice": {
+        "crate_name": "redb",
+        "edition": "2024",
+        "panic": "abort",
+        "overflow_checks": True,
+        "scope_kind": "selected_unit",
+        "roots": ("<&[u8] as types::Value>::from_bytes",),
     },
     "profile_v2_symbolic_calls": {
         "crate_name": "symexec",
@@ -572,6 +623,7 @@ def discover_fixtures(
                 experimental_tree_borrows=bool(
                     ov.get("experimental_tree_borrows", False)
                 ),
+                concurrent=bool(ov.get("concurrent", False)),
                 instantiations=tuple(ov.get("instantiations") or ()),
                 cfg=tuple(ov.get("cfg") or ()),
                 env=tuple(ov.get("env") or ()),
@@ -661,6 +713,10 @@ def _capture_profile(spec: FixtureSpec, capture: dict[str, Any]) -> int:
     """Check fresh and cached captures against the requested aliasing mode."""
     profile = capture["program"]["mir_profile_version"]
     config = capture.get("configuration", {})
+    if config.get("concurrent", False) is not spec.concurrent:
+        raise RuntimeError("capture differs from fixture concurrency mode")
+    if spec.concurrent and (spec.experimental_tree_borrows or profile != 2):
+        raise RuntimeError("concurrent fixtures require plain Profile v2")
     tree_borrows = spec.experimental_tree_borrows
     if config.get("experimental_tree_borrows", False) is not tree_borrows:
         raise RuntimeError("capture differs from fixture Tree Borrows mode")
@@ -679,13 +735,21 @@ def render_expected_lean(
     captured_bytes: bytes,
     spec_bytes: bytes,
     envelope: bool = False,
+    concurrent: bool = False,
 ) -> str:
     """Render `Expected.lean` matching `cargo-anneal::verify`."""
     if profile_version == 3 and not envelope:
         raise ValueError("Tree Borrows fixtures require a MIR envelope")
     namespace = "Trusted.MirSemantics"
     imports = [namespace]
-    if envelope:
+    if concurrent:
+        if envelope or profile_version != 2:
+            raise ValueError("concurrent fixtures require plain Profile v2")
+        namespace = "Trusted.Concurrency"
+        imports.append(namespace)
+        root_name = "ConcurrentClientClaim"
+        crate_ctor_ty = "ConcurrentClient"
+    elif envelope:
         namespace = "Trusted.Framework"
         imports.append("Trusted.Framework.Bridge")
         root_name = (
@@ -1255,6 +1319,8 @@ def _stage_and_capture(
     no_capture: bool,
 ) -> tuple[Path, bool, float]:
     """Ensure `capture_out/{capture.json,Captured.lean,Captured/...}` exist."""
+    if spec.experimental_tree_borrows and spec.concurrent:
+        raise ValueError("Tree Borrows and concurrent modes are mutually exclusive")
     rust_stage = work_dir / "rust"
     rust_stage.mkdir(parents=True, exist_ok=True)
     file_hashes: dict[str, str] = {}
@@ -1286,6 +1352,7 @@ def _stage_and_capture(
                 {"experimental_tree_borrows": True}
                 if spec.experimental_tree_borrows else {}
             ),
+            **({"concurrent": True} if spec.concurrent else {}),
             "cfg": spec.cfg,
             "env": spec.env,
             "files": file_hashes,
@@ -1378,6 +1445,8 @@ def _stage_and_capture(
         cmd.extend(["--source-file", str(rust_stage / rel)])
     if spec.experimental_tree_borrows:
         cmd.append("--experimental-tree-borrows")
+    if spec.concurrent:
+        cmd.append("--concurrent")
     if spec.overflow_checks:
         cmd.append("--overflow-checks")
     cmd.extend([
@@ -1692,6 +1761,7 @@ def run_single_fixture(
                 scope_kind=spec.scope_kind,
                 # Tree Borrows and stub contracts require a structured envelope.
                 envelope=spec.experimental_tree_borrows or bool(spec.assumed_stubs),
+                concurrent=spec.concurrent,
                 spec_module=spec.spec_module,
                 spec_decl=spec.spec_decl,
                 captured_bytes=captured_bytes,

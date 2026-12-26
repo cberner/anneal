@@ -213,6 +213,72 @@ private theorem Cursor.skip {s : MiriSegment} (h : Cursor off size s.offset n)
       rw [h.after right]
       exact .endAt (Nat.le_trans right (Nat.le_add_right _ _))
 
+private theorem Cursor.part {m : Nat} (cursor : Cursor off size i n)
+    (aligned : Aligned off size ⟨i,m,es⟩) (pos : 0 < m) :
+    (miriSegmentOverlaps off size ⟨i,m,es⟩ = false ∧ Cursor off size (i+m) n) ∨
+      (miriSegmentOverlaps off size ⟨i,m,es⟩ = true ∧ i = off+n ∧
+        Cursor off size (i+m) (n+m)) := by
+  have skip := Cursor.skip (s := ⟨i, m, es⟩) cursor
+  cases aligned with
+  | inl empty =>
+    let ⟨no, next⟩ := skip (.inl empty)
+    exact .inl ⟨no,next⟩
+  | inr rest =>
+    cases rest with
+    | inl outside =>
+      let ⟨no, next⟩ := skip (.inr outside)
+      exact .inl ⟨no,next⟩
+    | inr inside =>
+      let ⟨left, right⟩ := inside
+      have lt : i < i+m := Nat.lt_add_of_pos_right pos
+      have ends := Nat.lt_of_le_of_lt left lt
+      have starts := Nat.lt_of_lt_of_le lt right
+      have someBytes : 0 < size := by
+        cases size with
+        | zero => exact False.elim (Nat.not_le_of_lt starts left)
+        | succ _ => exact Nat.succ_pos _
+      have yes : miriSegmentOverlaps off size ⟨i, m, es⟩ = true := by
+        dsimp only [miriSegmentOverlaps]
+        rw [nat_blt_true someBytes, nat_blt_true pos, nat_blt_true starts, nat_blt_true ends]
+        rfl
+      have eq := cursor.inside left (Nat.le_of_lt starts)
+      exact .inr ⟨yes,eq,cursor.step pos left right⟩
+
+private def measure (off size : Nat) (acc : Nat × Bool) (seg : MiriSegment) :=
+  if !acc.2 then acc
+  else if miriSegmentOverlaps off size seg then
+    if Nat.beq seg.offset (off + acc.1) then (acc.1 + seg.size,true) else (acc.1,false)
+  else acc
+
+private theorem measure_all (cover : Cover r tree lo hi xs)
+    (aligned : Every (Aligned off size) xs) (bound : off + size ≤ hi)
+    (cursor : Cursor off size lo n) :
+    xs.foldl (measure off size) (n,true) = (size,true) := by
+  induction cover generalizing n with
+  | nil => rw [cursor.after bound]; rfl
+  | cons pos _ _ ih =>
+    rw [List.foldl]
+    dsimp only [measure]
+    cases cursor.part (aligned _ (.head _)) pos with
+    | inl skip =>
+      rw [ifFalse skip.1]
+      exact ih (fun y hy => aligned _ (.tail _ hy)) bound skip.2
+    | inr inside =>
+      let ⟨yes,eq,next⟩ := inside
+      rw [ifTrue yes,ifTrue (show Nat.beq _ _ = true from eq ▸ nat_beq_refl _)]
+      exact ih (fun y hy => aligned _ (.tail _ hy)) bound next
+
+/-- Interior mutable spans require coverage even though they do not
+trigger a parent read on creation of a shared reference. -/
+theorem Cover.covered (h : Cover r tree 0 hi xs) (bound : off + size ≤ hi) :
+    miriRangeIsCovered off size xs = true := by
+  let ⟨cover,aligned⟩ := h.split off size
+  let acc := (miriSplitSegmentsAt off size xs).foldl (measure off size) (0,true)
+  have eq : acc = (size,true) := measure_all cover aligned bound (.start (Nat.zero_le _))
+  change (acc.2 && Nat.beq acc.1 size) = true
+  rw [eq]
+  exact nat_beq_refl _
+
 private abbrev Acc := List MiriSegment × Nat × Option MiriTbError
 
 private def advance (tree : Tree) (prot : List Nat) (t aid off size : Nat)
@@ -236,36 +302,16 @@ private theorem advance_step {m : Nat} (top : Topology r tree) (tag : Known tree
       (acc ++ [⟨i, m, es'⟩], n', none) ∧
       Entries r tree es' ∧ Cursor off size (i + m) n' := by
   dsimp only [advance]
-  have skip := Cursor.skip (s := ⟨i, m, es⟩) cursor
-  cases aligned with
-  | inl empty =>
-    let ⟨no, next⟩ := skip (.inl empty)
-    rw [ifFalse no]
-    exact ⟨_, _, rfl, valid, next⟩
-  | inr rest =>
-    cases rest with
-    | inl outside =>
-      let ⟨no, next⟩ := skip (.inr outside)
-      rw [ifFalse no]
-      exact ⟨_, _, rfl, valid, next⟩
-    | inr inside =>
-      let ⟨left, right⟩ := inside
-      have lt : i < i+m := Nat.lt_add_of_pos_right pos
-      have ends := Nat.lt_of_le_of_lt left lt
-      have starts := Nat.lt_of_lt_of_le lt right
-      have someBytes : 0 < size := by
-        cases size with
-        | zero => exact False.elim (Nat.not_le_of_lt starts left)
-        | succ _ => exact Nat.succ_pos _
-      have yes : miriSegmentOverlaps off size ⟨i, m, es⟩ = true := by
-        dsimp only [miriSegmentOverlaps]
-        rw [nat_blt_true someBytes, nat_blt_true pos, nat_blt_true starts, nat_blt_true ends]
-        rfl
-      have eq := cursor.inside left (Nat.le_of_lt starts)
-      have alignedStart : (!Nat.beq i (off+n)) = false := by rw [eq, nat_beq_refl]; rfl
-      let ⟨es', ok, after⟩ := segment_read top valid tag prot .visitChildrenOfAccessed i m
-      rw [ifTrue yes, ifFalse alignedStart, ok]
-      exact ⟨_, _, rfl, after, cursor.step pos left right⟩
+  cases cursor.part aligned pos with
+  | inl skip =>
+    rw [ifFalse skip.1]
+    exact ⟨_,_,rfl,valid,skip.2⟩
+  | inr inside =>
+    let ⟨yes,eq,next⟩ := inside
+    have alignedStart : (!Nat.beq i (off+n)) = false := by rw [eq,nat_beq_refl]; rfl
+    let ⟨es',ok,after⟩ := segment_read top valid tag prot .visitChildrenOfAccessed i m
+    rw [ifTrue yes,ifFalse alignedStart,ok]
+    exact ⟨_,_,rfl,after,next⟩
 
 private theorem consume (top : Topology r tree) (tag : Known tree t)
     (prot : List Nat) (aid : Nat) (cover : Cover r tree lo hi xs)

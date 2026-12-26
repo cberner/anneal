@@ -203,7 +203,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `920 -> 946`: the new Redb modules add 19 splitters. The Tree Borrows
 ///   proofs add seven across TbCore, TbGetter, TbPromote, TbReadParams
 ///   and TbRetire.
-const MAX_SPARSE_CASES_ON: usize = 946;
+/// - `946 -> 959`: Redb.BranchKeys adds two splitters, Redb.LookupPath
+///   adds four and Redb.Range adds six. The expanded call rules also
+///   generate one more splitter in MirWp.TbCore.
+const MAX_SPARSE_CASES_ON: usize = 959;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

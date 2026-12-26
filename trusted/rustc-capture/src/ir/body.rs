@@ -77,6 +77,50 @@ fn option_unwrap_input(input: &Ty, inner: &Ty) -> bool {
     }
 }
 
+/// The payload addressed by Option::as_ref/as_mut, or moved by expect.
+/// Require a nonempty frozen value with no embedded borrows, pointers or
+/// owned allocations. In particular no inactive payload word carries a
+/// second mutable loan and an unused fallback cannot require drop glue.
+pub(super) fn tb_option_data(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int(_) | Ty::Bool | Ty::NonZero(_) => true,
+        Ty::Range { .. } => ty.is_owned_data(),
+        Ty::Struct(st) => !st.fields().is_empty() && st.fields().iter().all(tb_option_data)
+            && ty.v2_layout().is_some_and(|(size, _)| size != 0),
+        _ => false,
+    }
+}
+
+/// The compact Option layout or rustc's checked None/Some payload enum.
+/// Require logical discriminants separately from the tag bit pattern.
+pub(super) fn tb_option_input(opt: &Ty, inner: &Ty) -> bool {
+    option_unwrap_input(opt, inner)
+        && match opt {
+            Ty::Option { elem } => elem.is_option_payload_supported_v2(),
+            Ty::AdtEnum(adt) => {
+                let l = adt.layout();
+                l.discriminants() == [0, 1]
+                    && l.tag_span().1 != 0
+                    && match inner {
+                        Ty::Ref { .. } => {
+                            // Thin reference with a null pointer niche.
+                            l.encoding() == AdtTagEncoding::Niche {
+                                untagged: 1,
+                                first: 0,
+                                last: 0,
+                                start: 0,
+                            } && l.tag_span() == (0, l.size())
+                                && Some((l.size(), l.align_log2())) == inner.v2_layout()
+                                && matches!(adt.variants(), [_, Ty::Struct(payload)]
+                                    if payload.layout().field_offsets() == [0])
+                        }
+                        _ => true,
+                    }
+            }
+            _ => false,
+        }
+}
+
 fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     let word = IntTy { width: IntWidth::Isize, signed: false };
     let usize_ty = Ty::Int(word);
@@ -701,10 +745,347 @@ pub(crate) fn validate_local_ty_fragment(local_tys: &[Ty]) -> Result<(), String>
     Ok(())
 }
 
+/// A shared record may hold a page and ranges. The page contains one
+/// authenticated byte Arc, first in declaration order. All its siblings
+/// are plain values. The private Arc slot is the only raw pointer and
+/// the return place is the only heap handle. This type check alone is
+/// provisional. See byte_arc_copy for the complete control-flow check.
+fn byte_arc_copy_types(tys: &[Ty]) -> bool {
+    let [out, input, a, b, c, d, recv, range, borrow] = tys else { return false };
+    let Ty::Ref { mutability: Mutability::Shared, pointee } = input else { return false };
+    let Ty::Struct(owner) = &**pointee else { return false };
+    let Some(page @ Ty::Struct(s)) = owner.fields().first() else { return false };
+    out.is_byte_vec()
+        && page.byte_arc_record_offset().is_some()
+        && s.fields().first().is_some_and(Ty::is_byte_arc)
+        && owner.fields()[1..].iter().all(|t| matches!(t, Ty::Unit) || t.is_half_open_usize_range())
+        && matches!(recv, Ty::Ref { mutability: Mutability::Shared, pointee }
+            if &**pointee == page)
+        && [a, b, c, d].iter().all(|t| t.is_shared_bytes())
+        && range.is_half_open_usize_range()
+        && matches!(borrow, Ty::Ref { mutability: Mutability::Shared, pointee }
+            if &**pointee == range)
+}
+
+/// Before the copy, the only statements are shared borrows and storage
+/// markers. None can observe the return slot or use an index local.
+/// The sole heap operation writes a fresh Vec directly into the return
+/// slot. Nothing can observe, move or drop it before return. The call
+/// graph check also requires the entry to have no callers and rejects
+/// any external, raw or writable peer in the direct callee's subtree.
+pub(super) fn byte_arc_copy(tys: &[Ty], arg_count: usize, blocks: &[Block]) -> bool {
+    let [read, range, view, copy, done] = blocks else { return false };
+    if arg_count != 1 || !byte_arc_copy_types(tys) || blocks.iter().any(|b| b.cleanup) {
+        return false;
+    }
+    let setup = |stmt: &Statement| match stmt {
+        Statement::StorageLive { local } | Statement::StorageDead { local } => *local > 1,
+        Statement::Assign {
+            local,
+            value: Rvalue::Ref { mutability: Mutability::Shared, place },
+        } => *local > 1 && place.local > 0 && matches!(place.projection.as_slice(),
+            [PlaceElem::Deref] | [PlaceElem::Deref, PlaceElem::Field { .. }]),
+        _ => false,
+    };
+    [read, range, view, copy].iter().all(|b| b.statements.iter().all(setup))
+        && done.statements.iter().all(|s| matches!(s, Statement::StorageDead { local } if *local > 1))
+        && matches!(&read.terminator, Terminator::Call {
+            args, dst: 5, target: Some(1), unwind: UnwindAction::Unreachable, ..
+        } if matches!(args.as_slice(), [Operand::Move { local: 6 }]))
+        && matches!(&range.terminator, Terminator::CoreCall {
+            op: CoreCallOp::RangeClone, args, dst, target: Some(2), unwind: UnwindAction::Unreachable,
+        } if dst.local == 7 && dst.projection.is_empty()
+            && matches!(args.as_slice(), [Operand::Move { local: 8 }]))
+        && matches!(&view.terminator, Terminator::CoreCall {
+            op: CoreCallOp::SliceIndexRange { mutability: Mutability::Shared, elem },
+            args, dst, target: Some(3), unwind: UnwindAction::Unreachable,
+        } if elem.is_byte() && dst.local == 3 && dst.projection.is_empty()
+            && matches!(args.as_slice(), [Operand::Move { local: 4 }, Operand::Move { local: 7 }]))
+        && matches!(&copy.terminator, Terminator::CoreCall {
+            op: CoreCallOp::SliceToVecBytes, args, dst, target: Some(4), unwind: UnwindAction::Unreachable,
+        } if dst.local == 0 && dst.projection.is_empty()
+            && matches!(args.as_slice(), [Operand::Move { local: 2 }]))
+        && matches!(done.terminator, Terminator::Ret)
+}
+
+/// A shared receiver with a byte Arc and a plain field can clone the
+/// Arc, copy the sibling and return the new wrapper. This is the one
+/// context admitting a bare handle temporary. Check the complete
+/// control flow, the source, and the single consuming move. In
+/// particular there is no call, drop or observation between the clone
+/// and its move into the return slot. All types and projection indices
+/// have already passed Body::check_operations.
+fn byte_arc_wrapper_clone(tys: &[Ty], arg_count: usize, blocks: &[Block]) -> bool {
+    let [ret, input, handle, borrow, data] = tys else { return false };
+    let [call, finish] = blocks else { return false };
+    let shared = |t: &Ty, target: &Ty| {
+        matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee } if &**pointee == target)
+    };
+    if arg_count != 1 || !shared(input, ret) || !shared(borrow, handle)
+        || !handle.is_byte_arc() || !tb_option_data(data)
+        || !matches!(ret, Ty::Struct(s) if matches!(s.fields(), [h, d] if h == handle && d == data))
+        || call.cleanup || finish.cleanup || !matches!(finish.terminator, Terminator::Ret)
+    {
+        return false;
+    }
+    let field = |place: &Place, idx: usize| {
+        place.local == 1 && matches!(place.projection.as_slice(),
+            [PlaceElem::Deref, PlaceElem::Field { index, .. }] if *index == idx)
+    };
+    matches!(call.statements.as_slice(), [
+        Statement::StorageLive { local: 2 },
+        Statement::StorageLive { local: 3 },
+        Statement::Assign {
+            local: 3,
+            value: Rvalue::Ref { mutability: Mutability::Shared, place },
+        },
+    ] if field(place, 0))
+        && matches!(&call.terminator,
+            Terminator::CoreCall {
+                op: CoreCallOp::ArcCloneBytes, args, dst, target: Some(1),
+                unwind: UnwindAction::Unreachable,
+            } if matches!(args.as_slice(), [Operand::Move { local: 3 }])
+                && dst.local == 2 && dst.projection.is_empty())
+        && matches!(finish.statements.as_slice(), [
+            Statement::StorageDead { local: 3 },
+            Statement::StorageLive { local: 4 },
+            Statement::Assign {
+                local: 4, value: Rvalue::Use { operand: Operand::CopyPlace { place }, .. },
+            },
+            Statement::Assign { local: 0, value: Rvalue::AggregateStruct { fields, .. } },
+            Statement::StorageDead { local: 4 },
+            Statement::StorageDead { local: 2 },
+        ] if field(place, 1) &&
+            matches!(fields.as_slice(), [Operand::Move { local: 2 }, Operand::Move { local: 4 }]))
+}
+
+/// A move transfers one existing Arc without calling clone or drop.
+/// The latter operations would access the counters. See
+/// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+/// library/alloc/src/sync.rs:81-87 ("increasing a reference count").
+/// Keep the handle inside a record from a single argument through to
+/// the return slot. Only whole-record moves may carry it, including a
+/// field move out of a larger record. Plain sibling fields remain usable.
+/// Body::check_operations has already authenticated the destination,
+/// each field projection and each operand's type against its use.
+fn check_byte_arc_moves(tys: &[Ty], arg_count: usize, blocks: &[Block]) -> bool {
+    let plain = |t: &Ty| matches!(t, Ty::Unit) || tb_option_data(t);
+    if !tys[0].byte_arc_transfer()
+        || !tys.iter().all(|t| t.byte_arc_transfer() || plain(t))
+    {
+        return false;
+    }
+    let mut inputs = (1..=arg_count).filter(|&idx| tys[idx].byte_arc_transfer());
+    let Some(mut owner) = inputs.next() else { return false };
+    let [Block { statements, terminator: Terminator::Ret, cleanup: false }] = blocks else {
+        return false;
+    };
+    if inputs.next().is_some() {
+        return false;
+    }
+    for statement in statements {
+        let (dst, ops) = match statement {
+            Statement::Nop => continue,
+            Statement::StorageLive { local } | Statement::StorageDead { local }
+                if *local as usize != owner => continue,
+            Statement::Assign { local, value } => {
+                let ops = match value {
+                    Rvalue::Use { operand, .. } => std::slice::from_ref(operand),
+                    Rvalue::AggregateStruct { fields, .. } => fields.as_slice(),
+                    // Some moves the whole record. A fresh None would
+                    // discard the live input, as would a new empty record.
+                    Rvalue::AggregateAdtEnum { ty, variant_idx: 1, fields }
+                        if ty.byte_arc_transfer() && fields.len() == 1 => fields.as_slice(),
+                    Rvalue::AggregateTuple { fields } if fields.is_empty() => &[],
+                    _ => return false,
+                };
+                (*local as usize, ops)
+            }
+            _ => return false,
+        };
+        let mut moved = false;
+        for op in ops {
+            let (src, ty) = match op {
+                Operand::Constant { ty, .. } if plain(ty) => continue,
+                Operand::Copy { local } | Operand::Move { local } => {
+                    (*local as usize, &tys[*local as usize])
+                }
+                Operand::CopyPlace { place } | Operand::MovePlace { place }
+                    if place.projection.iter().all(|p| matches!(p, PlaceElem::Field { .. })) =>
+                {
+                    let Some(PlaceElem::Field { ty, .. }) = place.projection.last() else {
+                        return false;
+                    };
+                    (place.local as usize, ty)
+                }
+                _ => return false,
+            };
+            if plain(ty) {
+                continue;
+            }
+            if moved || src != owner || !ty.byte_arc_transfer()
+                || !matches!(op, Operand::Move { .. } | Operand::MovePlace { .. })
+            {
+                return false;
+            }
+            moved = true;
+        }
+        if moved != tys[dst].byte_arc_transfer() {
+            return false;
+        }
+        if moved {
+            owner = dst;
+        }
+    }
+    owner == 0
+}
+
+/// A root-only predicate over two shared byte bounds and a borrowed page.
+/// The Arc slot stays behind a shared reference. A separate body check
+/// excludes raw operations, casts and writes through places. The call graph
+/// check still visits all reachable callees, including possible callers.
+pub(super) fn byte_arc_bound_types(tys: &[Ty]) -> bool {
+    let [Ty::Bool, Ty::Ref { mutability: Mutability::Shared, pointee: recv }, entry,
+        Ty::Enum(_), rest @ ..] = tys
+    else {
+        return false;
+    };
+    let Ty::Ref { mutability: Mutability::Shared, pointee: record } = entry else {
+        return false;
+    };
+    let (Ty::Struct(owner), Ty::Struct(data)) = (&**recv, &**record) else {
+        return false;
+    };
+    let [Ty::Struct(page), parts @ ..] = data.fields() else { return false };
+    let [arc, siblings @ ..] = page.fields() else { return false };
+    let inert = |t: &Ty| {
+        !t.has_raw_ptr_tb() && !t.has_heap_handle_tb()
+            && !t.has_ref_v2() && !t.has_interior_mutability_tb()
+    };
+    arc.is_byte_arc()
+        && owner.is_bound_view()
+        && siblings.iter().all(inert)
+        && parts.iter().all(|t| matches!(t, Ty::Unit)
+            || matches!(t, Ty::Range { elem }
+                if matches!(&**elem, Ty::Int(IntTy { width: IntWidth::Isize, signed: false }))))
+        && owner.fields().iter().filter(|f| f.is_byte_bound()).count() == 2
+        && owner.fields().iter().all(|t| inert(t) || t.is_byte_bound())
+        && rest.iter().all(|t| match t {
+            Ty::Bool | Ty::Int(_) | Ty::Ordering | Ty::Unit => true,
+            Ty::Ref { mutability: Mutability::Shared, pointee } => {
+                t == entry || pointee.is_byte_bound() || t.is_borrowed_key()
+            }
+            _ => t.bound_payload().is_some_and(Ty::is_borrowed_key),
+        })
+}
+
+fn byte_arc_bound_blocks(blocks: &[Block]) -> bool {
+    blocks.iter().all(|bb| {
+        !bb.cleanup
+            && bb.statements.iter().all(|s| matches!(s,
+                Statement::StorageLive { .. } | Statement::StorageDead { .. }
+                | Statement::Nop | Statement::PlaceMention { .. } | Statement::PlaceMentionPlace { .. }
+                | Statement::Assign {
+                    value: Rvalue::Ref { mutability: Mutability::Shared, .. }
+                        | Rvalue::Use { .. } | Rvalue::UseRetag { .. }
+                        | Rvalue::Discriminant { .. },
+                    ..
+                }
+            ))
+            && match &bb.terminator {
+                Terminator::Call { .. } | Terminator::Goto { .. } | Terminator::SwitchInt { .. }
+                | Terminator::Ret | Terminator::Unreachable => true,
+                Terminator::CoreCall {
+                    op: CoreCallOp::BoundAsRef | CoreCallOp::BoundMapBytes
+                        | CoreCallOp::OrderingTest { .. },
+                    dst, ..
+                } => dst.projection.is_empty(),
+                _ => false,
+            }
+    })
+}
+
+/// A construction-only view is safe only when no inactive payload
+/// ever has a value. Match the complete linear path. The only call
+/// computes the length of the unrelated range. No drop, projection,
+/// borrow, replacement, or other use of the payload is possible.
+///
+/// Use rustc's own offsets for the selected variant, including any space
+/// reserved for the others. "To access all fields of this layout, both
+/// `fields` and the fields of the active variant must be taken into account."
+/// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+/// compiler/rustc_abi/src/lib.rs:1661-1668,2106-2113.
+pub(super) fn byte_arc_constructor(tys: &[Ty], arg_count: usize, blocks: &[Block]) -> bool {
+    let [out, page, range, choice, moved, _, _, _, _, Ty::Unit] = tys else { return false };
+    if arg_count != 2 || !out.byte_arc_guard() || !page.byte_arc_move_record()
+        || !range.is_half_open_usize_range() || !choice.byte_arc_choice() || page != moved
+    {
+        return false;
+    }
+    let [call, finish] = blocks else { return false };
+    if call.cleanup || finish.cleanup {
+        return false;
+    }
+    matches!(call.statements.as_slice(), [
+        Statement::StorageLive { local: 3 },
+        Statement::StorageLive { local: 4 },
+        Statement::Assign {
+            local: 4,
+            value: Rvalue::Use { operand: Operand::Move { local: 1 }, .. },
+        },
+        Statement::Assign {
+            local: 3, value: Rvalue::AggregateAdtEnum { variant_idx: 0, fields, .. },
+        },
+        Statement::StorageDead { local: 4 },
+        Statement::StorageLive { local: 5 },
+        Statement::Assign {
+            local: 5, value: Rvalue::Use { operand: Operand::CopyPlace { place: start }, .. },
+        },
+        Statement::StorageLive { local: 6 },
+        Statement::StorageLive { local: 7 },
+        Statement::Assign {
+            local: 7, value: Rvalue::Ref { mutability: Mutability::Shared, place: borrow },
+        },
+    ] if matches!(fields.as_slice(), [Operand::Move { local: 4 }])
+        && start.local == 2
+        && matches!(start.projection.as_slice(), [PlaceElem::Field { index: 0, .. }])
+        && borrow.local == 2 && borrow.projection.is_empty())
+        && matches!(&call.terminator, Terminator::CoreCall {
+            op: CoreCallOp::RangeLen, args, dst, target: Some(1),
+            unwind: UnwindAction::Unreachable,
+        } if matches!(args.as_slice(), [Operand::Move { local: 7 }])
+            && dst.local == 6 && dst.projection.is_empty())
+        && matches!(finish.statements.as_slice(), [
+            Statement::StorageDead { local: 7 },
+            Statement::StorageLive { local: 8 },
+            Statement::Assign {
+                local: 8, value: Rvalue::AggregateAdtEnum { variant_idx: 0, fields: empty, .. },
+            },
+            Statement::StorageLive { local: 9 },
+            Statement::Assign { local: 9, value: Rvalue::AggregateTuple { fields: unit } },
+            Statement::Assign { local: 0, value: Rvalue::AggregateStruct { fields, .. } },
+            Statement::StorageDead { local: 9 },
+            Statement::StorageDead { local: 8 },
+            Statement::StorageDead { local: 6 },
+            Statement::StorageDead { local: 5 },
+            Statement::StorageDead { local: 3 },
+        ] if empty.is_empty() && unit.is_empty() && matches!(fields.as_slice(), [
+            Operand::Move { local: 3 }, Operand::Move { local: 5 }, Operand::Move { local: 6 },
+            Operand::Move { local: 8 }, Operand::Move { local: 9 },
+        ]))
+        && matches!(finish.terminator, Terminator::Ret)
+}
+
 pub(crate) fn validate_local_tb_fragment(local_tys: &[Ty]) -> Result<(), String> {
     for (idx, lty) in local_tys.iter().enumerate() {
         if !lty.is_sized() {
             return Err(format!("unsized local _{idx} of type {lty:?} is unsupported"));
+        }
+        // Bare temporaries are provisional until byte_arc_wrapper_clone.
+        if !lty.byte_arc_storage_ok(false) && !lty.byte_arc_transfer()
+            && !lty.is_byte_arc() && !lty.byte_arc_choice() && !lty.byte_arc_guard()
+        {
+            return Err(format!("local _{idx}: Arc<[u8]> requires a shared reference"));
         }
         if !lty.is_supported_tb_local() {
             return Err(format!(
@@ -735,7 +1116,11 @@ pub(crate) fn validate_local_tys_for_mode(
                 .iter()
                 .enumerate()
                 .any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx));
-            if local_tys.iter().any(Ty::has_heap_handle_tb) && has_non_fake_raw_ptr {
+            if local_tys.iter().any(Ty::has_heap_handle_tb)
+                && has_non_fake_raw_ptr
+                && !byte_arc_copy_types(local_tys)
+                && !byte_arc_bound_types(local_tys)
+            {
                 return Err(
                     "body mixes Vec/Box heap-handle and raw-pointer locals, which Profile v3 \
                      Tree Borrows refuses to preserve heap-handle layout encapsulation"
@@ -1238,6 +1623,14 @@ impl Body {
             ));
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
+        if mode == AliasingMode::TreeBorrowsV3
+            && (local_tys.iter().any(|t| t.byte_arc_transfer() || t.is_byte_arc())
+                || byte_arc_copy_types(&local_tys)
+                || byte_arc_bound_types(&local_tys)
+                || local_tys.iter().any(Ty::has_inactive_payload))
+        {
+            return Err("external stubs may not transfer Arc<[u8]> records".into());
+        }
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
         // references behind references in signatures under Tree Borrows.
         if let Some((idx, ty)) = local_tys
@@ -1416,6 +1809,32 @@ impl Body {
             Self::check_signature_local(idx, arg_count, ty, mode)?;
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
+        if mode == AliasingMode::TreeBorrowsV3 {
+            if byte_arc_copy_types(&local_tys) && !byte_arc_copy(&local_tys, arg_count, &blocks) {
+                return Err("Arc<[u8]> byte buffer requires a fresh final copy".into());
+            }
+            if byte_arc_bound_types(&local_tys)
+                && (arg_count != 3 || is_unsafe || !byte_arc_bound_blocks(&blocks))
+            {
+                return Err("borrowed page bounds require a read-only predicate".into());
+            }
+            let cloning = local_tys.iter().any(Ty::is_byte_arc)
+                || blocks.iter().any(|b| matches!(b.terminator,
+                    Terminator::CoreCall { op: CoreCallOp::ArcCloneBytes, .. }));
+            if local_tys.iter().any(Ty::has_inactive_payload) {
+                if is_unsafe || !byte_arc_constructor(&local_tys, arg_count, &blocks) {
+                    return Err("a variant view requires a complete move constructor".into());
+                }
+            } else if cloning {
+                if !byte_arc_wrapper_clone(&local_tys, arg_count, &blocks) {
+                    return Err("Arc<[u8]> clone requires a checked wrapper return".into());
+                }
+            } else if local_tys.iter().any(Ty::byte_arc_transfer)
+                && !check_byte_arc_moves(&local_tys, arg_count, &blocks)
+            {
+                return Err("Arc<[u8]> record requires a single move chain from input to output".into());
+            }
+        }
         Ok(Self {
             target_feature: None,
             arg_count,
@@ -1439,6 +1858,9 @@ impl Body {
         ty: &Ty,
         mode: AliasingMode,
     ) -> Result<(), String> {
+        if mode == AliasingMode::TreeBorrowsV3 && ty.is_byte_arc() {
+            return Err(format!("local _{idx}: Arc<[u8]> requires a shared reference"));
+        }
         // The entry check follows both references. With just this one
         // parameter there are no other argument loans to check against
         // the inner shared slice. Continue rejecting all nested returns.
@@ -1631,6 +2053,9 @@ impl Body {
             let mut saw_slice_deref = false;
             let mut downcast_variant: Option<usize> = None;
             for (step, elem) in place.projection.iter().enumerate() {
+                if cur.is_byte_arc() {
+                    return Err("projection through a private Arc handle is unsupported".into());
+                }
                 match elem {
                     PlaceElem::Deref => {
                         if saw_deref || step != 0 || downcast_variant.is_some() {
@@ -3781,6 +4206,40 @@ impl Body {
                             && inner.is_option_payload_supported_v2()
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Option { elem: Box::new(inner.clone()) } => {}
+                        (
+                            CoreCallOp::OptionBorrow { mutability, inner },
+                            [Ty::Ref { mutability: m, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && mutability == m
+                            && (tb_option_data(inner)
+                                || (*m == Mutability::Shared
+                                    && inner.byte_arc_record_offset().is_some()
+                                    && pointee.byte_arc_option(true)
+                                    && dst_ty.byte_arc_option(false)))
+                            && tb_option_input(pointee, inner)
+                            && pointee.v2_layout().is_some()
+                            && tb_option_input(&dst_ty, &Ty::Ref {
+                                mutability: *m,
+                                pointee: Box::new(inner.clone()),
+                            }) => {}
+                        (
+                            CoreCallOp::OptionExpect { inner },
+                            [opt, Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && **pointee == Ty::Str
+                            && dst_ty == *inner
+                            && tb_option_input(opt, inner)
+                            && (tb_option_data(inner)
+                                || matches!(inner, Ty::Ref { pointee, .. }
+                                    if tb_option_data(pointee))
+                                || opt.byte_arc_option(false)) => {}
+                        (
+                            CoreCallOp::OptionFallback { use_default: false },
+                            [opt, fallback @ Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && &dst_ty == fallback
+                            && (tb_option_data(pointee) || opt.byte_arc_option(false))
+                            && tb_option_input(opt, fallback) => {}
                         (CoreCallOp::OptionFallback { use_default }, [opt, rest @ ..])
                             if mode == AliasingMode::TreeBorrowsV3
                                 && opt.index_option_payload() == Some(&dst_ty)
@@ -4170,12 +4629,34 @@ impl Body {
                             && pointee.is_owned_string()
                             && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee }
                                 if **pointee == Ty::Str) => {}
+                        (CoreCallOp::SliceToVecBytes, [src])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && src.is_shared_bytes() && dst_ty.is_byte_vec() => {}
+                        (
+                            CoreCallOp::ArcCloneBytes,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && pointee.is_byte_arc()
+                            && **pointee == dst_ty => {}
+                        (
+                            CoreCallOp::ArcAsBytes,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode == AliasingMode::TreeBorrowsV3
+                            && pointee.is_byte_arc()
+                            && dst_ty.is_shared_bytes() => {}
                         (
                             CoreCallOp::StrToString,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
                         ) if mode != AliasingMode::ConcurrentV2
                             && **pointee == Ty::Str
                             && dst_ty.is_owned_string() => {}
+                        (CoreCallOp::BoundMapBytes, [src])
+                            if mode == AliasingMode::TreeBorrowsV3
+                                && src.bound_payload().is_some_and(|t| {
+                                    matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+                                        if pointee.is_byte_vec())
+                                })
+                                && dst_ty.bound_payload().is_some_and(Ty::is_shared_bytes) => {}
                         (
                             CoreCallOp::BoundAsRef,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
@@ -4484,7 +4965,11 @@ impl Body {
                         | CoreCallOp::SliceWindows
                         | CoreCallOp::RangeNext
                         | CoreCallOp::BoundAsRef
+                        | CoreCallOp::BoundMapBytes
                         | CoreCallOp::VecIndexFull
+                        | CoreCallOp::SliceToVecBytes
+                        | CoreCallOp::ArcCloneBytes
+                        | CoreCallOp::ArcAsBytes
                         | CoreCallOp::StrToString
                         | CoreCallOp::StringAsStr
                         | CoreCallOp::CowAsBytes
@@ -4542,6 +5027,9 @@ impl Body {
                         | CoreCallOp::MaybeUninitAsMutPtr { .. }
                         | CoreCallOp::MaybeUninitAssumeInitRead { .. }
                         | CoreCallOp::MaybeUninitAssumeInitRef { .. }
+                        | CoreCallOp::OptionBorrow { .. }
+                        | CoreCallOp::OptionExpect { .. }
+                        | CoreCallOp::OptionFallback { use_default: false }
                         | CoreCallOp::MaybeUninitAssumeInitMut { .. } => {
                             check_move_definitely_disjoint(args, dst.local)?;
                         }
@@ -4740,12 +5228,23 @@ impl Body {
                                 return Err("invalid Windows::all signature".into());
                             }
                         }
+                        CallVia::OptionMapOr => {
+                            let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+                            if mode == AliasingMode::ConcurrentV2
+                                || target.is_none()
+                                || dst_ty != &u64_ty
+                                || !matches!(arg_tys.as_slice(), [opt, fallback, env]
+                                    if opt.struct_option_payload().is_some()
+                                        && fallback == dst_ty && env.is_empty_env())
+                            {
+                                return Err("invalid Option::map_or signature".into());
+                            }
+                        }
                         CallVia::OptionMap => {
                             if mode != AliasingMode::TreeBorrowsV3
                                 || target.is_none()
                                 || !matches!(arg_tys.as_slice(), [opt, env]
-                                    if opt.index_option_payload().is_some() && env.is_empty_env())
-                                || dst_ty.index_option_payload().is_none()
+                                    if opt.option_map_types(dst_ty).is_some() && env.is_empty_env())
                             {
                                 return Err("invalid Option::map signature".into());
                             }
@@ -5350,6 +5849,11 @@ impl Body {
         for vt in &self.vtables {
             f(&vt.concrete_ty);
         }
+        self.for_each_body_ty(f);
+    }
+
+    /// Visit only this body's types, excluding program-wide vtables.
+    pub(super) fn for_each_body_ty(&self, f: &mut dyn FnMut(&Ty)) {
         for ty in &self.local_tys {
             f(ty);
         }
@@ -5551,6 +6055,8 @@ impl Body {
                         | CoreCallOp::OptionIsSome { inner: ty }
                         | CoreCallOp::OptionIsNone { inner: ty }
                         | CoreCallOp::OptionTake { inner: ty }
+                        | CoreCallOp::OptionBorrow { inner: ty, .. }
+                        | CoreCallOp::OptionExpect { inner: ty }
                         | CoreCallOp::OptionUnwrap { inner: ty }
                         | CoreCallOp::TryBranchOption { inner: ty }
                         | CoreCallOp::FromResidualOption { inner: ty }
@@ -5641,7 +6147,11 @@ impl Body {
                         | CoreCallOp::RangeIntoIter
                         | CoreCallOp::RangeNext
                         | CoreCallOp::BoundAsRef
+                        | CoreCallOp::BoundMapBytes
                         | CoreCallOp::VecIndexFull
+                        | CoreCallOp::SliceToVecBytes
+                        | CoreCallOp::ArcCloneBytes
+                        | CoreCallOp::ArcAsBytes
                         | CoreCallOp::StrToString
                         | CoreCallOp::StringAsStr
                         | CoreCallOp::CowAsBytes
@@ -5738,6 +6248,7 @@ impl Body {
                 Terminator::CallVia { via, args, .. } => {
                     match via {
                         CallVia::OptionMap
+                        | CallVia::OptionMapOr
                         | CallVia::WindowsAll
                         | CallVia::MappedSum
                         | CallVia::PrefixCount

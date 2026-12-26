@@ -1849,6 +1849,19 @@ replacement = """
 unit_test_name = "ir::tests::types_layout::validate_constant_reads_enum_tags_in_the_byte_order_of_the_target"
 
 [[guards]]
+guard_id = "extract_ir_option_borrow_mutability"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Option::as_mut requires a mutable receiver and Option::as_ref a shared receiver."
+anchor = """
+                            && mutability == m
+                            && (tb_option_data(inner)"""
+replacement = """
+                            && (mutability == m || *m == Mutability::Shared)
+                            && (tb_option_data(inner)"""
+unit_test_name = "ir::tests::core_calls::option_calls_require_matching_mutability_and_payload"
+
+[[guards]]
 guard_id = "ir_zip_prefix_comparison_temporaries"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
@@ -1856,3 +1869,99 @@ description = "Keep temporary references to the two borrowed byte fields local"
 anchor = "if nested.is_triple_byte_ref() {"
 replacement = "if nested.is_triple_byte_ref() && false {"
 unit_test_name = "ir::tests::core_calls::byte_comparison_forwarding_is_local"
+
+[[guards]]
+guard_id = "extract_ir_option_map_or_signature"
+target_file = "trusted/rustc-capture/src/ir/terminators.rs"
+mode = "unit"
+description = "Option::map_or must call the closure with the captured Option payload type."
+anchor = """
+                || arg_ty(fallback).as_ref() != Some(ret)
+                || param != input
+                || !env.is_empty_env()"""
+replacement = """
+                || arg_ty(fallback).as_ref() != Some(ret)
+                || (param != input && !matches!(param, Ty::Struct(_)))
+                || !env.is_empty_env()"""
+unit_test_name = "ir::tests::calls_terminators::option_map_or_requires_its_captured_closure_signature"
+
+[[guards]]
+guard_id = "extract_ir_option_map_structs"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "An index mapper cannot return a struct Option."
+anchor = ".zip(dst.index_option_payload())"
+replacement = ".zip(dst.index_option_payload().or_else(|| dst.struct_option_payload()))"
+unit_test_name = "ir::tests::calls_terminators::option_map_or_requires_its_captured_closure_signature"
+
+[[guards]]
+guard_id = "extract_ir_byte_arc_option_niche"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "A nested byte Arc Option uses the handle's pointer word as the null niche."
+anchor = "&& l.tag_span() == (offset, 8)"
+replacement = "&& l.tag_span().1 == 8 && offset <= l.size()"
+unit_test_name = "ir::tests::types_layout::byte_arc_option_checks_the_exact_pointer_niche"
+
+[[guards]]
+guard_id = "extract_ir_byte_arc_move_source"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "A byte Arc transfer must use the local holding the current handle."
+anchor = "if moved || src != owner || !ty.byte_arc_transfer()"
+replacement = "if moved || src >= tys.len() || !ty.byte_arc_transfer()"
+unit_test_name = "ir::tests::types_layout::byte_arc_records_require_one_move_chain"
+
+[[guards]]
+guard_id = "extract_ir_byte_arc_move_only"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "A byte Arc record cannot be copied."
+anchor = "|| !matches!(op, Operand::Move { .. } | Operand::MovePlace { .. })"
+replacement = "|| matches!(op, Operand::Constant { .. })"
+unit_test_name = "ir::tests::types_layout::byte_arc_records_require_one_move_chain"
+
+[[guards]]
+guard_id = "extract_ir_byte_arc_clone_return"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "The cloned handle must move once into the returned record."
+anchor = "matches!(fields.as_slice(), [Operand::Move { local: 2 }, Operand::Move { local: 4 }])"
+replacement = "matches!(fields.as_slice(), [_, Operand::Move { local: 4 }])"
+unit_test_name = "ir::tests::types_layout::byte_arc_clone_requires_the_consuming_aggregate"
+
+[[guards]]
+guard_id = "extract_ir_byte_arc_transfer_layout"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "An owned Option transfers its Arc only with the authenticated pointer niche."
+anchor = "|| (self.byte_arc_option(true)"
+replacement = "|| (self.adt_option_payload().is_some()"
+unit_test_name = "ir::tests::types_layout::byte_arc_option_checks_the_exact_pointer_niche"
+
+[[guards]]
+guard_id = "extract_ir_byte_arc_copy_return"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "The new buffer cannot be invalidated by an intervening storage marker."
+anchor = "done.statements.iter().all(|s| matches!(s, Statement::StorageDead { local } if *local > 1))"
+replacement = "done.statements.iter().all(|s| matches!(s, Statement::StorageDead { .. }))"
+unit_test_name = "ir::tests::types_layout::arc_copy_must_not_expose_the_return_place"
+
+[[guards]]
+guard_id = "extract_ir_inactive_payload_unsafe"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "An unsafe constructor cannot use an inactive payload view."
+anchor = 'if is_unsafe || !byte_arc_constructor(&local_tys, arg_count, &blocks)'
+replacement = 'if !byte_arc_constructor(&local_tys, arg_count, &blocks)'
+unit_test_name = "extract::tests::inactive_storage_requires_the_checked_move_constructor"
+
+[[guards]]
+guard_id = "extract_ir_inactive_payload_move"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "The variant must move the page into its active field."
+anchor = 'if matches!(fields.as_slice(), [Operand::Move { local: 4 }])'
+replacement = 'if fields.len() == 1'
+unit_test_name = "extract::tests::inactive_storage_requires_the_checked_move_constructor"

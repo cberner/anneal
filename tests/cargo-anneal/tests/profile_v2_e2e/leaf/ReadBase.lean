@@ -35,6 +35,14 @@ abbrev pairVal (i : Nat) (hit : Bool) := Val.tuple [usize i, .bool hit]
 abbrev pairTag := TbTagVal.seq [.none, .none]
 abbrev unit := live .unit
 
+-- Both accessors skip debug_assert_eq! at run time. The captured frame
+-- still has the panic destination (!) among the erased unit slots and
+-- two uninitialized scalar copies at the end of the local list.
+abbrev assertEqSlots : List LocalSlot :=
+  [unit, unset, unit, unit, unit, unit, unit, unit]
+
+abbrev assertEqCopies : List LocalSlot := [unset, unset]
+
 abbrev bytes := MirTy.slice (.int .i8 false)
 abbrev slice := MirTy.ref .shared bytes
 

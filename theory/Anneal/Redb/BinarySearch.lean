@@ -79,7 +79,7 @@ private theorem rank_cons (ord : KeyOrder) (q k : Bytes) (ks : List Bytes) :
         (r.1 + 1, r.2)
       else (0, equivalent ord q k)) := rfl
 
-private theorem rank_bounds (ord : KeyOrder) (q : Bytes) (ks : List Bytes) :
+theorem rank_bounds (ord : KeyOrder) (q : Bytes) (ks : List Bytes) :
     (rank ord q ks).1 ≤ ks.length ∧
     ((rank ord q ks).2 = true → (rank ord q ks).1 < ks.length) := by
   induction ks with
@@ -301,7 +301,7 @@ def valueAt (xs : List Entry) : Option Nat → Option (Option Bytes)
 def leafLookup (ord : KeyOrder) (q : Bytes) (xs : List Entry) : Option (Option Bytes) :=
   (findKey ord q xs).bind (valueAt xs)
 
-private theorem rank_lookup {ord : KeyOrder} {xs : List Entry}
+theorem rank_lookup {ord : KeyOrder} {xs : List Entry}
     (sorted : Ascending ord xs) (q : Bytes) :
     valueAt xs (found (rank ord q (keys xs))) = some (lookup ord q xs) := by
   induction sorted with
@@ -425,7 +425,7 @@ theorem height_bound {fmt decode ord s h p pages xs}
       Nat.le_trans (Nat.pow_le_pow_right (by decide : 0 < 2) large) size
     exact False.elim (Nat.not_lt_of_ge lower fits)
 
-private theorem rank_route (ord : KeyOrder) (q : Bytes)
+theorem rank_route (ord : KeyOrder) (q : Bytes)
     (ps : List PageNo) (ks : List Bytes) (count : ps.length = ks.length + 1) :
     readAt ps (rank ord q ks).1 = route ord q ps ks := by
   induction ks generalizing ps with

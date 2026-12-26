@@ -965,6 +965,12 @@ fn ty_in_position<'tcx>(
             }
             Ok(ir::Ty::Box { pointee: Box::new(handle_pointee_ty(tcx, pointee_ty, visiting)?) })
         }
+        ty::Adt(adt, _)
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::sync::Arc") =>
+        {
+            byte_arc_ty(tcx, t)
+        }
         // `alloc::vec::Vec<T, A>` (`library/alloc/src/vec/mod.rs:438-441`, at
         // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
         //
@@ -2541,7 +2547,8 @@ pub(super) fn adt_enum_aggregate<'tcx>(
 /// and drop glue drops the elements in order, as for the tuple. Each element's
 /// model layout must agree with `rustc`'s, and uninhabited tuples fail closed.
 /// Under Tree Borrows, pairs of shared references to bytes or byte
-/// slices and tuples mixing byte Cows with owned data use offsets and the
+/// slices, tuples mixing byte Cows with owned data and the result of a
+/// checked byte Arc record move need actual offsets. They use the
 /// same layout checks through [`ir::StructTy::try_new_byte_tuple_tb`].
 /// All remaining tuples stay a `.tuple`.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
@@ -2901,7 +2908,26 @@ pub(super) fn adt_enum_ty<'tcx>(
             // A generic argument can be a pointer used only in
             // PhantomData. Classify the stored fields of an owned
             // Option payload after lowering, including checked ranges.
-            let field_ty = ty_in(tcx, field_raw, visiting);
+            // For a direct enum returned by a checked move constructor
+            // only variant zero has a value. Keep size, alignment,
+            // discriminants, offsets and inhabitedness of every variant.
+            // No layout or behavior of an inactive field is inferred.
+            // check_byte_arc_calls checks the entire unit for escapes.
+            let dormant = tree_borrows && local && n == 4 && vidx.as_usize() != 0
+                && encoding == ir::AdtTagEncoding::Direct
+                && discriminants == [0, 1, 2, 3]
+                && !adt.has_dtor(tcx) && t.is_freeze(tcx, typing_env)
+                && adt.variants().iter().all(|v| v.fields.len() == 1)
+                && matches!(field_raw.kind(), ty::Adt(_, _))
+                && matches!(variants.first(), Some(ir::Ty::Struct(s))
+                    if matches!(s.fields(), [page] if page.byte_arc_move_record()));
+            let field_ty = if dormant {
+                let key = format!("inactive:{id}");
+                field_view::query_slot(tcx, field_raw, &key, vidx.as_usize())
+                    .ok_or_else(|| format!("inactive field lacks layout in {t:?}"))
+            } else {
+                ty_in(tcx, field_raw, visiting)
+            };
             if !tree_borrows
                 && !bound
                 && !shared_ref_field
@@ -3049,6 +3075,95 @@ pub(super) fn struct_field_path_offset<'tcx>(
         .size
         .bytes();
     Ok((offset, size))
+}
+
+/// Verify both sides of Arc's indirection. The fat pointer names ArcInner,
+/// not its data. NonNull carries the slice length as its metadata.
+/// "ptr: NonNull<ArcInner<T>>" and "#[repr(C, align(2))]" with two
+/// "Atomic<usize>" fields preceding "data: T".
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L269-L276
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L382-L397
+fn byte_arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
+    let env = TypingEnv::fully_monomorphized();
+    let refused = || format!("unexpected Arc<[u8]> layout or allocator: {t:?}");
+    let layout = |ty| tcx.layout_of(env.as_query_input(ty)).map_err(|_| refused());
+    let field = |owner: ty::Ty<'tcx>, name: &str| {
+        let ty::Adt(adt, args) = *owner.kind() else { return Err(refused()) };
+        let f = adt.non_enum_variant().fields.iter().find(|f| f.name.as_str() == name);
+        tcx.try_normalize_erasing_regions(env, f.ok_or_else(refused)?.ty(tcx, args))
+            .map_err(|_| refused())
+    };
+    let ty::Adt(adt, args) = *t.kind() else { return Err(refused()) };
+    let [elem, alloc] = args.as_slice() else { return Err(refused()) };
+    let bytes = elem.as_type().ok_or_else(refused)?;
+    if !matches!(*bytes.kind(), ty::Slice(e) if e == tcx.types.u8)
+        || !alloc.as_type().is_some_and(|a| is_global_allocator(tcx, a))
+        || !adt.is_struct()
+        || !adt.has_dtor(tcx)
+        || !t.is_freeze(tcx, env)
+        || pointer_layout() != (8, 8)
+    {
+        return Err(refused());
+    }
+    let handle = layout(t)?;
+    let dl = tcx.data_layout();
+    if handle.size.bytes() != 16
+        || handle.align.abi.bytes() != 8
+        || !matches!(handle.backend_repr, BackendRepr::ScalarPair(p, n)
+            if matches!(p.primitive(), Primitive::Pointer(_))
+                && p.valid_range(dl).start == 1 && p.valid_range(dl).end == u64::MAX as u128
+                && n.primitive() == Primitive::Int(Integer::I64, false)
+                && n.valid_range(dl).start == 0 && n.valid_range(dl).end == u64::MAX as u128)
+        || struct_field_path_offset(tcx, t, &["ptr"])? != (0, 16)
+    {
+        return Err(refused());
+    }
+    let ptr = field(t, "ptr")?;
+    let ty::Adt(_, ptr_args) = *ptr.kind() else { return Err(refused()) };
+    if !crate::mir_shared::is_nonnull_ptr_ty(tcx, ptr) || ptr_args.len() != 1 {
+        return Err(refused());
+    }
+    let inner = ptr_args[0].as_type().ok_or_else(refused)?;
+    let ty::Adt(def, _) = *inner.kind() else { return Err(refused()) };
+    if !def.is_struct()
+        || core_or_alloc_def_path(tcx, def.did()).as_deref() != Some("alloc::sync::ArcInner")
+        || !def.repr().c()
+        || def.non_enum_variant().fields.len() != 3
+        || !layout(inner)?.is_unsized()
+        || layout(inner)?.align.abi.bytes() != 8
+        || field(inner, "data")? != bytes
+        || struct_field_path_offset(tcx, inner, &["data"])?.0 != 16
+    {
+        return Err(refused());
+    }
+    for (name, off) in [("strong", 0), ("weak", 8)] {
+        let counter = field(inner, name)?;
+        if !is_core_atomic(tcx, counter)
+            || !matches!(*counter.kind(), ty::Adt(_, a) if a.types().eq([tcx.types.usize]))
+            || layout(counter)?.align.abi.bytes() != 8
+            || struct_field_path_offset(tcx, inner, &[name])? != (off, 8)
+        {
+            return Err(refused());
+        }
+    }
+
+    // The private field retains the original address and metadata.
+    // ArcAsBytes projects the data. ArcCloneBytes preserves the complete
+    // handle and increments only the first word in ArcInner.
+    let ptr_ty = ir::Ty::RawPtr {
+        mutability: ir::Mutability::Shared,
+        pointee: Box::new(ir::Ty::Slice {
+            elem: Box::new(ir::Ty::Int(IntTy { width: IntWidth::I8, signed: false })),
+        }),
+    };
+    ir::StructTy::try_new_synthetic_ptr_or_ref_tb(
+        ir::Ty::BYTE_ARC_KEY.into(),
+        16,
+        3,
+        vec![0],
+        vec![ptr_ty],
+    )
+    .map(ir::Ty::Struct)
 }
 
 /// Check `rustc`'s layout of the `Vec` type `t` against the model's handle
@@ -3412,8 +3527,10 @@ pub(super) fn struct_ty_with_args<'tcx>(
     if offsets.len() != variant.fields.len() {
         return Err(format!("struct layout field count disagrees with {t:?}"));
     }
-    let is_synthetic =
-        matches!(identity, StructIdentity::LocalInstance(_) | StructIdentity::Synthetic(_) | StructIdentity::FieldView(_));
+    let is_synthetic = matches!(
+        identity,
+        StructIdentity::LocalInstance(_) | StructIdentity::Synthetic(_) | StructIdentity::FieldView(_)
+    );
     let refuse_ptr_or_ref = matches!(identity, StructIdentity::Synthetic(_));
     let mut fields = Vec::with_capacity(offsets.len());
     let mut field_offsets = Vec::with_capacity(offsets.len());
@@ -3467,15 +3584,20 @@ pub(super) fn struct_ty_with_args<'tcx>(
             field_view::query_slot(tcx, field_raw, key, index.as_usize())
                 .ok_or_else(|| format!("unsupported query receiver slot {field_raw:?}"))
         } else {
-            ty_in(tcx, field_raw, visiting).or_else(|err| {
-                if matches!(identity, StructIdentity::FieldView(_)) {
-                    field_view::service(tcx, field_raw)
-                        .or_else(|| field_view::storage(tcx, field_raw))
-                        .ok_or(err)
-                } else {
-                    Err(err)
-                }
-            })
+            let field_ty = ty_in(tcx, field_raw, visiting);
+            if let StructIdentity::FieldView(ref owner) = identity
+                && !field_ty.as_ref().is_ok_and(|t| field_view::visible(t, owner))
+            {
+                // A container of supported locals can still be outside
+                // the field grammar. For instance, a byte Arc is allowed
+                // behind a shared page, but cannot be moved out of a Vec.
+                // A projected field can never use this fallback.
+                field_view::service(tcx, field_raw)
+                    .or_else(|| field_view::storage(tcx, field_raw, owner, index.as_usize()))
+                    .map_or(field_ty, Ok)
+            } else {
+                field_ty
+            }
         };
         let field = field_ty.and_then(|ty| {
             let layout = ty

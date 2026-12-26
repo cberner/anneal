@@ -848,11 +848,6 @@ fn opaque_stub_handle_requires_a_matching_stub_and_forbids_inspection() {
         ("is_leaf", vec![], "unsupported type: alloc::sync::Arc"),
         ("is_leaf", vec!["--concurrent", stub], "unsupported type: alloc::sync::Arc"),
         ("is_leaf", vec!["--assume-stub=auxiliary"], "unsupported type: alloc::sync::Arc"),
-        (
-            "is_leaf",
-            vec![stub, "--experimental-tree-borrows"],
-            "unsupported type: alloc::sync::Arc",
-        ),
     ] {
         let fix = Capture::new(PAGE_HANDLE);
         let out = fix.command().args(["--select", root]).args(&flags).output().unwrap();
@@ -862,6 +857,29 @@ fn opaque_stub_handle_requires_a_matching_stub_and_forbids_inspection() {
         assert!(env["unsupported"].to_string().contains(reason), "{root} {flags:?}: {env}");
         fix.assert_no_capture_artifacts();
     }
+}
+
+#[test]
+fn shared_arc_read_rejects_an_external_callee_in_the_call_graph() {
+    // The concrete byte Arc now lowers under Tree Borrows. Its backing
+    // allocation is protected by the read-only call graph restriction.
+    // An external method has no body on which to establish that restriction.
+    let fix = Capture::new(PAGE_HANDLE);
+    let out = fix
+        .command()
+        .args(["--select=is_leaf", "--assume-stub=PageImpl::memory", "--experimental-tree-borrows"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let env = status(&out);
+    assert_eq!(env["status"], "unsupported");
+    assert!(
+        env["diagnostics"].to_string().contains(
+            "combines Arc<[u8]> with a potentially writable or raw alias in its call graph"
+        ),
+        "{env}"
+    );
+    fix.assert_no_capture_artifacts();
 }
 
 #[test]

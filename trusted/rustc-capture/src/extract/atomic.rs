@@ -43,11 +43,15 @@
 //!   dropped.
 //! - [`check_core_call`] refuses every `core` call whose generic arguments
 //!   or signature mention an atomic type, even inside a struct or enum field,
-//!   except a pointer cast or `Option::unwrap`. Both preserve the
-//!   address and provenance without touching the atomic. The latter
-//!   returns the checked payload or panics. `ptr::read`, `ptr::write`,
-//!   `ptr::copy`, `mem::size_of`, and the atomic methods themselves are thus
-//!   refused.
+//!   except a pointer cast, `Option::unwrap`, the byte Arc borrow or clone,
+//!   and checked as_ref, expect or unwrap_or on a shared record with one
+//!   such Arc. The Option calls borrow only the record or return that
+//!   borrow. They never follow the NonNull or visit a reference count.
+//!   In sequential Tree Borrows only, a separately validated Arc
+//!   wrapper clone performs one indivisible relaxed increment in
+//!   tbCloneByteArc. It admits no arbitrary atomic method or pointer.
+//!   `ptr::read`, `ptr::write`, `ptr::copy`,
+//!   `mem::size_of` and the atomic methods themselves are thus refused.
 //!
 //! The pointee may still be reinterpreted at another type by casting the
 //! pointer, as with any raw pointer; accesses at that type have that type's
@@ -233,9 +237,8 @@ pub(super) fn check_body<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>) -> Res
 
 /// Refuse the `core` call to `def_id` with `fn_args`, classified as `op`, if
 /// its generic arguments or instantiated signature mention an atomic type,
-/// unless it is a pointer cast or an Option unwrap. Neither operation
-/// accesses memory through a raw pointer. Both still require admitted
-/// input and output types.
+/// except for the operations documented above. See byte_arc_ty
+/// and tbReadByteArc for the private ArcInner layout and reborrows.
 pub(super) fn check_core_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     def_id: DefId,
@@ -243,6 +246,28 @@ pub(super) fn check_core_call<'tcx>(
     op: &ir::CoreCallOp,
 ) -> Result<()> {
     if matches!(op, ir::CoreCallOp::PtrCast { .. } | ir::CoreCallOp::OptionUnwrap { .. }) {
+        return Ok(());
+    }
+    if matches!(op, ir::CoreCallOp::ArcAsBytes | ir::CoreCallOp::ArcCloneBytes) {
+        return Ok(());
+    }
+    // The authenticated byte Arc is the only source of an atomic in
+    // these records. No peer field can hold a pointer, owner or cell.
+    // Body validation additionally requires the exact null niche.
+    if matches!(op,
+        ir::CoreCallOp::OptionBorrow { mutability: ir::Mutability::Shared, inner }
+            if inner.byte_arc_record_offset().is_some())
+        || matches!(op, ir::CoreCallOp::OptionExpect {
+            inner: ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }
+        } if pointee.byte_arc_record_offset().is_some())
+        || (matches!(op, ir::CoreCallOp::OptionFallback { use_default: false })
+            && super::types::current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+            && matches!(fn_args.as_slice(), [t] if t.as_type().is_some_and(|t| {
+                matches!(super::types::ty(tcx, t),
+                    Ok(ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee })
+                        if pointee.byte_arc_record_offset().is_some())
+            })))
+    {
         return Ok(());
     }
     // `mentions_core_atomic` normalizes each type and fails closed, so the
@@ -256,7 +281,7 @@ pub(super) fn check_core_call<'tcx>(
         .any(|t| mentions_core_atomic(tcx, t));
     if mentions {
         return Err(format!(
-            "core call `{}` is unsupported: only pointer casts and Option unwrap may mention an atomic type",
+            "core call `{}` is unsupported: outside the byte Arc data borrow only pointer casts and Option unwrap may mention an atomic type",
             tcx.def_path_str_with_args(def_id, fn_args)
         ));
     }

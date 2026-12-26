@@ -49,7 +49,7 @@ theorem compare {other : MirTy} {w result : Val} {tw : TbTagVal}
       Shared u ty v lt → Shared u other w rt →
       ∃ z : StateTb, f s.nextFrameId u lt rt = (.ok result z.mem, .none, z) ∧ Stable u z) :
     ∃ z : StateTb,
-      tbWithCmpArgs { localFacts := [] } s (.ref .shared ty,v) (.ref .shared other,w) tv tw f =
+      tbWithProtectedArgs { localFacts := [] } s (.ref .shared ty,v) (.ref .shared other,w) tv tw f =
         (.ok result z.mem, .none, z) ∧ Stable s z := by
   let ⟨u, lt, one, pres, top, left⟩ := transient l below
   let ⟨z, rt, two, keep, right, ready⟩ := (r.keep pres).enter top
@@ -57,7 +57,7 @@ theorem compare {other : MirTy} {w result : Val} {tw : TbTagVal}
   let ⟨out, done, final, _⟩ := endTransient ((pres.trans keep).trans after.toPreserve)
     (after.top ready) result .none
   refine ⟨out, ?_, final⟩
-  dsimp only [tbWithCmpArgs]
+  dsimp only [tbWithProtectedArgs]
   rw [one]
   dsimp only
   rw [two]

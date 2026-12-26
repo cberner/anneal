@@ -401,6 +401,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
+  | .optionBorrow _ _ | .optionExpect _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -428,6 +429,10 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .arcAsBytes
+  | .arcCloneBytes
+  | .boundMapBytes
+  | .sliceToVecBytes
   | .strToString
   | .stringAsStr
   | .vecIntoIter
@@ -701,6 +706,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
+  | .optionBorrow _ _ | .optionExpect _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
   | .sliceAsPtr _ | .sliceAsMutPtr _
@@ -728,6 +734,10 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .arcAsBytes
+  | .arcCloneBytes
+  | .boundMapBytes
+  | .sliceToVecBytes
   | .strToString
   | .stringAsStr
   | .vecIntoIter

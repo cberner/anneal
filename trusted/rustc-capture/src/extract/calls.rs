@@ -6,6 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
+pub(super) mod bound;
 mod box_clone;
 mod callees;
 mod cell_map_split;
@@ -593,6 +594,11 @@ pub(super) fn terminator<'tcx>(
             }
             if let Some(term) = folds::mapped_sum(
                 tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
+            )? {
+                return Ok(term);
+            }
+            if let Some(term) = bound::map_bytes(
+                tcx, typing_env, term, in_cleanup, call_unwind_mode,
             )? {
                 return Ok(term);
             }

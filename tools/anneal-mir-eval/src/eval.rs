@@ -7180,7 +7180,13 @@ fn exec_core_call_op(
         (
             CoreCallOp::SliceGetRange { .. }
             | CoreCallOp::SliceCopyWithin { .. }
+            | CoreCallOp::OptionBorrow { .. }
+            | CoreCallOp::OptionExpect { .. }
             | CoreCallOp::OptionFallback { .. }
+            | CoreCallOp::BoundMapBytes
+            | CoreCallOp::ArcAsBytes
+            | CoreCallOp::ArcCloneBytes
+            | CoreCallOp::SliceToVecBytes
             | CoreCallOp::VecIntoIter
             | CoreCallOp::VecIntoIterNext
             | CoreCallOp::SliceTake

@@ -24,9 +24,9 @@ as the accessed flags and skip caches evolve.
 
 variable {r t c : Nat} {tree : Tree} {es : List MiriTagEntry}
 
-/-- All nonroot entries have frozen permissions. -/
+/-- Shared descendants may include non-frozen interior-mutable spans. -/
 def Safe (r : Nat) (e : MiriTagEntry) : Prop :=
-  (e.loc.perm = .frozen ∧ e.tag ≠ r) ∨ (e.tag = r ∧ e.loc.perm = .unique)
+  ((e.loc.perm = .frozen ∨ e.loc.perm = .cell) ∧ e.tag ≠ r) ∨ (e.tag = r ∧ e.loc.perm = .unique)
 
 structure Entries (r : Nat) (tree : Tree) (es : List MiriTagEntry) : Prop where
   tags : es.map MiriTagEntry.tag = tree.map MiriTopoNode.tag
@@ -132,12 +132,17 @@ private theorem locRead {ev : MiriTraversalEvent} {loc : MiriLocState}
   | mk perm seen cache =>
     cases ok with
     | inl branch =>
-      let ⟨frozen,childTag⟩ := branch
-      change perm = .frozen at frozen
-      subst perm
+      let ⟨shared,childTag⟩ := branch
+      change perm = .frozen ∨ perm = .cell at shared
       cases ev with
       | mk tag rel =>
-        cases rel <;> cases prot <;> cases seen <;> exact ⟨_, rfl, .inl ⟨rfl,childTag⟩⟩
+        cases shared with
+        | inl frozen =>
+          subst perm
+          cases rel <;> cases prot <;> cases seen <;> exact ⟨_,rfl,.inl ⟨.inl rfl,childTag⟩⟩
+        | inr cell =>
+          subst perm
+          cases rel <;> cases prot <;> cases seen <;> exact ⟨_,rfl,.inl ⟨.inr rfl,childTag⟩⟩
     | inr root =>
       let ⟨eq, unique⟩ := root
       change perm = .unique at unique

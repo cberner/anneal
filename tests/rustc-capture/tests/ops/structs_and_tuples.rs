@@ -1434,6 +1434,34 @@ fn shared_size_read_refuses_observable_storage() {
 }
 
 #[test]
+fn shared_status_reads_a_frozen_field_next_to_an_opaque_adt() {
+    let source = r#"
+        pub struct Tree<T> {
+            mem: std::sync::Arc<T>,
+            data: Option<std::sync::Arc<T>>,
+            failed: bool,
+            root: Option<u64>,
+        }
+        pub fn selected(t: &Tree<u32>) -> Result<u64, u8> {
+            let root = t.root;
+            if t.failed { Err(1) } else { Ok(match root { Some(n) => n, None => 0 }) }
+        }
+    "#;
+    let fixture = Capture::new(source.as_bytes());
+    let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let manifest = fixture.manifest();
+    let ty = &manifest["program"]["bodies"][0]["local_tys"][1]["pointee"];
+    for i in 0..2 {
+        let field = &ty["fields"][i];
+        assert_eq!(field["kind"], "struct");
+        assert_eq!(field["layout"]["size"], 8);
+        assert!(field["fields"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(ty["fields"][2]["kind"], "bool");
+}
+
+#[test]
 fn vector_view_exposes_only_the_integer_record_write() {
     let owner = r#"
         pub struct Alloc(std::sync::Arc<usize>);

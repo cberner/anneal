@@ -2111,6 +2111,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .arcAsBytes
+  | .arcCloneBytes
+  | .boundMapBytes
+  | .sliceToVecBytes
   | .strToString
   | .stringAsStr
   | .vecIntoIter
@@ -2130,6 +2134,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrWriteUnaligned _
   | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .optionIsSome _
+  | .optionBorrow _ _ | .optionExpect _
   | .optionFallback _ | .optionIsNone _ | .optionTake _ | .optionUnwrap _
   | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
@@ -2839,6 +2844,118 @@ noncomputable def tbPushRange (st : StateTb) (p : PtrVal) (tag : TbTagVal)
     (value : Val) : CoreCallOutcome × TbTagVal × StateTb :=
   tbPushInCapacity (.range (.int .isize false)) st p tag value .none
 
+/-- Read the checked 16-byte Arc handle under its receiver protector.
+Use the stored pointer's own tag to reborrow ArcInner. Its two atomic
+counters are unfrozen. The frozen tail begins immediately after them.
+"unsafe { self.ptr.as_ref() }", "&self.inner().data", "&**self"
+(rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/sync.rs:387-397,2123-2129,2445-2451,4220-4224).
+Keep both the private pointer tag and the shared ArcInner loan. -/
+noncomputable def tbBorrowByteArcInner (st : StateTb) (ty : MirTy) (p : PtrVal)
+    (tag : TbTagVal) :
+    Except FaultKind (StateTb × PtrVal × UInt64 × TbTagVal × TbTagVal) :=
+  let off := p.offsetBytes.toNat
+  if !isByteArcTb ty then .error .unsupported
+  else match p.allocId with
+  | Option.none => .error .undefined
+  | Option.some aid =>
+    match tbAccessMem st p.allocId (tbExtractPtrTag? tag) off 16 .read with
+    | .error k => .error k
+    | .ok st1 =>
+      match loadIndirectV2 st1.mem ty ⟨aid, off⟩ with
+      | .error k => .error k
+      | .ok (Option.some (.tuple [.slicePtr inner n])) =>
+        if !tbCheckMemProvOk st1.mem aid off 16 ty (.tuple [.slicePtr inner n]) then
+          .error .unsupported
+        else if !tbByteArcValid st1.mem inner n then .error .undefined
+        else
+          let t := tbLookupMemTag aid off st1.memTags
+          let sz := tbByteArcSize n
+          let spans := [{ offset := 0, size := 16, frozen := false : MiriFreezeSpan }] ++
+            (if Nat.beq sz 16 then [] else [{ offset := 16, size := sz - 16, frozen := true }])
+          let facts : MiriTypeFacts := { isFreeze := false, freezeSpans := spans }
+          match tbReborrowOnePtr st1 Option.none .default_ false .shared false
+              inner (.ptrTag t) facts sz with
+          | .error k => .error k
+          | .ok (st2, loan) =>
+            .ok (st2, inner, n, .ptrTag t, loan)
+      | .ok _ => .error .undefined
+
+/-- Read-only slice projection uses a separate data loan. -/
+noncomputable def tbReadByteArc (st : StateTb) (ty : MirTy) (p : PtrVal)
+    (tag : TbTagVal) : Except FaultKind (StateTb × Val × TbTagVal) :=
+  match tbBorrowByteArcInner st ty p tag with
+  | .error k => .error k
+  | .ok (st2, inner, n, _, loan) =>
+    let data := { inner with offsetBytes := UInt64.ofNat (inner.offsetBytes.toNat + 16) }
+    .ok (st2, .slicePtr data n, loan)
+
+/-- One indivisible relaxed fetch_add on ArcInner.strong in the
+sequential interpreter. Check both accesses under the AtomicUsize
+receiver tag. The counter is an initialized pointer-width integer in
+writable storage, and wrapping addition uses usizeScalarVal. The
+returned handle carries the original NonNull tag. Even on overflow
+the increment precedes the abort. "let old_size =
+self.inner().strong.fetch_add(1, Relaxed);" "if old_size > MAX_REFCOUNT"
+"unsafe { Self::from_inner_in(self.ptr, self.alloc.clone()) }"
+(rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/sync.rs:56,2401-2436 and "This operation wraps around
+on overflow." in library/core/src/sync/atomic.rs:3136-3162). -/
+noncomputable def tbArcStrongAdd (st : StateTb) (inner : PtrVal) (n : UInt64)
+    (original strong : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
+  let off := inner.offsetBytes.toNat
+  let t := tbExtractPtrTag? strong
+  match inner.allocId with
+  | Option.none => (.fault .undefined, .none, st)
+  | Option.some aid =>
+    match tbAccessMem st inner.allocId t off 8 .read with
+    | .error k => (.fault k, .none, st)
+    | .ok st1 =>
+      match readBytes st1.mem ⟨aid, off⟩ 8 3 with
+      | .error k => (.fault k, .none, st1)
+      | .ok bs =>
+        match initBytes? bs with
+        | Option.none => (.fault .undefined, .none, st1)
+        | Option.some raw =>
+          let old := decodeUInt profileV2TargetEndian raw
+          if anyByteHasProv bs || Nat.beq old 0 then (.fault .undefined, .none, st1)
+          else match tbAccessMem st1 inner.allocId t off 8 .write with
+          | .error k => (.fault k, .none, st1)
+          | .ok st2 =>
+            let inc := usizeScalarVal (old + 1)
+            match encodeValV2 profileV2TargetEndian (.int .isize false) inc with
+            | .error k => (.fault k, .none, st2)
+            | .ok bytes =>
+              match writeBytes st2.mem ⟨aid, off⟩ 3 bytes with
+              | .error k => (.fault k, .none, st2)
+              | .ok mem =>
+                let tags := tbClearMemTagsRange aid off 8 st2.memTags
+                let st3 := { st2 with mem := mem, memTags := tags }
+                if Nat.ble isizeMaxBytes old then (.panicked, .none, st3)
+                else (.ok (.tuple [.slicePtr inner n]) mem, .seq [original], st3)
+
+/-- The clone and the inner fetch_add have distinct FnEntry frames.
+The latter covers exactly the unfrozen strong counter. Interleavings
+are outside this contract and fail closed in the concurrent model. -/
+noncomputable def tbCloneByteArc (tmeta : TbTypeMeta) (st : StateTb)
+    (ty : MirTy) (p : PtrVal) (tag : TbTagVal) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  match tbBorrowByteArcInner st ty p tag with
+  | .error k => (.fault k, .none, st)
+  | .ok (st1, inner, n, original, loan) =>
+    let fid := st1.nextFrameId
+    match miriBeginFrame st1.tbState fid with
+    | .err _ _ => (.fault .undefined, .none, st1)
+    | .ok tb =>
+      let st2 := { st1 with nextFrameId := fid + 1, tbState := tb }
+      let facts : MiriTypeFacts :=
+        { isFreeze := false, freezeSpans := [{ offset := 0, size := 8, frozen := false }] }
+      match tbReborrowOnePtr st2 (Option.some fid) .fnEntry tmeta.implicitWrites
+          .shared false inner loan facts 8 with
+      | .error k => (.fault k, .none, st2)
+      | .ok (st3, strong) =>
+        tbEndTransientSliceCall fid (tbArcStrongAdd st3 inner n original strong)
+
 /-- Move a pair of byte slices through a transient push frame. As
 in enterCalleeTb, validate the arguments together before retagging.
 The two field loans are stored with the pair. Only their protectors
@@ -3033,10 +3150,11 @@ noncomputable def tbCowMapInput (mem : MemoryState) (ty : MirTy)
         | .ok elt => .ok (Option.some (.ptr elt, t))
   | _, _, _ => .error .unsupported
 
-/-- Both operands of the core comparison impls are shared references to
-frozen values. Protect both for the duration of the same call. In the
-forwarding impls, these first two loans cover the reference slots. -/
-noncomputable def tbWithCmpArgs (tmeta : TbTypeMeta) (st : StateTb)
+/-- Retag two arguments with the default Freeze and Unpin facts,
+left to right under the same protector frame. Comparison forwarding
+impls use these loans for the reference slots. Option calls use them
+for the active payload and any message or default. -/
+noncomputable def tbWithProtectedArgs (tmeta : TbTypeMeta) (st : StateTb)
     (lhs rhs : MirTy × Val) (lTag rTag : TbTagVal)
     (f : Nat → StateTb → TbTagVal → TbTagVal →
       CoreCallOutcome × TbTagVal × StateTb) :
@@ -3108,13 +3226,287 @@ noncomputable def tbWithCmpValues (tmeta : TbTypeMeta) (st : StateTb)
     (f : StateTb → (MirTy × Val) → (MirTy × Val) → TbTagVal → TbTagVal →
       CoreCallOutcome × TbTagVal × StateTb) :
     CoreCallOutcome × TbTagVal × StateTb :=
-  tbWithCmpArgs tmeta st lhs rhs lTag rTag fun _ st1 lt rt =>
+  tbWithProtectedArgs tmeta st lhs rhs lTag rTag fun _ st1 lt rt =>
     match tbReadCmpArg st1 lhs lt with
     | .error k => (.fault k, .none, st1)
     | .ok (st2, x, xt) =>
       match tbReadCmpArg st2 rhs rt with
       | .error k => (.fault k, .none, st2)
       | .ok (st3, y, yt) => f st3 x y xt yt
+
+
+mutual
+  /-- Nonempty data with a checked layout. No cell, owner, raw pointer,
+  nested reference or opaque payload is admitted, even in a struct. -/
+  noncomputable def tbOptionData : MirTy → Bool
+    | .int _ _ | .bool | .nonZero _ _ | .range (.int .isize false) => true
+    | .struct_ l fs =>
+      !fs.isEmpty && tbOptionFields fs && Nat.blt 0 l.size &&
+        (layoutOfTyV2 (.struct_ l fs)).isSome
+    | _ => false
+
+  noncomputable def tbOptionFields : List MirTy → Bool
+    | [] => true
+    | t :: ts => tbOptionData t && tbOptionFields ts
+end
+
+/-- Compact Options use the same layout checks as encodeValV2. For the
+layout-carrying case check logical discriminants separately from tag bytes.
+A borrowed payload in this fragment is a thin nullable pointer. -/
+noncomputable def tbOptionMatches (inner : MirTy) (ty : MirTy) : Bool :=
+  match ty with
+  | .option t => MirTy.beq t inner && isOptionPayloadSupportedV2 t
+  | .adtEnum l [.struct_ _ [], .struct_ payload [t]] =>
+    MirTy.beq t inner && (layoutOfTyV2 (.option inner)).isNone &&
+    (layoutOfTyV2 ty).isSome && natListBeq l.discriminants [0, 1] &&
+    Nat.blt 0 (adtTagSpanV2 l).2 &&
+    match inner with
+    | .ref _ _ =>
+      match l.encoding with
+      | .niche 1 0 0 0 =>
+        Nat.beq l.tagOffset 0 && Nat.beq l.tagWidth.byteSize l.size &&
+        Nat.beq l.size thinPtrLayout.size && Nat.beq l.alignLog2 thinPtrLayout.alignLog2 &&
+        natListBeq payload.fieldOffsets [0]
+      | _ => false
+    | _ => true
+  | _ => false
+
+mutual
+  /-- Offset of the unique NonNull word in an inline record with
+  one checked Arc and otherwise only plain, frozen data. Follow the
+  captured field offsets, independent of source declaration order. -/
+  noncomputable def tbByteArcRecordOffset : MirTy → Option Nat
+    | .struct_ l fs =>
+      if isByteArcTb (.struct_ l fs) || (layoutOfTyV2 (.struct_ l fs)).isNone then Option.none
+      else tbByteArcOffsets fs l.fieldOffsets
+    | _ => Option.none
+
+  noncomputable def tbByteArcOffsets : List MirTy → List Nat → Option Nat
+    | t :: ts, off :: offs =>
+      if tbOptionData t then tbByteArcOffsets ts offs
+      else if !tbOptionFields ts then Option.none
+      else if isByteArcTb t then Option.some off
+      else
+        match tbByteArcRecordOffset t with
+        | Option.none => Option.none
+        | Option.some inner => Option.some (off + inner)
+    | _, _ => Option.none
+end
+
+/-- A shared borrow can read the Arc pointer niche only at its checked
+offset. The borrowed result uses the null niche of its thin reference.
+The general Option checks still apply to both payloads. See
+`adtDecodeVariantV2` and rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+compiler/rustc_const_eval/src/interpret/discriminant.rs:105-207:
+"The niche must be just 0, and the ptr not null, then we know this
+is okay." No integer read of pointer bytes is performed. -/
+noncomputable def tbByteArcOption (inner ty : MirTy) : Bool :=
+  let pos :=
+    match inner with
+    | .ref .shared t =>
+      if (tbByteArcRecordOffset t).isSome then Option.some 0 else Option.none
+    | t => tbByteArcRecordOffset t
+  match ty, pos, layoutOfTyV2 inner with
+  | .adtEnum l [_, .struct_ payload [_]], Option.some off, Option.some lay =>
+    tbOptionMatches inner ty && natListBeq payload.fieldOffsets [0] &&
+      Nat.beq l.size lay.size && Nat.beq l.alignLog2 lay.alignLog2 &&
+      Nat.beq l.tagOffset off && IntWidth.beq l.tagWidth .isize && !l.tagSigned &&
+      Nat.beq l.tagValidStart 0 && Nat.beq l.tagValidEnd 18446744073709551615 &&
+      match l.encoding with
+      | .niche 1 0 0 0 => true
+      | _ => false
+  | _, _, _ => false
+
+/-- The tag's offset and size followed by the Some field offset.
+The compact layouts are checked by verify_addressable_option_layout.
+For a niche the tag may overlap the active field. -/
+noncomputable def tbOptionOffsets : MirTy → Option (Nat × Nat × Nat)
+  | .option .bool => Option.some (0, 1, 0)
+  | .option (.int w s) =>
+    match optionSomeOffsetV2 (.int w s) with
+    | Option.some off => Option.some (0, off, off)
+    | Option.none => Option.none
+  | .adtEnum l [_, .struct_ payload [_]] =>
+    match payload.fieldOffsets with
+    | [off] => Option.some (l.tagOffset, l.tagWidth.byteSize, off)
+    | _ => Option.none
+  | _ => Option.none
+
+noncomputable def tbOptionPayload : MirTy → Val → Except FaultKind (Option Val)
+  | .option _, .optionVal v => .ok v
+  | .adtEnum _ _, .adtVal 0 (.tuple []) => .ok Option.none
+  | .adtEnum _ _, .adtVal 1 (.tuple [v]) => .ok (Option.some v)
+  | _, _ => .error .undefined
+
+/-- "Some(ref x) => Some(x)," and "Some(ref mut x) => Some(x),"
+with "None => None," in both cases. library/core/src/option.rs:741-746,
+763-768, rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+After validating and protecting the receiver, read only the discriminant
+through its entry tag. The typed decoder identifies the active variant
+without demanding initialized payload bytes for None. Only Some derives
+a pointer, using the original allocation, base and field offset. The
+caller reborrows that field from the receiver tag before releasing the
+entry protector. -/
+noncomputable def tbBorrowOption (st : StateTb) (m : Mutability)
+    (ty inner dstTy : MirTy) (p : PtrVal) (tag : TbTagVal) :
+    Except FaultKind (StateTb × Val × TbTagVal) :=
+  match p.allocId, tbOptionOffsets ty, layoutOfTyV2 ty, layoutOfTyV2 inner with
+  | Option.some aid, Option.some (rel, width, off), Option.some outer, Option.some field =>
+    if !Nat.ble (rel + width) outer.size || !Nat.ble (off + field.size) outer.size then
+      .error .unsupported
+    else match ptrAddInMem st.mem 1 p rel with
+    | .error k => .error k
+    | .ok discr =>
+      -- The pointer niche is read as a pointer by adtDecodeVariantV2.
+      -- refValidInMemTb already required the active Arc to be valid.
+      let access :=
+        if Mutability.beq m .shared && tbByteArcOption inner ty then
+          tbAccessMem st discr.allocId (tbExtractPtrTag? tag) discr.offsetBytes.toNat width .read
+        else tbReadIntegerBytes st discr tag width
+      match access with
+      | .error k => .error k
+      | .ok st1 =>
+        match loadIndirectV2 st1.mem ty ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok Option.none => .error .undefined
+        | .ok (Option.some v) =>
+          match tbOptionPayload ty v with
+          | .error k => .error k
+          | .ok Option.none =>
+            match dstTy with
+            | .option _ => .ok (st1, .optionVal Option.none, .none)
+            | .adtEnum _ _ => .ok (st1, .adtVal 0 (.tuple []), .some (.seq []))
+            | _ => .error .unsupported
+          | .ok (Option.some _) =>
+            match ptrAddInMem st1.mem 1 p off with
+            | .error k => .error k
+            | .ok q =>
+              match refValidInMemTb st1.mem m inner (.ptr q) { isFreeze := true } Option.none with
+              | .error k => .error k
+              | .ok () =>
+                match dstTy with
+                | .option _ => .ok (st1, .optionVal (Option.some (.ptr q)), .some tag)
+                | .adtEnum _ _ => .ok (st1, .adtVal 1 (.tuple [.ptr q]), .some (.seq [tag]))
+                | _ => .error .unsupported
+  | _, _, _, _ => .error .unsupported
+
+/-- "Some(val) => val," and "None => expect_failed(msg)," for expect.
+"Some(x) => x," and "None => default," for unwrap_or. See
+library/core/src/option.rs:965-970,1035-1043 at rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+Both arguments are evaluated, validated and retagged on entry to the
+same transient frame, including an unused message or default. Only
+shared-reference defaults are admitted here, so an unused default has
+no drop glue. The active result receives its own return tag. On panic,
+expect_failed calls "panic_display(&msg)" (option.rs:2260-2262, same
+pin). Apply the same UTF-8 guard as validatePanicAbortArgs and read the
+message bytes through the protected tag. -/
+noncomputable def tbChooseOption (tmeta : TbTypeMeta) (st : StateTb)
+    (expect : Bool) (inner : MirTy) (arg other : MirTy × Val)
+    (tag otherTag : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
+  let allowed :=
+    if expect then MirTy.beq other.1 (.ref .shared .str) &&
+      match inner with
+      | .ref .shared t => tbOptionData t || tbByteArcOption inner arg.1
+      | .ref .mut t => tbOptionData t
+      | t => tbOptionData t
+    else MirTy.beq other.1 inner &&
+      match inner with
+      | .ref .shared t => tbOptionData t || tbByteArcOption inner arg.1
+      | _ => false
+  let tys := [arg.1, other.1]
+  let vs := [arg.2, other.2]
+  -- These are callee parameters, independent of the caller's local ids.
+  let params : TbTypeMeta := { implicitWrites := tmeta.implicitWrites }
+  if !allowed || !tbOptionMatches inner arg.1 then (.fault .unsupported, .none, st)
+  else if !checkArgsMatchV2 vs tys || !entryRefsValidTb params st.mem 1 tys vs ||
+      !spansPairwiseDisjoint (tbEntryValueSpans params st.mem 1 tys vs) then
+    (.fault .undefined, .none, st)
+  else tbWithProtectedArgs params st arg other tag otherTag fun _ st1 t u =>
+    let ret (v : Val) (vt : TbTagVal) : CoreCallOutcome × TbTagVal × StateTb :=
+      match tbReborrowVal st1 Option.none .default_ false inner v vt
+          { isFreeze := true } Option.none with
+      | .error k => (.fault k, .none, st1)
+      | .ok (st2, rt) => (.ok v st2.mem, rt, st2)
+    match tbOptionPayload arg.1 arg.2 with
+    | .error k => (.fault k, .none, st1)
+    | .ok Option.none =>
+      if expect then
+        match validatePanicAbortArgs st1.mem [other] with
+        | .error k => (.fault k, .none, st1)
+        | .ok () =>
+          match other.2 with
+          | .slicePtr p n =>
+            if Nat.beq n.toNat 0 then (.panicked, .none, st1)
+            else match tbReadIntegerBytes st1 p u n.toNat with
+              | .error k => (.fault k, .none, st1)
+              | .ok st2 => (.panicked, .none, st2)
+          | _ => (.fault .unsupported, .none, st1)
+      else ret other.2 u
+    | .ok (Option.some v) =>
+      if !tyHasRefV2 inner then ret v .none
+      else match arg.1, t with
+      | .option _, .some vt => ret v vt
+      | .adtEnum _ _, .some (.seq [vt]) => ret v vt
+      | _, _ => (.fault .unsupported, .none, st1)
+
+/-- The map frame protects the active field. Calling the zero-sized
+function item protects its pointer again for Vec::as_slice. Read the
+pointer and length through that loan and borrow the buffer using the
+tag stored in the vector. No field is read on Unbounded.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/ops/range.rs:751-757 "Included(x) => Included(f(x))"
+and "Excluded(x) => Excluded(f(x))", library/alloc/src/vec/mod.rs:
+1854-1873 "pub const fn as_slice(&self) -> &[T]". -/
+noncomputable def tbBoundBytes (tmeta : TbTypeMeta) (st : StateTb)
+    (src : MirTy) (v : Val) (t : TbTagVal) (dst : MirTy) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  let vec := MirTy.ref .shared (.vec (.int .i8 false))
+  let bytes := MirTy.ref .shared (.slice (.int .i8 false))
+  let frozen : MiriTypeFacts := { isFreeze := true }
+  let params : TbTypeMeta := { implicitWrites := tmeta.implicitWrites }
+  let run (s : StateTb) (p : PtrVal) (tag : TbTagVal) :
+      CoreCallOutcome × TbTagVal × StateTb :=
+    match tbReadVector s (.int .i8 false) p tag vecPtrOffsetV2 with
+    | .error k => (.fault k, .none, s)
+    | .ok (s1, data, loan) =>
+      let view := Val.slicePtr data.ptr data.len
+      match tbReborrowVal s1 Option.none .default_ false bytes view loan frozen Option.none with
+      | .error k => (.fault k, .none, s1)
+      | .ok (s2, r) => (.ok view s2.mem, r, s2)
+  let project (s : StateTb) (tag : TbTagVal) :
+      CoreCallOutcome × TbTagVal × StateTb :=
+    match v, tag with
+    | .adtVal 2 (.tuple []), .some (.seq []) =>
+      (.ok v s.mem, .some (.seq []), s)
+    | .adtVal i (.tuple [.ptr p]), .some (.seq [active]) =>
+      if !Nat.blt i 2 then (.fault .unsupported, .none, s)
+      else
+        match tbBeginTransientSliceCall params frozen s vec (.ptr p) active with
+        | .error k => (.fault k, .none, s)
+        | .ok (fid, a, atag) =>
+          match tbEndTransientSliceCall fid (run a p atag) with
+          | (.ok result _, rtag, b) =>
+            let output := Val.adtVal i (.tuple [result])
+            match tbReborrowVal b Option.none .default_ false dst output
+                (.some (.seq [rtag])) frozen Option.none with
+            | .error k => (.fault k, .none, b)
+            | .ok (c, outTag) => (.ok output c.mem, outTag, c)
+          | failure => failure
+    | _, _ => (.fault .unsupported, .none, s)
+  match boundPayload src, boundPayload dst with
+  | Option.some x, Option.some y =>
+    if !MirTy.beq x vec || !MirTy.beq y bytes ||
+        (layoutOfTyV2 src).isNone || (layoutOfTyV2 dst).isNone then
+      (.fault .unsupported, .none, st)
+    else if !checkArgsMatchV2 [v] [src] || !entryRefsValidTb params st.mem 1 [src] [v] then
+      (.fault .undefined, .none, st)
+    else
+      match tbBeginTransientSliceCall params frozen st src v t with
+      | .error k => (.fault k, .none, st)
+      | .ok (fid, s, loan) => tbEndTransientSliceCall fid (project s loan)
+  | _, _ => (.fault .unsupported, .none, st)
 
 /-- Execute `CoreCallOp` with Tree Borrows tag propagation and reborrowing,
 running a transient `FnEntry` retag over the full input slice for slice core
@@ -3151,6 +3543,10 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     | .ok (st2, tv') => (.ok resV st2.mem, tv', st2)
   match op, args, argTags with
   | .orderingTest _, [(.ordering, .ordering _)], [_] => execPure .none
+  | .boundMapBytes, [(src, v)], [t0] =>
+    if !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts ||
+        (lookupPointeeSize dstId tmeta.pointeeSizes).isSome then (.fault .unsupported, .none, st)
+    else tbBoundBytes tmeta st src v t0 dstTy
   -- See borrowBoundV2. Read the discriminant through the shared
   -- receiver and derive the field loan from that same receiver.
   | .boundAsRef, [(.ref .shared ty, .ptr p)], [t0] =>
@@ -3182,7 +3578,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     match execCoreContractOpInfallible st.mem op args dstTy with
     | .error k => (.fault k, .none, st)
     | .ok (v, mem2) =>
-      tbWithCmpArgs tmeta st (.ref .shared ty, .ptr p) (.ref .shared ty', .ptr q)
+      tbWithProtectedArgs tmeta st (.ref .shared ty, .ptr p) (.ref .shared ty', .ptr q)
         t1 t2 fun _ st1 lt rt =>
           match tbCmpReads st1 p q lt rt size with
           | .error k => (.fault k, .none, st1)
@@ -3202,7 +3598,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     match byteCmpSlice st.mem byRef lhs, byteCmpSlice st.mem byRef rhs with
     | .error k, _ | _, .error k => (.fault k, .none, st)
     | .ok l, .ok r =>
-      tbWithCmpArgs tmeta st lhs rhs t1 t2 fun fid st1 lt rt =>
+      tbWithProtectedArgs tmeta st lhs rhs t1 t2 fun fid st1 lt rt =>
         match tbByteCmpTag tmeta fid st1 byRef lhs lt with
         | .error k => (.fault k, .none, st1)
         | .ok (st2, tl) =>
@@ -3345,6 +3741,30 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
         match tbCopyByteVec st1 p n tag with
         | (.ok v m, bufTag, st2) => (.ok (.tuple [v]) m, .seq [bufTag], st2)
         | other => other
+  -- The u8 TrivialClone specialization invokes
+  -- "s.as_ptr().copy_to_nonoverlapping(v.as_mut_ptr(), len);".
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/alloc/src/slice.rs:372-376,396-400,444-460.
+  | .sliceToVecBytes, [(.ref .shared (.slice (.int .i8 false)), .slicePtr p n)], [t0] =>
+    if !MirTy.beq dstTy (.vec (.int .i8 false)) ||
+        !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts then
+      (.fault .unsupported, .none, st)
+    else runSlice .shared .shared (.slice (.int .i8 false)) (.slicePtr p n) t0 fun st1 tag =>
+      tbCopyByteVec st1 p n tag
+  | .arcCloneBytes, [(.ref .shared ty, .ptr p)], [t0] =>
+    if !isByteArcTb ty || !MirTy.beq dstTy ty ||
+        !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts then
+      (.fault .unsupported, .none, st)
+    else runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>
+      tbCloneByteArc tmeta st1 ty p tag
+  | .arcAsBytes, [(.ref .shared ty, .ptr p)], [t0] =>
+    if !isByteArcTb ty || !MirTy.beq dstTy (.ref .shared (.slice (.int .i8 false))) ||
+        !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts then
+      (.fault .unsupported, .none, st)
+    else runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>
+      match tbReadByteArc st1 ty p tag with
+      | .error k => (.fault k, .none, st1)
+      | .ok (st2, v, loan) => reborrowRes st2 v st2.mem loan
   | .stringAsStr, [(.ref .shared ty, .ptr p)], [t0] =>
     if !isOwnedStringV2 ty || !MirTy.beq dstTy (.ref .shared .str) then
       (.fault .unsupported, .none, st)
@@ -3613,6 +4033,29 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   -- library/core/src/iter/traits/collect.rs:316-325, iter/range.rs:899-908.
   | .rangeIntoIter, [(.range (.int .isize false), .range _ _)], [_] => execPure .none
+  | .optionBorrow m inner, [(.ref inMut ty, .ptr p)], [t0] =>
+    let ordinary := tbOptionData inner
+    let borrowedArc := Mutability.beq m .shared && (tbByteArcRecordOffset inner).isSome &&
+      tbByteArcOption inner ty && tbByteArcOption (.ref .shared inner) dstTy
+    if !Mutability.beq m inMut || !(ordinary || borrowedArc) || !tbOptionMatches inner ty ||
+        !tbOptionMatches (.ref m inner) dstTy || !tbFactsIsDefault recvFacts ||
+        !tbFactsIsDefault dstFacts || (lookupPointeeSize dstId tmeta.pointeeSizes).isSome then
+      (.fault .unsupported, .none, st)
+    else match refValidInMemTb st.mem m ty (.ptr p) recvFacts Option.none with
+      | .error k => (.fault k, .none, st)
+      | .ok () =>
+        runSlice m inMut ty (.ptr p) t0 fun st1 tag =>
+          match tbBorrowOption st1 m ty inner dstTy p tag with
+          | .error k => (.fault k, .none, st1)
+          | .ok (st2, v, t) => reborrowRes st2 v st2.mem t
+  | .optionExpect inner, [arg, msg], [t0, t1] =>
+    if !MirTy.beq inner dstTy || !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts ||
+        (lookupPointeeSize dstId tmeta.pointeeSizes).isSome then (.fault .unsupported, .none, st)
+    else tbChooseOption tmeta st true inner arg msg t0 t1
+  | .optionFallback false, [arg, (.ref .shared pt, v)], [t0, t1] =>
+    if !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts ||
+        (lookupPointeeSize dstId tmeta.pointeeSizes).isSome then (.fault .unsupported, .none, st)
+    else tbChooseOption tmeta st false dstTy arg (.ref .shared pt, v) t0 t1
   | .optionFallback useDefault, _, _ =>
     (execOptionFallback st.mem useDefault args dstTy, .none, st)
   | .rangeNext, [(.ref .mut (.range (.int .isize false)), .ptr p)], [t0] =>

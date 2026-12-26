@@ -1583,6 +1583,36 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 other => Err(format!("unsupported NonZero element type {other:?} in {path}")),
             }
         }
+        // "Some(ref x) => Some(x)", "Some(ref mut x) => Some(x)",
+        // "None => expect_failed(msg)", and "None => default".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L741-L768
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L965-L970
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L1035-L1043
+        "core::option::Option::<T>::as_ref"
+        | "core::option::Option::<T>::as_mut"
+        | "core::option::Option::<T>::expect"
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 && fn_args.len() == 1 =>
+        {
+            let t = fn_args[0].as_type().ok_or_else(|| format!("missing type in {path}"))?;
+            let inner = ty(tcx, t)?;
+            if path.ends_with("::expect") {
+                Ok(ir::CoreCallOp::OptionExpect { inner })
+            } else {
+                let mutability = if path.ends_with("::as_ref") {
+                    ir::Mutability::Shared
+                } else {
+                    ir::Mutability::Mut
+                };
+                Ok(ir::CoreCallOp::OptionBorrow { mutability, inner })
+            }
+        }
+        "core::option::Option::<T>::unwrap_or"
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && matches!(fn_args.as_slice(), [t] if t.as_type().is_some_and(|t|
+                    matches!(*t.kind(), ty::Ref(_, _, rustc_ast::Mutability::Not)))) =>
+        {
+            Ok(ir::CoreCallOp::OptionFallback { use_default: false })
+        }
         "core::option::Option::<T>::unwrap" => {
             let inner_ty = fn_args
                 .first()
@@ -2038,6 +2068,48 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndexMut)
+        }
+        // The u8 TrivialClone specialization allocates exactly len
+        // elements and calls
+        // "s.as_ptr().copy_to_nonoverlapping(v.as_mut_ptr(), len);"
+        // before "v.set_len(len);". No user clone runs.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/slice.rs#L372-L461
+        "alloc::slice::<impl [T]>::to_vec"
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
+                && matches!(fn_args.as_slice(), [t] if t.as_type() == Some(tcx.types.u8)) =>
+        {
+            Ok(ir::CoreCallOp::SliceToVecBytes)
+        }
+        // The authenticated alloc implementation increments strong
+        // before the overflow abort. The only reachable form is the
+        // separate, complete wrapper check in byte_arc_wrapper_clone.
+        // "let old_size = self.inner().strong.fetch_add(1, Relaxed);"
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L2401-L2436
+        "<alloc::sync::Arc<T, A> as core::clone::Clone>::clone"
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
+                && matches!(fn_args.as_slice(), [b, a]
+                    if matches!(b.as_type(), Some(t) if matches!(*t.kind(), ty::Slice(e)
+                        if e == tcx.types.u8))
+                    && a.as_type().is_some_and(|t| is_global_allocator(tcx, t))) =>
+        {
+            Ok(ir::CoreCallOp::ArcCloneBytes)
+        }
+        // Deref returns "&self.inner().data" and AsRef uses "&**self".
+        // byte_arc_ty also checks the receiver and ArcInner layouts.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L2445-L2451
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L4220-L4224
+        "<alloc::sync::Arc<T, A> as core::ops::deref::Deref>::deref"
+        | "<alloc::sync::Arc<T, A> as core::ops::Deref>::deref"
+        | "<alloc::sync::Arc<T, A> as core::convert::AsRef<T>>::as_ref"
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && matches!(fn_args.as_slice(), [b, a]
+                    if matches!(b.as_type(), Some(t) if matches!(*t.kind(), ty::Slice(e)
+                        if e == tcx.types.u8))
+                    && a.as_type().is_some_and(|t| is_global_allocator(tcx, t))) =>
+        {
+            Ok(ir::CoreCallOp::ArcAsBytes)
         }
         "<alloc::vec::Vec<T, A> as core::ops::deref::Deref>::deref"
         | "<alloc::vec::Vec<T, A> as core::ops::Deref>::deref" => {

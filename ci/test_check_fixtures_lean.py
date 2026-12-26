@@ -78,6 +78,13 @@ class TestCheckFixturesLean(unittest.TestCase):
                 "profile_v2_branch_layout/Fixed.lean",
             ),
         )
+        bounds = by_id["profile_v2_cursor_bounds"]
+        self.assertEqual(bounds.crate_name, "cursor_bounds")
+        self.assertEqual(bounds.scope_kind, "selected_unit")
+        self.assertEqual(bounds.edition, "2024")
+        self.assertEqual(bounds.panic, "abort")
+        self.assertTrue(bounds.overflow_checks)
+        self.assertEqual(len(bounds.roots), 2)
         branch_occupancy = by_id["profile_v2_branch_occupancy"]
         self.assertEqual(branch_occupancy.crate_name, "branch_occupancy")
         self.assertEqual(branch_occupancy.scope_kind, "crate")
@@ -90,6 +97,24 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertEqual(deleted_pairs.edition, "2024")
         self.assertEqual(deleted_pairs.panic, "abort")
         self.assertTrue(deleted_pairs.overflow_checks)
+        redb_key = by_id["profile_v2_redb_key"]
+        self.assertEqual(redb_key.crate_name, "redb")
+        self.assertEqual(redb_key.scope_kind, "selected_unit")
+        self.assertEqual(redb_key.edition, "2024")
+        self.assertEqual(redb_key.panic, "abort")
+        self.assertTrue(redb_key.overflow_checks)
+        self.assertEqual(len(redb_key.roots), 2)
+        self.assertEqual(
+            redb_key.instantiations,
+            ({"path": "tree_store::btree_base::branch_separator", "args": ["u64"]},),
+        )
+        redb_slice = by_id["profile_v2_redb_slice"]
+        self.assertEqual(redb_slice.crate_name, "redb")
+        self.assertEqual(redb_slice.scope_kind, "selected_unit")
+        self.assertEqual(redb_slice.edition, "2024")
+        self.assertEqual(redb_slice.panic, "abort")
+        self.assertTrue(redb_slice.overflow_checks)
+        self.assertEqual(redb_slice.roots, ("<&[u8] as types::Value>::from_bytes",))
         occupancy = by_id["profile_v2_occupancy"]
         self.assertEqual(occupancy.crate_name, "occupancy")
         self.assertEqual(occupancy.edition, "2024")
@@ -143,6 +168,67 @@ class TestCheckFixturesLean(unittest.TestCase):
         self.assertNotIn("\nmodule\n", out_v2)
         self.assertIn("Trusted.MirSemantics.UnitTheoremV2", out_v2)
         self.assertIn("Trusted.MirSemantics.CrateV2.mk", out_v2)
+
+    def test_compare_harness_is_concurrent(self) -> None:
+        repo = _CI_DIR.parent
+        (spec,) = cfl.discover_fixtures(repo, filters=("profile_v2_redb_compare",))
+        self.assertTrue(spec.concurrent)
+        self.assertEqual(spec.roots, ("<&[u8] as types::Key>::compare",))
+        params = dict(
+            scope_kind=spec.scope_kind,
+            spec_module=spec.spec_module,
+            spec_decl=spec.spec_decl,
+            captured_bytes=b"module\nprelude\n",
+            spec_bytes=b"prelude\n",
+            concurrent=spec.concurrent,
+        )
+        expected = cfl.render_expected_lean(profile_version=2, **params)
+        self.assertIn("import Trusted.Concurrency\n", expected)
+        self.assertIn(
+            "_root_.Trusted.Concurrency.ConcurrentClientClaim "
+            "(_root_.Trusted.Concurrency.ConcurrentClient.mk "
+            "_root_.Captured.program _root_.Spec.specs)",
+            expected,
+        )
+        for version, envelope in ((1, False), (2, True)):
+            with self.assertRaises(ValueError):
+                cfl.render_expected_lean(
+                    profile_version=version, envelope=envelope, **params
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def capture(cmd, **kwargs):
+                self.assertNotIn("--scope", cmd)
+                self.assertIn("--concurrent", cmd)
+                out = Path(cmd[cmd.index("--out-dir") + 1])
+                out.mkdir()
+                (out / "Captured.lean").write_bytes(b"module\nprelude\n")
+                (out / "capture.json").write_bytes(b"{}")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            rust_dir = (repo / cfl.FIXTURES_REL / spec.proof_rel).parent
+
+            def stage(fixture, name, cached):
+                return cfl._stage_and_capture(
+                    spec=fixture,
+                    rust_src_dir=rust_dir,
+                    work_dir=root / name,
+                    capture_bin=root / "capture",
+                    capture_sha="capture",
+                    sysroot=root / "sysroot",
+                    sysroot_id="sysroot",
+                    capture_cache_dir=root / "cache",
+                    no_capture=cached,
+                )
+
+            with mock.patch.object(cfl.subprocess, "run", side_effect=capture):
+                self.assertFalse(stage(spec, "cold", False)[1])
+            self.assertTrue(stage(spec, "hit", True)[1])
+            sequential = replace(spec, concurrent=False)
+            with self.assertRaisesRegex(RuntimeError, "cache miss"):
+                stage(sequential, "miss", True)
 
     def test_page_size_tree_borrows_capture(self) -> None:
         repo = _CI_DIR.parent
@@ -220,6 +306,8 @@ class TestCheckFixturesLean(unittest.TestCase):
             with mock.patch.object(cfl.subprocess, "run", side_effect=run):
                 self.assertFalse(stage(spec, "cold", False)[1])
             self.assertTrue(stage(spec, "hit", True)[1])
+            with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+                stage(replace(spec, concurrent=True), "mixed", False)
             sequential = replace(spec, experimental_tree_borrows=False)
             with self.assertRaisesRegex(RuntimeError, "cache miss"):
                 stage(sequential, "miss", True)

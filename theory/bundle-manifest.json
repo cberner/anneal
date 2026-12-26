@@ -506,6 +506,9 @@
       "path": "theory/Anneal/Redb/BinarySearch.lean"
     },
     {
+      "path": "theory/Anneal/Redb/BranchKeys.lean"
+    },
+    {
       "path": "theory/Anneal/Redb/Contents.lean"
     },
     {
@@ -519,6 +522,9 @@
     },
     {
       "path": "theory/Anneal/Redb/EncodeLeaf.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/EncodedUpdate.lean"
     },
     {
       "path": "theory/Anneal/Redb/EncodedWrites.lean"
@@ -542,6 +548,12 @@
       "path": "theory/Anneal/Redb/LeafKeys.lean"
     },
     {
+      "path": "theory/Anneal/Redb/LeafUpdate.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/LookupPath.lean"
+    },
+    {
       "path": "theory/Anneal/Redb/Mutation.lean"
     },
     {
@@ -554,7 +566,13 @@
       "path": "theory/Anneal/Redb/PrefixCompare.lean"
     },
     {
+      "path": "theory/Anneal/Redb/Range.lean"
+    },
+    {
       "path": "theory/Anneal/Redb/Rebuild.lean"
+    },
+    {
+      "path": "theory/Anneal/Redb/Relocation.lean"
     },
     {
       "path": "theory/Anneal/Redb/Retained.lean"

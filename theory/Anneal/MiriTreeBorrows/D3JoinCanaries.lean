@@ -366,9 +366,156 @@ private theorem srw_init :
 private theorem srw_step03 :
     runNStepsTb srwInteriorWriteProg { bodyMeta := [] } 3 srwS0 = some srwS3 := rfl
 
+/-- A single step suffices to resume a suffix checked independently. -/
+private theorem resume_one {p : Program} {m : TbProgramMeta}
+    {s t : StateTb} {n : Nat} {out : StepResult StateTb TerminalOut}
+    (edge : evalStepTbWith p m 0 s = .step t)
+    (tail : runStepsLoopTb p m n t = out) :
+    runStepsLoopTb p m (n + 1) s = out := by
+  rw [runStepsLoopTb, edge]
+  exact tail
+
+-- The slot-zero calls enter the same getter. Record the shared
+-- reborrow explicitly so the return steps do not have to reduce
+-- the callee selection and validation again.
+-- In the two-word case, the second segment keeps its disabled
+-- parent. The callee protects just the first word.
+private def getState (s : StateTb) (wide : Bool) (pc : Nat)
+    (value : Option Val) : StateTb :=
+  { s with
+    frames := {
+      frameId := 2
+      frame := {
+        defId := 0, blockIdx := 0, stmtIdx := pc
+        locals := [.immediate value, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+        retDst? := some ⟨0, []⟩
+        retTarget? := some 1
+      }
+      localTags := [.none, .ptrTag (some 3)]
+    } :: s.frames
+    nextFrameId := 3
+    nextTag := 4
+    tbState := {
+      frames := [{ frameId := 2, protectedTags := [(1, 3)] },
+        { frameId := 1, protectedTags := [(1, 2)] }]
+      allocTrees := [{
+        allocId := 1
+        tree := [
+          { tag := 1, parent := none, children := [2] },
+          { tag := 2, parent := some 1, children := [3] },
+          { tag := 3, parent := some 2, children := [] }
+        ]
+        segments := [{
+          offset := 0, size := 4
+          entries := [
+            { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 2, loc := {
+                perm := if wide then .unique else .cell
+                accessed := true, sifa := .none } },
+            { tag := 3, loc := {
+                perm := .frozen, accessed := true
+                sifa := if pc = 0 then .read else .none } }
+          ]
+        }] ++ (if wide then [{
+          offset := 4, size := 4
+          entries := [
+            { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 2, loc := { perm := .disabled, accessed := false, sifa := .read } },
+            { tag := 3, loc := { perm := .frozen, accessed := false, sifa := .read } }
+          ]
+        }] else [])
+      }]
+    } }
+
+-- Returning from the getter releases tag 3, leaves the caller's
+-- protector live and resumes the caller at block 1.
+private def getReturn (s : StateTb) (wide : Bool) (value : Val) : StateTb :=
+  let t := getState s wide 1 (some value)
+  { t with
+    frames := s.frames.map fun f => { f with
+      frame := { f.frame with
+        blockIdx := 1, stmtIdx := 0
+        locals := .immediate (some value) :: f.frame.locals.drop 1 } }
+    tbState := { t.tbState with frames := [{ frameId := 1, protectedTags := [(1, 2)] }] } }
+
+private theorem srw_get_call :
+    evalStepTbWith srwInteriorWriteProg { bodyMeta := [] } 0 srwS3 =
+      .step (getState srwS3 false 0 none) := rfl
+
+private theorem srw_get_read :
+    evalStepTbWith srwInteriorWriteProg { bodyMeta := [] } 0
+      (getState srwS3 false 0 none) = .step (getState srwS3 false 1 (some (u32Val 123))) := rfl
+
+private theorem srw_get_suffix :
+    runStepsLoopTb srwInteriorWriteProg { bodyMeta := [] } 8
+      (getState srwS3 false 1 (some (u32Val 123))) =
+      .done (.returned ⟨u32Val 123, ⟨[smallAlloc123]⟩⟩) := rfl
+
 private theorem srw_step3_done :
     runStepsLoopTb srwInteriorWriteProg { bodyMeta := [] } 10 srwS3 =
-      .done (.returned ⟨u32Val 123, ⟨[smallAlloc123]⟩⟩) := rfl
+      .done (.returned ⟨u32Val 123, ⟨[smallAlloc123]⟩⟩) :=
+  resume_one srw_get_call (resume_one srw_get_read srw_get_suffix)
+
+private theorem resume_two (p : Program) (m : TbProgramMeta) (s t : StateTb)
+    (n : Nat) (h : runNStepsTb p m 2 s = some t) :
+    runStepsLoopTb p m (n + 2) s = runStepsLoopTb p m n t := by
+  rw [runNStepsTb] at h
+  rw [runStepsLoopTb]
+  cases h1 : evalStepTbWith p m 0 s with
+  | step u =>
+    rw [h1] at h
+    change runNStepsTb p m 1 u = some t at h
+    change runStepsLoopTb p m (n + 1) u = _
+    rw [runNStepsTb] at h
+    rw [runStepsLoopTb]
+    cases h2 : evalStepTbWith p m 0 u with
+    | step v =>
+      rw [h2] at h
+      change some v = some t at h
+      cases h
+      rfl
+    | done _ => rw [h2] at h; cases h
+    | fault _ => rw [h2] at h; cases h
+  | done _ => rw [h1] at h; cases h
+  | fault _ => rw [h1] at h; cases h
+
+-- The override installs the frozen permission at entry. Both
+-- pointer casts preserve this permission up to the attempted write.
+private def frozenMeta : TbProgramMeta :=
+  { bodyMeta := [(5, { localFacts := [(1, { isFreeze := true, isDynTrait := true })] })] }
+
+private def frozenS0 : StateTb :=
+  { srwS0 with
+    tbState := {
+      frames := [{ frameId := 1, protectedTags := [(1, 2)] }]
+      allocTrees := [{
+        allocId := 1
+        tree := [
+          { tag := 1, parent := none, children := [2] },
+          { tag := 2, parent := some 1, children := [] }
+        ]
+        segments := [{
+          offset := 0, size := 4
+          entries := [
+            { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 2, loc := { perm := .frozen, accessed := true, sifa := .read } }
+          ]
+        }]
+      }]
+    } }
+
+private def frozenS2 : StateTb :=
+  { frozenS0 with
+    frames := srwS3.frames.map (fun f => { f with frame := { f.frame with stmtIdx := 2 } }) }
+
+private theorem frozen_init :
+    initStateTbWith srwInteriorWriteProg frozenMeta srwQuery = .ok frozenS0 := rfl
+
+private theorem frozen_casts :
+    runNStepsTb srwInteriorWriteProg frozenMeta 2 frozenS0 = some frozenS2 := rfl
+
+private theorem frozen_write :
+    runStepsLoopTb srwInteriorWriteProg frozenMeta 8 frozenS2 = .fault .undefined := rfl
 
 /-- Negative control: overriding `&dyn Trait` with
 `isFreeze := true, isDynTrait := true` freezes the tag and traps
@@ -376,7 +523,10 @@ private theorem srw_step3_done :
 private theorem srw_dyn_frozen_override_ub :
     runProgramTbWith srwInteriorWriteProg
       { bodyMeta := [(5, { localFacts := [(1, { isFreeze := true, isDynTrait := true })] })] }
-      srwQuery 10 = .fault .undefined := rfl
+      srwQuery 10 = .fault .undefined := by
+  change runProgramTbWith srwInteriorWriteProg frozenMeta srwQuery 10 = _
+  rw [runProgramTbWith, frozen_init]
+  exact Eq.trans (resume_two _ _ _ _ 8 frozen_casts) frozen_write
 
 theorem canary_d3join_srw_behavior :
     BehaviorTbWith srwInteriorWriteProg { bodyMeta := [] } srwQuery
@@ -512,9 +662,23 @@ private theorem vtSize_small_step01 :
     runNStepsTb vtSizePrecisionProg { bodyMeta := [] } 1 vtSizeSmallS0 =
       some vtSizeSmallS1 := rfl
 
+private theorem size_get_call :
+    evalStepTbWith vtSizePrecisionProg { bodyMeta := [] } 0 vtSizeSmallS1 =
+      .step (getState vtSizeSmallS1 true 0 none) := rfl
+
+private theorem size_get_read :
+    evalStepTbWith vtSizePrecisionProg { bodyMeta := [] } 0
+      (getState vtSizeSmallS1 true 0 none) = .step (getState vtSizeSmallS1 true 1 (some (u32Val 10))) := rfl
+
+private theorem size_get_suffix :
+    runStepsLoopTb vtSizePrecisionProg { bodyMeta := [] } 8
+      (getState vtSizeSmallS1 true 1 (some (u32Val 10))) =
+      .done (.returned ⟨u32Val 10, ⟨[twoU32Alloc77]⟩⟩) := rfl
+
 private theorem vtSize_small_step1_done :
     runStepsLoopTb vtSizePrecisionProg { bodyMeta := [] } 10 vtSizeSmallS1 =
-      .done (.returned ⟨u32Val 10, ⟨[twoU32Alloc77]⟩⟩) := rfl
+      .done (.returned ⟨u32Val 10, ⟨[twoU32Alloc77]⟩⟩) :=
+  resume_one size_get_call (resume_one size_get_read size_get_suffix)
 
 /-- `vtLarge` (`size = 8`): offset 4 lies inside `[0, 8)`, so writing `*adj`
 disables `d`'s protected `.unique` tag and traps `.fault .undefined` at step 1.
@@ -690,9 +854,29 @@ private theorem vtable_release_init :
     initStateTbWith vtableProtectorReleaseOkProg { bodyMeta := [] } aliasSmallQuery =
       .ok aliasSharedS0 := rfl
 
+private theorem release_get_call :
+    evalStepTbWith vtableProtectorReleaseOkProg { bodyMeta := [] } 0 aliasSharedS0 =
+      .step (getState aliasSharedS0 false 0 none) := rfl
+
+private theorem release_get_read :
+    evalStepTbWith vtableProtectorReleaseOkProg { bodyMeta := [] } 0
+      (getState aliasSharedS0 false 0 none) = .step (getState aliasSharedS0 false 1 (some (u32Val 42))) := rfl
+
+private theorem release_get_return :
+    evalStepTbWith vtableProtectorReleaseOkProg { bodyMeta := [] } 0
+      (getState aliasSharedS0 false 1 (some (u32Val 42))) =
+      .step (getReturn aliasSharedS0 false (u32Val 42)) := rfl
+
+private theorem release_get_suffix :
+    runStepsLoopTb vtableProtectorReleaseOkProg { bodyMeta := [] } 7
+      (getReturn aliasSharedS0 false (u32Val 42)) =
+      .done (.returned ⟨u32Val 42, ⟨[smallAlloc99]⟩⟩) := rfl
+
 private theorem vtable_release_done :
     runStepsLoopTb vtableProtectorReleaseOkProg { bodyMeta := [] } 10 aliasSharedS0 =
-      .done (.returned ⟨u32Val 42, ⟨[smallAlloc99]⟩⟩) := rfl
+      .done (.returned ⟨u32Val 42, ⟨[smallAlloc99]⟩⟩) :=
+  resume_one release_get_call (resume_one release_get_read
+    (resume_one release_get_return release_get_suffix))
 
 private theorem vtable_mut_prot_init :
     initStateTbWith vtableMutProtectorUbProg { bodyMeta := [] } aliasSmallQuery =
@@ -702,9 +886,32 @@ private theorem vtable_mut_prot_ub :
     runStepsLoopTb vtableMutProtectorUbProg { bodyMeta := [] } 5 aliasMutS0 =
       .fault .undefined := rfl
 
+-- Separate the initial shared receiver from the rejected attempt
+-- to dispatch it through a mutable vtable slot.
+private def sharedReceiver : StateTb :=
+  { srwS0 with
+    frames := [{
+      frameId := 1
+      frame := {
+        defId := 5, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0))]
+      }
+      localTags := [.none, .ptrTag (some 2)]
+    }] }
+
+private theorem shared_receiver_init :
+    initStateTbWith vtableSharedCallsMutSlotUbProg { bodyMeta := [] } srwQuery =
+      .ok sharedReceiver := rfl
+
+private theorem shared_receiver_dispatch :
+    runStepsLoopTb vtableSharedCallsMutSlotUbProg { bodyMeta := [] } 5 sharedReceiver =
+      .fault .undefined := rfl
+
 private theorem vtable_shared_calls_mut_slot_ub :
     runProgramTbWith vtableSharedCallsMutSlotUbProg { bodyMeta := [] } srwQuery 5 =
-      .fault .undefined := rfl
+      .fault .undefined := by
+  rw [runProgramTbWith, shared_receiver_init]
+  exact shared_receiver_dispatch
 
 theorem canary_d3join_vtable_call_protectors :
     ReachesResultTbWith vtableSharedProtectorUbProg { bodyMeta := [] } aliasSmallQuery
@@ -922,9 +1129,95 @@ private theorem unsize_step12 :
 private theorem unsize_step23 :
     runNStepsTb unsizeVtableMutProg { bodyMeta := [] } 1 unsizeS2 = some unsizeS3 := rfl
 
+-- The virtual setter has written through the concrete receiver.
+-- The protected child and all three ancestors now have Unique
+-- permission. The return still has to free the indirect local.
+private def setState (pc : Nat) (value : Option Val) : StateTb :=
+  { unsizeS3 with
+    frames := {
+      frameId := 2
+      frame := {
+        defId := 1, blockIdx := 0, stmtIdx := pc
+        locals := [.immediate value, .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+          .immediate (some (u32Val 55))]
+        retDst? := some ⟨0, []⟩
+        retTarget? := some 1
+      }
+      localTags := [.none, .ptrTag (some 4), .none]
+    } :: unsizeS3.frames
+    nextFrameId := 3
+    nextTag := 5
+    tbState := {
+      frames := [{ frameId := 2, protectedTags := [(2, 4)] },
+        { frameId := 1, protectedTags := [] }]
+      allocTrees := [{
+        allocId := 2
+        tree := [
+          { tag := 1, parent := none, children := [2] },
+          { tag := 2, parent := some 1, children := [3] },
+          { tag := 3, parent := some 2, children := [4] },
+          { tag := 4, parent := some 3, children := [] }
+        ]
+        segments := [{
+          offset := 0, size := 4
+          entries := [
+            { tag := 1, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 2, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 3, loc := { perm := .unique, accessed := true, sifa := .none } },
+            { tag := 4, loc := { perm := .unique, accessed := true, sifa := .none } }
+          ]
+        }]
+      }]
+    }
+    mem := {
+      nextAllocId := 3
+      allocations := [{
+        allocId := 2, alignLog2 := 2, mutability := .mut,
+        bytes := u32LeBytes 55, live := true
+      }]
+    } }
+
+private theorem unsize_write :
+    runNStepsTb unsizeVtableMutProg { bodyMeta := [] } 2 unsizeS3 =
+      some (setState 1 none) := rfl
+
+private theorem unsize_read :
+    evalStepTbWith unsizeVtableMutProg { bodyMeta := [] } 0
+      (setState 1 none) = .step (setState 2 (some (u32Val 55))) := rfl
+
+-- After returning to the caller, only the indirect local remains
+-- to be freed. Keep the allocation and its tag tree until that step.
+private def unsizeReturned : StateTb :=
+  let callee := setState 2 (some (u32Val 55))
+  { callee with
+    frames := [{
+      frameId := 1
+      frame := {
+        defId := 5, blockIdx := 1, stmtIdx := 0
+        locals := [
+          .immediate (some (u32Val 55)),
+          .indirect ⟨2, 0⟩,
+          .immediate (some (.ptr ⟨some 2, 0, .isize⟩)),
+          .immediate (some (.dynPtr ⟨some 2, 0, .isize⟩ 0))
+        ]
+      }
+      localTags := [.none, .none, .ptrTag (some 2), .ptrTag (some 3)]
+    }]
+    tbState := { callee.tbState with frames := [{ frameId := 1, protectedTags := [] }] } }
+
+private theorem unsize_resume :
+    evalStepTbWith unsizeVtableMutProg { bodyMeta := [] } 0
+      (setState 2 (some (u32Val 55))) = .step unsizeReturned := rfl
+
+private theorem unsize_suffix :
+    runStepsLoopTb unsizeVtableMutProg { bodyMeta := [] } 6 unsizeReturned =
+      .done (.returned ⟨u32Val 55, ⟨[]⟩⟩) := rfl
+
 private theorem unsize_step3_done :
     runStepsLoopTb unsizeVtableMutProg { bodyMeta := [] } 10 unsizeS3 =
-      .done (.returned ⟨u32Val 55, ⟨[]⟩⟩) := rfl
+      .done (.returned ⟨u32Val 55, ⟨[]⟩⟩) :=
+  Eq.trans (resume_two _ _ _ _ 8 unsize_write)
+    (resume_one unsize_read (resume_one unsize_resume unsize_suffix))
 
 private def metaS0 : StateTb :=
   { srwS0 with
@@ -991,22 +1284,22 @@ private theorem meta_step02 :
 
 -- The second vtable query reborrows tag 2 once more. Normalize the
 -- computed tuple before checking its references and ownership on return.
-private def metaS5 : StateTb :=
+private def metaS3 : StateTb :=
   { metaS2 with
     frames := [{
       frameId := 1
       frame := {
-        defId := 5, blockIdx := 2, stmtIdx := 2
+        defId := 5, blockIdx := 2, stmtIdx := 0
         locals := [
-          .immediate (some (.tuple [usizeVal 8, .dynMeta 0])),
+          .immediate (none),
           .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0)),
           .immediate (some (usizeVal 4)),
           .immediate (some (usizeVal 4)),
           .immediate (some (.dynMeta 0)),
-          .immediate (some (usizeVal 8))
+          .immediate (none)
         ]
       }
-      localTags := [.seq [.none, .none], .ptrTag (some 2),
+      localTags := [.none, .ptrTag (some 2),
         .none, .none, .none, .none]
     }]
     nextFrameId := 4
@@ -1025,8 +1318,31 @@ private def metaS5 : StateTb :=
       }]
     } }
 
-private theorem meta_step25 :
-    runNStepsTb metaAndSizeOfValProg { bodyMeta := [] } 3 metaS2 =
+private def metaS5 : StateTb :=
+  { metaS3 with
+    frames := [{
+      frameId := 1
+      frame := {
+        defId := 5, blockIdx := 2, stmtIdx := 2
+        locals := [
+          .immediate (some (.tuple [usizeVal 8, .dynMeta 0])),
+          .immediate (some (.dynPtr ⟨some 1, 0, .isize⟩ 0)),
+          .immediate (some (usizeVal 4)),
+          .immediate (some (usizeVal 4)),
+          .immediate (some (.dynMeta 0)),
+          .immediate (some (usizeVal 8))
+        ]
+      }
+      localTags := [.seq [.none, .none], .ptrTag (some 2),
+        .none, .none, .none, .none]
+    }] }
+
+private theorem meta_step23 :
+    runNStepsTb metaAndSizeOfValProg { bodyMeta := [] } 1 metaS2 =
+      some metaS3 := rfl
+
+private theorem meta_step35 :
+    runNStepsTb metaAndSizeOfValProg { bodyMeta := [] } 2 metaS3 =
       some metaS5 := rfl
 
 private theorem meta_step5_done :
@@ -1058,10 +1374,12 @@ theorem canary_d3join_unsize_meta_and_prov :
       | intro hReachEnd hLast =>
         have h02 := runNStepsTb_reaches metaAndSizeOfValProg { bodyMeta := [] }
           2 metaS0 metaS2 meta_step02
-        have h25 := runNStepsTb_reaches metaAndSizeOfValProg { bodyMeta := [] }
-          3 metaS2 metaS5 meta_step25
-        exact ⟨sEnd, reachesTbWith_trans (reachesTbWith_trans h02 h25)
-          hReachEnd, hLast⟩
+        have h23 := runNStepsTb_reaches metaAndSizeOfValProg { bodyMeta := [] }
+          1 metaS2 metaS3 meta_step23
+        have h35 := runNStepsTb_reaches metaAndSizeOfValProg { bodyMeta := [] }
+          2 metaS3 metaS5 meta_step35
+        exact ⟨sEnd, reachesTbWith_trans (reachesTbWith_trans h02 h23)
+          (reachesTbWith_trans h35 hReachEnd), hLast⟩
 
 end Anneal.MiriTreeBorrows.D3JoinCanaries
 

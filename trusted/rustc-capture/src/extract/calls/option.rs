@@ -6,9 +6,9 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Closed sysroot Option methods on usize and (usize, usize).
+//! Closed sysroot Option methods on indices and plain data.
 //!
-//! Record the sysroot call itself. Option::map additionally identifies
+//! Record the sysroot call itself. Option::map and map_or also identify
 //! the statically resolved FnOnce body, whose invocation is conditional.
 //! The caller retains its original operands, destination and both edges.
 //!
@@ -19,6 +19,14 @@
 //! > None => T::default(),
 //! > Some(x) => Some(f(x)),
 //! > None => None,
+//!
+//! map_or also receives the already evaluated default. A capture-free
+//! FnOnce and a u64 result have no drop effects in the skipped arm.
+//! rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+//! library/core/src/option.rs:1221-1230
+//! > F: [const] FnOnce(T) -> U + [const] Destruct,
+//! > Some(t) => f(t),
+//! > None => default,
 
 use rustc_middle::{
     mir,
@@ -41,6 +49,17 @@ fn index_type<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
             if ts.len() == 2 && ts.iter().all(|x| x == tcx.types.usize))
 }
 
+/// Extracted IR also checks both field lists and both enum layouts.
+/// Keep this precheck before admitting the callback as non-escaping.
+fn plain_struct<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    let env = TypingEnv::fully_monomorphized();
+    matches!(*t.kind(), ty::Adt(adt, _) if adt.is_struct())
+        && !t.has_unsafe_fields()
+        && t.is_freeze(tcx, env)
+        && t.is_unpin(tcx, env)
+        && !t.needs_drop(tcx, env)
+}
+
 /// Check the same closed signature at the escape check and the call site.
 /// The call site also checks the FnOnce adapter and captures its body.
 pub(in crate::extract) fn is_static_option_map<'tcx>(
@@ -49,12 +68,9 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
     func: &mir::Operand<'tcx>,
     args: &[Spanned<mir::Operand<'tcx>>],
 ) -> bool {
-    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
-        return false;
-    }
+    let mode = current_aliasing_mode();
     let Some((_, ga, path)) = direct_core_call_callee(tcx, func) else { return false };
-    let [input, f] = args else { return false };
-    if path != "core::option::Option::<T>::map" || ga.len() != 3 {
+    if ga.len() != 3 {
         return false;
     }
     let (Some(src), Some(dst), Some(callback)) =
@@ -62,9 +78,19 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
     else {
         return false;
     };
-    index_type(tcx, src)
-        && index_type(tcx, dst)
-        && !mentions_closure(input.node.ty(decls, tcx))
+    let (input, f) = match (path.as_str(), args) {
+        ("core::option::Option::<T>::map", [input, f])
+            if mode == ir::AliasingMode::TreeBorrowsV3
+                && ((index_type(tcx, src) && index_type(tcx, dst))
+                    || (plain_struct(tcx, src) && plain_struct(tcx, dst))) => (input, f),
+        ("core::option::Option::<T>::map_or", [input, fallback, f])
+            if mode != ir::AliasingMode::ConcurrentV2
+                && dst == tcx.types.u64
+                && fallback.node.ty(decls, tcx) == dst
+                && plain_struct(tcx, src) => (input, f),
+        _ => return false,
+    };
+    !mentions_closure(input.node.ty(decls, tcx))
         && callback == f.node.ty(decls, tcx)
         && matches!(*callback.kind(), ty::Closure(_, args)
             if args.as_closure().upvar_tys().is_empty()
@@ -105,7 +131,7 @@ pub(super) fn option_call<'tcx>(
     mode: UnwindMode<'_>,
     instances: &mut Vec<ty::Instance<'tcx>>,
 ) -> Result<Option<RawTerminator>> {
-    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 || in_cleanup {
+    if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2 || in_cleanup {
         return Ok(None);
     }
     let mir::TerminatorKind::Call { func, args, destination, target: Some(exit), unwind, .. } =
@@ -115,10 +141,12 @@ pub(super) fn option_call<'tcx>(
     };
     let Some((did, ga, path)) = direct_core_call_callee(tcx, func) else { return Ok(None) };
     match path.as_str() {
-        "core::option::Option::<T>::map"
+        "core::option::Option::<T>::map" | "core::option::Option::<T>::map_or"
             if is_static_option_map(tcx, &caller.local_decls, func, args) => {}
         "core::option::Option::<T>::unwrap_or" | "core::option::Option::<T>::unwrap_or_default"
-            if ga.len() == 1 && ga[0].as_type().is_some_and(|t| index_type(tcx, t)) => {}
+            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                && ga.len() == 1
+                && ga[0].as_type().is_some_and(|t| index_type(tcx, t)) => {}
         _ => return Ok(None),
     }
     let unwind = unwind_action(*unwind, "Option call", mode)?;
@@ -132,7 +160,8 @@ pub(super) fn option_call<'tcx>(
     }
     let args = args.iter().map(|a| operand(tcx, env, &a.node)).collect::<Result<_>>()?;
     let target = Some(exit.as_u32());
-    if path.ends_with("::map") {
+    let map_or = path.ends_with("::map_or");
+    if map_or || path.ends_with("::map") {
         let callee = static_callback(
             tcx,
             env,
@@ -142,7 +171,7 @@ pub(super) fn option_call<'tcx>(
             ty::ClosureKind::FnOnce,
         )?;
         return Ok(Some(RawTerminator::LocalCallVia {
-            via: ir::CallVia::OptionMap,
+            via: if map_or { ir::CallVia::OptionMapOr } else { ir::CallVia::OptionMap },
             callee: super::callee_ref(instances, callee),
             args,
             dst,

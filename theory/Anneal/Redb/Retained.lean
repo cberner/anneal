@@ -271,6 +271,13 @@ private theorem column_total {w : Option Nat} {table base n last : Nat}
   refine ⟨point, bound, ?_, trace⟩
   rw [segment first point ⟨le, bound⟩, size, Nat.add_sub_cancel_left]
 
+/-- The final boundary of the decoded key column is the start of the
+value payload. This includes fixed-width and zero-width layouts. -/
+theorem column_end {w : Option Nat} {table base n last : Nat} {fields : List Bytes}
+    (origin : base ≤ raw.length) (read : readColumn raw w n table base = some (fields,last)) :
+    boundary raw w table base n = some last :=
+  (column_total origin read).1
+
 def pairSize (e : Entry) : Nat := e.1.length + e.2.length
 
 private theorem zip_total {ks vs : List Bytes} (length : ks.length = vs.length) :

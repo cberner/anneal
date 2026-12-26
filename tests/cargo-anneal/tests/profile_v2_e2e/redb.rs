@@ -261,10 +261,20 @@ pub(crate) fn captures_pinned_redb_page_builders() {
     check_capture(&dir, cmd, 14, 14);
     check_tb_lemmas(
         &dir.path().join("capture"),
-        &["Trusted/MirSemantics/Boundary", "Anneal/Redb/EncodedWrites"],
+        &[
+            "Trusted/MirSemantics/Boundary",
+            "Anneal/Redb/EncodedUpdate",
+            "Anneal/MirWp/TbGetter",
+            "Anneal/MirWp/TbFraming",
+        ],
         &[
             ("RedbTb", include_str!("RedbTb.lean")),
             ("RedbWriters", include_str!("RedbWriters.lean")),
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("WriterBridge", include_str!("writer/WriterBridge.lean")),
+            ("WriterSlots", include_str!("writer/WriterSlots.lean")),
+            ("RawLeafOne", include_str!("writer/RawLeafOne.lean")),
+            ("RawLeafInsert", include_str!("writer/RawLeafInsert.lean")),
         ],
     );
 
@@ -628,6 +638,7 @@ pub(crate) fn checks_pinned_redb_leaf_planner() {
         planner!("PlanRun"),
         planner!("PlanVerified"),
         planner!("PlanEdit"),
+        planner!("PlanMap"),
         planner!("PlanExamples"),
     ]);
     let mut imports = RETAINED_IMPORTS.to_vec();
@@ -636,11 +647,652 @@ pub(crate) fn checks_pinned_redb_leaf_planner() {
         "Anneal/MirSymExec/V2/Program/Borrow",
         "Anneal/MirWp/TbQueries",
         "Anneal/Redb/Mutation",
+        "Anneal/Redb/LeafUpdate",
         "Anneal/Redb/LeafField",
     ]);
     check_tb_lemmas(&capture, &imports, &modules);
 }
 
+/// The 17-body capture shares the retained-index and large-value
+/// endpoints, but no allocator service. Execute the concrete
+/// PageImpl monomorphization of the in-place insertion guard.
+pub(crate) fn checks_pinned_redb_insertion_space() {
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    cmd.args([
+        "--select",
+        "tree_store::btree_base::is_single_large_value",
+        "--select",
+        "tree_store::btree_base::retained_after_removals",
+    ]);
+    let path = "tree_store::btree_base::LeafMutator::<'b>::sufficient_insert_inplace_space";
+    let args = ["tree_store::page_store::base::PageImpl"];
+    cmd.arg("--instantiate").arg(json!({"path": path, "args": args}).to_string());
+    check_capture(&dir, cmd, 3, 17);
+    let capture = dir.path().join("capture");
+
+    macro_rules! insert {
+        ($name:literal) => {
+            ($name, include_str!(concat!("insert/", $name, ".lean")))
+        };
+    }
+    let mut modules = retained_modules([insert!("LeafIds"), insert!("RetIds")]);
+    // Keep only the lower-level helpers for offsets, sizes and byte reads.
+    modules.retain(|(n, _)| {
+        !n.starts_with("Ret")
+            || matches!(
+                *n,
+                "RetIds"
+                    | "RetPage"
+                    | "RetGet"
+                    | "RetGetter"
+                    | "RetEdgeMath"
+                    | "RetKeyBridge"
+                    | "RetPrevious"
+                    | "RetCallCount"
+                    | "RetFirstValue"
+                    | "RetValueStart"
+                    | "RetValueCount"
+                    | "RetValueTag"
+                    | "RetValueWidth"
+                    | "RetValuePred"
+                    | "RetValueRead"
+                    | "RetValueLast"
+                    | "RetValueKey"
+                    | "RetValueMath"
+                    | "RetValueFixed"
+                    | "RetValueOffset"
+                    | "RetValueTest"
+                    | "RetValueLocate"
+                    | "RetValueLoad"
+                    | "RetValueRange"
+                    | "RetValueGet"
+                    | "RetValueUse"
+                    | "RetValueArray"
+                    | "RetValueEnd"
+            )
+    });
+    modules.extend([
+        insert!("InsCompare"),
+        leaf!("InsFrame"),
+        leaf!("InsEnter2"),
+        leaf!("InsReady"),
+        leaf!("InsNewFrame"),
+        leaf!("InsNewSlice"),
+        leaf!("InsCount"),
+        leaf!("InsNewArray"),
+        leaf!("InsData"),
+        insert!("MemoryIds"),
+        ("BranchBuffer", include_str!("branch/BranchBuffer.lean")),
+        ("BranchMemory", include_str!("branch/BranchMemory.lean")),
+        insert!("InsSpace"),
+        insert!("InsFrameRoot"),
+        leaf!("ReadReturn"),
+        ("BranchCall", include_str!("branch/BranchCall.lean")),
+        insert!("InsMemory"),
+        insert!("InsNumber"),
+        leaf!("InsCodec"),
+        leaf!("InsEncode"),
+        leaf!("InsImage"),
+        insert!("InsBacking"),
+        insert!("InsGrowth"),
+        insert!("InsInput"),
+        insert!("InsSeed"),
+        insert!("InsReturn"),
+        insert!("InsTag"),
+        insert!("InsEntry"),
+        insert!("InsArena"),
+        insert!("InsLedger"),
+        insert!("InsOpen"),
+        insert!("InsInvoke"),
+        insert!("InsAsk"),
+        leaf!("InsRetag"),
+        insert!("InsPop"),
+        leaf!("InsAggregate"),
+        leaf!("InsNew"),
+        insert!("InsInspect"),
+        insert!("InsStored"),
+        leaf!("WidthSlot"),
+        leaf!("WidthRead"),
+        insert!("InsColumn"),
+        insert!("InsColumnRead"),
+        insert!("InsColumnCost"),
+        insert!("InsBook"),
+        insert!("InsOwner"),
+        insert!("InsSpill"),
+        insert!("InsCapacity"),
+        insert!("InsNumberRead"),
+        insert!("InsOrder"),
+        insert!("InsDecision"),
+        insert!("InsLength"),
+        insert!("InsRoom"),
+        insert!("InsReadLength"),
+        insert!("InsSubtract"),
+        insert!("InsPayload"),
+        insert!("InsCast"),
+        insert!("InsFinalFrame"),
+        insert!("InsGuards"),
+        insert!("InsLastIndex"),
+        insert!("InsBoundary"),
+        insert!("InsFacts"),
+        insert!("InsAfter"),
+        ("RetLargeCount", include_str!("planner/RetLargeCount.lean")),
+        ("RetLargeTotal", include_str!("planner/RetLargeTotal.lean")),
+        ("RetLargeMeasure", include_str!("planner/RetLargeMeasure.lean")),
+        insert!("InsTotal"),
+        insert!("InsFree"),
+        insert!("InsFinish"),
+        insert!("InsScale"),
+        insert!("InsWideJoin"),
+        insert!("InsWide"),
+        insert!("InsFinalCall"),
+        insert!("InsExit"),
+        insert!("InsRelease"),
+        insert!("InsFinal"),
+        insert!("InsBill"),
+        insert!("InsBefore"),
+        insert!("InsGuardsRun"),
+        insert!("InsExact"),
+        insert!("InsSplit"),
+        insert!("InsWitness"),
+        insert!("InsExample"),
+    ]);
+    let mut imports = RETAINED_IMPORTS.to_vec();
+    imports.extend([
+        "Anneal/MirSymExec/V2/Program/Borrow",
+        "Anneal/MirSymExec/V2/Program/Option",
+        "Anneal/MirWp/LeBytesBridge",
+        "Anneal/Redb/Extents",
+    ]);
+    check_tb_lemmas(&capture, &imports, &modules);
+}
+
+/// These accessors observe one field and leave the service handles
+/// untouched. Exercise both outcomes for each key type.
+pub(crate) fn checks_pinned_redb_entry_queries() {
+    for (path, count, module, source) in [
+        ("tree_store::btree::Btree::<K, V>::len", 4, "RedbLength", include_str!("RedbLength.lean")),
+        (
+            "tree_store::btree_cursor::Cursor::<K, V>::check_not_errored",
+            2,
+            "RedbStatus",
+            include_str!("RedbStatus.lean"),
+        ),
+    ] {
+        let (dir, request) = stage_redb();
+        let mut cmd = tree_borrows_capture(&dir, &request);
+        for key in ["u64", "&[u8]"] {
+            cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
+        }
+        check_capture(&dir, cmd, 2, count);
+        check_tb_lemmas(
+            &dir.path().join("capture"),
+            &["Trusted/MirSemantics/Boundary"],
+            &[("RedbTb", include_str!("RedbTb.lean")), (module, source)],
+        );
+    }
+
+    // The positioned getters borrow the active leaf and expose the
+    // leaf page number or the position. An absent leaf aborts.
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    for key in ["u64", "&[u8]"] {
+        for method in ["page_number", "position"] {
+            let path = format!("tree_store::btree_cursor::Cursor::<K, V>::{method}");
+            cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
+        }
+    }
+    check_capture(&dir, cmd, 4, 5);
+    check_tb_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("RedbCursorGetters", include_str!("RedbCursorGetters.lean")),
+        ],
+    );
+
+    // Each selected method transfers one page into or out of a record.
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    for method in ["new", "into_parts"] {
+        cmd.arg("--select").arg(format!("tree_store::btree_cursor::Branch::{method}"));
+    }
+    for key in ["u64", "&[u8]"] {
+        for method in ["new", "into_raw"] {
+            let path = format!("tree_store::btree_iters::EntryGuard::<K, V>::{method}");
+            cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
+        }
+    }
+    check_capture(&dir, cmd, 6, 6);
+    check_tb_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("RedbPageTransfer", include_str!("RedbPageTransfer.lean")),
+        ],
+    );
+
+    // Move a page into the immutable guard. All other storage
+    // variants are excluded from this closed constructor capture.
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    for key in ["u64", "&[u8]"] {
+        let path = "tree_store::btree_base::AccessGuard::<'a, V>::with_page";
+        cmd.arg("--instantiate").arg(json!({"path": path, "args": [key]}).to_string());
+    }
+    check_capture(&dir, cmd, 2, 2);
+    check_tb_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("GuardResult", include_str!("GuardResult.lean")),
+        ],
+    );
+
+    // A borrowed entry can copy its key into a fresh, disjoint buffer.
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    for key in ["u64", "&[u8]"] {
+        let path = "tree_store::btree_iters::EntryGuard::<K, V>::key_data";
+        cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
+    }
+    check_capture(&dir, cmd, 2, 3);
+    check_tb_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("RedbKeyData", include_str!("RedbKeyData.lean")),
+        ],
+    );
+
+    // The range chooses its open end by direction. Compare the same
+    // bytes under both key orders and check exclusion at equality.
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    for key in ["u64", "&[u8]"] {
+        let path =
+            "tree_store::btree_cursor_range::BtreeCursorRange::<K, V>::entry_within_open_bound";
+        cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
+    }
+    check_capture(&dir, cmd, 2, 8);
+    check_tb_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("RangeView", include_str!("RangeView.lean")),
+            ("RangeFirst", include_str!("RangeFirst.lean")),
+            ("RangeWord", include_str!("RangeWord.lean")),
+            ("RangeBytes", include_str!("RangeBytes.lean")),
+            ("RangeEqual", include_str!("RangeEqual.lean")),
+            ("RangeUnbounded", include_str!("RangeUnbounded.lean")),
+        ],
+    );
+
+    // A reduced caller chooses a borrowed page or transfers an owner.
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/lib.rs"), include_str!("fallback.rs")).unwrap();
+    let request = json!({"compilation": {"source_files": ["src/lib.rs"]}});
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    for method in ["choose", "descend", "transfer"] {
+        cmd.arg("--select").arg(method);
+    }
+    check_capture(&dir, cmd, 3, 3);
+    check_tb_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("PageFallback", include_str!("PageFallback.lean")),
+        ],
+    );
+}
+
+fn select_branch_accessors(cmd: &mut Command) {
+    let branch = "tree_store::btree_base::BranchAccessor::<'b, T>";
+    let page = "tree_store::page_store::base::PageImpl";
+    for method in [
+        "child_checksum",
+        "child_page",
+        "count_children",
+        "key",
+        "key_end",
+        "key_offset",
+        "key_section_start",
+        "new",
+        "num_keys",
+        "total_length",
+    ] {
+        cmd.arg("--instantiate")
+            .arg(json!({"path": format!("{branch}::{method}"), "args": [page]}).to_string());
+    }
+    for key in ["u64", "&[u8]"] {
+        cmd.arg("--instantiate").arg(
+            json!({"path": format!("{branch}::child_for_key"), "args": [page, key]}).to_string(),
+        );
+    }
+}
+
+/// A single captured program contains both search paths and their real Key
+/// implementations, both constructors and value_range. Compose these
+/// executions over a tree with an admitted caller image for each page.
+pub(crate) fn checks_pinned_redb_leaf_search() {
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    cmd.args(["--shard-min-bodies", "48"]);
+    select_branch_accessors(&mut cmd);
+    let accessor = "tree_store::btree_base::LeafAccessor::<'a>";
+    for key in ["u64", "&[u8]"] {
+        for method in ["position", "find_key"] {
+            let path = format!("{accessor}::{method}");
+            cmd.arg("--instantiate").arg(json!({"path": path, "args": [key]}).to_string());
+        }
+    }
+    for method in ["new", "value_range"] {
+        cmd.arg("--instantiate")
+            .arg(json!({"path": format!("{accessor}::{method}"), "args": []}).to_string());
+    }
+    check_capture(&dir, cmd, 18, 31);
+    let capture = dir.path().join("capture");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
+    let bodies = &manifest["program"]["bodies"];
+    let base = "rust-path-v1::tree_store::btree_base";
+    let page = "tree_store::page_store::base::PageImpl";
+    for (branch, find, position, key) in [(1usize, 12usize, 15usize, "&[u8]"), (2, 13, 16, "u64")] {
+        assert_eq!(
+            bodies[branch]["identity"],
+            format!("{base}::BranchAccessor::<'_, {page}>::child_for_key::<{key}>")
+        );
+        for (id, method) in [(find, "find_key"), (position, "position")] {
+            assert_eq!(
+                bodies[id]["identity"],
+                format!("{base}::LeafAccessor::<'_>::{method}::<{key}>")
+            );
+        }
+    }
+    assert_eq!(bodies[9]["identity"], format!("{base}::BranchAccessor::<'_, {page}>::new"));
+    assert_eq!(
+        bodies[18]["identity"],
+        format!("rust-path-v1::<{page} as tree_store::page_store::base::Page>::memory")
+    );
+    assert_eq!(bodies[14]["identity"], format!("{base}::LeafAccessor::<'_>::new"));
+    assert_eq!(bodies[17]["identity"], format!("{base}::LeafAccessor::<'_>::value_range"));
+    macro_rules! retained {
+        ($name:literal) => {
+            ($name, include_str!(concat!("retained/", $name, ".lean")))
+        };
+    }
+    macro_rules! search {
+        ($name:literal) => {
+            ($name, include_str!(concat!("search/", $name, ".lean")))
+        };
+    }
+    macro_rules! branch {
+        ($name:literal) => {
+            ($name, include_str!(concat!("branch/", $name, ".lean")))
+        };
+    }
+
+    // Both accessors use the same offset sequence after setting up the
+    // slice. Check that proof twice with their different local layouts and
+    // block indices. Only the adapter import and namespace differ.
+    let mut offset = include_str!("leaf/ReadOffset.lean").to_owned();
+    for (from, to) in [
+        ("public import LeafGet\n", "public import BranchGet\n"),
+        ("namespace Search\n", "namespace BranchOffset\nopen Search\n"),
+        ("end Search\n", "end BranchOffset\n"),
+    ] {
+        assert_eq!(offset.matches(from).count(), 1, "{from}");
+        offset = offset.replacen(from, to, 1);
+    }
+    check_tb_lemmas(
+        &capture,
+        &[
+            "Anneal/MirSymExec/V2/MemLawsCodec",
+            "Anneal/MirSymExec/V2/Program/Arithmetic",
+            "Anneal/MirSymExec/V2/Program/Borrow",
+            "Anneal/MirSymExec/V2/Program/Conversion",
+            "Anneal/MirSymExec/V2/Program/Reclaim",
+            "Anneal/MirWp/Scalars",
+            "Anneal/MirWp/TbCalls",
+            "Anneal/MirWp/TbCore",
+            "Anneal/MirWp/TbGetter",
+            "Anneal/MirWp/TbPromoteFrame",
+            "Anneal/MirWp/TbTransient",
+            "Anneal/MirWp/V2Memory/Core",
+            "Anneal/MirWp/V2StepShield",
+            "Anneal/NatBitwise",
+            "Anneal/Redb/BranchKeys",
+            "Anneal/Redb/Decode",
+            "Anneal/Redb/KeyOrder",
+            "Anneal/Redb/LeafHeader",
+            "Anneal/Redb/LeafKeys",
+            "Anneal/Redb/LookupPath",
+            "Anneal/Redb/RetainedFold",
+            "Trusted/MirSemantics/Boundary",
+        ],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            search!("LeafIds"),
+            leaf!("ReadBase"),
+            leaf!("LeafArray"),
+            leaf!("LeafReadBytes"),
+            search!("CompareIds"),
+            search!("ReadCompare"),
+            search!("ReadDecode"),
+            leaf!("ReadFrame"),
+            search!("LeafGrow"),
+            search!("Advance"),
+            search!("ReadLoan"),
+            search!("ReadNumber"),
+            search!("ReadResult"),
+            search!("ReadExit"),
+            leaf!("LeafBase"),
+            search!("SearchLoop"),
+            search!("SearchCalls"),
+            search!("SearchCompare"),
+            leaf!("ReadReturn"),
+            search!("SearchFetch"),
+            leaf!("LeafSlice"),
+            search!("SearchSubslice"),
+            leaf!("ReadWidth"),
+            leaf!("ReadTags"),
+            leaf!("ReadPayload"),
+            leaf!("ReadProject"),
+            leaf!("LeafSection"),
+            leaf!("LeafGetter"),
+            leaf!("LeafStart"),
+            leaf!("LeafTags"),
+            leaf!("LeafBounds"),
+            leaf!("LeafGet"),
+            leaf!("ReadOffset"),
+            leaf!("LeafEnd"),
+            search!("Whole"),
+            leaf!("LeafWidths"),
+            leaf!("ReadRoots"),
+            leaf!("LeafEntry"),
+            search!("SearchResult"),
+            leaf!("LeafFrame"),
+            search!("NumberResult"),
+            search!("ReadStart"),
+            ("RetIds", include_str!("search/RangeIds.lean")),
+            leaf!("InsFrame"),
+            leaf!("InsEnter2"),
+            leaf!("InsReady"),
+            leaf!("InsNewFrame"),
+            leaf!("InsNewSlice"),
+            leaf!("InsCount"),
+            leaf!("InsNewArray"),
+            leaf!("InsData"),
+            leaf!("InsRetag"),
+            leaf!("InsAggregate"),
+            leaf!("InsNew"),
+            search!("LeafMakeEntry"),
+            search!("ReadAccessor"),
+            search!("LeafMakeReturn"),
+            retained!("RetPage"),
+            retained!("RetGetter"),
+            retained!("RetEdgeMath"),
+            retained!("RetKeyBridge"),
+            retained!("RetPrevious"),
+            retained!("RetCallCount"),
+            retained!("RetFirstValue"),
+            retained!("RetValueStart"),
+            retained!("RetValueCount"),
+            retained!("RetValueTag"),
+            retained!("RetValueWidth"),
+            retained!("RetValuePred"),
+            retained!("RetValueRead"),
+            retained!("RetValueLast"),
+            retained!("RetValueKey"),
+            retained!("RetValueMath"),
+            retained!("RetValueFixed"),
+            retained!("RetValueOffset"),
+            retained!("RetValueTest"),
+            retained!("RetValueLocate"),
+            retained!("RetValueLoad"),
+            retained!("RetValueRange"),
+            retained!("RetValueGet"),
+            retained!("RetValueUse"),
+            retained!("RetValueArray"),
+            retained!("RetValueEnd"),
+            search!("RangeFrame"),
+            search!("RangeOpen"),
+            search!("RangeEntry"),
+            search!("RangeCall"),
+            search!("RangeUnpack"),
+            search!("RangeAnswer"),
+            search!("RangeResult"),
+            search!("RangeRead"),
+            search!("LeafMakeExact"),
+            search!("LeafPath"),
+            branch!("MemoryIds"),
+            branch!("BranchBuffer"),
+            branch!("BranchMemory"),
+            branch!("BranchField"),
+            branch!("BranchGetter"),
+            branch!("BranchLoad"),
+            branch!("BranchCall"),
+            branch!("BranchRead"),
+            branch!("BranchSize"),
+            branch!("BranchWidth"),
+            ("PageIds", include_str!("branch/LookupPageIds.lean")),
+            branch!("PageBits"),
+            branch!("BranchImage"),
+            branch!("BranchLoop"),
+            branch!("BranchCompare"),
+            branch!("BranchReady"),
+            branch!("BranchRoots"),
+            branch!("BranchInitial"),
+            branch!("BranchEntry"),
+            branch!("PageArithmetic"),
+            branch!("PageConvert"),
+            branch!("PageLoad"),
+            branch!("PageIndex"),
+            branch!("PageSteps"),
+            branch!("BranchRequest"),
+            branch!("BranchCheck"),
+            branch!("BranchIndex"),
+            branch!("BranchProbe"),
+            branch!("BranchSlice"),
+            branch!("BranchPack"),
+            branch!("BranchPortion"),
+            branch!("BranchSection"),
+            branch!("BranchTag"),
+            branch!("BranchVariable"),
+            branch!("BranchFixed"),
+            branch!("BranchGet"),
+            ("BranchReadOffset", offset.as_str()),
+            branch!("BranchEnd"),
+            branch!("BranchOffset"),
+            branch!("BranchBounds"),
+            branch!("BranchTry"),
+            branch!("BranchSeparator"),
+            branch!("BranchExtract"),
+            branch!("BranchReturn"),
+            branch!("BranchChildOffset"),
+            branch!("BranchChildRead"),
+            branch!("BranchArrayRead"),
+            branch!("BranchPage"),
+            branch!("BranchChild"),
+            branch!("BranchSelect"),
+            branch!("BranchSelected"),
+            branch!("BranchAnswer"),
+            branch!("BranchRoute"),
+            branch!("BranchResult"),
+            branch!("BranchMake"),
+            branch!("BranchMakePage"),
+            branch!("BranchMakeSlice"),
+            branch!("BranchMakeCount"),
+            branch!("BranchMakeStruct"),
+            branch!("BranchMakeResult"),
+            branch!("BranchMakeOpen"),
+            branch!("BranchMakeEntry"),
+            branch!("BranchMakeReturn"),
+            branch!("BranchExample"),
+            branch!("BranchMakeExact"),
+            branch!("BranchPath"),
+            branch!("BranchRegression"),
+            search!("Lookup"),
+            search!("LookupRegression"),
+        ],
+    );
+}
+
+/// Tree Borrows admits the references nested in the leaf accessor.
+/// Capture the real bodies with their dependencies, without any stubs.
+pub(crate) fn captures_pinned_redb_leaf_accessors() {
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    let leaf = "tree_store::btree_base::LeafAccessor::<'a>";
+    for method in [
+        "new",
+        "num_pairs",
+        "key_section_start",
+        "key_start",
+        "value_start",
+        "value_range",
+        "key_unchecked",
+        "length_of_pairs",
+        "total_length",
+        "key_end",
+        "entry",
+        "entry_ranges",
+        "last_entry",
+        "length_of_keys",
+        "length_of_values",
+        "offset_of_first_value",
+        "offset_of_value",
+        "value_end",
+    ] {
+        cmd.arg("--select").arg(format!("{leaf}::{method}"));
+    }
+    for path in CURSOR_BOUNDS {
+        cmd.args(["--select", path]);
+    }
+    for key in ["u64", "&[u8]"] {
+        for path in [
+            format!("{leaf}::position"),
+            format!("{leaf}::find_key"),
+            "tree_store::btree_cursor::lower_bound_entry".to_owned(),
+            "tree_store::btree_iters::bounds_are_empty".to_owned(),
+        ] {
+            cmd.arg("--instantiate").arg(json!({"path": path, "args": [key]}).to_string());
+        }
+    }
+
+    check_capture(&dir, cmd, 28, 32);
+}
+
+/// Kernel-check standalone Tree Borrows lemmas over the captured MIR.
+/// The theorem statements include their own preconditions, so these
+/// tests make no unconditional verification claim.
 fn check_tb_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) {
     let lean = &tools().lean;
     let lib = anneal_testkit::captured_lean::workspace_lean_lib(lean, imports);
@@ -652,7 +1304,8 @@ fn check_tb_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) {
     for module in std::iter::once("Captured").chain(modules.iter().map(|m| m.0)) {
         // Reducing the complete append operation in the kernel retains
         // the intermediate page stores until the comparison finishes.
-        let limit = if module == "RedbWriters" { "-M5120" } else { "-M2048" };
+        let limit =
+            if matches!(module, "RedbWriters" | "RawLeafOne") { "-M5120" } else { "-M2048" };
         let out = Command::new(lean)
             .current_dir(proof.path())
             .env("LEAN_PATH", std::env::join_paths([lib.as_path(), proof.path()]).unwrap())
@@ -663,7 +1316,163 @@ fn check_tb_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) {
             .output()
             .unwrap();
         assert!(out.status.success(), "{module}: {out:?}");
+        if module == "RedbKernel" {
+            // The kernel must reject a false equality via this tactic.
+            let wrong =
+                "prelude\nimport RedbKernel\nexample : ∀ x : UInt8, x = 7 := by redb_kernel_refl\n";
+            fs::write(proof.path().join("Wrong.lean"), wrong).unwrap();
+            let bad = Command::new(lean)
+                .current_dir(proof.path())
+                .env("LEAN_PATH", std::env::join_paths([lib.as_path(), proof.path()]).unwrap())
+                .args([
+                    "-j1",
+                    limit,
+                    "-DElab.async=false",
+                    "-Ddebug.skipKernelTC=false",
+                    "Wrong.lean",
+                ])
+                .output()
+                .unwrap();
+            assert!(!bad.status.success(), "{bad:?}");
+            assert!(
+                String::from_utf8_lossy(&bad.stdout).contains("(kernel) declaration type mismatch"),
+                "{bad:?}"
+            );
+        }
     }
+}
+
+const LEAF_COUNT: &str = "tree_store::btree_base::LeafAccessor::<'a>::num_pairs";
+
+fn check_leaf_count(dir: &TempDir, request: &Value) -> String {
+    let mut cmd = tree_borrows_capture(dir, request);
+    cmd.args(["--select", LEAF_COUNT]);
+    check_capture(dir, cmd, 1, 1);
+    fs::read_to_string(dir.path().join("capture/Captured.lean")).unwrap()
+}
+
+/// The pinned and reduced inputs must produce the same getter. Show
+/// that its scalar read requires plain bytes and derive that condition
+/// for the correctly stored result of LeafAccessor::new.
+pub(crate) fn checks_pinned_redb_leaf_count() {
+    let (dir, request) = stage_redb();
+    let pinned = check_leaf_count(&dir, &request);
+    let reduced = TempDir::new().unwrap();
+    fs::create_dir(reduced.path().join("src")).unwrap();
+    fs::write(reduced.path().join("src/lib.rs"), include_str!("leaf_count/lib.rs")).unwrap();
+    let sources = json!({"compilation": {"source_files": ["src/lib.rs"]}});
+    assert_eq!(pinned, check_leaf_count(&reduced, &sources));
+    check_tb_lemmas(
+        &dir.path().join("capture"),
+        &[
+            "Anneal/MirWp/TbGetter",
+            "Anneal/MirWp/LeBytesBridge",
+            "Anneal/MirWp/V2StepShield",
+            "Anneal/MirSymExec/V2/MemLawsCodec",
+            "Anneal/Redb/LeafCount",
+        ],
+        &[
+            ("Spec", include_str!("leaf_count/Spec.lean")),
+            ("Proof", include_str!("leaf_count/Proof.lean")),
+        ],
+    );
+}
+
+/// Check the decoder for all 8-byte inputs, including unused high bits.
+pub(crate) fn verifies_pinned_redb_page_number() {
+    check_page_encoding(
+        "page-number",
+        &["tree_store::page_store::base::PageNumber::from_le_bytes"],
+        include_str!("page_number/Spec.lean"),
+        include_str!("page_number/spec-surface.golden.json"),
+        &[
+            ("PageArithmetic", include_str!("branch/PageArithmetic.lean")),
+            ("PageBits", include_str!("branch/PageBits.lean")),
+            ("PageConvert", include_str!("branch/PageConvert.lean")),
+            ("PageIds", include_str!("page_number/PageIds.lean")),
+            ("PageIndex", include_str!("branch/PageIndex.lean")),
+            ("PageInput", include_str!("page_number/PageInput.lean")),
+            ("PageLoad", include_str!("branch/PageLoad.lean")),
+            ("PageReturn", include_str!("page_number/PageReturn.lean")),
+            ("PageSteps", include_str!("branch/PageSteps.lean")),
+            ("Proof", include_str!("page_number/Proof.lean")),
+        ],
+        ("Nat.div n 1048576", "Nat.div n 524288"),
+    );
+}
+
+/// Both requested key types use the actual PageImpl. The Lean check
+/// exercises a concrete memory() call. No lookup theorem is claimed.
+pub(crate) fn captures_pinned_redb_branch_accessors() {
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    let page = "tree_store::page_store::base::PageImpl";
+    select_branch_accessors(&mut cmd);
+    check_capture(&dir, cmd, 12, 18);
+
+    let capture = dir.path().join("capture");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["program"]["bodies"][12]["identity"],
+        format!("rust-path-v1::<{page} as tree_store::page_store::base::Page>::memory")
+    );
+    check_tb_lemmas(
+        &capture,
+        &[
+            "Trusted/MirSemantics/Boundary",
+            "Anneal/NatBitwise",
+            "Anneal/MirWp/TbCalls",
+            "Anneal/MirSymExec/V2/Program/Conversion",
+            "Anneal/Redb/KeyOrder",
+            "Anneal/Redb/Decode",
+        ],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("RedbArc", include_str!("RedbArc.lean")),
+            ("PageIds", include_str!("branch/PageIds.lean")),
+            ("PageBits", include_str!("branch/PageBits.lean")),
+            ("PageArithmetic", include_str!("branch/PageArithmetic.lean")),
+            ("PageConvert", include_str!("branch/PageConvert.lean")),
+            ("PageLoad", include_str!("branch/PageLoad.lean")),
+            ("PageIndex", include_str!("branch/PageIndex.lean")),
+            ("PageSteps", include_str!("branch/PageSteps.lean")),
+        ],
+    );
+
+    // Owner cloning would touch the atomic counters.
+    let (dir, request) = stage_redb();
+    let out = tree_borrows_capture(&dir, &request)
+        .args(["--select", &format!("{page}::to_arc")])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let refused: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(refused["status"], "unsupported");
+    assert!(
+        refused["unsupported"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Arc<[u8]> requires a shared reference")
+    );
+    assert!(!dir.path().join("capture/Captured.lean").exists());
+}
+
+const CURSOR_BOUNDS: [&str; 2] = [
+    "tree_store::btree_cursor::Position::<'a>::from_lower_bound",
+    "tree_store::btree_cursor::Position::<'a>::from_upper_bound",
+];
+
+pub(crate) fn verifies_pinned_redb_cursor_bounds() {
+    let (dir, mut request) = stage_redb();
+    request["scope"]["roots"] = json!(CURSOR_BOUNDS);
+    verify_unit(
+        &dir,
+        &request,
+        include_str!("../fixtures/profile_v2_cursor_bounds/Spec.lean"),
+        include_str!("../fixtures/profile_v2_cursor_bounds/Proof.lean"),
+        CURSOR_BOUNDS.len(),
+    );
 }
 
 pub(crate) fn verifies_pinned_redb_branch_occupancy() {
@@ -692,6 +1501,40 @@ pub(crate) fn verifies_pinned_redb_deleted_pairs() {
         1,
     );
 }
+
+pub(crate) fn verifies_pinned_redb_key() {
+    let (dir, mut request) = stage_redb();
+    request["scope"]["roots"] =
+        json!(["<u64 as types::Value>::from_bytes", "<u64 as types::Key>::compare"]);
+    request["scope"]["instantiations"] =
+        json!([{"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}]);
+    verify_unit(
+        &dir,
+        &request,
+        include_str!("../fixtures/profile_v2_redb_key/Spec.lean"),
+        include_str!("../fixtures/profile_v2_redb_key/Proof.lean"),
+        3,
+    );
+}
+
+pub(crate) fn verifies_pinned_redb_slice() {
+    let (dir, mut request) = stage_redb();
+    request["scope"]["roots"] = json!(["<&[u8] as types::Value>::from_bytes"]);
+    verify_unit(
+        &dir,
+        &request,
+        include_str!("../fixtures/profile_v2_redb_slice/Spec.lean"),
+        include_str!("../fixtures/profile_v2_redb_slice/Proof.lean"),
+        1,
+    );
+}
+
+const LEAF_NEW: &str = "tree_store::btree_base::LeafAccessor::<'a>::new";
+const KEY_COMPARE: &str = "<&[u8] as types::Key>::compare";
+const NEW_SPEC: &str = include_str!("../fixtures/profile_v2_leaf_new/Spec.lean");
+const NEW_PROOF: &str = include_str!("../fixtures/profile_v2_leaf_new/Proof.lean");
+const COMPARE_SPEC: &str = include_str!("../fixtures/profile_v2_redb_compare/Spec.lean");
+const COMPARE_PROOF: &str = include_str!("../fixtures/profile_v2_redb_compare/Proof.lean");
 
 fn fixture(source: &str, scope: Value) -> (TempDir, Value) {
     let dir = TempDir::new().unwrap();
@@ -752,4 +1595,62 @@ pub(crate) fn matches_pinned_redb_delete_plan_source() {
             assert!(fixture.contains(&original), "{source} lines {start} to {end}");
         }
     }
+}
+
+pub(crate) fn verifies_leaf_new_and_rejects_wrong_count() {
+    let (dir, request) = fixture(
+        include_str!("../fixtures/profile_v2_leaf_new/lib.rs"),
+        json!({"kind":"selected_unit","roots":[LEAF_NEW]}),
+    );
+    verify_unit(&dir, &request, NEW_SPEC, NEW_PROOF, 1);
+    // The other two header bytes are not the pair count.
+    let changed = NEW_SPEC.replace("p.offsetBytes.toNat + 2", "p.offsetBytes.toNat");
+    assert_ne!(changed, NEW_SPEC);
+    fs::write(dir.path().join("Spec.lean"), changed).unwrap();
+    run_request(dir.path(), "wrong-offset", &request).expect_proof_failed();
+}
+
+pub(crate) fn verifies_pinned_redb_leaf_new() {
+    let (dir, mut request) = stage_redb();
+    request["scope"]["roots"] = json!([LEAF_NEW]);
+    verify_unit(&dir, &request, NEW_SPEC, NEW_PROOF, 1);
+}
+
+// The one-thread harness allows us to restrict the arguments to byte
+// slices without pointer provenance. Its canonical claim is safety. The
+// proof derives it from Spec.exactCompare, including the returned order.
+fn verify_compare(dir: &TempDir, request: &mut Value) {
+    request["compilation"]["concurrent"] = json!(true);
+    request["scope"]["roots"] = json!([KEY_COMPARE]);
+    fs::write(dir.path().join("Spec.lean"), COMPARE_SPEC).unwrap();
+    fs::write(dir.path().join("Proof.lean"), COMPARE_PROOF).unwrap();
+    let ok = run_request(dir.path(), "compare", request);
+    ok.expect_ok("selected_unit_verified");
+    let VerifyReceipt::Verified(receipt) = &ok.receipt else { unreachable!() };
+    assert_eq!(receipt.audit["canonicalRoot"], "Trusted.Concurrency.ConcurrentClientClaim");
+    assert_eq!(receipt.selected.as_array().unwrap().len(), 1);
+    assert_eq!(receipt.selected[0]["path"], KEY_COMPARE);
+    assert_eq!(receipt.correspondence_provenance["applicable"], false);
+    assert!(receipt.assumptions.iter().any(|a| {
+        a.starts_with("experimental concurrent Profile v2 MIR semantics")
+            && a.contains("no aliasing model")
+            && a.contains("unbridged")
+    }));
+}
+
+pub(crate) fn verifies_slice_compare_and_rejects_reversed_order() {
+    let (dir, mut request) = fixture(
+        include_str!("../fixtures/profile_v2_redb_compare/lib.rs"),
+        json!({"kind":"selected_unit","roots":[KEY_COMPARE]}),
+    );
+    verify_compare(&dir, &mut request);
+    let changed = COMPARE_SPEC.replace(".lt => OrderingVal.less", ".lt => OrderingVal.greater");
+    assert_ne!(changed, COMPARE_SPEC);
+    fs::write(dir.path().join("Spec.lean"), changed).unwrap();
+    run_request(dir.path(), "wrong-order", &request).expect_proof_failed();
+}
+
+pub(crate) fn verifies_pinned_redb_compare() {
+    let (dir, mut request) = stage_redb();
+    verify_compare(&dir, &mut request);
 }

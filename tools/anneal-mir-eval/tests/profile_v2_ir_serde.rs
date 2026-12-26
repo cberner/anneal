@@ -166,6 +166,7 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
         r#"{"kind":"call_ne","eq_callee":2,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"mapped_sum"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"prefix_count"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"option_map_or"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"ref_partial_eq","negate":true},"callee":3,"args":[],"dst":0,"target":1,"unwind":"terminate"}"#,
         r#"{"kind":"call_via","via":{"kind":"box_clone","pointee":{"kind":"bool"}},"callee":4,"args":[],"dst":0,"target":null,"unwind":"unreachable"}"#,
         r#"{"kind":"call_via","via":{"kind":"partial_ord","greater":false,"or_equal":true},"callee":5,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
@@ -201,6 +202,14 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     }
     ops.push(json!({"kind": "slice_map"}));
     ops.push(json!({"kind": "slice_take_while"}));
+    ops.push(json!({"kind": "bound_as_ref"}));
+    ops.push(json!({"kind": "bound_map_bytes"}));
+    ops.push(json!({"kind": "arc_as_bytes"}));
+    ops.push(json!({"kind": "arc_clone_bytes"}));
+    ops.push(json!({"kind": "slice_to_vec_bytes"}));
+    ops.push(json!({"kind": "option_expect", "inner": u8_j}));
+    ops.push(json!({"kind": "option_fallback", "use_default": false}));
+    ops.push(json!({"kind": "option_borrow", "mutability": "shared", "inner": u8_j}));
     for k in ["try_branch_option", "from_residual_option"] {
         ops.push(json!({"kind": k, "inner": u8_j}));
     }
@@ -321,7 +330,7 @@ fn every_core_call_op_round_trips() {
         usize_unchecked_sub slice_iter slice_into_iter slice_enumerate slice_zip slice_map slice_take_while \
         slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next \
         vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
-        vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone atomic_fence \
+        bound_as_ref bound_map_bytes arc_as_bytes arc_clone_bytes slice_to_vec_bytes vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone atomic_fence \
         atomic_compiler_fence spin_loop panic_abort neon_detect neon_reinterpret_u64_u8 \
         neon_movn_u64 neon_mull_u32 neon_mlal_u32";
     const ON_INT: &str = "num_is_multiple_of num_next_multiple_of num_div_ceil num_checked_add \
@@ -345,7 +354,7 @@ fn every_core_call_op_round_trips() {
         slice_from_raw_parts slice_from_raw_parts_mut vec_new vec_with_capacity";
     const ELEM_LEN: &str = "slice_as_chunks_mut slice_first_chunk slice_last_chunk \
         slice_as_chunks array_ref_try_from_slice array_try_from_slice array_eq";
-    const INNER: &str = "option_is_some option_is_none option_take option_unwrap \
+    const INNER: &str = "option_is_some option_is_none option_take option_unwrap option_expect \
         try_branch_option from_residual_option unsafe_cell_new unsafe_cell_get \
         unsafe_cell_raw_get unsafe_cell_get_mut unsafe_cell_into_inner cell_new cell_as_ptr \
         cell_get cell_set cell_replace cell_get_mut cell_into_inner atomic_new atomic_load \
@@ -387,6 +396,8 @@ fn every_core_call_op_round_trips() {
         ("unit_partial_eq", json!({ "is_ne": true })),
         ("x86_detect", json!({ "avx512f": true })),
         ("neon_shrn_u64 neon_ext_u64 neon_shr_u64 neon_shl_u64", json!({ "imm": 1 })),
+        ("option_borrow", json!({ "mutability": "shared", "inner": ty })),
+        ("option_fallback", json!({ "use_default": true })),
         ("ptr_cast", json!({ "mutability": "mut" })),
     ];
     let mut seen = HashSet::new();
@@ -397,7 +408,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    assert_eq!(seen.len(), 230);
+    assert_eq!(seen.len(), 238);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

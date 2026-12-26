@@ -432,6 +432,144 @@ byte 0 of allocation `1`. -/
     | none => false
   | _ => false
 
+private def callerAt (block : Nat) : FrameTb :=
+  { t0CallerFrame0 with frame :=
+    { t0CallerFrame0.frame with
+      blockIdx := block
+      locals := [.immediate none, .immediate (some (ptrVal 1)),
+        .immediate (some (ptrVal 2)), .immediate (some .unit)] } }
+
+/-- State immediately after the callee exits. Each byte of the
+protected word carries the implicit write. The flag is unchanged and
+the caller is about to perform the store. Materialize the state once
+so both schedules check the same prefix without reducing it again at
+each access to a clock, thread, or allocation. -/
+private noncomputable def afterExit : ConcurrentStateTb :=
+  let written : MemoryCellClocks := { naWrite := (0, 1), naRead := [], atomicOps := none }
+  let data := { AllocConcExtra.emptyFor 1 with
+    cellClocks := [(7,written), (6,written), (5,written), (4,written),
+      (3,written), (2,written), (1,written), (0,written)] }
+  let t0 := initConcThreadStateTb 0 [callerAt 1]
+  { tbSyncState0 with
+    tbState := { tbSyncTbState0 with frames :=
+      [{ frameId := 1, protectedTags := [(2, 4)] },
+       { frameId := 3, protectedTags := [(2, 5)] }] }
+    concExtras := [data, AllocConcExtra.emptyFor 2]
+    threads := [{ t0 with hbClocks := { t0.hbClocks with hbCur := [2] } },
+      initConcThreadStateTb 1 [t1WorkerFrame0]] }
+
+private theorem run_exit (store load : Nat) (cs : List ConcChoice) :
+    runStepsV3Tb (tbSyncProg store load) { bodyMeta := [] }
+      (cT0FnExit :: cs) tbSyncState0 =
+    runStepsV3Tb (tbSyncProg store load) { bodyMeta := [] } cs afterExit := by
+  have step : evalConcStepV3Tb (tbSyncProg store load) { bodyMeta := [] }
+      cT0FnExit tbSyncState0 = .step afterExit := rfl
+  rw [runStepsV3Tb.eq_2, step]
+
+/-- Checkpoints after the store and after the load. The release
+publishes a view and a clock which the acquire joins. The relaxed
+pair sees the same value but does not synchronize. -/
+private noncomputable def flagState (sync loaded : Bool) : ConcurrentStateTb :=
+  let last := DenseTime.pos (.right .mid)
+  let view : MoView := [((2, 0), last)]
+  let written : MemoryCellClocks := {
+    naWrite := (0, 0), naRead := []
+    atomicOps := some {
+      readVec := if loaded then [0, 1] else []
+      writeVec := [2], byteSize := some 8
+      wordBase := 0 } }
+  let flag := { AllocConcExtra.emptyFor 2 with
+    cellClocks := [(7,written), (6,written), (5,written), (4,written),
+      (3,written), (2,written), (1,written), (0,written)]
+    atomicPools := [{ off := 0, size := 8, msgs := [
+      { fromTs := .bot, toTs := .pos .mid, bytes := u64Bytes 0
+        relMoView := [], relHbClock := [], sRel := [] },
+      { fromTs := .pos .mid, toTs := last, bytes := u64Bytes 1
+        relMoView := if sync then view else []
+        relHbClock := if sync then [2] else []
+        sRel := [] }] }]
+    moHighWater := [(7,last), (6,last), (5,last), (4,last),
+      (3,last), (2,last), (1,last), (0,last)] }
+  let t0 := initConcThreadStateTb 0 [callerAt 2]
+  let worker := { t1WorkerFrame0 with frame :=
+    { t1WorkerFrame0.frame with
+      blockIdx := 1
+      locals := [.immediate none, .immediate (some (ptrVal 1)),
+        .immediate (some (ptrVal 2)),
+        .immediate (some (.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩))] } }
+  let t1 := initConcThreadStateTb 1 [worker]
+  let reader := { t1 with
+    moCur := if sync then view ++ view else view
+    moAcq := if sync then view else []
+    hbClocks := { t1.hbClocks with
+      hbCur := if sync then [2, 2] else [0, 2]
+      hbFenceAcq := if sync then [2] else [] }
+    scMixed := true }
+  { afterExit with
+    mem := { tbSyncMem0 with allocations := [
+      { allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := u64Bytes 0, live := true },
+      { allocId := 2, alignLog2 := 3, mutability := .mut
+        bytes := u64Bytes 1, live := true }] }
+    tbState := { afterExit.tbState with
+      allocTrees := afterExit.tbState.allocTrees.take 1 ++ [
+        { allocId := 2
+          tree := [
+            { tag := 3, parent := none, children := [4, 5] },
+            { tag := 4, parent := some 3, children := [] },
+            { tag := 5, parent := some 3, children := [] }]
+          segments := [{
+            offset := 0, size := 8
+            entries := [
+              { tag := 3
+                loc := { perm := .unique, accessed := true, sifa := .none } },
+              { tag := 4
+                loc := {
+                  perm := .cell, accessed := true
+                  sifa := if loaded then .read else .none } },
+              { tag := 5
+                loc := {
+                  perm := .cell, accessed := true
+                  sifa := if loaded then .none else .write } }] }] }] }
+    concExtras := afterExit.concExtras.take 1 ++ [flag]
+    threads := [
+      { t0 with
+        moCur := view, scMixed := true
+        hbClocks := { t0.hbClocks with hbCur := [3] } },
+      if loaded then reader else initConcThreadStateTb 1 [t1WorkerFrame0]] }
+
+private theorem run_release (cs : List ConcChoice) :
+    runStepsV3Tb (tbSyncProg 1 2) { bodyMeta := [] }
+      (cT0FlagStore :: cs) afterExit =
+    runStepsV3Tb (tbSyncProg 1 2) { bodyMeta := [] } cs (flagState true false) := by
+  have step : evalConcStepV3Tb (tbSyncProg 1 2) { bodyMeta := [] }
+      cT0FlagStore afterExit = .step (flagState true false) := rfl
+  rw [runStepsV3Tb.eq_2, step]
+
+private theorem run_relaxed (cs : List ConcChoice) :
+    runStepsV3Tb (tbSyncProg 0 0) { bodyMeta := [] }
+      (cT0FlagStore :: cs) afterExit =
+    runStepsV3Tb (tbSyncProg 0 0) { bodyMeta := [] } cs (flagState false false) := by
+  have step : evalConcStepV3Tb (tbSyncProg 0 0) { bodyMeta := [] }
+      cT0FlagStore afterExit = .step (flagState false false) := rfl
+  rw [runStepsV3Tb.eq_2, step]
+
+private theorem run_acquire (cs : List ConcChoice) :
+    runStepsV3Tb (tbSyncProg 1 2) { bodyMeta := [] }
+      (cT1FlagLoad :: cs) (flagState true false) =
+    runStepsV3Tb (tbSyncProg 1 2) { bodyMeta := [] } cs (flagState true true) := by
+  have step : evalConcStepV3Tb (tbSyncProg 1 2) { bodyMeta := [] }
+      cT1FlagLoad (flagState true false) = .step (flagState true true) := rfl
+  rw [runStepsV3Tb.eq_2, step]
+
+private theorem run_relaxed_load (cs : List ConcChoice) :
+    runStepsV3Tb (tbSyncProg 0 0) { bodyMeta := [] }
+      (cT1FlagLoad :: cs) (flagState false false) =
+    runStepsV3Tb (tbSyncProg 0 0) { bodyMeta := [] } cs (flagState false true) := by
+  have step : evalConcStepV3Tb (tbSyncProg 0 0) { bodyMeta := [] }
+      cT1FlagLoad (flagState false false) = .step (flagState false true) := rfl
+  rw [runStepsV3Tb.eq_2, step]
+
 /-! ## 5. Witness 3: Synchronized `FnExit` + `Release`/`Acquire` Succeeds -/
 
 /-- Witness 3 (`tb_fn_exit_protector_sync_ok`): Positive 2-thread execution
@@ -444,8 +582,8 @@ theorem tb_fn_exit_protector_sync_ok :
     stepWroteDataByte 42
       (runStepsV3Tb (tbSyncProg 1 2) { bodyMeta := [] }
         [cT0FnExit, cT0FlagStore, cT1FlagLoad, cT1DataWrite]
-        tbSyncState0) = true :=
-  rfl
+        tbSyncState0) = true := by
+  rw [run_exit, run_release, run_acquire] <;> rfl
 
 /-! ## 6. Witness 4: Unsynchronized `FnExit` Protector Race Fails Closed -/
 
@@ -458,8 +596,8 @@ write fails closed with `.fault .undefined`. -/
 theorem tb_fn_exit_protector_unsync_race_faults :
     runStepsV3Tb (tbSyncProg 0 0) { bodyMeta := [] }
       [cT0FnExit, cT0FlagStore, cT1FlagLoad, cT1DataWrite]
-      tbSyncState0 = .fault .undefined :=
-  rfl
+      tbSyncState0 = .fault .undefined := by
+  rw [run_exit, run_relaxed, run_relaxed_load] <;> rfl
 
 /-- Control: in the `Relaxed` negative mutant, the first 3 steps (`FnExit`,
 `Relaxed` store, `Relaxed` load) succeed cleanly, isolating the
@@ -468,8 +606,8 @@ theorem tb_fn_exit_unsync_prefix_ok :
     (match runStepsV3Tb (tbSyncProg 0 0) { bodyMeta := [] }
         [cT0FnExit, cT0FlagStore, cT1FlagLoad] tbSyncState0 with
      | .step _ => true
-     | _ => false) = true :=
-  rfl
+     | _ => false) = true := by
+  rw [run_exit, run_relaxed, run_relaxed_load] <;> rfl
 
 /-- State where Thread 1 has directly written to allocation 1 (`naWrite =
 (1, 1)`) without any happens-before synchronization with Thread 0

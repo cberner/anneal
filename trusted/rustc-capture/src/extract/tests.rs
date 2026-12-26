@@ -3362,6 +3362,70 @@ fn unread_storage_is_limited_to_disjoint_scalar_queries() {
 }
 
 #[test]
+fn scalar_view_rejects_borrows_and_field_escapes() {
+    let src = r#"
+        use std::sync::Arc;
+        pub enum Dir { Next, Prev }
+        pub struct Page { pub buf: Arc<[u8]>, pub num: u32 }
+        pub struct Leaf { pub page: Page, pub pos: usize, pub len: usize }
+        pub struct Cursor { pub path: Vec<Page>, pub leaf: Leaf }
+        pub fn index(c: &Cursor, d: Dir) -> usize {
+            match d { Dir::Next => c.leaf.pos, Dir::Prev => c.leaf.pos - 1 }
+        }
+        pub fn has(c: &Cursor, d: Dir) -> bool {
+            match d { Dir::Next => c.leaf.pos < c.leaf.len, Dir::Prev => c.leaf.pos > 0 }
+        }
+        pub fn hidden(c: &Cursor, _: Dir) -> usize { c.path.len() }
+        pub fn alias(c: &Cursor, _: Dir) -> usize { let x = &c.leaf.pos; *x }
+        pub fn entire(c: &Cursor, _: Dir) -> usize { let _x = &c.leaf; c.leaf.pos }
+        pub fn mutable(c: &mut Cursor, _: Dir) -> usize { c.leaf.pos }
+        pub fn peer(c: &Cursor, _: &usize) -> usize { c.leaf.pos }
+        pub fn ret(c: &Cursor, _: Dir) -> &usize { &c.leaf.pos }
+    "#;
+    crate::family::lower::tests::run_unit_tcx("scalar_view", src, |tcx| {
+        for name in ["index", "has", "hidden", "alias", "entire", "mutable", "peer", "ret"] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .expect("function");
+            let body = tcx.mir_built(def).borrow();
+            let got = super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                super::types::buffer_argument(tcx, &body, 1)
+            });
+            assert_eq!(got.is_some(), matches!(name, "index" | "has"), "{name}");
+        }
+    });
+}
+
+#[test]
+fn shared_status_rejects_aliases_to_the_hidden_adt() {
+    let src = r#"
+        pub struct Tree { pub data: std::sync::Arc<usize>, pub failed: bool }
+        pub struct Other { pub data: std::sync::Arc<usize>, pub lock: std::cell::Cell<bool>, pub failed: bool }
+        pub fn check(t: &Tree) -> Result<(), u8> { if t.failed { Err(1) } else { Ok(()) } }
+        pub fn nested(t: &Tree) -> usize { *t.data }
+        pub fn borrow(t: &Tree) -> bool { let _x = &t.data; t.failed }
+        pub fn ret(t: &Tree) -> Result<&bool, u8> { Ok(&t.failed) }
+        pub fn locked(t: &Other) -> bool { t.failed }
+    "#;
+    crate::family::lower::tests::run_unit_tcx("shared_status", src, |tcx| {
+        for name in ["check", "nested", "borrow", "ret", "locked"] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .expect("function");
+            let body = tcx.mir_built(def).borrow();
+            let got = super::types::with_aliasing_mode(crate::ir::AliasingMode::TreeBorrowsV3, || {
+                super::types::buffer_argument(tcx, &body, 1)
+            });
+            assert_eq!(got.is_some(), name == "check", "{name}");
+        }
+    });
+}
+
+#[test]
 fn vector_view_requires_a_projected_integer_record_and_unit_result() {
     let src = r#"
         use std::sync::Arc;
@@ -3465,4 +3529,189 @@ fn pair_view_checks_counters_slices_and_reborrows() {
             assert!(check(crate::ir::AliasingMode::NoAliasingV2).is_none());
         }
     });
+}
+
+#[test]
+fn byte_bound_map_checks_the_function_item() {
+    let src = r#"
+        use std::ops::Bound;
+        fn altered<T>(_: &Vec<T>) -> &[T] { &[] }
+        pub fn view(b: Bound<&Vec<u8>>) -> Bound<&[u8]> { b.map(Vec::as_slice) }
+        pub fn other(b: Bound<&Vec<u8>>) -> Bound<&[u8]> { b.map(altered::<u8>) }
+        pub fn words(b: Bound<&Vec<u16>>) -> Bound<&[u16]> { b.map(Vec::as_slice) }
+    "#;
+    crate::family::lower::tests::run_unit_tcx("bound_fn", src, |tcx| {
+        let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
+        for name in ["view", "other", "words"] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .expect("function");
+            let body = tcx.mir_built(def).borrow();
+            let erased = vec![true; body.basic_blocks.len()];
+            let (bb, block) = body
+                .basic_blocks
+                .iter_enumerated()
+                .find(|(_, block)| matches!(block.terminator().kind, mir::TerminatorKind::Call { .. }))
+                .expect("bound call");
+            let check = |mode| super::types::with_aliasing_mode(mode, || {
+                super::calls::bound::map_bytes(
+                    tcx,
+                    env,
+                    &body.basic_blocks[bb].terminator().kind,
+                    block.is_cleanup,
+                    UnwindMode::EraseDeadCleanup(&erased),
+                )
+            });
+            let result = check(ir::AliasingMode::TreeBorrowsV3);
+            if name == "view" {
+                assert!(result.unwrap().is_some());
+            } else if name == "other" {
+                assert!(matches!(result, Err(e) if e.contains("expected Vec::as_slice")));
+            } else {
+                assert!(matches!(result, Err(e) if e.contains("unsupported Bound::map function item")));
+            }
+            assert!(check(ir::AliasingMode::NoAliasingV2).unwrap().is_none());
+            assert!(check(ir::AliasingMode::ConcurrentV2).unwrap().is_none());
+        }
+    });
+}
+
+#[test]
+fn byte_bound_owner_allows_only_field_borrows() {
+    let src = r#"
+        use std::ops::Bound;
+        use std::sync::Arc;
+        pub struct Page { buf: Arc<[u8]>, number: u64 }
+        pub struct Entry { page: Page, key: std::ops::Range<usize> }
+        pub enum Side { Front, Back }
+        pub struct View { lo: Bound<Vec<u8>>, hi: Bound<Vec<u8>>, service: Arc<u8>, flag: bool }
+        pub fn both(x: &View, _: &Entry, s: Side) -> bool {
+            let a = match s { Side::Front => &x.hi, Side::Back => &x.lo };
+            matches!(a, Bound::Unbounded)
+        }
+        pub fn flag(x: &View, _: &Entry, _: Side) -> bool { x.flag }
+        pub fn mixed(x: &View, _: &Entry, _: Side) -> bool {
+            matches!(&x.lo, Bound::Unbounded) || x.flag
+        }
+        pub fn hidden(x: &View, _: &Entry, _: Side) -> bool { *x.service != 0 }
+        pub fn reborrow(x: &View, _: &Entry, _: Side) -> bool { let _y = &*x; false }
+    "#;
+    crate::family::lower::tests::run_unit_tcx("bound_view", src, |tcx| {
+        for name in ["both", "flag", "mixed", "hidden", "reborrow"] {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == name)
+                .expect("function");
+            let body = tcx.mir_built(def).borrow();
+            let check = |mode| super::types::with_aliasing_mode(mode, || {
+                super::types::buffer_argument(tcx, &body, 1)
+            });
+            assert_eq!(
+                check(ir::AliasingMode::TreeBorrowsV3).is_some(),
+                name == "both",
+                "{name}"
+            );
+            assert!(check(ir::AliasingMode::NoAliasingV2).is_none());
+        }
+    });
+}
+
+#[test]
+fn inactive_storage_requires_the_checked_move_constructor() {
+    let src = r#"
+        #![allow(dead_code)]
+        use std::{marker::PhantomData, ops::Range, sync::{Arc, Mutex}};
+        pub struct Page { bytes: Arc<[u8]>, index: usize }
+        pub struct Mutable { lock: Arc<Mutex<Vec<u8>>>, bytes: Arc<[u8]> }
+        pub enum Storage {
+            Immutable(Page),
+            Mutable(Mutable),
+            Owned(Vec<u8>),
+            Raw(Arc<[u8]>),
+        }
+        pub enum End { Idle, Remove { offset: usize, width: Option<usize> } }
+        pub struct View {
+            page: Storage,
+            start: usize,
+            len: usize,
+            end: End,
+            marker: PhantomData<u64>,
+        }
+        impl Drop for View {
+            fn drop(&mut self) {}
+        }
+        pub fn pack(p: Page, r: Range<usize>) -> View {
+            View {
+                page: Storage::Immutable(p),
+                start: r.start,
+                len: r.len(),
+                end: End::Idle,
+                marker: PhantomData,
+            }
+        }
+    "#;
+    crate::family::lower::tests::run_unit_tcx_with(
+        "move_constructor",
+        src,
+        |opts| {
+            opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
+            opts.unstable_opts.mir_preserve_ub = true;
+            opts.unstable_opts.mir_opt_level = Some(0);
+        },
+        |tcx| {
+            let def = tcx
+                .hir_crate_items(())
+                .definitions()
+                .find(|d| tcx.def_path_str(d.to_def_id()) == "pack")
+                .expect("move constructor");
+            let mir_body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+            let mode = ir::AliasingMode::TreeBorrowsV3;
+            let (extracted, _) = super::extract_body_with_aliasing(
+                tcx,
+                def,
+                &mir_body,
+                crate::capture::FeaturePolicy::Normal(&[]),
+                false,
+                mode,
+            )
+            .expect("Tree Borrows constructor");
+            let (body, _) = extracted.resolve(&std::collections::BTreeMap::new(), &[]).unwrap();
+            let check = |blocks, is_unsafe| {
+                ir::Body::try_new_with_mode(
+                    body.arg_count(),
+                    is_unsafe,
+                    body.local_tys().to_vec(),
+                    blocks,
+                    "test::pack".into(),
+                    std::collections::BTreeSet::new(),
+                    ir::AbiKind::Rust,
+                    mode,
+                )
+            };
+            let original = body.blocks().to_vec();
+            assert!(check(original.clone(), false).is_ok());
+            assert!(check(original.clone(), true).is_err());
+            let mut dropped = original.clone();
+            dropped[0].statements.insert(0, ir::Statement::StorageDead { local: 1 });
+            assert!(check(dropped, false).is_err());
+            let mut observe = original.clone();
+            observe.last_mut().unwrap().statements.push(ir::Statement::PlaceMention { local: 0 });
+            assert!(check(observe, false).is_err());
+            let mut copied = original;
+            let mut replaced = false;
+            for stmt in &mut copied[0].statements {
+                if let ir::Statement::Assign {
+                    value: ir::Rvalue::AggregateAdtEnum { fields, .. }, ..
+                } = stmt {
+                    assert!(matches!(fields.as_slice(), [ir::Operand::Move { local: 4 }]));
+                    fields[0] = ir::Operand::Copy { local: 4 };
+                    replaced = true;
+                }
+            }
+            assert!(replaced && check(copied, false).is_err());
+        },
+    );
 }

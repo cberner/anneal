@@ -26,6 +26,8 @@ pub enum CallVia {
     PartialOrd { greater: bool, or_equal: bool },
     /// `Option::map`, which calls the closure on `Some`.
     OptionMap,
+    /// `Option::map_or` forwarding to the captured closure on `Some`.
+    OptionMapOr,
     /// `Iterator::all` over `core::slice::Windows`.
     WindowsAll,
     /// `Iterator::sum` over mapped slice elements.

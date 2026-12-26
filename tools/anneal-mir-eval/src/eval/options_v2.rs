@@ -20,9 +20,12 @@ use super::{
     values_v2::{OpResult, returned, signature_mismatch},
 };
 use crate::{
-    ir::{CoreCallOp, Mutability, Ty},
+    ir::{AdtTagEncoding, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{MemoryState, TargetEndian, layout_of_ty, refs_valid_in_mem, values_disjoint},
-    value::{FaultDetail, Val, is_option_payload_supported_v2, is_sized_no_ref_v2, variant_fields},
+    value::{
+        FaultDetail, PtrVal, Val, check_val, is_option_payload_supported_v2, is_sized_no_ref_v2,
+        variant_fields,
+    },
 };
 
 /// Whether `ty` is a payload enum with the variants of `Option<inner>`.
@@ -66,6 +69,76 @@ fn variant_of(val: &Val) -> Result<(usize, &[Val]), FaultDetail> {
             _ => Err(FaultDetail::undefined("enum value without its fields")),
         },
         _ => Err(FaultDetail::undefined("value is not an enum")),
+    }
+}
+
+/// Pointer-free header data for `Option::map_or` (`tbOptionData`).
+fn map_or_data(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int(_) | Ty::NonZero(_) | Ty::Bool => true,
+        Ty::Range { elem } => elem.is_usize(),
+        Ty::Struct(s) => {
+            !s.fields.is_empty()
+                && s.layout.size > 0
+                && s.fields.iter().all(map_or_data)
+                && layout_of_ty(ty, true).is_some()
+        }
+        _ => false,
+    }
+}
+
+pub(super) enum MapOr {
+    Default(Val),
+    Call(Vec<(Ty, Val)>),
+}
+
+/// Select the result or callback arguments after all three operands have
+/// been evaluated (`selectOptionMapOrV2`). A struct payload always uses the
+/// layout-carrying form of `Option`.
+pub(super) fn select_option_map_or(
+    ret: &Ty,
+    params: &[Ty],
+    dst: &Ty,
+    args: &[(Ty, Val)],
+) -> Result<MapOr, FaultDetail> {
+    let [param, input @ Ty::Struct(_)] = params else { return Err(signature_mismatch()) };
+    let [(ty @ Ty::AdtEnum(adt), opt), (fallback, default), (env, Val::Tuple(fields))] = args
+    else {
+        return Err(signature_mismatch());
+    };
+    if !fields.is_empty()
+        || !matches!(ret, Ty::Int(IntTy { width: IntWidth::I64, signed: false }))
+        || ret != dst
+        || ret != fallback
+        || !map_or_data(input)
+        || !is_option_enum(ty, input)
+        || has_own_layout(input)
+        || layout_of_ty(ty, true).is_none()
+        || adt.layout.discriminants != [0, 1]
+        || !matches!(adt.layout.encoding, AdtTagEncoding::Direct | AdtTagEncoding::Niche { .. })
+    {
+        return Err(signature_mismatch());
+    }
+    if !args.iter().all(|(ty, v)| check_val(v, ty, true)) {
+        return Err(FaultDetail::undefined("invalid Option::map_or operand"));
+    }
+    // An empty closure is passed by value or by a reference to a ZST
+    // with alignment one (`emptyCallbackReceiverTb`).
+    if !matches!(env, Ty::Struct(s) if s.fields.is_empty() && s.layout.size == 0 && s.layout.align_log2 == 0)
+    {
+        return Err(signature_mismatch());
+    }
+    let receiver = match param {
+        Ty::Ref { pointee, .. } if pointee.structural_eq(env) => {
+            Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize })
+        }
+        _ if param.structural_eq(env) => Val::Tuple(Vec::new()),
+        _ => return Err(signature_mismatch()),
+    };
+    match variant_of(opt)? {
+        (0, []) => Ok(MapOr::Default(default.clone())),
+        (1, [x]) => Ok(MapOr::Call(vec![(param.clone(), receiver), (input.clone(), x.clone())])),
+        _ => Err(FaultDetail::undefined("invalid Option value in Option::map_or")),
     }
 }
 

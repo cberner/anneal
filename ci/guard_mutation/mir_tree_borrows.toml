@@ -410,13 +410,13 @@ needs_wf_helper = false
 guard_id = "tb_call_rejects_caller_heap_callee_raw"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Vec/Box heap handle"
+description = "Direct calls reject raw callees across live heap frames except protected shared Arc getters"
 anchor = """
         if !admitted calleeBody ||
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
-                | Option.some b => b.locals.any tyHasHeapHandleTb
+                | Option.some b => tbArcViewConflict b calleeBody via.isNone
                 | Option.none => true)) then
           .fault .unsupported"""
 replacement = """

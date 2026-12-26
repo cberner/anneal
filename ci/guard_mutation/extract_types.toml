@@ -143,3 +143,12 @@ pub enum Raised { A = 1, B = 2 }
 pub fn selected(x: &Raised) -> Raised { *x }
 """
 mutant_lean_needle = "Trusted.MirAst.EnumTagRepr.scalar"
+
+[[guards]]
+guard_id = "extract_bound_borrow"
+target_file = "trusted/rustc-capture/src/extract/types/field_view.rs"
+mode = "unit"
+description = "The range view admits only direct shared borrows of bound fields."
+anchor = 'if self.bounds {'
+replacement = 'if self.bounds && self.fields.is_empty() {'
+unit_test_name = "extract::tests::byte_bound_owner_allows_only_field_borrows"

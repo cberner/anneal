@@ -83,7 +83,8 @@ the operands are evaluated:
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
   `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.ptrCopyNonoverlapping`,
   `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
-  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`), and the
+  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`),
+  Option calls with explicit fallback, expect or borrow, and the
   reference-taking `MaybeUninit` calls (`.maybeUninitAsPtr`,
   `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
   `.maybeUninitAssumeInitRef`, `.maybeUninitAssumeInitMut`), which are
@@ -131,8 +132,8 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .sliceCopyFromSlice _
   | .sliceCopyWithin _
   | .rangeLen | .rangeClone | .sliceWindows
-  | .boundAsRef | .vecIndexFull
-  | .strToString | .stringAsStr
+  | .boundAsRef | .boundMapBytes | .vecIndexFull
+  | .arcAsBytes | .arcCloneBytes | .sliceToVecBytes | .strToString | .stringAsStr
   | .cowAsBytes | .cowClone | .cowFromSlice | .vecIntoIterNext
   | .memSwap _ | .optionTake _ | .maybeUninitWrite _ =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId
@@ -150,6 +151,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
+  | .optionBorrow _ _ | .optionExpect _ | .optionFallback false
   | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
   | .maybeUninitAssumeInitRead _ | .maybeUninitAssumeInitRef _
   | .maybeUninitAssumeInitMut _ =>
@@ -1421,6 +1423,75 @@ noncomputable def partialOrdResultV2 (greater orEqual : Bool) :
   | .adtVal 1 (.tuple [.ordering .greater]) => .ok (.bool greater)
   | _ => .error .unsupported
 
+/-- A capture-free closure has no fields and alignment one. FnOnce may
+take it by value. The shim for Fn or FnMut borrows its empty environment.
+This uses an aligned non-null zero-sized pointer. No byte in a caller
+allocation is part of that borrow.
+
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/ptr/mod.rs:221:
+> Forge an allocation of size zero at any sufficiently aligned non-null address.
+
+See also compiler/rustc_mir_transform/src/shim.rs:99-109 at that pin and
+the resolution checks in `closures::resolve_adapter`. -/
+noncomputable def emptyCallbackReceiverTb (envTy param : MirTy) : Option Val :=
+  match envTy with
+  | .struct_ l [] =>
+    if !Nat.beq l.size 0 || !Nat.beq l.alignLog2 0 then Option.none
+    else
+      match param with
+      | .ref _ t =>
+        if MirTy.beq t envTy then Option.some (.ptr ⟨Option.none, 1, .isize⟩)
+        else Option.none
+      | _ => if MirTy.beq param envTy then Option.some (.tuple []) else Option.none
+  | _ => Option.none
+
+/-- "Some(t) => f(t)," and "None => default," after evaluating every
+operand. library/core/src/option.rs:1221-1230 at rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. The header is a nonempty,
+pointer-free struct with its checked Option layout. No argument owns
+a heap buffer or needs a borrow retag. The u64 default and the empty
+closure do not require dropping on the branch that skips them. The
+callback takes the actual payload and returns directly to the caller. -/
+noncomputable def selectOptionMapOrV2 (cb : Body) (dstTy : MirTy)
+    (args : List (MirTy × Val)) :
+    Except FaultKind (Val × Option (List (MirTy × Val))) :=
+  match args, cb.locals with
+  | [(ty, opt), (fallback, d), (env, .tuple [])], ret :: param :: input :: _ =>
+    if !Nat.beq cb.argumentCount 2 || !MirTy.beq ret (.int .i64 false) ||
+        !MirTy.beq ret dstTy || !MirTy.beq ret fallback ||
+        !tbOptionData input || !tbOptionMatches input ty then .error .unsupported
+    else if !checkValV2 opt ty || !checkValV2 d fallback || !checkValV2 (.tuple []) env then
+      .error .undefined
+    else
+      match input, emptyCallbackReceiverTb env param, tbOptionPayload ty opt with
+      | .struct_ _ _, Option.some receiver, .ok (Option.some x) =>
+        .ok (d, Option.some [(param, receiver), (input, x)])
+      | .struct_ _ _, Option.some _, .ok Option.none => .ok (d, Option.none)
+      | _, _, .error k => .error k
+      | _, _, _ => .error .unsupported
+  | _, _ => .error .unsupported
+
+/-- Evaluate map_or operands left to right. None finishes with the
+ordinary destination write. Some prepares the two callback arguments. -/
+noncomputable def prepareOptionMapOrV2 (body cb : Body) (frame : FrameState)
+    (mem : MemoryState) (args : List Operand) (dst : Place) (dstTy : MirTy) :
+    Except FaultKind (List LocalSlot × MemoryState × Option (List (MirTy × Val))) :=
+  match evalArgOperandsV2 body.locals frame.locals mem args with
+  | .error k => .error k
+  | .ok (values, locals, m) =>
+    match getElem? locals dst.localId with
+    | Option.none => .error .unsupported
+    | Option.some .dead => .error .undefined
+    | Option.some _ =>
+      match selectOptionMapOrV2 cb dstTy values with
+      | .error k => .error k
+      | .ok (_, Option.some typed) => .ok (locals, m, Option.some typed)
+      | .ok (d, Option.none) =>
+        match writePlaceV2 body.locals locals m dst dstTy d with
+        | .error k => .error k
+        | .ok (locals2, m2) => .ok (locals2, m2, Option.none)
+
 /-- Evaluate `TerminatorKind.callVia via callee args dst target unwind` in
 Profile v2: a call of a sysroot function whose body only prepares the
 arguments of one call to the captured body `p.bodies[callee]` (`CallVia`),
@@ -1468,7 +1539,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
     StepResult State TerminalOut :=
   match target with
   | none => .fault .unsupported
-  | some _ =>
+  | some exit =>
     match callUnwindAllowedV2 p.panicStrategy unwind with
     | false => .fault .unsupported
     | true =>
@@ -1488,6 +1559,14 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
           | none => .fault .unsupported
           | some retTy =>
             match via with
+            | .optionMapOr =>
+              match prepareOptionMapOrV2 body calleeBody frame mem args dst dstTy with
+              | .error k => .fault k
+              | .ok (locals, m, Option.none) =>
+                let next := { frame with locals := locals, blockIdx := exit, stmtIdx := 0 }
+                .step { frames := next :: callers, mem := m, callerMem := callerMem }
+              | .ok (locals, m, Option.some typed) =>
+                enterCalleeV2 frame callers callerMem callee calleeBody typed locals m dst target
             | .optionMap | .windowsAll | .mappedSum | .prefixCount => .fault .unsupported
             | .refPartialEq _ =>
               if !MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
@@ -1945,7 +2024,7 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                   | _ =>
                   let resRes : Except FaultKind Val :=
                     match callerBb.terminator, retVal with
-                    | .call _ _ _ _ _, _ => .ok retVal
+                    | .call _ _ _ _ _, _ | .callVia .optionMapOr _ _ _ _ _, _ => .ok retVal
                     | .vtableCall _ _ _ _ _ _, _ => .ok retVal
                     | .callIndirect _ _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
@@ -2254,33 +2333,34 @@ noncomputable def enterCalleeTb (progMeta : TbProgramMeta) (p : Program)
         }
         .step { st3 with frames := calleeTb :: f :: rest }
 
-/-- A capture-free closure has no fields and alignment one. FnOnce may
-take it by value. The shim for Fn or FnMut borrows its empty environment.
-This uses an aligned non-null zero-sized pointer. No byte in a caller
-allocation is part of that borrow.
-
-rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
-library/core/src/ptr/mod.rs:221:
-> Forge an allocation of size zero at any sufficiently aligned non-null address.
-
-See also compiler/rustc_mir_transform/src/shim.rs:99-109 at that pin and
-the resolution checks in `closures::resolve_adapter`. -/
-noncomputable def emptyCallbackReceiverTb (envTy param : MirTy) : Option Val :=
-  match envTy with
-  | .struct_ l [] =>
-    if !Nat.beq l.size 0 || !Nat.beq l.alignLog2 0 then Option.none
-    else
-      match param with
-      | .ref _ t =>
-        if MirTy.beq t envTy then Option.some (.ptr ⟨Option.none, 1, .isize⟩)
-        else Option.none
-      | _ => if MirTy.beq param envTy then Option.some (.tuple []) else Option.none
+/-- Both Option encodings must belong to one mapper family. In
+particular, the struct case validates the two enum layouts independently.
+A mapped field need not have its enclosing struct's size or tag offset. -/
+noncomputable def optionMapStructTb (ty : MirTy) : Option MirTy :=
+  match ty with
+  | .adtEnum _ [.struct_ _ [], .struct_ _ [inner]] =>
+    match inner with
+    | .struct_ _ _ =>
+      if tbOptionData inner && tbOptionMatches inner ty then Option.some inner else Option.none
+    | _ => Option.none
   | _ => Option.none
 
+noncomputable def optionMapTypesTb (ty dstTy : MirTy) : Option (MirTy × MirTy) :=
+  match indexOptionInner ty, indexOptionInner dstTy with
+  | Option.some src, Option.some dst => Option.some (src, dst)
+  | _, _ =>
+    match optionMapStructTb ty, optionMapStructTb dstTy with
+    | Option.some src, Option.some dst => Option.some (src, dst)
+    | _, _ => Option.none
+
 /-- Reconstruct the declared Option encoding for both arms of map. -/
-noncomputable def wrapIndexOptionTb (dstTy : MirTy) (result : Option Val) :
+noncomputable def wrapMapOptionTb (dstTy : MirTy) (result : Option Val) :
     Except FaultKind Val :=
-  match indexOptionInner dstTy with
+  let output :=
+    match indexOptionInner dstTy with
+    | Option.none => optionMapStructTb dstTy
+    | Option.some t => Option.some t
+  match output with
   | Option.none => .error .unsupported
   | Option.some inner =>
     match dstTy, result with
@@ -2308,24 +2388,25 @@ noncomputable def evalOptionMapTb (progMeta : TbProgramMeta) (p : Program)
     (callee : DefId) (cb : Body) (args : List (MirTy × Val))
     (dst : Place) (dstTy : MirTy) (target : BasicBlockId) :
     StepResult StateTb TerminalOut :=
-  match args, cb.locals, indexOptionInner dstTy with
-  | [(ty, opt), (envTy, .tuple [])], ret :: param :: input :: _, Option.some output =>
-    if !Nat.beq cb.argumentCount 2 || !MirTy.beq ret output then .fault .unsupported
-    else
-      match readIndexOption ty opt, emptyCallbackReceiverTb envTy param with
-      | .error k, _ => .fault k
-      | _, Option.none => .fault .unsupported
-      | .ok (inner, payload), Option.some receiver =>
-        if !MirTy.beq input inner then .fault .unsupported
-        else match payload with
-          | Option.none =>
-            match wrapIndexOptionTb dstTy Option.none with
-            | .error k => .fault k
-            | .ok v => finishCallbackTb body f rest st dst dstTy target v
-          | Option.some x =>
-            enterCalleeTb progMeta p f rest st callee cb
-              [(param, receiver), (input, x)] [.none, .none] dst (Option.some target)
-  | _, _, _ => .fault .unsupported
+  match args, cb.locals with
+  | [(ty, opt), (envTy, .tuple [])], ret :: param :: input :: _ =>
+    match optionMapTypesTb ty dstTy, emptyCallbackReceiverTb envTy param with
+    | Option.some (src, dstInner), Option.some receiver =>
+      if !Nat.beq cb.argumentCount 2 || !MirTy.beq input src || !MirTy.beq ret dstInner then
+        .fault .unsupported
+      else if !checkValV2 opt ty || !checkValV2 (.tuple []) envTy then .fault .undefined
+      else
+        match tbOptionPayload ty opt with
+        | .error k => .fault k
+        | .ok Option.none =>
+          match wrapMapOptionTb dstTy Option.none with
+          | .error k => .fault k
+          | .ok v => finishCallbackTb body f rest st dst dstTy target v
+        | .ok (Option.some x) =>
+          enterCalleeTb progMeta p f rest st callee cb
+            [(param, receiver), (input, x)] [.none, .none] dst (Option.some target)
+    | _, _ => .fault .unsupported
+  | _, _ => .fault .unsupported
 
 /-- Resolve receiver `MiriTypeFacts` for a `CoreCallOp` (failing closed when a
 reference receiver is projected and `tmeta.localFacts` is non-empty). -/
@@ -2600,6 +2681,53 @@ noncomputable def advancePrefixCountTb (progMeta : TbProgramMeta) (p : Program)
       | _, _ => .fault .unsupported
   | _, _, _, _ => .fault .unsupported
 
+/-- Immutable Arc-backed page and entry accessors. The only
+raw pointer is the encapsulated Arc slot. All inputs and outputs
+are shared borrows. A call can only extract a byte view or borrow
+a subrange. Check each nested call against every active frame. -/
+noncomputable def tbArcViewLocals : List MirTy → Bool
+  | [bytes, .ref .shared (.struct_ l (arc :: fields)), result, .ref .shared slot] =>
+    let view := MirTy.ref .shared (.slice (.int .i8 false))
+    MirTy.beq bytes view && MirTy.beq result view &&
+      isByteArcTb arc && MirTy.beq slot arc && tbOptionFields fields &&
+      (layoutOfTyV2 (.struct_ l (arc :: fields))).isSome
+  | [bytes, .ref .shared (.struct_ _ (page :: parts)), a, b, c, d, .ref .shared receiver,
+      .range (.int .isize false), .ref .shared (.range (.int .isize false))] =>
+    let view := MirTy.ref .shared (.slice (.int .i8 false))
+    [bytes,a,b,c,d].all (fun t => MirTy.beq t view) &&
+      MirTy.beq receiver page && (tbByteArcRecordOffset page).isSome &&
+      parts.all (fun t => match t with
+        | .unit | .range (.int .isize false) => true
+        | _ => false)
+  | _ => false
+
+noncomputable def tbArcViewCallee (callee : Body) : Bool :=
+  Nat.beq callee.argumentCount 1 && !callee.isUnsafe && !callee.isExternal &&
+    callee.vtables.isEmpty && tbArcViewLocals callee.locals &&
+    callee.basicBlocks.all (fun bb =>
+      !bb.cleanup &&
+      bb.statements.all (fun s => match s with
+        | .storageLive _ | .storageDead _ => true
+        | .assign ⟨_, []⟩ (.ref .shared ⟨_, [.deref]⟩)
+        | .assign ⟨_, []⟩ (.ref .shared ⟨_, [.deref, .field _ _]⟩) => true
+        | _ => false) &&
+      match bb.terminator with
+      | .return_ => true
+      | .call _ [.move ⟨6, []⟩] ⟨5, []⟩ (.some _) .unreachable
+      | .coreCall .arcAsBytes [.move ⟨3, []⟩] ⟨2, []⟩ (.some _) .unreachable
+      | .coreCall .rangeClone [.move ⟨8, []⟩] ⟨7, []⟩ (.some _) .unreachable
+      | .coreCall (.sliceIndexRange .shared (.int .i8 false))
+          [.move ⟨4, []⟩, .move ⟨7, []⟩] ⟨3, []⟩ (.some _) .unreachable => true
+      | _ => false)
+
+/-- No raw/heap combination across direct calls except a protected
+page view inside a checked read-only entry. Capture also rejects
+writable peers in its transitive call graph. Indirect and vtable
+calls retain their original exclusion. -/
+noncomputable def tbArcViewConflict (parent callee : Body) (direct : Bool) : Bool :=
+  parent.locals.any tyHasHeapHandleTb &&
+    !(direct && (tbBoundQuery parent || tbArcCopyResult parent) && tbArcViewCallee callee)
+
 /-- Call setup is shared with direct signature-only calls. Their
 admission test differs but they must check the same arguments, moves,
 transient frame, stack restrictions and Tree Borrows protectors. -/
@@ -2626,7 +2754,7 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
-                | Option.some b => b.locals.any tyHasHeapHandleTb
+                | Option.some b => tbArcViewConflict b calleeBody via.isNone
                 | Option.none => true)) then
           .fault .unsupported
         else if !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
@@ -2674,6 +2802,14 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
                   | Option.some .windowsAll =>
                     evalWindowsAllTb progMeta p callerBody caller rest st1 callee
                       calleeBody args typedArgs argTags dst dstTy exit
+                  | Option.some .optionMapOr =>
+                    match selectOptionMapOrV2 calleeBody dstTy typedArgs with
+                    | .error k => .fault k
+                    | .ok (d, Option.none) =>
+                      finishCallbackTb callerBody caller rest st1 dst dstTy exit d
+                    | .ok (_, Option.some typed) =>
+                      enterCalleeTb progMeta p caller rest st1 callee calleeBody
+                        typed [.none, .none] dst target
                   | Option.some .optionMap =>
                     evalOptionMapTb progMeta p callerBody caller rest st1 callee
                       calleeBody typedArgs dst dstTy exit
@@ -2972,6 +3108,7 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
             let caller' := { caller with pending := Option.none }
             match callerBb.terminator with
             | .call _ _ _ _ uw | .callNe _ _ _ _ uw | .vtableCall _ _ _ _ _ uw
+            | .callVia .optionMapOr _ _ _ _ uw
             | .callVia .windowsAll _ _ _ _ uw | .callVia .optionMap _ _ _ _ uw
             | .callVia .prefixCount _ _ _ _ uw
             | .callVia .mappedSum _ _ _ _ uw | .callIndirect _ _ _ _ _ uw =>
@@ -3133,10 +3270,10 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                   | Option.none =>
                     let resRes : Except FaultKind Val :=
                       match callerBb.terminator, retVal with
-                      | .call _ _ _ _ _, _ => .ok retVal
+                      | .call _ _ _ _ _, _ | .callVia .optionMapOr _ _ _ _ _, _ => .ok retVal
                       | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
                       | .callVia .optionMap _ _ _ _ _, _ =>
-                        wrapIndexOptionTb dstTy (Option.some retVal)
+                        wrapMapOptionTb dstTy (Option.some retVal)
                       | .vtableCall _ _ _ _ _ _, _ => .ok retVal
                       | .callIndirect _ _ _ _ _ _, _ => .ok retVal
                       | _, _ => .error .unsupported
@@ -3358,9 +3495,15 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
             match out with
             | .fault k => .fault k
             | .panicked =>
-              evalUnwindPanicTb p body
+              let moved :=
                 { f with frame := { f.frame with locals := locals1 }, localTags := lTags1 }
-                rest st2 unwind
+              match op with
+              | .arcCloneBytes =>
+                -- Refcount overflow aborts directly after the atomic
+                -- increment, regardless of the program's unwind policy.
+                .done (.aborted (extractCallerMemory st2.callerMem st2.mem),
+                  { st2 with frames := moved :: rest })
+              | _ => evalUnwindPanicTb p body moved rest st2 unwind
             | .ok resVal mem2 =>
               match writePlaceTb body.locals locals1 lTags1 { st2 with mem := mem2 }
                   dst dstTy resVal resTag with

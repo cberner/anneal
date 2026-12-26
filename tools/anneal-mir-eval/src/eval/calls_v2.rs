@@ -19,7 +19,7 @@ use super::{
     call_in_place_args_v2, eval_arg_operands_v2, eval_operand_to_slot_v2,
     heap_v2::{alloc_box, fill_box, free_box},
     init_locals, local_is_indirect_v2, move_definitely_disjoint,
-    options_v2::is_option_enum,
+    options_v2::{MapOr, is_option_enum, select_option_map_or},
     step_v2::{call_unwind_allowed_v2, check_live_destination},
 };
 use crate::{
@@ -80,7 +80,7 @@ pub(super) fn call_result(bb: &Block) -> Option<(CallResult<'_>, UnwindAction)> 
         Terminator::CallNe { unwind, .. } => (CallResult::Negated, *unwind),
         Terminator::CallVia { via, unwind, .. } => {
             let result = match via {
-                CallVia::RefPartialEq { negate: false } => CallResult::Same,
+                CallVia::RefPartialEq { negate: false } | CallVia::OptionMapOr => CallResult::Same,
                 CallVia::RefPartialEq { negate: true } => CallResult::Negated,
                 CallVia::PartialOrd { greater, or_equal } => {
                     CallResult::Ordering { greater: *greater, or_equal: *or_equal }
@@ -309,7 +309,7 @@ impl MachineState {
         let endian = config.endian;
         let dst_ty = self.admit_call_v2(program, body, site.args, site)?;
         let callee_body = callee_body(program, callee)?;
-        let (ret_ty, _) = signature(callee_body)?;
+        let (ret_ty, params) = signature(callee_body)?;
         let signature_ok = match via {
             CallVia::RefPartialEq { .. } => *ret_ty == Ty::Bool && *dst_ty == Ty::Bool,
             CallVia::PartialOrd { .. } => {
@@ -320,6 +320,20 @@ impl MachineState {
                     && matches!(dst_ty, Ty::Box { pointee: p } if p.structural_eq(pointee))
                     && !pointee.is_unsized()
                     && is_owned_data_ty_v2(pointee)
+            }
+            CallVia::OptionMapOr => {
+                let args = self.call_args_v2(body, site, config)?;
+                return match select_option_map_or(ret_ty, params, dst_ty, &args)? {
+                    MapOr::Call(inner) => {
+                        self.enter_callee_v2(callee, callee_body, inner, site, config)
+                    }
+                    MapOr::Default(value) => {
+                        let target =
+                            site.target.ok_or_else(|| unsupported("map_or without target"))?;
+                        self.write_local_v2(&body.local_tys, site.dst_local, value, config)?;
+                        Ok(self.jump(target, format!("option_map_or(->bb{target})")))
+                    }
+                };
             }
             CallVia::OptionMap
             | CallVia::WindowsAll

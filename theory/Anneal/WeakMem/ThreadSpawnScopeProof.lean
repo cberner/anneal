@@ -481,6 +481,29 @@ theorem scope_exit_blocks_while_child_active :
 @[expose] def tbOutWritten42 : TerminalOut :=
   .returned { ret := .unit, callerMem := ⟨[tbCellAllocWritten42]⟩ }
 
+/-- Concrete state after the scope has joined the child. The
+parent now observes clock 3 from the child and the parent protector
+is the only one left. Check this state once before reducing the
+parent's exit, which consults both the clocks and the borrow tree. -/
+private noncomputable def joinedState : ConcurrentStateTb :=
+  let cell : MemoryCellClocks :=
+    { naWrite := (1, 1), naRead := [], atomicOps := none }
+  let parent := initConcThreadStateTb 0 [tbParentFrame]
+  let child := initConcThreadStateTb 1 []
+  { tbConcState0 with
+    mem := { tbMem0 with allocations := [tbCellAllocWritten42] }
+    nextFrameId := 3
+    concExtras := [
+      { baseExtraV2 with cellClocks := [(3,cell), (2,cell), (1,cell), (0,cell)] }]
+    threads := [
+      { parent with
+        hbClocks := { hbCur := [4, 3], hbFenceAcq := [2, 3], hbFenceRel := [] } },
+      { child with
+        hbClocks := { hbCur := [2, 3], hbFenceAcq := [2], hbFenceRel := [2] }
+        status := .finished tbOutWritten42 }] }
+
+private theorem joined : tbAfterScopeExit.1 = joinedState := rfl
+
 /-- Under `evalScopeEnterV3Tb` / `evalScopeSpawnV3Tb` / `evalScopeExitV3Tb`
 and `evalConcStepV3Tb`, parent holds a Tree Borrows `FnEntry` protector on
 `&mut u32`, scoped child writes `*x = 42` and finishes, `scopeExit` joins the
@@ -505,8 +528,11 @@ theorem scope_tb_fn_exit_protector_ok :
       tbAfterScopeExit.1 = .step tbAfterParentFnExit ∧
     (listGet? tbAfterParentFnExit.threads 0).map (fun t => t.status) =
       some (.finished tbOutWritten42) ∧
-    tbAfterParentFnExit.tbState.frames = [] :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    tbAfterParentFnExit.tbState.frames = [] := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  unfold tbAfterParentFnExit
+  rw [joined]
+  exact ⟨rfl, rfl, rfl⟩
 
 /-! ## 5. Negative Mutant Witnesses (Fail-Closed Soundness) -/
 

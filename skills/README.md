@@ -83,7 +83,9 @@ is verified.
 
 CI runs the audit, the workspace tests and guard mutation in parallel shards
 on every pull request: `ci/checks.toml` in `google/anneal` and
-`.github/workflows/fork-ci.yml` in a fork. For guard mutation, run the
+`.github/workflows/fork-ci.yml` in a fork. A fork's CI skips a check on a
+pull request that changes none of the files the check reads; its trunk runs
+every check. For guard mutation, run the
 `--diff-base` selection locally and leave the full suites to CI on the draft
 pull request. A fork's CI runs only the `extract_guards` suite so far: some
 Lean guards need more memory than its runners have, so in a fork the

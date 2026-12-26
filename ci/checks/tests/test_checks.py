@@ -187,6 +187,13 @@ class TestDriverWiring(unittest.TestCase):
         args2 = audit.parse_args(["--pass", "2", "--mem-mib", "65536", "--nproc", "16", "--miri-cache-dir", "/scratch/miri"])
         steps2 = audit.build_steps(args2)
         self.assertEqual([s[0] for s in steps2], ["build-anneal-audit-stable", "run-audit-pass2", "run-pass2-canaries"])
+        # The two parts together run every step once.
+        parts = [
+            audit.build_steps(audit.parse_args(["--pass", "2", "--pass2-part", part, "--mem-mib", "65536", "--nproc", "16", "--miri-cache-dir", "/scratch/miri"]))
+            for part in ("audit", "canaries")
+        ]
+        self.assertEqual(parts[0] + parts[1], steps2)
+        self.assertEqual([s[0] for s in parts[1]], ["run-pass2-canaries"])
         self.assertEqual(steps2[1][3]["ANNEAL_COMPILE_WORKERS"], "10")
         self.assertIn("--correspondence-only", steps2[1][1])
         self.assertIn("--require-correspondence", steps2[1][1])

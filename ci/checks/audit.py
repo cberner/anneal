@@ -29,6 +29,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Run clean TCB-isolated Pass-1 or Pass-2 audit.")
     ap.add_argument("--pass", dest="audit_pass", required=True, choices=("1", "2"))
     ap.add_argument("--shard", default=None, help="Optional `<i/n>` Pass-1 theory shard (defaults to `ANNEAL_CI_SHARD`).")
+    ap.add_argument(
+        "--pass2-part", choices=("all", "audit", "canaries"), default="all",
+        help="Run only the Pass-2 audit or only its canaries, so that two jobs can share the work.",
+    )
     ap.add_argument("--work-dir", type=pathlib.Path, default=_common.CANONICAL_WORK)
     ap.add_argument("--vendor-dir", type=pathlib.Path, default=_common.CANONICAL_VENDOR_DIR)
     ap.add_argument("--stable-bin", type=pathlib.Path, default=_common.DEFAULT_STABLE_BIN)
@@ -139,11 +143,19 @@ def build_steps(args: argparse.Namespace) -> list[tuple[str, list[str], pathlib.
         "--jobs", str(p2_workers),
         "--allow-unsandboxed",
     ]
-    return [
+    steps = [
         ("build-anneal-audit-stable", build_audit, work, env),
         ("run-audit-pass2", run_pass2, work, env),
         ("run-pass2-canaries", run_canaries, work, env),
     ]
+    # The canaries run Lean themselves and do not need the audit binary.
+    # Without the audit before them the Miri cache is empty, and they compile
+    # the Miri modules that they import.
+    if args.pass2_part == "audit":
+        return steps[:2]
+    if args.pass2_part == "canaries":
+        return steps[2:]
+    return steps
 
 
 def main(argv: list[str] | None = None) -> int:

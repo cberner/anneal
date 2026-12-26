@@ -38,4 +38,67 @@ if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 23 ]]; then
   echo "Expected 23 pinned redb tests" >&2
   exit 1
 fi
-"${suite[@]}" --test-threads=2
+if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
+  "${suite[@]}" --test-threads=2
+  exit
+fi
+
+# `ANNEAL_CI_SHARD=<i>/<n>` runs one of `n` parts of the tests. The parts
+# take about equally long by these durations, in seconds on a 4-vCPU GitHub
+# runner with two tests at a time. A test that is not listed counts as 100.
+python3 -I -B - "${ANNEAL_CI_SHARD}" /scratch/pinned-redb-tests \
+  > /scratch/pinned-redb-shard <<'PY'
+import re
+import sys
+
+SECONDS = {
+    "captures_pinned_redb_branch_accessors": 155,
+    "captures_pinned_redb_leaf_accessors": 5,
+    "captures_pinned_redb_page_builders": 251,
+    "captures_pinned_redb_retained_bytes": 101,
+    "checks_pinned_redb_builder_sizes": 32,
+    "checks_pinned_redb_byte_separator": 24,
+    "checks_pinned_redb_child_updates": 11,
+    "checks_pinned_redb_entry_queries": 85,
+    "checks_pinned_redb_insertion_space": 125,
+    "checks_pinned_redb_leaf_count": 8,
+    "checks_pinned_redb_leaf_planner": 139,
+    "checks_pinned_redb_leaf_search": 267,
+    "matches_pinned_redb_delete_plan_source": 1,
+    "verifies_pinned_redb_branch_occupancy": 275,
+    "verifies_pinned_redb_compare": 95,
+    "verifies_pinned_redb_cursor_bounds": 92,
+    "verifies_pinned_redb_deleted_pairs": 101,
+    "verifies_pinned_redb_header": 138,
+    "verifies_pinned_redb_key": 107,
+    "verifies_pinned_redb_leaf_new": 98,
+    "verifies_pinned_redb_leaf_occupancy": 127,
+    "verifies_pinned_redb_page_number": 133,
+    "verifies_pinned_redb_slice": 88,
+}
+
+match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", sys.argv[1])
+if not match or int(match[1]) > int(match[2]):
+    sys.exit(f"invalid shard: {sys.argv[1]!r}")
+index, total = int(match[1]), int(match[2])
+with open(sys.argv[2], encoding="utf-8") as listing:
+    tests = sorted(line.removesuffix(": test\n") for line in listing
+                   if line.endswith(": test\n"))
+# The longest test first, each to the part with the least work so far.
+load = [0] * total
+parts: list[list[str]] = [[] for _ in range(total)]
+for test in sorted(tests, key=lambda t: (-SECONDS.get(t, 100), t)):
+    part = load.index(min(load))
+    load[part] += SECONDS.get(test, 100)
+    parts[part].append(test)
+print("\n".join(sorted(parts[index - 1])))
+PY
+mapfile -t shard < /scratch/pinned-redb-shard
+echo "Shard ${ANNEAL_CI_SHARD} runs ${#shard[@]} of the tests:"
+printf '  %s\n' "${shard[@]}"
+if [[ "${#shard[@]}" -eq 0 || -z "${shard[0]}" ]]; then
+  echo "Shard ${ANNEAL_CI_SHARD} has no tests" >&2
+  exit 1
+fi
+"${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features \
+  --test profile_v2_e2e -- --ignored --exact "${shard[@]}" --test-threads=2

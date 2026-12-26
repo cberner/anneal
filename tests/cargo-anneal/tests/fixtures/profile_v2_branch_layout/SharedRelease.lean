@@ -16,7 +16,7 @@ open SharedTree Trusted.MirSemantics
 
 -- A lookup keeps the last matching tree. Replacing all matches therefore
 -- maps any successful lookup to the replacement, even with duplicate IDs.
-private theorem find_replaced {id : Nat} {trees : List MiriAllocTree}
+theorem find_replaced {id : Nat} {trees : List MiriAllocTree}
     {old : MiriAllocTree} (found : miriFindAllocTree? id trees = some old)
     (a : MiriAllocTree) (aid : a.allocId = id) :
     miriFindAllocTree? id (miriReplaceAllocTree a trees) = some a := by
@@ -33,20 +33,20 @@ private theorem find_replaced {id : Nat} {trees : List MiriAllocTree}
 
 -- The release loop appends to a prefix. Induct on the unprocessed suffix
 -- so the tiling starts at the next segment's offset.
-private theorem fold_segments {root size pos : Nat} {known : Tags}
+theorem fold_segments {size pos : Nat} {P : List MiriTagEntry → Prop}
     {segs acc : List MiriSegment}
     {f : List MiriSegment × Option MiriTbError → MiriSegment →
       List MiriSegment × Option MiriTbError}
     {result : List MiriSegment × Option MiriTbError}
     (folded : segs.foldl f (acc, none) = result)
     (tiles : Tiled size pos segs)
-    (entries : ∀ s, s ∈ segs → Entries root known s.entries)
-    (process : ∀ (s : MiriSegment), Entries root known s.entries → ∀ pre,
+    (entries : ∀ s, s ∈ segs → P s.entries)
+    (process : ∀ (s : MiriSegment), P s.entries → ∀ pre,
       ∃ next, f (pre, none) s = (pre ++ [next], none) ∧
         next.offset = s.offset ∧ next.size = s.size ∧
-        Entries root known next.entries) :
+        P next.entries) :
     ∃ next, result = (acc ++ next, none) ∧ Tiled size pos next ∧
-      ∀ s, s ∈ next → Entries root known s.entries := by
+      ∀ s, s ∈ next → P s.entries := by
   subst result
   induction segs generalizing pos acc with
   | nil => exact ⟨[], by rw [List.append_nil]; rfl, tiles, entries⟩
@@ -82,7 +82,7 @@ theorem release (step : SegmentLaw) : ReleaseLaw := by
   cases folded : a.segments.foldl _
       (([], none) : List MiriSegment × Option MiriTbError) with
   | mk out err =>
-    refine (fold_segments folded good.tiles good.entries ?_).elim ?_
+    refine (fold_segments (P := Entries root known) folded good.tiles good.entries ?_).elim ?_
     · intro s entries pre
       let ⟨e, lookup, perm⟩ := entries tag ht
       have frozen : e.loc.perm = .frozen :=

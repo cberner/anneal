@@ -185,6 +185,32 @@ fn rejects_omitted_last_branch_child() {
 }
 
 #[test]
+fn verifies_raw_leaf_builder() {
+    core_contracts::check_raw_leaf_builder(None);
+}
+
+#[test]
+fn rejects_shifted_raw_leaf_builder() {
+    core_contracts::check_raw_leaf_builder(Some(("page[2..4]", "page[1..3]")));
+}
+
+#[test]
+fn rejects_skipped_raw_leaf_builder_slot() {
+    core_contracts::check_raw_leaf_builder(Some((
+        "self.pairs_written += 1",
+        "self.pairs_written += 2",
+    )));
+}
+
+#[test]
+fn rejects_raw_leaf_builder_inverted_final_count() {
+    core_contracts::check_raw_leaf_builder(Some((
+        "assert_eq!(self.pairs_written, self.num_pairs)",
+        "assert_ne!(self.pairs_written, self.num_pairs)",
+    )));
+}
+
+#[test]
 fn verifies_branch_layout() {
     core_contracts::check_branch_layout(None);
 }

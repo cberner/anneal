@@ -8,7 +8,7 @@
 
 prelude
 import SharedArith
-import SharedFrame
+import SharedSubslice
 import ReadMir
 import Spec
 import PageInputSpec
@@ -17,7 +17,7 @@ namespace SharedWord
 open SharedHeap Trusted.MirAst Trusted.MirSemantics
 open TbTrace SharedUse Spec Anneal.MirWp Anneal.InitLemmas
 
-variable {m n i : Nat} {s : StateTb} {tv tv' : TbTagVal} {tys : List MirTy}
+variable {m n i : Nat} {s : StateTb} {tv : TbTagVal} {tys : List MirTy}
   {ls : Slots} {ts : TbTrace.Tags} {a b : Operand}
 
 theorem option_ok (small : m < 18446744073709551616) :
@@ -75,28 +75,5 @@ theorem checkedSubOne (small : m < 18446744073709551616) (pos : 0 < m) :
   dsimp only [execCoreCallTb]
   rw [result]
   rfl
-
-private theorem bits_nat (small : m < 18446744073709551616) :
-    (BitVec.ofNat 128 m).toNat = m :=
-  bv_toNat_ofNat_of_lt
-    (Nat.lt_of_lt_of_le small (intWidthModulus_le_pow_128 .isize))
-
--- Evaluate the second operand with the locals and tags left by the first.
--- Constructing the range requires no ordering between its endpoints.
-theorem aggregateRange (hm : m < 18446744073709551616)
-    (hn : n < 18446744073709551616)
-    (start : evalOperandToSlotTb tys ls ts s a =
-      .ok (usize, some (word m), tv, ls₁, ts₁, s₁))
-    (stop : evalOperandToSlotTb tys ls₁ ts₁ s₁ b =
-      .ok (usize, some (word n), tv', ls₂, ts₂, s₂)) :
-    evalRvalueTb {} (some i) tys ls ts s (.range usize)
-        (.aggregateRange usize a b) [] =
-      .ok (.range (UInt64.ofNat m) (UInt64.ofNat n), .none, ls₂, ts₂, s₂) := by
-  simp only [evalRvalueTb, start, stop, word, bits_nat hm, bits_nat hn]
-  rfl
-
-theorem range_ok :
-    checkValV2 (.range (UInt64.ofNat m) (UInt64.ofNat n)) (.range usize) =
-      true := rfl
 
 end SharedWord

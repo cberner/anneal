@@ -102,16 +102,19 @@ unvendored build and toolchain dependencies fetched at build time.
   `tests/cargo-anneal/tests/fixtures/profile_v2_neon_array_access/lib.rs` of the
   three AArch64 ones, without their `cfg` attributes.
 
-### `tests/cargo-anneal/tests/fixtures/profile_v2_branch_layout/pages.rs` (redb)
+### `tests/cargo-anneal/tests/fixtures/profile_v2_branch_layout/` (redb)
 
 - Upstream repository `https://github.com/cberner/redb`
 - Upstream commit `9203dbccaaf0021baab2898820f32888c4120197`
 - Copyright (c) 2021 Christopher Berner
 - Dual-licensed under the Apache License, Version 2.0 or the MIT License
-- Adapted the leaf, entry and branch accessors from
+- `pages.rs` adapts the leaf, entry and branch accessors from
   `src/tree_store/btree_base.rs` and the page trait and number decoder
   from `src/tree_store/page_store/base.rs`. The fixture exposes the
   readers and omits unrelated methods and dependencies.
+- `leaf_builder.rs` adapts the release constructor, append, drop and
+  offset methods of `RawLeafBuilder` from `src/tree_store/btree_base.rs`
+  and the no-std `panicking` helper from `src/lib.rs`.
 
 ### `tests/cargo-anneal/tests/aipcc_e2e/loops.rs` (`raptorq`)
 

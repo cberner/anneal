@@ -42,7 +42,7 @@ private theorem compare_folds {A B C : Type} {xs : List A}
 -- flag is false, finishing that prefix appends the new entry. When it
 -- is true, every matching entry has been replaced, including the last
 -- one that lookup returns.
-private theorem find_upsert (t : Nat) (xs : List MiriTagEntry)
+theorem find_upsert (t : Nat) (xs : List MiriTagEntry)
     (e : MiriTagEntry) :
     miriFindTagEntry? t (miriUpsertTagEntry e xs) =
       if Nat.beq e.tag t then some e else miriFindTagEntry? t xs := by

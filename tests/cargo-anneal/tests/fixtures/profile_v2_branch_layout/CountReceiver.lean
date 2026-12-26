@@ -21,20 +21,6 @@ open Trusted.MirAst Trusted.MirSemantics Count Spec PageInput ReadMir
 open Anneal.MirSymExec.V2.ProgramExec Anneal.MirWp.LeBytesBridge
 open Anneal.InitLemmas Anneal.MirWp
 
-private theorem putField (before old after bs : List AllocByte) {off : Nat}
-    (start : before.length = off) (len : bs.length = old.length) :
-    overwriteBytesAt (before ++ (old ++ after)) off bs =
-      some (before ++ (bs ++ after)) := by
-  subst off
-  have room : before.length + bs.length ≤
-      (before ++ (old ++ after)).length := by
-    rw [len, List.length_append, List.length_append]
-    exact Nat.add_le_add_left (Nat.le_add_right _ _) _
-  unfold overwriteBytesAt
-  rw [nat_ble_true room, ite_bool_true rfl, List.take_left, len,
-    ← List.append_assoc before old, ← List.length_append, List.drop_left,
-    List.append_assoc]
-
 private theorem sliceBytes (xs : Bytes) :
     RoundTrip (.ref .shared (.slice (.int .i8 false))) (view xs) ⟨16, 3⟩ := by
   let len := UInt64.ofNat xs.length

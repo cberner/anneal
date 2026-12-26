@@ -126,6 +126,7 @@ fn run_with_crate_file_env_opts<R: Send>(
         "-Coverflow-checks=no".to_owned(),
         "-Zmir-preserve-ub".to_owned(),
         "-Zmir-opt-level=0".to_owned(),
+        "-Zextra-const-ub-checks".to_owned(),
         "-Zallow-features=".to_owned(),
         "-Zthreads=1".to_owned(),
         "--sysroot".to_owned(),
@@ -1143,6 +1144,7 @@ fn run_with_crate_source_errored_session<R: Send>(
     opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
     opts.unstable_opts.mir_preserve_ub = true;
     opts.unstable_opts.mir_opt_level = Some(0);
+    opts.unstable_opts.extra_const_ub_checks = true;
     opts.unstable_opts.allow_features = Some(Vec::new());
     let config = rustc_interface::Config {
         opts,
@@ -1548,6 +1550,7 @@ pub fn read_raw_env() -> &'static str { env!("ANNEAL_RAW_ENV_SET_TEST") }
             "-Coverflow-checks=no".to_owned(),
             "-Zmir-preserve-ub".to_owned(),
             "-Zmir-opt-level=0".to_owned(),
+            "-Zextra-const-ub-checks".to_owned(),
             "-Zallow-features=".to_owned(),
             "-Zunstable-options".to_owned(),
             "--env-set".to_owned(),

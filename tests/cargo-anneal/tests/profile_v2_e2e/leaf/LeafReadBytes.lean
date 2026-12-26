@@ -29,31 +29,6 @@ abbrev arrayError : MirTy := .struct_ ⟨393267476, 0, 0, [0]⟩ [.unit]
 abbrev word32Ty : MirTy := .int .i32 false
 abbrev word32 (xs : Bytes) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 (wordValue xs)⟩
 
-private theorem decodeByte (x : UInt8) :
-    decodeValV2 .little byte [.init x none] = .ok (some (byteValue x)) ∧
-    checkValV2 (byteValue x) byte = true := by
-  let b := BitVec.ofNat 128 x.toNat
-  have fit : b.toNat < intWidthModulus .i8 := by
-    unfold b
-    rw [bv_toNat_ofNat_of_lt (Nat.lt_trans (u8_toNat_lt x)
-      (by decide : Nat.pow 2 8 < Nat.pow 2 128))]
-    exact u8_toNat_lt x
-  refine ⟨?_, checkVal_scalar_of_toNat_lt fit⟩
-  change decodeVal .little (.int .i8 false) [.init x none] = _
-  unfold decodeVal
-  dsimp only [layoutOfTy]
-  rw [ite_bool_false (show (!Nat.beq ([AllocByte.init x none].length) (intLayout .i8).size) = false from rfl),
-    ite_bool_false (show Nat.beq (intLayout .i8).size 0 = false from rfl),
-    show initBytes? [.init x none] = some [x] from rfl]
-  dsimp only [evalConstLit]
-  rw [show decodeUInt .little [x] = x.toNat from Nat.add_zero _]
-  have same : (b != b) = false := by
-    change (!(b == b)) = false
-    rw [beq_self_eq_true]
-    rfl
-  rw [truncateBits_of_toNat_lt fit, ite_bool_false same]
-  rfl
-
 private theorem decodeBytes (xs : Bytes) :
     decodeFixedChunks 1 (decodeValV2 .little byte) xs.length
       (xs.map (fun b => .init b none)) = .ok (some (xs.map byteValue)) ∧

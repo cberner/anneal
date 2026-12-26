@@ -129,6 +129,32 @@ abbrev portion (p : PtrVal) (x y : Nat) :=
 abbrev byte := MirTy.int .i8 false
 abbrev halfOpen (x y : Nat) := Val.range (UInt64.ofNat x) (UInt64.ofNat y)
 
+open Anneal.MirWp.V2Memory.Internal in
+theorem decodeByte (x : UInt8) :
+    decodeValV2 .little byte [.init x none] = .ok (some (byteValue x)) ∧
+    checkValV2 (byteValue x) byte = true := by
+  let b := BitVec.ofNat 128 x.toNat
+  have fit : b.toNat < intWidthModulus .i8 := by
+    unfold b
+    rw [bv_toNat_ofNat_of_lt (Nat.lt_trans (u8_toNat_lt x)
+      (by decide : Nat.pow 2 8 < Nat.pow 2 128))]
+    exact u8_toNat_lt x
+  refine ⟨?_, checkVal_scalar_of_toNat_lt fit⟩
+  change decodeVal .little (.int .i8 false) [.init x none] = _
+  unfold decodeVal
+  dsimp only [layoutOfTy]
+  rw [ite_bool_false (show (!Nat.beq ([AllocByte.init x none].length) (intLayout .i8).size) = false from rfl),
+    ite_bool_false (show Nat.beq (intLayout .i8).size 0 = false from rfl),
+    show initBytes? [.init x none] = some [x] from rfl]
+  dsimp only [evalConstLit]
+  rw [show decodeUInt .little [x] = x.toNat from Nat.add_zero _]
+  have same : (b != b) = false := by
+    change (!(b == b)) = false
+    rw [beq_self_eq_true]
+    rfl
+  rw [truncateBits_of_toNat_lt fit, ite_bool_false same]
+  rfl
+
 private theorem init_map (bs : Bytes) (x n : Nat) :
     (((bs.map (fun b => AllocByte.init b none)).drop x).take n) =
       ((bs.drop x).take n).map (fun b => AllocByte.init b none) := by
@@ -228,6 +254,54 @@ theorem View.subslice_at (h : View s (.slicePtr p len) tv raw) (limit : LimitedA
     rw [plain.contents aid a alloc found]
     exact init_map raw x (y-x)
 
+abbrev indexOp := CoreCallOp.sliceIndexRange .shared byte
+
+theorem index_memory {m : MemoryState} (plain : PlainSlice m (p,len) raw)
+    (le : x ≤ y) (bound : y ≤ raw.length) :
+    execCoreCallOpWithMemOutcome m indexOp
+      [(slice, .slicePtr p len), (.range uint, halfOpen x y)] slice =
+        .ok (portion p x y) m := by
+  have fit := Nat.le_trans bound (Nat.le_of_eq plain.size.symm)
+  have small := Nat.lt_of_le_of_lt fit (u64_toNat_lt _)
+  have left := Nat.lt_of_le_of_lt le small
+  have shift := ptrAddInMem_u8_of_sliceCheck x (sliceCheck_of_refValidInMem plain.valid)
+    (Nat.le_trans le fit)
+  change execSliceSubsliceOutcome m .shared .shared byte p len (UInt64.ofNat x).toNat
+    (UInt64.ofNat y).toNat = _
+  rw [toNat_uint64_ofNat_lt left, toNat_uint64_ofNat_lt small]
+  unfold execSliceSubsliceOutcome
+  rw [ite_bool_false (show (!isSizedNoRefV2Ty byte) = false from rfl),
+    ite_bool_false (show (Mutability.beq .shared .shared && Mutability.beq .shared .mut) =
+      false from rfl)]
+  have valid : refValidInMem m .shared bytes (.slicePtr p len) = .ok () := plain.valid
+  unfold bytes at valid
+  rw [valid]
+  dsimp only
+  rw [nat_ble_true le, nat_ble_true fit, ite_bool_false (show (!true || !true) = false from rfl),
+    show layoutOfTyV2 byte = some ⟨1,0⟩ from rfl]
+  dsimp only
+  rw [shift]
+
+theorem use_slice {s : StateTb} {v : Val} {t : TbTagVal} {raw : Bytes}
+    {tys : List MirTy} {ls : List LocalSlot} {ts : List TbTagVal} {op : Operand}
+    (view : View s v t raw) (dst : Nat)
+    (operand : evalOperandToSlotTb tys ls ts s op = .ok (slice,some v,t,ls,ts,s)) :
+    ∃ u w, evalRvalueTb {} (some dst) tys ls ts s slice (.useRetag op) [] =
+      .ok (v,w,ls,ts,u) ∧ Stable s u ∧ View u v w raw := by
+  let ⟨u,w,share,keep,fresh⟩ := view.live.share
+  have ok : refsValidInMemTb s.mem slice v (lookupLocalFacts dst [])
+      (lookupPointeeSize dst []) [] [] = .ok () := view.ref.valid
+  refine ⟨u,w,?_,keep,view.retag keep.mem fresh⟩
+  dsimp only [evalRvalueTb]
+  rw [operand]
+  dsimp only
+  rw [ok]
+  dsimp only
+  have step : tbReborrowVal s none .default_ false slice v t (lookupLocalFacts dst [])
+      (lookupPointeeSize dst []) [] [] = .ok (u,w) := share
+  rw [step]
+  rfl
+
 end Search
 
 namespace Search
@@ -237,8 +311,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp.SharedBorrow Captured
 variable {p : Program} {s t u : StateTb}
 
 theorem Steps.follow (reach : Steps p s t) {o : TerminalOut}
-    (run : ∃ n, Run p tbProgramMeta o t n) :
-    ∃ n, Run p tbProgramMeta o s n := by
+    (run : ∃ n, Run p {} o t n) :
+    ∃ n, Run p {} o s n := by
   induction reach with
   | refl => exact run
   | tail _ step ih =>

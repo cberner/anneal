@@ -108,11 +108,4 @@ noncomputable abbrev atInput (id : Nat) (b : Body) (vs : List Val) (s : StateTb)
 
 end Caller
 
-variable {s u : StateTb} {id size : Nat} {off : UInt64} {v : Val} {ty : MirTy}
-
-theorem _root_.Anneal.Redb.LeafField.Field.grow {d extent : Nat} (h : Field s.mem id off d size ty v extent)
-    (g : Grows s u) : Field u.mem id off d size ty v extent := by
-  let ⟨b,base,rest⟩ := h.backing
-  exact ⟨h.layout,h.fits,b,g.inMemory base,rest⟩
-
 end Search

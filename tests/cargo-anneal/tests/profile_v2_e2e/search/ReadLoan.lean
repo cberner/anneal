@@ -8,6 +8,7 @@
 
 module
 prelude
+public import ReadMethods
 public import ReadDecode
 public import Advance
 public import Anneal.MirSymExec.V2.Program.Borrow

@@ -33,7 +33,7 @@ structure Safe (s : StateTb) : Prop where
 
 theorem Safe.fresh (h : Safe s) : Fresh s.mem := h.restored.2.1
 
-private theorem clear_frame (top : Top s id tail) (fresh : Fresh s.mem)
+theorem clear_frame (top : Top s id tail) (fresh : Fresh s.mem)
     (key : Nat) (bound : s.mem.nextAllocId ≤ key) :
     miriProtectedTagsOnAlloc key s.tbState.frames = miriProtectedTagsOnAlloc key tail := by
   let ⟨tags,frames,_,_,known⟩ := top

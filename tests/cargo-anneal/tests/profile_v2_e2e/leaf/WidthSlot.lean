@@ -8,7 +8,7 @@
 
 module
 prelude
-public import LeafSection
+public import ReadWidth
 public import LeafGrow
 public import Anneal.MirSymExec.V2.Program.Borrow
 public import Anneal.MirWp.TbTransient

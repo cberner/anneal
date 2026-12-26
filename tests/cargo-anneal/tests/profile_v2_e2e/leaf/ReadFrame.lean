@@ -54,18 +54,18 @@ structure Grows (s u : StateTb) : Prop where
 variable {s u : StateTb} {id n size : Nat} {off : UInt64} {v : Val} {ty : MirTy}
     {p : PtrVal} {a : Allocation} {t : TbTagVal} {raw : Bytes} {fmt : Layout} {len : UInt64}
 
-theorem _root_.Anneal.MirWp.ReadState.Range.grow (h : Range s p t size)
+theorem Grows.range (h : Range s p t size)
     (g : Grows s u) : Range u p t size := by
   cases h with
   | empty none => exact .empty none
   | backed alloc parent tag find bound =>
     exact .backed alloc parent (g.tags tag) (g.find find) bound
 
-theorem _root_.Anneal.MirWp.ReadState.Shared.grow (h : Shared s ty v t)
+theorem Grows.shared (h : Shared s ty v t)
     (g : Grows s u) : Shared u ty v t := by
   cases h with
-  | ptr size range => exact .ptr size (range.grow g)
-  | slice size range => exact .slice size (range.grow g)
+  | ptr size range => exact .ptr size (g.range range)
+  | slice size range => exact .slice size (g.range range)
 
 theorem Grows.inMemory (g : Grows s u) {pos align : Nat}
     (h : SharedBorrow.InMemory s.mem id pos size align a) :
@@ -121,6 +121,6 @@ theorem Grows.sizeBound (g : Grows s u) (data : PlainSlice s.mem (p,len) raw)
 
 theorem View.grow (h : View s v t raw) (g : Grows s u) : View u v t raw := by
   let ⟨q,l,shape,data⟩ := h.data
-  exact ⟨⟨q,l,shape,g.sliceData data⟩,h.live.grow g,h.check⟩
+  exact ⟨⟨q,l,shape,g.sliceData data⟩,g.shared h.live,h.check⟩
 
 end Search

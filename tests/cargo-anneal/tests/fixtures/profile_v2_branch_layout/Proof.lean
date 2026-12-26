@@ -472,7 +472,7 @@ theorem as_spec {i : Nat} {b : Body} {model : Query → Option TerminalOut}
     Spec.Specifies program i name model :=
   ⟨b, h.1, he, fun q hv => (h.2.2 q hv).2⟩
 
-theorem verify : Expected.claim := by
+theorem verify : UnitTheoremV2 ⟨program, Spec.specs⟩ := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
   · decide
   · intro i b h

@@ -284,7 +284,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
 
 #[test]
 fn target_feature_options_gate_admits_only_the_requested_flag() {
-    use ir::X86Feature::{Avx2, Avx512f};
+    use ir::X86Requirement::{Avx2, Avx512f};
 
     let opts = |feature: &str| {
         let mut opts = valid_capture_options(CrateType::Rlib);
@@ -308,7 +308,7 @@ fn target_feature_options_gate_admits_only_the_requested_flag() {
         }
     }
     for expected in [None, Some(Avx2), Some(Avx512f)] {
-        let mut opts = opts(&ir::X86Feature::build_flag(expected));
+        let mut opts = opts(ir::X86Requirement::flag(expected));
         opts.cg.target_cpu = Some("native".to_owned());
         let err = validate_target_feature_options(&opts, expected).unwrap_err();
         assert!(err.contains("-Ctarget-cpu=native is forbidden"), "{err}");
@@ -2139,16 +2139,4 @@ fn validate_constant_admits_plain_struct_slices_and_only_zero_sized_mut_refs() {
     for (ty, slice_len) in refused {
         assert!(ir::validate_constant(&ty, &rodata(vec![7], 0, 0, slice_len)).is_err(), "{ty:?}");
     }
-}
-
-/// A claim covers every run of every function only if it is not about a
-/// concurrent harness and the program has no trait objects.
-#[test]
-fn some_claims_leave_out_runs() {
-    use ir::AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
-    let is_complete = |mode, objects| ExclusionIndex::runs_outside_claim(mode, objects).is_none();
-    for mode in [NoAliasingV2, TreeBorrowsV3] {
-        assert!(is_complete(mode, false) && !is_complete(mode, true), "{mode:?}");
-    }
-    assert!(!is_complete(ConcurrentV2, false) && !is_complete(ConcurrentV2, true));
 }

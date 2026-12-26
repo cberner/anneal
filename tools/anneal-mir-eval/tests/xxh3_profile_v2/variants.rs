@@ -304,7 +304,7 @@ fn manifests_configure_the_target_and_its_feature() {
     let powerpc = CaptureTarget::PowerpcUnknownLinuxGnu;
     let msp430 = CaptureTarget::Msp430NoneElf;
     for (variant, bodies, target, feature) in [
-        (&NO_STD_AVX2, 52, x86, X86Feature::named("avx2")),
+        (&NO_STD_AVX2, 52, x86, Some(X86Requirement::Avx2)),
         (&AARCH64, 41, arm, None),
         (&RISCV64, 34, riscv, None),
         (&AARCH64_BE, 34, arm_be, None),
@@ -346,7 +346,7 @@ fn inconsistent_manifests_do_not_load() {
         (error(|m| m["program"]["target_feature"] = json!("avx512f")), "target feature mismatch"),
         (error(|m| m["program"]["target_feature"] = Value::Null), "target feature mismatch"),
         (error(|m| m["configuration"]["target_feature"] = Value::Null), "target feature mismatch"),
-        (error(|m| m["configuration"]["target_feature"] = json!("neon")), "unknown x86 feature"),
+        (error(|m| m["configuration"]["target_feature"] = json!("neon")), "unknown variant"),
         (error(|m| m["program"]["target"] = json!("aarch64-unknown-linux-gnu")), "target mismatch"),
     ] {
         assert!(got.contains(want), "{got}");

@@ -60,7 +60,7 @@ build. -/
 structure Build where
   hash64 : Body
   hash128 : Body
-  feature : X86Requirement := []
+  feature : X86Requirement := .baseline
 
 /-- The program of a build. Contracts of other functions hold for every choice
 of these parts. -/

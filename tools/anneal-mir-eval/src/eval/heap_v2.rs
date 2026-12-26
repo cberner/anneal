@@ -33,14 +33,14 @@ type Checked<T = ()> = Result<T, FaultDetail>;
 
 const CAPACITY_OVERFLOW: CoreCallValue = CoreCallValue::Panicked("Vec capacity overflow");
 
-pub(super) fn owned_layout(elem: &Ty) -> Checked<LayoutData> {
+fn owned_layout(elem: &Ty) -> Checked<LayoutData> {
     layout_of_ty(elem, true)
         .filter(|_| is_owned_data_ty_v2(elem) && !elem.is_unsized())
         .ok_or_else(signature_mismatch)
 }
 
 /// The place that `ptr` points to, moved by `offset` bytes.
-pub(super) fn place(ptr: PtrVal, offset: u64) -> Checked<MemPlace> {
+fn place(ptr: PtrVal, offset: u64) -> Checked<MemPlace> {
     match (ptr.alloc_id, ptr.offset_bytes.checked_add(offset)) {
         (Some(alloc_id), Some(offset)) => Ok(MemPlace { alloc_id, offset }),
         _ => Err(FaultDetail::undefined_classified(
@@ -50,16 +50,11 @@ pub(super) fn place(ptr: PtrVal, offset: u64) -> Checked<MemPlace> {
     }
 }
 
-pub(super) fn read(
-    mem: &MemoryState,
-    lay: LayoutData,
-    ptr: PtrVal,
-    size: u64,
-) -> Checked<Vec<AllocByte>> {
+fn read(mem: &MemoryState, lay: LayoutData, ptr: PtrVal, size: u64) -> Checked<Vec<AllocByte>> {
     if size == 0 { Ok(Vec::new()) } else { mem.read_bytes(place(ptr, 0)?, size, lay.align_log2) }
 }
 
-pub(super) fn write(
+fn write(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
     lay: LayoutData,
@@ -78,7 +73,7 @@ pub(super) fn write(
 
 /// Allocate a buffer for `count` elements (`allocHeapBuffer`). A buffer
 /// without memory has a dangling pointer.
-pub(super) fn alloc_buffer(mem: &mut MemoryState, lay: LayoutData, count: u64) -> Checked<PtrVal> {
+fn alloc_buffer(mem: &mut MemoryState, lay: LayoutData, count: u64) -> Checked<PtrVal> {
     let size = count * lay.size;
     if size == 0 {
         return Ok(dangling_ptr(lay.align_log2));
@@ -108,19 +103,19 @@ fn grown_capacity(elem_size: u64, cur: u64, min: u64) -> Option<u64> {
 }
 
 /// A `Vec` in memory (`VecModel`).
-pub(super) struct VecPlace<'a> {
+struct VecPlace<'a> {
     vec_ty: &'a Ty,
-    pub(super) elem: &'a Ty,
-    pub(super) lay: LayoutData,
+    elem: &'a Ty,
+    lay: LayoutData,
     place: MemPlace,
-    pub(super) ptr: PtrVal,
+    ptr: PtrVal,
     cap: u64,
-    pub(super) len: u64,
+    len: u64,
 }
 
 impl<'a> VecPlace<'a> {
     /// Read the `Vec` behind the reference `arg` (`readVecFromRef`).
-    pub(super) fn read(
+    fn read(
         mem: &MemoryState,
         endian: TargetEndian,
         arg: &'a (Ty, Val),
@@ -145,7 +140,7 @@ impl<'a> VecPlace<'a> {
         }
     }
 
-    pub(super) fn store(
+    fn store(
         &self,
         mem: &mut MemoryState,
         moved: &mut MoveTracker<'_>,
@@ -159,7 +154,7 @@ impl<'a> VecPlace<'a> {
     /// small (`ensureVecCapacityOutcome`). `false` means that the capacity
     /// overflows, which panics. Elements without a size need no buffer, but
     /// the target's `usize` has to hold their number.
-    pub(super) fn ensure_capacity(
+    fn ensure_capacity(
         &mut self,
         mem: &mut MemoryState,
         moved: &mut MoveTracker<'_>,
@@ -227,12 +222,12 @@ fn mut_or_shared(is_mut: bool) -> Mutability {
     if is_mut { Mutability::Mut } else { Mutability::Shared }
 }
 
-pub(super) fn is_ref(ty: &Ty, mutability: Mutability, pointee: &Ty) -> bool {
+fn is_ref(ty: &Ty, mutability: Mutability, pointee: &Ty) -> bool {
     matches!(ty, Ty::Ref { mutability: m, pointee: p }
         if *m == mutability && p.structural_eq(pointee))
 }
 
-pub(super) fn slice_of(elem: &Ty) -> Ty {
+fn slice_of(elem: &Ty) -> Ty {
     Ty::Slice { elem: Box::new(elem.clone()) }
 }
 

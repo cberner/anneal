@@ -14,27 +14,15 @@ namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-/-- A processor with the given answers. The capture asks for no other feature. -/
-abbrev cpu (avx2 avx512f : Bool) : X86Feature → Bool
-  | .avx2 => avx2
-  | .avx512f => avx512f
-  | _ => false
-
 /-- The captured build asks the processor for its vector instructions. These are
 the two possible answers for each. -/
 noncomputable abbrev std (avx2 avx512f : Bool) : Build :=
-  let bodies := (onX86Machine Captured.program (cpu avx2 avx512f)).bodies
+  let bodies := (onX86Machine Captured.program avx2 avx512f).bodies
   { hash64 := (bodies[fn% hash64_with_seed]?).getD (body% hash64_with_seed)
     hash128 := (bodies[fn% hash128_with_seed]?).getD (body% hash128_with_seed) }
 
 theorem P_std (avx2 avx512f : Bool) :
-    P (std avx2 avx512f) =
-      onX86Machine Captured.program (cpu avx2 avx512f) := by
-  rfl
-
-theorem machines (has : X86Feature → Bool) :
-    onX86Machine Captured.program has =
-      P (std (has .avx2) (has .avx512f)) := by
+    P (std avx2 avx512f) = onX86Machine Captured.program avx2 avx512f := by
   rfl
 
 /-- The capture itself answers that neither is present. -/
@@ -43,7 +31,7 @@ theorem P_captured : P (std false false) = Captured.program := by rfl
 /-- A claim about every build covers every x86 processor. -/
 theorem every_machine {F : Program → Prop} (h : ∀ a b, F (P (std a b))) :
     everyX86Machine Captured.program F :=
-  ⟨h false false, fun has => machines has ▸ h _ _⟩
+  ⟨h false false, h⟩
 
 theorem every_build {F : Program → Prop} (h : ∀ w, F (P w)) : everyX86Machine Captured.program F :=
   every_machine fun _ _ => h _

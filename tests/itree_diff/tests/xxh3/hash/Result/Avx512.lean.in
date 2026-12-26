@@ -24,7 +24,7 @@ namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-theorem Avx512.scramble_accumulators : EquivalentBodiesV2 Captured.program [.avx512f]
+theorem Avx512.scramble_accumulators : EquivalentBodiesV2 Captured.program .avx512f
     (fn% scramble_accumulators_avx512)
     (fn% scramble_accumulators_generic) OwnAccumulators :=
   every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
@@ -32,7 +32,7 @@ theorem Avx512.scramble_accumulators : EquivalentBodiesV2 Captured.program [.avx
     rintro q h1 h2 ⟨c, al, A, ha⟩
     exact ⟨_, scramble_avx512_query _ h1 ha, scramble_generic_query _ h2 ha⟩
 
-theorem Avx512.accumulate_stripe : EquivalentBodiesV2 Captured.program [.avx512f]
+theorem Avx512.accumulate_stripe : EquivalentBodiesV2 Captured.program .avx512f
     (fn% accumulate_stripe_avx512)
     (fn% accumulate_stripe_generic) OwnAccumulators :=
   every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
@@ -40,21 +40,21 @@ theorem Avx512.accumulate_stripe : EquivalentBodiesV2 Captured.program [.avx512f
     rintro q h1 h2 ⟨c, al, A, ha⟩
     exact ⟨_, accumulate_avx512_query _ h1 ha, accumulate_generic_query _ h2 ha⟩
 
-theorem Avx512.secret_generator : EquivalentBodiesV2 Captured.program [.avx512f]
+theorem Avx512.secret_generator : EquivalentBodiesV2 Captured.program .avx512f
     (fn% gen_secret_avx512) (fn% gen_secret_generic) :=
   every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
       (sample_secret _) trivial fun _ h1 h2 _ =>
     ⟨_, secret_query h1 rfl rfl (by constructor <;> rfl) rfl (gen_secret_avx512 _),
       secret_query h2 rfl rfl (by constructor <;> rfl) rfl (gen_secret _)⟩
 
-theorem Avx512.hash64_large : EquivalentBodiesV2 Captured.program [.avx512f] (fn% hash64_large_avx512)
+theorem Avx512.hash64_large : EquivalentBodiesV2 Captured.program .avx512f (fn% hash64_large_avx512)
     (fn% hash64_large_generic) Striped :=
   every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
       (sample_large64 _) sample_striped fun _ h1 h2 h =>
     ⟨_, (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_avx512 _) h1 h).2,
       (striped64 rfl rfl (by constructor <;> rfl) rfl (hash64_large_generic _) h2 h).2⟩
 
-theorem Avx512.hash128_large : EquivalentBodiesV2 Captured.program [.avx512f]
+theorem Avx512.hash128_large : EquivalentBodiesV2 Captured.program .avx512f
     (fn% hash128_large_avx512) (fn% hash128_large_generic) Striped :=
   every_pair fun a b => pair (w := std a b) rfl rfl (by decide) rfl rfl rfl rfl rfl rfl rfl _
       (sample_large128 _) sample_striped fun _ h1 h2 h =>

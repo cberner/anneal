@@ -527,59 +527,6 @@ fn core_panic_ops_validate_diverging_signatures() {
     }
 }
 
-/// `Vec::as_ptr` maps `&Vec<T>` to `*const T`, and `Vec::as_mut_ptr` maps
-/// `&mut Vec<T>` to `*mut T`, under Tree Borrows only.
-#[test]
-fn vec_as_ptr_needs_tree_borrows_and_matching_types() {
-    use AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
-    use Mutability::{Mut, Shared};
-    let vec_u8 = || Ty::Vec { elem: Box::new(u8_ty()) };
-    let reference = |mutability, pointee| Ty::Ref { mutability, pointee: Box::new(pointee) };
-    let ptr = |mutability, pointee| Ty::RawPtr { mutability, pointee: Box::new(pointee) };
-    let call = |mode, mutability, elem, arg, dst| {
-        let place = Place { local: 0, projection: vec![] };
-        let terminator = Terminator::CoreCall {
-            op: CoreCallOp::VecAsPtr { mutability, elem },
-            args: vec![Operand::Move { local: 1 }],
-            dst: place,
-            target: Some(1),
-            unwind: UnwindAction::Unreachable,
-        };
-        let block = |terminator| Block { statements: vec![], terminator, cleanup: false };
-        Body::try_new_with_mode(
-            1,
-            false,
-            vec![dst, arg],
-            vec![block(terminator), block(Terminator::Ret)],
-            "test::vec_as_ptr".into(),
-            BTreeSet::new(),
-            AbiKind::Rust,
-            mode,
-        )
-    };
-
-    for m in [Shared, Mut] {
-        let valid = |mode| call(mode, m, u8_ty(), reference(m, vec_u8()), ptr(m, u8_ty()));
-        valid(TreeBorrowsV3).unwrap();
-        // Profile v2 refuses the types of the locals already.
-        assert!(valid(NoAliasingV2).is_err());
-        let err = valid(ConcurrentV2).unwrap_err();
-        assert!(err.contains("invalid CoreCall"), "{err}");
-        let other = if m == Mut { Shared } else { Mut };
-        for (op, elem, arg, dst) in [
-            (other, u8_ty(), reference(m, vec_u8()), ptr(m, u8_ty())),
-            (m, u32_ty(), reference(m, vec_u8()), ptr(m, u8_ty())),
-            (m, u8_ty(), reference(other, vec_u8()), ptr(m, u8_ty())),
-            (m, u8_ty(), reference(m, u8_ty()), ptr(m, u8_ty())),
-            (m, u8_ty(), reference(m, vec_u8()), ptr(other, u8_ty())),
-            (m, u8_ty(), reference(m, vec_u8()), ptr(m, u32_ty())),
-        ] {
-            let err = call(TreeBorrowsV3, op, elem, arg, dst).unwrap_err();
-            assert!(err.contains("invalid CoreCall"), "{err}");
-        }
-    }
-}
-
 #[test]
 fn box_and_vec_core_calls_and_box_as_ref_reject_mismatched_types() {
     let u8_ty = Ty::Int(IntTy {
@@ -935,7 +882,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         CoreCallOp::SliceGetUncheckedRange,
     );
 
-    // 2. `SliceGetUncheckedIndex` over sized ref-free elements and owned data.
+    // 2. `SliceGetUncheckedIndex` over sized ref-free elements.
     let bool_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Bool) };
     let bool_ref_mut = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(Ty::Bool) };
     let arr_u8_ref = Ty::Ref {
@@ -981,27 +928,12 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         vec![bool_sl, usize_ty()],
         CoreCallOp::SliceGetUncheckedIndex,
     );
+    // Struct slice elements are also rejected (`!Pair.is_sized_no_ref()`).
     let pair = pair_ty();
-    for elem in [
-        pair.clone(),
-        Ty::Array { elem: Box::new(u8_ty()), len: 4 },
-        Ty::Vec { elem: Box::new(u8_ty()) },
-    ] {
-        for mutability in [Mutability::Shared, Mutability::Mut] {
-            call_body(
-                Ty::Ref { mutability, pointee: Box::new(elem.clone()) },
-                vec![slice_ref(mutability, elem.clone()), usize_ty()],
-                CoreCallOp::SliceGetUncheckedIndex,
-            )
-            .unwrap();
-        }
-    }
-    // An overflow pair is neither.
-    let overflow_pair = Ty::Tuple { fields: vec![u8_ty(), Ty::Bool] };
     assert!(
         call_body(
-            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(overflow_pair.clone()) },
-            vec![slice_ref(Mutability::Shared, overflow_pair), usize_ty()],
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pair.clone()) },
+            vec![slice_ref(Mutability::Shared, pair.clone()), usize_ty()],
             CoreCallOp::SliceGetUncheckedIndex,
         )
         .is_err()
@@ -1431,7 +1363,7 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         CoreCallOp::MemSizeOf { ty: Ty::Str },
     );
     // Sized with `v2_layout` (`Some((8, 3))`), `!is_supported_v2_local()`.
-    let raw_to_ref = Ty::RawPtr {
+    let nested_ref = Ty::Ref {
         mutability: Mutability::Mut,
         pointee: Box::new(Ty::Ref {
             mutability: Mutability::Mut,
@@ -1439,18 +1371,18 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         }),
     };
     assert!(
-        raw_to_ref.is_sized()
-            && raw_to_ref.v2_layout().is_some()
-            && !raw_to_ref.is_supported_v2_local()
+        nested_ref.is_sized()
+            && nested_ref.v2_layout().is_some()
+            && !nested_ref.is_supported_v2_local()
     );
     assert_invalid_call(
         "sizeof_unsupported_v2_local",
         usize_ty(),
         vec![],
-        CoreCallOp::MemSizeOf { ty: raw_to_ref },
+        CoreCallOp::MemSizeOf { ty: nested_ref },
     );
     // Sized + `is_supported_v2_local()`, but `v2_layout().is_none()`
-    // (`(u8, u16)` and `Option<*const u8>`).
+    // (`(u8, u16)` and `Option<&u8>`).
     let local_tuple = Ty::Tuple { fields: vec![u8_ty(), u16_ty.clone()] };
     assert!(
         local_tuple.is_sized()
@@ -1463,22 +1395,18 @@ pub(super) fn check_core_scalar_slice_and_size_of_signature_guards() {
         vec![],
         CoreCallOp::MemSizeOf { ty: local_tuple.clone() },
     );
-    let opt_raw = Ty::Option {
-        elem: Box::new(Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
-    };
-    assert!(
-        opt_raw.is_sized() && opt_raw.is_supported_v2_local() && opt_raw.v2_layout().is_none()
-    );
-    assert_invalid_call(
-        "sizeof_option_raw_ptr_no_v2_layout",
-        usize_ty(),
-        vec![],
-        CoreCallOp::MemSizeOf { ty: opt_raw },
-    );
     let opt_ref = Ty::Option {
         elem: Box::new(Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
     };
-    assert!(call_body(usize_ty(), vec![], CoreCallOp::MemSizeOf { ty: opt_ref }).is_ok());
+    assert!(
+        opt_ref.is_sized() && opt_ref.is_supported_v2_local() && opt_ref.v2_layout().is_none()
+    );
+    assert_invalid_call(
+        "sizeof_option_ref_no_v2_layout",
+        usize_ty(),
+        vec![],
+        CoreCallOp::MemSizeOf { ty: opt_ref },
+    );
     // Bad destination type (`dst_ty != usize_ty`) and non-empty arguments.
     assert_invalid_call(
         "sizeof_bad_dst_width",

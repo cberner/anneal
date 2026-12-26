@@ -58,12 +58,12 @@ def Width.short : Width → DefId
 
 /-- The backend for longer inputs in a build with the given feature. -/
 def Width.large : Width → X86Requirement → DefId
-  | .w64, [.avx512f] => 42
-  | .w64, [.avx2] => 41
-  | .w64, _ => 40
-  | .w128, [.avx512f] => 53
-  | .w128, [.avx2] => 52
-  | .w128, _ => 51
+  | .w64, .baseline => 40
+  | .w64, .avx2 => 41
+  | .w64, .avx512f => 42
+  | .w128, .baseline => 51
+  | .w128, .avx2 => 52
+  | .w128, .avx512f => 53
 
 abbrev program (w : Width) : Program :=
   { Captured.program with entryDefId := w.entry }
@@ -449,8 +449,8 @@ theorem admitted (w : Width) :
 functions of the avx2 and avx512f builds. -/
 theorem record_needed (w : Width) :
     targetCallsAdmittedV2
-      { Captured.program with targetFeature := [] } (body w) =
-      coversX86 [] Captured.program.targetFeature := by
+      { Captured.program with targetFeature := .baseline } (body w) =
+      coversX86 .baseline Captured.program.targetFeature := by
   cases w <;> decide +kernel
 
 /-- The backend requires exactly the recorded feature. The public function
@@ -458,7 +458,7 @@ itself requires only the baseline, so the build must cover the call. -/
 theorem requirement (w : Width) :
     (bodyAt (w.large Captured.program.targetFeature)).map (·.targetFeature) =
       some Captured.program.targetFeature ∧
-    (body w).targetFeature = [] ∧
+    (body w).targetFeature = .baseline ∧
     buildCoversX86 Captured.program (body w)
       Captured.program.targetFeature = true := by
   cases w <;> exact ⟨rfl, rfl, rfl⟩

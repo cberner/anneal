@@ -6,8 +6,6 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-use std::cell::Cell;
-
 use serde::Serialize;
 
 use super::types::{ConstLit, IntTy, IntWidth, Mutability, Ty};
@@ -744,34 +742,6 @@ pub enum AliasingMode {
     ConcurrentV2,
 }
 
-thread_local! {
-    static CURRENT_MODE: Cell<AliasingMode> = const { Cell::new(AliasingMode::NoAliasingV2) };
-}
-
-/// Restores the mode that [`AliasingMode::enter`] replaced.
-pub struct ModeScope(AliasingMode);
-
-impl Drop for ModeScope {
-    fn drop(&mut self) {
-        CURRENT_MODE.set(self.0);
-    }
-}
-
-impl AliasingMode {
-    /// The mode of the program that this thread captures. The models of the
-    /// modes admit different types and give some of them no layout
-    /// ([`Ty::is_supported_v2_local`], [`Ty::v2_layout`]).
-    pub fn current() -> Self {
-        CURRENT_MODE.get()
-    }
-
-    /// Make this the current mode until the result is dropped.
-    #[must_use]
-    pub fn enter(self) -> ModeScope {
-        ModeScope(CURRENT_MODE.replace(self))
-    }
-}
-
 /// Return `true` when `src_field` may be coerced to `dst_field` inside a
 /// `CoerceShared` struct reborrow
 /// (`Trusted.MirSemantics.isCoerceSharedFieldPairV2`): downgrading `&mut T`
@@ -817,29 +787,6 @@ fn is_coerce_shared_field_pair_v2(src_field: &Ty, dst_field: &Ty) -> bool {
         }
         (s, d) => s == d && s.is_transmute_data_v2(),
     }
-}
-
-/// Refuses a transmute that makes function pointers out of something else, such
-/// as an integer, or shows something else as function pointers behind a
-/// reference (matching `Trusted.MirSemantics.transmuteMakesFnPtrV2` and
-/// `isSharedRefTransmutePairV2`). Safe code can call every function pointer
-/// that it has, and nothing shows that these point to a function.
-fn refuse_made_fn_ptr(src_ty: &Ty, cast_ty: &Ty) -> Result<(), String> {
-    let has_fn_ptr = match (src_ty, cast_ty) {
-        (Ty::FnPtr { .. }, Ty::FnPtr { .. }) => false,
-        (_, Ty::Ref { pointee, .. }) => match &**pointee {
-            Ty::Slice { elem } => elem.has_fn_ptr_v2(),
-            pointee => pointee.has_fn_ptr_v2(),
-        },
-        (_, ty) => ty.has_fn_ptr_v2(),
-    };
-    if has_fn_ptr && src_ty != cast_ty {
-        return Err(format!(
-            "unsupported cast Transmute from {src_ty:?} to {cast_ty:?}: it makes a function \
-             pointer out of something that need not point to a function"
-        ));
-    }
-    Ok(())
 }
 
 /// Return `true` when `src` and `dst` are matching-layout reference-bearing
@@ -1032,7 +979,6 @@ pub(super) fn check_cast_types_for_mode(
         // faults `.undefined` on invalid target bit patterns (matching
         // `Trusted.MirSemantics.evalBitsTransmuteV2`).
         (CastKind::Transmute, s, d) if s.is_transmute_data_v2() && d.is_transmute_data_v2() => {
-            refuse_made_fn_ptr(src_ty, cast_ty)?;
             match (s.v2_layout(), d.v2_layout()) {
                 (Some((src_size, _)), Some((dst_size, _))) if src_size == dst_size => Ok(()),
                 _ => Err(format!(
@@ -1092,7 +1038,6 @@ pub(super) fn check_cast_types_for_mode(
                 pointee: dst_pt,
             },
         ) => {
-            refuse_made_fn_ptr(src_ty, cast_ty)?;
             let wide_elem_size = |pt: &Ty| -> Option<usize> {
                 match pt {
                     Ty::Str => Some(1),

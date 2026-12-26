@@ -13,7 +13,7 @@ use alloc::collections::BTreeSet;
 use super::{
     AllocByte, PtrVal, ScalarVal, Val, is_borrowed_bound, is_borrowed_key, is_borrowed_range_enum,
     is_byte_cow, is_key_enum_receiver, is_opaque_handle_admitted, is_opaque_storage_ok,
-    is_opaque_val, is_rec_ty_well_formed, is_ref_data_ty_v2, is_ref_holder_ty_v2,
+    is_opaque_val, is_rec_ty_well_formed,
 };
 use crate::{
     ir::{EnumTagRepr, EnumTy, IntTy, IntWidth, Mutability, SimdElemTy, StructTy, Ty},
@@ -340,25 +340,6 @@ pub fn is_supported_pointee_v2(ty: &Ty) -> bool {
     }
 }
 
-fn is_usize_range(ty: &Ty) -> bool {
-    matches!(ty, Ty::Range { elem } if elem.is_usize())
-}
-
-/// Whether `ty` contains a raw pointer to a slice of elements that no raw
-/// pointer may point to, matching `Trusted.MirSemantics.tyHasOwnedSlicePtrV2`.
-/// `is_supported_v2_local_ty` accepts it for the temporaries of bounds checks.
-pub fn has_owned_slice_ptr_v2(ty: &Ty) -> bool {
-    match ty {
-        Ty::RawPtr { pointee, .. } => {
-            matches!(pointee.as_ref(), Ty::Slice { elem }
-                if !is_supported_pointee_v2(elem) && !is_usize_range(elem))
-        }
-        Ty::Tuple { fields } => fields.iter().any(has_owned_slice_ptr_v2),
-        Ty::Option { elem } | Ty::UnsafeCell { inner: elem } => has_owned_slice_ptr_v2(elem),
-        _ => false,
-    }
-}
-
 /// Whether `ty` is owned data: plain data and the `Vec`s and `Box`es of owned
 /// data, matching `Trusted.MirSemantics.isOwnedDataTyV2`.
 pub fn is_owned_data_ty_v2(ty: &Ty) -> bool {
@@ -405,7 +386,7 @@ pub fn has_heap_handle_v2(ty: &Ty) -> bool {
 }
 
 /// Whether a value of `ty` leads to a heap handle that is itself behind a
-/// buffer or a reference, or to a reference behind a reference
+/// buffer or a reference, or to a key behind two references
 /// (`Trusted.MirSemantics.tyHasNestedHeapHandleV2`).
 pub fn has_nested_heap_handle_v2(ty: &Ty) -> bool {
     match ty {
@@ -413,10 +394,7 @@ pub fn has_nested_heap_handle_v2(ty: &Ty) -> bool {
         Ty::Vec { elem } => has_heap_handle_v2(elem),
         Ty::Box { pointee } | Ty::Ref { pointee, .. } => match pointee.as_ref() {
             Ty::Slice { elem } => has_heap_handle_v2(elem),
-            other => {
-                has_heap_handle_v2(other)
-                    || matches!(ty, Ty::Ref { .. }) && is_ref_holder_ty_v2(other)
-            }
+            other => has_heap_handle_v2(other),
         },
         Ty::Array { elem: inner, .. } | Ty::Option { elem: inner } | Ty::UnsafeCell { inner } => {
             has_nested_heap_handle_v2(inner)
@@ -481,7 +459,7 @@ pub fn needs_drop_v2(ty: &Ty) -> bool {
             needs_drop_v2(inner)
         }
         Ty::Tuple { fields } => fields.iter().any(needs_drop_v2),
-        Ty::Struct(sty) => drain_item(ty).is_some() || sty.fields.iter().any(needs_drop_v2),
+        Ty::Struct(sty) => sty.fields.iter().any(needs_drop_v2),
         Ty::AdtEnum(aty) => aty.variants.iter().any(needs_drop_v2),
         _ => false,
     }
@@ -557,8 +535,8 @@ pub fn is_uninhabited_v2(ty: &Ty) -> bool {
     }
 }
 
-/// Element types of the arrays that a contract compares with `==`, matching
-/// `Trusted.MirSemantics.isArrayEqElemSupported`.
+/// Element types of the slice iterators and tuples of references that Profile
+/// v2 admits, matching `Trusted.MirSemantics.isArrayEqElemSupported`.
 pub fn is_array_eq_elem_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Bool | Ty::Int(_) | Ty::Char | Ty::Unit | Ty::Ordering => true,
@@ -581,32 +559,39 @@ fn slice_ref_elem(ty: &Ty) -> Option<(Mutability, &Ty)> {
 /// Whether `ty` is a `core::slice` iterator state
 /// (`Trusted.MirSemantics.isSliceIteratorState`): one to three slice cursors,
 /// one cursor with an `enumerate` count, a `chunks_exact` cursor with its width
-/// and either `()` or an `enumerate` count, or the cursor of `windows`, which
-/// only Tree Borrows captures have.
+/// and either `()` or an `enumerate` count, or one of the cursors that only
+/// Tree Borrows captures have. Its id tells it from a crate's own struct with
+/// the same fields.
 pub fn is_slice_iterator_state(ty: &Ty) -> bool {
-    let cursor = |f: &Ty| slice_ref_elem(f).is_some();
-    let shared = |f: &Ty, is_elem: fn(&Ty) -> bool| {
+    let Ty::Struct(sty) = ty else { return false };
+    let cursor = |f: &Ty| slice_ref_elem(f).is_some_and(|(_, e)| is_array_eq_elem_v2(e));
+    let shared_slice = |f: &Ty, is_elem: fn(&Ty) -> bool| {
         slice_ref_elem(f).is_some_and(|(m, elem)| m == Mutability::Shared && is_elem(elem))
     };
-    match private_fields(ty) {
-        Some([s]) => cursor(s),
-        Some([s, Ty::NonZero(IntTy::USIZE)]) => shared(s, Ty::is_usize),
-        Some([s, second]) => cursor(s) && (second.is_usize() || cursor(second)),
-        Some([s, width, last]) if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
-            shared(s, |_| true)
+    sty.has_reserved_id()
+        && match sty.fields.as_slice() {
+            [s] => cursor(s) || shared_slice(s, is_range_of_usize),
+            [s, Ty::NonZero(IntTy::USIZE)] => shared_slice(s, Ty::is_usize),
+            [s, second] => cursor(s) && (second.is_usize() || cursor(second)),
+            [s, width, last] if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
+                shared_slice(s, is_array_eq_elem_v2)
+            }
+            [a, b, c] => cursor(a) && cursor(b) && cursor(c),
+            _ => false,
         }
-        Some([a, b, c]) => cursor(a) && cursor(b) && cursor(c),
-        _ => false,
-    }
 }
 
-/// The fields of `ty` if it is the private state of an iterator. Its id tells
-/// it from a crate's own struct with the same fields.
-fn private_fields(ty: &Ty) -> Option<&[Ty]> {
-    match ty {
-        Ty::Struct(sty) if sty.has_reserved_id() => Some(&sty.fields),
-        _ => None,
-    }
+fn is_range_of_usize(ty: &Ty) -> bool {
+    matches!(ty, Ty::Range { elem } if elem.is_usize())
+}
+
+/// Whether `&mut ty` is the receiver of a modeled `Iterator::next` that is
+/// not otherwise an admitted pointee, matching
+/// `Trusted.MirSemantics.isIteratorReceiverV2`.
+pub fn is_iterator_receiver_v2(ty: &Ty) -> bool {
+    is_range_of_usize(ty)
+        || matches!(ty, Ty::Struct(s) if matches!(s.fields.as_slice(), [f] if is_range_of_usize(f)))
+        || is_slice_iterator_state(ty)
 }
 
 /// Whether a reference that is itself behind a reference, in a struct or in
@@ -647,70 +632,10 @@ pub fn is_ref_enum_ty_v2(ty: &Ty) -> bool {
     }) && has_ref
 }
 
-/// The item type and the length of the array if `ty` is the state of an
-/// `array::IntoIter` (`Trusted.MirSemantics.arrayIterItemsV2`).
-pub fn array_iter_items(ty: &Ty) -> Option<(&Ty, u64)> {
-    match private_fields(ty)? {
-        [next, stop, Ty::Array { elem, len }] => {
-            (next.is_usize() && stop.is_usize() && is_data_ty_v2(elem)).then_some((elem, *len))
-        }
-        _ => None,
-    }
-}
-
-/// The item type if `ty` is the state of a `vec::IntoIter`
-/// (`Trusted.MirSemantics.vecIterItemV2`).
-pub fn vec_iter_item(ty: &Ty) -> Option<&Ty> {
-    match private_fields(ty)? {
-        [Ty::Vec { elem: slot }, next, Ty::Array { elem, len: 0 }] => (next.is_usize()
-            && matches!(slot.as_ref(), Ty::Struct(padding) if padding.fields.is_empty()))
-        .then_some(elem),
-        _ => None,
-    }
-}
-
-/// The item type if `ty` is the state of a `vec::Drain`
-/// (`Trusted.MirSemantics.drainItemV2`).
-pub fn drain_item(ty: &Ty) -> Option<&Ty> {
-    match private_fields(ty)? {
-        [Ty::Ref { mutability: Mutability::Mut, pointee }, next, stop, tail] => {
-            match pointee.as_ref() {
-                Ty::Vec { elem } => {
-                    [next, stop, tail].into_iter().all(Ty::is_usize).then_some(elem)
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Whether `ty` is the state of an iterator that owns its items: an
-/// `array::IntoIter` of any items, `vec::IntoIter`, or `vec::Drain`
-/// (`Trusted.MirSemantics.isOwningIteratorV2`).
-pub fn is_owning_iterator(ty: &Ty) -> bool {
-    let of_array = matches!(private_fields(ty), Some([next, stop, Ty::Array { .. }])
-        if next.is_usize() && stop.is_usize());
-    of_array || vec_iter_item(ty).is_some() || drain_item(ty).is_some()
-}
-
-/// Whether `ty` is the private state of an iterator
-/// (`Trusted.MirSemantics.isIteratorStateV2`).
-pub fn is_iterator_state(ty: &Ty) -> bool {
-    is_slice_iterator_state(ty) || is_owning_iterator(ty)
-}
-
-/// Whether `ty` is an iterator that a local may refer to: a `Range<usize>`, or
-/// the state of a slice iterator (`Trusted.MirSemantics.isIteratorTyV2`).
-pub fn is_iterator_ty_v2(ty: &Ty) -> bool {
-    matches!(ty, Ty::Range { elem } if elem.is_usize())
-        || is_slice_iterator_state(ty) && is_ptr_or_ref_struct_ty_v2(ty)
-}
-
 /// Whether a value of `ty` holds a reference, raw pointer or trait-object part
 /// without following a `Vec` or `Box`
 /// (`Trusted.MirSemantics.tyHasPtrOrRefLeafV2`).
-pub(crate) fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
+fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
     match ty {
         Ty::Ref { .. } | Ty::RawPtr { .. } | Ty::DynTrait { .. } | Ty::DynMetadata { .. } => true,
         Ty::Array { elem: inner, .. }
@@ -725,30 +650,6 @@ pub(crate) fn has_ptr_or_ref_leaf_v2(ty: &Ty) -> bool {
         Ty::Struct(sty) => sty.fields.iter().any(has_ptr_or_ref_leaf_v2),
         Ty::Union(uty) => uty.fields.iter().any(has_ptr_or_ref_leaf_v2),
         Ty::AdtEnum(aty) => aty.variants.iter().any(has_ptr_or_ref_leaf_v2),
-        _ => false,
-    }
-}
-
-/// Whether a place of type `ty` holds a reference, or owns a buffer that does
-/// (`Trusted.MirSemantics.tyHasRefLeafV2`).
-pub(crate) fn has_ref_leaf_v2(ty: &Ty) -> bool {
-    match ty {
-        Ty::Ref { .. } => true,
-        Ty::Slice { elem: inner }
-        | Ty::Array { elem: inner, .. }
-        | Ty::Vec { elem: inner }
-        | Ty::Box { pointee: inner }
-        | Ty::Option { elem: inner }
-        | Ty::RangeTo { elem: inner }
-        | Ty::RangeFrom { elem: inner }
-        | Ty::Range { elem: inner }
-        | Ty::RecAdt { defn: inner, .. }
-        | Ty::UnsafeCell { inner }
-        | Ty::Atomic { inner } => has_ref_leaf_v2(inner),
-        Ty::Tuple { fields } => fields.iter().any(has_ref_leaf_v2),
-        Ty::Struct(sty) => sty.fields.iter().any(has_ref_leaf_v2),
-        Ty::Union(uty) => uty.fields.iter().any(has_ref_leaf_v2),
-        Ty::AdtEnum(aty) => aty.variants.iter().any(has_ref_leaf_v2),
         _ => false,
     }
 }
@@ -779,9 +680,7 @@ pub fn is_ptr_or_ref_struct_field_v2(ty: &Ty) -> bool {
 /// Whether `ty` is a struct with reference or raw-pointer fields, matching
 /// `Trusted.MirSemantics.isPtrOrRefStructTyV2`.
 pub fn is_ptr_or_ref_struct_ty_v2(ty: &Ty) -> bool {
-    let Ty::Struct(sty) = ty else { return false };
-    (is_ptr_or_ref_struct_field_v2(ty) || sty.fields.iter().all(is_ref_data_ty_v2))
-        && has_ptr_or_ref_leaf_v2(ty)
+    matches!(ty, Ty::Struct(_)) && is_ptr_or_ref_struct_field_v2(ty) && has_ptr_or_ref_leaf_v2(ty)
 }
 
 /// Whether `ty` belongs to the Profile v2 local type fragment, matching
@@ -819,35 +718,33 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
             }
             _ => is_owned_data_ty_v2(ty),
         },
-        Ty::Struct(_) => is_owned_data_ty_v2(ty) || is_ptr_or_ref_struct_ty_v2(ty),
+        Ty::Struct(_) => {
+            is_owned_data_ty_v2(ty) || is_ptr_or_ref_struct_ty_v2(ty) || is_iterator_receiver_v2(ty)
+        }
         Ty::Union(_) => is_data_ty_v2(ty),
         Ty::RecAdt { .. } => is_owned_data_ty_v2(ty),
-        Ty::AdtEnum(_) => {
-            is_owned_data_ty_v2(ty)
-                || is_ref_enum_ty_v2(ty)
-                || is_byte_cow(ty)
-                || is_ref_holder_ty_v2(ty)
-        }
+        Ty::AdtEnum(_) => is_owned_data_ty_v2(ty) || is_ref_enum_ty_v2(ty) || is_byte_cow(ty),
         Ty::Ref { mutability, pointee } => match pointee.as_ref() {
             Ty::Str | Ty::DynTrait { .. } => true,
             Ty::FmtFormatter => *mutability == Mutability::Mut,
             Ty::Slice { elem } => is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem),
+            Ty::Ref { pointee: inner_pt, .. } => {
+                *mutability == Mutability::Shared && is_supported_nested_ref_v2(inner_pt)
+            }
+            // Only Tree Borrows captures read a range through `&`.
+            Ty::Range { .. } if *mutability == Mutability::Shared => false,
             other => {
                 is_supported_pointee_v2(other)
                     || is_owned_data_ty_v2(other)
-                    || is_ref_holder_ty_v2(other)
-                    || is_iterator_ty_v2(other)
-                    || *mutability == Mutability::Shared && is_key_enum_receiver(other)
+                    || match mutability {
+                        Mutability::Shared => is_key_enum_receiver(other),
+                        Mutability::Mut => is_iterator_receiver_v2(other),
+                    }
             }
         },
-        Ty::RawPtr { mutability, pointee } => match pointee.as_ref() {
+        Ty::RawPtr { pointee, .. } => match pointee.as_ref() {
             Ty::Str | Ty::DynTrait { .. } => true,
-            Ty::Slice { elem } => {
-                is_supported_pointee_v2(elem)
-                    || *mutability == Mutability::Shared
-                        && is_owned_data_ty_v2(elem)
-                        && !is_usize_range(elem)
-            }
+            Ty::Slice { elem } => is_supported_pointee_v2(elem),
             other => is_supported_pointee_v2(other),
         },
         Ty::Range { elem } | Ty::RangeTo { elem } | Ty::RangeFrom { elem } => elem.is_usize(),
@@ -900,9 +797,7 @@ fn is_immediate_option_payload_v2(inner: &Ty) -> bool {
     match inner {
         Ty::OverflowPair(_) | Ty::RangeTo { .. } | Ty::RangeFrom { .. } => true,
         Ty::Ref { mutability, pointee } => match pointee.as_ref() {
-            Ty::Ref { pointee, .. } => {
-                *mutability == Mutability::Shared && !is_ref_holder_ty_v2(pointee)
-            }
+            Ty::Ref { .. } => *mutability == Mutability::Shared,
             Ty::FmtFormatter => *mutability == Mutability::Mut,
             _ => false,
         },

@@ -215,46 +215,23 @@ pub fn selected(s: &[u8]) -> usize { let _ = *s; 0 }
 expected_baseline_diagnostic = "unsized deref of"
 
 [[guards]]
-guard_id = "extract_indirect_option_downcast_move"
+guard_id = "extract_reject_indirect_option_downcast_move"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "capture"
-description = "Body::try_new checks Operand::MovePlace on (x as Some).0 as a place in memory when x has its address taken in the body (promoted to .indirect)"
+description = "Body::try_new refuses Operand::MovePlace on (x as Some).0 when x has its address taken in the body (promoted to .indirect)"
 anchor = "                    }) && !promoted_locals.contains(&place.local) =>"
 replacement = "                    }) && true =>"
 negative_source = """
-pub fn selected(o: Option<Vec<()>>, flag: bool) -> usize {
-    if flag {
-        match o {
-            Some(v) => v.len(),
-            None => 0,
-        }
-    } else {
-        1
+pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {
+    let r = &o;
+    let _ = matches!(r, Some(_));
+    match o {
+        Some(b) => Some(b),
+        None => None,
     }
 }
 """
-expected_baseline_diagnostic = "in-memory downcast of"
-
-[[guards]]
-guard_id = "extract_sequential_payload"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "only the sequential model projects into the payload of an Option<bool> or Option<()> in memory"
-anchor = """
-                            Ty::Bool | Ty::Unit => {
-                                AliasingMode::current() != AliasingMode::NoAliasingV2
-                            }"""
-replacement = "                            Ty::Bool | Ty::Unit => false,"
-unit_test_name = "ir::tests::body_places::each_mode_projects_into_the_payloads_that_it_models"
-
-[[guards]]
-guard_id = "extract_variant_move_sequential_only"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "moves_out_of_local admits a move out of a variant only in the sequential model"
-anchor = "        Some(PlaceElem::Downcast { .. }) => AliasingMode::current() == AliasingMode::NoAliasingV2,"
-replacement = "        Some(PlaceElem::Downcast { .. }) => true,"
-unit_test_name = "ir::tests::body_places::body_try_new_admits_only_local_field_chain_moves"
+expected_baseline_diagnostic = "projected move operands"
 
 [[guards]]
 guard_id = "extract_option_handle_niche_start"
@@ -310,43 +287,6 @@ pub enum N { A(char, u8), B }
 pub fn selected(n: &mut N) { if let N::A(c, _) = n { *c = 'a'; } }
 """
 expected_baseline_diagnostic = "mutable borrow through a downcast"
-
-[[guards]]
-guard_id = "extract_niche_borrow_mode"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "only the sequential model borrows a wide reference in an enum mutably"
-anchor = """
-                                            && (AliasingMode::current()
-                                                == AliasingMode::NoAliasingV2"""
-replacement = "                                            && (true"
-unit_test_name = "ir::tests::body_places::tree_borrows_borrows_no_wide_reference_in_an_enum"
-
-[[guards]]
-guard_id = "extract_niche_field_only_sequential"
-target_file = "trusted/rustc-capture/src/ir/types.rs"
-mode = "unit"
-description = "niche_field_only_sequential finds a wide reference and one in a struct"
-anchor = """
-    ref_holds_tag && !is_thin_ref
-"""
-replacement = """
-    false && ref_holds_tag && !is_thin_ref
-"""
-unit_test_name = "ir::tests::types_layout::niche_field_untagged_mirrors_lean"
-
-[[guards]]
-guard_id = "extract_niche_field_thin"
-target_file = "trusted/rustc-capture/src/ir/types.rs"
-mode = "unit"
-description = "every model borrows a thin reference that is the tag"
-anchor = """
-    ref_holds_tag && !is_thin_ref
-"""
-replacement = """
-    ref_holds_tag || is_thin_ref && ref_holds_tag
-"""
-unit_test_name = "ir::tests::types_layout::niche_field_untagged_mirrors_lean"
 
 [[guards]]
 guard_id = "extract_validate_constant_nonzero_zero"
@@ -449,55 +389,6 @@ pub unsafe fn selected(p: *const u8) -> usize {
 expected_baseline_diagnostic = "unsupported cast Transmute"
 
 [[guards]]
-guard_id = "extract_transmute_makes_fn_ptr"
-target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
-mode = "capture"
-description = "check_cast_types refuses CastKind::Transmute that makes a function pointer out of an integer"
-anchor = """
-        (CastKind::Transmute, s, d) if s.is_transmute_data_v2() && d.is_transmute_data_v2() => {
-            refuse_made_fn_ptr(src_ty, cast_ty)?;"""
-replacement = """
-        (CastKind::Transmute, s, d) if s.is_transmute_data_v2() && d.is_transmute_data_v2() => {"""
-negative_source = """
-pub fn selected(n: usize) -> fn() -> u8 {
-    unsafe { core::mem::transmute(n) }
-}
-"""
-expected_baseline_diagnostic = "it makes a function pointer"
-
-[[guards]]
-guard_id = "extract_transmute_shows_fn_ptr"
-target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
-mode = "capture"
-description = "check_cast_types refuses CastKind::Transmute of a shared reference that shows an integer as a function pointer"
-anchor = """
-            refuse_made_fn_ptr(src_ty, cast_ty)?;
-            let wide_elem_size = |pt: &Ty| -> Option<usize> {"""
-replacement = """
-            let wide_elem_size = |pt: &Ty| -> Option<usize> {"""
-negative_source = """
-pub fn selected(n: &[usize]) -> &[fn()] {
-    unsafe { core::mem::transmute(n) }
-}
-"""
-expected_baseline_diagnostic = "it makes a function pointer"
-
-[[guards]]
-guard_id = "extract_returned_fn_ptr_and_raw_ptrs"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "capture"
-description = "Profile v2 refuses a body with raw-pointer locals that returns a function pointer"
-anchor = """
-        refuse_returned_fn_ptr(&local_tys, &fake_meta_locals, mode)?;"""
-replacement = ""
-negative_source = """
-pub fn selected(n: usize) -> fn() -> u8 {
-    unsafe { *(&raw const n as *const fn() -> u8) }
-}
-"""
-expected_baseline_diagnostic = "returns a function pointer"
-
-[[guards]]
 guard_id = "extract_reject_transmute_const_to_mut_ptr"
 target_file = "trusted/rustc-capture/src/ir/rvalues.rs"
 mode = "capture"
@@ -568,109 +459,6 @@ description = "Ty::has_raw_ptr_v2 recurses into Struct fields so raw-pointer-fie
 anchor = "            Self::Struct(sty) => sty.fields().iter().any(Self::has_raw_ptr_v2),"
 replacement = "            Self::Struct(_) => false,"
 unit_test_name = "ir::tests::types_layout::generic_ptr_or_ref_struct_enforces_no_mix_and_identity"
-
-[[guards]]
-guard_id = "extract_ir_owned_slice_ptr_confined"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "validate_local_tys_for_mode admits a raw pointer to a slice of owned data only for a bounds check"
-anchor = "            && (mode == AliasingMode::ConcurrentV2 || !fake_meta_locals.contains(&idx))"
-replacement = "            && mode == AliasingMode::ConcurrentV2"
-unit_test_name = "ir::tests::fake_address_of::pointers_to_slices_of_owned_data_only_serve_bounds_checks"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_ptr_extent_size"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "check_raw_ptr_extent refuses a pointee that is larger than the old one in a concurrent program"
-anchor = "    if dst_size > src_size {"
-replacement = "    if false && dst_size > src_size {"
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_keeps_its_extent"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_ptr_extent_unsized"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "check_raw_ptr_extent refuses another pointee when the layout of one is not known"
-anchor = '        return Err(format!("concurrent {what} requires sized pointees"));'
-replacement = "        return Ok(());"
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_needs_sized_pointees"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_ptr_cast"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "a concurrent program may not widen a pointer with <*mut T>::cast or NonNull::cast"
-anchor = '                    check_raw_ptr_extent("PtrCast", args.first().and_then(check_op_ty), dst)'
-replacement = """
-                    let _ = (args, dst);
-                    Ok(())"""
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_keeps_its_extent"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_ptr_transmute"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "a concurrent program may not widen a pointer with mem::transmute"
-anchor = '                    } => check_raw_ptr_extent("Transmute", check_op_ty(operand), Some(ty.clone()))?,'
-replacement = """
-                    } => {
-                        let _ = (operand, ty);
-                    }"""
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_keeps_its_extent"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_raw_slice"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "a concurrent program may not call ptr::slice_from_raw_parts, whose length is known only at run time"
-anchor = '                    Err("concurrent raw pointers prohibit CoreCallOp::PtrSliceFromRawParts".into())'
-replacement = "                    Ok(())"
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_makes_no_raw_slice_from_parts"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_slice_as_ptr"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "a concurrent program may not take as_ptr of a slice, which may be empty"
-anchor = '                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsPtr".into())'
-replacement = "                    Ok(())"
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_takes_no_pointer_from_a_slice"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_slice_as_mut_ptr"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "a concurrent program may not take as_mut_ptr of a slice, which may be empty"
-anchor = '                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsMutPtr".into())'
-replacement = "                    Ok(())"
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_takes_no_pointer_from_a_slice"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_raw_ptr_aggregate"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "a concurrent program may not build a raw pointer from a length known only at run time"
-anchor = '                        return Err("concurrent raw pointers prohibit AggregateRawPtr".into());'
-replacement = "                        return Ok(());"
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_makes_no_raw_slice_from_parts"
-
-[[guards]]
-guard_id = "extract_ir_concurrent_ptr_to_int"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "a concurrent program may not cast a pointer to an integer, because the model knows only one address of each allocation"
-anchor = """
-                    Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {
-                        return Err(
-                            "concurrent raw pointers prohibit PtrToInt casts, because the \\
-                             model knows only one address of each allocation"
-                                .into(),
-                        );
-                    }"""
-replacement = """
-                    Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {}"""
-unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_casts_no_pointer_to_an_integer"
 
 [[guards]]
 guard_id = "extract_ir_synthetic_ptr_or_ref_non_empty_key"
@@ -1467,81 +1255,6 @@ replacement = """
 unit_test_name = "ir::tests::core_calls::slice_to_array_core_calls_validate"
 
 [[guards]]
-guard_id = "extract_ir_vec_as_ptr_mode"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "Vec::as_ptr is admitted under Tree Borrows only"
-anchor = """
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && self_mut == mutability"""
-replacement = """
-                        ) if (true || mode == AliasingMode::TreeBorrowsV3)
-                            && self_mut == mutability"""
-unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
-
-[[guards]]
-guard_id = "extract_ir_vec_as_ptr_self"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "Vec::as_mut_ptr needs a mutable reference"
-anchor = """
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && self_mut == mutability"""
-replacement = """
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && (true || self_mut == mutability)"""
-unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
-
-[[guards]]
-guard_id = "extract_ir_vec_as_ptr_elem"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "Vec::as_ptr needs a reference to a Vec of its element type"
-anchor = """
-                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
-                            && dst_ty
-                                == Ty::RawPtr {
-                                    mutability: *mutability,
-                                    pointee: Box::new(elem.clone()),
-                                } => {}"""
-replacement = """
-                            && (true || matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem))
-                            && dst_ty
-                                == Ty::RawPtr {
-                                    mutability: *mutability,
-                                    pointee: Box::new(elem.clone()),
-                                } => {}"""
-unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
-
-[[guards]]
-guard_id = "extract_ir_vec_as_ptr_dst"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "Vec::as_ptr returns a raw pointer to its element type"
-anchor = """
-                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
-                            && dst_ty
-                                == Ty::RawPtr {
-                                    mutability: *mutability,
-                                    pointee: Box::new(elem.clone()),
-                                } => {}"""
-replacement = """
-                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
-                            && (true || dst_ty == *elem) => {}"""
-unit_test_name = "ir::tests::core_calls::vec_as_ptr_needs_tree_borrows_and_matching_types"
-
-[[guards]]
-guard_id = "extract_ir_tb_box_raw_ptr_mix"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "Tree Borrows refuses a Box next to a raw pointer"
-anchor = """
-            if local_tys.iter().any(Ty::has_box_tb) && has_non_fake_raw_ptr {"""
-replacement = """
-            if false && local_tys.iter().any(Ty::has_box_tb) && has_non_fake_raw_ptr {"""
-unit_test_name = "ir::tests::profile_v2::tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refuses"
-
-[[guards]]
 guard_id = "extract_ir_neon_transfer_store_bytes"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
@@ -1841,51 +1554,6 @@ replacement = "args == [u64x2.clone(), u64x2] && *imm <= 2"
 unit_test_name = "ir::tests::neon::neon_immediates_stay_in_the_range_of_the_intrinsic"
 
 [[guards]]
-guard_id = "extract_ir_x86_op_arguments"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "an x86 intrinsic takes arguments of its own types"
-anchor = "        args == arg_tys && *dst == dst_ty && imm_ok"
-replacement = "        args.len() == arg_tys.len() && *dst == dst_ty && imm_ok"
-unit_test_name = "ir::tests::x86_ops::x86_calls_have_one_signature"
-
-[[guards]]
-guard_id = "extract_ir_x86_op_result"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "an x86 intrinsic returns a value of its own type"
-anchor = "        args == arg_tys && *dst == dst_ty && imm_ok"
-replacement = "        args == arg_tys && (*dst == dst_ty || true) && imm_ok"
-unit_test_name = "ir::tests::x86_ops::x86_calls_have_one_signature"
-
-[[guards]]
-guard_id = "extract_ir_x86_op_immediate"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "the immediate of an x86 intrinsic has 8 bits"
-anchor = "        args == arg_tys && *dst == dst_ty && imm_ok"
-replacement = "        args == arg_tys && *dst == dst_ty && (imm_ok || true)"
-unit_test_name = "ir::tests::x86_ops::x86_immediates_have_eight_bits"
-
-[[guards]]
-guard_id = "extract_ir_x86_layout"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "x86_signature has only the right shift for __m128i"
-anchor = "(2, 4, CoreCallOp::X86SrliEpi64 { .. }) => {}"
-replacement = "(2, 4, _) => {}"
-unit_test_name = "ir::tests::x86_ops::x86_lane_operations_need_a_modeled_width"
-
-[[guards]]
-guard_id = "extract_ir_x86_masked_operands"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "Body::try_new enforces check_move_definitely_disjoint on masked x86 loads and stores"
-anchor = "                            if op.accesses_memory() {"
-replacement = "                            if false && op.accesses_memory() {"
-unit_test_name = "ir::tests::x86_ops::x86_masked_accesses_take_whole_locals"
-
-[[guards]]
 guard_id = "extract_ir_neon_detect_arguments"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
@@ -1943,8 +1611,9 @@ guard_id = "extract_ir_dead_cfg_arm_edge"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
 description = "dead_cfg_arm requires the edge that the literal rules out"
-anchor = "no != otherwise && *no == id)"
-replacement = "no != otherwise && (*no == id || *otherwise == id))"
+anchor = """
+                && *(if cfg { no } else { otherwise }) == id)"""
+replacement = "                && (*no == id || *otherwise == id))"
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
@@ -1952,17 +1621,21 @@ guard_id = "extract_ir_dead_cfg_arm_both_edges"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
 description = "dead_cfg_arm refuses a switch whose two edges lead to the block"
-anchor = "no != otherwise && *no == id)"
-replacement = "*no == id)"
+anchor = """
+if matches!(&targets[..], [(0, no)] if no != otherwise
+"""
+replacement = """
+if matches!(&targets[..], [(0, no)] if true
+"""
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
 guard_id = "extract_ir_dead_cfg_arm_literal"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
-description = "dead_cfg_arm requires the literal true"
-anchor = "lit: ConstLit::Scalar { bits: 1 } }"
-replacement = "lit: ConstLit::Scalar { bits: 0..=1 } }"
+description = "dead_cfg_arm requires a literal of the given value"
+anchor = "    }) if *dest == local && *bits == u128::from(value))"
+replacement = "    }) if *dest == local && *bits <= 1)"
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
@@ -1970,8 +1643,8 @@ guard_id = "extract_ir_dead_cfg_arm_switch_local"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
 description = "dead_cfg_arm requires the literal in the local of the switch"
-anchor = "    }) if *dest == local)"
-replacement = "    }) if *dest == local || true)"
+anchor = "    }) if *dest == local && *bits == u128::from(value))"
+replacement = "    }) if *bits == u128::from(value))"
 unit_test_name = "ir::tests::neon::neon_detector_must_be_dead_code"
 
 [[guards]]
@@ -2107,20 +1780,11 @@ replacement = """
 unit_test_name = "ir::tests::neon::neon_memory_calls_enforce_move_definitely_disjoint"
 
 [[guards]]
-guard_id = "extract_ir_tb_packed_pointer"
-target_file = "trusted/rustc-capture/src/ir/types.rs"
-mode = "unit"
-description = "Tree Borrows refuses a local whose type reaches a pointer in a packed struct"
-anchor = "        if !self.opaque_error_storage_ok(false) || self.packs_pointer_tb() {"
-replacement = "        if !self.opaque_error_storage_ok(false) {"
-unit_test_name = "ir::tests::profile_v2::tree_borrows_refuses_pointers_in_packed_structs"
-
-[[guards]]
 guard_id = "extract_ir_avx512f_twice_detector"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_twice counts a call of the detector"
-anchor = "        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { feature },"
+description = "asks_avx512f_twice counts a call of the AVX-512F detector"
+anchor = "        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { avx512f: true },"
 replacement = "        Terminator::CoreCall { .. } => false,"
 unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_found"
 
@@ -2128,7 +1792,7 @@ unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_foun
 guard_id = "extract_ir_avx512f_twice_path"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_twice follows a path of any length to the second query"
+description = "asks_avx512f_twice follows a path of any length to the second query"
 anchor = "                        pending.push(to);"
 replacement = ""
 unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_found"
@@ -2137,7 +1801,7 @@ unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_foun
 guard_id = "extract_ir_avx512f_twice_direct_call"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_twice counts every call of a body that can ask"
+description = "asks_avx512f_twice counts every call of a body that can ask"
 anchor = """
         Terminator::Call { callee, .. }
         | Terminator::CallNe { eq_callee: callee, .. }
@@ -2151,7 +1815,7 @@ unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_
 guard_id = "extract_ir_avx512f_twice_indirect_call"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_twice counts a call through a pointer or a vtable if any body can ask"
+description = "asks_avx512f_twice counts a call through a pointer or a vtable if any body can ask"
 anchor = "        Terminator::VtableCall { .. } | Terminator::CallIndirect { .. } => asking.contains(&true),"
 replacement = "        Terminator::VtableCall { .. } | Terminator::CallIndirect { .. } => false,"
 unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"
@@ -2160,7 +1824,7 @@ unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_
 guard_id = "extract_ir_avx512f_twice_nested_call"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
-description = "asks_twice finds a body that asks only through its callees"
+description = "asks_avx512f_twice finds a body that asks only through its callees"
 anchor = """
         if next == asking {
             break;
@@ -2170,15 +1834,6 @@ replacement = """
         asking = next;
         break;"""
 unit_test_name = "ir::tests::detection::a_call_makes_the_avx512f_queries_of_its_callee"
-
-[[guards]]
-guard_id = "extract_ir_asks_twice_features"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "asks_twice looks for every feature whose registers the system can enable later"
-anchor = """        ["avx512", "avx10.", "amx-", "apxf"].iter().any(|prefix| name.starts_with(prefix))"""
-replacement = """        ["avx512f", "amx-", "apxf"].iter().any(|prefix| name.starts_with(prefix))"""
-unit_test_name = "ir::tests::detection::every_feature_with_registers_that_macos_enables_later_counts"
 
 [[guards]]
 guard_id = "extract_ir_constant_byte_order"

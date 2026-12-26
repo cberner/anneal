@@ -1035,8 +1035,8 @@ theorem refute_step_v2_drop_deref_box :
       [.immediate none, .immediate none] dropMemWithBox) 1) =
       .ok (some false) := rfl
 
-/-- Profile v2 program whose safe caller invokes a safe callee that returns a
-`&&u32`. -/
+/-- Profile v2 program whose safe caller invokes a safe callee with a `&&u32`
+return local in its signature. -/
 noncomputable def progCallNestedRefSigCalleeV2 : Program := {
   scope := .unit
   pointerWidthBits := 64
@@ -1060,8 +1060,8 @@ noncomputable def progCallNestedRefSigCalleeV2 : Program := {
 }
 
 /-- Guard `step_v2_call_nested_ref_signature`: an intra-crate call to a callee
-that returns a `&&int` faults with `.unsupported` instead of pushing the callee
-frame. -/
+whose signature contains `&&int` faults with `.unsupported` instead of pushing
+the callee frame. -/
 theorem refute_step_v2_call_nested_ref_signature :
     (match evalStepV2 progCallNestedRefSigCalleeV2 {
         frames := [{
@@ -2286,22 +2286,6 @@ theorem refute_slice_copy_from_slice_dst :
     coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
   ⟨rfl, rfl, rfl⟩
 
-theorem refute_slice_sort_by_key_dst :
-    let op := CoreCallOp.sliceSortByKey [0]
-    let dst : Place := ⟨0, []⟩
-    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
-  ⟨rfl, rfl, rfl⟩
-
-theorem refute_iterator_op_dst :
-    let op := CoreCallOp.iterator .sizeHint
-    let dst : Place := ⟨0, []⟩
-    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst = false ∧
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst = true :=
-  ⟨rfl, rfl, rfl⟩
-
 /-- Guard `core_option_take_dst_admitted`: an `Option::take` destination that
 lives in memory is `.unsupported`. -/
 theorem refute_core_option_take_dst_admitted :
@@ -2317,31 +2301,6 @@ theorem refute_core_option_take_dst_admitted :
         { defId := 0, blockIdx := 0, stmtIdx := 0,
           locals := [.indirect ⟨5, 0⟩, .immediate none] }
         MemoryState.empty { allocations := [] } = .fault .unsupported :=
-  rfl
-
-/-- What `coreCallOperandsAdmittedV2` says about `op` when its moved argument
-is the destination, when the destination lives in memory, and when neither is
-the case. -/
-noncomputable def writingOpOperandsV2 (op : CoreCallOp) : Bool × Bool × Bool :=
-  let dst : Place := ⟨0, []⟩
-  (coreCallOperandsAdmittedV2 [.immediate none] op [.move dst] dst,
-    coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩] op [.copy ⟨1, []⟩] dst,
-    coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨1, []⟩] dst)
-
-/-- Guard `core_writing_vec_op_dst`: `core::mem::take`, `Vec::pop`,
-`Vec::remove`, and `Vec::swap_remove`, which write through their receiver,
-refuse an aliased or in-memory destination local. -/
-theorem refute_core_writing_vec_op_dst :
-    writingOpOperandsV2 (.vec (.memTake u8Ty)) = (false, false, true) ∧
-      writingOpOperandsV2 (.vec .pop) = (false, false, true) ∧
-      writingOpOperandsV2 (.vec .remove) = (false, false, true) ∧
-      writingOpOperandsV2 (.vec .swapRemove) = (false, false, true) :=
-  ⟨rfl, rfl, rfl, rfl⟩
-
-/-- Guard `core_writing_btree_set_op_dst`: `BTreeSet::insert`, which writes
-through its receiver, refuses an aliased or in-memory destination local. -/
-theorem refute_core_writing_btree_set_op_dst :
-    writingOpOperandsV2 (.btreeSet (.insert u8Ty)) = (false, false, true) :=
   rfl
 
 /-- `Option<Ordering>` as `rustc` lays it out: a payload enum whose `None` is
@@ -2790,21 +2749,6 @@ theorem refute_step_v2_ptr_cast_operand_guards :
       [.indirect ⟨1, 0⟩, .immediate (some (.ptr ⟨none, 0, .isize⟩))]
       (.ptrCast .mut) [.copy ⟨1, []⟩] ⟨0, []⟩ = false :=
   ⟨rfl, rfl, rfl⟩
-
-/-- Guard `step_v2_core_call_x86_operands`: the masked x86 load and store refuse
-aliased move/dst locals, in-place moved indirect arguments, and indirect
-destinations, like the raw-pointer core calls. -/
-theorem refute_step_v2_x86_operand_guards :
-    let refused := fun op =>
-      coreCallOperandsAdmittedV2 [.immediate none] op [.move ⟨0, []⟩] ⟨0, []⟩ =
-          false ∧
-        coreCallOperandsAdmittedV2 [.immediate none, .indirect ⟨1, 0⟩] op
-          [.move ⟨1, []⟩] ⟨0, []⟩ = false ∧
-        coreCallOperandsAdmittedV2 [.indirect ⟨1, 0⟩, .immediate none] op
-          [.copy ⟨1, []⟩] ⟨0, []⟩ = false
-    refused (.x86 .mm512MaskzLoaduEpi8) ∧
-      refused (.x86 .mm512MaskStoreuEpi8) :=
-  ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩⟩
 
 /-- Guard `step_v2_core_call_neon_operands`: the NEON load and store refuse
 aliased move/dst locals, in-place moved indirect arguments, and indirect

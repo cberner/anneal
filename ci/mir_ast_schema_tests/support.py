@@ -32,7 +32,7 @@ MIR_AST_UMBRELLA = MIR_AST_DIR.with_suffix(".lean")
 ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("BasicBlock", "cleanup"): "false",
     ("Body", "isUnsafe"): "false",
-    ("Body", "targetFeature"): "[]",
+    ("Body", "targetFeature"): ".baseline",
     ("Body", "identity"): '""',
     ("Body", "isExternal"): "false",
     ("Body", "abi"): ".rust",
@@ -48,13 +48,12 @@ ALLOWED_DEFAULT_FIELDS: dict[tuple[str, str], str] = {
     ("TbTypeMeta", "structFieldFacts"): "[]",
     ("TbTypeMeta", "implicitWrites"): "true",
     ("TbTypeMeta", "retagSafeUse"): "true",
-    ("TbTypeMeta", "cellVecs"): "false",
     ("Program", "entryDefId"): "0",
     ("Program", "overflowChecks"): "false",
     ("Program", "panicStrategy"): ".unwind",
     ("Program", "hasLocalPanicHandler"): "true",
     ("Program", "vtables"): "[]",
-    ("Program", "targetFeature"): "[]",
+    ("Program", "targetFeature"): ".baseline",
     ("Program", "target"): ".x86_64UnknownLinuxGnu",
     ("Place", "projection"): "[]",
 }

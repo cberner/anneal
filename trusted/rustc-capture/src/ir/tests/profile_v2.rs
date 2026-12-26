@@ -91,7 +91,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
     .is_supported_v2_local());
     assert!(!range_ty.is_supported_v2_data());
     // Only the checked half-open pair can be stored in a vector. Shared
-    // range receivers require the default or the Tree Borrows profile.
+    // range receivers still require the Tree Borrows profile.
     assert!(range_ty.is_owned_data());
     // The two words can inhabit owned containers in either profile.
     // Keep the separate raw data and direct receiver boundaries.
@@ -109,14 +109,14 @@ fn profile_v2_option_range_and_core_call_type_guards() {
     }
     assert!(!range_ty.is_supported_v2_pointee());
     assert!(!range_ty.is_transmute_data_v2());
-    let shared_range =
-        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) };
-    assert!(shared_range.is_supported_v2_local());
-    assert!(shared_range.is_supported_tb_local());
-    {
-        let _scope = AliasingMode::ConcurrentV2.enter();
-        assert!(!shared_range.is_supported_v2_local());
-    }
+    assert!(
+        !Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
+            .is_supported_v2_local()
+    );
+    assert!(
+        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(range_ty.clone()) }
+            .is_supported_tb_local()
+    );
     for ty in [
         Ty::Range { elem: Box::new(u32_ty.clone()) },
         Ty::RangeFrom { elem: Box::new(usize_ty.clone()) },
@@ -125,16 +125,16 @@ fn profile_v2_option_range_and_core_call_type_guards() {
         assert!(!ty.is_owned_data());
         assert!(!Ty::Vec { elem: Box::new(ty) }.is_supported_tb_local());
     }
-    assert!(Ty::Ref {
+    assert!(!Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(Ty::Ref {
             mutability: Mutability::Mut,
             pointee: Box::new(range_ty.clone()),
         }),
     }
-    .needs_ref_holder_v2());
+    .is_supported_v2_local());
     assert!(!range_ty.is_supported_v2_pointee());
-    assert!(Ty::Ref {
+    assert!(!Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(range_ty.clone()),
     }
@@ -1897,51 +1897,60 @@ fn tree_borrows_v3_admits_mixed_ref_raw_ptr_and_const_to_mut_cast_while_v2_refus
         vec![0],
         vec![Ty::RawPtr {
             mutability: Mutability::Mut,
-            pointee: Box::new(box_u8.clone()),
+            pointee: Box::new(box_u8),
         }],
     )
     .is_err());
 
-    // TreeBorrowsV3 refuses a Box, also inside a struct behind a reference,
-    // next to any non-fake raw-pointer local, both on bodies and stubs. It
-    // admits a Vec there.
-    for (handle, size, admitted) in [(vec_u8, 32, true), (box_u8, 16, false)] {
-        let fields = vec![u64_ty.clone(), handle.clone()];
-        let holder = Ty::Struct(StructTy::try_new(9105, size, 3, vec![0, 8], fields).unwrap());
-        let locals = |mutability, pointee| {
-            vec![
-                Ty::Unit,
-                Ty::Ref {
-                    mutability,
-                    pointee: Box::new(pointee),
-                },
-                mut_ptr_u64.clone(),
-            ]
-        };
-        let body = Body::try_new_with_mode(
-            1,
-            true,
-            locals(Mutability::Mut, holder),
-            vec![Block {
-                statements: vec![],
-                terminator: Terminator::Ret,
-                cleanup: false,
-            }],
-            "test::tb_heap_raw_mix".into(),
-            BTreeSet::new(),
-            AbiKind::Rust,
-            AliasingMode::TreeBorrowsV3,
-        );
-        assert_eq!(body.is_ok(), admitted, "{handle:?}: {body:?}");
-        let stub = Body::try_new_external_stub_with_mode(
-            2,
-            true,
-            locals(Mutability::Shared, handle.clone()),
-            "test::tb_stub_heap_raw_mix".into(),
-            AliasingMode::TreeBorrowsV3,
-        );
-        assert_eq!(stub.is_ok(), admitted, "{handle:?}: {stub:?}");
-    }
+    // TreeBorrowsV3 refuses mixing a Vec/Box-bearing struct (or ref to it)
+    // with any non-fake raw-pointer local, both on bodies and stubs.
+    let s_with_vec = Ty::Struct(
+        StructTy::try_new(
+            9105,
+            32,
+            3,
+            vec![0, 8],
+            vec![u64_ty, vec_u8.clone()],
+        )
+        .unwrap(),
+    );
+    assert!(Body::try_new_with_mode(
+        1,
+        true,
+        vec![
+            Ty::Unit,
+            Ty::Ref {
+                mutability: Mutability::Mut,
+                pointee: Box::new(s_with_vec),
+            },
+            mut_ptr_u64.clone(),
+        ],
+        vec![Block {
+            statements: vec![],
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "test::tb_heap_raw_mix".into(),
+        BTreeSet::new(),
+        AbiKind::Rust,
+        AliasingMode::TreeBorrowsV3,
+    )
+    .is_err());
+    assert!(Body::try_new_external_stub_with_mode(
+        2,
+        true,
+        vec![
+            Ty::Unit,
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(vec_u8),
+            },
+            mut_ptr_u64,
+        ],
+        "test::tb_stub_heap_raw_mix".into(),
+        AliasingMode::TreeBorrowsV3,
+    )
+    .is_err());
 }
 
 #[test]
@@ -2111,8 +2120,7 @@ fn tree_borrows_admits_reference_fields_and_ref_ref_locals() {
         assert!(ty.is_supported_tb_local());
         assert!(mut_ref(ty.clone()).is_supported_tb_local());
         assert!(raw(Mutability::Mut, ty.clone()).is_supported_tb_local());
-        // Of the other models, only the sequential one follows these.
-        assert!(mut_ref(ty.clone()).needs_ref_holder_v2());
+        assert!(!mut_ref(ty.clone()).is_supported_v2_local());
     }
 
     // Two-level reference slots (`&mut &mut T`, `& &mut [u8]`) are admitted;
@@ -2140,41 +2148,6 @@ fn tree_borrows_admits_reference_fields_and_ref_ref_locals() {
     assert!(!shared_ref(tb_cell).is_supported_tb_struct_field());
     let vec_u8 = Ty::Vec { elem: Box::new(u8_ty.clone()) };
     assert!(!shared_ref(vec_u8).is_supported_tb_struct_field());
-}
-
-#[test]
-fn tree_borrows_refuses_pointers_in_packed_structs() {
-    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
-    let u32_ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
-    let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
-    let shared = |pointee: &Ty| {
-        let (mutability, pointee) = (Mutability::Shared, Box::new(pointee.clone()));
-        Ty::Ref { mutability, pointee }
-    };
-    let raw = |pointee: &Ty| {
-        let (mutability, pointee) = (Mutability::Mut, Box::new(pointee.clone()));
-        Ty::RawPtr { mutability, pointee }
-    };
-    let tb_struct = |id, size, align_log2, offsets: Vec<usize>, fields| {
-        Ty::Struct(StructTy::try_new_tb(id, size, align_log2, offsets, fields).unwrap())
-    };
-    // `#[repr(C, packed(4))] struct { a: u32, p: P }`, and the same with `P` at
-    // a multiple of its alignment.
-    let packed = |p: &Ty| tb_struct(9801, 12, 2, vec![0, 4], vec![u32_ty.clone(), p.clone()]);
-    let aligned = |p: &Ty| tb_struct(9802, 16, 3, vec![0, 8], vec![u32_ty.clone(), p.clone()]);
-
-    for pointer in [shared(&u8_ty), raw(&u8_ty), Ty::FnPtr { id: 1 }] {
-        for ty in [aligned(&pointer), raw(&aligned(&pointer))] {
-            assert!(ty.is_supported_tb_local(), "{ty:?}");
-        }
-        let packed = packed(&pointer);
-        let nested = tb_struct(9803, 24, 3, vec![0, 8], vec![u64_ty.clone(), packed.clone()]);
-        let array = Ty::Array { elem: Box::new(packed.clone()), len: 2 };
-        for ty in [raw(&packed), shared(&packed), raw(&nested), raw(&array), packed] {
-            assert!(!ty.is_supported_tb_local(), "{ty:?}");
-        }
-    }
-    assert!(raw(&packed(&u64_ty)).is_supported_tb_local());
 }
 
 #[test]

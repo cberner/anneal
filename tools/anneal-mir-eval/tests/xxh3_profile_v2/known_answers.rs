@@ -211,7 +211,12 @@ pub fn entered(program: &Program, name: &str, detected: Detected, len: usize) ->
     let args = [slice(1, len), Val::u64(0)];
     let id = body_id_in(program, name);
     let trace = eval_body_with_caller_mem(program, id, &args, mem, 200_000, &config);
-    assert_eq!(trace.x86_features, features(detected).collect());
+    let expected: Vec<X86Requirement> =
+        [(detected.0, X86Requirement::Avx2), (detected.1, X86Requirement::Avx512f)]
+            .into_iter()
+            .filter_map(|(on, feature)| on.then_some(feature))
+            .collect();
+    assert_eq!(trace.x86_features, expected);
     returned(trace.outcome);
     let bodies = &program.bodies;
     trace.events.iter().map(|event| bodies[event.def_id].identity.clone()).collect()

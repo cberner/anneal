@@ -512,17 +512,6 @@ theorem_name = "refute_boundary_v2_fake_ptr_metadata_requires_fake_assign"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "boundary_v2_owned_slice_ptr_fake_only"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "bodyFakeAddressOfValidV2 confines raw pointers to slices of owned data to bounds checks"
-anchor = "  ownedSlicePtrsFakeLoopV2 body 0 body.locals &&"
-replacement = "  true &&"
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_v2_owned_slice_ptr_fake_only"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "boundary_v2_fake_ptr_metadata_forbids_non_metadata_use"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
@@ -848,11 +837,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "bodyMixesRefsAndRawPtrsV2 treats a source of provenance-carrying function pointers like a reference local"
 anchor = '''
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
-      bodyReturnsFnPtrV2 body) &&'''
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+    bodyHasRawPtrLocalV2 body'''
 replacement = '''
-  (tyListHasRefV2 body.locals ||
-      bodyReturnsFnPtrV2 body) &&'''
+  (tyListHasRefV2 body.locals || false) &&
+    bodyHasRawPtrLocalV2 body'''
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_rejects_fn_ptr_prov_and_raw_ptrs"
 needs_wf_helper = false
@@ -894,22 +883,6 @@ anchor = "  iteratorUsesValidFromV2 body 0 body.locals"
 replacement = "  true"
 fixture_module = "StateRefutations"
 theorem_name = "refute_cursor_local_confinement"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "boundary_v2_rejects_returned_fn_ptr_and_raw_ptrs"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "bodyMixesRefsAndRawPtrsV2 refuses a body with raw-pointer locals that returns a function pointer"
-anchor = '''
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
-      bodyReturnsFnPtrV2 body) &&'''
-replacement = '''
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
-      false) &&'''
-fixture_module = "BoundaryRefutations"
-theorem_name = "refute_boundary_v2_rejects_returned_fn_ptr_and_raw_ptrs"
-needs_wf_helper = false
 
 [[guards]]
 guard_id = "state_v2_neon_transfer_store_u8"

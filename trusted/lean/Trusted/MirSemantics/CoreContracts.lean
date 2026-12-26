@@ -406,16 +406,13 @@ noncomputable def execSliceElement (m : MemoryState) (elem inElem : MirTy)
           | .error k => .fault k
           | .ok q => .ok (.optionVal (some (.ptr q))) m
 
-/-- The element types of the slices that `split_at` and `split_at_mut` are
-modeled on: sized data without references, arrays of integers, and owned data.
-Each half keeps the elements that it covers, so splitting neither copies nor
-drops an element. -/
+/-- Splitting a slice of integer arrays advances by the layout size of each
+whole array. Retain the previous restrictions on other element types. -/
 noncomputable def sliceSplitElemV2 (elem : MirTy) : Bool :=
-  (isSizedNoRefV2Ty elem ||
+  isSizedNoRefV2Ty elem ||
     match elem with
     | .array (.int _ _) _ => true
-    | _ => false) ||
-    isOwnedDataTyV2 elem
+    | _ => false
 
 /-- Execute `core::slice::split_at` or `split_at_mut` returning a structured
 `CoreCallOutcome`: validates `elem`, forbids `&[T]` -> `&mut [T]` upgrades,
@@ -917,12 +914,14 @@ noncomputable def execMemSwap (m : MemoryState) (ty : MirTy)
                 | .ok m2 => .ok (.unit, m2)
             | _, _ => .error .undefined
 
-/-- `loadOptionRefV2` for an `Option` of a reference, whose layout is that of
-the reference (`encodeOptionRefV2`). Any other payload fails closed. -/
-noncomputable def loadOptionOfRefV2 (m : MemoryState) (reqMut : Mutability)
+/-- Validate and read `&Option<inner>` from memory via pointer `p`
+(`library/core/src/option.rs:597-606`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Fails closed unless `inner` has a
+fixed ref-free representation and a verified `Option<inner>` layout. -/
+noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
     (inner : MirTy) (p : PtrVal) : Except FaultKind (Option Val) :=
   let optTy := MirTy.option inner
-  if !isRefHolderTyV2 optTy then
+  if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
     .error .unsupported
   else
     match refValidInMem m reqMut optTy (.ptr p) with
@@ -935,37 +934,6 @@ noncomputable def loadOptionOfRefV2 (m : MemoryState) (reqMut : Mutability)
         | .error k => .error k
         | .ok (some (.optionVal v)) => .ok v
         | .ok _ => .error .undefined
-
-/-- Validate and read `&Option<inner>` from memory via pointer `p`
-(`library/core/src/option.rs:597-606`, `rust-lang/rust`
-`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Fails closed unless `inner` has a
-fixed ref-free representation and a verified `Option<inner>` layout, or is a
-reference (`loadOptionOfRefV2`). -/
-noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
-    (inner : MirTy) (p : PtrVal) : Except FaultKind (Option Val) :=
-  let optTy := MirTy.option inner
-  if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
-    loadOptionOfRefV2 m reqMut inner p
-  else
-    match refValidInMem m reqMut optTy (.ptr p) with
-    | .error k => .error k
-    | .ok () =>
-      match p.allocId with
-      | none => .error .undefined
-      | some aid =>
-        match loadIndirectV2 m optTy ⟨aid, p.offsetBytes.toNat⟩ with
-        | .error k => .error k
-        | .ok (some (.optionVal v)) => .ok v
-        | .ok _ => .error .undefined
-
-/-- Whether capture always represents `Option<inner>` as `MirTy.option`, so that
-a payload enum of that shape (`adtOptionShapeV2`) is ill-typed. `Option<&mut T>`
-is `MirTy.option` in Profile v2 captures and a payload enum in Tree Borrows
-captures. -/
-noncomputable def optionTyIsNativeV2 (inner : MirTy) : Bool :=
-  match inner with
-  | .ref _ _ => false
-  | _ => (layoutOfTyV2 (.option inner)).isSome
 
 /-- Whether the variants `vs` of a payload enum have the shape of
 `Option<inner>` (`library/core/src/option.rs:597-606`, `rust-lang/rust`
@@ -1540,14 +1508,12 @@ noncomputable def execPtrSwap (m : MemoryState) (ty : MirTy)
         | _, _ => .error .undefined
 
 /-- A successful step returns the item, updated bounds and exhausted flag.
-A bound is the number of values of the index type below it, so one definition
-serves every index type. The strict branch ensures that the increment and
-decrement stay between the bounds and so fit in the index type. The last
+The strict branch ensures the increment and decrement fit in usize. The last
 inclusive item sets the flag without stepping beyond a representable bound.
 See rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
 library/core/src/iter/range.rs:899-908 ("if self.start < self.end"),
 1301-1314 and 1346-1359 ("self.exhausted = true"), and
-library/core/src/iter/adapters/rev.rs:51-54 ("self.iter.next_back()"). -/
+library/core/src/iter/adapters/rev.rs:34-44 ("self.iter.next_back()"). -/
 noncomputable def rangeIteratorStep (inclusive reverse exhausted : Bool)
     (lo hi : Nat) : Option (Nat × Nat × Nat × Bool) :=
   if exhausted then none
@@ -1567,52 +1533,8 @@ noncomputable def isUsizeRangeIter : MirTy → Bool
   | .struct_ _ [inner] => isUsizeRange inner
   | ty => isUsizeRange ty
 
-/-- The index type of an admitted `Range<T>` or `RangeInclusive<T>`. Capture
-lowers `Range<usize>` to `.range`, and `Range<T>` for every other primitive
-integer `T` and `RangeInclusive<T>` to a `.struct_` with the fields in
-declaration order at the offsets of `rustc`'s layout. Both bounds must have
-the same type. `char` also implements `Step`, but skips the surrogates and is
-not an integer type here. -/
-noncomputable def rangeIndexTy? : MirTy → Option (IntWidth × Bool)
-  | .range (.int .isize false) => some (.isize, false)
-  | .struct_ _ [.int w s, .int v t]
-  | .struct_ _ [.int w s, .int v t, .bool] =>
-    if IntWidth.beq w v && s == t then some (w, s) else none
-  | _ => none
-
-/-- The index type of a range or of `Rev` over a range, whose only field is
-the inner iterator. -/
-noncomputable def rangeIterIndexTy? : MirTy → Option (IntWidth × Bool)
-  | .struct_ _ [inner] => rangeIndexTy? inner
-  | ty => rangeIndexTy? ty
-
 noncomputable def iteratorUsize (n : Nat) : Val :=
   .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
-
-/-- The rank of `v`: the number of values of its type below it. An unsigned
-integer is its own rank. Flipping the sign bit of a signed integer adds
-`2^(bits - 1)`, the magnitude of `MIN`, so `MIN` has rank 0 and the order is
-unchanged. `Iterator::next` compares the bounds with `<` and steps by one, and
-both agree with `<` and `+ 1` on ranks as long as the result is representable.
-See rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
-library/core/src/iter/range.rs:215 ("unsafe { start.unchecked_add(n as Self) }",
-unsigned) and 199 ("unsafe { start.checked_add_unsigned(n as
-$unsigned).unwrap_unchecked() }", signed). -/
-noncomputable def rangeRank (v : ScalarVal) : Nat :=
-  let bits := (truncateBits v.width v.bits).toNat
-  if v.signed then
-    Nat.mod (bits + Nat.pow 2 (v.width.bitWidth - 1)) (Nat.pow 2 v.width.bitWidth)
-  else bits
-
-/-- The value of type `int w s` with the given rank. For a signed type,
-flipping the sign bit again undoes `rangeRank`, and truncation drops the carry
-out of the type. -/
-noncomputable def rangeIndexAt (w : IntWidth) (s : Bool) (rank : Nat) : Val :=
-  .scalar ⟨w, s,
-    match s with
-    | false => BitVec.ofNat 128 rank
-    | true =>
-      truncateBits w (BitVec.ofNat 128 (rank + Nat.pow 2 (w.bitWidth - 1)))⟩
 
 /-- Interpret the fields of Range and RangeInclusive in declaration order.
 The Rev wrapper is a struct with the inner iterator as its only field. -/
@@ -1633,25 +1555,6 @@ noncomputable def rangeNextValue (reverse : Bool) (v : Val) :
         .tuple [iteratorUsize a, iteratorUsize b, .bool flag])
   | _ => .error .unsupported
 
-/-- `rangeNextValue` for the ranges that `isUsizeRange` leaves out: those over
-the other integer types, whose bounds step by their ranks. -/
-noncomputable def intRangeNextValue (reverse : Bool) (v : Val) :
-    Except FaultKind (Val × Val) :=
-  match v with
-  | .tuple [.scalar lo, .scalar hi] =>
-    let index := rangeIndexAt lo.width lo.signed
-    match rangeIteratorStep false reverse false (rangeRank lo) (rangeRank hi) with
-    | none => .ok (.optionVal none, v)
-    | some (item, a, b, _) =>
-      .ok (.optionVal (some (index item)), .tuple [index a, index b])
-  | .tuple [.scalar lo, .scalar hi, .bool done] =>
-    let index := rangeIndexAt lo.width lo.signed
-    match rangeIteratorStep true reverse done (rangeRank lo) (rangeRank hi) with
-    | none => .ok (.optionVal none, v)
-    | some (item, a, b, flag) =>
-      .ok (.optionVal (some (index item)), .tuple [index a, index b, .bool flag])
-  | _ => .error .unsupported
-
 /-- A successful range step writes only start, end (for Rev), or the
 exhausted flag (for the inclusive singleton). Preserve the other field
 bytes, their provenance, and any initialized padding. See rust-lang/rust
@@ -1666,18 +1569,12 @@ noncomputable def storeRangeStep (m : MemoryState) (reverse : Bool)
     if reverse then
       storeIndirectV2 m (.int .isize false) (atOff tp.ptrBytes) (iteratorUsize hi.toNat)
     else storeIndirectV2 m (.int .isize false) place (iteratorUsize lo.toNat)
-  | .struct_ l [loTy, hiTy], .tuple [lo, hi] =>
-    match l.fieldOffsets with
-    | [a, b] =>
-      if reverse then storeIndirectV2 m hiTy (atOff b) hi
-      else storeIndirectV2 m loTy (atOff a) lo
-    | _ => .error .unsupported
-  | .struct_ l [loTy, hiTy, .bool], .tuple [lo, hi, .bool done] =>
+  | .struct_ l [.int .isize false, .int .isize false, .bool], .tuple [lo, hi, .bool done] =>
     match l.fieldOffsets with
     | [a, b, flag] =>
       if done then storeIndirectV2 m .bool (atOff flag) (.bool true)
-      else if reverse then storeIndirectV2 m hiTy (atOff b) hi
-      else storeIndirectV2 m loTy (atOff a) lo
+      else if reverse then storeIndirectV2 m (.int .isize false) (atOff b) hi
+      else storeIndirectV2 m (.int .isize false) (atOff a) lo
     | _ => .error .unsupported
   | _, _ => .error .unsupported
 
@@ -1719,14 +1616,6 @@ noncomputable def rangeIteratorNextValue : Val → Except FaultKind (Val × Val)
     | .ok (item, updated) => .ok (item, .tuple [updated])
   | v => rangeNextValue false v
 
-/-- `rangeIteratorNextValue` for the ranges of `intRangeNextValue`. -/
-noncomputable def intRangeIteratorNextValue : Val → Except FaultKind (Val × Val)
-  | .tuple [inner] =>
-    match intRangeNextValue true inner with
-    | .error k => .error k
-    | .ok (item, updated) => .ok (item, .tuple [updated])
-  | v => intRangeNextValue false v
-
 /-- The logical cursor is the unconsumed suffix. This is also the progress
 measure for zip (two or three suffixes) and enumerate (one suffix).
 ChunksExact keeps an inaccessible trailing remainder here: the cursor can
@@ -1764,7 +1653,7 @@ noncomputable def sliceIteratorTake (m : MemoryState) (elem : MirTy) (s : Val)
   | _, _ => .error .unsupported
 
 /-- The item type follows the slice's mutability, including both sides of
-a Zip. -/
+a Zip. Opaque iterator states can never leave the current function. -/
 noncomputable def sliceIteratorItem : MirTy → Option MirTy
   | .struct_ _ [.ref mu (.slice e)] => some (.ref mu e)
   | .struct_ _ [.ref .shared (.slice e), .nonZero .isize false] =>
@@ -2053,21 +1942,19 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     match borrowBoundV2 m ty p dstTy with
     | .error k => .error k
     | .ok v => .ok (v, m)
-  | .rangeInclusiveNew, [(loTy, lo), (hiTy, hi)] =>
+  | .rangeInclusiveNew, [(.int .isize false, lo), (.int .isize false, hi)] =>
     match dstTy with
-    | .struct_ _ [a, b, .bool] =>
-      if (rangeIndexTy? dstTy).isSome && MirTy.beq a loTy && MirTy.beq b hiTy then
-        .ok (.tuple [lo, hi, .bool false], m)
-      else .error .unsupported
+    | .struct_ _ [.int .isize false, .int .isize false, .bool] =>
+      .ok (.tuple [lo, hi, .bool false], m)
     | _ => .error .unsupported
   | .rangeRev, [(ty, v)] =>
     match dstTy with
     | .struct_ _ [inner] =>
-      if (rangeIndexTy? ty).isSome && MirTy.beq ty inner then .ok (.tuple [v], m)
+      if isUsizeRange ty && MirTy.beq ty inner then .ok (.tuple [v], m)
       else .error .unsupported
     | _ => .error .unsupported
   | .rangeIntoIter, [(ty, v)] =>
-    if (rangeIterIndexTy? ty).isSome && MirTy.beq ty dstTy then .ok (v, m)
+    if isUsizeRangeIter ty && MirTy.beq ty dstTy then .ok (v, m)
     else .error .unsupported
   -- Derived Clone copies the two usize fields. ExactSizeIterator::len
   -- takes "let (lower, upper) = self.size_hint();" and returns lower.
@@ -2095,13 +1982,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
   | .rangeNext, [(.ref .mut ty, .ptr p)] =>
     if isUsizeRangeIter ty && MirTy.beq dstTy (.option (.int .isize false)) then
       execIteratorNext m ty p rangeIteratorNextValue (storeRangeProgress m ty)
-    else
-      match rangeIterIndexTy? ty with
-      | some (w, s) =>
-        if MirTy.beq dstTy (.option (.int w s)) then
-          execIteratorNext m ty p intRangeIteratorNextValue (storeRangeProgress m ty)
-        else .error .unsupported
-      | none => .error .unsupported
+    else .error .unsupported
   | .sliceIsEmpty elem, [(.ref reqMut (.slice inElem), .slicePtr p len)] =>
     if !MirTy.beq elem inElem || !MirTy.beq dstTy .bool ||
         !isSizedNoRefV2Ty elem then
@@ -2463,7 +2344,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       execMemReplace m (.option inner) p (.optionVal none)
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy (.adtEnum l vs) ||
-        optionTyIsNativeV2 inner then
+        (layoutOfTyV2 (.option inner)).isSome then
       .error .unsupported
     else
       execMemReplace m (.adtEnum l vs) p (.adtVal 0 (.tuple []))
@@ -3096,7 +2977,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       | none => .panicked
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        optionTyIsNativeV2 inner then
+        (layoutOfTyV2 (.option inner)).isSome then
       .fault .unsupported
     else
       match i, p with
@@ -3254,7 +3135,7 @@ noncomputable def execCoreContractOpWithVTablesOutcome
           | none => .panicked
       | [(.adtEnum _ vs, .adtVal i p)] =>
         if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-            optionTyIsNativeV2 inner then
+            (layoutOfTyV2 (.option inner)).isSome then
           .fault .unsupported
         else
           match i, p with

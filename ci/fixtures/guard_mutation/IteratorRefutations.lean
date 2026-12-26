@@ -36,31 +36,6 @@ theorem refute_range_iterator_guards :
       (.option u) = .fault .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
-/-- Ranges over other integers. The bounds `-1..1` are ordered by value. -/
-theorem refute_typed_range_iterator_guards :
-    let m := MemoryState.empty
-    let i : MirTy := .int .i8 true
-    let u : MirTy := .int .i8 false
-    let r := MirTy.struct_ ⟨5, 2, 0, [0, 1]⟩ [i, i]
-    let mixed := MirTy.struct_ ⟨6, 2, 0, [0, 1]⟩ [i, u]
-    let inc := MirTy.struct_ ⟨7, 3, 0, [0, 1, 2]⟩ [i, i, .bool]
-    let lo := Val.scalar ⟨.i8, true, 255⟩
-    let hi := Val.scalar ⟨.i8, true, 1⟩
-    let v := Val.tuple [lo, hi]
-    let cell : MemoryState := { nextAllocId := 2, allocations := [
-      { allocId := 1, alignLog2 := 0, mutability := .mut, bytes := [.init 255, .init 1] }] }
-    let recv : MirTy × Val := (.ref .mut r, .ptr ⟨some 1, 0, .isize⟩)
-    intRangeIteratorNextValue v =
-      .ok (.optionVal (some lo), .tuple [.scalar ⟨.i8, true, 0⟩, hi]) ∧
-    execCoreContractOpOutcome m .rangeIntoIter [(mixed, v)] mixed = .fault .unsupported ∧
-    execCoreContractOpOutcome m .rangeInclusiveNew [(u, lo), (i, hi)] inc =
-      .fault .unsupported ∧
-    execCoreContractOpOutcome cell .rangeNext [recv] (.option u) = .fault .unsupported ∧
-    (match execCoreContractOpOutcome cell .rangeNext [recv] (.option i) with
-     | .ok (.optionVal (some _)) m' => m'.allocations.map (fun a => a.bytes)
-     | _ => []) = [[.init 0, .init 1]] :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
-
 theorem refute_slice_iterator_guards :
     let m := MemoryState.empty
     let u : MirTy := .int .isize false

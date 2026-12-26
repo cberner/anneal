@@ -1322,15 +1322,6 @@ impl<'tcx> LayoutCollector<'tcx> {
                         source_alias,
                     });
                 }
-                // The model represents a `BTreeSet` by the `Vec` of its
-                // elements, so a proof says nothing about the memory that a
-                // foreign caller would pass.
-                if crate::extract::btree_set_elem(self.tcx, raw_ty).is_some() {
-                    return Err(format!(
-                        "`{path}` in a foreign export signature is unsupported: the model does \
-                         not represent it as it is in memory"
-                    ));
-                }
                 if is_core
                     && path == "core::option::Option"
                     && let Some(inner) = args.types().next()

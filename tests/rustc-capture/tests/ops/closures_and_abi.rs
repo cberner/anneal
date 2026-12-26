@@ -80,6 +80,12 @@ fn entry_conditions_outside_the_scalar_model_are_refused() {
               pub unsafe extern \"C\" fn selected(value: i32, mut args: ...) -> i32 { value }\n",
             "#![feature(c_variadic)] is unsupported during capture",
         ),
+        (
+            "target_feature",
+            b"#[target_feature(enable = \"aes\")]\n\
+              pub fn selected(value: u64) -> u64 { value }\n",
+            "target-feature entry obligations are unsupported",
+        ),
     ];
     for (name, source, expected) in refused_cases {
         let fixture = Capture::new(source);
@@ -214,50 +220,6 @@ fn static_non_escaping_closures_lower_to_upvar_structs_and_direct_calls() {
             &b"pub fn selected(y: u32) -> u32 {\n\
                    let f = move |x: u32| { let g = move |z: u32| z.wrapping_mul(2); g(x).wrapping_add(y) };\n\
                    f(5)\n\
-               }\n"[..],
-        ),
-        (
-            "by-reference-capture-fn",
-            &b"pub fn selected(y: u32) -> u32 {\n\
-                   let f = |x: u32| x.wrapping_add(y);\n\
-                   f(3)\n\
-               }\n"[..],
-        ),
-        (
-            "by-reference-capture-fnmut",
-            &b"pub fn selected(mut y: u32) -> u32 {\n\
-                   let mut f = |x: u32| { y = y.wrapping_add(x); y };\n\
-                   f(3)\n\
-               }\n"[..],
-        ),
-        (
-            "closure-captures-closure",
-            &b"pub fn selected(y: u32) -> u32 {\n\
-                   let g = move || y;\n\
-                   let h = move || g();\n\
-                   h()\n\
-               }\n"[..],
-        ),
-        (
-            "stored-in-tuple",
-            &b"pub fn selected(y: u32) -> u32 {\n\
-                   let p = (move || y, 1u8);\n\
-                   (p.0)()\n\
-               }\n"[..],
-        ),
-        (
-            "in-a-generic-function",
-            &b"fn mask<T: Copy>(_t: T, y: u32) -> u32 { let f = |x: u32| x ^ y; f(3) }\n\
-               pub fn selected(y: u32) -> u32 { mask(1u8, y) ^ mask(true, y) }\n"[..],
-        ),
-        (
-            "generic-hof-stores-closure-in-option",
-            &b"fn call<F: Fn() -> u32>(f: F) -> u32 {\n\
-                   let o = Some(f);\n\
-                   if let Some(g) = &o { g() } else { 0 }\n\
-               }\n\
-               pub fn selected(y: u32) -> u32 {\n\
-                   call(move || y)\n\
                }\n"[..],
         ),
     ] {
@@ -517,16 +479,12 @@ fn generic_parent_closures_use_their_own_instantiation() {
         assert_ne!(environments[0], environments[1], "{manifest}");
     }
 
-    // At crate scope, only the default profile captures the closure with each
-    // instance of its parent (`generic_items::*`).
-    for mode in ["--experimental-tree-borrows", "--concurrent"] {
-        let cap = Capture::new(src);
-        let out = cap.command().args(["--scope=crate", "--panic=abort", mode]).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        let fail = status(&out);
-        assert!(fail.to_string().contains("require a concrete parent instance"), "{fail}");
-        cap.assert_no_capture_artifacts();
-    }
+    let cap = Capture::new(src);
+    let out = cap.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let fail = status(&out);
+    assert!(fail.to_string().contains("require a concrete parent instance"), "{fail}");
+    cap.assert_no_capture_artifacts();
 }
 
 #[test]
@@ -639,9 +597,7 @@ fn closure_argument_tuples_must_be_fresh_temporaries() {
     // A tuple passed through an explicit `Fn*` call must be a fresh
     // temporary built by a tuple aggregate in the call's block; a tuple local
     // (here one whose field address is taken) moved into the call's
-    // temporary is refused outside the default profile. No pointer reaches
-    // that temporary, so the default profile, which also captures the bodies of
-    // library functions, admits it.
+    // temporary is refused.
     let bad = Capture::new(
         b"#![feature(fn_traits, unboxed_closures)]\n\
           pub struct S(pub u32);\n\
@@ -654,90 +610,18 @@ fn closure_argument_tuples_must_be_fresh_temporaries() {
               core::ops::FnOnce::call_once(f, t)\n\
           }\n",
     );
-    let run = |mode: &[&str]| {
-        bad.selected_command()
-            .arg("--panic=abort")
-            .arg("--allow-unstable-feature=fn_traits")
-            .arg("--allow-unstable-feature=unboxed_closures")
-            .args(mode)
-            .output()
-            .unwrap()
-    };
-    let out = run(&["--experimental-tree-borrows"]);
+    let out = bad
+        .selected_command()
+        .arg("--panic=abort")
+        .arg("--allow-unstable-feature=fn_traits")
+        .arg("--allow-unstable-feature=unboxed_closures")
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let fail = status(&out);
     assert_eq!(fail["status"], "unsupported", "{fail}");
     assert!(fail.to_string().contains("is not built in the call's block"), "{fail}");
     bad.assert_no_capture_artifacts();
-    let out = run(&[]);
-    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-    let kinds = body_terminator_kinds(&bad.manifest(), "rust-path-v1::selected");
-    assert_eq!(kinds.iter().filter(|k| *k == "call").count(), 1, "{kinds:?}");
-}
-
-/// A caller can run a closure that a selected function returns, and no command
-/// line can select the closure. So its body is captured with the function,
-/// wherever it is in the result.
-#[test]
-fn a_selected_function_brings_the_closures_that_it_returns() {
-    for source in [
-        &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 { move |x| x ^ y }\n"[..],
-        b"pub fn selected(y: u32) -> Option<impl Fn(u32) -> u32> { Some(move |x| x ^ y) }\n",
-        b"pub fn selected(y: u32) -> (u8, impl Fn(u32) -> u32) { (0, move |x| x ^ y) }\n",
-        b"pub struct Held<F> { pub f: F }\n\
-          pub fn selected(y: u32) -> Held<impl Fn(u32) -> u32> { Held { f: move |x| x ^ y } }\n",
-    ] {
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-        let closure = "rust-path-v1::selected::{closure#0}";
-        assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
-    }
-    let fixture = Capture::new(
-        b"fn shift<T: Copy>(y: T) -> impl Fn(T) -> (T, T) { move |x| (x, y) }\n\
-          pub fn selected(y: u32) -> impl Fn(u32) -> (u32, u32) { shift(y) }\n",
-    );
-    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-    let closure = "rust-path-v1::shift::<u32>::{closure#0}";
-    assert_eq!(body_terminator_kinds(&fixture.manifest(), closure), ["ret"]);
-
-    let fixture = Capture::new(
-        b"pub fn selected() -> impl Fn() { || unsafe { core::arch::asm!(\"nop\") } }\n",
-    );
-    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let refused = &status(&out)["unsupported"][0];
-    assert_eq!(refused["path"], "selected::{closure#0}", "{refused}");
-    assert!(refused["reason"].as_str().unwrap().contains("asm!"), "{refused}");
-    fixture.assert_no_capture_artifacts();
-}
-
-/// In the default profile, a closure may be a part of an argument or of the
-/// result of a captured function.
-/// `closures_that_escape_or_leave_the_admitted_fragment_fail_closed` tests that
-/// the other modes refuse this.
-#[test]
-fn the_default_profile_passes_closures_between_functions() {
-    for source in [
-        &b"pub fn selected(y: u32) -> impl Fn(u32) -> u32 {\n\
-               move |x| x.wrapping_add(y)\n\
-           }\n"[..],
-        b"fn id<F>(f: F) -> F { f }\n\
-          pub fn selected(y: u32) -> u32 {\n\
-              let g = id(move || y);\n\
-              g()\n\
-          }\n",
-        b"fn call<F: Fn() -> u32>(p: (F, u8)) -> u32 { (p.0)() }\n\
-          pub fn selected(y: u32) -> u32 {\n\
-              call((move || y, 1))\n\
-          }\n",
-    ] {
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
-    }
 }
 
 #[test]
@@ -760,17 +644,9 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
             "by-reference or raw-pointer upvars are unsupported for FnMut closures",
         ),
         (
-            "raw-pointer-capture-fn",
-            &b"pub fn selected(p: *const u32) -> bool {\n\
-                   let f = move || p.is_null();\n\
-                   f()\n\
-               }\n"[..],
-            "by-reference or raw-pointer upvars are unsupported for Fn closures",
-        ),
-        (
             "escapes-into-external-call",
-            &b"pub fn selected(y: usize) -> [usize; 2] {\n\
-                   core::array::from_fn(move |x| x.wrapping_add(y))\n\
+            &b"pub fn selected(y: u32) -> Option<u32> {\n\
+                   Some(3u32).map(move |x| x.wrapping_add(y))\n\
                }\n"[..],
             "closure value escapes into a call",
         ),
@@ -827,14 +703,6 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
             "holds a closure inside another type",
         ),
         (
-            "argument-holds-closure",
-            &b"fn call<F: Fn() -> u32>(p: (F, u8)) -> u32 { (p.0)() }\n\
-               pub fn selected(y: u32) -> u32 {\n\
-                   call((move || y, 1))\n\
-               }\n"[..],
-            "holds a closure inside another type",
-        ),
-        (
             "generic-hof-diverging-call",
             &b"fn diverge<F: FnOnce()>(f: F) -> ! {\n\
                    let _ = f;\n\
@@ -873,31 +741,14 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
         ),
     ] {
         let bad = Capture::new(src);
-        // The default profile captures these, as
-        // `static_non_escaping_closures_lower_to_upvar_structs_and_direct_calls`
-        // and `the_default_profile_passes_closures_between_functions` test.
-        let modes: &[&[&str]] = match name {
-            "by-reference-capture-fn"
-            | "by-reference-capture-fnmut"
-            | "stored-in-tuple"
-            | "returned-closure"
-            | "generic-hof-returns-closure"
-            | "generic-hof-wraps-closure-in-option"
-            | "argument-holds-closure"
-            | "closure-captures-closure" => &[&["--experimental-tree-borrows"], &["--concurrent"]],
-            _ => &[&[]],
-        };
-        for mode in modes {
-            // Under `-Cpanic=abort` a captured `Vec` adds no cleanup block, so
-            // the closure type itself is what is refused.
-            let bad_out =
-                bad.selected_command().arg("--panic=abort").args(*mode).output().unwrap();
-            assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
-            let fail = status(&bad_out);
-            assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
-            assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
-            bad.assert_no_capture_artifacts();
-        }
+        // Under `-Cpanic=abort` a captured `Vec` adds no cleanup block, so
+        // the closure type itself is what is refused.
+        let bad_out = bad.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let fail = status(&bad_out);
+        assert_eq!(fail["status"], "unsupported", "{name}: {fail}");
+        assert!(fail.to_string().contains(needle), "{name}: expected {needle:?} in {fail}");
+        bad.assert_no_capture_artifacts();
     }
 
     // Under `--experimental-tree-borrows`, `core::cell::Cell<u32>` is admitted
@@ -926,39 +777,12 @@ fn closures_that_escape_or_leave_the_admitted_fragment_fail_closed() {
     tb_bad.assert_no_capture_artifacts();
 }
 
-/// Specifications may name the id of a captured type, so code elsewhere in the
-/// crate must not change it.
-#[test]
-fn unrelated_items_keep_the_id_of_a_type_with_a_closure() {
-    let source = "pub fn selected(y: u32) -> u32 {\n\
-                      let f = Some(move |x: u32| x ^ y);\n\
-                      match f { Some(f) => f(1), None => 0 }\n\
-                  }\n";
-    let other = "pub struct Other(u8);\n\
-                 pub fn other() -> u32 { let one = || 1; one() }\n";
-    let [alone, after_other] = [source.to_owned(), format!("{other}{source}")].map(|source| {
-        let fixture = Capture::new(source.as_bytes());
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-        let manifest = fixture.manifest();
-        let bodies = manifest["program"]["bodies"].as_array().unwrap();
-        let selected = bodies.iter().find(|b| b["identity"] == "rust-path-v1::selected").unwrap();
-        selected["local_tys"].clone()
-    });
-    assert_eq!(alone, after_other);
-}
-
 /// Profile v2 captures concrete `FnDef` values (1-aligned ZSTs) and non-null
 /// 64-bit `FnPtr` values: parameters, returns, struct/array/tuple fields,
 /// `Option<fn(...)>` null-niche payloads (including `fn(&u8)` / `fn(*const u8)`
-/// signatures), transmutes of a `FnPtr` to another one or to its bits, and
-/// equal-typed comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while
-/// unsupported casts (`FnPtrToPtr`, raw-ptr/fn-ptr transmutes) stay refused
-/// fail-closed.
-///
-/// Safe code can call every function pointer that it has. So capture also
-/// refuses one that a transmute makes out of something else, and a function
-/// that could return one which it has read through a raw pointer.
+/// signatures), 64-bit bit-reinterpreting transmutes, and equal-typed
+/// comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), while unsupported casts
+/// (`FnPtrToPtr`, raw-ptr/fn-ptr transmutes) stay refused fail-closed.
 #[test]
 fn profile_v2_captures_fndef_and_fnptr() {
     let source = b"
@@ -975,16 +799,17 @@ pub fn selected(
     f: fn(),
     g: fn(),
     opt: Option<fn(&u8) -> *const u8>,
+    bits: usize,
 ) -> (bool, Holder) {
     let z = target;
     let _z2 = z;
     let _sz = core::mem::size_of_val(&z);
     let h = Holder { f, opt };
     let eq = f == g && f <= g && !(f != g && f > g);
-    let _nz: NonZero<usize> = unsafe { core::mem::transmute(f) };
-    let _f2: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
-    let _opt2: Option<fn()> = unsafe { core::mem::transmute::<Option<fn()>, _>(Some(f)) };
-    let _r: &fn() = unsafe { core::mem::transmute::<&fn(), _>(&h.f) };
+    let nz: NonZero<usize> = unsafe { core::mem::transmute(f) };
+    let f2: fn() = unsafe { core::mem::transmute(nz) };
+    let _f3: fn(u32) -> u32 = unsafe { core::mem::transmute(f2) };
+    let _opt2: Option<fn()> = unsafe { core::mem::transmute(bits) };
     (eq, h)
 }
 ";
@@ -1012,45 +837,6 @@ pub fn selected(
             "transmute_fnptr_to_raw_ptr",
             "pub fn selected(f: fn()) -> *const u8 { unsafe { core::mem::transmute(f) } }\n",
             "unsupported cast Transmute",
-        ),
-        (
-            "transmute_usize_to_fnptr",
-            "pub fn selected(n: usize) -> fn() -> u8 { unsafe { core::mem::transmute(n) } }\n",
-            "it makes a function pointer",
-        ),
-        (
-            "transmute_nonzero_to_fnptr",
-            "pub fn selected(n: core::num::NonZero<usize>) -> fn() {\n\
-                 unsafe { core::mem::transmute(n) }\n\
-             }\n",
-            "it makes a function pointer",
-        ),
-        (
-            "transmute_usize_to_optional_fnptr",
-            "pub fn selected(n: usize) -> Option<fn()> { unsafe { core::mem::transmute(n) } }\n",
-            "it makes a function pointer",
-        ),
-        (
-            "transmute_words_to_fnptrs",
-            "pub fn selected(n: [usize; 2]) -> [fn(); 2] { unsafe { core::mem::transmute(n) } }\n",
-            "it makes a function pointer",
-        ),
-        (
-            "transmute_ref_to_fnptr",
-            "pub fn selected(n: &usize) -> &fn() { unsafe { core::mem::transmute(n) } }\n",
-            "it makes a function pointer",
-        ),
-        (
-            "transmute_slice_to_fnptrs",
-            "pub fn selected(n: &[usize]) -> &[fn()] { unsafe { core::mem::transmute(n) } }\n",
-            "it makes a function pointer",
-        ),
-        (
-            "read_fnptr_through_raw_ptr",
-            "pub fn selected(n: usize) -> fn() -> u8 {\n\
-                 unsafe { *(&raw const n as *const fn() -> u8) }\n\
-             }\n",
-            "returns a function pointer",
         ),
     ] {
         let bad = Capture::new(bad_src.as_bytes());
@@ -1569,12 +1355,12 @@ fn x86_entry_features_are_separate_from_unsafe_contracts() {
     for (name, feature, safety) in [("selected", "avx2", false), ("wider", "avx512f", true)] {
         let body = bodies.iter().find(|b|
             b["identity"].as_str().unwrap().ends_with(name)).unwrap();
-        assert_eq!(body["target_feature"], serde_json::json!([feature]));
+        assert_eq!(body["target_feature"], feature);
         assert_eq!(body["is_unsafe"], safety);
     }
     let lean = ok.lean_source();
-    assert!(lean.contains("targetFeature := [.avx2]"));
-    assert!(lean.contains("targetFeature := [.avx512f]"));
+    assert!(lean.contains("targetFeature := .avx2"));
+    assert!(lean.contains("targetFeature := .avx512f"));
 
     for caller in ["", "#[target_feature(enable = \"avx2\")]"] {
         let src = format!(r#"
@@ -1614,8 +1400,8 @@ fn dispatch_requires_the_correct_detector_on_every_path() {
     let output = good.command().arg("--scope=crate").output().unwrap();
     assert!(output.status.success(), "{} {}", stdout(&output), stderr(&output));
     let lean = good.lean_source();
-    assert!(lean.contains("x86Detect .avx512f false"));
-    assert!(lean.contains("x86Detect .avx2 false"));
+    assert!(lean.contains("x86Detect true false"));
+    assert!(lean.contains("x86Detect false false"));
 
     for bad in [
         source.replace("narrow(x)", "wide(x)"),
@@ -1673,7 +1459,7 @@ fn build_target_feature_is_recorded_and_selects_cfg() {
         let program = lean.split("def program :").nth(1).unwrap();
         match feature {
             Some(feature) => {
-                assert!(program.contains(&format!("targetFeature := [.{feature}],\n")), "{program}")
+                assert!(program.contains(&format!("targetFeature := .{feature},\n")), "{program}")
             }
             None => assert!(!program.contains("targetFeature"), "{program}"),
         }
@@ -1736,11 +1522,11 @@ fn build_target_feature_covers_intrinsics_up_to_its_own() {
         )
     };
     for (build, bits, attribute, missing) in [
-        (None, 256, "", Some("avx2")),
+        (None, 256, "", Some("Avx2")),
         (None, 256, r#"#[target_feature(enable = "avx2")]"#, None),
         (Some("avx2"), 256, "", None),
-        (Some("avx2"), 512, "", Some("avx512f")),
-        (Some("avx2"), 512, r#"#[target_feature(enable = "avx2")]"#, Some("avx512f")),
+        (Some("avx2"), 512, "", Some("Avx512f")),
+        (Some("avx2"), 512, r#"#[target_feature(enable = "avx2")]"#, Some("Avx512f")),
         (Some("avx2"), 512, r#"#[target_feature(enable = "avx512f")]"#, None),
         (Some("avx512f"), 256, "", None),
         (Some("avx512f"), 512, "", None),
@@ -1774,7 +1560,7 @@ fn build_target_feature_covers_intrinsics_up_to_its_own() {
 }
 
 #[test]
-fn build_target_feature_is_a_closed_option_of_sequential_crates() {
+fn build_target_feature_is_a_closed_option_of_the_default_profile() {
     // No sign, list, other name, or second value reaches rustc.
     for args in [
         &["--target-feature="][..],
@@ -1787,6 +1573,7 @@ fn build_target_feature_is_a_closed_option_of_sequential_crates() {
         &["--target-feature=avx2", "--target-feature=avx512f"],
         &["--target-cpu=native"],
         &["--target-feature=avx2", "--stdlib-crate=core"],
+        &["--target-feature=avx2", "--experimental-tree-borrows"],
         &["--target-feature=avx2", "--concurrent"],
     ] {
         let fixture = Capture::new(COMPILE_TIME_DISPATCH.as_bytes());

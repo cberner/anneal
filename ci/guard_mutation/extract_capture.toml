@@ -136,256 +136,35 @@ expected_baseline_diagnostic = "admits a forged builtin --cfg"
 
 [[guards]]
 guard_id = "extract_target_feature_callee_covered"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "Program construction refuses a call whose requirement the build does not cover"
-anchor = "            if self.available.contains(&feature) {"
-replacement = "            if true {"
-unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_rules_out_profile_v1"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_indirect"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "Only a direct call can rely on a detector"
-anchor = "            return x86_missing(&self.available, required);"
-replacement = "            return None;"
-unit_test_name = "ir::tests::x86::only_direct_calls_rely_on_detectors"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_direct"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
-description = "A call through a function item does not count as direct"
-anchor = "                let direct = matches!(block.terminator, Terminator::Call { .. }).then_some(idx);"
-replacement = "                let direct = Some(idx);"
-unit_test_name = "ir::tests::x86::only_direct_calls_rely_on_detectors"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_report"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "A detector reports only its own feature and what that implies"
-anchor = "            let detectors = needed.iter().copied().filter(|d| d.reports(feature)).collect();"
-replacement = "            let detectors = needed.iter().copied().collect();"
-unit_test_name = "ir::tests::x86::a_report_covers_what_the_feature_implies"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_detectors"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "Only the detectors for features that the callee needs count"
-anchor = "            let detectors = needed.iter().copied().filter(|d| d.reports(feature)).collect();"
-replacement = """
-            let all = needed.iter().chain(X86Feature::ALL);
-            let detectors = all.copied().filter(|d| d.reports(feature)).collect();"""
-unit_test_name = "ir::tests::x86::wrong_feature"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_unchecked"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "The F16C and VPCLMULQDQ detectors do not report AVX"
-anchor = "            Self::F16c | Self::Vpclmulqdq => &[Self::Avx],"
-replacement = "            Self::F16c | Self::Vpclmulqdq => &[],"
-unit_test_name = "ir::tests::x86::unchecked_implications_need_their_own_report"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_borrowed"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "A write through a pointer can change a borrowed local"
-anchor = "        self.locals.retain(|local| !self.borrowed.contains(local));"
-replacement = "        let _ = self.borrowed;"
-unit_test_name = "ir::tests::x86::changed_flag"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_place_write"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "A write to a place that is not a local can go through a pointer"
-anchor = "        if !place.projection.is_empty() {"
-replacement = "        if false {"
-unit_test_name = "ir::tests::x86::changed_flag"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_call_pointer"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "A call can write through a pointer"
-anchor = """
-        known.write(dst, false);
-        known.forget_borrowed();"""
-replacement = "        known.write(dst, false);"
-unit_test_name = "ir::tests::x86::changed_flag"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_borrowed_raw"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "A raw pointer to a local borrows it"
-anchor = """
-            | Rvalue::AddressOf { place, .. }
-            | Rvalue::FakeAddressOf { place } => Some(place.local),"""
-replacement = "            | Rvalue::FakeAddressOf { place } => Some(place.local),"
-unit_test_name = "ir::tests::x86::changed_flag"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_unwind"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "Unwind edges lead to their cleanup blocks"
-anchor = "            edges.push((*block, unwound));"
-replacement = "            let _ = (block, unwound);"
-unit_test_name = "ir::tests::x86::bypass"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_checked_unwind"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "Assertions can unwind"
-anchor = """
-        Terminator::Assert { target, unwind, .. } => {
-            edges(Some(*target), known.clone(), unwind, known)"""
-replacement = """
-        Terminator::Assert { target, unwind, .. } => {
-            edges(Some(*target), known.clone(), &UnwindAction::Continue, known).into_iter().filter(|_| unwind == unwind).collect()"""
-unit_test_name = "ir::tests::x86::bypass"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_switch_targets"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "A switch with several values can go to each of its blocks"
-anchor = "                .map(|(_, block)| *block)"
-replacement = "                .map(|_| *otherwise)"
-unit_test_name = "ir::tests::x86::bypass"
-
-[[guards]]
-guard_id = "extract_x86_dispatch_revisit"
-target_file = "trusted/rustc-capture/src/ir/x86.rs"
-mode = "unit"
-description = "A block is visited again if less is known on another path"
-anchor = "            if before.is_subset(&known.locals) {"
-replacement = "            if true || before.is_subset(&known.locals) {"
-unit_test_name = "ir::tests::x86::merge"
+description = "Program construction refuses a call whose requirement the build does not cover"
+anchor = "                        && !required.covered_by(target_feature)"
+replacement = "                        && false"
+unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_selects_default_profile_v2"
 
 [[guards]]
 guard_id = "extract_target_feature_intrinsic_covered"
 target_file = "trusted/rustc-capture/src/extract/calls.rs"
 mode = "capture"
 description = "An x86 intrinsic needs a feature that its caller requires or the build enables"
-anchor = "                    if let Some(feature) = ir::x86_missing(&available, &required) {"
-replacement = "                    if let Some(feature) = ir::x86_missing(&available, &required).filter(|_| false) {"
+anchor = "                    if !feature.covered_by(own) && !feature.covered_by(build) {"
+replacement = "                    if false {"
 negative_source = """
 use core::arch::x86_64::*;
 pub fn selected(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, b) } }
 """
 capture_scope = "crate"
-expected_baseline_diagnostic = "requires target-feature avx2"
+expected_baseline_diagnostic = "requires target-feature Avx2"
 
 [[guards]]
-guard_id = "extract_target_feature_not_concurrent"
+guard_id = "extract_target_feature_default_mode_only"
 target_file = "trusted/rustc-capture/src/ir/serialize.rs"
 mode = "unit"
-description = "Program construction refuses a build feature for a concurrent program"
-anchor = "        if target_feature.is_some() && aliasing_mode == AliasingMode::ConcurrentV2 {"
+description = "Program construction refuses a build feature outside the default Profile v2"
+anchor = "        if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {"
 replacement = "        if false {"
-unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_rules_out_profile_v1"
-
-[[guards]]
-guard_id = "extract_foreign_signature_rejects_btree_set"
-target_file = "trusted/rustc-capture/src/ir/serialize.rs"
-mode = "capture"
-description = "Program construction refuses a foreign function whose signature names a BTreeSet"
-anchor = "        super::library_ops::check_foreign_signatures(&bodies)?;"
-replacement = "        let _ = super::library_ops::check_foreign_signatures(&bodies);"
-negative_source = """
-#![feature(register_tool)]
-#![register_tool(anneal)]
-#![allow(improper_ctypes)]
-unsafe extern "C" {
-    #[anneal::assume_stub(reason = "C function")]
-    pub fn c_len(s: &std::collections::BTreeSet<u8>) -> usize;
-}
-pub fn portable(x: u32) -> u32 { x }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "does not represent it as it is in memory"
-allow_unstable_features = ["register_tool"]
-
-[[guards]]
-guard_id = "extract_foreign_signature_rejects_hidden_types"
-target_file = "trusted/rustc-capture/src/ir/library_ops.rs"
-mode = "capture"
-description = "A foreign function may not take a function pointer if the program names a BTreeSet"
-anchor = "                    Ty::FnPtr { .. } => Some(\"a function pointer\"),"
-replacement = "                    Ty::FnPtr { .. } => None,"
-negative_source = """
-#![feature(register_tool)]
-#![register_tool(anneal)]
-unsafe extern "C" {
-    #[anneal::assume_stub(reason = "C function")]
-    pub fn c_call(f: extern "C" fn(u8));
-}
-pub fn portable(s: &std::collections::BTreeSet<u8>) -> usize { s.len() }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "does not represent it as it is in memory"
-allow_unstable_features = ["register_tool"]
-
-[[guards]]
-guard_id = "extract_tb_cell_vec_inside"
-target_file = "trusted/rustc-capture/src/extract/tb_meta.rs"
-mode = "unit"
-description = "A Vec whose elements have an UnsafeCell counts"
-anchor = "                    || !elem.is_freeze(tcx, typing_env)"
-replacement = "                    || (false && !elem.is_freeze(tcx, typing_env))"
-unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
-
-[[guards]]
-guard_id = "extract_tb_cell_vec_around"
-target_file = "trusted/rustc-capture/src/extract/tb_meta.rs"
-mode = "unit"
-description = "A Vec in an UnsafeCell counts"
-anchor = "    let in_cell = in_cell || is_sysroot_unsafe_cell(tcx, t);"
-replacement = "    let in_cell = in_cell || (false && is_sysroot_unsafe_cell(tcx, t));"
-unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
-
-[[guards]]
-guard_id = "extract_tb_cell_vec_written"
-target_file = "trusted/rustc-capture/src/lean.rs"
-mode = "unit"
-description = "The metadata of a body records a Vec with cells"
-anchor = '    let cell_vecs = if body.tb_cell_vecs() { ", cellVecs := true" } else { "" };'
-replacement = '    let cell_vecs = if false && body.tb_cell_vecs() { ", cellVecs := true" } else { "" };'
-unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
-
-[[guards]]
-guard_id = "extract_tb_cell_vec_only_meta"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "A body with no other metadata records it too"
-anchor = """
-            || self.tb_cell_vecs
-    }"""
-replacement = """
-            || (false && self.tb_cell_vecs)
-    }"""
-unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
-
-[[guards]]
-guard_id = "extract_tb_cell_vec_raw_ptrs"
-target_file = "trusted/rustc-capture/src/ir/body.rs"
-mode = "unit"
-description = "Capture refuses a Vec with cells next to raw pointers"
-anchor = """
-        let mut locals = self.local_tys.iter().enumerate();
-        if locals.any("""
-replacement = """
-        let mut locals = self.local_tys.iter().enumerate();
-        if false && locals.any("""
-unit_test_name = "extract::tests::vecs_with_cells_are_recorded_or_refused"
+unit_test_name = "ir::tests::calls_terminators::build_target_feature_covers_callees_and_selects_default_profile_v2"
 
 [[guards]]
 guard_id = "extract_profile_require_64bit_pointers"
@@ -678,66 +457,6 @@ pub fn zero() -> u64 { C }
 capture_scope = "crate"
 expected_baseline_diagnostic = "references excluded item"
 exclude_traits = ["core::fmt::Debug"]
-
-[[guards]]
-guard_id = "capture_exclude_trait_live_block"
-target_file = "trusted/rustc-capture/src/extract/mod.rs"
-mode = "capture"
-description = "ExtractedBody::faulting_blocks marks only blocks captured as an empty faulting block, so a live block that may run an excluded impl refuses the body"
-anchor = """
-            statements.is_empty()
-                && matches!(terminator, RawTerminator::Resolved(ir::Terminator::Unsupported))"""
-replacement = """
-            let _ = (statements, terminator);
-            true"""
-negative_source = """
-use core::fmt::{Debug, Formatter, Result};
-#[derive(Debug)]
-pub enum E { A }
-pub fn show(e: &E, f: &mut Formatter<'_>) -> Result { Debug::fmt(e, f) }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "direct call references excluded item"
-expected_fallback_diagnostic = "callee-queue hit on excluded item"
-allow_downstream_fallback = true
-exclude_traits = ["core::fmt::Debug"]
-
-[[guards]]
-guard_id = "capture_exclude_trait_panicked_tail"
-target_file = "trusted/rustc-capture/src/extract/faulting.rs"
-mode = "unit"
-description = "blocks that the program runs after the captured body has panicked are not faulting, so they may not refer to an excluded impl"
-anchor = "            if !unwinds && std::mem::take(&mut faulting[target.as_usize()]) {"
-replacement = "            if false && !unwinds && std::mem::take(&mut faulting[target.as_usize()]) {"
-unit_test_name = "extract::tests::blocks_that_run_after_a_captured_panic_are_not_faulting"
-
-[[guards]]
-guard_id = "capture_exclude_trait_trait_objects"
-target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
-mode = "capture"
-description = "runs_outside_claim refuses an erased panic that formats an excluded impl in a program with trait objects, because a downstream type can lead to it"
-anchor = "        } else if has_trait_objects {"
-replacement = "        } else if false && has_trait_objects {"
-negative_source = """
-#[derive(Debug)]
-pub enum E { A }
-pub trait Get { fn get(&self) -> u8; }
-pub struct One;
-impl Get for One { fn get(&self) -> u8 { 1 } }
-pub fn f(from: &dyn Get, e: E) { if from.get() != 1 { panic!("{e:?}") } }
-"""
-capture_scope = "crate"
-expected_baseline_diagnostic = "the claim does not rule this out"
-exclude_traits = ["core::fmt::Debug"]
-
-[[guards]]
-guard_id = "capture_exclude_trait_concurrent"
-target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
-mode = "unit"
-description = "runs_outside_claim refuses an erased panic that formats an excluded impl under --concurrent, because the claim covers only a harness"
-anchor = "        if mode == ir::AliasingMode::ConcurrentV2 {"
-replacement = "        if false && mode == ir::AliasingMode::ConcurrentV2 {"
-unit_test_name = "capture::tests::some_claims_leave_out_runs"
 
 [[guards]]
 guard_id = "capture_exclude_trait_nested_def"
@@ -1736,10 +1455,10 @@ mode = "capture"
 description = "collect refuses a macOS program in which a run can detect AVX-512F twice"
 anchor = """
     if target.os() == "macos"
-        && let Some((body, feature)) = ir::asks_twice(program.bodies())"""
+        && let Some(body) = ir::asks_avx512f_twice(program.bodies())"""
 replacement = """
     if target.os() == "none"
-        && let Some((body, feature)) = ir::asks_twice(program.bodies())"""
+        && let Some(body) = ir::asks_avx512f_twice(program.bodies())"""
 target = "x86_64-apple-darwin"
 negative_source = """
 pub fn selected() -> bool {

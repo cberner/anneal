@@ -133,15 +133,8 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
     let u8_slice = Ty::Slice { elem: Box::new(u8_ty.clone()) };
     let u16_slice = Ty::Slice { elem: Box::new(u16_ty.clone()) };
 
-    let fn_ptr = Ty::FnPtr { id: 1 };
-    let fn_ptrs = Ty::Slice { elem: Box::new(fn_ptr.clone()) };
-    let words = Ty::Slice { elem: Box::new(usize_ty.clone()) };
-
     // Admitted plain-data transmutes of equal byte size.
     for (src, dst) in [
-        (&fn_ptr, &fn_ptr),
-        (&fn_ptr, &Ty::FnPtr { id: 2 }),
-        (&fn_ptr, &usize_ty),
         (&u32_ty, &i32_ty),
         (&u32_ty, &f32_ty),
         (&usize_ty, &f64_ty),
@@ -174,15 +167,14 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
         (sref(Mutability::Shared, &u32_ty), sref(Mutability::Shared, &arr4_u8)),
         (sref(Mutability::Shared, &u8_slice), sref(Mutability::Shared, &Ty::Str)),
         (sref(Mutability::Shared, &Ty::Str), sref(Mutability::Shared, &u8_slice)),
-        (sref(Mutability::Shared, &fn_ptrs), sref(Mutability::Shared, &fn_ptrs)),
     ] {
         check_cast_types(CastKind::Transmute, &src, &dst, &dst)
             .unwrap_or_else(|e| panic!("expected {src:?} -> {dst:?} admitted: {e}"));
     }
 
     // Refused transmutes: size mismatch, ptr<->int, `*const -> *mut`,
-    // wide<->thin, `&mut`, mismatched ref extent, heap handles,
-    // `OverflowPair`, and function pointers made from something else.
+    // wide<->thin, `&mut`, mismatched ref extent, heap handles, and
+    // `OverflowPair`.
     let ov_u8 = Ty::OverflowPair(IntTy { width: IntWidth::I8, signed: false });
     for (src, dst) in [
         (u8_ty.clone(), u16_ty.clone()),
@@ -196,11 +188,8 @@ fn transmute_casts_admit_plain_data_raw_ptrs_and_same_extent_shared_refs_and_ref
         (sref(Mutability::Shared, &u8_slice), sref(Mutability::Shared, &u16_slice)),
         (sref(Mutability::Shared, &box_u8), sref(Mutability::Shared, &usize_ty)),
         (vec_u8, arr24_u8),
-        (box_u8, usize_ty.clone()),
+        (box_u8, usize_ty),
         (ov_u8, u16_ty),
-        (usize_ty.clone(), fn_ptr.clone()),
-        (sref(Mutability::Shared, &usize_ty), sref(Mutability::Shared, &fn_ptr)),
-        (sref(Mutability::Shared, &words), sref(Mutability::Shared, &fn_ptrs)),
     ] {
         assert!(
             check_cast_types(CastKind::Transmute, &src, &dst, &dst).is_err(),
@@ -712,8 +701,8 @@ fn body_try_new_admits_only_local_field_chain_moves() {
         Place { local: 1, projection: vec![PlaceElem::Field { index: 0, ty: range_from.clone() }] };
     body(tuple_locals.clone(), Operand::MovePlace { place: field.clone() }).unwrap();
     // `move ((_1 as Some).0)` out of an immediate `Option<Box<u8>>` local
-    // is admitted. If the body takes the address of the local, the move runs in
-    // its stack allocation, which only the sequential model does.
+    // is admitted, while the same move on an `Option` local whose address
+    // is taken in the body is refused.
     let box_u8 = Ty::Box { pointee: Box::new(u8_ty.clone()) };
     let opt_box_u8 = Ty::Option { elem: Box::new(box_u8.clone()) };
     let opt_downcast = Place {
@@ -728,46 +717,38 @@ fn body_try_new_admits_only_local_field_chain_moves() {
         Operand::MovePlace { place: opt_downcast.clone() },
     )
     .unwrap();
-    let after_borrow = |mode| {
-        Body::try_new_with_mode(
-            1,
-            false,
-            vec![
-                box_u8.clone(),
-                opt_box_u8.clone(),
-                Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(opt_box_u8.clone()) },
+    let promoted_opt_err = Body::try_new(
+        1,
+        false,
+        vec![
+            box_u8,
+            opt_box_u8.clone(),
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(opt_box_u8) },
+        ],
+        vec![Block {
+            statements: vec![
+                Statement::Assign {
+                    local: 2,
+                    value: Rvalue::Ref {
+                        mutability: Mutability::Shared,
+                        place: Place { local: 1, projection: vec![] },
+                    },
+                },
+                Statement::Assign {
+                    local: 0,
+                    value: Rvalue::Use {
+                        operand: Operand::MovePlace { place: opt_downcast },
+                        with_retag: false,
+                    },
+                },
             ],
-            vec![Block {
-                statements: vec![
-                    Statement::Assign {
-                        local: 2,
-                        value: Rvalue::Ref {
-                            mutability: Mutability::Shared,
-                            place: Place { local: 1, projection: vec![] },
-                        },
-                    },
-                    Statement::Assign {
-                        local: 0,
-                        value: Rvalue::Use {
-                            operand: Operand::MovePlace { place: opt_downcast.clone() },
-                            with_retag: false,
-                        },
-                    },
-                ],
-                terminator: Terminator::Ret,
-                cleanup: false,
-            }],
-            "rust-path-v1::promoted_opt_move".into(),
-            BTreeSet::new(),
-            AbiKind::Rust,
-            mode,
-        )
-    };
-    after_borrow(AliasingMode::NoAliasingV2).unwrap();
-    for mode in [AliasingMode::TreeBorrowsV3, AliasingMode::ConcurrentV2] {
-        let err = after_borrow(mode).unwrap_err();
-        assert!(err.contains("projected move operands"), "{err}");
-    }
+            terminator: Terminator::Ret,
+            cleanup: false,
+        }],
+        "rust-path-v1::promoted_opt_move".into(),
+    )
+    .unwrap_err();
+    assert!(promoted_opt_err.contains("projected move operands"), "{promoted_opt_err}");
     // `move ((_1.1).0)` out of a struct local nested in a struct local is
     // admitted: it runs in the local's stack allocation.
     let inner_struct =
@@ -2373,118 +2354,4 @@ fn subslice_place_validation_and_bounds_refusal() {
     )
     .unwrap_err();
     assert!(bad_ty.contains("Subslice projection requires"), "{bad_ty}");
-}
-
-/// Only the sequential model projects into the payload of an `Option<bool>` or
-/// an `Option<()>` in memory (`Trusted.MirSemantics.optionPayloadOffsetV2`).
-/// Every model does so for an `Option<u8>`, and reads each payload of a local.
-#[test]
-fn each_mode_projects_into_the_payloads_that_it_models() {
-    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
-    for (elem, everywhere) in [(u8_ty, true), (Ty::Bool, false), (Ty::Unit, false)] {
-        let option = Ty::Option { elem: Box::new(elem.clone()) };
-        let body = |param: Ty, deref: bool, mode| {
-            let mut projection = vec![
-                PlaceElem::Downcast { variant_idx: 1 },
-                PlaceElem::Field { index: 0, ty: elem.clone() },
-            ];
-            if deref {
-                projection.insert(0, PlaceElem::Deref);
-            }
-            let operand = Operand::CopyPlace { place: Place { local: 1, projection } };
-            Body::try_new_with_mode(
-                1,
-                false,
-                vec![elem.clone(), param],
-                vec![Block {
-                    statements: vec![Statement::Assign {
-                        local: 0,
-                        value: Rvalue::Use { operand, with_retag: false },
-                    }],
-                    terminator: Terminator::Ret,
-                    cleanup: false,
-                }],
-                "rust-path-v1::payload".into(),
-                BTreeSet::new(),
-                AbiKind::Rust,
-                mode,
-            )
-        };
-        let reference =
-            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(option.clone()) };
-        for mode in
-            [AliasingMode::NoAliasingV2, AliasingMode::TreeBorrowsV3, AliasingMode::ConcurrentV2]
-        {
-            body(option.clone(), false, mode).unwrap();
-            let behind = body(reference.clone(), true, mode);
-            if everywhere || mode == AliasingMode::NoAliasingV2 {
-                behind.unwrap();
-            } else {
-                assert!(behind.unwrap_err().contains("in-memory downcast"), "{mode:?} {elem:?}");
-            }
-        }
-    }
-}
-
-/// Tree Borrows borrows a reference in an enum mutably only if it is thin
-/// (`Trusted.MirSemantics.mutBorrowOnlySequentialV2`).
-#[test]
-fn tree_borrows_borrows_no_wide_reference_in_an_enum() {
-    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
-    let shared = |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
-    let isize_ty = |signed| IntTy { width: IntWidth::Isize, signed };
-    for (size, item, everywhere) in [
-        (8, shared(u8_ty.clone()), true),
-        (16, shared(Ty::Slice { elem: Box::new(u8_ty.clone()) }), false),
-    ] {
-        let variant = |id, offsets, fields| {
-            Ty::Struct(StructTy::try_new_variant_tb(id, size, 3, offsets, fields).unwrap())
-        };
-        let aty = AdtEnumTy::try_new(
-            90,
-            true,
-            size,
-            3,
-            isize_ty(true),
-            vec![0, 1],
-            0,
-            isize_ty(false),
-            (0, u64::MAX as u128),
-            AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start: 0 },
-            vec![variant(91, vec![], vec![]), variant(92, vec![0], vec![item.clone()])],
-        );
-        let slot = Ty::AdtEnum(Box::new(aty.unwrap()));
-        let borrow = |mode| {
-            let projection = vec![
-                PlaceElem::Deref,
-                PlaceElem::Downcast { variant_idx: 1 },
-                PlaceElem::Field { index: 0, ty: item.clone() },
-            ];
-            let mutable =
-                |pointee| Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) };
-            Body::try_new_with_mode(
-                1,
-                false,
-                vec![Ty::Unit, mutable(slot.clone()), mutable(item.clone())],
-                vec![Block {
-                    statements: vec![Statement::Assign {
-                        local: 2,
-                        value: Rvalue::Ref {
-                            mutability: Mutability::Mut,
-                            place: Place { local: 1, projection },
-                        },
-                    }],
-                    terminator: Terminator::Ret,
-                    cleanup: false,
-                }],
-                "rust-path-v1::borrow".into(),
-                BTreeSet::new(),
-                AbiKind::Rust,
-                mode,
-            )
-        };
-        borrow(AliasingMode::NoAliasingV2).unwrap();
-        let tree_borrows = borrow(AliasingMode::TreeBorrowsV3);
-        assert_eq!(tree_borrows.is_ok(), everywhere, "{tree_borrows:?}");
-    }
 }

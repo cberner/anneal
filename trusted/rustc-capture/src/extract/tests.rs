@@ -15,8 +15,8 @@ use rustc_middle::mir::interpret::{AllocRange, Allocation};
 
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
 use crate::mir_shared::{
-    check_neon_target, enabled_x86_features, enables_only_neon, is_x86,
-    read_rodata_bytes_from_alloc, read_rodata_scalar_from_alloc,
+    check_neon_target, enables_only_neon, is_x86, read_rodata_bytes_from_alloc,
+    read_rodata_scalar_from_alloc,
 };
 
 use super::calls::*;
@@ -61,35 +61,6 @@ fn x86_features_belong_to_both_x86_architectures() {
     assert!(is_x86(&Arch::X86) && is_x86(&Arch::X86_64));
     for arch in [Arch::AArch64, Arch::Arm, Arch::Arm64EC, Arch::PowerPC, Arch::Wasm32] {
         assert!(!is_x86(&arch), "{arch:?}");
-    }
-}
-
-/// `x86_requirement` records the explicit features of an x86 function. It
-/// refuses a list that is not their closure in the table that Lean uses.
-#[test]
-fn x86_functions_record_their_explicit_features() {
-    use ir::X86Feature::{Bmi1, Gfni, Sse};
-    use rustc_middle::middle::codegen_fn_attrs::TargetFeatureKind::{Enabled, Forced, Implied};
-    let enabled = |features: &[_]| enabled_x86_features(features.iter().copied());
-    let gfni = [(Enabled, "gfni"), (Implied, "sse2"), (Implied, "sse")];
-    assert_eq!(enabled(&gfni), Some([Gfni].into()));
-    assert_eq!(enabled(&[&gfni[..], &[(Enabled, "bmi1")]].concat()), Some([Bmi1, Gfni].into()));
-    assert_eq!(enabled(&[(Enabled, "sse")]), Some([Sse].into()));
-    for features in [
-        &[][..],
-        &[(Implied, "sse")],
-        &[(Forced, "sse")],
-        &[(Enabled, "bmi1"), (Forced, "sse")],
-        &[(Enabled, "gfni"), (Implied, "sse2"), (Forced, "sse")],
-        &[(Enabled, "nosuch")],
-        &[(Enabled, "bmi1"), (Implied, "nosuch")],
-        &[(Enabled, "soft-float")],
-        // Something that the table says is implied is missing.
-        &gfni[..2],
-        // Something is listed that the table does not relate to the rest.
-        &[(Enabled, "sse"), (Implied, "sse2")],
-    ] {
-        assert_eq!(enabled(features), None, "{features:?}");
     }
 }
 
@@ -1666,33 +1637,6 @@ pub fn selected(y: u32) -> u32 {
     });
 }
 
-/// The model does not represent a set as it is in memory, which raw pointers
-/// can reach under Tree Borrows and in a concurrent program.
-#[test]
-fn btree_sets_lower_only_for_sequential_profile_v2() {
-    let src = r#"
-extern crate alloc;
-pub struct Seen { pub ids: alloc::collections::BTreeSet<u8>, pub n: u8 }
-"#;
-    crate::family::lower::tests::run_unit_tcx("btree_set_modes", src, |tcx| {
-        let seen = tcx
-            .hir_crate_items(())
-            .definitions()
-            .find(|d| tcx.def_path_str(d.to_def_id()) == "Seen")
-            .expect("find Seen");
-        let seen = tcx.type_of(seen).instantiate_identity().skip_norm_wip();
-        let lower = |mode| super::types::with_aliasing_mode(mode, || super::ty(tcx, seen));
-        lower(ir::AliasingMode::NoAliasingV2).expect("a set lowers in a sequential program");
-        for (mode, place) in [
-            (ir::AliasingMode::TreeBorrowsV3, "is unsupported under Tree Borrows"),
-            (ir::AliasingMode::ConcurrentV2, "is unsupported in a concurrent program"),
-        ] {
-            let err = lower(mode).expect_err("raw pointers can reach the set");
-            assert!(err.contains(place), "unexpected error: {err}");
-        }
-    });
-}
-
 #[test]
 fn tree_borrows_admits_nested_freeze_raw_ptr_structs_behind_pointers() {
     // Shapes modeled on the zlib-rs inflate state (`BitReader`, `Window`,
@@ -1834,73 +1778,6 @@ pub struct CellRef<'a> { pub c: &'a core::cell::Cell<u8> }
         assert!(admitted(Ty::new_mut_ref(tcx, re, mut_ref_u8)), "&mut &mut u8");
         // A reference field to a `!Freeze` pointee stays refused.
         assert!(!admitted(Ty::new_mut_ref(tcx, re, find_ty("CellRef"))), "&mut CellRef");
-    });
-}
-
-/// The concurrent model has no rule for a field that only the sequential model
-/// follows, such as an `Option<&T>` or a `&&T`.
-#[test]
-fn concurrent_types_have_only_the_fields_that_the_model_follows() {
-    let src = r#"
-pub struct Flat<'a> { pub bytes: &'a [u8], pub n: usize }
-pub struct Cursor<'a> { pub one: Option<&'a u8> }
-pub struct Nested<'a> { pub one: &'a &'a u8 }
-pub enum Named<'a> { Bytes(&'a [u8]), Empty }
-pub enum Found<'a> { One(&'a u8), Empty }
-"#;
-    crate::family::lower::tests::run_unit_tcx("concurrent_fields", src, |tcx| {
-        use rustc_middle::ty::Ty;
-        let mut seen = 0;
-        for def in tcx.hir_crate_items(()).definitions() {
-            let name = tcx.def_path_str(def.to_def_id());
-            let refused = match name.as_str() {
-                "Flat" | "Found" => None,
-                "Cursor" => Some("lacks layout"),
-                "Nested" | "Named" => Some("outside the Profile v2 owned data fragment"),
-                _ => continue,
-            };
-            seen += 1;
-            let region = |_| tcx.lifetimes.re_erased.into();
-            let args: Vec<_> =
-                tcx.generics_of(def.to_def_id()).own_params.iter().map(region).collect();
-            let t = Ty::new_adt(tcx, tcx.adt_def(def.to_def_id()), tcx.mk_args(&args));
-            let lower = |mode| super::types::with_aliasing_mode(mode, || super::ty(tcx, t));
-            lower(ir::AliasingMode::NoAliasingV2).unwrap_or_else(|err| panic!("{name}: {err}"));
-            match (lower(ir::AliasingMode::ConcurrentV2), refused) {
-                (Ok(_), None) => {}
-                (Err(err), Some(reason)) if err.contains(reason) => {}
-                (other, _) => panic!("{name}: {other:?}"),
-            }
-        }
-        assert_eq!(seen, 5);
-    });
-}
-
-/// The other models judge an access through a copied `&mut T` themselves, or
-/// have no reference to a struct that holds one. So their programs may copy as
-/// before.
-#[test]
-fn only_the_default_mode_limits_copies_out_of_a_reference_to_a_struct() {
-    let src = r#"
-#[derive(Clone, Copy)]
-pub struct Pair { pub a: u64, pub b: u64 }
-pub struct Holder<'a> { pub pair: &'a mut Pair }
-pub fn selected(h: &Holder<'_>) -> u64 { let p: Pair = *h.pair; p.a }
-"#;
-    crate::family::lower::tests::run_unit_tcx("holder_copies", src, |tcx| {
-        let mut owners = tcx.hir_body_owners();
-        let def = owners.find(|&id| tcx.item_name(id.to_def_id()).as_str() == "selected");
-        let body = tcx.optimized_mir(def.expect("selected body owner").to_def_id());
-        let erased = vec![false; body.basic_blocks.len()];
-        let check = |mode| {
-            super::types::with_aliasing_mode(mode, || {
-                super::check_nested_mut_ref_copies(tcx, body, &erased)
-            })
-        };
-        let refused = check(ir::AliasingMode::NoAliasingV2).unwrap_err();
-        assert!(refused.contains("may only be reborrowed shared or read"), "{refused}");
-        check(ir::AliasingMode::TreeBorrowsV3).unwrap();
-        check(ir::AliasingMode::ConcurrentV2).unwrap();
     });
 }
 
@@ -2305,49 +2182,6 @@ pub fn explicit_drop_ref<'a>(r: Ref<'a, u32>) { std::mem::drop(r); }
             });
         },
     );
-}
-
-/// Under Tree Borrows, the metadata of a body says whether it leads to a `Vec`
-/// with an `UnsafeCell` inside or around it, because the types in the program
-/// do not. Capture refuses such a body if it has raw pointers.
-#[test]
-fn vecs_with_cells_are_recorded_or_refused() {
-    let src = "use std::cell::Cell;
-        pub fn cells(_: &Vec<Cell<u8>>) {}
-        pub fn in_cell(_: &Cell<Vec<u8>>) {}
-        pub fn plain(_: &Vec<u8>, _: &Cell<u8>) {}
-        pub fn with_raw(_: &Vec<Cell<u8>>, _: *const u8) {}";
-    let options = |opts: &mut rustc_session::config::Options| {
-        opts.cg.panic = Some(rustc_target::spec::PanicStrategy::Abort);
-        opts.unstable_opts.mir_preserve_ub = true;
-        opts.unstable_opts.mir_opt_level = Some(0);
-    };
-    crate::family::lower::tests::run_unit_tcx_with("cell_vecs", src, options, |tcx| {
-        let features = crate::capture::FeaturePolicy::Normal(&[]);
-        let mode = ir::AliasingMode::TreeBorrowsV3;
-        let extract = |name: &str| {
-            let mut defs = tcx.hir_crate_items(()).definitions();
-            let def = defs.find(|d| tcx.def_path_str(d.to_def_id()) == name).unwrap();
-            let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
-            super::extract_body_with_aliasing(tcx, def, &body, features, false, mode)
-                .and_then(|(body, _)| body.resolve(&Default::default(), &[]))
-                .map(|(body, _)| body)
-        };
-        for (name, recorded) in [("cells", true), ("in_cell", true), ("plain", false)] {
-            let program = ir::Program::try_new_with_aliasing_mode(
-                ir::Scope::Crate { excluded_traits: BTreeSet::new() },
-                false,
-                ir::PanicStrategy::Abort,
-                false,
-                mode,
-                vec![extract(name).unwrap()],
-            );
-            let lean = crate::lean::render(&program.unwrap());
-            assert_eq!(lean.contains("cellVecs := true"), recorded, "{name}: {lean}");
-        }
-        let refusal = extract("with_raw").err().unwrap();
-        assert!(refusal.contains("mixes raw-pointer locals and a Vec"), "{refusal}");
-    });
 }
 
 #[test]
@@ -2758,68 +2592,6 @@ fn panics_keep_storage_markers_if_other_code_runs() {
                     })
                 });
                 assert_eq!(ends_local, keeps_markers, "{name}: {:?}", erasure.panic_sequences);
-            },
-        );
-    }
-}
-
-/// `panic!("{a:?}")` builds its message in several blocks. If `a` is an
-/// integer, the captured body panics in the first of them, but the program runs
-/// the others, too. If the crate defines the type of `a`, the captured body
-/// faults in the first one.
-#[test]
-fn blocks_that_run_after_a_captured_panic_are_not_faulting() {
-    use rustc_target::spec::PanicStrategy;
-    let src = "#[derive(Debug)]\npub enum Key { A, B }\n\
-        pub fn integer(a: u8) { panic!(\"{a:?}\") }\n\
-        pub fn key(a: Key) { panic!(\"{a:?}\") }\n";
-    for (name, strategy) in [
-        ("faulting_blocks_abort", PanicStrategy::Abort),
-        ("faulting_blocks_unwind", PanicStrategy::Unwind),
-    ] {
-        crate::family::lower::tests::run_unit_tcx_with(
-            name,
-            src,
-            |opts| {
-                opts.edition = rustc_span::edition::Edition::Edition2024;
-                opts.cg.panic = Some(strategy);
-                opts.unstable_opts.mir_preserve_ub = true;
-                opts.unstable_opts.mir_opt_level = Some(0);
-            },
-            |tcx| {
-                for (function, faults) in [("integer", false), ("key", true)] {
-                    let mut definitions = tcx.hir_crate_items(()).definitions();
-                    let def = definitions
-                        .find(|def| tcx.def_path_str(def.to_def_id()) == function)
-                        .expect("function");
-                    let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
-                    let (extracted, _) = super::extract_body_with_aliasing(
-                        tcx,
-                        def,
-                        &body,
-                        crate::capture::FeaturePolicy::Normal(&[]),
-                        false,
-                        ir::AliasingMode::NoAliasingV2,
-                    )
-                    .unwrap_or_else(|error| panic!("{name}, {function}: {error}"));
-                    let unsupported: Vec<_> = extracted
-                        .blocks
-                        .iter()
-                        .map(|(_, terminator, _)| {
-                            matches!(
-                                terminator,
-                                super::RawTerminator::Resolved(ir::Terminator::Unsupported)
-                            )
-                        })
-                        .collect();
-                    let count = unsupported.iter().filter(|&&unsupported| unsupported).count();
-                    assert!(count > 1, "{name}, {function}: {unsupported:?}");
-                    let faulting: Vec<_> = unsupported.iter().map(|&u| u && faults).collect();
-                    assert_eq!(extracted.faulting_blocks(), faulting, "{name}, {function}");
-                    let env = rustc_middle::ty::TypingEnv::fully_monomorphized();
-                    let predicted = super::predicted_faulting_blocks(tcx, env, &body);
-                    assert_eq!(predicted, faulting, "{name}, {function}");
-                }
             },
         );
     }
@@ -3389,20 +3161,10 @@ pub fn match_single_zst<'a>(e: SingleZstLt<'a>) -> u8 {
                 .unwrap_or_else(|err| panic!("{fn_name} body extract failed: {err}"));
             }
 
-            // Only the sequential model follows every reference in an enum.
-            for name in ["MutRefEnum", "NestedRefLtEnum"] {
-                let raw = tcx.type_of(find_def(name)).instantiate_identity().skip_norm_wip();
-                let ty = super::types::ty(tcx, raw).unwrap();
-                assert!(ty.is_ref_holder_v2() && ty.is_supported_v2_local(), "{name}: {ty:?}");
-                let concurrent = ir::AliasingMode::ConcurrentV2;
-                let err = super::types::with_aliasing_mode(concurrent, || {
-                    super::types::ty(tcx, raw).unwrap_err()
-                });
-                assert!(err.contains("contains a reference or raw pointer"), "{name}: {err}");
-            }
-
             for (name, needle) in [
+                ("MutRefEnum", "contains a reference or raw pointer"),
                 ("RawPtrLtEnum", "contains a reference or raw pointer"),
+                ("NestedRefLtEnum", "contains a reference or raw pointer"),
                 ("PinnedLtEnum", "!Unpin enums"),
                 ("CellLtEnum", "interior-mutable"),
                 ("UninstantiatedGeneric", "non-concrete"),

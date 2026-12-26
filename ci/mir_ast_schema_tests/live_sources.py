@@ -64,7 +64,7 @@ class LiveSourcesCases:
         for prefix, machine in (("x86", "X86"), ("neon", "Neon")):
             with self.subTest(prefix):
                 operations = re.findall(
-                    rf"(?m)^  \| ({prefix}\w*)\b",
+                    rf"(?m)^  \| ({prefix}\w+)\b",
                     strip_lean_comments(terminators),
                 )
                 self.assertIn(f"{prefix}Detect", operations)

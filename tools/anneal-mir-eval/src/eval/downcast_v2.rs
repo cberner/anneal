@@ -115,13 +115,15 @@ pub(super) fn project_memory_place_v2(
 }
 
 /// Byte offset of the `Some` payload of an `Option<inner>` in memory
-/// (`Trusted.MirSemantics.optionPayloadOffsetV2`). A pointer that is never
-/// null, a `Vec`, and a `bool` hold the tag themselves. Any other payload
-/// follows the tag.
+/// (`Trusted.MirSemantics.optionSomeOffsetV2`). A pointer that is never null
+/// and a `Vec` hold the tag themselves. Any other payload follows the tag,
+/// except that one of an `Option<bool>` or `Option<()>` has no place of its
+/// own.
 fn option_some_offset_v2(inner: &Ty) -> Option<u64> {
     match inner {
-        Ty::Ref { .. } | Ty::Box { .. } | Ty::Bool => Some(0),
+        Ty::Ref { .. } | Ty::Box { .. } => Some(0),
         Ty::Vec { elem } => (layout_of_ty(elem, true)?.size != 0).then_some(0),
+        Ty::Bool | Ty::Unit => None,
         _ if is_option_payload_supported_v2(inner) => {
             Some(1 << layout_of_ty(inner, true)?.align_log2)
         }

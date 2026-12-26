@@ -812,11 +812,6 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                             .any(|v| !v.fields.is_empty()))
                         || core_def_path(tcx, *adt_did).as_deref()
                             == Some("core::result::Result")
-                        // The adapters stop a search with one. Only the
-                        // sequential model has them.
-                        || current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
-                            && core_def_path(tcx, *adt_did).as_deref()
-                                == Some("core::ops::control_flow::ControlFlow")
                         || is_core_bound(tcx, tcx.adt_def(*adt_did))
                         || is_byte_cow_adt(tcx, tcx.adt_def(*adt_did), substs)) =>
             {
@@ -909,11 +904,8 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     meta,
                 }
             }
-            // An iterator adapter is built like a struct of the crate, by the
-            // library's own methods.
             mir::AggregateKind::Adt(adt_did, variant, substs, _user_ty, active_field)
-                if (adt_did.is_local() && tcx.adt_def(*adt_did).is_struct())
-                    || super::adapters::is_adapter(tcx, *adt_did) =>
+                if adt_did.is_local() && tcx.adt_def(*adt_did).is_struct() =>
             {
                 if variant.as_usize() != 0 || active_field.is_some() {
                     return Err(format!("unsupported struct aggregate: {value:?}"));

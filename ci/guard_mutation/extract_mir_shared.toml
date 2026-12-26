@@ -29,54 +29,19 @@ allow_unstable_features = ["fn_align"]
 guard_id = "extract_reject_target_feature"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "capture"
-description = "Only a function that the caller admits may have target features"
+description = "Reject unmodeled target-feature roots"
 anchor = """
-        && !admit_target_feature
-    {"""
-replacement = """
-        && !admit_target_feature
-        && false
-    {"""
+            _ => return Err("target-feature entry obligations are unsupported".into()),"""
+replacement = "            _ => root = Some(Avx2),"
 negative_source = """
 #[cfg(not(target_arch = "x86_64"))]
 compile_error!(
     "extract_reject_target_feature fixture requires x86_64"
 );
-pub struct Method;
-impl Method {
-    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "aes"))]
-    pub fn selected(x: u64) -> u64 { x }
-}
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "aes"))]
+pub fn selected(x: u64) -> u64 { x }
 """
-capture_scope = "crate"
 expected_baseline_diagnostic = "target-feature entry obligations are unsupported"
-
-[[guards]]
-guard_id = "extract_target_feature_forced"
-target_file = "trusted/rustc-capture/src/mir_shared.rs"
-mode = "unit"
-description = "enabled_x86_features refuses a feature that force_target_feature adds"
-anchor = "            TargetFeatureKind::Forced => return None,"
-replacement = "            TargetFeatureKind::Forced => {}"
-unit_test_name = "extract::tests::x86_functions_record_their_explicit_features"
-
-[[guards]]
-guard_id = "extract_target_feature_unknown"
-target_file = "trusted/rustc-capture/src/mir_shared.rs"
-mode = "unit"
-description = "enabled_x86_features refuses a feature that the Lean table lacks"
-anchor = "        let feature = ir::X86Feature::from_name(name)?;"
-replacement = "        let Some(feature) = ir::X86Feature::from_name(name) else { continue };"
-unit_test_name = "extract::tests::x86_functions_record_their_explicit_features"
-
-[[guards]]
-guard_id = "extract_target_feature_closure"
-target_file = "trusted/rustc-capture/src/mir_shared.rs"
-mode = "unit"
-description = "enabled_x86_features compares the compiler's implied features with the Lean table"
-anchor = "    (!enabled.is_empty() && ir::x86_closure(enabled.iter().copied()) == listed).then_some(enabled)"
-replacement = "    (!enabled.is_empty() && !listed.is_empty()).then_some(enabled)"
-unit_test_name = "extract::tests::x86_functions_record_their_explicit_features"
 
 [[guards]]
 guard_id = "extract_reject_linkage_attr"
@@ -394,32 +359,13 @@ expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowe
 guard_id = "capture_nested_mut_ref_scalar_copy"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "capture"
-description = "a `&mut T` copied out of a `& &mut T` is read whole only when T is a bool, char, integer, or shared reference"
-anchor = "                                || self.whole_read_copies.contains(&place.local))"
-replacement = "                                || true)"
+description = "a `&mut T` copied out of a `& &mut T` is read whole only when T is a bool, char, or integer"
+anchor = "                            || self.scalar_copies.contains(&place.local))"
+replacement = "                            || true)"
 negative_source = """
 #[derive(Clone, Copy)]
 pub struct S { pub a: u64, pub b: u64 }
 pub fn selected(m: &mut S) -> u64 { let x = &m; let v: S = **x; v.a }
-"""
-expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"
-
-[[guards]]
-guard_id = "capture_nested_mut_ref_in_struct"
-target_file = "trusted/rustc-capture/src/mir_shared.rs"
-mode = "capture"
-description = "a shared reference to a struct with a `&mut T` field gives read access only to the field's pointee"
-anchor = """
-            args.types().any(&mut holds)
-                || adt.all_fields().any(|f| holds(f.ty(tcx, args).skip_norm_wip()))"""
-replacement = """
-            false && args.types().any(&mut holds)
-                || adt.all_fields().any(|f| false && holds(f.ty(tcx, args).skip_norm_wip()))"""
-negative_source = """
-#[derive(Clone, Copy)]
-pub struct S { pub a: u64, pub b: u64 }
-pub struct Holder<'a> { pub s: &'a mut S }
-pub fn selected(h: &Holder<'_>) -> u64 { let v: S = *h.s; v.a }
 """
 expected_baseline_diagnostic = "copied out of a `& &mut T` may only be reborrowed"
 
@@ -482,8 +428,10 @@ guard_id = "capture_aarch64_target_feature_other"
 target_file = "trusted/rustc-capture/src/mir_shared.rs"
 mode = "capture"
 description = "x86_requirement refuses an aarch64 function that enables a feature other than neon"
-anchor = "            enables_only_neon(features).then(ir::X86Requirement::new)"
-replacement = "            (enables_only_neon(features) || true).then(ir::X86Requirement::new)"
+anchor = """
+        if !enables_only_neon(attrs.target_features.iter().map(|f| (f.kind, f.name.as_str()))) {"""
+replacement = """
+        if false && !enables_only_neon(attrs.target_features.iter().map(|f| (f.kind, f.name.as_str()))) {"""
 target = "aarch64-unknown-linux-gnu"
 negative_source = """
 #[target_feature(enable = "sve")]

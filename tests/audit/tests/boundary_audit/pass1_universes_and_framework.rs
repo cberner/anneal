@@ -1449,7 +1449,6 @@ fn anneal_auto_lincert_pass1_replay_and_propext_only() {
         "theory/Anneal/MirWp/Reflection.lean",
         "theory/Anneal/MirWp/Scalars.lean",
         "theory/Anneal/MirWp/V2Memory/Core.lean",
-        "theory/Anneal/MirWp/V2Memory/RefHolder.lean",
         "theory/Anneal/MirWp/V2Memory/RefValidCore.lean",
         "theory/Anneal/MirWp/V2Memory/Refs.lean",
         "theory/Anneal/MirWp/V2Memory/RefValidVec.lean",

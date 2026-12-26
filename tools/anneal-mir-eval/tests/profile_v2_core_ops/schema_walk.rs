@@ -22,12 +22,12 @@ use anneal_mir_eval::{
 };
 
 use super::{
-    library_ops, neon,
+    neon,
     targets::{
-        NEON_TARGETS, PTR64_TARGETS, TARGETS, Target, X86_TARGETS, machine, on_each_target,
-        on_targets, word_struct, words,
+        NEON_TARGETS, TARGETS, Target, X86_TARGETS, machine, on_each_target, on_targets,
+        word_struct, words,
     },
-    vec_ops, x86_ops, *,
+    *,
 };
 
 /// The Rust files in `dir`, one after the other.
@@ -98,17 +98,7 @@ fn variants<'a>(source: &'a str, name: &str) -> Vec<(&'a str, Vec<&'a str>)> {
 
 /// The types of the parameters of core operations. A field of any other type
 /// must be an enum that has operations of its own.
-const PARAMETERS: &[&str] = &[
-    "Ty",
-    "IntTy",
-    "IntWidth",
-    "Mutability",
-    "Ordering",
-    "BinOp",
-    "Vec",
-    "X86Feature",
-    "X86Vector",
-];
+const PARAMETERS: &[&str] = &["Ty", "IntTy", "Mutability", "Ordering", "BinOp"];
 
 /// The enum of operations in the fields of an operation, if there is one.
 fn nested<'a>(types: &[&'a str]) -> Option<&'a str> {
@@ -638,8 +628,7 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "UnsafeCellGet"
         | "AtomicAsPtr"
         | "SliceFromRawParts"
-        | "SliceFromRawPartsMut"
-        | "VecAsPtr" => "references and raw pointers mix only in Profile v3",
+        | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
         "SliceGetRange" | "SliceCopyWithin" | "OptionFallback" | "VecIntoIter"
         | "VecIntoIterNext" | "SliceTake" | "SliceMap" | "RangeLen" | "RangeClone"
@@ -777,11 +766,6 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let args = [(bytes_mut(), slice_at(1, 0, 3)), (bytes(), slice_at(2, 0, 3))];
             writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[11, 12, 13, 4, 5, 6, 7, 8])
         }
-        "SliceSortByKey" => {
-            let (got, mem) = slice_sort::sort_on(on.name, U8, &[], 3, &[3, 1, 2]);
-            assert_eq!(mem, [alloc(1, MUT, &[1, 2, 3])]);
-            Some((got, Returned(Val::Unit)))
-        }
         "SliceIsEmpty" => returned(elem(&[]), &[input()], Ty::Bool, Val::Bool(false)),
         "SliceSplitAt" => {
             let op = elem(&[("mutability", json!("shared"))]);
@@ -868,34 +852,6 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let limit = variant(0, &[ptr(8, words(1))]);
             returned(no_fields(), &[arg], bound(214, 1, reference(SHARED, USIZE)), limit)
         }
-        "Slice::Swap" => {
-            let args = [(bytes_mut(), slice_at(1, 0, 5)), len(0), len(4)];
-            writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[5, 2, 3, 4, 1, 6, 7, 8])
-        }
-        "Slice::Reverse" => {
-            let args = [(bytes_mut(), slice_at(1, 0, 5))];
-            writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[5, 4, 3, 2, 1, 6, 7, 8])
-        }
-        "Slice::BinarySearch" => {
-            let op = json!({ "width": "i8", "signed": false });
-            let args = [input(), (u8_ref(), ptr(1, 2))];
-            returned(op, &args, library_ops::search_result(), variant(0, &[Val::usize_val(2)]))
-        }
-        // Values, part by part.
-        "Structural::Clone" => {
-            let args = [(reference(SHARED, array(U8, 2)), ptr(1, 0))];
-            returned(json!({ "ty": array(U8, 2) }), &args, array(U8, 2), u8s(&[1, 2]))
-        }
-        "Structural::Eq" => {
-            let op = json!({ "ty": U8, "is_ne": true });
-            let args = [(u8_ref(), ptr(1, 0)), (u8_ref(), ptr(1, 1))];
-            returned(op, &args, Ty::Bool, Val::Bool(true))
-        }
-        "Structural::Cmp" => {
-            let args = [(u8_ref(), ptr(1, 0)), (u8_ref(), ptr(1, 1))];
-            let less = Val::Ordering(anneal_mir_eval::OrderingVal::Less);
-            returned(on_ty(), &args, Ty::Ordering, less)
-        }
         // Iterators, up to their first item.
         "SliceIter" | "SliceNext" => {
             let iter = iterator(word_struct(160, 2, &[(0, bytes())]));
@@ -931,29 +887,6 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let make = [("slice_chunks_exact", &[1, 2][..], chunks)];
             let got = items_of("slice_next", &bytes(), &[input(), len(2)], &make);
             Some((Returned(got[1].clone()), Returned(slice_at(1, 2, 2))))
-        }
-        "Iterator::SizeHint" => {
-            let ops = [("next", None), ("size_hint", None)];
-            Some((iterators::last_of(on, &ops), iterators::hint(4)))
-        }
-        "Iterator::SliceNextBack" => {
-            Some((iterators::last_of(on, &[("slice_next_back", None)]), Returned(some(ptr(1, 4)))))
-        }
-        "Iterator::SliceNth" => {
-            Some((iterators::last_of(on, &[("slice_nth", Some(2))]), Returned(some(ptr(1, 2)))))
-        }
-        "Iterator::ArrayIntoIter" | "Iterator::ArrayNext" => {
-            let got = iterators::last_of_array(on, &["array_next", "array_next"]);
-            Some((got, Returned(some(Val::usize_val(20)))))
-        }
-        "Iterator::VecIntoIter" | "Iterator::VecNext" => {
-            let got = iterators::into_iter(on, (&U8, 1, 0), VEC, 2, &on.memory()).0;
-            Some((got, Returned(some(Val::u8(22)))))
-        }
-        "Iterator::VecDrain" | "Iterator::DrainNext" | "Iterator::DrainDrop" => {
-            let (got, kept) = iterators::drain(on, &[1, 2, 3, 4], (1, 3), 1, false);
-            assert_eq!(kept, [1, 4]);
-            Some((got, Returned(some(Val::u8(2)))))
         }
         "RangeIntoIter" | "RangeNext" => {
             let make = [("range_into_iter", &[1][..], range(USIZE))];
@@ -1145,7 +1078,7 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         }
         "SpinLoop" => returned(no_fields(), &[], Ty::Unit, Val::Unit),
         // Vectors.
-        "X86Detect" => returned(json!({ "feature": "avx512f" }), &[], Ty::Bool, Val::Bool(false)),
+        "X86Detect" => returned(json!({ "avx512f": false }), &[], Ty::Bool, Val::Bool(false)),
         "SimdSplat" => {
             let want = lanes(&[5; 4]);
             returned(json!({ "ty": v }), &[(int(IntWidth::I64, true), lane(5))], v.clone(), want)
@@ -1199,7 +1132,6 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             returned(json!({ "ty": v, "imm": 0b11_11_01_01 }), &args, v.clone(), want)
         }
         _ if name.starts_with("Neon") => neon_witness(name),
-        _ if name.starts_with("X86::") => x86_witness(on, name),
         // Pointers.
         "PtrCast" => {
             let arg = (raw(SHARED, U8), ptr(1, 0));
@@ -1335,50 +1267,6 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let m = if name == "VecDeref" { SHARED } else { MUT };
             returned(no_fields(), &[vec_ref(m)], reference(m, slice(U8)), slice_at(4, 0, 3))
         }
-        "Vec::IsEmpty" => returned(no_fields(), &[vec_ref(SHARED)], Ty::Bool, Val::Bool(false)),
-        "Vec::Clear" => returned(no_fields(), &[vec_ref(MUT)], Ty::Unit, Val::Unit),
-        "Vec::Truncate" => returned(no_fields(), &[vec_ref(MUT), len(1)], Ty::Unit, Val::Unit),
-        "Vec::Pop" => returned(no_fields(), &[vec_ref(MUT)], option(U8), some(Val::u8(23))),
-        "Vec::Insert" => {
-            let args = [vec_ref(MUT), len(1), byte(9)];
-            writes(no_fields(), &args, Ty::Unit, Val::Unit, 4, &[21, 9, 22, 23])
-        }
-        "Vec::Remove" | "Vec::SwapRemove" => {
-            returned(no_fields(), &[vec_ref(MUT), len(0)], U8, Val::u8(21))
-        }
-        "Vec::ExtendVec" => Some(vec_ops::extend_vec_witness(on)),
-        "Vec::IndexRange" => {
-            let within = (range(USIZE), Val::range(1, 3));
-            let op = json!({ "mutability": "shared" });
-            returned(op, &[vec_ref(SHARED), within], bytes(), slice_at(4, 1, 2))
-        }
-        "Vec::FromElem" => {
-            let want = Val::Vec { ptr: at(NEW, 0), cap: 2, len: 2 };
-            returned(elem(&[]), &[byte(9), len(2)], vec_of(U8), want)
-        }
-        "Vec::FromSlice" => {
-            let want = Val::Vec { ptr: at(NEW, 0), cap: 5, len: 5 };
-            returned(elem(&[]), &[input()], vec_of(U8), want)
-        }
-        "Vec::MemTake" => returned(json!({ "ty": vec_of(U8) }), &[vec_ref(MUT)], vec_of(U8), VEC),
-        "BtreeSet::New" => {
-            let empty = PtrVal { alloc_id: None, ..at(0, 1) };
-            let want = Val::Tuple(vec![Val::Vec { ptr: empty, cap: 0, len: 0 }]);
-            returned(elem(&[]), &[], vec_ops::set_ty(), want)
-        }
-        "BtreeSet::Len" => {
-            let set = (reference(SHARED, vec_ops::set_ty()), ptr(3, 0));
-            returned(elem(&[]), &[set], USIZE, Val::usize_val(3))
-        }
-        "BtreeSet::Contains" => {
-            let set = (reference(SHARED, vec_ops::set_ty()), ptr(3, 0));
-            returned(elem(&[]), &[set, (u8_ref(), ptr(1, 0))], Ty::Bool, Val::Bool(false))
-        }
-        "BtreeSet::Insert" => {
-            let set = (reference(MUT, vec_ops::set_ty()), ptr(3, 0));
-            let args = [set, byte(9)];
-            writes(elem(&[]), &args, Ty::Bool, Val::Bool(true), 4, &[9, 21, 22, 23])
-        }
         "BoxFromVec" => {
             let want = Val::BoxPtr { ptr: at(NEW, 0), len: Some(3) };
             returned(no_fields(), &[(vec_of(U8), VEC)], boxed(slice(U8)), want)
@@ -1503,42 +1391,9 @@ fn neon_witness(name: &str) -> Option<(Got, Got)> {
     }
 }
 
-fn x86_witness(on: Target, name: &str) -> Option<(Got, Got)> {
-    let mem = [alloc(1, MUT, &[1, 2, 3, 4])];
-    let elem = |mutability| (raw(mutability, int(IntWidth::I8, true)), ptr(1, 0));
-    let vector = |first: &[u8]| {
-        let mut out = [0; 64];
-        out[..first.len()].copy_from_slice(first);
-        x86_ops::bytes(&out)
-    };
-    // Elements 0 and 2.
-    let k = x86_ops::mask(0b101);
-    let kind = wire_name(name.strip_prefix("X86::")?);
-    match &*kind {
-        "mm512_maskz_loadu_epi8" => {
-            let args = [k, elem(SHARED)];
-            let got = call_for(on.name, &mem, &x86_ops::x86(&kind), &args, &x86_ops::ZMM).0;
-            Some((got, Returned(vector(&[1, 0, 3]).1)))
-        }
-        "mm512_mask_storeu_epi8" => {
-            let args = [elem(MUT), k, vector(&[7, 8, 9])];
-            let (got, after) = call_for(on.name, &mem, &x86_ops::x86(&kind), &args, &Ty::Unit);
-            assert_eq!(after, [alloc(1, MUT, &[7, 2, 9, 4])], "memory after `{name}`");
-            Some((got, Returned(Val::Unit)))
-        }
-        _ => {
-            let (op, args, (ret, want)) =
-                x86_ops::cases().into_iter().find(|(op, _, _)| op["op"]["kind"] == json!(kind))?;
-            Some((call_for(on.name, &[], &op, &args, &ret).0, Returned(want)))
-        }
-    }
-}
-
 /// Why the evaluator refuses the core operation `name`.
 fn refusal(on: Target, name: &str) -> String {
-    let fields =
-        json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false, "mutability": "shared" });
-    let op = op_json(name, fields);
+    let op = op_json(name, json!({ "inner": U8, "elem": U8, "ty": U8, "use_default": false }));
     let blocks = [block(&[], core_call(op, &[], 0, 1)), block(&[], json!({ "kind": "ret" }))];
     let program = on.load(program(&[body(0, &[Ty::Unit], &blocks)]));
     let config = EvalConfig::for_program(&program, None).unwrap();
@@ -1554,7 +1409,6 @@ fn targets_of(name: &str) -> &'static [&'static str] {
     match name {
         _ if name.starts_with("X86") => X86_TARGETS,
         _ if name.starts_with("Neon") => NEON_TARGETS,
-        _ if name.starts_with("BtreeSet::") => PTR64_TARGETS,
         _ => TARGETS,
     }
 }
@@ -1575,7 +1429,7 @@ fn every_target_of_the_capture_schema_has_a_machine_that_the_walk_uses() {
 #[test]
 fn x86_operations_need_an_x86_program() {
     on_targets(&[BIG_ENDIAN, ARMV7], |on| {
-        for name in ["X86Detect", "X86Set1Epi32", "X86::Bextr2U32"] {
+        for name in ["X86Detect", "X86Set1Epi32"] {
             assert_eq!(op_witness(on, name).unwrap().0, Unsupported, "{name}");
         }
     });

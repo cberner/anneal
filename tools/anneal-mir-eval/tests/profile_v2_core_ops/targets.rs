@@ -20,9 +20,6 @@ const I686: &str = "i686-unknown-linux-gnu";
 /// A target for each data layout and byte order that capture admits.
 pub(super) const TARGETS: &[&str] = &[X86_64, BIG_ENDIAN, S390X, ARMV7, POWERPC, X32, I686, MSP430];
 
-/// The same for the targets with 64-bit pointers.
-pub(super) const PTR64_TARGETS: &[&str] = &[X86_64, BIG_ENDIAN, S390X];
-
 /// The same for the x86 targets.
 pub(super) const X86_TARGETS: &[&str] = &[X86_64, X32, I686];
 

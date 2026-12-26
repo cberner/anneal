@@ -34,7 +34,7 @@ use anneal_mir_eval::{
     Counterexample, EvalConfig, FaultDetail, FaultKind, IntTy, IntWidth, Mutability, Operand,
     Outcome, PanicStrategy, Place, ProbeConfig, Program, ProjectionElem, PtrVal, Rvalue, Scope,
     Statement, StepTrace, SysrootNumKind, SysrootNumOp, TargetEndian, Terminator, Ty, UbClass,
-    UnwindAction, Val, WitnessClass, X86Features, eval_body_with_caller_mem, probe_body,
+    UnwindAction, Val, WitnessClass, eval_body_with_caller_mem, probe_body,
 };
 
 #[path = "witness_replay/anti_bypass_gate.rs"]

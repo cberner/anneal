@@ -27,9 +27,9 @@ private theorem laneBytes_eq :
 
 private theorem loads_u64 {p : Program} {i : DefId} {name : String}
     (hBody : Trusted.MirSemantics.getElem? p.bodies i = some
-      (transfer name [] .shared .i8 8 (.int .i64 false)))
+      (transfer name .baseline .shared .i8 8 (.int .i64 false)))
     (hAdm : BodyStaticAdmittedV2 p
-      (transfer name [] .shared .i8 8 (.int .i64 false)) = true) :
+      (transfer name .baseline .shared .i8 8 (.int .i64 false)) = true) :
     Spec.Loads p i 8
       (fun bs => Spec.u64 (BitVec.ofNat 128 (decodeUInt .little bs))) := by
   unfold Spec.Loads
@@ -41,9 +41,9 @@ private theorem loads_u64 {p : Program} {i : DefId} {name : String}
 
 private theorem stores_u64 {p : Program} {i : DefId} {name : String}
     (hBody : Trusted.MirSemantics.getElem? p.bodies i = some
-      (transfer name [] .mut .i8 8 (.int .i64 false)))
+      (transfer name .baseline .mut .i8 8 (.int .i64 false)))
     (hAdm : BodyStaticAdmittedV2 p
-      (transfer name [] .mut .i8 8 (.int .i64 false)) = true) :
+      (transfer name .baseline .mut .i8 8 (.int .i64 false)) = true) :
     Spec.Stores p i Spec.StoredU64 := by
   unfold Spec.Stores
   rw [hBody]
@@ -96,79 +96,79 @@ theorem verify : Expected.claim := by
     | 0 =>
       cases hBody
       exact load_bits_verified
-        (name := "rust-path-v1::load") (feature := [])
+        (name := "rust-path-v1::load") (feature := .baseline)
         (w := .i8) (k := 8) _ (.int .i64 false) rfl rfl rfl rfl
     | 1 =>
       cases hBody
       exact store_bits_verified
-        (name := "rust-path-v1::store") (feature := [])
+        (name := "rust-path-v1::store") (feature := .baseline)
         (w := .i8) (k := 8) _ (.int .i64 false) rfl rfl rfl rfl
     | 2 =>
       cases hBody
       exact load_verified
-        (name := "rust-path-v1::load_bytes_avx2") (feature := [.avx2])
+        (name := "rust-path-v1::load_bytes_avx2") (feature := .avx2)
         (w := .i8) (k := 32) (n := 4) (a := 5) _ rfl rfl rfl rfl rfl
     | 3 =>
       cases hBody
       exact store_verified
-        (name := "rust-path-v1::store_bytes_avx2") (feature := [.avx2])
+        (name := "rust-path-v1::store_bytes_avx2") (feature := .avx2)
         (w := .i8) (k := 32) (n := 4) (a := 5) _ rfl rfl rfl rfl rfl
     | 4 =>
       cases hBody
       exact load_verified
-        (name := "rust-path-v1::load_u64s_avx2") (feature := [.avx2])
+        (name := "rust-path-v1::load_u64s_avx2") (feature := .avx2)
         (w := .i64) (k := 4) (n := 4) (a := 5) _ rfl rfl rfl rfl rfl
     | 5 =>
       cases hBody
       exact store_verified
-        (name := "rust-path-v1::store_u64s_avx2") (feature := [.avx2])
+        (name := "rust-path-v1::store_u64s_avx2") (feature := .avx2)
         (w := .i64) (k := 4) (n := 4) (a := 5) _ rfl rfl rfl rfl rfl
     | 6 =>
       cases hBody
       exact load_verified
-        (name := "rust-path-v1::load_bytes_avx512") (feature := [.avx512f])
+        (name := "rust-path-v1::load_bytes_avx512") (feature := .avx512f)
         (w := .i8) (k := 64) (n := 8) (a := 6) _ rfl rfl rfl rfl rfl
     | 7 =>
       cases hBody
       exact store_verified
-        (name := "rust-path-v1::store_bytes_avx512") (feature := [.avx512f])
+        (name := "rust-path-v1::store_bytes_avx512") (feature := .avx512f)
         (w := .i8) (k := 64) (n := 8) (a := 6) _ rfl rfl rfl rfl rfl
     | 8 =>
       cases hBody
       exact load_verified
-        (name := "rust-path-v1::load_u64s_avx512") (feature := [.avx512f])
+        (name := "rust-path-v1::load_u64s_avx512") (feature := .avx512f)
         (w := .i64) (k := 8) (n := 8) (a := 6) _ rfl rfl rfl rfl rfl
     | 9 =>
       cases hBody
       exact store_verified
-        (name := "rust-path-v1::store_u64s_avx512") (feature := [.avx512f])
+        (name := "rust-path-v1::store_u64s_avx512") (feature := .avx512f)
         (w := .i64) (k := 8) (n := 8) (a := 6) _ rfl rfl rfl rfl rfl
     | _ + 10 => cases hBody
   · refine ⟨⟨loads_u64 (name := "rust-path-v1::load") rfl rfl,
         stores_u64 (name := "rust-path-v1::store") rfl rfl,
         loads_vector (name := "rust-path-v1::load_bytes_avx2")
-          (feature := [.avx2]) (w := .i8) (k := 32) (n := 4) (a := 5)
+          (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
           rfl rfl rfl rfl rfl,
         stores_vector (name := "rust-path-v1::store_bytes_avx2")
-          (feature := [.avx2]) (w := .i8) (k := 32) (n := 4) (a := 5)
+          (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
           rfl rfl rfl rfl rfl,
         loads_vector (name := "rust-path-v1::load_u64s_avx2")
-          (feature := [.avx2]) (w := .i64) (k := 4) (n := 4) (a := 5)
+          (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
           rfl rfl rfl rfl rfl,
         stores_vector (name := "rust-path-v1::store_u64s_avx2")
-          (feature := [.avx2]) (w := .i64) (k := 4) (n := 4) (a := 5)
+          (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
           rfl rfl rfl rfl rfl,
         loads_vector (name := "rust-path-v1::load_bytes_avx512")
-          (feature := [.avx512f]) (w := .i8) (k := 64) (n := 8) (a := 6)
+          (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
           rfl rfl rfl rfl rfl,
         stores_vector (name := "rust-path-v1::store_bytes_avx512")
-          (feature := [.avx512f]) (w := .i8) (k := 64) (n := 8) (a := 6)
+          (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
           rfl rfl rfl rfl rfl,
         loads_vector (name := "rust-path-v1::load_u64s_avx512")
-          (feature := [.avx512f]) (w := .i64) (k := 8) (n := 8) (a := 6)
+          (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
           rfl rfl rfl rfl rfl,
         stores_vector (name := "rust-path-v1::store_u64s_avx512")
-          (feature := [.avx512f]) (w := .i64) (k := 8) (n := 8) (a := 6)
+          (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
           rfl rfl rfl rfl rfl⟩,
       ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
       exact ⟨rfl, rfl, rfl, rfl, rfl⟩

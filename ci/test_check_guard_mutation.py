@@ -996,7 +996,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                 out_stem = out_path.with_suffix("")
                 src = args[-1]
                 artifacts = (".olean", ".olean.server", ".olean.private", ".ir", ".ir.sig")
-                if is_mutant and src.endswith("/Ops.lean"):
+                if is_mutant and src.endswith("Ops.lean"):
                     for suffix in artifacts:
                         if not (lean_path / f"Trusted/MirAst{{suffix}}").is_file():
                             print(f"missing Trusted/MirAst{{suffix}}", file=sys.stderr)
@@ -5492,12 +5492,6 @@ class GuardMutationShardTests(unittest.TestCase):
         for leaf_mod in (
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
-            "Trusted/MirSemantics/SliceSort",
-            "Trusted/MirSemantics/Iterators",
-            "Trusted/MirSemantics/StructuralContracts",
-            "Trusted/MirSemantics/VecContracts",
-            "Trusted/MirSemantics/SliceContracts",
-            "Trusted/MirSemantics/CollectionContracts",
             "Trusted/MirSemantics/Step/PlacesV2",
             "Trusted/MirSemantics/Step/CoreDispatchV2",
             "Trusted/MirSemantics/Step/RvaluesV2",
@@ -5629,12 +5623,6 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             "Trusted/MirSemantics/Memory",
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
-            "Trusted/MirSemantics/SliceSort",
-            "Trusted/MirSemantics/Iterators",
-            "Trusted/MirSemantics/StructuralContracts",
-            "Trusted/MirSemantics/VecContracts",
-            "Trusted/MirSemantics/SliceContracts",
-            "Trusted/MirSemantics/CollectionContracts",
             "Trusted/MirSemantics/Step/PlacesV2",
             "Trusted/MirSemantics/Step/RvaluesV2",
             "Trusted/MirSemantics/Step/AssignV2",
@@ -5728,11 +5716,10 @@ class GuardMutationDiffConeTests(unittest.TestCase):
         self.assertEqual(fix_cone.extract_guards, ())
 
     def test_transitive_lean_and_fixture_imports_pull_dependents(self) -> None:
-        # Bytes.lean pulls in dependent CoreContracts, AllocContracts,
-        # SliceSort, Iterators, State, Step/*, Boundary, Contract, Layout
-        # (LayoutRefutations/LayoutSanity import Bytes), and
-        # GuardRefuteBase-dependent guards, while excluding Memory (decoupled
-        # MemoryRefutations/MemorySanity) and non-MIR suites.
+        # Bytes.lean pulls in dependent CoreContracts, AllocContracts, State,
+        # Step/*, Boundary, Contract, Layout (LayoutRefutations/LayoutSanity
+        # import Bytes), and GuardRefuteBase-dependent guards, while excluding
+        # Memory (decoupled MemoryRefutations/MemorySanity) and non-MIR suites.
         bytes_cone = check_guard_mutation.select_guards_for_changed_files(
             anneal_root=ANNEAL_ROOT,
             changed_files=("trusted/lean/Trusted/MirSemantics/Bytes.lean",),
@@ -5745,12 +5732,6 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             "Trusted/MirSemantics/Enum",
             "Trusted/MirSemantics/CoreContracts",
             "Trusted/MirSemantics/AllocContracts",
-            "Trusted/MirSemantics/SliceSort",
-            "Trusted/MirSemantics/Iterators",
-            "Trusted/MirSemantics/StructuralContracts",
-            "Trusted/MirSemantics/VecContracts",
-            "Trusted/MirSemantics/SliceContracts",
-            "Trusted/MirSemantics/CollectionContracts",
             "Trusted/MirSemantics/State",
             "Trusted/MirSemantics/Step/V1Core",
             "Trusted/MirSemantics/Step/PlacesV2",

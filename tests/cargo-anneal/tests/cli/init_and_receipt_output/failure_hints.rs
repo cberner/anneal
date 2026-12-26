@@ -285,7 +285,7 @@ fn hints_capture_variants_and_unsupported_rules() {
     ck(d, dr, r, (1, "unsupported", "capture"), "(+1 more)");
     for (msg, hpat) in [
         ("body mixes reference and raw-pointer locals", "aliasing rules"),
-        ("outside the Profile v2 type fragment", "raw pointers to references"),
+        ("outside the Profile v2 type fragment", "nested references"),
         ("structs with a Drop impl are unsupported", "interior mutability"),
         ("cleanup unwinds on", "cleanup (drop) path"),
         ("unsupported core call", "docs/generated/mir_coverage.md"),

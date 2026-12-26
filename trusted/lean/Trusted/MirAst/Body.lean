@@ -14,7 +14,6 @@ public import Init.Data.ByteArray.Bootstrap
 public import Init.Data.List.Basic
 public import Trusted.MirAst.Types
 public import Trusted.MirAst.Statements
-public import Trusted.MirAst.X86
 public import Trusted.MirAst.Terminators
 
 @[expose] public section
@@ -130,18 +129,22 @@ Defaults match the strictest ordinary `Freeze + Unpin` configuration
 (`localFacts := []`, `pointeeSizes := []`, `structFieldFacts := []`,
 `implicitWrites := true`, `retagSafeUse := true`), failing closed on any
 `UnsafeCell`/`Cell` core operation unless explicit unfrozen facts are supplied.
-
-`cellVecs` says whether a local of the body leads to a `Vec` whose elements have
-an `UnsafeCell`, or to one that is itself in an `UnsafeCell`. The other fields
-and the types of the locals do not show that. Its default permits more, so
-capture must set it. -/
+-/
 structure TbTypeMeta where
   localFacts : List (LocalId × MiriTypeFacts) := []
   pointeeSizes : List (LocalId × Nat) := []
   structFieldFacts : List ((Nat × Nat) × MiriTypeFacts) := []
   implicitWrites : Bool := true
   retagSafeUse : Bool := true
-  cellVecs : Bool := false
+
+/-- Each constructor denotes the full closure of the corresponding feature.
+The pinned x86 table includes `("avx2", Stable, &["avx"])` and
+`("avx512f", Stable, &["avx2", "fma", "f16c"])`.
+https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/target_features.rs#L420-L451 -/
+inductive X86Requirement where
+  | baseline
+  | avx2
+  | avx512f
 
 /-- A MIR function body (`rustc_middle::mir::Body` in
 `compiler/rustc_middle/src/mir/mod.rs`, `rust-lang/rust`
@@ -239,7 +242,7 @@ structure Body where
   basicBlocks : List BasicBlock
   isUnsafe : Bool := false
   /-- Hardware required on entry, independent of a user safety contract. -/
-  targetFeature : X86Requirement := []
+  targetFeature : X86Requirement := .baseline
   identity : String := ""
   isExternal : Bool := false
   abi : AbiKind := .rust
@@ -375,19 +378,7 @@ leaves unverified:
   items nested in them) from a `.crate` capture. The omitted items must
   contain no `unsafe` functions, user-written `unsafe` blocks, or inline
   assembly, and the producer must show that no included body, constant, or
-  promoted body can reach an omitted item. To show this, it may assume that
-  the included bodies are verified, as `CrateTheorem` requires. A MIR block
-  may therefore refer to an omitted item if the program enters it only where
-  the captured body enters an empty `BasicBlock` that ends in
-  `TerminatorKind.unsupported`. A run that enters that block faults with
-  `.fault .unsupported`. A verified body has no such run, unless a caller
-  breaks the safety precondition of an `unsafe` function, or an external stub
-  breaks the contract that the claim assumes of it
-  (`Trusted.Framework.AssumedStub`). This argument needs a claim about every
-  other run. It is not open to a program with trait objects, whose claim
-  covers only the vtables in `Body.vtables`, nor to one that is verified by a
-  `Trusted.Concurrency.ConcurrentClientClaim`, which covers only the threads
-  of a harness.
+  promoted body can reach an omitted item.
 - A function with type or const parameters has an executable body only for
   each set of arguments. A `.crate` capture includes every such instance whose
   arguments the crate itself determines, even if only a downstream crate runs
@@ -945,9 +936,9 @@ compilation target `target`.
    state which compilation it describes.
 
 4. **Build target feature (`targetFeature`):**
-   `targetFeature` records the x86 features that `-Ctarget-feature` enabled for
-   every function that the capturing session compiled, or `[]` for the target's
-   default. The session has already evaluated the crate's own
+   `targetFeature` records the x86 closure that `-Ctarget-feature` enabled for
+   every function that the capturing session compiled, or `.baseline` for the
+   target's default. The session has already evaluated the crate's own
    `cfg!(target_feature = "...")` from it, so the results are constants in the
    captured bodies. A constant from another crate, which was built earlier,
    keeps the value of that build, whose features the field does not record.
@@ -978,7 +969,7 @@ are explicitly supplied) and default omitted Tree Borrows locals to strictest
 mutation through shared references and `UnsafeCell`/`Cell` core ops unless
 explicit unfrozen facts are supplied),
 `Program.entryDefId := 0` selects body `0` as the entry point,
-`Program.targetFeature := []` licenses no x86 callee by itself, and
+`Program.targetFeature := .baseline` licenses no x86 callee by itself, and
 `Program.overflowChecks := false` and
 `Program.target := .x86_64UnknownLinuxGnu` match the default capture
 configuration. The `target` default does not fail closed: a producer that
@@ -1015,7 +1006,7 @@ structure Program where
   hasLocalPanicHandler : Bool := true
   vtables : List VTableDesc := []
   /-- Hardware that the session's build assumes, on top of each body's own. -/
-  targetFeature : X86Requirement := []
+  targetFeature : X86Requirement := .baseline
   target : CaptureTarget := .x86_64UnknownLinuxGnu
 
 end Trusted.MirAst

@@ -85,24 +85,6 @@ pub const PRUNED_NATIVE_LIBRARIES_ASSUMPTION: &str = "crate-local or --extern #[
     functions only through --assume-stub targets or unreachable diverging calls, and the \
     libraries' link-time and load-time effects (such as .init_array constructors or .globl \
     symbol interposition) are not verified";
-/// Values of `configuration.modeled_library_types`, in ascending order.
-pub const MODELED_LIBRARY_TYPES: &[&str] = &["alloc::collections::BTreeSet"];
-/// Prefix of the assumption that [`modeled_library_types_assumption`] builds.
-const MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX: &str =
-    "these library types are modeled by their documentation instead of their code: ";
-/// Assumption `cargo anneal verify` records when
-/// `configuration.modeled_library_types` is present.
-pub fn modeled_library_types_assumption(types: &[String]) -> String {
-    format!(
-        "{MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX}{}; a trusted contract states what the \
-         documentation of each operation promises, over a representation that safe code cannot \
-         tell from the real one, and neither is checked against the code of the library; the \
-         elements of each such value are assumed to take at most isize::MAX / 2 bytes; a \
-         contract assumed for a function without a verified body must describe the elements of \
-         such a value, not its bytes",
-        types.join(", ")
-    )
-}
 /// Values of `configuration.target_feature`, in ascending order: each implies
 /// the ones before it.
 pub const BUILD_TARGET_FEATURES: &[&str] = &["avx2", "avx512f"];
@@ -1625,22 +1607,6 @@ fn parse_success_receipt(
         "/configuration/assumed_stubs",
         violations,
     )?;
-    let modeled_library_types = match cfg.opt_array("modeled_library_types")? {
-        None => Vec::new(),
-        Some(arr) => {
-            let list = parse_str_list(arr, "/configuration/modeled_library_types")?;
-            if list.is_empty()
-                || !list.iter().all(|t| MODELED_LIBRARY_TYPES.contains(&t.as_str()))
-                || !list.is_sorted_by(|a, b| a < b)
-            {
-                violations.push(format!(
-                    "`/configuration/modeled_library_types` must be omitted or a strictly \
-                     ascending list of {MODELED_LIBRARY_TYPES:?}"
-                ));
-            }
-            list
-        }
-    };
     let allow_foreign_exports = match cfg.get("allow_foreign_exports") {
         None => false,
         Some(Value::Bool(true)) => true,
@@ -1810,20 +1776,6 @@ fn parse_success_receipt(
         if usize::from(present) != assumptions.iter().filter(|a| *a == assumption).count() {
             violations.push(format!("`{field}` must match exactly one disclosing assumption"));
         }
-    }
-    let disclosed_library_types: Vec<&str> = assumptions
-        .iter()
-        .map(String::as_str)
-        .filter(|a| a.starts_with(MODELED_LIBRARY_TYPES_ASSUMPTION_PREFIX))
-        .collect();
-    let expected_library_types = (!modeled_library_types.is_empty())
-        .then(|| modeled_library_types_assumption(&modeled_library_types));
-    if disclosed_library_types != expected_library_types.as_deref().into_iter().collect::<Vec<_>>()
-    {
-        violations.push(
-            "configuration.modeled_library_types must match exactly one disclosing assumption"
-                .into(),
-        );
     }
     let disclosed_target_features: Vec<&str> = assumptions
         .iter()
@@ -2059,12 +2011,11 @@ fn parse_success_receipt(
              with Profile v3 `audit.mirProfileVersion` ({audit_mir_profile_version:?})"
         ));
     }
-    // Profile v1 does not check the feature, and capture refuses it for a
-    // concurrent program.
-    if target_feature.is_some() && !(is_v2_semantics || is_v3_semantics) {
+    // Only the default Profile v2 predicates read the feature.
+    if target_feature.is_some() && !is_v2_semantics {
         violations.push(format!(
-            "configuration.target_feature requires a default Profile v2 or a Profile v3 result, \
-             not `audit.canonicalRoot` `{canonical_root}`"
+            "configuration.target_feature requires a default Profile v2 result, not \
+             `audit.canonicalRoot` `{canonical_root}`"
         ));
     }
     let profile_label = if is_v3_semantics { "Profile v3" } else { "Profile v2" };
@@ -5180,51 +5131,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn modeled_library_types_are_closed_and_must_be_disclosed() {
-        let types: Vec<String> = MODELED_LIBRARY_TYPES.iter().map(|t| (*t).to_owned()).collect();
-        let mut ok = sample_envelope_v2_json();
-        ok["configuration"]["modeled_library_types"] = json!(types);
-        ok["assumptions"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(modeled_library_types_assumption(&types)));
-        let env = parse_json(&ok);
-        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
-        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
-
-        type Case = (&'static str, fn(&mut Value));
-        let undisclosed = "must match exactly one disclosing assumption";
-        let malformed = "must be omitted or a strictly ascending list";
-        let cases: [Case; 6] = [
-            (undisclosed, |r| {
-                r["assumptions"].as_array_mut().unwrap().pop();
-            }),
-            (undisclosed, |r| {
-                let last = r["assumptions"].as_array().unwrap().last().unwrap().clone();
-                r["assumptions"].as_array_mut().unwrap().push(last);
-            }),
-            (undisclosed, |r| {
-                r["configuration"].as_object_mut().unwrap().remove("modeled_library_types");
-            }),
-            (malformed, |r| r["configuration"]["modeled_library_types"] = json!([])),
-            (malformed, |r| {
-                r["configuration"]["modeled_library_types"] = json!(["alloc::vec::Vec"]);
-            }),
-            (malformed, |r| {
-                let first = r["configuration"]["modeled_library_types"][0].clone();
-                r["configuration"]["modeled_library_types"].as_array_mut().unwrap().push(first);
-            }),
-        ];
-        for (i, (expected, edit)) in cases.into_iter().enumerate() {
-            let mut receipt = ok.clone();
-            edit(&mut receipt);
-            let violations = parse_json(&receipt).invariant_violations;
-            assert!(violations.iter().any(|v| v.contains(expected)), "case {i}: {violations:?}");
-        }
-    }
-
-    /// A Profile v2 receipt captured with `feature`.
+    /// A default Profile v2 receipt captured with `feature`.
     pub fn build_target_feature_receipt_json(feature: &str) -> Value {
         let mut receipt = sample_envelope_v2_json();
         receipt["configuration"]["target_feature"] = json!(feature);
@@ -5245,16 +5152,6 @@ pub(crate) mod tests {
             assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
             let ParsedReceipt::Success(s) = &env.receipt else { panic!("expected success") };
             assert_eq!(s.target_feature.as_deref(), Some(*feature));
-
-            let mut tree_borrows = receipt.clone();
-            tree_borrows["configuration"]["experimental_tree_borrows"] = json!(true);
-            tree_borrows["audit"]["mirProfileVersion"] = json!(3);
-            for assumption in tree_borrows["assumptions"].as_array_mut().unwrap() {
-                if assumption.as_str().unwrap().starts_with("experimental Profile v2") {
-                    *assumption = json!("experimental Profile v3 MIR semantics: Tree Borrows");
-                }
-            }
-            assert_eq!(violations(&tree_borrows), [] as [String; 0]);
         }
         let ok = build_target_feature_receipt_json("avx2");
         type Case = (&'static str, fn(&mut Value));
@@ -5281,7 +5178,7 @@ pub(crate) mod tests {
             ("target_feature excludes stdlib_crate", |r| {
                 r["configuration"]["stdlib_crate"] = json!("core");
             }),
-            ("requires a default Profile v2 or a Profile v3 result", |r| {
+            ("requires a default Profile v2 result", |r| {
                 let mut v1 = sample_success_json();
                 v1["configuration"]["target_feature"] = json!("avx2");
                 *r = v1;

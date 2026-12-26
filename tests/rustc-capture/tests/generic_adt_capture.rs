@@ -359,10 +359,10 @@ fn refuses_unmodeled_generic_local_adts() {
             "recursive generic enum types are unsupported",
         ),
         (
-            "generic-struct-ref-to-raw-pointer-field",
+            "generic-struct-nested-ref-field",
             "--select=selected",
-            "pub struct R<'a, T> { pub r: &'a *const T }\n\
-             pub fn selected(r: R<'_, u8>) -> bool { r.r.is_null() }\n",
+            "pub struct R<'a, T> { pub r: &'a &'a T }\n\
+             pub fn selected(r: R<'_, u8>) -> u8 { **r.r }\n",
             "outside the Profile v2 owned data fragment",
         ),
         (
@@ -394,11 +394,11 @@ fn refuses_unmodeled_generic_local_adts() {
             "outside the Profile v2 type fragment",
         ),
         (
-            "returned-ref-to-generic-ref-struct",
+            "ref-to-generic-ref-struct",
             "--select=selected",
             "pub struct Ref<'a, T> { pub r: &'a T }\n\
-             pub fn selected<'a>(r: &'a Ref<'a, u8>) -> &'a Ref<'a, u8> { r }\n",
-            "nested `&&T` reference",
+             pub fn selected<'a>(r: &'a Ref<'a, u8>) -> u8 { *r.r }\n",
+            "outside the Profile v2 type fragment",
         ),
         (
             "interior-mutable",

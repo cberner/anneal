@@ -10,14 +10,11 @@
 //! a numeric/Boolean literal. Function identities use numeric Unicode scalar
 //! constructors, so names never enter the emitted command or literal syntax.
 
-mod library_ops;
-mod rodata;
-
 use std::{cell::RefCell, collections::HashMap, fmt::Write as _};
 
 use crate::ir::{
-    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem, Rvalue,
-    Statement, SysrootNumKind, Terminator, Ty, UnOp,
+    self, AssertKind, BinOp, CastKind, ConstLit, CoreCallOp, Operand, Place, PlaceElem, RodataByte,
+    Rvalue, Statement, SysrootNumKind, Terminator, Ty, UnOp,
 };
 
 const LICENSE_PREAMBLE: &str = "-- Copyright 2026 The Fuchsia Authors\n--\n\
@@ -170,8 +167,6 @@ fn list_chunk_lines<T>(values: &[T], indent: usize, render: impl Fn(&T) -> Strin
 /// Types are keyed by their rendered right-hand side. The types nested in a
 /// type are named before it, so its right-hand side mentions only their names
 /// and equal types render equal right-hand sides.
-///
-/// The module's large constant tables are named in the same way, in `rodata`.
 #[derive(Default)]
 struct TyDefs {
     /// Each hoisted type's rendered right-hand side, in definition order: the
@@ -179,7 +174,6 @@ struct TyDefs {
     defs: RefCell<Vec<String>>,
     /// The index in `defs` of each right-hand side.
     index: RefCell<HashMap<String, usize>>,
-    rodata: rodata::RodataDefs,
 }
 
 impl TyDefs {
@@ -206,14 +200,13 @@ impl TyDefs {
             let name = Self::name(index);
             let _ = writeln!(out, "abbrev {name} : Trusted.MirAst.MirTy :=\n  {rhs}\n");
         }
-        out.push_str(&self.rodata.render_defs());
         out
     }
 }
 
 /// Render `def body_<i>` for each of `bodies`, preceded by the `abbrev ty_<k>`
-/// type definitions and `def rodata_<k>` tables they share ([`TyDefs`]), and
-/// return the text with the body definition names.
+/// type definitions they share ([`TyDefs`]), and return the text with the
+/// body definition names.
 fn body_defs(bodies: &[ir::Body]) -> (String, Vec<String>) {
     let (out, names, _) = body_defs_with_vtables(bodies, &[]);
     (out, names)
@@ -427,15 +420,21 @@ fn ty_at(tys: &TyDefs, t: &Ty, indent: usize) -> String {
     }
 }
 
-fn const_lit_at(tys: &TyDefs, lit: &ConstLit, indent: usize) -> String {
+fn rodata_bytes_at(bytes: &[RodataByte], indent: usize) -> String {
+    list_chunk_lines(bytes, indent, |b| match b {
+        RodataByte::Uninit => "Trusted.MirAst.RodataByte.uninit".into(),
+        RodataByte::Init { byte } => format!("(Trusted.MirAst.RodataByte.init {byte})"),
+    })
+}
+
+fn const_lit_at(lit: &ConstLit, indent: usize) -> String {
     match lit {
         ConstLit::ZeroSized => "Trusted.MirAst.ConstLit.zeroSized".into(),
         ConstLit::Scalar { bits } => {
             format!("(Trusted.MirAst.ConstLit.scalar (BitVec.ofNat 128 {bits}))")
         }
         ConstLit::RodataBytes { bytes } => {
-            let bytes = tys.rodata.bytes_at(bytes, indent + 2);
-            format!("(Trusted.MirAst.ConstLit.rodataBytes {bytes})")
+            format!("(Trusted.MirAst.ConstLit.rodataBytes {})", rodata_bytes_at(bytes, indent + 2))
         }
         ConstLit::RodataRef { bytes, align_log2, offset_bytes, slice_len } => {
             let slice_str = match slice_len {
@@ -444,7 +443,7 @@ fn const_lit_at(tys: &TyDefs, lit: &ConstLit, indent: usize) -> String {
             };
             format!(
                 "(Trusted.MirAst.ConstLit.rodataRef {} {align_log2} {offset_bytes} {slice_str})",
-                tys.rodata.bytes_at(bytes, indent + 2)
+                rodata_bytes_at(bytes, indent + 2)
             )
         }
         ConstLit::FnPtr { callee } => format!("(Trusted.MirAst.ConstLit.fnPtr {callee})"),
@@ -498,7 +497,7 @@ fn operand_at(tys: &TyDefs, op: &Operand, indent: usize) -> String {
         Operand::Constant { ty: t, lit } => format!(
             "(Trusted.MirAst.Operand.constant (Trusted.MirAst.ConstOperand.mk {} {}))",
             ty_at(tys, t, indent),
-            const_lit_at(tys, lit, indent)
+            const_lit_at(lit, indent)
         ),
     }
 }
@@ -905,9 +904,6 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceCopyWithin { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceCopyWithin {})", ty_at(tys, elem, indent))
         }
-        CoreCallOp::SliceSortByKey { path } => {
-            format!("(Trusted.MirAst.CoreCallOp.sliceSortByKey {})", list(path, usize::to_string))
-        }
         CoreCallOp::SliceAsChunksMut { elem, len } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} {len})",
             ty_at(tys, elem, indent)
@@ -1178,8 +1174,8 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             format!("(Trusted.MirAst.CoreCallOp.memAlignOfVal {})", ty_at(tys, pointee, indent))
         }
         CoreCallOp::StrAsBytes => "Trusted.MirAst.CoreCallOp.strAsBytes".into(),
-        CoreCallOp::X86Detect { feature } => {
-            format!("(Trusted.MirAst.CoreCallOp.x86Detect .{} false)", feature.lean_ctor())
+        CoreCallOp::X86Detect { avx512f } => {
+            format!("(Trusted.MirAst.CoreCallOp.x86Detect {avx512f} false)")
         }
         CoreCallOp::FmtWriteStr => "Trusted.MirAst.CoreCallOp.fmtWriteStr".into(),
         CoreCallOp::SimdSplat { ty } => {
@@ -1215,7 +1211,6 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
             "(Trusted.MirAst.CoreCallOp.x86ShuffleEpi32 {} {imm})",
             ty_at(tys, ty, indent)
         ),
-        CoreCallOp::X86 { op } => format!("(Trusted.MirAst.CoreCallOp.x86 {})", op.lean()),
         CoreCallOp::NeonDetect => "Trusted.MirAst.CoreCallOp.neonDetect".into(),
         CoreCallOp::NeonLd1 { ty } => {
             format!("(Trusted.MirAst.CoreCallOp.neonLd1 {})", ty_at(tys, ty, indent))
@@ -1493,9 +1488,6 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceZip => "Trusted.MirAst.CoreCallOp.sliceZip".into(),
         CoreCallOp::SliceChunksExact => "Trusted.MirAst.CoreCallOp.sliceChunksExact".into(),
         CoreCallOp::SliceNext => "Trusted.MirAst.CoreCallOp.sliceNext".into(),
-        CoreCallOp::Iterator { op } => {
-            format!("(Trusted.MirAst.CoreCallOp.iterator .{})", op.lean_name())
-        }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",
@@ -1575,11 +1567,6 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::PanicAbort => "Trusted.MirAst.CoreCallOp.panicAbort".into(),
 
         CoreCallOp::VecLen => "Trusted.MirAst.CoreCallOp.vecLen".into(),
-        CoreCallOp::VecAsPtr { mutability, elem } => format!(
-            "(Trusted.MirAst.CoreCallOp.vecAsPtr Trusted.MirAst.Mutability.{} {})",
-            mutability.lean_name(),
-            ty_at(tys, elem, indent)
-        ),
         CoreCallOp::VecPush => "Trusted.MirAst.CoreCallOp.vecPush".into(),
         CoreCallOp::VecResize => "Trusted.MirAst.CoreCallOp.vecResize".into(),
         CoreCallOp::VecExtendFromSlice => "Trusted.MirAst.CoreCallOp.vecExtendFromSlice".into(),
@@ -1588,10 +1575,6 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::VecDeref => "Trusted.MirAst.CoreCallOp.vecDeref".into(),
         CoreCallOp::VecDerefMut => "Trusted.MirAst.CoreCallOp.vecDerefMut".into(),
         CoreCallOp::VecReserve => "Trusted.MirAst.CoreCallOp.vecReserve".into(),
-        CoreCallOp::Slice { op } => library_ops::slice_op(tys, op, indent),
-        CoreCallOp::Vec { op } => library_ops::vec_op(tys, op, indent),
-        CoreCallOp::Structural { op } => library_ops::structural_op(tys, op, indent),
-        CoreCallOp::BtreeSet { op } => library_ops::btree_set_op(tys, op, indent),
         CoreCallOp::BoxFromVec => "Trusted.MirAst.CoreCallOp.boxFromVec".into(),
         CoreCallOp::BoxDeref => "Trusted.MirAst.CoreCallOp.boxDeref".into(),
         CoreCallOp::BoxDerefMut => "Trusted.MirAst.CoreCallOp.boxDerefMut".into(),
@@ -1880,16 +1863,14 @@ fn render_tb_facts(f: &ir::TbLocalFacts) -> String {
 fn render_tb_type_meta(body: &ir::Body) -> String {
     let facts_list =
         list(body.tb_local_facts(), |(lid, f)| format!("({lid}, {})", render_tb_facts(f)));
-    let sff = if body.tb_struct_field_facts().is_empty() {
-        String::new()
+    if body.tb_struct_field_facts().is_empty() {
+        format!("{{ localFacts := {facts_list} }}")
     } else {
         let sff_list = list(body.tb_struct_field_facts(), |((sid, fi), f)| {
             format!("(({sid}, {fi}), {})", render_tb_facts(f))
         });
-        format!(", structFieldFacts := {sff_list}")
-    };
-    let cell_vecs = if body.tb_cell_vecs() { ", cellVecs := true" } else { "" };
-    format!("{{ localFacts := {facts_list}{sff}{cell_vecs} }}")
+        format!("{{ localFacts := {facts_list}, structFieldFacts := {sff_list} }}")
+    }
 }
 
 fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str) -> String {
@@ -1904,12 +1885,16 @@ fn body_record(tys: &TyDefs, body: &ir::Body, indent: usize, basic_blocks: &str)
             list_pretty(body.vtables(), field_col, |vt, i| vtable_desc_at(tys, vt, i))
         )
     };
-    let feature_field = target_feature_field(body.target_feature.iter().copied(), field_col);
+    let feature_field = match body.target_feature {
+        None => String::new(),
+        Some(ir::X86Requirement::Avx2) => format!(",\n{field_pad}targetFeature := .avx2"),
+        Some(ir::X86Requirement::Avx512f) => format!(",\n{field_pad}targetFeature := .avx512f"),
+    };
     let tb_meta_field =
-        if body.has_tb_type_meta() {
-            format!(",\n{field_pad}tbMeta := {}", render_tb_type_meta(body))
-        } else {
+        if body.tb_local_facts().is_empty() && body.tb_struct_field_facts().is_empty() {
             String::new()
+        } else {
+            format!(",\n{field_pad}tbMeta := {}", render_tb_type_meta(body))
         };
     format!(
         "{{\n\
@@ -1989,8 +1974,8 @@ const ENTRY_DEF_ID: u32 = 0;
 ///
 /// Each body is emitted as its own `Captured.body_<i>` definition, after the
 /// `Captured.ty_<k>` definitions of the struct, enum, and recursive ADT types
-/// and the `Captured.rodata_<k>` constant tables that it names ([`TyDefs`]).
-/// `program.bodies` assembles more than [`MAX_LIST_CHUNK_LEN`] bodies via
+/// it names ([`TyDefs`]), and `program.bodies` assembles more than
+/// [`MAX_LIST_CHUNK_LEN`] bodies via
 /// `Captured.bodies_chunk_<k>` slices combined with a balanced
 /// `_root_.List.append` tree so elaboration recursion depth stays bounded on
 /// multi-hundred- and multi-thousand-function crates.
@@ -1998,7 +1983,7 @@ fn render_tb_program_meta_def(bodies: &[ir::Body]) -> String {
     let entries: Vec<String> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, b)| b.has_tb_type_meta())
+        .filter(|(_, b)| !b.tb_local_facts().is_empty() || !b.tb_struct_field_facts().is_empty())
         .map(|(def_id, b)| format!("({def_id}, {})", render_tb_type_meta(b)))
         .collect();
     let body_meta_expr = list(&entries, Clone::clone);
@@ -2008,19 +1993,11 @@ fn render_tb_program_meta_def(bodies: &[ir::Body]) -> String {
     )
 }
 
-/// The `targetFeature` member of `Program` or `Body`. The Lean default is the
-/// target baseline, so an empty set renders nothing and such captures keep
-/// their exact bytes.
-fn target_feature_field(
-    features: impl IntoIterator<Item = ir::X86Feature>,
-    indent: usize,
-) -> String {
-    let features: Vec<_> =
-        features.into_iter().map(|feature| format!(".{}", feature.lean_ctor())).collect();
-    if features.is_empty() {
-        return String::new();
-    }
-    format!(",\n{}targetFeature := [{}]", " ".repeat(indent), features.join(", "))
+/// The `targetFeature` member of `Program`. The Lean default is the target
+/// baseline, so an absent feature renders nothing and such captures keep their
+/// exact bytes.
+fn target_feature_field(feature: Option<ir::X86Requirement>) -> String {
+    feature.map_or_else(String::new, |f| format!(",\n    targetFeature := .{}", f.as_str()))
 }
 
 /// The import and the commands that declare
@@ -2082,7 +2059,7 @@ pub fn render_for_target(program: &ir::Program, target: ir::CaptureTarget) -> St
     } else {
         format!(",\n    vtables := {vtables_expr}")
     };
-    let target_feature_field = target_feature_field(program.target_feature(), 4);
+    let target_feature_field = target_feature_field(program.target_feature());
     let tb_meta_def = if profile_version == 3 {
         render_tb_program_meta_def(program.bodies())
     } else {
@@ -2154,7 +2131,7 @@ pub(crate) fn render_sharded_root(
     overflow_checks: bool,
     panic: ir::PanicStrategy,
     has_local_panic_handler: bool,
-    target_feature: Option<ir::X86Feature>,
+    target_feature: Option<ir::X86Requirement>,
     vtables: &[ir::VTableDesc],
     shards: &[crate::shard::CaptureShardEntry],
     bodies: &[ir::Body],
@@ -2199,7 +2176,7 @@ pub(crate) fn render_sharded_root(
         out.push_str(&tys.render_defs());
         format!(",\n    vtables := {vtables_expr}")
     };
-    let target_feature_field = target_feature_field(target_feature, 4);
+    let target_feature_field = target_feature_field(target_feature);
     let bodies_expr = join_balanced_slice(&shard_refs, Some(4), &|s, _| s.clone());
     let tb_meta_def = if profile_version == 3 {
         render_tb_program_meta_def(bodies)

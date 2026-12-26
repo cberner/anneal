@@ -37,11 +37,9 @@ fn packing_restores_every_kind_of_json_value() {
 fn program_parses_and_serializes_without_loss() {
     let program = program();
     assert_eq!((program.bodies.len(), program.mir_profile_version), (52, 2));
-    let requires = |detected| {
-        let features = Some(features(detected).collect());
-        program.bodies.iter().filter(|b| b.target_feature == features).count()
-    };
-    assert_eq!((requires(AVX2), requires(AVX512)), (9, 9));
+    let features =
+        |feature| program.bodies.iter().filter(|b| b.target_feature == Some(feature)).count();
+    assert_eq!((features(X86Requirement::Avx2), features(X86Requirement::Avx512f)), (9, 9));
 
     let text = serde_json::to_string(program).unwrap();
     assert!(!text.contains("unsupported"), "a construct without a parsed form");

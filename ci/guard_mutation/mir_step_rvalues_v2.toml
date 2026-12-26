@@ -906,18 +906,6 @@ sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_ref_mut_niche_ref_address"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "nicheScalarRangesV2 gives a reference every address but null"
-anchor = "        some [(1, Nat.pow 2 tp.ptrBits - 1)]"
-replacement = "        some [(2, Nat.pow 2 tp.ptrBits - 1)]"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_step_v2_ref_mut_niche_field"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "step_v2_ref_mut_niche_padding"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
@@ -1146,22 +1134,6 @@ replacement = '''
         true'''
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_transmute_shared_ref_same_size"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "step_v2_transmute_makes_bad_str"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "evalTransmuteV2 refuses a str that is not UTF-8"
-anchor = """
-  if transmuteMakesBadStrV2 mem srcTy srcVal castTy then
-    .error .unsupported
-  else if isSharedRefTransmutePairV2 srcTy castTy then"""
-replacement = """
-  if isSharedRefTransmutePairV2 srcTy castTy then"""
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_step_v2_transmute_makes_bad_str"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 
@@ -1475,35 +1447,11 @@ needs_wf_helper = false
 guard_id = "step_v2_bits_transmute_fnptr_width"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "isTransmuteDataTyV2 admits MirTy.fnPtr so equal-size fnPtr -> integer transmutes pass size-checked isBitsTransmutePairV2 while rejecting mismatched widths"
+description = "isTransmuteDataTyV2 admits MirTy.fnPtr so equal-size integer <-> fnPtr transmutes pass size-checked isBitsTransmutePairV2 while rejecting mismatched widths and zero bits"
 anchor = "    | .never | .fnDef _ | .fnPtr _ => true"
 replacement = "    | .never | .fnDef _ => true"
 fixture_module = "StepRvaluesRefutations"
 theorem_name = "refute_step_v2_bits_transmute_fnptr_width"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "step_v2_transmute_makes_fn_ptr"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "evalBitsTransmuteV2 refuses to make a function pointer out of another type"
-anchor = "  if transmuteMakesFnPtrV2 srcTy castTy then"
-replacement = "  if false then"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_step_v2_transmute_makes_fn_ptr"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "step_v2_shared_ref_shows_fn_ptr"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "isSharedRefTransmutePairV2 refuses to show another type as function pointers"
-anchor = "    if tyHasFnPtrV2 dstData && !MirTy.beq srcPt dstPt then false else"
-replacement = "    if false && tyHasFnPtrV2 dstData then false else"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_step_v2_transmute_makes_fn_ptr"
 sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 

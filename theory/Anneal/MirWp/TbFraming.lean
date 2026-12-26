@@ -374,33 +374,6 @@ theorem wellFormed_and_post_of_execOutcomeStateTb (p : Program)
     cases hBeh with
     | intro s' hPair => exact hSound.2 s' out hPair.1 hPair.2
 
-/-- An execution that `execOutcomeStateTb` covers does not run forever. -/
-theorem not_diverges_of_execOutcomeStateTb (p : Program)
-    (progMeta : TbProgramMeta) (q : Query) (fuel : Nat)
-    (post : TerminalOut → Prop) (s0 : StateTb)
-    (hInit : initStateTbWith p progMeta q = .ok s0)
-    (hExec : execOutcomeStateTb p progMeta post (fun _ => False) fuel s0) :
-    ¬ DivergesTbWith p progMeta q := by
-  have hEnds : ∀ (fuel : Nat) (s : StateTb) (trace : Nat → StateTb),
-      execOutcomeStateTb p progMeta post (fun _ => False) fuel s →
-      trace 0 = s →
-      ¬ ∀ n, StepTbWith p progMeta (trace n) (.step (trace (n + 1))) := by
-    intro fuel
-    induction fuel with
-    | zero => exact fun _ _ h _ _ => h
-    | succ fuel ih =>
-      intro s trace h h0 hTrace
-      let ⟨c, hc, hStep⟩ := hTrace 0
-      have hc : c = 0 := hc
-      rw [hc, h0] at hStep
-      unfold execOutcomeStateTb at h
-      rw [hStep] at h
-      exact ih _ (fun n => trace (n + 1)) h rfl fun n => hTrace (n + 1)
-  intro ⟨s, hs, trace, h0, hTrace⟩
-  rw [hInit] at hs
-  cases hs
-  exact hEnds fuel s0 trace hExec h0 hTrace
-
 /-! ## Part II: Symbolic Disjoint-Allocation Tree Borrows Framing -/
 
 private theorem foldl_findAllocTree_map_ne (aid : AllocId) (t' : MiriAllocTree)
@@ -937,7 +910,8 @@ theorem tbLookupMemTag_sibling_field_store (aid off1 off2 tag : Nat)
 predicate, even on ill-typed values. Return validity is checked separately. -/
 theorem tbReturnOwnedTreeOk_eq (vtables : List VTableDesc)
     (m : MemoryState) (ty : MirTy) (v : Val) :
-    tbReturnOwnedTreeOk vtables m ty v = ownedTreeOkTb vtables m [ty] [v] := by
+    tbReturnOwnedTreeOk vtables m ty v =
+      ownedTreeOkWithVTablesV2 vtables m [ty] [v] := by
   cases ty <;> first | rfl | cases v <;> rfl
 
 /-- A `.nop` statement advances `stmtIdx` by `1` while framing `tbState`,

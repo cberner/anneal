@@ -14,7 +14,6 @@ mod keys;
 mod opaque;
 mod predicates;
 mod recursive;
-mod ref_holders;
 mod val;
 
-pub use self::{fault::*, keys::*, opaque::*, predicates::*, recursive::*, ref_holders::*, val::*};
+pub use self::{fault::*, keys::*, opaque::*, predicates::*, recursive::*, val::*};

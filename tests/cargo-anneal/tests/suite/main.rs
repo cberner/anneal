@@ -21,4 +21,3 @@ mod spec_envelope_e2e;
 mod spec_envelope_zerocopy_e2e;
 mod split_store_bwrap;
 mod stdlib_core_canary;
-mod tree_borrows_e2e;

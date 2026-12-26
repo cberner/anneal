@@ -65,10 +65,8 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .optionFallback _ => false
   | .sliceCopyWithin _ => false
   | .sliceGetRange _ => false
-  | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
-  | .slice _ => false
   | .numIsMultipleOf _ _ => false
   | .numNextMultipleOf _ _ => false
   | .numDivCeil _ _ => false
@@ -133,7 +131,6 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceZip => false
   | .sliceChunksExact => false
   | .sliceNext => false
-  | .iterator _ => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -164,7 +161,6 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .x86SrliEpi64 _ _ => false
   | .x86SlliEpi64 _ _ => false
   | .x86ShuffleEpi32 _ _ => false
-  | .x86 _ => false
   | .neonDetect => false
   | .neonLd1 _ => false
   | .neonSt1 _ => false
@@ -254,7 +250,6 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .vecNew _ => false
   | .vecWithCapacity _ => false
   | .vecLen => false
-  | .vecAsPtr _ _ => false
   | .vecPush => false
   | .vecResize => false
   | .vecExtendFromSlice => false
@@ -263,14 +258,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .vecDeref => false
   | .vecDerefMut => false
   | .vecReserve => false
-  | .vec _ => false
-  | .structural _ => false
   | .boxFromVec => false
   | .boxDeref => false
   | .boxDerefMut => false
   | .boxClone => false
   | .boxNew _ => false
-  | .btreeSet _ => false
   | .partialEqNe _ => false
   | .unsafeCellNew _ => false
   | .unsafeCellGet _ => false
@@ -839,11 +831,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
-  | slice _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
-  | sliceSortByKey _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numMidpoint _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
@@ -882,7 +872,6 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceZip
   | sliceChunksExact
   | sliceNext
-  | iterator _
   | memReplace _
   | memZeroed _
   | memSizeOfVal _
@@ -919,7 +908,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
-  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _ | x86 _
+  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
   | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
   | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
   | neonShlU64 _ | neonMullU32 | neonMlalU32
@@ -939,14 +928,10 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceFromRawParts _
   | sliceFromRawPartsMut _
   | usizeUncheckedSub | arrayEq _ _
-  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecAsPtr _ _ | vecPush
+  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve
-  | vec _ | structural _
-  | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _
-  | btreeSet _
-  | partialEqNe _
+  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
+  | boxClone | boxNew _ | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _
   | unsafeCellNew _ | unsafeCellGet _ | unsafeCellRawGet _
@@ -987,10 +972,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .optionFallback _ => false
   | .sliceCopyWithin _ => false
   | .sliceGetRange _ => false
-  | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
-  | .slice _ => false
   | .numIsMultipleOf _ _ => false
   | .numNextMultipleOf _ _ => false
   | .numDivCeil _ _ => false
@@ -1055,7 +1038,6 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceZip => false
   | .sliceChunksExact => false
   | .sliceNext => false
-  | .iterator _ => false
   | .memReplace _ => false
   | .memSwap _ => false
   | .manuallyDropNew _ => false
@@ -1076,7 +1058,6 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .x86SrliEpi64 _ _ => false
   | .x86SlliEpi64 _ _ => false
   | .x86ShuffleEpi32 _ _ => false
-  | .x86 _ => false
   | .neonDetect => false
   | .neonLd1 _ => false
   | .neonSt1 _ => false
@@ -1162,7 +1143,6 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .vecNew _ => false
   | .vecWithCapacity _ => false
   | .vecLen => false
-  | .vecAsPtr _ _ => false
   | .vecPush => false
   | .vecResize => false
   | .vecExtendFromSlice => false
@@ -1171,14 +1151,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .vecDeref => false
   | .vecDerefMut => false
   | .vecReserve => false
-  | .vec _ => false
-  | .structural _ => false
   | .boxFromVec => false
   | .boxDeref => false
   | .boxDerefMut => false
   | .boxClone => false
   | .boxNew _ => false
-  | .btreeSet _ => false
   | .partialEqNe _ => false
   | .unsafeCellNew _ => false
   | .unsafeCellGet _ => false
@@ -1263,13 +1240,6 @@ private theorem refValidInMem_adtEnum_ptr {m : MemoryState}
   | unit | enumVal _ _ | tuple _ | array _ | adtVal _ _ | dynPtr _ _
   | dynMeta _ | bytes _ => cases hRef
 
-private theorem optionTyIsNativeV2_of_no_layout {inner : MirTy}
-    (h : (layoutOfTyV2 (.option inner)).isSome = false) :
-    optionTyIsNativeV2 inner = false := by
-  cases inner with
-  | ref _ _ => rfl
-  | _ => exact h
-
 private theorem refValidInMem_adtEnum_live {m : MemoryState}
     {reqMut : Mutability} {l : AdtEnumLayout} {vs : List MirTy} {p : PtrVal}
     {aid : AllocId} {a : Allocation}
@@ -1304,14 +1274,7 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
     rw [ite_bool_false hc] at hRef
     cases hSup : (!isSupportedV2PointeeTy (.adtEnum l vs) &&
         !(isIteratorReceiverV2 (.adtEnum l vs) || isOwnedDataTyV2 (.adtEnum l vs))) with
-    | true =>
-      rw [ite_bool_true hSup] at hRef
-      let ⟨_, _, hAid', hFind', hLive⟩ := refHolderValidV2_live hRef
-      rw [hAid] at hAid'
-      cases hAid'
-      rw [hFind] at hFind'
-      cases hFind'
-      exact hLive
+    | true => rw [ite_bool_true hSup] at hRef; cases hRef
     | false =>
       rw [ite_bool_false hSup] at hRef
       cases hLay : layoutOfTyV2 (.adtEnum l vs) with
@@ -1441,8 +1404,7 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
     let ⟨s0, s1, t, hVs⟩ := adtOptionShapeV2_inv hShape
     subst hVs
     unfold refsValidInMem
-    cases isRefEnumTyV2 (.adtEnum l [.struct_ s0 [], .struct_ s1 [t]]) <;>
-      cases isRefHolderTyV2 (.adtEnum l [.struct_ s0 [], .struct_ s1 [t]]) <;> rfl
+    cases isRefEnumTyV2 (.adtEnum l [.struct_ s0 [], .struct_ s1 [t]]) <;> rfl
   rw [ite_bool_false hG1, ite_bool_false (by rw [hRefVal]; rfl), hRef]
   dsimp only
   unfold writeMemPtrV2 at hWrite
@@ -1521,11 +1483,10 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
               have hNoNestedList :
                   tyListHasNestedHeapHandleV2
                     [.ref .mut (.adtEnum l vs), .adtEnum l vs] = false := by
-                change (((isRefHolderTyV2 (.adtEnum l vs) || isBorrowedBound (.adtEnum l vs)) ||
+                change ((isBorrowedBound (.adtEnum l vs) ||
                     tyHasHeapHandleV2 (.adtEnum l vs)) ||
                   (tyHasNestedHeapHandleV2 (.adtEnum l vs) || false)) = false
-                have hNoHolder : isRefHolderTyV2 (.adtEnum l vs) = false := by cases hSized
-                rw [hNoHeap, hNoNested, hNoHolder]
+                rw [hNoHeap, hNoNested]
                 let ⟨s0, s1, t, hVs⟩ := adtOptionShapeV2_inv hShape
                 subst hVs
                 rfl
@@ -1597,7 +1558,7 @@ theorem execCoreCallOpWithMemOutcome_adtOptionTake {m m' : MemoryState}
   dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
     execCoreContractOpOutcome, execCoreContractOpInfallible]
-  rw [ite_bool_false (by rw [hShape, hDst, optionTyIsNativeV2_of_no_layout hNoOptLay]; rfl), hRepl]
+  rw [ite_bool_false (by rw [hShape, hDst, hNoOptLay]; rfl), hRepl]
   rfl
 
 /-- Direct operational characterization of `.optionUnwrap` on `Some(v)` for a
@@ -1614,7 +1575,7 @@ theorem execCoreCallOpWithMemOutcome_adtOptionUnwrap_some {m : MemoryState}
   dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
     execCoreContractOpOutcome]
-  rw [ite_bool_false (by rw [hShape, hDst, optionTyIsNativeV2_of_no_layout hNoOptLay]; rfl)]
+  rw [ite_bool_false (by rw [hShape, hDst, hNoOptLay]; rfl)]
   change (if (!tryPayloadValidV2 m inner v || !checkValV2 v inner) = true then
       CoreCallOutcome.fault .undefined else CoreCallOutcome.ok v m) = _
   rw [ite_bool_false (by rw [hValid, hChk]; rfl)]
@@ -1632,7 +1593,7 @@ theorem execCoreCallOpWithMemOutcome_adtOptionUnwrap_none_panics
   dsimp only [execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
     execCoreContractOpOutcome]
-  rw [ite_bool_false (by rw [hShape, hDst, optionTyIsNativeV2_of_no_layout hNoOptLay]; rfl)]
+  rw [ite_bool_false (by rw [hShape, hDst, hNoOptLay]; rfl)]
   rfl
 
 /-- Vtable-aware characterization of `.optionUnwrap` on `Some(v)` for a
@@ -1663,7 +1624,7 @@ theorem execCoreCallOpWithVTablesOutcome_adtOptionUnwrap_some
     rw [ite_bool_false (by rfl)]
     dsimp only [execCoreContractOpWithVTablesOutcome]
     rw [ite_bool_false (by rw [hDyn]; rfl)]
-    rw [ite_bool_false (by rw [hShape, hDst, optionTyIsNativeV2_of_no_layout hNoOptLay]; rfl)]
+    rw [ite_bool_false (by rw [hShape, hDst, hNoOptLay]; rfl)]
     change (if (!refsValidInMemWithVTables vtables m inner v ||
         !spansPairwiseDisjoint (valueAccessSpansWithVTables vtables m inner v) ||
         !checkValV2 v inner) = true then
@@ -1690,7 +1651,7 @@ theorem execCoreCallOpWithVTablesOutcome_adtOptionUnwrap_none_panics
     rw [ite_bool_false (by rfl)]
     dsimp only [execCoreContractOpWithVTablesOutcome]
     rw [ite_bool_false (by rw [hDyn]; rfl)]
-    rw [ite_bool_false (by rw [hShape, hDst, optionTyIsNativeV2_of_no_layout hNoOptLay]; rfl)]
+    rw [ite_bool_false (by rw [hShape, hDst, hNoOptLay]; rfl)]
     rfl
 
 private theorem adtOptionPred_eval_sound {args : List Val} {base : MemoryState}
@@ -2159,11 +2120,9 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceLen | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
-  | slice _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionFallback _
   | sliceAsChunksMut _ _ | sliceCopyFromSlice _ | sliceCopyWithin _ | sliceGetRange _
-  | sliceSortByKey _
   | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
   | numMidpoint _ _
   | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
@@ -2202,7 +2161,6 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceZip
   | sliceChunksExact
   | sliceNext
-  | iterator _
   | memReplace _ | memZeroed _ | memSizeOfVal _ | memAlignOfVal _
   | memSizeOf _ | cmpClamp _ _ | memSwap _
   | manuallyDropNew _ | manuallyDropIntoInner _ | manuallyDropDeref _ _
@@ -2219,7 +2177,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | ptrNull _ _ | ptrSliceFromRawParts _ _ | x86Detect _ _ | fmtWriteStr
   | simdSplat _ | simdFromArray _ | simdToArray _
   | x86MulEpu32 _ | x86Set1Epi32 _ | x86SetEpi64 _
-  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _ | x86 _
+  | x86SrliEpi64 _ _ | x86SlliEpi64 _ _ | x86ShuffleEpi32 _ _
   | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
   | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
   | neonShlU64 _ | neonMullU32 | neonMlalU32
@@ -2235,14 +2193,10 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | arrayRefTryFromSlice _ _ | arrayTryFromSlice _ _
   | intToLeBytes _ _ | intFromLeBytes _ _ | intToBeBytes _ _
   | intFromBeBytes _ _ | intToNeBytes _ _ | intFromNeBytes _ _
-  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecAsPtr _ _ | vecPush
+  | panicAbort | vecNew _ | vecWithCapacity _ | vecLen | vecPush
   | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut | vecDeref
-  | vecDerefMut | vecReserve
-  | vec _ | structural _
-  | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _
-  | btreeSet _
-  | partialEqNe _
+  | vecDerefMut | vecReserve | boxFromVec | boxDeref | boxDerefMut
+  | boxClone | boxNew _ | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _
   | unsafeCellNew _ | unsafeCellGet _ | unsafeCellRawGet _

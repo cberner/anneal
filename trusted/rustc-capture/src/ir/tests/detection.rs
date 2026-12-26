@@ -6,21 +6,17 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Programs that detect a feature such as AVX-512F twice.
-//! `ci/guard_mutation/extract_ir.toml` names these tests.
+//! Programs that detect AVX-512F twice. `ci/guard_mutation/extract_ir.toml`
+//! names these tests.
 
 use super::*;
-use crate::ir::{X86Feature, asks_twice};
+use crate::ir::asks_avx512f_twice;
 
 const RET: Terminator = Terminator::Ret;
 
 fn detect(avx512f: bool, target: u32) -> Terminator {
-    ask(if avx512f { X86Feature::Avx512f } else { X86Feature::Avx2 }, target)
-}
-
-fn ask(feature: X86Feature, target: u32) -> Terminator {
     Terminator::CoreCall {
-        op: CoreCallOp::X86Detect { feature },
+        op: CoreCallOp::X86Detect { avx512f },
         args: vec![],
         dst: place(0, vec![]),
         target: Some(target),
@@ -69,27 +65,7 @@ fn found(program: &[&[Terminator]]) -> Option<usize> {
             body
         })
         .collect();
-    asks_twice(&bodies).map(|(body, _)| body.identity().parse().unwrap())
-}
-
-/// The features whose detectors read whether the operating system saves the
-/// registers of AVX-512, AMX or APX. One that is not listed here has the same
-/// answer on every thread.
-#[test]
-fn every_feature_with_registers_that_macos_enables_later_counts() {
-    let late = "amx-avx512 amx-bf16 amx-complex amx-fp8 amx-fp16 amx-int8 amx-movrs amx-tf32 \
-                amx-tile apxf avx10.1 avx10.2 avx512bf16 avx512bitalg avx512bw avx512cd avx512dq \
-                avx512f avx512fp16 avx512ifma avx512vbmi avx512vbmi2 avx512vl avx512vnni \
-                avx512vp2intersect avx512vpopcntdq avx512er avx512pf";
-    let found_twice = |&feature: &X86Feature| {
-        found(&[&[ask(feature, 1), ask(feature, 2), RET]]).is_some()
-    };
-    let twice: Vec<_> = X86Feature::ALL.iter().copied().filter(found_twice).collect();
-    let names: Vec<_> = twice.iter().map(|feature| feature.as_str()).collect();
-    assert_eq!(names, late.split_whitespace().collect::<Vec<_>>());
-    // A claim holds for every combination of answers to different questions.
-    let all: Vec<_> = twice.iter().zip(1..).map(|(&feature, next)| ask(feature, next)).collect();
-    assert_eq!(found(&[&[&all[..], &[RET]].concat()]), None);
+    asks_avx512f_twice(&bodies).map(|body| body.identity().parse().unwrap())
 }
 
 #[test]

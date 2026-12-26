@@ -1289,41 +1289,32 @@ theorem refute_bytes_ref_access_spans_ref_enum :
     refAccessSpans rRefTy (rOk 1) = [(false, 1, 0, 1)] :=
   rfl
 
-/-- `Result<&mut bool, u8>`. -/
-noncomputable def rMutRefTy : MirTy :=
-  .adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
-    [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .mut .bool],
-     .struct_ ⟨72, 16, 3, [1]⟩ [.int .i8 false]]
-
-/-- Guard `enum_v2_ref_enum_fields`: every model follows the references in a
-payload enum when its fields are shared references and heap-free owned data.
-Only the sequential one follows those in a `Result<&mut bool, u8>`, and none
-those in a `Result<&bool, Box<u8>>`. -/
+/-- Guard `enum_v2_ref_enum_fields`: a payload enum with reference fields is
+a local only when every field is a shared reference or heap-free owned data,
+so `Result<&mut bool, u8>` and `Result<&bool, Box<u8>>` are not. -/
 theorem refute_enum_v2_ref_enum_fields :
-    isRefEnumTyV2 rRefTy = true ∧
-    isRefEnumTyV2 rMutRefTy = false ∧
-    tyNeedsRefHolderV2 rMutRefTy = true ∧
-    isSupportedV2LocalTy rMutRefTy = true ∧
+    isSupportedV2LocalTy
+      (.adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+        [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .mut .bool],
+         .struct_ ⟨72, 16, 3, [1]⟩ [.int .i8 false]]) = false ∧
     isSupportedV2LocalTy
       (.adtEnum ⟨7, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
         [.struct_ ⟨71, 16, 3, [8]⟩ [.ref .shared .bool],
          .struct_ ⟨72, 16, 3, [8]⟩ [.box (.int .i8 false)]]) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl⟩
 
-/-- An immediate `Option` can carry `Result<&bool, u8>` as a local, and a
-reference may point to one. The enum remains outside the owned domain, so it may
-be neither a `Vec` element nor the target of a raw pointer. Taking the address
-of the enclosing `Option` still requires a layout. -/
+/-- An immediate `Option` can carry `Result<&bool, u8>` as a local.
+The enum remains outside the owned, iterator and pointee domains.
+Taking the address of the enclosing `Option` still requires a layout. -/
 theorem positive_enum_v2_ref_enum_local_only :
     isSupportedV2LocalTy rRefTy = true ∧
-    isSupportedV2LocalTy (.ref .shared rRefTy) = true ∧
     isOwnedDataTyV2 rRefTy = false ∧
     isSupportedV2LocalTy (.vec rRefTy) = false ∧
-    isSupportedV2LocalTy (.rawPtr .shared rRefTy) = false ∧
+    isSupportedV2LocalTy (.ref .shared rRefTy) = false ∧
     isOptionPayloadSupportedV2 rRefTy = false ∧
     isSupportedV2LocalTy (.option rRefTy) = true ∧
     isSupportedV2LocalTy (.ref .shared (.option rRefTy)) = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `enum E { A, B(u8) }`: a direct `u8` tag at offset 0 and `B`'s `u8` at
 offset 1. -/
@@ -1946,9 +1937,8 @@ theorem refute_bytes_v2_slice_uninhabited_elem :
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Helper memory holding a live outer `&u32` slot (allocId 2) pointing to a
-live initialized `u32` (allocId 1, value `7`), a second outer slot
-(allocId 3) pointing to a dead `u32` allocation (allocId 4), and a copy of the
-first slot in shared memory (allocId 5). -/
+live initialized `u32` (allocId 1, value `7`) and a second outer slot
+(allocId 3) pointing to a dead `u32` allocation (allocId 4). -/
 private noncomputable def nestedU32Mem : MemoryState :=
   let liveInnerPtrBytes : List AllocByte :=
     [.init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1),
@@ -1966,21 +1956,19 @@ private noncomputable def nestedU32Mem : MemoryState :=
         bytes := deadInnerPtrBytes, live := true },
       { allocId := 4, alignLog2 := 2, mutability := .shared,
         bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
-        live := false },
-      { allocId := 5, alignLog2 := 3, mutability := .shared,
-        bytes := liveInnerPtrBytes, live := true }
+        live := false }
     ],
-    nextAllocId := 6 }
+    nextAllocId := 5 }
 
-/-- Guard `bytes_v2_ref_valid_shared_int_ref_mut_only_shared`: a `&mut &u32`
-may be written through, so one whose slot is in shared memory is invalid, while
-one whose slot is in mutable memory is valid. -/
+/-- Guard `bytes_v2_ref_valid_shared_int_ref_mut_only_shared`: `refValidInMem`
+rejects `&mut (&u32)` with `.unsupported` even on a live `.mut` outer
+allocation holding a valid inner `&u32`. -/
 theorem refute_bytes_v2_ref_valid_shared_int_ref_mut_only_shared :
-    refValidInMem nestedU32Mem .mut (.ref .shared (.int .i32 false))
-        (.ptr ⟨some 5, 0, .isize⟩) = .error .undefined ∧
-    refValidInMem nestedU32Mem .mut (.ref .shared (.int .i32 false))
-        (.ptr ⟨some 2, 0, .isize⟩) = .ok () :=
-  ⟨rfl, rfl⟩
+    (match refValidInMem nestedU32Mem .mut (.ref .shared (.int .i32 false))
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
 
 /-- Guard `bytes_v2_ref_valid_nested_inner_ref`: `refValidInMem` on a live
 `&&u32` whose inner `&u32` points to a dead allocation faults `.undefined`. -/
@@ -1995,9 +1983,8 @@ theorem refute_bytes_v2_ref_valid_nested_inner_ref :
      | _ => False) :=
   ⟨trivial, trivial⟩
 
-/-- Allocation 1 holds a live `bool`; allocation 2 a `&bool` pointing at it,
-allocation 3 a `&bool` pointing at the missing allocation 9, and allocation 4,
-in shared memory, a copy of allocation 2. -/
+/-- Allocation 1 holds a live `bool`; allocation 2 a `&bool` pointing at it
+and allocation 3 a `&bool` pointing at the missing allocation 9. -/
 private noncomputable def nestedBoolMem : MemoryState := {
   allocations := [
     { allocId := 1, alignLog2 := 0, mutability := .shared,
@@ -2005,10 +1992,8 @@ private noncomputable def nestedBoolMem : MemoryState := {
     { allocId := 2, alignLog2 := 3, mutability := .mut,
       bytes := List.replicate 8 (.init 0 (some 1)), live := true },
     { allocId := 3, alignLog2 := 3, mutability := .mut,
-      bytes := List.replicate 8 (.init 0 (some 9)), live := true },
-    { allocId := 4, alignLog2 := 3, mutability := .shared,
-      bytes := List.replicate 8 (.init 0 (some 1)), live := true }]
-  nextAllocId := 5
+      bytes := List.replicate 8 (.init 0 (some 9)), live := true }]
+  nextAllocId := 4
 }
 
 /-- Guard `bytes_v2_ref_valid_nested_inner`: a `&&bool` is valid only if the
@@ -2020,15 +2005,15 @@ theorem refute_bytes_v2_ref_valid_nested_inner :
         (.ptr ⟨some 2, 0, .isize⟩) = .ok () :=
   ⟨rfl, rfl⟩
 
-/-- Guard `bytes_v2_ref_valid_nested_shared_only`: a `&mut &bool` may be
-written through, so one whose slot is in shared memory is invalid, while one
-whose slot is in mutable memory is valid. -/
+/-- Guard `bytes_v2_ref_valid_nested_shared_only`: a two-level reference is
+only ever shared, so `&mut &bool` validity is `.unsupported` even over valid
+memory. -/
 theorem refute_bytes_v2_ref_valid_nested_shared_only :
-    refValidInMem nestedBoolMem .mut (.ref .shared .bool)
-        (.ptr ⟨some 4, 0, .isize⟩) = .error .undefined ∧
-    refValidInMem nestedBoolMem .mut (.ref .shared .bool)
-        (.ptr ⟨some 2, 0, .isize⟩) = .ok () :=
-  ⟨rfl, rfl⟩
+    (match refValidInMem nestedBoolMem .mut (.ref .shared .bool)
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
 
 /-- Allocation 1 holds a live `bool` in mutable memory and allocation 4 one in
 shared memory; allocation 2 holds a reference to allocation 1 and allocation 3
@@ -2196,15 +2181,14 @@ private noncomputable def nestedWideRefMem : MemoryState := {
 /-- Guards `bytes_v2_ref_valid_nested_str_shared_only`,
 `bytes_v2_ref_valid_nested_str_slot_bounds`,
 `bytes_v2_ref_valid_nested_str_inner`, and
-`bytes_v2_ref_valid_nested_str_inner_mut`: `&&str` and `& &mut str` refer to a
-live 16-byte slot holding a valid inner `str` reference whose mutability matches
-the inner backing allocation. The slot of a `&mut &str` or `&mut &mut str` is
-in mutable memory, which the slots here are not. -/
+`bytes_v2_ref_valid_nested_str_inner_mut`: `&&str` and `& &mut str` admit only
+a shared outer reference to a live 16-byte slot holding a valid inner `str`
+reference whose mutability matches the inner backing allocation. -/
 theorem refute_bytes_v2_ref_valid_nested_str :
     refValidInMem nestedWideRefMem .mut (.ref .shared .str)
-        (.ptr ⟨some 4, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedWideRefMem .mut (.ref .mut .str)
-        (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 3, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedWideRefMem .shared (.ref .shared .str)
         (.ptr ⟨some 6, 0, .isize⟩) = .error .undefined ∧
     refValidInMem nestedWideRefMem .shared (.ref .shared .str)
@@ -2220,14 +2204,12 @@ theorem refute_bytes_v2_ref_valid_nested_str :
 /-- Guards `bytes_v2_ref_valid_nested_slice_shared_only`,
 `bytes_v2_ref_valid_nested_slice_slot_bounds`,
 `bytes_v2_ref_valid_nested_slice_inner`, and
-`bytes_v2_ref_valid_nested_slice_inner_mut`: `&&[u8]` and `& &mut [u8]` refer
-to a live 16-byte slot holding a valid inner slice reference whose mutability
-matches the inner backing allocation. The slot of a `&mut &[u8]` is in mutable
-memory, which the slot here is not, and a slice of references has no place
-behind another reference. -/
+`bytes_v2_ref_valid_nested_slice_inner_mut`: `&&[u8]` and `& &mut [u8]` admit
+only a shared outer reference to a live 16-byte slot holding a valid inner
+slice reference whose mutability matches the inner backing allocation. -/
 theorem refute_bytes_v2_ref_valid_nested_slice :
     refValidInMem nestedWideRefMem .mut (.ref .shared (.slice (.int .i8 false)))
-        (.ptr ⟨some 4, 0, .isize⟩) = .error .undefined ∧
+        (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧
     refValidInMem nestedWideRefMem .shared
         (.ref .shared (.slice (.ref .shared (.int .i8 false))))
         (.ptr ⟨some 4, 0, .isize⟩) = .error .unsupported ∧

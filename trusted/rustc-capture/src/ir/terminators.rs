@@ -12,11 +12,9 @@ use serde::Serialize;
 
 use super::{
     body::Body,
-    library_ops::{self, BTreeSetOp, SliceOp, StructuralOp, VecOp},
     rvalues::{BinOp, Operand, Place},
     serialize::serialize_switch_targets_decimal,
     types::{IntTy, IntWidth, Mutability, Ty, is_unicode_scalar},
-    x86::{X86Feature, X86Op},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -215,11 +213,6 @@ pub enum CoreCallOp {
     SliceCopyWithin {
         elem: Ty,
     },
-    /// `<[T]>::sort_unstable_by_key` with a closure that returns the integer at
-    /// the field path `path` of the element.
-    SliceSortByKey {
-        path: Vec<usize>,
-    },
     SliceAsChunksMut {
         elem: Ty,
         len: usize,
@@ -230,9 +223,6 @@ pub enum CoreCallOp {
     SliceSplitAt {
         mutability: Mutability,
         elem: Ty,
-    },
-    Slice {
-        op: SliceOp,
     },
     NumIsMultipleOf(IntTy),
     NumNextMultipleOf(IntTy),
@@ -345,7 +335,7 @@ pub enum CoreCallOp {
     /// panic/abort) after validating `&mut Formatter` and `&str`.
     FmtWriteStr,
     /// Machine-wide std_detect result. See everyX86Machine in Lean.
-    X86Detect { feature: X86Feature },
+    X86Detect { avx512f: bool },
     /// `core::intrinsics::simd::simd_splat` or
     /// `core::simd::Simd::<T, N>::splat`.
     SimdSplat {
@@ -385,10 +375,6 @@ pub enum CoreCallOp {
     X86ShuffleEpi32 {
         ty: Ty,
         imm: usize,
-    },
-    /// Another x86 intrinsic.
-    X86 {
-        op: X86Op,
     },
     /// The std_detect detector for `neon`, in dead code only. See
     /// `is_dead_detector`. Lean gives it no result.
@@ -689,9 +675,6 @@ pub enum CoreCallOp {
     SliceZip,
     SliceChunksExact,
     SliceNext,
-    Iterator {
-        op: super::IteratorOp,
-    },
     RangeInclusiveNew,
     RangeRev,
     RangeIntoIter,
@@ -804,12 +787,6 @@ pub enum CoreCallOp {
         elem: Ty,
     },
     VecLen,
-    /// `alloc::vec::Vec::<T>::as_ptr(&self) -> *const T` or
-    /// `as_mut_ptr(&mut self) -> *mut T`. Tree Borrows only.
-    VecAsPtr {
-        mutability: Mutability,
-        elem: Ty,
-    },
     VecPush,
     VecResize,
     VecExtendFromSlice,
@@ -818,21 +795,12 @@ pub enum CoreCallOp {
     VecDeref,
     VecDerefMut,
     VecReserve,
-    Vec {
-        op: VecOp,
-    },
-    Structural {
-        op: StructuralOp,
-    },
     BoxFromVec,
     BoxDeref,
     BoxDerefMut,
     BoxClone,
     BoxNew {
         pointee: Ty,
-    },
-    BtreeSet {
-        op: BTreeSetOp,
     },
     PanicAbort,
     PartialEqNe {
@@ -1434,9 +1402,7 @@ impl Terminator {
                     | CoreCallOp::ArrayRefTryFromSlice { elem, .. }
                     | CoreCallOp::ArrayTryFromSlice { elem, .. }
                     | CoreCallOp::VecNew { elem }
-                    | CoreCallOp::VecWithCapacity { elem }
-                    | CoreCallOp::VecAsPtr { elem, .. } => 1 + elem.ast_nodes(),
-                    CoreCallOp::SliceSortByKey { path } => 1 + path.len(),
+                    | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }
                     | CoreCallOp::MemSwap { ty }
                     | CoreCallOp::ManuallyDropNew { ty }
@@ -1598,7 +1564,6 @@ impl Terminator {
                     | CoreCallOp::SliceZip
                     | CoreCallOp::SliceChunksExact
                     | CoreCallOp::SliceNext
-                    | CoreCallOp::Iterator { .. }
                     | CoreCallOp::UsizeUncheckedSub
                     | CoreCallOp::IntToLeBytes { .. }
                     | CoreCallOp::IntFromLeBytes { .. }
@@ -1610,7 +1575,6 @@ impl Terminator {
                     | CoreCallOp::IntTryFrom { .. }
                     | CoreCallOp::StrAsBytes
                     | CoreCallOp::X86Detect { .. }
-                    | CoreCallOp::X86 { .. }
                     | CoreCallOp::NeonDetect
                     | CoreCallOp::NeonReinterpretU64U8
                     | CoreCallOp::NeonMovnU64
@@ -1646,10 +1610,6 @@ impl Terminator {
                     | CoreCallOp::AtomicFence
                     | CoreCallOp::AtomicCompilerFence
                     | CoreCallOp::SpinLoop => 1,
-                    CoreCallOp::Slice { op } => library_ops::ast_nodes(&op.types()),
-                    CoreCallOp::Vec { op } => library_ops::ast_nodes(&op.types()),
-                    CoreCallOp::Structural { op } => library_ops::ast_nodes(&op.types()),
-                    CoreCallOp::BtreeSet { op } => library_ops::ast_nodes(&op.types()),
                 };
                 1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
             }

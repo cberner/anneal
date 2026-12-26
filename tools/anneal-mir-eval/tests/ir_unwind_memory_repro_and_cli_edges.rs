@@ -318,8 +318,7 @@ fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     let dir = ScopedDir::new("probe");
     let prog_path = dir.path().join("nested_ref_param.json");
     let ref_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(U8_TY) };
-    let refs = Ty::Slice { elem: Box::new(ref_u8) };
-    let nested = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(refs) };
+    let nested = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(ref_u8) };
     let prog = v2_prog(vec![Body {
         arg_count: 1,
         is_unsafe: false,
@@ -340,7 +339,7 @@ fn cli_probe_invalid_cases_extra_pos_and_find_panic_unsupported_exit_3() {
     assert!(err_pos.contains("unexpected positional argument 'extra_pos'"), "stderr={err_pos}");
 
     // `--find-panic` must exit 3 (incomplete) when `validate_body_entry`
-    // rejects an unsupported local/parameter type (`&mut [&u8]`), reporting
+    // rejects an unsupported local/parameter type (`&mut &u8`), reporting
     // `unsupported=1` (with `unsupported_param_shape=false`).
     let (c_fp, out_fp, err_fp) = run_cli(&["--find-panic", p, "--profile-v2", "--cases", "4"]);
     assert_eq!(c_fp, Some(3), "stdout={out_fp} stderr={err_fp}");

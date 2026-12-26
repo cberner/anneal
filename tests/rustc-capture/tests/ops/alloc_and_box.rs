@@ -112,8 +112,7 @@ fn profile_v2_refuses_nested_and_unsupported_vec_box_shapes() {
 
 /// Rust leaves the layout of `Vec` unspecified, so raw pointers to `Vec` or
 /// `Box` handles (which could reinterpret the model's handle encoding) are
-/// refused, as is `Vec` indexing by anything other than `usize` or a range of
-/// it.
+/// refused, as is `Vec` indexing by anything other than `usize`.
 #[test]
 fn profile_v2_refuses_vec_box_handle_raw_pointers_and_non_usize_index() {
     for (name, source, needle) in [
@@ -134,11 +133,8 @@ fn profile_v2_refuses_vec_box_handle_raw_pointers_and_non_usize_index() {
             "outside the Profile v2 type fragment",
         ),
         (
-            "vec-bound-index",
-            "use std::ops::Bound;\n\
-             pub fn selected(v: &Vec<u8>) -> usize {\n\
-                 v[(Bound::Excluded(0), Bound::Unbounded)].len()\n\
-             }\n",
+            "vec-range-index",
+            "pub fn selected(v: &Vec<u8>) -> usize { v[1..].len() }\n",
             "non-`usize` index type",
         ),
     ] {
@@ -265,11 +261,40 @@ fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
             "constant of a struct owning a heap buffer",
         ),
         (
+            "indirect-option-downcast-move",
+            "pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {\n\
+                 let r = &o;\n\
+                 let _ = matches!(r, Some(_));\n\
+                 match o {\n\
+                     Some(b) => Some(b),\n\
+                     None => None,\n\
+                 }\n\
+             }\n",
+            "projected move operands",
+        ),
+        (
+            "drop-promoted-option-downcast-move",
+            "pub fn selected(mut o: Option<Vec<u8>>, flag: bool) -> usize {\n\
+                 let mut out = 0;\n\
+                 if flag {\n\
+                     if let Some(v) = o {\n\
+                         out = v.len();\n\
+                     }\n\
+                 }\n\
+                 o = Some(Vec::new());\n\
+                 if let Some(v) = o {\n\
+                     out += v.len();\n\
+                 }\n\
+                 out\n\
+             }\n",
+            "projected move operands",
+        ),
+        (
             "drop-promoted-option-vec-zst-move",
             "pub fn selected(o: Option<Vec<()>>, flag: bool) -> usize {\n\
                  if flag { match o { Some(v) => v.len(), None => 0 } } else { 1 }\n\
              }\n",
-            "in-memory downcast of",
+            "projected move operands",
         ),
     ] {
         let fixture = Capture::new(format!("{prelude}{body}").as_bytes());
@@ -282,13 +307,12 @@ fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
     }
 }
 
-/// `Vec::extend_from_slice` and `Vec::resize` are modeled as bitwise element
-/// copies, which matches Rust only for `TrivialClone` elements, and
-/// `Box<[T]>::clone` as clones that call no hand-written impl. An enum with a
-/// hand-written `Clone` that returns another variant is refused for each
-/// operation, with or without `#[derive(Copy)]`; the same enum with
-/// `#[derive(Clone, Copy)]` is admitted. (`Box<T>::clone` of such an enum calls
-/// its `clone`; see
+/// `Vec::extend_from_slice`, `Vec::resize`, and `Box<[T]>::clone` are modeled
+/// as bitwise element copies, which matches Rust only for `TrivialClone`
+/// elements. An enum with a hand-written `Clone` that returns another variant
+/// is refused for each operation, with or without `#[derive(Copy)]`; the same
+/// enum with `#[derive(Clone, Copy)]` is admitted. (`Box<T>::clone` of such an
+/// enum calls its `clone`; see
 /// `profile_v2_captures_box_clone_of_local_types_as_a_clone_call`.)
 #[test]
 fn profile_v2_clone_based_alloc_ops_require_trivial_clone_elements() {
@@ -299,30 +323,24 @@ fn profile_v2_clone_based_alloc_ops_require_trivial_clone_elements() {
         (
             "extend-from-slice",
             "pub fn selected(v: &mut Vec<E>, s: &[E]) { v.extend_from_slice(s) }\n",
-            "which is not `TrivialClone`",
         ),
-        (
-            "resize",
-            "pub fn selected(v: &mut Vec<E>, x: E) { v.resize(3, x) }\n",
-            "which is not `TrivialClone`",
-        ),
-        (
-            "boxed-slice-clone",
-            "pub fn selected(b: &Box<[E]>) -> Box<[E]> { b.clone() }\n",
-            "the `Clone` impl of `E` is not derived",
-        ),
+        ("resize", "pub fn selected(v: &mut Vec<E>, x: E) { v.resize(3, x) }\n"),
+        ("boxed-slice-clone", "pub fn selected(b: &Box<[E]>) -> Box<[E]> { b.clone() }\n"),
     ];
     // `Copy` with a hand-written `Clone` is not `TrivialClone` either.
     let copy_manual = "#[derive(Copy)]\npub enum E { A, B }\n\
                        impl Clone for E { fn clone(&self) -> E { E::B } }\n";
-    for (name, body, needle) in ops {
+    for (name, body) in ops {
         for prefix in [manual, copy_manual] {
             let refused = Capture::new(format!("{prefix}{body}").as_bytes());
             let output = refused.selected_command().arg("--panic=abort").output().unwrap();
             assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
             let failure = status(&output);
             assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
-            assert!(failure.to_string().contains(needle), "{name}: {failure}");
+            assert!(
+                failure.to_string().contains("which is not `TrivialClone`"),
+                "{name}: {failure}"
+            );
             refused.assert_no_capture_artifacts();
         }
 

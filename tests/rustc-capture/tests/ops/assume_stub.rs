@@ -247,11 +247,8 @@ pub fn portable(x: u32) -> u32 { x }
         (
             "unstubbed_target_feature",
             br#"#![no_std]
-pub struct Leaf;
-impl Leaf {
-    #[target_feature(enable = "sse2")]
-    pub unsafe fn sse2_leaf(x: u32) -> u32 { x }
-}
+#[target_feature(enable = "sse2")]
+pub unsafe fn sse2_leaf(x: u32) -> u32 { x }
 pub fn portable(x: u32) -> u32 { x }
 "#,
             &["--scope=crate"],

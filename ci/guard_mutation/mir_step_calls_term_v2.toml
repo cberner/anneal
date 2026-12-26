@@ -461,10 +461,10 @@ theorem_name = "refute_step_v2_sysroot_call_target_admitted"
 guard_id = "step_v2_call_nested_ref_signature"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedV2 refuses intra-crate calls to callees that return a reference to a place that holds references"
+description = "bodyCallAdmittedV2 refuses intra-crate calls to callees with &&int in their signature"
 anchor = '''
     bodyFakeAddressOfValidV2 callee &&
-    !bodyReturnsNestedRefV2 callee'''
+    !bodyHasNestedRefSignatureV2 callee'''
 replacement = '''
     bodyFakeAddressOfValidV2 callee &&
     true'''
@@ -637,10 +637,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "bodyCallAdmittedV2 rejects callees with ill-formed recursive types"
 anchor = '''
-    !bodyReturnsNestedRefV2 callee &&
+    !bodyHasNestedRefSignatureV2 callee &&
     callee.locals.all (recTyWfV2 none)'''
 replacement = '''
-    !bodyReturnsNestedRefV2 callee &&
+    !bodyHasNestedRefSignatureV2 callee &&
     true'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_rec_wf"
@@ -1112,32 +1112,6 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_slice_copy_from_slice_dst"
 
 [[guards]]
-guard_id = "core_writing_slice_sort_by_key_dst"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "sort_unstable_by_key rejects an indirect or overlapping destination"
-anchor = '''
-  | .sliceSortByKey _
-  | .iterator _'''
-replacement = '''
-  | .iterator _'''
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_slice_sort_by_key_dst"
-
-[[guards]]
-guard_id = "core_writing_iterator_op_dst"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "an operation of an iterator rejects an indirect or overlapping destination"
-anchor = '''
-  | .sliceSortByKey _
-  | .iterator _'''
-replacement = '''
-  | .sliceSortByKey _'''
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_iterator_op_dst"
-
-[[guards]]
 guard_id = "core_option_take_dst_admitted"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
@@ -1150,28 +1124,6 @@ replacement = '''
 '''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_core_option_take_dst_admitted"
-
-[[guards]]
-guard_id = "core_writing_vec_op_dst"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "the VecOps that write through their receiver reject an indirect or overlapping destination"
-anchor = "  | .vec (.memTake _) | .vec .pop | .vec .remove | .vec .swapRemove"
-replacement = "  | .vec (.memTake _)"
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_core_writing_vec_op_dst"
-
-[[guards]]
-guard_id = "core_writing_btree_set_op_dst"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "BTreeSet::insert rejects an indirect or overlapping destination"
-anchor = """
- | .vec .swapRemove
-  | .btreeSet (.insert _) =>"""
-replacement = " | .vec .swapRemove =>"
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_core_writing_btree_set_op_dst"
 
 [[guards]]
 guard_id = "step_v2_core_call_operands_admitted"
@@ -1838,28 +1790,12 @@ target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "Call admission rejects cursor field projections"
 anchor = """
     assertConditionTypesValid callee &&
-    bodyIteratorsOpaqueV2 callee &&"""
+    bodyIteratorUsesValidV2 callee &&"""
 replacement = """
     assertConditionTypesValid callee &&
     true &&"""
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_cursor_boundary_callee"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "step_v2_core_call_x86_operands"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
-target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "coreCallOperandsAdmittedV2 checks the operands of masked x86 loads and stores"
-anchor = '''
-  | .x86 op =>
-    !x86OpAccessesMemory op ||'''
-replacement = '''
-  | .x86 _ =>
-    true ||'''
-fixture_module = "StepCallsTermRefutations"
-theorem_name = "refute_step_v2_x86_operand_guards"
-sanity_module = "PositiveSanity"
 needs_wf_helper = false
 
 [[guards]]

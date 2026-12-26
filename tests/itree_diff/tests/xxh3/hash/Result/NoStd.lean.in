@@ -41,12 +41,12 @@ noncomputable abbrev baseline : Build where
 noncomputable abbrev onlyAvx2 : Build where
   hash64 := body%[NoStdAvx2] hash64_with_seed
   hash128 := body%[NoStdAvx2] hash128_with_seed
-  feature := [.avx2]
+  feature := .avx2
 
 noncomputable abbrev onlyAvx512f : Build where
   hash64 := body%[NoStdAvx512f] hash64_with_seed
   hash128 := body%[NoStdAvx512f] hash128_with_seed
-  feature := [.avx512f]
+  feature := .avx512f
 
 theorem P_baseline : P baseline = NoStdBaseline.program := by rfl
 theorem P_onlyAvx2 : P onlyAvx2 = NoStdAvx2.program := by rfl

@@ -11,20 +11,20 @@
 
 use super::*;
 
-pub(super) fn ret() -> Value {
+fn ret() -> Value {
     json!({ "kind": "ret" })
 }
 
-pub(super) fn deref() -> Value {
+fn deref() -> Value {
     json!({ "kind": "deref" })
 }
 
-pub(super) fn downcast(variant: usize) -> Value {
+fn downcast(variant: usize) -> Value {
     json!({ "kind": "downcast", "variant_idx": variant })
 }
 
 /// `&` or `&mut` of a place.
-pub(super) fn borrow(mutability: &str, local: usize, projection: &[Value]) -> Value {
+fn borrow(mutability: &str, local: usize, projection: &[Value]) -> Value {
     let place = json!({ "local": local, "projection": projection });
     json!({ "kind": "ref", "mutability": mutability, "place": place })
 }
@@ -199,28 +199,11 @@ fn mutable_payload_borrows_keep_the_variant() {
     assert_eq!(borrowed(&ty(wire), "mut", MUT), Unsupported);
 }
 
-/// The payload of an `Option<bool>` is the byte that is `2` for `None`, and
-/// that of an `Option<()>` comes after the tag.
-#[test]
-fn small_option_payloads_have_a_place() {
-    let payload = |ty: &Ty, byte: u8| {
-        let place = [deref(), downcast(1), field(0, ty)];
-        let tys = [reference(SHARED, ty.clone()), reference(SHARED, option(ty.clone()))];
-        let blocks = [block(&[assign(0, borrow("shared", 1, &place))], ret())];
-        run(body(1, &tys, &blocks), &[ptr(1, 0)], &[alloc(1, SHARED, &[byte])]).0
-    };
-    let inactive = Undefined(Some(UbClass::InactiveOptionPayloadRead));
-    assert_eq!(payload(&Ty::Bool, 0), Returned(ptr(1, 0)));
-    assert_eq!(payload(&Ty::Bool, 1), Returned(ptr(1, 0)));
-    assert_eq!(payload(&Ty::Bool, 2), inactive);
-    assert_eq!(payload(&Ty::Unit, 1), Returned(ptr(1, 1)));
-    assert_eq!(payload(&Ty::Unit, 0), inactive);
-}
-
 /// Capture marks the slice iterators of the standard library. A crate's own
-/// struct with the same fields is ordinary data, which a `&mut` may refer to.
+/// struct with the same fields is ordinary data, and Lean admits no `&mut`
+/// borrow of it.
 #[test]
-fn mutable_borrows_of_iterator_lookalikes_are_supported() {
+fn mutable_borrows_of_iterator_lookalikes_are_unsupported() {
     let bytes = reference(SHARED, slice(U8));
     let iter = iterator(strukt(88, 16, 3, &[(0, bytes.clone())]));
     let own = strukt(89, 16, 3, &[(0, bytes.clone())]);
@@ -243,18 +226,7 @@ fn mutable_borrows_of_iterator_lookalikes_are_supported() {
     assert_eq!(advance(&[]), first);
     assert_eq!(advance(std::slice::from_ref(&own)), first);
     for extra in [&own_mut, &tuple(&[own_mut.clone(), U8]), &option(own_mut.clone())] {
-        assert_eq!(advance(std::slice::from_ref(extra)), first, "{extra:?}");
-    }
-
-    // An iterator, or a reference to one, may be a part of another value.
-    let held = [
-        &iter,
-        &tuple(&[iter.clone(), U8]),
-        &tuple(&[iter_mut.clone(), U8]),
-        &option(iter_mut.clone()),
-    ];
-    for extra in held {
-        assert_eq!(advance(std::slice::from_ref(extra)), first, "{extra:?}");
+        assert_eq!(advance(std::slice::from_ref(extra)), Unsupported, "{extra:?}");
     }
 
     // A body without an iterator operation holds no iterator.
@@ -263,7 +235,7 @@ fn mutable_borrows_of_iterator_lookalikes_are_supported() {
     assert_eq!(idle(&own), Returned(Val::Unit));
     assert_eq!(idle(&tuple(&[own.clone(), U8])), Returned(Val::Unit));
     for extra in [&own_mut, &tuple(&[own_mut.clone(), U8]), &option(own_mut.clone())] {
-        assert_eq!(idle(extra), Returned(Val::Unit), "{extra:?}");
+        assert_eq!(idle(extra), Unsupported, "{extra:?}");
     }
 }
 
@@ -313,7 +285,7 @@ fn a_constant_false_guard_is_a_plain_use() {
             block(&[], ret()),
         ];
         let mut callee = body(1, &[U64, U64], &[block(&[assign(0, usage(cp(1)))], ret())]);
-        callee["target_feature"] = json!(["avx2"]);
+        callee["target_feature"] = json!("avx2");
         let bodies = [body(1, &[U64, U64, Ty::Bool], &blocks), callee];
         run_program(&program(&bodies), &[Val::u64(5)], &[]).0
     };

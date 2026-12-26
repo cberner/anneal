@@ -19,8 +19,6 @@ use crate::mir_shared::check_neon_session;
 
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
-    slice_core_call_op, structural_clone_op, structural_compare_op, unsupported_callee,
-    vec_core_call_op, vec_index_range_op,
 };
 
 /// The single const argument of a stdarch intrinsic. Only values that fit in
@@ -45,34 +43,24 @@ fn immediate<'tcx>(
 ///
 /// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
 /// library/stdarch/crates/core_arch/src/x86/:
-/// - mod.rs:59,192,309: "pub struct __m128i(2 x i64);",
-///   "pub struct __m256i(4 x i64);" and "pub struct __m512i(8 x i64);".
+/// - mod.rs:192,309: "pub struct __m256i(4 x i64);" and
+///   "pub struct __m512i(8 x i64);".
 /// - avx2.rs:84,3871 and avx512f.rs:780,30080:
 ///   "transmute(simd_add(a.as_i64x4(), b.as_i64x4()))",
 ///   "transmute(simd_add(a.as_i64x8(), b.as_i64x8()))",
 ///   "transmute(simd_xor(a.as_i64x4(), b.as_i64x4()))" and
 ///   "transmute(simd_xor(a.as_i32x16(), b.as_i32x16()))".
-///   sse2.rs:863,902, avx2.rs:264 and avx512f.rs:29552:
-///   "unsafe { simd_and(a, b) }", "unsafe { simd_xor(a, b) }",
-///   "unsafe { transmute(simd_and(a.as_i64x4(), b.as_i64x4())) }" and
-///   "unsafe { transmute(simd_and(a.as_i32x16(), b.as_i32x16())) }".
-///   AND and XOR on bits are independent of the partition into lanes.
-/// - avx.rs:2425,2823 and avx512f.rs:31331:
-///   "const { unsafe { mem::zeroed() } }", "i64x4::splat(a).as_m256i()" and
-///   "unsafe { transmute(i64x8::splat(a)) }".
-/// - sse2.rs:1333-1341 and avx.rs:1723-1731: the load uses
-///   "ptr::copy_nonoverlapping(" from "mem_addr as *const u8," for
-///   "mem::size_of::<__m128i>()," or "mem::size_of::<__m256i>(),"
-///   into a fresh vector. sse2.rs:1398 and avx.rs:1743: the store uses
-///   "mem_addr.write_unaligned(a);".
+///   XOR on bits is independent of the partition into lanes.
+/// - avx.rs:1723-1731,1743: the load uses "ptr::copy_nonoverlapping("
+///   from "mem_addr as *const u8," for "mem::size_of::<__m256i>(),"
+///   into a fresh vector. The store uses "mem_addr.write_unaligned(a);".
 ///   avx512f.rs:36066,36078: "ptr::read_unaligned(mem_addr)" and
 ///   "ptr::write_unaligned(mem_addr, a);". Both require full-range access
 ///   with byte alignment. The existing unaligned contracts also check
 ///   initialization and validity when reading.
-/// - sse2.rs:831, avx2.rs:2636,2867,3285, avx512f.rs:20343,20501,24649 and
-///   gfni.rs:242: "static_assert_uimm_bits!(MASK, 8);",
-///   "static_assert_uimm_bits!(IMM8, 8);" or
-///   "static_assert_uimm_bits!(B, 8);". Reject unresolved constants
+/// - avx2.rs:2636,2867,3285 and avx512f.rs:20343,20501,24649:
+///   "static_assert_uimm_bits!(MASK, 8);" or
+///   "static_assert_uimm_bits!(IMM8, 8);". Reject unresolved constants
 ///   and out-of-range values, including negative signed immediates.
 /// - avx.rs:2424-2426 and avx512f.rs:16684-16687: `_mm256_setzero_si256` is
 ///   "const { unsafe { mem::zeroed() } }" and `_mm512_setzero_si512` is
@@ -81,30 +69,28 @@ fn immediate<'tcx>(
 ///   `core::mem::zeroed` at its vector type, which has no heap handle and
 ///   no niche. MIR validation checks that type against the destination.
 ///
-/// See `execX86V2` and `execX86OpV2` for the other operations and their
-/// citations.
+/// See `execX86V2` for the other lane operations and their citations.
 fn x86_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     path: &str,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<ir::CoreCallOp> {
-    use ir::{X86Op, X86Vector};
     let error = || format!("unsupported x86 intrinsic or immediate in {path} {fn_args:?}");
     let (module, name) = path.split_once("::").ok_or_else(error)?;
-    // The type of the results, except for the one integer operation.
-    let vector = match name {
-        _ if name.starts_with("_mm_") => X86Vector::M128i,
-        _ if name.starts_with("_mm256_") => X86Vector::M256i,
-        _ => X86Vector::M512i,
+    let (lanes, align_log2) = match module {
+        "avx" | "avx2" => (4, 5),
+        "avx512f" => (8, 6),
+        _ => return Err(error()),
     };
-    let ty = vector.ty();
+    let ty = ir::Ty::Simd {
+        elem: ir::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
+        lanes,
+        align_log2,
+    };
     let immediate = || immediate(tcx, typing_env, fn_args).ok_or_else(error);
-    let x86 = |op| ir::CoreCallOp::X86 { op };
     Ok(match (module, name) {
-        ("sse2", "_mm_srli_epi64")
-        | ("avx2", "_mm256_srli_epi64")
-        | ("avx512f", "_mm512_srli_epi64") => {
+        ("avx2", "_mm256_srli_epi64") | ("avx512f", "_mm512_srli_epi64") => {
             ir::CoreCallOp::X86SrliEpi64 { ty, imm: immediate()? }
         }
         ("avx2", "_mm256_slli_epi64") | ("avx512f", "_mm512_slli_epi64") => {
@@ -113,45 +99,19 @@ fn x86_call<'tcx>(
         ("avx2", "_mm256_shuffle_epi32") | ("avx512f", "_mm512_shuffle_epi32") => {
             ir::CoreCallOp::X86ShuffleEpi32 { ty, imm: immediate()? }
         }
-        ("gfni", "_mm512_gf2p8affine_epi64_epi8") => {
-            x86(X86Op::Mm512Gf2p8affineEpi64Epi8 { imm: immediate()? })
-        }
         _ if !fn_args.is_empty() => return Err(error()),
         ("avx2", "_mm256_add_epi64") | ("avx512f", "_mm512_add_epi64") => ir::CoreCallOp::SimdAdd { ty },
-        ("sse2", "_mm_xor_si128")
-        | ("avx2", "_mm256_xor_si256")
-        | ("avx512f", "_mm512_xor_si512") => ir::CoreCallOp::SimdXor { ty },
-        ("sse2", "_mm_and_si128")
-        | ("avx2", "_mm256_and_si256")
-        | ("avx512f", "_mm512_and_si512") => ir::CoreCallOp::SimdAnd { ty },
+        ("avx2", "_mm256_xor_si256") | ("avx512f", "_mm512_xor_si512") => ir::CoreCallOp::SimdXor { ty },
         ("avx2", "_mm256_mul_epu32") | ("avx512f", "_mm512_mul_epu32") => ir::CoreCallOp::X86MulEpu32 { ty },
         ("avx", "_mm256_set1_epi32") | ("avx512f", "_mm512_set1_epi32") => ir::CoreCallOp::X86Set1Epi32 { ty },
         ("avx", "_mm256_set_epi64x") | ("avx512f", "_mm512_set_epi64") => ir::CoreCallOp::X86SetEpi64 { ty },
-        ("avx", "_mm256_set1_epi64x") | ("avx512f", "_mm512_set1_epi64") => {
-            ir::CoreCallOp::SimdSplat { ty }
-        }
         ("avx", "_mm256_setzero_si256") | ("avx512f", "_mm512_setzero_si512") => ir::CoreCallOp::MemZeroed { ty },
-        ("sse2", "_mm_loadu_si128")
-        | ("avx", "_mm256_loadu_si256")
-        | ("avx512f", "_mm512_loadu_si512") => {
+        ("avx", "_mm256_loadu_si256") | ("avx512f", "_mm512_loadu_si512") => {
             ir::CoreCallOp::PtrReadUnaligned { mutability: ir::Mutability::Shared, ty }
         }
-        ("sse2", "_mm_storeu_si128")
-        | ("avx", "_mm256_storeu_si256")
-        | ("avx512f", "_mm512_storeu_si512") => ir::CoreCallOp::PtrWriteUnaligned { ty },
-        ("sse2", "_mm_set1_epi8")
-        | ("avx", "_mm256_set1_epi8")
-        | ("avx512f", "_mm512_set1_epi8") => x86(X86Op::Set1Epi8 { vector }),
-        ("ssse3", "_mm_shuffle_epi8")
-        | ("avx2", "_mm256_shuffle_epi8")
-        | ("avx512bw", "_mm512_shuffle_epi8") => x86(X86Op::ShuffleEpi8 { vector }),
-        ("avx2", "_mm256_andnot_si256") => x86(X86Op::Mm256AndnotSi256),
-        ("avx2", "_mm256_cmpeq_epi8") => x86(X86Op::Mm256CmpeqEpi8),
-        ("avx512f", "_mm512_broadcast_i32x4") => x86(X86Op::Mm512BroadcastI32x4),
-        ("avx512bw", "_mm512_maskz_mov_epi8") => x86(X86Op::Mm512MaskzMovEpi8),
-        ("avx512bw", "_mm512_maskz_loadu_epi8") => x86(X86Op::Mm512MaskzLoaduEpi8),
-        ("avx512bw", "_mm512_mask_storeu_epi8") => x86(X86Op::Mm512MaskStoreuEpi8),
-        ("bmi1", "_bextr2_u32") => x86(X86Op::Bextr2U32),
+        ("avx", "_mm256_storeu_si256") | ("avx512f", "_mm512_storeu_si512") => {
+            ir::CoreCallOp::PtrWriteUnaligned { ty }
+        }
         _ => return Err(error()),
     })
 }
@@ -707,9 +667,7 @@ fn try_key_call<'tcx>(
 }
 
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
-/// closed [`ir::CoreCallOp`] table, refusing every other callee. Capture has
-/// replaced the calls that run the library's own body before
-/// ([`crate::extract::expand`]).
+/// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
 /// The callee is identified by [`core_or_alloc_def_path`] (pinned to the
 /// sysroot `alloc` or the authenticated sysroot `core`), after resolving a
@@ -730,9 +688,9 @@ fn try_key_call<'tcx>(
 /// - `<[T]>::get_unchecked::<I>`
 ///   (`get_unchecked<I>(&self, index: I) -> &I::Output`), admitted for
 ///   `I = Range<usize>`, `RangeTo<usize>`, `RangeFrom<usize>` (over integer
-///   slices `[Int]`), or `usize` (over sized ref-free elements and owned data,
-///   `SliceIndex<[T]>` in `library/core/src/slice/index.rs`), and
-///   `<[T]>::get_unchecked_mut::<usize>` over the same elements;
+///   slices `[Int]`), or `usize` (over sized ref-free elements,
+///   `SliceIndex<[T]>` in `library/core/src/slice/index.rs`);
+///   `get_unchecked_mut` is not captured;
 /// - `<*const T>::{add, offset, sub, wrapping_offset, wrapping_add,
 ///   wrapping_sub, byte_offset, byte_add, byte_sub, wrapping_byte_offset,
 ///   wrapping_byte_add, wrapping_byte_sub, cast, is_null, is_aligned, read,
@@ -792,10 +750,7 @@ fn try_key_call<'tcx>(
 ///   structural `<[T; N] as core::cmp::PartialEq>::eq`.
 ///
 /// It also maps the `Vec<T, Global>` and `Box<T, Global>` methods matched
-/// below, whose contracts are stated in `Trusted.MirSemantics.AllocContracts`,
-/// the calls that clone, move, or drop their elements
-/// ([`vec_core_call_op`]), and further slice operations
-/// ([`slice_core_call_op`]).
+/// below, whose contracts are stated in `Trusted.MirSemantics.AllocContracts`.
 ///
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L101-L138
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L639-L660
@@ -861,11 +816,6 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     if let Some(op) = try_key_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
-    // Byte slices come first: Tree Borrows runs their operation, but no
-    // structural one.
-    if let Some(op) = structural_compare_op(tcx, typing_env, def_id, fn_args)? {
-        return Ok(op);
-    }
     if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {
         return Ok(op);
     }
@@ -911,7 +861,10 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         (def_id, fn_args)
     };
     let Some(path) = core_or_alloc_def_path(tcx, def_id) else {
-        return Err(unsupported_callee(tcx, def_id));
+        return Err(format!(
+            "external call to non-core/non-alloc def `{}` is unsupported",
+            tcx.def_path_str(def_id)
+        ));
     };
     if let Some(x86) = path.strip_prefix("core::core_arch::x86::") {
         return x86_call(tcx, typing_env, x86, fn_args);
@@ -977,18 +930,6 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     }
     if let Some(op) = non_null_core_call_op(tcx, &path, fn_args) {
         return op;
-    }
-    if let Some(op) = slice_core_call_op(tcx, &path, fn_args)? {
-        return Ok(op);
-    }
-    if let Some(op) = structural_clone_op(tcx, typing_env, def_id, &path, fn_args)? {
-        return Ok(op);
-    }
-    if let Some(op) = vec_core_call_op(tcx, typing_env, &path, fn_args)? {
-        return Ok(op);
-    }
-    if let Some(op) = crate::extract::collections::btree_set_op(tcx, typing_env, &path, fn_args)? {
-        return Ok(op);
     }
     match path.as_str() {
         "core::slice::<impl [T]>::len"
@@ -2050,32 +1991,6 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecLen)
         }
-        // `library/alloc/src/vec/mod.rs:1972-1976,2056-2060`, `rust-lang/rust`
-        // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
-        //
-        // > "pub const fn as_ptr(&self) -> *const T {"
-        // > "pub const fn as_mut_ptr(&mut self) -> *mut T {"
-        "alloc::vec::Vec::<T, A>::as_ptr" | "alloc::vec::Vec::<T, A>::as_mut_ptr" => {
-            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
-                return Err(format!(
-                    "`{path}` requires experimental Profile v3 Tree Borrows \
-                     (--experimental-tree-borrows)"
-                ));
-            }
-            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
-            let elem_ty = fn_args
-                .first()
-                .and_then(|a| a.as_type())
-                .ok_or_else(|| format!("missing Vec element type in {path}"))?;
-            Ok(ir::CoreCallOp::VecAsPtr {
-                mutability: if path.ends_with("::as_mut_ptr") {
-                    ir::Mutability::Mut
-                } else {
-                    ir::Mutability::Shared
-                },
-                elem: ty(tcx, elem_ty)?,
-            })
-        }
         "alloc::vec::Vec::<T, A>::push" | "alloc::vec::Vec::<T>::push" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecPush)
@@ -2094,12 +2009,6 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         "alloc::vec::Vec::<T, A>::reserve" | "alloc::vec::Vec::<T>::reserve" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecReserve)
-        }
-        "alloc::vec::Vec::<T, A>::drain"
-            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2 =>
-        {
-            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
-            Ok(ir::CoreCallOp::Iterator { op: ir::IteratorOp::VecDrain })
         }
         "<alloc::vec::Vec<T, A> as core::ops::index::Index<I>>::index"
         | "<alloc::vec::Vec<T, A> as core::ops::Index<I>>::index" => {
@@ -2120,18 +2029,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 check_alloc_global_arg(tcx, fn_args, 2, &path)?;
                 return Ok(ir::CoreCallOp::VecIndexFull);
             }
-            if let Some(op) = vec_index_range_op(tcx, &path, fn_args, ir::Mutability::Shared)? {
-                return Ok(op);
-            }
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndex)
         }
         "<alloc::vec::Vec<T, A> as core::ops::index::IndexMut<I>>::index_mut"
         | "<alloc::vec::Vec<T, A> as core::ops::IndexMut<I>>::index_mut" => {
-            if let Some(op) = vec_index_range_op(tcx, &path, fn_args, ir::Mutability::Mut)? {
-                return Ok(op);
-            }
             check_vec_index_usize_arg(fn_args, &path)?;
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndexMut)

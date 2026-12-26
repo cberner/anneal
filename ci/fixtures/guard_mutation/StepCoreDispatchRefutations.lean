@@ -229,16 +229,6 @@ theorem refute_step_v2_get_unchecked_index_elem_stride :
       .ok (.ptr ⟨some 1, 2, .isize⟩) :=
   rfl
 
-/-- Guard `step_v2_get_unchecked_index_out_elem`: `get_unchecked(0)` on `&[u8]`
-returns no `&i8`. -/
-theorem refute_step_v2_get_unchecked_index_out_elem :
-    execCoreCallOp sharedInit2Mem .sliceGetUncheckedIndex
-      [(.ref .shared (.slice (.int .i8 false)),
-        .slicePtr ⟨some 1, 0, .isize⟩ 2),
-       (.int .isize false, .scalar ⟨.isize, false, 0⟩)]
-      (.ref .shared (.int .i8 true)) = .error .unsupported :=
-  rfl
-
 /-- Guard `step_v2_usize_unchecked_sub_underflow`: `usize::unchecked_sub(0, 1)`
 faults with `.undefined` instead of silently saturating `0 - 1 = 0`. -/
 theorem refute_step_v2_usize_unchecked_sub_underflow :
@@ -756,58 +746,6 @@ theorem refute_page_slice_copy_within_write :
        match move st with | (.fault .undefined, _, _) => true | _ => false) = true :=
   ⟨rfl, rfl⟩
 
-/-- One element of 24 bytes in allocation `1`, which holds an empty `Vec<u8>`:
-capacity `0`, the dangling pointer `1`, and length `0`. -/
-private noncomputable def tbVecSliceState : StateTb :=
-  let zeros (n : Nat) : List AllocByte := List.replicate n (.init 0 none)
-  let a : Allocation :=
-    { allocId := 1, alignLog2 := 3, mutability := .mut,
-      bytes := zeros 8 ++ (.init 1 none :: zeros 15), live := true }
-  { frames := []
-    nextFrameId := 2
-    nextTag := 2
-    tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24
-    memTags := []
-    allocRootTags := [(1, 1)]
-    callerMem := ⟨[a]⟩
-    mem := { nextAllocId := 2, allocations := [a] } }
-
-/-- How `op` ends under Tree Borrows on the one element of `tbVecSliceState`,
-taken as an `elem`, with the index or the middle `0`. -/
-private noncomputable def tbOneElemCall (op : CoreCallOp) (elem dstTy : MirTy) :
-    Option FaultKind :=
-  match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
-      tbVecSliceState op
-      [(.ref .mut (.slice elem), .slicePtr ⟨some 1, 0, .isize⟩ 1),
-       (.int .isize false, .scalar ⟨.isize, false, 0⟩)]
-      [.ptrTag (some 1), .none] dstTy with
-  | (.fault k, _, _) => some k
-  | _ => none
-
-/-- Anti-overreach canary: both calls run on an array of bytes. -/
-theorem positive_tb_slice_elem_calls :
-    let elem : MirTy := .array (.int .i8 false) 24
-    let half : MirTy := .ref .mut (.slice elem)
-    tbOneElemCall .sliceGetUncheckedIndex elem (.ref .mut elem) = none ∧
-    tbOneElemCall (.sliceSplitAt .mut elem) elem (.tuple [half, half]) = none :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `tb_get_unchecked_index_heap_elem`: under Tree Borrows,
-`get_unchecked_mut` refuses an element that owns a heap buffer. -/
-theorem refute_tb_get_unchecked_index_heap_elem :
-    let elem : MirTy := .vec (.int .i8 false)
-    tbOneElemCall .sliceGetUncheckedIndex elem (.ref .mut elem) =
-      some .unsupported :=
-  rfl
-
-/-- Guard `tb_slice_split_at_heap_elem`: so does `split_at_mut`. -/
-theorem refute_tb_slice_split_at_heap_elem :
-    let elem : MirTy := .vec (.int .i8 false)
-    let half : MirTy := .ref .mut (.slice elem)
-    tbOneElemCall (.sliceSplitAt .mut elem) elem (.tuple [half, half]) =
-      some .unsupported :=
-  rfl
-
 /-- Guard `tb_slice_as_mut_ptr_no_writable`: `sliceAsMutPtr` keeps the returned
 `*mut u8` tag in `Reserved` (not `Unique`), so a subsequent read through the
 parent slice tag (`self.len()`) does not freeze the raw pointer before a write.
@@ -1064,7 +1002,7 @@ theorem refute_page_option_unwrap_borrowed_struct :
       (execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
         (.optionUnwrap inner) [(adt, v)] [.some (.seq [.ptrTag (some 1)])] inner).1
     let x := Val.adtVal 1 (.tuple [.ptr ⟨some 1, 0, .isize⟩])
-    isSupportedTbLocalTy inner = true ∧ tyNeedsRefHolderV2 inner = true ∧
+    isSupportedTbLocalTy inner = true ∧ isSupportedV2LocalTy inner = false ∧
     (match run 2 x with | .ok (.ptr _) _ => true | _ => false) = true ∧
     run 3 x = .fault .undefined ∧ run 2 (.adtVal 0 (.tuple [])) = .panicked :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
@@ -1344,7 +1282,7 @@ theorem refute_step_v2_int_try_from_guards :
 
 /-- Require a boolean destination for CPU detection. -/
 theorem refute_step_v2_x86_detect :
-    execCoreCallOp MemoryState.empty (.x86Detect .avx2 true) [] .unit =
+    execCoreCallOp MemoryState.empty (.x86Detect false true) [] .unit =
       .error .unsupported :=
   rfl
 
@@ -1381,17 +1319,6 @@ theorem refute_step_v2_x86_immediate :
     execCoreCallOp MemoryState.empty (.x86SrliEpi64 ty 256)
       [(ty, v)] ty = .error .unsupported :=
   rfl
-
-/-- Guard `step_v2_x86_layout`: only the right shift has a version for
-`__m128i`. -/
-theorem refute_step_v2_x86_layout :
-    let ty := MirTy.simd (.int .i64 true) 2 4
-    let v := Val.array (List.replicate 2 (.scalar ⟨.i64, true, 0⟩))
-    execCoreCallOp MemoryState.empty (.x86SlliEpi64 ty 1)
-      [(ty, v)] ty = .error .unsupported ∧
-    execCoreCallOp MemoryState.empty (.x86MulEpu32 ty)
-      [(ty, v), (ty, v)] ty = .error .unsupported :=
-  ⟨rfl, rfl⟩
 
 noncomputable def neonU64x2Ty : MirTy := .simd (.int .i64 false) 2 4
 noncomputable def neonU32x2Ty : MirTy := .simd (.int .i32 false) 2 3
@@ -1504,254 +1431,6 @@ theorem refute_step_v2_neon_ld1_array_body :
     run { body with basicBlocks := [] } = .fault .unsupported ∧
       run body = .ok (neonPair .i64 lane lane) mem :=
   ⟨rfl, rfl⟩
-
-/-- Guard `step_v2_x86_tb_memory`: the masked x86 loads and stores are not pure
-operations. Only `execRawAccessTb` may execute them. -/
-theorem refute_step_v2_x86_tb_memory :
-    isPureValueCoreCallOpTb (.x86 .mm512MaskzLoaduEpi8) = false ∧
-      isPureValueCoreCallOpTb (.x86 .mm512MaskStoreuEpi8) = false :=
-  ⟨rfl, rfl⟩
-
-private def rawByteTy : MirTy := .int .i8 false
-private def rawHalfTy : MirTy := .int .i16 false
-
-/-- Pointer to the first byte of allocation 1 of `tbTwoAllocState`. -/
-private noncomputable def rawPtr1 : Val := .ptr ⟨some 1, 0, .isize⟩
-
-private noncomputable def rawCall (st : StateTb) (op : CoreCallOp)
-    (args : List (MirTy × Val)) (tags : List TbTagVal) (dst : MirTy) :
-    CoreCallOutcome × TbTagVal × StateTb :=
-  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st op args
-    tags dst
-
-private noncomputable def rawStore (st : StateTb) (tag : TbTagVal) :
-    CoreCallOutcome × TbTagVal × StateTb :=
-  rawCall st (.ptrWriteUnaligned rawHalfTy)
-    [(.rawPtr .mut rawHalfTy, rawPtr1),
-      (rawHalfTy, .scalar ⟨.i16, false, BitVec.ofNat 128 0x0201⟩)]
-    [tag, .none] .unit
-
-/-- Store the bytes of a vector that `mask` selects at the start of allocation
-1. -/
-private noncomputable def rawMaskedStore (st : StateTb) (tag : TbTagVal)
-    (mask : Nat) : CoreCallOutcome × TbTagVal × StateTb :=
-  let lane : Val := .scalar ⟨.i64, true, BitVec.ofNat 128 0x0201⟩
-  rawCall st (.x86 .mm512MaskStoreuEpi8)
-    [(.rawPtr .mut (.int .i8 true), rawPtr1),
-      (.int .i64 false, .scalar ⟨.i64, false, BitVec.ofNat 128 mask⟩),
-      (.simd (.int .i64 true) 8 6, .array (List.replicate 8 lane))]
-    [tag, .none, .none] .unit
-
-private noncomputable def rawOutcome :
-    CoreCallOutcome × TbTagVal × StateTb → Option FaultKind
-  | (.fault k, _, _) => some k
-  | _ => none
-
-/-- The state and pointer tag after `as_ptr` (`sliceAsPtr`) or `as_mut_ptr`
-(`sliceAsMutPtr`) on a slice of allocation 1. -/
-private noncomputable def rawDerived (m : Mutability) : StateTb × TbTagVal :=
-  let op : CoreCallOp := match m with
-    | .shared => .sliceAsPtr rawByteTy
-    | .mut => .sliceAsMutPtr rawByteTy
-  match rawCall tbTwoAllocState op
-      [(.ref m (.slice rawByteTy), .slicePtr ⟨some 1, 0, .isize⟩ 2)]
-      [.ptrTag (some 1)] (.rawPtr m rawByteTy) with
-  | (.ok _ _, tag, st) => (st, tag)
-  | _ => (tbTwoAllocState, .none)
-
-/-- Guards `tb_raw_access_checked` and `tb_raw_store_is_write`: Tree Borrows
-decides whether a pointer may be used. A pointer without a tag may not, and one
-from `as_ptr` may not be written through. -/
-theorem refute_tb_raw_store_through_shared :
-    rawOutcome (rawStore tbTwoAllocState (.ptrTag none)) = some .undefined ∧
-      rawOutcome (rawStore (rawDerived .shared).1 (rawDerived .shared).2) =
-        some .undefined ∧
-      rawOutcome (rawStore (rawDerived .mut).1 (rawDerived .mut).2) = none :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- Guard `tb_raw_masked_store_is_write`: as above, for a masked store, which
-accesses nothing if the mask is 0. -/
-theorem refute_tb_raw_masked_store_through_shared :
-    let store := rawMaskedStore (rawDerived .shared).1 (rawDerived .shared).2
-    rawOutcome (store 3) = some .undefined ∧ rawOutcome (store 0) = none ∧
-      rawOutcome (rawMaskedStore (rawDerived .mut).1 (rawDerived .mut).2 3) =
-        none :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- A pointer from `as_mut_ptr` that a later write through the slice, to the
-second byte, has disabled for that byte. -/
-private noncomputable def rawStale : StateTb :=
-  match tbAccessMem (rawDerived .mut).1 (some 1) (some 1) 1 1 .write with
-  | .ok st => st
-  | .error _ => tbTwoAllocState
-
-/-- Guards `tb_raw_access_size` and `tb_raw_masked_access_bytes`: every byte
-that is stored needs permission, and no other byte. -/
-theorem refute_tb_raw_store_bytes :
-    let tag := (rawDerived .mut).2
-    rawOutcome (rawStore rawStale tag) = some .undefined ∧
-      rawOutcome (rawMaskedStore rawStale tag 2) = some .undefined ∧
-      rawOutcome (rawMaskedStore rawStale tag 1) = none :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- Guard `tb_raw_load_is_checked`: a load is an access too. -/
-theorem refute_tb_raw_load_untagged :
-    rawOutcome (rawCall tbTwoAllocState (.ptrReadUnaligned .shared rawHalfTy)
-        [(.rawPtr .shared rawHalfTy, rawPtr1)] [.ptrTag none] rawHalfTy) =
-      some .undefined ∧
-    rawOutcome (rawCall tbTwoAllocState (.ptrReadUnaligned .shared rawHalfTy)
-        [(.rawPtr .shared rawHalfTy, rawPtr1)] [.ptrTag (some 1)] rawHalfTy) =
-      none :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `tb_raw_masked_load_is_checked`: as above, for a masked load, which
-accesses nothing if the mask is 0. -/
-theorem refute_tb_raw_masked_load_untagged :
-    let load (mask : Nat) (tag : Option Nat) :=
-      rawOutcome (rawCall tbTwoAllocState (.x86 .mm512MaskzLoaduEpi8)
-        [(.int .i64 false, .scalar ⟨.i64, false, BitVec.ofNat 128 mask⟩),
-          (.rawPtr .shared (.int .i8 true), rawPtr1)]
-        [.none, .ptrTag tag] (.simd (.int .i64 true) 8 6))
-    load 3 none = some .undefined ∧ load 0 none = none ∧
-      load 3 (some 1) = none :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- `tbTwoAllocState` with a `Vec<u8>` in allocation 1 that has the buffer 2. -/
-private noncomputable def vecState : StateTb :=
-  let word (prov : Option AllocId) (n : UInt8) : List AllocByte :=
-    .init n prov :: List.replicate 7 (.init 0 prov)
-  let vec : Allocation := { tbSliceAlloc1 with
-    alignLog2 := 3, bytes := word none 2 ++ word (some 2) 0 ++ word none 2 }
-  { tbTwoAllocState with
-    mem := { nextAllocId := 3, allocations := [vec, tbSliceAlloc2] }
-    tbState := miriInitAllocTree
-      (miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24) 2 2 2
-    memTags := [⟨1, 8, 2⟩] }
-
-/-- Whether the pointer from `Vec::as_ptr` (`.shared`) or `Vec::as_mut_ptr`
-(`.mut`) may be used for `access`. -/
-private noncomputable def vecPtrAllows (m : Mutability)
-    (access : MiriAccessKind) : Option Bool :=
-  match rawCall vecState (.vecAsPtr m rawByteTy)
-      [(.ref m (.vec rawByteTy), rawPtr1)] [.ptrTag (some 1)]
-      (.rawPtr m rawByteTy) with
-  | (.ok (.ptr _) _, tag, st) =>
-    match tbAccessMem st (some 2) (tbExtractPtrTag? tag) 0 2 access with
-    | .ok _ => some true
-    | .error _ => some false
-  | _ => none
-
-/-- Guard `tb_vec_as_ptr_read_only`: the pointer from `Vec::as_ptr` may be used
-to read the buffer, and not to write it. -/
-theorem refute_tb_vec_as_ptr_read_only :
-    vecPtrAllows .shared .read = some true ∧
-      vecPtrAllows .shared .write = some false ∧
-      vecPtrAllows .mut .write = some true :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- `vecState`, and the tag of a shared reference to the `Vec`. -/
-private noncomputable def vecShared : StateTb × TbTagVal :=
-  match tbReborrowVal vecState none .default_ false
-      (.ref .shared (.vec rawByteTy)) rawPtr1 (.ptrTag (some 1))
-      { isFreeze := true } none with
-  | .ok shared => shared
-  | .error _ => (vecState, .none)
-
-/-- The faults of `Vec::as_ptr` and `Vec::as_mut_ptr`, if `self` has the tag
-`self.2`. -/
-private noncomputable def vecFaults (self : StateTb × TbTagVal) :
-    List (Option FaultKind) :=
-  [Mutability.shared, .mut].map fun m =>
-    rawOutcome (rawCall self.1 (.vecAsPtr m rawByteTy)
-      [(.ref m (.vec rawByteTy), rawPtr1)] [self.2] (.rawPtr m rawByteTy))
-
-/-- Guards `tb_vec_as_ptr_self` and `tb_vec_as_mut_ptr_self`: these methods read
-the `Vec` through `self`, and `as_mut_ptr` takes it by a reference that may
-write. -/
-theorem refute_tb_vec_self :
-    vecFaults (vecState, .ptrTag none) = [some .undefined, some .undefined] ∧
-      vecFaults vecShared = [none, some .undefined] ∧
-      vecFaults (vecState, .ptrTag (some 1)) = [none, none] :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- Guards `tb_vec_as_ptr_mutability`, `tb_vec_as_ptr_elem`, and
-`tb_vec_as_ptr_result`: the two methods need matching types. -/
-theorem refute_tb_vec_as_ptr_types :
-    let call (m : Mutability) (elem : MirTy) (selfMut : Mutability)
-        (dst : MirTy) :=
-      rawOutcome (rawCall vecState (.vecAsPtr m elem)
-        [(.ref selfMut (.vec rawByteTy), rawPtr1)] [.ptrTag (some 1)] dst)
-    call .mut rawByteTy .mut (.rawPtr .mut rawByteTy) = none ∧
-      call .mut rawByteTy .shared (.rawPtr .mut rawByteTy) =
-        some .unsupported ∧
-      call .shared .bool .shared (.rawPtr .shared .bool) =
-        some .unsupported ∧
-      call .shared rawByteTy .shared (.rawPtr .mut rawByteTy) =
-        some .unsupported :=
-  ⟨rfl, rfl, rfl, rfl⟩
-
-/-- Eight bytes in allocation 1. -/
-private noncomputable def rawEight : StateTb :=
-  let eight : Allocation := { tbSliceAlloc1 with
-    bytes := List.replicate 8 (.init 0 none) }
-  { tbTwoAllocState with
-    mem := { nextAllocId := 3, allocations := [eight, tbSliceAlloc2] }
-    tbState := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 8 }
-
-/-- Guard `tb_raw_access_refuses_pointers`: the rule does not track the tags of
-pointers in memory, so it refuses to load or store them, here an `AtomicPtr`. -/
-theorem refute_tb_raw_access_of_pointer :
-    let ptrTy : MirTy := .atomic (.rawPtr .mut rawByteTy)
-    rawOutcome (rawCall rawEight (.ptrReadUnaligned .shared ptrTy)
-        [(.rawPtr .shared ptrTy, rawPtr1)] [.ptrTag (some 1)] ptrTy) =
-      some .unsupported ∧
-    rawOutcome (rawCall rawEight (.ptrReadUnaligned .shared (.int .i64 false))
-        [(.rawPtr .shared (.int .i64 false), rawPtr1)] [.ptrTag (some 1)]
-        (.int .i64 false)) = none :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `tb_raw_access_refuses_fn_pointers`: a function pointer has no tag
-that would show whether it is whole, so it is refused as well. -/
-theorem refute_tb_raw_access_of_fn_pointer :
-    let fnTy : MirTy := .fnPtr 1
-    rawOutcome (rawCall rawEight (.ptrWriteUnaligned fnTy)
-        [(.rawPtr .mut fnTy, rawPtr1), (fnTy, .ptr ⟨some 0, 1, .isize⟩)]
-        [.ptrTag (some 1), .none] .unit) = some .unsupported :=
-  rfl
-
-/-- Guards `tb_wrapping_moves_fn_address` and
-`tb_wrapping_moves_wide_fn_address`: in a program with function pointers, the
-address of a function (in the reserved allocation 0) cannot move to where that
-of another one is. -/
-theorem refute_tb_wrapping_moves_fn_address :
-    let moves (ty : MirTy) (signed : Bool) (p : Val) (op : CoreCallOp) :=
-      rawOutcome (rawCall { tbTwoAllocState with run := { fnPtrs := true } } op
-        [(.rawPtr .mut ty, p),
-          (.int .isize signed, .scalar ⟨.isize, signed, BitVec.ofNat 128 1⟩)]
-        [.ptrTag none, .none] (.rawPtr .mut ty))
-    let outcomes (aid : Nat) :=
-      let thin : Val := .ptr ⟨some aid, 1, .isize⟩
-      [.ptrWrappingAdd .mut rawByteTy, .ptrWrappingSub .mut rawByteTy,
-          .ptrWrappingByteAdd .mut rawByteTy,
-          .ptrWrappingByteSub .mut rawByteTy].map
-        (moves rawByteTy false thin) ++
-      [.ptrWrappingOffset .mut rawByteTy,
-          .ptrWrappingByteOffset .mut rawByteTy].map
-        (moves rawByteTy true thin) ++
-      [moves (.slice rawByteTy) false (.slicePtr ⟨some aid, 1, .isize⟩ 1)
-        (.ptrWrappingByteAdd .mut (.slice rawByteTy))]
-    outcomes 0 = List.replicate 7 (some .unsupported) ∧
-      outcomes 1 = List.replicate 7 none :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `tb_raw_store_clears_tags`: a store overwrites the pointers that were
-in the bytes. -/
-theorem refute_tb_raw_store_clears_tags :
-    let st := { tbTwoAllocState with memTags := [⟨1, 0, 7⟩, ⟨2, 0, 7⟩] }
-    (match rawStore st (.ptrTag (some 1)) with
-      | (.ok _ _, _, st) => st.memTags.map (fun t => t.allocId)
-      | _ => []) = [2] :=
-  rfl
 
 /-- Guard `step_v2_neon_tb_memory`: Tree Borrows execution has no rule for the
 NEON memory intrinsics or the detector, so they are not pure operations. -/
@@ -2401,109 +2080,5 @@ theorem refute_page_error_bytes_tag :
         Nat.beq (p.allocId.getD 0) 2 && Nat.blt 4 t && s.tbState.frames.isEmpty
       | _ => false) = true :=
   by decide +kernel
-
-/-- Guard `ref_holders_tb_contract`: Tree Borrows refuses `size_of_val(&word)`
-for a `word: Word` of type `struct Word<'a>(&'a mut u64)`, whose contract
-follows the stored reference. A reference that is no longer live is undefined
-there, as for any other type. -/
-theorem refute_tb_ref_holder_calls :
-    let u64 : MirTy := .int .i64 false
-    let word : MirTy := .struct_ ⟨11, 8, 3, [0]⟩ [.ref .mut u64]
-    let slot (aid target : AllocId) (live : Bool) : Allocation :=
-      { allocId := aid, alignLog2 := 3, mutability := .mut, live := live
-        bytes := List.replicate 8 (.init 0 (some target)) }
-    let run (ty : MirTy) (live : Bool) : CoreCallOutcome :=
-      let st : StateTb := {
-        frames := []
-        nextFrameId := 1
-        nextTag := 1
-        tbState := { frames := [], allocTrees := [] }
-        memTags := []
-        allocRootTags := []
-        callerMem := ⟨[]⟩
-        mem := { nextAllocId := 4, allocations := [slot 2 3 live, slot 3 3 true] }
-      }
-      let st1 := tbRegisterMissingAllocs st st.mem.allocations
-      let p : Val := .ptr ⟨some 2, 0, .isize⟩
-      (execCoreCallTb {} 0 { isFreeze := true } st1 (.memSizeOfVal ty)
-        [(.ref .shared ty, p)] [tbStampValFromRoots st1.allocRootTags p]
-        (.int .isize false)).1
-    run word true = .fault .unsupported ∧
-    run word false = .fault .undefined ∧
-    (match run (.ref .mut u64) true with
-      | .ok (.scalar v) _ => Nat.beq v.bits.toNat 8
-      | _ => false) = true :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- What `op` gives for the argument `v : ty` in Tree Borrows. Allocation 2
-holds a pointer to allocation 3, which points to itself. -/
-private noncomputable def runHolderTb (op : CoreCallOp) (ty : MirTy) (v : Val)
-    (dst : MirTy) : CoreCallOutcome :=
-  let slot (aid : AllocId) : Allocation :=
-    { allocId := aid, alignLog2 := 3, mutability := .mut
-      bytes := List.replicate 8 (.init 0 (some 3)) }
-  let st : StateTb := {
-    frames := []
-    nextFrameId := 1
-    nextTag := 1
-    tbState := { frames := [], allocTrees := [] }
-    memTags := []
-    allocRootTags := []
-    callerMem := ⟨[]⟩
-    mem := { nextAllocId := 4, allocations := [slot 2, slot 3] }
-  }
-  let st1 := tbRegisterMissingAllocs st st.mem.allocations
-  (execCoreCallTb {} 0 { isFreeze := true } st1 op [(ty, v)]
-    [tbStampValFromRoots st1.allocRootTags v] dst).1
-
-/-- Guard `ref_holders_tb_branch`: in Tree Borrows, `?` does not pass on a valid
-`&word` for a `word: Word` of type `struct Word<'a>(&'a u64)`, because its
-contract follows the reference stored there. It passes on a `&[u64; 1]`. -/
-theorem refute_tb_ref_holder_branch :
-    let u64 : MirTy := .int .i64 false
-    let word : MirTy := .struct_ ⟨11, 8, 3, [0]⟩ [.ref .shared u64]
-    let run (ok : MirTy) : CoreCallOutcome :=
-      runHolderTb (.tryBranchResult ok .bool) (twoArms 90 16 ok .bool)
-        (.adtVal 0 (.tuple [.ptr ⟨some 2, 0, .isize⟩]))
-        (twoArms 93 16 ok (twoArms 96 16 .never .bool))
-    run (.ref .shared word) = .fault .unsupported ∧
-    (match run (.ref .shared (.array u64 1)) with
-      | .ok (.adtVal 0 _) _ => true
-      | _ => false) = true :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `ref_holders_tb_query`: in Tree Borrows, `Option::is_some` refuses a
-reference to a payload enum with a reference, which its contract would follow.
-It answers for a payload without one. -/
-theorem refute_tb_ref_holder_query :
-    let u64 : MirTy := .int .i64 false
-    let run (payload : MirTy) : CoreCallOutcome :=
-      runHolderTb (.optionIsSome payload) (.ref .shared (pageSome payload 8))
-        (.ptr ⟨some 2, 0, .isize⟩) .bool
-    run (.ref .shared u64) = .fault .unsupported ∧
-    (match run u64 with
-      | .ok (.bool answer) _ => answer
-      | _ => false) = true :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `ref_holders_tb_size`: Tree Borrows has the size of a `bool`, but not
-of an `Option<&bool>` that is not a payload enum. -/
-theorem refute_tb_size_only_sequential :
-    let st : StateTb := {
-      frames := []
-      nextFrameId := 1
-      nextTag := 1
-      tbState := { frames := [], allocTrees := [] }
-      memTags := []
-      allocRootTags := []
-      callerMem := ⟨[]⟩
-      mem := { nextAllocId := 1, allocations := [] }
-    }
-    let run (ty : MirTy) : CoreCallOutcome :=
-      (execCoreCallTb {} 0 { isFreeze := true } st (.memSizeOf ty) [] []
-        (.int .isize false)).1
-    run (.option (.ref .shared .bool)) = .fault .unsupported ∧
-    run .bool = .ok (.scalar ⟨.isize, false, 1⟩) st.mem :=
-  ⟨rfl, rfl⟩
 
 end GuardMutation

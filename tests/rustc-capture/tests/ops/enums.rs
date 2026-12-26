@@ -734,9 +734,8 @@ fn over_aligned_enums_capture_as_adt_enum_with_exact_layout_and_drop_fails_close
 /// data, such as Starnix eBPF's `Result<&Type, VerifierErrorKind>` returned by
 /// `Type::inner`, is a local, argument, and return type: it is built, matched,
 /// and its reference copied out. It is not owned data, so it may not be a
-/// heap element, and a heap handle beside a reference keeps the enum out. So
-/// does a mutable reference in the concurrent model
-/// (`the_sequential_model_follows_all_references_in_enums`).
+/// heap element, a pointee, or an `Option` payload, and a mutable reference
+/// or a heap handle beside a reference keeps the enum out.
 #[test]
 fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
     let src = br#"
@@ -798,46 +797,19 @@ fn profile_v2_admits_payload_enums_with_shared_reference_fields() {
         ),
     ] {
         let fixture = Capture::new(source);
-        let mode: &[&str] = if name == "mut-ref-field" { &["--concurrent"] } else { &[] };
-        let out = fixture.command().arg("--scope=crate").args(mode).output().unwrap();
+        let out = fixture.command().arg("--scope=crate").output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains(needle), "{name}: {failure}");
     }
 }
 
-/// The sequential model follows every reference in a payload enum, also a
-/// mutable one or one in a struct. The concurrent model follows only shared
-/// references to types without references.
-#[test]
-fn the_sequential_model_follows_all_references_in_enums() {
-    let in_a_struct = &b"pub struct S<'a> { pub at: &'a [u8] }\n\
-        pub enum E<'a> { A(S<'a>), B(u8) }\n\
-        pub fn selected(e: &E<'_>) -> usize {\n\
-            match e { E::A(s) => s.at.len(), E::B(n) => *n as usize }\n\
-        }\n"[..];
-    for source in [
-        &b"pub enum R<'a> { A(&'a mut u8), B }\n\
-           pub fn selected(r: R<'_>) -> u8 { match r { R::A(x) => { *x = 1; *x } R::B => 0 } }\n"[..],
-        b"pub fn selected(b: &mut u8) -> Result<&mut u8, u8> { Ok(b) }\n",
-        in_a_struct,
-    ] {
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
-    }
-    let fixture = Capture::new(in_a_struct);
-    let out = fixture.selected_command().args(["--panic=abort", "--concurrent"]).output().unwrap();
-    assert_refused("in-a-struct", &fixture, &out, "outside the Profile v2 owned data fragment");
-}
-
 /// Borrowing or reading an `Option` payload through a reference
 /// (`match &self.parent { Some(p) => ... }`, MIR `&((*r) as Some).0`)
-/// captures for niche (`Box`, `bool`) and direct-tag (`u32`, `()`) payloads,
-/// whose offset `Trusted.MirSemantics.optionPayloadOffsetV2` models. The
-/// in-memory payload of `Option<Vec<()>>` is not modeled and fails closed, as
-/// do those of `Option<bool>` and `Option<()>` in the other two models.
+/// captures for niche (`Box`) and direct-tag (`u32`) payloads, whose offset
+/// `Trusted.MirSemantics.optionSomeOffsetV2` models. The in-memory payloads
+/// of `Option<bool>`, `Option<()>`, and `Option<Vec<()>>` are not modeled
+/// and fail closed.
 #[test]
 fn profile_v2_captures_option_payload_borrows_through_references() {
     let fixture = Capture::new(
@@ -847,28 +819,13 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
           }\n\
           pub fn payload(o: &Option<u32>) -> u32 {\n\
               match o { Some(x) => *x, None => 0 }\n\
-          }\n\
-          pub fn boolean(o: &mut Option<bool>) -> bool {\n\
-              match o { Some(x) => { *x = !*x; *x } None => false }\n\
-          }\n\
-          pub fn unit(o: &Option<()>) -> u8 {\n\
-              match o { Some(x) => { let _y: &() = x; 1 } None => 0 }\n\
-          }\n\
-          pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
-          pub fn after_move(s: S) -> bool {\n\
-              let _v = s.v;\n\
-              match s.o { Some(b) => b, None => false }\n\
-          }\n\
-          pub fn after_drop(mut s: S) -> bool {\n\
-              s.v = Vec::new();\n\
-              match s.o { Some(b) => b, None => false }\n\
           }\n",
     );
-    let out = fixture.command().args(["--panic=abort", "--scope=crate"]).output().unwrap();
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
     assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
     let manifest = fixture.manifest();
     let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    for name in ["parent_id", "payload", "boolean", "unit", "after_move", "after_drop"] {
+    for name in ["parent_id", "payload"] {
         assert!(
             bodies.iter().any(|b| b["identity"].as_str().unwrap().ends_with(name)),
             "missing {name}: {manifest}"
@@ -877,22 +834,19 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
     let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
     assert!(lean.contains("ProjectionElem.downcast 1"), "{lean}");
 
-    for source in [
-        &b"pub fn payload(o: &mut Option<bool>) -> bool {\n\
-               match o { Some(x) => { *x = !*x; *x } None => false }\n\
-           }\n"[..],
-        b"pub fn payload(o: &Option<()>) -> u8 {\n\
-              match o { Some(x) => { let _y: &() = x; 1 } None => 0 }\n\
-          }\n",
-    ] {
-        for mode in ["--experimental-tree-borrows", "--concurrent"] {
-            let fixture = Capture::new(source);
-            let out = fixture.command().args(["--panic=abort", "--scope=crate", mode]).output();
-            assert_refused(mode, &fixture, &out.unwrap(), "in-memory downcast");
-        }
-    }
-
     for (name, source) in [
+        (
+            "bool",
+            &b"pub fn payload(o: &Option<bool>) -> bool {\n\
+                   match o { Some(x) => *x, None => false }\n\
+               }\n"[..],
+        ),
+        (
+            "unit",
+            &b"pub fn payload(o: &Option<()>) -> u8 {\n\
+                   match o { Some(x) => { let _y: &() = x; 1 } None => 0 }\n\
+               }\n"[..],
+        ),
         (
             "vec-zst",
             &b"pub fn payload(o: &Option<Vec<()>>) -> usize {\n\
@@ -904,6 +858,22 @@ fn profile_v2_captures_option_payload_borrows_through_references() {
             &b"pub struct S { pub o: Option<Vec<()>>, pub n: u32 }\n\
                pub fn take(s: S) -> Vec<()> {\n\
                    match s.o { Some(v) => v, None => Vec::new() }\n\
+               }\n"[..],
+        ),
+        (
+            "bool-after-move-local",
+            &b"pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
+               pub fn f(s: S) -> bool {\n\
+                   let _v = s.v;\n\
+                   match s.o { Some(b) => b, None => false }\n\
+               }\n"[..],
+        ),
+        (
+            "bool-after-drop-local",
+            &b"pub struct S { pub o: Option<bool>, pub v: Vec<u8> }\n\
+               pub fn f(mut s: S) -> bool {\n\
+                   s.v = Vec::new();\n\
+                   match s.o { Some(b) => b, None => false }\n\
                }\n"[..],
         ),
     ] {
@@ -1133,7 +1103,7 @@ fn profile_v2_captures_mut_borrows_of_niche_untagged_variants() {
 /// enum's fields lie outside its tag, so `Result<u32, u16>` is borrowed
 /// mutably), a write through a downcast, recursion other than through a
 /// direct `Box<Self>` or `Vec<Self>` field, mutual recursion with a struct,
-/// and, in the concurrent model, a mutable reference in a variant.
+/// and a mutable reference in a variant.
 #[test]
 fn profile_v2_refuses_unmodeled_payload_enums() {
     for (name, source, needle) in [
@@ -1162,64 +1132,20 @@ fn profile_v2_refuses_unmodeled_payload_enums() {
                pub fn f(r: R<'_>) -> u8 { match r { R::A(x) => *x, R::B => 0 } }\n"[..],
             "contains a reference or raw pointer",
         ),
+        (
+            "multi-field-downcast-move",
+            &b"pub struct NoCopy(pub u32);\n\
+               pub enum Pair { P(NoCopy, u32), Empty }\n\
+               pub fn f(p: Pair) -> u32 { match p { Pair::P(a, b) => a.0 + b, Pair::Empty => 0 } }\n"[..],
+            "projected move operands",
+        ),
     ] {
         let fixture = Capture::new(source);
-        let mode: &[&str] = if name == "mut-ref-field" { &["--concurrent"] } else { &[] };
         let out =
-            fixture.command().args(["--scope=crate", "--panic=abort"]).args(mode).output().unwrap();
+            fixture.command().arg("--scope=crate").arg("--panic=abort").output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         let failure = status(&out);
         assert!(failure.to_string().contains(needle), "{name}: {failure}");
-    }
-}
-
-/// A body may move one of several fields out of a variant, or the payload out
-/// of an `Option` that it has borrowed. The other models keep refusing this.
-#[test]
-fn moves_single_fields_out_of_variants() {
-    for (name, source) in [
-        (
-            "multi-field-variant",
-            "pub struct NoCopy(pub u32);\n\
-             pub enum Pair { P(NoCopy, u32), Q(NoCopy, NoCopy), Empty }\n\
-             pub fn selected(p: Pair) -> u32 {\n\
-                 match p { Pair::P(a, b) => a.0 ^ b, Pair::Q(a, b) => a.0 ^ b.0, Pair::Empty => 0 }\n\
-             }\n",
-        ),
-        (
-            "tuple-payload",
-            "pub fn selected(o: Option<(usize, Vec<u8>)>) -> usize {\n\
-                 match o { Some((n, v)) => n ^ v.len(), None => 0 }\n\
-             }\n",
-        ),
-        (
-            "borrowed-before",
-            "pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {\n\
-                 let r = &o;\n\
-                 let _ = matches!(r, Some(_));\n\
-                 match o { Some(b) => Some(b), None => None }\n\
-             }\n",
-        ),
-        (
-            "moved-on-one-path",
-            "pub fn selected(mut o: Option<Vec<u8>>, flag: bool) -> usize {\n\
-                 let mut out = 0;\n\
-                 if flag { if let Some(v) = o { out = v.len(); } }\n\
-                 o = Some(Vec::new());\n\
-                 if let Some(v) = o { out ^= v.len(); }\n\
-                 out\n\
-             }\n",
-        ),
-    ] {
-        let fixture = Capture::new(source.as_bytes());
-        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-        assert!(out.status.success(), "{name}: {}\n{}", stdout(&out), stderr(&out));
-        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
-        for mode in ["--experimental-tree-borrows", "--concurrent"] {
-            let fixture = Capture::new(source.as_bytes());
-            let out = fixture.selected_command().args(["--panic=abort", mode]).output().unwrap();
-            assert_refused(name, &fixture, &out, "projected move operands");
-        }
     }
 }
 
@@ -1277,8 +1203,9 @@ fn captures_addressable_option_heap_handles_with_layout_verification() {
 /// oversized unlaid-out `FieldsShape::Union` fields), empty/non-empty
 /// arrays/slices/handles, raw pointers, `size_of`, and uninitialized unused
 /// locals, while failing closed on default `PartialEq::ne`,
-/// `PartialOrd::{lt, le, gt, ge}`, `<&Empty as PartialEq>::{eq, ne}`, `Drop`
-/// zero-variant enums, and uninhabited structs.
+/// `PartialOrd::{lt, le, gt, ge}`, `<&Empty as PartialEq>::{eq, ne}`,
+/// `Option<Empty>::{is_some, is_none}` calls, `Drop` zero-variant enums, and
+/// uninhabited structs.
 #[test]
 fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_aggregates() {
     let src = br#"
@@ -1363,10 +1290,6 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
                 None => true,
                 Some(m) => match m {},
             }
-        }
-
-        pub fn opt_state(o: &Option<Marker>) -> bool {
-            o.is_none() && !o.is_some()
         }
 
         pub fn res_ok(r: Result<u32, Marker>) -> u32 {
@@ -1596,6 +1519,16 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
             "PartialOrd between Empty and Empty is unsupported",
         ),
         (
+            "empty-enum-option-is-some",
+            &b"pub enum Empty {}\npub fn selected(o: &Option<Empty>) -> bool { o.is_some() }\n"[..],
+            "invalid CoreCall OptionIsSome",
+        ),
+        (
+            "empty-enum-option-is-none",
+            &b"pub enum Empty {}\npub fn selected(o: &Option<Empty>) -> bool { o.is_none() }\n"[..],
+            "invalid CoreCall OptionIsNone",
+        ),
+        (
             "drop-empty-enum",
             &b"pub enum DropEmpty {}\nimpl Drop for DropEmpty { fn drop(&mut self) {} }\npub fn selected(x: DropEmpty) -> u64 { match x {} }\n"[..],
             "enums with a Drop impl are unsupported",
@@ -1734,9 +1667,7 @@ fn profile_v2_admits_lifetime_only_local_enums_and_refuses_unsupported() {
         ),
     ] {
         let bad = Capture::new(bad_src);
-        // The default profile follows a mutable reference in an enum.
-        let mode: &[&str] = if name == "mut-ref-lifetime-enum" { &["--concurrent"] } else { &[] };
-        let bad_out = bad.command().args([scope, "--panic=abort"]).args(mode).output().unwrap();
+        let bad_out = bad.command().args([scope, "--panic=abort"]).output().unwrap();
         assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
         let fail = status(&bad_out);
         assert_eq!(fail["status"], "unsupported", "{name}: {fail}");

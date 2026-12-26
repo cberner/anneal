@@ -12,29 +12,31 @@ use std::path::PathBuf;
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
-use super::body::{Block, Body};
+use super::body::{Block, Body, X86Requirement};
+use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
 use super::target_layout::TargetLayout;
-use super::terminators::{Terminator, UnwindAction, VTableDesc, check_call_via_callee};
+use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
-use super::x86::{CpuFacts, X86Feature};
 
-fn ends_in_true(block: &Block, local: u32) -> bool {
+fn ends_in_bool(block: &Block, local: u32, value: bool) -> bool {
     use super::rvalues::{Rvalue, Statement};
     use super::types::ConstLit;
     matches!(block.statements.last(), Some(Statement::Assign {
         local: dest,
         value: Rvalue::Use {
-            operand: Operand::Constant { ty: Ty::Bool, lit: ConstLit::Scalar { bits: 1 } },
+            operand: Operand::Constant { ty: Ty::Bool, lit: ConstLit::Scalar { bits } },
             ..
         },
-    }) if *dest == local)
+    }) if *dest == local && *bits == u128::from(value))
 }
 
-// Whether every edge into `arm` is the false branch of a switch on a local that
-// was just assigned the literal `true`. A detector call is dead behind the
-// literal that its macro puts there for a feature of the build.
-pub(super) fn dead_cfg_arm(blocks: &[Block], arm: usize) -> bool {
+// Whether every edge into `arm` is the branch for `!cfg` of a switch on a
+// local that was just assigned the literal `cfg`. In a block expression,
+// rustc can materialize the macro's constant true result in a separate
+// block. That block is ignored if it requires a literal false to branch
+// as true. A detector call is dead behind a literal true.
+pub(super) fn dead_cfg_arm(blocks: &[Block], arm: usize, cfg: bool) -> bool {
     let Ok(id) = u32::try_from(arm) else { return false };
     if id == 0 || !blocks.iter().any(|bb| reaches(&bb.terminator, id)) {
         return false;
@@ -45,8 +47,57 @@ pub(super) fn dead_cfg_arm(blocks: &[Block], arm: usize) -> bool {
         }
         matches!(&pred.terminator, Terminator::SwitchInt {
             operand: Operand::Move { local } | Operand::Copy { local }, targets, otherwise
-        } if matches!(&targets[..], [(0, no)] if no != otherwise && *no == id)
-            && ends_in_true(pred, *local))
+        } if matches!(&targets[..], [(0, no)] if no != otherwise
+                && *(if cfg { no } else { otherwise }) == id)
+            && ends_in_bool(pred, *local, cfg))
+    })
+}
+
+// A backend can be reached only on the true edge of the detector's bool
+// switch. Check *every* incoming edge, including unwind and back edges.
+// The macro also tests cfg!(target_feature) first. In a baseline build
+// rustc emits a literal false before a second switch to the same backend.
+// "When the feature is known to be enabled at compile time"
+// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L25-L26
+fn guarded_backend(body: &Body, target: usize, feature: X86Requirement) -> bool {
+    use super::rvalues::Statement;
+    let Ok(target) = u32::try_from(target) else { return false };
+    if target == 0 {
+        return false;
+    }
+    body.blocks.iter().enumerate().all(|(idx, pred)| {
+        if !reaches(&pred.terminator, target) {
+            return true;
+        }
+        let Terminator::SwitchInt { operand, targets, otherwise } = &pred.terminator else {
+            return false;
+        };
+        let (Operand::Move { local } | Operand::Copy { local }) = operand else {
+            return false;
+        };
+        if *otherwise != target || !matches!(&targets[..], [(0, no)] if *no != target) {
+            return false;
+        }
+        if ends_in_bool(pred, *local, false) {
+            return true;
+        }
+        let Ok(idx) = u32::try_from(idx) else { return false };
+        let unchanged = pred.statements.iter().all(|stmt| {
+            matches!(stmt, Statement::StorageDead { local: dead } if dead != local)
+        });
+        idx != 0 && unchanged && body.blocks.iter().enumerate().all(|(i, source)| {
+            !reaches(&source.terminator, idx)
+            || (matches!(source.terminator, Terminator::Goto { .. })
+                && dead_cfg_arm(&body.blocks, i, false))
+            || matches!(&source.terminator,
+                Terminator::CoreCall {
+                    op: CoreCallOp::X86Detect { avx512f },
+                    args, dst, target: Some(next), unwind
+                } if *next == idx && args.is_empty()
+                    && dst.local == *local && dst.projection.is_empty()
+                    && !matches!(unwind, UnwindAction::Cleanup { .. })
+                    && *avx512f == (feature == X86Requirement::Avx512f))
+        })
     })
 }
 
@@ -648,7 +699,7 @@ pub struct Program {
     /// from them keeps the value of their own build. Omitted at the target
     /// baseline so such captures keep their exact serialized bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) target_feature: Option<X86Feature>,
+    pub(super) target_feature: Option<X86Requirement>,
     pub(super) panic: PanicStrategy,
     pub(super) has_local_panic_handler: bool,
     pub(super) mir_profile_version: u32,
@@ -735,7 +786,6 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
-            CaptureTarget::X86_64UnknownLinuxGnu,
             None,
             AliasingMode::NoAliasingV2,
             bodies,
@@ -757,7 +807,6 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
-            CaptureTarget::X86_64UnknownLinuxGnu,
             None,
             aliasing_mode,
             bodies,
@@ -779,7 +828,6 @@ impl Program {
             overflow_checks,
             panic,
             has_local_panic_handler,
-            CaptureTarget::X86_64UnknownLinuxGnu,
             None,
             AliasingMode::NoAliasingV2,
             bodies,
@@ -793,8 +841,7 @@ impl Program {
         overflow_checks: bool,
         panic: PanicStrategy,
         has_local_panic_handler: bool,
-        target: CaptureTarget,
-        target_feature: Option<X86Feature>,
+        target_feature: Option<X86Requirement>,
         aliasing_mode: AliasingMode,
         bodies: Vec<Body>,
         vtables: Vec<VTableDesc>,
@@ -830,10 +877,8 @@ impl Program {
                 body.identity
             ));
         }
-        // Only the claims about sequential programs check the requirements of
-        // every body (`targetCallsAdmittedV2`) and quantify over the answers
-        // of detectors (`everyX86Machine`).
-        if target_feature.is_some() && aliasing_mode == AliasingMode::ConcurrentV2 {
+        // Only the default Profile v2 predicates check hardware requirements.
+        if target_feature.is_some() && aliasing_mode != AliasingMode::NoAliasingV2 {
             return Err(format!("a build target feature is unsupported under {aliasing_mode:?}"));
         }
         let mut identities = BTreeSet::new();
@@ -887,18 +932,22 @@ impl Program {
                     ));
                 }
             }
-            let mut cpu = CpuFacts::new(body, target, target_feature);
             for (idx, block) in body.blocks.iter().enumerate() {
-                // Only a direct call can rely on the detectors that guard it.
-                let direct = matches!(block.terminator, Terminator::Call { .. }).then_some(idx);
-                let mut check = |callee: &Body| match cpu.missing(&callee.target_feature, direct) {
-                    Some(feature) => Err(format!(
-                        "{} does not establish target-feature {} for {}",
-                        body.identity,
-                        feature.as_str(),
-                        callee.identity
-                    )),
-                    None => Ok(()),
+                let check = |callee: &Body| {
+                    // A caller has the features of the session's build as well
+                    // as its own; see `Trusted.MirSemantics.buildCoversX86`.
+                    if let Some(required) = callee.target_feature
+                        && !required.covered_by(body.target_feature)
+                        && !required.covered_by(target_feature)
+                        && !(matches!(block.terminator, Terminator::Call { .. })
+                            && guarded_backend(body, idx, required))
+                    {
+                        return Err(format!(
+                            "{} does not establish target-feature {required:?} for {}",
+                            body.identity, callee.identity
+                        ));
+                    }
+                    Ok(())
                 };
                 match &block.terminator {
                     Terminator::Call { callee, .. }
@@ -1090,7 +1139,6 @@ impl Program {
                 }
             }
         }
-        super::library_ops::check_foreign_signatures(&bodies)?;
         // Profile v1 (`callsAdmitted`) refuses every `Call` whose callee is an
         // `unsafe fn`, while Profile v2 (`bodyCallAdmittedV2` + call-site
         // `CallSiteSafetyV2` discharge in `ProgramVerifiedV2`/`MirProfileV2`)
@@ -1144,7 +1192,7 @@ impl Program {
         self.overflow_checks
     }
 
-    pub fn target_feature(&self) -> Option<X86Feature> {
+    pub fn target_feature(&self) -> Option<X86Requirement> {
         self.target_feature
     }
 
@@ -1236,7 +1284,7 @@ pub struct Configuration {
     /// about `--extern` artifacts. Omitted at the baseline so default captures
     /// keep their exact manifest bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_feature: Option<X86Feature>,
+    pub target_feature: Option<X86Requirement>,
     pub mir_preserve_ub: bool,
     pub pointer_bits: u64,
     pub endian: &'static str,
@@ -1272,12 +1320,6 @@ pub struct Configuration {
     /// Omitted when empty so default captures keep their exact manifest bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assumed_stubs: Vec<String>,
-    /// Library types that the captured program mentions and whose operations
-    /// have trusted contracts over a stand-in for their representation
-    /// ([`super::modeled_library_types`]), by public path and sorted. Omitted
-    /// when empty so other captures keep their exact manifest bytes.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub modeled_library_types: Vec<&'static str>,
     /// True only when `--allow-foreign-exports` was explicitly passed to
     /// `anneal-rustc-capture` to admit non-variadic, non-unwinding foreign-ABI
     /// export definitions and emit `ffi_exports.json`. Omitted when false so
@@ -1491,7 +1533,6 @@ impl Manifest {
             self.program.overflow_checks,
             self.program.panic,
             self.program.has_local_panic_handler,
-            self.configuration.target,
             self.program.target_feature,
             aliasing_mode,
             new_bodies,

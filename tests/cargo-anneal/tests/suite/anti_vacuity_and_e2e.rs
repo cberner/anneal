@@ -52,7 +52,6 @@ fn balances_large_captured_lists_through_lean_and_target_audit() {
         ("Trusted.MirAst.Places", "trusted/lean/Trusted/MirAst/Places.lean"),
         ("Trusted.MirAst.Rvalues", "trusted/lean/Trusted/MirAst/Rvalues.lean"),
         ("Trusted.MirAst.Statements", "trusted/lean/Trusted/MirAst/Statements.lean"),
-        ("Trusted.MirAst.X86", "trusted/lean/Trusted/MirAst/X86.lean"),
         ("Trusted.MirAst.Terminators", "trusted/lean/Trusted/MirAst/Terminators.lean"),
         ("Trusted.MirAst.Body", "trusted/lean/Trusted/MirAst/Body.lean"),
         ("Trusted.MirAst", "trusted/lean/Trusted/MirAst.lean"),

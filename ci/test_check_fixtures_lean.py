@@ -94,10 +94,6 @@ class TestCheckFixturesLean(unittest.TestCase):
             "drop.rs",
         )
         self.assertEqual(by_id["profile_v2_zerocopy"].source_kind, "zerocopy")
-        tree_borrows = [i for i, s in by_id.items() if s.tree_borrows]
-        self.assertEqual(
-            tree_borrows, [i for i in by_id if i.startswith("profile_v3_")]
-        )
         self.assertEqual(by_id["starnix/proof"].source_kind, "starnix")
         self.assertEqual(
             by_id["starnix/proof/ExecutionProof"].spec_decl,

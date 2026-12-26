@@ -155,9 +155,6 @@ theorem two_ok : ([(Sv n k, vec n A), (Sv n k, vec n B)].all fun a => checkValV2
 
 theorem same_ty : MirTy.beq (Sv n k) (Sv n k) = true := by
   rcases shape_cases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
-
-theorem layout_ok {op : CoreCallOp} : x86LayoutAdmitted op n k = true := by
-  rcases shape_cases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rfl
 omit h in
 theorem lane_mul (x y : BitVec 64) :
     Nat.land (BitVec.ofNat 128 x.toNat).toNat 4294967295 * Nat.land
@@ -169,7 +166,7 @@ theorem x86_mul : execX86V2 (.x86MulEpu32 (Sv n k)) [(Sv n k, vec n A), (Sv n k,
     (Sv n k) = .ok (vec n (vmul A B)) := by
   unfold execX86V2
   dsimp only
-  rw [two_ok h, layout_ok h,
+  rw [two_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
     ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def,
         vec_def]
   dsimp only
@@ -216,7 +213,7 @@ theorem x86_shr {i : Nat} (hi : i < 64) : execX86V2 (.x86SrliEpi64 (Sv n k) i) [
     (Sv n k) = .ok (vec n (vshr A i)) := by
   unfold execX86V2
   dsimp only
-  rw [one_ok h, layout_ok h,
+  rw [one_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
     ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def]
   dsimp only
   rw [same_ty h, show Nat.blt i 256 = true from blt_true (by omega), shift_right i hi]; rfl
@@ -230,7 +227,7 @@ theorem x86_shl {i : Nat} (hi : i < 64) : execX86V2 (.x86SlliEpi64 (Sv n k) i) [
     (Sv n k) = .ok (vec n (vshl A i)) := by
   unfold execX86V2
   dsimp only
-  rw [one_ok h, layout_ok h,
+  rw [one_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
     ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def]
   dsimp only
   rw [same_ty h, show Nat.blt i 256 = true from blt_true (by omega), shift_left i hi]; rfl
@@ -257,7 +254,7 @@ theorem x86_shuffle {i B} (hi : Nat.blt i 256 = true)
     execX86V2 (.x86ShuffleEpi32 (Sv n k) i) [(Sv n k, vec n A)] (Sv n k) = .ok (vec n B) := by
   unfold execX86V2
   dsimp only
-  rw [one_ok h, layout_ok h,
+  rw [one_ok h, show (Nat.beq n 4 && Nat.beq k 5 || Nat.beq n 8 && Nat.beq k 6) = true from h,
     ite_eq_right (show ¬ (!true || !true) = true from Bool.false_ne_true), vec_def, vec_def]
   dsimp only
   rw [same_ty h, hi, hs]; rfl

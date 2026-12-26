@@ -24,7 +24,7 @@ use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{def_id::LocalDefId, sym};
 
 pub(super) use self::{collisions::*, consts::*, exclusion::*, generics::*, statics::*, stubs::*};
-use crate::{extract, ir, tripwires};
+use crate::{extract, tripwires};
 
 pub(super) fn callable(kind: DefKind) -> bool {
     matches!(kind, DefKind::Fn | DefKind::AssocFn)
@@ -345,28 +345,14 @@ pub(super) fn whole_crate_item(
         // A static closure's body runs only when a body calls it, but it is
         // compiled (with any assembly in it) whenever its enclosing function
         // is. So `collect` extracts and audits every admitted closure body as
-        // a non-root body, called or not, so it is verified for every valid
-        // environment and argument, even if the enclosing function returns the
-        // closure. That function must itself be a captured whole-crate
-        // obligation (not excluded), from which
-        // `extract::check_closure_escapes` refuses any escape of the closure
-        // value into code that is not captured. Closures inside a stubbed body
-        // are body-internal children, admitted above without capture, like the
-        // stubbed body.
-        //
-        // In the default profile, a closure in a generic function is captured
-        // through its instances, as the function is
-        // ([`admit_generic_callable`]).
+        // a non-root body, called or not, and its enclosing function must
+        // itself be a captured whole-crate obligation (not excluded), from
+        // which `extract::check_closure_escapes` refuses any escape of the
+        // closure value. Closures inside a stubbed body are body-internal
+        // children, admitted above without capture, like the stubbed body.
         DefKind::Closure if has_body => {
-            if is_generic_item(tcx, def, kind, has_body)
-                && ir::AliasingMode::current() == ir::AliasingMode::NoAliasingV2
-            {
-                extract::closure_definition(tcx, def.to_def_id())?;
-                extract::codegen_attrs(tcx, def)?;
-            } else {
-                extract::check_static_closure_def(tcx, def.to_def_id())?;
-            }
-            let root = tcx.typeck_root_def_id_local(def);
+            let root = extract::check_static_closure_def(tcx, def.to_def_id())
+                .map(|_| tcx.typeck_root_def_id_local(def))?;
             if stub_index.is_stubbed(root) || exclusion_index.excluded_for_local(root).is_some() {
                 return Err(
                     "whole-crate obligation is unsupported: Closure in a stubbed or excluded \

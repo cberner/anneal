@@ -23,16 +23,16 @@ theorem verified (specs : SpecsV2) :
     BodyVerifiedWithCallSafetyV2 Captured.program 12 Captured.body_12 specs ∧
     BodyVerifiedWithCallSafetyV2 Captured.program 14 Captured.body_14 specs :=
   ⟨load_verified (name := "rust-path-v1::xxh3::load_bytes_avx2")
-      (feature := [.avx2]) (w := .i8) (k := 32) (n := 4) (a := 5)
+      (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
       specs rfl rfl rfl rfl rfl,
    load_verified (name := "rust-path-v1::xxh3::load_u64s_avx2")
-      (feature := [.avx2]) (w := .i64) (k := 4) (n := 4) (a := 5)
+      (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
       specs rfl rfl rfl rfl rfl,
    load_verified (name := "rust-path-v1::xxh3::load_bytes_avx512")
-      (feature := [.avx512f]) (w := .i8) (k := 64) (n := 8) (a := 6)
+      (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
       specs rfl rfl rfl rfl rfl,
    load_verified (name := "rust-path-v1::xxh3::load_u64s_avx512")
-      (feature := [.avx512f]) (w := .i64) (k := 8) (n := 8) (a := 6)
+      (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
       specs rfl rfl rfl rfl rfl⟩
 
 /-- Verify the four safe store helpers in the same capture. -/
@@ -42,16 +42,16 @@ theorem stores_verified (specs : SpecsV2) :
     BodyVerifiedWithCallSafetyV2 Captured.program 13 Captured.body_13 specs ∧
     BodyVerifiedWithCallSafetyV2 Captured.program 15 Captured.body_15 specs :=
   ⟨store_verified (name := "rust-path-v1::xxh3::store_bytes_avx2")
-      (feature := [.avx2]) (w := .i8) (k := 32) (n := 4) (a := 5)
+      (feature := .avx2) (w := .i8) (k := 32) (n := 4) (a := 5)
       specs rfl rfl rfl rfl rfl,
    store_verified (name := "rust-path-v1::xxh3::store_u64s_avx2")
-      (feature := [.avx2]) (w := .i64) (k := 4) (n := 4) (a := 5)
+      (feature := .avx2) (w := .i64) (k := 4) (n := 4) (a := 5)
       specs rfl rfl rfl rfl rfl,
    store_verified (name := "rust-path-v1::xxh3::store_bytes_avx512")
-      (feature := [.avx512f]) (w := .i8) (k := 64) (n := 8) (a := 6)
+      (feature := .avx512f) (w := .i8) (k := 64) (n := 8) (a := 6)
       specs rfl rfl rfl rfl rfl,
    store_verified (name := "rust-path-v1::xxh3::store_u64s_avx512")
-      (feature := [.avx512f]) (w := .i64) (k := 8) (n := 8) (a := 6)
+      (feature := .avx512f) (w := .i64) (k := 8) (n := 8) (a := 6)
       specs rfl rfl rfl rfl rfl⟩
 
 private def input (size : Nat) (mark : Option Nat) : Query :=

@@ -508,16 +508,12 @@ mod fmt_write_str_probes;
 mod generic_call_probes;
 #[path = "differential_oracle/fndef_fnptr_probes.rs"]
 mod fndef_fnptr_probes;
-#[path = "differential_oracle/fn_address_tb_probes.rs"]
-mod fn_address_tb_probes;
 #[path = "differential_oracle/fnptr_indirect_call_probes.rs"]
 mod fnptr_indirect_call_probes;
 #[path = "differential_oracle/int_from_probes.rs"]
 mod int_from_probes;
 #[path = "differential_oracle/int_try_from_probes.rs"]
 mod int_try_from_probes;
-#[path = "differential_oracle/iterator_step_probes.rs"]
-mod iterator_step_probes;
 #[path = "differential_oracle/manually_drop_probes.rs"]
 mod manually_drop_probes;
 #[path = "differential_oracle/maybe_uninit_probes.rs"]
@@ -562,16 +558,12 @@ mod raw_str_ptr_probes;
 mod ref_int_ord_cmp_probes;
 #[path = "differential_oracle/runtime_checks_and_noop_stmts_probes.rs"]
 mod runtime_checks_and_noop_stmts_probes;
-#[path = "differential_oracle/run_end_tb_probes.rs"]
-mod run_end_tb_probes;
 #[path = "differential_oracle/rvalues_v2_widening_litmus.rs"]
 mod rvalues_v2_widening_litmus;
 #[path = "differential_oracle/set_discriminant_probes.rs"]
 mod set_discriminant_probes;
 #[path = "differential_oracle/simd_lanewise_probes.rs"]
 mod simd_lanewise_probes;
-#[path = "differential_oracle/slice_elem_tb_probes.rs"]
-mod slice_elem_tb_probes;
 #[path = "differential_oracle/slice_iterator_probes.rs"]
 mod slice_iterator_probes;
 #[path = "differential_oracle/slice_raw_parts_tb_probes.rs"]
@@ -586,8 +578,6 @@ mod stage2_shrinker;
 mod static_closure_probes;
 #[path = "differential_oracle/stmt_intrinsic_probes.rs"]
 mod stmt_intrinsic_probes;
-#[path = "differential_oracle/stored_reference_probes.rs"]
-mod stored_reference_probes;
 #[path = "differential_oracle/subslice_probes.rs"]
 mod subslice_probes;
 #[path = "differential_oracle/track_caller_probes.rs"]
@@ -606,5 +596,3 @@ mod unsafe_cell_probes;
 mod unwind_cleanup_probes;
 #[path = "differential_oracle/user_drop_elaboration_probes.rs"]
 mod user_drop_elaboration_probes;
-#[path = "differential_oracle/vec_raw_pointers_tb_probes.rs"]
-mod vec_raw_pointers_tb_probes;

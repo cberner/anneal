@@ -2577,20 +2577,12 @@ constant `false`. A model belongs here only if its step relation refuses every
 call to an `unsafe fn` callee, as Profile v1 does through `callsAdmitted`. -/
 def noUnsafeCallModels : List Name := [`Trusted.Framework.MirProfileV1]
 
-/-- The most declarations that `findRefOutsideBarrier?` visits before it fails.
-The limit only bounds the time of the search. Behind a Profile v2 claim root,
-the search visits most of `Trusted.MirSemantics`, because the condition that a
-call leaves its caller safe (`LeavesCallersSafeV2`) refers to the semantics
-outside the barrier. The test `call_safety_search_has_room_in_the_real_library`
-fails when a quarter of the limit is no longer free. -/
-def maxCallSafetyDecls : Nat := 16384
-
 /-- Search the `Trusted.*` definitions reachable from `root` for one whose body
 references `forbidden`, without looking inside `barrier`. Returns the
 referencing declaration, or `none` if there is none. Fails if more than
 `maxDecls` declarations are reachable. -/
 def findRefOutsideBarrier? (env : Environment) (inScope : Name → Bool)
-    (root barrier forbidden : Name) (maxDecls : Nat := maxCallSafetyDecls) :
+    (root barrier forbidden : Name) (maxDecls : Nat := 4096) :
     IO (Option Name) := do
   let mut seen : NameSet := {}
   seen := seen.insert root

@@ -24,8 +24,8 @@ use anneal_mir_eval::{
     Counterexample, EnumTagRepr, EnumTy, EvalConfig, FaultDetail, FaultKind, IntTy, IntWidth,
     LocalSlot, MachineState, Mutability, Operand, Outcome, PanicStrategy, Place, ProbeConfig,
     Program, ProjectionElem, PtrVal, Rvalue, Scope, Statement, StepEvent, StepOutcome, StepTrace,
-    TargetEndian, TerminalOut, Terminator, Ty, UbClass, UnwindAction, Val, X86Features, eval_body,
-    probe_body, trace_location,
+    TargetEndian, TerminalOut, Terminator, Ty, UbClass, UnwindAction, Val, eval_body, probe_body,
+    trace_location,
 };
 
 const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
@@ -158,7 +158,7 @@ fn trace_location_out_of_fuel_and_missing_body_identity_edges() {
         outcome: Outcome::OutOfFuel,
         events: vec![ev],
         final_state: None,
-        x86_features: X86Features::EMPTY,
+        x86_features: Vec::new(),
     };
     let ce = Counterexample::from_trace_in_program(&p1, Vec::new(), Default::default(), oof);
     let loc = ce.fault_location.expect("out_of_fuel trace location");
@@ -173,7 +173,7 @@ fn trace_location_out_of_fuel_and_missing_body_identity_edges() {
         outcome: Outcome::Fault(FaultDetail::undefined("entry ub")),
         events: Vec::new(),
         final_state: None,
-        x86_features: X86Features::EMPTY,
+        x86_features: Vec::new(),
     };
     assert_eq!(
         trace_location(&empty_p, &mk("missing_entry")).unwrap().body_identity.as_deref(),

@@ -16,15 +16,13 @@
 #   and `Terminator::ast_nodes`), `trusted/rustc-capture/src/lean.rs`, and
 #   `tools/anneal-corpus-scan/canonical_taxonomy_v1.json`.
 # - `[[excluded]]` exhaustively accounts for every remaining live `CoreCallOp`
-#   in `Terminators.lean` and `ir/terminators.rs` (`tier1_candidate` pure-Rust
-#   helpers, `existing_tier2_unmigrated` legacy contracts, or an
-#   `operation_family`), so `--check` is two-way exhaustive and fails closed if
-#   any new `CoreCallOp` is added unclassified. The row of a family, a group of
-#   operations that share one `CoreCallOp`, lists every operation in `ops`.
-#   MIR preflight checks new operations for dispatch in a Profile v2 executor by
-#   default. Use `dispatch = "tree_borrows"` for a direct `execCoreCallTb` arm
-#   alone or `dispatch = "both"` to check both executors independently. The row
-#   of a family takes no `dispatch`. Capture can require a narrower profile.
+#   in `Terminators.lean` and `ir/terminators.rs` (either `tier1_candidate`
+#   pure-Rust helpers or `existing_tier2_unmigrated` legacy contracts), so
+#   `--check` is two-way exhaustive and fails closed if any new `CoreCallOp` is
+#   added unclassified. MIR preflight checks new operations for dispatch
+#   in a Profile v2 executor by default. Use `dispatch = "tree_borrows"`
+#   for a direct `execCoreCallTb` arm alone or `dispatch = "both"` to check
+#   both executors independently. Capture can require a narrower profile.
 # - `rust_paths` is informational human-facing metadata documenting the
 #   corresponding `core`/`alloc` paths (not checked against
 #   `extract/calls/core_ops.rs` dispatch tables, which match
@@ -430,7 +428,6 @@ rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
 rust_paths = [
   "core::ptr::read_unaligned",
-  "core::core_arch::x86::sse2::_mm_loadu_si128",
   "core::core_arch::x86::avx::_mm256_loadu_si256",
   "core::core_arch::x86::avx512f::_mm512_loadu_si512",
   "core::ptr::const_ptr::<impl *const T>::read_unaligned",
@@ -456,7 +453,6 @@ rust_style = "struct"
 taxonomy_construct = "term_call_core_scalar_cmp_mem_option"
 rust_paths = [
   "core::ptr::write_unaligned",
-  "core::core_arch::x86::sse2::_mm_storeu_si128",
   "core::core_arch::x86::avx::_mm256_storeu_si256",
   "core::core_arch::x86::avx512f::_mm512_storeu_si512",
   "core::ptr::mut_ptr::<impl *mut T>::write_unaligned",
@@ -709,8 +705,6 @@ rust_paths = [
   "core::intrinsics::simd::simd_splat",
   "core::core_simd::vector::Simd::<T, N>::splat",
   "core::simd::Simd::<T, N>::splat",
-  "core::core_arch::x86::avx::_mm256_set1_epi64x",
-  "core::core_arch::x86::avx512f::_mm512_set1_epi64",
   "core::core_arch::arm_shared::neon::generated::vdup_n_u32",
 ]
 can_panic = false
@@ -836,7 +830,6 @@ rust_variant = "X86SrliEpi64"
 rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
 rust_paths = [
-  "core::core_arch::x86::sse2::_mm_srli_epi64",
   "core::core_arch::x86::avx2::_mm256_srli_epi64",
   "core::core_arch::x86::avx512f::_mm512_srli_epi64",
 ]
@@ -1208,12 +1201,7 @@ lean_ctor = "simdAnd"
 rust_variant = "SimdAnd"
 rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
-rust_paths = [
-  "core::intrinsics::simd::simd_and",
-  "core::core_arch::x86::sse2::_mm_and_si128",
-  "core::core_arch::x86::avx2::_mm256_and_si256",
-  "core::core_arch::x86::avx512f::_mm512_and_si512",
-]
+rust_paths = ["core::intrinsics::simd::simd_and"]
 can_panic = false
 diverges = false
 requires_unsafe = true
@@ -1251,7 +1239,6 @@ rust_style = "struct"
 taxonomy_construct = "ty_simd_packed_v2"
 rust_paths = [
   "core::intrinsics::simd::simd_xor",
-  "core::core_arch::x86::sse2::_mm_xor_si128",
   "core::core_arch::x86::avx2::_mm256_xor_si256",
   "core::core_arch::x86::avx512f::_mm512_xor_si512",
   "core::core_arch::arm_shared::neon::generated::veorq_u8",
@@ -2245,12 +2232,6 @@ reason = "tier1_candidate"
 note = "Slice copy_within can use bounds checks and ptr::copy in Tier-1 MIR."
 
 [[excluded]]
-lean_ctor = "sliceSortByKey"
-rust_variant = "SliceSortByKey"
-reason = "existing_tier2_unmigrated"
-note = "The field path comes from the closure of sort_unstable_by_key, which no parameter kind of an intrinsic describes."
-
-[[excluded]]
 lean_ctor = "sliceAsChunksMut"
 rust_variant = "SliceAsChunksMut"
 reason = "tier1_candidate"
@@ -2267,14 +2248,6 @@ lean_ctor = "sliceSplitAt"
 rust_variant = "SliceSplitAt"
 reason = "existing_tier2_unmigrated"
 note = "Legacy slice split contract pending full registry migration."
-
-[[excluded]]
-lean_ctor = "slice"
-rust_variant = "Slice"
-reason = "operation_family"
-note = "Operations on the elements of a slice."
-family = "SliceOp"
-ops = ["swap", "reverse", "binarySearch"]
 
 [[excluded]]
 lean_ctor = "numIsMultipleOf"
@@ -2550,13 +2523,6 @@ reason = "tier1_candidate"
 note = "Borrow the same slice or clone the owned bytes."
 
 [[excluded]]
-lean_ctor = "vecAsPtr"
-rust_variant = "VecAsPtr"
-dispatch = "tree_borrows"
-reason = "existing_tier2_unmigrated"
-note = "Pointer to the buffer of a vector, with the borrow tag of its handle."
-
-[[excluded]]
 lean_ctor = "vecIntoIter"
 rust_variant = "VecIntoIter"
 dispatch = "tree_borrows"
@@ -2625,25 +2591,6 @@ lean_ctor = "sliceNext"
 rust_variant = "SliceNext"
 reason = "tier1_candidate"
 note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
-
-[[excluded]]
-lean_ctor = "iterator"
-rust_variant = "Iterator"
-reason = "operation_family"
-note = "Operations on iterators whose state is private to their contracts."
-family = "IteratorOp"
-ops = [
-  "sizeHint",
-  "sliceNextBack",
-  "sliceNth",
-  "arrayIntoIter",
-  "arrayNext",
-  "vecIntoIter",
-  "vecNext",
-  "vecDrain",
-  "drainNext",
-  "drainDrop",
-]
 
 [[excluded]]
 lean_ctor = "numNextPowerOfTwo"
@@ -2813,43 +2760,6 @@ lean_ctor = "vecDerefMut"
 rust_variant = "VecDerefMut"
 reason = "existing_tier2_unmigrated"
 note = "Legacy alloc Vec contract pending full registry migration."
-
-[[excluded]]
-lean_ctor = "vec"
-rust_variant = "Vec"
-reason = "operation_family"
-note = "Operations on the elements of owned buffers."
-family = "VecOp"
-ops = [
-  "isEmpty",
-  "clear",
-  "truncate",
-  "pop",
-  "insert",
-  "remove",
-  "swapRemove",
-  "extendVec",
-  "indexRange",
-  "fromElem",
-  "fromSlice",
-  "memTake",
-]
-
-[[excluded]]
-lean_ctor = "btreeSet"
-rust_variant = "BtreeSet"
-reason = "operation_family"
-note = "Contracts that state what the documentation of `alloc` promises."
-family = "BTreeSetOp"
-ops = ["new", "len", "contains", "insert"]
-
-[[excluded]]
-lean_ctor = "structural"
-rust_variant = "Structural"
-reason = "operation_family"
-note = "Trait methods that handle an owned value part by part."
-family = "StructuralOp"
-ops = ["clone", "eq", "cmp"]
 
 [[excluded]]
 lean_ctor = "boxFromVec"
@@ -3144,25 +3054,6 @@ lean_ctor = "x86Detect"
 rust_variant = "X86Detect"
 reason = "existing_tier2_unmigrated"
 note = "Authenticated std_detect calls have no core/alloc path. The verification root quantifies over the result bits."
-
-[[excluded]]
-lean_ctor = "x86"
-rust_variant = "X86"
-reason = "operation_family"
-note = "Other x86 stdarch intrinsics."
-family = "X86Op"
-ops = [
-  "set1Epi8",
-  "shuffleEpi8",
-  "mm256AndnotSi256",
-  "mm256CmpeqEpi8",
-  "mm512BroadcastI32x4",
-  "mm512MaskzMovEpi8",
-  "mm512Gf2p8affineEpi64Epi8",
-  "mm512MaskzLoaduEpi8",
-  "mm512MaskStoreuEpi8",
-  "bextr2U32",
-]
 
 [[excluded]]
 lean_ctor = "neonDetect"

@@ -45,58 +45,6 @@ allow_downstream_fallback = true
 panic_strategy = "abort"
 
 [[guards]]
-guard_id = "extract_btree_set_elem_owned"
-target_file = "trusted/rustc-capture/src/extract/collections.rs"
-mode = "capture"
-description = "btree_set_ty refuses a set whose elements refer to other memory"
-anchor = """
-    if !elem.is_sized() || !elem.is_owned_data() {
-        return Err(format!("unsupported element type in {t:?}"));
-    }"""
-replacement = ""
-negative_source = """
-pub fn selected(s: &std::collections::BTreeSet<&'static u8>) -> usize { s.len() }
-"""
-expected_baseline_diagnostic = "unsupported element type"
-expected_fallback_diagnostic = "struct field 0 of type Vec { elem: Ref"
-allow_downstream_fallback = true
-
-[[guards]]
-guard_id = "extract_btree_set_pointer_width"
-target_file = "trusted/rustc-capture/src/extract/collections.rs"
-mode = "capture"
-description = "btree_set_ty refuses a set where pointers have fewer than 64 bits"
-anchor = "    if pointer_bits < 64 {"
-replacement = "    if false {"
-target = "i686-unknown-linux-gnu"
-negative_source = """
-pub fn selected(s: &std::collections::BTreeSet<u8>) -> usize { s.len() }
-"""
-expected_baseline_diagnostic = "is unsupported on a target with 32-bit pointers"
-
-[[guards]]
-guard_id = "extract_btree_set_tree_borrows"
-target_file = "trusted/rustc-capture/src/extract/collections.rs"
-mode = "unit"
-description = "btree_set_ty refuses a set under Tree Borrows, where raw pointers can reach its memory"
-anchor = """
-        ir::AliasingMode::TreeBorrowsV3 => Some("under Tree Borrows"),"""
-replacement = """
-        ir::AliasingMode::TreeBorrowsV3 => None,"""
-unit_test_name = "extract::tests::btree_sets_lower_only_for_sequential_profile_v2"
-
-[[guards]]
-guard_id = "extract_btree_set_concurrent"
-target_file = "trusted/rustc-capture/src/extract/collections.rs"
-mode = "unit"
-description = "btree_set_ty refuses a set in a concurrent program, where raw pointers can reach its memory"
-anchor = """
-        ir::AliasingMode::ConcurrentV2 => Some("in a concurrent program"),"""
-replacement = """
-        ir::AliasingMode::ConcurrentV2 => None,"""
-unit_test_name = "extract::tests::btree_sets_lower_only_for_sequential_profile_v2"
-
-[[guards]]
 guard_id = "extract_empty_enum_reject_drop"
 target_file = "trusted/rustc-capture/src/extract/types.rs"
 mode = "capture"

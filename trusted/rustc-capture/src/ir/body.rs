@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::{
-    library_ops::{BTreeSetOp, VecOp},
     rvalues::{
         AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
         check_binary_types, check_cast_types_for_mode, check_unary_types,
@@ -24,11 +23,46 @@ use super::{
     },
     types::{
         AdtTagEncoding, IntTy, IntWidth, KeyedEnum, Mutability, StructTy, TbLocalFacts, Ty,
-        check_place_mention, check_use_retag, niche_field_only_sequential, niche_field_untagged,
-        validate_constant,
+        check_place_mention, check_use_retag, niche_field_untagged, validate_constant,
     },
-    x86::X86Requirement,
 };
+
+/// See `Trusted.MirAst.X86Requirement`. Absence means the target baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum X86Requirement {
+    Avx2,
+    Avx512f,
+}
+
+impl X86Requirement {
+    /// The `rustc` feature name, also the constructor name in Lean.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Avx2 => "avx2",
+            Self::Avx512f => "avx512f",
+        }
+    }
+
+    /// The whole `-Ctarget-feature` value of a build. Empty is the default.
+    pub(crate) const fn flag(build: Option<Self>) -> &'static str {
+        match build {
+            None => "",
+            Some(Self::Avx2) => "+avx2",
+            Some(Self::Avx512f) => "+avx512f",
+        }
+    }
+
+    /// The build whose whole `-Ctarget-feature` value is `flag`, the inverse of
+    /// [`Self::flag`].
+    pub(crate) fn from_flag(flag: &str) -> Option<Self> {
+        [Self::Avx2, Self::Avx512f].into_iter().find(|build| Self::flag(Some(*build)) == flag)
+    }
+
+    pub(crate) fn covered_by(self, caller: Option<Self>) -> bool {
+        caller == Some(self) || caller == Some(Self::Avx512f)
+    }
+}
 
 /// Match the two representations in `execCoreContractOpOutcome`.
 /// The layout-carrying enum is only valid for a payload without
@@ -89,14 +123,6 @@ fn tb_slice_iterator_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     }
 }
 
-/// The index type of a range operation. Only the default profile steps a
-/// range over an integer type other than `usize`.
-fn range_op_index(mode: AliasingMode, iter: &Ty) -> Option<&Ty> {
-    let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
-    iter.range_iterator_index()
-        .filter(|index| mode == AliasingMode::NoAliasingV2 || **index == usize_ty)
-}
-
 /// Match the logical fields checked in execSliceIterator. The issuer of
 /// each operation also authenticates the concrete iterator type.
 fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
@@ -106,7 +132,7 @@ fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], ds
     let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
     let element = |s: &Ty| match s {
         Ty::Ref { mutability, pointee } => match &**pointee {
-            Ty::Slice { elem } if elem.is_sized_no_ref() || elem.is_owned_data() => {
+            Ty::Slice { elem } if elem.is_array_eq_elem_supported() => {
                 Some(Ty::Ref { mutability: *mutability, pointee: elem.clone() })
             }
             _ => None,
@@ -175,9 +201,6 @@ fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], ds
 
 /// Match the vector layouts and immediate bounds cited in `x86_call`.
 fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
-    if let CoreCallOp::X86 { op } = op {
-        return op.admits(args, dst);
-    }
     let Ty::Simd {
         elem: super::SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true }),
         lanes,
@@ -185,10 +208,8 @@ fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     } = dst else {
         return false;
     };
-    // `Trusted.MirSemantics.x86LayoutAdmitted`.
-    match (*lanes, *align_log2, op) {
-        (4, 5, _) | (8, 6, _) | (2, 4, CoreCallOp::X86SrliEpi64 { .. }) => {}
-        _ => return false,
+    if !matches!((*lanes, *align_log2), (4, 5) | (8, 6)) {
+        return false;
     }
     let signed = |width| Ty::Int(IntTy { width, signed: true });
     match op {
@@ -272,7 +293,7 @@ fn is_dead_detector(blocks: &[Block], block: &Block) -> bool {
     blocks
         .iter()
         .position(|bb| std::ptr::eq(bb, block))
-        .is_some_and(|arm| super::serialize::dead_cfg_arm(blocks, arm))
+        .is_some_and(|arm| super::serialize::dead_cfg_arm(blocks, arm, true))
 }
 
 /// Whether `mu` is the pointer-free lowering of `core::mem::MaybeUninit<inner>`
@@ -387,37 +408,6 @@ impl Block {
         1 + self.statements.iter().map(Statement::ast_nodes).sum::<usize>()
             + self.terminator.ast_nodes()
     }
-}
-
-/// Whether a move out of the place `projection` of a local takes a field of the
-/// local itself (`Trusted.MirSemantics.moveLocalPlaceV2`): the projection has
-/// only fields and variants. The first may be a variant in the sequential
-/// model.
-fn moves_out_of_local(projection: &[PlaceElem]) -> bool {
-    let from_first = match projection.first() {
-        Some(PlaceElem::Field { .. }) => true,
-        Some(PlaceElem::Downcast { .. }) => AliasingMode::current() == AliasingMode::NoAliasingV2,
-        _ => false,
-    };
-    let is_field = |e: &PlaceElem| matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. });
-    from_first && projection.iter().all(is_field)
-}
-
-/// Whether the place `projection` of an enum of type `ty` is the only field of
-/// a variant, such as `(x as Some).0` (`allowDowncastMove` in
-/// `Trusted.MirSemantics.readPlaceV2`).
-fn is_only_variant_field(ty: &Ty, projection: &[PlaceElem]) -> bool {
-    let [PlaceElem::Downcast { variant_idx }, PlaceElem::Field { index: 0, .. }] = projection
-    else {
-        return false;
-    };
-    let adt = match ty {
-        Ty::Option { .. } => return *variant_idx == 1,
-        Ty::RecAdt { defn, .. } => &**defn,
-        _ => ty,
-    };
-    matches!(adt, Ty::AdtEnum(aty)
-        if aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1))
 }
 
 pub(super) fn place_mentions_local_v2(place: &Place, lid: u32) -> bool {
@@ -701,12 +691,6 @@ pub(crate) fn validate_local_tb_fragment(local_tys: &[Ty]) -> Result<(), String>
         if !lty.is_sized() {
             return Err(format!("unsized local _{idx} of type {lty:?} is unsupported"));
         }
-        if lty.packs_pointer_tb() {
-            return Err(format!(
-                "local _{idx} of type {lty:?} reaches a pointer in a packed struct, which Profile \
-                 v3 Tree Borrows refuses because an access to it can split another pointer"
-            ));
-        }
         if !lty.is_supported_tb_local() {
             return Err(format!(
                 "local _{idx} of type {lty:?} is outside the Profile v3 Tree Borrows type fragment"
@@ -725,20 +709,6 @@ pub(crate) fn validate_local_tys_for_mode(
     fake_meta_locals: &BTreeSet<usize>,
     mode: AliasingMode,
 ) -> Result<(), String> {
-    let _scope = mode.enter();
-    // `Trusted.MirSemantics.ownedSlicePtrsFakeLoopV2`: `rustc` reads the length
-    // of a slice of owned data through such a pointer, but no other use of it
-    // is modeled, and concurrent bodies do not admit it at all.
-    for (idx, ty) in local_tys.iter().enumerate() {
-        if ty.has_owned_slice_ptr_v2()
-            && (mode == AliasingMode::ConcurrentV2 || !fake_meta_locals.contains(&idx))
-        {
-            return Err(format!(
-                "local _{idx} of type {ty:?}, a raw pointer to owned data, is unsupported except \
-                 in the bounds checks that rustc inserts"
-            ));
-        }
-    }
     match mode {
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
@@ -750,10 +720,12 @@ pub(crate) fn validate_local_tys_for_mode(
                 .iter()
                 .enumerate()
                 .any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx));
-            if local_tys.iter().any(Ty::has_box_tb) && has_non_fake_raw_ptr {
-                return Err("body mixes Box and raw-pointer locals, which Profile v3 Tree \
-                     Borrows refuses because a raw pointer could reach the Box"
-                    .to_string());
+            if local_tys.iter().any(Ty::has_heap_handle_tb) && has_non_fake_raw_ptr {
+                return Err(
+                    "body mixes Vec/Box heap-handle and raw-pointer locals, which Profile v3 \
+                     Tree Borrows refuses to preserve heap-handle layout encapsulation"
+                        .to_string(),
+                );
             }
             Ok(())
         }
@@ -776,27 +748,6 @@ pub(crate) fn validate_local_tys_with_exemptions(
     if local_tys.iter().any(Ty::has_ref_v2) && has_non_fake_raw_ptr {
         return Err("body mixes reference and raw-pointer locals, which Profile v2 \
              refuses because it does not model Rust's pointer aliasing rules"
-            .to_string());
-    }
-    Ok(())
-}
-
-/// Refuses a body with raw-pointer locals that returns a function pointer
-/// (`Trusted.MirSemantics.bodyReturnsFnPtrV2`). A raw pointer can read any
-/// bytes as one. Under Tree Borrows the machine looks at the end of a run
-/// instead (`Trusted.MirSemantics.tbPromisesKept`).
-fn refuse_returned_fn_ptr(
-    local_tys: &[Ty],
-    fake_meta_locals: &BTreeSet<usize>,
-    mode: AliasingMode,
-) -> Result<(), String> {
-    let mut locals = local_tys.iter().enumerate();
-    if mode == AliasingMode::NoAliasingV2
-        && local_tys.first().is_some_and(Ty::has_fn_ptr_v2)
-        && locals.any(|(idx, ty)| ty.has_raw_ptr_v2() && !fake_meta_locals.contains(&idx))
-    {
-        return Err("body with raw-pointer locals returns a function pointer, which Profile v2 \
-             refuses because it need not point to a function"
             .to_string());
     }
     Ok(())
@@ -963,37 +914,11 @@ fn check_sites(
     Ok(())
 }
 
-/// Checks `Trusted.MirSemantics.rawPtrExtentKeptV2`: a raw pointer of type
-/// `src` that becomes one of type `dst` reaches no further than before. The
-/// pointee stays the same type, or both pointees have a known layout and the
-/// new one is not larger.
-fn check_raw_ptr_extent(what: &str, src: Option<Ty>, dst: Option<Ty>) -> Result<(), String> {
-    let (Some(Ty::RawPtr { pointee: src, .. }), Some(Ty::RawPtr { pointee: dst, .. })) = (src, dst)
-    else {
-        return Err(format!("concurrent {what} requires raw pointers"));
-    };
-    if src == dst {
-        return Ok(());
-    }
-    let (Some((src_size, _)), Some((dst_size, _))) = (src.v2_layout(), dst.v2_layout()) else {
-        return Err(format!("concurrent {what} requires sized pointees"));
-    };
-    if dst_size > src_size {
-        return Err(format!("concurrent {what} cannot widen pointee size"));
-    }
-    Ok(())
-}
-
 /// Checks `Trusted.Concurrency.rawPtrsConfinedToUnsafeCellV2`: raw pointers in
 /// a concurrent body may come from `UnsafeCell::get` / `Atomic::as_ptr`, but
 /// never from `BinOp::Offset`, `CastKind::IntToPtr`, size-widening
 /// `CastKind::PtrToPtr`, `Rvalue::AddressOf` on a ref-bearing local, or
-/// `CoreCallOp::PtrAdd`. Nor may the other operations that
-/// `Trusted.MirSemantics.rawPtrsKeepExtentV2` covers give a pointer more reach:
-/// `CoreCallOp::PtrCast`, `CastKind::Transmute`,
-/// `CoreCallOp::PtrSliceFromRawParts`, `Rvalue::AggregateRawPtr`,
-/// `CoreCallOp::SliceAsPtr`, and `CoreCallOp::SliceAsMutPtr`. No pointer may
-/// become an integer (`Trusted.MirSemantics.noPtrToIntCastV2`).
+/// `CoreCallOp::PtrAdd`.
 fn check_raw_ptrs_confined_to_unsafe_cell(
     local_tys: &[Ty],
     blocks: &[Block],
@@ -1040,13 +965,6 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
                     Rvalue::Cast { cast_kind: CastKind::IntToPtr, .. } => {
                         return Err("concurrent raw pointers prohibit IntToPtr casts".into());
                     }
-                    Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {
-                        return Err(
-                            "concurrent raw pointers prohibit PtrToInt casts, because the \
-                             model knows only one address of each allocation"
-                                .into(),
-                        );
-                    }
                     Rvalue::Cast { cast_kind: CastKind::PtrToPtr, operand, ty } => {
                         let Some(Ty::RawPtr { pointee: src_pt, .. }) = check_op_ty(operand) else {
                             return Err(
@@ -1066,14 +984,6 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
                         if dst_sz > src_sz {
                             return Err("concurrent PtrToPtr cast cannot widen pointee size".into());
                         }
-                    }
-                    Rvalue::Cast {
-                        cast_kind: CastKind::Transmute,
-                        operand,
-                        ty: ty @ Ty::RawPtr { .. },
-                    } => check_raw_ptr_extent("Transmute", check_op_ty(operand), Some(ty.clone()))?,
-                    Rvalue::AggregateRawPtr { .. } => {
-                        return Err("concurrent raw pointers prohibit AggregateRawPtr".into());
                     }
                     Rvalue::AddressOf { place, .. } => {
                         let Some(root_ty) = local_tys.get(place.local as usize) else {
@@ -1099,22 +1009,7 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
             ) {
                 return Err("concurrent raw pointers prohibit CoreCallOp::PtrAdd".into());
             }
-            match &block.terminator {
-                Terminator::CoreCall { op: CoreCallOp::PtrCast { .. }, args, dst, .. } => {
-                    let dst = check_op_ty(&Operand::CopyPlace { place: dst.clone() });
-                    check_raw_ptr_extent("PtrCast", args.first().and_then(check_op_ty), dst)
-                }
-                Terminator::CoreCall { op: CoreCallOp::PtrSliceFromRawParts { .. }, .. } => {
-                    Err("concurrent raw pointers prohibit CoreCallOp::PtrSliceFromRawParts".into())
-                }
-                Terminator::CoreCall { op: CoreCallOp::SliceAsPtr { .. }, .. } => {
-                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsPtr".into())
-                }
-                Terminator::CoreCall { op: CoreCallOp::SliceAsMutPtr { .. }, .. } => {
-                    Err("concurrent raw pointers prohibit CoreCallOp::SliceAsMutPtr".into())
-                }
-                _ => Ok(()),
-            }
+            Ok(())
         },
         errors,
     )
@@ -1144,8 +1039,8 @@ pub(crate) fn validate_local_tys(local_tys: &[Ty]) -> Result<(), String> {
 pub struct Body {
     pub(super) arg_count: usize,
     pub(super) is_unsafe: bool,
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub(crate) target_feature: X86Requirement,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) target_feature: Option<X86Requirement>,
     pub(super) local_tys: Vec<Ty>,
     pub(super) blocks: Vec<Block>,
     /// Source contract key, attached to the same body produced for its DefId.
@@ -1193,10 +1088,6 @@ pub struct Body {
     /// `core::cell::BorrowRef`). Omitted from `capture.json` when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) tb_struct_field_facts: Vec<((u32, usize), TbLocalFacts)>,
-    /// Whether a local leads to a `Vec` with an `UnsafeCell` inside or around
-    /// it (`TbTypeMeta.cellVecs`). Omitted from `capture.json` when `false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) tb_cell_vecs: bool,
 }
 
 impl Body {
@@ -1318,7 +1209,6 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
-        let _scope = mode.enter();
         if matches!(abi, AbiKind::C { unwind: true } | AbiKind::System { unwind: true }) {
             return Err("unwinding foreign stub ABIs are unsupported".into());
         }
@@ -1333,33 +1223,20 @@ impl Body {
             ));
         }
         validate_local_tys_for_mode(&local_tys, &BTreeSet::new(), mode)?;
-        refuse_returned_fn_ptr(&local_tys, &BTreeSet::new(), mode)?;
         // Mirrors `Trusted.MirSemantics.StubBodyStaticAdmittedTb`, which admits
-        // references behind references in signatures under Tree Borrows. The
-        // assumptions about any other stub do not follow the inner references
-        // (`Trusted.MirSemantics.StubBodyStaticAdmittedV2`).
-        if let Some((idx, ty)) = local_tys.iter().enumerate().find(|(_, ty)| {
-            mode != AliasingMode::TreeBorrowsV3
-                && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())
-        }) {
+        // references behind references in signatures under Tree Borrows.
+        if let Some((idx, ty)) = local_tys
+            .iter()
+            .enumerate()
+            .find(|(_, ty)| mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2())
+        {
             return Err(format!(
                 "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
                  which Profile v2 does not admit in this signature"
             ));
         }
-        // Only a body shows that it leaves the state of an iterator to the
-        // contracts (`Trusted.MirSemantics.bodyIteratorsOpaqueV2`).
-        if mode == AliasingMode::NoAliasingV2
-            && let Some((idx, ty)) =
-                local_tys.iter().enumerate().find(|(_, ty)| ty.contains_iterator())
-        {
-            return Err(format!(
-                "signature local _{idx} of type {ty:?} holds the private state of an iterator, \
-                 which an external function may not take or return"
-            ));
-        }
         Ok(Self {
-            target_feature: X86Requirement::new(),
+            target_feature: None,
             arg_count,
             is_unsafe,
             local_tys,
@@ -1372,7 +1249,6 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
-            tb_cell_vecs: false,
         })
     }
     #[cfg(test)]
@@ -1497,7 +1373,6 @@ impl Body {
         mode: AliasingMode,
         vtables: Vec<VTableDesc>,
     ) -> Result<Self, String> {
-        let _scope = mode.enter();
         if identity.is_empty() {
             return Err("captured function identity must not be empty".into());
         }
@@ -1520,16 +1395,14 @@ impl Body {
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
         }
-        // Mirrors `Trusted.MirSemantics.bodyReturnsNestedRefV2`, and
-        // `bodyHasNestedRefSignatureV2` for concurrent programs.
+        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`.
         // External stubs use the stricter signature check above.
         for (idx, ty) in local_tys[..=arg_count].iter().enumerate() {
             Self::check_signature_local(idx, arg_count, ty, mode)?;
         }
         Self::check_operations(&local_tys, &blocks, mode, &fake_meta_locals, None)?;
-        refuse_returned_fn_ptr(&local_tys, &fake_meta_locals, mode)?;
         Ok(Self {
-            target_feature: X86Requirement::new(),
+            target_feature: None,
             arg_count,
             is_unsafe,
             local_tys,
@@ -1542,27 +1415,15 @@ impl Body {
             aliasing_mode: mode,
             tb_local_facts: Vec::new(),
             tb_struct_field_facts: Vec::new(),
-            tb_cell_vecs: false,
         })
     }
 
-    /// Refuses a signature whose references the entry or return checks of
-    /// `mode` do not follow (`Trusted.MirSemantics.bodyReturnsNestedRefV2`,
-    /// `bodyHasNestedRefSignatureV2`). In the default mode, they do not cover
-    /// just the items that a `vec::IntoIter`, `vec::Drain`, or
-    /// `array::IntoIter` has left, either (`bodyIteratorsOpaqueV2`).
     pub(crate) fn check_signature_local(
         idx: usize,
         arg_count: usize,
         ty: &Ty,
         mode: AliasingMode,
     ) -> Result<(), String> {
-        if mode == AliasingMode::NoAliasingV2 && ty.has_struct(&Ty::is_owning_iterator) {
-            return Err(format!(
-                "signature local _{idx} of type {ty:?} holds an iterator that owns its items, \
-                 which the checks of arguments and results do not cover"
-            ));
-        }
         // The entry check follows both references. With just this one
         // parameter there are no other argument loans to check against
         // the inner shared slice. Continue rejecting all nested returns.
@@ -1571,18 +1432,6 @@ impl Body {
             && matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
                 if pointee.is_shared_bytes())
         {
-            return Ok(());
-        }
-        // The sequential entry check follows every reference that a parameter
-        // reaches, but the return check looks only at the references in the
-        // returned value itself.
-        if mode == AliasingMode::NoAliasingV2 {
-            if idx == 0 && ty.has_ref_to_holder_v2() {
-                return Err(format!(
-                    "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                     which Profile v2 does not admit in a return type"
-                ));
-            }
             return Ok(());
         }
         if mode != AliasingMode::TreeBorrowsV3 && ty.has_nested_ref_v2() {
@@ -1603,7 +1452,6 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
     ) -> SiteErrors {
-        let _scope = mode.enter();
         let mut errors = Vec::new();
         if blocks.is_empty() {
             return errors;
@@ -1623,27 +1471,26 @@ impl Body {
         blocks: &[Block],
         mode: AliasingMode,
         fake_meta_locals: &BTreeSet<usize>,
-        mut errors: Option<&mut SiteErrors>,
+        errors: Option<&mut SiteErrors>,
     ) -> Result<(), String> {
         // Locals that may be moved into stack memory (`promoteLocalToMemory` in
         // `Step.lean`), covering all four callers:
         // 1. `Rvalue::Ref` / `Rvalue::AddressOf` on a non-deref place.
         // 2. `moveLocalPlaceV2` (`Operand::MovePlace` on a field chain of a
-        //    non-tuple, non-overflow-pair local with a Profile v2 layout,
-        //    unless it takes the only field of an enum variant).
+        //    non-tuple, non-overflow-pair local with a Profile v2 layout).
         // 3. `dropLocalPlaceV2` (`Terminator::Drop` on a non-deref projection
         //    of a local other than a tuple field chain).
         // Because a promoted local remains `.indirect` for the rest of the
-        // body, the unmodeled in-memory downcast of an `Option<Vec<ZST>>`
-        // stays refused on any local in `promoted_locals`.
+        // body, immediate-only `Option`/payload-enum downcast moves
+        // (`allowDowncastMove`) and unmodeled in-memory `Option` payload
+        // downcasts (`Option<bool>`, `Option<()>`, `Option<Vec<ZST>>`) stay
+        // refused on any local in `promoted_locals`.
         let mut promoted_locals = BTreeSet::new();
         let record_move_operand = |op: &Operand, promoted: &mut BTreeSet<u32>| {
             if let Operand::MovePlace { place } = op
-                && moves_out_of_local(&place.projection)
+                && matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
                 && local_tys.get(place.local as usize).is_some_and(|t| {
-                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_))
-                        && !is_only_variant_field(t, &place.projection)
-                        && t.v2_layout().is_some()
+                    !matches!(t, Ty::Tuple { .. } | Ty::OverflowPair(_)) && t.v2_layout().is_some()
                 })
             {
                 promoted.insert(place.local);
@@ -1824,10 +1671,6 @@ impl Body {
                         // untagged variant through which no valid store can
                         // change the variant ([`niche_field_untagged`])
                         // (`Trusted.MirSemantics.projsDowncastMutUnsafeV2`).
-                        // Only the sequential model borrows one where the tag
-                        // is the data pointer of a wide reference or of a
-                        // reference in a struct
-                        // ([`niche_field_only_sequential`]).
                         // A recursive payload enum's variants are those of
                         // its one-step unfolding
                         // (`Trusted.MirSemantics.adtVariantsV2`).
@@ -1838,14 +1681,6 @@ impl Body {
                                 && match place.projection.get(step + 1) {
                                     Some(PlaceElem::Field { index, ty }) => {
                                         niche_field_untagged(&aty, *variant_idx, *index, ty)
-                                            && (AliasingMode::current()
-                                                == AliasingMode::NoAliasingV2
-                                                || !niche_field_only_sequential(
-                                                    &aty,
-                                                    *variant_idx,
-                                                    *index,
-                                                    ty,
-                                                ))
                                     }
                                     _ => false,
                                 };
@@ -1878,18 +1713,15 @@ impl Body {
                             ));
                         }
                         // An immediate-only Option has no address. Even
-                        // in memory, the payload of `Option<Vec<ZST>>` has no
-                        // modeled offset, and only the sequential model has one
-                        // for `Option<bool>` and `Option<()>`
-                        // (`Trusted.MirSemantics.optionPayloadOffsetV2`). A
-                        // slice element place is resolved without downcasts
-                        // (`Trusted.MirSemantics.sliceElemAddrV2`).
+                        // in memory, the payload of `Option<bool>`,
+                        // `Option<()>`, and `Option<Vec<ZST>>` has no modeled
+                        // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
+                        // and a slice element place is resolved without
+                        // downcasts (`Trusted.MirSemantics.sliceElemAddrV2`).
                         let in_memory =
                             saw_deref || in_memory_local || role == "ref" || role == "ref_mut";
                         let unmodeled_payload = matches!(&cur, Ty::Option { elem } if match &**elem {
-                            Ty::Bool | Ty::Unit => {
-                                AliasingMode::current() != AliasingMode::NoAliasingV2
-                            }
+                            Ty::Bool | Ty::Unit => true,
                             Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
                             _ => false,
                         });
@@ -2144,7 +1976,8 @@ impl Body {
                 // or `(x as V).0` on a single-field variant of an immediate
                 // payload-enum local (including heap-owning and recursive
                 // enums) is modeled by recording `.movedEnumDiscr`
-                // (`allowDowncastMove`).
+                // (`allowDowncastMove`), while multi-field variants and
+                // address-taken locals stay refused here.
                 Operand::MovePlace { place }
                     if local_tys.get(place.local as usize).is_some_and(|t| {
                         match (t, place.projection.as_slice()) {
@@ -2170,20 +2003,49 @@ impl Body {
                             ) if matches!(&**elem, Ty::Tuple { fields, .. }
                                 if matches!(fields.as_slice(), [Ty::Tuple { fields: pair, .. }, Ty::Ref { .. }]
                                     if matches!(pair.as_slice(), [Ty::Ref { .. }, Ty::Ref { .. }]))) => true,
-                            (t, projection) => is_only_variant_field(t, projection),
+                            (
+                                Ty::Option { .. },
+                                [
+                                    PlaceElem::Downcast { variant_idx: 1 },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => true,
+                            (
+                                Ty::AdtEnum(aty),
+                                [
+                                    PlaceElem::Downcast { variant_idx },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => aty.variant(*variant_idx).is_some_and(|v| v.fields().len() == 1),
+                            (
+                                Ty::RecAdt { defn, .. },
+                                [
+                                    PlaceElem::Downcast { variant_idx },
+                                    PlaceElem::Field { index: 0, .. },
+                                ],
+                            ) => matches!(
+                                &**defn,
+                                Ty::AdtEnum(aty)
+                                    if aty
+                                        .variant(*variant_idx)
+                                        .is_some_and(|v| v.fields().len() == 1)
+                            ),
+                            _ => false,
                         }
                     }) && !promoted_locals.contains(&place.local) =>
                 {
                     check_place(local_tys, place, "operand", false, false, false)
                 }
                 // A move out of any other field chain of a local
-                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`,
-                // `move ((_e as V).i)`) runs in the local's stack allocation
-                // (`moveLocalPlaceV2`), which needs a layout, and
-                // deinitializes the moved field there unless it is reached
-                // through a variant.
+                // (`move (_s.f)`, `move ((_s.f).g)`, `move ((_s.f as V).i)`)
+                // runs in the local's stack allocation (`moveLocalPlaceV2`),
+                // which needs a layout, and deinitializes the moved field
+                // there unless it is reached through a variant.
                 Operand::MovePlace { place }
-                    if moves_out_of_local(&place.projection)
+                    if matches!(place.projection.first(), Some(PlaceElem::Field { .. }))
+                        && place.projection.iter().all(|e| {
+                            matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. })
+                        })
                         && local_tys
                             .get(place.local as usize)
                             .is_some_and(|t| t.v2_layout().is_some()) =>
@@ -3095,15 +2957,16 @@ impl Body {
                             CoreCallOp::SliceGetUncheckedIndex,
                             [Ty::Ref { mutability: in_mut, pointee }, idx_ty],
                         ) if *idx_ty == usize_ty
+                            && matches!(&**pointee, Ty::Slice { elem: e } if e.is_sized_no_ref())
+                            && *in_mut == Mutability::Shared
                             && matches!(
                                 &**pointee,
                                 Ty::Slice { elem: e }
-                                    if (e.is_sized_no_ref() || e.is_owned_data())
-                                        && dst_ty
-                                            == Ty::Ref {
-                                                mutability: *in_mut,
-                                                pointee: e.clone(),
-                                            }
+                                    if dst_ty
+                                        == Ty::Ref {
+                                            mutability: Mutability::Shared,
+                                            pointee: e.clone(),
+                                        }
                             ) => {}
                         (
                             CoreCallOp::PtrAdd { mutability, pointee },
@@ -3392,8 +3255,6 @@ impl Body {
                             | CoreCallOp::SliceNext),
                             args,
                         ) if slice_iterator_signature(mode, op, args, &dst_ty) => {}
-                        (CoreCallOp::Iterator { op }, args)
-                            if mode == AliasingMode::NoAliasingV2 && op.signature(args, &dst_ty) => {}
                         (
                             CoreCallOp::RangeLen | CoreCallOp::RangeClone,
                             [Ty::Ref { mutability: Mutability::Shared, pointee }],
@@ -3404,26 +3265,25 @@ impl Body {
                                 _ => dst_ty == **pointee,
                             } => {}
                         (CoreCallOp::RangeInclusiveNew, [start, end])
-                            if start == end
-                                && range_op_index(mode, &dst_ty) == Some(start)
-                                && dst_ty.inclusive_range_index().is_some() => {}
+                            if *start == usize_ty
+                                && *end == usize_ty
+                                && dst_ty.is_usize_inclusive() => {}
                         (CoreCallOp::RangeRev, [range])
-                            if range_op_index(mode, range).is_some()
-                                && range.range_index().is_some()
+                            if range.is_usize_range()
                                 && matches!(&dst_ty, Ty::Struct(s) if s.is_synthetic() && s.fields() == [range.clone()]) =>
                             {}
                         (CoreCallOp::RangeIntoIter, [iter])
                             if *iter == dst_ty
-                                && range_op_index(mode, iter).is_some()
+                                && iter.is_range_iterator()
                                 && (mode != AliasingMode::TreeBorrowsV3
                                     || matches!(iter, Ty::Range { .. })) => {}
                         (
                             CoreCallOp::RangeNext,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if range_op_index(mode, pointee).is_some_and(
-                            |index| matches!(&dst_ty, Ty::Option { elem } if **elem == *index),
-                        ) && (mode != AliasingMode::TreeBorrowsV3
-                            || matches!(&**pointee, Ty::Range { .. })) => {}
+                        ) if pointee.is_range_iterator()
+                            && (mode != AliasingMode::TreeBorrowsV3
+                                || matches!(&**pointee, Ty::Range { .. }))
+                            && dst_ty == Ty::Option { elem: Box::new(usize_ty.clone()) } => {}
                         (CoreCallOp::IntFrom { src, dst }, [arg_ty])
                             if src.lossless_from_admitted(*dst)
                                 && *arg_ty == Ty::Int(*src)
@@ -3500,13 +3360,6 @@ impl Body {
                                 Some(Ty::Ref { mutability: Mutability::Shared, pointee })
                                     if **pointee == *elem) => {}
                         (
-                            CoreCallOp::SliceSortByKey { path },
-                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
-                        ) if mode == AliasingMode::NoAliasingV2
-                            && matches!(&**pointee, Ty::Slice { elem }
-                                if matches!(elem.struct_field_at(path), Some(Ty::Int(_))))
-                            && dst_ty == Ty::Unit => {}
-                        (
                             CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
                         ) if elem.is_sized_no_ref()
@@ -3582,7 +3435,9 @@ impl Body {
                             CoreCallOp::SliceSplitAt { mutability, elem },
                             [input @ Ty::Ref { mutability: in_mut, pointee }, mid_ty],
                         ) if *mid_ty == usize_ty
-                            && (elem.is_sized_no_ref() || elem.is_owned_data())
+                            && (elem.is_sized_no_ref()
+                                || matches!(elem, Ty::Array { elem: inner, .. }
+                                    if matches!(**inner, Ty::Int(_))))
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && *in_mut == *mutability
                             // Tree Borrows gives shared byte pairs a
@@ -3879,9 +3734,8 @@ impl Body {
                         (
                             CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner },
                             [Ty::Ref { pointee, .. }],
-                        ) if (inner.is_sized_no_ref()
+                        ) if inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2()
-                            || pointee.is_ref_holder_v2())
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
                         // An `Option<inner>` that is a payload enum
@@ -4323,19 +4177,6 @@ impl Body {
                                 && matches!(&dst_ty, Ty::Vec { elem } if elem.is_byte()) => {}
                         (CoreCallOp::VecLen, [Ty::Ref { pointee, .. }])
                             if matches!(&**pointee, Ty::Vec { .. }) && dst_ty == usize_ty => {}
-                        // The other modes keep a `Vec` apart from raw
-                        // pointers.
-                        (
-                            CoreCallOp::VecAsPtr { mutability, elem },
-                            [Ty::Ref { mutability: self_mut, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
-                            && self_mut == mutability
-                            && matches!(&**pointee, Ty::Vec { elem: e } if **e == *elem)
-                            && dst_ty
-                                == Ty::RawPtr {
-                                    mutability: *mutability,
-                                    pointee: Box::new(elem.clone()),
-                                } => {}
                         (
                             CoreCallOp::VecPush,
                             [Ty::Ref { mutability: Mutability::Mut, pointee }, val_ty],
@@ -4413,10 +4254,6 @@ impl Body {
                         ) if matches!(&**pointee, Ty::Vec { .. })
                             && *add_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
-                        (CoreCallOp::Slice { op }, tys) if op.types_match(tys, &dst_ty) => {}
-                        (CoreCallOp::Vec { op }, tys) if op.types_match(tys, &dst_ty) => {}
-                        (CoreCallOp::Structural { op }, tys) if op.types_match(tys, &dst_ty) => {}
-                        (CoreCallOp::BtreeSet { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::BoxFromVec, [Ty::Vec { elem }])
                             if matches!(
                                 &dst_ty,
@@ -4621,21 +4458,12 @@ impl Body {
                         | CoreCallOp::CowFromSlice
                         | CoreCallOp::VecIntoIterNext
                         | CoreCallOp::SliceNext
-                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::SliceCopyFromSlice { .. }
                         | CoreCallOp::SliceCopyWithin { .. }
-                        | CoreCallOp::SliceSortByKey { .. }
                         | CoreCallOp::MemSwap { .. }
                         | CoreCallOp::OptionTake { .. }
                         | CoreCallOp::MaybeUninitWrite { .. } => {
                             check_move_disjoint(args, dst.local)?
-                        }
-                        CoreCallOp::Vec {
-                            op:
-                                VecOp::MemTake { .. } | VecOp::Pop | VecOp::Remove | VecOp::SwapRemove,
-                        }
-                        | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
-                            check_move_definitely_disjoint(args, dst.local)?;
                         }
                         CoreCallOp::ManuallyDropNew { ty }
                         | CoreCallOp::ManuallyDropIntoInner { ty } => {
@@ -4653,11 +4481,6 @@ impl Body {
                                     "ManuallyDrop op on {ty:?}, which owns heap buffers, \
                                      requires a moved or constant operand"
                                 ));
-                            }
-                        }
-                        CoreCallOp::X86 { op } => {
-                            if op.accesses_memory() {
-                                check_move_definitely_disjoint(args, dst.local)?;
                             }
                         }
                         CoreCallOp::PtrIsNull { .. }
@@ -4679,7 +4502,6 @@ impl Body {
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::SliceAsPtr { .. }
                         | CoreCallOp::SliceAsMutPtr { .. }
-                        | CoreCallOp::VecAsPtr { .. }
                         | CoreCallOp::SliceFromRawParts { .. }
                         | CoreCallOp::SliceFromRawPartsMut { .. }
                         | CoreCallOp::MaybeUninitAsPtr { .. }
@@ -5117,14 +4939,6 @@ impl Body {
             }
             Ok(())
         };
-        if mode == AliasingMode::NoAliasingV2 && local_tys.iter().any(Ty::contains_iterator) {
-            check_sites(
-                blocks,
-                |stmt| super::iterators::check_statement(local_tys, stmt),
-                |block| super::iterators::check_terminator(local_tys, block),
-                errors.as_deref_mut(),
-            )?;
-        }
         check_sites(blocks, check_statement, check_terminator, errors)
     }
 
@@ -5190,41 +5004,6 @@ impl Body {
         &self.tb_struct_field_facts
     }
 
-    /// Records whether a local leads to a `Vec` with an `UnsafeCell` inside or
-    /// around it. Refuses that next to raw-pointer locals, because no run of
-    /// such a body could end (`Trusted.MirSemantics.tbCallerSafe`).
-    pub fn with_tb_cell_vecs(mut self, cell_vecs: bool) -> Result<Self, String> {
-        if !cell_vecs {
-            return Ok(self);
-        }
-        if self.aliasing_mode != AliasingMode::TreeBorrowsV3 {
-            return Err("TbProgramMeta is only valid under AliasingMode::TreeBorrowsV3".into());
-        }
-        let fake_meta_locals =
-            collect_fake_ptr_metadata_locals_v2(self.arg_count, &self.local_tys, &self.blocks);
-        let mut locals = self.local_tys.iter().enumerate();
-        if locals.any(|(idx, ty)| ty.has_raw_ptr_tb() && !fake_meta_locals.contains(&idx)) {
-            return Err("body mixes raw-pointer locals and a Vec with an UnsafeCell inside or \
-                 around it, which Profile v3 Tree Borrows refuses because it does not track \
-                 such cells"
-                .to_string());
-        }
-        self.tb_cell_vecs = true;
-        Ok(self)
-    }
-
-    pub fn tb_cell_vecs(&self) -> bool {
-        self.tb_cell_vecs
-    }
-
-    /// Whether the body has type metadata other than the default
-    /// (`Trusted.MirAst.TbTypeMeta`).
-    pub fn has_tb_type_meta(&self) -> bool {
-        !self.tb_local_facts.is_empty()
-            || !self.tb_struct_field_facts.is_empty()
-            || self.tb_cell_vecs
-    }
-
     pub fn arg_count(&self) -> usize {
         self.arg_count
     }
@@ -5272,7 +5051,7 @@ impl Body {
     /// construct when it refuses a Profile v1 call, so users can find which
     /// body selected Profile v2.
     pub fn profile_v2_trigger(&self) -> Option<String> {
-        if !self.target_feature.is_empty() {
+        if self.target_feature.is_some() {
             return Some("target-feature entry obligation".into());
         }
         if self.is_external {
@@ -5732,7 +5511,6 @@ impl Body {
                         | CoreCallOp::FromResidualOption { inner: ty }
                         | CoreCallOp::VecNew { elem: ty }
                         | CoreCallOp::VecWithCapacity { elem: ty }
-                        | CoreCallOp::VecAsPtr { elem: ty, .. }
                         | CoreCallOp::PartialEqNe { ty }
                         | CoreCallOp::ScalarClone { ty }
                         | CoreCallOp::UnsafeCellNew { inner: ty }
@@ -5812,7 +5590,6 @@ impl Body {
                         | CoreCallOp::CmpMin(_)
                         | CoreCallOp::CmpMax(_)
                         | CoreCallOp::CmpClamp(_)
-                        | CoreCallOp::SliceSortByKey { .. }
                         | CoreCallOp::RangeInclusiveNew
                         | CoreCallOp::RangeRev
                         | CoreCallOp::OptionFallback { .. }
@@ -5840,7 +5617,6 @@ impl Body {
                         | CoreCallOp::SliceZip
                         | CoreCallOp::SliceChunksExact
                         | CoreCallOp::SliceNext
-                        | CoreCallOp::Iterator { .. }
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }
@@ -5852,7 +5628,6 @@ impl Body {
                         | CoreCallOp::IntTryFrom { .. }
                         | CoreCallOp::StrAsBytes
                         | CoreCallOp::X86Detect { .. }
-                        | CoreCallOp::X86 { .. }
                         | CoreCallOp::NeonDetect
                         | CoreCallOp::NeonReinterpretU64U8
                         | CoreCallOp::NeonMovnU64
@@ -5888,10 +5663,6 @@ impl Body {
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence
                         | CoreCallOp::SpinLoop => {}
-                        CoreCallOp::Slice { op } => op.types().into_iter().for_each(&mut *f),
-                        CoreCallOp::Vec { op } => op.types().into_iter().for_each(&mut *f),
-                        CoreCallOp::Structural { op } => op.types().into_iter().for_each(&mut *f),
-                        CoreCallOp::BtreeSet { op } => op.types().into_iter().for_each(&mut *f),
                     }
                     for a in args {
                         a.for_each_ty(f);

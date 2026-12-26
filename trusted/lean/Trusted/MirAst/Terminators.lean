@@ -14,7 +14,6 @@ public import Init.Data.BitVec.BasicAux
 public import Trusted.MirAst.Types
 public import Trusted.MirAst.Places
 public import Trusted.MirAst.Rvalues
-public import Trusted.MirAst.X86
 
 @[expose] public section
 
@@ -128,150 +127,6 @@ inductive AssertKind where
   | nullPtrDeref
   | unsupported
 
-/-- Operations on the iterators whose state is private to their contracts, other
-than those that `CoreCallOp` lists (`Trusted.MirSemantics.execIteratorOp`):
-- `.sizeHint` is `Iterator::size_hint` of any of them.
-- `.sliceNextBack` and `.sliceNth` are `DoubleEndedIterator::next_back` and
-  `Iterator::nth` of `core::slice::Iter` and `IterMut`.
-- `.arrayIntoIter` is `<[T; N] as IntoIterator>::into_iter`, and `.arrayNext`
-  is `Iterator::next` of the `core::array::IntoIter` that it returns.
-- `.vecIntoIter` is `<Vec<T> as IntoIterator>::into_iter`, and `.vecNext` is
-  `Iterator::next` of the `alloc::vec::IntoIter` that it returns.
-- `.vecDrain` is `Vec::drain` with a `Range<usize>`, and `.drainNext` and
-  `.drainDrop` are `Iterator::next` and `Drop::drop` of the `alloc::vec::Drain`
-  that it returns. -/
-inductive IteratorOp where
-  | sizeHint
-  | sliceNextBack
-  | sliceNth
-  | arrayIntoIter
-  | arrayNext
-  | vecIntoIter
-  | vecNext
-  | vecDrain
-  | drainNext
-  | drainDrop
-
-/-! ## Families of `CoreCallOp`
-
-The number of constructors with fields is limited (see the end of `CoreCallOp`).
-New operations therefore go into a family, which takes one constructor of
-`CoreCallOp`. In this section, every `library/` citation is `rust-lang/rust`
-`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`. -/
-
-/-- Trait methods whose impl for `ty` is structural: it handles a value part by
-part and calls no hand-written impl of the captured crate. Capture checks this
-through every part before it emits one of these
-(`Trusted.MirSemantics.StructuralContracts`).
-- `.clone ty` is `<ty as Clone>::clone`.
-- `.eq ty isNe` is `<ty as PartialEq>::eq`, or `ne` if `isNe`.
-- `.cmp ty` is `<ty as Ord>::cmp`.
-
-The arguments of the last two are `&ty`, or `&&ty` if the impl for `&ty`
-forwards to the one for `ty`. -/
-inductive StructuralOp where
-  | clone (ty : MirTy)
-  | eq (ty : MirTy) (isNe : Bool)
-  | cmp (ty : MirTy)
-
-/-- The types that a `StructuralOp` names. -/
-noncomputable def StructuralOp.types : StructuralOp → List MirTy
-  | .clone ty | .eq ty _ | .cmp ty => [ty]
-
-/-- Operations on the elements of a slice
-(`Trusted.MirSemantics.SliceContracts`).
-- `.swap elem` and `.reverse elem` are `<[elem]>::swap` and `<[elem]>::reverse`
-  (`library/core/src/slice/mod.rs:906-918,979-1020`).
-- `.binarySearch width signed` is `<[int]>::binary_search`, for the integer
-  type `int = .int width signed`
-  (`library/core/src/slice/mod.rs:2920-2925`). -/
-inductive SliceOp where
-  | swap (elem : MirTy)
-  | reverse (elem : MirTy)
-  | binarySearch (width : IntWidth) (signed : Bool)
-
-/-- The types that a `SliceOp` names. -/
-noncomputable def SliceOp.types : SliceOp → List MirTy
-  | .swap elem | .reverse elem => [elem]
-  | .binarySearch _ _ => []
-
-/-- Operations of `alloc::collections::BTreeSet<elem>`
-(`library/alloc/src/collections/btree/set.rs`), each the method of the same
-name with `Q = elem` for `contains`. They model what the documentation of the
-set promises, over a stand-in representation
-(`Trusted.MirSemantics.CollectionContracts`). -/
-inductive BTreeSetOp where
-  | new (elem : MirTy)
-  | len (elem : MirTy)
-  | contains (elem : MirTy)
-  | insert (elem : MirTy)
-
-/-- The types that a `BTreeSetOp` names. -/
-noncomputable def BTreeSetOp.types : BTreeSetOp → List MirTy
-  | .new elem | .len elem | .contains elem | .insert elem => [elem]
-
-/-- Operations that clone, move, or drop the elements of a `Vec`
-(`Trusted.MirSemantics.VecContracts`).
-- `.isEmpty`, `.clear`, `.truncate`, `.pop`, `.insert`, `.remove`, and
-  `.swapRemove` are the methods of the same names of `Vec<T>`
-  (`library/alloc/src/vec/mod.rs`). `T` is read from the receiver argument.
-- `.extendVec` is `<Vec<T> as Extend<&T>>::extend::<&Vec<T>>`.
-- `.indexRange mutability` indexes a `Vec<T>` by a range, whose kind is read
-  from the index argument. Capture has `CoreCallOp.vecIndexFull` instead for
-  `[..]` through a `&Vec<u8>`.
-- `.fromElem elem` is `alloc::vec::from_elem::<elem>`, which `vec![x; n]`
-  expands to.
-- `.fromSlice elem` is `<[elem]>::to_vec`, and also
-  `<Vec<elem> as From<&[elem]>>::from`, which calls it.
-- `.memTake ty` is `core::mem::take::<ty>`
-  (`library/core/src/mem/mod.rs:849-851`). -/
-inductive VecOp where
-  | isEmpty
-  | clear
-  | truncate
-  | pop
-  | insert
-  | remove
-  | swapRemove
-  | extendVec
-  | indexRange (mutability : Mutability)
-  | fromElem (elem : MirTy)
-  | fromSlice (elem : MirTy)
-  | memTake (ty : MirTy)
-
-/-- The types that a `VecOp` names. -/
-noncomputable def VecOp.types : VecOp → List MirTy
-  | .fromElem ty | .fromSlice ty | .memTake ty => [ty]
-  | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
-  | .extendVec | .indexRange _ => []
-
-/-- The integer vector types `__m128i`, `__m256i`, and `__m512i`. -/
-inductive X86Vector where
-  | m128i
-  | m256i
-  | m512i
-
-/-- An intrinsic of `core::arch::x86_64` with the semantics
-`Trusted.MirSemantics.execX86OpV2`, which quotes its definition. The name of the
-constructor is that of the intrinsic. The first two stand for the `_mm`,
-`_mm256`, and `_mm512` intrinsics on a vector type `v`. `imm` is the
-monomorphized `const B: i32`.
-
-Intrinsics that do the same as another `CoreCallOp` have no constructor here.
-For example, `_mm256_and_si256` is `.simdAnd`, `_mm_loadu_si128` is
-`.ptrReadUnaligned`, and `_mm256_setzero_si256` is `.memZeroed`. -/
-inductive X86Op where
-  | set1Epi8 (v : X86Vector)
-  | shuffleEpi8 (v : X86Vector)
-  | mm256AndnotSi256
-  | mm256CmpeqEpi8
-  | mm512BroadcastI32x4
-  | mm512MaskzMovEpi8
-  | mm512Gf2p8affineEpi64Epi8 (imm : Nat)
-  | mm512MaskzLoaduEpi8
-  | mm512MaskStoreuEpi8
-  | bextr2U32
-
 /-- Closed set of modeled sysroot calls shared by Profile v2 and Tree
 Borrows (`TerminatorKind.coreCall`). Each profile admits its own subset.
 Capture checks the direct `FnDef` against the pinned `core` or `alloc`
@@ -296,9 +151,7 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.sliceGetUncheckedRange`, and `.sliceGetUncheckedIndex` are
   `core::slice::<impl [T]>::get_unchecked` with `core::ops::RangeTo<usize>`,
   `RangeFrom<usize>`, `Range<usize>` (over integer slices), and `usize` index
-  (over sized ref-free elements and owned data). With a mutable receiver,
-  `.sliceGetUncheckedIndex` is `get_unchecked_mut`. No other
-  `get_unchecked_mut` is captured.
+  (over sized ref-free elements). `get_unchecked_mut` is not captured.
 - `.ptrAdd mutability pointee` is `core::ptr::const_ptr::<impl *const T>::add`
   (`.shared`) or `core::ptr::mut_ptr::<impl *mut T>::add` (`.mut`) with
   `T = pointee` (`ptrAddInMem`).
@@ -424,8 +277,7 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `static_assert_uimm_bits!(IMM8, 8);` in `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`,
   `library/stdarch/crates/core_arch/src/x86/avx2.rs:2867`. The dispatch
-  rules cite the corresponding implementations of the vector widths.
-- `.x86 op` is one of the other `core::arch::x86_64` intrinsics (`X86Op`).
+  rules cite the corresponding implementations of both vector widths.
 - `.neonReinterpretU64U8`, `.neonMovnU64`, `.neonShrnU64 imm`,
   `.neonExtU64 imm`, `.neonShrU64 imm`, `.neonShlU64 imm`, `.neonMullU32`, and
   `.neonMlalU32` are the `core::arch::aarch64` functions
@@ -517,11 +369,6 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `<[elem; len] as TryFrom<&[elem]>>::try_from`, which return
   `Err(TryFromSliceError(()))` unless the slice has exactly `len` elements
   (`library/core/src/array/mod.rs:252-262,304-311`, same pin).
-- `.sliceSortByKey path` is `<[elem]>::sort_unstable_by_key` with a closure
-  that returns the integer at the field path `path` of the element, such as
-  `|x| *x` for `[]` and `|x| x.0` for `[0]`. The slice is the only argument,
-  because the closure holds no value
-  (`Trusted.MirSemantics.execSliceSortByKey`).
 - `.sliceIndexRange`, `.sliceIndexRangeFrom`, `.sliceIndexRangeTo`,
   `.sliceLast`, `.sliceGet`, `.sliceGetRange`, `.sliceCopyFromSlice`,
   `.sliceCopyWithin`, `.sliceAsChunksMut`,
@@ -619,8 +466,6 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
 
   > "pub const fn panic(expr: &'static str) -> !"
   > "pub const fn panic_nounwind(expr: &'static str) -> !"
-- A constructor with a parameter `op`, such as `.vec op`, stands for the
-  operations of a family: the inductive type of `op`, which see.
 - `.unsafeCellNew`, `.unsafeCellGet`, `.unsafeCellRawGet`, `.unsafeCellGetMut`,
   and `.unsafeCellIntoInner` model `core::cell::UnsafeCell::<T>::{new, get,
   raw_get, get_mut, into_inner}` (`library/core/src/cell.rs`, same pin) under
@@ -653,11 +498,9 @@ inductive CoreCallOp where
   | sliceGetRange (elem : MirTy)
   | sliceCopyFromSlice (elem : MirTy)
   | sliceCopyWithin (elem : MirTy)
-  | sliceSortByKey (path : List Nat)
   | sliceAsChunksMut (elem : MirTy) (len : Nat)
   | sliceIsEmpty (elem : MirTy)
   | sliceSplitAt (mutability : Mutability) (elem : MirTy)
-  | slice (op : SliceOp)
   | sliceAsPtr (elem : MirTy)
   | sliceAsMutPtr (elem : MirTy)
   | sliceFromRawParts (elem : MirTy)
@@ -717,9 +560,8 @@ inductive CoreCallOp where
   | memZeroed (ty : MirTy)
   | memSizeOfVal (pointee : MirTy)
   | memAlignOfVal (pointee : MirTy)
-  /-- The detector for `feature`. Its answer `detected` is instantiated
-  uniformly by `Trusted.MirSemantics.everyX86Machine`. -/
-  | x86Detect (feature : X86Feature) (detected : Bool)
+  /-- The second bit is instantiated uniformly by everyX86Machine. -/
+  | x86Detect (avx512f : Bool) (detected : Bool)
   | ptrCast (mutability : Mutability)
   | optionIsSome (inner : MirTy)
   | optionIsNone (inner : MirTy)
@@ -763,7 +605,6 @@ inductive CoreCallOp where
   | ptrCopyFrom (elem : MirTy)
   | ptrSwap (ty : MirTy)
   | nonNullNewUnchecked (pointee : MirTy)
-  | iterator (op : IteratorOp)
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
   | intToBeBytes (width : IntWidth) (signed : Bool)
@@ -782,12 +623,7 @@ inductive CoreCallOp where
   | arrayTryFromSlice (elem : MirTy) (len : Nat)
   | vecNew (elem : MirTy)
   | vecWithCapacity (elem : MirTy)
-  /-- `Vec::as_ptr` (`.shared`) and `Vec::as_mut_ptr` (`.mut`). -/
-  | vecAsPtr (mutability : Mutability) (elem : MirTy)
-  | vec (op : VecOp)
-  | structural (op : StructuralOp)
   | boxNew (pointee : MirTy)
-  | btreeSet (op : BTreeSetOp)
   | partialEqNe (ty : MirTy)
   | scalarClone (ty : MirTy)
   | unsafeCellNew (inner : MirTy)
@@ -811,7 +647,6 @@ inductive CoreCallOp where
   | x86SrliEpi64 (ty : MirTy) (imm : Nat)
   | x86SlliEpi64 (ty : MirTy) (imm : Nat)
   | x86ShuffleEpi32 (ty : MirTy) (imm : Nat)
-  | x86 (op : X86Op)
   | neonLd1 (ty : MirTy)
   | neonSt1 (ty : MirTy)
   | neonShrnU64 (imm : Nat)

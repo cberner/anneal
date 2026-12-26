@@ -161,26 +161,15 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         rel_tree: "trusted/lean",
         deps: &["Trusted.MirAst.Types", "Trusted.MirAst.Places", "Trusted.MirAst.Rvalues"],
     },
-    LeanDagSpec { module: "Trusted.MirAst.X86", rel_tree: "trusted/lean", deps: &[] },
     LeanDagSpec {
         module: "Trusted.MirAst.Terminators",
         rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst.Types",
-            "Trusted.MirAst.Places",
-            "Trusted.MirAst.Rvalues",
-            "Trusted.MirAst.X86",
-        ],
+        deps: &["Trusted.MirAst.Types", "Trusted.MirAst.Places", "Trusted.MirAst.Rvalues"],
     },
     LeanDagSpec {
         module: "Trusted.MirAst.Body",
         rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst.Types",
-            "Trusted.MirAst.Statements",
-            "Trusted.MirAst.X86",
-            "Trusted.MirAst.Terminators",
-        ],
+        deps: &["Trusted.MirAst.Types", "Trusted.MirAst.Statements", "Trusted.MirAst.Terminators"],
     },
     LeanDagSpec {
         module: "Trusted.MirAst",
@@ -190,7 +179,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirAst.Places",
             "Trusted.MirAst.Rvalues",
             "Trusted.MirAst.Statements",
-            "Trusted.MirAst.X86",
             "Trusted.MirAst.Terminators",
             "Trusted.MirAst.Body",
         ],
@@ -261,91 +249,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
-        module: "Trusted.MirSemantics.SliceSort",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.Iterators",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Enum",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-            "Trusted.MirSemantics.AllocContracts",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.StructuralContracts",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Ops",
-            "Trusted.MirSemantics.Enum",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-            "Trusted.MirSemantics.AllocContracts",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.VecContracts",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Enum",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-            "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.StructuralContracts",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.SliceContracts",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Ops",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-            "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.StructuralContracts",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.CollectionContracts",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.CoreContracts",
-            "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.VecContracts",
-            "Trusted.MirSemantics.StructuralContracts",
-        ],
-    },
-    LeanDagSpec {
         module: "Trusted.MirSemantics.State",
         rel_tree: "trusted/lean",
         deps: &[
@@ -355,28 +258,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Memory",
             "Trusted.MirSemantics.TreeBorrows",
             "Trusted.MirSemantics.Bytes",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.RunEndTb",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.TreeBorrows",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.State",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.X86Ops",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Enum",
-            "Trusted.MirSemantics.Memory",
         ],
     },
     LeanDagSpec {
@@ -421,13 +302,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.SliceSort",
-            "Trusted.MirSemantics.Iterators",
-            "Trusted.MirSemantics.StructuralContracts",
-            "Trusted.MirSemantics.VecContracts",
-            "Trusted.MirSemantics.SliceContracts",
-            "Trusted.MirSemantics.CollectionContracts",
-            "Trusted.MirSemantics.X86Ops",
         ],
     },
     LeanDagSpec {
@@ -479,7 +353,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Memory",
             "Trusted.MirSemantics.Bytes",
             "Trusted.MirSemantics.State",
-            "Trusted.MirSemantics.RunEndTb",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
             "Trusted.MirSemantics.Step.V1Core",
@@ -521,11 +394,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
-        module: "Trusted.MirSemantics.X86Dispatch",
-        rel_tree: "trusted/lean",
-        deps: &["Trusted.MirAst", "Trusted.MirModel", "Trusted.MirSemantics.State"],
-    },
-    LeanDagSpec {
         module: "Trusted.MirSemantics.Boundary",
         rel_tree: "trusted/lean",
         deps: &[
@@ -534,7 +402,6 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Enum",
             "Trusted.MirSemantics.State",
             "Trusted.MirSemantics.Step",
-            "Trusted.MirSemantics.X86Dispatch",
         ],
     },
     LeanDagSpec {
@@ -569,17 +436,8 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Bytes",
             "Trusted.MirSemantics.CoreContracts",
             "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.SliceSort",
-            "Trusted.MirSemantics.Iterators",
-            "Trusted.MirSemantics.StructuralContracts",
-            "Trusted.MirSemantics.VecContracts",
-            "Trusted.MirSemantics.SliceContracts",
-            "Trusted.MirSemantics.CollectionContracts",
             "Trusted.MirSemantics.State",
-            "Trusted.MirSemantics.RunEndTb",
-            "Trusted.MirSemantics.X86Ops",
             "Trusted.MirSemantics.Step",
-            "Trusted.MirSemantics.X86Dispatch",
             "Trusted.MirSemantics.Boundary",
             "Trusted.MirSemantics.CanaryFixtures",
             "Trusted.MirSemantics.Contract",
@@ -649,18 +507,14 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
     LeanDagSpec { module: "Anneal.LeBytes", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.LeBytesBridge", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.Core", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefHolder", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidCore", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.Refs", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.RefValidVec", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory.InitPlaces", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2Memory", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.MirWp.V2StepShield", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.MirWp.ProofErgonomics", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Range", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.LoopInvV2.IntRange", rel_tree: "theory", deps: &[] },
     LeanDagSpec { module: "Anneal.LoopInvV2.Slice", rel_tree: "theory", deps: &[] },
-    LeanDagSpec { module: "Anneal.LoopInvV2.Items", rel_tree: "theory", deps: &[] },
     LeanDagSpec {
         module: "Anneal.MirTotal.Ops",
         rel_tree: "theory",
@@ -2547,16 +2401,11 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .simdXor _ | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _
               | .simdGt _ | .simdGe _ =>
                 "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
-              | .x86 .mm512MaskzLoaduEpi8 | .x86 .mm512MaskStoreuEpi8 =>
-                "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
-              | .x86 _ =>
-                "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
               | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
               | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _
               | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
               | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
-              | .sliceSortByKey _
               | .sliceIsEmpty _ | .sliceSplitAt _ _ | .sliceAsPtr _ | .sliceAsMutPtr _
               | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
               | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
@@ -2572,14 +2421,11 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .ptrRead _ _ | .ptrWrite _ | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _
               | .nonNullNewUnchecked _
               | .sliceLen | .arrayEq _ _ | .memSizeOfVal _ | .memAlignOfVal _ | .strAsBytes
-              | .vecWithCapacity _ | .vecLen | .vecAsPtr _ _ | .vecPush | .vecResize
-              | .vecExtendFromSlice
+              | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
-              | .vec _ | .structural _ | .btreeSet _
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
               | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
-              | .slice _
               | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
               | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
               | .cellGetMut _ | .fmtWriteStr
@@ -2650,7 +2496,6 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .sliceZip
               | .sliceChunksExact
               | .sliceNext
-              | .iterator _
               | .intTryFrom _ _ _ _
               | .tryBranchResult _ _ | .tryBranchOption _
               | .fromResidualResult _ _ | .fromResidualOption _

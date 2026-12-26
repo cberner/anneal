@@ -284,7 +284,7 @@ private noncomputable def refNestedRefBody (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     Except FaultKind Unit :=
   if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt then
-    refHolderValidV2 m reqMut (.ref innerMut innerPt) p
+    .error .unsupported
   else
     match p.allocId with
     | none => .error .undefined
@@ -521,13 +521,6 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
         cases pAid with
         | none => rw [refAllocIds_ref_ptr]; rfl
         | some aid =>
-          have hHolder : ∀ {t : MirTy},
-              refHolderValidV2 mem reqMut t ⟨some aid, pOff, pW⟩ = .ok () →
-              (findAllocation aid cm.allocations).isSome = true := by
-            intro t h
-            let ⟨_, _, hA, hF⟩ := refHolderValidV2_alloc h
-            cases hA
-            exact findAllocation_caller_isSome_of_callerScope hScope hF
           have hFound : (findAllocation aid cm.allocations).isSome = true := by
             cases hRS : isRefOrStrTy pt with
             | false =>
@@ -559,10 +552,7 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
                   subst hMutEq; subst hPtEq
                   unfold refValidInMem at hOk
                   dsimp only at hOk
-                  cases ite_eq_ok_cases hOk with
-                  | inl h => exact hHolder h.2
-                  | inr hFlat =>
-                  let ⟨_, h0⟩ := hFlat
+                  let ⟨_, h0⟩ := ite_err_eq_ok hOk
                   cases hF : findAllocation aid mem.allocations with
                   | none => rw [hF] at h0; dsimp only at h0; cases h0
                   | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF
@@ -574,10 +564,7 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
                     cases innerMut <;> (
                       unfold refValidInMem at hOk
                       dsimp only at hOk
-                      cases ite_eq_ok_cases hOk with
-                      | inl h => exact hHolder h.2
-                      | inr hFlat =>
-                      let ⟨_, h0⟩ := hFlat
+                      let ⟨_, h0⟩ := ite_err_eq_ok hOk
                       cases hF : findAllocation aid mem.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0
                       | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF)
@@ -589,10 +576,7 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
                       cases innerMut <;> (
                         unfold refValidInMem at hOk
                         dsimp only at hOk
-                        cases ite_eq_ok_cases hOk with
-                        | inl h => exact hHolder h.2
-                        | inr hFlat =>
-                        let ⟨_, h0⟩ := hFlat
+                        let ⟨_, h0⟩ := ite_err_eq_ok hOk
                         cases hF : findAllocation aid mem.allocations with
                         | none => rw [hF] at h0; dsimp only at h0; cases h0
                         | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF)
@@ -600,10 +584,7 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
                       rw [refValidInMem_nestedRef_eq mem reqMut innerMut innerPt
                         ⟨some aid, pOff, pW⟩ hSR hStr hSl] at hOk
                       unfold refNestedRefBody at hOk
-                      cases ite_eq_ok_cases hOk with
-                      | inl h => exact hHolder h.2
-                      | inr hFlat =>
-                      let ⟨_, h0⟩ := hFlat
+                      let ⟨_, h0⟩ := ite_err_eq_ok hOk
                       dsimp only at h0
                       cases hF : findAllocation aid mem.allocations with
                       | none => rw [hF] at h0; dsimp only at h0; cases h0
@@ -875,8 +856,7 @@ inside `ty` is validated by `refsValidInMem`. -/
     | .recSelf _ => true
     | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => true
     | .adtEnum l ts =>
-      if isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) ||
-          isRefHolderTyV2 (.adtEnum l ts) then
+      if isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) then
         mirTyListAll (refsTrackedByValidV2Go fuel) ts
       else mirTyListAll (tyHasNoRefV2Go fuel) ts
     | .dynTrait _ => true
@@ -1013,8 +993,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       cases v with
       | adtVal i p =>
         dsimp only [refsTrackedByValidV2Go] at hTr
-        cases hRE : isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) ||
-            isRefHolderTyV2 (.adtEnum l ts) with
+        cases hRE : isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) with
         | false =>
           rw [hRE, ite_bool_false rfl] at hTr
           have hNil : refAllocIds (.adtEnum l ts) (.adtVal i p) = [] :=

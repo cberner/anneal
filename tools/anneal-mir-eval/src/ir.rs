@@ -28,16 +28,12 @@ use crate::{memory::TargetEndian, target::TargetLayout, value::is_slice_iterator
 
 mod adt;
 mod call_via;
-mod library_ops;
 mod vtable;
-mod x86;
 
 pub use self::{
     adt::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy, UnionTy},
     call_via::CallVia,
-    library_ops::{BTreeSetOp, SliceOp, StructuralOp, VecOp},
     vtable::{VtableDesc, VtableMethod},
-    x86::{X86Feature, X86Features, X86Op, X86Vector},
 };
 
 /// Capture JSON schema version produced by `anneal-rustc-capture`.
@@ -1268,23 +1264,6 @@ pub enum AssertKind {
     Unsupported,
 }
 
-/// An operation of a slice iterator, `array::IntoIter`, `vec::IntoIter`, or
-/// `vec::Drain`, matching `Trusted.MirAst.IteratorOp`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum IteratorOp {
-    SizeHint,
-    SliceNextBack,
-    SliceNth,
-    ArrayIntoIter,
-    ArrayNext,
-    VecIntoIter,
-    VecNext,
-    VecDrain,
-    DrainNext,
-    DrainDrop,
-}
-
 /// Closed table of `core` primitive calls that Profile v2 models, matching
 /// `Trusted.MirAst.CoreCallOp`. All of them load. A run that reaches one for
 /// which `eval_body` has no rule is `Unsupported`.
@@ -1294,7 +1273,7 @@ pub enum CoreCallOp {
     /// `is_x86_feature_detected!`, answered from the detector bits of
     /// `EvalConfig` and never from the host CPU.
     X86Detect {
-        feature: X86Feature,
+        avx512f: bool,
     },
     /// The detector behind `is_aarch64_feature_detected!("neon")`. The capture
     /// has it only in dead code, so a run that reaches it is `Unsupported`.
@@ -1334,10 +1313,6 @@ pub enum CoreCallOp {
     SliceCopyWithin {
         elem: Ty,
     },
-    /// `<[T]>::sort_unstable_by_key` by the integer at a field path of `T`.
-    SliceSortByKey {
-        path: Vec<u64>,
-    },
     SliceAsChunksMut {
         elem: Ty,
         len: u64,
@@ -1350,9 +1325,6 @@ pub enum CoreCallOp {
     SliceSplitAt {
         mutability: Mutability,
         elem: Ty,
-    },
-    Slice {
-        op: SliceOp,
     },
     /// `{integer}::is_multiple_of`.
     NumIsMultipleOf(IntTy),
@@ -1495,10 +1467,6 @@ pub enum CoreCallOp {
     X86ShuffleEpi32 {
         ty: Ty,
         imm: usize,
-    },
-    /// Another x86 intrinsic.
-    X86 {
-        op: X86Op,
     },
     /// `vld1q_u8` or `vld1q_u64`: load a vector through a pointer to a lane.
     NeonLd1 {
@@ -1670,9 +1638,6 @@ pub enum CoreCallOp {
     },
     /// `<[T; N] as AsRef<[T]>>::as_ref`.
     ArrayAsSlice,
-    Structural {
-        op: StructuralOp,
-    },
     UnitPartialEq {
         is_ne: bool,
     },
@@ -1799,10 +1764,6 @@ pub enum CoreCallOp {
     SliceZip,
     SliceChunksExact,
     SliceNext,
-    /// Another operation of an iterator with private state.
-    Iterator {
-        op: IteratorOp,
-    },
     RangeInclusiveNew,
     RangeRev,
     RangeIntoIter,
@@ -1915,12 +1876,6 @@ pub enum CoreCallOp {
         elem: Ty,
     },
     VecLen,
-    /// `Vec::as_ptr` and `Vec::as_mut_ptr`; captured only under Profile v3,
-    /// which this evaluator does not run.
-    VecAsPtr {
-        mutability: Mutability,
-        elem: Ty,
-    },
     VecPush,
     VecResize,
     VecExtendFromSlice,
@@ -1929,12 +1884,6 @@ pub enum CoreCallOp {
     VecDeref,
     VecDerefMut,
     VecReserve,
-    Vec {
-        op: VecOp,
-    },
-    BtreeSet {
-        op: BTreeSetOp,
-    },
     BoxFromVec,
     BoxDeref,
     BoxDerefMut,
@@ -2321,35 +2270,6 @@ impl CaptureTarget {
         }
     }
 
-    /// The features that every CPU of the target has, without those that these
-    /// imply, matching `Trusted.MirSemantics.x86Baseline`.
-    pub fn x86_baseline(self) -> X86Features {
-        let names: &[&str] = match self {
-            Self::X86_64UnknownLinuxGnu => &["fxsr", "sse2", "x87"],
-            Self::Aarch64UnknownLinuxGnu => &[],
-            Self::X86_64UnknownLinuxMusl => &["fxsr", "sse2", "x87"],
-            Self::X86_64PcWindowsMsvc => &["cmpxchg16b", "fxsr", "lahfsahf", "sse3", "x87"],
-            Self::Riscv64gcUnknownLinuxGnu => &[],
-            Self::X86_64AppleDarwin => &["cmpxchg16b", "fxsr", "lahfsahf", "sse4.1", "x87"],
-            Self::Aarch64LinuxAndroid => &[],
-            Self::Aarch64AppleDarwin => &[],
-            Self::Aarch64PcWindowsMsvc => &[],
-            Self::Aarch64BeUnknownLinuxGnu => &[],
-            Self::Aarch64UnknownNoneSoftfloat => &[],
-            Self::Armv7UnknownLinuxGnueabihf => &[],
-            Self::S390xUnknownLinuxGnu => &[],
-            Self::PowerpcUnknownLinuxGnu => &[],
-            Self::Thumbv6mNoneEabi => &[],
-            Self::Wasm32UnknownUnknown => &[],
-            Self::Msp430NoneElf => &[],
-            Self::I686UnknownLinuxGnu => &["fxsr", "sse2", "x87"],
-            Self::X86_64UnknownLinuxGnux32 => &["fxsr", "sse2", "x87"],
-            Self::Aarch64UnknownLinuxGnuIlp32 => &[],
-            Self::Other => &[],
-        };
-        names.iter().filter_map(|name| X86Feature::named(name)).collect()
-    }
-
     /// The data layout of the target, matching
     /// `Trusted.MirAst.CaptureTarget.layoutProfile`. Profile v1 reads it for
     /// [`Self::Other`] too, and admits only 64-bit pointers there.
@@ -2417,22 +2337,41 @@ pub struct Block {
     pub cleanup: bool,
 }
 
+/// CPU features a body requires on entry, matching
+/// `Trusted.MirAst.X86Requirement`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum X86Requirement {
+    Avx2,
+    /// Also provides AVX2.
+    Avx512f,
+}
+
+impl X86Requirement {
+    /// The name that rustc and the feature detector give this feature.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Avx2 => "avx2",
+            Self::Avx512f => "avx512f",
+        }
+    }
+}
+
 /// Captured MIR function body.
 ///
-/// Four optional fields of a captured body are not decoded: `vtables`, used
+/// Three optional fields of a captured body are not decoded: `vtables`, used
 /// only by [`Terminator::VtableCall`], and the Tree Borrows facts
-/// `tb_local_facts`, `tb_struct_field_facts`, and `tb_cell_vecs`, present only
-/// in profiles that the evaluator refuses.
+/// `tb_local_facts` and `tb_struct_field_facts`, present only in profiles that
+/// the evaluator refuses.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
     pub arg_count: usize,
     #[serde(default)]
     pub is_unsafe: bool,
-    /// The features in `#[target_feature]` attributes of the function itself.
-    /// `None` means that it declares none, or only `neon`, which every aarch64
-    /// function has.
+    /// `#[target_feature]` requirement of the function itself. `None` means
+    /// that it declares none, or only `neon`, which every aarch64 function has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_feature: Option<X86Features>,
+    pub target_feature: Option<X86Requirement>,
     pub local_tys: Vec<Ty>,
     pub blocks: Vec<Block>,
     #[serde(default)]
@@ -2500,7 +2439,7 @@ pub struct Program {
     /// Target feature that `-Ctarget-feature` enabled for every captured body
     /// (`Trusted.MirAst.Program.targetFeature`); `None` is the baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_feature: Option<X86Feature>,
+    pub target_feature: Option<X86Requirement>,
     /// The captured Rust target (`Trusted.MirAst.Program.target`). A capture
     /// manifest states it in its configuration only.
     #[serde(default, skip_serializing_if = "is_default_target")]
@@ -2597,7 +2536,7 @@ pub struct Configuration {
     pub overflow_checks: bool,
     /// Compile-time x86 feature, equal to [`Program::target_feature`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_feature: Option<X86Feature>,
+    pub target_feature: Option<X86Requirement>,
     pub mir_preserve_ub: bool,
     pub pointer_bits: u64,
     pub endian: String,

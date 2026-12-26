@@ -855,38 +855,26 @@ noncomputable def nfPadTy : MirTy :=
     .niche 1 0 0 2⟩
     [.struct_ ⟨81, 3, 0, []⟩ [], .struct_ ⟨82, 3, 0, [0]⟩ [nfPadS]]
 
-/-- `struct R<'a> { r: &'a bool }`. -/
-noncomputable def nfRefR : MirTy := .struct_ ⟨93, 8, 3, [0]⟩ [.ref .shared .bool]
-
-/-- `Option<R>`, whose `None` is the address `start` instead of a reference. -/
-noncomputable def nfRefTy (start : Nat) : MirTy :=
-  .adtEnum ⟨9, 8, 3, .isize, true, [0, 1], 0, .i64, false, 0,
-    18446744073709551615, .niche 1 0 0 start⟩
-    [.struct_ ⟨91, 8, 3, []⟩ [], .struct_ ⟨92, 8, 3, [0]⟩ [nfRefR]]
-
 /-- Guards `step_v2_ref_mut_niche_untagged_only`,
 `step_v2_ref_mut_niche_field_ty`, `step_v2_ref_mut_niche_off_tag`,
 `step_v2_ref_mut_niche_ranges`, `step_v2_ref_mut_niche_option_tag`,
-`step_v2_ref_mut_niche_vec_cap`, `step_v2_ref_mut_niche_ref_address`,
-`step_v2_ref_mut_niche_padding`, and `step_v2_ref_mut_niche_valid_range`: a
-field of a niche enum's untagged variant may be borrowed mutably when it lies
-outside the tag, or when every value its valid values leave at the tag decodes
-as that variant (the tag of a niche-free `Option<u8>`, a `Vec`'s capacity, any
-address of a reference but null). A tagged variant's field, a field at the wrong
-type, a field whose values reach the niche or leave the tag's valid range, and a
-tag in a field's padding are refused. -/
+`step_v2_ref_mut_niche_vec_cap`, `step_v2_ref_mut_niche_padding`, and
+`step_v2_ref_mut_niche_valid_range`: a field of a niche enum's untagged
+variant may be borrowed mutably when it lies outside the tag, or when every
+value its valid values leave at the tag decodes as that variant (the tag of
+a niche-free `Option<u8>`, a `Vec`'s capacity). A tagged variant's field, a
+field at the wrong type, a field whose values reach the niche or leave the
+tag's valid range, and a tag in a field's padding are refused. -/
 theorem refute_step_v2_ref_mut_niche_field :
     adtNicheFieldUntaggedV2 (nfTy 2 2) 1 0 nfOptU8 = true ∧
     adtNicheFieldUntaggedV2 (nfTy 2 2) 1 1 (.int .i8 false) = true ∧
     adtNicheFieldUntaggedV2 nfVecTy 1 0 nfVecW = true ∧
-    adtNicheFieldUntaggedV2 (nfRefTy 0) 1 0 nfRefR = true ∧
-    adtNicheFieldUntaggedV2 (nfRefTy 1) 1 0 nfRefR = false ∧
     adtNicheFieldUntaggedV2 seNicheTy 1 0 (.int .i32 false) = false ∧
     adtNicheFieldUntaggedV2 (nfTy 2 2) 1 1 nfOptU8 = false ∧
     adtNicheFieldUntaggedV2 (nfTy 1 2) 1 0 nfOptU8 = false ∧
     adtNicheFieldUntaggedV2 (nfTy 2 0) 1 0 nfOptU8 = false ∧
     adtNicheFieldUntaggedV2 nfPadTy 1 0 nfPadS = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- `O::Some(Some(5), 7)`. -/
 noncomputable def nfVal : Val :=
@@ -1128,17 +1116,6 @@ theorem refute_step_v2_transmute_shared_ref_same_size :
         (.ref .shared (.int .i16 false)) = false ∧
     isSharedRefTransmutePairV2 (.ref .mut (.int .i32 false))
         (.ref .mut (.array (.int .i8 false) 4)) = false :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `step_v2_transmute_makes_bad_str`: safe code may assume that a
-`&str` is UTF-8, so a `&[u8]` with the byte 0xFF cannot become one. A `&str`
-that has it already can stay one. -/
-theorem refute_step_v2_transmute_makes_bad_str :
-    let transmute (pointee : MirTy) :=
-      evalTransmuteV2 (rvMem [rvBuf [rvB 0xff]]) (.ref .shared pointee)
-        (.slicePtr rvBufPtr 1) (.ref .shared .str)
-    transmute (.slice rvU8Ty) = .error .unsupported ∧
-      transmute .str = .ok (.slicePtr rvBufPtr 1) :=
   ⟨rfl, rfl⟩
 
 /-- Guard `step_v2_transmute_shared_ref_valid_in_mem`: `evalTransmuteV2`
@@ -1488,42 +1465,20 @@ theorem refute_tb_float_neg_dst_ty :
      | .ok (.bool true, _, _, _, _) => True
      | _ => False) :=
   ⟨trivial, ⟨rfl, rfl, rfl⟩, trivial⟩
-/-- Guard `step_v2_bits_transmute_fnptr_width`: `CastKind::Transmute` from
-`MirTy.fnPtr` to an integer admits only 64-bit integers (`i64`/`u64`/`isize`/
-`usize`) and preserves the bits of a function pointer without provenance
-exactly. -/
+/-- Guard `step_v2_bits_transmute_fnptr_width`: `CastKind::Transmute` between
+an integer and `MirTy.fnPtr` admits only 64-bit integers (`i64`/`u64`/`isize`/
+`usize`), faults `.undefined` when transmuting `0` into `MirTy.fnPtr`, and
+preserves non-zero 64-bit bit patterns exactly. -/
 theorem refute_step_v2_bits_transmute_fnptr_width :
-    isBitsTransmutePairV2 (.fnPtr 7) (.int .i32 false) = false ∧
-    isBitsTransmutePairV2 (.fnPtr 7) (.int .isize false) = true ∧
-    evalBitsTransmuteV2 (.fnPtr 7)
-        (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩)
-        (.int .isize false) =
+    isBitsTransmutePairV2 (.int .i32 false) (.fnPtr 7) = false ∧
+    isBitsTransmutePairV2 (.int .isize false) (.fnPtr 7) = true ∧
+    evalBitsTransmuteV2 (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 0⟩) (.fnPtr 7) =
+      .error .undefined ∧
+    evalBitsTransmuteV2 (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩) (.fnPtr 7) =
       .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩) :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- Guards `step_v2_transmute_makes_fn_ptr` and
-`step_v2_shared_ref_shows_fn_ptr`: a `transmute` may not make a function pointer
-out of an integer, not even inside another type or behind a shared reference. It
-may give a function pointer another signature. -/
-theorem refute_step_v2_transmute_makes_fn_ptr :
-    let word : MirTy := .int .isize false
-    let bits : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 0x1000⟩
-    let words := Val.array [bits, bits]
-    let shared (ty : MirTy) : MirTy := .ref .shared ty
-    evalBitsTransmuteV2 word bits (.fnPtr 7) = .error .unsupported ∧
-    evalBitsTransmuteV2 (.nonZero .isize false) bits (.fnPtr 7) =
-      .error .unsupported ∧
-    evalBitsTransmuteV2 (.array word 2) words (.array (.fnPtr 7) 2) =
-      .error .unsupported ∧
-    evalBitsTransmuteV2 (.fnPtr 7) bits (.fnPtr 8) = .ok bits ∧
-    evalBitsTransmuteV2 (.array (.fnPtr 7) 2) words (.array (.fnPtr 7) 2) =
-      .ok words ∧
-    isSharedRefTransmutePairV2 (shared word) (shared (.fnPtr 7)) = false ∧
-    isSharedRefTransmutePairV2 (shared (.slice word))
-      (shared (.slice (.fnPtr 7))) = false ∧
-    isSharedRefTransmutePairV2 (shared (.slice (.fnPtr 7)))
-      (shared (.slice (.fnPtr 7))) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Test union `union U32OrU64 { small: u32, wide: u64 }` (size 8, align 8). -/
 noncomputable def rvUnionU32U64Ty : MirTy :=
@@ -1618,50 +1573,4 @@ theorem refute_step_v2_ref_mut_niche_null_ref_only :
     adtNicheFieldUntaggedV2 (nfRefOptTy 0) 1 0 (.ref .mut (.int .i64 false)) = true ∧
     adtNicheFieldUntaggedV2 (nfRefOptTy 1) 1 0 (.ref .mut (.int .i64 false)) = false :=
   ⟨rfl, rfl⟩
-
-/-- `enum Slot<T> { Empty, Full(T) }` of `size` bytes, where the null pointer at
-offset 0 stands for `Empty`. -/
-private noncomputable def nfSlotTy (size : Nat) (t : MirTy) : MirTy :=
-  .adtEnum
-    { id := 9930, size := size, alignLog2 := 3, discrWidth := .isize,
-      discrSigned := true, discriminants := [0, 1], tagOffset := 0,
-      tagWidth := .isize, tagSigned := false, tagValidStart := 0,
-      tagValidEnd := 18446744073709551615, encoding := .niche 1 0 0 0 }
-    [.struct_ ⟨9931, size, 3, []⟩ [], .struct_ ⟨9932, size, 3, [0]⟩ [t]]
-
-/-- Guards `tb_mut_borrow_niche`, `tb_mut_borrow_niche_reference`,
-`tb_mut_borrow_niche_thin`, `tb_mut_borrow_niche_behind_field`, and
-`tb_mut_borrow_niche_nested`: only the sequential model borrows a `&[u8]`, or a
-struct with a reference, mutably where its data pointer is the tag of an enum.
-Tree Borrows refuses the borrow before it reads the local. -/
-theorem refute_tb_mut_borrow_niche :
-    let bytes : MirTy := .ref .shared (.slice (.int .i8 false))
-    let word : MirTy := .ref .shared (.int .i64 false)
-    let holder : MirTy := .struct_ ⟨9933, 8, 3, [0]⟩ [word]
-    let slot := nfSlotTy 16 bytes
-    let outer : MirTy := .struct_ ⟨9934, 16, 3, [0]⟩ [slot]
-    let full (t : MirTy) : List ProjectionElem := [.downcast 1, .field 0 t]
-    let st : StateTb := {
-      frames := []
-      nextFrameId := 1
-      nextTag := 1
-      tbState := { frames := [], allocTrees := [] }
-      memTags := []
-      allocRootTags := []
-      callerMem := ⟨[]⟩
-      mem := { nextAllocId := 1, allocations := [] }
-    }
-    (match evalRefRvalueTb {} 1 [slot, .ref .mut bytes]
-        [.dead, .dead] [.none, .none] st (.ref .mut bytes) .mut
-        ⟨0, full bytes⟩ with
-      | .error .unsupported => true
-      | _ => false) = true ∧
-    projsDowncastMutUnsafeV2 slot (full bytes) = false ∧
-    mutBorrowOnlySequentialV2 slot (full bytes) = true ∧
-    mutBorrowOnlySequentialV2 (nfSlotTy 8 holder) (full holder) = true ∧
-    mutBorrowOnlySequentialV2 (nfSlotTy 8 word) (full word) = false ∧
-    mutBorrowOnlySequentialV2 outer (.field 0 slot :: full bytes) = true ∧
-    mutBorrowOnlySequentialV2 (nfSlotTy 16 outer)
-      (full outer ++ .field 0 slot :: full bytes) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 end GuardMutation

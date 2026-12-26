@@ -26,7 +26,7 @@ use std::{collections::BTreeSet, env, fmt::Write as _, fs, path::PathBuf, sync::
 
 use anneal_mir_eval::{
     AllocByte, Allocation, CallerMemory, CaptureInput, EvalConfig, IntWidth, Mutability, Outcome,
-    PanicStrategy, Program, PtrVal, ScalarVal, TerminalOut, Val, X86Feature,
+    PanicStrategy, Program, PtrVal, ScalarVal, TerminalOut, Val, X86Requirement,
     eval_body_with_caller_mem,
 };
 use serde_json::{Value, json};
@@ -79,17 +79,10 @@ fn program() -> &'static Program {
     })
 }
 
-/// The features that the detectors of the modeled machine report.
-fn features((avx2, avx512f): Detected) -> impl Iterator<Item = X86Feature> {
-    let reported = [("avx2", avx2), ("avx512f", avx512f)].into_iter().filter(|(_, yes)| *yes);
-    reported.map(|(name, _)| X86Feature::named(name).unwrap())
-}
-
 /// The machine of the program's target, with the given detectors.
-fn config(program: &Program, detected: Detected) -> EvalConfig {
-    let mut config = EvalConfig::for_program(program, None)
-        .unwrap()
-        .with_x86_features(features(detected).collect());
+fn config(program: &Program, (avx2, avx512f): Detected) -> EvalConfig {
+    let mut config =
+        EvalConfig::for_program(program, None).unwrap().with_x86_features(avx2, avx512f);
     config.record_events = false;
     config
 }

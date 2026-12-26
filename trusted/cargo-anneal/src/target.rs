@@ -8485,7 +8485,6 @@ mod tests {
                 "Anneal.MirWp.V2Memory",
                 "Anneal.MirWp.V2Memory.Core",
                 "Anneal.MirWp.V2Memory.InitPlaces",
-                "Anneal.MirWp.V2Memory.RefHolder",
                 "Anneal.MirWp.V2Memory.RefValidCore",
                 "Anneal.MirWp.V2Memory.RefValidVec",
                 "Anneal.MirWp.V2Memory.Refs",

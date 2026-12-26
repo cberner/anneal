@@ -400,11 +400,9 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
-  | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
-  | .sliceSortByKey _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
@@ -445,7 +443,6 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
-  | .iterator _
   | .memReplace _
   | .memZeroed _
   | .memSizeOfVal _
@@ -482,7 +479,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .x86Detect _ _ | .fmtWriteStr
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
-  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ | .x86 _
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
   | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
   | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
@@ -493,15 +490,10 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .ptrCopyFromNonoverlapping _ | .ptrRead _ _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .nonNullNewUnchecked _
   | .usizeUncheckedSub | .arrayEq _ _
-  | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen
-  | .vecAsPtr _ _ | .vecPush
+  | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
-  | .vecDerefMut | .vecReserve
-  | .vec _ | .structural _
-  | .boxFromVec | .boxDeref | .boxDerefMut
-  | .boxClone | .boxNew _
-  | .btreeSet _
-  | .partialEqNe _
+  | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
+  | .boxClone | .boxNew _ | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _
@@ -707,11 +699,9 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
-  | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionFallback _
   | .sliceAsChunksMut _ _ | .sliceCopyFromSlice _ | .sliceCopyWithin _ | .sliceGetRange _
-  | .sliceSortByKey _
   | .sliceAsPtr _ | .sliceAsMutPtr _
   | .sliceFromRawParts _ | .sliceFromRawPartsMut _
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
@@ -752,7 +742,6 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceZip
   | .sliceChunksExact
   | .sliceNext
-  | .iterator _
   | .memReplace _ | .memZeroed _ | .memSizeOfVal _ | .memAlignOfVal _
   | .cmpClamp _ _ | .memSwap _ | .manuallyDropNew _
   | .manuallyDropIntoInner _ | .manuallyDropDeref _ _
@@ -771,7 +760,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .ptrWrappingByteSub _ _ | .x86Detect _ _ | .fmtWriteStr
   | .simdSplat _ | .simdFromArray _ | .simdToArray _
   | .x86MulEpu32 _ | .x86Set1Epi32 _ | .x86SetEpi64 _
-  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _ | .x86 _
+  | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
   | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
   | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
@@ -784,15 +773,10 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .usizeUncheckedSub | .arrayEq _ _
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _
-  | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen
-  | .vecAsPtr _ _ | .vecPush
+  | .panicAbort | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
   | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
-  | .vecDerefMut | .vecReserve
-  | .vec _ | .structural _
-  | .boxFromVec | .boxDeref | .boxDerefMut
-  | .boxClone | .boxNew _
-  | .btreeSet _
-  | .partialEqNe _
+  | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
+  | .boxClone | .boxNew _ | .partialEqNe _
   | .numIsPowerOfTwo _ | .nonZeroGet _ _ | .nonZeroNew _ _
   | .nonZeroNewUnchecked _ _
   | .unsafeCellNew _ | .unsafeCellGet _ | .unsafeCellRawGet _

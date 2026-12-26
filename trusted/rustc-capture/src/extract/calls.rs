@@ -21,13 +21,9 @@ mod option;
 mod panic_args;
 mod panic_format;
 mod partial_eq_ord;
-mod slice_ops;
-mod slice_sort;
 mod slice_to_array;
-mod structural;
 mod sysroot_num;
 mod sysroot_traits;
-mod vec_ops;
 mod windows;
 
 use rustc_abi::ExternAbi;
@@ -44,10 +40,9 @@ use crate::mir_shared::is_x86;
 use super::atomic::check_core_call;
 use super::closures::{ClosureTemps, closure_call};
 use super::drops::{
-    UnwindMode, check_drop_glue_tree, elaborate_drop, has_idle_glue,
-    lower_validated_drop_terminator, map_unwind_terminate_reason,
-    model_needs_drop_ignoring_manually_drop, unwind_action, unwind_terminate_terminator,
-    verify_sysroot_mem_drop_mir,
+    UnwindMode, check_drop_glue_tree, elaborate_drop, lower_validated_drop_terminator,
+    map_unwind_terminate_reason, model_needs_drop_ignoring_manually_drop, unwind_action,
+    unwind_terminate_terminator, verify_sysroot_mem_drop_mir,
 };
 use super::generics::{
     LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
@@ -73,13 +68,9 @@ pub(super) use self::option::is_static_option_map;
 pub(crate) use self::panic_args::{PanicSequence, PanicStep};
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
-pub(super) use self::slice_ops::*;
-pub(super) use self::slice_sort::*;
 pub(super) use self::slice_to_array::*;
-pub(super) use self::structural::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
-pub(super) use self::vec_ops::*;
 pub(super) use self::windows::is_windows_all;
 
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
@@ -691,20 +682,6 @@ pub(super) fn terminator<'tcx>(
             )? {
                 return Ok(map_split_term);
             }
-            if let Some(path) = sort_key_path(tcx, callee_did, generic_args)? {
-                // The closure holds no value and has no drop glue, so nothing
-                // of it reaches the contract.
-                let [slice, _closure] = &**args else {
-                    return Err("sort_unstable_by_key takes a slice and a closure".into());
-                };
-                return Ok(RawTerminator::Resolved(ir::Terminator::CoreCall {
-                    op: ir::CoreCallOp::SliceSortByKey { path },
-                    args: vec![operand(tcx, typing_env, &slice.node)?],
-                    dst: place(tcx, destination)?,
-                    target: Some(target_bb.as_u32()),
-                    unwind: unwind_action(*unwind, "call", call_unwind_mode)?,
-                }));
-            }
             let args = {
                 let mut fn_ptrs = FnPtrCollector { instances, fn_ptr_refs };
                 args.iter()
@@ -797,34 +774,25 @@ pub(super) fn terminator<'tcx>(
                 // defining crate. Ignore local spellings and reexports.
                 // "Check for the presence of a CPU feature at runtime."
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/x86.rs#L19-L26
-                // "Each function performs run-time feature detection for a
-                // single feature." It has the name of the feature.
-                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/macros.rs#L180-L201
                 // The detector for "neon" has the name `asimd`:
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std_detect/src/detect/arch/aarch64.rs#L115
                 let path = canonical_def_path(tcx, callee_did);
                 let arch = &tcx.sess.target.arch;
-                let x86 = path
-                    .strip_prefix("std_detect::detect::arch::x86::__is_feature_detected::")
-                    .and_then(ir::X86Feature::from_detector);
-                let (op, known) = match (x86, path.as_str()) {
-                    (Some(feature), _) => (ir::CoreCallOp::X86Detect { feature }, is_x86(arch)),
-                    (None, "std_detect::detect::arch::aarch64::__is_feature_detected::asimd") => {
+                let (op, known) = match path.as_str() {
+                    "std_detect::detect::arch::x86::__is_feature_detected::avx512f" => {
+                        (ir::CoreCallOp::X86Detect { avx512f: true }, is_x86(arch))
+                    }
+                    "std_detect::detect::arch::x86::__is_feature_detected::avx2" => {
+                        (ir::CoreCallOp::X86Detect { avx512f: false }, is_x86(arch))
+                    }
+                    "std_detect::detect::arch::aarch64::__is_feature_detected::asimd" => {
                         (ir::CoreCallOp::NeonDetect, *arch == rustc_target::spec::Arch::AArch64)
                     }
                     _ => return Err(format!("unsupported CPU feature detector {path}")),
                 };
-                // Only the claims about sequential programs quantify over the
-                // answers (`everyX86Machine`). Both of their profiles run the
-                // x86 detectors. The default one alone has the NEON detector.
-                let mode_ok = match current_aliasing_mode() {
-                    ir::AliasingMode::NoAliasingV2 => true,
-                    ir::AliasingMode::TreeBorrowsV3 => x86.is_some(),
-                    ir::AliasingMode::ConcurrentV2 => false,
-                };
                 if !generic_args.is_empty() || !args.is_empty()
                     || !known
-                    || !mode_ok
+                    || current_aliasing_mode() != ir::AliasingMode::NoAliasingV2
                 {
                     return Err(format!("unsupported CPU detection context for {path}"));
                 }
@@ -847,21 +815,22 @@ pub(super) fn terminator<'tcx>(
                 // The pinned compiler checks the "Target features enabled
                 // in callee's `#[target_feature]` but missing in caller's
                 // `#[target_feature]`". An unsafe block alone is insufficient.
-                // An intrinsic states what it needs in its own attribute.
+                // Require AVX2 even for the subset only needing AVX.
                 // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_build/src/check_unsafety.rs#L658-L659
-                // A function also has the features of the session, as for calls
-                // in `ir/serialize.rs`. `verified_profile_config` checked that
-                // these are the ones of the target and of the build, both of
-                // which the program records.
-                if path.starts_with("core::core_arch::x86") {
-                    let required = crate::mir_shared::x86_requirement(tcx, callee_did)?;
+                let required = match path.rsplit("::").next() {
+                    Some(name) if name.starts_with("_mm256_") => Some(ir::X86Requirement::Avx2),
+                    Some(name) if name.starts_with("_mm512_") => Some(ir::X86Requirement::Avx512f),
+                    _ => None,
+                };
+                // A function also has the features of the session's build, as
+                // for calls in `ir/serialize.rs`. `verified_profile_config`
+                // checked this text and the feature set, and `Program` records
+                // the build.
+                if let Some(feature) = required {
                     let own = crate::mir_shared::x86_requirement(tcx, body.source.def_id())?;
-                    let session = tcx.sess.unstable_target_features.iter();
-                    let session = session.filter_map(|f| ir::X86Feature::from_name(f.as_str()));
-                    let available = ir::x86_closure(own.into_iter().chain(session));
-                    if let Some(feature) = ir::x86_missing(&available, &required) {
-                        let feature = feature.as_str();
-                        return Err(format!("intrinsic {path} requires target-feature {feature}"));
+                    let build = ir::X86Requirement::from_flag(&tcx.sess.opts.cg.target_feature);
+                    if !feature.covered_by(own) && !feature.covered_by(build) {
+                        return Err(format!("intrinsic {path} requires target-feature {feature:?}"));
                     }
                 }
                 match core_call_op(tcx, typing_env, callee_did, generic_args).and_then(|op| {
@@ -998,10 +967,6 @@ pub(super) fn terminator<'tcx>(
                 // Fast path: pure modeled drop glue (`Vec`/`Box`/composites
                 // with no user `Drop` and no `ManuallyDrop<drop-bearing>`).
                 if check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new()).is_ok() {
-                    if has_idle_glue(&model_ty) {
-                        let next = ir::Terminator::Goto { block: target.as_u32() };
-                        return Ok(RawTerminator::Resolved(next));
-                    }
                     // A live `Terminator::Drop` runs Lean's `tyNeedsDropV2` /
                     // `dropGlueV2` on `model_ty`, so `needs_drop_v2()` must
                     // must agree with `rustc`.

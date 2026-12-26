@@ -22,7 +22,8 @@ use rustc_target::spec::PanicStrategy;
 use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
 
 use crate::{
-    blk, build_has, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn, neon_session, uop,
+    X86Feature, blk, build_feature, classify, ctfe, has_unmodeled_codegen_attrs, is_unsafe_fn,
+    neon_session, uop,
     walker::{self, MAX_WALK_DEPTH, is_ordering_enum},
     x86_requirement,
 };
@@ -38,11 +39,14 @@ fn detector_path(tcx: TyCtxt<'_>, did: DefId) -> Option<String> {
     path.strip_prefix("std_detect::detect::arch::").map(str::to_owned)
 }
 
-/// The name of the CPU feature that a sysroot `is_x86_feature_detected!` query
-/// tests, with `_` for `.` and `-`.
-fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<String> {
-    let path = detector_path(tcx, did)?;
-    path.strip_prefix("x86::__is_feature_detected::").map(str::to_owned)
+/// The CPU feature that a sysroot `is_x86_feature_detected!` query tests, if
+/// capture models it.
+fn detected_feature(tcx: TyCtxt<'_>, did: DefId) -> Option<X86Feature> {
+    match detector_path(tcx, did)?.strip_prefix("x86::__is_feature_detected::")? {
+        "avx2" => Some(X86Feature::Avx2),
+        "avx512f" => Some(X86Feature::Avx512f),
+        _ => None,
+    }
 }
 
 /// Whether capture admits the detector `did`. It also requires that the call
@@ -55,36 +59,29 @@ fn detector_supported(tcx: TyCtxt<'_>, did: DefId) -> bool {
             && detector_path(tcx, did).as_deref() == Some("aarch64::__is_feature_detected::asimd")
 }
 
-/// Whether every run of the function `caller` has the x86 `feature`: the build
-/// enables it or the function requires it.
-fn static_has(tcx: TyCtxt<'_>, caller: DefId, feature: &str) -> bool {
-    build_has(tcx, feature)
-        || tcx.def_kind(caller).has_codegen_attrs()
-            && x86_requirement(tcx, caller)
-                .is_ok_and(|required| required.iter().any(|f| f.as_str() == feature))
+/// The x86 feature that every run of the function `caller` has: the greater of
+/// the one it requires and the one the build enables.
+fn static_feature(tcx: TyCtxt<'_>, caller: DefId) -> Option<X86Feature> {
+    let own = if tcx.def_kind(caller).has_codegen_attrs() {
+        x86_requirement(tcx, caller).ok().flatten()
+    } else {
+        None
+    };
+    own.max(build_feature(tcx))
 }
 
 /// Whether `body` runs with `feature`: the build enables the feature, its
-/// function requires it, or it queries the detector for a feature that implies
-/// it. Capture is stricter in three ways that a scan of one function does not
-/// check (`ir/x86.rs`): the call must be out of reach unless that query was
-/// positive, a few detectors do not report all that their feature implies, and
-/// a function that calls through a pointer must get every feature that any body
+/// function requires it, or it queries the detector for it. Capture is
+/// stricter in two ways that a scan of one function does not check
+/// (`ir/serialize.rs`): the call must be on the true edge of that query, and a
+/// function that calls through a pointer must get every feature that any body
 /// in the captured program requires from the build or its own attribute.
-fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: &str) -> bool {
-    let target = &tcx.sess.target;
-    let implies = |detector: &str| {
-        target
-            .rust_target_features()
-            .iter()
-            .find(|(name, ..)| name.replace(['.', '-'], "_") == detector)
-            .is_some_and(|(name, ..)| target.implied_target_features(name).contains(feature))
-    };
-    static_has(tcx, body.source.def_id(), feature)
+fn feature_available<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>, feature: X86Feature) -> bool {
+    static_feature(tcx, body.source.def_id()) >= Some(feature)
         || body.basic_blocks.iter().any(|bb| {
             matches!(&bb.terminator().kind, mir::TerminatorKind::Call { func, .. }
                 if matches!(*func.ty(body, tcx).kind(), ty::FnDef(did, _)
-                    if detected_feature(tcx, did).is_some_and(|d| implies(&d))))
+                    if detected_feature(tcx, did) == Some(feature)))
         })
 }
 
@@ -99,31 +96,16 @@ fn x86_intrinsic_supported<'tcx>(
     let Some(path) = ctfe::core_or_alloc_def_path(tcx, did) else { return false };
     let Some(name) = path.strip_prefix("core::core_arch::x86::") else { return false };
     let immediate = match name {
-        "sse2::_mm_srli_epi64"
-        | "avx2::_mm256_srli_epi64"
+        "avx2::_mm256_srli_epi64"
         | "avx2::_mm256_slli_epi64"
         | "avx2::_mm256_shuffle_epi32"
         | "avx512f::_mm512_srli_epi64"
         | "avx512f::_mm512_slli_epi64"
-        | "avx512f::_mm512_shuffle_epi32"
-        | "gfni::_mm512_gf2p8affine_epi64_epi8" => true,
-        "sse2::_mm_and_si128"
-        | "sse2::_mm_loadu_si128"
-        | "sse2::_mm_set1_epi8"
-        | "sse2::_mm_storeu_si128"
-        | "sse2::_mm_xor_si128"
-        | "ssse3::_mm_shuffle_epi8"
-        | "bmi1::_bextr2_u32"
-        | "avx2::_mm256_add_epi64"
-        | "avx2::_mm256_and_si256"
-        | "avx2::_mm256_andnot_si256"
-        | "avx2::_mm256_cmpeq_epi8"
-        | "avx2::_mm256_shuffle_epi8"
+        | "avx512f::_mm512_shuffle_epi32" => true,
+        "avx2::_mm256_add_epi64"
         | "avx2::_mm256_xor_si256"
         | "avx2::_mm256_mul_epu32"
-        | "avx::_mm256_set1_epi8"
         | "avx::_mm256_set1_epi32"
-        | "avx::_mm256_set1_epi64x"
         | "avx::_mm256_set_epi64x"
         | "avx::_mm256_setzero_si256"
         | "avx::_mm256_loadu_si256"
@@ -131,26 +113,18 @@ fn x86_intrinsic_supported<'tcx>(
         | "avx512f::_mm512_add_epi64"
         | "avx512f::_mm512_xor_si512"
         | "avx512f::_mm512_mul_epu32"
-        | "avx512f::_mm512_and_si512"
-        | "avx512f::_mm512_broadcast_i32x4"
-        | "avx512f::_mm512_set1_epi8"
         | "avx512f::_mm512_set1_epi32"
-        | "avx512f::_mm512_set1_epi64"
         | "avx512f::_mm512_set_epi64"
         | "avx512f::_mm512_setzero_si512"
         | "avx512f::_mm512_loadu_si512"
-        | "avx512f::_mm512_storeu_si512"
-        | "avx512bw::_mm512_mask_storeu_epi8"
-        | "avx512bw::_mm512_maskz_loadu_epi8"
-        | "avx512bw::_mm512_maskz_mov_epi8"
-        | "avx512bw::_mm512_shuffle_epi8" => false,
+        | "avx512f::_mm512_storeu_si512" => false,
         _ => return false,
     };
-    // An intrinsic states what it needs in its own attribute.
-    let required = &tcx.codegen_fn_attrs(did).target_features;
+    let feature =
+        if name.starts_with("avx512f::") { X86Feature::Avx512f } else { X86Feature::Avx2 };
     !gargs.has_param()
         && gargs.len() == usize::from(immediate)
-        && required.iter().all(|f| static_has(tcx, body.source.def_id(), f.name.as_str()))
+        && static_feature(tcx, body.source.def_id()) >= Some(feature)
 }
 
 /// Whether capture lowers the stdarch function `did` on aarch64
@@ -189,19 +163,19 @@ fn neon_intrinsic_supported<'tcx>(
     gargs.len() == immediates
 }
 
-fn int_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+fn usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(*t.kind(), ty::Adt(adt, args)
         if matches!(classify::core_range_kind(tcx, adt.did()),
             Some(classify::CoreRangeKind::Range | classify::CoreRangeKind::Inclusive))
-            && args.len() == 1 && args[0].as_type().is_some_and(|idx| idx.is_integral()))
+            && args.len() == 1 && args[0].as_type() == Some(tcx.types.usize))
 }
 
 pub(super) fn range_iterator<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
-    int_range(tcx, t)
+    usize_range(tcx, t)
         || matches!(*t.kind(), ty::Adt(adt, args)
             if ctfe::core_or_alloc_def_path(tcx, adt.did()).as_deref()
                 == Some("core::iter::adapters::rev::Rev")
-                && args.len() == 1 && args[0].as_type().is_some_and(|x| int_range(tcx, x)))
+                && args.len() == 1 && args[0].as_type().is_some_and(|x| usize_range(tcx, x)))
 }
 
 fn iter_slice_ref<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
@@ -502,8 +476,7 @@ pub(super) fn reifiable_fn_callee_ok<'tcx>(
         || has_unmodeled_codegen_attrs(tcx, eff_did)
         // An indirect call cannot show that its caller has a feature that the
         // build does not give to every function.
-        || !x86_requirement(tcx, eff_did)
-            .is_ok_and(|required| required.iter().all(|f| build_has(tcx, f.as_str())))
+        || !x86_requirement(tcx, eff_did).is_ok_and(|feature| feature <= build_feature(tcx))
     {
         return None;
     }
@@ -994,10 +967,10 @@ fn core_non_ptr_call_supported<'tcx>(
             ((iter_slice_ref(tcx, ta(1)?) || simple_slice_iter(tcx, ta(1)?)) && core_impl())
                 .then_some((SL, false))
         }
-        "core::ops::range::RangeInclusive::<Idx>::new" if ta(0)?.is_integral() => {
+        "core::ops::range::RangeInclusive::<Idx>::new" if is_usz(ta(0)?) => {
             core_impl().then_some((SC, false))
         }
-        "core::iter::traits::iterator::Iterator::rev" if int_range(tcx, ta(0)?) => {
+        "core::iter::traits::iterator::Iterator::rev" if usize_range(tcx, ta(0)?) => {
             core_impl().then_some((SC, false))
         }
         "core::iter::traits::collect::IntoIterator::into_iter"
@@ -1329,8 +1302,6 @@ fn core_non_ptr_call_supported<'tcx>(
             path,
             "alloc::vec::Vec::<T, A>::len"
                 | "alloc::vec::Vec::<T>::len"
-                | "alloc::vec::Vec::<T, A>::as_ptr"
-                | "alloc::vec::Vec::<T, A>::as_mut_ptr"
                 | "alloc::vec::Vec::<T, A>::push"
                 | "alloc::vec::Vec::<T>::push"
                 | "alloc::vec::Vec::<T, A>::reserve"
@@ -1610,9 +1581,8 @@ fn record_local_callee<'tcx>(
     }
     if tcx.def_kind(eff).has_codegen_attrs()
         && (has_unmodeled_codegen_attrs(tcx, eff)
-            || x86_requirement(tcx, eff).is_ok_and(|required| {
-                !required.iter().all(|f| feature_available(tcx, body, f.as_str()))
-            }))
+            || matches!(x86_requirement(tcx, eff), Ok(Some(feature))
+                if !feature_available(tcx, body, feature)))
     {
         blk(rec, "crate_gate_codegen_attrs");
     }

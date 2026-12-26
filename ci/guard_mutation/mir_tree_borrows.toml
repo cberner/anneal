@@ -100,7 +100,7 @@ guard_id = "page_builder_entry_owners"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "Entry checks owner identities even if both vector spans are empty."
-anchor = "!ownedTreeOkTb p.vtables tbEntryMem paramTys q.args then"
+anchor = "!ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then"
 replacement = "false then"
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_page_builder_entry_owners"
@@ -124,10 +124,10 @@ target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith rejects invalid entry references as UB"
 anchor = """
           if !entryRefsValidTb entryMeta tbEntryMem 1 paramTys q.args p.vtables ||
-              !ownedTreeOkTb p.vtables tbEntryMem paramTys q.args then
+              !ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then
             .error .undefined"""
 replacement = """
-          if !ownedTreeOkTb p.vtables tbEntryMem paramTys q.args then
+          if !ownedTreeOkWithVTablesV2 p.vtables tbEntryMem paramTys q.args then
             .error .undefined"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_init_state_rejects_bad_entry_refs"
@@ -250,82 +250,6 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_move_variant_without_tree"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
-target_module = "Trusted/MirSemantics/Step/PlacesV2"
-description = "readPlaceTb refuses the reads and moves that only the sequential model evaluates"
-anchor = """
-          if operandOnlySequentialV2 bodyLocals locals0 st1.mem op then"""
-replacement = """
-          if false then"""
-fixture_module = "StepPlacesRefutations"
-theorem_name = "refute_tb_move_variant_without_tree"
-sanity_module = "StepPlacesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "evalRefRvalueTb refuses a mutable borrow that only the sequential model makes"
-anchor = '''
-(projsDowncastMutUnsafeV2 baseTy projs' ||
-          mutBorrowOnlySequentialV2 baseTy projs') then .error .unsupported'''
-replacement = "projsDowncastMutUnsafeV2 baseTy projs' then .error .unsupported"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_reference"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "only the sequential model relies on a wide reference or one in a struct not being null"
-anchor = "        | some [(1, _)] => true"
-replacement = "        | some [(1, _)] => false"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_thin"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "every model borrows a thin reference that is the tag"
-anchor = "      Nat.ble off tag.1 && refHoldsTag && !isThinRef"
-replacement = "      Nat.ble off tag.1 && refHoldsTag"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_behind_field"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "mutBorrowOnlySequentialV2 follows the fields before the enum"
-anchor = "  | ty, p :: rest => mutBorrowOnlySequentialV2 (projectedTyV2 ty p) rest"
-replacement = "  | _, _ :: _ => false"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_mut_borrow_niche_nested"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
-target_module = "Trusted/MirSemantics/Step/RvaluesV2"
-description = "mutBorrowOnlySequentialV2 follows the fields after a variant"
-anchor = "    nicheFieldOnlySequentialV2 ty v i t || mutBorrowOnlySequentialV2 t rest"
-replacement = "    nicheFieldOnlySequentialV2 ty v i t"
-fixture_module = "StepRvaluesRefutations"
-theorem_name = "refute_tb_mut_borrow_niche"
-sanity_module = "StepRvaluesSanity"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "tb_address_of_ref_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"
@@ -381,7 +305,7 @@ target_module = "Trusted/MirSemantics/State"
 description = "initStateTbWith enforces spansPairwiseDisjoint on Vec/Box/implicitWrites entry arguments"
 anchor = """
           else if (entryMeta.implicitWrites ||
-              paramTys.any tyReachesHeapTb ||
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
               (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
                 (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
@@ -397,10 +321,10 @@ needs_wf_helper = false
 guard_id = "tb_init_state_rejects_nested_heap_overlap"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
-description = "initStateTbWith checks tyReachesHeapTb so aliased heap buffers behind &mut Box/&mut Vec cannot bypass spansPairwiseDisjoint when implicitWrites = false"
+description = "initStateTbWith checks tyHasNestedHeapHandleV2 so aliased heap buffers behind &mut Box/&mut Vec cannot bypass spansPairwiseDisjoint when implicitWrites = false"
 anchor = """
           else if (entryMeta.implicitWrites ||
-              paramTys.any tyReachesHeapTb ||
+              paramTys.any (fun t => tyHasHeapHandleV2 t || tyHasNestedHeapHandleV2 t) ||
               (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
                 (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
@@ -451,55 +375,55 @@ theorem_name = "refute_tb_sysroot_call_rejects_inplace_args"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_init_state_rejects_box_raw_ptr_mix"
+guard_id = "tb_init_state_rejects_heap_handle_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
-description = "initStateTbWith rejects bodies mixing Box with raw pointers"
+description = "initStateTbWith rejects bodies mixing Vec/Box heap handles with raw pointers"
 anchor = """
           !body.locals.all isSupportedTbLocalTy ||
-          bodyMixesBoxAndRawPtrTb body then
+          bodyMixesHeapHandleAndRawPtrTb body then
         .error .unsupported"""
 replacement = """
           !body.locals.all isSupportedTbLocalTy ||
           false then
         .error .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_init_state_rejects_box_raw_ptr_mix"
+theorem_name = "refute_tb_init_state_rejects_heap_handle_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_call_rejects_box_raw_ptr_mix"
+guard_id = "tb_call_rejects_heap_handle_raw_ptr_mix"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "bodyCallAdmittedTb rejects callees mixing Box with raw pointers"
+description = "bodyCallAdmittedTb rejects callees mixing Vec/Box heap handles with raw pointers"
 anchor = """
     callee.locals.all isSupportedTbLocalTy &&
-    !bodyMixesBoxAndRawPtrTb callee &&"""
+    !bodyMixesHeapHandleAndRawPtrTb callee &&"""
 replacement = """
     callee.locals.all isSupportedTbLocalTy &&
     true &&"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_call_rejects_box_raw_ptr_mix"
+theorem_name = "refute_tb_call_rejects_heap_handle_raw_ptr_mix"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "tb_call_rejects_caller_box_callee_raw"
+guard_id = "tb_call_rejects_caller_heap_callee_raw"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
-description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Box"
+description = "evalCallTb rejects calling a raw-pointer callee when any active caller frame reaches a Vec/Box heap handle"
 anchor = """
         if !bodyCallAdmittedTb calleeBody ||
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
-                | Option.some b => b.locals.any tyHasBoxTb
+                | Option.some b => b.locals.any tyHasHeapHandleTb
                 | Option.none => true)) then
           .fault .unsupported"""
 replacement = """
         if !bodyCallAdmittedTb calleeBody then
           .fault .unsupported"""
 fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_call_rejects_caller_box_callee_raw"
+theorem_name = "refute_tb_call_rejects_caller_heap_callee_raw"
 needs_wf_helper = false
 
 [[guards]]
@@ -565,30 +489,6 @@ replacement = """
                                         match (.ok (st2, calleeArgTags) : Except FaultKind (StateTb × List TbTagVal)) with"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_vtable_call_protects_self"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_get_unchecked_index_heap_elem"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
-target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "execCoreCallTb refuses get_unchecked(_mut) of an element that owns a heap buffer"
-anchor = "      if tyHasHeapHandleV2 outPt then (.fault .unsupported, .none, st)"
-replacement = "      if false then (.fault .unsupported, .none, st)"
-fixture_module = "StepCoreDispatchRefutations"
-sanity_module = "StepCoreDispatchSanity"
-theorem_name = "refute_tb_get_unchecked_index_heap_elem"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_slice_split_at_heap_elem"
-target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
-target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "execCoreCallTb refuses split_at(_mut) of a slice whose elements own heap buffers"
-anchor = "    if !MirTy.beq elem inElem || tyHasHeapHandleV2 elem then"
-replacement = "    if !MirTy.beq elem inElem then"
-fixture_module = "StepCoreDispatchRefutations"
-sanity_module = "StepCoreDispatchSanity"
-theorem_name = "refute_tb_slice_split_at_heap_elem"
 needs_wf_helper = false
 
 [[guards]]
@@ -661,7 +561,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "evalCallIndirectTb enforces fnPtrAbiCheckV2 between call-site ABI and calleeBody.abi"
 anchor = """
-                          (calleeBody.locals.any tyHasBoxTb &&
+                          (calleeBody.locals.any tyHasHeapHandleTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
                               | Option.some b => bodyHasRawPtrLocalTb b
@@ -672,7 +572,7 @@ anchor = """
                         | .error k => .fault k
                         | .ok () =>"""
 replacement = """
-                          (calleeBody.locals.any tyHasBoxTb &&
+                          (calleeBody.locals.any tyHasHeapHandleTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
                               | Option.some b => bodyHasRawPtrLocalTb b
@@ -744,67 +644,4 @@ replacement = """
     | .ref _ (.ref _ _) | .ref _ (.rawPtr _ _) => true"""
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_tb_struct_field_refuses_ref_to_pointer"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_local_packs_pointer"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "isSupportedTbLocalTy refuses a type that reaches a pointer in a packed struct"
-anchor = "  opaqueErrorStorageOkV2 false ty && !tyReachesTb tyPacksPointerTb ty &&"
-replacement = "  opaqueErrorStorageOkV2 false ty &&"
-fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_local_packs_pointer"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_packs_reference"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "tyPacksPointerTb counts references"
-anchor = """
-      (tyListHasRefV2 ts || ts.any tyHasRawPtrV2 || tyListHasFnPtrV2 ts)"""
-replacement = """
-      (ts.any tyHasRawPtrV2 || tyListHasFnPtrV2 ts)"""
-fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_local_packs_pointer"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_packs_raw_ptr"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "tyPacksPointerTb counts raw pointers"
-anchor = """
-      (tyListHasRefV2 ts || ts.any tyHasRawPtrV2 || tyListHasFnPtrV2 ts)"""
-replacement = """
-      (tyListHasRefV2 ts || tyListHasFnPtrV2 ts)"""
-fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_local_packs_pointer"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_packs_fn_ptr"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "tyPacksPointerTb counts function pointers"
-anchor = """
-      (tyListHasRefV2 ts || ts.any tyHasRawPtrV2 || tyListHasFnPtrV2 ts)"""
-replacement = """
-      (tyListHasRefV2 ts || ts.any tyHasRawPtrV2)"""
-fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_local_packs_pointer"
-needs_wf_helper = false
-
-[[guards]]
-guard_id = "tb_init_state_counts_fn_ptrs"
-target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
-target_module = "Trusted/MirSemantics/State"
-description = "initStateTbWith records whether the program can read a function pointer"
-anchor = """
-                    fnPtrs := programHasFnPtrTb p } })"""
-replacement = """
-                    fnPtrs := false } })"""
-fixture_module = "TreeBorrowsExecRefutations"
-theorem_name = "refute_tb_run_counts_fn_ptrs"
 needs_wf_helper = false

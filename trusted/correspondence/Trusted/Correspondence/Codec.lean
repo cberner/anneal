@@ -156,7 +156,7 @@ structure RefBody where
   locals : List TyId
   basicBlocks : List RefBasicBlock
   isUnsafe : Bool := false
-  targetFeature : X86Requirement := []
+  targetFeature : X86Requirement := .baseline
   identity : String := ""
   isExternal : Bool := false
   abi : AbiKind := .rust
@@ -195,7 +195,7 @@ structure RefProg where
   panicStrategy : PanicStrategy := .unwind
   hasLocalPanicHandler : Bool := true
   vtables : List RefVTableDesc := []
-  targetFeature : X86Requirement := []
+  targetFeature : X86Requirement := .baseline
   target : CaptureTarget := .x86_64UnknownLinuxGnu
 
 /-! ## Canonical Type Interning and Codec (`encodeProg` / `decodeProg`) -/

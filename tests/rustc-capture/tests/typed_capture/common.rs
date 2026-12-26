@@ -104,35 +104,6 @@ impl Capture {
     }
 }
 
-/// Capture `selected` in `source` under `--panic=abort` and return the
-/// operation of every `core_call` in the captured bodies, in order.
-pub(crate) fn selected_core_calls(source: &str) -> Vec<Value> {
-    let fixture = Capture::new(source.as_bytes());
-    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
-    assert!(out.status.success(), "{source}\n{}\n{}", stdout(&out), stderr(&out));
-    core_calls(&fixture.manifest())
-}
-
-/// The operation of every `core_call` in the bodies of `manifest`, in order.
-pub(crate) fn core_calls(manifest: &Value) -> Vec<Value> {
-    let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    bodies
-        .iter()
-        .flat_map(|body| body["blocks"].as_array().unwrap())
-        .map(|block| &block["terminator"])
-        .filter(|terminator| terminator["kind"] == "core_call")
-        .map(|terminator| terminator["op"].clone())
-        .collect()
-}
-
-/// Assert that capturing `selected` in `source` under `--panic=abort` is
-/// refused with a reason that contains `needle`.
-pub(crate) fn assert_selected_refused(source: &str, needle: &str) {
-    let fixture = Capture::new(source.as_bytes());
-    let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
-    assert_refused(source, &fixture, &output, needle);
-}
-
 /// The right-hand side of `abbrev {name} : Trusted.MirAst.MirTy` in a
 /// rendered capture, which names each struct and enum type once.
 pub(crate) fn ty_def_rhs<'a>(lean: &'a str, name: &str) -> &'a str {
@@ -257,50 +228,6 @@ pub(crate) fn assert_refused(name: &str, fixture: &Capture, output: &Output, exp
     let failure = status(output);
     assert!(failure.to_string().contains(expected), "{name}: expected {expected:?}, got {failure}");
     fixture.assert_no_capture_artifacts();
-}
-
-/// Capture the crate `source` and return its manifest and Lean source.
-pub(crate) fn captured(source: &str, args: &[&str]) -> (Value, String) {
-    let fixture = Capture::new(source.as_bytes());
-    let out = fixture.command().arg("--scope=crate").args(args).output().unwrap();
-    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
-    (fixture.manifest(), fixture.lean_source())
-}
-
-/// Require that the crate `source` is not captured and return the reasons.
-pub(crate) fn refused(source: &str, args: &[&str]) -> String {
-    let fixture = Capture::new(source.as_bytes());
-    let out = fixture.command().arg("--scope=crate").args(args).output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "{source}: {out:?}");
-    let result = status(&out);
-    assert_eq!(result["status"], "unsupported", "{source}: {result}");
-    fixture.assert_no_capture_artifacts();
-    result.to_string()
-}
-
-/// Checks that capture refuses each public function of `source`, one per line,
-/// for the reason that `reasons` gives in the same order.
-pub(crate) fn each_refused(source: &str, args: &[&str], reasons: &[(&str, &str)]) {
-    let report = refused(source, &[args, &["--report-unsupported"]].concat());
-    let functions = source.lines().filter_map(|line| {
-        line.strip_prefix("pub fn ").or_else(|| line.strip_prefix("pub unsafe fn "))
-    });
-    let names: Vec<_> = functions.map(|f| f.split(['<', '(']).next().unwrap()).collect();
-    assert_eq!(names, reasons.iter().map(|(name, _)| *name).collect::<Vec<_>>());
-    for (name, reason) in reasons {
-        let entry = format!(r#""path":"{name}","reason":""#);
-        let start = report.find(&entry).unwrap_or_else(|| panic!("{name} is captured: {report}"));
-        let end = report[start..].find("\"}").unwrap() + start;
-        assert!(report[start..end].contains(reason), "{name}: {}", &report[start..end]);
-    }
-}
-
-/// The body of the function `name` in a manifest.
-pub(crate) fn body<'a>(manifest: &'a Value, name: &str) -> &'a Value {
-    let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    let is = |b: &&Value| b["identity"] == format!("rust-path-v1::{name}");
-    bodies.iter().find(is).unwrap_or_else(|| panic!("no body {name}"))
 }
 
 pub(crate) fn body_terminator_kinds(manifest: &Value, identity: &str) -> Vec<String> {

@@ -12,13 +12,11 @@
 //! 1. `FnDef` ZST values (`size == 0`, `align == 1`), struct fields, copies,
 //!    and `core::mem::size_of` / `core::mem::align_of` agree with Miri.
 //! 2. `FnPtr` round-trips through raw pointers, structs, `Option<fn(...)>`
-//!    null-niche layout (`None == 0`, `Some(f) == bits`), `transmute` to
-//!    `usize`/`u64`/`NonZero<usize>`/other `FnPtr`, and equal-typed
-//!    `==`/`!=`/`<`/`<=`/`>`/`>=` comparisons agree with Miri. Function
-//!    pointers that are integers come from the caller or from a read through a
-//!    raw pointer. Capture refuses a `transmute` that makes one.
-//! 3. A deliberate-UB probe (reading zero bytes as `fn()` via raw pointer)
-//!    faults as UB in both Miri and Lean.
+//!    null-niche layout (`None == 0`, `Some(f) == bits`), `transmute` with
+//!    `usize`/`u64`/`NonZero<usize>`/`Option<fn(...)>`/other `FnPtr`, and
+//!    equal-typed `==`/`!=`/`<`/`<=`/`>`/`>=` comparisons agree with Miri.
+//! 3. Deliberate-UB probes (`transmute::<usize, fn()>(0)` and reading zero
+//!    bytes as `fn()` via raw pointer) fault as UB in both Miri and Lean.
 
 #![forbid(unsafe_code)]
 
@@ -65,7 +63,8 @@ pub fn fnptr_ptr_roundtrip(bits: usize) -> usize {
     unsafe { *q }
 }
 
-pub fn fnptr_transmute_roundtrip(f: fn()) -> usize {
+pub fn fnptr_transmute_roundtrip(bits: usize) -> usize {
+    let f: fn() = unsafe { core::mem::transmute(bits) };
     let g: fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
     let h = WithFnPtr { f, tag: 7 };
     let back_f: usize = unsafe { core::mem::transmute(h.f) };
@@ -73,14 +72,18 @@ pub fn fnptr_transmute_roundtrip(f: fn()) -> usize {
     if back_f as u64 == back_g { back_f + h.tag as usize } else { 0 }
 }
 
-pub fn fnptr_nonzero_transmute(f: fn()) -> usize {
+pub fn fnptr_nonzero_transmute(bits: usize) -> usize {
+    let nz = match NonZero::new(bits) {
+        Some(v) => v,
+        None => return 0,
+    };
+    let f: fn() = unsafe { core::mem::transmute(nz) };
     let back: NonZero<usize> = unsafe { core::mem::transmute(f) };
     back.get()
 }
 
-pub fn opt_fnptr_niche_read(bits: usize) -> usize {
-    let p = &raw const bits as *const Option<fn()>;
-    let opt: Option<fn()> = unsafe { *p };
+pub fn opt_fnptr_niche_transmute(bits: usize) -> usize {
+    let opt: Option<fn()> = unsafe { core::mem::transmute(bits) };
     match opt {
         None => 0,
         Some(f) => {
@@ -90,9 +93,10 @@ pub fn opt_fnptr_niche_read(bits: usize) -> usize {
     }
 }
 
-pub fn opt_fnptr_from_some_and_none(f: fn()) -> usize {
+pub fn opt_fnptr_from_some_and_none(bits: usize) -> usize {
     let none: Option<fn()> = None;
     let none_bits: usize = unsafe { core::mem::transmute(none) };
+    let f: fn() = unsafe { core::mem::transmute(bits) };
     let some: Option<fn()> = Some(f);
     let some_bits: usize = unsafe { core::mem::transmute(some) };
     if none_bits == 0 && some.is_some() && none.is_none() {
@@ -102,7 +106,9 @@ pub fn opt_fnptr_from_some_and_none(f: fn()) -> usize {
     }
 }
 
-pub fn fnptr_compare_mask(a: fn(), b: fn()) -> u64 {
+pub fn fnptr_compare_mask(a_bits: usize, b_bits: usize) -> u64 {
+    let a: fn() = unsafe { core::mem::transmute(a_bits) };
+    let b: fn() = unsafe { core::mem::transmute(b_bits) };
     let mut mask = 0u64;
     if a == b { mask |= 1; }
     if a != b { mask |= 2; }
@@ -113,22 +119,16 @@ pub fn fnptr_compare_mask(a: fn(), b: fn()) -> u64 {
     mask
 }
 
+pub fn fnptr_null_transmute_ub() -> usize {
+    let f: fn() = unsafe { core::mem::transmute(0usize) };
+    unsafe { core::mem::transmute(f) }
+}
+
 pub fn fnptr_null_ptr_read_ub() -> usize {
     let zero: usize = 0;
     let p = &raw const zero as *const fn();
     let f: fn() = unsafe { *p };
     unsafe { core::mem::transmute(f) }
-}
-"#;
-
-/// The arguments of the calls under Miri, from the same words as in Lean.
-const MIRI_ARGS: &str = r#"
-trait Word { fn word(bits: usize) -> Self; }
-impl Word for usize {
-    fn word(bits: usize) -> Self { core::hint::black_box(bits) }
-}
-impl Word for fn() {
-    fn word(bits: usize) -> Self { unsafe { core::mem::transmute(core::hint::black_box(bits)) } }
 }
 "#;
 
@@ -150,9 +150,10 @@ fn fndef_fnptr_differential_probes_pass_live() {
         "fnptr_ptr_roundtrip",
         "fnptr_transmute_roundtrip",
         "fnptr_nonzero_transmute",
-        "opt_fnptr_niche_read",
+        "opt_fnptr_niche_transmute",
         "opt_fnptr_from_some_and_none",
         "fnptr_compare_mask",
+        "fnptr_null_transmute_ub",
         "fnptr_null_ptr_read_ub",
     ];
     let compiled = env.capture_and_compile_v2(&cap_dir, "fndef_fnptr_v2", &src_path, &selected);
@@ -214,7 +215,7 @@ fn fndef_fnptr_differential_probes_pass_live() {
         ),
         (
             "opt_fnptr_none",
-            "opt_fnptr_niche_read",
+            "opt_fnptr_niche_transmute",
             &[0],
             LeanIntWidth::Isize,
             IntKind::Usize,
@@ -223,7 +224,7 @@ fn fndef_fnptr_differential_probes_pass_live() {
         ),
         (
             "opt_fnptr_some",
-            "opt_fnptr_niche_read",
+            "opt_fnptr_niche_transmute",
             &[0x4000],
             LeanIntWidth::Isize,
             IntKind::Usize,
@@ -271,9 +272,12 @@ fn fndef_fnptr_differential_probes_pass_live() {
         ),
     ];
 
-    // A deliberate-UB probe: a null `fn()` must fault `.undefined` in Lean and
-    // UB in Miri.
-    let ub_probes: [(&str, &str); 1] = [("fnptr_null_ptr_read_ub", "fnptr_null_ptr_read_ub")];
+    // Deliberate-UB probes: null `fn()` construction must fault `.undefined` in
+    // Lean and UB in Miri.
+    let ub_probes: [(&str, &str); 2] = [
+        ("fnptr_null_transmute_ub", "fnptr_null_transmute_ub"),
+        ("fnptr_null_ptr_read_ub", "fnptr_null_ptr_read_ub"),
+    ];
 
     let query_of = |args: &[u128]| LeanQuery {
         args: args.iter().map(|&bits| scalar_val(LeanIntWidth::Isize, bits)).collect(),
@@ -297,10 +301,13 @@ fn fndef_fnptr_differential_probes_pass_live() {
     }
     env.check_lean_file(&cap_dir, &compiled.lean_path, "FnDefFnPtrMatrix.lean", &batch_lean);
 
-    let mut miri_src = format!("{FNDEF_FNPTR_FNS}{MIRI_ARGS}");
+    let mut miri_src = String::from(FNDEF_FNPTR_FNS);
     for (id, func, args, _, _, ret_rust, _) in &pass_probes {
-        let call_args =
-            args.iter().map(|bits| format!("Word::word({bits:#x})")).collect::<Vec<_>>().join(", ");
+        let call_args = args
+            .iter()
+            .map(|bits| format!("core::hint::black_box({bits:#x}_usize)"))
+            .collect::<Vec<_>>()
+            .join(", ");
         miri_src
             .push_str(&format!("\npub fn miri_{id}() -> {ret_rust} {{ {func}({call_args}) }}\n"));
     }

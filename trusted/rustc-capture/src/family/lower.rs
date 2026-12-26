@@ -1842,7 +1842,7 @@ pub fn lower_family<'tcx>(tcx: TyCtxt<'tcx>, local: LocalDefId) -> Result<Family
     );
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, &body, unwind_mode)?;
-    check_nested_mut_ref_copies(tcx, &body, &panic_erasure.erased_blocks)?;
+    check_nested_mut_ref_copies(&body, &panic_erasure.erased_blocks)?;
 
     // Lower pure generic `required_consts` (`const { assert!(...) }`) into
     // `HypClass::ConstAssertion` skeletons while failing closed on unmodeled

@@ -29,8 +29,6 @@ mod alloc_and_heap;
 mod array_access;
 #[path = "profile_v2_e2e/arrays_and_indexing.rs"]
 mod arrays_and_indexing;
-#[path = "profile_v2_e2e/btree_set.rs"]
-mod btree_set;
 #[path = "profile_v2_e2e/byte_order.rs"]
 mod byte_order;
 #[path = "profile_v2_e2e/common.rs"]
@@ -39,14 +37,10 @@ mod common;
 mod core_contracts;
 #[path = "profile_v2_e2e/core_scalar_ops.rs"]
 mod core_scalar_ops;
-#[path = "profile_v2_e2e/derived_impls.rs"]
-mod derived_impls;
 #[path = "profile_v2_e2e/ebpf_assert.rs"]
 mod ebpf_assert;
 #[path = "profile_v2_e2e/enums_and_traits.rs"]
 mod enums_and_traits;
-#[path = "profile_v2_e2e/library_fixture.rs"]
-mod library_fixture;
 #[path = "profile_v2_e2e/mut_slices_and_rodata.rs"]
 mod mut_slices_and_rodata;
 #[path = "profile_v2_e2e/narrow_targets.rs"]
@@ -59,18 +53,10 @@ mod overflow;
 mod panic_abort;
 #[path = "profile_v2_e2e/raw_ptr.rs"]
 mod raw_ptr;
-#[path = "profile_v2_e2e/stored_refs.rs"]
-mod stored_refs;
-#[path = "profile_v2_e2e/str_from_bytes.rs"]
-mod str_from_bytes;
 #[path = "profile_v2_e2e/structs_and_aggregates.rs"]
 mod structs_and_aggregates;
 #[path = "profile_v2_e2e/unwind.rs"]
 mod unwind;
-#[path = "profile_v2_e2e/table_lookups.rs"]
-mod table_lookups;
-#[path = "profile_v2_e2e/vec_ops.rs"]
-mod vec_ops;
 #[path = "profile_v2_e2e/zerocopy.rs"]
 mod zerocopy;
 
@@ -97,16 +83,6 @@ fn verifies_profile_v2_vec_of_padded_enum_deref_and_rejects_wrong_len() {
 #[test]
 fn verifies_profile_v2_box_clone_and_rejects_wrong_bytes() {
     alloc_and_heap::verifies_profile_v2_box_clone_and_rejects_wrong_bytes();
-}
-
-#[test]
-fn verifies_vec_operations_and_rejects_a_changed_body() {
-    vec_ops::verifies_vec_operations_and_rejects_a_changed_body();
-}
-
-#[test]
-fn verifies_btree_set_and_discloses_its_model() {
-    btree_set::verifies_btree_set_and_discloses_its_model();
 }
 
 #[test]
@@ -147,11 +123,6 @@ fn verifies_slice_and_vec_index_panic_twins() {
 #[test]
 fn verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob() {
     arrays_and_indexing::verifies_profile_v2_slice_struct_copy_and_rejects_wrong_oob();
-}
-
-#[test]
-fn verifies_table_lookups_and_rejects_a_larger_entry() {
-    table_lookups::verifies_table_lookups_and_rejects_a_larger_entry();
 }
 
 #[cfg(unix)]
@@ -281,11 +252,6 @@ fn verifies_profile_v2_fieldless_enum_and_rejects_wrong_variant() {
 #[test]
 fn verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return() {
     enums_and_traits::verifies_profile_v2_moved_enum_discr_and_rejects_wrong_return();
-}
-
-#[test]
-fn verifies_derived_impls_and_names_the_rest() {
-    derived_impls::verifies_derived_impls_and_names_the_rest();
 }
 
 #[test]
@@ -465,11 +431,6 @@ fn verifies_profile_v2_recursive_struct_aggregate_and_rejects_wrong_field() {
 }
 
 #[test]
-fn verifies_stored_reference_and_rejects_proof_without_exit_part() {
-    stored_refs::verifies_stored_reference_and_rejects_proof_without_exit_part();
-}
-
-#[test]
 fn verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_aarch64_be_and_rejects_default_machine();
 }
@@ -482,16 +443,6 @@ fn rejects_profile_v2_specification_of_the_other_byte_order() {
 #[test]
 fn verifies_profile_v2_crate_for_s390x_and_rejects_default_machine() {
     byte_order::verifies_profile_v2_crate_for_s390x_and_rejects_default_machine();
-}
-
-#[test]
-fn verifies_profile_v2_str_from_checked_bytes() {
-    str_from_bytes::verifies_profile_v2_str_from_checked_bytes();
-}
-
-#[test]
-fn rejects_profile_v2_str_from_other_bytes() {
-    str_from_bytes::rejects_profile_v2_str_from_other_bytes();
 }
 
 #[test]

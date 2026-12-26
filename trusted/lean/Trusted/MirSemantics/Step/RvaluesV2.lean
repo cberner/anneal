@@ -316,12 +316,9 @@ mutual
     bytes at offset `0` is `0` (`None`) or `1` (`Some`);
   - `.vec _`: its capacity word at `vecCapOffsetV2` is at most `isize::MAX`
     (`checkValV2`);
-  - `.ref _ _`: its data pointer, which comes first, is not null;
   - `.struct_ l fs`: the bytes of the field that contains the whole span; a
     span in padding, or across a field boundary, is `none`.
-  Each of these bytes is initialized, and only those of a reference may carry
-  provenance, with which they decode as the untagged variant of a null niche
-  (`adtDecodeVariantV2`). -/
+  Each of these bytes is initialized and carries no provenance. -/
   noncomputable def nicheScalarRangesV2 :
       MirTy → Nat → Nat → Option (List (Nat × Nat))
     | .bool, off, w =>
@@ -336,10 +333,6 @@ mutual
     | .vec _, off, w =>
       if Nat.beq off vecCapOffsetV2 && Nat.beq w tp.ptrBytes then
         some [(0, tp.isizeBound - 1)]
-      else none
-    | .ref _ _, off, w =>
-      if Nat.beq off 0 && Nat.beq w tp.ptrBytes then
-        some [(1, Nat.pow 2 tp.ptrBits - 1)]
       else none
     | .struct_ l fs, off, w => nicheFieldRangesV2 l.fieldOffsets fs off w
     | _, _, _ => none
@@ -429,39 +422,6 @@ noncomputable def adtNicheFieldUntaggedV2 (ty : MirTy) (vi fi : Nat)
             false
     | _, _, _ => false
   | _, _ => false
-
-/-- Return `true` when `adtNicheFieldUntaggedV2` admits a mutable borrow of
-field `fi` (of type `fTy`) of variant `vi` of `ty` only because a reference is
-never null: the tag is the data pointer of a wide reference, or of a reference
-in a struct (`nicheScalarRangesV2`). Only the sequential model borrows such a
-field mutably. Every model borrows a thin reference whose pointer is the tag. -/
-noncomputable def nicheFieldOnlySequentialV2 (ty : MirTy) (vi fi : Nat)
-    (fTy : MirTy) : Bool :=
-  match adtEnumLayoutV2 ty, adtVariantPayloadV2 ty vi with
-  | some l, some (.struct_ sl _) =>
-    match getElem? sl.fieldOffsets fi with
-    | none => false
-    | some off =>
-      let tag := adtTagSpanV2 l
-      let refHoldsTag :=
-        match nicheScalarRangesV2 fTy (tag.1 - off) tag.2 with
-        | some [(1, _)] => true
-        | _ => false
-      let isThinRef :=
-        match fTy with
-        | .ref _ pt => !isUnsizedTy pt && IntWidth.beq l.tagWidth .isize
-        | _ => false
-      Nat.ble off tag.1 && refHoldsTag && !isThinRef
-  | _, _ => false
-
-/-- Return `true` when a mutable borrow of `projs` from a place of type `ty`
-goes through such a field. -/
-noncomputable def mutBorrowOnlySequentialV2 :
-    MirTy → List ProjectionElem → Bool
-  | ty, .downcast v :: .field i t :: rest =>
-    nicheFieldOnlySequentialV2 ty v i t || mutBorrowOnlySequentialV2 t rest
-  | ty, p :: rest => mutBorrowOnlySequentialV2 (projectedTyV2 ty p) rest
-  | _, [] => false
 
 /-- Return `true` when a mutable reference to the place with projections
 `projs` from a base of type `ty` could change which variant some payload
@@ -1055,13 +1015,10 @@ range and prevents mutating caller memory to an invalid value of `srcTy`;
 `evalTransmuteV2` checks `refValidInMem` on the result for alignment, bounds,
 and target-type validity. Do not retype function pointer storage. A shared
 cast bypasses `evalBitsTransmuteV2` and could expose callee indices or
-relative offsets as integers. In the other direction it could show integers as
-function pointers (`transmuteMakesFnPtrV2`). -/
+relative offsets as integers. -/
 noncomputable def isSharedRefTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
   match srcTy, castTy with
   | .ref .shared srcPt, .ref .shared dstPt =>
-    let dstData := match dstPt with | .slice elem => elem | _ => dstPt
-    if tyHasFnPtrV2 dstData && !MirTy.beq srcPt dstPt then false else
     let srcData := match srcPt with | .slice elem => elem | _ => srcPt
     if tyHasFnPtrV2 srcData && !MirTy.beq srcPt dstPt then false else
     match sharedWideRefElemSizeV2 srcPt, sharedWideRefElemSizeV2 dstPt with
@@ -1147,26 +1104,6 @@ noncomputable def isBitsTransmutePairV2 (srcTy castTy : MirTy) : Bool :=
   else
     isRawPtrTransmutePairV2 srcTy castTy
 
-/-- Whether a `transmute` from `srcTy` to `castTy` makes function pointers out
-of something else, such as an integer. Rust accepts almost any bytes as one, "A
-`fn` pointer value must be non-null."
-(`src/behavior-considered-undefined.md:168`, `rust-lang/reference`
-`ad35aca481751a06afeb23820a672b0f3b11a476`), and so does this machine. It looks
-for the function only when a call uses the pointer (`evalCallIndirectV2`). But
-safe code can call every function pointer that it has: "They can be called just
-like functions" (`library/core/src/primitive_docs.rs:1667-1668`,
-`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). A run that returns
-or stores such a pointer would leave that call to its caller, so it is refused
-where it makes the pointer.
-
-A function pointer can become one with another signature. A call through it
-compares that with the signature of the function. Nothing does for one that a
-run returns or stores. -/
-noncomputable def transmuteMakesFnPtrV2 (srcTy castTy : MirTy) : Bool :=
-  match srcTy, castTy with
-  | .fnPtr _, .fnPtr _ => false
-  | _, _ => tyHasFnPtrV2 castTy && !MirTy.beq srcTy castTy
-
 /-- Evaluate a memory-independent `CastKind::Transmute` of `srcVal : srcTy`
 to `castTy`, which "Reinterpret[s] the bits of the input as a different type"
 (`compiler/rustc_middle/src/mir/syntax.rs:1515`, `rust-lang/rust`
@@ -1175,14 +1112,11 @@ to `castTy`, which "Reinterpret[s] the bits of the input as a different type"
 `decodeValV2` lay them out (faulting `.undefined` on uninitialized padding or
 invalid target bit patterns such as `bool` outside `0..=1`, surrogate `char`,
 zero `NonZero`, invalid enum/Ordering/`Option` tags, or `!`). Only
-`isBitsTransmutePairV2` pairs that do not make a function pointer out of
-something else (`transmuteMakesFnPtrV2`) are executed here; every other
-transmute fails closed with `.unsupported`. -/
+`isBitsTransmutePairV2` pairs are executed here; every other transmute fails
+closed with `.unsupported`. -/
 noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
     (castTy : MirTy) : Except FaultKind Val :=
-  if transmuteMakesFnPtrV2 srcTy castTy then
-    .error .unsupported
-  else if !isBitsTransmutePairV2 srcTy castTy then
+  if !isBitsTransmutePairV2 srcTy castTy then
     .error .unsupported
   else
     match encodeValV2 profileV2TargetEndian srcTy srcVal with
@@ -1210,26 +1144,6 @@ noncomputable def evalBitsTransmuteV2 (srcTy : MirTy) (srcVal : Val)
         | .ok none => .error .undefined
         | .ok (some v) => .ok v
 
-/-- Whether a `transmute` of `srcVal : srcTy` to `castTy` makes a `str` out of
-other bytes, and this model does not see that they are UTF-8.
-
-Such a `str` is a valid value, and the program has no undefined behavior yet.
-But safe code can use it, and "Constructing a non-UTF-8 string slice is not
-immediate undefined behavior, but any function called on a string slice may
-assume that it is valid UTF-8" (`library/core/src/primitive_docs.rs:1014-1015`,
-`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). So the run is
-refused where it makes one, as for a constant (`evalRodataRefConstV2`). A run
-can start with such a `str`, and may pass it on. -/
-noncomputable def transmuteMakesBadStrV2 (mem : MemoryState) (srcTy : MirTy)
-    (srcVal : Val) (castTy : MirTy) : Bool :=
-  match srcTy, castTy with
-  | .ref _ srcPt, .ref _ .str =>
-    !MirTy.beq srcPt .str &&
-      match srcVal with
-      | .slicePtr p len => !strSliceUtf8InMem mem p len
-      | _ => true
-  | _, _ => false
-
 /-- Evaluate `CastKind::Transmute` in Profile v2 against memory `mem`:
 same-extent shared-reference transmutes (`isSharedRefTransmutePairV2`)
 round-trip the pointer/metadata bytes and re-validate the target reference
@@ -1238,13 +1152,10 @@ with `refValidInMem mem .shared dstPt`; `CoerceShared` struct reborrows
 with `refsValidInMem` (matching Miri's two-sided validation in
 `copy_op_inner`, `compiler/rustc_const_eval/src/interpret/place.rs:861-872`,
 `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) around the byte
-round-trip; all other admitted pairs delegate to `evalBitsTransmuteV2`. None may
-make a `str` that is not UTF-8 (`transmuteMakesBadStrV2`). -/
+round-trip; all other admitted pairs delegate to `evalBitsTransmuteV2`. -/
 noncomputable def evalTransmuteV2 (mem : MemoryState) (srcTy : MirTy)
     (srcVal : Val) (castTy : MirTy) : Except FaultKind Val :=
-  if transmuteMakesBadStrV2 mem srcTy srcVal castTy then
-    .error .unsupported
-  else if isSharedRefTransmutePairV2 srcTy castTy then
+  if isSharedRefTransmutePairV2 srcTy castTy then
     match castTy with
     | .ref .shared dstPt =>
       match encodeValV2 profileV2TargetEndian srcTy srcVal with
@@ -1575,7 +1486,7 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                 match evalOptionDiscriminantOfVal optV [] mem with
                 | .error k => .error k
                 | .ok (v, _, _) => .ok v
-          | .ref _ _ | .box _ =>
+          | .box _ =>
             match readBytes mem ⟨aid, baseOff⟩ tp.ptrBytes
                 (Nat.min placeAlignLog2 tp.ptrAlignLog2) with
             | .error k => .error k
@@ -2816,8 +2727,7 @@ noncomputable def evalRefRvalueTb (tmeta : TbTypeMeta) (dstId : LocalId)
               | .ok (p', subLen) => finishRef (.slice elem) (.slicePtr p' subLen) pTval locals lTags st1
             | .ok (Option.some _, _) => .error .unsupported
       | Option.none =>
-      if Mutability.beq reqMut .mut && (projsDowncastMutUnsafeV2 baseTy projs' ||
-          mutBorrowOnlySequentialV2 baseTy projs') then .error .unsupported
+      if Mutability.beq reqMut .mut && projsDowncastMutUnsafeV2 baseTy projs' then .error .unsupported
       else match placeAddrTb bodyLocals locals lTags st0 place.localId projs' with
         | .error k => .error k
         | .ok (leafTy, srcMut, ptr, pTagOpt, ls1, ts1, st1) =>

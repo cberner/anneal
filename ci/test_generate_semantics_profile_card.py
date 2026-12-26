@@ -99,8 +99,7 @@ def _write_synthetic_repo(root: Path) -> None:
     )
     (root / "trusted/lean/Trusted/MirAst/Terminators.lean").write_text(
         "inductive AssertKind where\n  | divByZero\n\n"
-        "inductive CoreCallOp where\n  | sliceLen\n  | vec (op : VecOp)\n\n"
-        "inductive VecOp where\n  | isEmpty\n  | clear\n\n"
+        "inductive CoreCallOp where\n  | sliceLen\n\n"
         "inductive TerminatorKind where\n  | return_\n",
         encoding="utf-8",
     )
@@ -266,22 +265,6 @@ class TestGenerateSemanticsProfileCard(unittest.TestCase):
             finally:
                 gspc._render_profile_card_markdown_with_hash = orig_render
             self.assertNotEqual(d1, d2)
-
-    def test_operation_families_are_listed(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            _write_synthetic_repo(root)
-            card = gspc.render_profile_card_markdown(gspc.collect_profile_card_data(root))
-            self.assertIn("| `CoreCallOp` | 2 | `sliceLen`, `vec` |", card)
-            self.assertIn("| `VecOp` | 2 | `isEmpty`, `clear` |", card)
-
-            terms = root / "trusted/lean/Trusted/MirAst/Terminators.lean"
-            terms.write_text(
-                terms.read_text(encoding="utf-8").replace("inductive VecOp", "inductive Other"),
-                encoding="utf-8",
-            )
-            with self.assertRaisesRegex(ValueError, "could not locate inductive VecOp"):
-                gspc.collect_profile_card_data(root)
 
     def test_write_check_and_drift_detection(self) -> None:
         with tempfile.TemporaryDirectory() as td:

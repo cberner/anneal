@@ -8,21 +8,15 @@
 
 //! Direct translation of the admitted MIR syntax: the Profile v1 scalar
 //! fragment plus the Profile v2 borrowed-slice and raw-pointer fragment
-//! (references and raw pointers, `Deref`/`Field` place
+//! (single-level references and raw pointers, `Deref`/`Field` place
 //! projections, and the closed [`ir::CoreCallOp`] call table). Unsupported
 //! variants remain errors; this adapter performs no control-flow or expression
-//! simplification. Before the translation, [`expand`] replaces the calls of
-//! some library functions without a contract by MIR that does the same, which
-//! is the library's own wherever possible.
+//! simplification.
 
-mod adapters;
 mod atomic;
 mod calls;
 mod closures;
-mod collections;
 mod drops;
-mod expand;
-mod faulting;
 mod generics;
 mod places;
 mod report;
@@ -49,26 +43,23 @@ pub(crate) use crate::mir_shared::{
     instance_path, is_core_maybe_uninit_adt, is_core_range, is_uninstantiated_callable,
     item_identity, local_def_shadowed_external_crate, sysroot_core_crate,
 };
-pub(crate) use report::{Report, predicted_faulting_blocks};
+pub(crate) use report::Report;
 pub(crate) use types::{BodyDynInfo, check_trait_def_flags};
 pub use crate::mir_shared::{enum_id, struct_id};
 
 pub(crate) use atomic::mentions_core_atomic;
-pub(crate) use closures::{
-    check_static_closure_def, closure_definition, is_closure_instance, with_closure_args,
-};
+pub(crate) use closures::check_static_closure_def;
 pub(crate) use generics::{
     alpha_callable_owner_tag, alpha_normalized_def_paths, shadowed_external_crate_prefix,
     untrimmed_visible_def_path,
 };
 pub(crate) use calls::{PanicSequence, PanicStep, compute_panic_format_erasure};
-pub(crate) use collections::btree_set_elem;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
 pub(crate) use types::{enter_stub_scope, ty_nested, with_aliasing_mode};
 pub use types::ty;
 
 use calls::{collect_block_callees, terminator};
-use generics::{LocalCallTarget, instance_identity, instance_slot};
+use generics::instance_identity;
 use places::{collect_mir_fake_ptr_metadata_locals, mentioned_locals, promote_box_as_ref};
 use rvalues::{eval_required_consts, statement_with_fn_ptrs};
 
@@ -143,20 +134,12 @@ pub(crate) enum RawTerminator {
 pub(crate) struct ExtractedBody<'tcx> {
     arg_count: usize,
     is_unsafe: bool,
-    target_feature: ir::X86Requirement,
+    target_feature: Option<ir::X86Requirement>,
     local_tys: Vec<ir::Ty>,
     blocks: Vec<(Vec<ir::Statement>, RawTerminator, bool)>,
-    /// See [`Self::faulting_blocks`].
-    faulting_blocks: Vec<bool>,
-    /// What these blocks refer to.
-    faulting_items: Vec<mir::MentionedItem<'tcx>>,
-    /// See [`Self::faulting_reference`].
-    faulting_reference: Option<String>,
     identity: String,
     is_external: bool,
     abi: ir::AbiKind,
-    /// The functions and closures of the crate that this body calls, and the
-    /// closures that it returns.
     local_callees: Vec<LocalDefId>,
     /// The distinct generic-function instances this body calls, indexed by
     /// [`RawTerminator::InstanceCall::slot`] and [`CalleeRef::Instance`].
@@ -170,37 +153,11 @@ pub(crate) struct ExtractedBody<'tcx> {
     aliasing_mode: ir::AliasingMode,
     tb_local_facts: Vec<(usize, ir::TbLocalFacts)>,
     tb_struct_field_facts: Vec<((u32, usize), ir::TbLocalFacts)>,
-    tb_cell_vecs: bool,
 }
 
 impl<'tcx> ExtractedBody<'tcx> {
     pub(crate) fn is_external(&self) -> bool {
         self.is_external
-    }
-
-    /// For each MIR block, whether no fault-free run of the program enters it
-    /// ([`faulting::blocks`]). Capture replaced such a block with an empty one
-    /// that ends in [`ir::Terminator::Unsupported`], as for a panic-formatting
-    /// tail that [`compute_panic_format_erasure`] erased. Capture keeps block
-    /// indices, so a run that enters the MIR block faults with
-    /// `.fault .unsupported` in `Trusted.MirSemantics`.
-    pub(crate) fn faulting_blocks(&self) -> &[bool] {
-        &self.faulting_blocks
-    }
-
-    pub(crate) fn faulting_items(&self) -> &[mir::MentionedItem<'tcx>] {
-        &self.faulting_items
-    }
-
-    /// Why this body would be refused for referring to an excluded item, if a
-    /// run could enter the [`Self::faulting_blocks`]. `None` if the body refers
-    /// to no excluded item.
-    pub(crate) fn faulting_reference(&self) -> Option<&str> {
-        self.faulting_reference.as_deref()
-    }
-
-    pub(crate) fn set_faulting_reference(&mut self, reason: String) {
-        self.faulting_reference = Some(reason);
     }
 
     pub(crate) fn local_callees(&self) -> &[LocalDefId] {
@@ -372,8 +329,7 @@ impl<'tcx> ExtractedBody<'tcx> {
             vtables,
         )?
         .with_tb_local_facts(self.tb_local_facts)?
-        .with_tb_struct_field_facts(self.tb_struct_field_facts)?
-        .with_tb_cell_vecs(self.tb_cell_vecs)?;
+        .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
         body.target_feature = self.target_feature;
         Ok((body, self.ffi_export))
     }
@@ -579,12 +535,9 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     let extracted = ExtractedBody {
         arg_count,
         is_unsafe: signature.safety().is_unsafe(),
-        target_feature: ir::X86Requirement::new(),
+        target_feature: None,
         local_tys,
         blocks: Vec::new(),
-        faulting_blocks: Vec::new(),
-        faulting_items: Vec::new(),
-        faulting_reference: None,
         identity,
         is_external: true,
         abi,
@@ -596,7 +549,6 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
-        tb_cell_vecs: false,
     };
     let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
     let mut dyn_info = BodyDynInfo::default();
@@ -790,10 +742,6 @@ fn body_inner_in_mode<'tcx>(
     if body.tainted_by_errors.is_some() || body.coroutine.is_some() || body.spread_arg.is_some() {
         return Err("tainted, coroutine or spread-argument body is unsupported".into());
     }
-    // Everything below describes the body in which some library calls are
-    // replaced by the library's own MIR.
-    let expansion = expand::expand_library_calls(tcx, typing_env, body);
-    let body = &*expansion.body;
     eval_required_consts(tcx, typing_env, body)?;
     // Unrequested generic entry points would require quantified instantiation
     // obligations; compiler completion alone does not prove every future
@@ -881,7 +829,7 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/extern_abi.rs#L31-L32
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
     let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
-    closures::check_closure_escapes(tcx, def, instance, &expansion)?;
+    closures::check_closure_escapes(tcx, def, instance, body)?;
     if aliasing_mode != ir::AliasingMode::ConcurrentV2 {
         atomic::check_body(tcx, body)?;
     }
@@ -892,7 +840,7 @@ fn body_inner_in_mode<'tcx>(
     // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
     // do not supply) and keeping every other codegen attribute refused.
     let admit_feature = abi.is_rust() && instance.is_none()
-        && aliasing_mode != ir::AliasingMode::ConcurrentV2
+        && aliasing_mode == ir::AliasingMode::NoAliasingV2
         && tcx.def_kind(def) == rustc_hir::def::DefKind::Fn;
     codegen_attrs_for_def_with_options(
         tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust(), admit_feature,
@@ -957,7 +905,7 @@ fn body_inner_in_mode<'tcx>(
     // type `!`.
     let panic_erasure =
         compute_panic_format_erasure(tcx, typing_env, body, unwind_mode)?;
-    check_nested_mut_ref_copies(tcx, body, &panic_erasure.erased_blocks)?;
+    check_nested_mut_ref_copies(body, &panic_erasure.erased_blocks)?;
     let mentioned = mentioned_locals(body, &panic_erasure);
     let mut local_tys = body
         .local_decls
@@ -970,7 +918,6 @@ fn body_inner_in_mode<'tcx>(
                 Ok(ir::Ty::Unit)
             } else {
                 local_decl_ty(tcx, decl.ty, idx, body.arg_count, mentioned[idx])
-                    .map_err(|error| expansion.at_local(local, error))
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1010,20 +957,12 @@ fn body_inner_in_mode<'tcx>(
             _ => t.clone(),
         })
         .collect();
-    let check_fragment = match aliasing_mode {
+    match aliasing_mode {
         ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::ConcurrentV2 => {
-            ir::validate_local_ty_fragment
+            ir::validate_local_ty_fragment(&promotable_view)?
         }
-        ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment,
-    };
-    check_fragment(&promotable_view).map_err(|error| {
-        let refused =
-            promotable_view.iter().position(|t| check_fragment(std::slice::from_ref(t)).is_err());
-        match refused {
-            Some(local) => expansion.at_local(mir::Local::from_usize(local), error),
-            None => error,
-        }
-    })?;
+        ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment(&promotable_view)?,
+    }
     let mut local_callees = Vec::new();
     let mut seen_callees = BTreeSet::new();
     let mut callees = BTreeSet::new();
@@ -1096,7 +1035,7 @@ fn body_inner_in_mode<'tcx>(
                         &stmt.kind,
                         Some(&mut fn_ptrs),
                     )
-                    .map_err(|error| expansion.at(id, &format!("statement {index}"), error))
+                    .map_err(|error| format!("{id:?} statement {index}: {error}"))
                 })
                 .collect::<Result<Vec<_>>>()?;
             // The terminator "should generally ONLY be `None` during
@@ -1115,7 +1054,7 @@ fn body_inner_in_mode<'tcx>(
                 unwind_mode,
                 &mut closure_temps,
             )
-            .map_err(|error| expansion.at_terminator(id, error))?;
+            .map_err(|error| format!("{id:?} terminator: {error}"))?;
             // Untupled closure arguments and elaborated drop preludes are
             // emitted before the lowered terminator (`ClosureTemps`).
             statements.extend(closure_temps.take_prelude());
@@ -1154,14 +1093,6 @@ fn body_inner_in_mode<'tcx>(
         body,
         &panic_erasure.erased_locals,
         &panic_erasure.never_locals,
-        &local_tys,
-        &extra_raw_tys,
-        aliasing_mode,
-    )?;
-    let tb_cell_vecs = tb_meta::body_has_cell_vec(
-        tcx,
-        typing_env,
-        body,
         &local_tys,
         &extra_raw_tys,
         aliasing_mode,
@@ -1205,56 +1136,18 @@ fn body_inner_in_mode<'tcx>(
             callees.insert(item_identity(tcx, callee.to_def_id()));
         }
     }
-    // Whoever gets a closure from this body can call it, although no captured
-    // body may do so. A closure cannot be selected by name, so its body belongs
-    // to the function that returns it.
-    for callee in closures::held_closures(tcx, body.return_ty())? {
-        match callee {
-            LocalCallTarget::Def(callee) => {
-                if seen_callees.insert(callee.local_def_index.as_u32()) {
-                    local_callees.push(callee);
-                    callees.insert(item_identity(tcx, callee.to_def_id()));
-                }
-            }
-            LocalCallTarget::Instance(instance) => {
-                instance_slot(&mut instances, instance);
-            }
-        }
-    }
     // A generic callee is recorded under its instance identity
     // (`collect_local_callee_identities`), the identity its captured body
     // gets, so sharding sees the edge.
     for &instance in &instances {
         callees.insert(instance_identity(tcx, instance));
     }
-    let faulting_blocks = faulting::blocks(
-        body,
-        |block| {
-            let (statements, terminator, _) = &blocks[block];
-            statements.is_empty()
-                && matches!(terminator, RawTerminator::Resolved(ir::Terminator::Unsupported))
-        },
-        |block| {
-            let (_, terminator, _) = &blocks[block];
-            matches!(
-                terminator,
-                RawTerminator::Resolved(ir::Terminator::CoreCall {
-                    op: ir::CoreCallOp::PanicAbort,
-                    ..
-                })
-            )
-        },
-    );
-    let faulting_items = faulting::mentioned_items(tcx, body, &faulting_blocks);
     let extracted = ExtractedBody {
         arg_count: body.arg_count,
         target_feature,
         is_unsafe: signature.safety().is_unsafe() && !tcx.codegen_fn_attrs(def).safe_target_features,
         local_tys,
         blocks,
-        faulting_blocks,
-        faulting_items,
-        faulting_reference: None,
         identity,
         is_external: false,
         abi,
@@ -1266,7 +1159,6 @@ fn body_inner_in_mode<'tcx>(
         aliasing_mode,
         tb_local_facts,
         tb_struct_field_facts,
-        tb_cell_vecs,
     };
     // Run single-body structural and type validation immediately so an
     // unsupported body reports its diagnostic even before cross-body

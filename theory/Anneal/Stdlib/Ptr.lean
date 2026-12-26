@@ -991,12 +991,7 @@ private theorem supportedRawSlice_of_sizedNoRef {m : Mutability} {elem : MirTy}
     (h : isSizedNoRefV2Ty elem = true) :
     isSupportedV2LocalTy (.rawPtr m (.slice elem)) = true :=
   (bool_and_iff _ _).mpr
-    ⟨storageOk_of_sizedNoRef elem h, by
-      change (isSupportedV2PointeeTy elem ||
-        (Mutability.beq m .shared && isOwnedDataTyV2 elem &&
-          !MirTy.beq elem (.range (.int .isize false)))) = true
-      rw [isSupportedV2PointeeTy_of_sizedNoRef h]
-      rfl⟩
+    ⟨storageOk_of_sizedNoRef elem h, isSupportedV2PointeeTy_of_sizedNoRef h⟩
 
 /-- Wide-to-thin slice pointer cast (`<*[elem]>::as_ptr` / `as_mut_ptr`)
 succeeds when not escalating `*const` to `*mut` and `dstPt` is sized. -/

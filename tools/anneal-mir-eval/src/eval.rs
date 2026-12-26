@@ -23,19 +23,13 @@ mod downcast_v2;
 mod drops_v2;
 mod enums_v2;
 mod heap_v2;
-mod iterators_v2;
-mod library_ops_v2;
 mod num_v2;
 mod options_v2;
-mod owning_iterators_v2;
 mod pointers_v2;
 mod simd_v2;
 mod slices_v2;
 mod step_v2;
 mod values_v2;
-mod vec_ops_v2;
-mod x86_dispatch_v2;
-mod x86_ops_v2;
 
 use alloc::{
     borrow::Cow, boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec,
@@ -48,8 +42,8 @@ pub(crate) use self::admission_v2::body_operands;
 pub use self::admission_v2::single_array_access_v2;
 use self::{
     admission_v2::{
-        assert_condition_types_valid, body_has_fn_ptr_source_v2, body_returns_fn_ptr_v2,
-        body_returns_nested_ref_v2, check_reachable_targets_v2,
+        assert_condition_types_valid, body_has_fn_ptr_source_v2, body_has_nested_ref_signature_v2,
+        body_iterator_uses_valid_v2, check_reachable_targets_v2,
     },
     casts_v2::{
         box_as_ref_v2, raw_ptr_from_parts_v2, transmute_v2, union_from_field_v2, unsize_to_dyn_v2,
@@ -60,32 +54,29 @@ use self::{
         projs_have_downcast,
     },
     enums_v2::{mem_discriminant_v2, variant_discriminant_v2},
-    iterators_v2::body_iterator_uses_valid_v2,
-    x86_dispatch_v2::build_covers_x86,
 };
 use crate::{
     ir::{
-        AggregateKind, BTreeSetOp, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy,
-        IntWidth, Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue,
-        Statement, SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, VecOp,
-        X86Features,
+        AggregateKind, BinOp, Block, Body, CastKind, ConstLit, CoreCallOp, IntTy, IntWidth,
+        Mutability, Operand, Place, Program, ProjectionElem, RodataByte, Rvalue, Statement,
+        SysrootNumKind, SysrootNumOp, Terminator, Ty, UnOp, UnwindAction, X86Requirement,
     },
     memory::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
-        deinit_indirect, encode_val, entry_args_disjoint, entry_ownership_ok, entry_refs_valid,
-        eval_const_lit, has_escaping_rodata_ptr, int_layout, layout_of_ty, leaves_caller_safe,
-        load_indirect, offset_is_aligned, ptr_add_in_mem, ref_valid_in_mem, refs_valid_in_mem,
-        store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
+        deinit_indirect, encode_val, entry_ownership_ok, eval_const_lit, has_escaping_rodata_ptr,
+        int_layout, layout_of_ty, load_indirect, offset_is_aligned, ptr_add_in_mem,
+        ref_valid_in_mem, refs_valid_in_mem, refs_valid_in_mem_list, store_indirect,
+        str_slice_utf8_in_mem, valid_caller_memory, values_disjoint,
     },
     ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op},
     target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
-        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_owned_slice_ptr_v2,
-        has_provenance, is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2,
-        is_primitive_readable_ty, is_rec_ty_well_formed, is_supported_local_ty,
-        is_supported_pointee_v2, is_supported_v1_local_ty, is_supported_v2_local_ty,
-        is_unicode_scalar, is_zst_enum_ty, simd_int_elem, unfolded, val_words_fit_target,
+        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_provenance,
+        is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2, is_primitive_readable_ty,
+        is_rec_ty_well_formed, is_supported_local_ty, is_supported_pointee_v2,
+        is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
+        simd_int_elem, unfolded, val_words_fit_target,
     },
 };
 
@@ -189,11 +180,12 @@ pub struct EvalConfig {
     pub endian: TargetEndian,
     /// Record per-step execution events inside [`StepTrace`].
     pub record_events: bool,
-    /// The features that the detectors (`CoreCallOp::X86Detect`) report on the
-    /// modeled machine, each independent of the others as in
-    /// `Trusted.MirSemantics.onX86Machine`. The evaluator never asks the host
-    /// CPU.
-    pub x86_features: X86Features,
+    /// Answer of the AVX2 detector (`CoreCallOp::X86Detect`) on the modeled
+    /// machine. The evaluator never asks the host CPU.
+    pub x86_avx2: bool,
+    /// Answer of the AVX-512F detector on the modeled machine, independent of
+    /// [`Self::x86_avx2`] as in `Trusted.MirSemantics.onX86Machine`.
+    pub x86_avx512f: bool,
 }
 
 impl Default for EvalConfig {
@@ -210,26 +202,36 @@ impl EvalConfig {
             profile: EvalProfile::StrictV1,
             endian: TargetEndian::Big,
             record_events: true,
-            x86_features: X86Features::EMPTY,
+            x86_avx2: false,
+            x86_avx512f: false,
         }
     }
 
     /// Profile v2 configuration matching
-    /// `Trusted.MirSemantics.profileV2TargetEndian`, on a machine whose x86
-    /// feature detectors all answer `false`.
+    /// `Trusted.MirSemantics.profileV2TargetEndian`, on a machine without AVX2
+    /// or AVX-512F.
     pub const fn profile_v2(endian: TargetEndian) -> Self {
         Self {
             profile: EvalProfile::ProfileV2,
             endian,
             record_events: true,
-            x86_features: X86Features::EMPTY,
+            x86_avx2: false,
+            x86_avx512f: false,
         }
     }
 
-    /// Set the features that the x86 feature detectors report.
-    pub const fn with_x86_features(mut self, features: X86Features) -> Self {
-        self.x86_features = features;
+    /// Set the answers of the two x86 feature detectors.
+    pub const fn with_x86_features(mut self, avx2: bool, avx512f: bool) -> Self {
+        self.x86_avx2 = avx2;
+        self.x86_avx512f = avx512f;
         self
+    }
+
+    /// The x86 features that the modeled machine reports.
+    pub fn x86_features(&self) -> Vec<X86Requirement> {
+        let avx2 = self.x86_avx2.then_some(X86Requirement::Avx2);
+        let avx512f = self.x86_avx512f.then_some(X86Requirement::Avx512f);
+        avx2.into_iter().chain(avx512f).collect()
     }
 
     /// Profile v2 in the byte order `endian`, or in that of the program's
@@ -293,8 +295,8 @@ pub struct StepTrace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_state: Option<MachineState>,
     /// x86 features that the modeled machine reported to feature detection.
-    #[serde(default, skip_serializing_if = "X86Features::is_empty")]
-    pub x86_features: X86Features,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x86_features: Vec<X86Requirement>,
 }
 
 /// Single-step result before fuel accounting (`StepResult`).
@@ -567,22 +569,17 @@ pub fn is_fake_ptr_metadata_local_v2(body: &Body, lid: usize) -> bool {
 }
 
 /// Return `true` when every `Rvalue::FakeAddressOf` in `body` writes to an
-/// unprojected local satisfying [`is_fake_ptr_metadata_local_v2`], and only
-/// such locals point to slices of owned data ([`has_owned_slice_ptr_v2`]),
-/// matching `Trusted.MirSemantics.bodyFakeAddressOfValidV2`.
+/// unprojected local satisfying [`is_fake_ptr_metadata_local_v2`], matching
+/// `Trusted.MirSemantics.bodyFakeAddressOfValidV2`.
 pub fn body_fake_address_of_valid_v2(body: &Body) -> bool {
-    body.local_tys
-        .iter()
-        .enumerate()
-        .all(|(lid, ty)| !has_owned_slice_ptr_v2(ty) || is_fake_ptr_metadata_local_v2(body, lid))
-        && body.blocks.iter().all(|bb| {
-            bb.statements.iter().all(|stmt| match stmt.as_assign() {
-                Some((dst_local, dst_proj, Rvalue::FakeAddressOf { .. })) => {
-                    dst_proj.is_empty() && is_fake_ptr_metadata_local_v2(body, dst_local as usize)
-                }
-                _ => true,
-            })
+    body.blocks.iter().all(|bb| {
+        bb.statements.iter().all(|stmt| match stmt.as_assign() {
+            Some((dst_local, dst_proj, Rvalue::FakeAddressOf { .. })) => {
+                dst_proj.is_empty() && is_fake_ptr_metadata_local_v2(body, dst_local as usize)
+            }
+            _ => true,
         })
+    })
 }
 
 /// Return `true` when `body` declares any non-`FakeForPtrMetadata` raw-pointer
@@ -595,14 +592,11 @@ pub fn body_has_raw_ptr_local_v2(body: &Body) -> bool {
 }
 
 /// Return `true` when `body` contains both non-fake raw-pointer-typed locals
-/// and reference-typed locals or function addresses, or returns a function
-/// pointer that it could have read through a raw pointer, matching
+/// and reference-typed locals or function addresses, matching
 /// `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one shape in which
 /// both may appear is [`single_array_access_v2`].
 pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
-    (body.local_tys.iter().any(Ty::has_ref_v2)
-        || body_has_fn_ptr_source_v2(body)
-        || body_returns_fn_ptr_v2(body))
+    (body.local_tys.iter().any(Ty::has_ref_v2) || body_has_fn_ptr_source_v2(body))
         && body_has_raw_ptr_local_v2(body)
         && !single_array_access_v2(body)
 }
@@ -733,7 +727,7 @@ impl MachineState {
             let mut entry_mem =
                 MemoryState::entry_memory_for_args_v2(&caller_mem, param_tys, args)?;
             entry_mem.set_vtables(&program.vtables);
-            if let Err(err) = entry_refs_valid(&entry_mem, config.endian, param_tys, args) {
+            if let Err(err) = refs_valid_in_mem_list(&entry_mem, config.endian, param_tys, args) {
                 let reason =
                     |what| format!("{what} Profile v2 entry reference argument: {}", err.reason);
                 return Err(match err.kind {
@@ -744,7 +738,7 @@ impl MachineState {
                     FaultKind::Unsupported => FaultDetail::unsupported(reason("unchecked")),
                 });
             }
-            if !entry_args_disjoint(&entry_mem, config.endian, param_tys, args) {
+            if !values_disjoint(&entry_mem, config.endian, param_tys, args) {
                 return Err(FaultDetail::undefined_classified(
                     UbClass::EntryInvalidRefArg,
                     "overlapping mutable reference arguments at Profile v2 entry",
@@ -1236,7 +1230,7 @@ impl MachineState {
                         "Profile v1 refuses intra-crate calls to unsafe fn callees",
                     ));
                 }
-                if !build_covers_x86(program, body, callee_body.target_feature) {
+                if callee_body.target_feature > body.target_feature {
                     return StepOutcome::Fault(FaultDetail::unsupported(
                         "callee requires CPU features that its caller does not",
                     ));
@@ -1451,7 +1445,7 @@ pub fn eval_body_auto(program: &Program, body_id: usize, args: &[Val], fuel: usi
             outcome: Outcome::Fault(err),
             events: Vec::new(),
             final_state: None,
-            x86_features: X86Features::EMPTY,
+            x86_features: Vec::new(),
         },
     }
 }
@@ -1514,7 +1508,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Fault(err),
                     events: Vec::new(),
                     final_state: None,
-                    x86_features: config.x86_features,
+                    x86_features: config.x86_features(),
                 };
             }
         };
@@ -1524,23 +1518,7 @@ pub fn eval_body_with_caller_mem(
         let def_id = active.def_id;
         let block_idx = active.block_idx;
         let stmt_idx = active.stmt_idx;
-        let outcome = match state.step(program, config) {
-            // The claim about a call covers the memory that its caller goes on
-            // with (`Trusted.MirSemantics.LeavesCallersSafeV2`).
-            StepOutcome::Done(out)
-                if !leaves_caller_safe(
-                    program.bodies[body_id].param_tys().unwrap_or_default(),
-                    &state.caller_mem,
-                    &out,
-                ) =>
-            {
-                StepOutcome::Fault(FaultDetail::unsupported(
-                    "the call leaves a reference in caller memory that the caller cannot use",
-                ))
-            }
-            outcome => outcome,
-        };
-        match outcome {
+        match state.step(program, config) {
             StepOutcome::Stepped { summary } => {
                 if config.record_events {
                     events.push(StepEvent {
@@ -1572,7 +1550,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Returned(out),
                     events,
                     final_state: Some(state),
-                    x86_features: config.x86_features,
+                    x86_features: config.x86_features(),
                 };
             }
             StepOutcome::Aborted { caller_mem } => {
@@ -1594,7 +1572,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Aborted { caller_mem },
                     events,
                     final_state: Some(state),
-                    x86_features: config.x86_features,
+                    x86_features: config.x86_features(),
                 };
             }
             StepOutcome::Fault(err) => {
@@ -1616,7 +1594,7 @@ pub fn eval_body_with_caller_mem(
                     outcome: Outcome::Fault(err),
                     events,
                     final_state: Some(state),
-                    x86_features: config.x86_features,
+                    x86_features: config.x86_features(),
                 };
             }
         }
@@ -1629,7 +1607,7 @@ pub fn eval_body_with_caller_mem(
         outcome: Outcome::OutOfFuel,
         events,
         final_state: Some(state),
-        x86_features: config.x86_features,
+        x86_features: config.x86_features(),
     }
 }
 
@@ -2091,9 +2069,7 @@ fn core_call_operands_admitted_v2(
     match op {
         CoreCallOp::RangeNext
         | CoreCallOp::SliceNext
-        | CoreCallOp::Iterator { .. }
         | CoreCallOp::SliceCopyFromSlice { .. }
-        | CoreCallOp::SliceSortByKey { .. }
         | CoreCallOp::MemReplace { .. }
         | CoreCallOp::MemSwap { .. }
         | CoreCallOp::MaybeUninitWrite { .. }
@@ -2104,11 +2080,7 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::StringAsStr
         | CoreCallOp::CowAsBytes
         | CoreCallOp::CowClone
-        | CoreCallOp::CowFromSlice
-        | CoreCallOp::Vec {
-            op: VecOp::MemTake { .. } | VecOp::Pop | VecOp::Remove | VecOp::SwapRemove,
-        }
-        | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
+        | CoreCallOp::CowFromSlice => {
             disjoint() && !matches!(op, CoreCallOp::MemReplace { ty } if !takes_last(ty))
         }
         CoreCallOp::CowFromVec | CoreCallOp::CowIntoOwned => disjoint() && takes_local(),
@@ -2159,11 +2131,6 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::PtrWrappingByteAdd { .. }
         | CoreCallOp::PtrWrappingByteSub { .. } => {
             disjoint() && !call_in_place_args_v2(locals, args)
-        }
-        CoreCallOp::X86 { op } if op.accesses_memory() => {
-            move_definitely_disjoint(args, dst.local, &dst.projection)
-                && !call_in_place_args_v2(locals, args)
-                && !local_is_indirect_v2(locals, dst.local)
         }
         _ => true,
     }
@@ -2238,7 +2205,7 @@ fn calls_admitted(program: &Program, body: &Body) -> bool {
                 return false;
             };
             !callee_body.is_unsafe
-                && build_covers_x86(program, body, callee_body.target_feature)
+                && callee_body.target_feature <= body.target_feature
                 && call_target_admitted(
                     body,
                     bb,
@@ -2324,9 +2291,9 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
             "Profile v2 refuses bodies mixing reference and raw-pointer locals",
         ));
     }
-    if config.enable_profile_v2() && body_returns_nested_ref_v2(body) {
+    if config.enable_profile_v2() && body_has_nested_ref_signature_v2(body) {
         return Err(FaultDetail::unsupported(
-            "Profile v2 refuses a return type that holds a reference to a place holding references",
+            "Profile v2 refuses two-level references in function signatures",
         ));
     }
     if config.enable_profile_v2() && !body_fake_address_of_valid_v2(body) {
@@ -2336,8 +2303,7 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
     }
     if config.enable_profile_v2() && !body_iterator_uses_valid_v2(body) {
         return Err(FaultDetail::unsupported(
-            "Profile v2 refuses a use of the private state of an iterator, and a \
-             `vec::IntoIter` or `vec::Drain` as an argument or result",
+            "Profile v2 refuses slice iterator state outside whole iterator locals",
         ));
     }
     if !body.local_tys.iter().all(|ty| is_supported_local_ty(ty, config.enable_profile_v2())) {
@@ -4433,8 +4399,8 @@ fn read_place_v2(
                     let mp = MemPlace { alloc_id: aid, offset: pv.offset_bytes };
                     let slot_val = match load_indirect(mem, endian, pointee, mp, true)? {
                         Some(v) => {
-                            if let Ty::Ref { mutability, pointee: inner } = pointee {
-                                ref_valid_in_mem(mem, endian, *mutability, inner, &v)?;
+                            if matches!(pointee, Ty::Ref { .. }) {
+                                refs_valid_in_mem(mem, endian, pointee, &v)?;
                             }
                             ReadSlotVal::Init(v)
                         }
@@ -4729,28 +4695,15 @@ fn read_place_v2(
                 );
             }
             // Moving the only field of a variant out of a local that was never
-            // borrowed leaves the discriminant readable. Any other move out of
-            // a variant leaves the enum in memory.
+            // borrowed leaves the discriminant readable.
             let moved_variant = is_move
                 .then(|| only_field_variant_v2(base_ty, projection))
                 .flatten()
                 .filter(|_| !matches!(slot, LocalSlot::Indirect { .. }));
             if is_move && moved_variant.is_none() {
-                let is_field = |elem: &ProjectionElem| {
-                    matches!(elem, ProjectionElem::Field { .. } | ProjectionElem::Downcast { .. })
-                };
-                if !projection.iter().all(is_field) {
-                    return Err(FaultDetail::unsupported("Move out of an array element"));
-                }
-                return move_local_place_v2(
-                    body_locals,
-                    locals,
-                    moved,
-                    mem,
-                    local,
-                    projection,
-                    endian,
-                );
+                return Err(FaultDetail::unsupported(
+                    "Move through Downcast or array element projection",
+                ));
             }
             let read = copy_projected_local_v2(
                 body_locals,
@@ -6563,11 +6516,12 @@ fn exec_core_call_op(
 ) -> Result<CoreCallValue, FaultDetail> {
     let endian = config.endian;
     match (op, args) {
-        (CoreCallOp::X86Detect { feature }, []) => {
+        (CoreCallOp::X86Detect { avx512f }, []) => {
             if *dst_ty != Ty::Bool {
                 return Err(FaultDetail::unsupported("feature detection destination must be bool"));
             }
-            Ok(CoreCallValue::Returned(Val::Bool(config.x86_features.contains(*feature))))
+            let detected = if *avx512f { config.x86_avx512f } else { config.x86_avx2 };
+            Ok(CoreCallValue::Returned(Val::Bool(detected)))
         }
         (
             CoreCallOp::SliceIndexRange { .. }
@@ -6576,6 +6530,7 @@ fn exec_core_call_op(
             | CoreCallOp::SliceGetUncheckedRangeTo
             | CoreCallOp::SliceGetUncheckedRangeFrom
             | CoreCallOp::SliceGetUncheckedRange
+            | CoreCallOp::SliceGetUncheckedIndex
             | CoreCallOp::SliceIsEmpty { .. }
             | CoreCallOp::SliceLast { .. }
             | CoreCallOp::SliceGet { .. }
@@ -6587,7 +6542,6 @@ fn exec_core_call_op(
             | CoreCallOp::ArrayTryFromSlice { .. }
             | CoreCallOp::ArrayRefTryFromSlice { .. }
             | CoreCallOp::SliceCopyFromSlice { .. }
-            | CoreCallOp::SliceSortByKey { .. }
             | CoreCallOp::SliceAsPtr { .. }
             | CoreCallOp::SliceAsMutPtr { .. }
             | CoreCallOp::RangeInclusiveNew
@@ -6602,24 +6556,6 @@ fn exec_core_call_op(
             | CoreCallOp::SliceNext,
             _,
         ) => slices_v2::exec_slice_op_v2(mem, moved, op, args, dst_ty, endian),
-        (CoreCallOp::Iterator { op }, _) => {
-            iterators_v2::exec_iterator_op_v2(mem, moved, *op, args, dst_ty, endian)
-        }
-        (CoreCallOp::SliceGetUncheckedIndex, _) => {
-            library_ops_v2::exec_get_unchecked_index(mem, args, dst_ty, endian)
-        }
-        (CoreCallOp::Slice { op }, _) => {
-            library_ops_v2::exec_slice(mem, moved, op, args, dst_ty, endian)
-        }
-        (CoreCallOp::Structural { op }, _) => {
-            library_ops_v2::exec_structural(mem, moved, op, args, dst_ty, endian)
-        }
-        (CoreCallOp::Vec { op }, _) => {
-            vec_ops_v2::exec_vec_op(mem, moved, op, args, dst_ty, endian)
-        }
-        (CoreCallOp::BtreeSet { op }, _) => {
-            vec_ops_v2::exec_btree_set_op(mem, moved, op, args, dst_ty, endian)
-        }
         (
             CoreCallOp::IntToLeBytes { .. }
             | CoreCallOp::IntToBeBytes { .. }
@@ -6794,7 +6730,6 @@ fn exec_core_call_op(
             let args = [simd_v2::neon_ptr_cast(Mutability::Mut, ty, ptr)?, val.clone()];
             exec_core_call_op(mem, moved, body, &write, &args, dst_ty, config)
         }
-        (CoreCallOp::X86 { op }, _) => x86_ops_v2::exec_x86_op_v2(mem, moved, op, args, dst_ty),
         (
             CoreCallOp::SimdSplat { .. }
             | CoreCallOp::NeonReinterpretU64U8
@@ -7282,8 +7217,7 @@ fn exec_core_call_op(
             | CoreCallOp::UnsafeCellGet { .. }
             | CoreCallOp::AtomicAsPtr { .. }
             | CoreCallOp::SliceFromRawParts { .. }
-            | CoreCallOp::SliceFromRawPartsMut { .. }
-            | CoreCallOp::VecAsPtr { .. },
+            | CoreCallOp::SliceFromRawPartsMut { .. },
             _,
         ) => Err(FaultDetail::unsupported("references and raw pointers mix only in Profile v3")),
         _ => Err(FaultDetail::unsupported(format!(

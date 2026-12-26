@@ -12,7 +12,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    rvalues::AliasingMode,
     serialize::{
         serialize_boxed_ty, serialize_ty_slice, serialize_u128_decimal,
         serialize_u128_slice_decimal,
@@ -466,11 +465,9 @@ impl StructLayout {
 /// ([`Ty::is_owned_data`]); [`StructTy::try_new_variant`] additionally admits
 /// enum-variant reference fields ([`Ty::is_ref_enum_field_v2`]); and
 /// [`StructTy::try_new_ptr_or_ref`] and
-/// [`StructTy::try_new_synthetic_ptr_or_ref`] (crate-local structs, their
-/// concrete generic instantiations, closures, and iterators with their
-/// adapters) additionally admit borrowed reference or raw-pointer fields
-/// ([`Ty::is_ptr_or_ref_struct_field_v2`]) and fields of reference data
-/// ([`Ty::is_ref_data_v2`]).
+/// [`StructTy::try_new_synthetic_ptr_or_ref`] (crate-local structs and their
+/// concrete generic instantiations) additionally admit 1-level borrowed
+/// reference or raw-pointer fields ([`Ty::is_ptr_or_ref_struct_field_v2`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructTy {
     pub(super) layout: StructLayout,
@@ -542,10 +539,10 @@ impl StructTy {
         Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_owned_data)
     }
 
-    /// A payload enum variant's payload struct, whose fields may also hold
-    /// references ([`Ty::is_enum_field_v2`]); [`AdtEnumTy`] then admits the
-    /// enum only as owned data or as an enum of such fields
-    /// ([`Ty::is_supported_v2_local`]).
+    /// A payload enum variant's payload struct, whose fields may also be
+    /// those of a payload enum with reference fields
+    /// ([`Ty::is_ref_enum_field_v2`]); [`AdtEnumTy`] then admits the enum only
+    /// as owned data or as such an enum ([`Ty::is_supported_v2_local`]).
     pub fn try_new_variant(
         id: u32,
         size: usize,
@@ -553,7 +550,9 @@ impl StructTy {
         field_offsets: Vec<usize>,
         fields: Vec<Ty>,
     ) -> Result<Self, String> {
-        Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_enum_field_v2)
+        Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
+            f.is_owned_data() || f.is_ref_enum_field_v2()
+        })
     }
 
     /// A variant of the authenticated core Bound. A second-level shared
@@ -625,7 +624,7 @@ impl StructTy {
             return Err(format!("struct size {size} is not a multiple of its alignment {align}"));
         }
         for (index, field) in fields.iter().enumerate() {
-            if !field.is_enum_field_v2() {
+            if !(field.is_owned_data() || field.is_ref_enum_field_v2()) {
                 return Err(format!(
                     "struct field {index} of type {field:?} is outside the Profile v2 owned \
                      data fragment"
@@ -646,12 +645,12 @@ impl StructTy {
         })
     }
 
-    /// A crate-local struct whose fields may be owned data, borrowed
-    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]), or
-    /// reference data ([`Ty::is_ref_data_v2`]). [`Ty::is_supported_v2_local`]
-    /// admits the struct only when it is purely owned data or satisfies
-    /// [`Ty::is_ptr_or_ref_struct_v2`] (preventing structs that mix `Vec`/`Box`
-    /// heap handles with refs/raw pointers).
+    /// A crate-local struct whose fields may be owned data or borrowed
+    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]).
+    /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
+    /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_field_v2`]
+    /// (preventing structs that mix `Vec`/`Box` heap handles with refs/raw
+    /// pointers).
     pub fn try_new_ptr_or_ref(
         id: u32,
         size: usize,
@@ -659,12 +658,7 @@ impl StructTy {
         field_offsets: Vec<usize>,
         fields: Vec<Ty>,
     ) -> Result<Self, String> {
-        // The other modes admit no reference data beyond the fields that they
-        // share.
-        let ref_data = AliasingMode::current() == AliasingMode::NoAliasingV2;
-        Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
-            f.is_struct_field_v2() || (ref_data && f.is_ref_data_v2())
-        })
+        Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_struct_field_v2)
     }
 
     /// A crate-local struct lowered under Profile v3 Tree Borrows: a field may
@@ -832,8 +826,7 @@ impl StructTy {
         // Rev also admits RangeInclusive<usize>, which is a private
         // iterator state. Half-open Range<usize> is owned data.
         let sty = if key.starts_with("anneal:rev:") && fields.len() == 1 {
-            let is_range = |ty: &Ty| ty.range_index().is_some();
-            Self::try_new_with(id, size, align_log2, field_offsets, fields, is_range)?
+            Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_usize_range)?
         } else {
             Self::try_new(id, size, align_log2, field_offsets, fields)?
         };
@@ -841,11 +834,10 @@ impl StructTy {
     }
 
     /// A synthetic struct representing a concrete instantiation of a generic
-    /// crate-local struct, a transparent sysroot wrapper (such as
-    /// `core::mem::ManuallyDrop<T>`), the captured variables of a closure, or
-    /// a library iterator or adapter, whose fields may be owned data, borrowed
-    /// references / raw pointers ([`Ty::is_ptr_or_ref_struct_field_v2`]), or
-    /// reference data ([`Ty::is_ref_data_v2`]), keyed by its canonical pre-hash
+    /// crate-local struct or a transparent sysroot wrapper (such as
+    /// `core::mem::ManuallyDrop<T>`) whose fields may be owned data or 1-level
+    /// borrowed references / raw pointers
+    /// ([`Ty::is_ptr_or_ref_struct_field_v2`]), keyed by its canonical pre-hash
     /// identity string `key` (via [`synthetic_struct_id`]).
     /// [`Ty::is_supported_v2_local`] admits the struct only when it is purely
     /// owned data or satisfies [`Ty::is_ptr_or_ref_struct_v2`], and
@@ -911,18 +903,6 @@ impl StructTy {
     /// monomorphized sysroot struct lowered to `MirTy.struct_`).
     pub fn is_synthetic(&self) -> bool {
         self.synthetic.is_some()
-    }
-
-    /// Whether capture lowered this struct from the sysroot type
-    /// `core::ops::range::{name}<_>`. The key holds the type's path
-    /// (`std_adt_key`), so no crate-local or tuple struct with the same fields
-    /// passes.
-    fn is_core_range(&self, name: &str) -> bool {
-        self.synthetic
-            .as_deref()
-            .and_then(|key| key.strip_prefix("anneal:adt:v1:core::ops::range::"))
-            .and_then(|path| path.strip_prefix(name))
-            .is_some_and(|args| args.starts_with('<'))
     }
 
     pub fn layout(&self) -> &StructLayout {
@@ -1614,13 +1594,10 @@ pub fn vec_none_niche() -> u128 {
     IntWidth::Isize.mask()
 }
 
-/// Kind of reference or owned heap handle whose `Option<H>` uses a niche layout
-/// in Profile v2 (`Trusted.MirSemantics.{Layout,Bytes,Step}`).
+/// Kind of owned heap handle whose `Option<H>` uses a niche layout in Profile
+/// v2 (`Trusted.MirSemantics.{Layout,Bytes,Step}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionHandleNicheKind {
-    /// `Option<&T>`, `Option<&[T]>`, or `Option<&str>`, shared or mutable: null
-    /// data pointer niche (`niche_start == 0`) at byte offset `0`.
-    Ref,
     /// `Option<Box<T>>` or `Option<Box<[T]>>`: null pointer niche
     /// (`niche_start == 0`) at byte offset `0`.
     Box,
@@ -1629,13 +1606,13 @@ pub enum OptionHandleNicheKind {
     Vec,
 }
 
-/// Cross-check `rustc`'s niche-encoded `Option<&T>`, `Option<Box<...>>`, or
-/// `Option<Vec<T>>` layout against the Profile v2 model
+/// Cross-check `rustc`'s niche-encoded `Option<Box<...>>` or `Option<Vec<T>>`
+/// layout against the Profile v2 model
 /// (`Trusted.MirSemantics.{Layout,Bytes,Step}`): `Some` (`variant 1`) is
 /// untagged, `None` (`variant 0`) is the sole niche variant, the niche tag is
 /// one pointer-sized word at byte offset `0` (`VEC_CAP_OFFSET` for `Vec`) with
-/// `niche_start == 0` for `Ref` and `Box` and `niche_start == vec_none_niche()`
-/// for `Vec`, and the `Some` payload starts at byte offset `0`
+/// `niche_start == 0` for `Box` and `niche_start == vec_none_niche()` for
+/// `Vec`, and the `Some` payload starts at byte offset `0`
 /// (`optionSomeOffsetV2`).
 #[allow(clippy::too_many_arguments)]
 pub fn check_niche_option_handle_layout(
@@ -1648,7 +1625,7 @@ pub fn check_niche_option_handle_layout(
     some_payload_offset: Option<u64>,
 ) -> Result<(), String> {
     let expected_tag_offset = match kind {
-        OptionHandleNicheKind::Ref | OptionHandleNicheKind::Box => 0,
+        OptionHandleNicheKind::Box => 0,
         OptionHandleNicheKind::Vec => VEC_CAP_OFFSET,
     };
     if untagged_variant != 1 || niche_variants != (0, 0) {
@@ -1665,7 +1642,7 @@ pub fn check_niche_option_handle_layout(
         ));
     }
     let niche_ok = match kind {
-        OptionHandleNicheKind::Ref | OptionHandleNicheKind::Box => niche_start == 0,
+        OptionHandleNicheKind::Box => niche_start == 0,
         OptionHandleNicheKind::Vec => niche_start == vec_none_niche(),
     };
     if !niche_ok {
@@ -1989,18 +1966,6 @@ impl Ty {
         matches!(self, Self::Enum(ety) if ety.discriminants() == [0, 1, 2, 3, 4])
     }
 
-    /// The type of the field at the path `path`, of field indices into this
-    /// struct and the structs in it (`Trusted.MirSemantics.sortKeyRankV2`).
-    pub(super) fn struct_field_at(&self, path: &[usize]) -> Option<&Ty> {
-        path.iter().try_fold(self, |ty, &index| match ty {
-            Self::Struct(sty) if ty.slice_iterator_fields().is_none() => sty.fields().get(index),
-            _ => None,
-        })
-    }
-
-    /// The logical fields of the private state of an iterator
-    /// (`Trusted.MirSemantics.isIteratorStateV2`). It need not iterate over a
-    /// slice.
     pub(crate) fn slice_iterator_fields(&self) -> Option<&[Ty]> {
         match self {
             Self::Struct(s) if s.is_slice_iterator() => Some(s.fields()),
@@ -2008,49 +1973,10 @@ impl Ty {
         }
     }
 
-    /// [`Self::slice_iterator_fields`] of an iterator over a slice
-    /// (`Trusted.MirSemantics.isSliceIteratorState`). The first field is the
-    /// slice that is left.
-    pub(crate) fn slice_cursor_fields(&self) -> Option<&[Ty]> {
-        self.slice_iterator_fields().filter(|fields| {
-            matches!(fields, [Self::Ref { pointee, .. }, ..]
-                if matches!(**pointee, Self::Slice { .. }))
-        })
-    }
-
     pub(crate) fn is_slice_iterator_local(&self) -> bool {
         self.slice_iterator_fields().is_some()
             || matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
                 if pointee.slice_iterator_fields().is_some())
-    }
-
-    /// The item type of an `array::IntoIter` and the length of its array
-    /// (`Trusted.MirSemantics.arrayIterItemsV2`).
-    pub(crate) fn array_iterator_items(&self) -> Option<(&Ty, usize)> {
-        match self.slice_iterator_fields()? {
-            [Self::Int(_), Self::Int(_), Self::Array { elem, len }] => Some((elem, *len)),
-            _ => None,
-        }
-    }
-
-    /// The item type of a `vec::IntoIter`
-    /// (`Trusted.MirSemantics.vecIterItemV2`).
-    pub(crate) fn vec_iterator_item(&self) -> Option<&Ty> {
-        match self.slice_iterator_fields()? {
-            [Self::Vec { .. }, _, Self::Array { elem, len: 0 }] => Some(elem),
-            _ => None,
-        }
-    }
-
-    /// The item type of a `vec::Drain` (`Trusted.MirSemantics.drainItemV2`).
-    pub(crate) fn drain_item(&self) -> Option<&Ty> {
-        match self.slice_iterator_fields()? {
-            [Self::Ref { mutability: Mutability::Mut, pointee }, _, _, _] => match &**pointee {
-                Self::Vec { elem } => Some(elem),
-                _ => None,
-            },
-            _ => None,
-        }
     }
 
     /// The closed Option contracts accept exactly a machine word or
@@ -2089,48 +2015,24 @@ impl Ty {
         matches!(self, Self::Struct(s) if s.fields().is_empty() && self.v2_layout() == Some((0, 0)))
     }
 
-    /// The index type of `RangeInclusive<T>` over a primitive integer `T`.
-    pub(super) fn inclusive_range_index(&self) -> Option<&Self> {
-        match self {
-            Self::Struct(s) if s.is_core_range("RangeInclusive") => match s.fields() {
-                [lo @ Self::Int(_), hi, Self::Bool] if lo == hi => Some(lo),
-                _ => None,
-            },
-            _ => None,
-        }
+    pub(super) fn is_usize_inclusive(&self) -> bool {
+        let u = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        matches!(self, Self::Struct(s) if s.is_synthetic() && s.fields() == [u.clone(), u, Self::Bool])
     }
 
     pub(crate) fn is_half_open_usize_range(&self) -> bool {
         matches!(self, Self::Range { elem } if **elem == Self::Int(IntTy { width: IntWidth::Isize, signed: false }))
     }
 
-    /// The index type of `Range<T>` or `RangeInclusive<T>` over a primitive
-    /// integer `T` (`Trusted.MirSemantics.rangeIndexTy?`).
-    pub(super) fn range_index(&self) -> Option<&Self> {
-        match self {
-            Self::Range { elem } if self.is_half_open_usize_range() => Some(&**elem),
-            Self::Struct(s) if s.is_core_range("Range") => match s.fields() {
-                [lo @ Self::Int(_), hi] if lo == hi => Some(lo),
-                _ => None,
-            },
-            _ => self.inclusive_range_index(),
-        }
+    pub(super) fn is_usize_range(&self) -> bool {
+        self.is_half_open_usize_range() || self.is_usize_inclusive()
     }
 
-    /// The index type of a range or of `Rev` over one
-    /// (`Trusted.MirSemantics.rangeIterIndexTy?`).
-    pub(super) fn range_iterator_index(&self) -> Option<&Self> {
-        match self {
-            Self::Struct(s)
-                if s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:rev:")) =>
-            {
-                match s.fields() {
-                    [inner] => inner.range_index(),
-                    _ => None,
-                }
-            }
-            _ => self.range_index(),
-        }
+    pub(super) fn is_range_iterator(&self) -> bool {
+        self.is_usize_range()
+            || matches!(self, Self::Struct(s)
+            if s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:rev:"))
+                && matches!(s.fields(), [f] if f.is_usize_range()))
     }
 
     /// Whether this type belongs to the Profile v2 fixed-size data fragment
@@ -2238,8 +2140,7 @@ impl Ty {
     }
 
     /// Layout `(size_bytes, align_log2)` matching
-    /// `Trusted.MirSemantics.layoutOfTyV2`. An `Option<&T>` has one only in the
-    /// default mode ([`Self::is_option_ref_payload_v2`]).
+    /// `Trusted.MirSemantics.layoutOfTyV2`.
     pub fn v2_layout(&self) -> Option<(usize, u32)> {
         let target = TargetLayout::current();
         // A thin pointer, a wide pointer, and a `Vec` handle are one, two, and
@@ -2334,14 +2235,6 @@ impl Ty {
                 ),
                 Self::Vec { .. } => Some(words(3)),
                 Self::Bool | Self::Unit => Some((1, 0)),
-                // `None` takes the null niche of the data pointer.
-                Self::Ref { .. } => {
-                    if elem.is_option_ref_payload_v2() {
-                        elem.v2_layout()
-                    } else {
-                        None
-                    }
-                }
                 inner => {
                     if !inner.is_sized_no_ref() || !inner.is_option_payload_supported_v2() {
                         return None;
@@ -2540,7 +2433,7 @@ impl Ty {
         match self {
             Self::OverflowPair(_) | Self::RangeTo { .. } | Self::RangeFrom { .. } => true,
             Self::Ref { mutability: Mutability::Shared, pointee } => {
-                matches!(&**pointee, Self::Ref { pointee, .. } if !pointee.is_ref_holder_v2())
+                matches!(&**pointee, Self::Ref { .. })
             }
             Self::Ref { mutability: Mutability::Mut, pointee } => {
                 matches!(&**pointee, Self::FmtFormatter)
@@ -2559,7 +2452,7 @@ impl Ty {
     /// Mirror `isNestedRefInnerPointeeV2`. Some shared receivers, such as
     /// `&Cow<[u8]>`, are admitted only as locals. Reusing local admission
     /// here would also allow them inside aggregates and reference slots.
-    pub(super) fn is_nested_ref_inner_pointee_v2(&self) -> bool {
+    fn is_nested_ref_inner_pointee_v2(&self) -> bool {
         match self {
             Self::Range { .. } | Self::Slice { .. } | Self::Ref { .. } | Self::RawPtr { .. } => {
                 false
@@ -2608,8 +2501,7 @@ impl Ty {
         has_ref
     }
 
-    /// Field admission for a local v2 struct, apart from reference data
-    /// ([`Self::is_ref_data_v2`]). Even a type with a checked
+    /// Field admission for a local v2 struct. Even a type with a checked
     /// layout can be restricted to locals. Use the same test when deciding
     /// whether a matching method stub must keep the receiver opaque.
     pub(crate) fn is_struct_field_v2(&self) -> bool {
@@ -2644,15 +2536,13 @@ impl Ty {
 
     /// Whether this type is a non-recursive struct with at least one
     /// reference or raw-pointer field whose fields are all
-    /// [`Self::is_ptr_or_ref_struct_field_v2`], or all reference data
-    /// ([`Self::is_ref_data_v2`])
+    /// [`Self::is_ptr_or_ref_struct_field_v2`]
     /// (`Trusted.MirSemantics.isPtrOrRefStructTyV2`).
     pub fn is_ptr_or_ref_struct_v2(&self) -> bool {
         let Self::Struct(sty) = self else {
             return false;
         };
-        (sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2)
-            || sty.fields().iter().all(Self::is_ref_data_v2))
+        sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2)
             && (self.has_ref_v2() || self.has_raw_ptr_v2())
     }
 
@@ -2744,12 +2634,8 @@ impl Ty {
     /// Whether this type is admitted as a Profile v2 local type (matching
     /// `Trusted.MirSemantics.isSupportedV2LocalTy`). A shared reference
     /// slot can travel in an immediate Option without exposing its bytes.
-    /// The signature and iterator rules still apply independently. References
-    /// behind raw pointers and in arrays, slices, and heap buffers (`*mut &T`,
-    /// `[&T; N]`, `&[&T]`, `Vec<&T>`) stay excluded. The models of the other
-    /// modes do not follow the references of every such type
-    /// ([`Self::needs_ref_holder_v2`]), so a type that needs this is admitted
-    /// only in the default mode.
+    /// The signature and iterator rules still apply independently. Nested
+    /// pointers such as `*mut &T` and slices of references stay excluded.
     ///
     /// Also forbids tuple and overflow-pair pointees and overflow-pair
     /// array elements (`&(T, bool)`, `*const (T, bool)`,
@@ -2765,9 +2651,6 @@ impl Ty {
     /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/type-layout.md#L184
     pub fn is_supported_v2_local(&self) -> bool {
         if !self.opaque_error_storage_ok(false) {
-            return false;
-        }
-        if AliasingMode::current() != AliasingMode::NoAliasingV2 && self.needs_ref_holder_v2() {
             return false;
         }
         let usize_ty = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
@@ -2795,9 +2678,7 @@ impl Ty {
                     || elem.is_ptr_or_ref_struct_v2()
             }
             Self::Struct(_) => {
-                self.is_owned_data()
-                    || self.is_ptr_or_ref_struct_v2()
-                    || self.range_iterator_index().is_some()
+                self.is_owned_data() || self.is_ptr_or_ref_struct_v2() || self.is_range_iterator()
             }
             Self::Union(_) => self.is_supported_v2_data(),
             Self::Tuple { fields } => fields.iter().all(Self::is_supported_v2_local),
@@ -2815,6 +2696,16 @@ impl Ty {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
+                ty if *mutability == Mutability::Mut && ty.is_range_iterator() => true,
+                // Shared references to the private range representation
+                // are supported by the Tree Borrows operations only.
+                Self::Range { .. } => false,
+                Self::Struct(_)
+                    if *mutability == Mutability::Mut
+                        && pointee.slice_iterator_fields().is_some() =>
+                {
+                    pointee.is_ptr_or_ref_struct_v2()
+                }
                 t if *mutability == Mutability::Shared
                     && (t.is_byte_cow()
                         || t.bound_payload().is_some_and(Self::is_borrowed_key)) =>
@@ -2823,33 +2714,27 @@ impl Ty {
                 }
                 Self::FmtFormatter if *mutability == Mutability::Mut => true,
                 Self::Vec { .. } | Self::Box { .. } => pointee.handle_payload_is_owned_data(),
-                // A reference to a place that holds references: `&&T`,
-                // `& &mut T`, `&&[T]`, `&mut &T`, `&StructWithRef`, or
-                // `&mut Option<&T>`, nested to any depth. A match guard on
-                // `&mut self` views a `&mut T` binding through a shared
-                // reference, and `&self` of a struct with a `&mut T` field
-                // does too. Capture only admits reads through such a local
+                // A two-level shared reference (`&&T`, `& &mut T`,
+                // `&&[T]`, `& &mut [T]`, `&&str`, or `& &mut str`): the outer
+                // shared reference points at a slot holding an admitted 1-level
+                // reference (`Trusted.MirSemantics.isSupportedV2LocalTy`).
+                // A match guard on `&mut self` also views a `&mut T`,
+                // `&mut [T]`, or `&mut str` binding through a shared
+                // reference. Capture only admits reads through such a local
                 // and through the `&mut` reference copied out of it
-                // (`check_nested_mut_ref_copies` in `mir_shared.rs`).
-                other => {
-                    other.is_iterator_v2()
-                        || other.is_supported_v2_pointee()
-                        || other.is_owned_data()
-                        || other.is_ref_holder_v2()
-                }
+                // (`check_nested_mut_ref_copies` in `extract/places.rs`).
+                Self::Ref {
+                    mutability: Mutability::Shared | Mutability::Mut,
+                    pointee: inner_pt,
+                } if *mutability == Mutability::Shared => match &**inner_pt {
+                    Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
+                    Self::Str => true,
+                    pt => pt.is_nested_ref_inner_pointee_v2(),
+                },
+                other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
-            Self::RawPtr { mutability, pointee } => match &**pointee {
-                // A bounds check of a slice of owned data reads the length
-                // through a `*const [T]` temporary, which
-                // `validate_local_tys_for_mode` admits for nothing else.
-                // `is_supported_tb_local` admits a `*const [Range<usize>]` for
-                // any use.
-                Self::Slice { elem } => {
-                    elem.is_supported_v2_pointee()
-                        || *mutability == Mutability::Shared
-                            && elem.is_owned_data()
-                            && !matches!(**elem, Self::Range { .. })
-                }
+            Self::RawPtr { pointee, .. } => match &**pointee {
+                Self::Slice { elem } => elem.is_supported_v2_pointee(),
                 // A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)`
                 // pointer with no validity invariant on its target, so both
                 // mutabilities are admitted
@@ -2871,12 +2756,7 @@ impl Ty {
             // (`Trusted.MirSemantics.isOwnedDataTyV2`); an inline back edge
             // never is.
             Self::RecAdt { .. } => self.is_owned_data(),
-            Self::AdtEnum(_) => {
-                self.is_owned_data()
-                    || self.is_ref_enum_v2()
-                    || self.is_byte_cow()
-                    || self.is_ref_holder_v2()
-            }
+            Self::AdtEnum(_) => self.is_owned_data() || self.is_ref_enum_v2() || self.is_byte_cow(),
             Self::UnsafeCell { inner } => inner.is_supported_v2_local(),
             Self::Atomic { inner } => inner.is_atomic_elem_v2(),
             Self::Slice { .. }
@@ -3169,14 +3049,12 @@ impl Ty {
     }
 
     /// Local type admission under Profile v3 Tree Borrows
-    /// (`Trusted.MirSemantics.isSupportedTbLocalTy`): the Profile v2 locals
-    /// apart from those whose stored references only the sequential model
-    /// follows ([`Self::needs_ref_holder_v2`]), and places of its own.
+    /// (`Trusted.MirSemantics.isSupportedTbLocalTy`).
     pub fn is_supported_tb_local(&self) -> bool {
-        if !self.opaque_error_storage_ok(false) || self.packs_pointer_tb() {
+        if !self.opaque_error_storage_ok(false) {
             return false;
         }
-        (self.is_supported_v2_local() && !self.needs_ref_holder_v2())
+        self.is_supported_v2_local()
             || self.is_buffer_owner_tb()
             || self.is_cow_cursor()
             || match self {
@@ -3216,48 +3094,14 @@ impl Ty {
             }
     }
 
-    /// Whether this type contains a raw pointer to a slice of elements that no
-    /// raw pointer may point to, mirroring
-    /// `Trusted.MirSemantics.tyHasOwnedSlicePtrV2`.
-    pub(super) fn has_owned_slice_ptr_v2(&self) -> bool {
-        match self {
-            Self::RawPtr { pointee, .. } => {
-                matches!(&**pointee, Self::Slice { elem }
-                    if !elem.is_supported_v2_pointee() && !matches!(**elem, Self::Range { .. }))
-            }
-            Self::Tuple { fields } => fields.iter().any(Self::has_owned_slice_ptr_v2),
-            Self::Option { elem } | Self::UnsafeCell { inner: elem } => {
-                elem.has_owned_slice_ptr_v2()
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether this type is or reaches a packed struct with a pointer that need
-    /// not be at a multiple of the size of a pointer (matching
-    /// `Trusted.MirSemantics.tyPacksPointerTb`).
-    pub fn packs_pointer_tb(&self) -> bool {
-        let is_pointer = |ty: &Self| ty.has_ref_v2() || ty.has_raw_ptr_v2() || ty.has_fn_ptr_v2();
-        let pointer_align = TargetLayout::current().pointer_align_log2;
-        let mut found = false;
-        self.for_each_nested(&mut |ty| {
-            if let Self::Struct(sty) = ty {
-                found |= sty.layout().align_log2() < pointer_align
-                    && sty.fields().iter().any(is_pointer);
-            }
-        });
-        found
-    }
-
     /// Whether a value of this type has drop glue, mirroring
-    /// `Trusted.MirSemantics.tyNeedsDropV2`: `Vec`, `Box`, and `vec::Drain`
-    /// always do (they implement `Drop`); tuples, structs, `Option`, ranges,
-    /// and slices do when a component does; arrays do when their length is
-    /// nonzero and their element does; every other type does not. Capture
-    /// compares this with `rustc`'s `Ty::needs_drop` for every `Drop`
-    /// terminator and refuses on disagreement, so a type with drop glue the
-    /// model does not see (such as a `Drop` impl on a fieldless enum) fails
-    /// closed.
+    /// `Trusted.MirSemantics.tyNeedsDropV2`: `Vec` and `Box` always do (they
+    /// implement `Drop`); tuples, structs, `Option`, ranges, and slices do when
+    /// a component does; arrays do when their length is nonzero and their
+    /// element does; every other type does not. Capture compares this with
+    /// `rustc`'s `Ty::needs_drop` for every `Drop` terminator and refuses on
+    /// disagreement, so a type with drop glue the model does not see (such as a
+    /// `Drop` impl on a fieldless enum) fails closed.
     pub fn needs_drop_v2(&self) -> bool {
         match self {
             Self::Vec { .. }
@@ -3266,9 +3110,7 @@ impl Ty {
             | Self::OpaqueHandle(_) => true,
             Self::RecAdt { .. } | Self::RecSelf { .. } => true,
             Self::Tuple { fields } => fields.iter().any(Self::needs_drop_v2),
-            Self::Struct(sty) => {
-                self.drain_item().is_some() || sty.fields().iter().any(Self::needs_drop_v2)
-            }
+            Self::Struct(sty) => sty.fields().iter().any(Self::needs_drop_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::needs_drop_v2),
             Self::Array { elem, len } => *len != 0 && elem.needs_drop_v2(),
             Self::Slice { elem }
@@ -3547,20 +3389,51 @@ impl Ty {
         }
     }
 
-    /// Whether this type is or reaches an owner next to which a run may not use
-    /// raw pointers: a `Box`, an opaque owner, a `String`, a byte `Cow`, or a
-    /// `Vec` whose elements are not plain owned data, mirroring
-    /// `Trusted.MirSemantics.tyHasBoxTb`.
-    pub fn has_box_tb(&self) -> bool {
-        let mut found = false;
-        self.for_each_nested(&mut |ty| {
-            found |= match ty {
-                Self::Box { .. } | Self::OpaqueBoxedError | Self::OpaqueHandle(_) => true,
-                Self::Vec { elem } => !elem.is_owned_data(),
-                ty => ty.is_owned_string() || ty.is_byte_cow(),
+    /// Whether this type is or reaches a `Vec`/`Box` handle anywhere inside it,
+    /// including behind references, raw pointers, and slices, mirroring
+    /// `Trusted.MirSemantics.tyHasHeapHandleTb`.
+    pub fn has_heap_handle_tb(&self) -> bool {
+        match self {
+            Self::Vec { .. }
+            | Self::Box { .. }
+            | Self::OpaqueBoxedError
+            | Self::OpaqueHandle(_) => true,
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
+                pointee.has_heap_handle_tb()
             }
-        });
-        found
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Option { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem } => elem.has_heap_handle_tb(),
+            Self::Tuple { fields } => fields.iter().any(Self::has_heap_handle_tb),
+            Self::Struct(sty) => sty.fields().iter().any(Self::has_heap_handle_tb),
+            Self::Union(uty) => uty.fields().iter().any(Self::has_heap_handle_tb),
+            Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_tb),
+            Self::RecAdt { defn, .. } => defn.has_heap_handle_tb(),
+            Self::UnsafeCell { inner } => inner.has_heap_handle_tb(),
+            Self::Atomic { .. } => false,
+            Self::Bool
+            | Self::Char
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Simd { .. }
+            | Self::FnDef { .. }
+            | Self::FnPtr { .. }
+            | Self::Enum(_)
+            | Self::OverflowPair(_)
+            | Self::RecSelf { .. }
+            | Self::Str
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. }
+            | Self::OpaquePanicLocation
+            | Self::FmtFormatter => false,
+        }
     }
 
     /// Whether this type contains any `DynTrait` or `DynMetadata`, mirroring
@@ -4337,10 +4210,6 @@ pub(super) fn niche_walk_size(ty: &Ty) -> Option<usize> {
         Ty::Struct(sty) => Some(sty.layout().size()),
         Ty::AdtEnum(aty) => Some(aty.layout().size()),
         Ty::Vec { .. } => Some(3 * TargetLayout::current().pointer_bytes()),
-        Ty::Ref { pointee, .. } => {
-            let words = if pointee.is_sized() { 1 } else { 2 };
-            Some(words * TargetLayout::current().pointer_bytes())
-        }
         // A niche-free `Option<int>`: a tag as wide as the alignment of the
         // integer, then the integer.
         Ty::Option { elem } => match &**elem {
@@ -4361,9 +4230,8 @@ fn option_int_tag_size(ity: IntTy) -> usize {
 /// hold, as closed ranges, mirroring
 /// `Trusted.MirSemantics.nicheScalarRangesV2`: a `bool`'s byte, the tag of a
 /// niche-free `Option<int>`, a `Vec`'s capacity word (at most `isize::MAX`,
-/// at offset `0` in the model's word order, [`check_vec_layout`]), the data
-/// pointer of a reference, or those of the struct field that contains the
-/// span. `None` otherwise.
+/// at offset `0` in the model's word order, [`check_vec_layout`]), or those
+/// of the struct field that contains the span. `None` otherwise.
 pub(super) fn niche_scalar_ranges(ty: &Ty, off: usize, w: usize) -> Option<Vec<(u128, u128)>> {
     match ty {
         Ty::Bool => (off == 0 && w == 1).then(|| vec![(0, 1)]),
@@ -4373,9 +4241,6 @@ pub(super) fn niche_scalar_ranges(ty: &Ty, off: usize, w: usize) -> Option<Vec<(
         }
         Ty::Vec { .. } => (off == 0 && w == TargetLayout::current().pointer_bytes())
             .then(|| vec![(0, IntWidth::Isize.mask() >> 1)]),
-        // A reference is never null, and its data pointer comes first.
-        Ty::Ref { .. } => (off == 0 && w == TargetLayout::current().pointer_bytes())
-            .then(|| vec![(1, IntWidth::Isize.mask())]),
         Ty::Struct(sty) => {
             for (&o, field) in sty.layout().field_offsets().iter().zip(sty.fields()) {
                 let size = niche_walk_size(field)?;
@@ -4468,30 +4333,6 @@ pub(super) fn niche_field_untagged(aty: &AdtEnumTy, vi: usize, fi: usize, field_
         && tag_off + tag_w <= off + size
         && niche_scalar_ranges(field_ty, tag_off - off, tag_w)
             .is_some_and(|ranges| niche_ranges_untagged(layout, first, last, start, &ranges))
-}
-
-/// Whether [`niche_field_untagged`] admits a mutable borrow of field `fi` (of
-/// type `field_ty`) of variant `vi` of `aty` only because a reference is never
-/// null (`Trusted.MirSemantics.nicheFieldOnlySequentialV2`): the tag is the
-/// data pointer of a wide reference, or of a reference in a struct. Only the
-/// sequential model borrows such a field mutably. Every model borrows a thin
-/// reference whose pointer is the tag.
-pub(super) fn niche_field_only_sequential(
-    aty: &AdtEnumTy,
-    vi: usize,
-    fi: usize,
-    field_ty: &Ty,
-) -> bool {
-    let layout = aty.layout();
-    let Some(&off) = aty.variant(vi).and_then(|v| v.layout().field_offsets().get(fi)) else {
-        return false;
-    };
-    let (tag_off, tag_w) = layout.tag_span();
-    let ref_holds_tag = off <= tag_off
-        && matches!(niche_scalar_ranges(field_ty, tag_off - off, tag_w).as_deref(), Some([(1, _)]));
-    let is_thin_ref = matches!(field_ty, Ty::Ref { pointee, .. } if pointee.is_sized())
-        && layout.tag.width == IntWidth::Isize;
-    ref_holds_tag && !is_thin_ref
 }
 
 /// Check the self-recursive struct and payload enum types in `tys`, mirroring

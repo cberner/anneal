@@ -52,7 +52,7 @@ const OTHER_X86_64: &[(&str, &str, &str)] = &[
 ];
 
 /// Capture `source` in crate scope for `target` and return the result.
-pub(crate) fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
+fn capture_for(target: &str, source: &str, extra: &[&str]) -> (Capture, Output) {
     capture_in(&sysroot(), target, source, extra)
 }
 
@@ -198,7 +198,7 @@ fn x86_64_targets_capture_the_same_program_except_for_their_cfgs() {
             "#
         );
         let gnu = captured_for(X86_64, &detects);
-        assert!(gnu.lean_source().contains("CoreCallOp.x86Detect .avx512f false"), "{target}");
+        assert!(gnu.lean_source().contains("CoreCallOp.x86Detect true"), "{target}");
         assert_same_program(gnu, captured_for(target, &detects));
     }
 }

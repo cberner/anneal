@@ -127,7 +127,7 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "#[repr(u8)] pub enum Tag { A = 0, B = 1 }\n\
              impl PartialEq for Tag { fn eq(&self, _: &Self) -> bool { true } }\n\
              pub fn selected(a: &[Tag; 2], b: &[Tag; 2]) -> bool { *a == *b }\n",
-            "the `PartialEq` impl of `Tag` is not derived",
+            "unsupported PartialEq::eq types",
         ),
         (
             "wrapper-unsize",
@@ -356,12 +356,8 @@ fn captures_bound_payloads_and_range_endpoints() {
         for (src, reason) in [
             ("pub fn selected(x: std::ops::Bound<&[u16]>) { let _ = x; }", "Bound"),
             ("pub fn selected(x: std::ops::Bound<&mut [u8]>) { let _ = x; }", "Bound"),
-            (
-                "use std::ops::Bound; pub fn selected(x: &Vec<u8>) -> &[u8] {
-                     &x[(Bound::Excluded(1), Bound::Unbounded)]
-                 }",
-                "index type",
-            ),
+            ("pub fn selected(x: &Vec<u8>) -> &[u8] { &x[1..] }", "index type"),
+            ("pub fn selected(x: &Vec<u16>) -> &[u16] { &x[..] }", "index type"),
         ] {
             let bad = Capture::new(src.as_bytes());
             let out = bad
@@ -567,7 +563,7 @@ fn captures_byte_key_calls_in_both_profiles() {
         assert_eq!(lean.matches("CoreCallOp.arrayAsSlice").count(), 2);
 
         let bad = Capture::new(
-            b"pub fn selected(a: &&mut u8, b: &&mut u8) -> core::cmp::Ordering { a.cmp(b) }",
+            b"pub fn selected(a: &[i8], b: &[i8]) -> core::cmp::Ordering { a.cmp(b) }",
         );
         let out = bad
             .command()
@@ -1491,8 +1487,8 @@ fn refuses_unsupported_slice_raw_parts_element_types_in_v3() {
 /// (`<&mut [u8] as SplitByteSlice>::split_at_unchecked` and
 /// `util::copy_unchecked` with `#[inline(always)]` + `debug_assert!`) and
 /// mixed pointer-arithmetic bodies (`byte_add` / `offset`) capture cleanly
-/// under `--experimental-tree-borrows --panic=abort`, while mixing a `Box` with
-/// raw pointers stays fail-closed even in Profile v3.
+/// under `--experimental-tree-borrows --panic=abort`, while mixing `Vec`/`Box`
+/// heap handles with raw pointers stays fail-closed even in Profile v3.
 #[test]
 fn captures_verbatim_zerocopy_mixed_ref_raw_ptr_patterns_in_v3() {
     let src = br#"
@@ -1564,12 +1560,12 @@ pub unsafe fn mixed_ptr_byte_add_and_offset(s: &mut [u8], mid: usize) -> &mut [u
     }
     compile_captured_lean_if_trusted_sources_present(&lean_path);
 
-    // Profile v3 Tree Borrows must still refuse mixing a `Box` with non-fake
-    // raw-pointer locals.
+    // Profile v3 Tree Borrows must still refuse mixing `Vec`/`Box` heap
+    // handles with non-fake raw-pointer locals.
     for (name, bad_src) in [
         (
-            "vec-of-boxes-plus-raw-ptr",
-            "pub fn selected(v: &Vec<Box<u8>>, p: *const u8) -> *const u8 { v.len(); p }\n",
+            "vec-plus-raw-ptr",
+            "pub fn selected(v: Vec<u8>, p: *const u8) -> (usize, *const u8) { (v.len(), p) }\n",
         ),
         (
             "box-plus-raw-ptr",
@@ -1590,7 +1586,7 @@ pub unsafe fn mixed_ptr_byte_add_and_offset(s: &mut [u8], mid: usize) -> &mut [u
         let failure = status(&bad_out);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
         assert!(
-            failure.to_string().contains("mixes Box and raw-pointer locals"),
+            failure.to_string().contains("mixes Vec/Box heap-handle and raw-pointer locals"),
             "{name}: {failure}"
         );
     }

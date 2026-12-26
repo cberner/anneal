@@ -14,21 +14,19 @@ use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
 
 use super::{
     body_fake_address_of_valid_v2, body_mixes_refs_and_raw_ptrs_v2, cast_types_valid,
-    discriminant_types_valid,
-    iterators_v2::body_iterator_uses_valid_v2,
-    layout_of_array_elem_v2,
-    simd_v2::neon_transfer,
-    storage_annotations_in_bounds,
-    x86_dispatch_v2::{build_covers_x86, call_covered},
+    discriminant_types_valid, layout_of_array_elem_v2, operand_mentions_local_v2,
+    place_mentions_local_v2, place_parts_mention_local_v2, rvalue_mentions_local_v2,
+    simd_v2::neon_transfer, storage_annotations_in_bounds, terminator_mentions_local_v2,
 };
 use crate::{
     ir::{
         AbiKind, Block, Body, CaptureTarget, CastKind, ConstLit, CoreCallOp, Mutability, Operand,
         Place, Program, ProjectionElem, Rvalue, Statement, Terminator, Ty, UnwindAction,
+        X86Requirement,
     },
     value::{
-        FaultDetail, has_fn_ptr_v2, has_ref_to_holder_v2, is_rec_ty_well_formed,
-        is_supported_v2_local_ty, simd_int_elem,
+        FaultDetail, has_fn_ptr_v2, is_rec_ty_well_formed, is_shared_bytes,
+        is_slice_iterator_state, is_supported_v2_local_ty, simd_int_elem,
     },
 };
 
@@ -67,14 +65,23 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
         && callee.local_tys.iter().all(is_supported_v2_local_ty)
         && !body_mixes_refs_and_raw_ptrs_v2(callee)
         && body_fake_address_of_valid_v2(callee)
-        && !body_returns_nested_ref_v2(callee)
+        && !body_has_nested_ref_signature_v2(callee)
         && callee.local_tys.iter().all(is_rec_ty_well_formed)
 }
 
-/// Whether the return type of `body` holds a reference to a place that holds
-/// references, matching `Trusted.MirSemantics.bodyReturnsNestedRefV2`.
-pub(super) fn body_returns_nested_ref_v2(body: &Body) -> bool {
-    body.local_tys.first().is_some_and(has_ref_to_holder_v2)
+/// Whether the return place or a parameter of `body` contains a two-level
+/// reference, matching `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`. The
+/// one parameter of a function may be a `&&[u8]`.
+pub(super) fn body_has_nested_ref_signature_v2(body: &Body) -> bool {
+    let checked = match body.local_tys.as_slice() {
+        [ret, Ty::Ref { mutability: Mutability::Shared, pointee }, ..]
+            if !body.is_external && body.arg_count == 1 && is_shared_bytes(pointee) =>
+        {
+            core::slice::from_ref(ret)
+        }
+        tys => &tys[..tys.len().min(body.arg_count + 1)],
+    };
+    checked.iter().any(Ty::has_nested_ref_v2)
 }
 
 // ---------------------------------------------------------------------------
@@ -179,10 +186,122 @@ pub(super) fn body_has_fn_ptr_source_v2(body: &Body) -> bool {
         })
 }
 
-/// Whether the return type of `body` holds a function pointer
-/// (`Trusted.MirSemantics.bodyReturnsFnPtrV2`).
-pub(super) fn body_returns_fn_ptr_v2(body: &Body) -> bool {
-    body.local_tys.first().is_some_and(has_fn_ptr_v2)
+// ---------------------------------------------------------------------------
+// Slice iterator state
+// ---------------------------------------------------------------------------
+
+const fn is_slice_iterator_op(op: &CoreCallOp) -> bool {
+    matches!(
+        op,
+        CoreCallOp::SliceIter
+            | CoreCallOp::SliceChunksExact
+            | CoreCallOp::SliceEnumerate
+            | CoreCallOp::SliceZip
+            | CoreCallOp::SliceIntoIter
+            | CoreCallOp::SliceNext
+    )
+}
+
+/// `Trusted.MirSemantics.iteratorLocalV2`.
+fn is_iterator_local(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { mutability: Mutability::Mut, pointee } => is_slice_iterator_state(pointee),
+        ty => is_slice_iterator_state(ty),
+    }
+}
+
+/// Whether `pred` holds of `ty` or of a type inside it.
+fn any_ty(ty: &Ty, pred: fn(&Ty) -> bool) -> bool {
+    pred(ty)
+        || match ty {
+            Ty::Struct(sty) => sty.fields.iter().any(|t| any_ty(t, pred)),
+            Ty::Tuple { fields } => fields.iter().any(|t| any_ty(t, pred)),
+            Ty::Union(uty) => uty.fields.iter().any(|t| any_ty(t, pred)),
+            Ty::AdtEnum(aty) => aty.variants.iter().any(|t| any_ty(t, pred)),
+            Ty::Ref { pointee: inner, .. }
+            | Ty::RawPtr { pointee: inner, .. }
+            | Ty::Slice { elem: inner }
+            | Ty::Array { elem: inner, .. }
+            | Ty::Vec { elem: inner }
+            | Ty::Box { pointee: inner }
+            | Ty::RangeTo { elem: inner }
+            | Ty::RangeFrom { elem: inner }
+            | Ty::Range { elem: inner }
+            | Ty::Option { elem: inner }
+            | Ty::RecAdt { defn: inner, .. }
+            | Ty::UnsafeCell { inner }
+            | Ty::Atomic { inner } => any_ty(inner, pred),
+            _ => false,
+        }
+}
+
+/// `Trusted.MirSemantics.containsIteratorV2`.
+fn contains_iterator(ty: &Ty) -> bool {
+    any_ty(ty, is_slice_iterator_state)
+}
+
+/// `Trusted.MirSemantics.iteratorStmtValidV2`.
+fn iterator_stmt_valid(tys: &[Ty], lid: u32, stmt: &Statement) -> bool {
+    if let Some((dst, dst_proj, rv)) = stmt.as_assign() {
+        if !place_parts_mention_local_v2(dst, dst_proj, lid) && !rvalue_mentions_local_v2(rv, lid) {
+            return true;
+        }
+        return dst_proj.is_empty()
+            && tys.get(dst as usize).is_some_and(is_iterator_local)
+            && match rv {
+                Rvalue::Use { operand, .. } | Rvalue::UseRetag { operand } => {
+                    matches!(operand.as_place(), Some((_, [], true)))
+                }
+                Rvalue::Ref { mutability: Mutability::Mut, place } => {
+                    matches!(place.projection.as_slice(), [] | [ProjectionElem::Deref])
+                }
+                _ => false,
+            };
+    }
+    match stmt {
+        Statement::PlaceMention { local, projection } => {
+            !place_parts_mention_local_v2(*local, projection, lid) || projection.is_empty()
+        }
+        Statement::PlaceMentionPlace { place } => {
+            !place_mentions_local_v2(place, lid) || place.projection.is_empty()
+        }
+        Statement::SetDiscriminant { place, .. } => !place_mentions_local_v2(place, lid),
+        Statement::IntrinsicAssume { cond } => !operand_mentions_local_v2(cond, lid),
+        Statement::IntrinsicCopyNonoverlapping { src, dst, count, .. } => {
+            ![src, dst, count].iter().any(|op| operand_mentions_local_v2(op, lid))
+        }
+        Statement::StorageLive { .. } | Statement::StorageDead { .. } | Statement::Nop => true,
+        _ => false,
+    }
+}
+
+/// `Trusted.MirSemantics.iteratorTermValidV2`.
+fn iterator_term_valid(lid: u32, term: &Terminator) -> bool {
+    if !terminator_mentions_local_v2(term, lid) {
+        return true;
+    }
+    matches!(
+        term,
+        Terminator::CoreCall { op, args, dst, .. }
+            if is_slice_iterator_op(op)
+                && dst.projection.is_empty()
+                && args.iter().all(|arg| arg.as_place().is_none_or(|(_, proj, _)| proj.is_empty()))
+    )
+}
+
+/// Whether `body` keeps every slice iterator in a whole local that only the
+/// modeled iterator operations, whole moves, and `&mut` borrows use, matching
+/// `Trusted.MirSemantics.bodyIteratorUsesValidV2`.
+pub(super) fn body_iterator_uses_valid_v2(body: &Body) -> bool {
+    body.local_tys.iter().enumerate().filter(|(_, ty)| contains_iterator(ty)).all(|(idx, ty)| {
+        let Ok(lid) = u32::try_from(idx) else { return false };
+        is_iterator_local(ty)
+            && idx > body.arg_count
+            && body.blocks.iter().all(|bb| {
+                bb.statements.iter().all(|stmt| iterator_stmt_valid(&body.local_tys, lid, stmt))
+                    && iterator_term_valid(lid, &bb.terminator)
+            })
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +478,18 @@ pub fn single_array_access_v2(body: &Body) -> bool {
 // Target machine and target features
 // ---------------------------------------------------------------------------
 
+/// `Trusted.MirSemantics.coversX86`: AVX-512F implies AVX2, and every caller
+/// may call a baseline body.
+fn covers_x86(available: Option<X86Requirement>, required: Option<X86Requirement>) -> bool {
+    required <= available
+}
+
+/// `Trusted.MirSemantics.buildCoversX86`: a body has the features of the build
+/// as well as its own.
+fn build_covers_x86(program: &Program, body: &Body, required: Option<X86Requirement>) -> bool {
+    covers_x86(body.target_feature, required) || covers_x86(program.target_feature, required)
+}
+
 /// `Trusted.MirSemantics.isX86CoreCall`: operations that no other CPU has.
 /// List every new x86 operation of [`CoreCallOp`] here. The last arm treats
 /// an unlisted one as portable.
@@ -372,7 +503,6 @@ fn is_x86_core_call(op: &CoreCallOp) -> bool {
             | CoreCallOp::X86SrliEpi64 { .. }
             | CoreCallOp::X86SlliEpi64 { .. }
             | CoreCallOp::X86ShuffleEpi32 { .. }
-            | CoreCallOp::X86 { .. }
     )
 }
 
@@ -403,8 +533,8 @@ fn machine_admitted_v2(x86: bool, neon: bool, program: &Program, body: &Body) ->
             .iter()
             .any(|bb| matches!(&bb.terminator, Terminator::CoreCall { op, .. } if listed(op)))
     };
-    (x86 || program.target_feature.is_none()
-        && body.target_feature.unwrap_or_default().is_empty()
+    (x86 || covers_x86(None, program.target_feature)
+        && covers_x86(None, body.target_feature)
         && !calls(is_x86_core_call))
         && (neon || !calls(is_neon_core_call))
 }
@@ -443,15 +573,132 @@ fn target_machine_admitted_v2(program: &Program, body: &Body) -> bool {
     }
 }
 
+/// Whether control can pass from `term` to block `dest`, counting unwind
+/// edges (`Trusted.MirSemantics.edgeToV2`).
+fn edge_to(dest: usize, term: &Terminator) -> bool {
+    let is = |block: u32| block as usize == dest;
+    let cleanup =
+        |unwind: &UnwindAction| matches!(unwind, UnwindAction::Cleanup { block } if is(*block));
+    match term {
+        Terminator::Goto { block } => is(*block),
+        Terminator::SwitchInt { targets, otherwise, .. } => {
+            is(*otherwise) || targets.iter().any(|(_, block)| is(*block))
+        }
+        Terminator::Assert { target, unwind, .. } | Terminator::Drop { target, unwind, .. } => {
+            is(*target) || cleanup(unwind)
+        }
+        Terminator::Call { target, unwind, .. }
+        | Terminator::CallNe { target, unwind, .. }
+        | Terminator::CoreCall { target, unwind, .. }
+        | Terminator::SysrootCall { target, unwind, .. }
+        | Terminator::OsSync { target, unwind, .. }
+        | Terminator::CallVia { target, unwind, .. }
+        | Terminator::CallIndirect { target, unwind, .. }
+        | Terminator::VtableCall { target, unwind, .. } => {
+            cleanup(unwind) || target.is_some_and(is)
+        }
+        Terminator::Ret | Terminator::Unreachable | Terminator::UnwindResume => false,
+        Terminator::Unsupported => true,
+    }
+}
+
+/// The local, false target, and true target of
+/// `switchInt(p) -> [0: no, otherwise: yes]` on an unprojected local.
+fn bool_switch(term: &Terminator) -> Option<(u32, usize, usize)> {
+    let Terminator::SwitchInt { operand, targets, otherwise } = term else { return None };
+    let (local, [], _) = operand.as_place()? else { return None };
+    match targets.as_slice() {
+        [(0, no)] => Some((local, *no as usize, *otherwise as usize)),
+        _ => None,
+    }
+}
+
+/// `Trusted.MirSemantics.endsInFalse`, which matches a plain use only.
+fn ends_in_false(stmts: &[Statement], local: u32) -> bool {
+    let Some((dst, [], Rvalue::Use { operand, .. })) = stmts.last().and_then(Statement::as_assign)
+    else {
+        return false;
+    };
+    dst == local
+        && matches!(
+            operand,
+            Operand::Constant { ty: Ty::Bool, lit: ConstLit::Scalar { bits } } if *bits == 0
+        )
+}
+
+/// `Trusted.MirSemantics.unreachableCfgArm`: every way into block `idx` takes
+/// the true edge of a switch on a freshly assigned `false`.
+fn unreachable_cfg_arm(body: &Body, idx: usize) -> bool {
+    idx != 0
+        && body.blocks.iter().any(|bb| edge_to(idx, &bb.terminator))
+        && body.blocks.iter().all(|pred| {
+            !edge_to(idx, &pred.terminator)
+                || bool_switch(&pred.terminator).is_some_and(|(local, no, yes)| {
+                    yes == idx && no != idx && ends_in_false(&pred.statements, local)
+                })
+        })
+}
+
+/// `Trusted.MirSemantics.x86SwitchSource`: block `idx` switches on the answer
+/// of the detector for `wide`, retiring at most other locals first.
+fn x86_switch_source(body: &Body, idx: usize, local: u32, wide: bool) -> bool {
+    let stmts = &body.blocks[idx].statements;
+    if ends_in_false(stmts, local) {
+        return true;
+    }
+    idx != 0
+        && stmts
+            .iter()
+            .all(|s| matches!(s, Statement::StorageDead { local: dead } if *dead != local))
+        && body.blocks.iter().enumerate().all(|(pred_idx, pred)| {
+            !edge_to(idx, &pred.terminator)
+                || match &pred.terminator {
+                    Terminator::Goto { .. } => unreachable_cfg_arm(body, pred_idx),
+                    Terminator::CoreCall {
+                        op: CoreCallOp::X86Detect { avx512f },
+                        args,
+                        dst,
+                        target: Some(next),
+                        unwind,
+                    } => {
+                        args.is_empty()
+                            && *next as usize == idx
+                            && *avx512f == wide
+                            && is_local(dst, local)
+                            && !matches!(unwind, UnwindAction::Cleanup { .. })
+                    }
+                    _ => false,
+                }
+        })
+}
+
+/// `Trusted.MirSemantics.guardedBackend`: block `dest` is entered only by the
+/// true edge of a switch on the detector for `wide`.
+fn guarded_backend(body: &Body, dest: usize, wide: bool) -> bool {
+    dest != 0
+        && body.blocks.iter().enumerate().all(|(idx, pred)| {
+            !edge_to(dest, &pred.terminator)
+                || bool_switch(&pred.terminator).is_some_and(|(local, no, yes)| {
+                    yes == dest && no != dest && x86_switch_source(body, idx, local, wide)
+                })
+        })
+}
+
 /// `Trusted.MirSemantics.targetCallsAdmittedV2` without its check of the
 /// target machine: each direct call reaches a captured body whose target
 /// features the build or the caller has or the caller has just detected.
 fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
     body.blocks.iter().enumerate().all(|(idx, bb)| match &bb.terminator {
-        Terminator::Call { callee, .. } => program
-            .bodies
-            .get(*callee as usize)
-            .is_some_and(|callee| call_covered(program, body, idx, callee.target_feature)),
+        Terminator::Call { callee, .. } => {
+            program.bodies.get(*callee as usize).is_some_and(|callee| {
+                build_covers_x86(program, body, callee.target_feature)
+                    || match callee.target_feature {
+                        None => true,
+                        Some(X86Requirement::Avx2) => guarded_backend(body, idx, false),
+                        Some(X86Requirement::Avx512f) => guarded_backend(body, idx, true),
+                    }
+            })
+        }
         Terminator::CallNe { eq_callee: callee, .. } | Terminator::CallVia { callee, .. } => {
             program
                 .bodies
@@ -518,24 +765,25 @@ mod tests {
     use super::*;
     use crate::ir::IntTy;
 
-    /// A parameter may refer to a place that holds references. The result may
-    /// not, not even inside an `Option`.
+    /// A `&&[u8]` is accepted in a signature only if it is the one parameter.
+    /// The last body has fewer locals than parameters. Admission refuses it for
+    /// that, too, but in Lean this rule alone does.
     #[test]
-    fn the_result_refers_to_no_place_with_references() {
+    fn one_parameter_may_refer_to_a_byte_string() {
         let shared =
             |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
         let bytes = shared(Ty::Slice { elem: Box::new(Ty::Int(IntTy::U8)) });
         let nested = shared(bytes.clone());
-        for (local_tys, refused) in [
-            (vec![Ty::Unit, nested.clone()], false),
-            (vec![Ty::Unit, nested.clone(), bytes.clone()], false),
-            (vec![bytes.clone(), nested.clone()], false),
-            (vec![nested.clone(), bytes.clone()], true),
-            (vec![Ty::Option { elem: Box::new(nested) }, bytes], true),
+        for (arg_count, local_tys, is_external, refused) in [
+            (1, vec![Ty::Unit, nested.clone()], false, false),
+            (1, vec![Ty::Unit, nested.clone(), nested.clone()], false, false),
+            (1, vec![Ty::Unit, nested.clone()], true, true),
+            (1, vec![nested.clone(), nested.clone()], false, true),
+            (2, vec![Ty::Unit, nested.clone(), bytes], false, true),
+            (2, vec![Ty::Unit, nested], false, true),
         ] {
-            let arg_count = local_tys.len() - 1;
-            let body = Body { arg_count, local_tys, ..Body::default() };
-            assert_eq!(body_returns_nested_ref_v2(&body), refused, "{body:?}");
+            let body = Body { arg_count, local_tys, is_external, ..Body::default() };
+            assert_eq!(body_has_nested_ref_signature_v2(&body), refused, "{body:?}");
         }
     }
 }

@@ -111,7 +111,6 @@ BASE_TRUSTED_MODULES: tuple[str, ...] = (
     "Trusted/MirAst/Places",
     "Trusted/MirAst/Rvalues",
     "Trusted/MirAst/Statements",
-    "Trusted/MirAst/X86",
     "Trusted/MirAst/Terminators",
     "Trusted/MirAst/Body",
     "Trusted/MirAst",
@@ -131,15 +130,7 @@ SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Bytes",
     "Trusted/MirSemantics/CoreContracts",
     "Trusted/MirSemantics/AllocContracts",
-    "Trusted/MirSemantics/SliceSort",
-    "Trusted/MirSemantics/Iterators",
-    "Trusted/MirSemantics/StructuralContracts",
-    "Trusted/MirSemantics/VecContracts",
-    "Trusted/MirSemantics/SliceContracts",
-    "Trusted/MirSemantics/CollectionContracts",
     "Trusted/MirSemantics/State",
-    "Trusted/MirSemantics/RunEndTb",
-    "Trusted/MirSemantics/X86Ops",
     "Trusted/MirSemantics/Step/V1Core",
     "Trusted/MirSemantics/Step/PlacesV2",
     "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -147,7 +138,6 @@ SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Step/AssignV2",
     "Trusted/MirSemantics/Step/CallsTermV2",
     "Trusted/MirSemantics/Step/EvalStep",
-    "Trusted/MirSemantics/X86Dispatch",
     "Trusted/MirSemantics/Boundary",
     "Trusted/MirSemantics/Contract",
 )
@@ -180,15 +170,7 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Bytes",
     "Trusted/MirSemantics/CoreContracts",
     "Trusted/MirSemantics/AllocContracts",
-    "Trusted/MirSemantics/SliceSort",
-    "Trusted/MirSemantics/Iterators",
-    "Trusted/MirSemantics/StructuralContracts",
-    "Trusted/MirSemantics/VecContracts",
-    "Trusted/MirSemantics/SliceContracts",
-    "Trusted/MirSemantics/CollectionContracts",
     "Trusted/MirSemantics/State",
-    "Trusted/MirSemantics/RunEndTb",
-    "Trusted/MirSemantics/X86Ops",
     "Trusted/MirSemantics/Step/V1Core",
     "Trusted/MirSemantics/Step/PlacesV2",
     "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -197,7 +179,6 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
     "Trusted/MirSemantics/Step/CallsTermV2",
     "Trusted/MirSemantics/Step/EvalStep",
     "Trusted/MirSemantics/Step",
-    "Trusted/MirSemantics/X86Dispatch",
     "Trusted/MirSemantics/Boundary",
     "Trusted/MirSemantics/Contract",
 )
@@ -206,9 +187,8 @@ BASELINE_SEMANTICS_MODULES: tuple[str, ...] = (
 # each mutable semantics module. `Layout` prunes downstream modules past
 # `Bytes` and `Memory` keeps a singleton cone using `LayoutSanity`/
 # `MemorySanity`. Decoupled leaf/mid clusters (`CoreContracts`,
-# `AllocContracts`, `SliceSort`, `Iterators`, `X86Ops`, `RunEndTb`,
-# `Step/PlacesV2`, `Step/CoreDispatchV2`, `Step/RvaluesV2`, `Step/AssignV2`,
-# `X86Dispatch`) use dedicated leaf sanity and refutation fixtures decoupled
+# `AllocContracts`, `Step/PlacesV2`, `Step/CoreDispatchV2`, `Step/RvaluesV2`,
+# `Step/AssignV2`) use dedicated leaf sanity and refutation fixtures decoupled
 # from `Boundary.lean` and `GuardRefuteBase.lean`, pruning their mutant compile
 # cones to a single module; `validate_catalog_invariants` enforces that no
 # fixture or sanity module used by a guard transitively imports a downstream
@@ -223,15 +203,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Bytes",
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
-        "Trusted/MirSemantics/SliceSort",
-        "Trusted/MirSemantics/Iterators",
-        "Trusted/MirSemantics/StructuralContracts",
-        "Trusted/MirSemantics/VecContracts",
-        "Trusted/MirSemantics/SliceContracts",
-        "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
-        "Trusted/MirSemantics/RunEndTb",
-        "Trusted/MirSemantics/X86Ops",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -240,7 +212,6 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Step/CallsTermV2",
         "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
-        "Trusted/MirSemantics/X86Dispatch",
         "Trusted/MirSemantics/Boundary",
     ),
     "Trusted/MirSemantics/Enum": (
@@ -251,15 +222,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Bytes",
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
-        "Trusted/MirSemantics/SliceSort",
-        "Trusted/MirSemantics/Iterators",
-        "Trusted/MirSemantics/StructuralContracts",
-        "Trusted/MirSemantics/VecContracts",
-        "Trusted/MirSemantics/SliceContracts",
-        "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
-        "Trusted/MirSemantics/RunEndTb",
-        "Trusted/MirSemantics/X86Ops",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -268,7 +231,6 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Step/CallsTermV2",
         "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
-        "Trusted/MirSemantics/X86Dispatch",
         "Trusted/MirSemantics/Boundary",
     ),
     "Trusted/MirSemantics/Layout": (
@@ -286,14 +248,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Bytes",
         "Trusted/MirSemantics/CoreContracts",
         "Trusted/MirSemantics/AllocContracts",
-        "Trusted/MirSemantics/SliceSort",
-        "Trusted/MirSemantics/Iterators",
-        "Trusted/MirSemantics/StructuralContracts",
-        "Trusted/MirSemantics/VecContracts",
-        "Trusted/MirSemantics/SliceContracts",
-        "Trusted/MirSemantics/CollectionContracts",
         "Trusted/MirSemantics/State",
-        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -302,7 +257,6 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Step/CallsTermV2",
         "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
-        "Trusted/MirSemantics/X86Dispatch",
         "Trusted/MirSemantics/Boundary",
     ),
     "Trusted/MirSemantics/CoreContracts": (
@@ -311,27 +265,8 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     "Trusted/MirSemantics/AllocContracts": (
         "Trusted/MirSemantics/AllocContracts",
     ),
-    "Trusted/MirSemantics/SliceSort": (
-        "Trusted/MirSemantics/SliceSort",
-    ),
-    "Trusted/MirSemantics/Iterators": (
-        "Trusted/MirSemantics/Iterators",
-    ),
-    "Trusted/MirSemantics/StructuralContracts": (
-        "Trusted/MirSemantics/StructuralContracts",
-    ),
-    "Trusted/MirSemantics/VecContracts": (
-        "Trusted/MirSemantics/VecContracts",
-    ),
-    "Trusted/MirSemantics/SliceContracts": (
-        "Trusted/MirSemantics/SliceContracts",
-    ),
-    "Trusted/MirSemantics/CollectionContracts": (
-        "Trusted/MirSemantics/CollectionContracts",
-    ),
     "Trusted/MirSemantics/State": (
         "Trusted/MirSemantics/State",
-        "Trusted/MirSemantics/RunEndTb",
         "Trusted/MirSemantics/Step/V1Core",
         "Trusted/MirSemantics/Step/PlacesV2",
         "Trusted/MirSemantics/Step/CoreDispatchV2",
@@ -340,14 +275,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Step/CallsTermV2",
         "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
-        "Trusted/MirSemantics/X86Dispatch",
         "Trusted/MirSemantics/Boundary",
-    ),
-    "Trusted/MirSemantics/RunEndTb": (
-        "Trusted/MirSemantics/RunEndTb",
-    ),
-    "Trusted/MirSemantics/X86Ops": (
-        "Trusted/MirSemantics/X86Ops",
     ),
     "Trusted/MirSemantics/Step/V1Core": (
         "Trusted/MirSemantics/Step/V1Core",
@@ -380,9 +308,6 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
         "Trusted/MirSemantics/Step/EvalStep",
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/Boundary",
-    ),
-    "Trusted/MirSemantics/X86Dispatch": (
-        "Trusted/MirSemantics/X86Dispatch",
     ),
     "Trusted/MirSemantics/Boundary": (
         "Trusted/MirSemantics/Boundary",
@@ -902,14 +827,14 @@ EXCLUDE_TRAIT_POSITIVE_SANITY_TRAITS: tuple[str, ...] = ("core::fmt::Debug",)
 EXCLUDE_TRAIT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     "capture_exclude_trait_callee_queue": (
         "capture/lowering.rs collect() callee-queue exclusion check is "
-        "defense-in-depth behind check_captured_body(), which inspects "
-        "every Call terminator whose block extraction captured as a call."
+        "defense-in-depth behind check_body_disjoint(), which inspects "
+        "every Call terminator before extract_body populates callees."
     ),
     "capture_exclude_trait_mentioned_items": (
         "capture/scope.rs check_mentioned_items() (including its None "
         "fail-closed branch) is an independent rustc MentionedItems "
         "cross-check run after Runtime(PostCleanup) extraction, behind "
-        "check_captured_body()."
+        "check_body_disjoint()."
     ),
     "capture_exclude_trait_unsize_vtable": (
         "capture/scope.rs check_unsize_cast() vtable_entries loop is "
@@ -1003,14 +928,14 @@ CAPTURE_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     "capture_instance_excluded": (
         "capture/lowering.rs capture_called_instance() refusal of an "
         "instance of an --exclude-trait item is defense-in-depth behind "
-        "check_captured_body() on the calling body, which refuses every "
-        "Call terminator that extraction captured as a call and that "
-        "reaches an excluded item, and behind check_mentioned_items()."
+        "check_body_disjoint() on the calling body, which refuses every "
+        "Call terminator that reaches an excluded item, and behind "
+        "check_mentioned_items()."
     ),
     "capture_instance_body_disjoint": (
         "capture/lowering.rs capture_called_instance() runs "
-        "check_captured_body() on the instantiated callee body behind "
-        "check_captured_body() on the calling body and "
+        "check_body_disjoint() on the instantiated callee body behind "
+        "check_body_disjoint() on the calling body and "
         "check_mentioned_items(..., instance) on the instantiated callee "
         "(which resolves concrete type-generic mentioned items for the "
         "call's arguments). Only associated constants not recorded in "

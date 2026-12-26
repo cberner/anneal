@@ -27,7 +27,7 @@ namespace Anneal.MirSymExec.V2.Canaries.TargetLayout
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirSymExec.V2.Canaries.X86
 
 /-- The identity function without an x86 feature. -/
-def body : Body := { identityBody with targetFeature := [] }
+def body : Body := { identityBody with targetFeature := .baseline }
 
 /-- A program for `target` with pointers of `bits` bits. -/
 def program (target : CaptureTarget) (bits : Nat) : Program :=

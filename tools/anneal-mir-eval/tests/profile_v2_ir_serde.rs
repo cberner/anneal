@@ -187,7 +187,7 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     for k in ["mem_size_of", "mem_zeroed", "default_val", "scalar_clone", "partial_eq_ne"] {
         ops.push(json!({"kind": k, "ty": u8_j}));
     }
-    ops.push(json!({"kind": "x86_detect", "feature": "avx512f"}));
+    ops.push(json!({"kind": "x86_detect", "avx512f": true}));
     for k in ["x86_mul_epu32", "x86_set1_epi32", "x86_set_epi64"] {
         ops.push(json!({"kind": k, "ty": u8_j}));
     }
@@ -267,7 +267,7 @@ fn manifest_extra_v5_metadata_and_external_stub_decode_and_fail_closed() {
 
 #[test]
 fn x86_requirement_round_trips_and_gates_calls() {
-    let wire = |feature: Option<&[&str]>| {
+    let wire = |feature: Option<&str>| {
         let mut body = json!({"arg_count": 0, "is_unsafe": false, "local_tys": [{"kind": "unit"}],
             "blocks": [{"statements": [], "terminator": {"kind": "ret"}}], "identity": "test::f"});
         if let Some(feature) = feature {
@@ -275,20 +275,17 @@ fn x86_requirement_round_trips_and_gates_calls() {
         }
         body
     };
-    for feature in [None, Some(&["avx2"][..]), Some(&["avx512bw", "avx512f", "sse4.1"])] {
+    for feature in [None, Some("avx2"), Some("avx512f")] {
         let _: Body = rt(wire(feature));
     }
-    assert!(serde_json::from_value::<Body>(wire(Some(&["avx2", "unknown"]))).is_err());
+    assert!(serde_json::from_value::<Body>(wire(Some("aes"))).is_err());
 
     for (caller, callee, ok) in [
         (None, None, true),
-        (None, Some(&["sse2"][..]), true),
-        (None, Some(&["avx2"]), false),
-        (Some(&["avx2"][..]), Some(&["avx2"]), true),
-        (Some(&["avx512f"]), Some(&["avx2"]), true),
-        (Some(&["avx2"]), Some(&["avx512f"]), false),
-        (Some(&["avx2"]), Some(&["avx2", "bmi1"]), false),
-        (Some(&["avx512bw", "bmi1"]), Some(&["avx2", "bmi1"]), true),
+        (None, Some("avx2"), false),
+        (Some("avx2"), Some("avx2"), true),
+        (Some("avx512f"), Some("avx2"), true),
+        (Some("avx2"), Some("avx512f"), false),
     ] {
         let mut body = wire(caller);
         body["identity"] = json!("test::caller");
@@ -357,7 +354,7 @@ fn every_core_call_op_round_trips() {
         ptr_wrapping_sub ptr_byte_offset ptr_byte_add ptr_byte_sub ptr_wrapping_byte_offset \
         ptr_wrapping_byte_add ptr_wrapping_byte_sub ptr_is_null ptr_null ptr_is_aligned";
     const MUT_ELEM: &str = "slice_index_range slice_index_range_from slice_index_range_to \
-        slice_split_at ptr_slice_from_raw_parts vec_as_ptr";
+        slice_split_at ptr_slice_from_raw_parts";
 
     let int = json!({ "width": "i16", "signed": true });
     let ty = json!({ "kind": "int", "width": "i8", "signed": false });
@@ -367,7 +364,6 @@ fn every_core_call_op_round_trips() {
         (TY, json!({ "ty": ty })),
         (ELEM, json!({ "elem": ty })),
         (ELEM_LEN, json!({ "elem": ty, "len": 4 })),
-        ("slice_sort_by_key", json!({ "path": [1, 0] })),
         (INNER, json!({ "inner": ty })),
         (INT_TY, json!({ "int_ty": int })),
         (MUT_POINTEE, json!({ "mutability": "mut", "pointee": ty })),
@@ -385,7 +381,7 @@ fn every_core_call_op_round_trips() {
         ("int_from int_try_from", json!({ "src": int, "dst": int })),
         ("ref_int_partial_eq", json!({ "int_ty": int, "is_ne": true })),
         ("unit_partial_eq", json!({ "is_ne": true })),
-        ("x86_detect", json!({ "feature": "sse4.1" })),
+        ("x86_detect", json!({ "avx512f": true })),
         ("neon_shrn_u64 neon_ext_u64 neon_shr_u64 neon_shl_u64", json!({ "imm": 1 })),
         ("ptr_cast", json!({ "mutability": "mut" })),
     ];
@@ -397,41 +393,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    const ITERATOR: &str = "size_hint slice_next_back slice_nth array_into_iter array_next \
-        vec_into_iter vec_next vec_drain drain_next drain_drop";
-    for op in ITERATOR.split_whitespace() {
-        let wire = json!({ "kind": "iterator", "op": { "kind": op } });
-        assert!(seen.insert(rt::<CoreCallOp>(wire)), "{op} parses like another operation");
-    }
-    // Operations that share one kind, by the operation that they carry.
-    let families = [
-        ("slice", "swap reverse", json!({ "elem": ty })),
-        ("slice", "binary_search", int.clone()),
-        ("structural", "clone cmp", json!({ "ty": ty })),
-        ("structural", "eq", json!({ "ty": ty, "is_ne": false })),
-        ("vec", "is_empty clear truncate pop insert remove swap_remove extend_vec", json!({})),
-        ("vec", "index_range", json!({ "mutability": "mut" })),
-        ("vec", "from_elem from_slice", json!({ "elem": ty })),
-        ("vec", "mem_take", json!({ "ty": ty })),
-        ("btree_set", "new len contains insert", json!({ "elem": ty })),
-        ("x86", "set1_epi8 shuffle_epi8", json!({ "vector": "m128i" })),
-        (
-            "x86",
-            "mm256_andnot_si256 mm256_cmpeq_epi8 mm512_broadcast_i32x4 mm512_maskz_mov_epi8 \
-             mm512_maskz_loadu_epi8 mm512_mask_storeu_epi8 bextr2_u32",
-            json!({}),
-        ),
-        ("x86", "mm512_gf2p8affine_epi64_epi8", json!({ "imm": 1 })),
-    ];
-    for (family, kinds, fields) in families {
-        for kind in kinds.split_whitespace() {
-            let mut op = fields.clone();
-            op["kind"] = json!(kind);
-            let wire = json!({ "kind": family, "op": op });
-            assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
-        }
-    }
-    assert_eq!(seen.len(), 272);
+    assert_eq!(seen.len(), 228);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

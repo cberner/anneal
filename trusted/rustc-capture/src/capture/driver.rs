@@ -1262,9 +1262,9 @@ pub(super) fn validate_profile_options(opts: &Options, expected_overflow_checks:
 /// [`check_target_feature_sets`] then checks what the text enabled.
 pub(super) fn validate_target_feature_options(
     opts: &Options,
-    expected: Option<ir::X86Feature>,
+    expected: Option<ir::X86Requirement>,
 ) -> Result<(), String> {
-    let flag = ir::X86Feature::build_flag(expected);
+    let flag = ir::X86Requirement::flag(expected);
     if opts.cg.target_feature != flag {
         return Err(format!(
             "-Ctarget-feature={flag:?} is required during capture (got {:?})",
@@ -1352,7 +1352,7 @@ pub(super) fn without_crt_static(
 fn check_session_target_features(
     tcx: TyCtxt<'_>,
     target: ir::CaptureTarget,
-    expected: Option<ir::X86Feature>,
+    expected: Option<ir::X86Requirement>,
 ) -> Result<(), Failure> {
     let sess = tcx.sess;
     let closure = expected
@@ -2039,7 +2039,7 @@ pub(super) fn verified_profile_config(
     tcx: TyCtxt<'_>,
     target: ir::CaptureTarget,
     expected_overflow_checks: bool,
-    expected_target_feature: Option<ir::X86Feature>,
+    expected_target_feature: Option<ir::X86Requirement>,
 ) -> Result<CheckedProfileConfig, Failure> {
     // `pointer_size` is the compiler's "pointer size in the default data
     // address space". `endian` is the "Endianness of the target, which must
@@ -2618,7 +2618,7 @@ pub(crate) fn run(
     // Absent, rustc uses the target's own features. The value set is closed, so
     // no list, sign or `target-cpu` reaches rustc, which would only warn about
     // some malformed values. `check_target_feature_sets` checks the result.
-    let target_feature = ir::X86Feature::build_flag(args.target_feature.map(Into::into));
+    let target_feature = ir::X86Requirement::flag(args.target_feature.map(Into::into));
     if !target_feature.is_empty() {
         compiler_args.push(format!("-Ctarget-feature={target_feature}"));
     }

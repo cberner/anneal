@@ -566,6 +566,23 @@ noncomputable def sRecFieldAssignFrame : FrameState := {
   ]
 }
 
+/-- Guard `step_v2_union_update_part`: a write to a part of a field of a union
+changes the bytes of that part and no others. The union is
+`#[repr(C)] union { padded: Padded, words: [u32; 2] }` with
+`#[repr(C)] struct Padded { a: u16, b: u32 }`. The write to `padded.b` needs no
+value of `a`, and keeps the padding of `Padded`, which `words` covers. -/
+theorem refute_step_v2_union_update_part :
+    let u32Ty : MirTy := .int .i32 false
+    let padded : MirTy := .struct_ ⟨61, 8, 2, [0, 4]⟩ [.int .i16 false, u32Ty]
+    let byte (n : UInt8) : AllocByte := .init n none
+    updateValAtProjV2 (.union_ ⟨62, 8, 2, [0, 0]⟩ [padded, .array u32Ty 2])
+        (.bytes [byte 1, .uninit, byte 3, .uninit, .uninit, .uninit, .uninit,
+          .uninit])
+        [.field 0 padded, .field 1 u32Ty] (.scalar ⟨.i32, false, 9⟩) =
+      .ok (.bytes [byte 1, .uninit, byte 3, .uninit, byte 9, byte 0, byte 0,
+        byte 0]) :=
+  rfl
+
 /-- Guard `step_v2_rec_update_proj`: `validatePlaceProjV2` and
 `updateValAtProjV2` unfold `.recAdt` so field assignment on an immediate
 self-recursive struct local updates the field in place, while a mismatched

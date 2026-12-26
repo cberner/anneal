@@ -597,7 +597,9 @@ Constructor correspondence:
   source definition order (Profile v2). Runtime values are raw `Val.bytes`
   byte buffers of length `layout.size` without provenance, so constructing a
   union from a narrow field preserves uninitialized tail bytes and reading a
-  field decodes the prefix at that field's type.
+  field decodes the prefix at that field's type. Moving or copying a union
+  keeps only the bytes that some field can have data in
+  (`Trusted.MirSemantics.copyUnionBytesV2`).
 - `.unsafeCell inner` models `core::cell::UnsafeCell<T>` under concurrent
   mode (`--concurrent`), with the exact layout and value representation of
   `inner` while keeping interior bytes opaque behind `&T`/`&[T]` validation.

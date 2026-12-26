@@ -3008,19 +3008,14 @@ fn update_val_at_proj_v2(
             Ok(())
         }
         [ProjectionElem::Field { field_idx, ty: f_ty }, rest @ ..] => {
+            if let (Ty::Union(_), Val::Bytes(bytes)) = (ty, &mut *val) {
+                let (part_ty, offset) = project_memory_layout_v2(ty, projs)?;
+                return write_union_part_v2(bytes, offset, &part_ty, &new, endian);
+            }
             let field_ty = field_ty_v2(ty, *field_idx, f_ty).ok_or_else(unsupported)?;
             if let Val::Tuple(vs) = val {
                 let field = vs.get_mut(*field_idx as usize).ok_or_else(unsupported)?;
                 return update_val_at_proj_v2(&field_ty, field, rest, new, endian);
-            }
-            if let (Ty::Union(_), Val::Bytes(bytes)) = (ty, &mut *val) {
-                let mut field = new;
-                if !rest.is_empty() {
-                    let mut old = union_field_v2(ty, bytes, &field_ty, endian)?;
-                    update_val_at_proj_v2(&field_ty, &mut old, rest, field, endian)?;
-                    field = old;
-                }
-                return write_union_field_v2(bytes, &field_ty, &field, endian);
             }
             let bound = match (val, field_idx) {
                 (Val::RangeTo(end), 0) => end,
@@ -3085,22 +3080,24 @@ fn union_field_v2(
     })
 }
 
-/// Write `val` to the field of type `field_ty` in the bytes of a union. The
-/// bytes past the end of the field keep their values.
-fn write_union_field_v2(
+/// Write `val` to the part of type `part_ty` at `offset` in the bytes of a
+/// union. The other bytes keep their values.
+fn write_union_part_v2(
     bytes: &mut [AllocByte],
-    field_ty: &Ty,
+    offset: u64,
+    part_ty: &Ty,
     val: &Val,
     endian: TargetEndian,
 ) -> Result<(), FaultDetail> {
     let new = Some(val)
-        .filter(|val| check_val(val, field_ty, true))
-        .map(|val| encode_val(endian, field_ty, val, true))
+        .filter(|val| check_val(val, part_ty, true))
+        .map(|val| encode_val(endian, part_ty, val, true))
         .transpose()?
         .filter(|new| !has_provenance(new))
         .ok_or_else(|| FaultDetail::unsupported("unmodeled write to a union field"))?;
-    bytes
-        .get_mut(..new.len())
+    let start = usize::try_from(offset).ok();
+    start
+        .and_then(|start| bytes.get_mut(start..)?.get_mut(..new.len()))
         .ok_or_else(|| FaultDetail::unsupported("union field is larger than its union"))?
         .clone_from_slice(&new);
     Ok(())

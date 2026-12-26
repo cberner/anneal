@@ -349,8 +349,12 @@ pub(super) fn exec_cell_op_v2(
             returned(Val::Bytes(vec![AllocByte::Uninit; size]))
         }
         (CoreCallOp::MaybeUninitZeroed { ty }, []) => {
+            // Returning it is a typed copy, which does not keep the padding.
             let size = host_size(maybe_uninit_size(dst_ty, ty)?)?;
-            returned(Val::Bytes(vec![AllocByte::Init { byte: 0, prov: None }; size]))
+            let zeros = vec![AllocByte::Init { byte: 0, prov: None }; size];
+            decode_val(endian, dst_ty, &zeros, true)?
+                .map(CoreCallValue::Returned)
+                .ok_or_else(|| uninit("zeroed of a type without a value"))
         }
         (CoreCallOp::MaybeUninitNew { ty }, [(arg_ty, val)]) => {
             ok_if(arg_ty.structural_eq(ty))?;

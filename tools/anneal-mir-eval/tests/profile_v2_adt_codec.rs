@@ -14,8 +14,8 @@ use anneal_mir_eval::{
     AdtTagEncoding::{self, Direct, Niche, Single},
     AllocByte, Allocation, CallerMemory, FaultKind, IntTy, IntWidth, LayoutData,
     MAX_HOST_ALLOC_BYTES, MAX_HOST_ZST_ARRAY_ELEMS, MemPlace, MemoryState, Mutability, PtrVal,
-    ScalarVal, StructLayout, StructTy, TargetEndian, TargetLayout, Ty, VEC_CAP_OFFSET_V2, Val,
-    check_val, decode_val, encode_val, layout_of_ty,
+    ScalarVal, StructLayout, StructTy, TargetEndian, TargetLayout, Ty, UnionTy, VEC_CAP_OFFSET_V2,
+    Val, check_val, decode_val, encode_val, layout_of_ty, with_target_layout,
 };
 
 const ISIZE_MAX_BYTES: u64 = TargetLayout::LP64.isize_max_bytes();
@@ -139,6 +139,91 @@ fn adt_enum_single_direct_and_niche_codecs() {
     let wrap = adt((22, 1, 0, U8), w_enc, (250, 5), &[0, 1, 2], w_vs);
     assert_eq!(decode_val(LE, &wrap, &init_b(&[255], None), true).unwrap(), Some(av(2, vec![])));
     assert_eq!(decode_val(LE, &wrap, &init_b(&[10], None), true).unwrap(), None);
+}
+
+/// A typed copy of a union has no value in the bytes that no field can have
+/// data in (`Trusted.MirSemantics.copyUnionBytesV2`).
+#[test]
+fn union_copies_have_no_values_in_padding() {
+    let union = |size: usize, align_log2, fields: Vec<Ty>| {
+        let layout =
+            StructLayout { id: 30, size, align_log2, field_offsets: vec![0; fields.len()] };
+        Ty::Union(UnionTy { layout, fields })
+    };
+    let array = |elem: &Ty, len| Ty::Array { elem: Box::new(elem.clone()), len };
+    let (u8_, u16_, u32_) = (Ty::Int(U8), Ty::Int(U16), Ty::Int(U32));
+    let one = |id, ty: &Ty, offset| st(id, 8, 2, &[offset], vec![ty.clone()]);
+    let padded = st(31, 8, 2, &[0, 4], vec![u16_.clone(), u32_.clone()]);
+    let half = st(32, 4, 1, &[0, 2], vec![u8_.clone(), u16_.clone()]);
+    let variants = vec![one(33, &u16_, 4), one(34, &u32_, 4)];
+    let tagged = adt((35, 8, 2, U8), Direct, (0, 1), &[0, 1], variants);
+    let mut niche = adt(
+        (36, 8, 2, U32),
+        Niche { untagged: 1, first: 0, last: 0, start: 0 },
+        (1, 0),
+        &[0, 1],
+        vec![st(37, 8, 2, &[], vec![]), st(38, 8, 2, &[0], vec![padded.clone()])],
+    );
+    if let Ty::AdtEnum(niche) = &mut niche {
+        niche.layout.tag_offset = 4;
+    }
+    let single = vec![st(39, 8, 2, &[0], vec![Ty::Never]), one(40, &u16_, 4)];
+    let single = adt((41, 8, 2, U8), Single, (1, 1), &[0, 1], single);
+    let cell = Ty::UnsafeCell { inner: Box::new(half.clone()) };
+    let nested = union(8, 2, vec![u32_.clone(), array(&u8_, 5)]);
+    // The fields of a union, and which of its bytes they can have data in.
+    let cases = [
+        (vec![Ty::Unit, padded.clone()], [1, 1, 0, 0, 1, 1, 1, 1]),
+        (vec![padded, array(&u32_, 2)], [1; 8]),
+        (vec![array(&u8_, 8)], [1; 8]),
+        (vec![array(&half, 2)], [1, 0, 1, 1, 1, 0, 1, 1]),
+        (vec![u32_.clone(), array(&u8_, 5)], [1, 1, 1, 1, 1, 0, 0, 0]),
+        (vec![nested, u8_.clone()], [1, 1, 1, 1, 1, 0, 0, 0]),
+        (vec![tagged], [1, 0, 0, 0, 1, 1, 1, 1]),
+        (vec![niche], [1, 1, 0, 0, 1, 1, 1, 1]),
+        (vec![single], [0, 0, 0, 0, 1, 1, 0, 0]),
+        (vec![cell, u32_], [1, 1, 1, 1, 0, 0, 0, 0]),
+        (vec![Ty::Unit], [0; 8]),
+    ];
+    let check = |ty: &Ty, data: &[u8]| {
+        let bytes: Vec<_> = (1..=data.len() as u8).collect();
+        let bytes = init_b(&bytes, None);
+        let copied = |(&byte, &data)| if data == 1 { byte } else { AllocByte::Uninit };
+        let copy: Vec<_> = bytes.iter().zip(data).map(copied).collect();
+        for endian in [TargetEndian::Little, TargetEndian::Big] {
+            let decoded = decode_val(endian, ty, &bytes, true).unwrap();
+            assert_eq!(decoded, Some(Val::Bytes(copy.clone())), "{ty:?}");
+            assert_eq!(encode_val(endian, ty, &decoded.unwrap(), true).unwrap(), copy, "{ty:?}");
+        }
+    };
+    let targets = [
+        TargetLayout::LP64,
+        TargetLayout::ILP32,
+        TargetLayout::ARM32,
+        TargetLayout::S390X,
+        TargetLayout::I686,
+        TargetLayout::MSP430,
+    ];
+    for target in targets {
+        with_target_layout(target, || {
+            for (fields, data) in &cases {
+                check(&union(8, 2, fields.clone()), data);
+            }
+            // The padding between a `u8` and a `usize`.
+            let (word, align) = (target.pointer_bytes(), target.pointer_align_log2);
+            let pair = st(42, 2 * word, align, &[0, word], vec![u8_.clone(), Ty::Int(USIZE)]);
+            let mut data = vec![1; 2 * word];
+            data[1..word].fill(0);
+            check(&union(2 * word, align, vec![pair]), &data);
+        });
+    }
+
+    // The offsets in an enum with bytes but no value are unknown
+    // (`Trusted.MirSemantics.hasUnknownPaddingV2`).
+    let no_value = st(43, 8, 2, &[0, 0], vec![u8_, Ty::Never]);
+    let no_value = adt((44, 8, 2, U8), AdtTagEncoding::Empty, (0, 0), &[0], vec![no_value]);
+    let err = decode_val(LE, &union(8, 2, vec![Ty::Unit, no_value]), &init_b(&[1; 8], None), true);
+    assert_eq!(err.unwrap_err().kind, FaultKind::Unsupported);
 }
 
 #[test]

@@ -832,12 +832,12 @@ fn the_sequential_model_follows_all_references_in_enums() {
     assert_refused("in-a-struct", &fixture, &out, "outside the Profile v2 owned data fragment");
 }
 
-/// Borrowing or reading an `Option` payload through a reference (`match
-/// &self.parent { Some(p) => ... }`, MIR `&((*r) as Some).0`) captures for
-/// niche (`Box`, `bool`) and direct-tag (`u32`, `()`) payloads, whose offset
-/// `Trusted.MirSemantics.optionPayloadOffsetV2` models. The in-memory payload
-/// of `Option<Vec<()>>` is not modeled and fails closed, as do those of
-/// `Option<bool>` and `Option<()>` in the other two models.
+/// Borrowing or reading an `Option` payload through a reference
+/// (`match &self.parent { Some(p) => ... }`, MIR `&((*r) as Some).0`)
+/// captures for niche (`Box`, `bool`) and direct-tag (`u32`, `()`) payloads,
+/// whose offset `Trusted.MirSemantics.optionPayloadOffsetV2` models. The
+/// in-memory payload of `Option<Vec<()>>` is not modeled and fails closed, as
+/// do those of `Option<bool>` and `Option<()>` in the other two models.
 #[test]
 fn profile_v2_captures_option_payload_borrows_through_references() {
     let fixture = Capture::new(

@@ -70,7 +70,8 @@ noncomputable def evalSliceSwapOutcome (m : MemoryState) (elem : MirTy)
       | .ok aBytes, .ok bBytes =>
         match writeBufBytesV2 m lay p a.toNat bBytes with
         | .error k => .fault k
-        | .ok m1 => unitOutcomeOfExcept (writeBufBytesV2 m1 lay p b.toNat aBytes)
+        | .ok m1 =>
+          unitOutcomeOfExcept (writeBufBytesV2 m1 lay p b.toNat aBytes)
 
 /-- `count` calls of `mem::swap::<elem>` on elements of the slice at `p`: `a`
 and `b`, then `a + 1` and `b - 1`, and so on. -/

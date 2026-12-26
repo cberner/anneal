@@ -72,8 +72,8 @@ pub(super) fn mentions_closure(t: ty::Ty<'_>) -> bool {
     t.walk().any(|arg| arg.as_type().is_some_and(|inner| matches!(inner.kind(), ty::Closure(..))))
 }
 
-/// Whether `def` is a closure of the sysroot `core` or `alloc`. Only the library
-/// bodies of the default profile ([`super::expand`]) build one.
+/// Whether `def` is a closure of the sysroot `core` or `alloc`. Only the
+/// library bodies of the default profile ([`super::expand`]) build one.
 pub(super) fn is_library_closure(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.def_kind(def) == DefKind::Closure
         && !tcx.is_coroutine(def)
@@ -245,9 +245,9 @@ fn concrete_closure_arg<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
 /// closures). The body of an `Fn` or `FnMut` closure `C` takes `&C` or
 /// `&mut C`, so with reference upvars that is a reference to a place that holds
 /// references. Only the default profile follows those
-/// ([`ir::Ty::is_ref_holder_v2`]), and only it admits an upvar that is a closure
-/// or holds one. Interior-mutable (`!Freeze`), `!Unpin`, and drop-glue closures
-/// stay refused.
+/// ([`ir::Ty::is_ref_holder_v2`]), and only it admits an upvar that is a
+/// closure or holds one. Interior-mutable (`!Freeze`), `!Unpin`, and drop-glue
+/// closures stay refused.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_ty_utils/src/layout.rs#L565
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
 pub(super) fn closure_ty<'tcx>(

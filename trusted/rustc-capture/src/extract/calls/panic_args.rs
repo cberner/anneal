@@ -14,9 +14,12 @@
 //! the payload, which is before it unwinds or aborts. For integers, `bool`, and
 //! `char`, the formatting code is in `core`. It reads the value, and it does
 //! nothing else that the program could notice. A reference forwards to the
-//! value behind it: "`$tr::fmt(&**self, f)`".
+//! value behind it: "`$tr::fmt(&**self, f)`". A failed `assert_eq!` or
+//! `assert_ne!` calls `assert_failed` with references to both sides, and
+//! `assert_failed_inner` shows them as "`{left:?}`" and "`{right:?}`".
 //! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/fmt/mod.rs#L2867-L2882
-//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/panicking.rs#L419-L446
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/panicking.rs#L384-L395
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/panicking.rs#L421-L445
 //! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/std/src/panicking.rs#L776-L840
 //!
 //! So the lowered program copies each value to a new local and then panics
@@ -68,6 +71,11 @@ pub(crate) struct PanicSequence<'tcx> {
 
 impl<'tcx> PanicSequence<'tcx> {
     /// The statements for `steps`, with the new locals in `temps`.
+    ///
+    /// This can only fail if there are too many locals. Each step starts from
+    /// an argument or from a local that another block uses, and capture refuses
+    /// a body if it does not support the type of such a local, with everything
+    /// in it. The new locals hold scalars and references to scalars.
     pub(in crate::extract) fn statements(
         &self,
         tcx: TyCtxt<'tcx>,
@@ -301,8 +309,14 @@ impl<'tcx> Trace<'_, 'tcx> {
     /// A constant. rustc checks that it is valid, together with what a
     /// reference in it points to. MIR names a static by a constant pointer to
     /// it, which is checked here: the static must be one that always holds the
-    /// value of its initializer. `extract::body` has the same rule for the
-    /// constants that it evaluates, such as `const` items.
+    /// value of its initializer.
+    ///
+    /// No other constant leads to a static. Capture refuses a body if one of
+    /// its `required_consts`, such as a `const` item or an associated constant,
+    /// does. This includes the constants in the fragments that rustc promotes:
+    /// "Collect `required_consts` *before* promotion". And the argument for a
+    /// const parameter is a value without an address.
+    /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/lib.rs#L460-L462
     fn constant(&self, constant: mir::Const<'tcx>) -> Option<Value<'tcx>> {
         if let mir::Const::Val(mir::ConstValue::Scalar(Scalar::Ptr(ptr, _)), _) = constant
             && let GlobalAlloc::Static(def) = self.tcx.global_alloc(ptr.provenance.alloc_id())

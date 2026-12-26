@@ -101,7 +101,8 @@ noncomputable def ssSearchTy32 : MirTy :=
 `powerpc` stores them. -/
 noncomputable def ssPowerpcMem : MemoryState :=
   { nextAllocId := 3,
-    allocations := [{ ssBuf 1 [ssB 1, ssB 0, ssB 2, ssB 0] with alignLog2 := 1 },
+    allocations := [
+      { ssBuf 1 [ssB 1, ssB 0, ssB 2, ssB 0] with alignLog2 := 1 },
       { ssBuf 2 [ssB 0, ssB 255] with alignLog2 := 1 }] }
 
 /-- `[256, 512].binary_search(&255)` is `Err(0)` on `powerpc`. -/

@@ -306,8 +306,8 @@ noncomputable def readOwnedRefV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) :
 > }"
 
 The clone never shares a buffer with the original. -/
-noncomputable def evalStructuralClone (m : MemoryState) (ty : MirTy) (p : PtrVal) :
-    Except FaultKind (Val × MemoryState) :=
+noncomputable def evalStructuralClone (m : MemoryState) (ty : MirTy)
+    (p : PtrVal) : Except FaultKind (Val × MemoryState) :=
   match readOwnedRefV2 m ty p with
   | .error k => .error k
   | .ok v => cloneValV2 m ty v

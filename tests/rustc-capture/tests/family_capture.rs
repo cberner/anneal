@@ -39,11 +39,12 @@ use std::{
 };
 
 use anneal_rustc_capture::family::{
-    BuiltinHyp, ConstParamKind, FamilyBody, FamilyConstVal, FamilyGenArgs, FamilyRvalue,
-    FamilyTerminator, HypClass, IntTy, IntWidth, PredicateDisposition, StructReprKind,
-    check_parity, check_unique_inst_names, compare_normalized_bodies, configure_session,
-    emit_lean_epilogue, emit_lean_family, emit_lean_gen_args, emit_lean_prelude,
-    extract_closed_gen_args, extract_concrete_body, lower_family, override_session_queries,
+    BuiltinHyp, ConstParamKind, FamilyBody, FamilyConstVal, FamilyCoreCallOp, FamilyGenArgs,
+    FamilyRvalue, FamilyStatement, FamilyTerminator, HypClass, IntTy, IntWidth,
+    PredicateDisposition, StructReprKind, check_parity, check_unique_inst_names,
+    compare_normalized_bodies, configure_session, emit_lean_epilogue, emit_lean_family,
+    emit_lean_gen_args, emit_lean_prelude, extract_closed_gen_args, extract_concrete_body,
+    lower_family, override_session_queries,
 };
 use anneal_testkit::{
     captured_lean::trusted_lean_lib, default_lean_path, default_prebuilt_dir, default_rust_sysroot,
@@ -788,6 +789,65 @@ pub fn panic_generic<T>(_x: T) -> ! {
             check_instance_parity(tcx, panic_fn, &panic_family, u32_args, &empty);
         },
     );
+}
+
+/// A panic whose message shows integers lowers alike in a family and in its
+/// instances. No family has a message that shows a `T`: this needs a bound such
+/// as `T: Display`, which family capture refuses.
+#[test]
+fn a_panic_that_shows_values_has_parity() {
+    let src = r#"
+pub struct Pair<T> {
+    pub first: T,
+    pub second: u32,
+}
+
+pub fn shows_scalar<T>(_x: T, n: u32) {
+    assert!(n < 10, "n={n}");
+}
+
+pub fn shows_reference<T>(_x: T, n: &u32) {
+    assert!(*n < 10, "n={n}");
+}
+
+pub fn shows_field<T>(pair: &Pair<T>) {
+    assert!(pair.second < 10, "second={}", pair.second);
+}
+
+pub fn shows_const_parameter<T, const N: usize>(_x: T, n: usize) {
+    assert!(n < N, "{n} of {N}");
+}
+
+pub fn shows_type_parameter<T: core::fmt::Display>(x: &T) {
+    panic!("x={x}");
+}
+"#;
+    run_with_crate_source(src, "panic_shows_values", &["-Cpanic=abort"], |tcx| {
+        let u32_arg = ty::GenericArg::from(tcx.types.u32);
+        let seven = ty::GenericArg::from(ty::Const::from_target_usize(tcx, 7));
+        for (name, args) in [
+            ("shows_scalar", &[u32_arg][..]),
+            ("shows_reference", &[u32_arg]),
+            ("shows_field", &[u32_arg]),
+            ("shows_const_parameter", &[u32_arg, seven]),
+        ] {
+            let local = find_local_fn(tcx, name);
+            let family =
+                lower_family(tcx, local).unwrap_or_else(|err| panic!("lower `{name}`: {err}"));
+            let copies_then_panics = family.blocks.iter().any(|block| {
+                matches!(block.statements.last(), Some(FamilyStatement::Assign { .. }))
+                    && matches!(
+                        block.terminator,
+                        FamilyTerminator::CoreCall { op: FamilyCoreCallOp::PanicAbort, .. }
+                    )
+            });
+            assert!(copies_then_panics, "`{name}` must lower its panic: {:?}", family.blocks);
+            check_instance_parity(tcx, local, &family, tcx.mk_args(args), &BTreeMap::new());
+        }
+        let err = lower_family(tcx, find_local_fn(tcx, "shows_type_parameter"))
+            .expect_err("family capture must refuse `T: Display`");
+        assert!(err.contains("unmapped trait predicate"), "unexpected error: {err}");
+    });
 }
 
 #[test]

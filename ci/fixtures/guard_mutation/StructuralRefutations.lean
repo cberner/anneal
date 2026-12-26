@@ -27,7 +27,8 @@ open Trusted.MirAst Trusted.MirSemantics
 /-- Guard `structural_read_buf_provenance`: reading an element through a
 pointer without provenance is `.undefined`. -/
 theorem refute_structural_read_buf_provenance :
-    readBufBytesV2 MemoryState.empty scU8Lay scDangling 0 1 = .error .undefined :=
+    readBufBytesV2 MemoryState.empty scU8Lay scDangling 0 1 =
+      .error .undefined :=
   rfl
 
 /-- Guard `structural_write_buf_provenance`: writing an element through a

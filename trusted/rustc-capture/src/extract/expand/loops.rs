@@ -56,12 +56,12 @@ impl Pass {
     ///   have no state of their own that changes at another time.
     /// - `Skip` first calls "`self.iter.nth(self.n - 1)`" where `next` calls
     ///   `nth(self.n)`. Both take the items one by one.
-    /// - `Enumerate` calls the closure and then counts, "`let acc = fold(acc,
-    ///   (*count, item)); *count += 1;`", while `next` counts first. That
-    ///   matters if the count overflows. A borrowed one also has another count
-    ///   when the closure panics, and at the end of a `Skip` that skips all
-    ///   items, because its `nth` counts only up to an item that it finds. None
-    ///   of this applies to `next_back`, which does not count.
+    /// - `Enumerate` calls the closure and then counts,
+    ///   "`let acc = fold(acc, (*count, item)); *count += 1;`", while `next`
+    ///   counts first. That matters if the count overflows. A borrowed one also
+    ///   has another count when the closure panics, and at the end of a `Skip`
+    ///   that skips all items, because its `nth` counts only up to an item that
+    ///   it finds. None of this applies to `next_back`, which does not count.
     /// - `Take` lowers its limit when it has an item, while `next` does so
     ///   before it asks for one. So a borrowed `Take` ends in another state.
     ///   For a source with random access it reads

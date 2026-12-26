@@ -152,7 +152,7 @@ fn tb_iterator_op<'tcx>(
 /// implicit next_back in Rev ("self.iter.next_back()") is covered by the
 /// same test on the inner type.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L319-L332
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L34-L44
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L51-L54
 pub(in crate::extract) fn iterator_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     env: TypingEnv<'tcx>,

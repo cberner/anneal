@@ -696,9 +696,29 @@ theorem pick_correct : BodySatisfiesSafeContractV2 Captured.program 2
     exact satisfies (init rfl (by rfl) hValid rfl)
       (pick_runs cm p len i o hValid.1 hW (slice_arg hValid.2.2.1) hi ho)
 
+/-- `checked` panics for 8192, which is a valid argument. So it satisfies no
+contract that rules this out. -/
+theorem checked_refutes {c : SafeContractV2} (hPre : ∀ q, c.behaviorPre q)
+    (hNo : ∀ q cm, ¬ Spec.checkedOk q.args → ¬ c.post q (.unwound cm)) :
+    ¬ BodySatisfiesSafeContractV2 Captured.program 1 Captured.body_1 c := by
+  intro hClaim
+  have hValid : ValidEntryArgsV2 Captured.body_1
+      ⟨[usize 8192#128], ⟨[]⟩⟩ := ⟨rfl, rfl, rfl, rfl, rfl⟩
+  let ⟨_, hExec⟩ := execProgV2_of_runsV2 (init rfl (by rfl) hValid rfl)
+    (checked_runs ⟨[]⟩ 8192#128 rfl rfl)
+  let ⟨_, _, out, hOut, hPost⟩ :=
+    wellFormed_and_spec_of_execV2_base _ _ _ _ hExec
+  have hBad := (hClaim.2.2 _ hValid (hPre _)).2 out hOut
+  cases out with
+  | returned _ => exact Nat.lt_irrefl _ hPost.1
+  | unwound cm => exact hNo _ cm hPost.2.1 hBad
+  | aborted _ => cases hPost.1
+
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, by decide, ?_, rfl, at_correct,
-    checked_correct, pick_correct⟩
+    checked_correct, pick_correct,
+    checked_refutes (fun _ => trivial) (fun _ _ _ h => nomatch h.1),
+    checked_refutes (fun _ => trivial) (fun _ _ hNot h => hNot h.2)⟩
   intro id body hBody
   cases id with
   | zero =>

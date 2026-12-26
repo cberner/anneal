@@ -10,8 +10,10 @@
 //! operations on one, and the uses that would show how the model represents it.
 //!
 //! The state is a struct of logical fields ([`Ty::slice_iterator_fields`]),
-//! such as the slice that is left, and not the pointers that the library keeps.
-//! The two agree as long as only the contracts of the iterator look inside.
+//! such as the slice that is left, and not the pointers that the library keeps,
+//! "`ptr: NonNull<T>`" and "`end_or_len: *const T`" in a `slice::Iter`. The two
+//! agree as long as only the contracts of the iterator look inside.
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/iter.rs#L67-L78
 
 use serde::Serialize;
 

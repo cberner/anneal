@@ -392,10 +392,11 @@ leaves unverified:
   `Trusted.Concurrency.ConcurrentClientClaim`, which covers only the threads
   of a harness.
 - A function with type or const parameters has an executable body only for
-  each set of arguments. A `.crate` capture includes every such instance that
-  the crate itself can run, but not those that a downstream crate creates with
-  arguments of its own. The producer must report each function that a
-  downstream crate may instantiate, and each that has no instance at all.
+  each set of arguments. A `.crate` capture includes every such instance whose
+  arguments the crate itself determines, even if only a downstream crate runs
+  it, but not those that a downstream crate creates with arguments of its own.
+  The producer must report each function with a body in the crate's source that
+  a downstream crate may instantiate, and each that has no instance at all.
 
 Such a capture covers every executable body except those omitted impls and
 downstream instances. -/

@@ -21,6 +21,10 @@ use crate::{
 /// elements of a slice, or return `None` for any other callee. `fn_args` are
 /// its generic arguments. `Trusted.MirSemantics` quotes the library source of
 /// each operation.
+///
+/// The library function "`get_unchecked_mut<I>(&mut self, index: I)`" takes any
+/// `SliceIndex`. The operation stands for the one with a `usize`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L684-L692
 pub(in crate::extract) fn slice_core_call_op<'tcx>(
     tcx: TyCtxt<'tcx>,
     path: &str,

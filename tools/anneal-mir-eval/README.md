@@ -79,15 +79,19 @@ CI ergonomics:
      local types and core operations from the sources of `anneal-rustc-capture`
      and runs each entry on a target for each data layout and byte order that
      capture admits. It fails on an entry without a run and says what to add. It
-     also lists the operations that no run can reach, with the reason.
+     also lists the operations that no run can reach, with the reason. Of the
+     other constructs, such as rvalues and terminators, it only checks that the
+     evaluator has each. Outside of the repository, set
+     `ANNEAL_MIR_EVAL_NO_SCHEMA=1` to go without the walk.
    - A run is `Unsupported` where Lean has no rule for sequential Profile v2:
      `Cell` operations and conversions between references and raw pointers
      (Profile v3); ordered atomic accesses, fences and futexes (the concurrent
      model); calls that only a capture for Tree Borrows contains, such as
      `windows` and `Option::map`; float arithmetic; `next_multiple_of` and
-     `div_ceil` with zero, and an overflowing `next_power_of_two`; and code that
-     the capture itself marks as unsupported, such as a panic whose message
-     shows anything but integers, `bool`s, and `char`s.
+     `div_ceil` with zero, and an overflowing `next_multiple_of` or
+     `next_power_of_two`; and code that the capture itself marks as unsupported,
+     such as a panic whose message shows anything but integers, `bool`s, and
+     `char`s.
    - In one place the evaluator is narrower than Lean, and also answers
      `Unsupported`: it does not access an under-aligned field of a packed
      struct.

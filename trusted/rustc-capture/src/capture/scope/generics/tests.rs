@@ -21,7 +21,10 @@ fn with_generics(
     crate_type: CrateType,
     check: impl FnOnce(TyCtxt<'_>, &GenericIndex, &BTreeSet<u32>) + Send,
 ) {
-    let configure = |opts: &mut Options| opts.crate_types = vec![crate_type];
+    let configure = |opts: &mut Options| {
+        opts.crate_types = vec![crate_type];
+        opts.unstable_features = rustc_feature::UnstableFeatures::Allow;
+    };
     run_unit_tcx_with("generics", source, configure, |tcx| {
         let body_owners = tcx.hir_body_owners().map(|def| def.local_def_index.as_u32()).collect();
         let (exclusions, stubs) = (ExclusionIndex::default(), StubIndex::default());
@@ -212,8 +215,35 @@ fn downstream_use_finds_what_other_crates_can_instantiate() {
     }
 }
 
-/// Downstream code can use a public item whose type names something private if
-/// the type that rustc computes from it is public.
+/// Whether downstream crates can instantiate `m::Un::g` in a crate that also
+/// has `item`. No name but the private ones leads to `m::Un`.
+fn opens_unnamed_type(item: &str) -> bool {
+    let source = format!(
+        "#![allow(private_bounds, private_interfaces, dead_code)]
+         mod m {{
+             pub struct Un;
+             impl Un {{ pub fn g<T>(&self, _t: T) {{}} fn private<T>(&self, _t: T) {{}} }}
+         }}
+         trait Leads {{ type To; }}
+         trait Convert<T> {{}}
+         struct Private;
+         impl Leads for Private {{ type To = m::Un; }}
+         impl Convert<m::Un> for Private {{}}
+         impl Convert<m::Un> for u8 {{}}
+         {item}"
+    );
+    let mut is_open = false;
+    with_generics(&source, CrateType::Rlib, |tcx, generics, _| {
+        let downstream = generics.downstream_use(tcx, ir::CrateType::Lib).unwrap();
+        let mut paths = downstream.open.iter().map(|&def| extract::canonical_def_path(tcx, def));
+        assert!(!paths.clone().any(|path| path == "m::Un::private"), "{item}");
+        is_open = paths.any(|path| path == "m::Un::g");
+    });
+    is_open
+}
+
+/// Downstream code can use a public item that names something private if rustc
+/// computes or infers a public type from it.
 #[test]
 fn downstream_use_finds_types_that_a_private_name_leads_to() {
     for item in [
@@ -233,27 +263,26 @@ fn downstream_use_finds_types_that_a_private_name_leads_to() {
         "pub trait T { const X: Option<<Private as Leads>::To>; }",
         "pub struct S<T = <Private as Leads>::To>(pub T);",
         "pub struct S<T: Leads>(pub T::To);",
+        "pub trait T<X> {} impl T<<Private as Leads>::To> for u8 {}",
+        "pub trait T {} impl T for <Private as Leads>::To {}",
+        "pub struct S<T>(T); impl S<<Private as Leads>::To> { pub fn f() {} }",
+        "pub trait T<X> {} impl<X> T<X> for u8 where Private: Leads<To = X> {}",
+        "pub trait T<X> {} impl<X> T<X> for u8 where Private: Convert<X> {}",
+        "pub trait T<X>: Convert<X> {}",
+        "pub fn f<X>() -> X where Private: Convert<X> { loop {} }",
+        "pub fn f<T: Convert<X>, X>(_: T) -> X { loop {} }",
     ] {
-        let source = format!(
-            "#![allow(private_bounds, private_interfaces, dead_code)]
-             mod m {{
-                 pub struct Un;
-                 impl Un {{ pub fn g<T>(&self, _t: T) {{}} fn private<T>(&self, _t: T) {{}} }}
-             }}
-             trait Leads {{ type To; }}
-             struct Private;
-             impl Leads for Private {{ type To = m::Un; }}
-             {item}"
-        );
-        with_generics(&source, CrateType::Rlib, |tcx, generics, _| {
-            let downstream = generics.downstream_use(tcx, ir::CrateType::Lib).unwrap();
-            let is_open = |path: &str| {
-                let paths = downstream.open.iter().map(|&def| extract::canonical_def_path(tcx, def));
-                paths.into_iter().any(|open| open == path)
-            };
-            assert!(is_open("m::Un::g"), "{item}");
-            assert!(!is_open("m::Un::private"), "{item}");
-        });
+        assert!(opens_unnamed_type(item), "{item}");
+    }
+    // rustc refuses downstream code whose types name something private, and
+    // such code never sees the type of a private function.
+    for item in [
+        "",
+        "pub struct S; impl From<Private> for S { fn from(_: Private) -> S { S } }",
+        "pub fn f(_: Private) {}",
+        "fn f() -> impl Iterator<Item = <Private as Leads>::To> { None.into_iter() }",
+    ] {
+        assert!(!opens_unnamed_type(item), "{item}");
     }
 }
 
@@ -304,12 +333,120 @@ fn downstream_use_finds_the_functions_that_constants_point_to() {
     }
 }
 
+/// A trait that no other crate can name or implement, with these items, and the
+/// functions that they name. Downstream crates can use the items through `Api`.
+fn sealed_trait(items: &str) -> String {
+    format!(
+        "mod m {{ use super::*; pub trait Sealed: Copy + 'static {{ {items} }} }}
+         impl m::Sealed for u8 {{}}
+         impl m::Sealed for u16 {{}}
+         pub trait Api: m::Sealed {{}}
+         fn on_t<T>(_t: T) {{}}
+         const fn pointer<T>() -> fn(T) {{ on_t::<T> }}
+         fn item<T>() -> impl Fn(T) {{ on_t::<T> }}"
+    )
+}
+
+/// Downstream crates can call what a provided item hands out for each impl.
+#[test]
+fn used_instances_include_those_that_provided_items_name() {
+    for items in [
+        "const F: fn(Self) = on_t::<Self>;",
+        "const F: fn(Self) = pointer::<Self>();",
+        "const F: Option<fn(Self)> = Some(Self::G); const G: fn(Self) = on_t::<Self>;",
+        "fn go(&self) -> impl Fn(Self) { on_t::<Self> }",
+        "fn go(&self) -> impl Fn(Self) { item::<Self>() }",
+        "fn go(&self) -> (u8, impl Fn(Self)) { (1, |x| on_t(x)) }",
+    ] {
+        with_generics(&sealed_trait(items), CrateType::Rlib, |tcx, generics, body_owners| {
+            let downstream = generics.downstream_use(tcx, ir::CrateType::Lib).unwrap();
+            assert!(downstream.open.is_empty(), "{items}");
+            let methods = inherited_methods(tcx, &ExclusionIndex::default()).unwrap().into_iter();
+            let methods = methods.map(|(def, args)| ty::Instance::new_raw(def, args));
+            let roots = methods.chain(downstream.fixed).collect();
+            let mut used = used(tcx, generics, body_owners, roots);
+            used.retain(|path| path.starts_with("on_t"));
+            assert_eq!(used, ["on_t::<u16>", "on_t::<u8>"], "{items}");
+        });
+    }
+}
+
+/// rustc evaluates a constant only if something reads it, and evaluating one
+/// can fail.
+#[test]
+fn downstream_use_evaluates_only_constants_that_can_be_read() {
+    let failing = "assert!(size_of::<Self>() == 1)";
+    let private = format!(
+        "trait Hidden: Sized {{ const F: Option<fn(Self)> = {{ {failing}; None }}; }}
+         impl Hidden for u16 {{}}
+         #[allow(private_bounds)] pub trait Api: Hidden {{}}"
+    );
+    for source in [sealed_trait(&format!("const OK: () = {failing};")), private] {
+        with_generics(&source, CrateType::Rlib, |tcx, generics, _| {
+            let downstream = generics.downstream_use(tcx, ir::CrateType::Lib).unwrap();
+            assert!(downstream.fixed.is_empty(), "{source}");
+            assert!(tcx.dcx().has_errors().is_none(), "{source}");
+        });
+    }
+}
+
+/// [`GenericIndex::downstream_use`] relies on these results of rustc's privacy
+/// pass for the methods that downstream crates call on a value of type `Pub`.
+#[test]
+fn items_of_an_impl_are_reachable_if_its_trait_is() {
+    let source = "pub struct Pub<T>(T);
+         pub trait Open { fn open(&self); }
+         trait Hidden { fn hidden(&self); }
+         impl<T> Open for Pub<T> { fn open(&self) {} }
+         impl<T> Hidden for Pub<T> { fn hidden(&self) {} }
+         impl<T> Pub<T> { pub fn public(&self) {} fn private(&self) {} }
+         struct Priv<T>(T);
+         impl<T> Open for Priv<T> { fn open(&self) {} }";
+    with_generics(source, CrateType::Rlib, |tcx, generics, _| {
+        let items = tcx.iter_local_def_id().filter(|&def| generics.contains(def));
+        let mut reachable: Vec<_> = items
+            .map(|def| (extract::canonical_def_path(tcx, def), is_reachable(tcx, def)))
+            .collect();
+        reachable.sort();
+        let expected = [
+            ("<Priv<T> as Open>::open", false),
+            ("<Pub<T> as Hidden>::hidden", false),
+            ("<Pub<T> as Open>::open", true),
+            ("Pub::<T>::private", false),
+            ("Pub::<T>::public", true),
+        ];
+        assert_eq!(reachable, expected.map(|(path, reachable)| (path.to_owned(), reachable)));
+    });
+}
+
+#[test]
+fn every_definition_is_open_with_an_unstable_language_feature() {
+    let source = "fn on_t<T>(_t: T) {} pub fn f() { on_t(1u8) }";
+    for (feature, open) in [("", 0), ("#![feature(trait_alias)]", 1), ("#![feature(test)]", 0)] {
+        with_generics(&format!("{feature} {source}"), CrateType::Rlib, |tcx, generics, _| {
+            let downstream = generics.downstream_use(tcx, ir::CrateType::Lib).unwrap();
+            assert_eq!(downstream.open.len(), open, "{feature}");
+        });
+    }
+}
+
 #[test]
 fn used_instances_include_those_of_code_that_capture_does_not_read() {
     for (source, crate_type, instance) in [
         (
             // rustc does not compile a private function that nothing calls.
             "#[allow(dead_code)] fn dead(x: u8) { helper(x) }
+             fn helper<T>(_t: T) {}",
+            CrateType::Rlib,
+            "helper::<u8>",
+        ),
+        (
+            // The bound of `twice` never holds, so there is no code to compile.
+            "pub struct Shared<'a>(&'a u8);
+             impl<'a> Shared<'a> {
+                 pub fn twice(&self) -> Self where Self: Clone { self.clone() }
+             }
+             pub fn f() { helper(1u8) }
              fn helper<T>(_t: T) {}",
             CrateType::Rlib,
             "helper::<u8>",

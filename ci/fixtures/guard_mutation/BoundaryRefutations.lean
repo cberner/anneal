@@ -1499,7 +1499,8 @@ noncomputable def extOwnedSlicePtrProg : Program := {
 /-- Guard `stub_boundary_v2_rejects_owned_slice_ptr`: a raw pointer to a slice
 of `Vec`s never crosses a Profile v2 function boundary. -/
 theorem refute_stub_boundary_v2_rejects_owned_slice_ptr :
-    StubBodyStaticAdmittedV2 extOwnedSlicePtrProg extOwnedSlicePtrBody = false :=
+    StubBodyStaticAdmittedV2 extOwnedSlicePtrProg extOwnedSlicePtrBody =
+      false :=
   rfl
 
 /-- Well-formed signature-only external stub body for positive Profile v2

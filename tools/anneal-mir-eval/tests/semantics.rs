@@ -5184,8 +5184,8 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
     const VALUE_CALL: &str = "core call signature is outside the Profile v2 model";
     const SLICE_CALL: &str = "core slice call signature is outside the Profile v2 model";
     const VECTOR_CALL: &str = "vector core call signature is outside the Profile v2 model";
-    // This one follows the operation and its fields.
-    const CORE_CALL: &str = " with these argument and result types";
+    const DETECT_CALL: &str =
+        "no rule for X86Detect { avx512f: false } with these argument and result types";
     const CONST_LIT: &str = "unsupported constant type/literal combination";
     const V1_PROJECTION: &str = "projected operand unsupported in Profile v1";
     const V1_TERMINATOR: &str = "unmodeled Profile v1 MIR terminator";
@@ -5416,7 +5416,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
         (
             "CoreCallOp::X86Detect",
             core_call(CoreCallOp::X86Detect { avx512f: false }),
-            CORE_CALL,
+            DETECT_CALL,
             Some(V1_TERMINATOR),
         ),
         (
@@ -5547,7 +5547,7 @@ fn ill_typed_schema5_shapes_fail_closed_during_evaluation() {
         };
         assert_eq!(detail.kind, FaultKind::Unsupported, "{name}: v2 {detail:?}");
         assert_ne!(detail.reason, ENTRY_REASON, "{name}: v2");
-        assert!(detail.reason.ends_with(v2_reason), "{name}: v2 {detail:?}");
+        assert_eq!(detail.reason, v2_reason, "{name}: v2");
 
         // Profile v1 rejects projected operands and core calls before
         // reaching these arms, and reference locals are outside its local

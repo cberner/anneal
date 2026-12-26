@@ -21,6 +21,15 @@ def panicsUnless (ok : List Val → Prop) : SafeContractV2 := {
   postUnwind := fun q cm => ¬ ok q.args ∧ cm = q.callerMem
 }
 
+/-- The function never panics. These are the default effects of a contract. -/
+def neverPanics : SafeContractV2 := {}
+
+/-- The function panics only if `ok` holds. -/
+def panicsOnlyIf (ok : List Val → Prop) : SafeContractV2 := {
+  effects := { noUnwind := false }
+  postUnwind := fun q _ => ok q.args
+}
+
 /-- `i < v.len()`, where the arguments are `v` and `i`. -/
 def atOk : List Val → Prop
   | [.slicePtr _ len, .scalar i] => i.bits.toNat < len.toNat
@@ -38,6 +47,8 @@ def pickOk : List Val → Prop
     i.bits.toNat ≠ other.bits.toNat ∧ i.bits.toNat < len.toNat
   | _ => False
 
+/-- Each function satisfies its contract. `checked` panics exactly if
+`checkedOk` does not hold, so it does not satisfy the last two. -/
 def property (p : Program) : Prop :=
   p.panicStrategy = .unwind ∧
   match Trusted.MirSemantics.getElem? p.bodies 0,
@@ -46,7 +57,9 @@ def property (p : Program) : Prop :=
   | some body0, some body1, some body2 =>
     BodySatisfiesSafeContractV2 p 0 body0 (panicsUnless atOk) ∧
     BodySatisfiesSafeContractV2 p 1 body1 (panicsUnless checkedOk) ∧
-    BodySatisfiesSafeContractV2 p 2 body2 (panicsUnless pickOk)
+    BodySatisfiesSafeContractV2 p 2 body2 (panicsUnless pickOk) ∧
+    ¬ BodySatisfiesSafeContractV2 p 1 body1 neverPanics ∧
+    ¬ BodySatisfiesSafeContractV2 p 1 body1 (panicsOnlyIf checkedOk)
   | _, _, _ => False
 
 def specs : SpecsV2 := ⟨fun _ _ => True, property⟩

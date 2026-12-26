@@ -174,12 +174,6 @@ final-status-level = "slow"
 status-level = "fail"
 global-timeout = "50m"
 
-# The driver does not list the tests that passed, so this file is the record
-# of how long each test took. `fork-ci.yml` keeps it for a day; the durations
-# in `ci/anneal_ci_lib.py` that balance the shards come from such files.
-[profile.ws-test.junit]
-path = "junit.xml"
-
 [[profile.ws-test.overrides]]
 filter = 'all()'
 threads-required = 1

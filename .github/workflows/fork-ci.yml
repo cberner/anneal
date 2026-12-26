@@ -26,7 +26,8 @@
 #
 # A pull request runs a check only if it changes a file that the check reads,
 # by the paths in `ci/checks.toml`; the `plan` job decides, and
-# `ci/fork_plan.py` explains. The trunk runs every check on every commit.
+# `ci/fork_plan.py` explains. `lint-and-tools` and `nix-rustc-capture` always
+# run, and the trunk runs every check on every commit.
 
 name: Fork CI
 
@@ -60,7 +61,6 @@ jobs:
     outputs:
       audit_pass1: ${{ steps.plan.outputs.audit_pass1 }}
       audit_pass2: ${{ steps.plan.outputs.audit_pass2 }}
-      lint_and_tools: ${{ steps.plan.outputs.lint_and_tools }}
       guard_mutation_extract: ${{ steps.plan.outputs.guard_mutation_extract }}
       ws_test: ${{ steps.plan.outputs.ws_test }}
       pinned_redb: ${{ steps.plan.outputs.pinned_redb }}
@@ -86,10 +86,11 @@ jobs:
             fi
           fi
           python3 -I -B ci/fork_plan.py plan "${base[@]}" \
-            >> "${GITHUB_OUTPUT}"
+            | tee -a "${GITHUB_OUTPUT}"
 
   # Each job below that names a check of `plan` runs unless `plan` says that
-  # the check is not needed, so a missing answer runs the check.
+  # the check is not needed, so a missing answer runs the check. If the `plan`
+  # job itself fails, these jobs do not run, and the run fails.
   audit-pass1:
     name: audit-pass1 (${{ matrix.shard }})
     needs: plan
@@ -216,12 +217,10 @@ jobs:
           nix build .#rustc-capture --no-link --no-update-lock-file \
             --max-jobs 1 --cores 2 --print-build-logs
 
+  # No plan skips this job: its tripwires scan the whole tree.
   lint-and-tools:
     name: lint-and-tools
-    needs: plan
-    if: >-
-      github.repository != 'google/anneal'
-      && needs.plan.outputs.lint_and_tools != 'false'
+    if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -262,7 +261,7 @@ jobs:
             -- python3 -I -B /work/ci/checks/lint_and_tools.py --jobs 16
 
   # The 23 tests take 20 minutes in one job, with two at a time on account
-  # of their memory, so three jobs share them.
+  # of their memory, so four jobs share them.
   pinned-redb:
     name: pinned-redb (${{ matrix.shard }})
     needs: plan
@@ -278,7 +277,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/3, 2/3, 3/3]
+        shard: [1/4, 2/4, 3/4, 4/4]
     env:
       ACTIONS_CACHE_URL: ''
       ACTIONS_RESULTS_URL: ''
@@ -538,11 +537,12 @@ jobs:
 
       - name: Upload test durations
         # The durations that balance the shards in `ci/anneal_ci_lib.py` are
-        # measured from these files.
+        # measured from these files, which `ci/checks/ws_test.py` has nextest
+        # write.
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ws-test-junit-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/scratch/**/nextest/ws-test/junit.xml
+          path: ${{ runner.temp }}/scratch/ws-test/nextest-store/ws-test/junit.xml
           if-no-files-found: warn
           retention-days: 1

@@ -44,7 +44,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--nproc", type=int, default=None)
     ap.add_argument("--meta-out", type=pathlib.Path, default=None)
     ap.add_argument("--dry-run", action="store_true")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.audit_pass == "1" and args.pass2_part != "all":
+        ap.error("--pass2-part applies to --pass 2 only")
+    return args
 
 
 def stable_toolchain_env(

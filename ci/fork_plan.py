@@ -14,19 +14,25 @@
 
 `ci/checks.toml` lists for each check the paths that it reads: its
 `input_paths`, the `context_paths` of its image, and the `input_paths` of its
-data blobs. A check passes or fails by these files alone, so a pull request
-that changes none of them gets the result that its base already has.
-`fork-ci.yml` skips such a check. Most pull requests touch a part of the
-tree, and the checks they skip are a large share of a run.
+data blobs. The upstream CI engine shows a check these files alone, so there
+a pull request that changes none of them gets the result that its base
+already has. `fork-ci.yml` skips such a check. Most pull requests touch a
+part of the tree, and the checks they skip are a large share of a run.
+
+A job of `fork-ci.yml` sees the whole checkout, so a list can lack a path
+that the job reads. Three rules bound that. `lint-and-tools` scans the whole
+tree for what no path may hold, so `fork-ci.yml` always runs it, and
+`CHECKS` does not plan it. A changed path that no list names runs every
+check. And the trunk runs every check on every commit, so what a list lacks
+shows there at the latest.
 
 `plan` prints one `<check>=true` or `<check>=false` line for each check in
 `CHECKS`, in the form that `$GITHUB_OUTPUT` takes. Without `--base` every
-check runs; `fork-ci.yml` gives no base for a push to the trunk, so the trunk
-still runs every check on every commit, and a path that is missing from a
-list here shows there at the latest. With `--base REV`, a check runs if a
-file that differs between REV and `HEAD` matches one of its paths, or one of
-`ALWAYS`, the files that decide how every job runs. Every check also runs if
-the changed files cannot be listed. `inputs` prints the patterns of one
+check runs; `fork-ci.yml` gives no base for a push to the trunk. With
+`--base REV`, a check runs if a file that differs between REV and `HEAD`
+matches one of its paths. Every check runs if such a file matches one of
+`ALWAYS`, the files that decide how every job runs, or no pattern at all, or
+if the changed files cannot be listed. `inputs` prints the patterns of one
 check.
 
 A pattern is a path relative to the repository root. `*` matches within one
@@ -48,6 +54,7 @@ MANIFEST = "ci/checks.toml"
 
 # The files that decide how every job of `fork-ci.yml` runs.
 ALWAYS = (
+    ".dockerignore",
     ".github/workflows/fork-ci.yml",
     "ci/checks.toml",
     "ci/checks/**",
@@ -63,9 +70,13 @@ ALWAYS = (
 # whose paths it reads, the workspace bundle if it needs one, and the paths
 # that only the fork's job reads.
 CHECKS: dict[str, dict[str, Any]] = {
-    "audit-pass1": {"manifest": ["audit-pass1"]},
+    # The audit's Cargo boundary walks these trees for build scripts, Cargo
+    # configuration and manifests that the workspace does not name.
+    "audit-pass1": {
+        "manifest": ["audit-pass1"],
+        "extra": ["crates/**", "tests/**", "tools/**", "trusted/**"],
+    },
     "audit-pass2": {"manifest": ["audit-pass2"]},
-    "lint-and-tools": {"manifest": ["lint-and-tools"]},
     "guard-mutation-extract": {"manifest": ["guard-mutation-extract"]},
     "ws-test": {"manifest": ["ws-test"], "bundle": True},
     # `ci/scripts/run_pinned_redb.sh` builds the capture driver and runs a
@@ -75,6 +86,12 @@ CHECKS: dict[str, dict[str, Any]] = {
         "bundle": True,
         "extra": ["ci/scripts/run_pinned_redb.sh"],
     },
+}
+
+# `fork-ci.yml` always runs this check, so no line of the plan is for it. A
+# path that only its list names runs no other check.
+UNPLANNED: dict[str, dict[str, Any]] = {
+    "lint-and-tools": {"manifest": ["lint-and-tools"]},
 }
 
 
@@ -92,7 +109,7 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
             out.append("(?:[^/]+/)*")
             i += 3
         elif pattern.startswith("**", i):
-            out.append(".*")
+            out.append(r"[\s\S]*")
             i += 2
         elif pattern[i] == "*":
             out.append("[^/]*")
@@ -119,7 +136,7 @@ def strings(value: Any, where: str) -> list[str]:
 
 def check_inputs(manifest: dict[str, Any], check: str) -> list[str]:
     """Return every pattern that decides whether `check` has to run."""
-    spec = CHECKS[check]
+    spec = {**CHECKS, **UNPLANNED}[check]
     patterns = set(ALWAYS) | set(spec.get("extra", []))
     try:
         envs, blobs = manifest["envs"], manifest["data_blobs"]
@@ -166,24 +183,37 @@ def changed_files(root: Path, base: str) -> list[str]:
             for name in result.stdout.split(b"\0") if name]
 
 
+def plan_for(
+        manifest: dict[str, Any], changed: list[str],
+) -> tuple[dict[str, bool], str]:
+    """Return which checks run for the `changed` files, and why."""
+    everything = {check: True for check in CHECKS}
+    inputs = {check: check_inputs(manifest, check) for check in CHECKS}
+    known = sorted({pattern for check in UNPLANNED
+                    for pattern in check_inputs(manifest, check)})
+    needed = {check: False for check in CHECKS}
+    for path in changed:
+        if matches(list(ALWAYS), path):
+            return everything, f"{path!r} decides how every job runs"
+        wanted = [check for check in CHECKS if matches(inputs[check], path)]
+        if not wanted and not matches(known, path):
+            return everything, f"no check lists {path!r}"
+        needed.update({check: True for check in wanted})
+    return needed, f"{len(changed)} files differ"
+
+
 def plan(root: Path, base: str | None) -> tuple[dict[str, bool], str]:
-    """Return which checks run, and why."""
+    """Return which checks run for the difference of `HEAD` from `base`."""
     everything = {check: True for check in CHECKS}
     if base is None:
         return everything, "no base to compare with"
     try:
-        manifest = load_manifest(root)
-        inputs = {check: check_inputs(manifest, check) for check in CHECKS}
-        changed = changed_files(root, base)
+        needed, reason = plan_for(
+            load_manifest(root), changed_files(root, base))
     except (OSError, ValueError, subprocess.CalledProcessError,
             tomllib.TOMLDecodeError) as error:
         return everything, f"cannot compare with {base}: {error}"
-    for path in changed:
-        if matches(list(ALWAYS), path):
-            return everything, f"{path} decides how every job runs"
-    needed = {check: any(matches(inputs[check], path) for path in changed)
-              for check in CHECKS}
-    return needed, f"{len(changed)} files differ from {base}"
+    return needed, f"{reason} from {base}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -192,7 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--base")
     inputs_parser = commands.add_parser("inputs")
-    inputs_parser.add_argument("check", choices=sorted(CHECKS))
+    inputs_parser.add_argument(
+        "check", choices=sorted({**CHECKS, **UNPLANNED}))
     args = parser.parse_args(argv)
     if args.command == "inputs":
         try:

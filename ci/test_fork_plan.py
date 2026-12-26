@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -55,6 +57,9 @@ class PatternTests(unittest.TestCase):
             ("a.b", "aXb", False),
             ("a?c", "abc", True),
             ("a?c", "a/c", False),
+            # A path may hold a line break.
+            ("theory/**", "theory/A\nB.lean", True),
+            ("*.md", "A\nB.md", True),
         ]
         for pattern, path, expected in cases:
             with self.subTest(pattern=pattern, path=path):
@@ -69,46 +74,89 @@ class ManifestTests(unittest.TestCase):
         self.manifest = fork_plan.load_manifest(ROOT)
 
     def plan_for(self, *changed: str) -> dict[str, bool]:
-        inputs = {check: fork_plan.check_inputs(self.manifest, check)
-                  for check in fork_plan.CHECKS}
-        if any(fork_plan.matches(list(fork_plan.ALWAYS), path)
-               for path in changed):
-            return dict(ALL)
-        return {check: any(fork_plan.matches(inputs[check], path)
-                           for path in changed)
-                for check in fork_plan.CHECKS}
+        return fork_plan.plan_for(self.manifest, list(changed))[0]
 
     def test_change_runs_the_checks_that_read_it(self) -> None:
         cases = [
             (["theory/Anneal/Redb/Leaf.lean"],
              needed("audit-pass1", "audit-pass2", "ws-test", "pinned-redb")),
             (["trusted/rustc-capture/src/extract/mod.rs"],
-             needed("audit-pass1", "lint-and-tools", "guard-mutation-extract",
-                    "ws-test", "pinned-redb")),
+             needed("audit-pass1", "guard-mutation-extract", "ws-test",
+                    "pinned-redb")),
             (["tests/cargo-anneal/tests/profile_v2_e2e.rs"],
-             needed("lint-and-tools", "ws-test", "pinned-redb")),
+             needed("audit-pass1", "ws-test", "pinned-redb")),
             (["ci/guard_mutation/extract_body.toml"],
-             needed("lint-and-tools", "guard-mutation-extract")),
-            (["ci/guard_mutation/mir_step.toml"], needed("lint-and-tools")),
-            (["docs/alpha.md"], needed("lint-and-tools")),
-            (["skills/README.md", "AGENTS.md"], needed("lint-and-tools")),
-            (["Cargo.lock"], ALL),
-            (["trusted/lean/lean-toolchain"], ALL),
-            (["ci/scripts/run_pinned_redb.sh"], ALL),
-            (["ci/checks.toml"], ALL),
-            (["ci/checks/ws_test.py"], ALL),
-            ([".github/workflows/fork-ci.yml"], ALL),
-            (["ci/fork_plan.py"], ALL),
-            (["ci/docker/anneal-verify.Dockerfile"], ALL),
+             needed("guard-mutation-extract")),
+            # The audit's Cargo boundary rejects these.
+            (["tools/anneal-spec/build.rs"], needed("audit-pass1")),
+            (["crates/exocrate/.cargo/config.toml"], needed("audit-pass1")),
+            # Only `lint-and-tools` reads these, and it always runs.
+            (["ci/guard_mutation/mir_step.toml"], needed()),
+            (["docs/alpha.md"], needed()),
+            (["skills/README.md", "AGENTS.md"], needed()),
             (["docs/alpha.md", "theory/Anneal/Redb/Leaf.lean"],
-             needed("audit-pass1", "audit-pass2", "lint-and-tools",
-                    "ws-test", "pinned-redb")),
-            (["LICENSE-MIT"], needed()),
+             needed("audit-pass1", "audit-pass2", "ws-test", "pinned-redb")),
             ([], needed()),
         ]
         for changed, expected in cases:
             with self.subTest(changed=changed):
                 self.assertEqual(self.plan_for(*changed), expected)
+
+    def test_change_to_how_jobs_run_runs_everything(self) -> None:
+        for path in (
+                ".dockerignore",
+                ".github/workflows/fork-ci.yml",
+                "ci/checks.toml",
+                "ci/checks/ws_test.py",
+                "ci/docker/anneal-verify.Dockerfile",
+                "ci/fork_image.py",
+                "ci/fork_plan.py",
+                "ci/pins/rust-stable.toml",
+                "ci/scripts/fork_container.sh",
+                "ci/scripts/run_pinned_redb.sh",
+                "ci/test-profile.toml"):
+            with self.subTest(path=path):
+                self.assertTrue(fork_plan.matches(list(fork_plan.ALWAYS), path))
+                plan, reason = fork_plan.plan_for(
+                    self.manifest, ["docs/alpha.md", path])
+                self.assertEqual(plan, ALL)
+                self.assertIn("decides how every job runs", reason)
+
+    def test_path_that_no_check_lists_runs_everything(self) -> None:
+        # The tripwires and the audit reject several of these, and Cargo
+        # reads a `.cargo` directory wherever it runs.
+        for path in (
+                ".cargo/config.toml",
+                "rust-toolchain.toml",
+                ".gitmodules",
+                ".gitattributes",
+                "clippy.toml",
+                "lakefile.toml",
+                "lean-toolchain",
+                "LICENSE-MIT",
+                "new-top-level/file"):
+            with self.subTest(path=path):
+                plan, reason = fork_plan.plan_for(
+                    self.manifest, ["docs/alpha.md", path])
+                self.assertEqual(plan, ALL)
+                self.assertIn("no check lists", reason)
+
+    def test_every_tracked_file_has_a_check(self) -> None:
+        # Otherwise most pull requests would run everything, and the plan
+        # would save nothing.
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOT, check=True,
+            capture_output=True).stdout.decode("utf-8").split("\0")
+        patterns = sorted({
+            pattern for check in (*fork_plan.CHECKS, *fork_plan.UNPLANNED)
+            for pattern in fork_plan.check_inputs(self.manifest, check)})
+        regexes = [fork_plan.pattern_regex(p) for p in patterns]
+        unlisted = sorted(
+            path for path in tracked
+            if path and not any(r.fullmatch(path) for r in regexes))
+        self.assertEqual(
+            unlisted,
+            [".gitignore", "LICENSE-APACHE", "LICENSE-BSD", "LICENSE-MIT"])
 
     def test_check_reads_its_image_blobs_and_bundle(self) -> None:
         inputs = fork_plan.check_inputs(self.manifest, "ws-test")
@@ -121,8 +169,43 @@ class ManifestTests(unittest.TestCase):
                 "tests/**"):
             with self.subTest(pattern):
                 self.assertIn(pattern, inputs)
-        self.assertIn("ci/scripts/run_pinned_redb.sh",
-                      fork_plan.check_inputs(self.manifest, "pinned-redb"))
+        # The fork's own check reads all that the workspace tests read.
+        self.assertLess(
+            set(inputs),
+            set(fork_plan.check_inputs(self.manifest, "pinned-redb")))
+
+    def test_inputs_are_all_the_lists_of_a_check(self) -> None:
+        names = {name for spec in (*fork_plan.CHECKS.values(),
+                                   *fork_plan.UNPLANNED.values())
+                 for name in spec["manifest"]}
+        manifest = {
+            "envs": {env: {"context_paths": [f"context/{env}"]}
+                     for env in ("check", "blob", "bundle")},
+            "data_blobs": {"b": {"env": "blob", "input_paths": ["blob/in"]}},
+            "checks": {name: {"env": "check", "data_blobs": ["b"],
+                              "input_paths": [f"in/{name}"]}
+                       for name in names},
+            "stage1": {"ws_bundle": {"env": "bundle", "sub_sandboxes": [
+                {"id": "one", "key_inputs": ["key/1"], "read_inputs": ["r/1"]},
+                {"id": "two", "key_inputs": ["key/2"], "read_inputs": ["r/2"]},
+            ]}},
+        }
+        always = set(fork_plan.ALWAYS)
+        of_check = {"context/check", "blob/in", "context/blob"}
+        of_bundle = {"context/bundle", "key/1", "r/1", "key/2", "r/2"}
+        expected = {
+            "audit-pass2": {"in/audit-pass2"} | of_check,
+            "lint-and-tools": {"in/lint-and-tools"} | of_check,
+            "audit-pass1": {"in/audit-pass1", "crates/**", "tests/**",
+                            "tools/**", "trusted/**"} | of_check,
+            "ws-test": {"in/ws-test"} | of_check | of_bundle,
+            "pinned-redb": {"in/ws-test", "ci/scripts/run_pinned_redb.sh"}
+                           | of_check | of_bundle,
+        }
+        for check, patterns in expected.items():
+            with self.subTest(check=check):
+                self.assertEqual(fork_plan.check_inputs(manifest, check),
+                                 sorted(always | patterns))
 
     def test_every_planned_job_of_the_workflow_has_a_check(self) -> None:
         import yaml
@@ -136,12 +219,14 @@ class ManifestTests(unittest.TestCase):
                 value, "${{ steps.plan.outputs." + name + " }}")
         # The job of a check, where its name is not the check's.
         job_check = {"ws-bundle": "ws-test"}
-        unplanned = {"plan", "nix-rustc-capture"}
+        unplanned = {"plan", "nix-rustc-capture", *fork_plan.UNPLANNED}
         for name, job in jobs.items():
             with self.subTest(job=name):
                 condition = " ".join(str(job["if"]).split())
                 if name in unplanned:
-                    self.assertNotIn("needs.plan", condition)
+                    self.assertEqual(
+                        condition, "github.repository != 'google/anneal'")
+                    self.assertNotIn("needs", job)
                     continue
                 check = job_check.get(name, name)
                 self.assertIn(check, fork_plan.CHECKS)
@@ -204,8 +289,8 @@ class GitTests(unittest.TestCase):
         self.write("docs/alpha.md")
         self.commit("docs")
         plan, reason = fork_plan.plan(self.root, "HEAD^1")
-        self.assertEqual(plan, needed("lint-and-tools"))
-        self.assertIn("1 files differ", reason)
+        self.assertEqual(plan, needed())
+        self.assertIn("1 files differ from HEAD^1", reason)
         self.write("theory/Anneal/A.lean")
         self.commit("theory")
         plan, _ = fork_plan.plan(self.root, "HEAD^1")
@@ -214,8 +299,7 @@ class GitTests(unittest.TestCase):
         # Both commits against the base of the first.
         plan, _ = fork_plan.plan(self.root, "HEAD~2")
         self.assertEqual(plan, needed(
-            "audit-pass1", "audit-pass2", "lint-and-tools", "ws-test",
-            "pinned-redb"))
+            "audit-pass1", "audit-pass2", "ws-test", "pinned-redb"))
 
     def test_deleted_and_renamed_files_count(self) -> None:
         self.write("theory/Anneal/A.lean")
@@ -228,7 +312,12 @@ class GitTests(unittest.TestCase):
         self.git("rm", "-q", "docs/a.md")
         self.commit("delete")
         plan, _ = fork_plan.plan(self.root, "HEAD^1")
-        self.assertEqual(plan, needed("lint-and-tools"))
+        self.assertEqual(plan, needed())
+        self.write(".cargo/config.toml")
+        self.commit("cargo configuration")
+        self.git("rm", "-q", ".cargo/config.toml")
+        self.commit("delete it")
+        self.assertEqual(fork_plan.plan(self.root, "HEAD^1")[0], ALL)
 
     def test_everything_runs_when_the_plan_cannot_be_made(self) -> None:
         self.write("docs/alpha.md")
@@ -249,6 +338,137 @@ class GitTests(unittest.TestCase):
         plan, reason = fork_plan.plan(self.root, "HEAD^1")
         self.assertEqual(plan, ALL)
         self.assertIn(fork_plan.MANIFEST, reason)
+
+
+class WorkflowTests(unittest.TestCase):
+    """The jobs of `fork-ci.yml` that the plan relies on."""
+
+    def setUp(self) -> None:
+        import yaml
+        self.jobs = yaml.safe_load(
+            (ROOT / ".github/workflows/fork-ci.yml").read_text("utf-8")
+        )["jobs"]
+
+    def test_only_a_pull_request_skips_checks(self) -> None:
+        steps = self.jobs["plan"]["steps"]
+        self.assertEqual(steps[0]["with"]["fetch-depth"], 2)
+        step = steps[1]
+        self.assertEqual(step["id"], "plan")
+        self.assertEqual(
+            step["env"], {"EVENT_NAME": "${{ github.event_name }}"})
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "repo"
+        (root / "ci").mkdir(parents=True)
+        for rel in ("ci/fork_plan.py", fork_plan.MANIFEST):
+            shutil.copy(ROOT / rel, root / rel)
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                 "-c", "commit.gpgsign=false", *args],
+                cwd=root, check=True, capture_output=True)
+
+        def outputs(event: str) -> dict[str, str]:
+            out = Path(tmp.name) / "output"
+            out.write_text("")
+            subprocess.run(
+                ["bash", "-c", step["run"]], cwd=root, check=True,
+                capture_output=True,
+                env={"PATH": os.environ["PATH"], "EVENT_NAME": event,
+                     "GITHUB_OUTPUT": str(out)})
+            return dict(line.split("=") for line in out.read_text().split())
+
+        everything = {
+            fork_plan.output_name(check): "true" for check in fork_plan.CHECKS}
+        git("init", "-q", "-b", "trunk")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        git("checkout", "-q", "-b", "change")
+        (root / "docs").mkdir()
+        (root / "docs/alpha.md").write_text("x\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "docs")
+        # A pull request's head that is not merged into its base.
+        self.assertEqual(outputs("pull_request"), everything)
+        git("checkout", "-q", "trunk")
+        (root / "theory").mkdir()
+        (root / "theory/A.lean").write_text("x\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "theory on the trunk")
+        git("merge", "-q", "--no-ff", "-m", "merge", "change")
+        # The merge differs from the base by the pull request alone.
+        self.assertEqual(
+            outputs("pull_request"), {name: "false" for name in everything})
+        for event in ("push", "schedule", "workflow_dispatch", ""):
+            with self.subTest(event=event):
+                self.assertEqual(outputs(event), everything)
+
+    def test_shards_of_a_job_are_complete(self) -> None:
+        shards = {"audit-pass1": 4, "pinned-redb": 4,
+                  "guard-mutation-extract": 10, "ws-test": 22}
+        for name, job in self.jobs.items():
+            matrix = job.get("strategy", {}).get("matrix", {})
+            with self.subTest(job=name):
+                self.assertEqual("shard" in matrix, name in shards)
+                if name in shards:
+                    total = shards[name]
+                    self.assertEqual(
+                        matrix["shard"],
+                        [f"{i}/{total}" for i in range(1, total + 1)])
+        self.assertEqual(
+            self.jobs["audit-pass2"]["strategy"]["matrix"],
+            {"part": ["audit", "canaries"]})
+
+
+class PinnedRedbShardTests(unittest.TestCase):
+    """The parts that `ci/scripts/run_pinned_redb.sh` makes of its tests."""
+
+    def setUp(self) -> None:
+        script = (ROOT / "ci/scripts/run_pinned_redb.sh").read_text("utf-8")
+        self.program = script.split("<<'PY'\n")[1].split("\nPY\n")[0]
+        self.tests = re.findall(r'^    "(\w+)": \d+,$', self.program, re.M)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.listing = Path(tmp.name) / "listing"
+
+    def part(self, shard: str, tests: list[str]) -> list[str]:
+        self.listing.write_text(
+            "".join(f"{test}: test\n" for test in tests) + "\n3 tests\n")
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", "-", shard, str(self.listing)],
+            input=self.program, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise ValueError(done.stderr)
+        return done.stdout.split()
+
+    def test_parts_hold_every_test_once(self) -> None:
+        self.assertEqual(len(self.tests), 23)
+        tests = [*self.tests, "verifies_pinned_redb_unlisted", "other_kind"]
+        for total in range(1, 8):
+            parts = [self.part(f"{i}/{total}", tests)
+                     for i in range(1, total + 1)]
+            with self.subTest(total=total):
+                self.assertEqual(
+                    sorted(test for part in parts for test in part),
+                    sorted(tests))
+                self.assertNotIn([], parts)
+
+    def test_part_holds_whole_kinds_where_it_can(self) -> None:
+        kinds = [sorted({test.split("_")[0] for test in part})
+                 for part in (self.part(f"{i}/4", self.tests)
+                              for i in range(1, 5))]
+        self.assertEqual(
+            sorted(kinds),
+            [["captures", "matches"], ["checks"], ["verifies"], ["verifies"]])
+
+    def test_more_parts_than_tests_and_bad_shards(self) -> None:
+        self.assertEqual(self.part("1/3", ["a_x"]), ["a_x"])
+        self.assertEqual(self.part("3/3", ["a_x"]), [])
+        for shard in ("0/3", "4/3", "1/0", "1", "a/b", "1/3 ", "-1/3"):
+            with self.subTest(shard=shard):
+                with self.assertRaises(ValueError):
+                    self.part(shard, self.tests)
 
 
 class CommandLineTests(unittest.TestCase):

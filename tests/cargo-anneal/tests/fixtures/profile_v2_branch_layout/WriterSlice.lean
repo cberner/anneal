@@ -7,8 +7,7 @@
 -- those terms.
 
 prelude
-import LeafContext
-import LeafSlice
+import WriterReference
 import WriterFrame
 import WriterBytes
 import SharedSubslice
@@ -16,12 +15,22 @@ import SharedArray
 
 namespace WriterSlice
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp TbTrace
-open LeafContext LeafMir PageInput WriterHeap
+open PageInput WriterHeap
 open SharedGet (byte refBytes slice)
 open SharedArray (pagePtr success)
 open SharedUse (usize)
 
-variable {s : StateTb} {x : Heap} {d : Data} {t i off len size : Nat}
+structure PageBacking (bs : Spec.Bytes) (s : StateTb) : Prop where
+  page : findAllocation 1 s.mem.allocations =
+    some ⟨1, 0, .mut, storage bs, true⟩
+  small : bs.length < isizeMaxBytes
+
+theorem PageBacking.pageAlloc {bs : Spec.Bytes} {s : StateTb}
+    (h : PageBacking bs s) : SharedHeap.Found s.mem 1 bs.length :=
+  ⟨_, (CountRoots.miriFindAllocation_eq 1 _).trans h.page, rfl,
+    List.length_map _⟩
+
+variable {s : StateTb} {x : Heap} {bs : Spec.Bytes} {t i off len size : Nat}
 
 abbrev subslice (off len : Nat) :=
   Val.slicePtr (pagePtr off) (UInt64.ofNat len)
@@ -114,18 +123,18 @@ private theorem borrowSlice (valid : Valid s.mem x)
 
 -- Indexing protects the entire page. Only the requested interval needs
 -- a fresh tag that survives the return, even for an empty interval.
-theorem sliceIndexRange {l r : Nat} (h : Backing d s) (valid : Valid s.mem x)
-    (active : (x.path 1).active t) (order : l ≤ r) (bound : r ≤ d.page.length) :
+theorem sliceIndexRange {l r : Nat} (h : PageBacking bs s) (valid : Valid s.mem x)
+    (active : (x.path 1).active t) (order : l ≤ r) (bound : r ≤ bs.length) :
     Tagged x s.mem i (.sliceIndexRange .shared byte)
-      [(refBytes, view d.page),
+      [(refBytes, view bs),
        (.range usize, .range (UInt64.ofNat l) (UInt64.ofNat r))]
       [tag t, .none] refBytes (slice l r) tag := by
   intro st eq
   have page := h.page
   have found := h.pageAlloc
   rw [← eq] at page found valid ⊢
-  have small : d.page.length < isizeMaxBytes := h.stored.small
-  have room : l + (r - l) ≤ d.page.length := by
+  have small : bs.length < isizeMaxBytes := h.small
+  have room : l + (r - l) ≤ bs.length := by
     rw [Nat.add_sub_of_le order]
     exact bound
   let ⟨y, start, validY, protectedPage⟩ :=
@@ -135,13 +144,13 @@ theorem sliceIndexRange {l r : Nat} (h : Backing d s) (valid : Valid s.mem x)
   let ⟨w, finish, validW, kept, keep⟩ :=
     endCall valid validZ (protectedPage.extend more) (slice l r) (tag y.next)
   have result : execCoreCallOpWithMemOutcome st.mem
-      (.sliceIndexRange .shared byte) [(refBytes, view d.page),
+      (.sliceIndexRange .shared byte) [(refBytes, view bs),
         (.range usize, .range (UInt64.ofNat l) (UInt64.ofNat r))]
       refBytes = .ok (slice l r) st.mem :=
     SharedGet.subslice page small order bound
   refine ⟨w, y.next, ?_, validW, kept, ?_⟩
   · change tbBeginTransientSliceCall {} {} (x.apply st) refBytes
-      (view d.page) (tag t) [] = _ at start
+      (view bs) (tag t) [] = _ at start
     change tbReborrowVal (y.apply st) none .default_ false refBytes
       (slice l r) (tag x.next) {} none [] = _ at loan
     dsimp only [execCoreCallTb, refBytes, view, lookupLocalFacts]
@@ -155,10 +164,10 @@ theorem sliceIndexRange {l r : Nat} (h : Backing d s) (valid : Valid s.mem x)
   · rw [keep 1]
     exact fresh
 
-theorem sliceIndex (h : Backing d s) (valid : Valid s.mem x)
-    (active : (x.path 1).active t) (bound : off + len ≤ d.page.length) :
+theorem sliceIndex (h : PageBacking bs s) (valid : Valid s.mem x)
+    (active : (x.path 1).active t) (bound : off + len ≤ bs.length) :
     Tagged x s.mem i (.sliceIndexRange .shared byte)
-      [(refBytes, view d.page),
+      [(refBytes, view bs),
        (.range usize, .range (UInt64.ofNat off) (UInt64.ofNat (off + len)))]
       [tag t, .none] refBytes (subslice off len) tag := by
   have step := sliceIndexRange (i := i) h valid active
@@ -171,8 +180,8 @@ theorem sliceIndex (h : Backing d s) (valid : Valid s.mem x)
 -- indexing. In both cases &*p validates and retags the shifted interval.
 theorem refDeref {tys : List MirTy} {ls : Slots} {ts : TbTrace.Tags}
     {mode : Mutability} {dst : Nat}
-    (h : Backing d s) (valid : Valid s.mem x) (active : (x.path 1).active t)
-    (bound : off + len ≤ d.page.length)
+    (h : PageBacking bs s) (valid : Valid s.mem x) (active : (x.path 1).active t)
+    (bound : off + len ≤ bs.length)
     (ty : Trusted.MirSemantics.getElem? tys i = some (.ref mode (.slice byte)))
     (val : Trusted.MirSemantics.getElem? ls i = some (slot (subslice off len)))
     (tv : Trusted.MirSemantics.getElem? ts i = some (tag t)) :
@@ -180,7 +189,7 @@ theorem refDeref {tys : List MirTy} {ls : Slots} {ts : TbTrace.Tags}
       (.ref .shared ⟨i, [.deref]⟩) (subslice off len) (tag x.next)
       (fun y => (y.path 1).active x.next) := by
   have good := WriterBytes.sliceRef (req := mode) h.page (fun _ => rfl)
-    bound h.stored.small
+    bound h.small
   intro st eq
   let ⟨y, step, ok, more, fresh⟩ :=
     LeafSlice.refDeref (k := dst) valid active good ty val tv st eq
@@ -190,8 +199,8 @@ theorem refDeref {tys : List MirTy} {ls : Slots} {ts : TbTrace.Tags}
 -- supplies both the provenance check and the bytes of the owned array.
 theorem copyWord {layout : AdtEnumLayout} {ok err : StructLayout}
     {k n eid : Nat}
-    (h : Backing d s) (valid : Valid s.mem x) (active : (x.path 1).active t)
-    (field : Fields.WordAt d.page off k n) (pos : 0 < k) (dst : Nat) :
+    (h : PageBacking bs s) (valid : Valid s.mem x) (active : (x.path 1).active t)
+    (field : Fields.WordAt bs off k n) (pos : 0 < k) (dst : Nat) :
     WriterSteps.Calls x s.mem {} dst {} (.arrayTryFromSlice byte k)
       [(refBytes, subslice off k)] [tag t]
       (SharedArray.resultTy k layout ok err eid) (success k n) .none := by
@@ -199,7 +208,7 @@ theorem copyWord {layout : AdtEnumLayout} {ok err : StructLayout}
   have page := h.page
   have found := h.pageAlloc
   rw [← eq] at page found valid ⊢
-  have small : d.page.length < isizeMaxBytes := h.stored.small
+  have small : bs.length < isizeMaxBytes := h.small
   have fits := Nat.lt_of_le_of_lt
     (Nat.le_trans (Nat.le_add_left k off) field.bound) small
   let ⟨addr, count, bound⟩ := bounds small field.bound
@@ -223,12 +232,5 @@ theorem copyWord {layout : AdtEnumLayout} {ok err : StructLayout}
   rw [show (z.apply st).mem = st.mem from rfl,
     SharedArray.copy count check loaded]
   exact finish
-
-theorem arrayTryFromSlice {n : Nat} (h : Backing d s) (valid : Valid s.mem x)
-    (active : (x.path 1).active t) (field : Fields.WordAt d.page off 4 n)
-    (dst : Nat) :
-    WriterSteps.Calls x s.mem {} dst {} (.arrayTryFromSlice byte 4)
-      [(refBytes, subslice off 4)] [tag t] ty_12 (success 4 n) .none :=
-  copyWord h valid active field (by decide) dst
 
 end WriterSlice

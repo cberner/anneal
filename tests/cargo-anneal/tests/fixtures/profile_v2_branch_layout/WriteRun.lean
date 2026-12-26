@@ -32,21 +32,31 @@ abbrev Args.page (a : Args) := Val.slicePtr a.ptr a.n
 abbrev Args.num (a : Args) := unsigned .isize a.count
 abbrev Args.field (a : Args) := Val.slicePtr (countPtr a.ptr) 2
 
-abbrev tag : BitVec 8 := 1
-abbrev block := 1
+-- Both constructors use the same checked tag store and u16 copy.
+-- The branch constructor has a leading assertion, two fewer arguments
+-- and four extra assertion temporaries. These constants locate the
+-- common instructions in each independently captured body.
+abbrev branchBuilder := Nat.beq body_0.argumentCount 3
+abbrev tag : BitVec 8 := if branchBuilder then 2 else 1
+abbrev block := if branchBuilder then 3 else 1
+abbrev retTemps := if branchBuilder then 3 else 5
+abbrev firstBlock := if branchBuilder then 1 else 0
+abbrev firstIndex := if branchBuilder then 6 else 2
 
 def head (a : Args) : List LocalSlot :=
-  [empty, slot a.page, slot a.num, slot a.kw, slot a.vw, slot a.budget]
+  if branchBuilder then
+    [empty, slot a.page, slot a.num, slot a.kw, .dead, .dead, .dead, .dead]
+  else [empty, slot a.page, slot a.num, slot a.kw, slot a.vw, slot a.budget]
 
 noncomputable def beginWrite (cm : CallerMemory) (a : Args) : State :=
-  stateV2 (frameV2 0 0 2 (head a ++
-    [slot (word 0), empty, empty, empty] ++ List.replicate 17 .dead))
+  stateV2 (frameV2 0 firstBlock firstIndex (head a ++
+    [slot (word 0), empty, empty, empty] ++ List.replicate (12 + retTemps) .dead))
     cm (entryMemoryWithCaller cm)
 
 noncomputable def checked (cm : CallerMemory) (a : Args) (ok : Bool) : State :=
-  stateV2 (frameV2 0 0 5 (head a ++
+  stateV2 (frameV2 0 firstBlock (firstIndex + 3) (head a ++
     [slot (word 0), empty, slot (word a.n.toNat), slot (.bool ok)] ++
-    List.replicate 17 .dead)) cm (entryMemoryWithCaller cm)
+    List.replicate (12 + retTemps) .dead)) cm (entryMemoryWithCaller cm)
 
 private theorem metadata {ts : List MirTy} {ls ls' : List LocalSlot}
     {m : MemoryState} {p : PtrVal} {n : UInt64} {op : Operand}
@@ -112,7 +122,7 @@ noncomputable def atBlock (b i : Nat) (cm : CallerMemory) (m : MemoryState)
     (a : Args) (temps : List LocalSlot) :=
   stateV2 (frameV2 0 (block + b) i (head a ++
     [.dead, empty, slot (word a.n.toNat), empty] ++ temps ++
-      List.replicate 5 .dead)) cm m
+      List.replicate retTemps .dead)) cm m
 
 noncomputable def index (cm tagged : CallerMemory) (a : Args) :=
   atBlock 0 9 cm (heap cm tagged) a

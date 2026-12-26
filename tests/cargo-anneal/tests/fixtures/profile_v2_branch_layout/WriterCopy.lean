@@ -99,7 +99,8 @@ private theorem finish (valid : Valid s.mem x)
     (src : Found s.mem id len) (dst : Found s.mem 1 size)
     (reader : (x.path id).reader u)
     (writer : WriterTree.Access (x.path 1) t .write .visitChildrenOfAccessed)
-    (bound : pos.toNat + len ≤ size) (tags : s.memTags = [⟨2, 32, 2⟩])
+    (bound : pos.toNat + len ≤ size) {slot : Nat}
+    (tags : s.memTags = [⟨2, slot, 2⟩])
     (m : MemoryState) :
     ∃ tree, tbFinishCopy (x.apply s) byte (ptr id) ⟨some 1, pos, .isize⟩
         (tag u) (tag t) len (.ok .unit m) =
@@ -203,7 +204,8 @@ theorem copyFromSlice {page xs : Bytes} {align : Nat} {mode : Mutability}
       some ⟨1, 0, .mut, storage page, true⟩)
     (ne : id ≠ 1) (bound : off + xs.length ≤ page.length)
     (small : page.length < 9223372036854775808)
-    (tags : s.memTags = [⟨2, 32, 2⟩]) :
+    {slot : Nat}
+    (tags : s.memTags = [⟨2, slot, 2⟩]) :
     let m' := WriterBytes.update s.mem (LeafBuild.write page off xs)
     ∃ y, execCoreCallTb {} dstIdx {} (x.apply s) (.sliceCopyFromSlice byte)
         [(slice .mut, .slicePtr ⟨some 1, UInt64.ofNat off, .isize⟩

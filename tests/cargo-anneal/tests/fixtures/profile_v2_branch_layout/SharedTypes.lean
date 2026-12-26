@@ -32,6 +32,12 @@ theorem append {xs : List MirTy} (ys : List MirTy)
       rw [step] at h
       exact ih h
 
+theorem joinWalk {xs ys : List MirTy} {a b c : ReadTypes.Tables}
+    (h : recAdmitWalkListV2 none xs a = some b)
+    (t : recAdmitWalkListV2 none ys b = some c) :
+    recAdmitWalkListV2 none (xs ++ ys) a = some c :=
+  (ReadTypes.append ys h).trans t
+
 def Checked (bs : List Body) (a : Tables) : Prop :=
   ∃ b, recAdmitWalkListV2 none (bodiesLocalTysV2 bs) a = some b
 

@@ -7,7 +7,7 @@
 -- those terms.
 
 prelude
-import LeafSlice
+import WriterReference
 
 namespace TbTrace
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp

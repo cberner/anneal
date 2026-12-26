@@ -9,7 +9,7 @@
 prelude
 import WriterSpill
 import WriterEntry
-import LeafRecord
+import WriterFields
 
 namespace WriterSpill
 open Trusted.MirAst Trusted.MirSemantics WriterHeap WriterRoots

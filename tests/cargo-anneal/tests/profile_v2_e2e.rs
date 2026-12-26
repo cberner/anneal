@@ -211,6 +211,32 @@ fn rejects_raw_leaf_builder_inverted_final_count() {
 }
 
 #[test]
+fn verifies_raw_branch_builder() {
+    core_contracts::check_raw_branch_builder(None);
+}
+
+#[test]
+fn rejects_stricter_raw_branch_builder() {
+    core_contracts::check_raw_branch_builder(Some(("num_keys > 0", "num_keys > 1")));
+}
+
+#[test]
+fn rejects_skipped_raw_branch_builder_key() {
+    core_contracts::check_raw_branch_builder(Some((
+        "self.keys_written += 1",
+        "self.keys_written += 2",
+    )));
+}
+
+#[test]
+fn rejects_raw_branch_builder_wrong_child() {
+    core_contracts::check_raw_branch_builder(Some((
+        "PageNumber::serialized_size() * i",
+        "PageNumber::serialized_size() * (i + 1)",
+    )));
+}
+
+#[test]
 fn verifies_branch_layout() {
     core_contracts::check_branch_layout(None);
 }

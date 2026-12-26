@@ -47,7 +47,7 @@ private theorem vec_clone_ok (q : Query)
     (l := argLayout Captured.body_0) hV .vec .usize rfl rfl hR
   let ⟨hR1, hRd1⟩ := h.first_ok
   let ⟨v', m1, hE1, ⟨ids', hV'⟩, hFr, _⟩ :=
-    clone_vecLike (freshV2_entry q.callerMem) h.value hRd1
+    clone_vecLike (copies := true) (freshV2_entry q.callerMem) h.value hRd1
   have h' := h.framed hFr
   let ⟨hR2, _, _, hX⟩ := h'.second_ok
   let ⟨hCk, hS, hRV, hD⟩ := return_twoFields
@@ -112,7 +112,7 @@ private theorem opt_clone_ok (q : Query)
     (l := argLayout Captured.body_5) hV .option .bool rfl rfl hR
   let ⟨hR1, hRd1⟩ := h.first_ok
   let ⟨v', m1, hE1, ⟨ids', hV'⟩, hFr, _⟩ :=
-    clone_vecLike (freshV2_entry q.callerMem) h.value hRd1
+    clone_vecLike (copies := true) (freshV2_entry q.callerMem) h.value hRd1
   have h' := h.framed hFr
   let ⟨hR2, _, _, hX⟩ := h'.second_ok
   let ⟨hCk, hS, hRV, hD⟩ := return_twoFields

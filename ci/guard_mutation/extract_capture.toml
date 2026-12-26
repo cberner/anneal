@@ -468,6 +468,66 @@ expected_baseline_diagnostic = "references excluded item"
 exclude_traits = ["core::fmt::Debug"]
 
 [[guards]]
+guard_id = "capture_exclude_trait_live_block"
+target_file = "trusted/rustc-capture/src/extract/mod.rs"
+mode = "capture"
+description = "ExtractedBody::faulting_blocks marks only blocks captured as an empty faulting block, so a live block that may run an excluded impl refuses the body"
+anchor = """
+            statements.is_empty()
+                && matches!(terminator, RawTerminator::Resolved(ir::Terminator::Unsupported))"""
+replacement = """
+            let _ = (statements, terminator);
+            true"""
+negative_source = """
+use core::fmt::{Debug, Formatter, Result};
+#[derive(Debug)]
+pub enum E { A }
+pub fn show(e: &E, f: &mut Formatter<'_>) -> Result { Debug::fmt(e, f) }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "direct call references excluded item"
+expected_fallback_diagnostic = "callee-queue hit on excluded item"
+allow_downstream_fallback = true
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_panicked_tail"
+target_file = "trusted/rustc-capture/src/extract/faulting.rs"
+mode = "unit"
+description = "blocks that the program runs after the captured body has panicked are not faulting, so they may not refer to an excluded impl"
+anchor = "            if !unwinds && std::mem::take(&mut faulting[target.as_usize()]) {"
+replacement = "            if false && !unwinds && std::mem::take(&mut faulting[target.as_usize()]) {"
+unit_test_name = "extract::tests::blocks_that_run_after_a_captured_panic_are_not_faulting"
+
+[[guards]]
+guard_id = "capture_exclude_trait_trait_objects"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
+mode = "capture"
+description = "runs_outside_claim refuses an erased panic that formats an excluded impl in a program with trait objects, because a downstream type can lead to it"
+anchor = "        } else if has_trait_objects {"
+replacement = "        } else if false && has_trait_objects {"
+negative_source = """
+#[derive(Debug)]
+pub enum E { A }
+pub trait Get { fn get(&self) -> u8; }
+pub struct One;
+impl Get for One { fn get(&self) -> u8 { 1 } }
+pub fn f(from: &dyn Get, e: E) { if from.get() != 1 { panic!("{e:?}") } }
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "the claim does not rule this out"
+exclude_traits = ["core::fmt::Debug"]
+
+[[guards]]
+guard_id = "capture_exclude_trait_concurrent"
+target_file = "trusted/rustc-capture/src/capture/scope/exclusion_body.rs"
+mode = "unit"
+description = "runs_outside_claim refuses an erased panic that formats an excluded impl under --concurrent, because the claim covers only a harness"
+anchor = "        if mode == ir::AliasingMode::ConcurrentV2 {"
+replacement = "        if false && mode == ir::AliasingMode::ConcurrentV2 {"
+unit_test_name = "capture::tests::some_claims_leave_out_runs"
+
+[[guards]]
 guard_id = "capture_exclude_trait_nested_def"
 target_file = "trusted/rustc-capture/src/capture/scope/exclusion.rs"
 mode = "capture"

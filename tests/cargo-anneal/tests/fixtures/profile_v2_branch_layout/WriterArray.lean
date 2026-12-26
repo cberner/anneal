@@ -59,26 +59,46 @@ private theorem bits (small : n < 4294967296) :
     (BitVec.ofNat 128 n).toNat = n :=
   bv_toNat_ofNat_of_lt (Nat.lt_trans small (by decide))
 
--- The key and value tables both store absolute endpoints. The bound
--- on the endpoint selects Ok and rules out truncation of the payload.
+-- The count and the absolute endpoints use different integer widths.
+-- In each case the bound selects Ok and rules out truncation.
+abbrev half (n : Nat) : Val := .scalar ⟨.i16, false, BitVec.ofNat 128 n⟩
+
+private theorem narrow (s : StateTb) (dst : Nat) (w : IntWidth)
+    (smaller : intWidthModulus w ≤ intWidthModulus .isize)
+    (cast : intTryFromPairAdmitted .isize false w false = true)
+    (small : n < intWidthModulus w) :
+    execCoreCallTb {} dst {} s (.intTryFrom .isize false w false)
+      [(usize, word n)] [.none]
+      (.adtEnum l [.struct_ a [.int w false], .struct_ b [errorTy c eid]]) [] =
+      (.ok (.adtVal 0 (.tuple [unsigned w (BitVec.ofNat 128 n)]))
+        s.mem, .none, s) := by
+  have fits : (BitVec.ofNat 128 n).toNat < intWidthModulus w :=
+    Nat.lt_of_le_of_lt (Nat.mod_le _ _) small
+  have wide := Nat.lt_of_lt_of_le fits smaller
+  dsimp only [execCoreCallTb, execCoreCallOpWithVTablesOutcome]
+  unfold errorTy
+  rw [show word n = unsigned .isize (BitVec.ofNat 128 n) from rfl,
+    try_unsigned wide cast (admitted eid) ?_ (decide_eq_true fits)]
+  · change (CoreCallOutcome.ok (.adtVal 0
+      (.tuple [scalarResult w (BitVec.ofNat 128 n).toNat])) s.mem,
+      TbTagVal.none, s) = _
+    rw [bv_toNat_ofNat_of_lt (Nat.lt_of_lt_of_le small
+      (intWidthModulus_le_2_128 w)), scalarResult, Nat.mod_eq_of_lt small]
+    rfl
+  · rfl
+
+theorem count (s : StateTb) (dst : Nat) (small : n < 65536) :
+    execCoreCallTb {} dst {} s (.intTryFrom .isize false .i16 false)
+      [(usize, word n)] [.none] (.adtEnum l
+        [.struct_ a [.int .i16 false], .struct_ b [errorTy c eid]]) [] =
+      (.ok (.adtVal 0 (.tuple [half n])) s.mem, .none, s) :=
+  narrow s dst .i16 (by decide) rfl small
+
 theorem intTryFrom (s : StateTb) (dst : Nat) (small : n < 4294967296) :
     execCoreCallTb {} dst {} s (.intTryFrom .isize false .i32 false)
       [(usize, word n)] [.none] (resultTy l a b c eid) [] =
-      (.ok (success n) s.mem, .none, s) := by
-  have fits : (BitVec.ofNat 128 n).toNat < intWidthModulus .i32 :=
-    Nat.lt_of_le_of_lt (Nat.mod_le _ _) small
-  have wide : (BitVec.ofNat 128 n).toNat < intWidthModulus .isize :=
-    Nat.lt_trans fits (by decide)
-  dsimp only [execCoreCallTb, execCoreCallOpWithVTablesOutcome]
-  unfold resultTy errorTy
-  rw [show word n = unsigned .isize (BitVec.ofNat 128 n) from rfl,
-    try_unsigned wide rfl (admitted eid) ?_ (decide_eq_true fits)]
-  · change (CoreCallOutcome.ok (.adtVal 0
-      (.tuple [scalarResult .i32 (BitVec.ofNat 128 n).toNat])) s.mem,
-      TbTagVal.none, s) = _
-    rw [bits small, scalarResult,
-      Nat.mod_eq_of_lt (show n < intWidthModulus .i32 from small)]
-  · rfl
+      (.ok (success n) s.mem, .none, s) :=
+  narrow s dst .i32 (by decide) rfl small
 
 theorem resultUnwrap (s : StateTb) (dst : Nat) (small : n < 4294967296) :
     execCoreCallTb {} dst {} s (.resultUnwrap (.int .i32 false) (errorTy c eid))
@@ -117,6 +137,22 @@ theorem intToLeBytes (s : StateTb) (dst : Nat) (small : n < 4294967296) :
     execAllocCoreCallInfallible, execCoreCallWithMemOutcome, execCoreCallOp,
     execIntToBytes, u32]
   rw [well, bits small]
+  dsimp only [encodeUInt]
+  rw [littleBytes]
+  rfl
+
+theorem countBytes (s : StateTb) (dst : Nat) (small : n < 65536) :
+    execCoreCallTb {} dst {} s (.intToLeBytes .i16 false)
+      [(.int .i16 false, half n)] [.none] (.array byte 2) [] =
+      (.ok (arrayVal (little 2 n)) s.mem, .none, s) := by
+  have well : (ScalarVal.mk .i16 false (BitVec.ofNat 128 n)).wf = true := by
+    dsimp only [ScalarVal.wf]
+    rw [truncateBits_ofNat_of_lt .i16 small, beq_self_eq_true]
+  dsimp only [execCoreCallTb, execCoreCallOpWithVTablesOutcome,
+    execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
+    execAllocCoreCallInfallible, execCoreCallWithMemOutcome, execCoreCallOp,
+    execIntToBytes, half]
+  rw [well, bits (Nat.lt_trans small (by decide))]
   dsimp only [encodeUInt]
   rw [littleBytes]
   rfl

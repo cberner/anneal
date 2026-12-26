@@ -249,7 +249,7 @@ private theorem clear_tags {tags : List MemPtrTag}
     rw [SharedBorrow.beq_false (clean u (.head _))]
     rfl
 
-variable {ty : MirTy} {v : Val} {tv : TbTagVal}
+variable {ty : MirTy} {v : Val} {tv : TbTagVal} {tags : List MemPtrTag}
 
 private theorem store (free : Fresh x s.mem.nextAllocId)
     (missing : findAllocation s.mem.nextAllocId s.mem.allocations = none)
@@ -257,12 +257,12 @@ private theorem store (free : Fresh x s.mem.nextAllocId)
     (layout : layoutOfTyV2 ty = some lay)
     (encoded : encodeValV2 profileV2TargetEndian ty v = .ok bytes)
     (len : bytes.length = lay.size)
-    (plain : tbRecordValTags s.mem.nextAllocId 0 ty v tv s.memTags =
-      s.memTags) :
+    (recorded : tbRecordValTags s.mem.nextAllocId 0 ty v tv s.memTags = tags) :
     let y := spill x s.mem.nextAllocId lay.size
     let st := state s x.next lay bytes
     storeIndirectTb (y.apply {st with mem := (allocateStack s.mem lay).1})
-        ty ⟨s.mem.nextAllocId, 0⟩ (some x.next) v tv = .ok (y.apply st) := by
+        ty ⟨s.mem.nextAllocId, 0⟩ (some x.next) v tv =
+      .ok (y.apply {st with memTags := tags}) := by
   have write : storeIndirectV2 (allocateStack s.mem lay).1 ty
       ⟨s.mem.nextAllocId, 0⟩ v = .ok (memory s.mem lay bytes) := by
     rw [storeIndirectV2, layout]
@@ -276,12 +276,12 @@ private theorem store (free : Fresh x s.mem.nextAllocId)
   dsimp only
   rw [write]
   dsimp only
-  rw [clear_tags clean, plain]
+  rw [clear_tags clean, recorded]
 
 variable {tys : List MirTy} {xs ys : Slots} {ts us : Tags} {i : Nat}
 
-/-- An initialized, tag-free spill appends its encoded bytes and replaces
-the immediate slot by the base of a fresh stack allocation. -/
+/-- Spilling an initialized slot stores its bytes and any embedded pointer
+tags in a fresh stack allocation. The local then points to that allocation. -/
 theorem promote (valid : Valid s.mem x) (free : Fresh x s.mem.nextAllocId)
     (missing : findAllocation s.mem.nextAllocId s.mem.allocations = none)
     (clean : ∀ u, u ∈ s.memTags → u.allocId ≠ s.mem.nextAllocId)
@@ -290,14 +290,14 @@ theorem promote (valid : Valid s.mem x) (free : Fresh x s.mem.nextAllocId)
     (layout : layoutOfTyV2 ty = some lay)
     (encoded : encodeValV2 profileV2TargetEndian ty v = .ok bytes)
     (len : bytes.length = lay.size)
-    (plain : tbRecordValTags s.mem.nextAllocId 0 ty v
-      ((Trusted.MirSemantics.getElem? ts i).getD .none) s.memTags = s.memTags)
+    (recorded : tbRecordValTags s.mem.nextAllocId 0 ty v
+      ((Trusted.MirSemantics.getElem? ts i).getD .none) s.memTags = tags)
     (saved : Trusted.MirSemantics.setElem? xs i
       (.indirect ⟨s.mem.nextAllocId, 0⟩) = some ys)
     (cleared : Trusted.MirSemantics.setElem? ts i .none = some us) :
     let id := s.mem.nextAllocId
     let y := spill x id lay.size
-    let st := state s x.next lay bytes
+    let st := {state s x.next lay bytes with memTags := tags}
     promoteLocalToMemoryTb tys xs ts (x.apply s) i =
         .ok (ty, ⟨id, 0⟩, ys, us, y.apply st) ∧
       Valid st.mem y ∧ Found st.mem id lay.size ∧ (y.path id).active x.next ∧
@@ -306,7 +306,7 @@ theorem promote (valid : Valid s.mem x) (free : Fresh x s.mem.nextAllocId)
   refine ⟨?_, valid_spill (a := allocation s.mem.nextAllocId lay bytes)
     valid free missing rfl len rfl, found missing len, ?_,
     fun _ ne => set_away _ _ ne, fun _ ne => fresh_spill free ne⟩
-  · have step := store free missing clean layout encoded len plain
+  · have step := store free missing clean layout encoded len recorded
     rw [promoteLocalToMemoryTb, typeAt, valueAt]
     dsimp only [slot]
     rw [layout]
@@ -362,25 +362,25 @@ theorem refLocal (dst : Nat) (valid : Valid s.mem x)
     (layout : layoutOfTyV2 ty = some lay)
     (encoded : encodeValV2 profileV2TargetEndian ty v = .ok bytes)
     (len : bytes.length = lay.size)
-    (plain : tbRecordValTags s.mem.nextAllocId 0 ty v
-      ((Trusted.MirSemantics.getElem? ts i).getD .none) s.memTags = s.memTags)
+    (recorded : tbRecordValTags s.mem.nextAllocId 0 ty v
+      ((Trusted.MirSemantics.getElem? ts i).getD .none) s.memTags = tags)
     (saved : Trusted.MirSemantics.setElem? xs i
       (.indirect ⟨s.mem.nextAllocId, 0⟩) = some ys)
     (cleared : Trusted.MirSemantics.setElem? ts i .none = some us)
     (check : refValidInMemTb (memory s.mem lay bytes) .shared ty
       (.ptr (pointer s.mem.nextAllocId)) {} none [] = .ok ()) :
     let id := s.mem.nextAllocId
-    let st := state s x.next lay bytes
+    let st := {state s x.next lay bytes with memTags := tags}
     ∃ y, evalRvalueTb {} (some dst) tys xs ts (x.apply s) (.ref .shared ty)
         (.ref .shared ⟨i, []⟩) [] =
           .ok (.ptr (pointer id), tag (x.next + 1), ys, us, y.apply st) ∧
       Valid st.mem y ∧ Fork (spill x id lay.size) y id .shared none ∧
       (y.path id).reader (x.next + 1) := by
   let id := s.mem.nextAllocId
-  let st := state s x.next lay bytes
+  let st := {state s x.next lay bytes with memTags := tags}
   let z := spill x id lay.size
   let ⟨step, ok, alloc, active, _, _⟩ := promote valid free missing clean typeAt
-    valueAt layout encoded len plain saved cleared
+    valueAt layout encoded len recorded saved cleared
   let ⟨y, borrow, good, branch⟩ := WriterHeap.fork (s := st) (x := z)
     (ptr := pointer id) (t := x.next) (len := lay.size) (kind := .shared)
     (frame := none) (mode := .default_) WriterHeap.rules ok alloc

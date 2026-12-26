@@ -96,6 +96,14 @@ filter = 'binary(profile_v2_e2e) & test(/verifies_profile_v2_vec_and_box_contrac
 threads-required = 2
 slow-timeout = { period = "150s", terminate-after = 4 }
 
+# The redb leaf edit proof checks four extra captures and a 483-slot
+# insertion frame. With a cold proof cache, compilation and replay have
+# exceeded 1200s. Allow 30 minutes here and in ws-test.
+[[profile.default.overrides]]
+filter = 'binary_id(=cargo-anneal-tests::profile_v2_e2e) & test(=verifies_leaf_edits)'
+threads-required = 2
+slow-timeout = { period = "60s", terminate-after = 30 }
+
 # `profile_v2_e2e` runs many real `cargo anneal verify` passes (verbatim
 # `zerocopy` captures, pointer cases, and fail-closed negatives) and has
 # exceeded 240s in the merge queue on contended runners, so it shares the
@@ -164,8 +172,8 @@ final-status-level = "slow"
 # Profile of `ci/checks/ws_test.py`. The default profile reserves two slots for
 # most tests that start Lean, but such a test keeps only about one CPU busy, so
 # a third of a 4-vCPU runner stays idle. This profile gives every test one slot.
-# On a busier runner each test takes longer, up to 500 seconds on the slowest
-# ones, so all tests get twice the largest time limit of the default profile.
+# On a busier runner each test takes longer. Give each test 1200s,
+# with the longer limit above for the redb leaf edit proof.
 # The tests that need a whole runner are not part of that check.
 # When tests fail, the driver prints only the last 80 lines, so the profile does
 # not list the tests that passed. If the CI job reaches its time limit (at least
@@ -173,6 +181,11 @@ final-status-level = "slow"
 [profile.ws-test]
 status-level = "fail"
 global-timeout = "50m"
+
+[[profile.ws-test.overrides]]
+filter = 'binary_id(=cargo-anneal-tests::profile_v2_e2e) & test(=verifies_leaf_edits)'
+threads-required = 1
+slow-timeout = { period = "60s", terminate-after = 30 }
 
 [[profile.ws-test.overrides]]
 filter = 'all()'

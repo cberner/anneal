@@ -20,26 +20,6 @@ variable {x : Heap} {t i k : Nat} {mode : Mutability} {tys : List MirTy}
 
 private abbrev sliceTy := MirTy.slice (.int .i8 false)
 
--- Append stores copies in locals 177 through 180. Reduce each list update
--- one cons at a time so the kernel need not unfold a stack of nested matches.
-theorem setLive {α : Type} {xs : List α} {old : α}
-    (live : Trusted.MirSemantics.getElem? xs i = some old) (v : α) :
-    Trusted.MirSemantics.setElem? xs i v = some (xs.set i v) := by
-  induction xs generalizing i with
-  | nil => cases live
-  | cons a xs ih =>
-    cases i with
-    | zero => rfl
-    | succ j =>
-      rw [Trusted.MirSemantics.setElem?, ih live]
-      rfl
-
-theorem putLive {old : Option Val} {prev tv : TbTagVal} {v : Val}
-    (live : Trusted.MirSemantics.getElem? ls i = some (.immediate old))
-    (tagged : Trusted.MirSemantics.getElem? ts i = some prev) :
-    put i ls ts v tv = some (ls.set i (slot v), ts.set i tv) := by
-  rw [put, live, setLive live, setLive tagged]
-
 -- Both the builder's page and append's shared arguments can be borrowed
 -- with &*p. Invert slice validity to bound the Tree Borrows access, even
 -- for an empty slice or a slice starting inside the allocation.

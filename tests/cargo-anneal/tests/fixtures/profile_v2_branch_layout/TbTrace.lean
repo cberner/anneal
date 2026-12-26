@@ -12,21 +12,26 @@ import Anneal.MirWp.TbFraming
 namespace TbTrace
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
--- Each finite proof ends at an actual return and every step includes
--- the whole stack. Intermediate calls keep their callers' borrow trees.
-inductive Runs (p : Program) (mi : TbProgramMeta) (post : TerminalOut → Prop) :
-    StateTb → Prop where
+-- The proof can follow the evaluator from one program point to
+-- another, or through an actual return. Runs disables the former
+-- endpoint so a complete execution must reach a terminal result.
+inductive Chain (p : Program) (mi : TbProgramMeta)
+    (post : TerminalOut → Prop) (stop : StateTb → Prop) : StateTb → Prop where
+  | reached {s : StateTb} (goal : stop s) : Chain p mi post stop s
   | step {s t : StateTb} (actual : evalStepTbWith p mi 0 s = .step t)
-      (next : Runs p mi post t) : Runs p mi post s
+      (next : Chain p mi post stop t) : Chain p mi post stop s
   | done {s : StateTb} {o : TerminalOut}
       (actual : evalStepTbWith p mi 0 s = .done o) (result : post o) :
-    Runs p mi post s
+    Chain p mi post stop s
+
+abbrev Runs (p : Program) (mi : TbProgramMeta) (post : TerminalOut → Prop) :=
+  Chain p mi post (fun _ => False)
 
 variable {p : Program} {mi : TbProgramMeta} {post : TerminalOut → Prop}
-  {s t : StateTb}
+  {s t : StateTb} {stop : StateTb → Prop}
 
 theorem steps (n : Nat) (eq : runNStepsTb p mi n s = some t)
-    (next : Runs p mi post t) : Runs p mi post s := by
+    (next : Chain p mi post stop t) : Chain p mi post stop s := by
   induction n generalizing s with
   | zero => exact Option.some.inj eq ▸ next
   | succ n ih =>
@@ -38,6 +43,7 @@ theorem steps (n : Nat) (eq : runNStepsTb p mi n s = some t)
 private theorem Runs.exec (h : Runs p mi post s) :
     ∃ fuel, execOutcomeStateTb p mi post (fun _ => False) fuel s := by
   induction h with
+  | reached h => exact False.elim h
   | step e _ ih =>
     let ⟨n, hn⟩ := ih
     exact ⟨n + 1, by rw [execOutcomeStateTb, e]; exact hn⟩
@@ -52,6 +58,7 @@ private theorem Runs.finite (h : Runs p mi post s) (trace : Nat → StateTb)
     rw [show c = 0 from hc] at heval
     exact heval
   induction h generalizing i with
+  | reached h => exact False.elim h
   | step e _ ih =>
     have next := step i
     rw [atStep, e] at next
@@ -61,9 +68,10 @@ private theorem Runs.finite (h : Runs p mi post s) (trace : Nat → StateTb)
     rw [atStep, e] at next
     cases next
 
-private theorem Runs.result (h : Runs p mi post s) :
+theorem Runs.result (h : Runs p mi post s) :
     ∃ t o, ReachesTbWith p mi s t ∧ StepTbWith p mi t (.done o) ∧ post o := by
   induction h with
+  | reached h => exact False.elim h
   | step e _ ih =>
     let ⟨t, o, reach, last, ok⟩ := ih
     exact ⟨t, o, reachesTbWith_prepend ⟨0, rfl, e⟩ reach, last, ok⟩

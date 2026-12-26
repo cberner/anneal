@@ -109,9 +109,15 @@ unvendored build and toolchain dependencies fetched at build time.
 - Copyright (c) 2021 Christopher Berner
 - Dual-licensed under the Apache License, Version 2.0 or the MIT License
 - `pages.rs` adapts the leaf, entry and branch accessors from
-  `src/tree_store/btree_base.rs` and the page trait and number decoder
-  from `src/tree_store/page_store/base.rs`. The fixture exposes the
-  readers and omits unrelated methods and dependencies.
+  `src/tree_store/btree_base.rs` and the page trait, number constructor and
+  decoder from `src/tree_store/page_store/base.rs`. The fixture exposes
+  the readers, retains the page number constructor checks and omits
+  unrelated dependencies and reader debug checks.
+- `edits.rs` adapts the `LeafMutator` constructor, space checks, insertion,
+  replacement and offset updates, `LeafAccessor` length method and
+  `LeafPageMut::replace_value` from `src/tree_store/btree_base.rs`. Its
+  buffer adapter uses the page and writable buffer interfaces from
+  `src/tree_store/page_store/{base,cached_file}.rs`.
 - `leaf_builder.rs` adapts the release constructor, append, drop and
   offset methods of `RawLeafBuilder` from `src/tree_store/btree_base.rs`
   and the no-std `panicking` helper from `src/lib.rs`.

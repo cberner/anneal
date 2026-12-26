@@ -12,6 +12,7 @@ import LeafReturn
 import LeafScalar
 import WriterBytes
 import LeafSlice
+import WriterOverflow
 
 namespace LeafIncrement
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp TbTrace
@@ -21,28 +22,6 @@ open SharedUse (usize)
 
 variable {d : Data} {a : Entry} {page : Bytes} {s : StateTb} {x : Heap}
   {ls : Slots} {ts : TbTrace.Tags} {post : TerminalOut → Prop}
-
-private theorem clearTag {i : Nat}
-    (empty : Trusted.MirSemantics.getElem? ts i = some .none) :
-    ts.set i .none = ts := by
-  induction ts generalizing i with
-  | nil => cases empty
-  | cons t ts ih =>
-    cases i with
-    | zero =>
-      cases empty
-      rfl
-    | succ i => exact congrArg (List.cons t) (ih empty)
-
-private theorem getSet {i : Nat} {old : LocalSlot}
-    (live : Trusted.MirSemantics.getElem? ls i = some old) (v : LocalSlot) :
-    Trusted.MirSemantics.getElem? (ls.set i v) i = some v := by
-  induction ls generalizing i with
-  | nil => cases live
-  | cons a ls ih =>
-    cases i with
-    | zero => rfl
-    | succ i => exact ih live
 
 private theorem incrementFits (h : Ready d s) (le : d.index + 1 ≤ d.count) :
     d.index + 1 < 2 ^ 64 :=
@@ -85,7 +64,7 @@ theorem add (h : Running d (some a) page s x) (tip : (x.path 1).tip = 2)
     (by decide) bound
   have put := LeafSlice.putLive (tv := .none)
     (v := .tuple [word (d.index + 1), .bool false]) live empty
-  rw [clearTag empty] at put
+  rw [TbTrace.unchanged empty] at put
   exact TbTrace.assign rfl rfl rfl stride rfl (SharedArith.binary read rfl sum)
     (SharedArith.pair_ok bound) put rfl (next y (h.extend ok more) more)
 
@@ -104,41 +83,7 @@ theorem pass {n i pc idx target : Nat} {b : BasicBlock}
       (atFrame s {id := 1} x 1 target 0
         (ls.set i (.partialTuple [some (word n), none])) ts)) :
     Runs (api 1) tbProgramMeta post (atFrame s {id := 1} x 1 pc idx ls ts) := by
-  let st := atFrame s {id := 1} x 1 pc idx ls ts
-  let xs := ls.set i (.partialTuple [some (word n), none])
-  have moved : readPlaceV2 body_1.locals ls st.mem true
-      ⟨i, [.field 1 .bool]⟩ = .ok (.bool, some (.bool false), xs, st.mem) := by
-    dsimp only [readPlaceV2]
-    rw [ty, val]
-    change (match Trusted.MirSemantics.setElem? ls i
-        (.partialTuple [some (word n), none]) with
-      | some ys => Except.ok (MirTy.bool, some (Val.bool false), ys, st.mem)
-      | none => .error FaultKind.unsupported) = _
-    rw [LeafSlice.setLive val]
-  have read : evalPrimitiveOperandTb body_1.locals ls ts st
-      (.move ⟨i, [.field 1 .bool]⟩) = .ok (.bool false, xs, ts, st) := by
-    simp only [evalPrimitiveOperandTb, evalOperandToSlotTb, readPlaceTb, ty,
-      val, empty, slot, Bool.and_false, ite_bool_false (b := false) rfl,
-      tbTouchIndexProjs, resolveIndexProjsV2, consResolvedProjV2,
-      moved, Option.getD, xs, getSet val]
-    rfl
-  let f := SharedFrame.Stack.frame {id := 1} 1 pc idx ls ts
-  have step : evalStepTbWithState (api 1) tbProgramMeta 0 st =
-      .step (atFrame s {id := 1} x 1 target 0 xs ts) := by
-    rw [evalStepTbWithState, show st.frames = [f] from rfl]
-    dsimp only
-    rw [show activeFrameBody (api 1) f.frame = some body_1 from rfl]
-    dsimp only
-    rw [show f.frame.blockIdx = pc from rfl, blk]
-    dsimp only
-    rw [show f.frame.stmtIdx = idx from rfl, last, len, term, Nat.beq_refl]
-    change evalTerminatorTb (api 1) {} body_1 b f [] st
-      program.panicStrategy program.hasLocalPanicHandler program.overflowChecks = _
-    simp only [evalTerminatorTb, term, f, SharedFrame.Stack.frame, FrameTb.mk, read]
-    rfl
-  refine .step ?_ next
-  change evalStepTbWith (api 1) tbProgramMeta 0 st = _
-  rw [evalStepTbWith, step]
+  exact TbTrace.overflow rfl rfl blk last len term ty val empty next
 
 -- The assert has already moved field 1. Moving field 0 empties the
 -- whole local, so the interpreter also clears its tag.
@@ -151,26 +96,7 @@ theorem moveSum {n i : Nat} {dst : Option Nat} {st : StateTb}
     evalRvalueTb {} dst body_1.locals ls ts st usize
       (.use (.move ⟨i, [.field 0 usize]⟩)) [] =
         .ok (word n, .none, ls.set i (.immediate none), ts, st) := by
-  have moved : readPlaceV2 body_1.locals ls st.mem true
-      ⟨i, [.field 0 usize]⟩ =
-      .ok (usize, some (word n), ls.set i (.immediate none), st.mem) := by
-    dsimp only [readPlaceV2]
-    rw [ty, val]
-    change (match Trusted.MirSemantics.setElem? ls i (.immediate none) with
-      | some xs => Except.ok (usize, some (word n), xs, st.mem)
-      | none => .error FaultKind.unsupported) = _
-    rw [LeafSlice.setLive val]
-  have read : readPlaceTb body_1.locals ls ts st true ⟨i, [.field 0 usize]⟩ =
-      .ok (usize, some (word n), .none, ls.set i (.immediate none), ts,
-        st) := by
-    simp only [readPlaceTb, ty, val, empty, Bool.and_false,
-      ite_bool_false (b := false) rfl, tbTouchIndexProjs,
-      resolveIndexProjsV2, consResolvedProjV2, moved, Option.getD,
-      getSet val, LeafSlice.setLive empty, clearTag empty]
-    rfl
-  dsimp only [evalRvalueTb, evalOperandToSlotTb]
-  rw [read]
-  rfl
+  exact TbTrace.moveSum ty val empty
 
 private abbrev field : Place := ⟨1, [.deref, .field 5 usize]⟩
 private abbrev dest : PlaceDestTb :=

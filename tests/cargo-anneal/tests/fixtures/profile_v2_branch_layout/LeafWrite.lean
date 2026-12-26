@@ -87,7 +87,8 @@ theorem Running.copy (h : Running d e page s x locals)
   rw [← mem] at found source
   let ⟨y, call, ok, keep⟩ :=
     WriterCopy.copyFromSlice dst (mem.symm ▸ h.valid) owner.exclusive active
-      source found ne bound h.small (tags.trans h.tags)
+      source found ne bound h.small
+      (fun _ _ => by rw [tags, h.tags]; rfl)
   have len : page'.length = page.length :=
     Anneal.MirSymExec.V2.listSplice_length bound
   rw [same, ← tm, ← vt] at call

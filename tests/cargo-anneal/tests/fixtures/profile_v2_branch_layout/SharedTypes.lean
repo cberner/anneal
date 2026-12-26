@@ -8,6 +8,7 @@
 
 prelude
 import PageInputSpec
+import Init.Data.List.Lemmas
 
 namespace ReadTypes
 open Trusted.MirSemantics Trusted.MirAst
@@ -56,5 +57,25 @@ theorem checked {p : Program} (vt : p.vtables = [])
   rw [vt]
   change recTysAdmittedV2 (bodiesLocalTysV2 p.bodies) = true
   rw [recTysAdmittedV2, ok]
+
+-- Large captures split long local lists into chunks. Keep the recursive
+-- type tables from the preceding chunk when checking the rest.
+theorem chunk {xs ys : List MirTy} {a b : Tables}
+    (step : recAdmitWalkListV2 none xs a = some b)
+    (rest : (recAdmitWalkListV2 none ys b).isSome = true) :
+    (recAdmitWalkListV2 none (xs ++ ys) a).isSome = true := by
+  rw [append ys step]
+  exact rest
+
+theorem iterators {b : Body} {i : Nat} {ts : List MirTy}
+    (h : ts.any containsIteratorV2 = false) :
+    iteratorUsesValidFromV2 b i ts = true := by
+  induction ts generalizing i with
+  | nil => rfl
+  | cons t ts ih =>
+    rw [List.any_cons] at h
+    let ⟨head, tail⟩ := Bool.or_eq_false_iff.mp h
+    rw [iteratorUsesValidFromV2, head, ih tail]
+    rfl
 
 end ReadTypes

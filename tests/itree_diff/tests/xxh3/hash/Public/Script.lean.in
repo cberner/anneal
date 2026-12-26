@@ -76,16 +76,26 @@ theorem sec_zero : sec dflt 0 = dflt := by
 set_option hygiene false in
 
 /-- Prove the reference value of a function without a seed for at most 240
-bytes. It calls the function with a seed, whose contract gives the value. -/
-macro "mir_unseeded_short" : tactic => `(tactic| (
+bytes. It passes the constant secret and a seed of 0 to the function that the
+one with a seed calls. -/
+macro "mir_unseeded_short " value:ident : tactic => `(tactic| (
+  have hD : Dflt dflt := ⟨rfl⟩
+  generalize hd : dflt = dD at hD
   have hs := h.toSlc
-  cases p <;> (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)))
+  rw [← $value D n 0 h1, ← secret_eq, hd]
+  have hf' : Fresh (withSecret m dD) := (secret_step dD hf).frame.below
+  have h' := h.old dD hf
+  have hs' := h'.toSlc
+  have hb' := secret_buf m dD
+  cases p <;>
+    (mir_enter; mir_auto; mir_done; refine ⟨by mir_unname; rfl, ?_, trivial⟩; mir_frame)))
 
 set_option hygiene false in
 
 /-- Prove the reference value of a function without a seed for more than 240
 bytes. The functions that it selects from read the constant secret, which is
-the one that the reference derives from a seed of 0. -/
+the one that the reference derives from a seed of 0. On x86 the 128-bit function
+also branches on whether the input is longer than 512 bytes. -/
 macro "mir_unseeded_long " value:ident : tactic => `(tactic| (
   have hD : Dflt dflt := ⟨rfl⟩
   generalize hd : dflt = dD at hD
@@ -93,15 +103,16 @@ macro "mir_unseeded_long " value:ident : tactic => `(tactic| (
   rw [← $value D n 0 h1 hs.len, ← secret_eq, sec_zero, hd]
   first
   | (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)
-  | (by_cases h2 : n ≤ 384 <;>
+  | (by_cases h2 : n ≤ 512 <;>
       (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))))
 
 set_option hygiene false in
 
-/-- Run a public function without a seed on every length. -/
-macro "mir_unseeded_public " long:ident : tactic => `(tactic| (
+/-- Run a public function without a seed on every length. The arguments
+identify the reference value of the two ranges. -/
+macro "mir_unseeded_public " short:ident long:ident : tactic => `(tactic| (
   by_cases h1 : n ≤ 240
-  · mir_unseeded_short
+  · mir_unseeded_short $short
   · obtain ⟨_, rfl, h⟩ := h.buf (by omega)
     have h1 : 240 < n := by omega
     mir_unseeded_long $long))

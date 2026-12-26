@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! e187603c62f35b3e8c0b9c195e2aa3acd9a90d95. From the Anneal root, run
+//! f05c84491bb0925e30b8c47dac9af93ec5e122de. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the
@@ -188,25 +188,25 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "cd8f924f2d059a0bf0e4271829037add58bb3cacf04f4f397be7cd23392cc982"
         }
         (Mode::Scalar, _, X86_64) => {
-            "31c4c663b664836ea24519dd31271ac567aee989abc47013c27ecfa12292c02a"
+            "eeadd7296c8bcb663db24375a5029abdcf007da03e35bfc5a81eaaf83fdceecb"
         }
         (Mode::Scalar, _, AARCH64) => {
-            "43c612f112082f1ce3c10aa0e54f716ead43ffa478785bc0c4942d8f0b3b5c2f"
+            "1bf221be414cee714e559e0b3a4840af710c46bf0db11416149609c019970e58"
         }
         (_, Build::Std, X86_64) => {
-            "f1b576e95c839a3f27e7ea4bc3dcd42043b88490a8e9ddb9824319bb8588a325"
+            "e4075bfc1418b7470b0c6c2ad18770a9d9cf1e514671f1fc25910dad0663337a"
         }
         (_, Build::Baseline, X86_64) => {
-            "b6d39c5a72450534a49ae5a437e65230328d119c0c31b2a8f7370804538cc78f"
+            "af91bfe0c47143a8535bc93fc98e46cba1c14cbe1bc8c004e4f2424f44b53315"
         }
         (_, Build::Avx2, X86_64) => {
-            "7b4519897f638471a700e610b2665ec0c7814706ff7933bd0bf3ffb7e34625da"
+            "c859ded797697a752f01567ae94c7dd845288aac29c656e23314b5fba5a67797"
         }
         (_, Build::Avx512f, X86_64) => {
-            "7a543939133284ce75ad4ba43fd4b8974b07e471d05e813c3ee9c1fddfbe151c"
+            "f3354fc7ed6559ce2f772d2551f31dc9728e4ea47c4f9e4ab8e7a2c98e924035"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
-            "497435d3a018504e2e9f608c3980b72cb1bb5393264a01c6ad6f1bd6a5454ba8"
+            "1e41569882ba496927fcdbb8cfc2e7d2a77abbad5c9619b842da071cba534eaa"
         }
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
@@ -291,7 +291,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if selected.is_empty() {
         inv = inv.arg("--scope").arg("crate");
     }
-    run(&inv.arg("--shard-min-bodies").arg("76"), dir);
+    run(&inv.arg("--shard-min-bodies").arg("78"), dir);
 
     let record = fs::read(out.join("capture.json")).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
@@ -442,7 +442,7 @@ fn main() {
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
         ("lib.rs", "cc0f918b26e9a2470edad53c5aa1f033631a54114e2ed6293c9760b4f5d5d461"),
-        ("xxh3.rs", "8520f26eaa408cd21735064e4859aac5b3561cdcd91428d9290b9571d7d94b8a"),
+        ("xxh3.rs", "b5058a8a839242add633e88c9b1ee06af66ee6467d2d1bf7d27abdc1dba737e7"),
     ] {
         fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
     }

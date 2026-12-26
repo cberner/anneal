@@ -55,7 +55,7 @@ def Width.entry : Width → DefId
 /-- `hash64_0to240` and `hash128_0to240`. -/
 def Width.short : Width → DefId
   | .w64 => 39
-  | .w128 => 53
+  | .w128 => 55
 
 /-- The backend for longer inputs in a build with the given feature. `small`
 says that the input has at most 384 bytes. The 128-bit AVX-512 hash of such an
@@ -64,10 +64,10 @@ def Width.large : Width → X86Requirement → Bool → DefId
   | .w64, .baseline, _ => 40
   | .w64, .avx2, _ => 42
   | .w64, .avx512f, _ => 44
-  | .w128, .baseline, _ => 54
-  | .w128, .avx2, _ => 56
-  | .w128, .avx512f, true => 58
-  | .w128, .avx512f, false => 59
+  | .w128, .baseline, _ => 56
+  | .w128, .avx2, _ => 58
+  | .w128, .avx512f, true => 60
+  | .w128, .avx512f, false => 61
 
 abbrev program (w : Width) : Program :=
   { Captured.program with entryDefId := w.entry }
@@ -462,7 +462,7 @@ theorem entry_body (w : Width) : bodyAt w.entry = some (body w) := by
 
 /-- What the body indices stand for. -/
 theorem names :
-    [3, 4, 39, 53, 40, 42, 44, 54, 56, 58, 59].map (fun id =>
+    [3, 4, 39, 55, 40, 42, 44, 56, 58, 60, 61].map (fun id =>
       (bodyAt id).map (·.identity)) =
     ["rust-path-v1::xxh3::hash64_with_seed",
       "rust-path-v1::xxh3::hash128_with_seed",

@@ -6,37 +6,22 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import Hash.BlockScript
-import Simd.Block
-import Entry.Constant
+import Avx512.Unseeded64Stripes
+import Avx512.Unseeded64Blocks
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The hash of 64 bytes or more with the constant secret, which is the one for
-a seed of 0. -/
+a seed of 0. This function selects one of two by the length of the input. Both
+return the same value for every length. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
-
-theorem hash64_large_avx512_unseeded_one (w : Build) {m p off n D E} (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n)
-    (hb : (n - 1) / 1024 = 0) :
-    Rtn (P w) (fn% hash64_large_avx512_unseeded) [slc (some p) off n] m
-        (u64 (hl D n E)) := by
-  mir_blocks_one unseeded
-
-theorem hash64_large_avx512_unseeded_many (w : Build) {m p off n D E} (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n)
-    (hb : ¬(n - 1) / 1024 = 0) :
-    Rtn (P w) (fn% hash64_large_avx512_unseeded) [slc (some p) off n] m
-        (u64 (hl D n E)) := by
-  mir_blocks_many unseeded
 
 @[mir_spec] theorem hash64_large_avx512_unseeded (w : Build) {m p off n D E} (hf : Fresh m)
     (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n) :
     Rtn (P w) (fn% hash64_large_avx512_unseeded) [slc (some p) off n] m
         (u64 (hl D n E)) := by
-  by_cases hb : (n - 1) / 1024 = 0
-  · exact hash64_large_avx512_unseeded_one w hf h hD h1 hb
-  · exact hash64_large_avx512_unseeded_many w hf h hD h1 hb
+  by_cases h2 : n ≤ 512 <;>
+    (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)
 
 end Xxh

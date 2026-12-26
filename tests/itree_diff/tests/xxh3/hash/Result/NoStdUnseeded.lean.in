@@ -23,38 +23,35 @@ namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
 
-attribute [mir_spec] baseline64 baseline128 onlyAvx2_64 onlyAvx2_128 onlyAvx512f_64
-  onlyAvx512f_128
-
 theorem baseline_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P baseline) (fn% hash64) [slc p off n] m
         (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long64
+  mir_unseeded_public short64 long64
 
 theorem baseline_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P baseline) (fn% hash128) [slc p off n] m
         (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long128
+  mir_unseeded_public short128 long128
 
 theorem onlyAvx2_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P onlyAvx2) (fn% hash64) [slc p off n] m
         (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long64
+  mir_unseeded_public short64 long64
 
 theorem onlyAvx2_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P onlyAvx2) (fn% hash128) [slc p off n] m
         (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long128
+  mir_unseeded_public short128 long128
 
 theorem onlyAvx512f_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P onlyAvx512f) (fn% hash64) [slc p off n] m
         (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long64
+  mir_unseeded_public short64 long64
 
 theorem onlyAvx512f_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P onlyAvx512f) (fn% hash128) [slc p off n] m
         (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long128
+  mir_unseeded_public short128 long128
 
 theorem no_std_baseline_unseeded : UnseededHashes NoStdBaseline.program
     (body%[NoStdBaseline] hash64) (body%[NoStdBaseline] hash128) :=

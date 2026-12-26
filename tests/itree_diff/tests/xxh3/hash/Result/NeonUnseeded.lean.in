@@ -21,17 +21,15 @@ namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
 
-attribute [mir_spec] arm64 arm128
-
 theorem arm_unseeded64 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P arm) (fn% hash64) [slc p off n] m
         (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long64
+  mir_unseeded_public short64 long64
 
 theorem arm_unseeded128 {m p off n D} (hf : Fresh m) (h : In m p off n D) :
     Rtn (P arm) (fn% hash128) [slc p off n] m
         (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D (0 : BitVec 64).toNat))) := by
-  mir_unseeded_public long128
+  mir_unseeded_public short128 long128
 
 theorem neon_unseeded_hashes : UnseededHashes Captured.program (body% hash64) (body% hash128) :=
   have w : SelectsUnseeded arm :=

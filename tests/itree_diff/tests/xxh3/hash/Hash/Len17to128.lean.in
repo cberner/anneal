@@ -22,24 +22,43 @@ def r3 (D n E : Nat) (s : BitVec 64) (k : Nat) : BitVec 64 :=
       mix D (n - 16 * ((n - 1) / 32 - i + 1)) E (32 * ((n - 1) / 32 - i) + 16) s) k
 
 def h17to128 (D n E : Nat) (s : BitVec 64) : BitVec 64 := av (r3 D n E s ((n - 1) / 32 + 1))
+
+/-- The loop of the reference with its count of rounds fixed. -/
+theorem r3_rounds {D n E : Nat} {s : BitVec 64} {c : Nat} (hc : (n - 1) / 32 = c) :
+    h17to128 D n E s = av (iter (11400714785074694791#64 * BitVec.ofNat 64 n)
+      (fun i r => r + mix D (16 * (c - i)) E (32 * (c - i)) s +
+        mix D (n - 16 * (c - i + 1)) E (32 * (c - i) + 16) s) (c + 1)) := by
+  subst hc; rfl
+
+/-- The program writes out the rounds: one, two, three or four of them. -/
 @[mir_spec] theorem hash64_17to128 (w : Build) {m p off n D q off' n' E} (s) (hf : Fresh m)
     (h : Buf m p off n D)
     (h' : Buf m q off' n' E) (h1 : 17 ≤ n) (h2 : n ≤ 128) (h3 : 192 ≤ n') :
     Rtn (P w) (fn% hash64_17to128) [slc (some p) off n, slc (some q) off' n', u64 s] m
         (u64 (h17to128 D n E s)) := by
-  mir_enter
-  mir_to 9 6
-  mir_loop k from 0 to (n - 1) / 32 + 1
-    slots 4 := u64 (r3 D n E s k)
-    cells 22 := down ((n - 1) / 32) k
-  · mir_to 9 6
-    mir_next ih
-  mir_auto
-  mir_done
-  refine ⟨?_, ?_, ?_⟩
-  · mir_unname; rfl
-  mir_frame
-  trivial
+  by_cases h32 : 32 < n
+  · by_cases h64 : 64 < n
+    · by_cases h96 : 96 < n
+      · mir_enter; mir_auto; mir_done
+        refine ⟨?_, ?_, ?_⟩
+        · mir_unname; rw [r3_rounds (c := 3) (by omega)]; rfl
+        mir_frame
+        trivial
+      · mir_enter; mir_auto; mir_done
+        refine ⟨?_, ?_, ?_⟩
+        · mir_unname; rw [r3_rounds (c := 2) (by omega)]; rfl
+        mir_frame
+        trivial
+    · mir_enter; mir_auto; mir_done
+      refine ⟨?_, ?_, ?_⟩
+      · mir_unname; rw [r3_rounds (c := 1) (by omega)]; rfl
+      mir_frame
+      trivial
+  · mir_enter; mir_auto; mir_done
+    refine ⟨?_, ?_, ?_⟩
+    · mir_unname; rw [r3_rounds (c := 0) (by omega)]; rfl
+    mir_frame
+    trivial
 end
 
 end Xxh

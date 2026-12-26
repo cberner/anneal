@@ -32,32 +32,65 @@ def h129to240 (D n E : Nat) (s : BitVec 64) : BitVec 64 :=
   av (sum (av (sum (11400714785074694791 * .ofNat 64 n) (fun j => mix D (16 * j) E (16 * j) s) 8))
     (fun j => mix D (16 * (8 + j)) E (16 * j + 3) s) (n / 16 - 8) + mix D (n - 16) E 119 s)
 
+/-- x plus the terms of f below both k and c. -/
+def part (x : BitVec 64) (f : Nat → BitVec 64) (c : Nat) : Nat → BitVec 64
+  | 0 => x
+  | k + 1 => if k < c then part x f c k + f k else part x f c k
+
+theorem part_lt {x : BitVec 64} {f : Nat → BitVec 64} {c k : Nat} (h : k < c) :
+    part x f c (k + 1) = part x f c k + f k := ite_eq_left h
+
+theorem part_ge {x : BitVec 64} {f : Nat → BitVec 64} {c k : Nat} (h : ¬k < c) :
+    part x f c (k + 1) = part x f c k := ite_eq_right h
+
+/-- Up to c the terms are all there. -/
+theorem part_sum (x : BitVec 64) (f : Nat → BitVec 64) (c : Nat) :
+    ∀ k, k ≤ c → part x f c k = sum x f k
+  | 0, _ => rfl
+  | k + 1, h => by rw [part_lt (by omega), part_sum x f c k (by omega)]; rfl
+
+/-- From c on there are no more terms. -/
+theorem part_all (x : BitVec 64) (f : Nat → BitVec 64) (c : Nat) :
+    ∀ k, c ≤ k → part x f c k = sum x f c
+  | 0, h => by rw [show c = 0 by omega]; rfl
+  | k + 1, h => by
+    by_cases hk : k < c
+    · rw [part_lt hk, part_sum x f c k (by omega), show c = k + 1 by omega]; rfl
+    · rw [part_ge hk]; exact part_all x f c k (by omega)
+
+/-- A sum from x is x plus the sum from 0. -/
+theorem sum_from (x : BitVec 64) (f : Nat → BitVec 64) : ∀ k, sum x f k = x + sum 0 f k
+  | 0 => (BitVec.add_zero x).symm
+  | k + 1 => by rw [sum, sum, sum_from x f k, BitVec.add_assoc]
+
+/-- The program adds up the later chunks on their own, in the loop over the
+first eight, and adds that to the avalanche of the first sum. -/
 @[mir_spec] theorem hash64_129to240 (w : Build) {m p off n D q off' n' E} (s) (hf : Fresh m)
     (h : Buf m p off n D)
     (h' : Buf m q off' n' E) (h1 : 129 ≤ n) (h2 : n ≤ 240) (h3 : 192 ≤ n') :
     Rtn (P w) (fn% hash64_129to240) [slc (some p) off n, slc (some q) off' n', u64 s] m
         (u64 (h129to240 D n E s)) := by
   mir_enter
-  mir_to 5 5
+  mir_to 7 5
   mir_loop k from 0 to 8
     slots 4 := u64 (sum (11400714785074694791 * .ofNat 64 n) (fun j => mix D (16 * j) E
-        (16 * j) s) k)
-    cells 15 := rng k 8
-  · mir_to 5 5
-    mir_next ih
-  mir_to 18 5
-  mir_loop k from 0 to n / 16 - 8
-    slots 4 := u64 (sum (av (sum (11400714785074694791 * .ofNat 64 n) (fun j => mix D (16 * j) E
-        (16 * j) s) 8))
-      (fun j => mix D (16 * (8 + j)) E (16 * j + 3) s) k)
-    cells 52 := rng (8 + k) (n / 16)
-  · mir_to 18 5
-    mir_next ih
+        (16 * j) s) k),
+      12 := u64 (part 0 (fun j => mix D (16 * (j + 8)) E (16 * j + 3) s) (n / 16 - 8) k)
+    cells 20 := rng k 8
+  · by_cases hk : k + 8 < n / 16
+    · mir_to 7 5
+      mir_next ih
+      rw [part_lt (by omega)]
+    · mir_to 7 5
+      mir_next ih
+      rw [part_ge (by omega)]
   mir_auto
-
   mir_done
   refine ⟨?_, ?_, ?_⟩
-  · mir_unname; rfl
+  · mir_unname
+    rw [part_all _ _ _ 8 (by omega), h129to240, sum_from (av _),
+      show (fun j => mix D (16 * (8 + j)) E (16 * j + 3) s) =
+        fun j => mix D (16 * (j + 8)) E (16 * j + 3) s from funext fun j => by rw [Nat.add_comm]]
   mir_frame
   trivial
 end

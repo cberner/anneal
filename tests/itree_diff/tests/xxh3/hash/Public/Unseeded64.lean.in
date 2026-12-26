@@ -6,7 +6,11 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import Public.Any64
+import Entry.Machine
+import Public.Script
+import Hash.Len0to240
+import Spec.UpTo240
+import Spec.Long
 import Hash.Unseeded64
 import Avx2.Unseeded64
 import Avx512.Unseeded64
@@ -18,12 +22,10 @@ namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
 
-attribute [mir_spec] hash64_any
-
 theorem hash64_unseeded (avx2 avx512f : Bool) {m p off n D} (hf : Fresh m)
     (h : In m p off n D) :
     Rtn (P (std avx2 avx512f)) (fn% hash64) [slc p off n] m
         (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D (0 : BitVec 64).toNat))) := by
-  cases avx2 <;> cases avx512f <;> mir_unseeded_public long64
+  cases avx2 <;> cases avx512f <;> mir_unseeded_public short64 long64
 
 end Xxh

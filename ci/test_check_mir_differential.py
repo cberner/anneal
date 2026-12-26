@@ -1113,6 +1113,10 @@ class CheckMirDifferentialTests(unittest.TestCase):
             self.assertIn(".anneal-isolated-bins", str(bin_path2))
             self.assertEqual(bin_path2.read_bytes(), b"mir-eval-bytes")
             self.assertEqual(run_mock.call_count, 2)
+            # Only the tests of the copy may miss the capture schema.
+            envs = [c.kwargs["env"] for c in run_mock.call_args_list]
+            self.assertEqual(envs[0]["ANNEAL_MIR_EVAL_NO_SCHEMA"], "1")
+            self.assertNotIn("ANNEAL_MIR_EVAL_NO_SCHEMA", envs[1])
             for call_args, _ in [(c.args[0], c.kwargs) for c in run_mock.call_args_list]:
                 priv_td = Path(call_args[call_args.index("--target-dir") + 1])
                 self.assertNotEqual(priv_td, (mir_dir / "target").resolve())

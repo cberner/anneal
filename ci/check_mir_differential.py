@@ -4070,6 +4070,9 @@ def maybe_run_mir_eval_manifest(
             require_dir_components=True,
         ).resolve(strict=True)
         if not skip_tests:
+            # The staged copy has the evaluator only, so its tests cannot read
+            # the capture schema from `trusted/`.
+            test_env = {**env, "ANNEAL_MIR_EVAL_NO_SCHEMA": "1"}
             try:
                 test_res = _run_subcommand_process_group(
                     [
@@ -4083,7 +4086,7 @@ def maybe_run_mir_eval_manifest(
                         *wrapper_clear_args,
                     ],
                     cwd=prepared_src.staged_work_dir,
-                    env=env,
+                    env=test_env,
                     timeout_secs=timeout_secs,
                 )
             except subprocess.TimeoutExpired as exc:

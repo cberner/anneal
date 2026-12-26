@@ -20,7 +20,7 @@ use super::{
     values_v2::{OpResult, returned, signature_mismatch},
 };
 use crate::{
-    ir::{BinOp, CoreCallOp, IntTy, Mutability, Ty},
+    ir::{BinOp, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
         MemPlace, MemoryState, TargetEndian, owned_valid, ptr_add_in_mem, read_key_enum,
         ref_valid_in_mem, slice_from_raw_parts_check, str_slice_utf8_in_mem,
@@ -132,12 +132,27 @@ fn compare_slices(
 /// on (`validateStringView`).
 fn check_text(mem: &MemoryState, endian: TargetEndian, view: &Val) -> Checked {
     let Val::SlicePtr { ptr, len } = view else { return Err(signature_mismatch()) };
+    if ptr.width != IntWidth::Isize {
+        return Err(signature_mismatch());
+    }
     ref_valid_in_mem(mem, endian, Mutability::Shared, &Ty::Str, view)?;
     if str_slice_utf8_in_mem(mem, *ptr, *len) {
         Ok(())
     } else {
         Err(FaultDetail::undefined("String of bytes that are not valid UTF-8"))
     }
+}
+
+/// The variant of a `Cow<[u8]>`, 0 for `Borrowed` and 1 for `Owned`, and its
+/// field.
+fn cow_payload(cow: &Val) -> Checked<(usize, &Val)> {
+    if let Val::AdtVal { variant, payload } = cow
+        && let Val::Tuple(fields) = payload.as_ref()
+        && let [field] = fields.as_slice()
+    {
+        return Ok((*variant, field));
+    }
+    Err(signature_mismatch())
 }
 
 /// `Bound::as_ref` on the `Bound` of type `ty` at `ptr` (`borrowBoundV2`).
@@ -273,36 +288,30 @@ pub(super) fn exec_byte_op_v2(
             ok_if(is_byte_cow(cow))?;
             ok_if(if clones { dst_ty.structural_eq(cow) } else { is_shared_bytes(dst_ty) })?;
             let val = read_key_enum(mem, endian, cow, *ptr)?;
-            let Val::AdtVal { payload, .. } = &val else { return Err(signature_mismatch()) };
-            match payload.as_ref() {
-                Val::Tuple(fields) => match fields.as_slice() {
-                    [Val::SlicePtr { .. }] if clones => returned(val),
-                    [view @ Val::SlicePtr { .. }] => returned(view.clone()),
-                    [Val::Vec { ptr, len, .. }] if clones => {
-                        copied(copy_byte_vec(mem, moved, *ptr, *len), |vec| enum_val(1, vec))
-                    }
-                    [Val::Vec { ptr, len, .. }] => returned(Val::SlicePtr { ptr: *ptr, len: *len }),
-                    _ => Err(signature_mismatch()),
-                },
+            match cow_payload(&val)? {
+                (0, _) if clones => returned(val),
+                (0, view) => returned(view.clone()),
+                (1, Val::Vec { ptr, len, .. }) if clones => {
+                    copied(copy_byte_vec(mem, moved, *ptr, *len), |vec| enum_val(1, vec))
+                }
+                (1, Val::Vec { ptr, len, .. }) => returned(Val::SlicePtr { ptr: *ptr, len: *len }),
                 _ => Err(signature_mismatch()),
             }
         }
-        (CoreCallOp::CowFromSlice, [(ty, view @ Val::SlicePtr { ptr, len })]) => {
+        (CoreCallOp::CowFromSlice, [(ty, Val::SlicePtr { ptr, len })]) => {
             ok_if(is_shared_bytes(ty) && is_byte_cow(dst_ty))?;
-            slice_from_raw_parts_check(mem, false, 1, 0, *ptr, *len)?;
-            returned(enum_val(0, view.clone()))
+            returned(enum_val(0, slice_from_raw_parts_check(mem, false, 1, 0, *ptr, *len)?))
         }
         (CoreCallOp::CowFromVec, [(ty, vec)]) => {
             ok_if(is_byte_vec(ty) && is_byte_cow(dst_ty))?;
             owned_valid(mem, endian, true, ty, vec)?;
             returned(enum_val(1, vec.clone()))
         }
-        (CoreCallOp::CowIntoOwned, [(ty, Val::AdtVal { payload, .. })]) => {
+        (CoreCallOp::CowIntoOwned, [(ty, cow)]) => {
             ok_if(is_byte_cow(ty) && is_byte_vec(dst_ty))?;
-            let Val::Tuple(fields) = payload.as_ref() else { return Err(signature_mismatch()) };
-            match fields.as_slice() {
-                [Val::SlicePtr { ptr, len }] => copy_byte_vec(mem, moved, *ptr, *len),
-                [vec @ Val::Vec { .. }] => {
+            match cow_payload(cow)? {
+                (0, Val::SlicePtr { ptr, len }) => copy_byte_vec(mem, moved, *ptr, *len),
+                (1, vec @ Val::Vec { .. }) => {
                     owned_valid(mem, endian, true, dst_ty, vec)?;
                     returned(vec.clone())
                 }
@@ -310,5 +319,106 @@ pub(super) fn exec_byte_op_v2(
             }
         }
         _ => Err(signature_mismatch()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::collections::BTreeSet;
+
+    use super::*;
+    use crate::{
+        eval::MoveDeinitBytes,
+        ir::{AdtEnumLayout, AdtEnumTy, AdtTagEncoding, StructLayout, StructTy},
+        memory::Allocation,
+        value::FaultKind,
+    };
+
+    const BYTES: &[u8; 2] = b"ab";
+
+    fn byte_vec() -> Ty {
+        Ty::Vec { elem: Box::new(Ty::Int(IntTy::U8)) }
+    }
+
+    /// A struct of three words with one field.
+    fn words(id: u32, offset: usize, field: Ty, lean_id: Option<u64>) -> Ty {
+        let layout = StructLayout { id, size: 24, align_log2: 3, field_offsets: vec![offset] };
+        Ty::Struct(StructTy { layout, fields: vec![field], lean_id })
+    }
+
+    /// `Cow<[u8]>` on a 64-bit target.
+    fn byte_cow() -> Ty {
+        let borrowed = shared(Ty::Slice { elem: Box::new(Ty::Int(IntTy::U8)) });
+        let layout = AdtEnumLayout {
+            id: 1,
+            size: 24,
+            align_log2: 3,
+            discr: IntTy { width: IntWidth::Isize, signed: true },
+            discriminants: vec![0, 1],
+            tag_offset: 0,
+            tag: IntTy::USIZE,
+            tag_valid_start: u64::MAX.into(),
+            tag_valid_end: u128::from(u64::MAX / 2),
+            encoding: AdtTagEncoding::Niche {
+                untagged: 1,
+                first: 0,
+                last: 0,
+                start: u64::MAX.into(),
+            },
+        };
+        let variants = vec![words(2, 8, borrowed, None), words(3, 0, byte_vec(), None)];
+        Ty::AdtEnum(Box::new(AdtEnumTy { layout, local: false, variants }))
+    }
+
+    fn at(alloc_id: u64) -> PtrVal {
+        PtrVal { alloc_id: Some(alloc_id), offset_bytes: 0, width: IntWidth::Isize }
+    }
+
+    /// Whether `op` accepts `arg` in a memory with [`BYTES`] at 1 and at 2. If
+    /// it does not, it must say that it has no rule for this.
+    fn accepts(op: &CoreCallOp, arg: (Ty, Val), dst_ty: &Ty) -> bool {
+        let bytes = BYTES.map(|byte| AllocByte::Init { byte, prov: None }).to_vec();
+        let allocations = [1, 2].map(|alloc_id| Allocation {
+            alloc_id,
+            align_log2: 0,
+            mutability: Mutability::Mut,
+            bytes: bytes.clone(),
+            live: true,
+        });
+        let mut mem = MemoryState::new(3, allocations.to_vec());
+        let (mut locals, mut bytes) = (BTreeSet::new(), MoveDeinitBytes::default());
+        let mut moved = MoveTracker { locals: &mut locals, bytes: &mut bytes };
+        match exec_byte_op_v2(&mut mem, &mut moved, op, &[arg], dst_ty, TargetEndian::Little) {
+            Ok(got) => matches!(got, CoreCallValue::Returned(_)),
+            Err(fault) => {
+                assert_eq!(fault.kind, FaultKind::Unsupported, "{fault:?}");
+                false
+            }
+        }
+    }
+
+    /// The variant of a `Cow` says what its field is. No body has a value with
+    /// the field of the other variant, but Lean refuses it here.
+    #[test]
+    fn the_variant_of_a_cow_decides_what_it_holds() {
+        let view = Val::SlicePtr { ptr: at(1), len: 2 };
+        let vec = Val::Vec { ptr: at(2), cap: 2, len: 2 };
+        for (variant, field, fits) in
+            [(0, &view, true), (1, &vec, true), (0, &vec, false), (1, &view, false)]
+        {
+            let cow = (byte_cow(), enum_val(variant, field.clone()));
+            let accepted = accepts(&CoreCallOp::CowIntoOwned, cow, &byte_vec());
+            assert_eq!(accepted, fits, "variant {variant} with {field:?}");
+        }
+    }
+
+    #[test]
+    fn text_needs_a_pointer_with_the_width_of_usize() {
+        let string = words(4, 0, byte_vec(), Some(StructTy::STRING_ID));
+        for (width, fits) in [(IntWidth::Isize, true), (IntWidth::I64, false)] {
+            let text = Val::SlicePtr { ptr: PtrVal { width, ..at(1) }, len: 2 };
+            let accepted = accepts(&CoreCallOp::StrToString, (shared(Ty::Str), text), &string);
+            assert_eq!(accepted, fits, "{width:?}");
+        }
     }
 }

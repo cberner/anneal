@@ -200,9 +200,6 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   symbolic execution of whole programs, adds 96 splitters.
 /// - `917 -> 920`: more checked steps add two splitters to its module Core and
 ///   one to its module Steps.
-/// - `920 -> 921`: `isSupportedV2LocalTy` has one arm for shared and mutable
-///   references to the same types. This adds one splitter to its equation
-///   lemmas, which Stdlib.Slice generates.
 /// - `920 -> 922`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
 ///   a wildcard.
 /// - `922 -> 925`: `cmp_int` and `cmpVals_int` in StructOpsV2 match on the

@@ -212,26 +212,36 @@ unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_th
 guard_id = "extract_generic_computed_types_of_predicates"
 target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
 mode = "unit"
-description = "visit_interface reads where clauses, from which rustc infers the types of closure parameters"
-anchor = """
-            for (clause, _) in tcx.explicit_predicates_of(def).predicates {
-                clause.visit_with(self)?;"""
-replacement = """
-            for (clause, _) in tcx.explicit_predicates_of(def).predicates {
-                let _ = clause;"""
+description = "visit_interface reads where clauses, from which rustc infers types"
+anchor = "            PrivateNames(tcx).visit_predicates(tcx.explicit_predicates_of(def))?;"
+replacement = "            let _ = PrivateNames(tcx).visit_predicates(tcx.explicit_predicates_of(def));"
 unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
 
 [[guards]]
 guard_id = "extract_generic_computed_types_of_bounds"
 target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
 mode = "unit"
-description = "visit_interface reads the bounds of associated types and of impl Trait"
-anchor = """
-        for (clause, _) in self.0.explicit_item_bounds(def).skip_binder() {
-            clause.visit_with(self)?;"""
-replacement = """
-        for (clause, _) in self.0.explicit_item_bounds(def).skip_binder() {
-            let _ = clause;"""
+description = "visit_interface reads the bounds of associated types"
+anchor = "                    PrivateNames(tcx).visit_clauses(bounds)?;"
+replacement = "                    let _ = PrivateNames(tcx).visit_clauses(bounds);"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_computed_types_of_impl_trait"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "ComputedTypes reads the bounds of impl Trait"
+anchor = "        if let ty::Alias(_) = ty.kind() {"
+replacement = "        if let ty::Alias(alias) = ty.kind() && !matches!(alias.kind, ty::Opaque { .. }) {"
+unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
+
+[[guards]]
+guard_id = "extract_generic_computed_types_of_impls"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "visit_interface reads the header of an impl, from which rustc infers types"
+anchor = "                tcx.impl_trait_ref(def).instantiate_identity().skip_norm_wip().visit_with(self)"
+replacement = "                ControlFlow::Continue(())"
 unit_test_name = "capture::scope::generics::tests::downstream_use_finds_types_that_a_private_name_leads_to"
 
 [[guards]]
@@ -248,8 +258,8 @@ guard_id = "extract_generic_fixed_through_constants"
 target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
 mode = "unit"
 description = "Mentions finds the functions that a constant with fixed arguments points to"
-anchor = "                self.pointees.extend(pointees_of_const(self.tcx, constant));"
-replacement = "                let _ = pointees_of_const(self.tcx, constant);"
+anchor = "                Ok(found) => self.pointees.extend(found),"
+replacement = "                Ok(_) => {}"
 unit_test_name = "capture::scope::generics::tests::downstream_use_finds_the_functions_that_constants_point_to"
 
 [[guards]]

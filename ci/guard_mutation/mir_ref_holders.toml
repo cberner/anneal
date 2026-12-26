@@ -551,6 +551,18 @@ needs_wf_helper = false
 sanity_module = "StepPlacesSanity"
 
 [[guards]]
+guard_id = "ref_holders_load_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "a load of a reference for whose pointee the model has no check is unsupported, not undefined behavior"
+anchor = "                        .error (loadedRefFaultV2 mem pt v)"
+replacement = "                        .error .undefined"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_loaded_ref_fault"
+needs_wf_helper = false
+sanity_module = "StepPlacesSanity"
+
+[[guards]]
 guard_id = "ref_holders_tb_contract"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -697,8 +709,34 @@ guard_id = "ref_holders_size_option"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "only the sequential model has the size of an Option<&T>"
-anchor = "  isOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
+anchor = "  layoutNeedsOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
 replacement = "  tyNeedsRefHolderV2 ty"
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_size_only_sequential"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_size_array"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "only the sequential model has the size of an array of Option<&T>"
+anchor = '''
+      layoutNeedsOptionOfRefV2 t
+    | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>'''
+replacement = '''
+      false
+    | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>'''
+fixture_module = "RefHolderRefutations"
+theorem_name = "refute_size_only_sequential"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ref_holders_size_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "only the sequential model has the size of a type with an Option<&T> field"
+anchor = "      layoutListNeedsOptionOfRefV2 fs"
+replacement = "      false"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_size_only_sequential"
 needs_wf_helper = false
@@ -708,8 +746,8 @@ guard_id = "ref_holders_size_holder"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "only the sequential model has the size of a type whose stored references it follows"
-anchor = "  isOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
-replacement = "  isOptionOfRefV2 ty"
+anchor = "  layoutNeedsOptionOfRefV2 ty || tyNeedsRefHolderV2 ty"
+replacement = "  layoutNeedsOptionOfRefV2 ty"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_size_only_sequential"
 needs_wf_helper = false

@@ -512,3 +512,31 @@ pub(super) fn check_reachable_targets_v2(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::IntTy;
+
+    /// A `&&[u8]` is accepted in a signature only if it is the one parameter.
+    /// The last body has fewer locals than parameters. Admission refuses it for
+    /// that, too, but in Lean this rule alone does.
+    #[test]
+    fn one_parameter_may_refer_to_a_byte_string() {
+        let shared =
+            |pointee| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(pointee) };
+        let bytes = shared(Ty::Slice { elem: Box::new(Ty::Int(IntTy::U8)) });
+        let nested = shared(bytes.clone());
+        for (arg_count, local_tys, is_external, refused) in [
+            (1, vec![Ty::Unit, nested.clone()], false, false),
+            (1, vec![Ty::Unit, nested.clone(), nested.clone()], false, false),
+            (1, vec![Ty::Unit, nested.clone()], true, true),
+            (1, vec![nested.clone(), nested.clone()], false, true),
+            (2, vec![Ty::Unit, nested.clone(), bytes], false, true),
+            (2, vec![Ty::Unit, nested], false, true),
+        ] {
+            let body = Body { arg_count, local_tys, is_external, ..Body::default() };
+            assert_eq!(body_has_nested_ref_signature_v2(&body), refused, "{body:?}");
+        }
+    }
+}

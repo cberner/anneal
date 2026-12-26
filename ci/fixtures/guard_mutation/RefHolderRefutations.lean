@@ -244,17 +244,23 @@ theorem refute_iterator_locals :
   ⟨rfl, rfl⟩
 
 /-- Guards `ref_holders_option_of_ref`, `ref_holders_option_of_ref_cell`,
-`ref_holders_size_option`, and `ref_holders_size_holder`: only the sequential
-model has an `Option<&T>` in memory, or a type whose stored references it
-follows, so only it gives them a size. -/
+`ref_holders_size_option`, `ref_holders_size_array`, `ref_holders_size_field`,
+and `ref_holders_size_holder`: only the sequential model has an `Option<&T>` in
+memory, or a type whose stored references it follows, so only it gives them, and
+the types that hold them, a size. -/
 theorem refute_size_only_sequential :
     isOptionOfRefV2 (.option (.ref .shared .bool)) = true ∧
     isOptionOfRefV2 (.unsafeCell (.option (.ref .shared .bool))) = true ∧
     isOptionOfRefV2 (.option (.box .bool)) = false ∧
     sizeOnlySequentialV2 (.option (.ref .shared .bool)) = true ∧
+    sizeOnlySequentialV2 (.array (.option (.ref .shared .bool)) 2) = true ∧
+    sizeOnlySequentialV2
+      (.union_ ⟨11, 8, 3, [0, 0]⟩ [.bool, .option (.ref .shared .bool)]) =
+        true ∧
     sizeOnlySequentialV2 (.ref .shared rhHolder) = true ∧
+    sizeOnlySequentialV2 (.array (.option .bool) 2) = false ∧
     sizeOnlySequentialV2 rhHolder = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_value_ref`, `ref_holders_value_wrapped`,
 `ref_holders_value_struct`, `ref_holders_value_tuple`,

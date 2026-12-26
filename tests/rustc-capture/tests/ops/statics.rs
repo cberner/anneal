@@ -138,10 +138,51 @@ fn crate_scope_refuses_statics_whose_reads_need_not_see_the_initializer() {
             "RAW",
             "unsafe blocks are unsupported in constants",
         ),
+        (
+            "link_section",
+            "#[unsafe(link_section = \".rodata.kept\")]\npub static PLACED: u32 = 1;\n",
+            "PLACED",
+            "static `PLACED` with codegen or symbol attributes is unsupported",
+        ),
+        (
+            "export_name",
+            "#[unsafe(export_name = \"renamed\")]\npub static NAMED: u32 = 1;\n",
+            "NAMED",
+            "static `NAMED` with codegen or symbol attributes is unsupported",
+        ),
+        (
+            "linkage",
+            "#![feature(linkage)]\n#[linkage = \"weak\"]\npub static WEAK: u32 = 1;\n",
+            "WEAK",
+            "static `WEAK` with codegen or symbol attributes is unsupported",
+        ),
+        (
+            "thread_local",
+            "#![feature(thread_local)]\n#[thread_local]\npub static LOCAL: u32 = 1;\n",
+            "LOCAL",
+            "static `LOCAL` with codegen or symbol attributes is unsupported",
+        ),
+        (
+            "foreign",
+            "unsafe extern \"C\" { pub static ENVIRON: u32; }\n",
+            "ENVIRON",
+            "foreign static `ENVIRON` is unsupported: its initializer is unknown",
+        ),
+        (
+            // rustc makes a static for the memory that `OUTER` points to.
+            "nested",
+            "pub static mut OUTER: &mut [u32] = &mut [1, 2];\n",
+            "OUTER::{nested#0}",
+            "it is not a `static` item of the captured crate",
+        ),
     ] {
         let fixture = Capture::new(source.as_bytes());
-        let output =
-            fixture.command().args(["--scope=crate", "--report-unsupported"]).output().unwrap();
+        let mut command = fixture.command();
+        command.args(["--scope=crate", "--report-unsupported"]);
+        if ["linkage", "thread_local"].contains(&name) {
+            command.arg(format!("--allow-unstable-feature={name}"));
+        }
+        let output = command.output().unwrap();
         assert_refused(name, &fixture, &output, reason);
         let items = status(&output)["unsupported"].clone();
         let refused: Vec<_> = items

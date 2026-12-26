@@ -15,7 +15,7 @@
 //! rule to the module of its neighbors in `src/eval/`, and add a witness next
 //! to theirs. An operation in a nested enum has a name such as `Outer::Inner`.
 
-use std::{fs, path::Path};
+use std::{env, fs, path::Path};
 
 use anneal_mir_eval::{
     LayoutData, ProbeConfig, TargetLayout, decode_val, encode_val, layout_of_ty, probe_body,
@@ -39,12 +39,36 @@ fn sources(dir: &Path) -> String {
     paths.map(|path| fs::read_to_string(path).unwrap()).collect()
 }
 
-/// The sources that define what a capture can contain. There is no schema to
-/// walk outside of the repository, such as in the copy of this crate that
-/// `ci/check_mir_differential.py` tests.
+/// Set to `1` to test a copy of this crate outside of the repository, where
+/// there is no schema to walk, as `ci/check_mir_differential.py` does.
+const NO_SCHEMA: &str = "ANNEAL_MIR_EVAL_NO_SCHEMA";
+
+/// The sources that define what a capture can contain, from the directory
+/// `trusted` of the repository. If there is no such directory, the walk would
+/// check nothing, so this fails unless `may_be_absent`.
+fn schema_in(trusted: &Path, may_be_absent: bool) -> Option<String> {
+    if trusted.exists() {
+        return Some(sources(&trusted.join("rustc-capture/src/ir")));
+    }
+    let dir = trusted.display();
+    assert!(may_be_absent, "no capture schema: {dir} is missing, and {NO_SCHEMA} is not 1");
+    None
+}
+
 fn schema() -> Option<String> {
     let trusted = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../trusted");
-    trusted.exists().then(|| sources(&trusted.join("rustc-capture/src/ir")))
+    schema_in(&trusted, env::var_os(NO_SCHEMA).is_some_and(|value| value == "1"))
+}
+
+#[test]
+fn a_missing_schema_must_be_expected() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert_eq!(schema_in(&src.join("missing"), true), None);
+    let missing = std::panic::catch_unwind(|| schema_in(&src.join("missing"), false));
+    let message = *missing.unwrap_err().downcast::<String>().unwrap();
+    assert!(message.starts_with("no capture schema: "), "{message}");
+    // A `trusted` without the schema is an error even if none is expected.
+    assert!(std::panic::catch_unwind(|| schema_in(&src, true)).is_err());
 }
 
 /// The variants of the enum `name` in `rustfmt`-formatted source, each with the

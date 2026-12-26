@@ -1627,7 +1627,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                     -- so it is never written through.
                     | .ref _ _, some v =>
                       if !refsValidInMem mem pt v then
-                        .error .undefined
+                        .error (loadedRefFaultV2 mem pt v)
                       else
                         .ok (pt, some v, locals, mem)
                     | _, _ => .ok (pt, optVal, locals, mem)
@@ -2394,7 +2394,7 @@ noncomputable def tbCheckDowncastProjs (st : StateTb) (baseTy : MirTy)
 /-- Return `true` when `readPlaceV2` judges the value of type `ty` that it reads
 at `projs` by the references behind it (`refHolderValidV2`), as only the
 sequential model does: a thin reference `*p` to a place that holds references.
-Tree Borrows refuses to read one there. -/
+Tree Borrows has no rule of its own for one and refuses to read it (#158). -/
 noncomputable def derefReadsRefHolderTb (projs : List ProjectionElem)
     (ty : MirTy) : Bool :=
   match projs, ty with

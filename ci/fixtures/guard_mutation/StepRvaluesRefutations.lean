@@ -753,6 +753,60 @@ theorem refute_step_v2_adt_rec_discriminant :
       .ok (.scalar ⟨.isize, true, BitVec.ofNat 128 0⟩, srIndLocals, srMem) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- `enum E { A(bool, u16), B(u16), C(u8, !) }` with a direct `u8` tag at 0. The
+payload fields are at bytes 1 and 2. -/
+private noncomputable def upEnumTy : MirTy :=
+  .adtEnum ⟨301, 4, 1, .i8, false, [0, 1, 2], 0, .i8, false, 0, 2, .direct⟩
+    [.struct_ ⟨302, 4, 1, [1, 2]⟩ [.bool, .int .i16 false],
+     .struct_ ⟨303, 4, 1, [2]⟩ [.int .i16 false],
+     .struct_ ⟨304, 4, 1, [1, 4]⟩ [.int .i8 false, .never]]
+
+/-- `union U { raw: [u8; 4], e: E }`. -/
+private noncomputable def upUnionTy : MirTy :=
+  .union_ ⟨305, 4, 1, [0, 0]⟩ [.array (.int .i8 false) 4, upEnumTy]
+
+/-- `union V { raw: [u8; 8], holder: Holder }`, where `Holder` is
+`#[repr(C)] struct Holder { head: [u8; 4], e: E }`. So `e` is at byte 4. -/
+private noncomputable def upHolderTy : MirTy :=
+  .union_ ⟨306, 8, 1, [0, 0]⟩
+    [.array (.int .i8 false) 8,
+     .struct_ ⟨307, 8, 1, [0, 4]⟩ [.array (.int .i8 false) 4, upEnumTy]]
+
+/-- The place of `e` in a `V`. -/
+private noncomputable def upHolderEnum : List ProjectionElem :=
+  [.field 1 (.struct_ ⟨307, 8, 1, [0, 4]⟩
+    [.array (.int .i8 false) 4, upEnumTy]), .field 1 upEnumTy]
+
+/-- Guards `step_v2_union_discriminant`, `step_v2_union_discriminant_offset`,
+and `tb_union_discriminant`: the discriminant of an enum in a union is the one
+of its tag, also if the payload has no value or the enum is not at the start of
+the union. A tag that names no variant is `.undefined`. -/
+theorem refute_step_v2_union_discriminant :
+    let locals (tag : UInt8) : List LocalSlot :=
+      [.immediate none, .immediate (some (.bytes
+        [.init tag none, .uninit, .init 5 none, .init 0 none]))]
+    let place : Place := ⟨1, [.field 1 upEnumTy]⟩
+    let mem : MemoryState := { nextAllocId := 1, allocations := [] }
+    let st : StateTb :=
+      { frames := [], nextFrameId := 1, nextTag := 1
+        tbState := { frames := [], allocTrees := [] }
+        memTags := [], allocRootTags := [], mem := mem }
+    evalRvalueV2 [.unit, upUnionTy] (locals 0) mem (.int .i8 false)
+        (.discriminant place) = .ok (srU8 0, locals 0, mem) ∧
+    evalRvalueV2 [.unit, upUnionTy] (locals 3) mem (.int .i8 false)
+        (.discriminant place) = .error .undefined ∧
+    readUnionDiscriminantV2 upHolderTy
+        (.bytes [.init 1 none, .uninit, .uninit, .uninit,
+          .init 0 none, .uninit, .init 5 none, .init 0 none])
+        upHolderEnum (.int .i8 false) = .ok (some (srU8 0)) ∧
+    evalRvalueTb { localFacts := [] } none [.unit, upUnionTy] (locals 0)
+        [.none, .none] st (.int .i8 false) (.discriminant place) =
+      .ok (srU8 0, .none, locals 0, [.none, .none], st) ∧
+    evalRvalueTb { localFacts := [] } none [.unit, upUnionTy] (locals 3)
+        [.none, .none] st (.int .i8 false) (.discriminant place) =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-- A `u8` constant operand. -/
 noncomputable def srU8Op (n : Nat) : Operand :=
   .constant ⟨.int .i8 false, .scalar (BitVec.ofNat 128 n)⟩

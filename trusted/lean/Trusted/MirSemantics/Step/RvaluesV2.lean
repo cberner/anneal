@@ -1634,10 +1634,31 @@ noncomputable def readMemDiscriminantV2 (mem : MemoryState)
                       | none => .error .unsupported
   | _ => .error .unsupported
 
+/-- Read the discriminant of the enum at the place `projs` of the value `v` of
+type `ty`, or return `.ok none` if the place goes into no union. This reads only
+the tag, as from a union in memory (`unionPlaceV2`, `readMemDiscriminantV2`),
+because the payload may have no value. -/
+noncomputable def readUnionDiscriminantV2 (ty : MirTy) (v : Val)
+    (projs : List ProjectionElem) (dstTy : MirTy) :
+    Except FaultKind (Option Val) :=
+  match unionPlaceV2 ty v projs with
+  | .error k => .error k
+  | .ok none => .ok none
+  | .ok (some (mem, uTy, projs', leafTy, off)) =>
+    match layoutOfTyV2 leafTy with
+    | none => .error .unsupported
+    | some leafLay =>
+      let effAlign :=
+        (underAlignedPlaceAlignV2 uTy projs').getD leafLay.alignLog2
+      match readMemDiscriminantV2 mem 1 off effAlign leafTy dstTy with
+      | .error k => .error k
+      | .ok d => .ok (some d)
+
 /-- Read the discriminant of a projected memory-backed place (`*p`, `(*p).f`,
-`(*slice)[i]`, or an indirect local's projected field) using tag-only reads
-(`readMemDiscriminantV2`), returning `.ok none` when `place` is a projected
-immediate local so the caller falls back to `readPlaceV2`. -/
+`(*slice)[i]`, or an indirect local's projected field) or of a place in a union
+using tag-only reads (`readMemDiscriminantV2`, `readUnionDiscriminantV2`),
+returning `.ok none` for any other place of an immediate local so the caller
+falls back to `readPlaceV2`. -/
 noncomputable def readProjMemDiscriminantV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (dstTy : MirTy)
     (place : Place) : Except FaultKind (Option Val) :=
@@ -1721,6 +1742,7 @@ noncomputable def readProjMemDiscriminantV2 (bodyLocals : List MirTy)
               match readMemDiscriminantV2 mem mp.allocId off effAlign leafTy dstTy with
               | .error k => .error k
               | .ok v => .ok (some v)
+        | .immediate (some v) => readUnionDiscriminantV2 baseTy v projs dstTy
         | _ => .ok none
   | _, _ => .error .unsupported
 
@@ -3449,8 +3471,17 @@ noncomputable def evalRvalueTb (tmeta : TbTypeMeta) (dstIdOpt : Option LocalId)
                   .ok (v, .none, locals, lTags, st2)
         | _ =>
           andThen (readPlaceTb bodyLocals locals lTags st false place) fun (srcTy, optVal, _, ls1, ts1, st1) =>
-            andThen (evalDiscriminantOfTyTb srcTy dstTy optVal ls1 st1.mem) fun v =>
-              .ok (v, .none, ls1, ts1, st1)
+            -- As in `evalRvalueV2`, an enum in a union whose payload has no
+            -- value still has a tag.
+            andThen (match optVal with
+                | Option.some _ => .ok Option.none
+                | Option.none =>
+                  readProjMemDiscriminantV2 bodyLocals locals st1.mem dstTy place) fun tagVal =>
+              match tagVal with
+              | Option.some v => .ok (v, .none, ls1, ts1, st1)
+              | Option.none =>
+                andThen (evalDiscriminantOfTyTb srcTy dstTy optVal ls1 st1.mem) fun v =>
+                  .ok (v, .none, ls1, ts1, st1)
     | _, _ => .error .unsupported
   | .ref reqMut place =>
     let effMeta := match dstIdOpt with

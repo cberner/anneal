@@ -900,6 +900,17 @@ theorem refute_step_v2_maybe_uninit_guards :
       .error .undefined :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_core_call_maybe_uninit_zeroed_padding`:
+`MaybeUninit::<T>::zeroed()` has no value in the padding of `T`, here
+`#[repr(C)] struct { a: u8, b: u16 }`. -/
+theorem refute_step_v2_maybe_uninit_zeroed_padding :
+    let ty : MirTy :=
+      .struct_ ⟨56, 4, 1, [0, 2]⟩ [.int .i8 false, .int .i16 false]
+    execCoreCallOp MemoryState.empty (.maybeUninitZeroed ty) []
+        (.union_ ⟨57, 4, 1, [0, 0]⟩ [.unit, .struct_ ⟨58, 4, 1, [0]⟩ [ty]]) =
+      .ok (.bytes [.init 0 none, .uninit, .init 0 none, .init 0 none]) :=
+  rfl
+
 /-- Guard `tb_ptr_arith_preserves_tag`: pure provenance-preserving pointer
 arithmetic (`ptrOffset`, `ptrByteAdd`, etc.) preserves the input pointer's
 Tree Borrows provenance tag in `execCoreCallTb`. -/

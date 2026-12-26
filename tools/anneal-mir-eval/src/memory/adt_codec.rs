@@ -148,10 +148,9 @@ fn struct_spans(s: &StructTy) -> Option<Vec<(u64, u64)>> {
 /// Whether variant `i` of an enum with layout `l` is well formed, matching
 /// `Trusted.MirSemantics.adtVariantWfV2`.
 ///
-/// `rustc` puts every field of an uninhabited variant at offset 0
-/// (`FieldsShape::Union`), so only their number and layouts are checked, but
-/// no value can have such a variant, so it is neither the one variant of a
-/// `Single` enum nor the untagged variant of a `Niche` one.
+/// No value has an uninhabited variant, so only the number and the layouts of
+/// its fields are checked, and it is neither the one variant of a `Single` enum
+/// nor the untagged variant of a `Niche` one.
 fn adt_variant_wf(l: &AdtEnumLayout, i: usize, v: &Ty) -> bool {
     let Ty::Struct(s) = v else { return false };
     if s.layout.size != l.size || s.layout.align_log2 != l.align_log2 {
@@ -194,6 +193,56 @@ fn union_layout(u: &UnionTy) -> Option<LayoutData> {
                     .is_some_and(|l| l.align_log2 <= align_log2 && l.size <= size)
         });
     ok.then_some(LayoutData { size, align_log2 })
+}
+
+/// Mark in `data` the bytes that a value of type `ty` at offset `base` can have
+/// data in. The other bytes are padding (`Trusted.MirSemantics.isDataByteV2`,
+/// which quotes `rustc`'s `union_data_range`).
+fn mark_data(ty: &Ty, base: usize, data: &mut [bool]) {
+    let mut mark = |offset: usize, size: usize| {
+        data.iter_mut().skip(base.saturating_add(offset)).take(size).for_each(|byte| *byte = true);
+    };
+    let size_of = |ty: &Ty| layout_of_ty(ty, true).map_or(0, |lay| lay.size as usize);
+    match ty {
+        Ty::Bool
+        | Ty::Int(_)
+        | Ty::Char
+        | Ty::Ordering
+        | Ty::Enum(_)
+        | Ty::NonZero(_)
+        | Ty::Float { .. }
+        | Ty::Simd { .. } => mark(0, size_of(ty)),
+        Ty::Array { elem, len } => {
+            // An array of zero-sized elements can be too long to walk.
+            let size = size_of(elem);
+            if size > 0 {
+                (0..*len as usize).for_each(|i| mark_data(elem, base + i * size, data));
+            }
+        }
+        Ty::Struct(s) => {
+            for (&offset, field) in s.layout.field_offsets.iter().zip(&s.fields) {
+                mark_data(field, base.saturating_add(offset), data);
+            }
+        }
+        Ty::Union(u) => u.fields.iter().for_each(|field| mark_data(field, base, data)),
+        Ty::AdtEnum(a) => {
+            if matches!(a.layout.encoding, AdtTagEncoding::Direct | AdtTagEncoding::Niche { .. }) {
+                mark(a.layout.tag_offset, a.layout.tag.width.byte_size());
+            }
+            a.variants.iter().for_each(|variant| mark_data(variant, base, data));
+        }
+        Ty::UnsafeCell { inner } | Ty::Atomic { inner } => mark_data(inner, base, data),
+        _ => {}
+    }
+}
+
+/// The bytes of a union after a typed copy: those that no field has data in are
+/// uninitialized (`Trusted.MirSemantics.copyUnionBytesV2`).
+fn copy_union_bytes(union: &UnionTy, bytes: &[AllocByte]) -> Vec<AllocByte> {
+    let mut data = vec![false; bytes.len()];
+    union.fields.iter().for_each(|field| mark_data(field, 0, &mut data));
+    let kept = |(&byte, is_data)| if is_data { byte } else { AllocByte::Uninit };
+    bytes.iter().zip(data).map(kept).collect()
 }
 
 pub(super) fn layout_of_ty_v2(ty: &Ty) -> Option<LayoutData> {
@@ -627,11 +676,11 @@ pub(super) fn decode_val_v2(
             req(bs.len() == w, "vtable pointer byte len")?;
             dec_word(e, bs).filter(|_| read_ptr_prov(bs) == Some(VTABLE_PROV)).map(Val::DynMeta)
         }
-        Ty::Union(_) => {
+        Ty::Union(u) => {
             let lay = layout_of_ty(ty, true).ok_or_else(|| unsup("union layout"))?;
             let ok = is_data_ty_v2(ty) && bs.len() as u64 == lay.size && !has_provenance(bs);
             req(ok, "union bytes")?;
-            Some(Val::Bytes(bs.to_vec()))
+            Some(Val::Bytes(copy_union_bytes(u, bs)))
         }
         Ty::UnsafeCell { inner } | Ty::Atomic { inner } => {
             decode_val_with_budget(e, inner, bs, true, budget)?

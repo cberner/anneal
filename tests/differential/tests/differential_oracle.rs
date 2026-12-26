@@ -596,6 +596,10 @@ mod track_caller_probes;
 mod transmute_probes;
 #[path = "differential_oracle/union_and_rawptr_probes.rs"]
 mod union_and_rawptr_probes;
+#[path = "differential_oracle/union_copy_probes.rs"]
+mod union_copy_probes;
+#[path = "differential_oracle/union_part_probes.rs"]
+mod union_part_probes;
 #[path = "differential_oracle/unreachable_unchecked_probes.rs"]
 mod unreachable_unchecked_probes;
 #[path = "differential_oracle/unsafe_callee_probes.rs"]

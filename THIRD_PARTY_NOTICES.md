@@ -124,6 +124,27 @@ unvendored build and toolchain dependencies fetched at build time.
   lacks its `derive` and `cfg_attr` attributes. The last two functions are made
   public, and `fused_addassign_mul_scalar_fallback` is declared `unsafe`.
 
+### `tests/cargo-anneal/tests/fixtures/profile_v3_simd_kernel/lib.rs` (`raptorq`)
+
+- **Upstream repository:** `https://github.com/cberner/raptorq`
+- **Upstream commit:** `5bb2cd4e8d59cb9a1ff625e1f8a6846b5b9f9856`
+- **Copyright / authors:** Christopher Berner, Anders Martinsson
+- **License:** Apache License, Version 2.0
+- **Copied code:** `mulassign_scalar_gfni` from `src/octets_gfni.rs`, with the
+  constants and functions that it uses, and `Octet` with its method `byte` from
+  `src/octet.rs`. The copy has no `cfg` attributes and no derived traits, and
+  `mulassign_scalar_gfni` is public in it.
+
+### `tests/cargo-anneal/tests/fixtures/profile_v3_symbol_slab/lib.rs` (`raptorq`)
+
+- **Upstream repository:** `https://github.com/cberner/raptorq`
+- **Upstream commit:** `5bb2cd4e8d59cb9a1ff625e1f8a6846b5b9f9856`
+- **Copyright / authors:** Christopher Berner
+- **License:** Apache License, Version 2.0
+- **Copied functions:** `SymbolSlab::get_pair_mut` from `src/symbol_slab.rs`, as
+  an `unsafe fn` on a slab with public fields and a `Vec<u8>` instead of an
+  `AlignedBytes`, and without the lookup of reordered symbols.
+
 ## Unvendored Package & Toolchain Dependencies
 
 Build, verification, and toolchain dependencies are resolved and fetched when

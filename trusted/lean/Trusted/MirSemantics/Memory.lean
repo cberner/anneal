@@ -464,8 +464,8 @@ end
 mutual
   /-- Return `true` when `ty` is or reaches a `Vec`/`Box` handle anywhere
   inside it, including behind `.ref`, `.rawPtr`, or `.slice` (used by Profile
-  v3 Tree Borrows to preserve `Vec`/`Box` handle layout encapsulation against
-  sibling-field raw pointers). Kept exhaustive over `MirTy`. -/
+  v3 Tree Borrows, where a raw pointer to a sibling field can reach a handle).
+  Kept exhaustive over `MirTy`. -/
   noncomputable def tyHasHeapHandleTb : MirTy → Bool
     | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ => true
@@ -498,6 +498,28 @@ mutual
   noncomputable def tyListHasHeapHandleTb : List MirTy → Bool
     | [] => false
     | t :: ts => tyHasHeapHandleTb t || tyListHasHeapHandleTb ts
+end
+
+mutual
+  /-- Whether `is` holds for `ty` or for a type that it contains or points to,
+  also behind a raw pointer. Kept exhaustive over `MirTy`. -/
+  noncomputable def tyReachesTb (is : MirTy → Bool) (ty : MirTy) : Bool :=
+    is ty ||
+      match ty with
+      | .ref _ t | .rawPtr _ t | .slice t | .array t _ | .vec t | .box t
+      | .option t | .rangeTo t | .rangeFrom t | .range t | .recAdt _ t
+      | .unsafeCell t | .atomic t => tyReachesTb is t
+      | .tuple ts | .struct_ _ ts | .union_ _ ts | .adtEnum _ ts =>
+        tyListReachesTb is ts
+      | .bool | .int _ _ | .nonZero _ _ | .float _ | .simd _ _ _ | .unit
+      | .never | .char | .str | .ordering | .enum _ | .recSelf _ | .dynTrait _
+      | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+      | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _
+      | .unsupported => false
+
+  noncomputable def tyListReachesTb (is : MirTy → Bool) : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyReachesTb is t || tyListReachesTb is ts
 end
 
 mutual

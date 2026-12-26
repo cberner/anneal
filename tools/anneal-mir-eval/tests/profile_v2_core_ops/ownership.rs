@@ -482,6 +482,58 @@ fn transmutes(on: Target) {
     assert_eq!(transmute(&USIZE, (pointer(1), Val::Ptr(function))), Unsupported);
     let retyped = transmute(&pointer(2), (pointer(1), Val::Ptr(function)));
     assert_eq!(retyped, Returned(Val::Ptr(function)));
+    // Nor is a number the address of a function, not even behind a reference.
+    assert_eq!(transmute(&pointer(1), (USIZE, Val::usize_val(1))), Unsupported);
+    let words = (reference(SHARED, USIZE), ptr(1, 0));
+    assert_eq!(transmute(&reference(SHARED, pointer(1)), words), Unsupported);
+    let same = transmute(&pointer(1), (pointer(1), Val::usize_val(1)));
+    assert_eq!(same, Returned(Val::usize_val(1)));
+}
+
+/// Safe code may assume that a `str` is UTF-8. A run can start with one that
+/// is not, and may pass it on.
+#[test]
+fn a_transmute_makes_no_str_that_is_not_utf8() {
+    on_each_target(|on| {
+        let (text, bytes) = (reference(SHARED, Ty::Str), reference(SHARED, slice(U8)));
+        // "é", and the first byte of another one.
+        let memory = [alloc(1, MUT, &[0xc3, 0xa9, 0xc3])];
+        let transmute = |from: &Ty, len| {
+            let cast = json!({
+                "kind": "cast", "cast_kind": "transmute", "operand": mv(1), "ty": text,
+            });
+            let blocks = [block(&[assign(0, cast)], ret())];
+            let program = program(&[body(1, &[text.clone(), from.clone()], &blocks)]);
+            on.run(program, &[slice_at(1, 0, len)], &memory).0
+        };
+        assert_eq!(transmute(&bytes, 2), Returned(slice_at(1, 0, 2)));
+        assert_eq!(transmute(&bytes, 3), Unsupported);
+        assert_eq!(transmute(&text, 3), Returned(slice_at(1, 0, 3)));
+    });
+}
+
+/// A raw pointer reads any bytes but zeros as a function pointer. A function
+/// that uses raw pointers may not return one.
+#[test]
+fn a_function_pointer_from_a_raw_pointer_is_not_returned() {
+    on_each_target(|on| {
+        let read = |ret_ty: &Ty| {
+            let place = json!({ "local": 1, "projection": [] });
+            let address = json!({ "kind": "address_of", "mutability": "shared", "place": place });
+            let pointer = raw(SHARED, ret_ty.clone());
+            let cast = json!({
+                "kind": "cast", "cast_kind": "ptr_to_ptr", "operand": mv(2), "ty": pointer,
+            });
+            let load = usage(copy_place(3, &[deref()]));
+            let statements = [assign(2, address), assign(3, cast), assign(0, load)];
+            let tys = [ret_ty.clone(), USIZE, raw(SHARED, USIZE), pointer];
+            on.run_blocks(&tys, &[Val::usize_val(1)], &[block(&statements, ret())]).0
+        };
+        let function = Ty::FnPtr { id: 1 };
+        assert_eq!(read(&USIZE), Returned(Val::usize_val(1)));
+        assert_eq!(read(&function), Unsupported);
+        assert_eq!(read(&array(function, 1)), Unsupported);
+    });
 }
 
 #[test]

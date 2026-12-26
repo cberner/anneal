@@ -294,7 +294,7 @@ fn compiler_options_gate_enforces_opt_level_debug_assertions_and_overflow_checks
 
 #[test]
 fn target_feature_options_gate_admits_only_the_requested_flag() {
-    use ir::X86Requirement::{Avx2, Avx512f};
+    use ir::X86Feature::{Avx2, Avx512f};
 
     let opts = |feature: &str| {
         let mut opts = valid_capture_options(CrateType::Rlib);
@@ -318,7 +318,7 @@ fn target_feature_options_gate_admits_only_the_requested_flag() {
         }
     }
     for expected in [None, Some(Avx2), Some(Avx512f)] {
-        let mut opts = opts(ir::X86Requirement::flag(expected));
+        let mut opts = opts(&ir::X86Feature::build_flag(expected));
         opts.cg.target_cpu = Some("native".to_owned());
         let err = validate_target_feature_options(&opts, expected).unwrap_err();
         assert!(err.contains("-Ctarget-cpu=native is forbidden"), "{err}");

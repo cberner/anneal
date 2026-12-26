@@ -31,7 +31,7 @@ use clap::{
     builder::{OsStringValueParser, TypedValueParser as _},
     error::ErrorKind,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 #[cfg(feature = "setup")]
@@ -1026,9 +1026,23 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     callerRawPtrAliasing until caller-side provenance narrowing is modeled), \
     and root-tagged references stored inside caller pointees under shallow \
     entry retags (retaining callerNestedRefAliasing on bodies whose return or \
-    argument locals hold a reference behind another pointer); \
+    argument locals hold a reference behind another pointer, except that a run \
+    that uses a raw pointer and writes to a place that its caller shares \
+    through such a reference is refused); \
+    a caller of a safe function whose memory has bytes of a pointer where no \
+    parameter type stores one is represented by the same bytes without \
+    provenance, and an unsafe function that needs its caller to have no such \
+    bytes must say so in its contract; \
+    the values and borrow states that a run leaves its caller are checked at \
+    its end only if the run uses a raw pointer, slice::from_raw_parts, or a \
+    transmute to a type with references, Box, Vec or function pointers; for \
+    other runs the claim relies on the borrow checker of the pinned rustc; \
     async Pass 2 lean-miri Tree Borrows correspondence is unbridged \
-    (OracleGrade.unbridged mir_profile_v3_tb)";
+    (OracleGrade.unbridged mir_profile_v3_tb). For x86 detection, std_detect \
+    answers are assumed stable throughout execution and a positive \
+    result assumes CPU and OS support for the feature, including \
+    required extended state and its implied features except those listed \
+    in Trusted.MirSemantics.x86Unchecked";
 
 const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v2 MIR semantics: caller memory, references \
@@ -1085,8 +1099,9 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     about calls that pass references to uninitialized, invalid, or \
     dangling memory, or aliased owners. For x86 detection, std_detect \
     answers are assumed stable throughout execution and a positive \
-    result assumes CPU and OS support for the feature, including its \
-    implied features and required extended state";
+    result assumes CPU and OS support for the feature, including \
+    required extended state and its implied features except those listed \
+    in Trusted.MirSemantics.x86Unchecked";
 
 /// What Profile v2 and v3 receipts say about panics under `--panic unwind`.
 /// `evalTerminatorV2` also panics on failed optional overflow checks if the
@@ -1243,8 +1258,7 @@ impl StdlibCrate {
 /// Compile-time x86 feature of a request: capture passes it to `rustc` as
 /// `-Ctarget-feature=+<name>`, so it and the features it implies hold for
 /// every function of the captured crate. The list is closed; absent means the
-/// target's baseline. Capture records the same names per function for
-/// `#[target_feature]` entry requirements.
+/// target's baseline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 enum TargetFeature {
@@ -1259,6 +1273,36 @@ impl TargetFeature {
             Self::Avx512f => "avx512f",
         }
     }
+}
+
+/// The features that a captured function can require of its caller, in the
+/// order of `Trusted.MirAst.X86Feature` and by their names in `rustc`.
+#[rustfmt::skip]
+const X86_FEATURES: [&str; 81] = [
+    "adx", "aes", "amx-avx512", "amx-bf16", "amx-complex", "amx-fp8", "amx-fp16", "amx-int8",
+    "amx-movrs", "amx-tf32", "amx-tile", "apxf", "avx", "avx2", "avx10.1", "avx10.2", "avx512bf16",
+    "avx512bitalg", "avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512fp16", "avx512ifma",
+    "avx512vbmi", "avx512vbmi2", "avx512vl", "avx512vnni", "avx512vp2intersect", "avx512vpopcntdq",
+    "avxifma", "avxneconvert", "avxvnni", "avxvnniint8", "avxvnniint16", "bmi1", "bmi2",
+    "clflushopt", "cmpxchg16b", "ermsb", "f16c", "fma", "fma4", "fxsr", "gfni", "kl", "lahfsahf",
+    "lzcnt", "movbe", "movrs", "pclmulqdq", "popcnt", "prfchw", "rdrand", "rdseed", "rtm", "sha",
+    "sha512", "sm3", "sm4", "sse", "sse2", "sse3", "sse4.1", "sse4.2", "sse4a", "ssse3", "tbm",
+    "vaes", "vpclmulqdq", "widekl", "x87", "xop", "xsave", "xsavec", "xsaveopt", "xsaves",
+    "avx512er", "avx512pf", "mmx", "tsc",
+];
+
+/// The names that capture records for the `#[target_feature]` attributes of a
+/// function: at least one, each of them known and once, in the order of
+/// [`X86_FEATURES`].
+fn x86_requirement<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    let features = Vec::<String>::deserialize(deserializer)?;
+    let mut known = X86_FEATURES.iter();
+    if features.is_empty() || !features.iter().all(|f| known.any(|name| name == f)) {
+        return Err(serde::de::Error::custom("unexpected target_feature list"));
+    }
+    Ok(features)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -1423,7 +1467,7 @@ pub struct VerifyArgs {
         long,
         value_enum,
         requires = "manifest_path",
-        conflicts_with_all = ["request", "experimental_tree_borrows", "concurrent"]
+        conflicts_with_all = ["request", "concurrent"]
     )]
     target_feature: Option<TargetFeature>,
     /// Select a function by its compiler path; omit to require the whole crate.
@@ -1710,7 +1754,7 @@ struct RustcArgs {
     #[arg(
         long,
         value_enum,
-        conflicts_with_all = ["experimental_tree_borrows", "concurrent", "stdlib_crate"]
+        conflicts_with_all = ["concurrent", "stdlib_crate"]
     )]
     target_feature: Option<TargetFeature>,
     /// Rust edition (`2015`, `2018`, `2021`, or `2024`).
@@ -1851,12 +1895,7 @@ pub struct ShardPlanArgs {
     experimental_tree_borrows: bool,
     /// Compile the capture with this x86 target feature
     /// (`-Ctarget-feature`) for Cargo discovery.
-    #[arg(
-        long,
-        value_enum,
-        requires = "manifest_path",
-        conflicts_with = "experimental_tree_borrows"
-    )]
+    #[arg(long, value_enum, requires = "manifest_path")]
     target_feature: Option<TargetFeature>,
     /// Select a function path; omit to plan the whole crate.
     #[arg(long, requires = "manifest_path")]
@@ -2456,15 +2495,11 @@ fn check_target_feature_request(compilation: &Compilation) -> Result<()> {
     if compilation.target_feature.is_none() {
         return Ok(());
     }
-    if compilation.experimental_tree_borrows
-        || compilation.concurrent
-        || compilation.stdlib_crate.is_some()
-    {
+    if compilation.concurrent || compilation.stdlib_crate.is_some() {
         return Err(error(
             "unsupported",
             "request",
-            "a target_feature request supports none of experimental_tree_borrows, concurrent, \
-             and stdlib_crate",
+            "a target_feature request supports neither concurrent nor stdlib_crate",
         ));
     }
     if !crate::core::inspect::schema::is_x86_target(&compilation.target) {
@@ -2667,7 +2702,8 @@ struct CaptureProgram {
 
 #[derive(Deserialize)]
 struct CapturedBodyMeta {
-    target_feature: Option<TargetFeature>,
+    #[serde(default, deserialize_with = "x86_requirement")]
+    target_feature: Vec<String>,
     arg_count: usize,
     identity: String,
     is_unsafe: bool,
@@ -2679,10 +2715,15 @@ struct CapturedBodyMeta {
 
 impl CapturedBodyMeta {
     fn hardware_assumption(&self) -> Option<String> {
-        let feature = self.target_feature?.as_str();
+        let its = match self.target_feature.len() {
+            0 => return None,
+            1 => "its",
+            _ => "their",
+        };
         Some(format!(
-            "entry to {} requires CPU support for {feature} and its implied features",
-            self.identity
+            "entry to {} requires CPU support for {} and {its} implied features",
+            self.identity,
+            self.target_feature.join(", ")
         ))
     }
 }
@@ -5855,7 +5896,7 @@ fn run_capture_process(
     // `configuration.experimental_tree_borrows = true`. Concurrent requests
     // pass `--concurrent` and require Profile v2 with
     // `configuration.concurrent = true`. Requests with a target feature
-    // require Profile v2 because only its static checks read the feature.
+    // require Profile v2 or v3 because Profile v1 does not check the feature.
     let expected_profile_ok = if compilation.experimental_tree_borrows {
         manifest.program.mir_profile_version == 3
     } else if compilation.concurrent || compilation.target_feature.is_some() {
@@ -11556,14 +11597,34 @@ mod tests {
         let plain = parse_capture_receipt(schema5_u128).unwrap();
         assert!(plain.program.bodies[0].hardware_assumption().is_none());
         let mut feature: Value = serde_json::from_slice(schema5_u128).unwrap();
-        for name in ["avx2", "avx512f"] {
-            feature["program"]["bodies"][0]["target_feature"] = json!(name);
+        for (names, features) in [
+            (json!(["avx2"]), "avx2 and its"),
+            (json!(["ssse3"]), "ssse3 and its"),
+            (json!(["avx512bw", "avx512f", "gfni"]), "avx512bw, avx512f, gfni and their"),
+        ] {
+            feature["program"]["bodies"][0]["target_feature"] = names;
             let parsed = parse_capture_receipt(&serde_json::to_vec(&feature).unwrap()).unwrap();
-            let msg = parsed.program.bodies[0].hardware_assumption().unwrap();
-            assert!(msg.contains("demo::u128_const") && msg.contains(name));
+            assert_eq!(
+                parsed.program.bodies[0].hardware_assumption().unwrap(),
+                format!(
+                    "entry to demo::u128_const requires CPU support for {features} implied \
+                     features"
+                )
+            );
         }
-        feature["program"]["bodies"][0]["target_feature"] = json!("unknown");
-        assert!(parse_capture_receipt(&serde_json::to_vec(&feature).unwrap()).is_err());
+        for bad in [
+            json!([]),
+            json!("avx2"),
+            json!(null),
+            json!(["unknown"]),
+            json!(["avx2", "unknown"]),
+            json!(["avx2", "avx2"]),
+            json!(["avx512f", "avx2"]),
+        ] {
+            feature["program"]["bodies"][0]["target_feature"] = bad.clone();
+            let parsed = parse_capture_receipt(&serde_json::to_vec(&feature).unwrap());
+            assert!(parsed.is_err(), "{bad}");
+        }
 
         for missing_field in ["arg_count", "is_unsafe", "identity"] {
             let mut value: Value = serde_json::from_slice(schema5_u128).unwrap();
@@ -11574,6 +11635,18 @@ mod tests {
                 "omitted `{missing_field}` in capture program body must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn x86_features_are_the_constructors_in_lean() {
+        let (_, lean) = crate::bundle::EMBEDDED_BUNDLE_SOURCES
+            .iter()
+            .find(|(path, _)| *path == "trusted/lean/Trusted/MirAst/X86.lean")
+            .unwrap();
+        let (_, ctors) = lean.split_once("inductive X86Feature where\n").unwrap();
+        let (ctors, _) = ctors.split_once("\n\n").unwrap();
+        let ctors: Vec<_> = ctors.split(['|', ' ', '\n']).filter(|w| !w.is_empty()).collect();
+        assert_eq!(ctors, X86_FEATURES.map(|name| name.replace(['.', '-'], "_")));
     }
 
     #[test]
@@ -14181,8 +14254,10 @@ mod tests {
             let mut i686 = built.compilation.clone();
             i686.target = "i686-unknown-linux-gnu".to_owned();
             assert!(check_target_feature_request(&i686).is_ok());
-            let refused: [fn(&mut Compilation); 4] = [
-                |c| c.experimental_tree_borrows = true,
+            let mut tree_borrows = built.compilation.clone();
+            tree_borrows.experimental_tree_borrows = true;
+            assert!(check_target_feature_request(&tree_borrows).is_ok());
+            let refused: [fn(&mut Compilation); 3] = [
                 |c| c.concurrent = true,
                 |c| c.stdlib_crate = Some(StdlibCrate::Core),
                 |c| c.target = "aarch64-unknown-linux-gnu".to_owned(),

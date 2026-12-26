@@ -17,6 +17,7 @@ public import Trusted.MirModel
 public import Trusted.MirSemantics.Ops
 public import Trusted.MirSemantics.Enum
 public import Trusted.MirSemantics.State
+public import Trusted.MirSemantics.RunEndTb
 public import Trusted.MirSemantics.Layout
 public import Trusted.MirSemantics.Memory
 public import Trusted.MirSemantics.Bytes
@@ -83,17 +84,16 @@ the operands are evaluated:
     would give each buffer two owners.
 - For raw-pointer core calls (`.ptrIsNull`, `.ptrNull`,
   `.ptrSliceFromRawParts`, `.ptrIsAligned`, `.ptrReadUnaligned`,
-  `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.ptrCopyNonoverlapping`,
-  `.ptrCopyFromNonoverlapping`, `.ptrRead`, `.ptrWrite`, `.ptrCopy`,
-  `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`, `.ptrCast`), and the
-  reference-taking `MaybeUninit` calls (`.maybeUninitAsPtr`,
-  `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
-  `.maybeUninitAssumeInitRef`, `.maybeUninitAssumeInitMut`), which are
-  regular Rust functions
-  (`InstanceKind::Item`) where upstream Miri unconditionally writes uninit
-  and installs a `Mutable` protector on an `.indirect` destination in
-  `init_stack_frame` and passes moved `.indirect` arguments in place
-  (`FnArg::InPlace` with `protectArgument`):
+  `.ptrWriteUnaligned`, `.neonLd1`, `.neonSt1`, `.x86 op` if `op` accesses
+  memory, `.ptrCopyNonoverlapping`, `.ptrCopyFromNonoverlapping`, `.ptrRead`,
+  `.ptrWrite`, `.ptrCopy`, `.ptrCopyFrom`, `.ptrSwap`, `.nonNullNewUnchecked`,
+  `.ptrCast`), and the reference-taking `MaybeUninit` calls
+  (`.maybeUninitAsPtr`, `.maybeUninitAsMutPtr`, `.maybeUninitAssumeInitRead`,
+  `.maybeUninitAssumeInitRef`, `.maybeUninitAssumeInitMut`), which are regular
+  Rust functions (`InstanceKind::Item`) where upstream Miri unconditionally
+  writes uninit and installs a `Mutable` protector on an `.indirect`
+  destination in `init_stack_frame` and passes moved `.indirect` arguments in
+  place (`FnArg::InPlace` with `protectArgument`):
   - Require `moveDefinitelyDisjoint args dst`, `!callInPlaceArgsV2 locals args`,
     and `!localIsIndirectV2 locals dst.localId` (mirroring `evalCallV2`),
     failing closed with `.unsupported` on self-aliasing or in-place calls such
@@ -156,6 +156,11 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
     moveDefinitelyDisjoint args dst &&
       !callInPlaceArgsV2 locals args &&
       !localIsIndirectV2 locals dst.localId
+  | .x86 op =>
+    !x86OpAccessesMemory op ||
+      (moveDefinitelyDisjoint args dst &&
+        !callInPlaceArgsV2 locals args &&
+        !localIsIndirectV2 locals dst.localId)
   | .maybeUninitAsPtr _ | .maybeUninitAsMutPtr _
   | .maybeUninitAssumeInitRead _ | .maybeUninitAssumeInitRef _
   | .maybeUninitAssumeInitMut _ =>
@@ -2198,7 +2203,7 @@ noncomputable def tbExitFrameAndClean (st : StateTb) (frameId : Nat)
 
 /-- Static admission of a non-external callee for Tree Borrows calls
 (lifts `!bodyMixesRefsAndRawPtrsV2` while enforcing
-`!bodyMixesHeapHandleAndRawPtrTb`). Both safe and `unsafe` intra-crate callees
+`!bodyMixesBoxAndRawPtrTb`). Both safe and `unsafe` intra-crate callees
 are admitted: `evalCallTb` enforces Tree Borrows retagging and protectors
 across the call, and `Trusted.Framework.MirProfileV3Tb` enforces
 `Trusted.MirSemantics.CallSiteSafetyTbWith` to discharge the callee's safety
@@ -2212,7 +2217,7 @@ noncomputable def bodyCallAdmittedTb (callee : Body) : Bool :=
     storageAnnotationsInBounds callee && discriminantTypesValidV2 callee &&
     castTypesValid callee && assertConditionTypesValid callee &&
     callee.locals.all isSupportedTbLocalTy &&
-    !bodyMixesHeapHandleAndRawPtrTb callee &&
+    !bodyMixesBoxAndRawPtrTb callee &&
     bodyFakeAddressOfValidV2 callee &&
     callee.locals.all (recTyWfV2 Option.none)
 
@@ -2257,7 +2262,7 @@ noncomputable def enterCalleeTb (progMeta : TbProgramMeta) (p : Program)
           localTags := tbInitCallLocalTags calleeBody.argumentCount
             retaggedArgTags 0 calleeBody.locals
         }
-        .step { st3 with frames := calleeTb :: f :: rest }
+        .step (tbEnterBody calleeBody { st3 with frames := calleeTb :: f :: rest })
 
 /-- A capture-free closure has no fields and alignment one. FnOnce may
 take it by value. The shim for Fn or FnMut borrows its empty environment.
@@ -2471,13 +2476,13 @@ noncomputable def evalCallTb (progMeta : TbProgramMeta) (p : Program)
             (bodyHasRawPtrLocalTb calleeBody &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
-                | Option.some b => b.locals.any tyHasHeapHandleTb
+                | Option.some b => b.locals.any tyHasBoxTb
                 | Option.none => true)) then
           .fault .unsupported
         else if !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
               vtableDescListBeq calleeBody.vtables p.vtables) ||
             (bodyHasRawPtrLocalTb calleeBody && vtablesHaveHeapHandleTb p.vtables) ||
-            (calleeBody.locals.any tyHasHeapHandleTb &&
+            (calleeBody.locals.any tyHasBoxTb &&
               (f :: rest).any (fun fr =>
                 match getElem? p.bodies fr.frame.defId with
                 | Option.some b => bodyHasRawPtrLocalTb b
@@ -2578,9 +2583,9 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                     (vtablesHaveHeapHandleTb p.vtables ||
                                       (f :: rest).any (fun fr =>
                                         match getElem? p.bodies fr.frame.defId with
-                                        | Option.some b => b.locals.any tyHasHeapHandleTb
+                                        | Option.some b => b.locals.any tyHasBoxTb
                                         | Option.none => true))) ||
-                                  (calleeBody.locals.any tyHasHeapHandleTb &&
+                                  (calleeBody.locals.any tyHasBoxTb &&
                                     (f :: rest).any (fun fr =>
                                       match getElem? p.bodies fr.frame.defId with
                                       | Option.some b => bodyHasRawPtrLocalTb b
@@ -2633,11 +2638,11 @@ noncomputable def evalVtableCallTb (progMeta : TbProgramMeta) (p : Program)
                                             localTags := tbInitCallLocalTags calleeBody.argumentCount
                                               retaggedArgTags 0 calleeBody.locals
                                           }
-                                          .step { st3 with
+                                          .step (tbEnterBody calleeBody { st3 with
                                             frames := calleeTb ::
                                               { f with
                                                 frame := { f.frame with locals := locals1 }
-                                                localTags := lTags1 } :: rest }
+                                                localTags := lTags1 } :: rest })
                 | _ => .fault .undefined
             | _, _ => .fault .unsupported
 
@@ -2694,12 +2699,12 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                           (bodyHasRawPtrLocalTb calleeBody &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
-                              | Option.some b => b.locals.any tyHasHeapHandleTb
+                              | Option.some b => b.locals.any tyHasBoxTb
                               | Option.none => true)) ||
                           !((p.vtables.isEmpty && calleeBody.vtables.isEmpty) ||
                             vtableDescListBeq calleeBody.vtables p.vtables) ||
                           (bodyHasRawPtrLocalTb calleeBody && vtablesHaveHeapHandleTb p.vtables) ||
-                          (calleeBody.locals.any tyHasHeapHandleTb &&
+                          (calleeBody.locals.any tyHasBoxTb &&
                             (f :: rest).any (fun fr =>
                               match getElem? p.bodies fr.frame.defId with
                               | Option.some b => bodyHasRawPtrLocalTb b
@@ -2749,11 +2754,11 @@ noncomputable def evalCallIndirectTb (progMeta : TbProgramMeta) (p : Program)
                                       localTags := tbInitCallLocalTags calleeBody.argumentCount
                                         retaggedArgTags 0 calleeBody.locals
                                     }
-                                    .step { st3 with
+                                    .step (tbEnterBody calleeBody { st3 with
                                       frames := calleeTb ::
                                         { f with
                                           frame := { f.frame with locals := locals1 }
-                                          localTags := lTags1 } :: rest }
+                                          localTags := lTags1 } :: rest })
                 | Option.some _ => .fault .undefined
               | _ => .fault .unsupported
         | .ok (_, Option.some _, _, _, _, _) => .fault .unsupported
@@ -2773,6 +2778,18 @@ noncomputable def tbReadRetLocal (st : StateTb) (retTy : MirTy) (f : FrameTb) :
     | .error k => .error k
   | Option.none => .error .unsupported
 
+/-- End the run with `out`, which gives the caller the memory `after` and the
+value `ret`, if any, in the state `final`. After an unwind the caller gets no
+value, but it still has the references that it passed, so both ends check these.
+The model does not decide whether a later use of what the run leaves is
+undefined behavior, and refuses the run if safe code could cause some. -/
+noncomputable def tbEndRun (p : Program) (st : StateTb)
+    (ret : Option (MirTy × Val × TbTagVal)) (after : CallerMemory)
+    (out : TerminalOut) (final : StateTb) :
+    StepResult StateTb (TerminalOut × StateTb) :=
+  if tbCallerSafe p.vtables st ret after then .done (out, final)
+  else .fault .unsupported
+
 /-- Propagate an active stack unwind across caller frames under Tree Borrows
 (`MirProfileV3Tb`), releasing each skipped caller's `FnEntry` protectors and
 deallocating its stack locals before entering the first enclosing cleanup block
@@ -2780,8 +2797,8 @@ or terminating the root activation with `.done (.unwound _)`. -/
 noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
     List FrameTb → StepResult StateTb (TerminalOut × StateTb)
   | [] =>
-    .done (.unwound (extractReturnMemoryV2 st.callerMem st.mem []),
-      { st with frames := [] })
+    let after := extractReturnMemoryV2 st.callerMem st.mem []
+    tbEndRun p st Option.none after (.unwound after) { st with frames := [] }
   | caller :: rest =>
     match activeFrameBody p caller.frame with
     | Option.none => .fault .unsupported
@@ -3117,9 +3134,10 @@ noncomputable def evalTerminatorTb (p : Program) (tmeta : TbTypeMeta)
                   (lookupPointeeSize 0 tmeta.pointeeSizes) body.vtables tmeta.structFieldFacts with
               | .error k => .fault k
               | .ok (st3, _) =>
-                .done (.returned
-                  ⟨retVal, extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals⟩,
-                  { st3 with frames := [] })
+                let after :=
+                  extractReturnMemoryV2 st2.callerMem st2.mem f.frame.locals
+                tbEndRun p st2 (Option.some (retTy, retVal, retTag)) after
+                  (.returned ⟨retVal, after⟩) { st3 with frames := [] }
   | .unwindResume => evalUnwindResumeTb p bb f rest st
   | .assert d expected msg target unwind =>
     match evalPrimitiveOperandTb body.locals f.frame.locals f.localTags st d with

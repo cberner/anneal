@@ -18,12 +18,6 @@ set_option maxHeartbeats 8000000
 
 noncomputable section
 
-/-- The pointer to an element at a constant index. -/
-theorem at_index (p : AllocId) (X b : Nat) (hX : X < 18446744073709551616) :
-    Val.ptr (ptr (some p) (X + b)) = .ptr ⟨some p, .ofNat ((UInt64.ofNat X).toNat + b + 0),
-        .isize⟩ := by
-  rw [un hX]; rfl
-
 theorem prods_high (D E A j) {a b : Nat} (ha : a = 64 * j + 32) (hb : b = 8 * j + 32) (i : Nat) :
     vadd (from' (prods D E A j) 4)
         (vmul (vxor (wds D a) (wds E b)) (vhi (vxor (wds D a) (wds E b)))) i =

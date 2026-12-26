@@ -187,7 +187,12 @@ def callGoal (g : MVarId) : MetaM (MVarId × Bool) := g.withContext do
     let wr := !ty.isAppOf ``Ret
     let h ← match ← ruleOnce v with
       | none => pure h
-      | some r => mkAppM (if wr then ``Wr.cast else ``Ret.cast) #[h, r.proof?.get!]
+      | some r =>
+        -- a rule that only unfolds the value comes without a proof
+        let e ← match r.proof? with
+          | some e => pure e
+          | none => mkExpectedTypeHint (← mkEqRefl v) (← mkEq v r.expr)
+        mkAppM (if wr then ``Wr.cast else ``Ret.cast) #[h, e]
     let g' ← use g (if wr then ``Reach.wr else ``Reach.ret) h (← rflBody p ty)
     let g' ← if wr then splitPost g' else pure g'
     let g' ← g'.withContext do

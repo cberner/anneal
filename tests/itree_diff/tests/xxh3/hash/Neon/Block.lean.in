@@ -1,0 +1,170 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.Kernels
+import Simd.Deferred
+import Exec.Chunk
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The NEON function that accumulates up to a block of stripes. It keeps the
+products and the words of the stripes in four vectors of two lanes each, takes
+one stripe at a time, and swaps the lanes of the words once at the end. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- The same number in both lanes. -/
+@[mir_rule] theorem run_dup64 (x : BitVec 64) : execCoreCallOpWithMemOutcome m (.simdSplat V64)
+    [(.int .i64 false, u64 x)] V64 = .ok (v64 fun _ => x) m := by
+  refine congrArg (keepMem m)
+      (a₁ := execCoreCallOp m (.simdSplat V64) [(.int .i64 false, u64 x)] V64) (a₂ := .ok _) ?_
+  have h : checkSimdLaneVal (.int .i64 false) (u64 x) = true := by
+    rw [u64_sc]; exact lane_check .i64 x.isLt
+  rw [v64_def]
+  change (if (!true || !true || !true || !checkSimdLaneVal (.int .i64 false) (u64 x)) =
+      true then _ else
+    Except.ok (Val.array (List.replicate 2 (u64 x)))) = _
+  rw [h]; rfl
+
+/-- The four vectors, to index them. -/
+@[mir_rule] theorem four_len (a b c d : Val) : [a, b, c, d].length = 4 := rfl
+
+/-- The products of the next stripe in the two lanes from c. -/
+theorem prods_pair (D E A j c) {a b : Nat} {X : Nat → BitVec 64}
+    (hX : X = from' (prods D E A j) c) (ha : a = 64 * j + 8 * c) (hb : b = j * 8 + 8 * c) :
+    v64 (vadd X (nmul (nlo (vxor (wds D a) (wds E b))) (nshr (vxor (wds D a) (wds E b)) 32))) =
+      v64 (from' (prods D E A (j + 1)) c) := by
+  subst hX ha hb
+  have lane : ∀ i, vadd (from' (prods D E A j) c)
+      (nmul (nlo (vxor (wds D (64 * j + 8 * c)) (wds E (j * 8 + 8 * c))))
+        (nshr (vxor (wds D (64 * j + 8 * c)) (wds E (j * 8 + 8 * c))) 32)) i =
+      from' (prods D E A (j + 1)) c i := fun i => by
+    unfold vadd nmul nlo nshr from' vxor
+    rw [wide_high, wide_low, wds_at, wds_at,
+      show 64 * j + 8 * c + 8 * i = 64 * j + 8 * (c + i) by omega,
+      show j * 8 + 8 * c + 8 * i = 8 * j + 8 * (c + i) by omega]; rfl
+  exact v64_congr (lane 0) (lane 1)
+
+/-- The words of the next stripe in the two lanes from c. -/
+theorem sums_pair (D j c) {a : Nat} {X : Nat → BitVec 64} (hX : X = from' (sums D j) c)
+    (ha : a = 64 * j + 8 * c) : v64 (vadd X (wds D a)) = v64 (from' (sums D (j + 1)) c) := by
+  subst hX ha
+  have lane : ∀ i, vadd (from' (sums D j) c) (wds D (64 * j + 8 * c)) i =
+      from' (sums D (j + 1)) c i := fun i => by
+    unfold vadd from'
+    rw [wds_at, show 64 * j + 8 * c + 8 * i = 64 * j + 8 * (c + i) by omega]; rfl
+  exact v64_congr (lane 0) (lane 1)
+
+/-- Four vectors of two lanes hold the same sums as one of eight. -/
+theorem pairs_eq (A P S : Nat → BitVec 64) : ∀ i < 8,
+    put (put (put (put A (0 / 8) 2 (vadd P (vsw S))) (16 / 8) 2
+        (vadd (from' P 2) (vsw (from' S 2)))) (32 / 8) 2 (vadd (from' P 4) (vsw (from' S 4))))
+      (48 / 8) 2 (vadd (from' P 6) (vsw (from' S 6))) i = P i + S (i ^^^ 1)
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+  | i + 8, h => absurd h (by omega)
+
+/-- Arrays of four are equal when their elements are. -/
+theorem four_congr {a a' b b' c c' d d' : Val} (h1 : a = a') (h2 : b = b') (h3 : c = c')
+    (h4 : d = d') : Val.array [a, b, c, d] = Val.array [a', b', c', d'] := by
+  subst h1 h2 h3 h4; rfl
+
+set_option hygiene false in
+
+/-- State and prove that a copy of the function accumulates k stripes. Each
+hash function has a copy of its own, with the same body. -/
+macro "block_neon " f:ident : command => `(
+  @[mir_spec] theorem $f (w : Build) {m c al A p o n k D q off n' E} (hf : Fresh m)
+      (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+      (h' : Buf m p o n D) (h1 : 64 * k ≤ n) (hp : p ≠ c) (h'' : Buf m q off n' E)
+      (h2 : 8 * k + 56 ≤ n') (hq : q ≠ c) :
+      Wr (P w) (fn% $f) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+          slc (some p) o k, slc (some q) off n'] m .unit [c]
+        fun m' => Cell m' c al (wv 8 (strs D E 0 A k)) := by
+    mir_enter
+    mir_to 2 1
+    mir_slot 11 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 0, .isize⟩)
+    mir_to 4 1
+    mir_slot 18 := .ptr ⟨some c, .ofNat 16, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 16, .isize⟩)
+    mir_to 6 1
+    mir_slot 25 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 32, .isize⟩)
+    mir_to 8 1
+    mir_slot 32 := .ptr ⟨some c, .ofNat 48, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 48, .isize⟩)
+    mir_to 14 6
+    mir_loop j from 0 to k
+      slots 8 := .array [v64 (from' (prods D E A j) 0), v64 (from' (prods D E A j) 2),
+          v64 (from' (prods D E A j) 4), v64 (from' (prods D E A j) 6)],
+        37 := .array [v64 (from' (sums D j) 0), v64 (from' (sums D j) 2),
+          v64 (from' (sums D j) 4), v64 (from' (sums D j) 6)]
+      cells 44 := enumS p (o + 64 * j) (k - j) j
+    · exact four_congr (congrArg v64 (from_zero _).symm) rfl rfl rfl
+    · mir_to 27 1
+      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 0)) using
+        at_index p (o + 64 * j) 0 (by have := h'.fits; omega)
+      mir_to 29 1
+      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 0)) using
+        at_index q (off + j * 8) 0 (by have := h''.fits; omega)
+      mir_to 27 1
+      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 16)) using
+        at_index p (o + 64 * j) 16 (by have := h'.fits; omega)
+      mir_to 29 1
+      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 16)) using
+        at_index q (off + j * 8) 16 (by have := h''.fits; omega)
+      mir_to 27 1
+      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 32)) using
+        at_index p (o + 64 * j) 32 (by have := h'.fits; omega)
+      mir_to 29 1
+      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 32)) using
+        at_index q (off + j * 8) 32 (by have := h''.fits; omega)
+      mir_to 27 1
+      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 48)) using
+        at_index p (o + 64 * j) 48 (by have := h'.fits; omega)
+      mir_to 29 1
+      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 48)) using
+        at_index q (off + j * 8) 48 (by have := h''.fits; omega)
+      mir_to 14 6
+      mir_next ih
+      · exact four_congr (prods_pair D E A j 0 (from_zero _).symm (by omega) (by omega))
+          (prods_pair D E A j 2 rfl (by omega) (by omega))
+          (prods_pair D E A j 4 rfl (by omega) (by omega))
+          (prods_pair D E A j 6 rfl (by omega) (by omega))
+      · exact four_congr (sums_pair D j 0 (from_zero _).symm (by omega))
+          (sums_pair D j 2 rfl (by omega)) (sums_pair D j 4 rfl (by omega))
+          (sums_pair D j 6 rfl (by omega))
+    mir_to 50 1
+    mir_slot 128 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 0, .isize⟩)
+    mir_to 50 1
+    mir_slot 128 := .ptr ⟨some c, .ofNat 16, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 16, .isize⟩)
+    mir_to 50 1
+    mir_slot 128 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 32, .isize⟩)
+    mir_to 50 1
+    mir_slot 128 := .ptr ⟨some c, .ofNat 48, .isize⟩ using
+      Eq.refl (Val.ptr ⟨some c, .ofNat 48, .isize⟩)
+    mir_auto
+    mir_done
+    refine ⟨rfl, by mir_frame, ?_⟩
+    mir_cell
+    refine wv_congr fun i hi => ?_
+    rw [pairs_eq A _ _ i hi]
+    exact deferred D E A _ i)
+
+block_neon accumulate_block_neon_hash64
+block_neon accumulate_block_neon_hash64_unseeded
+block_neon accumulate_block_neon_hash128
+block_neon accumulate_block_neon_hash128_unseeded
+end
+
+end Xxh

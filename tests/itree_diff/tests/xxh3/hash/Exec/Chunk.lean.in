@@ -35,6 +35,12 @@ theorem u64s_spans (A : Nat → BitVec 64) : ∀ l :
     ite_eq_right Bool.false_ne_true
 
 @[mir_rule] theorem from_zero (A) : from' A 0 = A := funext fun i => congrArg A (Nat.zero_add i)
+
+/-- The pointer to an element at a constant index. -/
+theorem at_index (p : AllocId) (X b : Nat) (hX : X < 18446744073709551616) :
+    Val.ptr (ptr (some p) (X + b)) = .ptr ⟨some p, .ofNat ((UInt64.ofNat X).toNat + b + 0),
+        .isize⟩ := by
+  rw [un hX]; rfl
 @[mir_rule] theorem nat_div (a b : Nat) : Nat.div a b = a / b := rfl
 @[mir_rule] theorem nat_mod (a b : Nat) : Nat.mod a b = a % b := rfl
 end

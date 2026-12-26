@@ -8,6 +8,7 @@
 
 prelude
 import WriterSlice
+import LeafSlice
 import LeafCall
 import LeafWidth
 
@@ -49,6 +50,7 @@ theorem readOffset (c : Field) (h : Backing d s) (live : Live s x t)
     Runs (api root) tbProgramMeta post
       (atFrame s stack x (pick c 4 5) (pick c 9 17) 8
         (offsetSlots c i off) (offsetTags c t)) := by
+  have data : PageBacking d.page s := ⟨h.page, h.stored.small⟩
   have stop : off + 4 < 2 ^ 64 :=
     Nat.lt_trans (Nat.lt_of_le_of_lt field.bound h.stored.small) (by decide)
   have pos := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) stop
@@ -61,7 +63,7 @@ theorem readOffset (c : Field) (h : Backing d s) (live : Live s x t)
       rfl rfl rfl rfl rfl rfl rfl ?_
     intro a va xa
     refine WriterSteps.read (x := a) (m := s.mem) rfl rfl rfl rfl rfl rfl
-      rfl rfl (refDeref h va (xa.keep live.page)
+      rfl rfl (refDeref data va (xa.keep live.page)
         (Nat.le_of_eq (Nat.zero_add _)) rfl rfl rfl) rfl rfl rfl ?_
     intro y ok ay firstTag
     have xy := xa.trans ay
@@ -83,16 +85,16 @@ theorem readOffset (c : Field) (h : Backing d s) (live : Live s x t)
     dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
     refine WriterSlice.call (x := y) (m := s.mem) rfl rfl rfl rfl rfl
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
-      (sliceIndex h ok firstTag field.bound) rfl ?_
+      (sliceIndex data ok firstTag field.bound) rfl ?_
     intro z u vz yz active
     refine ⟨_, _, rfl, ?_⟩
     refine WriterSteps.read (x := z) (m := s.mem) rfl rfl rfl rfl rfl rfl
-      rfl rfl (refDeref h vz active field.bound rfl rfl rfl) rfl rfl rfl ?_
+      rfl rfl (refDeref data vz active field.bound rfl rfl rfl) rfl rfl rfl ?_
     intro w vw zw fresh
     refine steps 2 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
     refine WriterSteps.call (x := w) (m := s.mem) rfl rfl rfl rfl rfl rfl
-      rfl rfl rfl rfl rfl rfl rfl rfl (arrayTryFromSlice h vw fresh field _)
+      rfl rfl rfl rfl rfl rfl rfl rfl (copyWord data vw fresh field (by decide) _)
       (SharedArray.result_ok 4 n) rfl ?_
     intro q vq wq
     refine steps 1 rfl ?_

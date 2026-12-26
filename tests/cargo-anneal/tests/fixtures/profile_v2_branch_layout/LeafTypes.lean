@@ -16,15 +16,9 @@ open LeafMir Trusted.MirAst Trusted.MirSemantics
 
 -- The append body has 185 locals. Split the recursive checks at the
 -- capture's list boundary so each half reduces within Lean's depth limit.
-private theorem joinWalk {xs ys : List MirTy} {a b c : ReadTypes.Tables}
-    (h : recAdmitWalkListV2 none xs a = some b)
-    (t : recAdmitWalkListV2 none ys b = some c) :
-    recAdmitWalkListV2 none (xs ++ ys) a = some c :=
-  (ReadTypes.append ys h).trans t
-
 private theorem valid : ReadTypes.Checked program.bodies (.leaf, .leaf) := by
   refine ReadTypes.step rfl ?_
-  refine ReadTypes.step (joinWalk rfl rfl) ?_
+  refine ReadTypes.step (ReadTypes.joinWalk rfl rfl) ?_
   refine ReadTypes.step rfl ?_
   refine ReadTypes.step rfl ?_
   refine ReadTypes.step rfl ?_

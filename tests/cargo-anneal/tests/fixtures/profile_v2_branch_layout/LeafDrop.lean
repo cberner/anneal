@@ -63,8 +63,13 @@ private theorem checkCount (h : Running d none d.page s x)
     rfl rfl (LeafScalar.borrowCount h.ready (live.extend va xa) rfl rfl rfl)
     rfl rfl rfl ?_
   intro b vb ab total
-  have l := WordAt.written h.ready
-  have r := WordAt.count h.ready
+  have ready := h.ready
+  have l : WordAt s.mem 2 64 d.index :=
+    ⟨_, ready.found, rfl, Nat.le_of_eq ready.stored.length.symm, rfl,
+      ready.stored.written⟩
+  have r : WordAt s.mem 2 48 d.count :=
+    ⟨_, ready.found, rfl, Nat.le_trans (show 56 ≤ 72 by decide)
+      (Nat.le_of_eq ready.stored.length.symm), rfl, ready.stored.count⟩
   let ls := [slot .unit, slot (.ptr builder), blank, slot .unit, blank,
     slot (.ptr (SharedSteps.ptr 64)), slot (.ptr (SharedSteps.ptr 48))] ++
     LeafPanicking.slots.drop 7

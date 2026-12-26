@@ -7,14 +7,13 @@
 -- those terms.
 
 prelude
-import LeafContext
-import LeafState
+import WriterFields
 import WriterEntry
 import WriterSteps
 
 namespace WriterCompare
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Spec TbTrace
-open WriterHeap LeafContext
+open WriterHeap
 open SharedUse (usize)
 open WriterSteps (Reads)
 
@@ -29,16 +28,8 @@ def WordAt (m : MemoryState) (id : Nat) (off : UInt64) (n : Nat) : Prop :=
     off.toNat + 8 ≤ a.bytes.length ∧ isAligned a off.toNat 3 = true ∧
     LeafRecord.Plain usize (word n) ((a.bytes.drop off.toNat).take 8)
 
-variable {m : MemoryState} {s : StateTb} {d : Data} {x : Heap}
-  {id n t i dst : Nat} {off : UInt64} {tys : List MirTy} {ls : Slots}
-  {ts : TbTrace.Tags}
-
-theorem WordAt.written (h : Ready d s) : WordAt s.mem 2 64 d.index :=
-  ⟨_, h.found, rfl, Nat.le_of_eq h.stored.length.symm, rfl, h.stored.written⟩
-
-theorem WordAt.count (h : Ready d s) : WordAt s.mem 2 48 d.count :=
-  ⟨_, h.found, rfl, Nat.le_trans (show 56 ≤ 72 by decide)
-    (Nat.le_of_eq h.stored.length.symm), rfl, h.stored.count⟩
+variable {m : MemoryState} {s : StateTb} {x : Heap} {id n t i dst : Nat}
+  {off : UInt64} {tys : List MirTy} {ls : Slots} {ts : TbTrace.Tags}
 
 theorem WordAt.spill
     (hit : findAllocation id m.allocations =

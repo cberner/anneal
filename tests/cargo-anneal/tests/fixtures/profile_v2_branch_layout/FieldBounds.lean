@@ -88,6 +88,17 @@ private theorem raw_word (size : Nat) (bs : Bytes) (full : size ≤ bs.length) :
         exact Nat.lt_of_lt_of_le step (Nat.mul_le_mul_left 256 small)
       · rw [List.take_succ_cons, little, byte, hi, bytes]
 
+theorem WordAt.of_read {page : Bytes} {pos size value : Nat}
+    (bound : pos + size ≤ page.length)
+    (read : readNat size (page.drop pos) = value) :
+    WordAt page pos size value := by
+  have full : size ≤ (page.drop pos).length := by
+    rw [List.length_drop]
+    exact Nat.le_sub_of_add_le (Nat.add_comm _ _ ▸ bound)
+  subst value
+  let ⟨fit, bytes⟩ := raw_word size _ full
+  exact ⟨bound, fit, bytes, rfl⟩
+
 theorem fieldPos_succ {xs : List Bytes} {i : Nat} (start : Nat)
     (hi : i < xs.length) :
     fieldPos start xs (i + 1) = fieldPos start xs i + (xs[i]'hi).length := by

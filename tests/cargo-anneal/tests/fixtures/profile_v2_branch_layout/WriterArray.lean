@@ -7,15 +7,16 @@
 -- those terms.
 
 prelude
-import LeafContext
-import LeafSlice
+import WriterLive
+import WriterBytes
 import SharedArray
 import WriterSpillValues
 import Anneal.MirSymExec.V2.Program.Conversion
 
 namespace WriterArray
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp TbTrace
-open LeafMir Spec PageInput WriterHeap
+open SharedHeap (Found)
+open Spec PageInput WriterHeap
 open Anneal.MirSymExec.V2.ProgramExec (try_unsigned unsigned scalarResult)
 open Anneal.InitLemmas
 open SharedUse (usize)
@@ -25,14 +26,29 @@ open WriterSpill (pointer)
 abbrev u32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
 abbrev success (n : Nat) := Val.adtVal 0 (.tuple [u32 n])
 
-variable {n : Nat}
+-- The TryFrom error identities and result layouts come from each capture.
+-- Only the discriminant representation of the integer error matters here.
+private abbrev reason (id : Nat) : EnumTy :=
+  ⟨id, .isize, true, .scalar .i8 false, [0, 1, 2, 3, 4, 5]⟩
+
+private theorem admitted (id : Nat) : enumAdmitted (reason id) = true := by
+  change enumAdmitted (reason 0) = true
+  rfl
+
+private abbrev errorTy (c id : Nat) :=
+  MirTy.struct_ ⟨c, 1, 0, [0]⟩ [.enum (reason id)]
+
+private abbrev resultTy (l : AdtEnumLayout) (a b : StructLayout) (c id : Nat) :=
+  MirTy.adtEnum l [.struct_ a [.int .i32 false], .struct_ b [errorTy c id]]
+
+variable {n eid : Nat} {l : AdtEnumLayout} {a b : StructLayout} {c : Nat}
 
 theorem u32_ok (small : n < 4294967296) :
     checkValV2 (u32 n) (.int .i32 false) = true :=
   SharedArray.int_ok .i32 small
 
 theorem success_ok (small : n < 4294967296) :
-    checkValV2 (success n) ty_8 = true :=
+    checkValV2 (success n) (resultTy l a b c eid) = true :=
   Bool.and_eq_true_iff.mpr ⟨u32_ok small, rfl⟩
 
 theorem array_ok (n : Nat) :
@@ -47,33 +63,35 @@ private theorem bits (small : n < 4294967296) :
 -- on the endpoint selects Ok and rules out truncation of the payload.
 theorem intTryFrom (s : StateTb) (dst : Nat) (small : n < 4294967296) :
     execCoreCallTb {} dst {} s (.intTryFrom .isize false .i32 false)
-      [(usize, word n)] [.none] ty_8 [] =
+      [(usize, word n)] [.none] (resultTy l a b c eid) [] =
       (.ok (success n) s.mem, .none, s) := by
   have fits : (BitVec.ofNat 128 n).toNat < intWidthModulus .i32 :=
     Nat.lt_of_le_of_lt (Nat.mod_le _ _) small
   have wide : (BitVec.ofNat 128 n).toNat < intWidthModulus .isize :=
     Nat.lt_trans fits (by decide)
   dsimp only [execCoreCallTb, execCoreCallOpWithVTablesOutcome]
-  unfold ty_8 ty_6 ty_7 ty_1 ty_0
+  unfold resultTy errorTy
   rw [show word n = unsigned .isize (BitVec.ofNat 128 n) from rfl,
-    try_unsigned wide rfl ?_ ?_ (decide_eq_true fits)]
+    try_unsigned wide rfl (admitted eid) ?_ (decide_eq_true fits)]
   · change (CoreCallOutcome.ok (.adtVal 0
       (.tuple [scalarResult .i32 (BitVec.ofNat 128 n).toNat])) s.mem,
       TbTagVal.none, s) = _
     rw [bits small, scalarResult,
       Nat.mod_eq_of_lt (show n < intWidthModulus .i32 from small)]
   · rfl
-  · rfl
 
 theorem resultUnwrap (s : StateTb) (dst : Nat) (small : n < 4294967296) :
-    execCoreCallTb {} dst {} s (.resultUnwrap (.int .i32 false) ty_1)
-      [(ty_8, success n)] [.none] (.int .i32 false) [] =
+    execCoreCallTb {} dst {} s (.resultUnwrap (.int .i32 false) (errorTy c eid))
+      [(resultTy l a b c eid, success n)] [.none] (.int .i32 false) [] =
       (.ok (u32 n) s.mem, .none, s) := by
   dsimp only [execCoreCallTb, execCoreCallOpWithVTablesOutcome,
     execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
-    execCoreContractOpOutcome, ty_8, success]
-  simp only [adtResultShapeV2, u32_ok small]
+    execCoreContractOpOutcome, resultTy, success]
+  have valid : isSupportedV2DataTy (errorTy c eid) = true := by
+    change isSupportedV2DataTy (errorTy 0 0) = true
+    rfl
+  simp only [adtResultShapeV2, mirTy_beq_refl, u32_ok small, valid]
   rfl
 
 private theorem littleBytes (k n : Nat) :
@@ -103,121 +121,131 @@ theorem intToLeBytes (s : StateTb) (dst : Nat) (small : n < 4294967296) :
   rw [littleBytes]
   rfl
 
-variable {m : MemoryState} {x : Heap} {id t i dst : Nat} {bs : Bytes}
+variable {m : MemoryState} {x : Heap} {id t i dst k : Nat} {bs : Bytes}
   {tys : List MirTy} {ls : Slots} {ts : TbTrace.Tags}
 
--- Each element is a byte, so the ownership walk leaves its visited
--- allocations unchanged. Expose the four elements for kernel reduction.
-private theorem owned (m : MemoryState) (id : Nat) (len : bs.length = 4) :
-    recOwnedValidFromV2 m false [id] (.array byte 4) (arrayVal bs) =
+-- Each byte leaves the ownership walk's list of visited allocations intact.
+private theorem owned (m : MemoryState) (id : Nat) (length : bs.length = k) :
+    recOwnedValidFromV2 m false [id] (.array byte k) (arrayVal bs) =
       .ok () := by
-  match bs with
-  | [_, _, _, _] => rfl
-  | [] | [_] | [_, _] | [_, _, _] | _ :: _ :: _ :: _ :: _ :: _ => cases len
+  subst k
+  let walk := recOwnedValidAtV2 m false (m.allocations.length + 2)
+  -- Expose only the array case so the proof term stays small.
+  change (match (if !Nat.beq (bs.map byteVal).length bs.length then
+      Except.error FaultKind.undefined
+    else recAllValsV2 (fun vis v => walk vis byte v) [id] (bs.map byteVal)) with
+    | .ok _ => Except.ok ()
+    | .error e => .error e) = _
+  rw [List.length_map, Nat.beq_refl]
+  induction bs with
+  | nil => rfl
+  | cons _ _ ih => exact ih
 
--- Both the reborrow and the cast check the spilled array and borrow its
--- four bytes. Neither operation changes any of the bytes in memory.
+-- The array layout and the slice metadata describe the same range.
+-- From the same starting heap, either representation produces the same
+-- shared loan. The writers only use nonempty arrays.
 private theorem checkedBorrow {st : StateTb}
     (valid : Valid st.mem x) (reader : (x.path id).reader t)
     (found : findAllocation id st.mem.allocations =
       some ⟨id, 0, .mut, storage bs, true⟩)
-    (len : bs.length = 4) :
-    refValidInMemTb (x.apply st).mem .shared (.array byte 4)
+    (length : bs.length = k) (_positive : 0 < k) (small : k < 2 ^ 63) :
+    refValidInMemTb (x.apply st).mem .shared (.array byte k)
         (.ptr (pointer id)) {} none [] = .ok () ∧
-      ∃ y, tbReborrowOnePtr (x.apply st) none .default_ false .shared false
-          (pointer id) (tag t) {} 4 = .ok (y.apply st, tag x.next) ∧
+      ∃ y, tbReborrowVal (x.apply st) none .default_ false
+          (.ref .shared (.array byte k)) (.ptr (pointer id)) (tag t)
+          {} none [] = .ok (y.apply st, tag x.next) ∧
+        tbReborrowVal (x.apply st) none .default_ false (slice .shared)
+          (.slicePtr (pointer id) (UInt64.ofNat k)) (tag t) {} none [] =
+            .ok (y.apply st, tag x.next) ∧
         Valid st.mem y ∧ Preserves x y ∧ (y.path id).reader x.next := by
-  have size : (storage bs).length = 4 := (List.length_map _).trans len
-  have alloc : SharedHeap.Found st.mem id 4 :=
+  have size : (storage bs).length = k := (List.length_map _).trans length
+  have alloc : Found st.mem id k :=
     ⟨_, (CountRoots.miriFindAllocation_eq _ _).trans found, rfl, size⟩
-  refine ⟨?_, WriterHeap.borrow rules valid alloc (.inr reader) rfl
-    (Nat.le_refl 4)⟩
-  change (match findAllocation id st.mem.allocations with
-    | none => Except.error FaultKind.undefined
-    | some a =>
-      if !a.live || !isInBounds a 0 4 || !isAligned a 0 0 then .error .undefined
-      else tbDecodeOwnedValid st.mem false [id] (.array byte 4)
-        ((a.bytes.drop 0).take 4)) = .ok ()
-  have room : isInBounds ⟨id, 0, .mut, storage bs, true⟩ 0 4 = true :=
-    Nat.ble_eq_true_of_le (Nat.le_of_eq size.symm)
-  rw [found]
-  dsimp only
-  rw [room]
-  change tbDecodeOwnedValid st.mem false [id] (.array byte 4)
-    ((storage bs).take 4) = _
-  rw [List.take_of_length_le (Nat.le_of_eq size), tbDecodeOwnedValid,
-    (WriterSpill.arrayField len).decoded]
-  exact owned st.mem id len
+  let ⟨y, step, ok, more, fresh⟩ :=
+    WriterHeap.borrow (ptr := pointer id) (len := k) rules valid alloc
+      (.inr reader) rfl (Nat.le_of_eq (Nat.zero_add k))
+  refine ⟨?_, y, ?_, ?_, ok, more, fresh⟩
+  · change (match findAllocation id st.mem.allocations with
+      | none => Except.error FaultKind.undefined
+      | some a =>
+        if !a.live || !isInBounds a 0 (k * 1) || !isAligned a 0 0 then
+          .error .undefined
+        else tbDecodeOwnedValid st.mem false [id] (.array byte k)
+          ((a.bytes.drop 0).take (k * 1))) = .ok ()
+    have room : isInBounds ⟨id, 0, .mut, storage bs, true⟩ 0 k = true :=
+      Nat.ble_eq_true_of_le (Nat.le_of_eq ((Nat.zero_add k).trans size.symm))
+    rw [Nat.mul_one, found]
+    dsimp only
+    rw [room]
+    change tbDecodeOwnedValid st.mem false [id] (.array byte k)
+      ((storage bs).take k) = _
+    rw [List.take_of_length_le (Nat.le_of_eq size), tbDecodeOwnedValid,
+      (WriterSpill.arrayField length).decoded]
+    exact owned st.mem id length
+  · change tbReborrowOnePtr (x.apply st) none .default_ false .shared false
+      (pointer id) (tag t) {} (k * 1) = _
+    rw [Nat.mul_one, step]
+  · change tbReborrowOnePtr (x.apply st) none .default_ false .shared false
+      (pointer id) (tag t) {} ((UInt64.ofNat k).toNat * 1) = _
+    rw [toNat_uint64_ofNat_lt (Nat.lt_trans small (by decide)),
+      Nat.mul_one, step]
 
 theorem refDeref (valid : Valid m x) (reader : (x.path id).reader t)
     (found : findAllocation id m.allocations =
       some ⟨id, 0, .mut, storage bs, true⟩)
-    (len : bs.length = 4)
+    (length : bs.length = k) (positive : 0 < k) (small : k < 2 ^ 63)
     (ty : Trusted.MirSemantics.getElem? tys i =
-      some (.ref .shared (.array byte 4)))
+      some (.ref .shared (.array byte k)))
     (val : Trusted.MirSemantics.getElem? ls i =
       some (slot (.ptr (pointer id))))
     (tv : Trusted.MirSemantics.getElem? ts i = some (tag t)) :
-    WriterSteps.Reads x m {} dst tys ls ts (.ref .shared (.array byte 4))
+    WriterSteps.Reads x m {} dst tys ls ts (.ref .shared (.array byte k))
       (.ref .shared ⟨i, [.deref]⟩) (.ptr (pointer id)) (tag x.next)
       (fun y => (y.path id).reader x.next) := by
   intro st eq
   subst m
-  let ⟨good, y, step, ok, more, fresh⟩ := checkedBorrow valid reader found len
-  change tbReborrowVal (x.apply st) none .default_ false
-    (.ref .shared (.array byte 4)) (.ptr (pointer id)) (tag t) {} none [] =
-      .ok (y.apply st, tag x.next) at step
+  let ⟨good, y, retag, _, ok, more, fresh⟩ :=
+    checkedBorrow valid reader found length positive small
   refine ⟨y, ?_, ok, more, fresh⟩
   change evalRefRvalueTb {} dst tys ls ts (x.apply st)
-    (.ref .shared (.array byte 4)) .shared ⟨i, [.deref]⟩ [] = _
+    (.ref .shared (.array byte k)) .shared ⟨i, [.deref]⟩ [] = _
   dsimp only [evalRefRvalueTb, lookupLocalFacts, lookupPointeeSize]
   rw [ty, val, tv]
   dsimp only [slot, readSlotValTb, Option.getD]
-  rw [good, step]
+  rw [mirTy_beq_refl, good, retag]
   rfl
 
--- The cast moves the thin pointer out of its source. It validates both
--- representations and gives the slice its own shared tag.
+-- The cast moves the thin pointer out of its local. Its slice metadata
+-- must describe exactly the same range as the array layout.
 theorem unsize (valid : Valid m x) (reader : (x.path id).reader t)
     (found : findAllocation id m.allocations =
       some ⟨id, 0, .mut, storage bs, true⟩)
-    (len : bs.length = 4)
+    (length : bs.length = k) (positive : 0 < k) (small : k < 2 ^ 63)
     (ty : Trusted.MirSemantics.getElem? tys i =
-      some (.ref .shared (.array byte 4)))
+      some (.ref .shared (.array byte k)))
     (val : Trusted.MirSemantics.getElem? ls i =
       some (slot (.ptr (pointer id))))
     (tv : Trusted.MirSemantics.getElem? ts i = some (tag t))
     (st : StateTb) (eq : st.mem = m) :
     ∃ y, evalRvalueTb {} (some dst) tys ls ts (x.apply st) (slice .shared)
         (.cast .unsize (.move ⟨i, []⟩) (slice .shared)) [] =
-        .ok (.slicePtr (pointer id) 4, tag x.next, ls.set i (.immediate none),
-          ts.set i .none, y.apply st) ∧
+        .ok (.slicePtr (pointer id) (UInt64.ofNat k), tag x.next,
+          ls.set i (.immediate none), ts.set i .none, y.apply st) ∧
       Valid m y ∧ Preserves x y ∧ (y.path id).reader x.next := by
   subst m
-  let ⟨good, y, step, ok, more, fresh⟩ := checkedBorrow valid reader found len
-  change tbReborrowVal (x.apply st) none .default_ false (slice .shared)
-    (.slicePtr (pointer id) (UInt64.ofNat 4)) (tag t) {} none [] =
-      .ok (y.apply st, tag x.next) at step
+  let ⟨good, y, _, retag, ok, more, fresh⟩ :=
+    checkedBorrow valid reader found length positive small
+  have fits : k < Nat.pow 2 64 := Nat.lt_trans small (by decide)
   have view : refValidInMemTb (x.apply st).mem .shared (.slice byte)
-      (.slicePtr (pointer id) (UInt64.ofNat 4)) {} none [] = .ok () := by
-    have checked := refValid_shared_of_mut
-      (LeafTypes.sliceRef found (by rw [len]; decide))
-    unfold LeafInput.arg at checked
-    rw [len] at checked
-    exact checked
-  have move : evalOperandToSlotTb tys ls ts (x.apply st) (.move ⟨i, []⟩) =
-      .ok (.ref .shared (.array byte 4), some (.ptr (pointer id)), tag t,
-        ls.set i (.immediate none), ts.set i .none, x.apply st) := by
-    dsimp only [evalOperandToSlotTb, readPlaceTb]
-    rw [ty, val, tv]
-    dsimp only [slot, liveUninitSlot]
-    rw [LeafSlice.setLive val, LeafSlice.setLive tv]
-    rfl
+      (.slicePtr (pointer id) (UInt64.ofNat k)) {} none [] = .ok () :=
+    WriterBytes.sliceRef (req := .shared) found (fun _ => rfl)
+      (Nat.le_of_eq ((Nat.zero_add k).trans length.symm)) (length.symm ▸ small)
   refine ⟨y, ?_, ok, more, fresh⟩
   dsimp only [evalRvalueTb]
-  rw [move]
+  rw [TbTrace.moved ty rfl val tv]
   dsimp only [slice, lookupLocalFacts, lookupPointeeSize]
-  rw [good, view, step]
+  simp only [blt_true_of_lt fits]
+  rw [good, view, retag]
   rfl
 
 end WriterArray

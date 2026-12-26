@@ -115,6 +115,10 @@ unvendored build and toolchain dependencies fetched at build time.
 - `leaf_builder.rs` adapts the release constructor, append, drop and
   offset methods of `RawLeafBuilder` from `src/tree_store/btree_base.rs`
   and the no-std `panicking` helper from `src/lib.rs`.
+- `branch_builder.rs` adapts the release `RawBranchBuilder` writers and
+  `BranchMutator` from `src/tree_store/btree_base.rs`, the page number
+  encoder from `src/tree_store/page_store/base.rs` and the no-std
+  `panicking` helper from `src/lib.rs`.
 
 ### `tests/cargo-anneal/tests/aipcc_e2e/loops.rs` (`raptorq`)
 

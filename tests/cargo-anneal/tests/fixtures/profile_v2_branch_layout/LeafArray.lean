@@ -80,7 +80,8 @@ theorem reborrow (c : Field)
   cases c
   all_goals
     refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
-      rfl rfl (WriterArray.refDeref h.valid reader held.lookup len rfl rfl rfl)
+      rfl rfl (WriterArray.refDeref h.valid reader held.lookup len
+        (by decide) (by decide) rfl rfl rfl)
       rfl (LeafSlice.putLive rfl rfl) rfl ?_
     intro y valid grew fresh
     exact next y (h.extend valid grew) (owner.extend grew)
@@ -114,7 +115,8 @@ theorem cast (c : Field) {v : Nat}
   all_goals
     let ⟨y, step, ok, more, fresh⟩ := WriterArray.unsize
       (i := i) (dst := dst) (tys := body_1.locals) (ls := ls) (ts := ts)
-      h.valid reader held.lookup len rfl rfl rfl st rfl
+      h.valid reader held.lookup len (by decide) (by decide)
+        rfl rfl rfl st rfl
     refine TbTrace.assign rfl rfl rfl rfl rfl step rfl
       (LeafSlice.putLive rfl rfl) rfl ?_
     exact TbTrace.discard rfl rfl rfl rfl rfl rfl rfl

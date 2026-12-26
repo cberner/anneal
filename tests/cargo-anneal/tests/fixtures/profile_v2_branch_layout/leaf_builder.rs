@@ -49,16 +49,17 @@
 // for m in Tree Decode FieldBounds PageInputProofs WriteMemory \
 //     WriteCount WriteTag WriteCopy WriteRun WriteInput LeafBuildProofs \
 //     LeafNewRun TbTrace TbSteps SharedArith SharedTree SharedHeap \
-//     SharedUse LeafRecord SharedTypes LeafTypes SharedFrame SharedCall \
-//     SharedReturn SharedRange SharedNodes SharedBorrow SharedSegment \
-//     SharedRelease SharedRules SharedMethod CountRoots SharedRoots \
-//     SharedFinish SharedSeed LeafTypesEntry WriterTree WriterHeap \
-//     WriterNodes WriterEvents WriterSegment WriterBorrow WriterRules \
-//     WriterSteps LeafContext WriterFrame LeafCall WriterRoots \
-//     WriterEntry LeafState LeafEnds LeafStart LeafSlots LeafSlice \
-//     WriterBytes WriterIndex LeafLoan WriterCopy LeafWrite LeafWidth \
-//     LeafArgument LeafPlan LeafLocals SharedOption SharedSubslice \
-//     SharedArray WriterSlice WriterSliceOffset WriterRetire WriterSpill \
+//     SharedUse WriterFields LeafRecord SharedTypes LeafTypes \
+//     SharedFrame SharedCall SharedReturn SharedRange SharedNodes \
+//     SharedBorrow SharedSegment SharedRelease SharedRules SharedMethod \
+//     CountRoots SharedRoots SharedFinish SharedSeed WriterTree \
+//     WriterHeap WriterNodes WriterEvents WriterSegment WriterBorrow \
+//     WriterRules WriterFrame WriterRoots WriterEntry WriterSupported \
+//     LeafTypesEntry WriterSteps LeafContext LeafCall LeafState LeafEnds \
+//     LeafStart LeafSlots WriterReference LeafSlice WriterBytes \
+//     WriterIndex LeafLoan WriterCopy LeafWrite LeafWidth LeafArgument \
+//     LeafPlan LeafLocals SharedOption SharedSubslice SharedArray \
+//     WriterSlice WriterSliceOffset WriterRetire WriterSpill \
 //     WriterSpillValues WriterSpillLeaf LeafTemp LeafOffset WriterLive \
 //     LeafReturn LeafScalar LeafIncrement WriterArray LeafEncode \
 //     LeafArray WriterCompare LeafCheckWidths LeafSection LeafBudget \

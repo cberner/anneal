@@ -1057,9 +1057,9 @@ So `decodeValV2` leaves the other bytes of a union uninitialized. It has to do
 so in one place only, because a program gets a union value in two ways:
 - It reads one from memory, from a constant, or from a value of another type,
   which is a `decodeValV2`.
-- It makes one from the encoding of a field (an aggregate, a write to a field,
-  `MaybeUninit::new`), which has no values in padding. The other bytes are
-  uninitialized or come from a union value.
+- It makes one from the encoding of a field or of a part of one (an aggregate, a
+  write, `MaybeUninit::new`), which has no values in padding. The other bytes
+  are uninitialized or come from a union value.
 
 Moves of a union value between locals, and `encodeValV2`, can then keep its
 bytes as they are. The argument of a verified function can have a value in every
@@ -1076,33 +1076,16 @@ noncomputable def scalarSizeV2 (ty : MirTy) : Nat :=
   | _, _ => 0
 
 /-- Whether byte `i` of a payload enum with layout `l` belongs to its tag
-(`adtTagSpanV2`). -/
+(`adtTagSpanV2`). An enum without a tag has no such byte. -/
 noncomputable def isTagByteV2 (l : AdtEnumLayout) (i : Nat) : Bool :=
   let (offset, size) := adtTagSpanV2 l
   Nat.ble offset i && Nat.blt i (offset + size)
 
 mutual
-  /-- Whether `ty` contains an enum that has bytes but no value, such as
-  `enum E { A(u8, !) }`. For `rustc`, the fields of `A` are data, but capture
-  does not record where they are. So the padding of `ty` is not known. -/
-  noncomputable def hasUnknownPaddingV2 : MirTy → Bool
-    | .array elem _ | .unsafeCell elem => hasUnknownPaddingV2 elem
-    | .struct_ _ fs | .union_ _ fs => hasUnknownPaddingListV2 fs
-    | .adtEnum l vs =>
-      (match l.encoding with | .empty => Nat.blt 0 l.size | _ => false) ||
-        hasUnknownPaddingListV2 vs
-    | _ => false
-
-  noncomputable def hasUnknownPaddingListV2 : List MirTy → Bool
-    | [] => false
-    | ty :: tys => hasUnknownPaddingV2 ty || hasUnknownPaddingListV2 tys
-end
-
-mutual
   /-- Whether byte `i` of a type `ty` that a union can have as a field
   (`isSupportedV2DataTy`) can hold data. The other bytes are padding. This is
-  the range that `rustc_const_eval` computes
-  (`compiler/rustc_const_eval/src/interpret/validity.rs:1210-1255`,
+  the range that `rustc_const_eval` computes, which leaves out types of size
+  zero (`compiler/rustc_const_eval/src/interpret/validity.rs:1210-1255`,
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
   > "// Just recursively add all the fields of everything to the output.
@@ -1117,6 +1100,7 @@ mutual
   >             union_data_range_uncached(cx, field, base_offset, out);
   >         }
   >     }
+  >     &FieldsShape::Array { stride, count } => {
   > ...
   >     FieldsShape::Arbitrary { offsets, .. } => {
   >         for (field, &offset) in offsets.iter_enumerated() {
@@ -1138,9 +1122,13 @@ mutual
   >     }
   > }"
 
-  The field of an enum with `Variants::Multiple` is its tag, and the fields of
-  one with `Variants::Single` are those of that variant. An `.empty` enum has no
-  bytes, unless `hasUnknownPaddingV2` holds for `ty`. -/
+  For an array, the lines left out add the data of each element `idx` at
+  `base_offset + idx * stride`. The field of an enum with `Variants::Multiple`
+  is its tag. The fields of one with `Variants::Single` are those of that
+  variant, and its other variants have no data
+  (`compiler/rustc_abi/src/layout.rs:84`, same pin): "A variant is absent if
+  it's uninhabited and only has ZST fields." So all variants count here, whether
+  the enum has a tag or not. -/
   noncomputable def isDataByteV2 : MirTy → Nat → Bool
     | .array elem len, i =>
       match layoutOfTyV2 elem with
@@ -1150,11 +1138,7 @@ mutual
           isDataByteV2 elem (Nat.mod i lay.size)
     | .struct_ l fs, i => isStructDataByteV2 l.fieldOffsets fs i
     | .union_ _ fs, i => isUnionDataByteV2 fs i
-    | .adtEnum l vs, i =>
-      match l.encoding with
-      | .empty => false
-      | .single => isVariantDataByteV2 vs l.tagValidStart i
-      | .direct | .niche _ _ _ _ => isTagByteV2 l i || isUnionDataByteV2 vs i
+    | .adtEnum l vs, i => isTagByteV2 l i || isUnionDataByteV2 vs i
     | .unsafeCell inner, i | .atomic inner, i => isDataByteV2 inner i
     | ty, i => Nat.blt i (scalarSizeV2 ty)
 
@@ -1171,12 +1155,6 @@ mutual
   noncomputable def isUnionDataByteV2 : List MirTy → Nat → Bool
     | [], _ => false
     | ty :: tys, i => isDataByteV2 ty i || isUnionDataByteV2 tys i
-
-  /-- `isDataByteV2` for byte `i` of variant `v` among the variants `tys`. -/
-  noncomputable def isVariantDataByteV2 : List MirTy → Nat → Nat → Bool
-    | [], _, _ => false
-    | ty :: _, 0, i => isDataByteV2 ty i
-    | _ :: tys, v + 1, i => isVariantDataByteV2 tys v i
 end
 
 /-- The bytes `bytes` of a union with fields of types `tys`, from byte `i` on,
@@ -1267,8 +1245,8 @@ mutual
   pointers (recovering uniform byte provenance), `RangeTo`/`RangeFrom`, and
   supported `Option<T>`, structs (reading each field at its
   `l.fieldOffsets` offset and ignoring padding bytes), and unions (keeping the
-  bytes that a field can have data in, `copyUnionBytesV2`, if those are known),
-  delegating all Profile v1 types to `decodeVal`.
+  bytes that a field can have data in, `copyUnionBytesV2`), delegating all
+  Profile v1 types to `decodeVal`.
 
   This inverts `encodeValV2`. Any uninitialized byte in an active field yields
   `.ok none`, and the caller faults with `.undefined`: raw pointers and integers
@@ -1479,7 +1457,7 @@ mutual
       else
         .ok none
     | .union_ l fs, bytes =>
-      if !isSupportedV2DataTy (.union_ l fs) || hasUnknownPaddingListV2 fs then
+      if !isSupportedV2DataTy (.union_ l fs) then
         .error .unsupported
       else
         match layoutOfTyV2 (.union_ l fs) with

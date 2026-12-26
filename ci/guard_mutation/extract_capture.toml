@@ -23,6 +23,15 @@ replacement = """
 unit_test_name = "capture::tests::compiler_options_gate_requires_mir_preserve_ub_and_matching_crate_type_and_panic"
 
 [[guards]]
+guard_id = "extract_profile_require_extra_const_ub_checks"
+target_file = "trusted/rustc-capture/src/capture/driver.rs"
+mode = "unit"
+description = "validate_profile_options requires -Zextra-const-ub-checks"
+anchor = "    if !opts.unstable_opts.extra_const_ub_checks {"
+replacement = "    if false {"
+unit_test_name = "capture::tests::compiler_options_gate_requires_extra_const_ub_checks"
+
+[[guards]]
 guard_id = "extract_profile_require_mir_opt_level_zero"
 target_file = "trusted/rustc-capture/src/capture/driver.rs"
 mode = "unit"

@@ -12,10 +12,11 @@
 use anneal_mir_eval::{
     AdtEnumLayout, AdtEnumTy,
     AdtTagEncoding::{self, Direct, Niche, Single},
-    AllocByte, Allocation, CallerMemory, FaultKind, IntTy, IntWidth, LayoutData,
-    MAX_HOST_ALLOC_BYTES, MAX_HOST_ZST_ARRAY_ELEMS, MemPlace, MemoryState, Mutability, PtrVal,
-    ScalarVal, StructLayout, StructTy, TargetEndian, TargetLayout, Ty, UnionTy, VEC_CAP_OFFSET_V2,
-    Val, check_val, decode_val, encode_val, layout_of_ty, with_target_layout,
+    AllocByte, Allocation, CallerMemory, EnumTagRepr, EnumTy, FaultKind, FloatWidth, IntTy,
+    IntWidth, LayoutData, MAX_HOST_ALLOC_BYTES, MAX_HOST_ZST_ARRAY_ELEMS, MemPlace, MemoryState,
+    Mutability, PtrVal, ScalarVal, SimdElemTy, StructLayout, StructTy, TargetEndian, TargetLayout,
+    Ty, UnionTy, VEC_CAP_OFFSET_V2, Val, check_val, decode_val, encode_val, layout_of_ty,
+    with_target_layout,
 };
 
 const ISIZE_MAX_BYTES: u64 = TargetLayout::LP64.isize_max_bytes();
@@ -155,7 +156,9 @@ fn union_copies_have_no_values_in_padding() {
     let one = |id, ty: &Ty, offset| st(id, 8, 2, &[offset], vec![ty.clone()]);
     let padded = st(31, 8, 2, &[0, 4], vec![u16_.clone(), u32_.clone()]);
     let half = st(32, 4, 1, &[0, 2], vec![u8_.clone(), u16_.clone()]);
-    let variants = vec![one(33, &u16_, 4), one(34, &u32_, 4)];
+    // The second variant has data, although no value has it.
+    let no_value = st(34, 8, 2, &[4, 8], vec![u32_.clone(), Ty::Never]);
+    let variants = vec![one(33, &u16_, 4), no_value];
     let tagged = adt((35, 8, 2, U8), Direct, (0, 1), &[0, 1], variants);
     let mut niche = adt(
         (36, 8, 2, U32),
@@ -169,8 +172,19 @@ fn union_copies_have_no_values_in_padding() {
     }
     let single = vec![st(39, 8, 2, &[0], vec![Ty::Never]), one(40, &u16_, 4)];
     let single = adt((41, 8, 2, U8), Single, (1, 1), &[0, 1], single);
+    // An enum without a value, whose fields have bytes.
+    let empty = st(43, 8, 2, &[4, 0, 5], vec![u8_.clone(), u32_.clone(), Ty::Never]);
+    let empty = adt((44, 8, 2, U8), AdtTagEncoding::Empty, (0, 0), &[0], vec![empty]);
     let cell = Ty::UnsafeCell { inner: Box::new(half.clone()) };
     let nested = union(8, 2, vec![u32_.clone(), array(&u8_, 5)]);
+    let fieldless = Ty::Enum(EnumTy {
+        id: 45,
+        discr_width: IntWidth::I8,
+        discr_signed: false,
+        tag_repr: EnumTagRepr::Scalar(U8),
+        discriminants: vec![1, 2],
+    });
+    let vector = Ty::Simd { elem: SimdElemTy::Int(U16), lanes: 2, align_log2: 2 };
     // The fields of a union, and which of its bytes they can have data in.
     let cases = [
         (vec![Ty::Unit, padded.clone()], [1, 1, 0, 0, 1, 1, 1, 1]),
@@ -182,8 +196,17 @@ fn union_copies_have_no_values_in_padding() {
         (vec![tagged], [1, 0, 0, 0, 1, 1, 1, 1]),
         (vec![niche], [1, 1, 0, 0, 1, 1, 1, 1]),
         (vec![single], [0, 0, 0, 0, 1, 1, 0, 0]),
-        (vec![cell, u32_], [1, 1, 1, 1, 0, 0, 0, 0]),
+        (vec![empty], [1, 1, 1, 1, 1, 0, 0, 0]),
+        (vec![cell], [1, 0, 1, 1, 0, 0, 0, 0]),
         (vec![Ty::Unit], [0; 8]),
+        (vec![Ty::Bool], [1, 0, 0, 0, 0, 0, 0, 0]),
+        (vec![fieldless], [1, 0, 0, 0, 0, 0, 0, 0]),
+        (vec![Ty::Ordering], [1, 0, 0, 0, 0, 0, 0, 0]),
+        (vec![Ty::Atomic { inner: Box::new(Ty::Int(U8)) }], [1, 0, 0, 0, 0, 0, 0, 0]),
+        (vec![Ty::NonZero(U16)], [1, 1, 0, 0, 0, 0, 0, 0]),
+        (vec![Ty::Char], [1, 1, 1, 1, 0, 0, 0, 0]),
+        (vec![Ty::Float { width: FloatWidth::F32 }], [1, 1, 1, 1, 0, 0, 0, 0]),
+        (vec![vector], [1, 1, 1, 1, 0, 0, 0, 0]),
     ];
     let check = |ty: &Ty, data: &[u8]| {
         let bytes: Vec<_> = (1..=data.len() as u8).collect();
@@ -217,13 +240,6 @@ fn union_copies_have_no_values_in_padding() {
             check(&union(2 * word, align, vec![pair]), &data);
         });
     }
-
-    // The offsets in an enum with bytes but no value are unknown
-    // (`Trusted.MirSemantics.hasUnknownPaddingV2`).
-    let no_value = st(43, 8, 2, &[0, 0], vec![u8_, Ty::Never]);
-    let no_value = adt((44, 8, 2, U8), AdtTagEncoding::Empty, (0, 0), &[0], vec![no_value]);
-    let err = decode_val(LE, &union(8, 2, vec![Ty::Unit, no_value]), &init_b(&[1; 8], None), true);
-    assert_eq!(err.unwrap_err().kind, FaultKind::Unsupported);
 }
 
 #[test]

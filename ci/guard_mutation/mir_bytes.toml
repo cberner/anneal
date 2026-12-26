@@ -2193,6 +2193,19 @@ theorem_name = "refute_bytes_union_data_aggregates"
 sanity_module = "PositiveSanity"
 
 [[guards]]
+guard_id = "bytes_union_data_scalar_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "scalarSizeV2 is the size of a scalar, a fieldless enum, or a SIMD vector"
+anchor = """
+  | .float _, some lay | .simd _ _ _, some lay => lay.size"""
+replacement = """
+  | .float _, some lay | .simd _ _ _, some lay => lay.size + 1"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_union_data_scalar_size"
+sanity_module = "PositiveSanity"
+
+[[guards]]
 guard_id = "bytes_union_data_tag_start"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
@@ -2216,46 +2229,6 @@ replacement = """
   Nat.ble offset i"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_union_data_tag"
-sanity_module = "PositiveSanity"
-
-[[guards]]
-guard_id = "bytes_union_data_single_variant"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "isDataByteV2 counts only the variant that the layout of an enum without a tag names"
-anchor = """
-      | .single => isVariantDataByteV2 vs l.tagValidStart i"""
-replacement = """
-      | .single => isUnionDataByteV2 vs i"""
-fixture_module = "BytesRefutations"
-theorem_name = "refute_bytes_union_data_single_variant"
-sanity_module = "PositiveSanity"
-
-[[guards]]
-guard_id = "bytes_union_unknown_padding"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "decodeValV2 refuses a union whose padding is not known"
-anchor = """
-      if !isSupportedV2DataTy (.union_ l fs) || hasUnknownPaddingListV2 fs then"""
-replacement = """
-      if !isSupportedV2DataTy (.union_ l fs) then"""
-fixture_module = "BytesRefutations"
-theorem_name = "refute_bytes_union_unknown_padding"
-sanity_module = "PositiveSanity"
-
-[[guards]]
-guard_id = "bytes_union_unknown_padding_empty_enum"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "hasUnknownPaddingV2 holds for an enum that has bytes but no value"
-anchor = """
-      (match l.encoding with | .empty => Nat.blt 0 l.size | _ => false) ||
-        hasUnknownPaddingListV2 vs"""
-replacement = """
-      hasUnknownPaddingListV2 vs"""
-fixture_module = "BytesRefutations"
-theorem_name = "refute_bytes_union_unknown_padding"
 sanity_module = "PositiveSanity"
 
 [[guards]]

@@ -2527,52 +2527,49 @@ theorem refute_bytes_union_data_aggregates :
       [1, 0, 3, 4] :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guard `bytes_union_data_scalar_size`: every byte of a scalar, a fieldless
+enum, or a SIMD vector can hold data, and no byte after it. -/
+theorem refute_bytes_union_data_scalar_size :
+    pCopied [.bool] 2 = [1, 0] ∧
+    pCopied [.int .i16 true] 4 = [1, 2, 0, 0] ∧
+    pCopied [.char] 6 = [1, 2, 3, 4, 0, 0] ∧
+    pCopied [.ordering] 2 = [1, 0] ∧
+    pCopied [.enum reprU8EnumTy] 2 = [1, 0] ∧
+    pCopied [.nonZero .i16 false] 4 = [1, 2, 0, 0] ∧
+    pCopied [.float .f32] 6 = [1, 2, 3, 4, 0, 0] ∧
+    pCopied [.simd (.int .i16 false) 2 2] 6 = [1, 2, 3, 4, 0, 0] ∧
+    pCopied [.atomic (.int .i8 false)] 2 = [1, 0] ∧
+    pCopied [.unit, .never] 1 = [0] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guards `bytes_union_data_tag_start` and `bytes_union_data_tag_end`: a
 union with an enum as a field keeps the bytes of the tag and the data of every
-variant. The enums are `#[repr(C, u8)] enum { Short(u16), Long(u32) }`, and one
-with a niche in the `u32` of a `Padded`. -/
+variant, also of one without a value. The enums are
+`#[repr(C, u8)] enum { Short(u16), Long(u32, !) }`, one with a niche in the
+`u32` of a `Padded`, a `Result<!, u16>`, and `enum { A(u8, u32, !) }`. The last
+two have no tag. -/
 theorem refute_bytes_union_data_tag :
     pCopied [.adtEnum ⟨108, 8, 2, .isize, true, [0, 1], 0, .i8, false, 0, 1,
         .direct⟩
         [.struct_ ⟨109, 8, 2, [4]⟩ [.int .i16 false],
-         .struct_ ⟨110, 8, 2, [4]⟩ [.int .i32 false]]] 8 =
+         .struct_ ⟨110, 8, 2, [4, 8]⟩ [.int .i32 false, .never]]] 8 =
       [1, 0, 0, 0, 5, 6, 7, 8] ∧
     pCopied [.adtEnum ⟨111, 8, 2, .isize, true, [0, 1], 4, .i32, false, 1, 0,
         .niche 1 0 0 0⟩
         [.struct_ ⟨112, 8, 2, []⟩ [], .struct_ ⟨113, 8, 2, [0]⟩ [pPaddedTy]]]
         8 =
-      [1, 2, 0, 0, 5, 6, 7, 8] :=
-  ⟨rfl, rfl⟩
-
-/-- Guard `bytes_union_data_single_variant`: an enum without a tag has only the
-data of the variant that its layout names. -/
-theorem refute_bytes_union_data_single_variant :
-    pCopied [.adtEnum ⟨114, 4, 2, .isize, true, [0, 1], 0, .i8, false, 1, 1,
+      [1, 2, 0, 0, 5, 6, 7, 8] ∧
+    pCopied [.adtEnum ⟨114, 2, 1, .isize, true, [0, 1], 0, .i8, false, 1, 1,
         .single⟩
-        [.struct_ ⟨115, 4, 2, [0]⟩ [.int .i32 false],
-         .struct_ ⟨116, 4, 2, [0]⟩ [.int .i8 false]]] 4 =
-      [1, 0, 0, 0] :=
-  rfl
-
-/-- Guards `bytes_union_unknown_padding` and
-`bytes_union_unknown_padding_empty_enum`: a union does not decode if it
-contains an `enum { A(u8, !) }`, whose field offsets are unknown, here in a
-variant of another enum. An enum without variants has no bytes. -/
-theorem refute_bytes_union_unknown_padding :
-    let noValue (size : Nat) (fields : List MirTy) : MirTy :=
-      .adtEnum ⟨117, size, 0, .isize, true, [0], 0, .i8, false, 0, 0, .empty⟩
-        [.struct_ ⟨118, size, 0, List.replicate fields.length 0⟩ fields]
-    let decode (size : Nat) (ty : MirTy) :=
-      decodeValV2 profileV2TargetEndian
-        (.union_ ⟨119, size, 0, [0, 0]⟩ [.unit, ty]) (pBytes size)
-    decode 1 (noValue 1 [.int .i8 false, .never]) = .error .unsupported ∧
-    decode 2 (.adtEnum ⟨120, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1,
-        .direct⟩
-        [.struct_ ⟨121, 2, 0, [1]⟩ [.int .i8 false],
-         .struct_ ⟨122, 2, 0, [1]⟩ [noValue 1 [.int .i8 false, .never]]]) =
-      .error .unsupported ∧
-    decode 0 (noValue 0 [.never]) = .ok (some (.bytes [])) :=
-  ⟨rfl, rfl, rfl⟩
+        [.struct_ ⟨115, 2, 1, [0]⟩ [.never],
+         .struct_ ⟨116, 2, 1, [0]⟩ [.int .i16 false]], .array .bool 3] 4 =
+      [1, 2, 3, 0] ∧
+    pCopied [.adtEnum ⟨117, 8, 2, .isize, true, [0], 0, .i8, false, 0, 0,
+        .empty⟩
+        [.struct_ ⟨118, 8, 2, [4, 0, 5]⟩ [.int .i8 false, .int .i32 false,
+          .never]]] 8 =
+      [1, 2, 3, 4, 5, 0, 0, 0] :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Guards `bytes_decode_simd_admitted_guard` and
 `bytes_encode_simd_lane_check`: `decodeValV2` rejects non-admitted SIMD

@@ -67,8 +67,18 @@ fn valid_capture_options(crate_type: CrateType) -> Options {
     opts.cg.overflow_checks = Some(false);
     opts.unstable_opts.mir_preserve_ub = true;
     opts.unstable_opts.mir_opt_level = Some(0);
+    opts.unstable_opts.extra_const_ub_checks = true;
     opts.unstable_opts.allow_features = Some(vec![String::new()]);
     opts
+}
+
+#[test]
+fn compiler_options_gate_requires_extra_const_ub_checks() {
+    let mut opts = valid_capture_options(CrateType::Rlib);
+    assert_eq!(validate_profile_options(&opts, false).unwrap(), 0);
+    opts.unstable_opts.extra_const_ub_checks = false;
+    let err = validate_profile_options(&opts, false).unwrap_err();
+    assert!(err.contains("-Zextra-const-ub-checks"), "{err}");
 }
 
 #[test]

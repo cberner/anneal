@@ -19,7 +19,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::union_copy_probes::{Machine, check_byte_programs};
+use super::padding_probes::{Machine, check_byte_programs};
 
 const DEFS: &str = "
     use core::mem::MaybeUninit;

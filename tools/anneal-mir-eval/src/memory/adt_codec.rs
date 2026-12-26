@@ -148,10 +148,9 @@ fn struct_spans(s: &StructTy) -> Option<Vec<(u64, u64)>> {
 /// Whether variant `i` of an enum with layout `l` is well formed, matching
 /// `Trusted.MirSemantics.adtVariantWfV2`.
 ///
-/// `rustc` puts every field of an uninhabited variant at offset 0
-/// (`FieldsShape::Union`), so only their number and layouts are checked, but
-/// no value can have such a variant, so it is neither the one variant of a
-/// `Single` enum nor the untagged variant of a `Niche` one.
+/// No value has an uninhabited variant, so only the number and the layouts of
+/// its fields are checked, and it is neither the one variant of a `Single` enum
+/// nor the untagged variant of a `Niche` one.
 fn adt_variant_wf(l: &AdtEnumLayout, i: usize, v: &Ty) -> bool {
     let Ty::Struct(s) = v else { return false };
     if s.layout.size != l.size || s.layout.align_log2 != l.align_log2 {
@@ -196,23 +195,6 @@ fn union_layout(u: &UnionTy) -> Option<LayoutData> {
     ok.then_some(LayoutData { size, align_log2 })
 }
 
-/// Whether `ty` contains an enum that has bytes but no value. The capture does
-/// not record where the fields of its variants are
-/// (`Trusted.MirSemantics.hasUnknownPaddingV2`).
-fn has_unknown_padding(ty: &Ty) -> bool {
-    match ty {
-        Ty::Array { elem, .. } => has_unknown_padding(elem),
-        Ty::UnsafeCell { inner } => has_unknown_padding(inner),
-        Ty::Struct(s) => s.fields.iter().any(has_unknown_padding),
-        Ty::Union(u) => u.fields.iter().any(has_unknown_padding),
-        Ty::AdtEnum(a) => {
-            (a.layout.encoding == AdtTagEncoding::Empty && a.layout.size > 0)
-                || a.variants.iter().any(has_unknown_padding)
-        }
-        _ => false,
-    }
-}
-
 /// Mark in `data` the bytes that a value of type `ty` at offset `base` can have
 /// data in. The other bytes are padding (`Trusted.MirSemantics.isDataByteV2`,
 /// which quotes `rustc`'s `union_data_range`).
@@ -243,18 +225,12 @@ fn mark_data(ty: &Ty, base: usize, data: &mut [bool]) {
             }
         }
         Ty::Union(u) => u.fields.iter().for_each(|field| mark_data(field, base, data)),
-        Ty::AdtEnum(a) => match a.layout.encoding {
-            AdtTagEncoding::Empty => {}
-            AdtTagEncoding::Single => {
-                if let Some(variant) = a.variants.get(a.layout.tag_valid_start as usize) {
-                    mark_data(variant, base, data);
-                }
-            }
-            AdtTagEncoding::Direct | AdtTagEncoding::Niche { .. } => {
+        Ty::AdtEnum(a) => {
+            if matches!(a.layout.encoding, AdtTagEncoding::Direct | AdtTagEncoding::Niche { .. }) {
                 mark(a.layout.tag_offset, a.layout.tag.width.byte_size());
-                a.variants.iter().for_each(|variant| mark_data(variant, base, data));
             }
-        },
+            a.variants.iter().for_each(|variant| mark_data(variant, base, data));
+        }
         Ty::UnsafeCell { inner } | Ty::Atomic { inner } => mark_data(inner, base, data),
         _ => {}
     }
@@ -703,7 +679,7 @@ pub(super) fn decode_val_v2(
         Ty::Union(u) => {
             let lay = layout_of_ty(ty, true).ok_or_else(|| unsup("union layout"))?;
             let ok = is_data_ty_v2(ty) && bs.len() as u64 == lay.size && !has_provenance(bs);
-            req(ok && !has_unknown_padding(ty), "union bytes")?;
+            req(ok, "union bytes")?;
             Some(Val::Bytes(copy_union_bytes(u, bs)))
         }
         Ty::UnsafeCell { inner } | Ty::Atomic { inner } => {

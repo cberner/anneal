@@ -24,6 +24,8 @@ public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
 public import Trusted.MirSemantics.X86Ops
 public import Trusted.MirSemantics.Step.PlacesV2
+public import Trusted.MirSemantics.SliceSort
+public import Trusted.MirSemantics.Iterators
 
 @[expose] public section
 
@@ -2151,6 +2153,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .sliceFirstChunk _ _ | .sliceLastChunk _ _ | .sliceAsChunks _ _
   | .arrayRefTryFromSlice _ _ | .arrayTryFromSlice _ _ =>
     execCoreContractOpOutcome m op args dstTy
+  | .sliceSortByKey path => execSliceSortByKey m path args dstTy
+  | .iterator it => execIteratorOp m it args dstTy
   | .x86 op =>
     match execX86OpV2 m op args dstTy with
     | .ok (v, m') => .ok v m'
@@ -3300,7 +3304,9 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .memAlignOfVal ty, [(.ref .shared argPt, argVal)], t0 :: _ =>
     if !MirTy.beq argPt ty then (.fault .unsupported, .none, st)
     else runSlice .shared .shared ty argVal t0 fun st1 _ =>
-      match execCoreCallOpWithVTablesOutcome vtables st1.mem op args dstTy with
+      -- Only the sequential model has a contract for such a pointee.
+      if refOnlySequentialV2 (.ref .shared ty) then (.fault .unsupported, .none, st1)
+      else match execCoreCallOpWithVTablesOutcome vtables st1.mem op args dstTy with
       | .fault k => (.fault k, .none, st1)
       | .panicked => (.panicked, .none, st1)
       | .ok v mem2 => (.ok v mem2, .none, { st1 with mem := mem2 })
@@ -3746,7 +3752,10 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
           | .fault k => (.fault k, .none, st1)
           | .panicked => (.fault .unsupported, .none, st1)
-          | .ok (.adtVal 0 fields) m => reborrowRes st1 (.adtVal 0 fields) m inputTag
+          | .ok (.adtVal 0 fields) m =>
+            -- Only the sequential model has a contract for such a payload.
+            if valueOnlySequentialV2 ok then (.fault .unsupported, .none, st1)
+            else reborrowRes st1 (.adtVal 0 fields) m inputTag
           | .ok result m => reborrowRes st1 result m (.some (.seq [inputTag])))
   | .fromResidualResult _ err, [(ty, v)], [t0] =>
     if !isBufferOwnerTb err then
@@ -3824,14 +3833,17 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           match stReadRes with
           | .error k => (.fault k, .none, st1)
           | .ok st2 =>
-            match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
+            -- Only the sequential model has a contract for such a pointee.
+            if refOnlySequentialV2 (.ref .shared optTy) then
+              (.fault .unsupported, .none, st2)
+            else match execCoreCallOpWithMemOutcome st2.mem op args dstTy with
             | .fault k => (.fault k, .none, st2)
             | .panicked => (.panicked, .none, st2)
             | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })
   | .optionTake inner, [(.ref .mut (.adtEnum l vs), .ptr p)], t0 :: _ =>
     let optTy : MirTy := .adtEnum l vs
     if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        (layoutOfTyV2 (.option inner)).isSome || tyHasRefV2 optTy then
+        optionTyIsNativeV2 inner || tyHasRefV2 optTy then
       (.fault .unsupported, .none, st)
     else
       match layoutOfTyV2 optTy, p.allocId with
@@ -3871,7 +3883,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
         | _ => (.fault .unsupported, .none, st)
   | .optionUnwrap inner, [(.adtEnum _ vs, .adtVal i p)], [t0] =>
     if !adtOptionShapeV2 inner vs || !MirTy.beq inner dstTy ||
-        (layoutOfTyV2 (.option inner)).isSome then
+        optionTyIsNativeV2 inner then
       (.fault .unsupported, .none, st)
     else match i, p with
       | 0, .tuple [] => (.panicked, .none, st)
@@ -4069,6 +4081,9 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .defaultVal _, _, _ =>
     if !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then execPure .none
     else (.fault .unsupported, .none, st)
+  | .memSizeOf ty, _, _ =>
+    if sizeOnlySequentialV2 ty then (.fault .unsupported, .none, st)
+    else execPure .none
   | _, _, _ =>
     if isPureValueCoreCallOpTb op && !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then
       execPure .none

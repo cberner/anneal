@@ -904,6 +904,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceCopyWithin { elem } => {
             format!("(Trusted.MirAst.CoreCallOp.sliceCopyWithin {})", ty_at(tys, elem, indent))
         }
+        CoreCallOp::SliceSortByKey { path } => {
+            format!("(Trusted.MirAst.CoreCallOp.sliceSortByKey {})", list(path, usize::to_string))
+        }
         CoreCallOp::SliceAsChunksMut { elem, len } => format!(
             "(Trusted.MirAst.CoreCallOp.sliceAsChunksMut {} {len})",
             ty_at(tys, elem, indent)
@@ -1489,6 +1492,9 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::SliceZip => "Trusted.MirAst.CoreCallOp.sliceZip".into(),
         CoreCallOp::SliceChunksExact => "Trusted.MirAst.CoreCallOp.sliceChunksExact".into(),
         CoreCallOp::SliceNext => "Trusted.MirAst.CoreCallOp.sliceNext".into(),
+        CoreCallOp::Iterator { op } => {
+            format!("(Trusted.MirAst.CoreCallOp.iterator .{})", op.lean_name())
+        }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(
             "(Trusted.MirAst.CoreCallOp.intToLeBytes Trusted.MirAst.IntWidth.{} {})",

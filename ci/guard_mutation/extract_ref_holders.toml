@@ -1,0 +1,165 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+#
+# rustc-capture guards for references to places that hold references
+# (`trusted/rustc-capture/src/ir/ref_holders.rs`).
+
+[[guards]]
+guard_id = "extract_ref_holders_return_type"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "capture"
+description = "check_signature_local refuses a return type that holds a reference to a place that holds references"
+anchor = "            if idx == 0 && ty.has_ref_to_holder_v2() {"
+replacement = "            if false && idx == 0 && ty.has_ref_to_holder_v2() {"
+negative_source = """
+pub struct Holder<'a>(pub &'a u8);
+pub fn selected<'a>(h: &'a Holder<'a>) -> &'a Holder<'a> { h }
+"""
+expected_baseline_diagnostic = "which Profile v2 does not admit in a return type"
+
+[[guards]]
+guard_id = "extract_ref_holders_stub_signature"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "an external function has no signature type that nests references"
+anchor = "                && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())"
+replacement = "                && ty.has_nested_ref_v2()"
+unit_test_name = "ir::tests::ref_holders::each_mode_admits_only_the_references_it_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_concurrent_local"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "outside the default mode, no Profile v2 local has a type whose stored references only the sequential model follows"
+anchor = "        if AliasingMode::current() != AliasingMode::NoAliasingV2 && self.needs_ref_holder_v2() {"
+replacement = "        if false && AliasingMode::current() != AliasingMode::NoAliasingV2 {"
+unit_test_name = "ir::tests::ref_holders::each_mode_admits_only_the_references_it_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_tree_borrows_local"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "a Tree Borrows body has no local whose stored references only the sequential model follows"
+anchor = "        (self.is_supported_v2_local() && !self.needs_ref_holder_v2())"
+replacement = "        self.is_supported_v2_local()"
+unit_test_name = "ir::tests::ref_holders::each_mode_admits_only_the_references_it_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_heap_handle"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "is_ref_data_v2 refuses a heap handle next to a reference"
+anchor = "            _ => self.is_owned_data() && !self.has_heap_handle_v2(),"
+replacement = "            _ => self.is_owned_data(),"
+unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
+
+[[guards]]
+guard_id = "extract_ref_holders_iterator_state"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "is_ref_holder_v2 leaves the private state of a slice iterator to its own checks"
+anchor = """
+                    && self.slice_cursor_fields().is_none()
+                    && self.is_ref_data_v2()"""
+replacement = "                    && self.is_ref_data_v2()"
+unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
+
+[[guards]]
+guard_id = "extract_ref_holders_bound"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "is_ref_holder_v2 leaves a `Bound` of a byte key to the rules that every mode has"
+anchor = "                !self.is_owned_data() && !self.is_borrowed_bound() && self.is_ref_data_v2()"
+replacement = "                !self.is_owned_data() && self.is_ref_data_v2()"
+unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
+
+[[guards]]
+guard_id = "extract_ref_holders_bound_pointee"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "is_ref_data_v2 refuses a reference to a `Bound` of a byte key"
+anchor = "                        || pointee.is_ref_data_v2() && !pointee.is_borrowed_bound()"
+replacement = "                        || pointee.is_ref_data_v2()"
+unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
+
+[[guards]]
+guard_id = "extract_ref_holders_option_slot"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "an Option of a reference to a reference has no payload that leads to a place that holds references"
+anchor = "                matches!(&**pointee, Self::Ref { pointee, .. } if !pointee.is_ref_holder_v2())"
+replacement = "                matches!(&**pointee, Self::Ref { .. })"
+unit_test_name = "ir::tests::profile_v2::immediate_options_admit_values_without_exposing_bytes"
+
+[[guards]]
+guard_id = "extract_ref_holders_option_pointee"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "is_option_ref_pointee_v2 refuses an Option<&&T>, which has no modeled layout"
+anchor = "        !matches!(self, Self::Ref { .. } | Self::FmtFormatter | Self::DynTrait { .. })"
+replacement = "        !matches!(self, Self::FmtFormatter | Self::DynTrait { .. })"
+unit_test_name = "ir::tests::ref_holders::ref_holder_predicates_mirror_the_model"
+
+[[guards]]
+guard_id = "extract_ref_holders_option_layout"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "an Option of a reference has a layout only in the default mode"
+anchor = """
+        AliasingMode::current() == AliasingMode::NoAliasingV2
+            && matches!(self, Self::Ref { pointee, .. } if pointee.is_option_ref_pointee_v2())"""
+replacement = "        matches!(self, Self::Ref { pointee, .. } if pointee.is_option_ref_pointee_v2())"
+unit_test_name = "ir::tests::ref_holders::each_mode_has_the_sizes_of_the_values_that_it_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_concurrent_field"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "outside the default mode, a struct has no field of reference data that the modes do not share"
+anchor = "        let ref_data = AliasingMode::current() == AliasingMode::NoAliasingV2;"
+replacement = "        let ref_data = true;"
+unit_test_name = "extract::tests::concurrent_types_have_only_the_fields_that_the_model_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_copies_by_mode"
+target_file = "trusted/rustc-capture/src/mir_shared.rs"
+mode = "unit"
+description = "only the default mode limits what is copied out of a reference to a struct with a `&mut T` field"
+anchor = "    let holders = ir::AliasingMode::current() == ir::AliasingMode::NoAliasingV2;"
+replacement = "    let holders = true;"
+unit_test_name = "extract::tests::only_the_default_mode_limits_copies_out_of_a_reference_to_a_struct"
+
+[[guards]]
+guard_id = "extract_ref_holders_enum_field_by_mode"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "the fields of a payload enum may be any reference data only in the default mode"
+anchor = "            || AliasingMode::current() == AliasingMode::NoAliasingV2 && self.is_ref_data_v2()"
+replacement = "            || self.is_ref_data_v2()"
+unit_test_name = "extract::tests::concurrent_types_have_only_the_fields_that_the_model_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_enum_pointer_by_mode"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "unit"
+description = "adt_enum_ty lets a field with pointers pass only in the default mode, apart from what every mode follows"
+anchor = """
+            let followed = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && field_ty.as_ref().is_ok_and(ir::Ty::is_ref_data_v2);"""
+replacement = """
+            let followed = field_ty.as_ref().is_ok_and(ir::Ty::is_ref_data_v2);"""
+unit_test_name = "extract::tests::lifetime_only_local_enums_admit_supported_fields_and_refuse_unsupported"
+
+[[guards]]
+guard_id = "extract_ref_holders_iterator_by_mode"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "every mode has the `&mut` receiver of a slice iterator over scalars, and only the default mode others"
+anchor = "                    || pointee.is_iterator_v2() && !pointee.is_iterator_in_every_mode_v2()"
+replacement = "                    || pointee.is_iterator_v2()"
+unit_test_name = "ir::tests::ref_holders::each_mode_admits_only_the_references_it_follows"

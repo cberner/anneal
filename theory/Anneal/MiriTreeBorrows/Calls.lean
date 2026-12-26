@@ -110,7 +110,7 @@ theorem call {callee : DefId} {args : List Operand} {unwind : UnwindAction}
     (hdisjoint : spansPairwiseDisjoint (tbEntryValueSpans (lookupBodyTbMeta
       callee calleeBody.tbMeta progMeta.bodyMeta) st1.mem 1 params vals
         p.vtables) = true)
-    (howned : ownedTreeOkWithVTablesV2 p.vtables st1.mem params vals = true)
+    (howned : ownedTreeOkTb p.vtables st1.mem params vals = true)
     (hbegin : miriBeginFrame st1.tbState st1.nextFrameId = .ok tb)
     (hretag : tbRetagParamsLoop (lookupBodyTbMeta callee calleeBody.tbMeta
       progMeta.bodyMeta)

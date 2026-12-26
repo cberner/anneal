@@ -2480,6 +2480,188 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
         Trusted.MirSemantics.getElem?] at hGet
       cases hGet
 
+/-! ## Calls That Leave a Dangling Reference in Caller Memory
+
+`fn store(slot: &mut &bool)` stores a reference to its own local in the memory
+of its caller, as only `unsafe` code can. It returns without a fault, so
+`EnvelopeTheorem` alone does not refuse it. The roots do
+(`EntriesLeaveCallersSafeV2`), whatever the specification says.
+-/
+
+/-- The body of `store`. -/
+@[expose] noncomputable def canaryStoreBody : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .mut (.ref .shared .bool), .bool, .ref .shared .bool]
+  basicBlocks := [{
+    statements := [
+      .assign ⟨2, []⟩ (.use (.constant ⟨.bool, .scalar 1⟩)),
+      .assign ⟨3, []⟩ (.ref .shared ⟨2, []⟩),
+      .assign ⟨1, [.deref]⟩ (.use (.copy ⟨3, []⟩))]
+    terminator := .return_ }]
+  identity := "canary::store"
+}
+
+/-- A program with only that body. -/
+@[expose] noncomputable def canaryStoreProg (scope : VerificationScope) :
+    Program := {
+  scope := scope
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [canaryStoreBody]
+}
+
+/-- A slot that points to `target`. -/
+private noncomputable def storeSlot (target : AllocId) : Allocation :=
+  { allocId := 2, alignLog2 := 3, mutability := .mut
+    bytes := List.replicate 8 (.init 0 (some target)) }
+
+/-- Memory in which the slot points to `target`, which is the `bool` 1 before
+the call and the local of `store` after it. -/
+private noncomputable def storeMem (target : AllocId) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .shared
+      bytes := [.init 1 none] }, storeSlot target]⟩
+
+private noncomputable def storeQuery : Query :=
+  ⟨[.ptr ⟨some 2, 0, .isize⟩], storeMem 1⟩
+
+private theorem store_entries_refuted (scope : VerificationScope)
+    {stubs : List MirAssumedStub} {entries : List MirVerifiedEntry}
+    {e : MirVerifiedEntry} (hMem : e ∈ entries)
+    (hId : e.identity = "canary::store") :
+    ¬ EntriesLeaveCallersSafeV2 stubs (canaryStoreProg scope) entries := by
+  intro h
+  have hOut : BehaviorV2 (entryProgForBody (canaryStoreProg scope) 0) storeQuery
+      (.returned ⟨.unit, storeMem 3⟩) := by
+    change ∃ s : State, ReachesV2 (canaryStoreProg scope) _ s ∧
+      StepV2 (canaryStoreProg scope) s (.done (.returned ⟨.unit, storeMem 3⟩))
+    cases scope <;>
+      exact ⟨_, .tail (.tail (.tail (.refl _) ⟨0, rfl, rfl⟩) ⟨0, rfl, rfl⟩)
+        ⟨0, rfl, rfl⟩, ⟨0, rfl, rfl⟩⟩
+  have hNoCall : callsExternalV2
+      (entryProgForBody (canaryStoreProg scope) 0) = false := rfl
+  have hEnd := h e hMem 0 canaryStoreBody rfl hId.symm rfl storeQuery
+    ⟨rfl, rfl, rfl, rfl, rfl⟩ (fun hUnsafe => Bool.noConfusion hUnsafe)
+    (.returned ⟨.unit, storeMem 3⟩)
+  unfold EnvelopeBehaviorV2 at hEnd
+  rw [hNoCall, Bool.and_false] at hEnd
+  exact Bool.noConfusion (hEnd hOut)
+
+/-- No specification with an entry for `store` satisfies an envelope root. -/
+theorem canary_envelope_roots_refute_dangling_store (specs : MirEnvelopeSpec)
+    {e : MirVerifiedEntry} (hMem : e ∈ specs.entries)
+    (hId : e.identity = "canary::store") :
+    ¬ CrateMirEnvelopeTheorem ⟨canaryStoreProg .crate, specs⟩ ∧
+      ¬ UnitMirEnvelopeTheorem ⟨canaryStoreProg .unit, specs⟩ ∧
+      ¬ MirEnvelopeTheoremV2 (canaryStoreProg .crate) specs.entries specs.stubs
+        specs.refutations specs.claimShapes specs.gaps :=
+  ⟨fun h => store_entries_refuted .crate hMem hId h.2.2.2,
+    fun h => store_entries_refuted .unit hMem hId h.2.2.2,
+    fun h => store_entries_refuted .crate hMem hId h.2⟩
+
+/-- The body of `store` after a call of `ext`, which its program only
+declares. -/
+@[expose] noncomputable def canaryStoreAfterStubBody : Body := {
+  canaryStoreBody with
+  basicBlocks :=
+    { statements := [], terminator := .call 1 [] ⟨0, []⟩ (some 1) .continue_ }
+      :: canaryStoreBody.basicBlocks
+  identity := "canary::store_after_stub"
+}
+
+/-- The declaration of `ext`. -/
+@[expose] noncomputable def canaryExtBody : Body := {
+  argumentCount := 0
+  locals := [.unit]
+  basicBlocks := []
+  identity := "canary::ext"
+  isExternal := true
+}
+
+/-- A program with these two bodies. -/
+@[expose] noncomputable def canaryStoreAfterStubProg
+    (scope : VerificationScope) : Program := {
+  canaryStoreProg scope with
+  bodies := [canaryStoreAfterStubBody, canaryExtBody]
+}
+
+/-- What the envelope assumes of `ext`: that it returns. -/
+@[expose] noncomputable def canaryExtStub : MirAssumedStub := {
+  identity := "canary::ext"
+  sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+  contract := { effects := canaryTotalEffects }
+}
+
+private theorem store_after_stub_entries_refuted (scope : VerificationScope)
+    {entries : List MirVerifiedEntry} {e : MirVerifiedEntry}
+    (hMem : e ∈ entries) (hId : e.identity = "canary::store_after_stub") :
+    ¬ EntriesLeaveCallersSafeV2 [canaryExtStub] (canaryStoreAfterStubProg scope)
+        entries := by
+  intro h
+  have hOut : ReachesStubResultV2 [canaryExtStub]
+      (canaryStoreAfterStubProg scope) storeQuery
+      (.done (.returned ⟨.unit, storeMem 3⟩)) := by
+    change ∃ s : State,
+      ReachesWithStubsV2 [canaryExtStub] (canaryStoreAfterStubProg scope) _ s ∧
+      StepWithStubsV2 [canaryExtStub] (canaryStoreAfterStubProg scope) s
+        (.done (.returned ⟨.unit, storeMem 3⟩))
+    cases scope <;>
+      exact ⟨_, .tail (.tail (.tail (.tail (.refl _)
+        (Or.inr ⟨fun hUnsafe => Bool.noConfusion hUnsafe,
+          Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, Or.inr (Or.inl
+            ⟨.unit, _, ⟨rfl, rfl, rfl, rfl, rfl⟩, fun _ => True.intro,
+              Or.inl ⟨Or.inl rfl, rfl⟩⟩)⟩⟩))
+        ⟨0, rfl, rfl⟩) ⟨0, rfl, rfl⟩) ⟨0, rfl, rfl⟩, ⟨0, rfl, rfl⟩⟩
+  exact Bool.noConfusion (h e hMem 0 canaryStoreAfterStubBody rfl hId.symm rfl
+    storeQuery ⟨rfl, rfl, rfl, rfl, rfl⟩
+    (fun hUnsafe => Bool.noConfusion hUnsafe) _ hOut)
+
+/-- The roots also refuse the store in a run that goes through an assumed
+function. -/
+theorem canary_envelope_roots_refute_dangling_store_after_stub
+    (specs : MirEnvelopeSpec) (hStubs : specs.stubs = [canaryExtStub])
+    {e : MirVerifiedEntry} (hMem : e ∈ specs.entries)
+    (hId : e.identity = "canary::store_after_stub") :
+    ¬ CrateMirEnvelopeTheorem ⟨canaryStoreAfterStubProg .crate, specs⟩ ∧
+      ¬ UnitMirEnvelopeTheorem ⟨canaryStoreAfterStubProg .unit, specs⟩ ∧
+      ¬ MirEnvelopeTheoremV2 (canaryStoreAfterStubProg .crate) specs.entries
+        specs.stubs specs.refutations specs.claimShapes specs.gaps := by
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩
+  · have hExits := h.2.2.2
+    dsimp only at hExits
+    rw [hStubs] at hExits
+    exact store_after_stub_entries_refuted .crate hMem hId hExits
+  · have hExits := h.2.2.2
+    dsimp only at hExits
+    rw [hStubs] at hExits
+    exact store_after_stub_entries_refuted .unit hMem hId hExits
+  · have hExits := h.2
+    rw [hStubs] at hExits
+    exact store_after_stub_entries_refuted .crate hMem hId hExits
+
+/-- A state at which every step is a fault reaches only itself. -/
+private theorem reachesV2_only_self {p : Program} {s₀ s : State}
+    (hReach : ReachesV2 p s₀ s)
+    (hStuck : ∀ w, evalStepV2Choice p w s₀ = .fault .unsupported) : s = s₀ := by
+  induction hReach with
+  | refl => rfl
+  | tail _ hOne ih =>
+    subst ih
+    let ⟨w, _, hEq⟩ := hOne
+    rw [hStuck w] at hEq
+    cases hEq
+
+/-- The ordinary step relation gives this run no end, because it has no step for
+the call. A condition over it (`BodyLeavesCallerSafeV2`) would say nothing about
+the store. -/
+private theorem store_after_stub_has_no_ordinary_end (scope : VerificationScope)
+    (out : TerminalOut) :
+    ¬ BehaviorV2 (entryProgForBody (canaryStoreAfterStubProg scope) 0) storeQuery
+        out := by
+  intro ⟨s, hReach, w, _, hStep⟩
+  have hSame := reachesV2_only_self hReach (fun _ => rfl)
+  subst hSame
+  cases hStep
+
 /-! ## Intra-Crate `unsafe fn` Callee Call-Site Safety Canaries (`T2-05`)
 
 Verifies the Option A soundness contract for intra-crate `unsafe fn` callees

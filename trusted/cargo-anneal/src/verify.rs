@@ -1045,25 +1045,34 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     in Trusted.MirSemantics.x86Unchecked";
 
 const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
-    experimental Profile v2 MIR semantics: caller memory, single-level \
-    references and raw pointers, the byte order of the target, and no \
+    experimental Profile v2 MIR semantics: caller memory, references \
+    (including references stored behind references) and raw pointers, \
+    the byte order of the target, and no \
     aliasing model (Stacked or Tree Borrows); bodies mixing reference \
     and non-fake raw-pointer locals are refused except for one \
     unaligned access derived from a single integer array reference \
     with an exact span and no pointer escape, reference validity and \
     mutable-reference disjointness are checked at entry and return, \
+    a reference that a call stores in caller memory is checked only \
+    to point to memory that the caller can still use after the call; \
+    its lifetime is not checked; \
     raw-pointer arguments are assumed to carry provenance that \
     permits the accesses made through them, and Vec/Box heap \
     allocation is assumed never to fail (out-of-memory is not \
     modeled); every reference argument, including those of unsafe \
-    functions, is assumed to be non-null and aligned, to lie in bounds \
+    functions, and every reference stored behind one, at any depth, \
+    is assumed to be non-null and aligned, to lie in bounds \
     of a live allocation whenever it carries provenance (even for \
     zero-sized and empty pointees), to point into a mutable allocation \
     if it is a non-zero-sized mutable reference with provenance, to \
     point to initialized bytes that decode to a valid value of the \
     pointee type (a Rust validity rule the Rust Reference calls \
     debated), and to be disjoint from every other mutable reference \
-    argument; every Vec or Box argument, owned or behind a reference, \
+    argument and every one stored behind mutable references; the \
+    remaining elements of a slice iterator behind a reference argument are \
+    assumed to be valid and to be disjoint from every other argument, unless \
+    both are only read; every Vec \
+    or Box argument, owned or behind a reference, \
     is assumed to satisfy its library invariant (a non-empty buffer \
     starts at offset 0 of a live allocation with exactly the buffer's \
     layout, len is at most cap for non-zero-sized elements and Vec \
@@ -11895,6 +11904,24 @@ mod tests {
 
         let fast = VerifyArgs { fast_check: true, ..base };
         assert_eq!(taint_reason_strings(&active_taints(&fast)), vec!["fast_check_dev_mode"]);
+    }
+
+    #[test]
+    fn profile_v2_receipt_assumption_covers_references_behind_references() {
+        for needle in [
+            "references (including references stored behind references)",
+            "every reference stored behind one, at any depth, is assumed to be non-null",
+            "every other mutable reference argument and every one stored behind mutable references",
+            "is checked only to point to memory that the caller can still use after the call; its \
+             lifetime is not checked",
+            "the remaining elements of a slice iterator behind a reference argument are assumed to \
+             be valid and to be disjoint from every other argument, unless both are only read",
+        ] {
+            assert!(
+                PROFILE_V2_SEMANTICS_ASSUMPTION.contains(needle),
+                "{needle:?} not in {PROFILE_V2_SEMANTICS_ASSUMPTION}"
+            );
+        }
     }
 
     #[test]

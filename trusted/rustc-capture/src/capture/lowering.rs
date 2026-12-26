@@ -769,7 +769,11 @@ fn collect_crate<'tcx>(
                 }
             }
             Ok(()) if kind == DefKind::Closure && !is_stub_child => {
-                closure_defs.push((def, emitted_path))
+                // A closure in a generic function is captured with each
+                // instance of the function that calls it.
+                if generics.covered(def.local_def_index.as_u32()).is_none() {
+                    closure_defs.push((def, emitted_path));
+                }
             }
             Ok(()) => {
                 if matches!(kind, DefKind::Impl { .. }) {
@@ -932,6 +936,8 @@ fn collect_crate<'tcx>(
                 Err("Runtime(PostCleanup) MIR was already stolen before capture".into())
             } else {
                 let body_ref = steal.borrow();
+                let body_ref =
+                    extract::with_closure_args(tcx, target, &body_ref, self.aliasing_mode);
                 let canon_path = extract::canonical_def_path(tcx, target);
                 if let Err(reason) =
                     tripwires::check_mir_body(self.crate_facts, &canon_path, &body_ref)
@@ -1170,8 +1176,8 @@ fn collect_crate<'tcx>(
                         continue;
                     }
                     // Static closures enter the queue only as the callees of
-                    // lowered closure calls; `extract_body` admits their
-                    // bodies.
+                    // lowered closure calls and as parts of the result of a
+                    // captured body; `extract_body` admits their bodies.
                     if !(callable(kind) || kind == DefKind::Closure) || !body_owners.contains(&key) {
                         self.unsupported.push(ir::Unsupported {
                             def_id: key,

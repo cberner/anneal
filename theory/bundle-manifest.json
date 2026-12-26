@@ -158,6 +158,12 @@
       "path": "theory/Anneal/LoopInvV2.lean"
     },
     {
+      "path": "theory/Anneal/LoopInvV2/IntRange.lean"
+    },
+    {
+      "path": "theory/Anneal/LoopInvV2/Items.lean"
+    },
+    {
       "path": "theory/Anneal/LoopInvV2/Range.lean"
     },
     {
@@ -354,6 +360,9 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory/InitPlaces.lean"
+    },
+    {
+      "path": "theory/Anneal/MirWp/V2Memory/RefHolder.lean"
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory/RefValidCore.lean"

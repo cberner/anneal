@@ -200,13 +200,16 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   symbolic execution of whole programs, adds 96 splitters.
 /// - `917 -> 920`: more checked steps add two splitters to its module Core and
 ///   one to its module Steps.
-/// - `920 -> 922`: the proofs about Tree Borrows use the memory frames of
+/// - `920 -> 921`: `isSupportedV2LocalTy` has one arm for shared and mutable
+///   references to the same types. This adds one splitter to its equation
+///   lemmas, which Stdlib.Slice generates.
+/// - `921 -> 923`: the proofs about Tree Borrows use the memory frames of
 ///   Generic.MemFrameExt, which is now bundled. Its `SizedRefValidInMem` and
 ///   `clearPaddingByMask` match with wildcards.
-/// - `922 -> 925`: three proofs in MiriTreeBorrows.Vectors restate a match of a
+/// - `923 -> 926`: three proofs in MiriTreeBorrows.Vectors restate a match of a
 ///   trusted function on two values, which has a wildcard. The equation lemmas
 ///   of these functions would add more.
-const MAX_SPARSE_CASES_ON: usize = 925;
+const MAX_SPARSE_CASES_ON: usize = 926;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

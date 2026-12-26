@@ -50,6 +50,8 @@ a model of it.
    - `claim_requires_unbridged_gap`, `retClientNoGap_rejected`,
      `retClientOtherGaps_rejected`: a gap ledger without
      `.unbridgedSemantics "concurrent_mir_v2"` refutes the claim.
+   - `refHolders_rejected`: no function that a thread runs or calls has a
+     reference to a place that holds references.
    - `alias_mut_*_rejected`, `disjoint_mut_mut_admitted`,
      `alias_atomic_atomic_admitted`, `alias_cell_cell_admitted`:
      `ValidConcurrentEntryArgsV2` rejects a `&mut` argument of one thread
@@ -68,6 +70,20 @@ a model of it.
    - `arcMutant_refuted`: `ArcCountCore` without `fence(Acquire)` before
      the final write.
    - `seqMutant_refuted`: `SeqLock` with a non-atomic payload read.
+3. **Functions that only the sequential machine covers**
+   (`bodyOnlySequentialV2`). The machines share an evaluator, but this one has no
+   list of memory accesses for some of its steps. So it admits no program with a
+   function that takes one:
+   - `borrowed_optional_reference_rejected`,
+     `size_of_optional_reference_rejected`: an `Option<&T>` in memory.
+   - `bool_payload_in_memory_rejected`: the payload of an `Option<bool>` in
+     memory.
+   - `moved_variant_rejected`: a move of one of several fields of a variant, or
+     out of a variant in memory.
+   - `mutable_borrow_of_tag_rejected`: a mutable borrow of a wide reference whose
+     data pointer is the tag of an enum.
+   - `inequality_of_iterators_rejected`: a `!=` whose `==` takes a slice
+     iterator.
 
 ## What this module does not prove
 
@@ -614,6 +630,47 @@ theorem retClientOtherGaps_rejected :
     | tail _ h2 =>
       cases h2 with
       | tail _ h3 => nomatch h3)
+
+/-- A function that only returns, with parameters of the types `args` and
+variables of the types `vars`. -/
+@[expose] noncomputable def typedBody (args vars : List MirTy) : Body where
+  argumentCount := args.length
+  locals := .unit :: (args ++ vars)
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "canary::typed_entry"
+
+/-- The race check does not follow the references that a place holds
+(`refValAccesses`), so no function that a thread runs or calls has a reference
+to such a place. A `&&u8` may only be a variable, and a `&&[u8]` also the only
+parameter. -/
+theorem refHolders_rejected :
+    let shared := MirTy.ref .shared
+    let mutable := MirTy.ref .mut
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared byteTy] [shared (shared byteTy)]) = true ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared (shared (.slice byteTy))] []) = true ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared (shared byteTy)] []) = false ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [shared (shared (.slice byteTy)), byteTy] []) = false ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [] [shared (shared (shared byteTy))]) = false ∧
+    bodyCallConcurrentAdmittedV2
+      (typedBody [] [mutable (shared byteTy)]) = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A thread must not run a program with such a function, even if no direct call
+names it: a `!=` can call it (`TerminatorKind.callNe`). -/
+theorem program_with_refHolders_rejected :
+    let entry := typedBody [] []
+    let program (bodies : List Body) : Program :=
+      { retProg with bodies := bodies }
+    concEntryBodyAdmittedV2 (program [entry, typedBody [] []]) entry = true ∧
+    concEntryBodyAdmittedV2
+      (program [entry, typedBody [.ref .shared (.ref .shared byteTy)] []])
+      entry = false :=
+  ⟨rfl, rfl⟩
 
 /-- `retClient` with a contradictory precondition. -/
 @[expose] noncomputable def retClientVacuous : ConcurrentClient :=
@@ -2056,6 +2113,189 @@ theorem page_str_as_bytes_accesses (mem : MemoryState) :
     nonAtomicCoreOpAccessesTb [] { implicitWrites := false } mem .strAsBytes
       [] [arg] = .ok ([], [tag, tag]) :=
   ⟨rfl, rfl⟩
+
+/-! ## 11. Functions That Only the Sequential Machine Covers -/
+
+/-- A function with parameters of the types `args` and variables of the types
+`vars` that runs `stmts` and `term` and then returns from block 1. -/
+@[expose] noncomputable def stepBody (args vars : List MirTy)
+    (stmts : List StatementKind) (term : TerminatorKind) : Body where
+  argumentCount := args.length
+  locals := .unit :: (args ++ vars)
+  basicBlocks := [{ statements := stmts, terminator := term },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::step"
+
+/-- Return `true` when a thread may run `body`. -/
+@[expose] noncomputable def concurrentAdmits (body : Body) : Bool :=
+  concEntryBodyAdmittedV2 (mkProg [body]) body
+
+/-- Return `true` when the sequential machine takes the first step of `body`,
+called with `vals`. -/
+@[expose] noncomputable def sequentialSteps (cm : CallerMemory) (body : Body)
+    (vals : List Val) : Bool :=
+  let s := initOr emptyConcState cm [⟨0, body, vals⟩]
+  match s.threads with
+  | [th] =>
+    match evalStepV2 (mkProg [body])
+        { frames := th.frames, callerMem := s.callerMem, mem := s.mem } with
+    | .step _ => true
+    | _ => false
+  | _ => false
+
+/-- `_2 = &((_1 as Some).0)` for `_1: Option<ty>`. -/
+@[expose] noncomputable def borrowPayloadBody (ty : MirTy) : Body :=
+  stepBody [.option ty] [.ref .shared ty]
+    [.assign ⟨2, []⟩ (.ref .shared ⟨1, [.downcast 1, .field 0 ty]⟩)] (.goto 1)
+
+/-- A borrow of the payload of a local `Option<&u8>` puts the `Option` in
+memory. Only the sequential machine does that. Both machines borrow the payload
+of an `Option<u8>`. -/
+theorem borrowed_optional_reference_rejected :
+    let body := borrowPayloadBody shrByteTy
+    sequentialSteps (syncCm 0) body [.optionVal (some cellPtr)] = true ∧
+    concurrentAdmits body = false ∧
+    concurrentAdmits (borrowPayloadBody byteTy) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `_1 = op()` for `_1: ty`. -/
+@[expose] noncomputable def nullaryBody (op : CoreCallOp) (ty : MirTy) : Body :=
+  stepBody [] [ty] [] (.coreCall op [] ⟨1, []⟩ (some 1) .continue_)
+
+/-- Only the sequential machine gives an `Option<&u8>` a size or takes its bytes
+from `core::mem::zeroed`. Both machines have the size of a `&u8`. -/
+theorem size_of_optional_reference_rejected :
+    let ty : MirTy := .option shrByteTy
+    let size := nullaryBody (.memSizeOf ty) (.int .isize false)
+    let zeroed := nullaryBody (.memZeroed ty) ty
+    sequentialSteps ⟨[]⟩ size [] = true ∧ concurrentAdmits size = false ∧
+    sequentialSteps ⟨[]⟩ zeroed [] = true ∧ concurrentAdmits zeroed = false ∧
+    concurrentAdmits
+      (nullaryBody (.memSizeOf shrByteTy) (.int .isize false)) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `((*_1) as Some).0` for `_1: &Option<bool>`. -/
+@[expose] def boolPayload : Place :=
+  ⟨1, [.deref, .downcast 1, .field 0 .bool]⟩
+
+/-- Only the sequential machine reads or borrows the payload of an
+`Option<bool>` in memory, in whatever statement or terminator. Both machines
+read the payload of a local `Option<bool>` that never is in memory. A move of
+another field leaves a tuple that holds one where it is, but not a struct. -/
+theorem bool_payload_in_memory_rejected :
+    let opt : MirTy := .option .bool
+    let value : Operand := .copy boolPayload
+    let stmt (stmt : StatementKind) :=
+      stepBody [.ref .shared opt] [.bool] [stmt] (.goto 1)
+    let term (term : TerminatorKind) :=
+      stepBody [.ref .shared opt] [.bool] [] term
+    let read := stmt (.assign ⟨2, []⟩ (.use value))
+    let inLocal (ty view : MirTy) (payload : List ProjectionElem)
+        (stmts : List StatementKind) :=
+      concurrentAdmits (stepBody [ty] [.bool, view, byteTy]
+        (stmts ++ [.assign ⟨2, []⟩ (.use (.copy ⟨1, payload⟩))]) (.goto 1))
+    let some_ : List ProjectionElem := [.downcast 1, .field 0 .bool]
+    let pair : MirTy := .struct_ ⟨7010, 2, 0, [0, 1]⟩ [byteTy, opt]
+    let moved : StatementKind :=
+      .assign ⟨4, []⟩ (.use (.move ⟨1, [.field 0 byteTy]⟩))
+    sequentialSteps (syncCm 0) read [cellPtr] = true ∧
+    concurrentAdmits read = false ∧
+    [read, stmt (.assign ⟨2, []⟩ (.ref .shared boolPayload)),
+      stmt (.assign ⟨2, []⟩ (.binaryOp .eq (.constant ⟨.bool, .scalar 0⟩) value)),
+      stmt (.placeMention boolPayload), stmt (.intrinsicAssume value),
+      term (.switchInt value ⟨[(0, 1)], 1⟩),
+      term (.assert value true .overflowNeg 1 .continue_),
+      term (.call 0 [value] ⟨2, []⟩ (some 1) .continue_),
+      term (.callNe 0 [value] ⟨2, []⟩ (some 1) .continue_),
+      term (.coreCall (.atomicStore .bool) [value] ⟨2, []⟩ (some 1) .continue_),
+      term (.osSync .futexWait [value] ⟨2, []⟩ (some 1) .continue_)].all
+        bodyUsesVariantOnlySequentialV2 = true ∧
+    inLocal opt (.ref .shared opt) some_ [] = true ∧
+    inLocal opt (.ref .shared opt) some_
+      [.assign ⟨3, []⟩ (.ref .shared ⟨1, []⟩)] = false ∧
+    inLocal (.tuple [byteTy, opt]) .bool (.field 1 opt :: some_) [moved] = true ∧
+    inLocal pair .bool (.field 1 opt :: some_) [] = true ∧
+    inLocal pair .bool (.field 1 opt :: some_) [moved] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `enum Msg { Quit, Pair(u8, u8) }`. -/
+@[expose] noncomputable def msgTy : MirTy :=
+  .adtEnum ⟨7020, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7021, 3, 0, []⟩ [], .struct_ ⟨7022, 3, 0, [1, 2]⟩ [byteTy, byteTy]]
+
+/-- Only the sequential machine moves one of several fields out of a variant, or
+moves out of a variant of an enum in memory. Both machines move the only field
+out of a variant of a local. -/
+theorem moved_variant_rejected :
+    let body (ty : MirTy) (stmts : List StatementKind) (field : ProjectionElem)
+        (variant : Nat) :=
+      stepBody [ty] [.ref .shared ty, byteTy]
+        (stmts ++ [.assign ⟨3, []⟩ (.use (.move ⟨1, [.downcast variant, field]⟩))])
+        (.goto 1)
+    let borrow : StatementKind := .assign ⟨2, []⟩ (.ref .shared ⟨1, []⟩)
+    let pair := body msgTy [] (.field 1 byteTy) 1
+    let byte : Val := .scalar ⟨.i8, false, 7⟩
+    sequentialSteps ⟨[]⟩ pair [.adtVal 1 (.tuple [byte, byte])] = true ∧
+    concurrentAdmits pair = false ∧
+    concurrentAdmits (body resultByteTy [] (.field 0 byteTy) 0) = true ∧
+    concurrentAdmits (body resultByteTy [borrow] (.field 0 byteTy) 0) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The sequential machine borrows a wide reference in an enum mutably where the
+reference's data pointer is the tag, because a reference is never null. The
+concurrent machine has no value of `enum Slot<'a> { Empty, Full(&'a [u8]) }`. It
+has the borrowed range enums (`isBorrowedRangeEnum`), but no such borrow. -/
+theorem mutable_borrow_of_tag_rejected :
+    let bytes : MirTy := .ref .shared (.slice byteTy)
+    let layout (untagged : Nat) (discriminants : List Nat) : AdtEnumLayout :=
+      { id := 7020, size := 16, alignLog2 := 3, discrWidth := .isize
+        discrSigned := true, discriminants, tagOffset := 0
+        tagWidth := .isize, tagSigned := false, tagValidStart := 0
+        tagValidEnd := 18446744073709551615
+        encoding := .niche untagged 0 0 0 }
+    let empty : MirTy := .struct_ ⟨7021, 16, 3, []⟩ []
+    let full : MirTy := .struct_ ⟨7022, 16, 3, [0]⟩ [bytes]
+    let slot : MirTy := .adtEnum (layout 1 [0, 1]) [empty, full]
+    let range : MirTy := .adtEnum (layout 3 [0, 1, 2, 3]) [empty, empty, full, full]
+    let borrow (ty : MirTy) (variant : Nat) (reqMut : Mutability) :=
+      stepBody [ty] [.ref reqMut bytes]
+        [.assign ⟨2, []⟩
+          (.ref reqMut ⟨1, [.downcast variant, .field 0 bytes]⟩)] (.goto 1)
+    let view : List Val := [.adtVal 1 (.tuple [.slicePtr ⟨some 1, 0, .isize⟩ 1])]
+    sequentialSteps (syncCm 0) (borrow slot 1 .mut) view = true ∧
+    concurrentAdmits (borrow slot 1 .shared) = false ∧
+    concurrentAdmits (borrow range 3 .shared) = true ∧
+    concurrentAdmits (borrow range 3 .mut) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A `!=` of slice iterators. The concurrent machine takes the call of `==`
+with the step of the sequential machine, which lets a function take an iterator.
+It admits the same program with an ordinary struct in place of the iterator. -/
+theorem inequality_of_iterators_rejected :
+    let state (id : Nat) : MirTy :=
+      .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice byteTy)]
+    let eq (id : Nat) : Body :=
+      { argumentCount := 2, locals := [.bool, state id, state id]
+        basicBlocks := [
+          { statements := [.assign ⟨0, []⟩ (.use (.constant ⟨.bool, .scalar 1⟩))]
+            terminator := .return_ }]
+        identity := "canary::eq" }
+    let ne (id : Nat) : Body := stepBody [state id, state id] [.bool] []
+      (.callNe 1 [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨3, []⟩ (some 1) .continue_)
+    let admits (id : Nat) : Bool :=
+      concEntryBodyAdmittedV2 (mkProg [ne id, eq id]) (ne id)
+    let slice : Val := .tuple [.slicePtr ⟨some 1, 0, .isize⟩ 1]
+    (let s := initOr emptyConcState (syncCm 0) [⟨0, ne 4294967296, [slice, slice]⟩]
+     match s.threads with
+     | [th] =>
+       match evalStepV2 (mkProg [ne 4294967296, eq 4294967296])
+           { frames := th.frames, callerMem := s.callerMem, mem := s.mem } with
+       | .step _ => true
+       | _ => false
+     | _ => false) = true ∧
+    admits 4294967296 = false ∧
+    admits 1 = true :=
+  ⟨rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

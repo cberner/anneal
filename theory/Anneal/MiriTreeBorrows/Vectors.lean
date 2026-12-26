@@ -378,6 +378,14 @@ theorem vec_field_roots {aid : AllocId} {a : Allocation} {off : UInt64}
           (.tuple (.vec buf cap len :: others)) with
         | some fp => some [(true, some aid, fp)]
         | none => none := by
+    have hflat : isRefPlaceTyV2 (.struct_ l (.vec elem :: fs)) = false := by
+      change (_ && ((isOwnedDataTyV2 (.vec elem) && false) && _) || false) =
+        false
+      rw [Bool.and_false, Bool.false_and, Bool.and_false]
+      rfl
+    change refDataRootsV2 m (.ref .mut (.struct_ l (.vec elem :: fs)))
+      (.ptr ⟨some aid, off, .isize⟩) = _
+    refine (ite_false_of (by rw [hflat]; exact fun h => nomatch h)).trans ?_
     change (match layoutOfTyV2 (.struct_ l (.vec elem :: fs)), some aid with
       | some lay, some aid => _
       | _, _ => _) = _

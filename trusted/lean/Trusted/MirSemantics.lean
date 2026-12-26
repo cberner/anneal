@@ -21,6 +21,8 @@ public import Trusted.MirSemantics.TreeBorrows
 public import Trusted.MirSemantics.Bytes
 public import Trusted.MirSemantics.CoreContracts
 public import Trusted.MirSemantics.AllocContracts
+public import Trusted.MirSemantics.SliceSort
+public import Trusted.MirSemantics.Iterators
 public import Trusted.MirSemantics.State
 public import Trusted.MirSemantics.RunEndTb
 public import Trusted.MirSemantics.X86Ops

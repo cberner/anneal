@@ -555,6 +555,37 @@ private theorem no_dyn {t : MirTy} {ts : List MirTy}
   | true => rw [ht] at h; cases h
   | false => rw [ht] at h; exact ⟨rfl, h⟩
 
+mutual
+  /-- A type has the same trait objects if its stored references count as raw
+  pointers. -/
+  theorem dyn_as_raw (behind : Bool) : ∀ ty : MirTy,
+      tyHasDynV2 (storedRefsAsRawTb behind ty) = tyHasDynV2 ty
+    | .ref m t => by
+      cases behind with
+      | true => rfl
+      | false =>
+        unfold storedRefsAsRawTb
+        cases isRefHolderTyV2 t && !isBorrowedKey t with
+        | true => exact dyn_as_raw true t
+        | false => rfl
+    | .array t _ | .option t | .unsafeCell t => dyn_as_raw behind t
+    | .tuple ts | .struct_ _ ts | .union_ _ ts | .adtEnum _ ts =>
+      dyn_list_as_raw behind ts
+    | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
+    | .rawPtr _ _ | .slice _ | .str | .vec _ | .box _ | .rangeTo _
+    | .rangeFrom _ | .range _ | .recAdt _ _ | .recSelf _ | .nonZero _ _
+    | .float _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .simd _ _ _
+    | .fnDef _ | .fnPtr _ | .atomic _ | .opaqueBoxedError | .opaquePanicLocation
+    | .opaqueHandle _ | .unsupported => rfl
+
+  theorem dyn_list_as_raw (behind : Bool) : ∀ tys : List MirTy,
+      tyListHasDynV2 (storedRefsAsRawListTb behind tys) = tyListHasDynV2 tys
+    | [] => rfl
+    | t :: ts => by
+      unfold storedRefsAsRawListTb tyListHasDynV2
+      rw [dyn_as_raw behind t, dyn_list_as_raw behind ts]
+end
+
 /-- Without trait objects, the vtables do not matter for ownership. -/
 theorem owned_roots {vtables : List VTableDesc} {m : MemoryState} :
     ∀ {tys : List MirTy} {vs : List Val}, tyListHasDynV2 tys = false →
@@ -610,7 +641,7 @@ theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
   let ⟨h1, h2, h3, h4, h5⟩ := hp
   let ⟨hmem, hargs, hrefs, hdisjoint, _, howned⟩ := hq
   rw [h5] at hrefs hdisjoint howned
-  have howned : ownedTreeOkWithVTablesV2 p.vtables (entryMemoryForArgsV2
+  have howned : ownedTreeOkTb p.vtables (entryMemoryForArgsV2
       q.callerMem ((body.locals.drop 1).take body.argumentCount) q.args)
       ((body.locals.drop 1).take body.argumentCount) q.args = true := by
     cases hdyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount)
@@ -621,8 +652,8 @@ theorem init {p : Program} {progMeta : TbProgramMeta} {q : Query} {body : Body}
       exact howned
     | false =>
       rw [hdyn, ite_true_of (show (!false) = true from rfl)] at howned
-      unfold ownedTreeOkWithVTablesV2
-      rw [owned_roots hdyn]
+      unfold ownedTreeOkTb ownedTreeOkWithVTablesV2
+      rw [owned_roots ((dyn_list_as_raw false _).trans hdyn)]
       exact howned
   unfold initStateTbWith
   rw [h1, hmem, h2]

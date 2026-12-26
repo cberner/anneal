@@ -148,7 +148,7 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
 
     // 2. Cargo `init` + unmodified starter proof emits a concise Lean
     //    placeholder hint, `example` in `Spec.lean` emits a spec-preflight
-    //    hint, and `take_ref` capture emits a nested-reference hint while
+    //    hint, and `take_ref` capture emits a hint about references while
     //    preserving existing `detail` contracts.
     let krate = dir.join("crate_demo");
     fs::create_dir_all(krate.join("src")).unwrap();
@@ -226,7 +226,7 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
         "{spec_receipt}"
     );
 
-    fs::write(krate.join("src/lib.rs"), "pub fn take_ref(x: &&u64) -> u64 { **x }\n").unwrap();
+    fs::write(krate.join("src/lib.rs"), "pub fn take_ref(x: &[&u64]) -> u64 { *x[0] }\n").unwrap();
     let ref_out = staged.exec(&hole_inv).unwrap().process;
     assert_outcome_exit(&ref_out, 1).unwrap();
     let ref_receipt: Value = serde_json::from_slice(&ref_out.stdout).unwrap();
@@ -234,7 +234,7 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
     assert!(
         ref_receipt["hint"]
             .as_str()
-            .is_some_and(|h| h.contains("`take_ref`") && h.contains("references")),
+            .is_some_and(|h| h.contains("`take_ref`") && h.contains("`Box`es of references")),
         "{ref_receipt}"
     );
 }
@@ -292,5 +292,59 @@ pub fn detect() -> bool {
         }
         assert!(saw_captured, "{failure:?}");
         assert_eq!(saw_machine, detects, "{failure:?}");
+    }
+}
+
+/// The same starter fits a program with a function that can store a reference
+/// in the memory of its caller, also if the program detects x86 features.
+#[test]
+fn init_profile_v2_reaches_the_goals_about_stored_references() {
+    use crate::helpers::{
+        expect_failed, run_verify_inv, stage_work_files, verify_invocation, with_host_cargo_env,
+    };
+
+    let manifest = b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let source = br#"pub fn store<'a>(slot: &mut &'a u64, x: &'a u64) { *slot = x; }
+
+pub fn detect() -> bool { std::is_x86_feature_detected!("avx2") }
+"#;
+    let staged =
+        stage_work_files("anneal-init-refs-", &[("Cargo.toml", manifest), ("src/lib.rs", source)]);
+    let cli = workspace_tools().cli.as_deref().unwrap();
+    let init = Command::new(cli)
+        .current_dir(staged.work_dir())
+        .args(["init", "--profile", "v2"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+
+    let verify = with_host_cargo_env(
+        &staged,
+        verify_invocation(&[]).arg("--manifest-path=Cargo.toml").arg("--proof-dir=proof"),
+    );
+    // Selecting only `store` removes the detector from the program.
+    for (inv, detects) in [(verify.clone(), true), (verify.arg("--select").arg("store"), false)] {
+        let run = run_verify_inv(&staged, &inv);
+        let failure = expect_failed(&run, 1, "proof_failed", Some("audit"), "LeavesCallersSafeV2");
+        let mut goals = Vec::new();
+        for line in failure.detail.lines().map(str::trim).filter(|line| line.starts_with('{')) {
+            let msg: Value = serde_json::from_str(line).unwrap();
+            if msg["severity"] != "error" {
+                continue;
+            }
+            let kind = msg["kind"].as_str().unwrap();
+            assert!(matches!(kind, "Elab.synthPlaceholder" | "Tactic.unsolvedGoals"), "{msg}");
+            goals.push(msg["data"].as_str().unwrap().to_owned());
+        }
+        let machine = "(onX86Machine Captured.program has)";
+        for (goal, expected) in [
+            ("BodyVerifiedWithCallSafetyV2 Captured.program", true),
+            ("LeavesCallersSafeV2 Captured.program", true),
+            (&format!("BodyVerifiedWithCallSafetyV2 {machine}"), detects),
+            (&format!("LeavesCallersSafeV2 {machine}"), detects),
+        ] {
+            let found = goals.iter().any(|g| g.contains(goal));
+            assert_eq!(found, expected, "{goal}, detects {detects}: {goals:#?}");
+        }
     }
 }

@@ -198,6 +198,16 @@ theorem ub_ro : ¬ WellFormedV2 (entryProgForBody Captured.program {bw}) {{ args
     }
 }
 
+/// Lean names for the captured body and the id of each function in `ids`, for
+/// the proofs about inputs of any length.
+fn body_aliases(ids: &std::collections::BTreeMap<String, usize>) -> String {
+    let alias = |(path, id): (&String, &usize)| {
+        let name = path.rsplit("::").next().unwrap();
+        format!("\nabbrev {name}Body := Captured.body_{id}\nabbrev {name}Id : DefId := {id}\n")
+    };
+    ids.iter().map(alias).collect()
+}
+
 /// Check actual capture output with Lean's kernel. A successful execution
 /// must return normally within the bound. A fault, panic or exhausted bound
 /// cannot discharge the premise. The general proof uses the same captured
@@ -213,13 +223,16 @@ fn check_iterator_termination(
     let root = workspace_anneal_root().unwrap();
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
-    let names = cases.iter().map(|(name, _, _)| name.to_string()).collect::<Vec<_>>();
+    let names = cases.iter().map(|(name, _, _)| name.to_string());
+    let names: Vec<_> = names.collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let capture = session.capture_rust_source(&cache, "iterators", src, &names);
     let CaptureAttempt::Captured(arts) = capture else { panic!("capture: {capture:?}") };
     let mut proof = String::from(
         r#"import Anneal.MirWp.Core
+import Anneal.LoopInvV2.IntRange
 import Anneal.LoopInvV2.Range
 import Anneal.LoopInvV2.Slice
+import Anneal.LoopInvV2.Items
 import Captured
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 set_option maxRecDepth 4096
@@ -266,17 +279,17 @@ theorem returnsWithin_sound (post : Out → Bool) (p : Program) (n : Nat) (s : S
 
 noncomputable def checkReturns (post : Out → Bool) (p : Program) (q : Query) : Bool :=
   match initStateV2 p q with
-  | .ok s => returnsWithin post p 128 s
+  | .ok s => returnsWithin post p 512 s
   | .error _ => false
 
 theorem terminates (post : Out → Bool) (p : Program) (q : Query)
     (h : checkReturns post p q = true) : Terminates post p q := by
-  apply wellFormed_and_spec_of_execV2_base p q 128 (normal post)
+  apply wellFormed_and_spec_of_execV2_base p q 512 (normal post)
   unfold checkReturns at h
   unfold execProgV2
   cases he : initStateV2 p q with
   | error _ => rw [he] at h; cases h
-  | ok s => rw [he] at h; exact returnsWithin_sound post p 128 s h
+  | ok s => rw [he] at h; exact returnsWithin_sound post p 512 s h
 "#,
     );
     proof.push_str(queries);
@@ -349,6 +362,660 @@ fn captured_range_loops_terminate() {
             )
         },
         &[],
+    );
+}
+
+/// `Range<T>` and `RangeInclusive<T>` loops over the given integer types
+/// (`T`, its width in Lean, and whether it is signed).
+///
+/// Run all four loop shapes on `2`, and prove that the two forward loops
+/// return for every argument. `Range<usize>` has its own proof in
+/// `captured_range_loops_terminate`. Pass at most five types: this harness
+/// compiles only unsharded captures, and each type adds four bodies.
+fn check_integer_range_loops(types: &[(&str, &str, bool)]) {
+    let mut src = String::new();
+    let mut cases = Vec::new();
+    let mut queries = String::new();
+    for (ty, width, signed) in types {
+        src.push_str(&format!(
+            "pub fn up_{ty}(n: {ty}) -> {ty} {{ let mut s = 0; for i in 0..n {{ s ^= i; }} s }}
+             pub fn upto_{ty}(n: {ty}) -> {ty} {{ let mut s = 0; for i in 0..=n {{ s ^= i; }} s }}
+             pub fn down_{ty}(n: {ty}) -> {ty} {{ let mut s = 9; for i in (0..n).rev() {{ s = i; }} s }}
+             pub fn downto_{ty}(n: {ty}) -> {ty} {{
+                 let mut s = 9; for i in (0..=n).rev() {{ s = i; }} s
+             }}\n"
+        ));
+        queries.push_str(&format!(
+            "def q_{ty} : Query := {{ args := [.scalar ⟨.{width}, {signed}, BitVec.ofNat 128 2⟩] }}\n"
+        ));
+        for (name, post) in
+            [("up", "result 1"), ("upto", "result 3"), ("down", "result 0"), ("downto", "result 0")]
+        {
+            cases.push((format!("{name}_{ty}"), format!("q_{ty}"), post));
+        }
+    }
+    let cases: Vec<_> = cases.iter().map(|(n, q, p)| (n.as_str(), q.as_str(), *p)).collect();
+    check_iterator_termination(
+        &src,
+        &cases,
+        &queries,
+        |ids| {
+            let mut proofs = String::new();
+            for (ty, width, signed) in types {
+                for (name, template) in [
+                    ("up", include_str!("IntRangeXor.lean.in")),
+                    ("upto", include_str!("IntRangeInclusiveXor.lean.in")),
+                ] {
+                    if (name, *ty) == ("up", "usize") {
+                        continue;
+                    }
+                    proofs.push('\n');
+                    proofs.push_str(
+                        &template
+                            .replace("@NAME@", &format!("{name}_{ty}"))
+                            .replace("@WIDTH@", width)
+                            .replace("@SIGNED@", &signed.to_string())
+                            .replace("@BODY@", &ids[&format!("{name}_{ty}")].to_string()),
+                    );
+                }
+            }
+            proofs
+        },
+        &[],
+    );
+}
+
+#[test]
+fn captured_narrow_unsigned_range_loops_terminate() {
+    check_integer_range_loops(&[("u8", "i8", false), ("u16", "i16", false), ("u32", "i32", false)]);
+}
+
+#[test]
+fn captured_wide_unsigned_range_loops_terminate() {
+    check_integer_range_loops(&[
+        ("u64", "i64", false),
+        ("u128", "i128", false),
+        ("usize", "isize", false),
+    ]);
+}
+
+#[test]
+fn captured_narrow_signed_range_loops_terminate() {
+    check_integer_range_loops(&[("i8", "i8", true), ("i16", "i16", true), ("i32", "i32", true)]);
+}
+
+#[test]
+fn captured_wide_signed_range_loops_terminate() {
+    check_integer_range_loops(&[
+        ("i64", "i64", true),
+        ("i128", "i128", true),
+        ("isize", "isize", true),
+    ]);
+}
+
+/// Methods on structs that hold references, called through `&self` and
+/// `&mut self`: an indexed read of a stored slice, a write next to it, and both
+/// states of an `Option<&[T]>` field, which has the null niche layout.
+#[test]
+fn captured_reference_holders_terminate() {
+    check_iterator_termination(
+        r#"
+        pub struct Cursor<'a> { words: &'a [u64], at: usize }
+        impl Cursor<'_> {
+            pub fn current(&self) -> u64 { self.words[self.at] }
+            pub fn seek(&mut self, at: usize) { self.at = at; }
+        }
+        pub struct Source<'a> { words: Option<&'a [u64]>, at: usize }
+        impl<'a> Source<'a> {
+            pub fn has(&self) -> bool { self.words.is_some() }
+            pub fn refill(&mut self, words: &'a [u64]) { self.words = Some(words); self.at = 0; }
+        }
+        "#,
+        &[
+            ("Cursor::<'_>::current", "{ args := [me], callerMem := memory slice 1 }", "result 9"),
+            (
+                "Cursor::<'_>::seek",
+                "{ args := [me, index 5], callerMem := memory slice 1 }",
+                "holds slice 5",
+            ),
+            ("Source::<'a>::has", "{ args := [me], callerMem := memory slice 1 }", "answer true"),
+            (
+                "Source::<'a>::has",
+                "{ args := [me], callerMem := memory noSlice 1 }",
+                "answer false",
+            ),
+            (
+                "Source::<'a>::refill",
+                "{ args := [me, .slicePtr ⟨some 2, 0, .isize⟩ 2], callerMem := memory noSlice 1 }",
+                "holds slice 0",
+            ),
+        ],
+        r#"
+def number (n : UInt8) : List AllocByte := .init n none :: List.replicate 7 (.init 0 none)
+def slice : List AllocByte := List.replicate 8 (.init 0 (some 2)) ++ number 2
+def noSlice : List AllocByte := List.replicate 8 (.init 0 none) ++ List.replicate 8 .uninit
+def alloc (id : Nat) (bytes : List AllocByte) : Allocation :=
+  { allocId := id, alignLog2 := 3, mutability := .mut, bytes := bytes }
+def memory (words : List AllocByte) (at_ : UInt8) : CallerMemory :=
+  ⟨[alloc 1 (words ++ number at_), alloc 2 (number 7 ++ number 9)]⟩
+def me : Val := .ptr ⟨some 1, 0, .isize⟩
+def index (n : Nat) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+def answer (b : Bool) (out : Out) : Bool :=
+  match out.ret with
+  | .bool r => r == b
+  | _ => false
+def same : AllocByte → AllocByte → Bool
+  | .init a p, .init b q => a == b && p == q
+  | .uninit, .uninit => true
+  | _, _ => false
+def holds (words : List AllocByte) (at_ : UInt8) (out : Out) : Bool :=
+  match out.callerMem.allocations with
+  | [self, _] =>
+    self.bytes.length == 24 && (self.bytes.zip (words ++ number at_)).all fun (a, b) => same a b
+  | _ => false
+"#,
+        |ids| {
+            body_aliases(ids)
+                + include_str!("SliceSpan.lean.in")
+                + include_str!("RefHolder.lean.in")
+        },
+        &[],
+    );
+}
+
+/// A call may store a reference in memory that its caller keeps, but not one to
+/// a buffer of the caller that it frees: a `Box` or `Vec` passed by value, a
+/// `Vec` that moves when it grows, or a `Box` that an assignment replaces. The
+/// borrow checker rejects that, so each function extends a lifetime by
+/// `transmute`. Such a call does not fault, but `leavesCallerSafeV2` is false
+/// for it, whether it returns or unwinds.
+#[test]
+fn captured_calls_leave_no_reference_to_memory_they_free() {
+    let source = r#"
+        use core::mem::transmute;
+        pub struct Slot<'a> { pub bytes: &'a [u8], pub at: usize }
+        pub fn boxed<'a>(v: Box<u8>, p: &mut &'a u8) {
+            let r: &u8 = &*v;
+            *p = unsafe { transmute::<&u8, &'a u8>(r) };
+        }
+        pub fn option<'a>(v: Box<u8>, p: &mut Option<&'a u8>) {
+            let r: &u8 = &*v;
+            *p = Some(unsafe { transmute::<&u8, &'a u8>(r) });
+        }
+        pub fn nested<'a>(v: Box<u8>, p: &mut &mut &'a u8) {
+            let r: &u8 = &*v;
+            **p = unsafe { transmute::<&u8, &'a u8>(r) };
+        }
+        pub fn vec<'a>(v: Vec<u8>, p: &mut &'a [u8]) {
+            let r: &[u8] = &*v;
+            *p = unsafe { transmute::<&[u8], &'a [u8]>(r) };
+        }
+        pub fn field<'a>(v: Vec<u8>, p: &mut Slot<'a>) {
+            let r: &[u8] = &*v;
+            p.bytes = unsafe { transmute::<&[u8], &'a [u8]>(r) };
+        }
+        pub fn local<'a>(p: &mut &'a u8) {
+            let v = 1;
+            *p = unsafe { transmute::<&u8, &'a u8>(&v) };
+        }
+        pub fn grown<'a>(v: &mut Vec<u8>, p: &mut &'a [u8]) {
+            let r: &[u8] = &**v;
+            *p = unsafe { transmute::<&[u8], &'a [u8]>(r) };
+            v.push(1);
+        }
+        pub fn replaced<'a>(v: &mut Box<u8>, p: &mut &'a u8) {
+            let r: &u8 = &**v;
+            *p = unsafe { transmute::<&u8, &'a u8>(r) };
+            *v = Box::new(3);
+        }
+        pub fn unwinds<'a>(v: Box<u8>, p: &mut &'a u8) {
+            let r: &u8 = &*v;
+            *p = unsafe { transmute::<&u8, &'a u8>(r) };
+            if **p == 7 {
+                panic!("the box is dropped");
+            }
+        }
+        pub fn other<'a>(v: Vec<u8>, p: &mut &'a [u8], q: &'a [u8]) { *p = q; drop(v); }
+        pub fn checked<'a>(p: &mut &'a u8, q: &'a u8, at: usize) {
+            *p = q;
+            assert!(at < 1, "no byte at {at}");
+        }
+    "#;
+    let cases = [
+        ("boxed", "returned false", "{ args := [box, slot], callerMem := thin }"),
+        ("option", "returned false", "{ args := [box, slot], callerMem := thin }"),
+        ("nested", "returned false", "{ args := [box, .ptr (start 5)], callerMem := thin }"),
+        ("vec", "returned false", "{ args := [vec, slot], callerMem := wide 1 }"),
+        ("field", "returned false", "{ args := [vec, slot], callerMem := wide 1 }"),
+        ("local", "returned false", "{ args := [slot], callerMem := thin }"),
+        ("grown", "returned false", "{ args := [owner, slot], callerMem := wide 1 }"),
+        ("replaced", "returned false", "{ args := [owner, slot], callerMem := thin }"),
+        ("unwinds", "unwound false", "{ args := [box, slot], callerMem := thin }"),
+        // The `Vec` has room to grow in place, and the other references are to
+        // memory that the call does not free.
+        ("grown", "returned true", "{ args := [owner, slot], callerMem := wide 2 }"),
+        (
+            "other",
+            "returned true",
+            "{ args := [vec, slot, .slicePtr (start 3) 1], callerMem := wide 1 }",
+        ),
+        (
+            "checked",
+            "returned true",
+            "{ args := [slot, .ptr (start 3), num 0], callerMem := thin }",
+        ),
+        ("checked", "unwound true", "{ args := [slot, .ptr (start 3), num 1], callerMem := thin }"),
+    ];
+    let mut checks = String::from(
+        r#"import Anneal.MirWp.Core
+import Captured
+open Trusted.MirAst Trusted.MirSemantics
+
+/-- How a call ends, and whether that leaves its caller safe. -/
+inductive End | returned (safe : Bool) | unwound (safe : Bool) | other
+def End.is : End → End → Bool
+  | .returned a, .returned b | .unwound a, .unwound b => a == b
+  | _, _ => false
+
+noncomputable def endWithin (p : Program) (before : CallerMemory) : Nat → State → End :=
+  @Nat.rec (fun _ => State → End) (fun _ => .other)
+    (fun _ ih s =>
+      match evalStepV2 p s with
+      | .step next => ih next
+      | .done out =>
+        match out with
+        | .returned _ => .returned (leavesCallerSafeV2 before out)
+        | .unwound _ => .unwound (leavesCallerSafeV2 before out)
+        | .aborted _ => .other
+      | .fault _ => .other)
+
+noncomputable def endOf (id : DefId) (q : Query) : End :=
+  let p := entryProgForBody Captured.program id
+  match Captured.program.bodies[id]?.map bodyStoresRefsV2, initStateV2 p q with
+  | some true, .ok s => endWithin p q.callerMem 64 s
+  | _, _ => .other
+
+def start (id : Nat) : PtrVal := ⟨some id, 0, .isize⟩
+def slot : Val := .ptr (start 1)
+def owner : Val := .ptr (start 4)
+def box : Val := .boxPtr (start 2) none
+def vec : Val := .vec (start 2) 1 1
+def num (n : Nat) : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩
+def pointer (id : Nat) : List AllocByte := List.replicate 8 (.init 0 (some id))
+def number (n : UInt8) : List AllocByte := .init n none :: List.replicate 7 (.init 0 none)
+def alloc (id alignLog2 : Nat) (bytes : List AllocByte) : Allocation :=
+  { allocId := id, alignLog2 := alignLog2, mutability := .mut, bytes := bytes }
+/-- Slot 1 refers to 3, and slot 5 to slot 1. The box in 4 owns 2. -/
+def thin : CallerMemory :=
+  ⟨[alloc 1 3 (pointer 3), alloc 2 0 [.init 7 none], alloc 3 0 [.init 5 none],
+    alloc 4 3 (pointer 2), alloc 5 3 (pointer 1)]⟩
+/-- As `thin`, with a slice in slot 1 and a `Vec` of capacity `cap` in 4. -/
+noncomputable def wide (cap : Nat) : CallerMemory :=
+  ⟨[alloc 1 3 (pointer 3 ++ number 1 ++ number 0),
+    alloc 2 0 (.init 7 none :: List.replicate (cap - 1) .uninit),
+    alloc 3 0 [.init 5 none],
+    alloc 4 3 (encodeVecHandleV2 .little (start 2) (UInt64.ofNat cap) 1)]⟩
+"#,
+    );
+    let root = workspace_anneal_root().unwrap();
+    let cache = resolve_default_cache_root(&root);
+    let session = LeanTraceSession::prepare(&root, &cache).unwrap();
+    let names = cases.iter().map(|(name, ..)| (*name).to_owned());
+    let names: Vec<_> = names.collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let capture = session.capture_rust_source(&cache, "stored_references", source, &names);
+    let CaptureAttempt::Captured(arts) = capture else { panic!("capture: {capture:?}") };
+    for (name, end, query) in cases {
+        let id = arts.body_ids_by_fn[name];
+        checks.push_str(&format!(
+            "\n/-- `{name}` -/\n\
+             example : (endOf {id} {query}).is (.{end}) = true := by decide +kernel\n"
+        ));
+    }
+    let lean_path = session.lean_path_with(Some(&arts.olean_dir)).unwrap();
+    compile_lean(&session, &lean_path, "StoredReferences", &checks);
+}
+
+/// Compile the Lean file `name` with the content `source`, which must have no
+/// error.
+fn compile_lean(session: &LeanTraceSession, lean_path: &str, name: &str, source: &str) {
+    let tmp = tempfile::tempdir().unwrap();
+    let lean_file = tmp.path().join(format!("{name}.lean"));
+    fs::write(&lean_file, source).unwrap();
+    let args = [lean_file.into_os_string()];
+    let env_of = |k: &str| env::var_os(k);
+    let inv = build_lean_invocation_with_env(
+        &session.lean_bin,
+        lean_path,
+        &args,
+        Some(tmp.path()),
+        env_of,
+    );
+    let out = run_supervised_with_prefix("anneal-canary-", &inv, Some(tmp.path()), 300).unwrap();
+    let ok = matches!(out.termination, anneal_testkit::Termination::Exited(s) if s.success());
+    let (so, se) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(ok, "Lean {name} ({}): {so}{se}", out.termination.describe());
+}
+
+/// A theorem about a function holds for all of its valid arguments. If a type
+/// of a parameter had none, it would hold for any body.
+#[test]
+fn admitted_parameters_have_valid_arguments() {
+    let root = workspace_anneal_root().unwrap();
+    let cache = resolve_default_cache_root(&root);
+    let session = LeanTraceSession::prepare(&root, &cache).unwrap();
+    let lean_path = session.lean_path_with(None).unwrap();
+    compile_lean(&session, &lean_path, "EntryDomain", include_str!("EntryDomain.lean.in"));
+}
+
+/// `Option` and `Result` helpers and conversions without a contract, whose
+/// calls run the bodies that the sysroot ships: both variants of each value, an
+/// `Option<Vec<u8>>` and an `Option<bool>` behind a reference, and the panics
+/// of `expect` and `unwrap`. A `match` moves the fields of a payload one by
+/// one.
+#[test]
+fn captured_library_bodies_terminate() {
+    check_iterator_termination(
+        r#"
+        pub fn is_none(o: &Option<Vec<u8>>) -> bool { o.is_none() }
+        pub fn as_ref(o: &Option<Vec<u8>>) -> bool { o.as_ref().is_some() }
+        pub fn flag(o: &mut Option<bool>) -> bool {
+            if let Some(b) = o.as_mut() { *b = !*b; }
+            *o.as_ref().unwrap_or(&false)
+        }
+        pub fn map(o: Option<u32>) -> Option<u64> { o.map(u64::from) }
+        pub fn expect(r: Result<u32, ()>) -> u32 { r.expect("x") }
+        pub fn unwrap(r: Result<u32, u8>) -> u32 { r.unwrap() }
+        pub fn from_bool(b: bool) -> u8 { u8::from(b) }
+        fn convert<T: Into<u32>>(x: T) -> u32 { x.into() }
+        pub fn into_self(x: u32) -> u32 { convert(x) }
+        pub fn parts(o: Option<(u32, Vec<u8>)>) -> usize {
+            match o { Some((n, v)) => n as usize ^ v.len(), None => 1 }
+        }
+        "#,
+        &[
+            ("is_none", "{ args := [place], callerMem := memory vec }", "answer false"),
+            ("is_none", "{ args := [place], callerMem := memory noVec }", "answer true"),
+            ("as_ref", "{ args := [place], callerMem := memory vec }", "answer true"),
+            ("as_ref", "{ args := [place], callerMem := memory noVec }", "answer false"),
+            ("flag", "{ args := [place], callerMem := memory (bytes [0]) }", "answer true"),
+            ("flag", "{ args := [place], callerMem := memory (bytes [1]) }", "answer false"),
+            ("flag", "{ args := [place], callerMem := memory (bytes [2]) }", "answer false"),
+            ("map", "{ args := [.optionVal (some (u32 7))] }", "option (some 7)"),
+            ("map", "{ args := [.optionVal none] }", "option none"),
+            ("expect", "{ args := [.adtVal 0 (.tuple [u32 7])] }", "result 7"),
+            ("unwrap", "{ args := [.adtVal 0 (.tuple [u32 7])] }", "result 7"),
+            ("from_bool", "{ args := [.bool true] }", "result 1"),
+            ("from_bool", "{ args := [.bool false] }", "result 0"),
+            ("into_self", "{ args := [u32 7] }", "result 7"),
+            (
+                "parts",
+                "{ args := [.adtVal 1 (.tuple [pair])], callerMem := memory vec }",
+                "result 5",
+            ),
+            ("parts", "{ args := [.adtVal 0 (.tuple [])] }", "result 1"),
+        ],
+        r#"
+def u32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+def place : Val := .ptr ⟨some 1, 0, .isize⟩
+def bytes (l : List UInt8) (p : Option Nat := none) : List AllocByte := l.map fun b => .init b p
+/-- A `Vec` with capacity 3 and the two elements of allocation 2. -/
+def vec : List AllocByte :=
+  bytes [3, 0, 0, 0, 0, 0, 0, 0] ++ bytes (List.replicate 8 0) (some 2) ++
+    bytes [2, 0, 0, 0, 0, 0, 0, 0]
+/-- `None`, which is a capacity that no `Vec` has. -/
+def noVec : List AllocByte := bytes (List.replicate 8 255) ++ List.replicate 16 .uninit
+def memory (o : List AllocByte) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 3, mutability := .mut, bytes := o },
+    { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := bytes [7, 9] ++ [.uninit] }]⟩
+def pair : Val := .tuple [u32 7, .vec ⟨some 2, 0, .isize⟩ 3 2]
+def answer (b : Bool) (out : Out) : Bool :=
+  match out.ret with
+  | .bool r => r == b
+  | _ => false
+def option (n : Option Nat) (out : Out) : Bool :=
+  match out.ret, n with
+  | .optionVal (some v), some n => result n { out with ret := v }
+  | .optionVal none, none => true
+  | _, _ => false
+/-- Whether the call `f(Err(e))` panics, which unwinds out of `f`. -/
+noncomputable def panics (f : DefId) (e : Val) : Bool :=
+  let p := entryProgForBody Captured.program f
+  let run : Nat → State → Bool :=
+    @Nat.rec (fun _ => State → Bool) (fun _ => false)
+      (fun _ ih s =>
+        match evalStepV2 p s with
+        | .step next => ih next
+        | .done (.unwound _) => true
+        | _ => false)
+  match initStateV2 p { args := [.adtVal 1 (.tuple [e])] } with
+  | .ok s => run 64 s
+  | .error _ => false
+"#,
+        |ids| {
+            let check = |(name, error): (&str, &str)| {
+                format!("\nexample : panics {} {error} = true := by decide +kernel\n", ids[name])
+            };
+            let u8 = "(.scalar ⟨.i8, false, BitVec.ofNat 128 9⟩)";
+            [("expect", ".unit"), ("unwrap", u8)].map(check).concat()
+        },
+        &[],
+    );
+}
+
+/// Closures that borrow their environment, and library functions that call or
+/// inspect a closure: both variants of an `Option`, sorts by a whole element
+/// and by a signed field, and searches that stop early or run out of items.
+#[test]
+fn captured_closures_terminate() {
+    check_iterator_termination(
+        r#"
+        pub fn borrow(v: &[u32], k: u32) -> u32 { let f = |i: usize| v[i] ^ k; f(1) }
+        pub fn borrow_mut(v: &mut [u32]) { let mut f = |i: usize| v[i] = 0; f(1); }
+        pub fn table(o: Option<usize>) -> u32 {
+            o.map_or(0, |i| { let t: &[u32; 3] = &[4, 5, 6]; t[i] })
+        }
+        pub fn map_or(o: Option<u32>) -> u32 { o.map_or(0, |x| x ^ 1) }
+        pub fn unwrap_or_else(o: Option<u32>) -> u32 { o.unwrap_or_else(|| 7) }
+        pub fn sort(v: &mut [u32]) { v.sort_unstable_by_key(|x| *x); }
+        pub fn sort_pairs(v: &mut [(i8, u8)]) { v.sort_unstable_by_key(|x| x.0); }
+        pub fn fold(v: &[u32]) -> u32 { v.iter().fold(0, |a, x| a ^ *x) }
+        pub fn find(v: &[u32], k: u32) -> bool { v.iter().find(|x| **x == k).is_some() }
+        pub fn position(v: &[u32], k: u32) -> Option<usize> { v.iter().position(|x| *x == k) }
+        pub fn all(v: &[u32], k: u32) -> bool { v.iter().all(|x| *x != k) }
+        "#,
+        &[
+            ("borrow", "(on [1, 2] [u32 4])", "result 6"),
+            ("borrow_mut", "(on [1, 2] [])", "words [1, 0]"),
+            ("table", "{ args := [.optionVal (some index)] }", "result 5"),
+            ("map_or", "{ args := [.optionVal (some (u32 7))] }", "result 6"),
+            ("map_or", "{ args := [.optionVal none] }", "result 0"),
+            ("unwrap_or_else", "{ args := [.optionVal (some (u32 5))] }", "result 5"),
+            ("unwrap_or_else", "{ args := [.optionVal none] }", "result 7"),
+            ("sort", "(on [3, 1, 3, 2] [])", "words [1, 2, 3, 3]"),
+            ("sort", "(on [] [])", "words []"),
+            ("sort_pairs", "(pairs [5, 1, 255, 2, 0, 3])", "holds [255, 2, 0, 3, 5, 1]"),
+            ("fold", "(on [1, 2, 4] [])", "result 7"),
+            ("fold", "(on [] [])", "result 0"),
+            ("find", "(on [1, 2] [u32 2])", "answer true"),
+            ("find", "(on [1, 2] [u32 4])", "answer false"),
+            ("position", "(on [1, 2] [u32 2])", "option (some 1)"),
+            ("position", "(on [1, 2] [u32 4])", "option none"),
+            ("all", "(on [1, 2] [u32 1])", "answer false"),
+            ("all", "(on [1, 2] [u32 4])", "answer true"),
+        ],
+        r#"
+def u32 (n : Nat) : Val := .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
+def index : Val := .scalar ⟨.isize, false, 1⟩
+def bytes (l : List UInt8) : List AllocByte := l.map fun b => .init b none
+def word (n : UInt8) : List UInt8 := [n, 0, 0, 0]
+def slice (alignLog2 len : Nat) (l : List UInt8) (args : List Val) : Query :=
+  { args := .slicePtr ⟨some 1, 0, .isize⟩ (UInt64.ofNat len) :: args
+    callerMem := ⟨[{ allocId := 1, alignLog2 := alignLog2, mutability := .mut
+                     bytes := bytes l }]⟩ }
+def on (l : List UInt8) (args : List Val) : Query := slice 2 l.length (l.flatMap word) args
+def pairs (l : List UInt8) : Query := slice 0 (l.length / 2) l []
+def holds (l : List UInt8) (out : Out) : Bool :=
+  match out.callerMem.allocations with
+  | [a] => a.bytes.length == l.length && (a.bytes.zip l).all fun (x, n) =>
+      match x with
+      | .init b none => b == n
+      | _ => false
+  | _ => false
+def words (l : List UInt8) : Out → Bool := holds (l.flatMap word)
+def answer (b : Bool) (out : Out) : Bool :=
+  match out.ret with
+  | .bool r => r == b
+  | _ => false
+def option (n : Option Nat) (out : Out) : Bool :=
+  match out.ret, n with
+  | .optionVal (some v), some n => result n { out with ret := v }
+  | .optionVal none, none => true
+  | _, _ => false
+"#,
+        |_| String::new(),
+        &[],
+    );
+}
+
+/// Loops and methods over iterators of any element type, over the adapters of
+/// `core` that wrap one, and over a `Vec` by value. `IteratorRev.lean.in` and
+/// `IteratorStructs.lean.in` prove two of the loops for slices of any length.
+#[test]
+fn captured_iterators_terminate() {
+    check_iterator_termination(
+        r#"
+        pub struct P { pub w: usize }
+        pub fn tuple(v: &[(u32, u32)]) -> u32 { let mut s = 0; for (a, _) in v.iter() { s ^= *a; } s }
+        pub fn structs(v: &[P]) -> usize { let mut s = 0; for x in v { s ^= x.w; } s }
+        pub fn vecs(v: &Vec<Vec<u8>>) -> usize { let mut s = 0; for x in v.iter() { s ^= x.len(); } s }
+        pub fn vec(v: &Vec<u32>) -> u32 { let mut s = 0; for x in v { s ^= *x; } s }
+        pub fn owned(v: Vec<u8>) -> u8 { let mut s = 0; for x in v { s ^= x; } s }
+        // Capture leaves out the blocks that format the message.
+        pub fn message(v: Vec<u8>) -> u8 {
+            let mut s = 0;
+            for x in v { assert!(x < 9, "{x}"); s ^= x; }
+            s
+        }
+        pub fn array(a: u8, b: u8) -> u8 { let mut s = 0; for x in [a, b] { s = s * 4 + x; } s }
+        pub fn rev(v: &[u8]) -> u8 { let mut s = 0; for x in v.iter().rev() { s = s * 4 + *x; } s }
+        pub fn rev_words(v: &[u64]) -> u64 { let mut s = 0; for x in v.iter().rev() { s ^= *x; } s }
+        pub fn skip(v: &[u8]) -> u8 { let mut s = 0; for x in v.iter().skip(1) { s = s * 4 + *x; } s }
+        pub fn take(v: &[u8]) -> u8 { let mut s = 0; for x in v.iter().take(2) { s = s * 4 + *x; } s }
+        pub fn chain(a: &[u8], b: &[u8]) -> u8 {
+            let mut s = 0;
+            for x in a.iter().chain(b.iter()) { s = s * 4 + *x; }
+            s
+        }
+        pub fn filter(v: &[u8]) -> usize { v.iter().filter(|x| **x != 0).count() }
+        pub fn collect(v: &[u16]) -> Vec<usize> { v.iter().map(|x| *x as usize).collect() }
+        pub fn kept(v: &[u8]) -> Vec<u8> { v.iter().filter(|x| **x != 0).copied().collect() }
+        pub fn drain(v: &mut Vec<Vec<u8>>, n: usize) -> usize {
+            for x in v.drain(0..n) { return x.len(); }
+            0
+        }
+        "#,
+        &[
+            ("tuple", "(on 2 2 [1, 0, 0, 0, 9, 0, 0, 0, 2, 0, 0, 0, 9, 0, 0, 0])", "result 3"),
+            ("tuple", "(on 2 0 [])", "result 0"),
+            ("structs", "(on 3 2 (number 1 ++ number 2))", "result 3"),
+            ("vecs", "vecs", "result 1"),
+            ("vec", "vec", "result 3"),
+            ("owned", "(owned 2 [1, 2, 9])", "result 3"),
+            ("owned", "(owned 0 [])", "result 0"),
+            ("message", "(owned 2 [1, 2, 9])", "result 3"),
+            ("array", "(args [1, 2])", "result 6"),
+            ("rev", "(on 0 3 [1, 2, 3])", "result 57"),
+            ("rev_words", "(on 3 2 (number 1 ++ number 2))", "result 3"),
+            ("skip", "(on 0 3 [1, 2, 3])", "result 11"),
+            ("skip", "(on 0 0 [])", "result 0"),
+            ("take", "(on 0 3 [1, 2, 3])", "result 6"),
+            ("take", "(on 0 1 [1, 2, 3])", "result 1"),
+            ("chain", "(two [1] [3])", "result 7"),
+            ("chain", "(two [] [])", "result 0"),
+            ("filter", "(on 0 3 [1, 0, 3])", "result 2"),
+            ("collect", "(on 1 2 [1, 0, 2, 0])", "collected 2 2 (number 1 ++ number 2)"),
+            ("collect", "(on 1 0 [])", "collected 0 0 []"),
+            ("kept", "(on 0 3 [1, 0, 3])", "collected 8 2 [1, 3]"),
+            ("drain", "(rows 2)", "drained 3 1 5 [3, 4]"),
+            ("drain", "(rows 0)", "drained 0 3 3 []"),
+        ],
+        r#"
+def number (n : UInt8) : List UInt8 := [n, 0, 0, 0, 0, 0, 0, 0]
+def bytes (l : List UInt8) : List AllocByte := l.map fun b => .init b none
+def alloc (id alignLog2 : Nat) (l : List AllocByte) : Allocation :=
+  { allocId := id, alignLog2 := alignLog2, mutability := .mut, bytes := l }
+def slice (id len : Nat) : Val := .slicePtr ⟨some id, 0, .isize⟩ (UInt64.ofNat len)
+/-- A slice with `len` elements and the bytes `l`. -/
+def on (alignLog2 len : Nat) (l : List UInt8) : Query :=
+  { args := [slice 1 len], callerMem := ⟨[alloc 1 alignLog2 (bytes l)]⟩ }
+def two (a b : List UInt8) : Query :=
+  { args := [slice 1 a.length, slice 2 b.length]
+    callerMem := ⟨[alloc 1 0 (bytes a), alloc 2 0 (bytes b)]⟩ }
+def args (l : List Nat) : Query :=
+  { args := l.map fun n => .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩ }
+/-- The handle of a `Vec` whose buffer is allocation `id`. -/
+def handleOf (cap : UInt8) (id : Nat) (len : UInt8) : List AllocByte :=
+  bytes (number cap) ++ List.replicate 8 (.init 0 (some id)) ++ bytes (number len)
+def handle (id : Nat) (len : UInt8) : List AllocByte := handleOf len id len
+def place : Val := .ptr ⟨some 1, 0, .isize⟩
+def vec : Query :=
+  { args := [place]
+    callerMem := ⟨[alloc 1 3 (handle 2 2), alloc 2 2 (bytes [1, 0, 0, 0, 2, 0, 0, 0])]⟩ }
+def vecs : Query :=
+  { args := [place]
+    callerMem := ⟨[alloc 1 3 (handle 2 2), alloc 2 3 (handle 3 3 ++ handle 4 2),
+      alloc 3 0 (bytes [7, 7, 7]), alloc 4 0 (bytes [7, 7])]⟩ }
+/-- A `Vec` with three elements, which own the allocations 3, 4, and 5. -/
+def rows (n : Nat) : Query :=
+  { args := [place, .scalar ⟨.isize, false, BitVec.ofNat 128 n⟩]
+    callerMem := ⟨[alloc 1 3 (handle 2 3), alloc 2 3 (handle 3 3 ++ handle 4 2 ++ handle 5 1),
+      alloc 3 0 (bytes [7, 7, 7]), alloc 4 0 (bytes [7, 7]), alloc 5 0 (bytes [7])]⟩ }
+/-- The call returned `n`, and the `Vec` that it drained has `len` elements left,
+the first of which owns allocation `first`. Of the elements' own allocations,
+only `freed` are gone. -/
+def drained (n : Nat) (len : UInt8) (first : Nat) (freed : List Nat) (out : Out) : Bool :=
+  let same : List AllocByte → List AllocByte → Bool := fun xs ys =>
+    xs.length == ys.length && (xs.zip ys).all fun
+      | (.init a p, .init b q) => a == b && p == q
+      | _ => false
+  result n out && out.callerMem.allocations.all fun a =>
+    if a.allocId == 1 then same a.bytes (handleOf 3 2 len)
+    else if a.allocId == 2 then same (a.bytes.take 24) (handle first (UInt8.ofNat (6 - first)))
+    else a.live == !freed.contains a.allocId
+/-- A `Vec<u8>` with length `len` and capacity `l.length`. -/
+def owned (len : Nat) (l : List UInt8) : Query :=
+  match l with
+  | [] => { args := [.vec ⟨none, 1, .isize⟩ 0 0] }
+  | _ =>
+    { args := [.vec ⟨some 1, 0, .isize⟩ (UInt64.ofNat l.length) (UInt64.ofNat len)]
+      callerMem := ⟨[alloc 1 0 (bytes l)]⟩ }
+/-- The returned `Vec` has the capacity `room` and `len` elements, whose bytes are
+`l`. -/
+def collected (room len : Nat) (l : List UInt8) (out : Out) : Bool :=
+  match out.ret with
+  | .vec p cap n =>
+    cap.toNat == room && n.toNat == len &&
+      match p.allocId with
+      | none => l.isEmpty
+      | some id =>
+        match out.callerMem.allocations.find? (fun a => a.allocId == id) with
+        | some a => a.live && a.bytes.length * len == l.length * room &&
+          (a.bytes.zip l).all fun (x, n) =>
+            match x with
+            | .init b none => b == n
+            | _ => false
+        | none => false
+  | _ => false
+"#,
+        |ids| {
+            body_aliases(ids)
+                + include_str!("SliceSpan.lean.in")
+                + include_str!("IteratorLoops.lean.in")
+        },
+        &[
+            ("IteratorRev", include_str!("IteratorRev.lean.in")),
+            ("IteratorStructs", include_str!("IteratorStructs.lean.in")),
+        ],
     );
 }
 

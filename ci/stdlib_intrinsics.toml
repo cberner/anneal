@@ -2265,6 +2265,12 @@ reason = "tier1_candidate"
 note = "Slice copy_within can use bounds checks and ptr::copy in Tier-1 MIR."
 
 [[excluded]]
+lean_ctor = "sliceSortByKey"
+rust_variant = "SliceSortByKey"
+reason = "existing_tier2_unmigrated"
+note = "The field path comes from the closure of sort_unstable_by_key, which no parameter kind of an intrinsic describes."
+
+[[excluded]]
 lean_ctor = "sliceAsChunksMut"
 rust_variant = "SliceAsChunksMut"
 reason = "tier1_candidate"
@@ -2624,6 +2630,12 @@ lean_ctor = "sliceNext"
 rust_variant = "SliceNext"
 reason = "tier1_candidate"
 note = "Iterator protocol. Candidate for Tier-1 MIR lowering."
+
+[[excluded]]
+lean_ctor = "iterator"
+rust_variant = "Iterator"
+reason = "existing_tier2_unmigrated"
+note = "A family of operations on iterators with private state, which no parameter kind of an intrinsic describes."
 
 [[excluded]]
 lean_ctor = "numNextPowerOfTwo"

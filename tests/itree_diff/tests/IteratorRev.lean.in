@@ -1,0 +1,378 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+import Anneal.MirWp.ProofErgonomics
+import IteratorChecks
+
+/-!
+`rev_words` ends for a slice of any length, in the sum of any words. Its loop
+runs `Iterator::next` of `Rev`, whose library body borrows the slice iterator
+inside and calls `next_back` on it. The adapter lives in stack memory, so each
+borrow of it is valid because the slice in it is.
+-/
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.InitLemmas
+open Anneal.LoopInvV2.Items IteratorTests SliceProof
+set_option maxRecDepth 4096
+set_option maxHeartbeats 4000000
+namespace IteratorRev
+
+noncomputable abbrev prog := entryProgForBody Captured.program rev_wordsId
+/-- `core::slice::Iter<u64>`. -/
+noncomputable abbrev iter := iterTy rev_wordsBody 24
+/-- `Rev<Iter<u64>>`. -/
+noncomputable abbrev rev := iterTy rev_wordsBody 23
+
+noncomputable abbrev site : Site prog (.nextBack U) iter (.ref .shared U) :=
+  { id := rev_wordsId, block := 13, index := 2, arg := .move ⟨24, []⟩, dst := 22
+    target := 14, body := rev_wordsBody, dstTy := _, out := _
+    active := fun _ => rfl
+    lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
+    result := rfl, typed := .nextBack rfl, returns := .option }
+
+variable {bs : List AllocByte} {n k : UInt64}
+
+abbrev self : PtrVal := ⟨some 2, 0, .isize⟩
+abbrev point : MemPlace := ⟨2, 0⟩
+abbrev cur (k : UInt64) : Val := .tuple [view 0 k]
+noncomputable abbrev stack (k : UInt64) : Allocation :=
+  { allocId := 2, alignLog2 := 3, mutability := .mut
+    bytes := (encodeUInt .little 8 0).map (fun b => AllocByte.init b (some 1)) ++
+      (encodeUInt .little 8 k.toNat).map (fun b => AllocByte.init b none) }
+noncomputable abbrev mem (bs : List AllocByte) (k : UInt64) : MemoryState :=
+  { nextAllocId := 3, allocations := [buf bs, stack k] }
+
+/-! ### The adapter and the iterator in it are valid -/
+
+theorem revValid (span : Span bs 0 k) {m : MemoryState}
+    (find : findAllocation 1 m.allocations = some (buf bs)) :
+    refsValidInMem m rev (.tuple [cur k]) = true :=
+  (bool_and_iff _ _).mpr ⟨(bool_and_iff _ _).mpr
+    ⟨span.refAt 1 find .shared, rfl⟩, rfl⟩
+
+theorem load : loadMutSwapEndpointV2 (mem bs k) iter ⟨16, 3⟩ self =
+    .ok (some point, cur k) := by
+  change Except.ok (some point, cur
+    (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 k.toNat)))) = _
+  rw [decode]
+
+theorem store (j : UInt64) :
+    storeIndirectV2 (mem bs k) iter point (cur j) = .ok (mem bs j) := rfl
+
+theorem loadRev : loadRefHolderV2 (mem bs k) true rev self =
+    .ok (2, .tuple [cur k]) := by
+  change Except.ok (2, Val.tuple [cur
+    (UInt64.ofNat (decodeUInt .little (encodeUInt .little 8 k.toNat)))]) = _
+  rw [decode]
+
+/-- A borrow of the whole adapter. -/
+theorem revRef (span : Span bs 0 k) :
+    refValidInMem (mem bs k) .mut rev (.ptr self) = .ok () := by
+  have slice : sliceValidInMemFromV2 (mem bs k) false [2] U (ptr 0) k = .ok () :=
+    span.validAt 1 (m := mem bs k) rfl .shared
+  have holder : refHolderValidV2 (mem bs k) .mut rev self =
+      refDataValidV2 (mem bs k) [2] rev (.tuple [cur k]) := by
+    unfold refHolderValidV2
+    rw [show isRefHolderTyV2 rev = true from rfl,
+      show loadRefHolderV2 (mem bs k) (Mutability.beq .mut .mut) rev self = _ from
+        loadRev]
+    rfl
+  refine ((holderRef _ _ _ _ _ rfl).trans holder).trans ?_
+  change (match (match sliceValidInMemFromV2 (mem bs k) false [2] U (ptr 0) k with
+    | .error k => Except.error k
+    | .ok () => Except.ok ()) with
+    | .error k => Except.error k
+    | .ok () => Except.ok ()) = _
+  rw [slice]
+
+theorem ready : Ready iter (mem bs k) self point (cur k) :=
+  ⟨rfl, _, rfl, load⟩
+
+theorem apart : spansPairwiseDisjoint (valueAccessSpansList (mem bs k)
+    [.ref .mut iter, iter] [.ptr self, cur k]) = true := by
+  change spansPairwiseDisjoint [(true, 2, 0, 16), (false, 1, 0, k.toNat * 8)] = true
+  dsimp only [spansPairwiseDisjoint, spanDisjointWith, spanDisjoint]
+  cases Nat.beq (k.toNat * 8) 0 <;> rfl
+
+/-- `next_back` takes the last word of the slice. -/
+theorem last (span : Span bs 0 n) {q : PtrVal}
+    (taken : Taken (mem bs n) U (ptr 0) n (n.toNat - 1) q k) :
+    ∃ off, q = ptr off ∧ Span bs off 1 ∧ Span bs 0 k := by
+  have whole : (n.toNat - 1) * 8 + 8 = n.toNat * 8 := by
+    rw [← taken.length, Nat.add_sub_cancel, Nat.add_mul, Nat.one_mul]
+  have bound : (n.toNat - 1) * 8 + 8 ≤ bs.length := by
+    rw [whole]
+    exact Nat.le_trans (Nat.le_add_left _ _) span.bounds
+  have start : (n.toNat - 1) * 8 ≤ bs.length :=
+    Nat.le_trans (Nat.le_add_right _ _) bound
+  have small : (n.toNat - 1) * 8 < isizeMaxBytes :=
+    Nat.lt_of_le_of_lt start span.size
+  let ⟨lay, layout, at_⟩ := taken.address
+  cases layout
+  change (if !Nat.blt ((n.toNat - 1) * 8) isizeMaxBytes
+    then Except.error FaultKind.undefined
+    else if !true || !Nat.ble ((0 : UInt64).toNat + (n.toNat - 1) * 8) bs.length
+    then Except.error FaultKind.undefined
+    else Except.ok (ptr (UInt64.ofNat ((0 : UInt64).toNat + (n.toNat - 1) * 8)))) =
+      _ at at_
+  rw [show (0 : UInt64).toNat = 0 from rfl, Nat.zero_add, nat_blt_true small,
+    Nat.ble_eq_true_of_le start] at at_
+  cases at_
+  have off : (UInt64.ofNat ((n.toNat - 1) * 8)).toNat = (n.toNat - 1) * 8 :=
+    u64_toNat_ofNat_of_lt (Nat.lt_trans small
+      (show isizeMaxBytes < Nat.pow 2 64 by decide))
+  refine ⟨_, rfl, ⟨span.size, span.init, ?_, ?_⟩, ⟨span.size, span.init, ?_, rfl⟩⟩
+  · rw [off]; exact bound
+  · rw [off]; exact Nat.mul_mod_left _ _
+  · have len : k.toNat * 8 ≤ n.toNat * 8 :=
+      Nat.mul_le_mul_right 8 (Nat.le.intro taken.length)
+    exact Nat.le_trans (Nat.add_le_add_left len _) span.bounds
+
+/-! ### The code between the calls -/
+
+abbrev un := LocalSlot.immediate none
+abbrev iv (v : Val) := LocalSlot.immediate (some v)
+abbrev unit := iv .unit
+abbrev here := iv (.ptr self)
+abbrev sum (x : BitVec 128) := iv (word x)
+abbrev query (bs : List AllocByte) (n : UInt64) : Query :=
+  { callerMem := caller bs, args := [view 0 n] }
+
+noncomputable abbrev st (bs : List AllocByte) (b i : Nat) (l : List LocalSlot)
+    (m : MemoryState) := stateV2 (frameV2 rev_wordsId b i l) (caller bs) m
+
+/-- The locals before the loop. -/
+abbrev before (n : UInt64) (s2 s3 s4 s5 s6 s7 s8 s18 s19 s20 s21 : LocalSlot) :=
+  [un, iv (view 0 n), s2, s3, s4, s5, s6, s7, s8, unit, .dead, .dead, .dead,
+    .dead, un, un, .dead, .dead, s18, s19, s20, s21, .dead, .dead, .dead]
+
+/-- The locals in the loop, with the adapter `_8` in memory. -/
+abbrev loop (n : UInt64) (x : BitVec 128)
+    (s10 s11 s12 s13 s16 s17 s22 s23 s24 : LocalSlot) :=
+  [un, iv (view 0 n), sum x, unit, un, .dead, .dead, .dead, .indirect point,
+    unit, s10, s11, s12, s13, un, un, s16, s17, .dead, .dead, .dead, .dead, s22,
+    s23, s24]
+
+abbrev atCall (n : UInt64) (x : BitVec 128) :=
+  loop n x unit un un here .dead .dead un here here
+
+/-- A step that moves a valid value into a new local. -/
+theorem move {b i dst src : Nat} {l l₁ l₂ : List LocalSlot} {m : MemoryState}
+    {bb : BasicBlock} {ty : MirTy} {v : Val}
+    (block : Trusted.MirSemantics.getElem? rev_wordsBody.basicBlocks b = some bb)
+    (stmt : Trusted.MirSemantics.getElem? bb.statements i =
+      some (.assign ⟨dst, []⟩ (.useRetag (.move ⟨src, []⟩))))
+    (dstTy : placeStaticTyV2 rev_wordsBody.locals ⟨dst, []⟩ = some ty)
+    (srcTy : Trusted.MirSemantics.getElem? rev_wordsBody.locals src = some ty)
+    (slot : Trusted.MirSemantics.getElem? l src = some (.immediate (some v)))
+    (supported : isSupportedV2LocalTy ty = true)
+    (valid : refsValidInMem m ty v = true)
+    (gone : Trusted.MirSemantics.setElem? l src (.immediate none) = some l₁)
+    (write : writePlaceDestV2 l₁ m (.local dst) ty v = .ok (l₂, m))
+    (uninit : liveUninitSlot ty = .immediate none := by rfl)
+    (noDyn : tyHasDynV2 ty = false := by rfl)
+    (free : checkAssignCopyHazardV2 rev_wordsBody.locals l m (.local dst) ty
+      (.useRetag (.move ⟨src, []⟩)) = .ok () := by rfl) :
+    evalStepV2 prog (st bs b i l m) = .step (st bs b (i + 1) l₂ m) :=
+  evalStepV2_assign_local (body := rev_wordsBody) rfl block stmt dstTy
+    (evalRvalueV2_useRetag_move_immediate_none srcTy slot supported valid gone
+      uninit noDyn) write free
+
+theorem make (span : Span bs 0 n) :
+    execCoreCallOpWithMemOutcome (entryMem bs) .sliceIter
+      [(.ref .shared (.slice U), view 0 n)] iter = .ok (cur n) (entryMem bs) := by
+  have valid : tryPayloadValidV2 (entryMem bs) iter (cur n) = true :=
+    (bool_and_iff _ _).mpr
+      ⟨(bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩, rfl⟩
+  change (if !checkValV2 (cur n) iter || !tryPayloadValidV2 (entryMem bs) iter (cur n)
+    then CoreCallOutcome.fault .undefined else .ok (cur n) (entryMem bs)) = _
+  rw [valid]; rfl
+
+theorem setup (span : Span bs 0 n) :
+    RunsToV2 prog
+      (st bs 0 0 (before n .dead .dead .dead .dead .dead .dead .dead .dead .dead
+        .dead .dead) (entryMem bs))
+      (st bs 4 5 (loop n (BitVec.ofNat 128 0) unit un un here .dead .dead .dead
+        .dead .dead) (mem bs n)) := by
+  let zero := sum (BitVec.ofNat 128 0)
+  let adapter := iv (.tuple [cur n])
+  let s (b i : Nat) (s4 s5 s6 s7 s8 s18 s19 s20 s21 : LocalSlot) :=
+    st bs b i (before n zero unit s4 s5 s6 s7 s8 s18 s19 s20 s21) (entryMem bs)
+  have iterOk : refsValidInMem (entryMem bs) iter (cur n) = true :=
+    (bool_and_iff _ _).mpr ⟨span.refAt 1 rfl .shared, rfl⟩
+  have ok : refsValidInMem (entryMem bs) rev (.tuple [cur n]) = true :=
+    revValid span rfl
+  refine reach (c := s 0 7 un un un un .dead .dead .dead .dead .dead) 7 rfl ?_
+  refine .step (s' := s 0 8 un un un (iv (view 0 n)) .dead .dead .dead .dead .dead)
+    (evalStepV2_assign_local (body := rev_wordsBody) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl (span.validAt 1 rfl .shared)) rfl) ?_
+  refine .step (s' := s 1 0 un un (iv (cur n)) un .dead .dead .dead .dead .dead)
+    (evalStepV2_coreCall_ok (body := rev_wordsBody) rfl rfl rfl rfl rfl rfl rfl rfl
+      (make span) rfl) ?_
+  refine reach (c := s 1 3 un un (iv (cur n)) .dead .dead un un .dead .dead)
+    3 rfl ?_
+  refine .step (s' := s 1 4 un un un .dead .dead un (iv (cur n)) .dead .dead)
+    (move rfl rfl rfl rfl rfl rfl iterOk rfl rfl) ?_
+  refine reach (c := s 10 0 un un un .dead .dead adapter (iv (cur n)) .dead .dead)
+    3 rfl ?_
+  refine .step (s' := s 10 1 un adapter un .dead .dead un (iv (cur n)) .dead .dead)
+    (move rfl rfl rfl rfl rfl rfl ok rfl rfl) ?_
+  refine reach (c := s 2 3 un adapter .dead .dead .dead .dead .dead un un) 6 rfl ?_
+  refine .step (s' := s 2 4 un un .dead .dead .dead .dead .dead un adapter)
+    (move rfl rfl rfl rfl rfl rfl ok rfl rfl) ?_
+  refine reach (c := s 11 0 un un .dead .dead .dead .dead .dead un adapter) 1 rfl ?_
+  refine .step (s' := s 11 1 un un .dead .dead .dead .dead .dead adapter un)
+    (move rfl rfl rfl rfl rfl rfl ok rfl rfl) ?_
+  refine reach (c := s 12 0 un un .dead .dead .dead .dead .dead adapter un) 1 rfl ?_
+  refine .step (s' := s 12 1 adapter un .dead .dead .dead .dead .dead un un)
+    (move rfl rfl rfl rfl rfl rfl ok rfl rfl) ?_
+  refine reach (c := s 3 3 adapter .dead .dead .dead un .dead .dead .dead .dead)
+    6 rfl ?_
+  refine .step (s' := s 3 4 un .dead .dead .dead adapter .dead .dead .dead .dead)
+    (move rfl rfl rfl rfl rfl rfl ok rfl rfl) ?_
+  let head (s8 : LocalSlot) :=
+    [un, iv (view 0 n), zero, unit, un, .dead, .dead, .dead, s8, unit, unit, un, un,
+      un, un, un, .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead]
+  refine reach (c := st bs 4 4 (head adapter) (entryMem bs)) 5 rfl ?_
+  exact .step (evalStepV2_assign_local (body := rev_wordsBody) rfl rfl rfl rfl
+    (borrow 2 (revRef span)) rfl) (.refl _)
+
+/-- The code from the borrow of the adapter to the call. -/
+theorem approach (x : BitVec 128) (span : Span bs 0 k) :
+    RunsToV2 prog
+      (st bs 4 5 (loop n x unit un un here .dead .dead .dead .dead .dead) (mem bs k))
+      (site.before (caller bs) (atCall n x) (mem bs k)) := by
+  let s (b i : Nat) (s12 s22 s23 s24 : LocalSlot) :=
+    st bs b i (loop n x unit un s12 here .dead .dead s22 s23 s24) (mem bs k)
+  have ref : refsValidInMem (mem bs k) (.ref .mut rev) (.ptr self) = true :=
+    refsValidInMem_of_refValid (revRef span)
+  refine .step (s' := s 4 6 here .dead .dead .dead)
+    (evalStepV2_assign_local (body := rev_wordsBody) rfl rfl rfl rfl
+      (evalRvalueV2_ref_deref_ok rfl rfl rfl (revRef span)) rfl) ?_
+  refine reach (c := s 4 8 here un un .dead) 2 rfl ?_
+  refine .step (s' := s 4 9 un un here .dead)
+    (move rfl rfl rfl rfl rfl rfl ref rfl rfl) ?_
+  exact reach 3 rfl (.refl _)
+
+abbrev yielded (v : Option Val) := iv (.optionVal v)
+
+/-- The code from a call that found the word at `off` to the next call. -/
+theorem back (x : BitVec 128) {off : UInt64} (taken : Span bs off 1)
+    (rest : Span bs 0 k) :
+    ∃ z, checkValV2 (word z) U = true ∧
+      RunsToV2 prog
+        (site.after (caller bs) (loop n x unit un un here .dead .dead
+          (yielded (some (.ptr (ptr off)))) here un) (mem bs k))
+        (site.before (caller bs) (atCall n z) (mem bs k)) := by
+  let m := mem bs k
+  let ⟨y, read, ok, valid⟩ := taken.readAt 1 taken.bounds (m := m) rfl
+  let item := yielded (some (.ptr (ptr off)))
+  let z := truncateBits .i64 (bvXor (truncateBits .i64 x) (truncateBits .i64 y))
+  have checked : checkValV2 (word z) U = true :=
+    checkVal_scalar_truncateBits .i64 false _
+  let s (b i : Nat) (x : BitVec 128) (s10 s11 s12 s13 s16 s17 s22 s23 : LocalSlot) :=
+    st bs b i (loop n x s10 s11 s12 s13 s16 s17 s22 s23 .dead) m
+  let elem := iv (.ptr (ptr off))
+  refine ⟨z, checked, ?_⟩
+  refine reach (c := s 15 0 x unit un un here .dead .dead item here) 2 rfl ?_
+  refine .step (s' := s 15 1 x unit item un here .dead .dead un here)
+    (move rfl rfl rfl rfl rfl rfl valid rfl rfl) ?_
+  refine reach (c := s 5 0 x unit item un here .dead .dead .dead .dead) 3 rfl ?_
+  refine runsToV2_trans (s2 := s 7 0 x unit item .dead here .dead .dead .dead .dead)
+    (branchSome (p := prog) rev_wordsBody 5 12 11 14 8 7 6 (some (.ptr (ptr off))))
+    ?_
+  refine reach (c := s 7 1 x unit item .dead here un .dead .dead .dead) 1 rfl ?_
+  refine .step (s' := s 7 2 x unit item .dead here elem .dead .dead .dead) ?_ ?_
+  · let l := loop n x unit item .dead here un .dead .dead .dead .dead
+    refine evalStepV2_assign_local (body := rev_wordsBody) (l1 := l) (m1 := m)
+      (v := .ptr (ptr off)) rfl rfl rfl rfl ?_ rfl
+    change (if !refsValidInMem m (.ref .shared U) (.ptr (ptr off))
+      then Except.error FaultKind.undefined else .ok (Val.ptr (ptr off), l, m)) = _
+    rw [valid]; rfl
+  refine reach (c := s 7 3 x unit item .dead here elem un .dead .dead) 1 rfl ?_
+  refine .step (s' := s 7 4 x unit item .dead here elem (sum y) .dead .dead) ?_ ?_
+  · let l := loop n x unit item .dead here elem un .dead .dead .dead
+    refine evalStepV2_assign_local (body := rev_wordsBody) (l1 := l) (m1 := m)
+      (v := word y) rfl rfl rfl rfl ?_ (writePlaceDestV2_immediate_ok ok rfl rfl)
+    have place : readPlaceV2 rev_wordsBody.locals l m false ⟨16, [.deref]⟩ =
+        .ok (U, some (word y), l, m) := by
+      change (match loadIndirectV2 m U ⟨1, off.toNat⟩ with
+        | .error e => Except.error e
+        | .ok v => Except.ok (U, v, l, m)) = _
+      rw [read]
+    unfold evalRvalueV2
+    dsimp only [evalOperandToSlotV2]
+    rw [place]; rfl
+  refine .step (s' := s 7 5 z unit item .dead here elem un .dead .dead)
+    (evalStepV2_assign_local (body := rev_wordsBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok checked rfl rfl)) ?_
+  refine reach (c := s 4 4 z unit un un un .dead .dead .dead .dead) 12 rfl ?_
+  refine .step (evalStepV2_assign_local (body := rev_wordsBody) rfl rfl rfl rfl
+    (borrow 2 (revRef rest)) rfl) (approach z rest)
+
+def sums (bs : List AllocByte) (out : TerminalOut) : Prop :=
+  ∃ x, out = .returned ⟨word x, caller bs⟩
+
+/-- The code after a call that found no word. -/
+theorem exit (x : BitVec 128) (checked : checkValV2 (word x) U = true) :
+    RunsV2 prog (sums bs) (site.after (caller bs)
+      (loop n x unit un un here .dead .dead (yielded none) here un) (mem bs k)) := by
+  let freed := { mem bs k with
+    allocations := [buf bs, { stack k with live := false }] }
+  let s (i : Nat) (s0 s2 : LocalSlot) :=
+    st bs 8 i [s0, iv (view 0 n), s2, .dead, .dead, .dead, .dead, .dead, .dead, unit,
+      .dead, .dead, .dead, .dead, un, un, .dead, .dead, .dead, .dead, .dead, .dead,
+      .dead, .dead, .dead] freed
+  refine reachEnd (c := s 7 un (sum x)) 17 rfl ?_
+  refine runsV2_step (s' := s 8 (sum x) (sum x))
+    (evalStepV2_assign_local (body := rev_wordsBody) rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok checked rfl rfl)) ?_
+  refine reachEnd (c := s 9 (sum x) .dead) 1 rfl ?_
+  exact runsV2_done (out := .returned ⟨word x, caller bs⟩) rfl ⟨x, rfl⟩
+
+inductive Inv (bs : List AllocByte) (n : UInt64) :
+    Val → List LocalSlot → MemoryState → Prop where
+  | head (x : BitVec 128) {k : UInt64} (checked : checkValV2 (word x) U = true)
+      (rest : Span bs 0 k) : Inv bs n (cur k) (atCall n x) (mem bs k)
+
+theorem init (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    initStateV2 prog (query bs n) = .ok
+      (st bs 0 0 (before n .dead .dead .dead .dead .dead .dead .dead .dead .dead
+        .dead .dead) (entryMem bs)) := by
+  have valid : ValidEntryArgsV2 rev_wordsBody (query bs n) := by
+    refine ⟨validCaller span, rfl, ?_, rfl, rfl⟩
+    change (refsValidInMem (entryMemoryWithCaller (caller bs)) (.ref .shared (.slice U))
+      (view 0 n) && true) = true
+    rw [entryEq prov, span.refAt 1 (m := entryMem bs) rfl]; rfl
+  have h := BodyCtx.initStateV2_ok_frameV2 ⟨prog, rev_wordsId, rev_wordsBody⟩ rfl
+    (by decide +kernel) valid
+  rw [show (query bs n).callerMem = caller bs from rfl, entryEq prov] at h
+  exact h
+
+theorem all (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) :
+    SatisfiesPostV2 prog (query bs n) (sums bs) ∧ ¬ DivergesV2 prog (query bs n) ∧
+      ∃ out, BehaviorV2 prog (query bs n) out ∧ sums bs out := by
+  refine site.terminates (init span prov)
+    (runsToV2_trans (setup span) (approach _ span)) rfl (Inv.head _ rfl span) ?_
+  intro v l m inv
+  cases inv with
+  | @head x k checked rest =>
+    refine ⟨rfl, self, point, loop n x unit un un here .dead .dead un here un,
+      mem bs k, rfl, ready, ?_⟩
+    have valid : refsValidInMem (mem bs k) iter (cur k) = true :=
+      (bool_and_iff _ _).mpr ⟨rest.refAt 1 rfl .shared, rfl⟩
+    cases take_nextBack (m := mem bs k) valid apart with
+    | inl done =>
+      exact .inl ⟨_, _, _, done.2, rfl, exit x checked⟩
+    | inr more =>
+      let ⟨_, j, taken, step⟩ := more
+      let ⟨off, eq, here_, rest'⟩ := last rest taken
+      cases eq
+      let ⟨z, good, run⟩ := back (n := n) x here_ rest'
+      exact .inr ⟨_, _, _, _, _, step, store j, rfl, .inr ⟨_, _, run,
+        .head z good rest'⟩⟩
+
+end IteratorRev

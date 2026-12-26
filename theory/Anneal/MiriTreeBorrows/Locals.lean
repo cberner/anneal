@@ -90,7 +90,8 @@ theorem borrow {k : Nat} {bytes : List AllocByte} {old : TbTagVal}
       ((spans.map fun _ => false) ++ [b])
       (.access spans.length 0 .write ::
         .reborrow spans.length 0 (k + 1) (kindOf req) none false :: ops) F
-      rootTree rootEntries = true) :
+      rootTree rootEntries = true)
+    (hnone : isOptionOfRefV2 ty = false := by rfl) :
     ∃ tb, evalRvalueTb tmeta (some d) tys ls ts st (.ref req ty)
         (.ref req ⟨src, []⟩) vtables =
           .ok (.ptr ⟨some st.mem.nextAllocId, 0, .isize⟩,
@@ -165,7 +166,7 @@ theorem borrow {k : Nat} {bytes : List AllocByte} {old : TbTagVal}
     unfold promoteLocalToMemoryTb
     rw [hty, hslot, hold]
     dsimp only
-    rw [hlay]
+    rw [hnone, ite_false_of (fun h => nomatch h), hlay]
     change (match storeIndirectTb st0 ty ⟨aid, 0⟩ (some st.nextTag) v old with
       | .error k => Except.error k
       | .ok st2 => _) = _
@@ -336,6 +337,8 @@ theorem load_ref {i tag : Nat} {from_ : Mutability} {aid : AllocId}
     dsimp only
     rw [hv.load]
     cases ty <;> first | rfl | cases hplainTy
+  have hholder : derefReadsRefHolderTb [.deref] ty = false := by
+    cases ty <;> first | rfl | cases hplainTy
   dsimp only [evalOperandToSlotTb]
   unfold readPlaceTb
   rw [hty, hslot, htag]
@@ -347,7 +350,7 @@ theorem load_ref {i tag : Nat} {from_ : Mutability} {aid : AllocId}
   dsimp only
   rw [hread]
   dsimp only [List.isEmpty]
-  rw [ite_true_of rfl]
+  rw [hholder, ite_false_of (fun h => nomatch h), ite_true_of rfl]
   unfold tbCommitMemRead
   rw [hv.layout]
   dsimp only [tbAccessMem]

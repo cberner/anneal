@@ -481,7 +481,8 @@ theorem load_field {tb : MiriTbState}
   dsimp only
   rw [hread]
   dsimp only [List.isEmpty]
-  rw [ite_false_of (fun h => nomatch h), hproj]
+  rw [show derefReadsRefHolderTb [.deref, .field i fty] fty = false from rfl,
+    ite_false_of (fun h => nomatch h), ite_false_of (fun h => nomatch h), hproj]
   dsimp only
   unfold tbCommitMemRead
   rw [hv.layout]
@@ -529,9 +530,12 @@ theorem ref_field {d : LocalId} {req : Mutability} {tag' : TbTagVal}
     rw [halign]
     exact fun h => nomatch h
   have h2 : ¬ ((Mutability.beq req .mut &&
-      projsDowncastMutUnsafeV2 (.ref from_ (.struct_ l fs))
-        [.deref, .field i fty]) = true) := by
-    rw [hdown, Bool.and_false]
+      (projsDowncastMutUnsafeV2 (.ref from_ (.struct_ l fs))
+          [.deref, .field i fty] ||
+        mutBorrowOnlySequentialV2 (.ref from_ (.struct_ l fs))
+          [.deref, .field i fty])) = true) := by
+    rw [hdown, show mutBorrowOnlySequentialV2 (.ref from_ (.struct_ l fs))
+      [.deref, .field i fty] = false from rfl, Bool.or_false, Bool.and_false]
     exact fun h => nomatch h
   dsimp only [evalRvalueTb, evalRefRvalueTb, tbTouchIndexProjs,
     resolveIndexProjsV2, consResolvedProjV2]

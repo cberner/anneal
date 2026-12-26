@@ -1,0 +1,171 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Trusted.MirSemantics
+open Trusted.MirAst Trusted.MirSemantics
+set_option maxRecDepth 100000
+
+/-! A theorem about a function ranges over its valid arguments, so it says
+nothing if there are none. Build an argument for each admitted type of a
+parameter up to a certain depth, and check that a function that takes it runs
+to its end. -/
+
+def u8 : MirTy := .int .i8 false
+def usize : MirTy := .int .isize false
+
+noncomputable def layoutOf (t : MirTy) : LayoutData := (layoutOfTyV2 t).getD ⟨0, 0⟩
+
+noncomputable def roundUp (n alignLog2 : Nat) : Nat :=
+  (n + 2 ^ alignLog2 - 1) / 2 ^ alignLog2 * 2 ^ alignLog2
+
+/-- The offsets of fields that lie one after another from `start`, the size of
+all of them, and their alignment. -/
+noncomputable def place (start alignLog2 : Nat) : List MirTy → List Nat × Nat × Nat
+  | [] => ([], roundUp start alignLog2, alignLog2)
+  | t :: ts =>
+    let lay := layoutOf t
+    let off := roundUp start lay.alignLog2
+    let (offs, size, a) := place (off + lay.size) (Nat.max alignLog2 lay.alignLog2) ts
+    (off :: offs, size, a)
+
+noncomputable def struct (id : Nat) (fs : List MirTy) : MirTy :=
+  let (offs, size, a) := place 0 0 fs
+  .struct_ ⟨id, size, a, offs⟩ fs
+
+/-- An enum with the variants `A` and `B(t)` and an ordinary tag. -/
+noncomputable def enum (t : MirTy) : MirTy :=
+  let (offs, size, a) := place 1 0 [t]
+  .adtEnum ⟨20, size, a, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨21, size, a, []⟩ [], .struct_ ⟨22, size, a, offs⟩ [t]]
+
+/-- The state of an iterator over a slice, and of an `Enumerate` around one. -/
+noncomputable def iter (m : Mutability) (t : MirTy) : MirTy :=
+  struct 4294967296 [.ref m (.slice t)]
+noncomputable def enumerate (t : MirTy) : MirTy :=
+  struct 4294967297 [.ref .shared (.slice t), usize]
+
+/-- Put `vs`, values of type `t`, into a new allocation. -/
+noncomputable def store (t : MirTy) (vs : List Val) (mem : List Allocation) :
+    PtrVal × List Allocation :=
+  let bytes := vs.flatMap fun v =>
+    match encodeValV2 profileV2TargetEndian t v with
+    | .ok bs => bs
+    | .error _ => []
+  (⟨some (mem.length + 1), 0, .isize⟩, mem ++
+    [{ allocId := mem.length + 1, alignLog2 := (layoutOf t).alignLog2, mutability := .mut
+       bytes := bytes }])
+
+/-- A value of each type of a list, one after another. -/
+noncomputable def values
+    (value : MirTy → List Allocation → Option (Val × List Allocation)) :
+    List MirTy → List Allocation → Option (List Val × List Allocation)
+  | [], mem => some ([], mem)
+  | t :: ts, mem =>
+    match value t mem with
+    | none => none
+    | some (v, mem) =>
+      match values value ts mem with
+      | none => none
+      | some (vs, mem) => some (v :: vs, mem)
+
+/-- A valid value next to all that it refers to, or `none` for a type that no
+arm below covers. Each reference gets memory of its own. -/
+noncomputable def value : Nat → MirTy → List Allocation → Option (Val × List Allocation)
+  | 0, _, _ => none
+  | fuel + 1, t, mem =>
+    let pointee := fun e n (make : PtrVal → Val) =>
+      match values (value fuel) (List.replicate n e) mem with
+      | none => none
+      | some (vs, mem) =>
+        let (p, mem) := store e vs mem
+        some (make p, mem)
+    match t with
+    | .unit => some (.unit, mem)
+    | .bool => some (.bool true, mem)
+    | .int w s => some (.scalar ⟨w, s, 1⟩, mem)
+    | .range _ => some (.range 0 1, mem)
+    | .ref _ .str => pointee u8 2 fun p => .slicePtr p 2
+    | .ref _ (.slice e) => pointee e 2 fun p => .slicePtr p 2
+    | .ref _ e => pointee e 1 .ptr
+    | .vec e => pointee e 2 fun p => .vec p 2 2
+    | .box e => pointee e 1 fun p => .boxPtr p none
+    | .option e => (value fuel e mem).map fun (v, mem) => (.optionVal (some v), mem)
+    | .array e n =>
+      (values (value fuel) (List.replicate n e) mem).map fun (vs, mem) => (.array vs, mem)
+    | .struct_ _ fs => (values (value fuel) fs mem).map fun (vs, mem) => (.tuple vs, mem)
+    | .adtEnum _ [_, .struct_ _ fs] =>
+      (values (value fuel) fs mem).map fun (vs, mem) => (.adtVal 1 (.tuple vs), mem)
+    | _ => none
+
+/-- `fn f(_: t) {}`, which leaks its argument. -/
+noncomputable def takes (t : MirTy) : Program where
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, t]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "takes" }]
+
+noncomputable def isAdmitted (t : MirTy) : Bool :=
+  (takes t).bodies.all (BodyStaticAdmittedV2 (takes t))
+
+/-- Whether the body returns from a state that `ValidEntryArgsV2` allows. -/
+noncomputable def returns (t : MirTy) : Bool :=
+  match value 9 t [] with
+  | none => false
+  | some (v, mem) =>
+    let entry := entryMemoryWithCaller ⟨mem⟩
+    validCallerMemory ⟨mem⟩ && refsValidInMemList entry [t] [v] &&
+      spansPairwiseDisjoint (valueAccessSpansList entry [t] [v]) &&
+      ownedTreeOkV2 entry [t] [v] &&
+      match initStateV2 (takes t) { args := [v], callerMem := ⟨mem⟩ } with
+      | .error _ => false
+      | .ok s =>
+        match evalStepV2 (takes t) s with
+        | .done (.returned _) => true
+        | _ => false
+
+/-- The innermost types, each with the least number of shapes around it that
+are admitted. -/
+noncomputable def leaves : List (MirTy × Nat) :=
+  [(.unit, 57), (.bool, 57), (u8, 57), (usize, 57), (.range usize, 21), (.option u8, 52),
+    (.option .bool, 52), (.vec u8, 52), (.box usize, 52), (.ref .shared .str, 26),
+    (iter .shared u8, 22), (iter .mut u8, 22), (enumerate u8, 22)]
+
+noncomputable def wraps (t : MirTy) : List MirTy :=
+  [.ref .shared t, .ref .mut t, .ref .shared (.slice t), .ref .mut (.slice t), .option t, .vec t,
+    .box t, .array t 2, struct 1 [t], struct 2 [u8, t, .ref .shared u8], enum t, iter .shared t,
+    enumerate t]
+
+noncomputable def references (t : MirTy) : List MirTy :=
+  [t, .ref .shared t, .ref .mut t, .option (.ref .shared t), struct 3 [.option (.ref .mut t), u8]]
+
+/-- Whether each admitted shape around leaf `i` has a valid argument. -/
+noncomputable def isCovered (i : Nat) : Bool :=
+  match leaves.drop i with
+  | [] => false
+  | (leaf, least) :: _ =>
+    let admitted := (wraps leaf).flatMap references |>.filter isAdmitted
+    admitted.all returns && Nat.ble least admitted.length
+
+-- One theorem for each leaf, which bounds the memory that the kernel needs.
+example : isCovered 0 = true := by decide +kernel
+example : isCovered 1 = true := by decide +kernel
+example : isCovered 2 = true := by decide +kernel
+example : isCovered 3 = true := by decide +kernel
+example : isCovered 4 = true := by decide +kernel
+example : isCovered 5 = true := by decide +kernel
+example : isCovered 6 = true := by decide +kernel
+example : isCovered 7 = true := by decide +kernel
+example : isCovered 8 = true := by decide +kernel
+example : isCovered 9 = true := by decide +kernel
+example : isCovered 10 = true := by decide +kernel
+example : isCovered 11 = true := by decide +kernel
+example : isCovered 12 = true := by decide +kernel

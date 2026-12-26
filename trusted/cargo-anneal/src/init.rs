@@ -178,15 +178,27 @@ public theorem verify : Expected.claim := by
     refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
     exact ?_
 
-  -- Only programs with runtime x86 detection reach the second hole.
-  -- `everyX86Machine` requires a proof for all answers of the detectors.
+  -- Two kinds of programs have more to prove. Their goals stay open after this
+  -- block, so add the proofs below it.
+  -- 1. A function can store a reference through a parameter, such as
+  --    `&mut Option<&T>`: every call to such a function must leave its caller
+  --    no dangling reference.
+  -- 2. The program detects x86 features at run time: `everyX86Machine` requires
+  --    the claim for all answers of the detectors.
   first
   | exact captured
+  | refine ⟨captured, ?_⟩
+    change LeavesCallersSafeV2 Captured.program Spec.specs.safety
   | refine ⟨captured, fun has => ?_⟩
-    change ProgramVerifiedV2
-      (onX86Machine Captured.program has) Spec.specs
+    change ProgramVerifiedV2 (onX86Machine Captured.program has) Spec.specs
     refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
-    exact ?_
+  | refine ⟨⟨captured,
+        (?_ : LeavesCallersSafeV2 Captured.program Spec.specs.safety)⟩,
+      fun has =>
+        ⟨(⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩ : ProgramVerifiedV2
+            (onX86Machine Captured.program has) Spec.specs),
+          (?_ : LeavesCallersSafeV2
+            (onX86Machine Captured.program has) Spec.specs.safety)⟩⟩
 
 end Proof
 "

@@ -1166,8 +1166,14 @@ fn builder_source() -> String {
 }
 
 pub(crate) fn check_page_sequence(mutation: Option<(&str, &str)>) {
+    with_page_sequence(|name, source, proof, scope| {
+        check_layout(name, source, proof, scope, mutation);
+    });
+}
+
+fn with_page_sequence(check: impl FnOnce(&str, &str, LayoutProof<'_>, Value)) {
     let builders = builder_source();
-    check_layout(
+    check(
         "page_sequence",
         &removal_source(),
         LayoutProof {
@@ -1294,7 +1300,6 @@ pub(crate) fn check_page_sequence(mutation: Option<(&str, &str)>) {
             "kind": "selected_unit",
             "roots": ["tree_store::btree_base::LeafAccessor::<'a>::new"],
         }),
-        mutation,
     );
 }
 
@@ -1316,9 +1321,15 @@ fn plan_source() -> String {
 }
 
 pub(crate) fn check_mutation_routes(mutation: Option<(&str, &str)>) {
+    with_mutation_routes(|name, source, proof, scope| {
+        check_layout(name, source, proof, scope, mutation);
+    });
+}
+
+fn with_mutation_routes(check: impl FnOnce(&str, &str, LayoutProof<'_>, Value)) {
     let routes = include_str!("../fixtures/profile_v2_branch_layout/routes.rs");
     let plans = plan_source();
-    check_layout(
+    check(
         "mutation_routes",
         &removal_source(),
         LayoutProof {
@@ -1546,8 +1557,161 @@ pub(crate) fn check_mutation_routes(mutation: Option<(&str, &str)>) {
             "kind": "selected_unit",
             "roots": ["tree_store::btree_base::LeafAccessor::<'a>::new"],
         }),
-        mutation,
     );
+}
+
+// Check shared split and merge decisions directly against the pinned
+// sources. The surrounding code still needs the adapters described in
+// AssemblySpec and RouteSpec. Ignore indentation and full-line comments.
+fn check_packing_source(dir: &Path) {
+    fn check(source: &str, adapter: &str, method: &str, first: &str, last: &str) {
+        let block = |text: &str| {
+            assert_eq!(text.matches(method).count(), 1, "{method}");
+            let body = text.split_once(method).unwrap().1;
+            let body = body
+                .lines()
+                .map(str::trim_start)
+                .filter(|line| !line.starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let rest = body.split_once(first).unwrap().1;
+            rest.split_once(last).unwrap().0.to_owned()
+        };
+        assert_eq!(block(source), block(adapter), "{method}");
+    }
+    let base = fs::read_to_string(dir.join("src/tree_store/btree_base.rs")).unwrap();
+    let mutator = fs::read_to_string(dir.join("src/tree_store/btree_mutator.rs")).unwrap();
+    let routes = include_str!("../fixtures/profile_v2_branch_layout/routes.rs");
+    let builders = include_str!("../fixtures/profile_v2_branch_layout/builders.rs");
+    check(
+        &base,
+        builders,
+        "fn build_split<'txn, K: Key>",
+        "first_split_key_bytes += key.len();",
+        "break;",
+    );
+    check(
+        &base,
+        routes,
+        "fn pack_leaf_ranges(",
+        "if leaf_split_required(",
+        "if start < end {\nplan.push(start..end);\n}\nplan",
+    );
+    check(
+        &mutator,
+        routes,
+        "fn build_branch_nodes(",
+        "let mut start = 0;",
+        "plan.push(start..children.len());",
+    );
+    check(
+        &mutator,
+        routes,
+        "fn finalize_branch_builder(",
+        "let result = if let Some((only_child, checksum))",
+        "Ok(result)",
+    );
+    check(
+        &mutator,
+        &plan_source(),
+        "fn plan_leaf_delete(",
+        "let disposition = if retained_pairs == 0",
+        "LeafDeleteDisposition::Rebuild",
+    );
+}
+
+// Share both M1 capture selections and all common inputs. Require
+// byte-for-byte agreement on every module present in both units.
+pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value) {
+    check_packing_source(dir.path());
+    with_page_sequence(|_, pages, assembly, scope| {
+        with_mutation_routes(|_, source, routes, other| {
+            assert_eq!(pages, source);
+            assert_eq!(scope, other);
+            request["scope"] = scope;
+            let input = TempDir::new().unwrap();
+            fs::write(input.path().join("lib.rs"), source).unwrap();
+            let mut files = std::collections::BTreeMap::new();
+            let mut add = |module: &str, role: &str, text: String| {
+                let prev = files.insert(module.to_owned(), (role.to_owned(), text));
+                if let Some(old) = prev {
+                    assert_eq!(old, files[module], "inconsistent {module}");
+                }
+            };
+            for unit in [assembly, routes] {
+                for capture in unit.extra {
+                    let text = tree_borrows_input(input.path(), "redb_packing", capture);
+                    add(capture.module, "specification", text);
+                }
+                for (role, modules) in [("specification", unit.specs), ("proof", unit.proofs)] {
+                    for &(name, body) in modules {
+                        // Each receipt gets its own top-level statement.
+                        if !matches!(
+                            name,
+                            "AssemblyVerify"
+                                | "RouteVerify"
+                                | "AssemblySpec"
+                                | "CallerProofs"
+                                | "CallerSpec"
+                                | "RootPlanProofs"
+                                | "RootPlanSpec"
+                                | "ProposalProofs"
+                        ) {
+                            add(name, role, body.to_owned());
+                        }
+                    }
+                }
+            }
+            for &(name, body) in
+                layout_modules!(FillBoundsSpec, FillBuilderSpec, FillRepairSpec, PackingCheckSpec)
+            {
+                add(name, "specification", body.to_owned());
+            }
+            for &(name, body) in layout_modules!(
+                Occupancy,
+                CutBounds,
+                GreedyBounds,
+                LeafBounds,
+                BranchBounds,
+                FillLeaves,
+                FillBranches,
+                FillRepair,
+                FillWindow,
+                FillCases,
+                PackingCheckVerify
+            ) {
+                add(name, "proof", body.to_owned());
+            }
+            let sources: Vec<_> = files
+                .into_iter()
+                .map(|(module, (role, body))| {
+                    let path = format!("{module}.lean");
+                    fs::write(dir.path().join(&path), body).unwrap();
+                    json!({"module": module, "role": role, "path": path})
+                })
+                .collect();
+            request["proof"] = json!({
+                "source_root": ".",
+                "specification_module": "PackingCheckSpec",
+                "specification": "PackingCheck.specs",
+                "theorem_module": "PackingCheckVerify",
+                "theorem": "PackingCheck.verify",
+                "sources": sources,
+            });
+        });
+    });
+    let args = ["--child-timeout-secs", "3600", "--lean-memory-mb", "4800", "--export-lean-lib"];
+    let ok = run_request_with_args(dir.path(), "packing", &request, &args);
+    ok.expect_ok("selected_unit_verified");
+    ok.expect_profile_v2_assumptions();
+    let VerifyReceipt::Verified(receipt) = &ok.receipt else { unreachable!() };
+    assert_eq!(receipt.audit["canonicalRoot"], "Trusted.MirSemantics.UnitTheoremV2");
+    assert_eq!(receipt.audit["theorem"], "PackingCheck.verify");
+    assert_eq!(receipt.selected.as_array().unwrap().len(), 1);
+    let closure = receipt.audit["specificationClosure"].as_array().unwrap();
+    for name in ["GateMir", "SplitMir", "BuildMir", "PlanMir", "FlowMir", "FillMir"] {
+        assert!(closure.iter().any(|d| d["module"] == name), "missing {name}");
+    }
 }
 
 /// Verify all four leaf occupancy functions over every valid input. The

@@ -84,9 +84,10 @@ fn verify_unit(dir: &TempDir, request: &Value, spec: &str, proof: &str, count: u
 }
 
 /// Apply the same proof to four selected bodies in the no_std redb library.
-/// The other redb functions remain outside this unit's verification claim.
+/// Also check the packing plans against the corresponding builder and
+/// controller captures. See PackingCheckSpec.lean for the adapter contracts.
 ///
-/// To reproduce directly with the pinned source in a local clone, run
+/// To reproduce the first receipt with the pinned source in a local clone, run
 ///
 /// ```sh
 /// unit=$(mktemp -d)
@@ -105,6 +106,7 @@ pub(crate) fn verifies_pinned_redb_leaf_occupancy() {
         include_str!("../fixtures/profile_v2_occupancy/Proof.lean"),
         4,
     );
+    crate::core_contracts::check_pinned_packing(&dir, request);
 }
 
 fn tree_borrows_capture(dir: &TempDir, request: &Value) -> Command {

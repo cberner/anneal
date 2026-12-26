@@ -13,12 +13,14 @@
     ci/fork_image.py key ENV
     ci/fork_image.py paths ENV
     ci/fork_image.py fetch ENV --out FILE
+    ci/fork_image.py import-args CONFIG
 
 `fork-ci.yml` builds each job's image from `ci/docker/<ENV>.Dockerfile`.
 Every build downloads toolchains, so many jobs at once are slow and now and
 then one download fails. `fork-images.yml` therefore builds each image on the
-trunk branch and uploads it as an artifact, and `ci/scripts/fork_container.sh`
-asks this script for it before it builds.
+trunk branch and uploads its files as an artifact, a squashfs tree that a job
+mounts, and `ci/scripts/fork_container.sh` asks this script for it before it
+builds.
 
 `key` prints a digest of everything in the checkout that the image is built
 from: the Dockerfile, the files it copies from the build context, and the two
@@ -50,6 +52,10 @@ reads the token from `FORK_IMAGE_TOKEN`, and the repository, its ID and the
 API address from the variables that GitHub Actions sets. A fetch makes three
 API requests, of the thousand an hour that a workflow token may make in a
 repository; past that limit jobs build their images.
+
+`import-args` prints the `docker import` options that give an image made of
+the tree's files the environment and working directory of the image that was
+saved, which CONFIG records. Each option ends with a NUL character.
 """
 
 from __future__ import annotations
@@ -70,7 +76,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 ENV_RE = re.compile(r"^anneal-[a-z0-9-]+$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-KEY_VERSION = "fork-image/v1"
+KEY_VERSION = "fork-image/v2"
 # The scripts that decide how an image is built and which one is loaded.
 SCRIPTS = ("ci/fork_image.py", "ci/scripts/fork_container.sh")
 TRUNK_BRANCH = "my_fork"
@@ -166,7 +172,7 @@ def image_key(env_name: str, root: Path = ROOT) -> str:
 
 
 def artifact_name(env_name: str, key: str) -> str:
-    return f"fork-image-{env_name}-{key}"
+    return f"fork-tree-{env_name}-{key}"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -277,12 +283,39 @@ def select_artifact(github: GitHub, name: str, repo_id: int) -> int:
 
 def extract_image(archive: Path, env_name: str, out: Path) -> None:
     """Write the image that the artifact's archive holds to `out`."""
-    member = f"{env_name}.tar.zst"
+    member = f"{env_name}.squashfs"
     with zipfile.ZipFile(archive) as bundle:
         if bundle.namelist() != [member]:
             raise NoImage(f"the artifact does not hold exactly {member}")
         with bundle.open(member) as source, open(out, "wb") as target:
             copy_limited(source, target)
+
+
+def import_args(config: Any) -> list[str]:
+    """Return the `docker import` options that restore an image's settings.
+
+    `config` is the `Config` of the image, as `docker image inspect` prints
+    it. `fork_container.sh` imports the image's files, which carry neither
+    the environment nor the working directory.
+    """
+    if not isinstance(config, dict):
+        raise ValueError("the image configuration is not an object")
+    args = []
+    for item in config.get("Env") or []:
+        match = re.fullmatch(
+            r"([A-Za-z_][A-Za-z0-9_]*)=([^\0-\x1f\x7f]*)", str(item))
+        if not match or not isinstance(item, str):
+            raise ValueError(f"unsupported environment entry: {item!r}")
+        args += ["--change", f"ENV {match[1]}={json.dumps(match[2])}"]
+    workdir = config.get("WorkingDir") or ""
+    if not isinstance(workdir, str) or re.search(r"[\0-\x1f\x7f]", workdir):
+        raise ValueError(f"unsupported working directory: {workdir!r}")
+    if workdir:
+        args += ["--change", f"WORKDIR {json.dumps(workdir)}"]
+    for key in ("Entrypoint", "User", "Volumes", "Shell", "OnBuild"):
+        if config.get(key):
+            raise ValueError(f"the image sets {key}, which is not restored")
+    return args
 
 
 def fetch(env_name: str, out: Path, env: dict[str, str]) -> None:
@@ -322,7 +355,17 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("env_name", metavar="ENV")
         if command == "fetch":
             sub.add_argument("--out", type=Path, required=True)
+    commands.add_parser("import-args").add_argument("config", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "import-args":
+        try:
+            options = import_args(json.loads(args.config.read_bytes()))
+        except (OSError, ValueError) as error:
+            print(f"fork_image: {error}", file=sys.stderr)
+            return 2
+        # Each option ends with a NUL, for `mapfile -d ''`.
+        sys.stdout.write("".join(option + "\0" for option in options))
+        return 0
     try:
         if args.command == "key":
             print(image_key(args.env_name))

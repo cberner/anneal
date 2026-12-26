@@ -118,6 +118,8 @@ unvendored build and toolchain dependencies fetched at build time.
   `LeafPageMut::replace_value` from `src/tree_store/btree_base.rs`. Its
   buffer adapter uses the page and writable buffer interfaces from
   `src/tree_store/page_store/{base,cached_file}.rs`.
+- `removals.rs` adapts the `LeafMutator` deletion and compaction
+  methods and `RemovedLeafRanges` from `src/tree_store/btree_base.rs`.
 - `leaf_builder.rs` adapts the release constructor, append, drop and
   offset methods of `RawLeafBuilder` from `src/tree_store/btree_base.rs`
   and the no-std `panicking` helper from `src/lib.rs`.

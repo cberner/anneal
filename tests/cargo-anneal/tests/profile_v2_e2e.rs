@@ -254,6 +254,53 @@ fn rejects_leaf_edits_wrong_value_table() {
 }
 
 #[test]
+fn verifies_leaf_removals() {
+    core_contracts::check_leaf_removals(None);
+}
+
+#[test]
+fn rejects_leaf_removals_collecting_value_spans_as_keys() {
+    core_contracts::check_leaf_removals(Some((
+        "key_ranges.push(key)",
+        "key_ranges.push(value.clone())",
+    )));
+}
+
+#[test]
+fn rejects_leaf_removals_skipping_survivors() {
+    core_contracts::check_leaf_removals(Some((
+        "removed_ranges.indices[removed] == i",
+        "removed_ranges.indices[removed] != i",
+    )));
+}
+
+#[test]
+fn rejects_leaf_removals_copying_deleted_value() {
+    core_contracts::check_leaf_removals(Some((
+        "let start = value_end;",
+        "let start = value_start;",
+    )));
+}
+
+#[test]
+fn rejects_leaf_removals_increasing_count() {
+    core_contracts::check_leaf_removals(Some((
+        "removed_ranges.num_pairs - indices.len()",
+        "removed_ranges.num_pairs + indices.len()",
+    )));
+}
+
+#[test]
+fn rejects_leaf_removals_resuming_inside_hole() {
+    core_contracts::check_leaf_removals(Some(("*source = hole.end;", "*source = hole.start;")));
+}
+
+#[test]
+fn rejects_leaf_removals_wrong_tail_length() {
+    core_contracts::check_leaf_removals(Some(("*dest += end - *source;", "*dest += end - *dest;")));
+}
+
+#[test]
 fn verifies_raw_leaf_builder() {
     core_contracts::check_raw_leaf_builder(None);
 }

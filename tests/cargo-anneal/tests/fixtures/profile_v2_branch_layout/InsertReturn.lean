@@ -119,30 +119,6 @@ private theorem discardAccessors
   · apply grid <;> rfl
   · exact skipNone (by rfl) rfl
 
-private theorem append {ls : Slots} {s z : StateTb}
-    (done : tbRetireSlots s ls = .ok z) (rs : Slots) :
-    tbRetireSlots s (ls ++ rs) = tbRetireSlots z rs := by
-  induction ls generalizing s with
-  | nil =>
-    rw [tbRetireSlots] at done
-    cases done
-    rfl
-  | cons l ls ih =>
-    simp only [List.cons_append, tbRetireSlots] at done ⊢
-    cases eq : deallocateLocalTb s l with
-    | error e => rw [eq] at done; cases done
-    | ok s' =>
-      rw [eq] at done
-      exact ih done
-
-private theorem partClean {z : StateTb} {ls : Slots} (n : Nat)
-    (head : tbRetireSlots z (ls.take n) = .ok z)
-    (rest : tbRetireSlots z (ls.drop n) = .ok z) :
-    tbRetireSlots z ls = .ok z := by
-  have eq := append head (ls.drop n)
-  rw [List.take_append_drop, rest] at eq
-  exact eq
-
 private theorem clean (a : Plan) (d : Data) (b : Bool) (z : StateTb) :
     tbRetireSlots z (done a d b) = .ok z := by
   refine partClean 120 rfl (partClean 120 rfl (partClean 120 rfl ?_))

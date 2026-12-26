@@ -121,17 +121,17 @@
 //     EditReturn EditWidth EditFlow EditModify EditRecord EditTypes \
 //     WriterSupported EditStart EditInvoke EditHold EditCount \
 //     LeafEditProofs EditUpdate WriterWithin EditBlit GuardConvert \
-//     WriterSource TailBorrow TailProofs InsertFrame WriterOverflow \
-//     InsertEncode InsertLayout InsertMoveValue InsertOpenValue \
-//     InsertKeepValue InsertCopyValue InsertAdvanceValueTable InsertHeld \
-//     InsertOffsets InsertKeepKey InsertCopyKey InsertAddressValueTable \
-//     InsertAdvanceKeyTable InsertAddressKeyTable WriterSwitch \
-//     InsertSkipValueTable InsertPlaceValueTable InsertFillValueTable \
-//     InsertSkipKeyTable InsertPlaceKeyTable WriterClear \
-//     InsertFreeKeyTable InsertCleanup InsertReturn InsertCursors \
-//     EditTrace GuardSigned GuardWide SpaceReplace SpaceProofs \
-//     EditReplace EditPatch InsertRouteProofs SpaceRouteInsert \
-//     EditViewsProofs EditsVerify; do
+//     WriterSource TailBorrow TailProofs WriterSlots InsertFrame \
+//     WriterOverflow InsertEncode InsertLayout InsertMoveValue \
+//     InsertOpenValue InsertKeepValue InsertCopyValue \
+//     InsertAdvanceValueTable InsertHeld InsertOffsets InsertKeepKey \
+//     InsertCopyKey InsertAddressValueTable InsertAdvanceKeyTable \
+//     InsertAddressKeyTable WriterSwitch InsertSkipValueTable \
+//     InsertPlaceValueTable InsertFillValueTable InsertSkipKeyTable \
+//     InsertPlaceKeyTable WriterClear InsertFreeKeyTable InsertCleanup \
+//     InsertReturn InsertCursors EditTrace GuardSigned GuardWide \
+//     SpaceReplace SpaceProofs EditReplace EditPatch InsertRouteProofs \
+//     SpaceRouteInsert EditViewsProofs EditsVerify; do
 //   proof+=(--proof-file "$m=$F/$m.lean")
 // done
 // cargo anneal verify --export-lean-lib --lean-memory-mb 4096 \

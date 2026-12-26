@@ -32,28 +32,32 @@ variable {kw vw : Option Nat} {page : Bytes} {bs : List AllocByte}
 -- Every entry starts with the same receiver and index. The remaining
 -- arguments determine which shared allocations need protectors.
 private inductive Tail : Sources → Type where
+  | remove : Tail .none
   | shift (d : Int) : Tail .none
   | replace (v : Bytes) (small : v.length < 2 ^ 63) : Tail (.one v)
   | insert (k v : Bytes) (ks : k.length < 2 ^ 63) (vs : v.length < 2 ^ 63) :
       Tail (.two k v)
 
-private abbrev params (e : Sources) : List MirTy :=
-  .ref .mut ty_3 :: .int .isize false :: match e with
-    | .none => [.int .isize true]
-    | .one _ => [slice .shared]
-    | .two .. => [slice .shared, slice .shared]
+private abbrev params (a : Tail e) : List MirTy :=
+  .ref .mut ty_3 :: .int .isize false :: match a with
+    | .remove => []
+    | .shift _ => [.int .isize true]
+    | .replace .. => [slice .shared]
+    | .insert .. => [slice .shared, slice .shared]
 
 private noncomputable abbrev values (i : Nat) (a : Tail e) : List Val :=
   .ptr builder :: word i :: match a with
+    | .remove => []
     | .shift d => [delta d]
     | .replace v _ => [arg 3 v]
     | .insert k v _ _ => [arg 3 k, arg 4 v]
 
-private abbrev tags (e : Sources) (receiver input : Nat) : TbTrace.Tags :=
-  tag receiver :: .none :: match e with
-    | .none => [.none]
-    | .one _ => [tag input]
-    | .two .. => [tag input, tag (input + 1)]
+private abbrev tags (a : Tail e) (receiver input : Nat) : TbTrace.Tags :=
+  tag receiver :: .none :: match a with
+    | .remove => []
+    | .shift _ => [.none]
+    | .replace .. => [tag input]
+    | .insert .. => [tag input, tag (input + 1)]
 
 private theorem fitsStorage {xs : Bytes} (small : xs.length < 2 ^ 63) :
     Nat.blt (storage xs).length isizeMaxBytes = true := by
@@ -67,7 +71,7 @@ private theorem validMemory (stored : Stored kw vw page bs) (a : Tail e) :
       allocIdsValid [1, 2] (extra e))) = true
   rw [stored.length, fitsStorage stored.small]
   cases a with
-  | shift _ => rfl
+  | remove | shift _ => rfl
   | replace v small =>
     simp only [extra, allocIdsValid, fitsStorage small]
     rfl
@@ -86,7 +90,7 @@ private theorem inputRef {m : MemoryState} {xs : Bytes} (id : Nat)
 
 private theorem refs (stored : Stored kw vw page bs) (i : Nat) (a : Tail e) :
     entryRefsValidTb {} (entryMemoryWithCaller (caller page bs e)) 1
-      (params e) (values i a) [] = true := by
+      (params a) (values i a) [] = true := by
   let m := entryMemoryWithCaller (caller page bs e)
   let ⟨checked, load⟩ := EditRecord.receiverRef (m := m) .mut stored rfl
   have outer : refsValidInMemTb m (.ref .mut ty_3) (.ptr builder)
@@ -96,7 +100,7 @@ private theorem refs (stored : Stored kw vw page bs) (i : Nat) (a : Tail e) :
   dsimp only [entryRefsValidTb, params, values, tbRefsValidList]
   rw [outer, inner]
   cases a with
-  | shift _ => rfl
+  | remove | shift _ => rfl
   | replace v small =>
     dsimp only [tbRefsValidList]
     rw [inputRef (m := m) 3 small rfl]
@@ -110,9 +114,9 @@ private theorem refs (stored : Stored kw vw page bs) (i : Nat) (a : Tail e) :
 -- regardless of their lengths.
 private theorem spans (m : MemoryState) (i : Nat) (a : Tail e) :
     spansPairwiseDisjoint (tbEntryValueSpans {} m 1
-      (params e) (values i a) []) = true := by
+      (params a) (values i a) []) = true := by
   cases a with
-  | shift _ => rfl
+  | remove | shift _ => rfl
   | replace v _ =>
     change spansPairwiseDisjoint [(true, 2, 0, 48),
       (false, 3, 0, (UInt64.ofNat v.length).toNat * 1)] = true
@@ -129,19 +133,19 @@ private theorem spans (m : MemoryState) (i : Nat) (a : Tail e) :
     rfl
 
 private theorem validArgs (stored : Stored kw vw page bs) (fit : i < 2 ^ 64)
-    (a : Tail e) (args : (b.locals.drop 1).take b.argumentCount = params e)
+    (a : Tail e) (args : (b.locals.drop 1).take b.argumentCount = params a)
     (tm : b.tbMeta = {}) (vt : b.vtables = []) :
     ValidEntryArgsTb b ⟨values i a, caller page bs e⟩ := by
   dsimp only [ValidEntryArgsTb, ValidEntryArgsTbWith]
   rw [args, tm, vt, show entryMemoryForArgsV2 (caller page bs e)
-    (params e) (values i a) = entryMemoryWithCaller (caller page bs e) by
+    (params a) (values i a) = entryMemoryWithCaller (caller page bs e) by
       cases a <;> rfl]
   refine ⟨validMemory stored a, ?_, refs stored i a, fun _ => spans _ i a, ?_⟩
   · change checkArgsMatchV2 (word i :: _) (.int .isize false :: _) = true
     rw [checkArgsMatchV2, SharedArith.word_ok fit, Bool.true_and]
     cases a with
     | shift d => exact Bool.and_eq_true_iff.mpr ⟨EditSigned.signed_ok d, rfl⟩
-    | replace _ _ | insert _ _ _ _ => rfl
+    | remove | replace _ _ | insert _ _ _ _ => rfl
   · cases a <;> rfl
 
 -- The receiver is registered before the page, whose root tag is stored
@@ -165,13 +169,13 @@ private theorem seedReceiver (stored : Stored kw vw page bs) (e : Sources)
 
 private theorem running (stored : Stored kw vw page bs) (i : Nat) (a : Tail e)
     {x : Heap}
-    (ok : Valid (seed (caller page bs e) (params e) (values i a)).mem x)
+    (ok : Valid (seed (caller page bs e) (params a) (values i a)).mem x)
     (saved : Saved e x)
     (fresh : ∀ j, Fresh (initial (caller page bs e)) j → Fresh x j) :
     Running ⟨kw, vw, page, bs⟩ e page
-      (seed (caller page bs e) (params e) (values i a)) x := by
+      (seed (caller page bs e) (params a) (values i a)) x := by
   let m := caller page bs e
-  let s := seed m (params e) (values i a)
+  let s := seed m (params a) (values i a)
   have mem : s.mem = entryMemoryWithCaller m :=
     (CountRoots.regs_preserves m).2.1
   have next : lastId e < s.mem.nextAllocId := by
@@ -214,8 +218,8 @@ private theorem retag {s : StateTb} (stored : Stored kw vw page bs)
     ∃ y, Valid s.mem y ∧ Saved e y ∧ (y.path 1).tip = 2 ∧
       (∀ j, Fresh x j → Fresh y j) ∧
       tbRetagParamsLoop {} ((beginHeap x).apply s) (some 1) 1
-        (params e) (values i a) (tags e 1 3) [] =
-        .ok (y.apply s, tags e (receiverTag e) (receiverTag e + 1)) := by
+        (params a) (values i a) (tags a 1 3) [] =
+        .ok (y.apply s, tags a (receiverTag e) (receiverTag e + 1)) := by
   have hit : findAllocation 2 s.mem.allocations =
       some ⟨2, 3, .mut, bs, true⟩ := by rw [mem]; rfl
   have found : Found s.mem 2 48 :=
@@ -232,7 +236,7 @@ private theorem retag {s : StateTb} (stored : Stored kw vw page bs)
     rw [forked.away (show 2 ≠ 1 by decide)]
     cases e <;> exact ⟨rfl, rfl⟩
   cases a with
-  | shift d =>
+  | remove | shift _ =>
     refine ⟨y, ok, ⟨stack, receiver, backing.1, fun _ lo hi =>
       False.elim (Nat.not_lt_of_ge hi lo)⟩, backing.2, forked.fresh, ?_⟩
     dsimp only [params, values, tags, tbRetagParamsLoop,
@@ -301,22 +305,22 @@ private theorem start {fn : Nat} {name : String}
     (static : BodyStaticAdmittedTb program b = true)
     (body : Trusted.MirSemantics.getElem? program.bodies fn = some b)
     (identity : b.identity = name) (tm : b.tbMeta = {}) (vt : b.vtables = [])
-    (args : (b.locals.drop 1).take b.argumentCount = params e)
+    (args : (b.locals.drop 1).take b.argumentCount = params a)
     (next : StateTb → Prop)
     (useState : ∀ s x, Running ⟨kw, vw, page, bs⟩ e page s x →
       (x.path 1).tip = 2 → next
         (EditContext.first s {id := 1} x fn b (values i a)
-          (tags e (receiverTag e) (receiverTag e + 1)))) :
+          (tags a (receiverTag e) (receiverTag e + 1)))) :
     let q : Query := ⟨values i a, caller page bs e⟩
     EditExec.Started fn name q ∧
       ∃ st, initStateTbWith (api fn) tbProgramMeta q = .ok st ∧ next st := by
   let m := caller page bs e
-  let s := seed m (params e) (values i a)
+  let s := seed m (params a) (values i a)
   have valid := validArgs stored fit a args tm vt
   let ⟨y, ok, saved, tip, fresh, step⟩ := retag (s := s) stored
     (CountRoots.regs_preserves m).2.1 i a
   have init := SharedEntry.enter (y := loans y) (mi := tbProgramMeta)
-    (cm := m) (tys := params e) (vals := values i a) (ts := tags e 1 3)
+    (cm := m) (tys := params a) (vals := values i a) (ts := tags a 1 3)
     valid body rfl rfl args tm vt (LeafTypes.supported static) rfl rfl
     (by cases a <;> rfl) (by cases a <;> rfl) (spans _ i a)
     (by cases a <;> rfl) (beginFrame (WriterRoots.valid m)).1 step
@@ -328,11 +332,11 @@ private theorem enter {fn : Nat} {name : String}
     (static : BodyStaticAdmittedTb program b = true)
     (body : Trusted.MirSemantics.getElem? program.bodies fn = some b)
     (identity : b.identity = name) (tm : b.tbMeta = {}) (vt : b.vtables = [])
-    (args : (b.locals.drop 1).take b.argumentCount = params e)
+    (args : (b.locals.drop 1).take b.argumentCount = params a)
     (exec : ∀ s x, Running ⟨kw, vw, page, bs⟩ e page s x →
       (x.path 1).tip = 2 → Runs (api fn) tbProgramMeta (post out)
         (EditContext.first s {id := 1} x fn b (values i a)
-          (tags e (receiverTag e) (receiverTag e + 1)))) :
+          (tags a (receiverTag e) (receiverTag e + 1)))) :
     EditExec.Returns fn name ⟨values i a, caller page bs e⟩ out := by
   let ⟨entry, _, init, run⟩ := start (name := name) stored fit a static
     body identity tm vt args (Runs (api fn) tbProgramMeta (post out)) exec
@@ -405,5 +409,36 @@ theorem insertFrom (stored : Stored kw vw page bs) (a : InsertTail.Plan)
       (.insert a.key a.val ks vs) EditTypes.insert rfl rfl rfl rfl rfl next exec
   let ⟨last, o, reached, step, ok⟩ := Runs.result run
   exact ⟨initial, last, init, reached, ok ▸ step⟩
+
+-- remove has no argument after the index. Its separate capture has the
+-- same receiver layout and entry retagging as the two update helpers.
+theorem remove {p : Program} {mi : TbProgramMeta} {fn : Nat}
+    (stored : Stored kw vw page bs) (fit : i < 2 ^ 64)
+    (static : BodyStaticAdmittedTb p b = true)
+    (body : Trusted.MirSemantics.getElem? p.bodies fn = some b)
+    (width : p.pointerWidthBits = 64) (version : p.mirProfileVersion = 3)
+    (tm : b.tbMeta = {}) (vt : b.vtables = []) (empty : p.vtables = [])
+    (ctl : lookupBodyTbMeta fn {} mi.bodyMeta = {})
+    (args : (b.locals.drop 1).take b.argumentCount =
+      [.ref .mut ty_3, .int .isize false])
+    (next : StateTb → Prop)
+    (useState : ∀ s x, Running ⟨kw, vw, page, bs⟩ .none page s x →
+      (x.path 1).tip = 2 → next
+        (EditContext.first s {id := 1} x fn b
+          [.ptr builder, word i] [tag 3, .none])) :
+    let q : Query := ⟨[.ptr builder, word i], caller page bs .none⟩
+    ValidEntryArgsTb b q ∧
+      ∃ st, initStateTbWith (entryProgForBody p fn) mi q = .ok st ∧ next st := by
+  let m := caller page bs .none
+  let s := seed m (params .remove) (values i .remove)
+  have valid := validArgs (b := b) stored fit .remove args tm vt
+  let ⟨y, ok, saved, tip, fresh, step⟩ := retag (s := s) stored
+    (CountRoots.regs_preserves m).2.1 i .remove
+  have init := SharedEntry.enter (y := loans y) (mi := mi)
+    (cm := m) (tys := params .remove) (vals := values i .remove)
+    (ts := tags .remove 1 3) valid body width version args tm vt
+    (LeafTypes.supported static) empty ctl rfl rfl (spans _ i .remove) rfl
+    (beginFrame (WriterRoots.valid m)).1 step
+  exact ⟨valid, _, init, useState s y (running stored i .remove ok saved fresh) tip⟩
 
 end EditStart

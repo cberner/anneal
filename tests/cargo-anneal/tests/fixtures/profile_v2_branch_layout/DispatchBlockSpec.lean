@@ -12,22 +12,29 @@ import DispatchDataSpec
 namespace Dispatch
 open Trusted.MirAst
 
--- Each event records a direct call or a sum through a known closure.
+-- Each event records a direct call or a traversal via a known closure.
 -- The caller proof fixes both the arguments and the return value at
 -- every occurrence. Separate the event from evidence for its callee.
 inductive Event where
   | call (id : Nat) (inputs : List Data) (result : Data)
   | sum (id : Nat) (values : List Data) (total : Nat)
+  | windowsAll (id : Nat) (items : List Data) (answer : Bool)
+  | cursors (id : Nat) (page : Spec.Bytes) (source dest : Nat) (span : Data)
+      (newSource newDest : Nat)
 
 inductive Exit where
   | jump (pc : Nat)
   | assert_ (p : Prop) (pc : Nat)
   | choice (p : Prop) (yes no : Nat)
+  | cursors (id : Nat) (page : Spec.Bytes) (x y src dst : Nat)
+      (span : Data) (ret pc : Nat)
   | invoke (id : Nat) (args : List Data) (dst pc : Nat)
   | index (items : List Data) (i dst pc : Nat)
   | range (start stop it dst pc : Nat)
   | map (id : Nat) (closure value : Data) (dst pc : Nat)
   | sum (id : Nat) (items : List Data) (dst pc : Nat)
+  | last (items : List Data) (dst pc : Nat)
+  | windowsAll (id : Nat) (items : List Data) (dst pc : Nat)
   | done (v : Data)
 
 abbrev Block := Option (Regs × Exit)
@@ -56,6 +63,18 @@ def core (s : Regs) (dst pc : Nat) : CoreCallOp → List Data → Block
     let t := put s dst (some (.tagged 0 [.signed (Int.ofNat n)]))
     some (t, .assert_ (n < 2 ^ 63) pc)
   | .resultUnwrap _ _, [.tagged 0 [v]] => result s dst pc v
+  | .sliceIsEmpty _, [.vector vs] => result s dst pc (.test (vs.length = 0))
+  | .sliceWindows, [.vector vs, .word 2] => result s dst pc (.windows vs)
+  | .sliceLast _, [.vector vs] => some (s, .last vs dst pc)
+  | .rangeLen, [.range lo hi] => result s dst pc (.word (hi - lo))
+  | .rangeClone, [.range lo hi] => result s dst pc (.range lo hi)
+  | .vecWithCapacity (.range (.int .isize false)), [.word n] =>
+    result s dst pc (.buffer n [])
+  | .vecPush, [.alias i, v] => do
+    let .buffer cap xs ← s i | none
+    let t := put s i (some (.buffer cap (xs ++ [v])))
+    some (put t dst (some (.fields [])), .assert_ (xs.length < cap) pc)
+  | .vecDeref, [.buffer _ xs] => result s dst pc (.vector xs)
   | .vecWithCapacity (.int .i8 false), [.word n] =>
     result s dst pc (.emptyVec n)
   | .vecResize, [.alias i, .word n, .word fill] => do
@@ -109,13 +128,22 @@ def finish (s : Regs) : TerminatorKind → Block
     let .test p ← operand s o | none
     some (s, .assert_ (if wanted then p else ¬p) pc)
   | .call id ops ⟨dst, []⟩ (some pc) .unreachable => do
-    let vs ← actuals s (← operands s ops)
-    some (s, .invoke id vs dst pc)
+    let args ← operands s ops
+    match args with
+    | [.page page, .alias x, .alias y, span] =>
+      let .word src ← s x | none
+      let .word dest ← s y | none
+      if x = y then none else
+        some (s, .cursors id page x y src dest span dst pc)
+    | _ => some (s, .invoke id (← actuals s args) dst pc)
   | .coreCall op ops ⟨dst, []⟩ (some pc) .unreachable => do
     core s dst pc op (← operands s ops)
   | .callVia .optionMap id ops ⟨dst, []⟩ (some pc) .unreachable => do
     let [.tagged 1 [v], f] ← operands s ops | none
     some (s, .map id f v dst pc)
+  | .callVia .windowsAll id ops ⟨dst, []⟩ (some pc) .unreachable => do
+    let [.windows vs, .fields []] ← actuals s (← operands s ops) | none
+    some (s, .windowsAll id vs dst pc)
   | .callVia .mappedSum id ops ⟨dst, []⟩ (some pc) .unreachable => do
     let [.vector items] ← operands s ops | none
     some (s, .sum id items dst pc)

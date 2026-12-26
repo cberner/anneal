@@ -11,7 +11,7 @@ import EditState
 
 namespace EditReturn
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Spec TbTrace
-open EditMir EditContext EditState WriterHeap
+open EditContext EditState WriterHeap
 open EditInput (Sources)
 open SharedFrame (Stack)
 
@@ -94,12 +94,13 @@ private theorem release (h : Running d e page s x) :
 
 /-- Execute the entry frame's unit return after retiring all stack spills.
 The caller receives the edited page, original receiver and source slices. -/
-theorem finish {fn pc stmt : Nat} {b : Body} {bb : BasicBlock}
+theorem finish {p : Program} {mi : TbProgramMeta}
+    {fn pc stmt : Nat} {b : Body} {bb : BasicBlock}
     {ls : Slots} {ts : TbTrace.Tags}
     (h : Running d e page s x)
-    (body : Trusted.MirSemantics.getElem? program.bodies fn = some b)
+    (body : Trusted.MirSemantics.getElem? p.bodies fn = some b)
     (retTy : Trusted.MirSemantics.getElem? b.locals 0 = some .unit)
-    (tm : lookupBodyTbMeta fn b.tbMeta tbProgramMeta.bodyMeta = {})
+    (tm : lookupBodyTbMeta fn b.tbMeta mi.bodyMeta = {})
     (vt : b.vtables = [])
     (block : Trusted.MirSemantics.getElem? b.basicBlocks pc = some bb)
     (atEnd : stmt = bb.statements.length)
@@ -107,7 +108,7 @@ theorem finish {fn pc stmt : Nat} {b : Body} {bb : BasicBlock}
     (value : Trusted.MirSemantics.getElem? ls 0 = some (slot .unit))
     (tags : Trusted.MirSemantics.getElem? ts 0 = some .none)
     (clean : ∀ z, tbRetireSlots z ls = .ok z) :
-    Runs (api fn) tbProgramMeta (post (EditInput.caller page d.bs e))
+    Runs (entryProgForBody p fn) mi (post (EditInput.caller page d.bs e))
       (atFrame s {id := 1} x fn pc stmt ls ts) := by
   let ⟨tree, exit⟩ := release h
   let f := Stack.frame {id := 1} fn pc stmt ls ts
@@ -117,7 +118,7 @@ theorem finish {fn pc stmt : Nat} {b : Body} {bb : BasicBlock}
     dsimp only [tbExitFrameAndClean, Heap.apply, st]
     rw [exit]
     exact clean out
-  have last := SharedFinish.lastStep (p := api fn) (mi := tbProgramMeta)
+  have last := SharedFinish.lastStep (p := entryProgForBody p fn) (mi := mi)
     (st := x.apply st) (f := f) (b := b) (out := out) (tv' := .none)
     rfl body block atEnd term ordinary retTy value tags close tm vt
     (extract h.toImage ls) rfl rfl rfl rfl rfl rfl

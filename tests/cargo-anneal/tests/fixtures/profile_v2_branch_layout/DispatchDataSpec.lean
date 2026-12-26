@@ -29,6 +29,8 @@ inductive Data where
   | emptyVec (capacity : Nat)
   | filled (n fill : Nat)
   | vector (items : List Data)
+  | buffer (cap : Nat) (items : List Data)
+  | windows (items : List Data)
   | bytes (xs : Bytes)
   -- A page is named by its initial contents. The caller can inspect
   -- its tag on entry. The byte proofs thread its contents through
@@ -51,9 +53,11 @@ def access (s : Regs) (v : Data) : List ProjectionElem → Option Data
   | [] => some v
   | .deref :: ps => do access s (← read s v) ps
   | .index i :: ps => do
-    let .page xs := v | none
     let .word j ← s i | none
-    access s (.word (← xs[j]?).toNat) ps
+    match v with
+    | .page xs => access s (.word (← xs[j]?).toNat) ps
+    | .vector vs => access s (← vs[j]?) ps
+    | _ => none
   | .downcast d :: ps => do
     let v : Data := match v with
       | .column none => .tagged 0 []
@@ -71,6 +75,11 @@ def atPlace (s : Regs) (p : Place) : Option Data := do
 
 def operand (s : Regs) : Operand → Option Data
   | .copy p | .move p => atPlace s p
+  | .constant ⟨.int .isize true, .scalar bits⟩ =>
+    let n := bits.toNat
+    if n < 2 ^ 63 then some (.signed (Int.ofNat n))
+    else if n < 2 ^ 64 then some (.signed (Int.ofNat n - 2 ^ 64))
+    else none
   | .constant ⟨_, .scalar bits⟩ => some (.word bits.toNat)
   | .constant ⟨_, .rodataRef [.init n] 0 0 none⟩ => some (.word n.toNat)
   | .constant ⟨_, .zeroSized⟩ => some (.fields [])
@@ -109,6 +118,7 @@ def arithmetic (op : BinOp) (a b : Data) : Option Data :=
     match op with
     | .subWithOverflow => some (signedPair (x - y))
     | .addWithOverflow => some (signedPair (x + y))
+    | .eq => some (.test (x = y))
     | .le => some (.test (x ≤ y))
     | _ => none
   | _, _ => none
@@ -119,9 +129,14 @@ def expr (s : Regs) : Rvalue → Option Data
     let .word n ← operand s o | none
     some (.word n)
   | .fakeAddressOf p => atPlace s p
+  | .unaryOp .neg op => do
+    let .signed x ← operand s op | none
+    some (.signed (-x))
   | .unaryOp .ptrMetadata op => do
-    let .page xs ← operand s op | none
-    some (.word xs.length)
+    match ← operand s op with
+    | .page xs => some (.word xs.length)
+    | .vector vs => some (.word vs.length)
+    | _ => none
   | .ref .mut ⟨i, []⟩ => do
     let _ ← s i
     some (.alias i)

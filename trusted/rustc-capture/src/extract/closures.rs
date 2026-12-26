@@ -179,10 +179,11 @@ pub(super) fn closure_target<'tcx>(
 }
 
 /// Whether `instance` is the body that a closure in a generic function has for
-/// one set of arguments of the function.
+/// one set of arguments of the function. Only the default profile covers one.
 pub(crate) fn is_closure_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::Instance<'tcx>) -> bool {
     let def = instance.def_id();
-    tcx.def_kind(def) == DefKind::Closure
+    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && tcx.def_kind(def) == DefKind::Closure
         && matches!(
             closure_target(tcx, ty::Ty::new_closure(tcx, def, instance.args)),
             Ok(LocalCallTarget::Instance(target)) if target == instance
@@ -190,8 +191,8 @@ pub(crate) fn is_closure_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::Instanc
 }
 
 /// `body`, the MIR of `def`, with the closure's own type arguments filled in if
-/// `def` is a closure of a function without type or const parameters and `mode`
-/// is the default profile.
+/// `def` is a closure and `mode` is the default profile. The parameters of a
+/// generic function around it stay as they are.
 ///
 /// The arguments are its synthetic type parameters in one place, its promoted
 /// constants: "`GenericArgs::identity_for_item(tcx, def)`". Such a constant is

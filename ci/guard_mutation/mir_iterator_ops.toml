@@ -6,7 +6,8 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 #
-# Guard-mutation catalog for `Trusted/MirSemantics/Iterators.lean`.
+# Guard-mutation catalog for `Trusted/MirSemantics/Iterators.lean`, and for the
+# fault of an iterator over a slice that is not valid (`iteratorFaultV2`).
 
 [[guards]]
 guard_id = "iterator_size_hint_state"
@@ -14,10 +15,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
 target_module = "Trusted/MirSemantics/Iterators"
 description = "execIteratorOp takes size_hint only of the private state of an iterator"
 anchor = '''
-      if !isIteratorStateV2 ty then .fault .unsupported
-      else execSizeHint m ty p'''
+        if !isIteratorStateV2 ty then .fault .unsupported
+        else execSizeHint m ty p'''
 replacement = '''
-      execSizeHint m ty p'''
+        execSizeHint m ty p'''
 fixture_module = "IteratorOpsRefutations"
 theorem_name = "refute_iterator_size_hint"
 sanity_module = "IteratorOpsSanity"
@@ -32,6 +33,21 @@ anchor = '''
       if !refsValidInMem m ty v then .fault .undefined'''
 replacement = '''
       if false then .fault .undefined'''
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_iterator_size_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_size_hint_windows"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "execIteratorOp has no size_hint for a Windows"
+anchor = '''
+      | .struct_ _ [_, .nonZero _ _] => .fault .unsupported
+      | _ =>'''
+replacement = '''
+      | _ =>'''
 fixture_module = "IteratorOpsRefutations"
 theorem_name = "refute_iterator_size_hint"
 sanity_module = "IteratorOpsSanity"

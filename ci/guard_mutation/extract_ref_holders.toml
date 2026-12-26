@@ -23,6 +23,15 @@ pub fn selected<'a>(h: &'a Holder<'a>) -> &'a Holder<'a> { h }
 expected_baseline_diagnostic = "which Profile v2 does not admit in a return type"
 
 [[guards]]
+guard_id = "extract_ref_holders_return_key"
+target_file = "trusted/rustc-capture/src/ir/ref_holders.rs"
+mode = "unit"
+description = "has_ref_to_holder_v2 leaves out only a shared reference to a Cow or Bound of a key"
+anchor = "                    && !(*mutability == Mutability::Shared && pointee.is_key_enum_receiver_v2())"
+replacement = "                    && !pointee.is_key_enum_receiver_v2()"
+unit_test_name = "extract::tests::a_return_type_refers_to_no_place_with_references_but_a_key"
+
+[[guards]]
 guard_id = "extract_ref_holders_stub_signature"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
@@ -115,6 +124,20 @@ anchor = """
             && matches!(self, Self::Ref { pointee, .. } if pointee.is_option_ref_pointee_v2())"""
 replacement = "        matches!(self, Self::Ref { pointee, .. } if pointee.is_option_ref_pointee_v2())"
 unit_test_name = "ir::tests::ref_holders::each_mode_has_the_sizes_of_the_values_that_it_follows"
+
+[[guards]]
+guard_id = "extract_ref_holders_option_niche"
+target_file = "trusted/rustc-capture/src/extract/types.rs"
+mode = "unit"
+description = "verify_addressable_option_layout compares the niche of an Option of a reference with the model"
+anchor = """
+        ir::Ty::Ref { .. } | ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
+            let kind = match elem {"""
+replacement = """
+        ir::Ty::Ref { .. } => {}
+        ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
+            let kind = match elem {"""
+unit_test_name = "extract::tests::an_option_of_a_reference_has_the_layout_of_the_model"
 
 [[guards]]
 guard_id = "extract_ref_holders_concurrent_field"

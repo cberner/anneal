@@ -64,6 +64,15 @@ replacement = "    tcx.associated_items(imp).in_definition_order().filter(|item|
 unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
 
 [[guards]]
+guard_id = "extract_loops_specialized"
+target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
+mode = "unit"
+description = "a method that a specializing impl does not define may come from the impl that it specializes"
+anchor = "    (parent == iterator).then_some(found.impl_def_id)"
+replacement = "    (true || parent == iterator).then_some(found.impl_def_id)"
+unit_test_name = "extract::expand::loops::tests::a_loop_replaces_only_a_method_that_does_the_same"
+
+[[guards]]
 guard_id = "extract_loops_own_backwards"
 target_file = "trusted/rustc-capture/src/extract/expand/loops.rs"
 mode = "unit"

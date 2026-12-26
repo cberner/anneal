@@ -12,7 +12,9 @@
 
 use super::{
     has_heap_handle_v2, has_ptr_or_ref_leaf_v2, has_ref_leaf_v2, is_borrowed_bound,
-    is_owned_data_ty_v2, is_slice_iterator_state, is_supported_nested_ref_v2,
+    is_iterator_receiver_v2, is_iterator_ty_v2, is_key_enum_receiver, is_owned_data_ty_v2,
+    is_ptr_or_ref_struct_field_v2, is_ref_enum_ty_v2, is_slice_iterator_state,
+    is_supported_nested_ref_v2,
 };
 use crate::ir::{Mutability, Ty};
 
@@ -65,12 +67,43 @@ pub fn is_ref_place_ty_v2(ty: &Ty) -> bool {
 /// (`Trusted.MirSemantics.tyHasRefToHolderV2`).
 pub fn has_ref_to_holder_v2(ty: &Ty) -> bool {
     match ty {
-        Ty::Ref { pointee, .. } => has_ref_leaf_v2(pointee),
+        Ty::Ref { mutability, pointee } => {
+            has_ref_leaf_v2(pointee)
+                && !(*mutability == Mutability::Shared && is_key_enum_receiver(pointee))
+        }
         Ty::Option { elem } | Ty::Array { elem, .. } | Ty::UnsafeCell { inner: elem } => {
             has_ref_to_holder_v2(elem)
         }
         Ty::Tuple { fields } => fields.iter().any(has_ref_to_holder_v2),
         Ty::Struct(sty) => sty.fields.iter().any(has_ref_to_holder_v2),
+        Ty::AdtEnum(aty) => !is_ref_enum_ty_v2(ty) && aty.variants.iter().any(has_ref_to_holder_v2),
+        _ => false,
+    }
+}
+
+/// Whether only the sequential model follows the references in `ty`
+/// (`Trusted.MirSemantics.tyNeedsRefHolderV2`).
+pub fn needs_ref_holder_v2(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref { mutability, pointee } => match pointee.as_ref() {
+            Ty::Ref { pointee, .. } if *mutability == Mutability::Shared => {
+                is_ref_holder_ty_v2(pointee) || is_iterator_ty_v2(pointee)
+            }
+            pt => {
+                is_ref_holder_ty_v2(pt)
+                    || is_iterator_ty_v2(pt)
+                        && (*mutability == Mutability::Shared || !is_iterator_receiver_v2(pt))
+            }
+        },
+        Ty::Option { elem } | Ty::Array { elem, .. } | Ty::UnsafeCell { inner: elem } => {
+            needs_ref_holder_v2(elem)
+        }
+        Ty::Struct(sty) => {
+            sty.fields.iter().any(has_ptr_or_ref_leaf_v2)
+                && !sty.fields.iter().all(is_ptr_or_ref_struct_field_v2)
+        }
+        Ty::Tuple { fields } => fields.iter().any(needs_ref_holder_v2),
+        Ty::AdtEnum(_) => is_ref_holder_ty_v2(ty) && !is_ref_enum_ty_v2(ty),
         _ => false,
     }
 }

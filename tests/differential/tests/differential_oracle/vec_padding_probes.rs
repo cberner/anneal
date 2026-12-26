@@ -113,6 +113,12 @@ const PROGRAMS: &[(&str, &str, &str, Option<u8>)] = &[
         "let mut v: Vec<Copied> = Vec::new(); v.extend(&s.to_vec()); padding(&v[1])",
         Some(10),
     ),
+    (
+        "extend_slice",
+        "Copied",
+        "let mut v: Vec<Copied> = Vec::new(); v.extend(s); padding(&v[1])",
+        Some(10),
+    ),
     ("swap", "Copied", "let mut v = s.to_vec(); v.swap(0, 1); padding(&v[0])", Some(10)),
     ("reverse", "Copied", "let mut v = s.to_vec(); v.reverse(); padding(&v[0])", None),
 ];

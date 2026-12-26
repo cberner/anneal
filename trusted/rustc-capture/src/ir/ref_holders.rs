@@ -24,8 +24,9 @@ impl Ty {
     /// reference's null niche (`Trusted.MirSemantics.isOptionRefPointeeV2`):
     /// "Rust guarantees to optimize the following types `T` such that
     /// [`Option<T>`] has the same size, alignment, and [function call ABI] as
-    /// `T`", with `&U` and `&mut U` in the list for `U: Sized`. For a slice or
-    /// `str`, capture compares the layout with `rustc`'s
+    /// `T`", with `&U` and `&mut U` in the list. The same table guarantees that
+    /// `None` is all zeros only for `U: Sized`, so capture compares every such
+    /// layout with `rustc`'s
     /// ([`super::types::check_niche_option_handle_layout`]).
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L118-L141
     fn is_option_ref_pointee_v2(&self) -> bool {
@@ -179,11 +180,21 @@ impl Ty {
         }
     }
 
+    /// Whether every model checks a shared reference to this type itself, by
+    /// reading the key that the type borrows or owns
+    /// (`Trusted.MirSemantics.isKeyEnumReceiverV2`).
+    fn is_key_enum_receiver_v2(&self) -> bool {
+        self.is_byte_cow() || self.bound_payload().is_some_and(Self::is_borrowed_key)
+    }
+
     /// Whether this type holds, by value, a reference to a place that holds
     /// references (`Trusted.MirSemantics.tyHasRefToHolderV2`).
     pub fn has_ref_to_holder_v2(&self) -> bool {
         match self {
-            Self::Ref { pointee, .. } => pointee.has_ref_leaf_v2(),
+            Self::Ref { mutability, pointee } => {
+                pointee.has_ref_leaf_v2()
+                    && !(*mutability == Mutability::Shared && pointee.is_key_enum_receiver_v2())
+            }
             Self::Option { elem } | Self::Array { elem, .. } | Self::UnsafeCell { inner: elem } => {
                 elem.has_ref_to_holder_v2()
             }
@@ -193,6 +204,18 @@ impl Ty {
                 !self.is_ref_enum_v2() && aty.variants().iter().any(Self::has_ref_to_holder_v2)
             }
             _ => false,
+        }
+    }
+
+    /// The references in this type that a signature may not hold, for a
+    /// refusal.
+    pub(super) fn refs_refused_in_signatures(&self) -> &'static str {
+        if self.has_nested_ref_v2() {
+            "a nested `&&T` reference"
+        } else if self.has_ref_to_holder_v2() {
+            "a reference to a place that holds references"
+        } else {
+            "a struct with an `Option` of a reference"
         }
     }
 

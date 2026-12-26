@@ -13,13 +13,15 @@
 //! The library writes these with raw pointers or with `assert_eq!`, so
 //! [`Collect::body`] builds their MIR again from methods that have a contract.
 
-use rustc_abi::{FieldIdx, VariantIdx};
+use rustc_abi::{BackendRepr, FieldIdx, Scalar, Size, VariantIdx};
 use rustc_hir::LangItem;
 use rustc_index::IndexVec;
 use rustc_infer::infer::TyCtxtInferExt;
 use rustc_middle::{
     mir,
-    ty::{self, TyCtxt, TypeVisitableExt, TypingEnv, fast_reject::SimplifiedType},
+    ty::{
+        self, TyCtxt, TypeVisitableExt, TypingEnv, fast_reject::SimplifiedType, layout::LayoutCx,
+    },
 };
 use rustc_span::{DUMMY_SP, def_id::DefId};
 use rustc_trait_selection::infer::InferCtxtExt;
@@ -76,6 +78,8 @@ pub(super) enum Collect {
 /// A `Vec` grows by "amortized" steps if it is not told the number of items,
 /// and the capacity that it ends up with shows in `Vec::capacity`. So the body
 /// must reserve as the library does.
+// RUSTC-WORKAROUND(#177): no interface says how a `Vec` collects and extends,
+// so this repeats what the library does in private.
 #[derive(Clone, Copy)]
 enum Room {
     /// The upper bound of the size hint of an iterator that is `TrustedLen`,
@@ -181,6 +185,9 @@ impl Collect {
                         let [none, some, done] = std::array::from_fn(|_| b.reserve());
                         let polled = poll(&mut b, iter, none, some)?;
                         b.enter(some);
+                        // If this unwound, it would have to drop the item. But
+                        // `room` elements are never too many for a `Vec`, and
+                        // an allocation that fails aborts.
                         b.call(with_capacity, &[elem.into()], vec![b.usize(room)], vec);
                         b.unwind_dropping(&[iter, vec]);
                         push(&mut b, vec_adt, elem, vec.into(), polled)?;
@@ -210,6 +217,9 @@ impl Collect {
                     if !holds(tcx, typing_env, trivial, elem) {
                         return Err(format!("it calls `<{elem:?} as Clone>::clone`"));
                     }
+                }
+                if copies_bytes(tcx, b.ty(iter)) && !has_no_padding(tcx, typing_env, elem) {
+                    return Err(format!("the library copies the bytes of a {elem:?} with padding"));
                 }
                 let vec = tcx.mk_place_deref(b.params()[0].into());
                 b.unwind_dropping(&[iter]);
@@ -383,6 +393,43 @@ fn into_iter<'tcx>(
     Ok((iter, room))
 }
 
+/// Whether `Extend::extend` of a `Vec` copies the buffer of the iterator `t`,
+/// an `IntoIter` or an `Iter` over items whose `Clone` copies them:
+///
+/// > unsafe { self.append_elements(slice) };
+///
+/// It moves the items of every other iterator one after another, like the loop
+/// of [`push_all`], and this loses their padding.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/spec_extend.rs#L20-L58
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L2934-L2947
+// RUSTC-WORKAROUND(#177): no interface says which items a `Vec` copies whole.
+fn copies_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    let ty::Adt(adt, _) = *t.kind() else { return false };
+    let path = core_or_alloc_def_path(tcx, adt.did());
+    matches!(path.as_deref(), Some("core::slice::iter::Iter" | "alloc::vec::into_iter::IntoIter"))
+}
+
+/// Whether every byte of a value of type `t` belongs to a scalar in it, so that
+/// a move of the value keeps them all.
+fn has_no_padding<'tcx>(tcx: TyCtxt<'tcx>, typing_env: TypingEnv<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    let Ok(layout) = tcx.layout_of(typing_env.as_query_input(t)) else { return false };
+    if let BackendRepr::Scalar(scalar @ Scalar::Initialized { .. }) = layout.backend_repr {
+        return scalar.size(&tcx) == layout.size;
+    }
+    match *t.kind() {
+        ty::Ref(..) | ty::RawPtr(..) => true,
+        ty::Array(elem, _) => has_no_padding(tcx, typing_env, elem),
+        ty::Adt(adt, _) if !adt.is_struct() => false,
+        ty::Adt(..) | ty::Tuple(_) => {
+            let cx = LayoutCx::new(tcx, typing_env);
+            let fields = (0..layout.fields.count()).map(|i| layout.field(&cx, i));
+            fields.clone().map(|f| f.size).fold(Size::ZERO, |a, b| a + b) == layout.size
+                && fields.clone().all(|f| has_no_padding(tcx, typing_env, f.ty))
+        }
+        _ => false,
+    }
+}
+
 /// Whether `next` of the iterator type `t`, a `TrustedLen` one, may panic. The
 /// library's iterators do not panic by themselves, but the closure of a `Map`
 /// may, and so may a `clone` that does more than to copy the item.
@@ -487,6 +534,7 @@ fn upper_bound<'tcx>(b: &mut Builder<'tcx>, iter: mir::Local) -> Result<mir::Ope
 /// > }
 ///
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/raw_vec/mod.rs#L158-L166
+// RUSTC-WORKAROUND(#177): no interface gives the first capacity of a `Vec`.
 fn min_non_zero_cap<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,

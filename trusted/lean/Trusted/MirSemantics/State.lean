@@ -988,15 +988,25 @@ iterator, or a pointer in it leads to one. -/
 noncomputable def holdsIteratorStateV2 : MirTy → Bool :=
   tyHasStructV2 isIteratorStateV2
 
+/-- Return `true` when a body may use a place of type `ty` only as a whole: it
+is the private state of an iterator, or a union that holds one. A field of such
+a union shows the bytes of the state in another field, or is a state that was
+built from other bytes. -/
+noncomputable def hidesIteratorStateV2 (ty : MirTy) : Bool :=
+  isIteratorStateV2 ty ||
+    match ty with
+    | .union_ _ _ => holdsIteratorStateV2 ty
+    | _ => false
+
 /-- The type of the place that `ps` projects out of a place of type `ty`, or
-`none` when it is a part of the private state of an iterator. A `.field`
-projection with another type than the field's faults on execution
+`none` when it is a part of a place that `hidesIteratorStateV2` keeps whole. A
+`.field` projection with another type than the field's faults on execution
 (`projectOneElemV2`, `projectMemoryLayoutV2`, `stepProjectedTyV2`), so its own
 type is taken here. -/
 noncomputable def projectOpaqueTyV2 : MirTy → List ProjectionElem → Option MirTy
   | ty, [] => some ty
   | ty, p :: ps =>
-    if isIteratorStateV2 ty then none
+    if hidesIteratorStateV2 ty then none
     else
       match p, ty with
       | .deref, .ref _ t | .deref, .rawPtr _ t | .deref, .box t
@@ -1008,15 +1018,16 @@ noncomputable def projectOpaqueTyV2 : MirTy → List ProjectionElem → Option M
       | .downcast _, _ => projectOpaqueTyV2 ty ps
       | _, _ => none
 
-/-- The type of `p`, unless it is a part of the state of an iterator. -/
+/-- The type of `p`, unless it is a part of the state of an iterator or of a
+union that holds one. -/
 noncomputable def opaquePlaceTyV2 (locals : List MirTy) (p : Place) :
     Option MirTy :=
   match getElem? locals p.localId with
   | some ty => projectOpaqueTyV2 ty p.projection
   | none => none
 
-/-- The type of `op`, unless it is a part of the state of an iterator or a
-constant that holds one. -/
+/-- The type of `op`, unless `opaquePlaceTyV2` has none for its place, or it is
+a constant that holds the state of an iterator. -/
 noncomputable def opaqueOperandTyV2 (locals : List MirTy) :
     Operand → Option MirTy
   | .copy p | .move p => opaquePlaceTyV2 locals p
@@ -1028,9 +1039,10 @@ noncomputable def isIteratorFreeV2 : Option MirTy → Bool
   | none => false
 
 /-- Return `true` when `rv` neither reads nor builds the private state of an
-iterator: it projects no field of one, builds none from its fields, and takes
-no raw pointer, cast, or union of a type that holds one. Moves, copies,
-borrows, and aggregates that hold a whole iterator keep it opaque. -/
+iterator: it projects no field of one, builds none from its fields, takes no
+raw pointer or cast of a type that holds one, and builds no union that holds
+one, nor one from it. Moves, copies, borrows, and other aggregates that hold a
+whole iterator keep it opaque. -/
 noncomputable def rvalueIteratorsOpaqueV2 (locals : List MirTy) :
     Rvalue → Bool
   | .use op | .useRetag op | .unaryOp _ op | .repeat_ op _ _
@@ -1049,7 +1061,8 @@ noncomputable def rvalueIteratorsOpaqueV2 (locals : List MirTy) :
       ops.all (fun op => (opaqueOperandTyV2 locals op).isSome)
   | .aggregateTuple ops | .aggregateArray _ ops | .aggregateAdtEnum _ _ ops =>
     ops.all (fun op => (opaqueOperandTyV2 locals op).isSome)
-  | .aggregateUnion _ _ op => isIteratorFreeV2 (opaqueOperandTyV2 locals op)
+  | .aggregateUnion ty _ op =>
+    !holdsIteratorStateV2 ty && isIteratorFreeV2 (opaqueOperandTyV2 locals op)
   | .aggregateRawPtr ty _ data metadata =>
     !holdsIteratorStateV2 ty &&
       isIteratorFreeV2 (opaqueOperandTyV2 locals data) &&
@@ -1072,8 +1085,9 @@ noncomputable def stmtIteratorsOpaqueV2 (locals : List MirTy) :
   | .unsupported => false
 
 /-- Return `true` when the contract of `op` is an operation of an iterator with
-private state, or moves a value of any type as a whole. Only Tree Borrows runs
-some of the operations. -/
+private state, or moves a value of any type as a whole. The sequential model
+refuses to run some of the operations, such as `.sliceTake`, which only Tree
+Borrows has. -/
 noncomputable def coreCallTakesIteratorV2 : CoreCallOp → Bool
   | .sliceIter | .sliceIntoIter | .sliceEnumerate | .sliceZip
   | .sliceChunksExact | .sliceWindows | .sliceTake | .sliceMap | .sliceNext
@@ -1118,12 +1132,17 @@ local of its own (`bodyIteratorUsesValidV2`).
   function boundary. The checks of arguments and results need a state that
   claims exactly the items that are left. That of a `vec::IntoIter` or
   `vec::Drain` claims none, and that of an `array::IntoIter` also claims those
-  that it has returned. -/
+  that it has returned.
+- A parameter may not have an `Enumerate` or a `ChunksExact`
+  (`isCountingIteratorV2`). The checks of arguments admit every count and width,
+  so a claim about the function would cover states that no caller has. -/
 noncomputable def bodyIteratorsOpaqueV2 (body : Body) : Bool :=
   !tyListHasStructV2 isIteratorStateV2 body.locals ||
     !body.isExternal &&
       !tyListHasStructV2 isOwningIteratorV2
         (body.locals.take (body.argumentCount + 1)) &&
+      !tyListHasStructV2 isCountingIteratorV2
+        ((body.locals.drop 1).take body.argumentCount) &&
       body.basicBlocks.all (fun bb =>
         bb.statements.all (stmtIteratorsOpaqueV2 body.locals) &&
           termIteratorsOpaqueV2 body.locals bb.terminator)
@@ -1554,6 +1573,11 @@ not admitted local types (`isSupportedV2LocalTy`), so no body can derive an
 alias of a heap buffer from raw pointers. A `*const` slice of such handles is
 admitted only to read its length (`ownedSlicePtrsFakeLoopV2`).
 
+A local that holds or leads to the private state of an iterator
+(`isIteratorStateV2`) counts as a reference as well. The logical fields of that
+of an `array::IntoIter` are plain data, but do not lie where the library has its
+own. A raw pointer to the field next to it in a struct would reach them.
+
 This does not cover the aliasing permission of raw-pointer arguments: a
 raw-pointer-only body that writes through a `*mut` argument the caller derived
 from a live `&T` is undefined behavior that Profile v2 does not detect. Callers
@@ -1571,7 +1595,8 @@ observing the symbolic body index instead of the address Miri reports. With
 no such source, every function pointer a raw-pointer body stores comes from
 provenance-free bits. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
+      tyListHasStructV2 isIteratorStateV2 body.locals) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
 /-- Reject nested references in the signatures of external stubs and of
@@ -1590,7 +1615,9 @@ noncomputable def bodyHasNestedRefSignatureV2 (body : Body) : Bool :=
 that holds references (`tyHasRefToHolderV2`). `BodyStaticAdmittedV2` and
 `bodyCallAdmittedV2` reject such a body: `refsStayInCallerMem` and
 `hasEscapingRodataPtr` look only at the references in the returned value, so a
-reference into the popped frame could escape behind one of them.
+reference into the popped frame could escape behind one of them. A shared
+reference to a `Cow` or `Bound` of a key is admitted. No parameter lets a body
+store a reference in one, so the key was there before the call.
 
 Parameters may hold such references. The entry and call checks follow them
 (`refsValidInMemList`, `valueAccessSpansList`, `ownedTreeOkV2`), and

@@ -23,8 +23,8 @@ use super::{
 use crate::{
     ir::{CoreCallOp, IntTy, IntWidth, Mutability, StructTy, Ty},
     memory::{
-        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, layout_of_ty, load_indirect,
-        ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
+        MemPlace, MemoryState, TargetEndian, decode_val, encode_val, iterator_valid, layout_of_ty,
+        load_indirect, ptr_add_in_mem, ref_access_spans, ref_access_spans_list, ref_valid_in_mem,
         refs_valid_in_mem, slice_get_unchecked_check, spans_pairwise_disjoint,
     },
     target::TargetLayout,
@@ -639,7 +639,8 @@ fn sort_key_rank(path: &[u64], ty: &Ty, val: &Val) -> Option<u128> {
 }
 
 /// `execSliceSortByKey`: sort the elements of `s` by their keys. The order of
-/// two different elements with equal keys is unspecified, so it is refused.
+/// two different elements with equal keys is unspecified, and so are the bytes
+/// of an element that a typed copy does not keep. Both are refused.
 fn exec_sort_by_key(
     mem: &mut MemoryState,
     endian: TargetEndian,
@@ -647,9 +648,12 @@ fn exec_sort_by_key(
     s: &SliceArg<'_>,
 ) -> Result<(), FaultDetail> {
     let no_key = || FaultDetail::unsupported("sorted element has no integer at the key path");
-    let lay = layout_of_ty(s.elem, true).filter(|lay| lay.size > 0).ok_or_else(no_key)?;
-    if s.len == 0 {
+    let lay = layout_of_ty(s.elem, true).ok_or_else(no_key)?;
+    if s.len < 2 {
         return Ok(());
+    }
+    if lay.size == 0 {
+        return Err(no_key());
     }
     let alloc_id = s.ptr.alloc_id.ok_or_else(|| {
         FaultDetail::undefined_classified(
@@ -668,7 +672,12 @@ fn exec_sort_by_key(
             )
         })?;
         let rank = sort_key_rank(path, s.elem, &val).ok_or_else(no_key)?;
-        entries.push((rank, encode_val(endian, s.elem, &val, true)?));
+        if encode_val(endian, s.elem, &val, true)? != stored {
+            return Err(FaultDetail::unsupported(
+                "sort of an element with other bytes than its value",
+            ));
+        }
+        entries.push((rank, stored.to_vec()));
     }
     entries.sort_by_key(|(rank, _)| *rank);
     if entries.windows(2).any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1) {
@@ -1021,7 +1030,7 @@ fn check_payload_valid(
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
-    refs_valid_in_mem(mem, endian, ty, val)?;
+    iterator_valid(mem, endian, ty, val)?;
     if !spans_pairwise_disjoint(&ref_access_spans(ty, val)) {
         return Err(FaultDetail::undefined("slice iterator references overlap"));
     }

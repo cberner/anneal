@@ -908,6 +908,25 @@ theorem refute_step_v2_manually_drop_guards :
       .error .undefined :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `ref_holders_wrap_fault`: wrapping or unwrapping a `&mut &u32` whose
+inner reference dangles is unsupported, because no step has used that one. -/
+theorem refute_manually_drop_refs_fault :
+    let ty : MirTy := .ref .mut (.ref .shared (.int .i32 false))
+    let wrapper : MirTy := .struct_ ⟨44, 8, 3, [0]⟩ [ty]
+    let v : Val := .ptr ⟨some 1, 0, .isize⟩
+    let mem : MemoryState :=
+      { allocations :=
+          [ { allocId := 1, alignLog2 := 3, mutability := .mut,
+              bytes := List.replicate 8 (.init 0 (some 9)) } ],
+        nextAllocId := 2 }
+    execCoreCallOp mem (.manuallyDropNew ty) [(ty, v)] wrapper =
+      .error .unsupported ∧
+    execCoreCallOp mem (.manuallyDropIntoInner ty)
+      [(wrapper, .tuple [v])] ty = .error .unsupported ∧
+    execCoreCallOp MemoryState.empty (.manuallyDropNew ty) [(ty, v)] wrapper =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Guards `step_v2_core_call_maybe_uninit_shape`,
 `step_v2_core_call_maybe_uninit_assume_init_undef`, and
 `step_v2_core_call_maybe_uninit_assume_init_ref_valid`: `MaybeUninit<u32>`

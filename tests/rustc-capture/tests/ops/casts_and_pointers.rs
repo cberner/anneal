@@ -952,7 +952,7 @@ pub fn raw_view_non_null(v: RawPtrView) -> bool {
         (
             "returned-ref-to-ref-struct",
             &b"#![no_std]\npub struct W<'a>(pub &'a u8);\npub fn f<'a>(r: &'a W<'a>) -> &'a W<'a> { r }\n"[..],
-            "nested `&&T` reference",
+            "contains a reference to a place that holds references",
         ),
         (
             "ref-field-mixed-with-vec",

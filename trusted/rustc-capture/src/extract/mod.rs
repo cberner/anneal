@@ -372,6 +372,7 @@ impl<'tcx> ExtractedBody<'tcx> {
         )?
         .with_tb_local_facts(self.tb_local_facts)?
         .with_tb_struct_field_facts(self.tb_struct_field_facts)?;
+        body.check_iterator_parameters()?;
         body.target_feature = self.target_feature;
         Ok((body, self.ffi_export))
     }

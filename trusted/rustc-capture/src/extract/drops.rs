@@ -849,15 +849,37 @@ fn elaborate_sysroot_borrow_ref_drop<'tcx>(
     Ok((entry_stmts, entry_term))
 }
 
-/// Whether the drop glue of `model`, which [`check_drop_glue_tree`] admits,
-/// does nothing although `rustc` has some. That is so for a value that holds an
-/// `array::IntoIter` and nothing else with drop glue. Its `Drop` impl asks
+/// Whether the drop glue of `t`, which [`check_drop_glue_tree`] admits, does
+/// nothing although `rustc` has some. That is so if every part of the value
+/// that has glue is an `array::IntoIter`. Its `Drop` impl asks
 /// "`if crate::mem::needs_drop::<T>()`" before it does anything, and an item of
 /// an iterator that the model has does not need a drop
 /// ([`super::calls::iterator_state_ty`]). Its only field is a `ManuallyDrop`.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/iter.rs#L333-L341
-pub(super) fn has_idle_glue(model: &ir::Ty) -> bool {
-    model.holds_array_iterator() && !model.needs_drop_v2()
+pub(super) fn has_idle_glue<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> bool {
+    let is_idle =
+        |t: ty::Ty<'tcx>| !t.needs_drop(tcx, typing_env) || has_idle_glue(tcx, typing_env, t);
+    match *t.kind() {
+        ty::Adt(adt, _)
+            if core_def_path(tcx, adt.did()).as_deref() == Some("core::array::iter::IntoIter") =>
+        {
+            true
+        }
+        ty::Adt(adt, args) => {
+            !adt.has_dtor(tcx)
+                && adt.all_fields().all(|field| {
+                    tcx.try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                        .is_ok_and(is_idle)
+                })
+        }
+        ty::Tuple(fields) => fields.iter().all(is_idle),
+        ty::Array(elem, _) => is_idle(elem),
+        _ => false,
+    }
 }
 
 /// Lower a `Drop` of a `vec::Drain` of items `item` at `place` to the contract
@@ -998,15 +1020,16 @@ pub(super) fn elaborate_drop<'tcx>(
     // Fast path: pure modeled drop glue (`Vec`/`Box`/composites with no user
     // `Drop` and no `ManuallyDrop<drop-bearing>`).
     if check_drop_glue_tree(tcx, typing_env, t, &mut Vec::new()).is_ok() {
-        if has_idle_glue(&model) {
-            let next = ir::Terminator::Goto { block: target };
-            return Ok((Vec::new(), RawTerminator::Resolved(next)));
-        }
-        if !model.needs_drop_v2() {
+        let idle = has_idle_glue(tcx, typing_env, t);
+        if model.needs_drop_v2() == idle {
             return Err(format!(
                 "Drop of {t:?}: rustc `needs_drop` is true, but the model's drop-glue predicate \
                  disagrees"
             ));
+        }
+        if idle {
+            let next = ir::Terminator::Goto { block: target };
+            return Ok((Vec::new(), RawTerminator::Resolved(next)));
         }
         return Ok((
             Vec::new(),

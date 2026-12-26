@@ -22,7 +22,10 @@
 //! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/iterator.rs#L2589-L2674
 
 use rustc_hir::LangItem;
-use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+use rustc_middle::{
+    traits::ImplSource,
+    ty::{self, TyCtxt, TypingEnv},
+};
 use rustc_span::{DUMMY_SP, def_id::DefId};
 
 use super::super::calls::{core_or_alloc_def_path, is_int_range, iterator_state_ty};
@@ -68,7 +71,7 @@ impl Pass {
     ///   "`self.n.min(self.iter.size())`" items by index, and if there is none
     ///   it does not run the closures over the items that a `Skip` skips.
     /// - An iterator of the crate has only the default methods, if its impl
-    ///   defines nothing but `next`.
+    ///   defines nothing but `next` and specializes no other.
     ///
     /// A closure in an adapter may have no drop glue. The nested closures drop
     /// it at another time than the adapter does.
@@ -78,6 +81,8 @@ impl Pass {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/range.rs#L1299-L1343
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/array/iter/iter_inner.rs#L250-L267
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/into_iter.rs#L347-L405
+    // RUSTC-WORKAROUND(#177): no interface says what an iterator's own `fold`
+    // does, so this is private knowledge of the library.
     pub(super) fn is_loop<'tcx>(
         self,
         tcx: TyCtxt<'tcx>,
@@ -143,18 +148,22 @@ fn is_iterator_of_one(path: &str) -> bool {
     )
 }
 
-/// The impl of `Iterator` for `t`, if there is one.
+/// The impl of `Iterator` for `t`, if there is one and it specializes no other.
+/// A method that a specialization does not define comes from the impl that it
+/// specializes, before the one that the trait provides.
 fn iterator_impl<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     t: ty::Ty<'tcx>,
 ) -> Option<DefId> {
     let next = tcx.require_lang_item(LangItem::IteratorNext, DUMMY_SP);
-    let args = tcx.mk_args(&[t.into()]);
-    match ty::Instance::try_resolve(tcx, typing_env, next, args).ok()??.def {
-        ty::InstanceKind::Item(next) => tcx.impl_of_assoc(next),
-        _ => None,
-    }
+    let iterator = tcx.trait_of_assoc(next)?;
+    let of = typing_env.as_query_input(ty::TraitRef::new(tcx, iterator, [t]));
+    let ImplSource::UserDefined(found) = tcx.codegen_select_candidate(of).ok()? else {
+        return None;
+    };
+    let parent = tcx.specialization_graph_of(iterator).ok()?.parent(found.impl_def_id);
+    (parent == iterator).then_some(found.impl_def_id)
 }
 
 /// Whether `imp` defines no function but `next`. Then every other method of

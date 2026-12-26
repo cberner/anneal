@@ -1387,20 +1387,24 @@ fn hook_eval_static_local<'tcx>(
     res
 }
 
+/// Refuse every evaluation that reads a `static` of another crate, also that of
+/// a `static` of this crate. The value comes from the metadata of the other
+/// crate, whose session computed it without the options that capture requires.
+/// So it can have values in its padding (`-Zextra-const-ub-checks`), which a
+/// `static` that is read from it would keep. A pointer to such a `static` needs
+/// no value and does not get here.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_metadata/src/rmeta/encoder.rs#L1594-L1599
 fn hook_eval_static_extern<'tcx>(
     tcx: TyCtxt<'tcx>,
     def_id: DefId,
 ) -> EvalStaticInitializerRawResult<'tcx> {
-    let read_from_const = in_const_eval();
     let _guard = EvalGuard::enter(EvalKind::Static);
-    if read_from_const {
-        with_state(|s| {
-            s.hook_violations.insert(CtfeViolation::ambient(format!(
-                "CTFE read of external static `{}` is unsupported",
-                tcx.def_path_str(def_id),
-            )));
-        });
-    }
+    with_state(|s| {
+        s.hook_violations.insert(CtfeViolation::ambient(format!(
+            "CTFE read of external static `{}` is unsupported",
+            tcx.def_path_str(def_id),
+        )));
+    });
     (orig_providers().eval_static_extern)(tcx, def_id)
 }
 
@@ -2166,6 +2170,7 @@ pub(crate) fn finalize_and_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::family::lower::tests::run_unit_session;
 
     #[test]
     fn late_codegen_does_not_exempt_a_shared_callee() {
@@ -2216,6 +2221,41 @@ mod tests {
         state.selected_body_roots.clear();
         state.local_const_roots.insert(early);
         assert_eq!(violations(&state), both);
+    }
+
+    /// `CACHED_POW10` is a `static` of `core`. A pointer to it reads nothing.
+    #[test]
+    fn evaluations_read_no_static_of_another_crate() {
+        let violations = |item: &str| {
+            let path = "core::num::imp::flt2dec::strategy::grisu::CACHED_POW10";
+            let src = format!("#![feature(num_internals)]\nuse {path};\n{item}");
+            let configure = |opts: &mut rustc_session::config::Options| {
+                opts.unstable_features = rustc_feature::UnstableFeatures::Allow;
+                opts.edition = rustc_span::edition::Edition::Edition2024;
+            };
+            let queries = Some(install_session_query_overrides as fn(&_, &mut _));
+            let mut found = BTreeSet::new();
+            run_unit_session("external_static", &src, configure, queries, |tcx| {
+                for def in tcx.hir_body_owners() {
+                    match tcx.def_kind(def) {
+                        DefKind::Static { .. } => {
+                            tcx.eval_static_initializer(def).unwrap();
+                        }
+                        _ => {
+                            tcx.const_eval_poly(def.to_def_id()).unwrap();
+                        }
+                    }
+                }
+                found = with_state(|s| {
+                    s.hook_violations.iter().map(|v| v.message.replace(path, "_")).collect()
+                });
+            });
+            found
+        };
+        let refused = BTreeSet::from(["CTFE read of external static `_` is unsupported".into()]);
+        assert_eq!(violations("static READ: i16 = CACHED_POW10[0].2;"), refused);
+        assert_eq!(violations("const READ: i16 = CACHED_POW10[0].2;"), refused);
+        assert_eq!(violations("static POINTER: &i16 = &CACHED_POW10[0].2;"), BTreeSet::new());
     }
 
     #[test]

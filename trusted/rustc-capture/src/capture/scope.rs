@@ -24,7 +24,7 @@ use rustc_middle::ty::{self, TyCtxt};
 use rustc_span::{def_id::LocalDefId, sym};
 
 pub(super) use self::{collisions::*, consts::*, exclusion::*, generics::*, statics::*, stubs::*};
-use crate::{extract, ir, tripwires};
+use crate::{extract, tripwires};
 
 pub(super) fn callable(kind: DefKind) -> bool {
     matches!(kind, DefKind::Fn | DefKind::AssocFn)
@@ -358,9 +358,7 @@ pub(super) fn whole_crate_item(
         // through its instances, as the function is
         // ([`admit_generic_callable`]).
         DefKind::Closure if has_body => {
-            if is_generic_item(tcx, def, kind, has_body)
-                && ir::AliasingMode::current() == ir::AliasingMode::NoAliasingV2
-            {
+            if is_generic_item(tcx, def, kind, has_body) {
                 extract::closure_definition(tcx, def.to_def_id())?;
                 extract::codegen_attrs(tcx, def)?;
             } else {

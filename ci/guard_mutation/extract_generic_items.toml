@@ -245,6 +245,22 @@ replacement = "            let named = named_functions(tcx, instance)?.into_iter
 unit_test_name = "capture::scope::generics::tests::used_instances_include_those_that_provided_items_name"
 
 [[guards]]
+guard_id = "extract_generic_used_by_name_in_a_type"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "capture"
+description = "Mentions finds the functions that the arguments of a type name"
+anchor = "        for arg in ty.walk() {"
+replacement = "        for arg in ty.walk().take(1) {"
+negative_source = """
+fn helper<T: Copy>(_t: T) { let _: &'static dyn Send = &1u8; }
+#[allow(unreachable_code)]
+pub fn get() -> Option<impl Fn(u8)> { return None; Some(helper::<u8>) }
+pub fn plain() {}
+"""
+capture_scope = "crate"
+expected_baseline_diagnostic = "marker-only trait objects without a principal trait are unsupported"
+
+[[guards]]
 guard_id = "extract_generic_fixed_through_public_constants"
 target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
 mode = "unit"

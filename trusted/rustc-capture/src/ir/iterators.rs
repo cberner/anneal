@@ -18,8 +18,8 @@
 use serde::Serialize;
 
 use super::{
-    Block, CoreCallOp, IntTy, IntWidth, Mutability, Operand, Place, PlaceElem, Rvalue, Statement,
-    Terminator, Ty,
+    AliasingMode, Block, Body, CoreCallOp, IntTy, IntWidth, Mutability, Operand, Place, PlaceElem,
+    Rvalue, Statement, Terminator, Ty,
 };
 
 /// An operation on `core::slice::Iter`, `core::slice::IterMut`,
@@ -72,8 +72,9 @@ impl IteratorOp {
         let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
         match (self, args) {
             (Self::SizeHint, [Ty::Ref { mutability: Mutability::Shared, pointee }]) => {
-                // A tuple of owned data is a struct with `rustc`'s layout.
-                pointee.slice_iterator_fields().is_some()
+                // The slice in a `Windows` does not say how many it has left. A
+                // tuple of owned data is a struct with `rustc`'s layout.
+                pointee.slice_iterator_fields().is_some_and(|f| !matches!(f, [_, Ty::NonZero(_)]))
                     && matches!(dst, Ty::Struct(sty) if matches!(sty.fields(),
                         [lower, Ty::Option { elem: upper }]
                             if *lower == usize_ty && **upper == usize_ty))
@@ -139,10 +140,14 @@ impl Ty {
             || self.drain_item().is_some()
     }
 
-    /// Whether a value of this type holds the private state of an
-    /// `array::IntoIter`, or a pointer in it leads to one.
-    pub(crate) fn holds_array_iterator(&self) -> bool {
-        self.has_struct(&|ty| ty.array_iterator_items().is_some())
+    /// Whether this is the private state of an `Enumerate` or a `ChunksExact`,
+    /// which has a number next to its slice
+    /// (`Trusted.MirSemantics.isCountingIteratorV2`).
+    pub(super) fn is_counting_iterator(&self) -> bool {
+        matches!(
+            self.slice_iterator_fields(),
+            Some([Self::Ref { .. }, Self::Int(_)] | [Self::Ref { .. }, Self::Int(_), _])
+        )
     }
 
     /// Whether a value of this type holds the private state of an iterator, or
@@ -179,14 +184,39 @@ impl Ty {
     }
 }
 
+impl Body {
+    /// Refuses a parameter with the state of an `Enumerate` or a `ChunksExact`.
+    /// The checks of arguments admit every count and width, so a claim about
+    /// the function would cover states that no caller has
+    /// (`Trusted.MirSemantics.bodyIteratorsOpaqueV2`).
+    pub(crate) fn check_iterator_parameters(&self) -> Result<(), String> {
+        if self.aliasing_mode != AliasingMode::NoAliasingV2 {
+            return Ok(());
+        }
+        let params = &self.local_tys[1..=self.arg_count];
+        match params.iter().zip(1..).find(|(ty, _)| ty.has_struct(&Ty::is_counting_iterator)) {
+            Some((ty, idx)) => Err(format!(
+                "parameter _{idx} of type {ty:?} holds an `Enumerate` or a `ChunksExact`, whose \
+                 count or width the checks of arguments do not limit"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The type of `place`, or an error if it is a part of the private state of an
-/// iterator (`Trusted.MirSemantics.opaquePlaceTyV2`).
+/// iterator or of a union that holds one
+/// (`Trusted.MirSemantics.opaquePlaceTyV2`). One field of the union would show
+/// the state in another one, or take other bytes for a state.
 fn place_ty(local_tys: &[Ty], place: &Place) -> Result<Ty, String> {
     let unknown = || format!("no type for the place {place:?}");
     let mut cur = local_tys.get(place.local as usize).ok_or_else(unknown)?.clone();
     for elem in &place.projection {
         if cur.slice_iterator_fields().is_some() {
             return Err("access to the private state of an iterator".into());
+        }
+        if matches!(cur, Ty::Union(_)) && cur.contains_iterator() {
+            return Err("access to a union that holds the private state of an iterator".into());
         }
         cur = match (elem, cur) {
             (PlaceElem::Deref, Ty::Ref { pointee, .. } | Ty::RawPtr { pointee, .. }) => *pointee,
@@ -261,7 +291,10 @@ fn check_rvalue(local_tys: &[Ty], value: &Rvalue) -> Result<(), String> {
         | Rvalue::AggregateAdtEnum { fields, .. } => {
             fields.iter().try_for_each(|op| operand(op).map(drop))
         }
-        Rvalue::AggregateUnion { val, .. } => opaque(&operand(val)?),
+        Rvalue::AggregateUnion { union_ty, val, .. } => {
+            opaque(union_ty)?;
+            opaque(&operand(val)?)
+        }
         Rvalue::AggregateRawPtr { pointee_ty, data_ptr, meta, .. } => {
             opaque(pointee_ty)?;
             opaque(&operand(data_ptr)?)?;

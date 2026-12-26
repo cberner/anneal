@@ -82,11 +82,11 @@ const UNSUPPORTED_CAPTURE_RULES: &[DetailRule] = &[
     DetailRule {
         needle: "outside the Profile v2 type fragment",
         hint: "Profile v2 admits references and raw pointers to scalars, fixed arrays, admitted \
-               structs, and slices of these (`&T`, `&mut T`, `&[T]`, `*const T`, `*mut T`), and \
-               references to places that hold references (`&&T`, `&mut &T`, `&StructWithRef`, \
-               `&mut Option<&T>`); slices, arrays, `Vec`s, and `Box`es of references, and raw \
-               pointers to references, are not supported yet. Refactor the selected function or \
-               narrow scope with `--select <fn>`.",
+               structs, and slices of these (`&T`, `&mut T`, `&[T]`, `*const T`, `*mut T`) and, \
+               without `--concurrent`, references to places that hold references (`&&T`, \
+               `&mut &T`, `&StructWithRef`, `&mut Option<&T>`); slices, arrays, `Vec`s, and \
+               `Box`es of references, and raw pointers to references, are not supported yet. \
+               Refactor the selected function or narrow scope with `--select <fn>`.",
     },
     DetailRule {
         needle: "unsupported type: ",

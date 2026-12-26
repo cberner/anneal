@@ -69,14 +69,30 @@ fn keys_are_read_as_the_target_stores_them() {
     });
 }
 
+/// The library may move an element by a typed copy, which does not keep the
+/// bytes of its padding, or byte by byte. It moves nothing in a slice of one
+/// element.
 #[test]
-fn padding_does_not_survive() {
-    let entry = strukt(9, 4, 1, &[(0, U8), (2, U16)]);
-    let (got, mem) = sort(entry, &[1], 1, &[1, 2, 3, 4]);
+fn bytes_that_are_not_part_of_an_element_have_no_result() {
+    let entry = || strukt(9, 4, 1, &[(0, U8), (2, U16)]);
+    let op = json!({ "kind": "slice_sort_by_key", "path": [0] });
+    let sort_padded = |bytes: &[u8], padding: Option<AllocByte>| {
+        let mut given = alloc(1, MUT, bytes);
+        if let Some(padding) = padding {
+            given.bytes.iter_mut().skip(1).step_by(4).for_each(|byte| *byte = padding);
+        }
+        let args = [(reference(MUT, slice(entry())), slice_at(1, 0, bytes.len() as u64 / 4))];
+        call_for(X86_64, &[given], &op, &args, &Ty::Unit)
+    };
+    let (two, sorted) = ([2, 0, 3, 4, 1, 0, 5, 6], [1, 0, 5, 6, 2, 0, 3, 4]);
+    assert_eq!(sort_padded(&two, None).0, Unsupported);
+    let (got, mem) = sort_padded(&two, Some(AllocByte::Uninit));
     assert_eq!(got, Returned(Val::Unit));
-    let mut want = alloc(1, MUT, &[1, 2, 3, 4]);
-    want.bytes[1] = AllocByte::Uninit;
+    let mut want = alloc(1, MUT, &sorted);
+    want.bytes.iter_mut().skip(1).step_by(4).for_each(|byte| *byte = AllocByte::Uninit);
     assert_eq!(mem, [want]);
+    let one = [1, 2, 3, 4];
+    assert_eq!(sort_padded(&one, None), (Returned(Val::Unit), vec![alloc(1, MUT, &one)]));
 }
 
 #[test]
@@ -91,6 +107,6 @@ fn an_unspecified_order_is_refused() {
 fn a_path_without_an_integer_is_refused() {
     let entry = || strukt(11, 2, 0, &[(0, Ty::Bool), (1, U8)]);
     for path in [&[][..], &[0], &[1, 0], &[2]] {
-        assert_eq!(sort(entry(), path, 1, &[1, 2]).0, Unsupported);
+        assert_eq!(sort(entry(), path, 2, &[1, 2, 1, 2]).0, Unsupported);
     }
 }

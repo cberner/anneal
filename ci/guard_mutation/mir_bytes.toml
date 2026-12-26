@@ -2232,6 +2232,19 @@ theorem_name = "refute_bytes_union_data_tag"
 sanity_module = "PositiveSanity"
 
 [[guards]]
+guard_id = "bytes_union_data_tag_none"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "isTagByteV2 counts no byte of an enum without a tag"
+anchor = """
+  let (offset, size) := adtTagSpanV2 l"""
+replacement = """
+  let (offset, size) := (l.tagOffset, l.tagWidth.byteSize)"""
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_union_data_tag"
+sanity_module = "PositiveSanity"
+
+[[guards]]
 guard_id = "bytes_decode_simd_admitted_guard"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"

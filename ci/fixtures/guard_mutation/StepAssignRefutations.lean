@@ -570,18 +570,24 @@ noncomputable def sRecFieldAssignFrame : FrameState := {
 changes the bytes of that part and no others. The union is
 `#[repr(C)] union { padded: Padded, words: [u32; 2] }` with
 `#[repr(C)] struct Padded { a: u16, b: u32 }`. The write to `padded.b` needs no
-value of `a`, and keeps the padding of `Padded`, which `words` covers. -/
+value of `a`, and keeps the padding of `Padded`, which `words` covers. A write
+to all of `padded` leaves no value in that padding. -/
 theorem refute_step_v2_union_update_part :
     let u32Ty : MirTy := .int .i32 false
     let padded : MirTy := .struct_ ⟨61, 8, 2, [0, 4]⟩ [.int .i16 false, u32Ty]
     let byte (n : UInt8) : AllocByte := .init n none
-    updateValAtProjV2 (.union_ ⟨62, 8, 2, [0, 0]⟩ [padded, .array u32Ty 2])
-        (.bytes [byte 1, .uninit, byte 3, .uninit, .uninit, .uninit, .uninit,
-          .uninit])
-        [.field 0 padded, .field 1 u32Ty] (.scalar ⟨.i32, false, 9⟩) =
+    let unionTy : MirTy := .union_ ⟨62, 8, 2, [0, 0]⟩ [padded, .array u32Ty 2]
+    let old : Val := .bytes [byte 1, .uninit, byte 3, .uninit, .uninit, .uninit,
+      .uninit, .uninit]
+    let nine : Val := .scalar ⟨.i32, false, 9⟩
+    updateValAtProjV2 unionTy old [.field 0 padded, .field 1 u32Ty] nine =
       .ok (.bytes [byte 1, .uninit, byte 3, .uninit, byte 9, byte 0, byte 0,
+        byte 0]) ∧
+    updateValAtProjV2 unionTy old [.field 0 padded]
+        (.tuple [.scalar ⟨.i16, false, 5⟩, nine]) =
+      .ok (.bytes [byte 5, byte 0, .uninit, .uninit, byte 9, byte 0, byte 0,
         byte 0]) :=
-  rfl
+  ⟨rfl, rfl⟩
 
 /-- Guard `step_v2_rec_update_proj`: `validatePlaceProjV2` and
 `updateValAtProjV2` unfold `.recAdt` so field assignment on an immediate

@@ -62,7 +62,9 @@ PROFILE_ALLOWED_ROOTS = {
 PROFILE_V1_ASSUMPTION = "experimental pointer-free MIR semantics"
 PROFILE_V2_ASSUMPTION_PREFIX = "experimental Profile v2 MIR semantics"
 PROFILE_V2_REQUIRED_ASSUMPTION_PHRASES = (
+    "references stored behind references",
     "no aliasing model",
+    "its lifetime is not checked",
     "raw-pointer arguments are assumed to carry provenance",
     "including those of unsafe functions",
     "decode to a valid value of the pointee type",

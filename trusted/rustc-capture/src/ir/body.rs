@@ -140,9 +140,15 @@ fn slice_iterator_signature(mode: AliasingMode, op: &CoreCallOp, args: &[Ty], ds
         return tb_slice_iterator_signature(op, args, dst);
     }
     let u = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    // The concurrent model has the iterators over scalars only
+    // (`Trusted.MirSemantics.isScalarIteratorState`).
+    let has_elem = |elem: &Ty| match mode {
+        AliasingMode::NoAliasingV2 => elem.is_sized_no_ref() || elem.is_owned_data(),
+        _ => elem.is_array_eq_elem_supported(),
+    };
     let element = |s: &Ty| match s {
         Ty::Ref { mutability, pointee } => match &**pointee {
-            Ty::Slice { elem } if elem.is_sized_no_ref() || elem.is_owned_data() => {
+            Ty::Slice { elem } if has_elem(elem) => {
                 Some(Ty::Ref { mutability: *mutability, pointee: elem.clone() })
             }
             _ => None,
@@ -430,7 +436,8 @@ fn moves_out_of_local(projection: &[PlaceElem]) -> bool {
         Some(PlaceElem::Downcast { .. }) => AliasingMode::current() == AliasingMode::NoAliasingV2,
         _ => false,
     };
-    let is_field = |e: &PlaceElem| matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. });
+    let is_field =
+        |e: &PlaceElem| matches!(e, PlaceElem::Field { .. } | PlaceElem::Downcast { .. });
     from_first && projection.iter().all(is_field)
 }
 
@@ -803,6 +810,14 @@ pub(crate) fn validate_local_tys_with_exemptions(
     if local_tys.iter().any(Ty::has_ref_v2) && has_non_fake_raw_ptr {
         return Err("body mixes reference and raw-pointer locals, which Profile v2 \
              refuses because it does not model Rust's pointer aliasing rules"
+            .to_string());
+    }
+    // A pointer to the field next to an `array::IntoIter` in a struct could
+    // reach the state of the iterator, whose fields lie elsewhere in the
+    // library's own.
+    if local_tys.iter().any(Ty::contains_iterator) && has_non_fake_raw_ptr {
+        return Err("body has a raw-pointer local and the private state of an iterator, \
+             whose bytes the pointer could show"
             .to_string());
     }
     Ok(())
@@ -1344,8 +1359,9 @@ impl Body {
                 && (ty.has_nested_ref_v2() || ty.needs_ref_holder_v2())
         }) {
             return Err(format!(
-                "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                 which Profile v2 does not admit in this signature"
+                "signature local _{idx} of type {ty:?} contains {}, \
+                 which Profile v2 does not admit in this signature",
+                ty.refs_refused_in_signatures()
             ));
         }
         // Only a body shows that it leaves the state of an iterator to the
@@ -1577,8 +1593,9 @@ impl Body {
         if mode == AliasingMode::NoAliasingV2 {
             if idx == 0 && ty.has_ref_to_holder_v2() {
                 return Err(format!(
-                    "signature local _{idx} of type {ty:?} contains a nested `&&T` reference, \
-                     which Profile v2 does not admit in a return type"
+                    "signature local _{idx} of type {ty:?} contains {}, \
+                     which Profile v2 does not admit in a return type",
+                    ty.refs_refused_in_signatures()
                 ));
             }
             return Ok(());

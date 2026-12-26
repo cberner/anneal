@@ -1703,8 +1703,7 @@ fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2(
     }
 
     // `&&[&u8]`, `&&*const u8`, and `*const &str` remain rejected fail-closed.
-    let raw_u8 =
-        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
+    let raw_u8 = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
     let bad_nested = [
         Ty::Ref {
             mutability: Mutability::Shared,
@@ -1725,10 +1724,7 @@ fn str_and_slice_refs_admitted_in_nested_ref_locals_and_rejected_in_ref_enum_v2(
                 pointee: Box::new(raw_u8),
             }),
         },
-        Ty::RawPtr {
-            mutability: Mutability::Shared,
-            pointee: Box::new(shared_str),
-        },
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(shared_str) },
     ];
     for ty in &bad_nested {
         assert!(!ty.is_supported_v2_local(), "unexpectedly admitted {ty:?}");
@@ -1984,8 +1980,7 @@ fn generic_ptr_or_ref_struct_enforces_no_mix_and_identity() {
     let mut_ref_u8 = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
     let raw_u8 = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty.clone()) };
     let raw_mut_str = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(Ty::Str) };
-    let ref_raw_u8 =
-        Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
+    let ref_raw_u8 = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
     let nested_raw_u8 =
         Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(raw_u8.clone()) };
 

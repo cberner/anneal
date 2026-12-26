@@ -21,7 +21,9 @@ use super::{
 };
 use crate::{
     ir::{CoreCallOp, Mutability, Ty},
-    memory::{MemoryState, TargetEndian, layout_of_ty, refs_valid_in_mem, values_disjoint},
+    memory::{
+        MemoryState, TargetEndian, layout_of_ty, ref_or_refs_valid, refs_fault, values_disjoint,
+    },
     value::{
         FaultDetail, Val, is_option_payload_supported_v2, is_ref_holder_ty_v2, is_sized_no_ref_v2,
         variant_fields,
@@ -80,11 +82,12 @@ pub(super) fn check_payload(
     ty: &Ty,
     val: &Val,
 ) -> Result<(), FaultDetail> {
-    refs_valid_in_mem(mem, endian, ty, val)?;
+    ref_or_refs_valid(mem, endian, ty, val)?;
     if values_disjoint(mem, endian, core::slice::from_ref(ty), core::slice::from_ref(val)) {
         Ok(())
     } else {
-        Err(FaultDetail::undefined("overlapping mutable references in an enum payload"))
+        let overlap = FaultDetail::undefined("overlapping mutable references in an enum payload");
+        Err(refs_fault(core::slice::from_ref(ty), overlap))
     }
 }
 

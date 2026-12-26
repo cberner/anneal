@@ -21,7 +21,7 @@ use crate::{
     ir::{CastKind, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
         MemoryState, TargetEndian, decode_uint, encode_uint, int_layout, layout_of_ty,
-        refs_valid_in_mem,
+        ref_or_refs_valid, refs_valid_in_mem,
     },
     ops::eval_int_to_int_cast,
     target::TargetLayout,
@@ -252,7 +252,7 @@ fn exec_option_unwrap(
     match args {
         [(Ty::Option { elem }, Val::OptionVal(opt))] if inner.structural_eq(elem) => match opt {
             Some(v) => {
-                refs_valid_in_mem(mem, endian, inner, v)?;
+                ref_or_refs_valid(mem, endian, inner, v)?;
                 returned((**v).clone())
             }
             None => Ok(CoreCallValue::Panicked(NONE)),

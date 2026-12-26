@@ -29,7 +29,8 @@ use crate::{
         FaultDetail, PtrVal, RecScope, UbClass, Val, drain_item, has_heap_handle_v2,
         has_nested_heap_handle_v2, is_borrowed_key, is_byte_cow, is_key_enum_receiver,
         is_opaque_val, is_owned_data_ty_v2, is_ref_holder_ty_v2, is_ref_place_ty_v2,
-        is_slice_iterator_state, is_string, needs_drop_v2, resolve_rec, vec_iter_item,
+        is_slice_iterator_state, is_string, needs_drop_v2, needs_ref_holder_v2, resolve_rec,
+        vec_iter_item,
     },
 };
 
@@ -336,6 +337,9 @@ impl NestedSpans<'_, '_> {
                     self.value(in_heap, is_mut, scope, vty, payload);
                 }
             }
+            (Ty::UnsafeCell { inner }, v) if needs_ref_holder_v2(inner) => {
+                self.value(in_heap, is_mut, scope, inner, v);
+            }
             _ => {}
         }
     }
@@ -564,6 +568,9 @@ fn collect_entry_owners(
             Some(vty) => collect_entry_owners(mem, endian, vty, payload, out),
             None => Ok(()),
         },
+        (Ty::UnsafeCell { inner }, v) if needs_ref_holder_v2(inner) => {
+            collect_entry_owners(mem, endian, inner, v, out)
+        }
         _ => Ok(()),
     }
 }

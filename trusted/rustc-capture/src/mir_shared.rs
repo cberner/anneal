@@ -1110,16 +1110,24 @@ pub(crate) fn codegen_attrs_for_def_with_options(
 
 /// Whether a value of type `t` may hold a `&mut` reference, in any variant and
 /// at any depth of its fields. A shared reference or raw pointer holds none,
-/// whatever it points to. An associated type counts as the type that it stands
-/// for. A type parameter, or an associated type of one, counts as holding none,
-/// because `rustc` copies a value of such a type only when it is `Copy`, which
-/// a type that holds a `&mut` reference never is.
+/// whatever it points to, and neither does a `Copy` type, such as a struct with
+/// a `PhantomData<&mut T>`: "copying `&mut T` would create an aliased mutable
+/// reference", and "If you try to implement `Copy` on a struct or enum
+/// containing non-`Copy` data, you will get the error [E0204]". An associated
+/// type counts as the type that it stands for. A type parameter, or an
+/// associated type of one, counts as holding none, because `rustc` copies a
+/// value of such a type only when it is `Copy`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/marker.rs#L415-L416
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/marker.rs#L422-L423
 fn may_hold_mut_ref<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: ty::TypingEnv<'tcx>,
     t: ty::Ty<'tcx>,
     seen: &mut Vec<ty::Ty<'tcx>>,
 ) -> bool {
+    if tcx.type_is_copy_modulo_regions(typing_env, t) {
+        return false;
+    }
     let mut holds = |t| may_hold_mut_ref(tcx, typing_env, t, seen);
     match t.kind() {
         ty::Ref(_, _, mutability) => mutability.is_mut(),
@@ -1236,8 +1244,7 @@ pub(crate) fn check_nested_mut_ref_copies<'tcx>(
                     continue;
                 };
                 if !matches!(src.projection.first(), Some(mir::ProjectionElem::Deref))
-                    || !(nested[src.local.as_usize()]
-                        || holders && copies.contains_key(&src.local))
+                    || !(nested[src.local.as_usize()] || holders && copies.contains_key(&src.local))
                     || !matches!(src.ty(body, tcx).ty.kind(), ty::Ref(_, _, Mutability::Mut))
                 {
                     continue;

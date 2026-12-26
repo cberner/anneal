@@ -126,6 +126,76 @@ fn the_other_modes_keep_their_limits_on_closures() {
     });
 }
 
+/// Tree Borrows captures a closure in a generic function only for a function
+/// that `--instantiate` names. So a closure is no instance of its own there.
+#[test]
+fn a_closure_is_an_instance_only_in_the_default_profile() {
+    let src = "pub fn f() -> u8 { g(3) } fn g<T: Copy>(x: T) -> T { let h = |y: T| y; h(x) }";
+    run_unit_tcx("closures", src, |tcx| {
+        let closure = tcx.hir_body_owners().find(|d| tcx.def_kind(*d) == DefKind::Closure).unwrap();
+        let t = tcx.type_of(closure).instantiate(tcx, tcx.mk_args(&[tcx.types.u8.into()]));
+        let ty::Closure(def, args) = *t.skip_norm_wip().kind() else { panic!("{t:?}") };
+        let instance = ty::Instance::new_raw(def, args);
+        for mode in [
+            ir::AliasingMode::NoAliasingV2,
+            ir::AliasingMode::TreeBorrowsV3,
+            ir::AliasingMode::ConcurrentV2,
+        ] {
+            let _scope = mode.enter();
+            let expected = mode == ir::AliasingMode::NoAliasingV2;
+            assert_eq!(is_closure_instance(tcx, instance), expected, "{mode:?}");
+        }
+    });
+}
+
+/// A library body that takes any iterator drops it at the end. Dropping a slice
+/// iterator does nothing. Tree Borrows runs no library body and has no
+/// translation for the drop. The concurrent profile has no slice iterators.
+#[test]
+fn a_slice_iterator_is_dropped_only_in_the_default_profile() {
+    let options = |opts: &mut rustc_session::config::Options| {
+        opts.unstable_opts.mir_preserve_ub = true;
+    };
+    for (iter, mode) in [
+        ("iter()", ir::AliasingMode::NoAliasingV2),
+        ("windows(2)", ir::AliasingMode::TreeBorrowsV3),
+    ] {
+        let src = format!("pub fn f(v: &[usize]) {{ let _iter = v.{iter}; }}");
+        run_unit_tcx_with("closures", &src, options, |tcx| {
+            let def = tcx.hir_body_owners().next().unwrap();
+            let mut body = tcx.mir_drops_elaborated_and_const_checked(def).borrow().clone();
+            let extract =
+                |body: &_| extract_body_with_aliasing(tcx, def, body, Normal(&[]), false, mode);
+            extract(&body).unwrap();
+
+            let is_iter = |decl: &mir::LocalDecl<'_>| decl.ty.is_adt();
+            let iter = body.local_decls.iter().position(is_iter).unwrap();
+            let blocks = body.basic_blocks_mut();
+            let returns =
+                |b: &mir::BasicBlockData<'_>| b.terminator().kind == TerminatorKind::Return;
+            let last = blocks.indices().find(|&b| returns(&blocks[b])).unwrap();
+            let end = blocks[last].clone();
+            blocks[last].statements.clear();
+            let target = blocks.push(end);
+            blocks[last].terminator_mut().kind = TerminatorKind::Drop {
+                place: mir::Local::from_usize(iter).into(),
+                target,
+                unwind: mir::UnwindAction::Continue,
+                replace: false,
+                drop: None,
+                async_fut: None,
+            };
+            let refusal = extract(&body).err();
+            if mode == ir::AliasingMode::NoAliasingV2 {
+                assert_eq!(refusal, None);
+            } else {
+                let refusal = refusal.expect("no translation");
+                assert!(refusal.contains("unsupported slice iterator use of"), "{refusal}");
+            }
+        });
+    }
+}
+
 /// The other models pass a closure by itself to a captured function, but no
 /// value that holds one, and they return none. Their checks of arguments and
 /// results do not follow the references inside such a value.

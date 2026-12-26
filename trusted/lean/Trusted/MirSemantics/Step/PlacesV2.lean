@@ -1627,7 +1627,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                     -- so it is never written through.
                     | .ref _ _, some v =>
                       if !refsValidInMem mem pt v then
-                        .error (loadedRefFaultV2 mem pt v)
+                        .error (refFaultV2 mem pt v)
                       else
                         .ok (pt, some v, locals, mem)
                     | _, _ => .ok (pt, optVal, locals, mem)

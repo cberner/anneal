@@ -479,6 +479,26 @@ theorem canary_fromBytes_adtEnum_mutRef_false :
     canary_fromZeros_adtEnum_mutRef_false
       (contractFromZeros_of_contractFromBytes h)
 
+/-- Canary: a local may be an enum with an `&mut` to plain data or to a place
+that holds references, but not with one next to a `Vec`, with one to a slice of
+references, or with a raw pointer. -/
+theorem canary_adtEnum_mutRef_local :
+    let u8 := MirTy.int .i8 false
+    let admits (fields : List MirTy) := isSupportedV2LocalTy (.adtEnum {
+        id := 2, size := 40, alignLog2 := 3, discrWidth := .i8,
+        discrSigned := false, discriminants := [0], tagOffset := 0,
+        tagWidth := .i8, tagSigned := false, tagValidStart := 0,
+        tagValidEnd := 0, encoding := .single
+      } [.struct_ {
+        id := 3, size := 40, alignLog2 := 3, fieldOffsets := [0, 16]
+      } fields])
+    admits [.ref .mut u8] = true ∧
+    admits [.ref .mut (.ref .shared u8)] = true ∧
+    admits [.ref .mut u8, .vec u8] = false ∧
+    admits [.ref .mut (.slice (.ref .shared u8))] = false ∧
+    admits [.rawPtr .mut u8] = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Negative canary: a `.single` `.adtEnum` wrapping `&u8` is admitted by
 `isSupportedV2LocalTy` (via `isRefHolderTyV2`) yet fails `ContractFromZeros`
 because all-zero bytes decode to a null shared reference rejected by

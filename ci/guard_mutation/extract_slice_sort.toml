@@ -82,3 +82,38 @@ anchor = """
 replacement = """
     if false && !matches!(block.terminator().kind, mir::TerminatorKind::Return) {"""
 unit_test_name = "extract::calls::slice_sort::tests::a_key_function_returns_from_its_first_block"
+
+[[guards]]
+guard_id = "extract_sort_key_parameter"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "unit"
+description = "copied_field refuses a closure that assigns its parameter"
+anchor = "        parts.insert(dst.as_local().filter(|&local| !is_param(local))?, path);"
+replacement = "        parts.insert(dst.as_local().filter(|&local| true || !is_param(local))?, path);"
+unit_test_name = "extract::calls::slice_sort::tests::a_key_function_does_not_assign_its_parameter"
+
+[[guards]]
+guard_id = "extract_sort_key_model"
+target_file = "trusted/rustc-capture/src/extract/calls/slice_sort.rs"
+mode = "unit"
+description = "sort_key_path has a contract only in the sequential model"
+anchor = "        || current_aliasing_mode() != AliasingMode::NoAliasingV2"
+replacement = "        || false && current_aliasing_mode() != AliasingMode::NoAliasingV2"
+unit_test_name = "extract::calls::slice_sort::tests::only_the_sequential_model_sorts"
+
+[[guards]]
+guard_id = "extract_sort_signature"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "a keyed sort takes a mutable slice whose elements have an integer at the key path"
+anchor = """
+                        ) if mode == AliasingMode::NoAliasingV2
+                            && matches!(&**pointee, Ty::Slice { elem }
+                                if matches!(elem.struct_field_at(path), Some(Ty::Int(_))))
+                            && dst_ty == Ty::Unit => {}"""
+replacement = """
+                        ) if mode == AliasingMode::NoAliasingV2
+                            && matches!(&**pointee, Ty::Slice { elem }
+                                if matches!(elem.struct_field_at(path), Some(_)))
+                            && dst_ty == Ty::Unit => {}"""
+unit_test_name = "ir::tests::core_calls::a_keyed_sort_takes_a_mutable_slice_and_an_integer_field"

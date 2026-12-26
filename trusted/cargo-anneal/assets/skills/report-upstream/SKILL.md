@@ -13,7 +13,7 @@ description: >-
 This skill defines **how** Anneal skills prepare and hand off upstream reports
 safely for any producer-declared `<SIGNAL_CONTRACT>`. Producer skills define
 *what* objective condition may fire and which payload mode or template applies;
-this skill owns consent-mode evaluation, embargo pre-routing, privacy
+this skill owns consent-mode evaluation, soundness pre-routing, privacy
 minimization, deterministic leak gating, deduplication, and handoff.
 
 ## Non-negotiable invariants (read first)
@@ -61,18 +61,16 @@ zero disk writes). Valid values of `ANNEAL_AGENTS_REPORT_ISSUES_UPSTREAM`
 
 ## Protocol (execute in order for any `<SIGNAL_CONTRACT>`)
 
-### Step 0: Security and embargo pre-router (mandatory in all modes)
+### Step 0: Soundness and security pre-router (mandatory in all modes)
 
 Before offering or drafting anything—even when
 `ANNEAL_AGENTS_REPORT_ISSUES_UPSTREAM=always`—check the producer slot's
-`<ESCALATION_GUARD>` and ask: *Could this finding reflect an undisclosed
-soundness or correspondence hole, sandbox/taint/receipt bypass, security
-vulnerability, or unfixed upstream `rustc`/LLVM/Lean 4 soundness bug?*
+`<ESCALATION_GUARD>` and ask: *Could this finding reflect a soundness or
+correspondence hole, sandbox/taint/receipt bypass, security vulnerability, or
+unfixed upstream `rustc`/LLVM/Lean 4 soundness bug?*
 
-- If **yes** or **unsure**: STOP immediately. Do **not** draft a public report.
-  Hand off to **`boundary-audit`** (`cargo anneal skill boundary-audit`) for
-  isolated verification and private embargo routing (`https://g.co/vulnz` or
-  upstream security channels).
+- If **yes** or **unsure**: hand off to **`boundary-audit`**
+  (`cargo anneal skill boundary-audit`) for isolated verification and routing.
 
 ### Step 1: Mode check, non-derailment, and rate cap
 

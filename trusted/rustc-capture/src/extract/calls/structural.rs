@@ -225,6 +225,7 @@ pub(in crate::extract) fn check_structural<'tcx>(
 /// clones them: one by one if they own heap memory, and by their bytes if they
 /// are scalars or arrays of scalars. The operation has one answer for all
 /// others, so a value for which the library does both is refused.
+// RUSTC-WORKAROUND(#177): no interface says which items a `Vec` copies whole.
 pub(in crate::extract) fn check_structural_clone<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,

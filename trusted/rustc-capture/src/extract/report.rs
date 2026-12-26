@@ -348,12 +348,10 @@ fn term_site<'tcx>(
         return site;
     }
     let callee = match &term.kind {
-        mir::TerminatorKind::Call { func, .. } => {
-            match *func.ty(&*expansion.body, tcx).kind() {
-                ty::FnDef(id, _) => Some(tcx.def_path_str(id)),
-                _ => None,
-            }
-        }
+        mir::TerminatorKind::Call { func, .. } => match *func.ty(&*expansion.body, tcx).kind() {
+            ty::FnDef(id, _) => Some(tcx.def_path_str(id)),
+            _ => None,
+        },
         _ => None,
     };
     Site {

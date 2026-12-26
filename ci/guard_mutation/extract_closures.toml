@@ -377,3 +377,30 @@ description = "with_closure_args leaves a closure body without its own type argu
 anchor = "tcx.def_kind(def) != DefKind::Closure || mode != ir::AliasingMode::NoAliasingV2"
 replacement = "tcx.def_kind(def) != DefKind::Closure || false && mode != ir::AliasingMode::NoAliasingV2"
 unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on_closures"
+
+[[guards]]
+guard_id = "extract_closure_instance_mode"
+target_file = "trusted/rustc-capture/src/extract/closures.rs"
+mode = "unit"
+description = "a closure in a generic function is an instance of its own only in the default profile"
+anchor = "    current_aliasing_mode() == ir::AliasingMode::NoAliasingV2\n        && tcx.def_kind(def) == DefKind::Closure"
+replacement = "    tcx.def_kind(def) == DefKind::Closure"
+unit_test_name = "extract::closures::tests::a_closure_is_an_instance_only_in_the_default_profile"
+
+[[guards]]
+guard_id = "extract_closure_generic_item_mode"
+target_file = "trusted/rustc-capture/src/capture/scope/generics.rs"
+mode = "unit"
+description = "the claim covers a closure through the instances of a generic function only in the default profile"
+anchor = "        if ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {"
+replacement = "        if false && ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {"
+unit_test_name = "capture::scope::generics::tests::closures_are_covered_only_in_the_default_profile"
+
+[[guards]]
+guard_id = "extract_slice_iterator_drop_mode"
+target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
+mode = "unit"
+description = "iter_use_errors refuses the drop of a slice iterator under Tree Borrows"
+anchor = "                && pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()"
+replacement = "                && (true || pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some())"
+unit_test_name = "extract::closures::tests::a_slice_iterator_is_dropped_only_in_the_default_profile"

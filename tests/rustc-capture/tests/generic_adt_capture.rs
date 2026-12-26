@@ -398,7 +398,7 @@ fn refuses_unmodeled_generic_local_adts() {
             "--select=selected",
             "pub struct Ref<'a, T> { pub r: &'a T }\n\
              pub fn selected<'a>(r: &'a Ref<'a, u8>) -> &'a Ref<'a, u8> { r }\n",
-            "nested `&&T` reference",
+            "contains a reference to a place that holds references",
         ),
         (
             "interior-mutable",

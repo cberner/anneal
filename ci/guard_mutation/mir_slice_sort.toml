@@ -53,6 +53,53 @@ sanity_module = "SliceSortSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "slice_sort_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceSort.lean"
+target_module = "Trusted/MirSemantics/SliceSort"
+description = "sortEntriesV2 refuses an element that a typed copy does not leave as it is"
+anchor = '''
+        if !sameAllocBytesV2 stored (bytes.take size) then'''
+replacement = '''
+        if false then'''
+fixture_module = "SliceSortRefutations"
+theorem_name = "refute_slice_sort_padding"
+sanity_module = "SliceSortSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_sort_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceSort.lean"
+target_module = "Trusted/MirSemantics/SliceSort"
+description = "sameAllocBytesV2 tells an integer byte with provenance from one without"
+anchor = '''
+  | _, _ => false
+
+/-- The first `n` elements of type `elem` in `bytes`'''
+replacement = '''
+  | .init a _ :: xs, .init b _ :: ys => Nat.beq a.toNat b.toNat && sameAllocBytesV2 xs ys
+  | _, _ => false
+
+/-- The first `n` elements of type `elem` in `bytes`'''
+fixture_module = "SliceSortRefutations"
+theorem_name = "refute_slice_sort_provenance"
+sanity_module = "SliceSortSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "slice_sort_short"
+target_file = "trusted/lean/Trusted/MirSemantics/SliceSort.lean"
+target_module = "Trusted/MirSemantics/SliceSort"
+description = "execSliceSortByKey leaves a slice of one element as it is"
+anchor = '''
+      if Nat.blt len.toNat 2 then'''
+replacement = '''
+      if Nat.beq len.toNat 0 then'''
+fixture_module = "SliceSortRefutations"
+theorem_name = "refute_slice_sort_short"
+sanity_module = "SliceSortSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "slice_sort_tie"
 target_file = "trusted/lean/Trusted/MirSemantics/SliceSort.lean"
 target_module = "Trusted/MirSemantics/SliceSort"

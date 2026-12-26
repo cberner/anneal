@@ -47,15 +47,24 @@ private noncomputable def itUndefined :
 
 /-! ### Slice iterators -/
 
-/-- Guards `iterator_size_hint_state` and `iterator_size_hint_valid`:
-`size_hint` reads the private state of an iterator, not a struct with the same
-fields, and that state is valid. -/
+/-- Guards `iterator_size_hint_state`, `iterator_size_hint_valid`, and
+`iterator_size_hint_windows`: `size_hint` reads the private state of an
+iterator, not a struct with the same fields, and that state is valid. There are
+two windows of width 2 on a slice of three elements, but the model has no hint
+for a `Windows`. -/
 theorem refute_iterator_size_hint :
     itResult 2 (itRun (itMem (itSliceBytes 1 3)) .sizeHint .shared itOrdinary
       itHint) = itUnsupported ∧
     itResult 2 (itRun (itMem (itSliceBytes 1 4)) .sizeHint .shared
-      (itSlice .shared) itHint) = itUndefined :=
-  ⟨rfl, rfl⟩
+      (itSlice .shared) itHint) = itUndefined ∧
+    itResult 2 (itRun
+      { allocations := [itAlloc 1 3 (itWord 5 ++ itWord 6 ++ itWord 7),
+          itAlloc 2 3 (itSliceBytes 0 3 ++ itWord 2)]
+        nextAllocId := 3 } .sizeHint .shared
+      (.struct_ ⟨4294967296, 24, 3, [0, 16]⟩
+        [.ref .shared (.slice itUsize), .nonZero .isize false]) itHint) =
+      itUnsupported :=
+  ⟨rfl, rfl, rfl⟩
 
 /-- Guards `iterator_slice_next_back_state`, `iterator_slice_next_back_dst`, and
 `iterator_slice_next_back_last`: `next_back` takes the last element of a slice

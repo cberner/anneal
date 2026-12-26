@@ -58,7 +58,7 @@ use self::{
         projs_have_downcast,
     },
     enums_v2::{mem_discriminant_v2, variant_discriminant_v2},
-    iterators_v2::body_iterator_uses_valid_v2,
+    iterators_v2::{body_iterator_uses_valid_v2, contains_iterator},
 };
 use crate::{
     ir::{
@@ -71,7 +71,7 @@ use crate::{
         CallerMemory, LayoutData, MemPlace, MemoryState, TargetEndian, decode_val, decode_variant,
         deinit_indirect, encode_val, entry_args_disjoint, entry_ownership_ok, entry_refs_valid,
         eval_const_lit, has_escaping_rodata_ptr, int_layout, layout_of_ty, leaves_caller_safe,
-        load_indirect, offset_is_aligned, ptr_add_in_mem, ref_valid_in_mem, refs_valid_in_mem,
+        load_indirect, offset_is_aligned, ptr_add_in_mem, ref_or_refs_valid, ref_valid_in_mem,
         store_indirect, str_slice_utf8_in_mem, valid_caller_memory,
     },
     ops::{eval_bin_op, eval_float_cmp, eval_float_neg, eval_int_to_int_cast, eval_un_op},
@@ -603,11 +603,12 @@ pub fn body_has_raw_ptr_local_v2(body: &Body) -> bool {
 }
 
 /// Return `true` when `body` contains both non-fake raw-pointer-typed locals
-/// and reference-typed locals or function addresses, matching
-/// `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one shape in which
-/// both may appear is [`single_array_access_v2`].
+/// and reference-typed locals, function addresses, or the private state of an
+/// iterator, matching `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one
+/// shape in which both may appear is [`single_array_access_v2`].
 pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
-    (body.local_tys.iter().any(Ty::has_ref_v2) || body_has_fn_ptr_source_v2(body))
+    (body.local_tys.iter().any(|ty| ty.has_ref_v2() || contains_iterator(ty))
+        || body_has_fn_ptr_source_v2(body))
         && body_has_raw_ptr_local_v2(body)
         && !single_array_access_v2(body)
 }
@@ -5878,7 +5879,7 @@ fn eval_rvalue_v2(
                     "UseRetag reading uninitialized value",
                 ));
             };
-            refs_valid_in_mem(mem, endian, &src_ty, &v)?;
+            ref_or_refs_valid(mem, endian, &src_ty, &v)?;
             Ok(v)
         }
         Rvalue::Binary { op: BinOp::Offset, left, right } => {

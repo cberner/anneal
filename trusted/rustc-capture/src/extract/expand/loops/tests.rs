@@ -14,9 +14,11 @@ use super::*;
 use crate::family::lower::tests::run_unit_tcx_with;
 
 /// `Own` has only the provided methods of `Iterator`. `Counts` and `Hints`
-/// override one of them.
+/// override one of them. So do the impls for `u8` below, which define nothing
+/// but `next` or leave that to the impl that they specialize.
 const ITERATORS: &str = "
-    #![allow(unused)]
+    #![feature(specialization)]
+    #![allow(unused, incomplete_features)]
     use std::{iter::*, ops::*};
     pub struct Own;
     impl Iterator for Own { type Item = u8; fn next(&mut self) -> Option<u8> { None } }
@@ -26,6 +28,19 @@ const ITERATORS: &str = "
         fn next(&mut self) -> Option<u8> { None }
         fn count(self) -> usize { 1 }
     }
+    pub struct Inherits<T>(T);
+    impl<T> Iterator for Inherits<T> {
+        type Item = u8;
+        default fn next(&mut self) -> Option<u8> { None }
+        default fn count(self) -> usize { 1 }
+    }
+    impl Iterator for Inherits<u8> { fn next(&mut self) -> Option<u8> { None } }
+    pub struct Adds<T>(T);
+    default impl<T> Iterator for Adds<T> {
+        type Item = u8;
+        fn next(&mut self) -> Option<u8> { None }
+    }
+    impl Iterator for Adds<u8> { fn count(self) -> usize { 1 } }
     pub struct Hints;
     impl Iterator for Hints {
         type Item = u8;
@@ -46,6 +61,7 @@ fn check<T: Copy + Debug + PartialEq + Sync>(
     let options = |opts: &mut rustc_session::config::Options| {
         opts.cg.panic = Some(panic);
         opts.cg.overflow_checks = Some(overflow_checks);
+        opts.unstable_features = rustc_feature::UnstableFeatures::Allow;
     };
     run_unit_tcx_with("loops", &source, options, |tcx| {
         let mut defs = tcx.hir_crate_items(()).definitions();
@@ -103,6 +119,8 @@ fn a_loop_replaces_only_a_method_that_does_the_same() {
                 ("Own", same),
                 ("Map<Own, fn(u8) -> u8>", same),
                 ("Counts", neither),
+                ("Inherits<u8>", neither),
+                ("Adds<u8>", neither),
                 ("Filter<Counts, fn(&u8) -> bool>", neither),
                 ("Chain<Own, Counts>", neither),
                 ("&'a mut Hints", neither),

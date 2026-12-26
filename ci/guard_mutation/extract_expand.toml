@@ -26,8 +26,8 @@ guard_id = "extract_expand_library_comparison"
 target_file = "trusted/rustc-capture/src/extract/expand/elements.rs"
 mode = "unit"
 description = "forwards_comparison leaves == of a type of the crate to the rules for captured impls"
-anchor = "            ty::Adt(adt, _) => matches!("
-replacement = "            ty::Adt(adt, _) => true || matches!("
+anchor = "        ty::Adt(adt, _) => matches!("
+replacement = "        ty::Adt(adt, _) => true || matches!("
 unit_test_name = "extract::expand::tests::comparisons_run_library_bodies_where_capture_has_no_rule"
 
 [[guards]]
@@ -44,9 +44,18 @@ guard_id = "extract_expand_safe_function"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "unit"
 description = "library_body refuses an unsafe fn, whose caller obligations only a contract states"
-anchor = "    if !tcx.is_closure_like(def) && tcx.fn_sig(def).skip_binder().safety().is_unsafe() {"
-replacement = "    if false && !tcx.is_closure_like(def) && tcx.fn_sig(def).skip_binder().safety().is_unsafe() {"
+anchor = "    if is_unsafe_fn(tcx, def) {"
+replacement = "    if false && is_unsafe_fn(tcx, def) {"
 unit_test_name = "extract::expand::tests::an_unsafe_function_runs_no_body"
+
+[[guards]]
+guard_id = "extract_expand_unsafe_part"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "unsafe_part finds an unsafe function whose body is a part of a safe one"
+anchor = "    parts(body).find(|&def| is_unsafe_fn(tcx, def) && !message(def))"
+replacement = "    parts(body).find(|&def| false && is_unsafe_fn(tcx, def) && !message(def))"
+unit_test_name = "extract::expand::tests::a_function_with_an_unsafe_part_runs_no_body"
 
 [[guards]]
 guard_id = "extract_expand_intrinsic"
@@ -90,11 +99,10 @@ target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "unit"
 description = "expandable_call keeps a call on an unwind path"
 anchor = """
-    if block.is_cleanup
-        || destination"""
-replacement = """
-    if (false && block.is_cleanup)
-        || destination"""
+    if block.is_cleanup {
+        return None;
+    }"""
+replacement = ""
 unit_test_name = "extract::expand::tests::a_call_on_an_unwind_path_stays_a_call"
 
 [[guards]]
@@ -146,11 +154,11 @@ unit_test_name = "extract::expand::tests::only_the_sequential_model_takes_librar
 
 [[guards]]
 guard_id = "extract_expand_fixed_destination"
-target_file = "trusted/rustc-capture/src/extract/expand.rs"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
 mode = "unit"
-description = "expandable_call keeps a call whose result goes behind a pointer"
-anchor = ".any(|elem| matches!(elem, mir::ProjectionElem::Deref | mir::ProjectionElem::Index(_)))"
-replacement = ".any(|elem| matches!(elem, mir::ProjectionElem::Index(_)))"
+description = "a result goes to a place that the library body cannot change"
+anchor = "    if destination.projection.iter().any(|elem| matches!(elem, mir::ProjectionElem::Index(_))) {"
+replacement = "    if false && destination.projection.iter().any(|elem| matches!(elem, mir::ProjectionElem::Index(_))) {"
 unit_test_name = "extract::expand::tests::a_result_goes_to_a_fixed_place"
 
 [[guards]]
@@ -183,6 +191,232 @@ replacement = """
                         untaken = true;
                         return_block"""
 unit_test_name = "extract::expand::tests::blocks_behind_a_constant_switch_are_left_out"
+
+[[guards]]
+guard_id = "extract_expand_coroutine"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "library_body takes no body of a coroutine"
+anchor = "        && body.coroutine.is_none()"
+replacement = "        && (true || body.coroutine.is_none())"
+unit_test_name = "extract::expand::tests::only_the_result_of_the_last_pass_runs"
+
+[[guards]]
+guard_id = "extract_expand_argument_count"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "splice refuses a body with another number of arguments than the call"
+anchor = "    if args.len() != callee.arg_count {"
+replacement = "    if false && args.len() != callee.arg_count {"
+unit_test_name = "extract::expand::tests::a_body_that_does_not_fit_the_call_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_required_constants"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "splice refuses a body whose required constants are unknown"
+anchor = '''
+    let Some(consts) = callee.required_consts.take() else {
+        return Err("its required constants are unknown".into());
+    };'''
+replacement = "    let consts = callee.required_consts.take().unwrap_or_default();"
+unit_test_name = "extract::expand::tests::a_body_that_does_not_fit_the_call_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_terminators"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "splice refuses a terminator that it does not know"
+anchor = '            other => return Err(format!("unsupported terminator {other:?}")),'
+replacement = "            _ => {}"
+unit_test_name = "extract::expand::tests::a_body_that_does_not_fit_the_call_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_unwind_call"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "an unwind that leaves the library body takes the unwind edge of the call"
+anchor = "            UnwindAction::Continue => unwind,"
+replacement = "            UnwindAction::Continue => UnwindAction::Continue,"
+unit_test_name = "extract::expand::tests::an_unwind_leaves_the_library_body_as_it_left_the_call"
+
+[[guards]]
+guard_id = "extract_expand_error_reference"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "plain_error erases no reference that the body uses elsewhere"
+anchor = "    if is_used_elsewhere(body, erased, [made_at, body.terminator_loc(bb)]) {"
+replacement = "    if false && is_used_elsewhere(body, erased, [made_at, body.terminator_loc(bb)]) {"
+unit_test_name = "extract::expand::tests::a_plain_panic_erases_only_a_reference_made_for_it"
+
+[[guards]]
+guard_id = "extract_expand_fieldless_constant"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "library_body builds a constant None like the MIR of the crate"
+anchor = "    enum_aggregates(tcx, typing_env, &mut body);"
+replacement = "    let _ = enum_aggregates;"
+unit_test_name = "extract::expand::tests::a_constant_without_fields_is_built_like_one_of_the_crate"
+
+[[guards]]
+guard_id = "extract_expand_in_place"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "a call that passes a place to which a pointer may exist is not replaced"
+anchor = "    in_place::check(tcx, body, bb)?;"
+replacement = "    let _ = in_place::check(tcx, body, bb);"
+unit_test_name = "extract::expand::tests::a_call_that_passes_a_place_with_a_pointer_to_it_stays_a_call"
+
+[[guards]]
+guard_id = "extract_expand_in_place_pointer"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
+mode = "unit"
+description = "a passed place has no pointer to it when the call starts"
+anchor = "        if may_be_borrowed(body, place.local, call) {"
+replacement = "        if false && may_be_borrowed(body, place.local, call) {"
+unit_test_name = "extract::expand::tests::a_call_that_passes_a_place_with_a_pointer_to_it_stays_a_call"
+
+[[guards]]
+guard_id = "extract_expand_in_place_result"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
+mode = "unit"
+description = "the place of the result counts like a moved argument"
+anchor = "    for place in moved.chain([*destination]) {"
+replacement = "    for place in moved.chain([]) {"
+unit_test_name = "extract::expand::tests::a_call_that_passes_a_place_with_a_pointer_to_it_stays_a_call"
+
+[[guards]]
+guard_id = "extract_expand_in_place_twice"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
+mode = "unit"
+description = "no two passed places overlap"
+anchor = "        if passed.iter().any(|&other| may_overlap(tcx, body, other, place)) {"
+replacement = "        if false && passed.iter().any(|&other| may_overlap(tcx, body, other, place)) {"
+unit_test_name = "extract::expand::tests::a_call_that_passes_a_place_with_a_pointer_to_it_stays_a_call"
+
+[[guards]]
+guard_id = "extract_expand_in_place_indirect"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
+mode = "unit"
+description = "no passed place is behind a pointer"
+anchor = '''
+        if place.is_indirect() {
+            return Err("the call passes a place behind a pointer".into());'''
+replacement = '''
+        if false && place.is_indirect() {
+            return Err("the call passes a place behind a pointer".into());'''
+unit_test_name = "extract::expand::tests::a_call_that_passes_a_place_with_a_pointer_to_it_stays_a_call"
+
+[[guards]]
+guard_id = "extract_expand_in_place_flow"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
+mode = "unit"
+description = "a pointer that an earlier block made still exists"
+anchor = "        if dropped || after(bb, at_start[bb.as_usize()]) {"
+replacement = "        if false && (dropped || after(bb, at_start[bb.as_usize()])) {"
+unit_test_name = "extract::expand::tests::a_call_that_passes_a_place_with_a_pointer_to_it_stays_a_call"
+
+[[guards]]
+guard_id = "extract_expand_in_place_drop"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
+mode = "unit"
+description = "the drop of a value gets a pointer to it"
+anchor = "            matches!(&term.kind, mir::TerminatorKind::Drop { place, .. } if is_part(place));"
+replacement = "            false && matches!(&term.kind, mir::TerminatorKind::Drop { place, .. } if is_part(place));"
+unit_test_name = "extract::expand::tests::a_call_that_passes_a_place_with_a_pointer_to_it_stays_a_call"
+
+[[guards]]
+guard_id = "extract_expand_overlap_union"
+target_file = "trusted/rustc-capture/src/extract/expand/in_place.rs"
+mode = "unit"
+description = "two fields of a union overlap"
+anchor = "                return owner.ty.is_union();"
+replacement = "                return owner.ty.is_union() && false;"
+unit_test_name = "extract::expand::tests::places_overlap_unless_their_fields_differ"
+
+[[guards]]
+guard_id = "extract_expand_variants"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "a library body that reads a field of an untested variant is refused"
+anchor = "    variants::check(tcx, typing_env, &callee)?;"
+replacement = "    let _ = variants::check(tcx, typing_env, &callee);"
+unit_test_name = "extract::expand::tests::a_body_that_does_not_fit_the_call_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_variants_field"
+target_file = "trusted/rustc-capture/src/extract/expand/variants.rs"
+mode = "unit"
+description = "a field of a variant needs a test of this variant"
+anchor = "                    && cx.variant(facts, place, i) != Some(variant)"
+replacement = "                    && cx.variant(facts, place, i).is_some_and(|known| known != variant)"
+unit_test_name = "extract::expand::tests::a_field_of_an_untested_variant_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_variants_write"
+target_file = "trusted/rustc-capture/src/extract/expand/variants.rs"
+mode = "unit"
+description = "a write makes the variant of a place unknown"
+anchor = '''
+                    self.write(facts, *place);
+                    for (place, variant) in variants {'''
+replacement = "                    for (place, variant) in variants {"
+unit_test_name = "extract::expand::tests::a_field_of_an_untested_variant_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_variants_pointer"
+target_file = "trusted/rustc-capture/src/extract/expand/variants.rs"
+mode = "unit"
+description = "a write through a pointer makes the variant of a borrowed place unknown"
+anchor = "may_overlap(self.tcx, self.body, place, other) || shared && self.behind_a_pointer(other)"
+replacement = "may_overlap(self.tcx, self.body, place, other) || false && shared && self.behind_a_pointer(other)"
+unit_test_name = "extract::expand::tests::a_field_of_an_untested_variant_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_variants_join"
+target_file = "trusted/rustc-capture/src/extract/expand/variants.rs"
+mode = "unit"
+description = "only what holds on every way to a block is known there"
+anchor = "        joined.variants.retain(|place, variant| other.variants.get(place) == Some(variant));"
+replacement = "        joined.variants.extend(other.variants.iter().map(|(&place, &variant)| (place, variant)));"
+unit_test_name = "extract::expand::tests::a_field_of_an_untested_variant_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_variants_index"
+target_file = "trusted/rustc-capture/src/extract/expand/variants.rs"
+mode = "unit"
+description = "the variant of an element that an index selects stays unknown"
+anchor = "        if place.projection.iter().all(|elem| !matches!(elem, mir::ProjectionElem::Index(_))) {"
+replacement = "        if true || place.projection.is_empty() {"
+unit_test_name = "extract::expand::tests::a_field_of_an_untested_variant_is_refused"
+
+[[guards]]
+guard_id = "extract_expand_function_item_in_place"
+target_file = "trusted/rustc-capture/src/extract/expand.rs"
+mode = "unit"
+description = "a call of a function item through a trait stays if a pointer to its arguments may exist"
+anchor = "            if let Err(reason) = in_place::check(tcx, &expansion.body, bb) {"
+replacement = "            if false && let Err(reason) = in_place::check(tcx, &expansion.body, bb) {"
+unit_test_name = "extract::expand::tests::a_function_item_is_called_without_its_trait"
+
+[[guards]]
+guard_id = "extract_expand_no_overlap"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "capture"
+description = "a library call, whose arguments no step tests, gets no two mutable references to one place"
+anchor = "    if local_tys.iter().any(Ty::has_ref_v2) && has_non_fake_raw_ptr {"
+replacement = "    if false && local_tys.iter().any(Ty::has_ref_v2) && has_non_fake_raw_ptr {"
+negative_source = """
+pub fn selected() -> u32 {
+    let mut x = 5;
+    let p = &raw mut x;
+    let (a, b) = unsafe { (&mut *p, &mut *p) };
+    Some(a).map_or(0, |a| { *a = 1; *b = 2; *a })
+}
+"""
+expected_baseline_diagnostic = "body mixes reference and raw-pointer locals"
+expected_fallback_diagnostic = "Rvalue::Ref through a raw pointer is unsupported"
+allow_downstream_fallback = true
 
 [[guards]]
 guard_id = "extract_expand_overflow_check"

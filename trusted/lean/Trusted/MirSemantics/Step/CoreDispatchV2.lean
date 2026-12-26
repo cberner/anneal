@@ -1801,7 +1801,7 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
           !checkValV2 v ty then
         .error .unsupported
       else if !refsValidInMem m ty v then
-        .error .undefined
+        .error (refFaultV2 m ty v)
       else
         .ok (.tuple [v])
     | _ => .error .unsupported
@@ -1817,7 +1817,7 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
         !checkValV2 v ty then
       .error .unsupported
     else if !refsValidInMem m ty v then
-      .error .undefined
+      .error (refFaultV2 m ty v)
     else
       .ok v
   -- `<core::mem::ManuallyDrop<T> as Deref>::deref` and

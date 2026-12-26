@@ -218,7 +218,7 @@ anchor = '''
                           valueAccessSpansList mem1 paramTys argVals
                          else
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault .undefined'''
+                    .fault (refsFaultV2 paramTys)'''
 replacement = '''
                   else if false ||
                       !spansPairwiseDisjoint
@@ -226,7 +226,7 @@ replacement = '''
                           valueAccessSpansList mem1 paramTys argVals
                          else
                           valueAccessSpansListWithVTables p.vtables mem1 paramTys argVals) then
-                    .fault .undefined'''
+                    .fault (refsFaultV2 paramTys)'''
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_step_v2_call_arg_invalid_ref"
 needs_wf_helper = false
@@ -726,14 +726,14 @@ anchor = '''
                     if !refsValidInMemList mem1 outerTys outerVals ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault .undefined
+                      .fault (refsFaultV2 outerTys)
                     else
                       match derefSharedRefArgsV2 mem1 outerArgs with'''
 replacement = '''
                     if false ||
                         !spansPairwiseDisjoint
                           (refAccessSpansList outerTys outerVals) then
-                      .fault .undefined
+                      .fault (refsFaultV2 outerTys)
                     else
                       match derefSharedRefArgsV2 mem1 outerArgs with'''
 fixture_module = "StepCallsTermRefutations"

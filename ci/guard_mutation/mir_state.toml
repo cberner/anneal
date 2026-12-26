@@ -848,10 +848,12 @@ target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "bodyMixesRefsAndRawPtrsV2 treats a source of provenance-carrying function pointers like a reference local"
 anchor = '''
-  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
+      tyListHasStructV2 isIteratorStateV2 body.locals) &&
     bodyHasRawPtrLocalV2 body'''
 replacement = '''
-  (tyListHasRefV2 body.locals || false) &&
+  (tyListHasRefV2 body.locals || false ||
+      tyListHasStructV2 isIteratorStateV2 body.locals) &&
     bodyHasRawPtrLocalV2 body'''
 fixture_module = "BoundaryRefutations"
 theorem_name = "refute_boundary_v2_rejects_fn_ptr_prov_and_raw_ptrs"

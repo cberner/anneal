@@ -990,18 +990,20 @@ pub(super) fn terminator<'tcx>(
                 // Fast path: pure modeled drop glue (`Vec`/`Box`/composites
                 // with no user `Drop` and no `ManuallyDrop<drop-bearing>`).
                 if check_drop_glue_tree(tcx, typing_env, dropped_ty, &mut Vec::new()).is_ok() {
-                    if has_idle_glue(&model_ty) {
-                        let next = ir::Terminator::Goto { block: target.as_u32() };
-                        return Ok(RawTerminator::Resolved(next));
-                    }
                     // A live `Terminator::Drop` runs Lean's `tyNeedsDropV2` /
                     // `dropGlueV2` on `model_ty`, so `needs_drop_v2()` must
-                    // must agree with `rustc`.
-                    if !model_ty.needs_drop_v2() {
+                    // must agree with `rustc`, except for glue that does
+                    // nothing.
+                    let idle = has_idle_glue(tcx, typing_env, dropped_ty);
+                    if model_ty.needs_drop_v2() == idle {
                         return Err(format!(
                             "Drop of {dropped_ty:?}: rustc `needs_drop` is true, but the \
                              model's drop-glue predicate disagrees"
                         ));
+                    }
+                    if idle {
+                        let next = ir::Terminator::Goto { block: target.as_u32() };
+                        return Ok(RawTerminator::Resolved(next));
                     }
                     let place_ir = place(tcx, dropped)?;
                     return Ok(RawTerminator::Resolved(lower_validated_drop_terminator(

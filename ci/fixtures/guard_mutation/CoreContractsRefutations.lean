@@ -797,6 +797,34 @@ noncomputable def tryOneByteMem : MemoryState :=
     allocations := [{ allocId := 1, alignLog2 := 0, mutability := .mut,
                       bytes := [.init 7 none], live := true }] }
 
+/-- Guards `ref_holders_unwrap_fault`, `ref_holders_branch_fault`, and
+`ref_holders_residual_fault`: a contract that passes on a `&mut &u8` whose inner
+reference dangles is unsupported, because no step has used that one. -/
+theorem refute_payload_refs_fault :
+    let ty : MirTy := .ref .mut tryRefU8Ty
+    let mem : MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 3, mutability := .mut
+        bytes := List.replicate 8 (.init 0 (some 9)) }]
+      nextAllocId := 2 }
+    let run (op : CoreCallOp) (argTy : MirTy) (arg : Val) (dstTy : MirTy) :=
+      execCoreContractOp mem op [(argTy, arg)] dstTy
+    let v : Val := .ptr ⟨some 1, 0, .isize⟩
+    let some : Val := .adtVal 1 (.tuple [v])
+    run (.optionUnwrap ty) (.option ty) (.optionVal (.some v)) ty =
+      .error .unsupported ∧
+    run (.tryBranchOption ty) (.option ty) (.optionVal (.some v))
+      (tryCfTy ty tryOptResidualTy) = .error .unsupported ∧
+    run (.tryBranchOption ty) (tryOptTy ty) some
+      (tryCfTy ty tryOptResidualTy) = .error .unsupported ∧
+    run (.tryBranchResult ty ty) (tryResTy ty ty) (.adtVal 0 (.tuple [v]))
+      (tryCfTy ty (tryResidualTy ty)) = .error .unsupported ∧
+    run (.tryBranchResult ty ty) (tryResTy ty ty) some
+      (tryCfTy ty (tryResidualTy ty)) = .error .unsupported ∧
+    run (.fromResidualResult ty ty) (tryResidualTy ty) some
+      (tryResTy ty ty) = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guards `core_try_payload_refs_valid`, `core_try_payload_spans_disjoint`,
 `core_try_branch_result_{ok,err}_valid`, `core_try_branch_option{,_adt}_valid`,
 and `core_from_residual_result_valid`: by-value payloads crossing a `?`

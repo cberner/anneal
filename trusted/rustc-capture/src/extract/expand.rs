@@ -31,6 +31,92 @@
 //!
 //! A contract takes precedence over all of these ([`has_contract`]).
 //!
+//! # Undefined behavior
+//!
+//! Capture takes the crate's own MIR before any pass that may use its undefined
+//! behavior (`-Zmir-preserve-ub`). Of a library function, the sysroot has only
+//! the MIR that the optimization passes have left. A pass could have removed
+//! undefined behavior, or a test that an operation needs. A check of each body
+//! and an argument about each pass rule this out.
+//!
+//! *Undefined behavior that a pass removed.* The model would accept a program
+//! that Miri refuses, because Miri runs the library before the passes. But code
+//! without `unsafe` has no undefined behavior if its arguments are valid, and
+//! the model tests the arguments where the crate makes them. So [`unsafe_part`]
+//! refuses a body if a function that is unsafe to call has become a part of it,
+//! even if no statement of that function is left. A test reads the source of
+//! every function that can still run
+//! (`tests::no_other_library_function_has_unsafe_code`). `mem::replace` has
+//! `unsafe` code, which reads and writes through a `&mut`. `checked_add` and
+//! `checked_sub` have some after a test of the overflow, and `NonZero` has some
+//! that its type makes safe: `new`, `get`, and the division by one. `mem::swap`
+//! and `Filter::count` call an unsafe function without a contract, which is
+//! refused. `Iterator::advance_by` and `default_extend` only have functions
+//! inside them that are `unsafe`, or that call one. The closures, impls, and
+//! drops of the crate are calls in a library body, because the passes ran
+//! before there was a crate. What a pass removed is not in the compiled program
+//! either: `rustc` generates code from the same body and has no other one
+//! ([`library_body`]).
+//!
+//! *A test that a pass removed.* This is the argument for each pass of
+//! `run_optimization_passes`:
+//!
+//! - `UnreachableEnumBranching`, `UnreachablePropagation`, and
+//!   `SimplifyConstCondition` remove branches that no valid value takes. They
+//!   leave an `unreachable`, or "record reachable and unreachable targets as
+//!   `Assume` statements in MIR". `InstSimplify` marks a call that cannot
+//!   unwind with `UnwindAction::Unreachable`. The model tests all three.
+//! - `ReferencePropagation`, `ScalarReplacementOfAggregates`, `GVN`,
+//!   `JumpThreading`, and `EarlyOtherwiseBranch` replace a place, a value, or
+//!   the result of a test by one that must be equal. The body may then name a
+//!   field of an enum without the test that the source makes. MIR allows this,
+//!   but the model does not, so [`variants::check`] refuses such a body.
+//! - `DeadStoreElimination` turns the copy of an argument into a move, which
+//!   the callee uses in place. The model refuses this for a local in memory.
+//! - `LowerSliceLenCalls`, `RemoveZsts`, `RemoveUnneededDrops`,
+//!   `SsaRangePropagation`, `MatchBranchSimplification`, `SingleUseConsts`,
+//!   `SimplifyComparisonIntegral`, `CopyProp`, and `DestinationPropagation`
+//!   write operations that need no test, such as constants, comparisons, and
+//!   conversions of integers, or drop what has no effect. `SimplifyCfg`,
+//!   `SimplifyLocals`, `RemoveNoopLandingPads`, and `CriticalCallEdges` only
+//!   tidy up.
+//! - `Inline` and `ForceInline` put in the body of a function, with the
+//!   operations that its source has.
+//! - The others do not run in an optimized build. `CheckAlignment`,
+//!   `CheckNull`, and `CheckEnums` need `-Zub-checks`, `EnumSizeOpt` needs
+//!   `-Zunsound-mir-opts`, and `DataflowConstProp` and
+//!   `MultipleReturnTerminators` need a higher level. `RemoveStorageMarkers` is
+//!   for other builds. `StripDebugInfo`, `ReorderBasicBlocks`, and
+//!   `ReorderLocals` would change no operation.
+//!
+//! Every operation that such a body can have can also be in the crate's own
+//! MIR, in an `unsafe` block. So it has a rule in the model that tests what it
+//! needs, or no lowering. A test that the library makes only under
+//! `-Zub-checks` is off, as in the compiled program. It is no part of how the
+//! library was built, but an operand of the body (`RuntimeChecks`) with the
+//! value that the crate's own flags give it, and capture requires flags that
+//! turn it off.
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/lib.rs#L672-L770
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/unreachable_prop.rs#L92-L93
+//!
+//! # The checks of a call
+//!
+//! The model tests some properties of the arguments of a call. A replaced call
+//! has no such step:
+//!
+//! - A call that passes a place in memory is unsupported. Capture replaces a
+//!   call only if no pointer to a place that it passes can exist
+//!   ([`in_place::check`]).
+//! - The memory that a `&mut` argument leads to must be disjoint from that of
+//!   the other arguments (`spansPairwiseDisjoint`). Capture assumes this of the
+//!   library call. A contract gets its arguments without the test as well, and
+//!   the reason is the same: a function can make two such references only with
+//!   `unsafe` code, from a raw pointer or by a `transmute`, and the default
+//!   model has no rule for either. A call in the library body of a closure or
+//!   of a function of the crate stays a call, with the test.
+//! - The Tree Borrows and concurrent models also protect the memory of the
+//!   references during the call. They keep every call.
+//!
 //! The replacement is the one that `rustc`'s MIR inliner makes. It gives every
 //! local and block of the callee a new index in the caller, and "If there are
 //! any locals without storage markers, give them storage only for the duration
@@ -69,10 +155,12 @@ use crate::ir;
 mod build;
 mod collect;
 mod elements;
+mod in_place;
 mod loops;
 mod search;
 #[cfg(test)]
 mod tests;
+mod variants;
 
 use collect::Collect;
 use elements::{Elements, forwards_comparison};
@@ -311,6 +399,9 @@ fn runs_provided_loop<'tcx>(
 /// types that the model admits for it. Some contracts cover only part of the
 /// types their function can be called with: `Option::is_none` has one for an
 /// integer payload and none for a `Vec`.
+///
+/// `calls::terminator` lowers some library calls in other ways. In the default
+/// profile, [`expandable`] lists none of these functions.
 fn has_contract<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -319,9 +410,15 @@ fn has_contract<'tcx>(
     signature: impl Iterator<Item = ty::Ty<'tcx>>,
 ) -> bool {
     let Ok(op) = core_call_op(tcx, typing_env, def, generic_args) else { return false };
-    // One call on locals of exactly these types, the result first.
     let Ok(tys) = signature.map(|t| ty(tcx, t)).collect::<Result<Vec<_>>>() else { return false };
-    let args = (1..tys.len() as u32).map(|local| ir::Operand::Move { local }).collect();
+    admits(op, &tys, |local| ir::Operand::Move { local })
+}
+
+/// Whether the model admits the operation on locals of exactly these types, the
+/// result first. No contract of a function that [`expandable`] lists asks how
+/// `operand` reads the locals.
+fn admits(op: ir::CoreCallOp, tys: &[ir::Ty], operand: fn(u32) -> ir::Operand) -> bool {
+    let args = (1..tys.len() as u32).map(operand).collect();
     let call = ir::Terminator::CoreCall {
         op,
         args,
@@ -331,7 +428,7 @@ fn has_contract<'tcx>(
     };
     let block = |terminator| ir::Block { statements: Vec::new(), terminator, cleanup: false };
     let blocks = [block(call), block(ir::Terminator::Ret)];
-    ir::Body::operation_errors(tys.len() - 1, &tys, &blocks, current_aliasing_mode()).is_empty()
+    ir::Body::operation_errors(tys.len() - 1, tys, &blocks, current_aliasing_mode()).is_empty()
 }
 
 /// The function item that `func` names, if its generic arguments are concrete.
@@ -376,15 +473,7 @@ fn expandable_call<'tcx>(
     else {
         return None;
     };
-    // The place of the result must mean the same after the call. `rustc`
-    // borrows a destination that a dereference or an index selects. The model
-    // cannot borrow a place that holds no value yet.
-    if block.is_cleanup
-        || destination
-            .projection
-            .iter()
-            .any(|elem| matches!(elem, mir::ProjectionElem::Deref | mir::ProjectionElem::Index(_)))
-    {
+    if block.is_cleanup {
         return None;
     }
     let (def, generic_args) = concrete_callee(func)?;
@@ -444,6 +533,36 @@ fn is_optimized_function(body: &mir::Body<'_>) -> bool {
         && body.coroutine.is_none()
 }
 
+/// Whether `def` is unsafe to call. A closure never is.
+fn is_unsafe_fn(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !tcx.is_closure_like(def) && tcx.fn_sig(def).skip_binder().safety().is_unsafe()
+}
+
+/// The functions whose bodies the inliner has put into `body`. Each one has a
+/// scope that names it, and no pass removes a scope:
+///
+/// > // Mark the outermost callee scope as an inlined one.
+///
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1257-L1276
+fn parts(body: &mir::Body<'_>) -> impl Iterator<Item = DefId> {
+    body.source_scopes.iter().filter_map(|scope| Some(scope.inlined?.0.def_id()))
+}
+
+/// A part of `body` that is unsafe to call. A caller has to establish what such
+/// a function needs, and a pass may have removed what the function does without
+/// it.
+///
+/// `fmt::Arguments::new` is no such part. It makes the message of an `assert!`,
+/// which `Iterator::collect` has under "`if cfg!(debug_assertions)`" only.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/iterator.rs#L2081-L2088
+// RUSTC-WORKAROUND(#176): the sysroot has library MIR only after the
+// optimization passes.
+fn unsafe_part(tcx: TyCtxt<'_>, body: &mir::Body<'_>) -> Option<DefId> {
+    let message =
+        |def| core_def_path(tcx, def).is_some_and(|p| p == "core::fmt::Arguments::<'a>::new");
+    parts(body).find(|&def| is_unsafe_fn(tcx, def) && !message(def))
+}
+
 /// The body to run for `library`, monomorphized and with panics reported as
 /// [`plain_panics`] describes: the one that `rustc` generates code from, that
 /// of the trait ([`runs_provided_loop`]), or one that capture builds
@@ -472,7 +591,7 @@ fn library_body<'tcx>(
         return Err("it has no MIR body".into());
     }
     codegen_attrs_for_def(tcx, def, true)?;
-    if !tcx.is_closure_like(def) && tcx.fn_sig(def).skip_binder().safety().is_unsafe() {
+    if is_unsafe_fn(tcx, def) {
         return Err("it is unsafe to call".into());
     }
     // "Returns the possibly-auto-generated MIR of a [`ty::InstanceKind`]."
@@ -485,6 +604,10 @@ fn library_body<'tcx>(
     let body = tcx.instance_mir(callee.def);
     if !is_optimized_function(body) {
         return Err("its MIR is not an ordinary optimized body".into());
+    }
+    if let Some(part) = unsafe_part(tcx, body) {
+        let path = core_or_alloc_def_path(tcx, part).unwrap_or_else(|| tcx.def_path_str(part));
+        return Err(format!("its MIR holds the body of the unsafe `{path}`"));
     }
     let mut body = callee
         .try_instantiate_mir_and_normalize_erasing_regions(
@@ -503,7 +626,7 @@ fn library_body<'tcx>(
     }
     plain_panics(tcx, &mut body);
     skip_untaken(tcx, &mut body);
-    zero_sized_discriminants(tcx, typing_env, &mut body);
+    zero_sized_discriminants(tcx, typing_env, &mut body)?;
     enum_aggregates(tcx, typing_env, &mut body);
     Ok(body)
 }
@@ -547,39 +670,57 @@ fn skip_untaken<'tcx>(tcx: TyCtxt<'tcx>, body: &mut mir::Body<'tcx>) {
 
 /// Write the discriminant of each zero-sized enum as a constant, as code
 /// generation does for a layout with `Variants::Single { index }`:
-/// "`return bx.cx().const_uint_big(cast_to, discr_val);`".
+/// "`return bx.cx().const_uint_big(cast_to, discr_val);`". A zero-sized type
+/// with another layout has no value to read, and a type that is no enum has no
+/// discriminant. A read of either is refused.
 ///
 /// The place may never have been written, because one pass over an optimized
 /// body "Removes operations on ZST places, and convert ZST operands to
 /// constants." In `Chain::next`, for example, the compiler drops the assignment
 /// of the `None` that `?` returns early with, but not the read of its variant.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/operand.rs#L434-L449
+/// The pass writes no constant for a place behind a pointer, so such a read
+/// stays, with the check of the pointer.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/operand.rs#L428-L449
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/remove_zsts.rs#L1
+// RUSTC-WORKAROUND(#175): `RemoveZsts` removes the writes of a zero-sized enum
+// and keeps the reads of its discriminant.
 fn zero_sized_discriminants<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     body: &mut mir::Body<'tcx>,
-) {
-    let layout_of = |t| tcx.layout_of(typing_env.as_query_input(t)).ok();
+) -> Result<()> {
+    let layout_of = |t| {
+        tcx.layout_of(typing_env.as_query_input(t))
+            .map_err(|_| format!("its MIR reads the variant of a {t}, which has no layout"))
+    };
     for block in body.basic_blocks.as_mut() {
         for stmt in &mut block.statements {
             let mir::StatementKind::Assign(assign) = &mut stmt.kind else { continue };
             let mir::Rvalue::Discriminant(place) = assign.1 else { continue };
-            let t = place.ty(&body.local_decls, tcx).ty;
-            if let Some(layout) = layout_of(t)
-                && layout.is_zst()
-                && !layout.is_uninhabited()
-                && let Variants::Single { index } = layout.variants
-                && let Some(discr) = t.discriminant_for_variant(tcx, index)
-                && let Some(discr_layout) = layout_of(discr.ty)
-            {
-                let bits = mir::interpret::Scalar::from_uint(discr.val, discr_layout.size);
-                let span = stmt.source_info.span;
-                let value = mir::Operand::const_from_scalar(tcx, discr.ty, bits, span);
-                assign.1 = mir::Rvalue::Use(value, mir::WithRetag::Yes);
+            if place.is_indirect() {
+                continue;
             }
+            let t = place.ty(&body.local_decls, tcx).ty;
+            let layout = layout_of(t)?;
+            if !layout.is_zst() {
+                continue;
+            }
+            let discr = match layout.variants {
+                Variants::Single { index } if !layout.is_uninhabited() => {
+                    t.discriminant_for_variant(tcx, index)
+                }
+                _ => None,
+            };
+            let discr = discr.ok_or_else(|| {
+                format!("its MIR reads the variant of a zero-sized {t}, whose layout has none")
+            })?;
+            let bits = mir::interpret::Scalar::from_uint(discr.val, layout_of(discr.ty)?.size);
+            let span = stmt.source_info.span;
+            let value = mir::Operand::const_from_scalar(tcx, discr.ty, bits, span);
+            assign.1 = mir::Rvalue::Use(value, mir::WithRetag::Yes);
         }
     }
+    Ok(())
 }
 
 /// Finds a constant that the compiler would evaluate in another body than
@@ -724,7 +865,7 @@ fn plain_panics<'tcx>(tcx: TyCtxt<'tcx>, body: &mut mir::Body<'tcx>) {
             ("core::option::expect_failed", [message]) => message.node.clone(),
             ("core::result::unwrap_failed", [message, error]) => {
                 let message = message.node.clone();
-                let Some((index, erased)) = plain_error(tcx, body, block, &error.node) else {
+                let Some((index, erased)) = plain_error(tcx, body, bb, &error.node) else {
                     continue;
                 };
                 // The erased reference to the error is now unused.
@@ -752,17 +893,18 @@ fn str_constant<'tcx>(tcx: TyCtxt<'tcx>, text: &str, span: Span) -> mir::Operand
     mir::Operand::Constant(Box::new(mir::ConstOperand { span, user_ty: None, const_ }))
 }
 
-/// If `error` is a `&dyn Debug` that `block` makes from a reference to a type
-/// for which [`debug_is_plain`] holds, the index of the statement that makes it
-/// and the local that holds it.
+/// If `error` is a `&dyn Debug` that block `bb` makes for its call alone, from
+/// a reference to a type for which [`debug_is_plain`] holds, the index of the
+/// statement that makes it and the local that holds it.
 fn plain_error<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &mir::Body<'tcx>,
-    block: &mir::BasicBlockData<'tcx>,
+    bb: mir::BasicBlock,
     error: &mir::Operand<'tcx>,
 ) -> Option<(usize, mir::Local)> {
     let erased = error.place()?.as_local()?;
-    let (index, source) = block.statements.iter().enumerate().rev().find_map(|(index, stmt)| {
+    let statements = body.basic_blocks[bb].statements.iter().enumerate();
+    let (index, source) = statements.rev().find_map(|(index, stmt)| {
         let mir::StatementKind::Assign(assign) = &stmt.kind else { return None };
         let unsize = ty::adjustment::PointerCoercion::Unsize;
         match &assign.1 {
@@ -774,8 +916,29 @@ fn plain_error<'tcx>(
             _ => None,
         }
     })?;
+    let made_at = mir::Location { block: bb, statement_index: index };
+    if is_used_elsewhere(body, erased, [made_at, body.terminator_loc(bb)]) {
+        return None;
+    }
     let ty::Ref(_, error_ty, ty::Mutability::Not) = *source.kind() else { return None };
     debug_is_plain(tcx, error_ty).then_some((index, erased))
+}
+
+/// Whether `body` uses `local` anywhere but at `known`.
+fn is_used_elsewhere(body: &mir::Body<'_>, local: mir::Local, known: [mir::Location; 2]) -> bool {
+    struct Uses {
+        local: mir::Local,
+        known: [mir::Location; 2],
+        found: bool,
+    }
+    impl Visitor<'_> for Uses {
+        fn visit_local(&mut self, local: mir::Local, cx: PlaceContext, at: mir::Location) {
+            self.found |= local == self.local && cx.is_use() && !self.known.contains(&at);
+        }
+    }
+    let mut uses = Uses { local, known, found: false };
+    uses.visit_body(body);
+    uses.found
 }
 
 /// Whether formatting a value of type `t` with `Debug` runs only `core` code
@@ -800,9 +963,13 @@ fn debug_is_plain(tcx: TyCtxt<'_>, t: ty::Ty<'_>) -> bool {
 /// Call a function item directly instead of through `FnOnce`, `FnMut` or `Fn`,
 /// as in `opt.map(u64::from)`. Such a call resolves to the compiler's shim for
 /// "`<fn() as FnTrait>::call_*` (generated `FnTrait` implementation for `fn()`
-/// pointers)", whose body calls the function with the fields of the argument
-/// tuple. The function item itself has no contents.
+/// pointers)". Its body takes the function out of the receiver, moves each
+/// field out of the argument tuple, and calls the function: "`FnPtr` call has
+/// no receiver. Args are untupled below." A function item has no contents, so
+/// nothing is read from the receiver. A call through a function pointer stays
+/// as it is, since the pointer decides which function runs.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L104-L107
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/shim.rs#L914-L950
 fn function_item_call<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
@@ -832,10 +999,11 @@ fn function_item_call<'tcx>(
 /// The fields of the argument tuple of a call through `Fn`, `FnMut` or
 /// `FnOnce`, as the arguments of the function that it calls.
 ///
-/// "Do some special handling for arguments of a closure call. Normally, an
-/// argument is just used as is", but such a call "passes a tuple", which "is
-/// then splatted" by the callee. Each field is moved out of the tuple if the
-/// call moves the tuple, and copied if it copies it.
+/// "The caller provides the arguments wrapped up in a tuple", while "the
+/// closure body expects the arguments (here, `a`, `b`, and `c`) as distinct
+/// arguments. (This is the "rust-call" ABI hack.)" Each field is moved out of
+/// the tuple if the call moves the tuple, and copied if it copies it.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/inline.rs#L1063-L1085
 fn tuple_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &mir::Body<'tcx>,
@@ -924,7 +1092,9 @@ impl<'tcx> Visitor<'tcx> for Storage {
     }
 }
 
-/// Replace the call that ends block `bb` of `body` by the blocks of `callee`.
+/// Replace the call that ends block `bb` of `body` by the blocks of `callee`,
+/// if this keeps the meaning of the call ([`in_place::check`]) and if the model
+/// gives the blocks the meaning that MIR does ([`variants::check`]).
 ///
 /// Local `_i` of the callee becomes local `n + i` of the caller, where `n` is
 /// the caller's number of locals, and the callee's blocks follow the caller's.
@@ -961,6 +1131,7 @@ impl<'tcx> Visitor<'tcx> for Storage {
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L277
 fn splice<'tcx>(
     tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
     body: &mut mir::Body<'tcx>,
     bb: mir::BasicBlock,
     instance: ty::Instance<'tcx>,
@@ -991,6 +1162,8 @@ fn splice<'tcx>(
     if args.len() != callee.arg_count {
         return Err("its MIR takes another number of arguments".into());
     }
+    in_place::check(tcx, body, bb)?;
+    variants::check(tcx, typing_env, &callee)?;
     let source_info = term.source_info;
     let mut renumber = Renumber { tcx, first_local: body.local_decls.len(), source_info };
 
@@ -1144,8 +1317,7 @@ pub(super) fn expand_library_calls<'a, 'tcx>(
         local_sites: Vec::new(),
         kept: BTreeMap::new(),
     };
-    // The concurrent and Tree Borrows models have rules for the arguments of
-    // a function call that an expanded call would lose.
+    // The other two models protect the arguments of a call while it runs.
     if current_aliasing_mode() != ir::AliasingMode::NoAliasingV2 {
         return expansion;
     }
@@ -1155,6 +1327,10 @@ pub(super) fn expand_library_calls<'a, 'tcx>(
         let bb = mir::BasicBlock::from_usize(next);
         next += 1;
         if let Some(call) = function_item_call(tcx, typing_env, &expansion.body, bb) {
+            if let Err(reason) = in_place::check(tcx, &expansion.body, bb) {
+                expansion.kept.insert(bb, reason);
+                continue;
+            }
             call.apply(tcx, expansion.body.to_mut(), bb);
             let added = expansion.body.local_decls.len() - own_locals;
             expansion.local_sites.resize(added, expansion.site(bb));
@@ -1162,8 +1338,9 @@ pub(super) fn expand_library_calls<'a, 'tcx>(
         let Some(library) = expandable_call(tcx, typing_env, &expansion.body, bb) else {
             continue;
         };
-        let spliced = library_body(tcx, typing_env, &library)
-            .and_then(|callee| splice(tcx, expansion.body.to_mut(), bb, library.callee, callee));
+        let spliced = library_body(tcx, typing_env, &library).and_then(|callee| {
+            splice(tcx, typing_env, expansion.body.to_mut(), bb, library.callee, callee)
+        });
         if let Err(reason) = spliced {
             expansion.kept.insert(bb, reason);
             continue;

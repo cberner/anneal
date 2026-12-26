@@ -58,7 +58,8 @@ variable [ByteOrder]
 variable [tp : TargetLayoutProfile]
 
 /-- The number of items that the iterator `v` has left, or `none` if `v` is not
-the private state of an iterator:
+the private state of an iterator. `Windows` has other items than its state looks
+like (`execIteratorOp`):
 
 - `Iter`, `IterMut` (`library/core/src/slice/iter/macros.rs:219`):
   "let exact = len!(self);"
@@ -425,7 +426,8 @@ and then the guard gives the `Vec` its last elements back
 >  ptr::drop_in_place(to_drop);"
 
 With no items and no last elements, neither touches the buffer, which a `Vec`
-without capacity does not have. -/
+without capacity does not have. Last elements that already have their place are
+copied onto themselves here, which changes nothing. -/
 noncomputable def execDrainDrop (m : MemoryState) (elem : MirTy) (v : Val) :
     Except FaultKind MemoryState :=
   match v, layoutOfTyV2 elem with
@@ -488,8 +490,14 @@ noncomputable def execIteratorOp (m : MemoryState) (op : IteratorOp)
     -- Capture represents `(usize, Option<usize>)`, like every tuple of owned
     -- data, as a struct with the layout of `rustc`.
     | .struct_ _ [.int .isize false, .option (.int .isize false)] =>
-      if !isIteratorStateV2 ty then .fault .unsupported
-      else execSizeHint m ty p
+      match ty with
+      -- A `Windows` has "self.v.len() - self.size.get() + 1" items left
+      -- (`library/core/src/slice/iter.rs:1369`), which `iteratorItemsLeft` does
+      -- not say.
+      | .struct_ _ [_, .nonZero _ _] => .fault .unsupported
+      | _ =>
+        if !isIteratorStateV2 ty then .fault .unsupported
+        else execSizeHint m ty p
     | _ => .fault .unsupported
   | .sliceNextBack, [(.ref .mut (.struct_ l [.ref mu (.slice elem)]), .ptr p)] =>
     let ty : MirTy := .struct_ l [.ref mu (.slice elem)]

@@ -1592,12 +1592,15 @@ noncomputable def iteratorUsize (n : Nat) : Val :=
 /-- The rank of `v`: the number of values of its type below it. An unsigned
 integer is its own rank. Flipping the sign bit of a signed integer adds
 `2^(bits - 1)`, the magnitude of `MIN`, so `MIN` has rank 0 and the order is
-unchanged. `Iterator::next` compares the bounds with `<` and steps by one, and
-both agree with `<` and `+ 1` on ranks as long as the result is representable.
-See rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
-library/core/src/iter/range.rs:215 ("unsafe { start.unchecked_add(n as Self) }",
-unsigned) and 199 ("unsafe { start.checked_add_unsigned(n as
-$unsigned).unwrap_unchecked() }", signed). -/
+unchanged. `Iterator::next` and `next_back` compare the bounds with `<` and
+step by one, and both agree with `<`, `+ 1`, and `- 1` on ranks as long as the
+result is representable. See rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/core/src/iter/range.rs: for
+an unsigned type, 215 ("unsafe { start.unchecked_add(n as Self) }") and 221
+("unsafe { start.unchecked_sub(n as Self) }"), and for a signed type, 199
+("unsafe { start.checked_add_unsigned(n as $unsigned).unwrap_unchecked() }") and
+205 ("unsafe { start.checked_sub_unsigned(n as $unsigned).unwrap_unchecked()
+}"). -/
 noncomputable def rangeRank (v : ScalarVal) : Nat :=
   let bits := (truncateBits v.width v.bits).toNat
   if v.signed then
@@ -1781,6 +1784,10 @@ noncomputable def sliceIteratorItem : MirTy → Option MirTy
     some (.tuple [.int .isize false, .ref .shared (.slice e)])
   | _ => none
 
+/-- Take the next item of the iterator `v : ty` that `p` points to. The check of
+`p` as a `&mut` (`execIteratorNext`) has found every slice in `v` valid, except
+those of scalars, which always have a check. So a slice that is not valid is
+undefined behavior here, like one that overlaps the iterator or another one. -/
 noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
     (v : Val) : Except FaultKind (Val × Val) :=
   if !refsValidInMem m ty v || !spansPairwiseDisjoint
@@ -1863,8 +1870,9 @@ noncomputable def makeSliceIterator (m : MemoryState) (dstTy : MirTy)
   | .struct_ l _ =>
     if !isSliceIteratorState dstTy || !MirTy.beq dstTy (.struct_ l fields) then
       .fault .unsupported
-    else if !checkValV2 v dstTy || !tryPayloadValidV2 m dstTy v then
-      .fault .undefined
+    else if !checkValV2 v dstTy then .fault .undefined
+    else if !tryPayloadValidV2 m dstTy v then
+      .fault (iteratorFaultV2 m dstTy v)
     else .ok v m
   | _ => .fault .unsupported
 
@@ -1893,7 +1901,7 @@ noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
     | .panicked => .panicked
   | .sliceIntoIter, [(t, v)] =>
     if !isSliceIteratorState t || !MirTy.beq t dstTy then .fault .unsupported
-    else if !tryPayloadValidV2 m t v then .fault .undefined
+    else if !tryPayloadValidV2 m t v then .fault (iteratorFaultV2 m t v)
     else .ok v m
   | .sliceEnumerate, [(.struct_ l [t], .tuple [s])] =>
     if !isSliceIteratorState (.struct_ l [t]) then .fault .unsupported
@@ -2480,12 +2488,12 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match i, p with
       | 0, .tuple [v] =>
         if !tryPayloadValidV2 m ok v then
-          .error .undefined
+          .error (refFaultV2 m ok v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)
       | 1, .tuple [e] =>
         if !tryPayloadValidV2 m err e then
-          .error .undefined
+          .error (refFaultV2 m err e)
         else
           .ok (.adtVal 1 (.tuple [.adtVal 1 (.tuple [e])]), m)
       | _, _ => .error .undefined
@@ -2501,7 +2509,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match o with
       | some v =>
         if !tryPayloadValidV2 m inner v then
-          .error .undefined
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)
       | none => .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), m)
@@ -2515,7 +2523,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       match i, p with
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v then
-          .error .undefined
+          .error (refFaultV2 m inner v)
         else
           .ok (.adtVal 0 (.tuple [v]), m)
       | 0, .tuple [] => .ok (.adtVal 1 (.tuple [.adtVal 0 (.tuple [])]), m)
@@ -2532,7 +2540,7 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
         if !adtResultShapeV2 ok err vs then
           .error .unsupported
         else if !tryPayloadValidV2 m err e then
-          .error .undefined
+          .error (refFaultV2 m err e)
         else
           .ok (.adtVal 1 (.tuple [e]), m)
       | _ => .error .unsupported
@@ -3090,7 +3098,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       match optV with
       | some v =>
         if !refsValidInMem m inner v then
-          .fault .undefined
+          .fault (refFaultV2 m inner v)
         else
           .ok v m
       | none => .panicked
@@ -3102,7 +3110,7 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
       match i, p with
       | 1, .tuple [v] =>
         if !tryPayloadValidV2 m inner v || !checkValV2 v inner then
-          .fault .undefined
+          .fault (refFaultV2 m inner v)
         else
           .ok v m
       | 0, .tuple [] => .panicked
@@ -3248,7 +3256,7 @@ noncomputable def execCoreContractOpWithVTablesOutcome
           match optV with
           | some v =>
             if !refsValidInMemWithVTables vtables m inner v then
-              .fault .undefined
+              .fault (refFaultV2 m inner v)
             else
               .ok v m
           | none => .panicked
@@ -3263,7 +3271,7 @@ noncomputable def execCoreContractOpWithVTablesOutcome
                 !spansPairwiseDisjoint
                   (valueAccessSpansWithVTables vtables m inner v) ||
                 !checkValV2 v inner then
-              .fault .undefined
+              .fault (refFaultV2 m inner v)
             else
               .ok v m
           | 0, .tuple [] => .panicked

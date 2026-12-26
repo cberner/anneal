@@ -102,6 +102,60 @@ fn captures_nested_references_in_parameters_and_locals() {
     assert_eq!(fixture.manifest()["program"]["mir_profile_version"], 2);
 }
 
+/// Every model checks the key behind a `&Cow<[u8]>` or a `&Bound` itself, and
+/// no function can store a reference there, so a function may return one.
+#[test]
+fn captures_returned_references_to_borrowed_keys() {
+    let fixture = Capture::new(
+        br#"
+        use std::{borrow::Cow, ops::Bound};
+        pub fn cow<'a>(c: &'a Cow<'a, [u8]>) -> &'a Cow<'a, [u8]> { c }
+        pub fn slice<'a>(b: &'a Bound<&'a [u8]>) -> &'a Bound<&'a [u8]> { b }
+        pub fn vec<'a>(b: &'a Bound<&'a Vec<u8>>) -> &'a Bound<&'a Vec<u8>> { b }
+        pub fn option<'a>(c: &'a Cow<'a, [u8]>) -> Option<&'a Cow<'a, [u8]>> { Some(c) }
+        pub fn tuple<'a>(c: &'a Cow<'a, [u8]>) -> (&'a Cow<'a, [u8]>, usize) { (c, 1) }
+        "#,
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+}
+
+/// No `Copy` type holds a `&mut`, even if its marker names one, so a body may
+/// copy it out from behind a shared reference, or out of a closure that holds
+/// it.
+#[test]
+fn captures_copies_of_types_with_a_marker() {
+    let mut source = String::from(
+        "use core::marker::PhantomData;\n\
+         #[derive(Clone, Copy)]\n\
+         pub struct Plain<'a> { n: u32, marker: PhantomData<&'a mut u8> }\n\
+         pub struct Generic<T> { n: u32, marker: PhantomData<T> }\n\
+         impl<T> Clone for Generic<T> { fn clone(&self) -> Self { *self } }\n\
+         impl<T> Copy for Generic<T> {}\n\
+         pub struct Holder<'a> {\n\
+             plain: Plain<'a>, generic: Generic<&'a mut u8>, marker: PhantomData<&'a mut u8>,\n\
+         }\n\
+         pub fn plain_part(t: &Plain<'_>) -> u32 { let own = *t; own.n }\n\
+         pub fn plain_clone<'a>(t: &Plain<'a>) -> Plain<'a> { t.clone() }\n\
+         pub fn generic_clone<'a>(t: &Generic<&'a mut u8>) -> Generic<&'a mut u8> { t.clone() }\n",
+    );
+    for (name, ty) in [
+        ("plain", "Plain<'a>"),
+        ("generic", "Generic<&'a mut u8>"),
+        ("marker", "PhantomData<&'a mut u8>"),
+    ] {
+        source += &format!(
+            "pub fn {name}_copy<'a>(t: &{ty}) -> {ty} {{ *t }}\n\
+             pub fn {name}_field<'a>(h: &Holder<'a>) -> {ty} {{ h.{name} }}\n\
+             pub fn {name}_closure<'a>(t: {ty}) -> {ty} {{ let f = move || t; f() }}\n"
+        );
+    }
+    let fixture = Capture::new(source.as_bytes());
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+}
+
 /// An `Option<&T>` in a local has bytes, so a body may borrow its payload.
 #[test]
 fn captures_a_borrowed_payload_of_an_optional_reference() {
@@ -254,12 +308,7 @@ fn the_other_modes_have_their_own_rules_for_stored_references() {
             Some("in-memory downcast of Option"),
         ),
         ("", "f(x: Option<&u8>) -> bool { x.is_some() }", None, Some(local)),
-        (
-            "",
-            "f() -> usize { core::mem::size_of::<Option<&'static u8>>() }",
-            None,
-            Some(size),
-        ),
+        ("", "f() -> usize { core::mem::size_of::<Option<&'static u8>>() }", None, Some(size)),
         (CURSOR, "f(c: Cursor<'_>) -> u8 { c.at }", None, Some("lacks layout")),
         // References to places that hold references.
         (ONE, "f(w: &One<'_>) -> u8 { *w.0 }", None, Some(local)),

@@ -62,7 +62,9 @@ pub(in crate::extract) fn sort_key_path<'tcx>(
     let (closure, _) = closure_definition(tcx, closure)?;
     let steal = tcx.mir_drops_elaborated_and_const_checked(closure);
     let path = if steal.is_stolen() {
-        // A query for the instances of generic functions has optimized it.
+        // A query for the instances of generic functions has optimized it. This
+        // adds and removes nothing here, because capture runs with
+        // `-Zmir-opt-level=0`.
         copied_field(tcx.optimized_mir(closure))
     } else {
         copied_field(&steal.borrow())
@@ -76,8 +78,9 @@ pub(in crate::extract) fn sort_key_path<'tcx>(
 /// The field path of the value that the closure `body` returns, if the closure
 /// only copies it out of the place that its reference argument points to.
 fn copied_field(body: &mir::Body<'_>) -> Option<Vec<usize>> {
-    // The environment of the closure is `_1`.
+    // The environment of the closure is `_1`. The parameters keep their values.
     let element = mir::Local::from_u32(2);
+    let is_param = |local: mir::Local| (1..=body.arg_count).contains(&local.as_usize());
     let block = &body.basic_blocks[mir::START_BLOCK];
     if !matches!(block.terminator().kind, mir::TerminatorKind::Return) {
         return None;
@@ -109,7 +112,7 @@ fn copied_field(body: &mir::Body<'_>) -> Option<Vec<usize>> {
             let mir::ProjectionElem::Field(index, _) = field else { return None };
             path.push(index.as_usize());
         }
-        parts.insert(dst.as_local()?, path);
+        parts.insert(dst.as_local().filter(|&local| !is_param(local))?, path);
     }
     parts.remove(&mir::RETURN_PLACE)
 }

@@ -4700,6 +4700,17 @@ pub(crate) mod tests {
         configure: impl FnOnce(&mut rustc_session::config::Options),
         f: impl FnOnce(TyCtxt<'_>) + Send,
     ) {
+        run_unit_session(name, src, configure, None, f)
+    }
+
+    /// [`run_unit_tcx_with`] with the query overrides `queries`.
+    pub(crate) fn run_unit_session(
+        name: &str,
+        src: &str,
+        configure: impl FnOnce(&mut rustc_session::config::Options),
+        queries: Option<fn(&rustc_session::Session, &mut rustc_middle::util::Providers)>,
+        f: impl FnOnce(TyCtxt<'_>) + Send,
+    ) {
         let _guard = TEST_COMPILER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         static USING_INTERNAL_FEATURES: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
@@ -4724,7 +4735,7 @@ pub(crate) mod tests {
             psess_created: None,
             track_state: None,
             register_lints: None,
-            override_queries: None,
+            override_queries: queries,
             extra_symbols: Vec::new(),
             make_codegen_backend: None,
             using_internal_features: &USING_INTERNAL_FEATURES,

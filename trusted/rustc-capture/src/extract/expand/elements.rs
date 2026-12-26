@@ -33,38 +33,42 @@ use super::{
     collect::{core_trait, method_of, named, vec_elem},
 };
 
-/// Whether the function `path` compares two values only by a comparison of
-/// others:
+/// Functions that compare two values only by a comparison of others:
 ///
 /// - For references, "`PartialEq::eq(*self, *other)`",
 ///   "`PartialEq::ne(*self, *other)`", or "`Ord::cmp(*self, *other)`".
 /// - "`!self.eq(other)`", which the trait provides as `ne`.
 ///
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L2117-L2129
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L2175-L2183
+pub(super) const FORWARDS: [&str; 4] = [
+    ORD_OF_REFS,
+    "core::cmp::impls::<impl core::cmp::PartialEq<&B> for &A>::eq",
+    "core::cmp::impls::<impl core::cmp::PartialEq<&B> for &A>::ne",
+    "core::cmp::PartialEq::ne",
+];
+const ORD_OF_REFS: &str = "core::cmp::impls::<impl core::cmp::Ord for &A>::cmp";
+
+/// Whether capture runs the function `path`, one of [`FORWARDS`].
+///
 /// For equality the left value must have a type of the library, because capture
 /// has its own rules for a type of the crate, whose impl is a captured body.
 /// The right type does not matter, because the call that remains names the impl
 /// for both.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L2117-L2129
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/cmp.rs#L2175-L2183
 pub(super) fn forwards_comparison(
     tcx: TyCtxt<'_>,
     path: &str,
     args: ty::GenericArgsRef<'_>,
 ) -> bool {
-    match path {
-        "core::cmp::impls::<impl core::cmp::Ord for &A>::cmp" => true,
-        "core::cmp::impls::<impl core::cmp::PartialEq<&B> for &A>::eq"
-        | "core::cmp::impls::<impl core::cmp::PartialEq<&B> for &A>::ne"
-        | "core::cmp::PartialEq::ne" => match *args.type_at(0).peel_refs().kind() {
-            ty::Slice(_) => true,
-            ty::Adt(adt, _) => matches!(
-                core_or_alloc_def_path(tcx, adt.did()).as_deref(),
-                Some("alloc::vec::Vec" | "core::option::Option" | "core::result::Result")
-            ),
-            _ => false,
-        },
+    let of_library = |t: ty::Ty<'_>| match *t.peel_refs().kind() {
+        ty::Slice(_) => true,
+        ty::Adt(adt, _) => matches!(
+            core_or_alloc_def_path(tcx, adt.did()).as_deref(),
+            Some("alloc::vec::Vec" | "core::option::Option" | "core::result::Result")
+        ),
         _ => false,
-    }
+    };
+    path == ORD_OF_REFS || FORWARDS.contains(&path) && of_library(args.type_at(0))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -143,6 +147,7 @@ impl Elements {
     }
 
     /// The MIR of the function `method` with the generic arguments `args`.
+    // RUSTC-WORKAROUND(#177): no interface says how a `Vec` clones its items.
     pub(super) fn body<'tcx>(
         self,
         tcx: TyCtxt<'tcx>,

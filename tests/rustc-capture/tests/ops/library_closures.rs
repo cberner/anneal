@@ -173,10 +173,26 @@ fn refuses_library_calls_that_do_more_with_a_closure() {
             b"pub fn selected(v: &mut [(bool, u8)]) { v.sort_unstable_by_key(|x| x.0) }\n",
             "the key is not an integer",
         ),
+        // The adapter counts an item after its closure has run, and `next`
+        // counts it before.
+        (
+            "any-with-a-count",
+            b"pub fn selected(v: &[u32]) -> bool { v.iter().enumerate().any(|(i, x)| *x == 0) }\n",
+            "access to the private state of an iterator",
+        ),
+        (
+            "find-with-a-count",
+            b"pub fn selected(v: &[u32]) -> bool {\n\
+                  v.iter().enumerate().find(|(_, x)| **x == 0).is_some()\n\
+              }\n",
+            "enum field 0 of type (usize, &'{erased} u32) contains a reference",
+        ),
     ] {
-        let fixture = Capture::new(source);
-        let out = fixture.selected_command().args(["--panic", "abort"]).output().unwrap();
-        assert_refused(name, &fixture, &out, expected);
+        for panic in ["abort", "unwind"] {
+            let fixture = Capture::new(source);
+            let out = fixture.selected_command().args(["--panic", panic]).output().unwrap();
+            assert_refused(name, &fixture, &out, expected);
+        }
     }
     // A contract that writes through a reference has no Tree Borrows rule.
     let source = b"pub fn selected(v: &mut [u32]) { v.sort_unstable_by_key(|x| *x) }\n";

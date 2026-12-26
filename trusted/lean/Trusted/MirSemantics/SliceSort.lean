@@ -62,9 +62,27 @@ noncomputable def sortKeyRankV2 : List Nat → MirTy → Val → Option Nat
     | _, _ => none
   | _, _, _ => none
 
+/-- Whether two byte lists are the same, including provenance. -/
+noncomputable def sameAllocBytesV2 : List AllocByte → List AllocByte → Bool
+  | [], [] => true
+  | .uninit :: xs, .uninit :: ys => sameAllocBytesV2 xs ys
+  | .init a none :: xs, .init b none :: ys =>
+    Nat.beq a.toNat b.toNat && sameAllocBytesV2 xs ys
+  | .init a (some p) :: xs, .init b (some q) :: ys =>
+    Nat.beq a.toNat b.toNat && Nat.beq p q && sameAllocBytesV2 xs ys
+  | _, _ => false
+
 /-- The first `n` elements of type `elem` in `bytes`, each with the rank of its
-key. An element is stored again as a typed copy would store it, so its padding
-becomes uninitialized. -/
+key. An element must be stored as a typed copy stores it, with uninitialized
+padding and no provenance in an integer. Any other element is `.unsupported`,
+because the library moves some elements by a typed copy and others by a copy of
+their bytes
+(`library/core/src/slice/sort/shared/smallsort.rs:550-557`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "let tmp = ManuallyDrop::new(tail.read());
+> ...
+>     ptr::copy_nonoverlapping(sift, gap_guard.dst, 1);" -/
 noncomputable def sortEntriesV2 (elem : MirTy) (path : List Nat) (size : Nat) :
     Nat → List AllocByte → Except FaultKind (List (Nat × List AllocByte))
   | 0, _ => .ok []
@@ -78,9 +96,12 @@ noncomputable def sortEntriesV2 (elem : MirTy) (path : List Nat) (size : Nat) :
       | none, _ => .error .unsupported
       | _, .error k => .error k
       | some rank, .ok stored =>
-        match sortEntriesV2 elem path size n (bytes.drop size) with
-        | .error k => .error k
-        | .ok rest => .ok ((rank, stored) :: rest)
+        if !sameAllocBytesV2 stored (bytes.take size) then
+          .error .unsupported
+        else
+          match sortEntriesV2 elem path size n (bytes.drop size) with
+          | .error k => .error k
+          | .ok rest => .ok ((rank, stored) :: rest)
 
 /-- Insert `e` into the sorted list of entries, before any entry of the same
 rank. -/
@@ -96,16 +117,6 @@ noncomputable def sortedEntriesV2 :
   | [] => []
   | e :: es => insertSortEntryV2 e (sortedEntriesV2 es)
 
-/-- Whether two byte lists are the same, including provenance. -/
-noncomputable def sameAllocBytesV2 : List AllocByte → List AllocByte → Bool
-  | [], [] => true
-  | .uninit :: xs, .uninit :: ys => sameAllocBytesV2 xs ys
-  | .init a none :: xs, .init b none :: ys =>
-    Nat.beq a.toNat b.toNat && sameAllocBytesV2 xs ys
-  | .init a (some p) :: xs, .init b (some q) :: ys =>
-    Nat.beq a.toNat b.toNat && Nat.beq p q && sameAllocBytesV2 xs ys
-  | _, _ => false
-
 /-- Whether the sorted list has two different entries of the same rank. Entries
 of the same rank are adjacent in it. -/
 noncomputable def sortTieDiffersV2 : List (Nat × List AllocByte) → Bool
@@ -114,7 +125,14 @@ noncomputable def sortTieDiffersV2 : List (Nat × List AllocByte) → Bool
       sortTieDiffersV2 (b :: rest)
   | _ => false
 
-/-- Execute `CoreCallOp.sliceSortByKey path`. -/
+/-- Execute `CoreCallOp.sliceSortByKey path`. A slice of fewer than two elements
+is left as it is, whatever its bytes are
+(`library/core/src/slice/sort/unstable/mod.rs:34-36`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "if intrinsics::likely(len < 2) {
+>     return;
+> }" -/
 noncomputable def execSliceSortByKey (m : MemoryState) (path : List Nat)
     (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
   match args, dstTy with
@@ -124,7 +142,7 @@ noncomputable def execSliceSortByKey (m : MemoryState) (path : List Nat)
     | .error k, _ => .fault k
     | _, none => .fault .unsupported
     | .ok (), some lay =>
-      if Nat.beq len.toNat 0 then
+      if Nat.blt len.toNat 2 then
         .ok .unit m
       else
         match p.allocId with

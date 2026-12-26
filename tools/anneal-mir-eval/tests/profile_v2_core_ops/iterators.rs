@@ -184,6 +184,33 @@ fn nothing_looks_inside_an_iterator() {
     assert_eq!(through(&iter, &[moved(2), read], &bytes), Unsupported);
 }
 
+/// Neither does a body build a union that holds the state, or reach a field of
+/// one: another field has the same bytes.
+#[test]
+fn nothing_looks_inside_a_union_with_an_iterator() {
+    let items = array(USIZE, 3);
+    let state = array_iter_state(&items, 3);
+    let own = word_struct(65, 5, &[(0, USIZE), (1, USIZE), (2, items)]);
+    let through = |state: &Ty, stmts: &dyn Fn(&Ty) -> Vec<Value>, ret_ty: &Ty| {
+        let layout = json!({ "id": 66, "size": 40, "align_log2": 3, "field_offsets": [0, 0] });
+        let shape = ty(json!({ "kind": "union", "layout": layout, "fields": [USIZE, state] }));
+        run(body(0, &[ret_ty.clone(), shape.clone()], &[block(&stmts(&shape), ret())]), &[], &[]).0
+    };
+    let build = |shape: &Ty| {
+        let val = constant(&USIZE, 7);
+        let kind = "aggregate_union";
+        assign(1, json!({ "kind": kind, "union_ty": shape, "field_idx": 0, "val": val }))
+    };
+    let unit = || assign(0, json!({ "kind": "aggregate_tuple", "fields": [] }));
+    let read = || assign(0, usage(copy_place(1, &[field(0, &USIZE)])));
+    let got = through(&own, &|shape| vec![build(shape), read()], &USIZE);
+    assert_eq!(got, Returned(Val::usize_val(7)));
+    assert!(matches!(through(&own, &|_| vec![read()], &USIZE), Undefined(_)));
+    assert_eq!(through(&state, &|_| vec![unit()], &Ty::Unit), Returned(Val::Unit));
+    assert_eq!(through(&state, &|shape| vec![build(shape), unit()], &Ty::Unit), Unsupported);
+    assert_eq!(through(&state, &|_| vec![read()], &USIZE), Unsupported);
+}
+
 fn allocation(mem: &[Allocation], alloc_id: u64) -> &Allocation {
     mem.iter().find(|alloc| alloc.alloc_id == alloc_id).expect("known allocation")
 }
@@ -440,6 +467,70 @@ fn draining_outside_of_the_vec_panics() {
             assert_eq!(got, (Unwound, vec![1, 2, 3]), "{range:?}");
         }
     });
+}
+
+/// A raw pointer to the field next to the state in a struct could reach it.
+#[test]
+fn a_body_with_an_iterator_has_no_raw_pointer() {
+    let items = array(USIZE, 1);
+    let own = word_struct(65, 3, &[(0, USIZE), (1, USIZE), (2, items.clone())]);
+    for (state, want) in [(own, Returned(Val::Unit)), (array_iter_state(&items, 1), Unsupported)] {
+        let outer = word_struct(66, 4, &[(0, state), (3, USIZE)]);
+        let tys = [Ty::Unit, outer, raw(SHARED, USIZE)];
+        assert_eq!(run(body(0, &tys, &[block(&[], ret())]), &[], &[]).0, want);
+    }
+}
+
+/// The state of a slice iterator over one byte in allocation 1 with the fields
+/// `rest` after the slice, and a value of it.
+fn with_fields(rest: &[(u64, Ty, Val)]) -> (Ty, Val) {
+    let (mut fields, mut vals) = (vec![(0, reference(SHARED, slice(U8)))], vec![slice_at(1, 0, 1)]);
+    for (at, ty, val) in rest {
+        fields.push((*at, ty.clone()));
+        vals.push(val.clone());
+    }
+    (iterator(word_struct(61, 4, &fields)), Val::Tuple(vals))
+}
+
+/// An argument could have any count or width, also one that the library never
+/// makes, so no parameter is an `Enumerate`, a `ChunksExact`, or an `Enumerate`
+/// of one. A `Zip` has no such number.
+#[test]
+fn an_iterator_with_a_number_is_no_parameter() {
+    let idle = |arg_count: usize, rest: &[(u64, Ty, Val)]| {
+        let (ty, val) = with_fields(rest);
+        let body = body(arg_count, &[Ty::Unit, ty], &[block(&[], ret())]);
+        run(body, &vec![val; arg_count], &[alloc(1, SHARED, &[1])]).0
+    };
+    let number = |at| (at, USIZE, Val::usize_val(1));
+    for rest in [&[number(2)][..], &[number(2), (3, Ty::Unit, Val::Unit)], &[number(2), number(3)]]
+    {
+        assert_eq!(idle(0, rest), Returned(Val::Unit));
+        assert_eq!(idle(1, rest), Unsupported);
+    }
+    let bytes = (2, reference(SHARED, slice(U8)), slice_at(1, 0, 1));
+    assert_eq!(idle(1, &[bytes]), Returned(Val::Unit));
+}
+
+/// The items that a `Windows` has left are not the elements of its slice.
+#[test]
+fn windows_have_no_hint() {
+    let hint_of = |state: Ty, val: Val, mem: Allocation| {
+        let borrow = json!({
+            "kind": "ref", "mutability": SHARED, "place": { "local": 1, "projection": [] },
+        });
+        let call = core_call(iterator_op("size_hint"), &[mv(2)], 0, 1);
+        let tys = [hint_ty(), state.clone(), reference(SHARED, state)];
+        let blocks = [block(&[assign(2, borrow)], call), block(&[], ret())];
+        run(body(1, &tys, &blocks), &[val], &[mem]).0
+    };
+    let (iter, val) = with_fields(&[]);
+    assert_eq!(hint_of(iter, val, alloc(1, SHARED, &[1])), hint(1));
+    let slots = reference(SHARED, slice(USIZE));
+    let width = Ty::NonZero(IntTy { width: IntWidth::Isize, signed: false });
+    let windows = iterator(word_struct(61, 3, &[(0, slots), (2, width)]));
+    let val = Val::Tuple(vec![slice_at(1, 0, 3), Val::usize_val(2)]);
+    assert_eq!(hint_of(windows, val, alloc(1, SHARED, &[0; 24])), Unsupported);
 }
 
 /// A caller cannot pass the state of an iterator that owns items, and no other

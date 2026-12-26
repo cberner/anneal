@@ -725,6 +725,18 @@ noncomputable def isOwningIteratorV2 : MirTy → Bool
     Nat.blt 4294967295 l.id
   | ty => (vecIterItemV2 ty).isSome || (drainItemV2 ty).isSome
 
+/-- Return `true` when `ty` is the private state of an `Enumerate` or a
+`ChunksExact`, which has a number next to the slice that is left. A value of the
+type can have any number, but the library makes no state with a width of 0, nor
+one whose count the items that are left take beyond `usize::MAX`
+(`Trusted.MirSemantics.makeSliceIterator`,
+`Trusted.MirSemantics.sliceIteratorStep`). -/
+noncomputable def isCountingIteratorV2 (ty : MirTy) : Bool :=
+  isSliceIteratorState ty &&
+    match ty with
+    | .struct_ _ [_, .int _ _] | .struct_ _ [_, .int _ _, _] => true
+    | _ => false
+
 /-- Return `true` when `ty` is the private state of a slice iterator
 (`isSliceIteratorState`) or of an iterator that owns its items
 (`isOwningIteratorV2`). Its logical fields, such as the slice that is left,
@@ -1170,15 +1182,18 @@ noncomputable def isRefPlaceTyV2 (ty : MirTy) : Bool :=
 
 mutual
   /-- `ty`, with an ordinary struct of the same fields (`isRefHolderTyV2`) in
-  place of each slice iterator that is behind a reference. An ordinary struct
-  has an id below 32 bits (`isSliceIteratorState`). -/
+  place of each iterator that is behind a reference. Only an iterator has an id
+  above 32 bits (`isSliceIteratorState`). The recursion takes every part of a
+  value whose references `refsValidInMem` checks. -/
   noncomputable def openIteratorRefsV2 : MirTy → MirTy
     | .ref m (.struct_ l fs) =>
       .ref m (.struct_
-        (if isSliceIteratorState (.struct_ l fs) then { l with id := 0 } else l)
+        (if Nat.blt 4294967295 l.id then { l with id := 0 } else l)
         (openIteratorRefsListV2 fs))
     | .ref m pt => .ref m (openIteratorRefsV2 pt)
     | .option t => .option (openIteratorRefsV2 t)
+    | .array t n => .array (openIteratorRefsV2 t) n
+    | .unsafeCell t => .unsafeCell (openIteratorRefsV2 t)
     | .tuple fs => .tuple (openIteratorRefsListV2 fs)
     | .struct_ l fs => .struct_ l (openIteratorRefsListV2 fs)
     | .adtEnum l vs => .adtEnum l (openIteratorRefsListV2 vs)
@@ -1194,9 +1209,13 @@ mutual
   holds references (`tyHasRefLeafV2`), such as `&&T`, `&StructWithRef`, or a
   struct with such a field. The nested references in an enum that every model
   has (`isRefEnumTyV2`) do not count: they are shared ones, to a key of the
-  caller (`isBorrowedRangeEnum`). -/
+  caller (`isBorrowedRangeEnum`). A shared reference to such an enum does not
+  count either (`isKeyEnumReceiverV2`): every model has its own check of the key
+  behind it (`readByteKeyEnumV2`), and returns one. -/
   noncomputable def tyHasRefToHolderV2 : MirTy → Bool
-    | .ref _ pt => tyHasRefLeafV2 pt
+    | .ref m pt =>
+      tyHasRefLeafV2 pt &&
+        !(Mutability.beq m .shared && isKeyEnumReceiverV2 pt)
     | .option t | .array t _ | .unsafeCell t => tyHasRefToHolderV2 t
     | .tuple fs | .struct_ _ fs => tyListHasRefToHolderV2 fs
     | .adtEnum l vs =>

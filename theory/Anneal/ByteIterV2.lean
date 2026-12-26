@@ -1092,13 +1092,14 @@ theorem make_iter {m : MemoryState} {l : StructLayout} {p : PtrVal}
   change makeSliceIterator m (iterTy l none) [bytesRef] [.slicePtr p n] = _
   unfold makeSliceIterator iterTy
   dsimp only
-  refine stepF ?_ (stepF ?_ rfl)
+  refine stepF ?_ (stepF ?_ (stepF ?_ rfl))
   · rw [show isSliceIteratorState (.struct_ l [bytesRef]) = true from
       hT.state, tyBeq]
     rfl
   · rw [show checkValV2 (.tuple [.slicePtr p n]) (.struct_ l [bytesRef]) =
-        true from iter_check (l := l) (c := none) hW True.intro,
-      show tryPayloadValidV2 m (.struct_ l [bytesRef])
+        true from iter_check (l := l) (c := none) hW True.intro]
+    rfl
+  · rw [show tryPayloadValidV2 m (.struct_ l [bytesRef])
         (.tuple [.slicePtr p n]) = true from
           (iter_payload (l := l) (c := none) hS).2]
     rfl
@@ -1123,14 +1124,15 @@ theorem make_enumerate {m : MemoryState} {l k : StructLayout} {p : PtrVal}
   refine stepF (not_true_false hT.state) ?_
   unfold makeSliceIterator iterTy
   dsimp only
-  refine stepF ?_ (stepF ?_ rfl)
+  refine stepF ?_ (stepF ?_ (stepF ?_ rfl))
   · rw [show isSliceIteratorState (.struct_ k [bytesRef, .int .isize false]) =
       true from hK.state, tyBeq]
     rfl
   · rw [show checkValV2 (.tuple [.slicePtr p n, iteratorUsize 0])
         (.struct_ k [bytesRef, .int .isize false]) = true from
-          iter_check (l := k) (c := some 0) hW hC,
-      show tryPayloadValidV2 m (.struct_ k [bytesRef, .int .isize false])
+          iter_check (l := k) (c := some 0) hW hC]
+    rfl
+  · rw [show tryPayloadValidV2 m (.struct_ k [bytesRef, .int .isize false])
         (.tuple [.slicePtr p n, iteratorUsize 0]) = true from
           (iter_payload (l := k) (c := some 0) hS).2]
     rfl
@@ -1147,7 +1149,7 @@ theorem into_iter {m : MemoryState} {l : StructLayout} {c : Option Nat}
       !MirTy.beq (iterTy l c) (iterTy l c)) = true then
       CoreCallOutcome.fault .unsupported
     else if (!tryPayloadValidV2 m (iterTy l c) (iterVal p n c)) = true then
-      CoreCallOutcome.fault .undefined
+      .fault (iteratorFaultV2 m (iterTy l c) (iterVal p n c))
     else .ok (iterVal p n c) m) = _
   refine stepF ?_ (stepF ?_ rfl)
   · rw [hT.state, tyBeq]

@@ -16,6 +16,10 @@
 //! reference. So Miri runs a caller that reads it, the exit check must be false
 //! in Lean, and the evaluator must refuse the call.
 //!
+//! Other functions pass on a reference to a place in which a reference already
+//! dangles. Miri checks only the first reference, so the model may not call
+//! that undefined.
+//!
 //! The last test is about Tree Borrows, whose rules do not follow the
 //! references behind a reference.
 
@@ -249,6 +253,98 @@ fn references_in_caller_memory_pass_live() {
         assert!(
             !v.blocks_merge && v.disposition == expected,
             "{id}: miri={miri_leg:?} lean={lean_leg:?} mirror={mirror_leg:?} verdict={v:?}"
+        );
+    }
+}
+
+const HELD: &str = "
+    pub struct Held<'a> { pub part: &'a u32, pub at: usize }
+    pub fn at(held: &Held<'_>) -> usize { held.at }
+    pub fn bump(held: &mut Held<'_>) -> usize { held.at += 1; held.at }
+    pub fn keep(_: &mut &u32) -> usize { 1 }
+";
+
+/// The local `held` of each function, the reference in it, what the function
+/// does with `held` once that reference dangles, and what it returns.
+const HOLDERS: [(&str, &str, &str, &str, u64); 4] = [
+    ("borrow", "Held { part: &0, at: 3 }", "held.part", "let r = &held; r.at", 3),
+    ("pass", "Held { part: &0, at: 3 }", "held.part", "at(&held)", 3),
+    ("pass_mut", "Held { part: &0, at: 3 }", "held.part", "bump(&mut held)", 4),
+    ("pass_slot", "&0", "held", "keep(&mut held)", 1),
+];
+
+/// A reference to a place that holds a dangling reference has no undefined
+/// behavior in Miri, and the model has no answer (`refHolderValidV2`).
+#[test]
+fn dangling_references_behind_a_reference_have_no_verdict_live() {
+    let env = LiveV2Env::prepare();
+    let work = tempfile::Builder::new()
+        .prefix("anneal-diff-dangling-reference-")
+        .tempdir()
+        .expect("create dangling reference differential tempdir");
+    let work_dir = fs::canonicalize(work.path()).expect("canonicalize tempdir");
+    let cap_dir = work_dir.join("dangling_reference_cap");
+    fs::create_dir_all(&cap_dir).expect("create capture subdir");
+    let mut source = HELD.to_owned();
+    for (func, init, part, end, _) in HOLDERS {
+        source.push_str(&format!(
+            "
+    pub fn {func}() -> usize {{
+        let mut held = {init};
+        {{
+            let gone = 5;
+            {part} = unsafe {{ core::mem::transmute::<&u32, &'static u32>(&gone) }};
+        }}
+        {end}
+    }}
+"
+        ));
+    }
+    let src_path = cap_dir.join("dangling_reference_v2.rs");
+    fs::write(&src_path, &source).expect("write dangling_reference_v2.rs");
+    let funcs = HOLDERS.map(|(func, ..)| func);
+    let compiled = env.capture_and_compile_v2(&cap_dir, "dangling_reference_v2", &src_path, &funcs);
+
+    let query = LeanQuery { args: vec![], caller_mem: vec![] };
+    let mut lean = format!(
+        "{BATCH_LEAN_PREAMBLE}\n\
+         private def isUnsupported : Option (StepResult State TerminalOut) → Bool\n\
+         \x20 | some (.fault .unsupported) => true\n\
+         \x20 | _ => false\n"
+    );
+    for func in funcs {
+        let query = render_lean_query_literal(&query);
+        lean.push_str(&format!(
+            "theorem admitted_{func} :\n\
+             \x20   prog_{func}.bodies.all (BodyStaticAdmittedV2 prog_{func}) = true := by\n\
+             \x20 decide +kernel\n\
+             theorem case_{func} : isUnsupported (runCase prog_{func} {query}) = true := by\n\
+             \x20 decide +kernel\n"
+        ));
+    }
+    env.check_lean_file(&cap_dir, &compiled.lean_path, "DanglingReferenceMatrix.lean", &lean);
+
+    let value = |bits: u64| MirValue::Int { int_kind: IntKind::Usize, bits: bits.into() };
+    let miri_cases = HOLDERS.map(|(func, _, _, _, result)| {
+        mk_miri_case(func, &src_path, func, Expectation::Pass, Some(value(result)))
+    });
+    let miri_outcomes = env
+        .miri_session
+        .run_cases(&miri_cases)
+        .expect("execute live Miri batch for dangling reference probes");
+    for (func, _, _, _, result) in HOLDERS {
+        let miri_leg = observed_to_leg(&miri_outcomes[func]);
+        assert_eq!(miri_leg, LegOutcome::Ok(canonical_mir_value(&value(result))), "{func}");
+        let lean_leg = LegOutcome::Unsupported("a reference behind a reference".to_owned());
+        let body_id = compiled.body_ids_by_fn[func];
+        let mirror_leg = env
+            .run_mir_eval_query(&cap_dir, &compiled.capture_json, body_id, &query)
+            .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_opted_in".into()));
+        assert!(matches!(mirror_leg, LegOutcome::Unsupported(_)), "{func}: {mirror_leg:?}");
+        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, false, false);
+        assert!(
+            !v.blocks_merge && v.disposition == ThreeWayDisposition::UnbridgedLeanRefusal,
+            "{func}: miri={miri_leg:?} mirror={mirror_leg:?} verdict={v:?}"
         );
     }
 }

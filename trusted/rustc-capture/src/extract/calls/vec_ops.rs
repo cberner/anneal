@@ -206,6 +206,7 @@ pub(in crate::extract) fn vec_index_range_op<'tcx>(
 ///
 /// The quotes are from `rust-lang/rust`
 /// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+// RUSTC-WORKAROUND(#177): no interface says when `vec![x; n]` writes zeros.
 fn from_elem_zeroes<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,

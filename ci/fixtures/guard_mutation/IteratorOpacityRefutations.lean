@@ -168,6 +168,41 @@ theorem refute_iterator_opaque_build :
       [.assign ⟨1, []⟩ (.aggregateStruct t [.copy ⟨2, []⟩])]) = (false, true) :=
   ⟨rfl, rfl, rfl⟩
 
+/-- A union of a slice and of the state. -/
+private noncomputable def opUnion (t : MirTy) : MirTy :=
+  .union_ ⟨4, 16, 3, [0, 0]⟩ [opSlice, t]
+
+/-- Guards `iterator_opaque_union_field` and `iterator_opaque_union_type`: a
+body reaches neither the state in a union nor the field beside it, in a local or
+behind a reference, and builds no such union from the other field. It moves one
+as a whole. -/
+theorem refute_iterator_opaque_unions :
+    opAdmits (fun t => opBody (opUnion t)
+      [opAssign (.use (.copy ⟨1, [.field 0 opSlice]⟩))]) = (false, true) ∧
+    opAdmits (fun t => opBody (opUnion t) [opAssign (.ref .mut ⟨1, [.field 1 t]⟩)]) =
+      (false, true) ∧
+    opAdmits (fun t => opBody (.ref .mut (opUnion t))
+      [.assign ⟨1, [.deref, .field 0 opSlice]⟩ (.use (.copy ⟨2, []⟩))]) =
+      (false, true) ∧
+    opAdmits (fun t => opBody (opUnion t)
+      [.assign ⟨1, []⟩ (.aggregateUnion (opUnion t) 0 (.copy ⟨2, []⟩))]) =
+      (false, true) ∧
+    opAdmits (fun t => opBody (opUnion t) [.assign ⟨1, []⟩ (.use (.move ⟨1, []⟩))]) =
+      (true, true) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `iterator_state_raw_pointer`: a body with the state of an
+`array::IntoIter`, which is plain data, has no raw pointer. One to the field
+next to it in a struct would reach its bytes. -/
+theorem refute_iterator_raw_pointer :
+    let mixes (id : Nat) := bodyMixesRefsAndRawPtrsV2 {
+      argumentCount := 0
+      locals := [.unit, .struct_ ⟨3, 32, 3, [0, 24]⟩ [opArray id, opUsize],
+        .rawPtr .shared opUsize]
+      basicBlocks := [] }
+    mixes 4294967296 = true ∧ mixes 1 = false :=
+  ⟨rfl, rfl⟩
+
 /-- Guards `iterator_opaque_cast`, `iterator_opaque_cast_target`,
 `iterator_opaque_raw_pointer`, `iterator_opaque_union`,
 `iterator_opaque_fat_pointer`, and `iterator_opaque_untyped_copy`: a body does
@@ -180,7 +215,7 @@ theorem refute_iterator_opaque_bytes :
     opAdmits (fun t => opBody t [opAssign (.addressOf .mut ⟨1, []⟩)]) =
       (false, true) ∧
     opAdmits (fun t => opBody t
-      [opAssign (.aggregateUnion (.union_ ⟨4, 16, 3, [0, 0]⟩ [opSlice, t]) 1
+      [opAssign (.aggregateUnion (.union_ ⟨4, 16, 3, [0, 0]⟩ [opSlice, opSlice]) 1
         (.move ⟨1, []⟩))]) = (false, true) ∧
     opAdmits (fun t => opBody t
       [opAssign (.aggregateRawPtr t .mut (.copy ⟨3, []⟩) (.copy ⟨3, []⟩))]) =
@@ -225,5 +260,23 @@ theorem refute_iterator_opaque_signature :
     bodyIteratorsOpaqueV2 (opTakes 0 (opOwned 4294967296)) = true ∧
     bodyIteratorsOpaqueV2 (opTakes 1 (opOwned 1)) = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `iterator_opaque_counting_signature` and `iterator_state_counting`: a
+function may return an `Enumerate`, a `ChunksExact`, or an `Enumerate` of one,
+but takes none, because an argument could have any count and any width. It takes
+a `Zip`, which has no number. -/
+theorem refute_iterator_counting_signature :
+    let state (id : Nat) (rest : List MirTy) :=
+      MirTy.struct_ ⟨id, 48, 3, [0, 16, 24]⟩ (opSlice :: rest)
+    let numbers := [[opUsize], [opUsize, .unit], [opUsize, opUsize]]
+    let takes (id : Nat) (rest : List MirTy) :=
+      bodyIteratorsOpaqueV2 (opTakes 1 (.ref .mut (state id rest)))
+    let returns (rest : List MirTy) := bodyIteratorsOpaqueV2
+      { opTakes 0 .unit with locals := [state 4294967296 rest] }
+    numbers.map (takes 4294967296) = [false, false, false] ∧
+    numbers.map (takes 1) = [true, true, true] ∧
+    numbers.map returns = [true, true, true] ∧
+    takes 4294967296 [opSlice] = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

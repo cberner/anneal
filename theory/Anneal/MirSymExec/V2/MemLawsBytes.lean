@@ -667,7 +667,7 @@ zero-sized non-provenance reads check non-null alignment, provenance reads call
         | .ok (some v) =>
           if isRefTy pt then
             if !refsValidInMem mem pt v then
-              .error (loadedRefFaultV2 mem pt v)
+              .error (refFaultV2 mem pt v)
             else
               .ok v
           else

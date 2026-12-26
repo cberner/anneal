@@ -1612,7 +1612,8 @@ theorem execCoreCallOpWithMemOutcome_adtOptionUnwrap_some {m : MemoryState}
     execCoreContractOpOutcome]
   rw [ite_bool_false (by rw [hShape, hDst, optionTyIsNativeV2_of_no_layout hNoOptLay]; rfl)]
   change (if (!tryPayloadValidV2 m inner v || !checkValV2 v inner) = true then
-      CoreCallOutcome.fault .undefined else CoreCallOutcome.ok v m) = _
+      CoreCallOutcome.fault (refFaultV2 m inner v)
+    else CoreCallOutcome.ok v m) = _
   rw [ite_bool_false (by rw [hValid, hChk]; rfl)]
 
 /-- Direct operational characterization of `.optionUnwrap` panicking on `None`
@@ -1663,7 +1664,8 @@ theorem execCoreCallOpWithVTablesOutcome_adtOptionUnwrap_some
     change (if (!refsValidInMemWithVTables vtables m inner v ||
         !spansPairwiseDisjoint (valueAccessSpansWithVTables vtables m inner v) ||
         !checkValV2 v inner) = true then
-      CoreCallOutcome.fault .undefined else CoreCallOutcome.ok v m) = _
+      CoreCallOutcome.fault (refFaultV2 m inner v)
+    else CoreCallOutcome.ok v m) = _
     rw [ite_bool_false (by rw [hRefs hDyn, hDisj hDyn, hChk]; rfl)]
 
 /-- Vtable-aware characterization of `.optionUnwrap` panicking on `None` for a

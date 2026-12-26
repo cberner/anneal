@@ -221,19 +221,27 @@ fn refuses_library_functions_outside_the_fragment() {
             &b"pub fn selected(o: Option<u32>) -> u32 { unsafe { o.unwrap_unchecked() } }\n"[..],
             "unsupported core/alloc call `core::option::Option::<T>::unwrap_unchecked`",
         ),
-        // Its body reads the payload through a raw pointer.
+        // The body of an `unsafe` function that is a part of a safe one. It
+        // leaves an `assume` in `insert`, and an access through a raw pointer
+        // in `as_slice`.
         (
-            "raw-pointer-body",
-            b"pub fn selected(o: &Option<u32>) -> usize { o.as_slice().len() }\n",
-            "body mixes reference and raw-pointer locals",
+            "unsafe-part",
+            b"pub fn selected(o: &mut Option<u32>) -> u32 { *o.insert(3) }\n",
+            "unsupported core/alloc call `core::option::Option::<T>::insert`; its body could not \
+             replace the call: its MIR holds the body of the unsafe \
+             `core::option::Option::<T>::unwrap_unchecked`",
         ),
-        // Its body calls a function that has neither a contract nor a body in
-        // the list. The error names the call in the crate and the chain.
+        (
+            "unsafe-part-raw-pointer",
+            b"pub fn selected(o: &Option<u32>) -> usize { o.as_slice().len() }\n",
+            "its MIR holds the body of the unsafe `core::",
+        ),
+        // The error names the call in the crate and the chain.
         (
             "unsupported-call-inside",
-            b"pub fn selected(o: &mut Option<u32>) -> u32 { *o.insert(3) }\n",
-            "bb0 terminator: in library function `core::option::Option::<T>::insert`: \
-             unsupported core/alloc call",
+            b"pub fn selected(o: Option<&String>) -> Option<String> { o.cloned() }\n",
+            "bb0 terminator: in library function `core::option::Option::<&T>::cloned`: \
+             unsupported core/alloc call `<alloc::string::String as core::clone::Clone>::clone`",
         ),
         (
             "function-not-listed",
@@ -257,8 +265,159 @@ fn refuses_library_functions_outside_the_fragment() {
     }
 }
 
-/// The checks of a call's arguments are part of the Tree Borrows and concurrent
-/// models, so no call is replaced there.
+/// A function item that a function is generic over is called without its trait.
+/// A function pointer decides at run time which function it calls.
+#[test]
+fn function_items_are_called_without_their_trait() {
+    let source = "
+        fn double(x: u32) -> u32 { x.wrapping_mul(2) }
+        fn once<F: FnOnce(u32) -> u32>(f: F, x: u32) -> u32 { f(x) }
+        fn shared<F: Fn(u32) -> u32>(f: &F, x: u32) -> u32 { f(x) }
+        fn unique<F: FnMut(u32) -> u32>(mut f: F, x: u32) -> u32 { f(x) }
+    ";
+    let calls = ["once(double, x)", "shared(&double, x)", "unique(double, x)"];
+    let trait_call = "unsupported core/alloc call `core::ops::function::Fn";
+    for call in calls {
+        let source = format!("{source}pub fn selected(x: u32) -> u32 {{ {call} }}\n");
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().output().unwrap();
+        assert!(out.status.success(), "{call}: {}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let callees = bodies.iter().map(|body| {
+            let blocks = body["blocks"].as_array().unwrap().iter();
+            blocks.filter(|b| b["terminator"]["kind"] == "call").count()
+        });
+        // `selected` calls the generic function, and that calls `double`.
+        assert_eq!(callees.sum::<usize>(), 2, "{call}: {manifest}");
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+        for mode in ["--experimental-tree-borrows", "--concurrent"] {
+            let fixture = Capture::new(source.as_bytes());
+            let out = fixture.selected_command().arg(mode).output().unwrap();
+            assert_refused(call, &fixture, &out, trait_call);
+        }
+    }
+    let pointer = "once(double as fn(u32) -> u32, x)";
+    let source = format!("{source}pub fn selected(x: u32) -> u32 {{ {pointer} }}\n");
+    let fixture = Capture::new(source.as_bytes());
+    let out = fixture.selected_command().output().unwrap();
+    assert_refused(pointer, &fixture, &out, trait_call);
+}
+
+/// An impl that `--exclude-trait` leaves out has no captured body, so a library
+/// body must not call it. This holds for the call that a failed `unwrap` makes
+/// to print the error, too.
+#[test]
+fn library_bodies_call_no_excluded_impl() {
+    let types = "
+        #![allow(deprecated)]
+        use core::{error::Error, fmt};
+        pub struct E(u32);
+        impl fmt::Debug for E {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }
+        }
+        impl fmt::Display for E {
+            fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { Ok(()) }
+        }
+        impl Error for E { fn description(&self) -> &str { \"x\" } }
+        fn flip(e: E) -> u32 { e.0 ^ 7 }
+    ";
+    let excluded = ["core::error::Error", "core::fmt::Debug", "core::fmt::Display"];
+    let excluded = excluded.map(|name| format!("--exclude-trait={name}"));
+    let item = "references excluded item";
+    for (name, function, refusal) in [
+        ("no impl", "f(o: Option<E>) -> Option<u32> { o.map(flip) }", None),
+        (
+            "unwrap",
+            "f(r: Result<u32, E>) -> u32 { r.unwrap() }",
+            Some("may run an excluded impl of `core::fmt::Debug` for `E`"),
+        ),
+        (
+            "method",
+            "f<'a>(o: Option<&'a E>) -> Option<&'a str> { o.map(<E as Error>::description) }",
+            Some(item),
+        ),
+        (
+            "closure",
+            "f<'a>(o: Option<&'a E>) -> Option<&'a str> { o.map(|e| e.description()) }",
+            Some(item),
+        ),
+    ] {
+        let fixture = Capture::new(format!("{types}pub fn {function}\n").as_bytes());
+        let mut command = fixture.command();
+        let out = command.args(["--scope=crate", "--panic=abort"]).args(&excluded).output();
+        let out = out.unwrap();
+        match refusal {
+            None => assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out)),
+            Some(expected) => assert_refused(name, &fixture, &out, expected),
+        }
+    }
+}
+
+/// The model tests that the `&mut` arguments of a call are disjoint from the
+/// others. A call that capture replaces is not tested (`extract/expand.rs`), so
+/// no function in the default profile may make two references to one place that
+/// are not disjoint.
+#[test]
+fn no_function_makes_two_mutable_references_to_one_place() {
+    let both = "Some(a).map_or(0, |a| { *a = 1; *b = 2; *a })";
+    for (name, types, make, expected) in [
+        (
+            "raw pointer",
+            "",
+            "let p = &raw mut x; let (a, b) = unsafe { (&mut *p, &mut *p) };",
+            "body mixes reference and raw-pointer locals",
+        ),
+        (
+            "transmute",
+            "",
+            "let a = unsafe { core::mem::transmute::<&mut u32, &'static mut u32>(&mut x) };
+             let b = &mut x;",
+            "unsupported cast Transmute from Ref { mutability: Mut",
+        ),
+        (
+            "transmute of a shared reference",
+            "#![allow(mutable_transmutes)]",
+            "let r = &x;
+             let a = unsafe { core::mem::transmute::<&u32, &mut u32>(r) };
+             let b = unsafe { core::mem::transmute::<&u32, &mut u32>(r) };",
+            "unsupported cast Transmute from Ref { mutability: Shared",
+        ),
+        (
+            "MaybeUninit",
+            "",
+            "let m = core::mem::MaybeUninit::new(&mut x);
+             let (a, b) = unsafe { (m.assume_init_read(), m.assume_init_read()) };",
+            "MaybeUninit of a type holding a reference or raw pointer is unsupported",
+        ),
+        (
+            "ManuallyDrop",
+            "",
+            "let mut m = core::mem::ManuallyDrop::new(&mut x);
+             let a = unsafe { core::mem::ManuallyDrop::take(&mut m) };
+             let b = unsafe { core::mem::ManuallyDrop::take(&mut m) };",
+            "`core::mem::manually_drop::ManuallyDrop::<T>::take`",
+        ),
+        (
+            "union",
+            "pub union U<'a> { a: core::mem::ManuallyDrop<&'a mut u32>, b: usize }",
+            "let mut u = U { a: core::mem::ManuallyDrop::new(&mut x) };
+             let n = unsafe { u.b };
+             let mut v = U { b: n };
+             let (a, b) = unsafe { (&mut **u.a, &mut **v.a) };",
+            "contains a reference or raw pointer",
+        ),
+    ] {
+        let source =
+            format!("{types}\npub fn selected() -> u32 {{ let mut x = 5u32;\n{make}\n{both} }}\n");
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().args(["--panic", "abort"]).output().unwrap();
+        assert_refused(name, &fixture, &out, expected);
+    }
+}
+
+/// The Tree Borrows and concurrent models protect the arguments of a call while
+/// it runs, so no call is replaced there.
 #[test]
 fn other_models_keep_library_calls_refused() {
     let source = b"pub fn selected(o: Option<u32>) -> Option<u64> { o.map(u64::from) }\n";
@@ -275,7 +434,7 @@ fn other_models_keep_library_calls_refused() {
 #[test]
 fn report_attributes_library_refusals_to_the_call() {
     let fixture = Capture::new(
-        b"pub fn selected(o: &mut Option<u32>) -> u32 {\n    *o\n        .insert(3)\n}\n",
+        b"pub fn selected(o: Option<&String>) -> Option<String> {\n    o\n        .cloned()\n}\n",
     );
     let scan = fixture
         .selected_command()
@@ -286,6 +445,6 @@ fn report_attributes_library_refusals_to_the_call() {
     let sites = result["report"]["by_item"]["selected"].as_array().unwrap();
     assert_eq!(sites.len(), 1, "{result}");
     assert_eq!(sites[0]["site"], "bb0 terminator");
-    assert_eq!(sites[0]["callee"], "core::option::Option::<T>::insert");
+    assert_eq!(sites[0]["callee"], "core::option::Option::<&T>::cloned");
     assert!(sites[0]["location"].as_str().unwrap().contains("input.rs:2:"), "{result}");
 }

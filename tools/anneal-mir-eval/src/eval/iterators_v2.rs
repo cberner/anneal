@@ -54,7 +54,10 @@ pub(super) fn exec_iterator_op_v2(
             // `(usize, Option<usize>)` is a struct with `rustc`'s layout.
             let dst_ok = matches!(dst_ty, Ty::Struct(sty) if matches!(sty.fields.as_slice(),
                 [lower, Ty::Option { elem }] if lower.is_usize() && elem.is_usize()));
-            if !dst_ok || !is_iterator_state(ty) {
+            // The state of a `Windows` does not say how many items it has left.
+            let windows = matches!(&**ty, Ty::Struct(sty)
+                if matches!(sty.fields.as_slice(), [_, Ty::NonZero(_)]));
+            if !dst_ok || !is_iterator_state(ty) || windows {
                 return Err(signature_mismatch());
             }
             let (_, val) = load_receiver(mem, moved, endian, Mutability::Shared, ty, ptr)?;
@@ -198,16 +201,23 @@ fn has_struct(ty: &Ty, test: fn(&Ty) -> bool) -> bool {
 }
 
 /// `Trusted.MirSemantics.holdsIteratorStateV2`.
-fn contains_iterator(ty: &Ty) -> bool {
+pub(super) fn contains_iterator(ty: &Ty) -> bool {
     has_struct(ty, is_iterator_state)
 }
 
+/// Whether a body may use a place of type `ty` only as a whole
+/// (`Trusted.MirSemantics.hidesIteratorStateV2`).
+fn hides_iterator(ty: &Ty) -> bool {
+    is_iterator_state(ty) || matches!(ty, Ty::Union(_)) && contains_iterator(ty)
+}
+
 /// The type of a place, or `None` for a part of the private state of an
-/// iterator (`Trusted.MirSemantics.opaquePlaceTyV2`).
+/// iterator or of a union that holds one
+/// (`Trusted.MirSemantics.opaquePlaceTyV2`).
 fn place_ty(tys: &[Ty], local: u32, projection: &[ProjectionElem]) -> Option<Ty> {
     let mut ty = tys.get(local as usize)?.clone();
     for elem in projection {
-        if is_iterator_state(&ty) {
+        if hides_iterator(&ty) {
             return None;
         }
         ty = match (elem, ty) {
@@ -265,7 +275,9 @@ fn rvalue_uses_valid(tys: &[Ty], rvalue: &Rvalue) -> bool {
         | Rvalue::AggregateArray { elems: fields, .. }
         | Rvalue::AggregateAdtEnum { fields, .. }
         | Rvalue::Aggregate { fields, .. } => fields.iter().all(operand),
-        Rvalue::AggregateUnion { val, .. } => free(operand_ty(tys, val)),
+        Rvalue::AggregateUnion { union_ty, val, .. } => {
+            !contains_iterator(union_ty) && free(operand_ty(tys, val))
+        }
         Rvalue::AggregateRawPtr { pointee_ty, data_ptr, meta, .. } => {
             !contains_iterator(pointee_ty)
                 && free(operand_ty(tys, data_ptr))
@@ -354,15 +366,25 @@ fn terminator_uses_valid(tys: &[Ty], term: &Terminator) -> bool {
     }
 }
 
+/// `Trusted.MirSemantics.isCountingIteratorV2`.
+fn is_counting_iterator(ty: &Ty) -> bool {
+    is_slice_iterator_state(ty)
+        && matches!(ty, Ty::Struct(sty)
+            if matches!(sty.fields.as_slice(), [_, Ty::Int(_)] | [_, Ty::Int(_), _]))
+}
+
 /// Whether `body` treats the private state of every iterator as an opaque
-/// value, and takes or returns no iterator that owns its items, matching
+/// value, takes or returns no iterator that owns its items, and takes no
+/// `Enumerate` or `ChunksExact`, matching
 /// `Trusted.MirSemantics.bodyIteratorsOpaqueV2`.
 pub(super) fn body_iterator_uses_valid_v2(body: &Body) -> bool {
     let tys = &body.local_tys;
     let signature = &tys[..tys.len().min(body.arg_count + 1)];
+    let params = signature.get(1..).unwrap_or_default();
     !tys.iter().any(contains_iterator)
         || (!body.is_external
             && !signature.iter().any(|ty| has_struct(ty, is_owning_iterator))
+            && !params.iter().any(|ty| has_struct(ty, is_counting_iterator))
             && body.blocks.iter().all(|bb| {
                 bb.statements.iter().all(|stmt| statement_uses_valid(tys, stmt))
                     && terminator_uses_valid(tys, &bb.terminator)

@@ -60,7 +60,10 @@ pub(super) enum Search {
     Any,
     /// `if !f(x) { return false; }`, then `true`.
     All,
-    /// `if predicate(x) { return Some(i); } i += 1;`, then `None`.
+    /// `if predicate(x) { return Some(i); } i += 1;`, then `None`. The library
+    /// also has `assert_unchecked(i < n)`, where `n` is the length at the
+    /// start. This always holds: "when `i >= n`, `self.next()` returns `None`
+    /// and the loop breaks".
     Position,
 }
 

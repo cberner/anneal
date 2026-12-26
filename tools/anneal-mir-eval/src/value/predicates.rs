@@ -600,6 +600,26 @@ pub fn is_slice_iterator_state(ty: &Ty) -> bool {
     }
 }
 
+/// Whether every model of Profile v2 has the iterator `ty`: a `Range<usize>`,
+/// or a `Rev` of one, or a slice iterator over scalars, arrays of them, or
+/// `Range<usize>` (`Trusted.MirSemantics.isIteratorReceiverV2`).
+pub fn is_iterator_receiver_v2(ty: &Ty) -> bool {
+    let is_range = |ty: &Ty| matches!(ty, Ty::Range { elem } if elem.is_usize());
+    let elem = |field| slice_ref_elem(field).map(|(_, elem)| elem);
+    match ty {
+        Ty::Struct(sty) if is_slice_iterator_state(ty) => match sty.fields.as_slice() {
+            [only @ Ty::Ref { mutability: Mutability::Shared, .. }]
+                if elem(only).is_some_and(is_range) =>
+            {
+                true
+            }
+            fields => fields.iter().filter_map(elem).all(is_array_eq_elem_v2),
+        },
+        Ty::Struct(sty) => matches!(sty.fields.as_slice(), [field] if is_range(field)),
+        _ => is_range(ty),
+    }
+}
+
 /// The fields of `ty` if it is the private state of an iterator. Its id tells
 /// it from a crate's own struct with the same fields.
 fn private_fields(ty: &Ty) -> Option<&[Ty]> {

@@ -15,25 +15,27 @@ use alloc::vec::Vec;
 
 use super::{
     CallerMemory, MemoryState, NO_POINTEE_LAYOUT_MSG, RefCheck, TargetEndian, decode_val,
-    heap::Owned, layout_of_ty, slice_from_raw_parts_check,
+    heap::Owned, is_evaluator_limit, layout_of_ty, slice_from_raw_parts_check,
 };
 use crate::{
     eval::TerminalOut,
     ir::{Mutability, StructTy, Ty},
     value::{
-        AllocByte, FaultDetail, PtrVal, UbClass, Val, has_ptr_or_ref_leaf_v2, is_iterator_ty_v2,
-        is_ref_place_ty_v2, is_slice_iterator_state, stores_refs_v2,
+        AllocByte, FaultDetail, FaultKind, PtrVal, Val, has_ptr_or_ref_leaf_v2,
+        has_ref_to_holder_v2, is_iterator_ty_v2, is_ref_place_ty_v2, is_slice_iterator_state,
+        needs_ref_holder_v2, stores_refs_v2,
     },
 };
 
 impl RefCheck<'_> {
     /// Check a reference to a place of type `pointee` that holds references:
     /// the place itself, and every reference stored there at its own mutability
-    /// (`refHolderValidV2`).
+    /// (`refHolderValidV2`). Only a reference that is not valid as a place is
+    /// undefined behavior.
     pub(super) fn holder(&mut self, pointee: &Ty, ptr: PtrVal) -> Result<(), FaultDetail> {
         let held = self.held(pointee, ptr)?;
         self.outer.extend(ptr.alloc_id.map(Owned::Alloc));
-        self.data(pointee, &held)
+        self.data(pointee, &held).map_err(|err| FaultDetail::unsupported(err.reason))
     }
 
     /// The value in the place of type `ty` that `ptr` points to
@@ -42,8 +44,7 @@ impl RefCheck<'_> {
         let lay = layout_of_ty(ty, true)
             .ok_or_else(|| FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG))?;
         decode_val(self.endian, ty, self.place_bytes(lay, ptr)?, true)?.ok_or_else(|| {
-            FaultDetail::undefined_classified(
-                UbClass::RefPointeeUninitOrInvalid,
+            FaultDetail::unsupported(
                 "reference points to a place whose references are uninitialized or invalid",
             )
         })
@@ -86,6 +87,20 @@ impl RefCheck<'_> {
             }
             _ => Ok(()),
         }
+    }
+}
+
+/// `err`, which says why values of the types `tys` are not valid or overlap,
+/// with the kind of fault that a step has then (`refsFaultV2`).
+pub(crate) fn refs_fault(tys: &[Ty], err: FaultDetail) -> FaultDetail {
+    if is_evaluator_limit(&err) {
+        err
+    } else if tys.iter().any(|ty| has_ref_to_holder_v2(ty) && needs_ref_holder_v2(ty)) {
+        FaultDetail::unsupported(err.reason)
+    } else if err.kind == FaultKind::Undefined {
+        err
+    } else {
+        FaultDetail::undefined(err.reason)
     }
 }
 

@@ -149,6 +149,7 @@ structure Self (T : MirTy) (v : Val) (ws bs : List AllocByte) (i : UInt64) : Pro
   size : ws.length = 16
   lay : layoutOfTyV2 T = some ⟨24, 3⟩
   holds : isRefHolderTyV2 T = true
+  noKey : isBorrowedKey T = false
   here : decodeValV2 profileV2TargetEndian T (ws ++ word8 i) = .ok (some v)
   stored : refDataValidV2 (mem ws bs i) [1] T v = .ok ()
 
@@ -156,7 +157,9 @@ theorem Self.valid {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
     (mu : Mutability) : refHolderValidV2 (mem ws bs i) mu T ⟨some 1, 0, .isize⟩ = .ok () := by
   unfold refHolderValidV2
   rw [s.holds, loadSelf _ s.size s.lay s.here]
-  exact s.stored
+  dsimp only
+  rw [s.stored]
+  rfl
 
 theorem Self.place {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i) :
     isRefPlaceTyV2 T = true := by
@@ -173,6 +176,7 @@ theorem cursorSelf (span : Span bs 0 n) (i : UInt64) :
   size := rfl
   lay := rfl
   holds := rfl
+  noKey := rfl
   here := decodeCursor n i
   stored := by
     change (match sliceValidInMemFromV2 (mem (wide n) bs i) false [1] U ⟨some 2, 0, .isize⟩ n with
@@ -185,6 +189,7 @@ theorem someSelf (span : Span bs 0 n) (i : UInt64) :
   size := rfl
   lay := rfl
   holds := rfl
+  noKey := rfl
   here := decodeSome n i
   stored := by
     change (match sliceValidInMemFromV2 (mem (wide n) bs i) false [1] U ⟨some 2, 0, .isize⟩ n with
@@ -197,6 +202,7 @@ theorem noneSelf (bs : List AllocByte) (i : UInt64) :
   size := rfl
   lay := rfl
   holds := rfl
+  noKey := rfl
   here := decodeNone i
   stored := rfl
 
@@ -211,21 +217,27 @@ theorem entryMem {ws : List AllocByte} {k : Nat} (one : maxByteProvAllocId (ws +
   | inl h => subst h; rfl
   | inr h => subst h; rfl
 
+/-- What the references in `v : T` reach behind a reference of mutability `mu`
+to it. -/
+noncomputable abbrev reached (m : MemoryState)
+    (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)) (mu : Mutability)
+    (T : MirTy) (v : Val) : List (Bool × AllocId × Nat × Nat) :=
+  (refAccessSpans T v).map (fun s => (true && Mutability.beq mu .mut && s.1, s.2)) ++
+    nestedOwnedWalkSpansV2 m heapRec true (true && Mutability.beq mu .mut) none T v
+
 /-- `self` reaches its own place and what the stored references reach. -/
 theorem walkSelf {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i)
     (heapRec : Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)) (mu : Mutability) :
     nestedOwnedWalkSpansV2 (mem ws bs i) heapRec false true none (.ref mu T) me =
-      nestedOwnedWalkSpansV2 (mem ws bs i) heapRec true (true && Mutability.beq mu .mut) none
-        T v := by
+      reached (mem ws bs i) heapRec mu T v := by
   have e : nestedOwnedWalkSpansV2 (mem ws bs i) heapRec false true none (.ref mu T) me =
-      ([] ++ if isRefHolderTyV2 T then
+      if isRefHolderTyV2 T && !isBorrowedKey T then
         match loadRefHolderV2 (mem ws bs i) false T ⟨some 1, 0, .isize⟩ with
-        | .ok (_, pv) => nestedOwnedWalkSpansV2 (mem ws bs i) heapRec true
-            (true && Mutability.beq mu .mut) none T pv
+        | .ok (_, pv) => reached (mem ws bs i) heapRec mu T pv
         | .error _ => []
-      else nestedOwnedRefSpansV2 (mem ws bs i) heapRec true mu T me) := by
+      else nestedOwnedRefSpansV2 (mem ws bs i) heapRec true mu T me := by
     rfl
-  rw [e, s.holds, loadSelf _ s.size s.lay s.here]
+  rw [e, s.holds, s.noKey, loadSelf _ s.size s.lay s.here]
   rfl
 
 /-- The footprint of a call with `self` and the arguments `vs`. -/
@@ -234,13 +246,11 @@ theorem Self.spans {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
     (nested : tyHasNestedHeapHandleV2 (.ref mu T) = true)
     (own : refAccessSpans (.ref mu T) me = [(Mutability.beq mu .mut, 1, 0, 24)]) :
     valueAccessSpansList (mem ws bs i) (.ref mu T :: tys) (me :: vs) =
-      nestedOwnedWalkSpansV2 (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true
-        (true && Mutability.beq mu .mut) none T v ++
+      reached (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) mu T v ++
         nestedOwnedAccessSpansList (mem ws bs i) tys vs ++
         ((Mutability.beq mu .mut, 1, 0, 24) :: refAccessSpansList tys vs) := by
   have walk : nestedOwnedAccessSpans (mem ws bs i) (.ref mu T) me =
-      nestedOwnedWalkSpansV2 (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true
-        (true && Mutability.beq mu .mut) none T v := by
+      reached (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) mu T v := by
     rw [← walkSelf s, nestedOwnedAccessSpans, nested]
     rfl
   simp only [valueAccessSpansList, tyListHasNestedHeapHandleV2, nested, Bool.true_or, Bool.not_true,
@@ -256,7 +266,7 @@ theorem Self.roots {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
       some ((Mutability.beq mu .mut, some 1, []) ::
         inner.map (fun r => (Mutability.beq mu .mut && r.1, r.2)) ++ rest) := by
   have e : refDataRootsV2 (mem ws bs i) (.ref mu T) me =
-      if isRefPlaceTyV2 T then
+      if isRefPlaceTyV2 T && !isBorrowedKey T then
         match loadRefHolderV2 (mem ws bs i) false T ⟨some 1, 0, .isize⟩ with
         | .error _ => none
         | .ok (aid, pv) =>
@@ -269,20 +279,8 @@ theorem Self.roots {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
       refDataRootsV2 (mem ws bs i) (.ref mu T) me := by
     rw [ownedRootsV2]
     rfl
-  rw [ownedRootsListV2, h, e, s.place, loadSelf _ s.size s.lay s.here, tail]
-  simp only [here, ↓reduceIte]
-
-/-- A struct that holds references is not the state of a slice iterator. -/
-theorem notIterator {l : StructLayout} {fs : List MirTy}
-    (h : isRefHolderTyV2 (.struct_ l fs) = true) :
-    isSliceIteratorState (.struct_ l fs) = false := by
-  unfold isRefHolderTyV2 at h
-  dsimp only at h
-  cases state : isSliceIteratorState (.struct_ l fs) with
-  | false => rfl
-  | true =>
-    rw [state, Bool.not_true, Bool.and_false, Bool.false_and] at h
-    cases h
+  rw [ownedRootsListV2, h, e, s.place, s.noKey, loadSelf _ s.size s.lay s.here, tail]
+  simp only [here, Bool.not_false, Bool.and_self, ↓reduceIte]
 
 /-- A reference to a struct that holds references is valid when the place is. -/
 theorem refsValid_struct (m : MemoryState) (mu : Mutability) (l : StructLayout) (fs : List MirTy)
@@ -318,9 +316,8 @@ theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List All
     (valid : refsValidInMemList (mem ws bs i) tys vs = true)
     (nested : tyHasNestedHeapHandleV2 (.ref mu (.struct_ l fs)) = true)
     (own : refAccessSpans (.ref mu (.struct_ l fs)) me = [(Mutability.beq mu .mut, 1, 0, 24)])
-    (apart : spansPairwiseDisjoint (nestedOwnedWalkSpansV2 (mem ws bs i)
-      (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true (true && Mutability.beq mu .mut) none
-        (.struct_ l fs) v ++
+    (apart : spansPairwiseDisjoint (reached (mem ws bs i)
+      (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) mu (.struct_ l fs) v ++
         nestedOwnedAccessSpansList (mem ws bs i) tys vs ++
         ((Mutability.beq mu .mut, 1, 0, 24) :: refAccessSpansList tys vs)) = true)
     (here : refDataRootsV2 (mem ws bs i) (.struct_ l fs) v = some inner)
@@ -746,7 +743,9 @@ theorem Words.valid {ws : List AllocByte} {v : Option Val} (w : Words ws v bs i)
     refHolderValidV2 (mem ws bs i) mu words? ⟨some 1, 0, .isize⟩ = .ok () := by
   unfold refHolderValidV2
   rw [show isRefHolderTyV2 words? = true from rfl, w.load]
-  exact w.stored
+  dsimp only
+  rw [w.stored]
+  rfl
 
 theorem Words.query {ws : List AllocByte} {v : Option Val} (w : Words ws v bs i) :
     loadOptionRefV2 (mem ws bs i) .shared (.ref .shared (.slice U)) ⟨some 1, 0, .isize⟩ =
@@ -898,7 +897,8 @@ theorem refillRuns (span : Span bs 0 n) (i : UInt64) :
         .ok (.optionVal (some (words n)), [iv .unit, iv me, iv (words n), un, .dead], m₀) := by
       change (if !(match refValidInMem m₀ .shared (.slice U) (words n) with
           | .ok () => true
-          | .error _ => false) then Except.error FaultKind.undefined
+          | .error _ => false) then
+          Except.error (refFaultV2 m₀ words? (.optionVal (some (words n))))
         else .ok (Val.optionVal (some (words n)),
           [iv .unit, iv me, iv (words n), un, .dead], m₀)) = _
       rw [valid m₀ rfl]
@@ -999,9 +999,9 @@ theorem has {ws : List AllocByte} {v : Option Val} {k : Nat} {roots : List Owned
     (s : Self Source (.tuple [.optionVal v, num i]) ws bs i) (small : bs.length < isizeMaxBytes)
     (prov : maxByteProvAllocId bs = 0) (one : maxByteProvAllocId (ws ++ word8 i) = k)
     (le : k = 0 ∨ k = 2)
-    (apart : spansPairwiseDisjoint (nestedOwnedWalkSpansV2 (mem ws bs i)
-      (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) true (true && Mutability.beq .shared .mut) none
-        Source (.tuple [.optionVal v, num i]) ++ nestedOwnedAccessSpansList (mem ws bs i) [] [] ++
+    (apart : spansPairwiseDisjoint (reached (mem ws bs i)
+      (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) .shared Source (.tuple [.optionVal v, num i]) ++
+        nestedOwnedAccessSpansList (mem ws bs i) [] [] ++
         ((Mutability.beq .shared .mut, 1, 0, 24) :: refAccessSpansList [] [])) = true)
     (here : refDataRootsV2 (mem ws bs i) Source (.tuple [.optionVal v, num i]) = some roots)
     (tree : (let all := (false, some 1, []) :: roots.map (fun r => (false && r.1, r.2)) ++ []

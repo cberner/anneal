@@ -2326,7 +2326,7 @@ theorem coreCall_tryBranchOption_eq_spec {m : MemoryState} {inner dstTy : MirTy}
   | some v =>
     have hV := hValid v rfl
     change (if (!tryPayloadValidV2 m inner v) = true then
-        Except.error FaultKind.undefined
+        Except.error (refFaultV2 m inner v)
       else Except.ok (Val.adtVal 0 (Val.tuple [v]), m)) = _
     rw [hV]
     rfl
@@ -2370,7 +2370,7 @@ theorem coreCall_tryBranchResult_eq_spec {m : MemoryState}
     subst h0
     have hV := hValid.1 rfl
     change (if (!tryPayloadValidV2 m ok v) = true then
-        Except.error FaultKind.undefined
+        Except.error (refFaultV2 m ok v)
       else Except.ok (Val.adtVal 0 (Val.tuple [v]), m)) = _
     rw [hV]
     rfl
@@ -2378,7 +2378,7 @@ theorem coreCall_tryBranchResult_eq_spec {m : MemoryState}
     subst h1
     have hV := hValid.2 rfl
     change (if (!tryPayloadValidV2 m err v) = true then
-        Except.error FaultKind.undefined
+        Except.error (refFaultV2 m err v)
       else Except.ok (Val.adtVal 1 (Val.tuple [Val.adtVal 1 (Val.tuple [v])]), m)) = _
     rw [hV]
     rfl
@@ -2399,7 +2399,7 @@ theorem coreCall_fromResidualResult_eq_spec {m : MemoryState}
     else if (!adtResultShapeV2 ok err vs) = true then
       Except.error FaultKind.unsupported
     else if (!tryPayloadValidV2 m err e) = true then
-      Except.error FaultKind.undefined
+      Except.error (refFaultV2 m err e)
     else Except.ok (Val.adtVal 1 (Val.tuple [e]), m)) = _
   rw [hRes, hShape, hValid]
   rfl

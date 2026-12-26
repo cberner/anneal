@@ -44,6 +44,20 @@ private noncomputable def rhTwo : MirTy :=
 private noncomputable def rhBoxed : MirTy :=
   .struct_ ⟨5, 8, 3, [0]⟩ [.ref .shared (.box (.int .i64 false))]
 
+/-- `Cow<'_, [u8]>`, or `Bound<&[u8]>`. -/
+private noncomputable def rhKeyEnum (isCow : Bool) : MirTy :=
+  let bytes : MirTy := .ref .shared (.slice (.int .i8 false))
+  let layout (discriminants : List Nat) : AdtEnumLayout :=
+    ⟨14, 24, 3, .isize, true, discriminants, 0, .isize, false, 0, 0, .single⟩
+  if isCow then
+    .adtEnum (layout [0, 1])
+      [.struct_ ⟨15, 24, 3, [0]⟩ [bytes],
+        .struct_ ⟨16, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+  else
+    .adtEnum (layout [0, 1, 2])
+      [.struct_ ⟨15, 24, 3, [0]⟩ [bytes], .struct_ ⟨16, 24, 3, [0]⟩ [bytes],
+        .struct_ ⟨17, 24, 3, []⟩ []]
+
 /-- `enum Either<T> { A(T), B(u8) }` of 16 bytes. -/
 private noncomputable def rhEither (t : MirTy) : MirTy :=
   .adtEnum ⟨10, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
@@ -139,17 +153,21 @@ theorem refute_nested_ref :
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_to_holder_ref`, `ref_holders_to_holder_iterator_state`,
-`ref_holders_to_holder_option`, and `ref_holders_to_holder_fields`: a type holds
-a reference to a place that holds references directly, in an `Option`, or in a
-field. -/
+`ref_holders_to_holder_option`, `ref_holders_to_holder_fields`, and
+`ref_holders_to_holder_key`: a type holds a reference to a place that holds
+references directly, in an `Option`, or in a field. A shared reference to a
+`Cow` or `Bound` of a key does not count, but a mutable one does. -/
 theorem refute_ref_to_holder :
     tyHasRefToHolderV2 (.ref .shared rhHolder) = true ∧
     tyHasRefToHolderV2 (.ref .mut rhCursor) = true ∧
     tyHasRefToHolderV2 (.option (.ref .shared rhHolder)) = true ∧
     tyHasRefToHolderV2 (.struct_ ⟨8, 8, 3, [0]⟩ [.ref .shared rhHolder]) =
       true ∧
-    tyHasRefToHolderV2 rhHolder = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+    tyHasRefToHolderV2 rhHolder = false ∧
+    tyHasRefToHolderV2 (.ref .shared (rhKeyEnum true)) = false ∧
+    tyHasRefToHolderV2 (.ref .shared (rhKeyEnum false)) = false ∧
+    tyHasRefToHolderV2 (.ref .mut (rhKeyEnum true)) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_stores_ref`, `ref_holders_stores_iterator_state`,
 `ref_holders_stores_option`, and `ref_holders_stores_fields`: a function can
@@ -390,7 +408,8 @@ private noncomputable def rhWideSlot (aid target : AllocId) : Allocation := {
 and 4 is a copy of it in shared memory. Slot 5 dangles. Slots 6, 7, and 9 refer
 to slots 3, 5, and 4. Slots 8 and 10 refer to 2, 10 with a wide pointer. Slot 11
 is dead. Allocation 12 is a pair of references to 1 and to nowhere, 13 a
-reference to 1 next to a dangling `Vec`, and 14 a pair of references to 1. -/
+reference to 1 next to a dangling `Vec`, and 14 a pair of references to 1. Slot
+15 is uninitialized. -/
 private noncomputable def rhMem : MemoryState := {
   allocations := [
     rhBool 1, rhBool 2 .shared, rhSlot 3 1, rhSlot 4 1 .shared, rhSlot 5 99,
@@ -402,7 +421,8 @@ private noncomputable def rhMem : MemoryState := {
     { rhSlot 13 1 with
       bytes := List.replicate 8 (.init 0 (some 1)) ++
         encodeVecHandleV2 profileV2TargetEndian ⟨some 99, 0, .isize⟩ 1 1 },
-    { rhSlot 14 1 with bytes := List.replicate 16 (.init 0 (some 1)) }]
+    { rhSlot 14 1 with bytes := List.replicate 16 (.init 0 (some 1)) },
+    { rhSlot 15 1 with bytes := List.replicate 8 .uninit }]
   nextAllocId := 100
 }
 
@@ -425,26 +445,46 @@ theorem refute_ref_holder_place :
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_admitted`, `ref_holders_stored_refs`,
-`ref_holders_data_deeper_refs`, and `ref_holders_data_every_field`: every
-reference stored in the place, in any field and behind further references, is
-valid. A place that holds more than the walk covers is unsupported. -/
+`ref_holders_data_deeper_refs`, `ref_holders_data_every_field`,
+`ref_holders_stored_fault`, and `ref_holders_bytes_fault`: every reference
+stored in the place, in any field and behind further references, is valid. The
+model has no verdict about a place where one is not, or whose bytes are no
+value, nor about one that holds more than the walk covers. -/
 theorem refute_ref_holder_stored :
     rhValid .shared rhMixed 13 = .error .unsupported ∧
-    rhValid .shared rhHolder 5 = .error .undefined ∧
-    rhValid .shared (.ref .shared rhHolder) 7 = .error .undefined ∧
-    rhValid .shared rhTwo 12 = .error .undefined ∧
+    rhValid .shared rhHolder 5 = .error .unsupported ∧
+    rhValid .shared rhHolder 15 = .error .unsupported ∧
+    rhValid .shared (.ref .shared rhHolder) 7 = .error .unsupported ∧
+    rhValid .shared rhTwo 12 = .error .unsupported ∧
     rhValid .shared (.ref .shared rhHolder) 6 = .ok () :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `ref_holders_refs_fault`, `ref_holders_refs_fault_type`, and
+`ref_holders_ref_fault`: a step whose values are not valid is undefined behavior
+unless one of them may lead to a holder. For a reference, its own check decides:
+slot 11 is dead, and slot 5 dangles. -/
+theorem refute_refs_fault :
+    let fault (ty : MirTy) (aid : AllocId) : FaultKind :=
+      refFaultV2 rhMem ty (.ptr ⟨some aid, 0, .isize⟩)
+    refsFaultV2 [.ref .shared .bool, .ref .shared (.ref .shared .bool),
+      rhHolder, .ref .shared (rhKeyEnum true)] = .undefined ∧
+    refsFaultV2 [.struct_ ⟨9, 8, 3, [0]⟩ [.option (.ref .shared .bool)]] =
+      .undefined ∧
+    refsFaultV2 [.bool, .ref .shared rhHolder] = .unsupported ∧
+    fault (.ref .shared rhHolder) 11 = .undefined ∧
+    fault (.ref .shared rhHolder) 5 = .unsupported ∧
+    fault (.ref .shared (.rawPtr .shared .bool)) 5 = .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `ref_holders_data_mut_thin`, `ref_holders_data_mut_slice`,
 `ref_holders_data_mut_str`, and `ref_holders_data_mut_holder`: a stored `&mut`
 reference points to mutable memory. -/
 theorem refute_ref_data_mut :
-    rhValid .shared (.option (.ref .mut .bool)) 8 = .error .undefined ∧
+    rhValid .shared (.option (.ref .mut .bool)) 8 = .error .unsupported ∧
     rhValid .shared (.option (.ref .mut (.slice .bool))) 10 =
-      .error .undefined ∧
-    rhValid .shared (.option (.ref .mut .str)) 10 = .error .undefined ∧
-    rhValid .shared (.ref .mut rhHolder) 9 = .error .undefined ∧
+      .error .unsupported ∧
+    rhValid .shared (.option (.ref .mut .str)) 10 = .error .unsupported ∧
+    rhValid .shared (.ref .mut rhHolder) 9 = .error .unsupported ∧
     rhValid .shared (.option (.ref .shared .bool)) 8 = .ok () ∧
     rhValid .shared (.option (.ref .shared (.slice .bool))) 10 = .ok () ∧
     rhValid .shared (.option (.ref .shared .str)) 10 = .ok () ∧
@@ -462,9 +502,9 @@ private noncomputable def rhCycleMem : MemoryState := {
 behind a stored reference does not own a place that the walk came through. -/
 theorem refute_ref_holder_outer_alias :
     refValidInMem rhCycleMem .shared rhBoxed (.ptr ⟨some 1, 0, .isize⟩) =
-      .error .undefined ∧
+      .error .unsupported ∧
     refValidInMem rhCycleMem .shared (.ref .shared rhBoxed)
-      (.ptr ⟨some 3, 0, .isize⟩) = .error .undefined :=
+      (.ptr ⟨some 3, 0, .isize⟩) = .error .unsupported :=
   ⟨rfl, rfl⟩
 
 /-! ### References to iterators -/
@@ -501,7 +541,7 @@ theorem refute_ref_to_iterators :
     rhIterValid .shared (.ref .shared rhRange) 5 = .ok () ∧
     rhIterValid .mut (.struct_ ⟨14, 8, 3, [0]⟩ [.ref .mut rhRange]) 5 = .ok () ∧
     rhIterValid .mut (.ref .mut (rhIter .bool)) 6 = .ok () ∧
-    rhIterValid .mut (.ref .mut (rhIter .bool)) 7 = .error .undefined ∧
+    rhIterValid .mut (.ref .mut (rhIter .bool)) 7 = .error .unsupported ∧
     rhIterValid .shared (.ref .shared rhTake) 5 = .error .undefined :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -534,6 +574,23 @@ theorem refute_iterator_arguments :
     fun h => Bool.noConfusion (show false = true from h.2.2.2.2.2.1),
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     fun h => Bool.noConfusion (show false = true from h.2.2.2.2.2.1)⟩
+
+/-- Guards `ref_holders_iterator_open_array` and
+`ref_holders_iterator_open_cell`: the same holds for an argument that has the
+reference in an array or an `UnsafeCell`. -/
+theorem refute_iterators_in_containers :
+    let entry (ty : MirTy) (within : Val → Val) (aid : AllocId) :=
+      ValidEntryArgsV2
+        { argumentCount := 1, locals := [.unit, ty], basicBlocks := [] }
+        { args := [within (.ptr ⟨some aid, 0, .isize⟩)]
+          callerMem := ⟨rhIterMem.allocations⟩ }
+    let array := entry (.array rhIterRef 1) (fun v => .array [.tuple [v]])
+    let cell := entry (.unsafeCell (.ref .mut (rhIter .bool))) id
+    array 3 ∧ ¬ array 4 ∧ cell 3 ∧ ¬ cell 4 :=
+  ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.1),
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    fun h => Bool.noConfusion (show false = true from h.2.2.2.2.1)⟩
 
 /-- Guards `ref_holders_iterator_apart` and `ref_holders_iterator_spans`: a
 caller may pass an item along with the iterator that has returned it, but not
@@ -626,30 +683,34 @@ private noncomputable def rhDisjoint (t : MirTy) (a b : AllocId) : Bool :=
     [.ptr ⟨some a, 0, .isize⟩, .ptr ⟨some b, 0, .isize⟩])
 
 /-- Guards `ref_holders_spans`, `ref_holders_inner_span`,
-`ref_holders_span_mut`, and `ref_holders_span_mut_deep`: the footprint of an
-argument includes what its stored references reach, uniquely only when every
-reference on the way is mutable. -/
+`ref_holders_span_mut`, `ref_holders_span_mut_deep`, and
+`ref_holders_span_cell`: the footprint of an argument includes what its stored
+references reach, uniquely only when every reference on the way is mutable, also
+when the argument is in a cell. -/
 theorem refute_ref_holder_spans :
     rhDisjoint (.ref .mut (.ref .mut .bool)) 2 3 = false ∧
     rhDisjoint (.ref .mut (.ref .mut (.ref .mut .bool))) 4 5 = false ∧
     rhDisjoint (.ref .shared (.ref .mut .bool)) 2 3 = true ∧
     rhDisjoint (.ref .shared (.ref .mut (.ref .mut .bool))) 4 5 = true ∧
     rhDisjoint (.ref .mut (.ref .shared .bool)) 2 3 = true ∧
-    rhDisjoint (.ref .mut (.ref .shared .bool)) 2 2 = false :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    rhDisjoint (.ref .mut (.ref .shared .bool)) 2 2 = false ∧
+    rhDisjoint (.unsafeCell (.ref .mut (.ref .mut .bool))) 2 3 = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Boxes 2 and 3 own the `bool` 1, and slots 4 and 5 refer to them. -/
 private noncomputable def rhForest (t : MirTy) : Bool :=
   ownedTreeOkV2 rhAliasMem [t, t]
     [.ptr ⟨some 4, 0, .isize⟩, .ptr ⟨some 5, 0, .isize⟩]
 
-/-- Guards `ref_holders_roots` and `ref_holders_roots_mut`: the buffers owned
-behind stored references are part of the ownership forest, held uniquely only
-when every reference on the way is mutable. -/
+/-- Guards `ref_holders_roots`, `ref_holders_roots_mut`, and
+`ref_holders_roots_cell`: the buffers owned behind stored references are part of
+the ownership forest, held uniquely only when every reference on the way is
+mutable, also when the argument is in a cell. -/
 theorem refute_ref_holder_roots :
     rhForest (.ref .mut (.ref .mut (.box .bool))) = false ∧
-    rhForest (.ref .shared (.ref .mut (.box .bool))) = true :=
-  ⟨rfl, rfl⟩
+    rhForest (.ref .shared (.ref .mut (.box .bool))) = true ∧
+    rhForest (.unsafeCell (.ref .mut (.ref .mut (.box .bool)))) = false :=
+  ⟨rfl, rfl, rfl⟩
 
 /-! ### Tree Borrows -/
 

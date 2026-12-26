@@ -289,25 +289,6 @@ fn refuses_iterations_that_no_loop_over_next_replaces() {
             "abort",
             "RangeInclusive<A>>::count",
         ),
-        // The count goes up only after the closure has returned.
-        (
-            "borrowed-enumerate",
-            "pub fn selected(v: &[u8]) -> bool { v.iter().enumerate().any(|(i, x)| i == *x as usize) }",
-            "abort",
-            "access to the private state of an iterator",
-        ),
-        (
-            "borrowed-enumerate-unwind",
-            "pub fn selected(v: &[u8]) -> bool { v.iter().enumerate().any(|(i, x)| i == *x as usize) }",
-            "unwind",
-            "access to the private state of an iterator",
-        ),
-        (
-            "find-in-a-borrowed-enumerate",
-            "pub fn selected(v: &[u8]) -> bool { v.iter().enumerate().find(|(i, _)| *i == 1).is_some() }",
-            "abort",
-            "enum field 0 of type (usize, &'{erased} u8) contains a reference",
-        ),
         // The library reads the items by index and may leave out the first one.
         (
             "take-of-a-skip",
@@ -334,6 +315,28 @@ fn refuses_iterations_that_no_loop_over_next_replaces() {
             "pub fn selected(v: &mut Vec<u8>, w: &[u8]) { v.extend(w.iter().map(|x| x ^ 1)); }",
             "abort",
             "so it still has the old one if",
+        ),
+        // The library copies the bytes of these items, also those that no field
+        // has. The loop moves each item.
+        (
+            "extend-with-padding",
+            "#[derive(Clone, Copy)] pub struct P(pub u32, pub u8);\n\
+             pub fn selected(v: &mut Vec<P>, w: &[P]) { v.extend(w.iter()); }",
+            "abort",
+            "the library copies the bytes of a P with padding",
+        ),
+        (
+            "extend-moving-padding",
+            "pub struct P(pub u32, pub u8);\n\
+             pub fn selected(v: &mut Vec<P>, w: Vec<P>) { v.extend(w); }",
+            "abort",
+            "the library copies the bytes of a P with padding",
+        ),
+        (
+            "extend-with-unused-bytes",
+            "pub fn selected(v: &mut Vec<Option<u8>>, w: Vec<Option<u8>>) { v.extend(w); }",
+            "abort",
+            "the library copies the bytes of a std::option::Option<u8> with padding",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());
@@ -362,6 +365,15 @@ fn iterators_cross_calls_of_captured_functions() {
         pub fn rows(v: &[u16]) -> Rows<'_> { Rows { left: make(v), at: 0 } }
         pub fn row<'a>(r: &mut Rows<'a>) -> Option<&'a u16> { r.at ^= 1; step(&mut r.left) }
         pub fn odd(v: &[u16]) -> impl Iterator<Item = &u16> { v.iter().filter(|x| **x & 1 == 1) }
+        pub fn counted(v: &[u16]) -> std::iter::Enumerate<std::slice::Iter<'_, u16>> {
+            v.iter().enumerate()
+        }
+        pub fn chunks(v: &[u16]) -> std::slice::ChunksExact<'_, u16> { v.chunks_exact(2) }
+        pub fn both(v: &[u16]) -> usize {
+            let mut n = chunks(v).len();
+            for (i, x) in counted(v) { n ^= i ^ *x as usize; }
+            n
+        }
         "#,
     );
 }
@@ -411,6 +423,28 @@ fn refuses_what_would_show_or_lose_the_state_of_an_iterator() {
             "size-of-value",
             "pub fn selected(v: &[u8]) -> usize { std::mem::size_of_val(&v.iter()) }",
             "size_of_val",
+        ),
+        // Such an argument could have any count or width. A result has one that
+        // the library has made, so
+        // `iterators_cross_calls_of_captured_functions` returns some.
+        (
+            "counted-argument",
+            "pub fn selected(i: std::iter::Enumerate<std::slice::Iter<u8>>) -> usize {\n\
+                 let mut n = 0; for (k, _) in i { n ^= k } n\n\
+             }",
+            "whose count or width the checks of arguments do not limit",
+        ),
+        (
+            "chunks-in-an-argument",
+            "pub fn selected(i: std::slice::ChunksExact<u8>) -> u8 {\n\
+                 let mut n = 0; for c in i { n ^= c[0] } n\n\
+             }",
+            "whose count or width the checks of arguments do not limit",
+        ),
+        (
+            "array-behind-a-reference",
+            "pub fn selected(a: &[u8; 4]) -> u8 { let mut n = 0; for x in a { n ^= x } n }",
+            "for &'a [T; N]>::into_iter`",
         ),
         (
             "remaining-slice",

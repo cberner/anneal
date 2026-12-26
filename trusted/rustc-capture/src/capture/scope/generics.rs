@@ -64,7 +64,8 @@ mod tests;
 /// evaluates separately for each set of arguments: it has a body, and it or its
 /// impl or trait has a type or const parameter. Such a parameter includes the
 /// `Self` of a trait. Lifetimes do not count, because they select no code. A
-/// closure has the parameters of the function around it.
+/// closure has the parameters of the function around it. Outside the default
+/// profile no closure counts, and capture refuses one in a generic function.
 pub(in crate::capture) fn is_generic_item(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
@@ -72,6 +73,9 @@ pub(in crate::capture) fn is_generic_item(
     has_body: bool,
 ) -> bool {
     if kind == DefKind::Closure {
+        if ir::AliasingMode::current() != ir::AliasingMode::NoAliasingV2 {
+            return false;
+        }
         let function = tcx.typeck_root_def_id_local(def);
         let kind = tcx.def_kind(function);
         return callable(kind) && is_generic_item(tcx, function, kind, has_body);

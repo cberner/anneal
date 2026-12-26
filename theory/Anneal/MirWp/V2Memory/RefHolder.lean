@@ -43,7 +43,7 @@ namespace Anneal.MirWp
 open Trusted.MirAst Trusted.MirSemantics
 open V2Memory.Internal
 
-private theorem or_eq_false_left {a b : Bool} (h : (a || b) = false) :
+theorem or_eq_false_left {a b : Bool} (h : (a || b) = false) :
     a = false := by
   cases a with
   | false => rfl
@@ -56,116 +56,16 @@ private theorem eq_true_of_not_eq_false {b : Bool} (h : (!b) = false) :
   | false => cases h
 
 /-- A type of sized data without references holds no pointer. -/
-theorem tyHasPtrOrRefLeafV2_of_sizedNoRef :
+private theorem tyHasPtrOrRefLeafV2_of_sizedNoRef :
     ∀ {ty : MirTy}, isSizedNoRefV2Ty ty = true →
       tyHasPtrOrRefLeafV2 ty = false := by
   intro ty h
   cases ty with
   | bool | int _ _ | nonZero _ _ | float _ | simd _ _ _ | fnDef _ | fnPtr _
   | char | ordering | unit | never | enum _ => rfl
-  | option _ =>
-    unfold isSizedNoRefV2Ty at h
-    exact (tyHasPtrOrRefLeafV2_of_sizedNoRef (bool_and_left h) :)
-  | _ => cases h
-
-mutual
-  /-- Plain data holds no pointer. -/
-  private theorem tyHasPtrOrRefLeafV2_of_data :
-      ∀ (ty : MirTy), isSupportedV2DataTy ty = true →
-        tyHasPtrOrRefLeafV2 ty = false
-    | .array elem _, h => tyHasPtrOrRefLeafV2_of_data elem h
-    | .struct_ _ fs, h => tyListHasPtrOrRefLeafV2_of_data fs h
-    | .union_ _ fs, h => by
-      change (!fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs) = true at h
-      exact tyListHasPtrOrRefLeafV2_of_data fs (bool_and_right (bool_and_left h))
-    | .adtEnum _ vs, h => tyListHasPtrOrRefLeafV2_of_data vs h
-    | .unsafeCell inner, h => tyHasPtrOrRefLeafV2_of_data inner h
-    | .atomic inner, h => by
-      cases inner <;> first | rfl | cases h
-    | .tuple fs, h => by
-      change (!isOverflowPairTy (.tuple fs) && isOverflowPairTy (.tuple fs)) = true at h
-      cases hOv : isOverflowPairTy (.tuple fs) with
-      | true => rw [hOv] at h; cases h
-      | false => rw [hOv] at h; cases h
-    | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _
-    | .fnDef _, _ | .fnPtr _, _ | .char, _ | .ordering, _ | .unit, _ | .never, _
-    | .enum _, _ | .vec _, _ | .box _, _ | .slice _, _ | .unsupported, _
-    | .str, _ | .recSelf _, _ | .fmtFormatter, _ => rfl
-    | .ref _ _, h | .rawPtr _ _, h | .rangeTo _, h | .rangeFrom _, h
-    | .range _, h | .option _, h | .recAdt _ _, h | .dynTrait _, h
-    | .dynMetadata _, h => by
-      change false = true at h
-      cases h
-
-  private theorem tyListHasPtrOrRefLeafV2_of_data :
-      ∀ (ts : List MirTy), isSupportedV2DataTyList ts = true →
-        tyListHasPtrOrRefLeafV2 ts = false
-    | [], _ => rfl
-    | t :: ts, h => by
-      unfold isSupportedV2DataTyList at h
-      unfold tyListHasPtrOrRefLeafV2
-      rw [tyHasPtrOrRefLeafV2_of_data t (bool_and_left h),
-        tyListHasPtrOrRefLeafV2_of_data ts (bool_and_right h)]
-      rfl
-end
-
-mutual
-  /-- Owned data holds no pointer but the handles of its buffers. -/
-  private theorem tyHasPtrOrRefLeafV2_of_owned :
-      ∀ (ty : MirTy), isOwnedDataTyV2 ty = true →
-        tyHasPtrOrRefLeafV2 ty = false
-    | .array elem _, h => tyHasPtrOrRefLeafV2_of_owned elem h
-    | .struct_ _ fs, h => tyListHasPtrOrRefLeafV2_of_owned fs h
-    | .adtEnum _ vs, h => tyListHasPtrOrRefLeafV2_of_owned vs h
-    | .recAdt _ defn, h => tyHasPtrOrRefLeafV2_of_owned defn h
-    | .unsafeCell inner, h => tyHasPtrOrRefLeafV2_of_owned inner h
-    | .option inner, h => by
-      cases inner with
-      | vec _ | box _ => rfl
-      | _ => exact tyHasPtrOrRefLeafV2_of_sizedNoRef (ty := .option _) h
-    | .vec _, _ | .box _, _ => rfl
-    | .union_ l fs, h => tyHasPtrOrRefLeafV2_of_data (.union_ l fs) h
-    | .atomic inner, h => tyHasPtrOrRefLeafV2_of_data (.atomic inner) h
-    | .tuple fs, h => tyHasPtrOrRefLeafV2_of_data (.tuple fs) h
-    | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _
-    | .fnDef _, _ | .fnPtr _, _ | .char, _ | .ordering, _ | .unit, _ | .never, _
-    | .enum _, _ | .slice _, _ | .unsupported, _ | .str, _ | .recSelf _, _
-    | .fmtFormatter, _ | .opaqueBoxedError, _ | .opaquePanicLocation, _
-    | .opaqueHandle _, _ => rfl
-    | .ref m pt, h => tyHasPtrOrRefLeafV2_of_data (.ref m pt) h
-    | .rawPtr m pt, h => tyHasPtrOrRefLeafV2_of_data (.rawPtr m pt) h
-    | .rangeTo t, h => tyHasPtrOrRefLeafV2_of_data (.rangeTo t) h
-    | .rangeFrom t, h => tyHasPtrOrRefLeafV2_of_data (.rangeFrom t) h
-    | .range t, h => by
-      cases t with
-      | int _ _ => rfl
-      | _ => cases h
-    | .dynTrait i, h => tyHasPtrOrRefLeafV2_of_data (.dynTrait i) h
-    | .dynMetadata i, h => tyHasPtrOrRefLeafV2_of_data (.dynMetadata i) h
-
-  private theorem tyListHasPtrOrRefLeafV2_of_owned :
-      ∀ (ts : List MirTy), isOwnedDataTyListV2 ts = true →
-        tyListHasPtrOrRefLeafV2 ts = false
-    | [], _ => rfl
-    | t :: ts, h => by
-      unfold isOwnedDataTyListV2 at h
-      unfold tyListHasPtrOrRefLeafV2
-      rw [tyHasPtrOrRefLeafV2_of_owned t (bool_and_left h),
-        tyListHasPtrOrRefLeafV2_of_owned ts (bool_and_right h)]
-      rfl
-end
-
-/-- Sized data without references is owned data. -/
-private theorem isOwnedDataTyV2_of_sizedNoRef {ty : MirTy}
-    (h : isSizedNoRefV2Ty ty = true) : isOwnedDataTyV2 ty = true := by
-  cases ty with
-  | bool | int _ _ | nonZero _ _ | float _ | fnDef _ | fnPtr _ | char | ordering
-  | unit | never => rfl
-  | simd _ _ _ | enum _ => exact h
   | option inner =>
-    change (isHeapHandleTyV2 inner && isOwnedDataTyV2 inner ||
-      isSizedNoRefV2Ty (.option inner)) = true
-    rw [h, Bool.or_true]
+    change (isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner) = true at h
+    exact (tyHasPtrOrRefLeafV2_of_sizedNoRef (bool_and_left h) :)
   | _ => cases h
 
 mutual
@@ -198,151 +98,96 @@ mutual
       rfl
 end
 
-/-- A place of owned data holds no references to follow. -/
-private theorem isRefPlaceTyV2_of_owned {pt : MirTy}
-    (h : isOwnedDataTyV2 pt = true) : isRefPlaceTyV2 pt = false := by
-  have leaf := tyHasPtrOrRefLeafV2_of_owned pt h
-  have state : isSliceIteratorState pt = false := by
-    cases pt with
-    | struct_ l fs =>
-      cases fs with
-      | nil => rfl
-      | cons t ts =>
-        cases t with
-        | ref _ _ => cases leaf
-        | _ => rfl
-    | _ => rfl
-  have holder : isRefHolderTyV2 pt = false := by
-    cases pt with
-    | ref _ _ => cases leaf
-    | option inner =>
-      cases inner with
-      | ref _ _ => cases leaf
-      | _ => rfl
-    | struct_ l fs =>
-      change tyListHasPtrOrRefLeafV2 fs = false at leaf
-      unfold isRefHolderTyV2
-      dsimp only
-      rw [leaf]
+mutual
+  /-- Owned data holds no pointer but the handles of its buffers. -/
+  theorem tyHasPtrOrRefLeafV2_of_owned :
+      ∀ (ty : MirTy), isOwnedDataTyV2 ty = true →
+        tyHasPtrOrRefLeafV2 ty = false
+    | .array elem _, h => tyHasPtrOrRefLeafV2_of_owned elem h
+    | .struct_ _ fs, h => tyListHasPtrOrRefLeafV2_of_owned fs h
+    | .adtEnum _ vs, h => tyListHasPtrOrRefLeafV2_of_owned vs h
+    | .recAdt _ defn, h => tyHasPtrOrRefLeafV2_of_owned defn h
+    | .unsafeCell inner, h => tyHasPtrOrRefLeafV2_of_owned inner h
+    | .option inner, h => by
+      change (isHeapHandleTyV2 inner && isOwnedDataTyV2 inner ||
+        isSizedNoRefV2Ty (.option inner)) = true at h
+      cases handle : isHeapHandleTyV2 inner && isOwnedDataTyV2 inner with
+      | true => exact tyHasPtrOrRefLeafV2_of_owned inner (bool_and_right handle)
+      | false =>
+        rw [handle] at h
+        exact tyHasPtrOrRefLeafV2_of_sizedNoRef h
+    | .union_ _ fs, h => by
+      change (!fs.isEmpty && isSupportedV2DataTyList fs && !tyListHasFnPtrV2 fs) = true at h
+      exact tyListHasPtrOrRefLeafV2_of_owned fs
+        (isOwnedDataTyListV2_of_data fs (bool_and_right (bool_and_left h)))
+    | .atomic inner, h => by
+      cases inner <;> first | rfl | cases h
+    | .tuple fs, h => by
+      change (!isOverflowPairTy (.tuple fs) && isOverflowPairTy (.tuple fs)) = true at h
+      cases hOv : isOverflowPairTy (.tuple fs) with
+      | true => rw [hOv] at h; cases h
+      | false => rw [hOv] at h; cases h
+    | .range t, h => by
+      cases t with
+      | int _ _ => rfl
+      | _ => cases h
+    | .bool, _ | .int _ _, _ | .nonZero _ _, _ | .float _, _ | .simd _ _ _, _
+    | .fnDef _, _ | .fnPtr _, _ | .char, _ | .ordering, _ | .unit, _ | .never, _
+    | .enum _, _ | .vec _, _ | .box _, _ | .slice _, _ | .unsupported, _
+    | .str, _ | .recSelf _, _ | .fmtFormatter, _ | .opaqueBoxedError, _
+    | .opaquePanicLocation, _ | .opaqueHandle _, _ => rfl
+    | .ref _ _, h | .rawPtr _ _, h | .rangeTo _, h | .rangeFrom _, h
+    | .dynTrait _, h | .dynMetadata _, h => by
+      change false = true at h
+      cases h
+
+  private theorem tyListHasPtrOrRefLeafV2_of_owned :
+      ∀ (ts : List MirTy), isOwnedDataTyListV2 ts = true →
+        tyListHasPtrOrRefLeafV2 ts = false
+    | [], _ => rfl
+    | t :: ts, h => by
+      unfold isOwnedDataTyListV2 at h
+      unfold tyListHasPtrOrRefLeafV2
+      rw [tyHasPtrOrRefLeafV2_of_owned t (bool_and_left h),
+        tyListHasPtrOrRefLeafV2_of_owned ts (bool_and_right h)]
       rfl
-    | adtEnum l vs =>
-      unfold isRefHolderTyV2
-      dsimp only
-      rw [h]
-      rfl
-    | _ => rfl
-  unfold isRefPlaceTyV2
-  rw [holder, state]
-  rfl
+end
 
 /-- A place that an admitted 1-level reference may point to holds no references
 to follow, so the two ways to check a reference do not overlap. -/
 theorem isRefPlaceTyV2_of_inner {pt : MirTy}
     (h : isNestedRefInnerPointeeV2 pt = true) : isRefPlaceTyV2 pt = false := by
-  have flat : (isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt) = true →
-      isRefPlaceTyV2 pt = false := by
-    intro h
-    cases hOwned : isOwnedDataTyV2 pt with
-    | true => exact isRefPlaceTyV2_of_owned hOwned
-    | false =>
-      rw [hOwned, Bool.or_false] at h
-      cases pt with
-      | atomic inner => rfl
-      | _ =>
-        cases hSized : isSizedNoRefV2Ty _ with
-        | true => rw [isOwnedDataTyV2_of_sizedNoRef hSized] at hOwned; cases hOwned
-        | false =>
-          unfold isSupportedV2PointeeTy at h
-          dsimp only at h
-          rw [hSized, Bool.false_or] at h
-          rw [isOwnedDataTyV2_of_data _ h] at hOwned
-          cases hOwned
+  have owned {ts : List MirTy}
+      (h : (isSupportedV2DataTyList ts || isOwnedDataTyListV2 ts) = true) :
+      isOwnedDataTyListV2 ts = true := by
+    cases data : isSupportedV2DataTyList ts with
+    | true => exact isOwnedDataTyListV2_of_data ts data
+    | false => rw [data] at h; exact h
   cases pt with
-  | range _ | slice _ | ref _ _ | rawPtr _ _ => cases h
-  | vec _ | box _ => rfl
-  | _ => exact flat h
-
-mutual
-  /-- Reference data that holds any pointer holds a reference, by its shape. -/
-  private theorem tyHasRefLeafV2_of_refData :
-      ∀ (ty : MirTy), isRefDataTyV2 ty = true → tyHasPtrOrRefLeafV2 ty = true →
-        tyHasRefLeafV2 ty = true
-    | .ref _ _, _, _ => rfl
-    | .struct_ _ fs, h, p => tyListHasRefLeafV2_of_refData fs h p
-    | .adtEnum _ vs, h, p => tyListHasRefLeafV2_of_refData vs h p
-    | .option inner, h, p => by
-      cases inner with
-      | ref _ _ => rfl
-      | _ =>
-        have none_ := tyHasPtrOrRefLeafV2_of_owned (.option _) (bool_and_left h)
-        rw [none_] at p
-        cases p
-    | .range t, h, p => by
-      cases t with
-      | int w s => cases p
-      | _ =>
-        have none_ := tyHasPtrOrRefLeafV2_of_owned (.range _) (bool_and_left h)
-        rw [none_] at p
-        cases p
-    | .array t n, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.array t n) (bool_and_left h)] at p; cases p
-    | .tuple fs, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.tuple fs) (bool_and_left h)] at p; cases p
-    | .union_ l fs, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.union_ l fs) (bool_and_left h)] at p; cases p
-    | .recAdt i t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.recAdt i t) (bool_and_left h)] at p; cases p
-    | .unsafeCell t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.unsafeCell t) (bool_and_left h)] at p; cases p
-    | .atomic t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.atomic t) (bool_and_left h)] at p; cases p
-    | .rangeTo t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.rangeTo t) (bool_and_left h)] at p; cases p
-    | .rangeFrom t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.rangeFrom t) (bool_and_left h)] at p; cases p
-    | .rawPtr m t, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.rawPtr m t) (bool_and_left h)] at p; cases p
-    | .dynTrait i, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.dynTrait i) (bool_and_left h)] at p; cases p
-    | .dynMetadata i, h, p => by
-      rw [tyHasPtrOrRefLeafV2_of_owned (.dynMetadata i) (bool_and_left h)] at p; cases p
-    | .bool, _, p | .int _ _, _, p | .nonZero _ _, _, p | .float _, _, p
-    | .simd _ _ _, _, p | .fnDef _, _, p | .fnPtr _, _, p | .char, _, p
-    | .ordering, _, p | .unit, _, p | .never, _, p | .enum _, _, p
-    | .vec _, _, p | .box _, _, p | .slice _, _, p | .unsupported, _, p
-    | .str, _, p | .recSelf _, _, p | .fmtFormatter, _, p => by cases p
-
-  private theorem tyListHasRefLeafV2_of_refData :
-      ∀ (ts : List MirTy), isRefDataTyListV2 ts = true →
-        tyListHasPtrOrRefLeafV2 ts = true → tyListHasRefLeafV2 ts = true
-    | [], _, p => by cases p
-    | t :: ts, h, p => by
-      unfold isRefDataTyListV2 at h
-      unfold tyListHasPtrOrRefLeafV2 at p
-      unfold tyListHasRefLeafV2
-      cases hp : tyHasPtrOrRefLeafV2 t with
-      | true =>
-        rw [tyHasRefLeafV2_of_refData t (bool_and_left h) hp]
-        rfl
-      | false =>
-        rw [hp, Bool.false_or] at p
-        rw [tyListHasRefLeafV2_of_refData ts (bool_and_right h) p, Bool.or_true]
-end
-
-/-- `tyHasRefLeafV2` covers every place that the model follows and that holds a
-pointer. So the predicates that rest on it, such as `tyStoresRefsV2`, miss none
-of them. -/
-theorem tyHasRefLeafV2_of_holder {ty : MirTy} (h : isRefHolderTyV2 ty = true)
-    (p : tyHasPtrOrRefLeafV2 ty = true) : tyHasRefLeafV2 ty = true := by
-  cases ty with
-  | ref _ _ => rfl
+  | ref _ _ => cases h
   | option inner =>
     cases inner with
-    | ref _ _ => rfl
-    | _ => cases h
-  | struct_ l fs => exact tyListHasRefLeafV2_of_refData fs (bool_and_right h) p
-  | adtEnum l vs => exact tyListHasRefLeafV2_of_refData vs (bool_and_right h) p
-  | _ => cases h
+    | ref _ _ => cases h
+    | _ => rfl
+  | struct_ l fs =>
+    have leaf := tyListHasPtrOrRefLeafV2_of_owned fs (owned h)
+    have state : isSliceIteratorState (.struct_ l fs) = false := by
+      cases fs with
+      | nil => rfl
+      | cons t _ =>
+        cases t with
+        | ref _ _ => cases leaf
+        | _ => rfl
+    change (tyListHasPtrOrRefLeafV2 fs && !isSliceIteratorState (.struct_ l fs) &&
+      isRefDataTyListV2 fs || isSliceIteratorState (.struct_ l fs)) = false
+    rw [leaf, state]
+    rfl
+  | adtEnum l vs =>
+    change (!isOwnedDataTyListV2 vs && !isBorrowedBound (.adtEnum l vs) &&
+      isRefDataTyListV2 vs || false) = false
+    rw [owned h]
+    rfl
+  | _ => rfl
 
 /-- Split a check that takes one of two branches. -/
 theorem ite_eq_ok_cases {α : Type} {c : Bool} {x y : Except FaultKind α}
@@ -468,7 +313,10 @@ theorem refHolderValidV2_inv {m : MemoryState} {reqMut : Mutability}
   | ok r =>
     let ⟨aid, v⟩ := r
     rw [hL] at h1
-    exact ⟨aid, v, rfl, h1⟩
+    refine ⟨aid, v, rfl, ?_⟩
+    cases hV : refDataValidV2 m [aid] pt v with
+    | error k => dsimp only at h1; rw [hV] at h1; cases h1
+    | ok u => rfl
 
 /-- Weaken a valid `&mut` to a place that holds references to a shared
 reference. -/
@@ -479,7 +327,9 @@ theorem refHolderValidV2_shared_of_mut {m : MemoryState} {pt : MirTy}
   unfold refHolderValidV2
   rw [hH, show loadRefHolderV2 m (Mutability.beq .shared .mut) pt p = _ from
     loadRefHolderV2_shared_of_mut hL]
-  exact hV
+  dsimp only
+  rw [hV]
+  rfl
 
 /-- A valid reference to a place that holds references points into a live
 allocation of `m`. -/

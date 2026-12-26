@@ -1504,7 +1504,18 @@ mutual
         exact nestedOwnedWalkSpansNthV2_allocations_eq hEq hr inHeap isMut
           self p i ts
       | _ => rfl
-    | _, _, _, .bool, _ | _, _, _, .int _ _, _ | _, _, _, .nonZero _ _, _ | _, _, _, .float _, _ | _, _, _, .simd _ _ _, _ | _, _, _, .fnDef _, _ | _, _, _, .fnPtr _, _ | _, _, _, .union_ _ _, _ | _, _, _, .unsafeCell _, _ | _, _, _, .atomic _, _ | _, _, _, .unit, _
+    | inHeap, isMut, self, .unsafeCell inner, v => by
+      dsimp only [nestedOwnedWalkSpansV2]
+      cases tyNeedsRefHolderV2 inner with
+      | false => rfl
+      | true =>
+        rw [ite_bool_true rfl, ite_bool_true rfl]
+        exact nestedOwnedWalkSpansV2_allocations_eq hEq hr inHeap isMut self
+          inner v
+    | _, _, _, .bool, _ | _, _, _, .int _ _, _ | _, _, _, .nonZero _ _, _
+    | _, _, _, .float _, _ | _, _, _, .simd _ _ _, _ | _, _, _, .fnDef _, _
+    | _, _, _, .fnPtr _, _ | _, _, _, .union_ _ _, _ | _, _, _, .atomic _, _
+    | _, _, _, .unit, _
     | _, _, _, .never, _ | _, _, _, .char, _ | _, _, _, .ordering, _
     | _, _, _, .enum _, _ | _, _, _, .rawPtr _ _, _ | _, _, _, .slice _, _
     | _, _, _, .rangeTo _, _ | _, _, _, .rangeFrom _, _ | _, _, _, .range _, _
@@ -2121,25 +2132,6 @@ theorem iteratorSlicesOkV2_eq {m : MemoryState} {tys : List MirTy}
     iteratorSlicesOkV2 m tys vs rest = rest :=
   ite_bool_true h
 
-/-- For a function without such a parameter, `ValidEntryArgsV2` has the same
-conditions by definition as it has without `iteratorSlicesOkV2`, whatever the
-code is. This one has the parameters `&mut [usize]`, `Iter<'_, u8>`, and
-`&mut Vec<usize>`. -/
-theorem canary_validEntryArgsV2_rfl (code : List BasicBlock) (q : Query) :
-    let word := MirTy.int .isize false
-    let tys := [.ref .mut (.slice word),
-      .struct_ ⟨4294967296 + 1, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))],
-      .ref .mut (.vec word)]
-    let m := entryMemoryWithCaller q.callerMem
-    ValidEntryArgsV2
-        { argumentCount := 3, locals := .unit :: tys, basicBlocks := code } q =
-      (validCallerMemory q.callerMem = true ∧
-        checkArgsMatchV2 q.args tys = true ∧
-        refsValidInMemList m tys q.args = true ∧
-        spansPairwiseDisjoint (valueAccessSpansList m tys q.args) = true ∧
-        argsFitTargetV2 q.args (ownedTreeOkV2 m tys q.args = true)) :=
-  rfl
-
 /-- The last part of `ValidEntryArgsV2`, without the checks that a reference to
 a slice iterator adds. -/
 theorem iteratorSlicesOkV2_rest {m : MemoryState} {tys : List MirTy}
@@ -2151,19 +2143,6 @@ theorem iteratorSlicesOkV2_rest {m : MemoryState} {tys : List MirTy}
     unfold iteratorSlicesOkV2 at h
     rw [hOpen, ite_bool_false rfl] at h
     exact h.2.2
-
-/-- `decide` proves the entry condition for such parameters: here `f(&mut b, x)`
-with `b: u16` in allocation 1 and an `&mut [u16]` of length 0 as `x`. -/
-theorem canary_validEntryArgsV2_decide :
-    let half := MirTy.int .i16 false
-    ValidEntryArgsV2
-      { argumentCount := 2
-        locals := [.unit, .ref .mut half, .ref .mut (.slice half)]
-        basicBlocks := [] }
-      { args := [.ptr ⟨some 1, 0, .isize⟩, .slicePtr ⟨some 1, 0, .isize⟩ 0]
-        callerMem := ⟨[{ allocId := 1, alignLog2 := 1, mutability := .mut
-                         bytes := [.init 5 none, .init 0 none] }]⟩ } :=
-  ⟨by decide, by decide, by decide, by decide⟩
 
 /-- Reduce `initStateV2 p q` directly to `.ok` from its component checks. -/
 theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}

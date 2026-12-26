@@ -61,8 +61,19 @@ fn key_bound() -> Ty {
     let discr = IntTy { width: IntWidth::Isize, signed: true };
     let tag = IntTy { width: IntWidth::I64, signed: false };
     let direct = AdtTagEncoding::Direct;
-    let bound =
-        AdtEnumTy::try_new(75, false, 24, 3, discr, vec![0, 1, 2], 0, tag, (0, 2), direct, variants);
+    let bound = AdtEnumTy::try_new(
+        75,
+        false,
+        24,
+        3,
+        discr,
+        vec![0, 1, 2],
+        0,
+        tag,
+        (0, 2),
+        direct,
+        variants,
+    );
     Ty::AdtEnum(Box::new(bound.unwrap()))
 }
 

@@ -760,9 +760,18 @@ noncomputable def decodeSimdLaneV2 (endian : TargetEndian)
 /-- Bytes of an `Option` whose payload type `inner` is a reference
 (`isOptionRefPointeeV2`): `Some` is the reference's own encoding `encodeRef`,
 and `None` has a null data pointer. For a wide reference, `None` leaves the
-length uninitialized, as `write_discriminant` stores only the niche. A null
-reference under `Some` is refused, since it is the `None` niche. Any other
-`inner` has no such encoding. -/
+length uninitialized, because only the tag, which is the pointer, is written
+(`compiler/rustc_const_eval/src/interpret/discriminant.rs:25-31`,
+`rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "Some((tag, tag_field)) => {
+> ...
+>     let tag_dest = self.project_field(dest, tag_field)?;
+>     self.write_scalar(tag, &tag_dest)
+> }"
+
+A null reference under `Some` is refused, since it is the `None` niche. Any
+other `inner` has no such encoding. -/
 noncomputable def encodeOptionRefV2 (inner : MirTy) (optV : Option Val)
     (encodeRef : Val → Except FaultKind (List AllocByte)) :
     Except FaultKind (List AllocByte) :=
@@ -1578,7 +1587,7 @@ mutual
   /-- `decodeValV2` of `bytes` at element `i` of `tys`. An uninhabited
   variant payload returns `.ok none` immediately (faulting `.undefined` in
   callers, matching `UninhabitedEnumVariantRead`) without decoding its
-  unlaid-out `FieldsShape::Union` fields. -/
+  fields. -/
   noncomputable def decodeValNthV2 (endian : TargetEndian)
       (bytes : List AllocByte) :
       Nat → List MirTy → Except FaultKind (Option Val)
@@ -2529,9 +2538,10 @@ noncomputable def readByteKeyEnumV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) 
 
 /-- The allocation that the thin reference `p` to a place of type `ty` points
 into and the value it holds, when `p` is valid as a place: a live, in-bounds,
-aligned slot of initialized bytes, in a mutable allocation when `isMut`. `ty`
-holds a reference (`isRefPlaceTyV2`), so its size is not zero and a pointer
-without provenance is dangling. -/
+aligned slot, in a mutable allocation when `isMut`. `ty` holds a reference
+(`isRefPlaceTyV2`), so its size is not zero and a pointer without provenance is
+dangling. A slot whose bytes are no value of the type is `.unsupported`
+(`refHolderValidV2`). -/
 noncomputable def loadRefHolderV2 (m : MemoryState) (isMut : Bool)
     (ty : MirTy) (p : PtrVal) : Except FaultKind (AllocId × Val) :=
   match layoutOfTyV2 ty, p.allocId with
@@ -2549,7 +2559,7 @@ noncomputable def loadRefHolderV2 (m : MemoryState) (isMut : Bool)
         match decodeValV2 profileV2TargetEndian ty
             ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
         | .ok (some v) => .ok (aid, v)
-        | .ok none => .error .undefined
+        | .ok none => .error .unsupported
         | .error k => .error k
 
 mutual
@@ -2607,7 +2617,13 @@ references itself (`isRefHolderTyV2`) or a slice iterator (`isIteratorTyV2`):
 mutability (`refDataValidV2`). The Reference requires both, since a reference
 "must point to a valid value" and a struct "requires all fields/elements to be
 valid at their respective type" (quoted at `refValidInMem` and
-`refsValidInMem`). -/
+`refsValidInMem`).
+
+A reference that is not valid as a place is undefined behavior. If only what
+the place holds is not valid, the answer is `.unsupported`. The Reference says
+that this requirement "remains a subject of some debate", and Miri does not make
+it: a step may copy or pass on a reference to a place that holds a dangling one.
+So a proof may not rely on such a step, and none shows that it is undefined. -/
 noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
   if !(isRefHolderTyV2 pointee || isIteratorTyV2 pointee) then
@@ -2615,7 +2631,10 @@ noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
   else
     match loadRefHolderV2 m (Mutability.beq reqMut .mut) pointee p with
     | .error k => .error k
-    | .ok (aid, v) => refDataValidV2 m [aid] pointee v
+    | .ok (aid, v) =>
+      match refDataValidV2 m [aid] pointee v with
+      | .error _ => .error .unsupported
+      | .ok () => .ok ()
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, `&str`, or `&mut str` value `v` in `m`: non-null, provenance-backed
@@ -3105,9 +3124,10 @@ mutual
   The recursion stops at the first reference, whose pointee `refValidInMem`
   checks whole, including the references stored there, and at the first owned
   heap handle or self-recursive struct, whose owned data `ownedValidInMem`
-  checks whole. Of a slice iterator behind the reference it checks only the
-  place, because the contracts of its operations check the slices
-  (`sliceNextValue`), and so does `iteratorSlicesOkV2` for an argument. -/
+  checks whole. Of a slice iterator over scalars behind the reference
+  (`isScalarIteratorState`) it checks only the place, because the contracts of
+  its operations check the slices (`sliceNextValue`), and so does
+  `iteratorSlicesOkV2` for an argument. -/
   noncomputable def refsValidInMem (m : MemoryState) : MirTy → Val → Bool
     | .ref reqMut pt, v =>
       match refValidInMem m reqMut pt v with
@@ -3216,18 +3236,48 @@ mutual
 
 end
 
-/-- The fault of a load that finds the reference `v` of type `ty` in memory,
-but not a valid one (`refsValidInMem`). It is undefined behavior, unless
-`refValidInMem` has no check for the place that the reference points to. Then
-the model knows nothing about the reference, and the load is unsupported. -/
-noncomputable def loadedRefFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+/-- The fault of a step whose values of the types `tys` are not all valid
+(`refsValidInMem`) or overlap. It is undefined behavior, unless one of them
+holds a reference whose check follows the references stored behind it
+(`refHolderValidV2`). Then the reason may be a stored reference that no step has
+used, and the step is unsupported. No function returns such a type
+(`bodyReturnsNestedRefV2`), so a return always has the first fault. -/
+noncomputable def refsFaultV2 (tys : List MirTy) : FaultKind :=
+  if tys.any (fun ty => tyHasRefToHolderV2 ty && tyNeedsRefHolderV2 ty) then
+    .unsupported
+  else
+    .undefined
+
+/-- The fault of a step that finds the value `v` of type `ty` not valid
+(`refsValidInMem`). For a reference, `refValidInMem` tells it. It is unsupported
+if there is no check for the place that the reference points to, because the
+model then knows nothing about the reference. -/
+noncomputable def refFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
     FaultKind :=
   match ty with
   | .ref reqMut pt =>
     match refValidInMem m reqMut pt v with
     | .error k => k
-    | .ok () => .undefined
-  | _ => .undefined
+    | .ok () => refsFaultV2 [ty]
+  | _ => refsFaultV2 [ty]
+
+/-- The fault of the first of the values `vs : tys` that is not valid
+(`refFaultV2`), and undefined behavior if all of them are. -/
+noncomputable def firstRefFaultV2 (m : MemoryState) :
+    List MirTy → List Val → FaultKind
+  | ty :: tys, v :: vs =>
+    if refsValidInMem m ty v then firstRefFaultV2 m tys vs else refFaultV2 m ty v
+  | _, _ => .undefined
+
+/-- The fault of an operation that makes or takes an iterator with the private
+state `v : ty` when a slice in it is not valid or two slices overlap. A slice of
+scalars (`isScalarIteratorState`) always has a check, so there the fault is
+undefined behavior. -/
+noncomputable def iteratorFaultV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    FaultKind :=
+  match isScalarIteratorState ty, ty, v with
+  | false, .struct_ _ tys, .tuple vs => firstRefFaultV2 m tys vs
+  | _, _, _ => .undefined
 
 mutual
   /-- Extract provenance-backed `(isMut, allocId, offset, byteSize)` access
@@ -3441,6 +3491,11 @@ mutual
         (fun v => nestedOwnedWalkSpansV2 m heapRec inHeap isMut self elem v) vs
     | .adtEnum _ vs, .adtVal i p =>
       nestedOwnedWalkSpansNthV2 m heapRec inHeap isMut self p i vs
+    -- A cell is the value in it, as for `refAccessSpans`.
+    | .unsafeCell inner, v =>
+      if tyNeedsRefHolderV2 inner then
+        nestedOwnedWalkSpansV2 m heapRec inHeap isMut self inner v
+      else []
     | _, _ => []
 
   noncomputable def nestedOwnedWalkSpansListV2 (m : MemoryState)
@@ -3789,9 +3844,10 @@ noncomputable def spansPairwiseDisjoint :
 /-- `rest`, and if an argument `vs : tys` leads to a slice iterator behind a
 reference, also that the slices in it are valid and overlap nothing else that
 the arguments reach, unless both are only read. For arguments of any other types
-this is `rest` itself. `refsValidInMemList` and `valueAccessSpansList` leave
-these slices out, because the contract of an iterator operation checks them
-together with the reference that it gets (`sliceNextValue`).
+this is `rest` itself. `valueAccessSpansList` leaves these slices out, and
+`refsValidInMemList` those of scalars, because the contract of an iterator
+operation checks them together with the reference that it gets
+(`sliceNextValue`).
 
 The aliasing rules of Rust give every caller this much: an iterator borrows the
 slice that it has left for as long as it exists, exclusively if its items are
@@ -3999,6 +4055,17 @@ mutual
         match getElem? vs i with
         | some t => ownedRootsV2 m t p
         | none => some []
+      -- A cell is the value in it, as for `refAccessSpans`.
+      | .unsafeCell inner, v =>
+        if !tyNeedsRefHolderV2 inner then some []
+        else
+          match stripUnsafeCell inner, v with
+          | .ref reqMut pt, v => refDataRootsV2 m (.ref reqMut pt) v
+          | .option t, .optionVal (some innerV) => ownedRootsV2 m t innerV
+          | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
+            ownedRootsListV2 m ts vs
+          | .array elem _, .array vs => ownedRootsArrayV2 m elem vs
+          | _, _ => some []
       | _, _ => some []
 
   noncomputable def ownedRootsListV2 (m : MemoryState) :

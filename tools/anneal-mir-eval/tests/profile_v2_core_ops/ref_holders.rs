@@ -9,7 +9,9 @@
 //! References to places that hold references: `&StructWithRef`, `&mut &T`, and
 //! `Option<&T>` as a field.
 
-use anneal_mir_eval::{TargetEndian, TargetLayout, decode_val, encode_val, layout_of_ty};
+use anneal_mir_eval::{
+    MemoryState, TargetEndian, TargetLayout, decode_val, encode_val, layout_of_ty, ref_valid_in_mem,
+};
 
 use super::{
     references_and_admission::*,
@@ -134,16 +136,17 @@ fn a_method_reads_through_the_references_of_self() {
         let none_payload = Undefined(Some(UbClass::InactiveOptionPayloadRead));
         assert_eq!(run_on(&no_data, &tys, &read), none_payload);
 
-        // `&self` is valid only if the slice that it holds is.
+        // Miri accepts `&self` even if the slice that it holds is not valid, so
+        // the model does not call that undefined.
         let nothing = [block(&[], ret())];
         let tys = [Ty::Unit, own];
         let misaligned = on.stored_word(1, Some(1));
         for data in [on.pointer((1, 1)), misaligned, on.pointer((9, 0))] {
             let got = run_on(&[data.clone(), on.word(2), on.word(0)], &tys, &nothing);
-            assert_eq!(got, EXPIRED, "{data:?}");
+            assert_eq!(got, Unsupported, "{data:?}");
         }
         let uninit_len = [on.pointer((1, 0)), uninit_word(), on.word(0)];
-        assert_eq!(run_on(&uninit_len, &tys, &nothing), EXPIRED);
+        assert_eq!(run_on(&uninit_len, &tys, &nothing), Unsupported);
     });
 }
 
@@ -169,6 +172,11 @@ fn a_mutable_reference_is_unique_with_everything_it_reaches() {
         let tys = || [nested(MUT), slot.clone()];
         assert_eq!(both(tys(), &mem, [ptr(2, 0), word_ptr(1, 1)]), Returned(Val::Unit));
         assert_eq!(both(tys(), &mem, [ptr(2, 0), ptr(1, 0)]), EXPIRED);
+        // So it is in a cell, which the argument is all the same.
+        let cell = || Ty::UnsafeCell { inner: Box::new(nested(MUT)) };
+        let tys = || [cell(), cell()];
+        assert_eq!(both(tys(), &mem, [ptr(2, 0), ptr(4, 0)]), Returned(Val::Unit));
+        assert_eq!(both(tys(), &mem, [ptr(2, 0), ptr(3, 0)]), EXPIRED);
         // Behind a shared reference, the same `&mut usize` may be seen twice.
         assert_eq!(
             both([nested(SHARED), nested(SHARED)], &mem, [ptr(2, 0), ptr(3, 0)]),
@@ -178,7 +186,7 @@ fn a_mutable_reference_is_unique_with_everything_it_reaches() {
         // The mutability of each reference is that of what it points to.
         let mem = [two(SHARED), holder(2, (1, 0)), holder(3, (1, 1))];
         let tys = || [nested(MUT), nested(MUT)];
-        assert_eq!(both(tys(), &mem, [ptr(2, 0), ptr(3, 0)]), EXPIRED);
+        assert_eq!(both(tys(), &mem, [ptr(2, 0), ptr(3, 0)]), Unsupported);
         let frozen = Allocation { mutability: SHARED, ..holder(2, (1, 0)) };
         let shared_slot = reference(MUT, reference(SHARED, USIZE));
         let one = |slot: Allocation| {
@@ -186,7 +194,37 @@ fn a_mutable_reference_is_unique_with_everything_it_reaches() {
             on.call(body(1, &tys, &nothing), &[ptr(2, 0)], &[two(SHARED), slot]).0
         };
         assert_eq!(one(holder(2, (1, 0))), Returned(Val::Unit));
-        assert_eq!(one(frozen), EXPIRED);
+        assert_eq!(one(frozen), Unsupported);
+    });
+}
+
+/// A reference that points to no place of its type is undefined behavior. If
+/// only a reference that is stored there is not valid, Miri does not mind, so
+/// the check is unsupported.
+#[test]
+fn the_check_of_a_reference_tells_its_own_fault_from_a_stored_one() {
+    on_each_target(|on| {
+        let slot = reference(MUT, USIZE);
+        let place = strukt(211, words(1), TargetLayout::current().pointer_align_log2, &[(0, slot)]);
+        let holder = |id, target| memory(id, MUT, &[on.pointer(target)]);
+        let places = vec![
+            memory(1, MUT, &[on.word(5)]),
+            holder(2, (1, 0)),
+            holder(3, (9, 0)),
+            holder(4, (1, 1)),
+        ];
+        let mem = MemoryState::new(10, places);
+        let check = |mutability, at: Val| {
+            let checked = ref_valid_in_mem(&mem, on.endian, mutability, &place, &at);
+            checked.map_err(|fault| fault.kind)
+        };
+        for mutability in [SHARED, MUT] {
+            assert_eq!(check(mutability, ptr(2, 0)), Ok(()));
+            assert_eq!(check(mutability, ptr(9, 0)), Err(FaultKind::Undefined));
+            assert_eq!(check(mutability, word_ptr(2, 1)), Err(FaultKind::Undefined));
+            assert_eq!(check(mutability, ptr(3, 0)), Err(FaultKind::Unsupported));
+            assert_eq!(check(mutability, ptr(4, 0)), Err(FaultKind::Unsupported));
+        }
     });
 }
 
@@ -224,7 +262,8 @@ fn an_iterator_is_unique_with_its_slices() {
 
 /// The slice that the iterator of an argument has left is valid, even if the
 /// function takes no step: `fn f(iter: &mut Iter<'_, usize>) {}`, or `f` with
-/// `(&mut Iter<'_, usize>,)`.
+/// `(&mut Iter<'_, usize>,)`, a cell, or an array of a struct with the field,
+/// for which only this model follows the reference.
 #[test]
 fn the_slices_of_an_iterator_argument_are_valid() {
     on_each_target(|on| {
@@ -243,9 +282,16 @@ fn the_slices_of_an_iterator_argument_are_valid() {
         };
         let direct = reference(MUT, iter.clone());
         let held = tuple(std::slice::from_ref(&direct));
-        for (ty, arg) in [(&direct, ptr(2, 0)), (&held, Val::Tuple(vec![ptr(2, 0)]))] {
+        let cell = Ty::UnsafeCell { inner: Box::new(direct.clone()) };
+        let elem = word_struct(122, 1, &[(0, direct.clone())]);
+        for (ty, arg, fault) in [
+            (&direct, ptr(2, 0), EXPIRED),
+            (&held, Val::Tuple(vec![ptr(2, 0)]), EXPIRED),
+            (&cell, ptr(2, 0), EXPIRED),
+            (&array(elem, 1), Val::Array(vec![Val::Tuple(vec![ptr(2, 0)])]), Unsupported),
+        ] {
             assert_eq!(call(ty, arg.clone(), 2), Returned(Val::Unit), "{ty:?}");
-            assert_eq!(call(ty, arg, 3), EXPIRED, "{ty:?}");
+            assert_eq!(call(ty, arg, 3), fault, "{ty:?}");
         }
     });
 }

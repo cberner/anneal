@@ -79,11 +79,14 @@ fn crate_receipt_names_the_verified_instances_and_the_generic_residual() {
     let path = dir.path().join("receipt.json");
     fs::write(&path, receipt.to_string()).unwrap();
     let inspect = |args: &[&str]| {
-        Command::new(&tools.cli).arg("inspect").arg(&path).args(args).output().unwrap()
+        let allow = "--allow-anneal-unstable=capture_alpha,mir_ast,mir_semantics";
+        let mut command = Command::new(&tools.cli);
+        let output = command.arg("inspect").arg(&path).arg(allow).args(args).output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    assert_eq!(inspect(&[]).status.code(), Some(0));
-    let strict = inspect(&["--require-crate-scope"]);
-    assert_eq!(strict.status.code(), Some(1));
-    let report = String::from_utf8_lossy(&strict.stdout);
+    let (code, report) = inspect(&[]);
+    assert_eq!(code, Some(0), "{report}");
+    let (code, report) = inspect(&["--require-crate-scope"]);
+    assert_eq!(code, Some(1), "{report}");
     assert!(report.contains("leaves 2 generic item(s) unverified"), "{report}");
 }

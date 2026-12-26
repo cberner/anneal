@@ -403,7 +403,9 @@ fn refuses_other_reversed_integer_ranges_outside_the_default_profile() {
         let result = status(&out);
         assert_eq!(result["status"], "unsupported", "{mode}: {out:?}");
         let errors = result["unsupported"].as_array().unwrap();
-        for (name, refused) in [("usize_half_open", false), ("half_open", true), ("inclusive", true)] {
+        for (name, refused) in
+            [("usize_half_open", false), ("half_open", true), ("inclusive", true)]
+        {
             assert_eq!(
                 errors.iter().any(|error| error["path"].as_str().unwrap().contains(name)),
                 refused,
@@ -413,8 +415,8 @@ fn refuses_other_reversed_integer_ranges_outside_the_default_profile() {
     }
 }
 
-/// `char` implements `Step` but skips the surrogates, and a `RangeFrom` never
-/// ends. No contract claims them.
+/// `char`, `NonZero`, and the IP address types implement `Step`, but the model
+/// steps integers only, and a `RangeFrom` never ends. No contract claims them.
 #[test]
 fn refuses_other_range_iterator_protocols() {
     let fixture = Capture::new(
@@ -422,7 +424,10 @@ fn refuses_other_range_iterator_protocols() {
         pub fn a() { for _ in 'a'..'z' {} }
         pub fn b() { for _ in 'a'..='z' {} }
         pub fn c() { for _ in ('a'..'z').rev() {} }
-        pub fn d() { for _ in 0u32.. {} }
+        pub fn d() { for _ in 0usize.. {} }
+        pub fn e() { for _ in 0u32.. {} }
+        pub fn f(a: std::num::NonZero<u8>, b: std::num::NonZero<u8>) { for _ in a..b {} }
+        pub fn g(a: std::net::Ipv4Addr, b: std::net::Ipv4Addr) { for _ in a..=b {} }
         "#,
     );
     let out = fixture.command().arg("--scope=crate").output().unwrap();
@@ -433,7 +438,10 @@ fn refuses_other_range_iterator_protocols() {
         ("a", "Iterator for core::ops::range::Range<A>>::next"),
         ("b", "RangeInclusive"),
         ("c", "DoubleEndedIterator for core::ops::range::Range<A>>::next_back"),
-        ("d", "Iterator for core::ops::range::RangeFrom<A>>::next"),
+        ("d", "RangeFrom"),
+        ("e", "Iterator for core::ops::range::RangeFrom<A>>::next"),
+        ("f", "Iterator for core::ops::range::Range<A>>::next"),
+        ("g", "Ipv4Addr"),
     ] {
         assert!(
             errors.iter().any(|item| {
@@ -583,6 +591,130 @@ fn refuses_observable_slice_iterator_layout() {
         // The default profile captures the other two.
         if mode.is_none() {
             assert!(errors.iter().all(|e| e["path"] != "escapes" && e["path"] != "count"));
+        }
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// The fields of the state of an iterator do not lie where the library has its
+/// own. So no access whose address does not come from an operation on the
+/// iterator may reach its bytes, whatever holds the iterator: a wrapper, a
+/// struct, a tuple, an array, an enum, a `Vec`, a `Box`, a closure, a
+/// `MaybeUninit`, a `ManuallyDrop`, a union, or a cell. Each function here
+/// tries one way, some with the help of a function with the same name and more.
+///
+/// The other two models keep the state of an iterator in a local of its own.
+/// They refuse each function that has it in anything else.
+#[test]
+fn no_program_gets_to_the_bytes_of_an_iterator() {
+    const STATE: &str = "which holds the private state of an iterator";
+    const POINTER: &str = "a raw-pointer local and the private state of an iterator";
+    const MIXED: &str = "body mixes reference and raw-pointer locals";
+    const TYPE: &str = "is outside the Profile v2";
+    const OWNER: &str = "holds an iterator that owns its items";
+    const CLOSURE: &str = "closure value escapes";
+    let types = r#"
+        use std::{array::IntoIter as A, cell::*, mem::{self, *}, ptr, slice::{self, Iter}};
+        #[repr(transparent)] pub struct W<T>(pub T);
+        #[repr(C)] pub struct S { pub it: A<u8, 32>, pub n: usize }
+        #[repr(C)] pub struct N { pub n: usize, pub it: A<u8, 32> }
+        pub struct R<'a> { pub it: Iter<'a, u8>, pub n: usize }
+        #[repr(C, u8)] pub enum E { I(A<u8, 8>), W([usize; 3]) }
+        pub union U { pub it: ManuallyDrop<A<u8, 8>>, pub w: [usize; 3] }
+        pub union V<'a> { pub it: ManuallyDrop<Iter<'a, u8>>, pub w: [usize; 2] }
+        pub struct P { pub p: *const S }
+        macro_rules! s { () => { S { it: [7u8; 32].into_iter(), n: 1 } } }
+        macro_rules! n { () => { N { n: 1, it: [7u8; 32].into_iter() } } }
+        pub fn at(p: *const usize, i: usize) -> usize { unsafe { *p.wrapping_sub(i) } }
+        unsafe extern "Rust" { pub safe fn external_body(it: &mut Iter<'_, u8>) -> usize; }
+    "#;
+    let cases = [
+        // A `transmute` of a wrapper, a struct, an array, an enum, and a tuple.
+        ("wrap", STATE, "() -> [usize; 3] { unsafe { transmute(W([7u8; 8].into_iter())) } }"),
+        ("unwrap", STATE, "(b: [usize; 3]) -> Option<u8> { let mut w: W<A<u8, 8>> = unsafe { transmute(b) }; w.0.next() }"),
+        ("whole", STATE, "() -> [usize; 7] { unsafe { transmute(s!()) } }"),
+        ("of_bytes", STATE, "(b: [u8; 56]) -> usize { let s: S = unsafe { transmute(b) }; s.n }"),
+        ("array", STATE, "(v: &[u8]) -> [usize; 4] { unsafe { transmute([v.iter(), v.iter()]) } }"),
+        ("array_of_structs", STATE, "() -> [usize; 14] { unsafe { transmute([s!(), s!()]) } }"),
+        ("option", STATE, "(v: &[u8]) -> [usize; 2] { unsafe { transmute(Some(v.iter())) } }"),
+        ("option_of_struct", STATE, "() -> [usize; 8] { unsafe { transmute(Some(s!())) } }"),
+        ("tuple", STATE, "() -> [usize; 8] { unsafe { transmute((s!(), 1usize)) } }"),
+        ("variant", STATE, "() -> [usize; 4] { unsafe { transmute(E::I([7u8; 8].into_iter())) } }"),
+        ("of_variant", STATE, "(b: [usize; 4]) -> Option<u8> { match unsafe { transmute(b) } { E::I(mut it) => it.next(), _ => None } }"),
+        ("closure", CLOSURE, "() -> [usize; 6] { let s = s!(); let c = move || s.it.len(); unsafe { transmute(c) } }"),
+        ("vec", OWNER, "(v: Vec<S>) -> Vec<[usize; 7]> { unsafe { transmute(v) } }"),
+        // A reference and a slice.
+        ("by_ref", STATE, "(v: &[u8]) -> usize { let it = v.iter(); let r: &[usize; 2] = unsafe { transmute(&it) }; r[0] }"),
+        ("of_ref", STATE, "(b: &mut [usize; 2]) -> bool { let it: &mut Iter<'static, u8> = unsafe { transmute(b) }; it.next().is_some() }"),
+        ("swapped", STATE, "(v: &[u8], b: &mut [usize; 2]) { let mut a = v.iter(); mem::swap(unsafe { transmute::<&mut Iter<'_, u8>, &mut [usize; 2]>(&mut a) }, b) }"),
+        ("elements", TYPE, "(v: &[Iter<u8>]) -> usize { let b: &[[usize; 2]] = unsafe { transmute(v) }; b[0][0] }"),
+        ("aligned", TYPE, "(v: &[R<'_>]) -> usize { unsafe { v.align_to::<usize>() }.1[0] }"),
+        ("copied", "transmute_copy", "() -> [u8; 56] { let s = s!(); unsafe { transmute_copy(&s) } }"),
+        // A `MaybeUninit`, a `ManuallyDrop`, a union, and a cell.
+        ("uninit", STATE, "() -> [usize; 3] { unsafe { transmute(MaybeUninit::new([7u8; 8].into_iter())) } }"),
+        ("of_uninit", STATE, "(b: [usize; 3]) -> Option<u8> { let m: MaybeUninit<A<u8, 8>> = unsafe { transmute(b) }; unsafe { m.assume_init() }.next() }"),
+        ("uninit_pointer", MIXED, "() -> usize { let m = MaybeUninit::new(s!()); unsafe { *(m.as_ptr() as *const usize) } }"),
+        ("zeroed", STATE, "() -> Option<u8> { let mut it: A<u8, 8> = unsafe { mem::zeroed() }; it.next() }"),
+        ("manual", STATE, "(b: [usize; 3]) -> usize { let mut m: ManuallyDrop<A<u8, 8>> = unsafe { transmute(b) }; let mut a = [7u8; 8].into_iter(); mem::swap(&mut a, &mut m); a.len() }"),
+        ("manual_pointer", POINTER, "() -> usize { let m = ManuallyDrop::new(s!()); unsafe { *(&raw const m as *const usize) } }"),
+        ("union_read", STATE, "() -> usize { let u = U { it: ManuallyDrop::new([7u8; 8].into_iter()) }; unsafe { u.w[0] } }"),
+        ("union_make", "the bytes of Union", "(b: [usize; 3]) -> usize { let _u = U { w: b }; 1 }"),
+        ("union_param", TYPE, "(u: V<'_>) -> usize { unsafe { u.w[0] } }"),
+        ("cell", "UnsafeCell<std::slice::Iter", "(v: &[u8]) -> usize { let c = UnsafeCell::new(v.iter()); unsafe { *(c.get() as *const usize) } }"),
+        // A raw pointer to all of it, in a body that makes it or only has it.
+        ("read", MIXED, "(s: &S) -> [u8; 56] { unsafe { ptr::read(s as *const S as *const [u8; 56]) } }"),
+        ("read_local", POINTER, "() -> [u8; 56] { let s = s!(); unsafe { ptr::read(&raw const s as *const [u8; 56]) } }"),
+        ("make", POINTER, "(b: [u8; 56]) -> usize { let s = unsafe { ptr::read(&raw const b as *const S) }; s.n }"),
+        ("bytes", MIXED, "() -> u8 { let s = s!(); let b = unsafe { slice::from_raw_parts(&raw const s as *const u8, 56) }; b[0] }"),
+        ("only_const", POINTER, "(p: *const S) -> usize { unsafe { *(p as *const usize) } }"),
+        ("only_mut", POINTER, "(p: *mut S) -> usize { unsafe { *(p as *mut usize) } }"),
+        ("only_field", POINTER, "(h: P) -> usize { unsafe { *(h.p as *const usize) } }"),
+        ("only_box", MIXED, "() -> usize { let p = Box::into_raw(Box::new(s!())); unsafe { *(p as *const usize) } }"),
+        ("only_passed", POINTER, "(p: *const S) -> usize { at(p as *const usize, 0) }"),
+        ("generic", POINTER, "(p: *const S) -> usize { generic_bytes(p) } fn generic_bytes<T>(p: *const T) -> usize { unsafe { *(p as *const usize) } }"),
+        ("address", POINTER, "() -> usize { let s = s!(); let a = (&raw const s) as usize; unsafe { *(a as *const usize) } }"),
+        ("array_pointer", POINTER, "() -> usize { let a = [s!(), s!()]; unsafe { *(&raw const a as *const usize) } }"),
+        ("option_pointer", POINTER, "() -> usize { let o = Some(s!()); unsafe { *(&raw const o as *const usize) } }"),
+        ("tuple_pointer", POINTER, "() -> usize { let t = (s!(), 1u8); unsafe { *(&raw const t as *const usize) } }"),
+        ("closure_pointer", CLOSURE, "() -> usize { let s = s!(); let c = move || s.it.len(); let n = unsafe { *(&raw const c as *const usize) }; n ^ c() }"),
+        // A raw pointer to the field next to it.
+        ("write", MIXED, "(mut s: R<'_>) -> usize { unsafe { (&raw mut s.n).sub(1).write(3) }; s.it.len() }"),
+        ("beside", POINTER, "() -> usize { let s = s!(); at(&raw const s.n, 6) }"),
+        ("beside_in_tuple", POINTER, "() -> usize { let s = ([7u8; 32].into_iter(), 1usize); at(&raw const s.1, 6) }"),
+        ("beside_in_array", POINTER, "() -> usize { let s = [s!(), s!()]; at(&raw const s[1].n, 6) }"),
+        ("beside_in_option", MIXED, "() -> usize { let o = Some(s!()); match &o { Some(s) => at(&raw const s.n, 6), None => 0 } }"),
+        ("beside_in_vec", MIXED, "() -> usize { let mut v = Vec::new(); v.push((s!(), 1usize)); at(&raw const v[0].1, 7) }"),
+        ("beside_in_box", MIXED, "() -> usize { let b = Box::new(s!()); at(&raw const b.n, 6) }"),
+        ("beside_in_closure", MIXED, "() -> usize { let s = s!(); let c = move || at(&raw const s.n, 6); c() }"),
+        ("beside_behind", POINTER, "(p: *const S) -> usize { unsafe { at(&raw const (*p).n, 6) } }"),
+        // A reference to that field.
+        ("ref_passed", MIXED, "() -> usize { let s = s!(); ref_passed_sub(&s.n) } fn ref_passed_sub(r: &usize) -> usize { unsafe { *(r as *const usize).sub(6) } }"),
+        ("ref_written", MIXED, "() -> usize { let mut s = n!(); ref_written_add(&mut s.n); s.it.len() } fn ref_written_add(r: &mut usize) { unsafe { (r as *mut usize).add(1).write(9) } }"),
+        ("ref_coerced", MIXED, "() -> usize { let s = s!(); at(&s.n, 6) }"),
+        ("ref_widened", "unsupported cast Transmute", "() -> usize { let s = n!(); let r: &[usize; 7] = unsafe { transmute(&s.n) }; r[3] }"),
+        ("ref_to_slice", MIXED, "() -> usize { let s = n!(); let r = unsafe { slice::from_raw_parts(&s.n, 7) }; r[3] }"),
+        // A function without a body.
+        ("external", "which an external function may not take", "(v: &[u8]) -> usize { let mut it = v.iter(); external_body(&mut it) }"),
+    ];
+    let functions: String = cases.iter().map(|(name, _, f)| format!("pub fn {name}{f}\n")).collect();
+    let fixture = Capture::new(format!("{types}{functions}").as_bytes());
+    for mode in [None, Some("--experimental-tree-borrows"), Some("--concurrent")] {
+        let mut command = fixture.command();
+        command.args(["--scope=crate", "--assume-stub=external_body"]).args(mode);
+        let out = command.output().unwrap();
+        let result = status(&out);
+        assert_eq!(result["status"], "unsupported", "{out:?}");
+        let errors = result["unsupported"].as_array().unwrap();
+        for (name, needle, _) in cases {
+            let refused = errors.iter().any(|error| {
+                let path = error["path"].as_str().unwrap();
+                let reason = error["reason"].as_str().unwrap();
+                match mode {
+                    None => path.starts_with(name) && reason.contains(needle),
+                    Some(_) => path == name,
+                }
+            });
+            assert!(refused, "{name} in {mode:?}: {result}");
         }
         fixture.assert_no_capture_artifacts();
     }

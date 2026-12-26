@@ -247,6 +247,62 @@ sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "iterator_make_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "makeSliceIterator has the fault of the slice that is not valid"
+anchor = '''
+      .fault (iteratorFaultV2 m dstTy v)'''
+replacement = '''
+      .fault .undefined'''
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_iterator_fault"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_into_iter_fault"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "the into_iter of a slice iterator has the fault of the slice that is not valid"
+anchor = '''
+    else if !tryPayloadValidV2 m t v then .fault (iteratorFaultV2 m t v)'''
+replacement = '''
+    else if !tryPayloadValidV2 m t v then .fault .undefined'''
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_iterator_fault"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_fault_scalars"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "iteratorFaultV2 is undefined behavior for a slice of scalars"
+anchor = '''
+  match isScalarIteratorState ty, ty, v with'''
+replacement = '''
+  match (fun _ => false) (isScalarIteratorState ty), ty, v with'''
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_iterator_fault"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_fault_first"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "firstRefFaultV2 takes the fault of the first value that is not valid"
+anchor = '''
+    if refsValidInMem m ty v then firstRefFaultV2 m tys vs else refFaultV2 m ty v'''
+replacement = '''
+    if (fun _ => false) (firstRefFaultV2 m tys vs) then .undefined else refFaultV2 m ty v'''
+fixture_module = "IteratorRefutations"
+theorem_name = "refute_iterator_fault"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_plan_advance_once"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"

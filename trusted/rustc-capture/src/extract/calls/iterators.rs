@@ -32,8 +32,9 @@ pub(in crate::extract) fn is_usize_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx
 
 /// `Range<T>` or `RangeInclusive<T>` over a primitive integer `T`, which has to
 /// be `usize` outside the default profile. `Step` is also implemented for
-/// `char`, which skips the surrogates, and for the IP address types. Neither
-/// has the modeled order and successor.
+/// `NonZero`, `char`, `AsciiChar`, `Ipv4Addr`, and `Ipv6Addr`. The model steps
+/// integers only, so ranges over these are none here.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/range.rs#L509-L741
 pub(in crate::extract) fn is_int_range<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
     if current_aliasing_mode() != AliasingMode::NoAliasingV2 {
         return is_usize_range(tcx, t);
@@ -147,11 +148,11 @@ fn tb_iterator_op<'tcx>(
     Ok(Some(op))
 }
 
-/// Restrict the Iterator blanket impl ("impl<I: Iterator> IntoIterator for I")
-/// to closed sysroot types with primitive Step and no local dispatch. The
-/// implicit next_back in Rev ("self.iter.next_back()") is covered by the
-/// same test on the inner type.
-/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L319-L332
+/// Restrict the Iterator blanket impl ("impl<I: [const] Iterator> const
+/// IntoIterator for I") to closed sysroot types with primitive Step and no
+/// local dispatch. The implicit next_back in Rev ("self.iter.next_back()") is
+/// covered by the same test on the inner type.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L317-L325
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L51-L54
 pub(in crate::extract) fn iterator_call<'tcx>(
     tcx: TyCtxt<'tcx>,

@@ -103,13 +103,38 @@ target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "projectOpaqueTyV2 refuses a projection into the state of an iterator"
 anchor = '''
-    if isIteratorStateV2 ty then none
+    if hidesIteratorStateV2 ty then none
     else'''
 replacement = '''
     if false then none
     else'''
 fixture_module = "IteratorOpacityRefutations"
 theorem_name = "refute_iterator_opaque_places"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_opaque_union_field"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "hidesIteratorStateV2 covers a union that holds the state of an iterator"
+anchor = "    | .union_ _ _ => holdsIteratorStateV2 ty"
+replacement = "    | .union_ _ _ => false"
+fixture_module = "IteratorOpacityRefutations"
+theorem_name = "refute_iterator_opaque_unions"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_state_raw_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "bodyMixesRefsAndRawPtrsV2 counts the state of an iterator as a reference"
+anchor = '''
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
+      tyListHasStructV2 isIteratorStateV2 body.locals) &&'''
+replacement = '''
+  (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body) &&'''
+fixture_module = "IteratorOpacityRefutations"
+theorem_name = "refute_iterator_raw_pointer"
 needs_wf_helper = false
 
 [[guards]]
@@ -264,11 +289,24 @@ target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
 description = "rvalueIteratorsOpaqueV2 refuses a union of the state of an iterator"
 anchor = '''
-  | .aggregateUnion _ _ op => isIteratorFreeV2 (opaqueOperandTyV2 locals op)'''
+    !holdsIteratorStateV2 ty && isIteratorFreeV2 (opaqueOperandTyV2 locals op)'''
 replacement = '''
-  | .aggregateUnion _ _ op => (opaqueOperandTyV2 locals op).isSome'''
+    !holdsIteratorStateV2 ty && (opaqueOperandTyV2 locals op).isSome'''
 fixture_module = "IteratorOpacityRefutations"
 theorem_name = "refute_iterator_opaque_bytes"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_opaque_union_type"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "rvalueIteratorsOpaqueV2 refuses to build a union that holds the state of an iterator"
+anchor = '''
+    !holdsIteratorStateV2 ty && isIteratorFreeV2 (opaqueOperandTyV2 locals op)'''
+replacement = '''
+    (fun _ => true) ty && isIteratorFreeV2 (opaqueOperandTyV2 locals op)'''
+fixture_module = "IteratorOpacityRefutations"
+theorem_name = "refute_iterator_opaque_unions"
 needs_wf_helper = false
 
 [[guards]]
@@ -329,6 +367,30 @@ replacement = '''
       !tyListHasStructV2 isOwningIteratorV2'''
 fixture_module = "IteratorOpacityRefutations"
 theorem_name = "refute_iterator_opaque_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_opaque_counting_signature"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "bodyIteratorsOpaqueV2 refuses a parameter that holds an Enumerate or a ChunksExact"
+anchor = '''
+      !tyListHasStructV2 isCountingIteratorV2
+        ((body.locals.drop 1).take body.argumentCount) &&'''
+replacement = ""
+fixture_module = "IteratorOpacityRefutations"
+theorem_name = "refute_iterator_counting_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "iterator_state_counting"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isCountingIteratorV2 includes ChunksExact and its Enumerate"
+anchor = "    | .struct_ _ [_, .int _ _] | .struct_ _ [_, .int _ _, _] => true"
+replacement = "    | .struct_ _ [_, .int _ _] => true"
+fixture_module = "IteratorOpacityRefutations"
+theorem_name = "refute_iterator_counting_signature"
 needs_wf_helper = false
 
 [[guards]]

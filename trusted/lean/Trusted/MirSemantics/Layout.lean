@@ -517,8 +517,8 @@ mutual
     | _ => false
 
   /-- Return `true` when every field type in `tys` has a valid Profile v2
-  layout (`layoutOfArrayV2`). Used for uninhabited enum variants whose fields
-  are not placed in memory (`FieldsShape::Union`). -/
+  layout (`layoutOfArrayV2`). Used for uninhabited enum variants, whose fields
+  need not fit in the enum (`adtVariantWfV2`). -/
   noncomputable def fieldsHaveLayoutV2 : List MirTy → Bool
     | [] => true
     | ty :: tys =>

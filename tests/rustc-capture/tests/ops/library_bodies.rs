@@ -39,6 +39,7 @@ fn option_and_result_helpers_run_their_library_bodies() {
         pub fn map_fn(o: Option<u32>) -> Option<u64> { o.map(u64::from) }
         pub fn map_local(o: Option<u32>) -> Option<u32> { o.map(flip) }
         fn flip(x: u32) -> u32 { x ^ 7 }
+        pub fn map_closure(o: Option<u32>) -> Option<u32> { o.map(|x| x ^ 7) }
         pub fn ok_or(o: Option<u32>) -> Result<u32, u8> { o.ok_or(3) }
         pub fn ok(r: Result<u32, u8>) -> Option<u32> { r.ok() }
         pub fn expect(r: Result<u32, ()>) -> u32 { r.expect("x") }
@@ -63,6 +64,7 @@ fn option_and_result_helpers_run_their_library_bodies() {
         ("as_mut", &[]),
         ("map_fn", &["int_from"]),
         ("map_local", &[]),
+        ("map_closure", &[]),
         ("ok_or", &[]),
         ("ok", &[]),
         ("expect", &["panic_abort"]),
@@ -76,9 +78,9 @@ fn option_and_result_helpers_run_their_library_bodies() {
     ] {
         assert_eq!(core_ops(&manifest, name), ops, "{name}");
     }
-    // A crate-local function or impl that the library calls is a captured
-    // body, called as from the crate's own code.
-    for name in ["map_local", "into_user"] {
+    // A crate-local function, closure, or impl that the library calls is a
+    // captured body, called as from the crate's own code.
+    for name in ["map_local", "map_closure", "into_user"] {
         let kinds = body_terminator_kinds(&manifest, &format!("rust-path-v1::{name}"));
         assert_eq!(kinds.iter().filter(|k| *k == "call").count(), 1, "{name}: {kinds:?}");
     }

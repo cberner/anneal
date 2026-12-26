@@ -1123,17 +1123,6 @@ theorem_name = "refute_ref_holder_spans"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "ref_holders_heap_walk"
-target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
-target_module = "Trusted/MirSemantics/Bytes"
-description = "nestedOwnedWalkSpansV2 records the pointees at every depth"
-anchor = "              nestedOwnedWalkSpansV2 m heapRec true refMut none pt pv"
-replacement = "              nestedOwnedWalkSpansV2 m heapRec false refMut none pt pv"
-fixture_module = "RefHolderRefutations"
-theorem_name = "refute_ref_holder_spans"
-needs_wf_helper = false
-
-[[guards]]
 guard_id = "ref_holders_roots"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"

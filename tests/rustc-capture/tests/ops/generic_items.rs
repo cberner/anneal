@@ -9,6 +9,8 @@
 //! Whole-crate coverage of generic functions and constants through their
 //! instances.
 
+use std::process::{Command, Output};
+
 use super::common::*;
 
 /// What the census says about one generic definition.
@@ -507,6 +509,19 @@ pub fn plain() -> u16 { item(1) }
         [covered("item", &["item::<u16>", "item::<u8>"]), covered("nested", &["nested::<u8>"])]
     );
 
+    // Here only the type argument of `Option` names the instance. A downstream
+    // crate that calls the function compiles it, although it never runs.
+    let source = "
+fn helper<T: Copy>(t: T) -> T { t }
+#[allow(unreachable_code)]
+pub fn get() -> Option<impl Fn(u8) -> u8> { return None; Some(helper::<u8>) }
+pub fn plain() -> u16 { helper(1) }
+";
+    let user = "pub fn f() -> Option<u8> { session::get().map(|helper| helper(1)) }";
+    assert_eq!(helpers_compiled_downstream(source, user), ["helper::<u8>"]);
+    let (_, generics) = capture_crate(source, &[]);
+    assert_eq!(generics, [covered("helper", &["helper::<u16>", "helper::<u8>"])]);
+
     // Downstream crates can call a method of a sealed trait, but they cannot
     // implement the trait. A blanket impl is still closed if no public
     // definition is generic.
@@ -524,15 +539,154 @@ fn id<T: Copy>(t: T) -> T { t }
     assert_eq!(bodies.len(), 4, "{bodies:?}");
     let methods = ["<u16 as hidden::Sealed>::go", "<u8 as hidden::Sealed>::go"];
     assert_eq!(generics, [covered("hidden::Sealed::go", &methods), covered("id", &["id::<u8>"])]);
-    let (_, generics) = capture_crate(
-        "
+    let blanket = "
 trait Ext { fn ext(&self) -> u8 { 1 } }
 impl<T: Copy> Ext for T {}
 pub fn f(x: u8) -> u8 { x.ext() }
-",
-        &[],
-    );
+";
+    let (_, generics) = capture_crate(blanket, &[]);
     assert_eq!(generics, [covered("Ext::ext", &["<u8 as Ext>::ext"])]);
+
+    // An unstable feature could give downstream crates other ways to use it.
+    let source = format!("#![feature(trait_alias)]{blanket}");
+    let (_, generics) = capture_crate(&source, &["--allow-unstable-feature=trait_alias"]);
+    assert_eq!(generics, [open("Ext::ext", &["<u8 as Ext>::ext"])]);
+}
+
+/// Compile a crate with the source `user` that depends on a crate `session`
+/// with this source. rustc prints which functions it compiles for `user`.
+fn compile_downstream(source: &str, user: &str) -> Output {
+    let directory = tempfile::tempdir().unwrap();
+    let compile = |name: &str, source: &str, args: &[&str]| {
+        let path = directory.path().join(format!("{name}.rs"));
+        std::fs::write(&path, source).unwrap();
+        Command::new(sysroot().join("bin/rustc"))
+            .current_dir(&directory)
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args(["--edition=2024", "--crate-type=rlib", "-Zprint-mono-items=yes"])
+            .args(["--target=x86_64-unknown-linux-gnu", "--crate-name", name])
+            .args(args)
+            .arg("--sysroot")
+            .arg(sysroot())
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let library = compile("session", source, &[]);
+    assert!(library.status.success(), "{}", stderr(&library));
+    compile("user", user, &["--extern=session=libsession.rlib"])
+}
+
+/// The instances of `helper` that rustc compiles for `user`.
+fn helpers_compiled_downstream(source: &str, user: &str) -> Vec<String> {
+    let out = compile_downstream(source, user);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let mut helpers: Vec<_> = stdout(&out)
+        .lines()
+        .filter_map(|line| line.strip_prefix("MONO_ITEM fn session::")?.split(" @@ ").next())
+        .filter(|path| path.starts_with("helper::<"))
+        .map(str::to_owned)
+        .collect();
+    helpers.sort();
+    helpers
+}
+
+/// Downstream crates can use what a trait provides that they can neither name
+/// nor implement, if a public trait has it as a supertrait. The arguments are
+/// fixed, but only downstream crates use these instances of `helper`.
+#[test]
+fn crate_scope_covers_functions_that_sealed_traits_hand_out() {
+    for (item, call) in [
+        ("const SIZE: fn(Self) -> usize = super::helper::<Self>;", "(T::SIZE)(t)"),
+        (
+            "const SIZE: fn(Self) -> usize = Self::NEXT;
+             const NEXT: fn(Self) -> usize = super::helper::<Self>;",
+            "(T::SIZE)(t)",
+        ),
+        ("fn go(&self) -> impl Fn(Self) -> usize { super::helper::<Self> }", "t.go()(t)"),
+        ("fn go(&self) -> impl Fn(Self) -> usize { super::item::<Self>() }", "t.go()(t)"),
+        (
+            "fn go(&self) -> (u8, impl Fn(Self) -> usize) { (1, super::helper::<Self>) }",
+            "(t.go().1)(t)",
+        ),
+    ] {
+        let source = format!(
+            "
+mod hidden {{ pub trait Sealed: Copy + 'static {{ {item} }} }}
+impl hidden::Sealed for u8 {{}}
+impl hidden::Sealed for u16 {{}}
+pub trait Api: hidden::Sealed {{}}
+impl Api for u8 {{}}
+impl Api for u16 {{}}
+fn helper<T: Copy>(_t: T) -> usize {{ core::mem::size_of::<T>() }}
+#[allow(dead_code)] fn item<T: Copy>() -> impl Fn(T) -> usize {{ helper::<T> }}
+pub fn plain() -> usize {{ helper(3u32) }}
+"
+        );
+        let user = format!(
+            "fn probe<T: session::Api>(t: T) -> usize {{ {call} }}
+             pub fn run() -> usize {{ probe(1u8) + probe(1u16) }}"
+        );
+        let compiled = helpers_compiled_downstream(&source, &user);
+        assert_eq!(compiled, ["helper::<u16>", "helper::<u8>"], "{item}");
+        let (_, generics) = capture_crate(&source, &[]);
+        let helpers = ["helper::<u16>", "helper::<u32>", "helper::<u8>"];
+        assert!(generics.contains(&covered("helper", &helpers)), "{item}: {generics:?}");
+        assert!(generics.iter().all(|item| !item.downstream), "{item}: {generics:?}");
+    }
+}
+
+/// The downstream crates here would use `helper` with arguments that capture
+/// does not know of, so capture counts on rustc to refuse them.
+#[test]
+fn rustc_refuses_downstream_crates_that_use_something_private() {
+    const SUPERTRAIT: &str = "
+trait Private: Copy + 'static {
+    const SIZE: fn(Self) -> usize = helper::<Self>;
+    fn go<U: Copy>(&self, u: U) -> usize { helper(u) }
+}
+impl Private for u8 {}
+#[allow(private_bounds)] pub trait Api: Private {}
+impl Api for u8 {}
+";
+    const TYPE: &str = "
+struct Private;
+#[allow(dead_code)]
+impl Private { pub fn go<U: Copy>(&self, u: U) -> usize { helper(u) } }
+#[allow(private_interfaces)] pub fn get() -> Private { Private }
+pub struct Holder<T = Private>(pub T);
+";
+    for (items, function, error) in [
+        (
+            SUPERTRAIT,
+            "f<T: session::Api>(t: T) -> usize { (T::SIZE)(t) }",
+            "associated constant `SIZE` is private",
+        ),
+        (
+            SUPERTRAIT,
+            "f<T: session::Api>(t: T) -> usize { t.go(5u64) }",
+            "method `go` is private",
+        ),
+        (TYPE, "f() -> usize { session::get().go(5u64) }", "type `session::Private` is private"),
+        (
+            TYPE,
+            "f(x: &session::Holder) -> usize { x.0.go(5u64) }",
+            "type `session::Private` is private",
+        ),
+    ] {
+        let source = format!(
+            "{items}
+fn helper<T: Copy>(_t: T) -> usize {{ core::mem::size_of::<T>() }}
+pub fn plain() -> usize {{ helper(3u32) }}
+"
+        );
+        let out = compile_downstream(&source, &format!("pub fn {function}"));
+        assert!(!out.status.success(), "{function}");
+        assert!(stderr(&out).contains(error), "{function}: {}", stderr(&out));
+        let (_, generics) = capture_crate(&source, &[]);
+        assert!(generics.contains(&covered("helper", &["helper::<u32>"])), "{generics:?}");
+        assert!(generics.iter().all(|item| !item.downstream), "{generics:?}");
+    }
 }
 
 /// Capture finds instances that no captured body calls.
@@ -568,6 +722,16 @@ pub fn f(x: u8) { helper(x) }
     let (_, generics) = capture_crate(source, &args);
     let instances = ["helper::<u16>", "helper::<u32>", "helper::<u8>"];
     assert_eq!(generics, [covered("helper", &instances)]);
+
+    // An `extern` function has no body that uses anything.
+    let source = "
+unsafe extern \"C\" { safe fn stub(x: u32) -> u32; }
+fn helper<T: Copy>(t: T) -> T { t }
+pub fn api<T: Copy>(t: T) -> (T, u32) { (t, stub(1)) }
+pub fn f(x: u32) -> u32 { helper(stub(x)) }
+";
+    let (_, generics) = capture_crate(source, &["--assume-stub=stub"]);
+    assert_eq!(generics, [covered("helper", &["helper::<u32>"]), open("api", &[])]);
 
     // What an excluded function contains belongs to it.
     let (bodies, generics) = capture_crate(

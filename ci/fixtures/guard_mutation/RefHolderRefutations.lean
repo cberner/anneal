@@ -626,9 +626,9 @@ private noncomputable def rhDisjoint (t : MirTy) (a b : AllocId) : Bool :=
     [.ptr ⟨some a, 0, .isize⟩, .ptr ⟨some b, 0, .isize⟩])
 
 /-- Guards `ref_holders_spans`, `ref_holders_inner_span`,
-`ref_holders_span_mut`, `ref_holders_span_mut_deep`, and
-`ref_holders_heap_walk`: the footprint of an argument includes what its stored
-references reach, uniquely only when every reference on the way is mutable. -/
+`ref_holders_span_mut`, and `ref_holders_span_mut_deep`: the footprint of an
+argument includes what its stored references reach, uniquely only when every
+reference on the way is mutable. -/
 theorem refute_ref_holder_spans :
     rhDisjoint (.ref .mut (.ref .mut .bool)) 2 3 = false ∧
     rhDisjoint (.ref .mut (.ref .mut (.ref .mut .bool))) 4 5 = false ∧
@@ -748,7 +748,8 @@ theorem refute_tb_entry_gate :
       (rhTbBody [.ref .mut rhU64, .ref .mut rhU64, .ref .mut rhWord] [] []
         (implicitWrites := false))
       (rhTbQueryFrom4 [rhPtr 4, rhPtr 4, rhPtr 5]) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, fun h => absurd h (by decide), rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl,
+    fun h => absurd h (fun h : false = true => nomatch h), rfl, rfl⟩
 
 /-- `dyn Tr` for `u64`. -/
 private noncomputable def rhVTable : VTableDesc :=

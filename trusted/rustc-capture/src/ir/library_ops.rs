@@ -9,6 +9,11 @@
 //! Families of [`super::CoreCallOp`]: library calls that share one of its
 //! constructors. Each family matches the inductive type of the same name in
 //! `Trusted.MirAst` 1:1, which says what every operation is.
+//!
+//! The types that an operation takes and returns are those in the signature of
+//! the library function, such as
+//! "`pub fn insert(&mut self, index: usize, element: T)`".
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L2306
 
 use std::collections::BTreeSet;
 

@@ -16,13 +16,12 @@
 //! instance that
 //! - a captured body calls or refers to, which extraction finds;
 //! - an impl inherits from a trait of the crate ([`inherited_methods`]);
-//! - rustc compiles for the crate's other functions, for example because the
-//!   standard library calls a generic impl ([`GenericIndex::used_instances`]);
-//!   or
-//! - downstream crates use with arguments that they do not choose: a generic
-//!   function that they can instantiate names it, itself or through a constant,
-//!   or it is behind an `impl Trait` of the crate
-//!   ([`GenericIndex::downstream_use`]).
+//! - rustc compiles for one of these or for the crate's other functions, for
+//!   example because the standard library calls a generic impl; or
+//! - downstream crates can use with arguments that they do not choose. One of
+//!   the functions above can name it, as in `fn f() -> impl Fn(u8) { g::<u8> }`
+//!   ([`GenericIndex::used_instances`]), and so can a constant or a generic
+//!   function that they can use ([`GenericIndex::downstream_use`]).
 //!
 //! These are all the instances of a definition unless a downstream crate can
 //! choose other arguments for it. The census lists the instances of each
@@ -230,8 +229,9 @@ pub(in crate::capture) struct DownstreamUse<'tcx> {
     /// The definitions that a downstream crate may instantiate with arguments
     /// that it chooses.
     pub(in crate::capture) open: HashSet<LocalDefId>,
-    /// What a downstream crate uses whatever those arguments are: instances of
-    /// generic functions, and any function that a constant points to.
+    /// What a downstream crate can use whatever those arguments are: functions
+    /// and closures that an open definition names, and any function that a
+    /// constant points to.
     pub(in crate::capture) fixed: Vec<ty::Instance<'tcx>>,
 }
 
@@ -295,6 +295,14 @@ impl GenericIndex {
     /// adds itself, such as the one that calls `main`, so the walk also starts
     /// from every function in the crate's codegen units.
     ///
+    /// rustc does not count a function as used if a body only returns it, like
+    /// `g::<u8>` in `fn f() -> impl Fn(u8) { g::<u8> }`, but a downstream crate
+    /// can call what it gets from `f`. The type of such a value "explicitly
+    /// identifies the function - its name, its type arguments, and its
+    /// early-bound lifetime arguments", and the body has the types of all its
+    /// values. So the walk also follows the functions and closures that the
+    /// types in the crate's own bodies name.
+    ///
     /// The query reads `optimized_mir`, which steals the MIR that capture
     /// extracts from, so call this after the other functions are extracted.
     ///
@@ -304,6 +312,7 @@ impl GenericIndex {
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L52-L68
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L1302-L1365
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_monomorphize/src/collector.rs#L1690-L1720
+    /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/types/function-item.md
     pub(in crate::capture) fn used_instances<'tcx>(
         &self,
         tcx: TyCtxt<'tcx>,
@@ -326,7 +335,9 @@ impl GenericIndex {
                     && body_owners.contains(&def.local_def_index.as_u32())
                     && !tcx.generics_of(*def).requires_monomorphization(tcx)
             })
-            .map(|def| ty::Instance::mono(tcx, def.to_def_id()));
+            .map(|def| ty::Instance::mono(tcx, def.to_def_id()))
+            // rustc skips a function whose bounds never hold.
+            .filter(|&instance| MonoItem::Fn(instance).is_instantiable(tcx));
         let mut queue: VecDeque<_> =
             compiled.chain(not_generic).chain(roots).map(|instance| (instance, None, 0)).collect();
         let mut seen = HashSet::new();
@@ -358,15 +369,10 @@ impl GenericIndex {
             }
             let (used, _) = tcx
                 .items_of_instance((instance, CollectionMode::UsedItems))
-                .map_err(|_| {
-                    let path = extract::instance_path(tcx, instance);
-                    format!("failed to normalize the types of `{path}`")
-                })?;
-            queue.extend(
-                used.iter()
-                    .filter_map(|item| functions(&item.node))
-                    .map(|used| (used, Some(index), depth)),
-            );
+                .map_err(|_| types_unknown(tcx, instance))?;
+            let used = used.iter().filter_map(|item| functions(&item.node));
+            let named = named_functions(tcx, instance)?;
+            queue.extend(used.chain(named).map(|used| (used, Some(index), depth)));
         }
         Ok(found)
     }
@@ -385,8 +391,13 @@ impl GenericIndex {
     /// definition that it names with arguments that depend on them is open too.
     /// This includes one that it names inside another type, such as a function
     /// that it passes by value. Other arguments select an instance, which this
-    /// function also finds, as it does for the types behind an `impl Trait` of
-    /// the crate ([`Mentions::behind_impl_trait`]).
+    /// function also finds.
+    ///
+    /// An item that a trait provides is not open if the crate's impls fix all
+    /// its arguments ([`has_one_instance_per_impl`]). The instances of such a
+    /// method are captured like other functions of the crate. For a constant,
+    /// this function finds what it points to in each of the impls, if a
+    /// downstream crate or an open definition can read it.
     ///
     /// Trait methods are also called without being named. For those, "when
     /// those functions are generic and call a trait method, we have no idea
@@ -395,6 +406,10 @@ impl GenericIndex {
     /// such call. rustc's own set of reachable items (`reachable_set`) would
     /// not do. It holds everything that a generic body names, whatever the
     /// arguments.
+    ///
+    /// All of this describes stable Rust. An unstable language feature could
+    /// give downstream crates other ways to use a definition, so if the crate
+    /// enables one, every definition counts as open.
     ///
     /// This evaluates constants and reads `optimized_mir` too (see
     /// [`Self::used_instances`]).
@@ -411,12 +426,14 @@ impl GenericIndex {
         }
         // An excluded definition is unverified, but it runs and passes on
         // arguments like any other.
-        let mut worklist: Vec<_> = self
-            .items
-            .values()
-            .map(|(def, _)| *def)
-            .filter(|&def| !has_one_instance_per_impl(tcx, def))
-            .collect();
+        let items = self.items.values().map(|(def, _)| *def);
+        let mut features = tcx.features().enabled_lang_features().iter();
+        if features.any(|feature| feature.stable_since.is_none()) {
+            found.open.extend(items);
+            return Ok(found);
+        }
+        let (inherited, mut worklist): (Vec<_>, Vec<_>) =
+            items.partition(|&def| has_one_instance_per_impl(tcx, def));
         let computes_types = computes_public_types(tcx);
         let is_public = |def: LocalDefId| {
             is_reachable(tcx, def)
@@ -429,53 +446,34 @@ impl GenericIndex {
         worklist.retain(|&def| {
             is_public(def) || (calls_impls && is_called_through_trait(tcx, def))
         });
+        let mut inherited: Vec<_> = inherited.into_iter().filter(|&def| is_public(def)).collect();
         let mut visited = HashSet::new();
-        let mut mentions = Mentions::behind_impl_trait(tcx)?;
+        let mut mentions = Mentions::new(tcx);
         loop {
-            found.fixed.append(&mut mentions.pointees);
-            for (def, args) in std::mem::take(&mut mentions.items) {
+            for (def, _) in std::mem::take(&mut mentions.open) {
                 let Some(local) = def.as_local() else { continue };
-                let kind = tcx.def_kind(local);
-                // Without parameters, the arguments of a closure in a generic
-                // function select an instance of it.
-                let is_closure_instance = kind == DefKind::Closure
-                    && self.contains(local)
-                    && !args.has_non_region_param();
-                if matches!(kind, DefKind::Closure | DefKind::InlineConst) && !is_closure_instance
-                {
+                if matches!(tcx.def_kind(local), DefKind::Closure | DefKind::InlineConst) {
                     // Its body is a part of the function that contains it.
                     worklist.push(local);
-                } else if args.has_non_region_param() {
-                    if !self.contains(local) {
-                        continue;
-                    }
-                    if !has_one_instance_per_impl(tcx, local) {
-                        worklist.push(local);
-                    } else if is_const(tcx.def_kind(local)) && visited.insert(local) {
-                        found.fixed.extend(pointees_of_inherited_const(tcx, local)?);
-                    }
-                } else if callable(kind) || is_closure_instance {
-                    let env = TypingEnv::fully_monomorphized();
-                    match ty::Instance::try_resolve(tcx, env, def, args) {
-                        Ok(Some(instance)) => {
-                            // Only the generic definitions need capturing.
-                            if let ty::InstanceKind::Item(def) = instance.def
-                                && def.as_local().is_some_and(|def| self.contains(def))
-                            {
-                                found.fixed.push(instance);
-                            }
-                        }
-                        // Arguments without parameters select an instance.
-                        Ok(None) | Err(_) => worklist.push(local),
-                    }
+                } else if self.contains(local) {
+                    let is_inherited = has_one_instance_per_impl(tcx, local);
+                    if is_inherited { &mut inherited } else { &mut worklist }.push(local);
                 }
             }
-            let Some(owner) = worklist.pop() else { return Ok(found) };
+            for def in inherited.drain(..) {
+                if is_const(tcx.def_kind(def)) && visited.insert(def) {
+                    found.fixed.extend(pointees_of_inherited_const(tcx, def)?);
+                }
+            }
+            let Some(owner) = worklist.pop() else {
+                found.fixed.append(&mut mentions.fixed);
+                return Ok(found);
+            };
             if visited.insert(owner) {
                 if self.contains(owner) {
                     found.open.insert(owner);
                 }
-                mentions.visit_item(owner)?;
+                mentions.visit_definition(owner)?;
             }
         }
     }
@@ -520,20 +518,12 @@ fn is_reachable(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
 }
 
 /// Whether a downstream crate can call the methods of private impls although no
-/// public item is generic. It can in two ways:
-/// - It can call the methods of the bounds of a returned `impl Trait`, whatever
-///   type is behind it. The same holds for the associated types of the
-///   `impl Trait` and for what those methods return.
-/// - A vtable that it creates for one of its types and a public trait has the
-///   methods of the trait's private supertraits.
+/// public item is generic or names something private. It can call the methods
+/// of the bounds of a returned `impl Trait`, whatever type is behind it. The
+/// same holds for the associated types of the `impl Trait` and for what those
+/// methods return.
 fn calls_hidden_impls(tcx: TyCtxt<'_>) -> bool {
     tcx.hir_crate_items(()).opaques().next().is_some()
-        || tcx.iter_local_def_id().any(|def| {
-            tcx.def_kind(def) == DefKind::Trait
-                && is_reachable(tcx, def)
-                && rustc_trait_selection::traits::supertrait_def_ids(tcx, def.to_def_id())
-                    .any(|def| def.as_local().is_some_and(|def| !is_reachable(tcx, def)))
-        })
 }
 
 /// Whether a public item gives downstream code types that rustc's privacy pass
@@ -550,7 +540,8 @@ fn calls_hidden_impls(tcx: TyCtxt<'_>) -> bool {
 /// - in an associated type, because rustc replaces that by its value; or
 /// - in a bound, from which rustc can infer other types. For example, the `T`
 ///   of `fn f<T>() -> T where Private: Into<T>` is whatever the only such impl
-///   of `Private` says.
+///   of `Private` says. If the bound makes a private trait the supertrait of a
+///   public one, a downstream crate can also create a vtable with its methods.
 ///
 /// Then a definition can count as unreachable only if it is private itself.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_privacy/src/lib.rs#L595-L650
@@ -677,10 +668,13 @@ fn is_called_through_trait(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
     })
 }
 
-/// Whether the generic item `def` has only the instances of
-/// [`inherited_methods`]: a trait provides it, its only parameters are those of
-/// the trait, no downstream crate can implement the trait, because it cannot
-/// name it, and no impl in this crate is generic.
+/// Whether the generic item `def` has only one instance for each impl that
+/// inherits it, as in [`inherited_methods`]: a trait provides it, its only
+/// parameters are those of the trait, no downstream crate can implement the
+/// trait, because it cannot name it, and no impl in this crate is generic.
+///
+/// Downstream crates may still be able to use these instances, for example
+/// through a public trait that has this trait as a supertrait.
 fn has_one_instance_per_impl(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
     let parent = tcx.local_parent(def);
     tcx.def_kind(parent) == DefKind::Trait
@@ -689,84 +683,104 @@ fn has_one_instance_per_impl(tcx: TyCtxt<'_>, def: LocalDefId) -> bool {
         && !is_called_through_trait(tcx, def)
 }
 
-/// What bodies and types name, including inside other types.
+/// Whether `instance` is a function or closure with a body in the crate.
+fn has_local_body(tcx: TyCtxt<'_>, instance: ty::Instance<'_>) -> bool {
+    let ty::InstanceKind::Item(def) = instance.def else { return false };
+    def.is_local() && !tcx.is_foreign_item(def)
+}
+
+/// The functions and closures of the crate that the body of `instance` names,
+/// if that is one of them.
+fn named_functions<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: ty::Instance<'tcx>,
+) -> extract::Result<Vec<ty::Instance<'tcx>>> {
+    if !has_local_body(tcx, instance) {
+        return Ok(Vec::new());
+    }
+    let env = TypingEnv::fully_monomorphized();
+    let body = ty::EarlyBinder::bind(tcx.instance_mir(instance.def).clone());
+    let body = instance
+        .try_instantiate_mir_and_normalize_erasing_regions(tcx, env, body)
+        .map_err(|_| types_unknown(tcx, instance))?;
+    let mut mentions = Mentions::new(tcx);
+    mentions.visit_body(&body);
+    if let Some(&(def, args)) = mentions.open.first() {
+        let path = extract::canonical_def_path_with_args(tcx, def, args);
+        return Err(format!("failed to resolve `{path}`"));
+    }
+    mentions.error.map_or(Ok(mentions.fixed), Err)
+}
+
+fn types_unknown<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::Instance<'tcx>) -> String {
+    format!("failed to normalize the types of `{}`", extract::instance_path(tcx, instance))
+}
+
+/// What bodies name, including inside types.
 struct Mentions<'tcx> {
     tcx: TyCtxt<'tcx>,
-    /// Functions and closures, and constants whose arguments depend on the
-    /// parameters of a body, with their arguments.
-    items: Vec<(DefId, ty::GenericArgsRef<'tcx>)>,
-    /// The functions that the other constants point to.
-    pointees: Vec<ty::Instance<'tcx>>,
+    /// Functions, closures, and constants whose arguments depend on the
+    /// parameters of a body, with their arguments. A function that rustc cannot
+    /// resolve counts, too.
+    open: Vec<(DefId, ty::GenericArgsRef<'tcx>)>,
+    /// The crate's functions and closures with other arguments, and the
+    /// functions that constants with such arguments point to.
+    fixed: Vec<ty::Instance<'tcx>>,
     /// Why the value of one of those constants is unknown.
     error: Option<String>,
 }
 
 impl<'tcx> Mentions<'tcx> {
-    /// What the types behind the `impl Trait`s of the crate name.
-    ///
-    /// A function of the crate can return another one by value, as such or
-    /// inside a type like `Map`. rustc compiles that function where something
-    /// calls it, so [`GenericIndex::used_instances`] does not find an instance
-    /// that only downstream crates call. No other type of an item leads to it:
-    /// "There is no syntax that directly refers to a function item type". An
-    /// `impl Trait` with parameters belongs to a generic function, whose
-    /// callers have the type behind it.
-    /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/types/function-item.md
-    fn behind_impl_trait(tcx: TyCtxt<'tcx>) -> extract::Result<Self> {
-        let mut mentions = Self { tcx, items: Vec::new(), pointees: Vec::new(), error: None };
-        for def in tcx.hir_crate_items(()).opaques() {
-            if tcx.generics_of(def).requires_monomorphization(tcx) {
-                continue;
-            }
-            // This replaces an `impl Trait` inside the type, too.
-            let env = TypingEnv::fully_monomorphized();
-            let ty = tcx
-                .try_normalize_erasing_regions(env, tcx.type_of(def).instantiate_identity())
-                .map_err(|_| "failed to normalize the type behind an `impl Trait`".to_owned())?;
-            mentions.visit_functions(ty);
-        }
-        Ok(mentions)
+    fn new(tcx: TyCtxt<'tcx>) -> Self {
+        Self { tcx, open: Vec::new(), fixed: Vec::new(), error: None }
     }
 
-    /// Add what the body of `owner` names, together with the fragments that
-    /// rustc promotes out of it.
-    fn visit_item(&mut self, owner: LocalDefId) -> extract::Result<()> {
+    /// Add what the body of the generic definition `owner` names, together with
+    /// the fragments that rustc promotes out of it.
+    fn visit_definition(&mut self, owner: LocalDefId) -> extract::Result<()> {
         self.visit_body(self.tcx.instance_mir(ty::InstanceKind::Item(owner.to_def_id())));
         for promoted in self.tcx.promoted_mir(owner.to_def_id()) {
             self.visit_body(promoted);
         }
         self.error.take().map_or(Ok(()), Err)
     }
-
-    fn visit_functions(&mut self, ty: ty::Ty<'tcx>) {
-        for arg in ty.walk() {
-            if let Some(ty) = arg.as_type()
-                && let ty::FnDef(def, args)
-                | ty::Closure(def, args)
-                | ty::CoroutineClosure(def, args)
-                | ty::Coroutine(def, args) = *ty.kind()
-            {
-                self.items.push((def, args));
-            }
-        }
-    }
 }
 
 impl<'tcx> MirVisitor<'tcx> for Mentions<'tcx> {
     fn visit_ty(&mut self, ty: ty::Ty<'tcx>, _: TyContext) {
-        self.visit_functions(ty);
+        for arg in ty.walk() {
+            let Some(ty) = arg.as_type() else { continue };
+            let (ty::FnDef(def, args)
+            | ty::Closure(def, args)
+            | ty::CoroutineClosure(def, args)
+            | ty::Coroutine(def, args)) = *ty.kind()
+            else {
+                continue;
+            };
+            let env = TypingEnv::fully_monomorphized();
+            let instance = if args.has_non_region_param() {
+                None
+            } else {
+                ty::Instance::try_resolve(self.tcx, env, def, args).ok().flatten()
+            };
+            match instance {
+                None => self.open.push((def, args)),
+                Some(instance) if has_local_body(self.tcx, instance) => self.fixed.push(instance),
+                Some(_) => {}
+            }
+        }
     }
 
     fn visit_const_operand(&mut self, constant: &mir::ConstOperand<'tcx>, loc: mir::Location) {
         match constant.const_ {
             mir::Const::Unevaluated(constant, _) if constant.args.has_non_region_param() => {
-                self.items.push((constant.def, constant.args));
+                self.open.push((constant.def, constant.args));
             }
             mir::Const::Unevaluated(constant, _) => match pointees_of_const(self.tcx, constant) {
-                Ok(found) => self.pointees.extend(found),
+                Ok(found) => self.fixed.extend(found),
                 Err(error) => self.error = Some(error),
             },
-            mir::Const::Val(value, _) => self.pointees.extend(pointees(self.tcx, value)),
+            mir::Const::Val(value, _) => self.fixed.extend(pointees(self.tcx, value)),
             // A constant argument, which has no pointer to a function: "The
             // only allowed types of const parameters are `u8`, `u16`, [...]
             // `char` and `bool`."
@@ -802,6 +816,12 @@ fn pointees_of_inherited_const(
     tcx: TyCtxt<'_>,
     def: LocalDefId,
 ) -> extract::Result<Vec<ty::Instance<'_>>> {
+    // A number points to nothing, and neither does an assertion, whose value is
+    // `()`. rustc reports a failed assertion only if something reads it.
+    let ty = tcx.type_of(def).skip_binder();
+    if ty.is_primitive() || ty.is_unit() {
+        return Ok(Vec::new());
+    }
     let mut found = Vec::new();
     for &impl_def in tcx.local_trait_impls(tcx.local_parent(def)) {
         if let Some(trait_ref) = fixed_trait_ref(tcx, impl_def)?

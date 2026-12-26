@@ -1160,11 +1160,10 @@ theorem oddLocal_unverified {n : Nat} (h : ConcurrentHarnessSpec (n + 1))
   | nil => cases hlen
   | cons args rest =>
     unfold resolveConcEntries at hres
-    generalize h.threadEntry 0 = d at hres
-    cases d with
-    | succ d => cases hres
+    revert hres
+    cases h.threadEntry 0 with
+    | succ d => intro hres; cases hres
     | zero =>
-      revert hres
       cases resolveConcEntries oddLocalProg h.threadEntry (0 + 1) rest with
       | none => intro hres; cases hres
       | some tl =>

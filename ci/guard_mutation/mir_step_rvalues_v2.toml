@@ -584,6 +584,32 @@ sanity_module = "StepRvaluesSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_union_discriminant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueV2 reads the discriminant of an enum in a union from its tag"
+anchor = '''
+        | .immediate (some v) => readUnionDiscriminantV2 baseTy v projs dstTy
+'''
+replacement = ""
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_union_discriminant"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "tb_union_discriminant"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
+target_module = "Trusted/MirSemantics/Step/RvaluesV2"
+description = "evalRvalueTb reads the discriminant of an enum in a union from its tag"
+anchor = "                  readProjMemDiscriminantV2 bodyLocals locals st1.mem dstTy place) fun tagVal =>"
+replacement = "                  .ok Option.none) fun tagVal =>"
+fixture_module = "StepRvaluesRefutations"
+theorem_name = "refute_step_v2_union_discriminant"
+sanity_module = "StepRvaluesSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_option_discriminant_dst_ty"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/RvaluesV2.lean"
 target_module = "Trusted/MirSemantics/Step/RvaluesV2"

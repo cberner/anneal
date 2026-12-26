@@ -2765,6 +2765,22 @@ private theorem readPlaceV2_copy_ind_mp_frame {l : List LocalSlot}
       dsimp only
       exact readDerefProjectedV2_loadPlace_frame
 
+/-- Reading a place in a union in a local changes no local and no memory. -/
+private theorem readPlaceV2_copy_union_frame {l : List LocalSlot}
+    {m : MemoryState} {bt : MirTy} {v : Val} {ps : List ProjectionElem}
+    {k : FaultKind} {t : MirTy} {o : Option Val}
+    {l1 : List LocalSlot} {m1 : MemoryState}
+    (h : ((match readUnionPartV2 bt v ps k with
+      | .error k' => .error k'
+      | .ok (fty, optVal) => .ok (fty, optVal, l, m)) :
+      Except FaultKind (MirTy × Option Val × List LocalSlot × MemoryState)) =
+      .ok (t, o, l1, m1)) :
+    l1 = l ∧ m1 = m := by
+  revert h
+  cases readUnionPartV2 bt v ps k with
+  | error _ => intro h; cases h
+  | ok r => cases r with | mk _ _ => dsimp only; intro h; cases h; exact ⟨rfl, rfl⟩
+
 private theorem readPlaceV2_copy_field_any {bl : List MirTy}
     {l : List LocalSlot} {m : MemoryState} {k : LocalId}
     {idx : Nat} {fTy : MirTy} {rest : List ProjectionElem}
@@ -2797,7 +2813,7 @@ private theorem readPlaceV2_copy_field_any {bl : List MirTy}
           | some v =>
             dsimp only
             cases projectValFieldV2 bt v ps with
-            | error _ => intro h; cases h
+            | error _ => dsimp only; exact readPlaceV2_copy_union_frame
             | ok r => cases r with | mk _ _ => dsimp only; intro h; cases h; exact ⟨rfl, rfl⟩
       | indirect mp =>
         dsimp only
@@ -2879,7 +2895,9 @@ private theorem readPlaceV2_copy_constantIndex_any {bl : List MirTy}
           | some v =>
             dsimp only
             cases projectValFieldV2 bt v ps with
-            | error _ => intro h; cases h
+            | error _ =>
+              dsimp only; intro h
+              exact readPlaceV2_copy_union_frame (iteF_ok h)
             | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
       | indirect mp =>
         dsimp only
@@ -2929,7 +2947,9 @@ private theorem readPlaceV2_copy_subslice_any {bl : List MirTy}
           | some v =>
             dsimp only
             cases projectValFieldV2 bt v ps with
-            | error _ => intro h; cases h
+            | error _ =>
+              dsimp only; intro h
+              exact readPlaceV2_copy_union_frame (iteF_ok h)
             | ok r =>
               cases r with
               | mk _ _ =>
@@ -3031,7 +3051,9 @@ private theorem readPlaceV2_copy_downcast_any {bl : List MirTy}
             | some v =>
               dsimp only
               cases projectValFieldV2 bt v ps with
-              | error _ => intro h; cases h
+              | error _ =>
+                dsimp only; intro h
+                exact readPlaceV2_copy_union_frame (iteF_ok h)
               | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
       | indirect mp =>
         dsimp only
@@ -3085,7 +3107,9 @@ private theorem readPlaceV2_copy_index_any {bl : List MirTy}
           | some v =>
             dsimp only
             cases projectValFieldV2 bt v ps with
-            | error _ => intro h; cases h
+            | error _ =>
+              dsimp only; intro h
+              exact readPlaceV2_copy_union_frame (iteF_ok h)
             | ok r => cases r with | mk _ _ => dsimp only; intro h; cases iteF_ok h; exact ⟨rfl, rfl⟩
       | indirect mp =>
         dsimp only

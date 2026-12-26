@@ -80,7 +80,7 @@ const CONSTANTS: &str = "
 
 /// The name of a function, its body, and the `u8` that it returns, or `None` if
 /// it has undefined behavior.
-type Program = (&'static str, &'static str, Option<u8>);
+pub(super) type Program = (&'static str, &'static str, Option<u8>);
 
 const PROGRAMS: &[Program] = &[
     ("words", "byte!(WORDS[5])", Some(6)),
@@ -188,7 +188,12 @@ pub(super) fn check_byte_programs(
 
 /// [`check_byte_programs`] for functions that use [`TYPES`], `byte!`, and
 /// `definitions`.
-fn check_programs(name: &str, machine: Machine, definitions: &str, programs: &[Program]) {
+pub(super) fn check_programs(
+    name: &str,
+    machine: Machine,
+    definitions: &str,
+    programs: &[Program],
+) {
     let byte = match machine {
         Machine::Default | Machine::KernelOnly => BY_REFERENCE,
         Machine::TreeBorrows => BY_POINTER,

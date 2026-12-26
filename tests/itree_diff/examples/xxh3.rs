@@ -31,6 +31,11 @@
 //!   seeded hash functions up to the call that the build selects, for all
 //!   inputs, and checks that the recorded feature covers it.
 //!
+//! No CI job replays these proofs. They unfold rules of `trusted/lean` and use
+//! lemmas of `theory`, so a change there can break them. After such a change,
+//! run the example without an option, and once with each of `--word`,
+//! `--scalar` and `--hash`.
+//!
 //! `--target=aarch64-unknown-linux-gnu` captures `--word`, `--scalar` or
 //! `--hash` for that target. It needs the target's standard library in the
 //! pinned Rust toolchain. The captures of `--word` for the two targets differ
@@ -1309,10 +1314,11 @@ fn main() {
         Mode::Word => &word_imports,
         _ => &stripe_imports,
     };
-    for &name in imports {
-        let source = if name.starts_with("Trusted.") { "trusted/lean" } else { "theory" };
-        compile(&root.join(source), name);
+    let mut modules = Vec::new();
+    for name in imports {
+        collect(&root, &dir, name, target, &mut modules);
     }
+    compile_all(&modules, |m| lean(&m.base, &m.name, &[], 300));
     let stripe_proofs = [
         "ArrayLoads",
         "StripeInputs",

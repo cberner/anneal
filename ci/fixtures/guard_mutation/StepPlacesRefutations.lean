@@ -675,6 +675,12 @@ noncomputable def upHolderTy : MirTy :=
     [.array (.int .i8 false) 8,
      .struct_ ⟨307, 8, 1, [0, 4]⟩ [.array (.int .i8 false) 4, upEnumTy]]
 
+/-- `enum P { A(&u8, bool) }` with a direct `u8` tag at 0. The reference is at
+byte 8 and the `bool` at byte 1. -/
+noncomputable def upRefEnumTy : MirTy :=
+  .adtEnum ⟨310, 16, 3, .i8, false, [0], 0, .i8, false, 0, 0, .direct⟩
+    [.struct_ ⟨311, 16, 3, [8, 1]⟩ [.ref .shared (.int .i8 false), .bool]]
+
 /-- The place of `e` in a `V`. -/
 noncomputable def upHolderEnum : List ProjectionElem :=
   [.field 1 (.struct_ ⟨307, 8, 1, [0, 4]⟩
@@ -693,12 +699,13 @@ noncomputable def upMem (bytes : List AllocByte) : MemoryState := {
 /-- Guards `step_v2_adt_mem_downcast_tag`,
 `step_v2_adt_mem_downcast_tag_invalid`,
 `step_v2_adt_mem_downcast_tag_inhabited`, `step_v2_adt_mem_downcast_tag_offset`,
-and `step_v2_adt_mem_downcast_tag_align`: in memory, the tag decides which
-variant an enum holds if its payload has no valid value. The other field of the
-payload is at its offset. A field of another variant, of an uninhabited one, of
-an enum whose tag names no variant, or of one that is not aligned is
-`.undefined`. The tag is the one of the enum that the place goes into, and not
-the bytes at the start of what holds the enum. -/
+`step_v2_adt_mem_downcast_tag_data`, and `step_v2_adt_mem_downcast_tag_align`:
+in memory, the tag decides which variant an enum holds if its payload has no
+valid value. The other field of the payload is at its offset. A field of another
+variant, of an uninhabited one, of an enum whose tag names no variant, or of one
+that is not aligned is `.undefined`. So is a field of an enum that holds a
+reference. The tag is the one of the enum that the place goes into, and not the
+bytes at the start of what holds the enum. -/
 theorem refute_step_v2_adt_mem_downcast_tag :
     let place := fun bytes base => projectMemoryPlaceV2 (upMem bytes) 1 base
       upEnumTy []
@@ -717,8 +724,15 @@ theorem refute_step_v2_adt_mem_downcast_tag :
     projectMemoryPlaceV2 (upMem (upBytes 1 .uninit ++ upBytes 0 .uninit)) 1 0
         upHolderTy []
         (upHolderEnum ++ [.downcast 0, .field 1 (.int .i16 false)]) =
-      .ok (.int .i16 false, 6) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      .ok (.int .i16 false, 6) ∧
+    projectMemoryPlaceV2
+        { nextAllocId := 2
+          allocations := [{ allocId := 1, alignLog2 := 3, mutability := .shared
+                            bytes := .init 0 none :: List.replicate 15 .uninit }] }
+        1 0 upRefEnumTy []
+        [.downcast 0, .field 0 (.ref .shared (.int .i8 false))] =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `step_v2_union_place_length` and `step_v2_union_place_no_prov`: a
 place in a union is `.unsupported` if the number of its bytes is wrong or if

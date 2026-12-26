@@ -781,7 +781,7 @@ holds variant `vi`. The payload may have no value (`adtDecodeVariantV2`). -/
 noncomputable def memTagIsVariantV2 (mem : MemoryState) (ty : MirTy)
     (place : MemPlace) (align? : Option Nat) (vi : Nat) : Bool :=
   match ty, layoutOfTyV2 ty with
-  | .adtEnum l _, some lay | .recAdt _ (.adtEnum l _), some lay =>
+  | .adtEnum l _, some lay =>
     match readBytes mem place lay.size (align?.getD lay.alignLog2) with
     | .ok bytes =>
       match adtDecodeVariantV2 profileV2TargetEndian l bytes with
@@ -789,6 +789,26 @@ noncomputable def memTagIsVariantV2 (mem : MemoryState) (ty : MirTy)
       | _ => false
     | .error _ => false
   | _, _ => false
+
+/-- Load the payload enum of type `ty` at `place`, as `loadOptAlignV2` does, for
+a place that goes into its variant `vi`, whose payload has type `pTy`. One field
+of the payload can be read although another one has no value. So if the enum has
+no valid value as a whole, its tag decides, and the result is the variant `vi`
+without its payload. This is for enums of plain data, as a union can hold them.
+Any other enum needs a valid value. -/
+noncomputable def loadVariantV2 (mem : MemoryState) (ty pTy : MirTy)
+    (vi : Nat) (place : MemPlace) (align? : Option Nat) :
+    Except FaultKind (Option Val) :=
+  match isSupportedV2DataTy ty with
+  | false => loadOptAlignV2 mem ty place align?
+  | true =>
+    match loadOptAlignV2 mem ty place align? with
+    | .error .undefined | .ok none =>
+      if isInhabitedV2Ty pTy && memTagIsVariantV2 mem ty place align? vi then
+        .ok (some (.adtVal vi .unit))
+      else
+        .error .undefined
+    | res => res
 
 /-- Core implementation of `projectMemoryPlaceV2` carrying an optional reduced
 place alignment exponent `curAlign?` after crossing an under-aligned
@@ -835,21 +855,15 @@ noncomputable def projectMemoryPlaceAuxV2 (mem : MemoryState) (aid : AllocId) :
       | none => .error .unsupported
       | some pTy =>
         let midAlign? := downcastAlignAtV2 curAlign? ty pre
-        match loadOptAlignV2 mem eTy ⟨aid, base + off⟩ midAlign? with
-        | .error .unsupported => .error .unsupported
+        match loadVariantV2 mem eTy pTy vi ⟨aid, base + off⟩ midAlign? with
+        | .error k => .error k
         | .ok (some (.adtVal w _)) =>
           if !Nat.beq w vi then
             .error .undefined
           else
             projectMemoryPlaceAuxV2 mem aid (base + off) midAlign? pTy
               [.field fi fTy] rest
-        | .error .undefined | .ok none =>
-          if !(isInhabitedV2Ty pTy &&
-              memTagIsVariantV2 mem eTy ⟨aid, base + off⟩ midAlign? vi) then
-            .error .undefined
-          else
-            projectMemoryPlaceAuxV2 mem aid (base + off) midAlign? pTy
-              [.field fi fTy] rest
+        | .ok none => .error .undefined
         | .ok (some _) => .error .unsupported
   | base, curAlign?, ty, pre, p :: rest =>
     projectMemoryPlaceAuxV2 mem aid base curAlign? ty (pre ++ [p]) rest
@@ -869,9 +883,8 @@ a `None` (or uninitialized) discriminant is `.undefined`. This is stricter
 than Rust, where projecting a place does not read the discriminant, but the
 MIR that `rustc` builds for a `match` downcasts only after testing it. A
 payload enum likewise is read, and a variant other than `v` is `.undefined`.
-If the enum has no valid value as a whole, its tag decides
-(`memTagIsVariantV2`), because one field of the payload can be read when
-another has no value. Variant `v`'s payload struct starts at the enum's first
+If an enum of plain data has no valid value as a whole, its tag decides
+(`loadVariantV2`). Variant `v`'s payload struct starts at the enum's first
 byte, with its fields at their offsets in the enum. Any other downcast is
 unsupported. -/
 noncomputable def projectMemoryPlaceV2 (mem : MemoryState) (aid : AllocId)

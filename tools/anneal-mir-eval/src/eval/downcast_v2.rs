@@ -20,7 +20,10 @@ use crate::{
     ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, ProjectionElem, StructTy, Ty},
     memory::{MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect},
     target::TargetLayout,
-    value::{FaultDetail, FaultKind, UbClass, Val, is_option_payload_supported_v2, unfolded},
+    value::{
+        FaultDetail, FaultKind, UbClass, Val, is_data_ty_v2, is_option_payload_supported_v2,
+        unfolded,
+    },
 };
 
 pub(super) fn projs_have_downcast(projs: &[ProjectionElem]) -> bool {
@@ -35,9 +38,10 @@ pub(super) fn projs_have_downcast(projs: &[ProjectionElem]) -> bool {
 /// exists depends on the value: the whole enum is read first, and a variant
 /// that it does not hold is undefined. Rust itself does not read the
 /// discriminant when it projects a place, but the MIR that `rustc` builds for
-/// a `match` tests it before the downcast. If a payload enum has no valid value
-/// as a whole, its tag decides, because one field of the payload can be read
-/// when another has no value.
+/// a `match` tests it before the downcast. If an enum of plain data has no
+/// valid value as a whole, its tag decides
+/// (`Trusted.MirSemantics.loadVariantV2`), because one field of the payload can
+/// be read when another has no value.
 pub(super) fn project_memory_place_v2(
     mem: &MemoryState,
     moved: MoveView<'_>,
@@ -103,10 +107,13 @@ pub(super) fn project_memory_place_v2(
                     Ok(Some(_)) => {
                         return Err(FaultDetail::unsupported("Downcast of an unmodeled value"));
                     }
-                    Err(err) if err.kind != FaultKind::Undefined => return Err(err),
-                    Ok(None) | Err(_) => {
+                    Ok(None) | Err(FaultDetail { kind: FaultKind::Undefined, .. })
+                        if is_data_ty_v2(&enum_ty) =>
+                    {
                         mem_variant_v2(mem, endian, &enum_ty, enum_place)?.ok_or_else(invalid)?
                     }
+                    Ok(None) => return Err(invalid()),
+                    Err(err) => return Err(err),
                 };
                 if variant as u64 != *variant_idx {
                     return Err(FaultDetail::undefined("Downcast to an inactive enum variant"));

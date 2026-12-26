@@ -93,10 +93,14 @@ a model of it.
      whose data pointer is the tag of an enum.
    - `inequality_of_iterators_rejected`: a `!=` whose `==` takes a slice
      iterator.
-4. **Reads through a variant of an enum.** `variant_read_accesses`: such a read
-   is an access to the bytes of the field and to no others.
-   `variant_read_races`: so it is a data race with a write of the enum by
-   another thread.
+4. **Reads through a variant of an enum.**
+   - `variant_read_accesses`: such a read is an access to the bytes of the
+     field and to no others.
+   - `lateRead_refuted`: a field that a thread reads after it has published
+     the enum races with a write by another thread, although the read of the
+     tag does not. `early_read_completes` reads the field in time.
+   - `variant_read_of_part`: the same if the other field of the variant has no
+     value.
 5. **Copies of unions.** `union_copy_leaves_padding`: a copy of a union from
    memory has no value in the bytes that no field covers, as in the other
    machines.
@@ -2559,95 +2563,187 @@ theorem inequality_of_iterators_rejected :
 
 /-! ## 12. Reads Through a Variant of an Enum -/
 
-/-- Allocations `1` and `2`, each with a `Msg::Pair` whose first field has no
-value. -/
-@[expose] noncomputable def halfPairCm : CallerMemory :=
-  let pair (allocId : AllocId) : Allocation :=
-    { allocId, alignLog2 := 0, mutability := .mut
-      bytes := [.init 1 none, .uninit, .init 5 none] }
-  ⟨[pair 1, pair 2]⟩
+/-- `enum Pair { Both(u8, u8), Neither }` with a direct `u8` tag at offset `0`.
+-/
+@[expose] noncomputable def pairTy : MirTy :=
+  .adtEnum ⟨7050, 3, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7051, 3, 0, [1, 2]⟩ [byteTy, byteTy],
+     .struct_ ⟨7052, 3, 0, []⟩ []]
 
-/-- A read of `((*p) as Pair).i`, or of the same field of a local in memory, is
-an access to that byte. Only the second read is defined, because the first field
-has no value. The enum is not a `Msg::Quit`, so a read of a field of that
-variant faults and needs no access. -/
+/-- The place of field `i` of `Pair::Both`. -/
+@[expose] noncomputable def bothField (i : Nat) : List ProjectionElem :=
+  [.downcast 0, .field i byteTy]
+
+/-- Caller memory with `Pair::Both(first, 5)` in allocation `1` and an atomic
+word, initially `0`, in allocation `2`. -/
+@[expose] noncomputable def pairCm (first : AllocByte) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none, first, .init 5 none] },
+    { allocId := 2, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none] }]⟩
+
+/-- The accesses of a read of field `i` of a `Pair::Both`, behind a pointer and
+in the second field of a struct that a local holds in memory. -/
+@[expose] noncomputable def bothFieldAccesses (first : AllocByte) (i : Nat) :
+    List MemAccess × List MemAccess :=
+  let holder : MirTy := .struct_ ⟨7053, 6, 0, [0, 3]⟩ [pairTy, pairTy]
+  let bytes := [.uninit, .uninit, .uninit, .init 0 none, first, .init 5 none]
+  let mem : MemoryState :=
+    { nextAllocId := 4
+      allocations :=
+        [{ allocId := 3, alignLog2 := 0, mutability := .mut, bytes }] }
+  (placeReadAccesses [.unit, .rawPtr .mut pairTy]
+     [.immediate none, .immediate (some cellPtr)]
+     (entryMemoryWithCaller (pairCm first)) ⟨1, .deref :: bothField i⟩,
+   placeReadAccesses [.unit, holder] [.immediate none, .indirect ⟨3, 0⟩] mem
+     ⟨1, .field 1 pairTy :: bothField i⟩)
+
+/-- A read of a field of a variant is an access to the bytes of the field, and
+not to the tag or to the other field. The read of a field of another variant
+faults, so it needs no access. -/
 theorem variant_read_accesses :
-    let mem := entryMemoryWithCaller halfPairCm
-    let holder : MirTy := .struct_ ⟨7040, 6, 0, [0, 3]⟩ [msgTy, msgTy]
-    let field (i : Nat) : List ProjectionElem :=
-      [.downcast 1, .field i byteTy]
-    let behind (projs : List ProjectionElem) := placeReadAccesses
-      [.unit, .rawPtr .mut msgTy] [.immediate none, .immediate (some cellPtr)]
-      mem ⟨1, .deref :: projs⟩
-    let inLocal (bytes : List AllocByte) (projs : List ProjectionElem) :=
-      placeReadAccesses [.unit, holder] [.immediate none, .indirect ⟨3, 0⟩]
-        { nextAllocId := 4
-          allocations := [{ allocId := 3, alignLog2 := 0, mutability := .mut
-                            bytes }] }
-        ⟨1, .field 1 msgTy :: projs⟩
-    behind (field 0) = [MemAccess.mk .read 1 1 1] ∧
-    behind (field 1) = [MemAccess.mk .read 1 2 1] ∧
-    behind [.downcast 0, .field 0 byteTy] = [] ∧
-    inLocal [.uninit, .uninit, .uninit, .init 1 none, .uninit, .init 5 none]
-      (field 1) = [MemAccess.mk .read 3 5 1] :=
-  ⟨rfl, rfl, rfl, rfl⟩
+    let read (allocId offset : Nat) := [MemAccess.mk .read allocId offset 1]
+    bothFieldAccesses (.init 4 none) 0 = (read 1 1, read 3 4) ∧
+    bothFieldAccesses (.init 4 none) 1 = (read 1 2, read 3 5) ∧
+    placeReadAccesses [.unit, .rawPtr .mut pairTy]
+      [.immediate none, .immediate (some cellPtr)]
+      (entryMemoryWithCaller (pairCm (.init 4 none)))
+      ⟨1, [.deref, .downcast 1, .field 0 byteTy]⟩ = [] :=
+  ⟨rfl, rfl, rfl⟩
 
-/-- ```text
-fn read_pair(_1: &UnsafeCell<Msg>) {
-  bb0: _2 = UnsafeCell::get(copy _1) -> bb1
-  bb1: _3 = copy (((*_2) as Pair).1: u8); return
+/-- A function that shows its argument to another thread after it has looked at
+the variant. It reads the field before that if `early`, and after it otherwise.
+A `match` with a guard that does the store has the second order.
+
+```text
+fn publish(_1: &Atomic<u8>, _2: &UnsafeCell<Pair>) {
+  bb0: _3 = UnsafeCell::get(copy _2) -> bb1
+  bb1: _4 = discriminant((*_3)); switchInt(copy _4) -> [0: bb2, otherwise: bb4]
+  bb2: [_6 = copy (((*_3) as Both).1: u8)];              // if `early`
+       _5 = Atomic::store(copy _1, const 1_u8, Release) -> bb3
+  bb3: [_6 = copy (((*_3) as Both).1: u8)]; goto -> bb4  // if not
+  bb4: return
 }
 ``` -/
-@[expose] noncomputable def readPairBody : Body where
-  argumentCount := 1
-  locals := [.unit, .ref .shared (.unsafeCell msgTy), .rawPtr .mut msgTy,
-    byteTy]
-  basicBlocks := [
-    { statements := []
-      terminator := .coreCall (.unsafeCellGet msgTy) [.copy ⟨1, []⟩]
-        ⟨2, []⟩ (some 1) .continue_ },
-    { statements := [.assign ⟨3, []⟩
-        (.use (.copy ⟨2, [.deref, .downcast 1, .field 1 byteTy]⟩))]
-      terminator := .return_ }]
-  identity := "canary::read_pair"
+@[expose] noncomputable def publishBody (early : Bool) : Body :=
+  let read : StatementKind :=
+    .assign ⟨6, []⟩ (.use (.copy ⟨3, .deref :: bothField 1⟩))
+  { argumentCount := 2
+    locals := [.unit, atomTy, .ref .shared (.unsafeCell pairTy),
+      .rawPtr .mut pairTy, .int .isize true, .unit, byteTy]
+    basicBlocks := [
+      { statements := []
+        terminator := .coreCall (.unsafeCellGet pairTy) [.copy ⟨2, []⟩]
+          ⟨3, []⟩ (some 1) .continue_ },
+      { statements := [.assign ⟨4, []⟩ (.discriminant ⟨3, [.deref]⟩)]
+        terminator := .switchInt (.copy ⟨4, []⟩)
+          ⟨[(BitVec.ofNat 128 0, 2)], 4⟩ },
+      { statements := if early then [read] else []
+        terminator := .coreCall (.atomicStore byteTy)
+          [.copy ⟨1, []⟩, byteOp 1, ordRelease] ⟨5, []⟩ (some 3) .continue_ },
+      { statements := if early then [] else [read], terminator := .goto 4 },
+      { statements := [], terminator := .return_ }]
+    identity := "canary::publish" }
 
 /-- ```text
-fn write_pair(_1: &UnsafeCell<Msg>) {
-  bb0: _2 = UnsafeCell::get(copy _1) -> bb1
-  bb1: (*_2) = Msg::Pair(const 8_u8, const 9_u8); return
+fn replace_if_published(_1: &Atomic<u8>, _2: &UnsafeCell<Pair>) {
+  bb0: _3 = UnsafeCell::get(copy _2) -> bb1
+  bb1: _4 = Atomic::load(copy _1, Acquire) -> bb2
+  bb2: switchInt(copy _4) -> [0: bb4, otherwise: bb3]
+  bb3: (*_3) = Pair::Both(const 8_u8, const 9_u8); goto -> bb4
+  bb4: return
 }
 ``` -/
-@[expose] noncomputable def writePairBody : Body where
-  argumentCount := 1
-  locals := [.unit, .ref .shared (.unsafeCell msgTy), .rawPtr .mut msgTy]
+@[expose] noncomputable def replaceBody : Body where
+  argumentCount := 2
+  locals := [.unit, atomTy, .ref .shared (.unsafeCell pairTy),
+    .rawPtr .mut pairTy, byteTy]
   basicBlocks := [
     { statements := []
-      terminator := .coreCall (.unsafeCellGet msgTy) [.copy ⟨1, []⟩]
-        ⟨2, []⟩ (some 1) .continue_ },
-    { statements := [.assign ⟨2, [.deref]⟩
-        (.aggregateAdtEnum msgTy 1 [byteOp 8, byteOp 9])]
-      terminator := .return_ }]
-  identity := "canary::write_pair"
+      terminator := .coreCall (.unsafeCellGet pairTy) [.copy ⟨2, []⟩]
+        ⟨3, []⟩ (some 1) .continue_ },
+    { statements := []
+      terminator := .coreCall (.atomicLoad byteTy)
+        [.copy ⟨1, []⟩, ordAcquire] ⟨4, []⟩ (some 2) .continue_ },
+    { statements := []
+      terminator := .switchInt (.copy ⟨4, []⟩)
+        ⟨[(BitVec.ofNat 128 0, 4)], 3⟩ },
+    { statements := [.assign ⟨3, [.deref]⟩
+        (.aggregateAdtEnum pairTy 0 [byteOp 8, byteOp 9])]
+      terminator := .goto 4 },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::replace_if_published"
 
-/-- One thread reads a field of a `Msg::Pair` in an `UnsafeCell`, and another
-one writes the enum. Without synchronization, this is a data race in either
-order, although the reader never reads the tag. The same schedules complete if
-the threads have a cell each. -/
-theorem variant_read_races :
-    let prog := mkProg [readPairBody, writePairBody]
-    let start (cell : Val) :=
-      initOr emptyConcState halfPairCm
-        [⟨0, readPairBody, [cellPtr]⟩, ⟨1, writePairBody, [cell]⟩]
-    let readFirst := [stepT0, stepT0, stepT1, stepT1]
-    let writeFirst := [stepT1, stepT1, stepT0, stepT0]
-    let returns := [stepT0, stepT1]
-    concurrentAdmits readPairBody = true ∧
-    concurrentAdmits writePairBody = true ∧
-    traceFault prog readFirst (start cellPtr) = some .undefined ∧
-    traceFault prog writeFirst (start cellPtr) = some .undefined ∧
-    traceCompletes prog (readFirst ++ returns) (start atomPtr) = true ∧
-    traceCompletes prog (writeFirst ++ returns) (start atomPtr) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+@[expose] noncomputable def publishProg (early : Bool) : Program :=
+  mkProg [publishBody early, replaceBody]
+
+@[expose] noncomputable def publishEntries (early : Bool) :
+    List ConcThreadEntry :=
+  [⟨0, publishBody early, [atomPtr, cellPtr]⟩,
+    ⟨1, replaceBody, [atomPtr, cellPtr]⟩]
+
+@[expose] noncomputable def publishS0 (early : Bool) (first : AllocByte) :
+    ConcurrentState :=
+  initOr emptyConcState (pairCm first) (publishEntries early)
+
+/-- Thread `0` reads the tag and publishes the enum, thread `1` sees that and
+replaces the enum, and thread `0` then reads the field. -/
+@[expose] def lateReadTrace : List ConcChoice :=
+  [stepT0, stepT0, stepT0, sel 0 0 tsA tsB,
+    stepT1, sel 1 1 tsA tsA, stepT1, stepT1, stepT0]
+
+@[expose] noncomputable def lateReadClient (first : AllocByte) :
+    ConcurrentClient :=
+  ⟨publishProg false,
+    pinnedSpec (fun tid => tid) (pairCm first) syncArgss concGaps⟩
+
+theorem lateRead_admitted :
+    concEntriesAdmittedV2 (publishProg false) (publishEntries false) = true :=
+  rfl
+
+theorem lateRead_valid_entry :
+    ValidConcurrentEntryArgsV2 (publishProg false)
+      (pinnedHarness (fun tid => tid) (pairCm (.init 4 none)) syncArgss)
+      (pairCm (.init 4 none)) syncArgss :=
+  validConcArgs_intro (entries := publishEntries false) rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl
+
+/-- The read of the tag happens before the write, so only the access to the
+field shows the race. -/
+theorem lateRead_fault_trace :
+    traceFault (publishProg false) lateReadTrace
+      (publishS0 false (.init 4 none)) = some .undefined := rfl
+
+/-- Negative control: a read of a field after the enum is published refutes the
+claim. -/
+theorem lateRead_refuted :
+    ¬ ConcurrentClientClaim (lateReadClient (.init 4 none)) :=
+  pinned_refuted (publishProg false) (fun tid => tid) (pairCm (.init 4 none))
+    syncArgss concGaps (publishEntries false) lateReadTrace .undefined
+    lateRead_valid_entry rfl rfl lateRead_fault_trace
+
+/-- The same schedule for a thread `0` that reads the field before it publishes
+the enum, until both threads have returned. -/
+@[expose] def earlyReadTrace : List ConcChoice :=
+  [stepT0, stepT0, stepT0, stepT0, sel 0 0 tsA tsB,
+    stepT1, sel 1 1 tsA tsA, stepT1, stepT1, stepT0, stepT1, stepT0, stepT1]
+
+/-- Paired control: the early read takes every step without a fault. -/
+theorem early_read_completes :
+    traceCompletes (publishProg true) earlyReadTrace
+      (publishS0 true (.init 4 none)) = true := rfl
+
+/-- A field of `Pair::Both` can be read if the other field has no value. Its
+bytes are the access, and the late read is a data race as before. The early read
+completes, so the read itself is defined. -/
+theorem variant_read_of_part :
+    bothFieldAccesses .uninit 1 =
+      ([MemAccess.mk .read 1 2 1], [MemAccess.mk .read 3 5 1]) ∧
+    traceCompletes (publishProg true) earlyReadTrace (publishS0 true .uninit) =
+      true ∧
+    traceFault (publishProg false) lateReadTrace (publishS0 false .uninit) =
+      some .undefined :=
+  ⟨rfl, rfl, rfl⟩
 
 /-! ## 13. Copies of Unions -/
 
@@ -2679,15 +2775,16 @@ theorem union_copy_leaves_padding :
       ⟨[{ allocId := 1, alignLog2 := 2, mutability := .mut
           bytes := [.init 1 none, .init 2 none, .init 3 none, .init 4 none] }]⟩
     let union (alignLog2 len : Nat) : MirTy :=
-      .union_ ⟨7030, 4, alignLog2, [0, 0]⟩
+      .union_ ⟨7060, 4, alignLog2, [0, 0]⟩
         [.int .i16 false, .array byteTy len]
     let prog (ty : MirTy) := mkProg [readAsU32Body ty]
-    let start (ty : MirTy) :=
-      initOr emptyConcState cm [⟨0, readAsU32Body ty, [cellPtr]⟩]
-    concurrentAdmits (readAsU32Body (union 1 3)) = true ∧
+    let entries (ty : MirTy) : List ConcThreadEntry :=
+      [⟨0, readAsU32Body ty, [cellPtr]⟩]
+    let start (ty : MirTy) := initOr emptyConcState cm (entries ty)
+    concEntriesAdmittedV2 (prog (union 1 3)) (entries (union 1 3)) = true ∧
     traceFault (prog (union 1 3)) [stepT0, stepT0, stepT0] (start (union 1 3)) =
       some .undefined ∧
-    concurrentAdmits (readAsU32Body (union 1 4)) = true ∧
+    concEntriesAdmittedV2 (prog (union 1 4)) (entries (union 1 4)) = true ∧
     traceCompletes (prog (union 1 4)) [stepT0, stepT0, stepT0, stepT0]
       (start (union 1 4)) = true :=
   ⟨rfl, rfl, rfl, rfl⟩

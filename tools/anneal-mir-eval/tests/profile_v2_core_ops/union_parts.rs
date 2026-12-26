@@ -9,11 +9,19 @@
 //! Places inside a field of a union in a local. Reading one reads only its
 //! bytes, so the field as a whole need not have a valid value.
 
-use super::{
-    references_and_admission::{deref, downcast, ret},
-    targets::on_each_target,
-    *,
-};
+use super::{targets::on_each_target, *};
+
+fn ret() -> Value {
+    json!({ "kind": "ret" })
+}
+
+fn deref() -> Value {
+    json!({ "kind": "deref" })
+}
+
+fn downcast(variant: usize) -> Value {
+    json!({ "kind": "downcast", "variant_idx": variant })
+}
 
 /// `enum { A(bool, u8), B, C(u8, !) }` with its tag at byte 0 and its payload
 /// at bytes 1 and 2.
@@ -169,4 +177,18 @@ fn a_mention_of_a_place_in_a_union_needs_no_value() {
         assert!(matches!(mention(&flag, &union_ty, bytes(&[None; 4])), Undefined(_)));
         assert!(matches!(mention(&[deref()], &union_ty, bytes(&[None; 4])), Unsupported));
     });
+}
+
+/// In memory, a field of an enum needs only a valid tag, too.
+#[test]
+fn a_field_of_an_enum_in_memory_needs_only_the_tag() {
+    let read = |bytes: &[u8]| {
+        let place = copy_place(1, &[deref(), downcast(0), field(1, &U8)]);
+        let blocks = [block(&[assign(0, usage(place))], ret())];
+        let tys = [U8, raw(SHARED, shape())];
+        run(body(1, &tys, &blocks), &[ptr(1, 0)], &[alloc(1, SHARED, bytes)]).0
+    };
+    // No `bool` is 7.
+    assert_eq!(read(&[0, 7, 5]), Returned(Val::u8(5)));
+    assert!(matches!(read(&[1, 7, 5]), Undefined(_)));
 }

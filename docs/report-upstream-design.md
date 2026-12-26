@@ -39,11 +39,11 @@ without reconstructing design history.
 - **Security and embargo exclusion:** `report-upstream` never handles suspected
   soundness holes, MIR/capture correspondence bugs, sandbox/taint/receipt
   bypasses, security vulnerabilities, or unfixed upstream `rustc`/LLVM/Lean 4
-  soundness defects. Step 0 unconditionally aborts and routes those to
+  soundness defects. Step 0 unconditionally hands those off to
   [`skills/boundary-audit/SKILL.md`](../skills/boundary-audit/SKILL.md), which
   remains the self-contained owner of adversarial blind audits, evidence
-  closure, and private embargo routing (`https://g.co/vulnz` and upstream
-  security contacts).
+  closure, and routing: Anneal's own defects go to the issue tracker, and
+  unfixed upstream toolchain defects go to the upstream security contacts.
 - **External portability:** External users do not load Anneal's root
   [`AGENTS.md`](../AGENTS.md). Their root entry point is
   [`trusted/cargo-anneal/skills/cargo-anneal/SKILL.md`](../trusted/cargo-anneal/skills/cargo-anneal/SKILL.md)

@@ -1763,17 +1763,26 @@ impl Checker {
     /// - Correspondence modes (`correspondence-preflight`,
     ///   `correspondence-audit`) default to 8192 MiB.
     /// - Full-repository Pass 1 `audit` (which replays all `Trusted.*` and
-    ///   `Anneal.*` modules in one `TrustedBoundary` process), multi-obligation
-    ///   `target-session` (which retains imported module regions across
-    ///   obligations), and unpinned `resolve-imports` default to 4096 MiB.
-    /// - Compilation (`None`) and `target-audit` default to 4096 MiB whenever
+    ///   `Anneal.*` modules in one `TrustedBoundary` process), the audit of a
+    ///   target (see below), and unpinned `resolve-imports` default to
+    ///   4096 MiB.
+    /// - Compilation (`None`) and the other modes default to 4096 MiB whenever
     ///   the admitted library closure contains any `Std` module, and 2048 MiB
     ///   for `Init`-only runs.
+    ///
+    /// The audit of a target runs `target-export`, and then `target-audit` or
+    /// a `target-session` of several obligations, which retains imported module
+    /// regions across them. Lean compares its cap with the resident size of the
+    /// process, which includes the library files that the process maps. For a
+    /// proof that imports `Anneal.MirSymExec.V2`, both the export and the audit
+    /// reach about 2000 MiB, even if the closure contains no `Std` module.
     pub fn default_lean_memory_limit_mb(&self, mode: Option<&str>) -> u32 {
         if matches!(mode, Some("correspondence-preflight" | "correspondence-audit")) {
             8192
-        } else if matches!(mode, Some("audit" | "target-session"))
-            || (mode == Some("resolve-imports") && self.allow_unpinned_lean)
+        } else if matches!(
+            mode,
+            Some("audit" | "target-export" | "target-audit" | "target-session")
+        ) || (mode == Some("resolve-imports") && self.allow_unpinned_lean)
             || self.admitted.as_ref().is_some_and(|adm| {
                 adm.library_modules.iter().any(|m| m == "Std" || m.starts_with("Std."))
             })
@@ -6854,8 +6863,10 @@ mod process_tests {
         let mut checker = shell_checker(checkout.path());
         assert!(!checker.allow_unpinned_lean());
         assert_eq!(checker.default_lean_memory_limit_mb(None), 2048);
-        assert_eq!(checker.default_lean_memory_limit_mb(Some("target-audit")), 2048);
-        assert_eq!(checker.default_lean_memory_limit_mb(Some("audit")), 4096);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("spec-preflight")), 2048);
+        for mode in ["audit", "target-export", "target-audit", "target-session"] {
+            assert_eq!(checker.default_lean_memory_limit_mb(Some(mode)), 4096, "{mode}");
+        }
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-preflight")), 8192);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-audit")), 8192);
 
@@ -6863,12 +6874,12 @@ mod process_tests {
         assert!(checker.allow_unpinned_lean());
         assert_eq!(checker.default_lean_memory_limit_mb(Some("resolve-imports")), 4096);
         // Before admitting any `Std` library module (or for `Init`-only runs),
-        // compile and `target-audit` stay capped at 2048 MiB.
+        // compilation and `spec-preflight` stay capped at 2048 MiB.
         assert_eq!(checker.default_lean_memory_limit_mb(None), 2048);
-        assert_eq!(checker.default_lean_memory_limit_mb(Some("target-audit")), 2048);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("spec-preflight")), 2048);
 
-        // Once the admitted library closure includes a `Std` module, both
-        // compilation and `target-audit` rise to 4096 MiB.
+        // Once the admitted library closure includes a `Std` module, both rise
+        // to 4096 MiB. The audit of a target has that cap for every closure.
         checker.admitted = Some(AdmittedToolchain {
             inspector: checkout.path().join("TrustedBoundary.lean"),
             inspector_sha256: "0".repeat(64),
@@ -6898,10 +6909,14 @@ mod process_tests {
             ndjson_tools: None,
         });
         assert_eq!(checker.default_lean_memory_limit_mb(None), 2048);
-        assert_eq!(checker.default_lean_memory_limit_mb(Some("target-audit")), 2048);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("spec-preflight")), 2048);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("target-export")), 4096);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("target-audit")), 4096);
 
         checker.admitted.as_mut().unwrap().library_modules.insert("Std.Data.HashMap".to_string());
         assert_eq!(checker.default_lean_memory_limit_mb(None), 4096);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("spec-preflight")), 4096);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("target-export")), 4096);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("target-audit")), 4096);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-preflight")), 8192);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-audit")), 8192);

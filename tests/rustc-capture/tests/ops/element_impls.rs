@@ -110,9 +110,9 @@ fn captures_clones_and_comparisons_for_a_target_with_32_bit_pointers() {
 #[test]
 fn comparisons_of_different_types_compare_slices() {
     for source in [
-        "pub fn selected(a: &Vec<u8>, b: &[u8]) -> bool { *a == *b }",
-        "pub fn selected(a: &Vec<u8>, b: &&[u8]) -> bool { *a == *b }",
-        "pub fn selected(a: &Vec<u8>, b: &[u8]) -> bool { *b != **a }",
+        "pub fn selected(a: &Vec<u16>, b: &[u16]) -> bool { *a == *b }",
+        "pub fn selected(a: &Vec<u16>, b: &&[u16]) -> bool { *a == *b }",
+        "pub fn selected(a: &Vec<u16>, b: &[u16]) -> bool { *b != **a }",
     ] {
         let ops = core_calls(&capture(source));
         let op = ops.iter().find(|op| op["kind"] == "structural").expect(source);

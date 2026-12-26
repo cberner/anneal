@@ -381,11 +381,13 @@ leaves unverified:
   the captured body enters an empty `BasicBlock` that ends in
   `TerminatorKind.unsupported`. A run that enters that block faults with
   `.fault .unsupported`. A verified body has no such run, unless a caller
-  breaks the safety precondition of an `unsafe` function. This argument needs
-  a claim about every other run. It is not open to a program with trait
-  objects, whose claim covers only the vtables in `Body.vtables`, nor to one
-  that is verified by a `Trusted.Concurrency.ConcurrentClientClaim`, which
-  covers only the threads of a harness.
+  breaks the safety precondition of an `unsafe` function, or an external stub
+  breaks the contract that the claim assumes of it
+  (`Trusted.Framework.AssumedStub`). This argument needs a claim about every
+  other run. It is not open to a program with trait objects, whose claim
+  covers only the vtables in `Body.vtables`, nor to one that is verified by a
+  `Trusted.Concurrency.ConcurrentClientClaim`, which covers only the threads
+  of a harness.
 - A function with type or const parameters has an executable body only for
   each set of arguments. A `.crate` capture includes every such instance that
   the crate itself can run, but not those that a downstream crate creates with

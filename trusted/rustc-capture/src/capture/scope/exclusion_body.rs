@@ -232,7 +232,8 @@ impl ExclusionIndex {
     ///   this crate. A downstream crate can pass a type of its own.
     ///
     /// This does not count the runs in which a caller breaks the safety
-    /// precondition of an `unsafe` function, although no claim covers them.
+    /// precondition of an `unsafe` function, or an assumed stub its contract,
+    /// although no claim covers them.
     pub(in crate::capture) fn runs_outside_claim(
         mode: ir::AliasingMode,
         has_trait_objects: bool,

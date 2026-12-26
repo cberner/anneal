@@ -326,6 +326,243 @@
       "path": "theory/Anneal/ElfX86/RelocAndElf.lean"
     },
     {
+      "path": "theory/Anneal/EquivV2.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/After.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Aggregate.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Alloc.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Alone.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Args.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Arith.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Beq.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Binary.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Borrow.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Built.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Calls.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Changes.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Check.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Core.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Cover.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Args.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Auto.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Body.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Cells.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Const.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Core.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Find.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Frames.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Gen.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Leave.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Lookup.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Memory.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Operand.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Range.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/RangeRun.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Rel.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Sound.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Steps.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Stmt.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Twins.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Direct/Value.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Discr.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Effect.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Enter.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Explore.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Facts.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Flat.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Given.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Infer.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Intern.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Inv.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Jump.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Keys.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Known.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Leave.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Loads.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Lost.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Negated.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Neutral.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Normal.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Nums.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Operand.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Ops.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Part.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Passed.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Prepare.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Reads.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Relist.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Rename.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Replace.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Run.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Shift.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Silent.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Solo.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Sound.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Stack.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Store.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Table.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Together.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Traced.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Unary.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Value.lean"
+    },
+    {
+      "path": "theory/Anneal/EquivV2/Zero.lean"
+    },
+    {
       "path": "theory/Anneal/Firewall.lean"
     },
     {

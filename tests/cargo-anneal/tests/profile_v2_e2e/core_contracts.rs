@@ -8,13 +8,13 @@
 
 //! `core` library contracts and sysroot arithmetic Profile v2 regressions.
 
-use std::fs;
+use std::{fs, path::Path, process::Command};
 
-use anneal_testkit::VerifyReceipt;
+use anneal_testkit::{VerifyReceipt, no_std_sysroot};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::common::{run_request, structs_request};
+use crate::common::{run_request, run_request_with_args, structs_request, tools};
 
 const CORE_CONTRACTS_LIB: &str = include_str!("../fixtures/profile_v2_core_contracts/lib.rs");
 const CORE_CONTRACTS_SPEC: &str = include_str!("../fixtures/profile_v2_core_contracts/Spec.lean");
@@ -337,12 +337,77 @@ end Spec
     run_request(dir.path(), neg3_name, &request).expect_proof_failed();
 }
 
+// Keep these files in the test binary for the archived test suite.
+// ci/check_fixtures_lean.py treats *Proof.lean as a standalone fixture.
+// Use *Proofs.lean for groups of helpers that need a specific capture.
+macro_rules! layout_modules {
+    ($($module:ident),+ $(,)?) => {
+        &[$((
+            stringify!($module),
+            include_str!(concat!(
+                "../fixtures/profile_v2_branch_layout/", stringify!($module), ".lean"
+            )),
+        )),+]
+    };
+}
+
+struct LayoutCapture<'a> {
+    module: &'a str,
+    roots: &'a [&'a str],
+    type_argument: Option<&'a str>,
+}
+
+/// Additional Tree Borrows programs are inputs to conditional execution
+/// theorems in the specification. Give each a distinct namespace and
+/// use the spelling of the identity string constructors that the
+/// specification parser admits. The reproduction checks equality with
+/// the original capture in Lean.
+fn tree_borrows_input(rust: &Path, name: &str, capture: &LayoutCapture<'_>) -> String {
+    let module = capture.module;
+    let tools = tools();
+    let target = "x86_64-unknown-linux-gnu";
+    let sysroot = no_std_sysroot(&tools.sysroot, target);
+    let dir = TempDir::new().unwrap();
+    let mut cmd = Command::new(tools.capture.as_ref().expect("resolve anneal-rustc-capture"));
+    cmd.current_dir(rust)
+        .args(["capture", "--sysroot"])
+        .arg(sysroot)
+        .args(["--crate-root", "lib.rs", "--source-file", "lib.rs"])
+        .args(["--crate-name", name, "--edition", "2024", "--panic", "abort"])
+        .args(["--overflow-checks", "--target", target, "--experimental-tree-borrows"])
+        .arg("--out-dir")
+        .arg(dir.path().join("artifacts"));
+    for root in capture.roots {
+        if let Some(arg) = capture.type_argument {
+            cmd.arg("--instantiate").arg(json!({"path": root, "args": [arg]}).to_string());
+        } else {
+            cmd.args(["--select", root]);
+        }
+    }
+    let output = cmd.output().expect("capture Tree Borrows input");
+    assert!(output.status.success(), "{output:?}");
+    let input = fs::read_to_string(dir.path().join("artifacts/Captured.lean")).unwrap();
+    assert_eq!(input.lines().filter(|s| *s == "namespace Captured").count(), 1);
+    assert_eq!(input.lines().filter(|s| *s == "end Captured").count(), 1);
+    input
+        .replace("_root_.List", "List")
+        .replace("_root_.Char.ofNat", "Char.ofNat")
+        .replace("_root_.String.ofList", "String.ofList")
+        .replace("\nnamespace Captured\n", &format!("\nnamespace {module}\n"))
+        .replace("\nend Captured\n", &format!("\nend {module}\n"))
+}
+
+struct LayoutProof<'a> {
+    namespace: Option<&'a str>,
+    specs: &'a [(&'a str, &'a str)],
+    proofs: &'a [(&'a str, &'a str)],
+    extra: &'a [LayoutCapture<'a>],
+}
+
 fn check_layout(
     name: &str,
     source: &str,
-    spec: &str,
-    proof: &str,
-    helpers: &[(&str, &str)],
+    inputs: LayoutProof<'_>,
     scope: Value,
     mutation: Option<(&str, &str)>,
 ) {
@@ -359,8 +424,6 @@ fn check_layout(
         }
     };
     fs::write(rust.join("lib.rs"), source).unwrap();
-    fs::write(lean.join("Spec.lean"), spec).unwrap();
-    fs::write(lean.join("Proof.lean"), proof).unwrap();
 
     let expected = match scope["kind"].as_str() {
         Some("crate") => "crate_verified",
@@ -371,20 +434,181 @@ fn check_layout(
     request["compilation"]["edition"] = json!("2024");
     request["compilation"]["panic"] = json!("abort");
     request["compilation"]["overflow_checks"] = json!(true);
-    let modules = request["proof"]["sources"].as_array_mut().unwrap();
-    for &(module, text) in helpers {
+    let proof = &mut request["proof"];
+    if let Some(ns) = inputs.namespace {
+        proof["specification_module"] = json!(format!("{ns}Spec"));
+        proof["specification"] = json!(format!("{ns}.specs"));
+        proof["theorem_module"] = json!(format!("{ns}Verify"));
+        proof["theorem"] = json!(format!("{ns}.verify"));
+    }
+    let modules = proof["sources"].as_array_mut().unwrap();
+    modules.clear();
+    for capture in inputs.extra {
+        let module = capture.module;
+        let text = tree_borrows_input(&rust, name, capture);
         let path = format!("{module}.lean");
         fs::write(lean.join(&path), text).unwrap();
-        modules.push(json!({"module": module, "path": path, "role": "proof"}));
+        modules.push(json!({"module": module, "path": path, "role": "specification"}));
+    }
+    for (role, files) in [("specification", inputs.specs), ("proof", inputs.proofs)] {
+        for &(module, text) in files {
+            let path = format!("{module}.lean");
+            fs::write(lean.join(&path), text).unwrap();
+            modules.push(json!({"module": module, "path": path, "role": role}));
+        }
     }
 
-    let result = run_request(dir.path(), name, &request);
+    // Kernel replay of the combined v2 and v3 proofs exceeds 2 GiB.
+    // Match the pinned reproduction. Exporting checks the kernel during
+    // elaboration too, avoiding a second build on proof rejection.
+    let args: &[&str] = if inputs.extra.is_empty() {
+        &[]
+    } else {
+        &["--lean-memory-mb", "4096", "--export-lean-lib"]
+    };
+    let result = run_request_with_args(dir.path(), name, &request, args);
     if mutation.is_some() {
         result.expect_proof_failed();
     } else {
         result.expect_ok(expected);
         result.expect_profile_v2_assumptions();
     }
+}
+
+/// Check the fixture with the contract used for pinned redb.
+/// Keep the shared byte predicates in the reviewed specification closure.
+pub(crate) fn check_page_readers(mutation: Option<(&str, &str)>) {
+    let scope = json!({
+        "kind": "selected_unit",
+        "roots": ["tree_store::btree_base::LeafAccessor::<'a>::new"],
+    });
+    check_layout(
+        "page_readers",
+        include_str!("../fixtures/profile_v2_branch_layout/pages.rs"),
+        LayoutProof {
+            namespace: Some("Header"),
+            extra: &[
+                LayoutCapture {
+                    module: "ReadMir",
+                    type_argument: None,
+                    roots: &[
+                        "tree_store::btree_base::LeafAccessor::<'a>::new",
+                        "tree_store::btree_base::LeafAccessor::<'a>::num_pairs",
+                        "tree_store::btree_base::LeafAccessor::<'a>::key_end",
+                        "tree_store::btree_base::LeafAccessor::<'a>::value_end",
+                        "tree_store::btree_base::LeafAccessor::<'a>::entry_ranges",
+                        "tree_store::btree_base::LeafAccessor::<'a>::entry",
+                        "tree_store::btree_base::LeafAccessor::<'a>::value_range",
+                    ],
+                },
+                LayoutCapture {
+                    module: "BranchMir",
+                    type_argument: Some("BorrowedPage"),
+                    roots: &[
+                        "tree_store::btree_base::BranchAccessor::<'b, T>::new",
+                        "tree_store::btree_base::BranchAccessor::<'b, T>::count_children",
+                        "tree_store::btree_base::BranchAccessor::<'b, T>::key",
+                        "tree_store::btree_base::BranchAccessor::<'b, T>::child_page",
+                        "tree_store::btree_base::BranchAccessor::<'b, T>::child_checksum",
+                        "tree_store::btree_base::BranchAccessor::<'b, T>::num_keys",
+                    ],
+                },
+            ],
+            specs: layout_modules!(
+                Spec,
+                FieldsSpec,
+                PageInputSpec,
+                CountSpec,
+                ReaderSpec,
+                BranchInputSpec,
+                BranchReaderSpec,
+                HeaderSpec
+            ),
+            proofs: layout_modules!(
+                Tree,
+                Decode,
+                FieldBounds,
+                PageInputProofs,
+                HeaderSlice,
+                HeaderRun,
+                TbTrace,
+                TbSteps,
+                SharedTree,
+                SharedHeap,
+                SharedNodes,
+                SharedSegment,
+                SharedRange,
+                SharedBorrow,
+                SharedRelease,
+                SharedRules,
+                CountRoots,
+                SharedRoots,
+                CountLoad,
+                CountSteps,
+                ReadTypes,
+                CountRun,
+                CountReceiver,
+                WidthRead,
+                SharedUse,
+                SharedFrame,
+                SharedOption,
+                SharedArith,
+                ReadRecord,
+                KeySection,
+                SharedCall,
+                SharedReturn,
+                SharedFinish,
+                SharedMethod,
+                SharedEntry,
+                SharedGet,
+                SharedTry,
+                SharedArray,
+                SharedWord,
+                WidthEffects,
+                SharedData,
+                ReaderCall,
+                ReaderBounds,
+                ReaderWidth,
+                KeyCheck,
+                ValueCheck,
+                ReaderSlices,
+                KeyFixed,
+                ValueFixed,
+                KeyTable,
+                ValueTable,
+                OffsetRead,
+                KeyStart,
+                ValueStart,
+                ReaderRanges,
+                SharedPair,
+                EntryReturn,
+                EntrySlices,
+                EntryCall,
+                ReaderProofs,
+                BranchRecord,
+                BranchContext,
+                BranchReceiver,
+                BranchBorrow,
+                BranchCount,
+                BranchMemory,
+                BranchPlain,
+                BranchNumber,
+                BranchWidth,
+                BranchCall,
+                BranchOffset,
+                BranchStart,
+                BranchChecksum,
+                BranchKey,
+                BranchConstruct,
+                BranchChild,
+                BranchEnd,
+                BranchReadProofs,
+                HeaderVerify
+            ),
+        },
+        scope,
+        mutation,
+    );
 }
 
 /// Verify all four leaf occupancy functions over every valid input. The
@@ -395,9 +619,12 @@ pub(crate) fn verifies_leaf_occupancy() {
         check_layout(
             "occupancy",
             include_str!("../fixtures/profile_v2_occupancy/lib.rs"),
-            include_str!("../fixtures/profile_v2_occupancy/Spec.lean"),
-            include_str!("../fixtures/profile_v2_occupancy/Proof.lean"),
-            &[],
+            LayoutProof {
+                namespace: None,
+                extra: &[],
+                specs: &[("Spec", include_str!("../fixtures/profile_v2_occupancy/Spec.lean"))],
+                proofs: &[("Proof", include_str!("../fixtures/profile_v2_occupancy/Proof.lean"))],
+            },
             json!({"kind": "crate"}),
             mutation,
         );
@@ -427,20 +654,24 @@ pub(crate) fn check_branch_layout(mutation: Option<(&str, &str)>) {
     check_layout(
         "branch_layout",
         include_str!("../fixtures/profile_v2_branch_layout/lib.rs"),
-        include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"),
-        include_str!("../fixtures/profile_v2_branch_layout/Proof.lean"),
-        &[
-            ("Tree", include_str!("../fixtures/profile_v2_branch_layout/Tree.lean")),
-            ("Occupancy", include_str!("../fixtures/profile_v2_branch_layout/Occupancy.lean")),
-            ("Decode", include_str!("../fixtures/profile_v2_branch_layout/Decode.lean")),
-            ("PageCodec", include_str!("../fixtures/profile_v2_branch_layout/PageCodec.lean")),
-            ("Lex", include_str!("../fixtures/profile_v2_branch_layout/Lex.lean")),
-            ("Map", include_str!("../fixtures/profile_v2_branch_layout/Map.lean")),
-            ("WordOrder", include_str!("../fixtures/profile_v2_branch_layout/WordOrder.lean")),
-            ("WordDecode", include_str!("../fixtures/profile_v2_branch_layout/WordDecode.lean")),
-            ("WordCompare", include_str!("../fixtures/profile_v2_branch_layout/WordCompare.lean")),
-            ("Fixed", include_str!("../fixtures/profile_v2_branch_layout/Fixed.lean")),
-        ],
+        LayoutProof {
+            namespace: None,
+            extra: &[],
+            specs: layout_modules!(Spec),
+            proofs: layout_modules!(
+                Tree,
+                Occupancy,
+                Decode,
+                PageCodec,
+                Lex,
+                Map,
+                WordOrder,
+                WordDecode,
+                WordCompare,
+                Fixed,
+                Proof,
+            ),
+        },
         scope,
         mutation,
     );
@@ -454,9 +685,15 @@ pub(crate) fn verifies_symbolic_calls() {
         check_layout(
             "symexec",
             include_str!("../fixtures/profile_v2_symbolic_calls/lib.rs"),
-            include_str!("../fixtures/profile_v2_symbolic_calls/Spec.lean"),
-            include_str!("../fixtures/profile_v2_symbolic_calls/Proof.lean"),
-            &[],
+            LayoutProof {
+                namespace: None,
+                extra: &[],
+                specs: &[("Spec", include_str!("../fixtures/profile_v2_symbolic_calls/Spec.lean"))],
+                proofs: &[(
+                    "Proof",
+                    include_str!("../fixtures/profile_v2_symbolic_calls/Proof.lean"),
+                )],
+            },
             json!({"kind": "crate"}),
             mutation,
         );

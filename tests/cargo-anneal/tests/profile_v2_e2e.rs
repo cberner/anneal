@@ -149,6 +149,42 @@ fn verifies_leaf_occupancy() {
 }
 
 #[test]
+fn verifies_page_readers() {
+    core_contracts::check_page_readers(None);
+}
+
+#[test]
+fn rejects_shifted_leaf_header() {
+    core_contracts::check_page_readers(Some(("page[2..4]", "page[1..3]")));
+}
+
+#[test]
+fn rejects_wrong_cached_leaf_header_count() {
+    core_contracts::check_page_readers(Some(("self.num_pairs\n", "self.page.len()\n")));
+}
+
+#[test]
+fn rejects_leaf_header_with_omitted_value_offsets() {
+    core_contracts::check_page_readers(Some((
+        "if self.fixed_value_size.is_none()",
+        "if self.fixed_key_size.is_none()",
+    )));
+}
+
+#[test]
+fn rejects_swapped_leaf_entry_slices() {
+    core_contracts::check_page_readers(Some((
+        "EntryAccessor::new(key, value)",
+        "EntryAccessor::new(value, key)",
+    )));
+}
+
+#[test]
+fn rejects_omitted_last_branch_child() {
+    core_contracts::check_page_readers(Some(("self.num_keys() + 1", "self.num_keys()")));
+}
+
+#[test]
 fn verifies_branch_layout() {
     core_contracts::check_branch_layout(None);
 }

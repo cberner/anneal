@@ -101,21 +101,31 @@ theorem fixed_key_at {ks : List Bytes} {i w : Nat} (hi : i ≤ ks.length)
     fun x hx => h x (List.mem_of_mem_take hx)
   rw [fixed_length hk, List.length_take_of_le hi]
 
+-- The cursor stays within the requested size even if the new absolute
+-- position is too large for the four-byte table.
+theorem key_range {ks : List Bytes} {i : Nat} {key : Bytes}
+    (width : Option Nat) (h : ks[i]? = some key) :
+    keyAt width ks i + key.length = keyAt width ks (i + 1) ∧
+    keyAt width ks (i + 1) ≤ size width ks := by
+  let ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp h
+  have last := key_mono hi width ks
+  rw [keys_end] at last
+  refine ⟨?_, last⟩
+  unfold keyAt
+  rw [data_step h, List.length_append, Nat.add_assoc]
+
 theorem key_bounds {ks : List Bytes} {width : Option Nat} {i : Nat}
     {key : Bytes} (fits : fitsColumn width (dataStart width ks.length) ks)
     (h : ks[i]? = some key) : KeyBounds width ks i key := by
   let ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp h
-  have last := key_mono hi width ks
-  rw [keys_end] at last
-  refine ⟨Nat.le_add_right _ _, ?_, last, ?_⟩
-  · unfold keyAt
-    rw [data_step h, List.length_append, Nat.add_assoc]
-  · cases width with
-    | some w =>
-      exact ⟨fixed_key_at (Nat.le_of_lt hi) fits,
-        fits key (List.mem_of_getElem? h)⟩
-    | none =>
-      exact ⟨Nat.le_add_right _ _, stride hi _ 4, Nat.lt_of_le_of_lt last fits⟩
+  let ⟨advance, last⟩ := key_range width h
+  refine ⟨Nat.le_add_right _ _, advance, last, ?_⟩
+  cases width with
+  | some w =>
+    exact ⟨fixed_key_at (Nat.le_of_lt hi) fits,
+      fits key (List.mem_of_getElem? h)⟩
+  | none =>
+    exact ⟨Nat.le_add_right _ _, stride hi _ 4, Nat.lt_of_le_of_lt last fits⟩
 
 theorem layout {c : Config} {p : Page} {page : Bytes} {ps : List Page}
     {ks : List Bytes} (h : Ready c p page ps ks) :
@@ -409,11 +419,22 @@ private theorem table_pos {ks : List Bytes} {i : Nat} (hi : i ≤ ks.length) :
   rw [Tree.offset_length, List.length_take_of_le hi]
   rfl
 
+private theorem fits_take {width : Option Nat} {ks : List Bytes} {i : Nat}
+    (hi : i ≤ ks.length)
+    (fits : fitsColumn width (dataStart width ks.length) ks) :
+    fitsColumn width (dataStart width ks.length) (ks.take i) := by
+  cases width with
+  | some w => exact fun x hx => fits x (List.mem_of_mem_take hx)
+  | none =>
+    have bound := key_mono hi none ks
+    rw [keys_end] at bound
+    exact Nat.lt_of_le_of_lt bound fits
+
 -- The preceding variable-width end is read from the page, including any
 -- writes made since that key. Fixed widths never consult the table.
-theorem key_offset {width : Option Nat} {ks : List Bytes} {i : Nat}
+private theorem prefix_offset {width : Option Nat} {ks : List Bytes} {i : Nat}
     {page : Bytes} (hi : i ≤ ks.length)
-    (fits : fitsColumn width (dataStart width ks.length) ks)
+    (fits : fitsColumn width (dataStart width ks.length) (ks.take i))
     (table : holds page (endAt ks.length 0)
       (offsets width (dataStart width ks.length) (ks.take i))) :
     keyOffset width ks.length page i = keyAt width ks i := by
@@ -421,14 +442,24 @@ theorem key_offset {width : Option Nat} {ks : List Bytes} {i : Nat}
   | zero => rfl
   | succ j =>
     cases width with
-    | some w => exact (fixed_key_at hi fits).symm
+    | some w =>
+      unfold keyAt
+      rw [fixed_length fits, List.length_take_of_le hi]
+      rfl
     | none =>
       have atKey := List.getElem?_eq_getElem (l := ks) (i := j) hi
       rw [table_step atKey] at table
       have prev := table.suffix
       rw [table_pos (Nat.le_of_lt hi)] at prev
-      let ⟨_, _, _, _, _, fitsEnd⟩ := key_bounds fits atKey
-      exact prev.read fitsEnd
+      exact prev.read fits
+
+theorem key_offset {width : Option Nat} {ks : List Bytes} {i : Nat}
+    {page : Bytes} (hi : i ≤ ks.length)
+    (fits : fitsColumn width (dataStart width ks.length) ks)
+    (table : holds page (endAt ks.length 0)
+      (offsets width (dataStart width ks.length) (ks.take i))) :
+    keyOffset width ks.length page i = keyAt width ks i :=
+  prefix_offset hi (fits_take hi fits) table
 
 private theorem write_end {width : Option Nat} {ks : List Bytes} {i : Nat}
     {page key : Bytes} (atKey : ks[i]? = some key) :
@@ -471,10 +502,13 @@ private theorem table_bound (width : Option Nat) (ks : List Bytes) (i : Nat) :
     exact Nat.add_le_add_left (Nat.mul_le_mul_left 4
       (List.length_take_le' _ _)) _
 
-theorem write_nth_key {width : Option Nat} {ps : List Page} {ks : List Bytes}
-    {before page key : Bytes} {i : Nat} {sums : Checksums} {p : Page}
+-- This is a byte-model lemma. Only earlier ends need to fit to read the
+-- cursor. To connect the output to a return, also check the new end.
+theorem write_from_prefix {width : Option Nat} {ps : List Page}
+    {ks : List Bytes} {before page key : Bytes} {i : Nat}
+    {sums : Checksums} {p : Page}
     (room : size width ks ≤ before.length)
-    (fits : fitsColumn width (dataStart width ks.length) ks)
+    (fits : fitsColumn width (dataStart width ks.length) (ks.take i))
     (h : Prefix width ps ks sums before i page)
     (atKey : ks[i]? = some key) (atChild : ps[i + 1]? = some p) :
     let mid := writeChild page ks.length (i + 1) p (sums (i + 1))
@@ -483,7 +517,9 @@ theorem write_nth_key {width : Option Nat} {ps : List Page} {ks : List Bytes}
         (writeNthKey width ks.length i page key p (sums (i + 1))) := by
   intro mid
   let ⟨hi, _⟩ := List.getElem?_eq_some_iff.mp atKey
-  let ⟨start, advance, stop, _⟩ := key_bounds fits atKey
+  let ⟨advance, stop⟩ := key_range width atKey
+  have start : dataStart width ks.length ≤ keyAt width ks i :=
+    Nat.le_add_right _ _
   have space := Nat.le_trans (data_le _ _) room
   have arrays := Nat.le_trans (table_le _ _) space
   have headLen := header_length (Nat.le_trans (header_le _ _) space) ks.length
@@ -496,7 +532,7 @@ theorem write_nth_key {width : Option Nat} {ps : List Page} {ks : List Bytes}
     unfold holds
     rw [suffix _ (Nat.le_refl _)]
     exact h.table
-  have actual := key_offset h.count fits table
+  have actual := prefix_offset h.count fits table
   refine ⟨actual, ?_⟩
   unfold writeNthKey
   dsimp only
@@ -535,6 +571,18 @@ theorem write_nth_key {width : Option Nat} {ps : List Page} {ks : List Bytes}
       rw [right _ (Nat.le_refl _), suffix _ (table_le _ _)]
       exact h.data
     · exact Nat.le_refl _
+
+theorem write_nth_key {width : Option Nat} {ps : List Page} {ks : List Bytes}
+    {before page key : Bytes} {i : Nat} {sums : Checksums} {p : Page}
+    (room : size width ks ≤ before.length)
+    (fits : fitsColumn width (dataStart width ks.length) ks)
+    (h : Prefix width ps ks sums before i page)
+    (atKey : ks[i]? = some key) (atChild : ps[i + 1]? = some p) :
+    let mid := writeChild page ks.length (i + 1) p (sums (i + 1))
+    keyOffset width ks.length mid i = keyAt width ks i ∧
+      Prefix width ps ks sums before (i + 1)
+        (writeNthKey width ks.length i page key p (sums (i + 1))) :=
+  write_from_prefix room (fits_take h.count fits) h atKey atChild
 
 theorem build_through {c : Config} {p : Page} {page : Bytes}
     {ps : List Page} {ks : List Bytes} (h : Ready c p page ps ks)

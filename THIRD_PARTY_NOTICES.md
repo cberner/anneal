@@ -120,6 +120,16 @@ unvendored build and toolchain dependencies fetched at build time.
   `src/tree_store/page_store/{base,cached_file}.rs`.
 - `removals.rs` adapts the `LeafMutator` deletion and compaction
   methods and `RemovedLeafRanges` from `src/tree_store/btree_base.rs`.
+- `builders.rs` adapts `LeafBuilder`, `BranchBuilder`, the size and split
+  tests from `src/tree_store/btree_base.rs`, the no-std `panicking`
+  helper from `src/lib.rs`, and the `PageMut` and lifetime types from
+  `src/tree_store/page_store/base.rs`.
+- `routes.rs` and `plans.rs` adapt the mutation paths, deletion planner and
+  builder interfaces from `src/tree_store/btree_mutator.rs` and
+  `src/tree_store/btree_base.rs`. The fixtures use handles for page storage
+  and guards, borrowed inputs and indexed loops. The builder input
+  methods use counters and indexed calls for the vectors of borrowed
+  pairs, keys and children.
 - `leaf_builder.rs` adapts the release constructor, append, drop and
   offset methods of `RawLeafBuilder` from `src/tree_store/btree_base.rs`
   and the no-std `panicking` helper from `src/lib.rs`.

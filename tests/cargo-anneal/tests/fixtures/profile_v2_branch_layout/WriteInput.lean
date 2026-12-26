@@ -22,18 +22,6 @@ theorem small_word {n : Nat} (h : n < 65536) :
     (BitVec.ofNat 128 n).toNat = n :=
   toNat_bvOfNat_128 (Nat.lt_of_lt_of_le h (intWidthModulus_le_2_128 .i16))
 
-theorem fit_column {xs : List Bytes} {w : Option Nat} {pos : Nat}
-    (nonempty : xs ≠ []) (column : fitsColumn w pos xs)
-    (small : xs.flatten.length < 18446744073709551616) : fits w := by
-  intro n eq
-  subst w
-  cases xs with
-  | nil => exact False.elim (nonempty rfl)
-  | cons x xs =>
-    have len := column x (.head _)
-    rw [List.flatten_cons, List.length_append, len] at small
-    exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) small
-
 theorem four {old : Bytes} (h : 4 ≤ old.length) :
     ∃ a b c d tail, old = [a, b, c, d] ++ tail := by
   match old with
@@ -67,5 +55,29 @@ theorem started {a pad x y : BitVec 8} {tail : Bytes} {count : Nat}
   dsimp only [Bind.bind, Option.bind]
   rw [ite_eq_left (And.intro room fit)]
   rfl
+
+-- The count conversion occurs after the page tag store and before
+-- the first table or data write. Preserve the rest of the allocation.
+theorem tooMany {old : Bytes} {count : Nat} (tag : BitVec 8) (v : Val)
+    (room : 4 ≤ old.length) (small : old.length < isizeMaxBytes)
+    (over : 65536 ≤ count) :
+    start (supplied .mut old) base (UInt64.ofNat old.length) tag count v =
+      some (.aborted (supplied .mut (tag :: old.drop 1))) := by
+  have n := toNat_uint64_ofNat_lt (Nat.lt_trans small (by decide))
+  have pos : 0 < old.length := Nat.lt_of_lt_of_le (by decide) room
+  unfold start
+  rw [n, ite_eq_right (Nat.ne_of_gt pos)]
+  have first : put (supplied .mut old) base 0 [tag] =
+      some (supplied .mut (tag :: old.drop 1)) := by
+    obtain ⟨_, _, _, _, _, rfl⟩ := four room
+    rfl
+  rw [first]
+  dsimp only [Bind.bind, Option.bind]
+  rw [ite_eq_right (fun h => Nat.not_lt_of_ge over h.2)]
+  rfl
+
+theorem countWord {n : Nat} (h : n < 2^64) :
+    (BitVec.ofNat 128 n).toNat = n :=
+  toNat_bvOfNat_128 (Nat.lt_of_lt_of_le h (intWidthModulus_le_2_128 .isize))
 
 end Write

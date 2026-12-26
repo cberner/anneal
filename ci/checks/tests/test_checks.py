@@ -489,6 +489,27 @@ class TestDriverWiring(unittest.TestCase):
             if rule is not local and "slow-timeout" in rule:
                 self.assertGreaterEqual(limit(other), limit(rule), rule.get("filter"))
 
+        # Nextest takes the first matching value for each setting. A
+        # general profile_v2_e2e rule can shadow a later exception.
+        binary = "cargo-anneal-tests::profile_v2_e2e"
+        rules = [
+            (ws_test.anneal_ci_lib._compile_nextest_filter(rule["filter"]), rule)
+            for rule in profiles["default"]["overrides"]
+        ]
+        expected = {
+            "verifies_leaf_edits": 1800,
+            "verifies_leaf_removals": 1200,
+            "rejects_leaf_removals_copying_deleted_value": 1200,
+            "verifies_mutation_routes": 1200,
+            "verifies_page_sequence": 1200,
+            "verifies_page_readers": 360,
+        }
+        for name, seconds in expected.items():
+            matches = [rule for accepts, rule in rules if accepts(binary, name)]
+            slots = next((r["threads-required"] for r in matches if "threads-required" in r), 1)
+            timeout = next((limit(r) for r in matches if "slow-timeout" in r), limit(profiles["default"]))
+            self.assertEqual((slots, timeout), (2, seconds), name)
+
     def test_ws_test_log_shows_the_failed_tests(self) -> None:
         """The driver prints the last 80 lines of a failed run, and nothing if the job is stopped before the run ends."""
         profile = tomllib.loads((REPO_ROOT / ".config/nextest.toml").read_text(encoding="utf-8"))["profile"][ws_test.NEXTEST_PROFILE]

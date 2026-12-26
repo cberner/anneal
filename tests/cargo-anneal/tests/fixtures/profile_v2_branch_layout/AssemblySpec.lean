@@ -1,0 +1,427 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+prelude
+import LeafHeaderSpec
+import BuilderPlanSpec
+import DispositionSpec
+import RootPlanSpec
+import CallerSpec
+import LeafDivisionSpec
+import BuilderGateSpec
+
+namespace Assembly
+open Trusted.MirAst Trusted.MirSemantics Spec PageInput
+
+-- The primary constructor opens a leaf. The supplementary captures
+-- supply the field accesses, writers, edits, removals and builder calls.
+noncomputable def specs : SpecsV2 :=
+  { property := fun p =>
+      p.pointerWidthBits = 64 ∧
+      Specifies p 0 "rust-path-v1::tree_store::btree_base::LeafAccessor::<'a>::new"
+        Header.openLeaf ∧ Header.CachedLaw p ∧
+      BuilderBudget.Requests ∧ BuilderBudget.Limits ∧
+      BuilderBudget.LeafSplit ∧ BuilderBudget.BranchSplit ∧
+      Splice.LeafLaw ∧ Splice.BranchLaw ∧
+      PageLog.LeafPlan ∧ PageLog.BranchPlan ∧ PageLog.BranchSplice ∧
+      PageLog.EndBoundary ∧ PageLog.DeleteLaw ∧
+      PageLog.Law ∧ PageLog.RootLaw ∧ PageLog.Linked ∧
+      Dispatch.Builders ∧ Dispatch.RequestLaw ∧ Dispatch.PortLaw ∧
+      PageLog.SupplyLaw ∧ PageLog.Promote ∧ LeafDivision.Law ∧ Narrow.Law ∧
+      Dispatch.Gate.Law }
+
+end Assembly
+
+-- To repeat this check on the original crate, set F to the absolute
+-- directory containing AssemblySpec.lean. In cberner/redb at
+-- 9203dbccaaf0021baab2898820f32888c4120197, run the following Bash commands
+-- with this revision of Anneal, nightly-2026-05-31 and Lean 4.35.0 on PATH.
+-- Use x86_64-unknown-linux-gnu with debug assertions and std disabled.
+-- First run the commands in each of the five files below. Save the
+-- output directory after each run in the same shell.
+--
+-- readers=$out    # after pages.rs
+-- writer=$out     # after leaf_builder.rs
+-- brancher=$out   # after branch_builder.rs
+-- editor=$out     # after edits.rs
+-- eraser=$out     # after removals.rs
+--
+-- set -eo pipefail
+-- sysroot=$(rustc --print sysroot)
+-- export LD_LIBRARY_PATH="$sysroot/lib:${LD_LIBRARY_PATH:-}"
+-- out=$(mktemp -d)
+-- find src -name '*.rs' | LC_ALL=C sort >"$out/files"
+-- files=()
+-- while read -r f; do files+=(--source-file "$f"); done <"$out/files"
+--
+-- leaf="tree_store::btree_base::LeafAccessor::<'a>"
+-- branch="tree_store::btree_base::BranchAccessor::<'b, T>"
+-- capture=(anneal-rustc-capture capture --sysroot "$sysroot"
+--   --crate-root src/lib.rs "${files[@]}" --crate-name redb
+--   --edition 2024 --panic abort --overflow-checks
+--   --target x86_64-unknown-linux-gnu --experimental-tree-borrows)
+-- "${capture[@]}" --select "$leaf::new" --select "$leaf::num_pairs" \
+--   --select "$leaf::key_end" --select "$leaf::value_end" \
+--   --select "$leaf::entry_ranges" --select "$leaf::entry" \
+--   --select "$leaf::value_range" --out-dir "$out/readers" \
+--   >"$out/readers.json"
+--
+-- mut="tree_store::btree_base::LeafMutator::<'b>"
+-- "${capture[@]}" --select "$mut::insert" --select "$mut::replace" \
+--   --out-dir "$out/edits" >"$out/edits.json"
+-- "${capture[@]}" --select "$mut::remove" --select "$mut::remove_indices" \
+--   --out-dir "$out/deletion" >"$out/deletion.json"
+-- builder=tree_store::btree_base::RawLeafBuilder
+-- raw="$builder::<'a>"
+-- drop="<$builder<'_> as core::ops::drop::Drop>::drop"
+-- "${capture[@]}" --out-dir "$out/leaf_writer" --select "$raw::new" \
+--   --select "$raw::append" --select "$drop" >"$out/leaf_writer.json"
+-- builder=tree_store::btree_base::RawBranchBuilder
+-- raw="$builder::<'b>"
+-- drop="<$builder<'_> as core::ops::drop::Drop>::drop"
+-- mut="tree_store::btree_base::BranchMutator::<'b>"
+-- "${capture[@]}" --out-dir "$out/branch_writer" --select "$raw::new" \
+--   --select "$raw::write_first_page" --select "$raw::write_nth_key" \
+--   --select "$mut::write_child_page" --select "$drop" \
+--   >"$out/branch_writer.json"
+-- cp -R src "$out/"
+-- (
+--   cd "$out"
+--   cat >>src/lib.rs <<'RS'
+--
+-- pub struct BorrowedPage<'a> {
+--     pub bytes: &'a [u8],
+-- }
+-- impl tree_store::page_store::Page for BorrowedPage<'_> {
+--     fn memory(&self) -> &[u8] { self.bytes }
+--     fn get_page_number(&self) -> tree_store::page_store::PageNumber {
+--         tree_store::page_store::PageNumber::new(0, 0, 0)
+--     }
+-- }
+-- RS
+--   inst=()
+--   for fn in new count_children key child_page child_checksum num_keys; do
+--     path="$branch::$fn"
+--     inst+=(--instantiate "{\"path\":\"$path\",\"args\":[\"BorrowedPage\"]}")
+--   done
+--   "${capture[@]}" "${inst[@]}" --out-dir branches >branches.json
+-- )
+--
+-- # Use a fresh copy without the reader adapter. PageMut's cache slot
+-- # becomes a Vec. Keep allocation failure and the requested length as
+-- # inputs. Nonselected storage APIs panic if reached.
+-- (
+--   root=$PWD
+--   mkdir "$out/store"
+--   cp -R src "$out/store/"
+--   cd "$out/store"
+-- cache=src/tree_store/page_store/cached_file.rs
+-- sed -e '26,28c\    data: Vec<u8>,' -e '37c\        \&mut self.data' \
+--   -e '41,53d' -e '1124,1126c\            data: data.to_vec(),' \
+--   "$root/$cache" > "$cache"
+-- port=src/tree_store/page_store
+-- sed -i 's/^    data: Vec<u8>,$/    pub(super) data: Vec<u8>,/' "$cache"
+-- {
+--     sed -n '1,343p' "$root/$port/base.rs" | \
+--       sed '211,221s/(PhantomData</(pub(super) PhantomData</'
+--     echo '    pub(super) fill: u8,'
+--     sed -n '346,348p' "$root/$port/base.rs"
+--     sed -n '349,406p' "$root/$port/base.rs" | \
+--       grep '    pub(crate) fn' | sed 's/$/ panic!() }/'
+--     sed -n '408,$p' "$root/$port/base.rs"
+-- } > "$port/base.rs"
+-- {
+--     sed -n '1,215p' "$root/$port/page_manager.rs"
+--     cat <<'EOS'
+--     extra: usize,
+--     limit: usize,
+--     fail_size: usize,
+--     page_size: usize,
+--     number: PageNumber,
+-- }
+--
+-- impl PageAllocator {
+--     pub(crate) fn allocate<'a>(
+--         &self, size: usize, allocated: &PageTracker
+--     ) -> Result<PageMut<'a>> {
+--         if size == self.fail_size {
+--             return Err(StorageError::ValueTooLarge(1));
+--         }
+--         if size > self.limit || self.extra > self.limit - size {
+--             return Err(StorageError::ValueTooLarge(2));
+--         }
+--         let capacity = size + self.extra;
+--         let mut data = Vec::with_capacity(capacity);
+--         data.resize(capacity, allocated.fill);
+--         let mem = super::cached_file::WritablePage { data };
+--         Ok(PageMut {
+--             mem, page_number: self.number,
+--             _lifetime: ScopedBorrow(core::marker::PhantomData),
+--         })
+--     }
+--
+--     pub(crate) fn get_page_size(&self) -> usize { self.page_size }
+-- EOS
+--     sed -n '222,261p;285,298p;312,323p' "$root/$port/page_manager.rs" | \
+--       grep '    pub(crate) fn' | sed 's/$/ panic!() }/'
+--     sed -n '275,279p;301,306p' "$root/$port/page_manager.rs" | \
+--       sed '/{$/s/$/ panic!() }/'
+--     sed -n '327,$p' "$root/$port/page_manager.rs"
+-- } >"$port/page_manager.rs"
+-- {
+--     sed -n '1,115p' "$root/src/error.rs"
+--     cat <<'EOS'
+--     Corrupted(String),
+--     ValueTooLarge(usize),
+--     Unsupported,
+--     PreviousIo,
+--     DatabaseClosed,
+-- }
+-- #[allow(non_snake_case)]
+-- impl StorageError {
+--     fn Backend(_: Box<dyn core::error::Error + Send + Sync>)
+--         -> Self { panic!() }
+--     fn LockPoisoned(_: &'static panic::Location<'static>)
+--         -> Self { panic!() }
+-- }
+-- EOS
+--     sed -n '131,205p' "$root/src/error.rs"
+--     cat <<'EOS'
+-- impl From<StorageError> for Error {
+--     fn from(_: StorageError) -> Error { panic!() }
+-- }
+-- impl Display for StorageError {
+--     fn fmt(&self, _: &mut core::fmt::Formatter<'_>)
+--         -> core::fmt::Result { panic!() }
+-- }
+-- EOS
+--     sed -n '259,$p' "$root/src/error.rs"
+-- } >src/error.rs
+--   base=tree_store::btree_base
+--   l="$base::LeafBuilder::<'a, 'b>"
+--   b="$base::BranchBuilder::<'a, 'b>"
+--   "${capture[@]}" --shard-min-bodies 80 --out-dir "$out/builders" \
+--     --select "$l::build" --select "$b::build" --select "$b::build_split" \
+--     >"$out/builders.json"
+--   "${capture[@]}" --shard-min-bodies 160 --out-dir "$out/gates" \
+--     --select "$l::should_split" --select "$b::should_split" \
+--     --select "$b::to_single_child" --select "$b::required_bytes" \
+--     >"$out/gates.json"
+--
+--   # Only the next capture uses these indexed loops in place of take,
+--   # map and slice iteration. Expand the two-sided clamp explicitly.
+-- sed -i '
+-- 946c\        for i in 0..self.pairs.len() - 1 {\
+--             let (key, value) = self.pairs[i];
+-- 960c\        let lo = self.pairs.len().saturating_sub(max_pairs);\
+--         let clamped = if division < lo { lo }\
+--             else if division > max_pairs { max_pairs } else { division };
+-- 963,964c\            first_split_key_bytes = 0;\
+--             first_split_value_bytes = 0;\
+--             for i in 0..division {\
+--                 first_split_key_bytes += self.pairs[i].0.len();\
+--                 first_split_value_bytes += self.pairs[i].1.len();\
+--             }
+-- 979c\        for i in 0..division {\
+--             let (key, value) = self.pairs[i];
+-- 1000c\        for i in division..self.pairs.len() {\
+--             let (key, value) = self.pairs[i];
+-- ' src/tree_store/btree_base.rs
+--   "${capture[@]}" --shard-min-bodies 80 --out-dir "$out/split" \
+--     --instantiate "{\"path\":\"$l::build_split\",\"args\":[\"u64\"]}" \
+--     >"$out/split.json"
+-- )
+--
+-- proof=()
+-- for m in ReadMir EditMir EraseMir LeafMir RawMir BranchMir \
+--     BuildMir SplitMir GateMir; do
+--   case $m in
+--     ReadMir) dir=readers ;;
+--     EditMir) dir=edits ;;
+--     EraseMir) dir=deletion ;;
+--     LeafMir) dir=leaf_writer ;;
+--     RawMir) dir=branch_writer ;;
+--     BranchMir) dir=branches ;;
+--     BuildMir) dir=builders ;;
+--     SplitMir) dir=split ;;
+--     GateMir) dir=gates ;;
+--   esac
+--   sed -e "s/^namespace Captured$/namespace $m/" \
+--     -e "s/^end Captured$/end $m/" \
+--     -e 's/_root_\.Char\.ofNat/Char.ofNat/g' \
+--     -e 's/_root_\.List\>/List/g' \
+--     -e 's/_root_\.String\.ofList/String.ofList/g' \
+--     "$out/$dir/Captured.lean" >"$out/$m.lean"
+--   proof+=(--spec-file "$m=$out/$m.lean")
+-- done
+-- for m in Spec FieldsSpec PageInputSpec CountSpec ReaderSpec \
+--     LeafHeaderSpec LeafBuildSpec BranchBuildSpec BuilderBudgetSpec \
+--     BuilderLimitSpec LeafInputSpec EditInputSpec LeafEditSpec \
+--     EditExecSpec EditTailSpec InsertTailSpec EditTraceSpec \
+--     LeafEraseSpec RemoveTailSpec BulkTailSpec EraseCalcSpec \
+--     BulkInputSpec CompactSpec EraseTraceSpec LeafExecSpec RawInputSpec \
+--     RawExecSpec BranchInputSpec BranchReaderSpec JournalSpec \
+--     NarrowPlanSpec SpliceSpec BuilderPlanSpec PageCallsSpec \
+--     DispositionSpec RootPlanSpec DispatchCodeSpec DispatchDataSpec \
+--     DispatchBlockSpec DispatchSpec DispatchLeafSpec DispatchBranchSpec \
+--     DispatchPortSpec CallerSpec LeafDivisionSpec BuilderGateSpec \
+--     AssemblySpec; do
+--   proof+=(--spec-file "$m=$F/$m.lean")
+-- done
+-- for m in BuilderLimit NarrowLimits Tree BuilderSplit SpliceLeaves \
+--     SpliceBranches BuilderPlanProofs Decode LeafEditProofs PageBase \
+--     HeaderSlice HeaderRun PageInputProofs FieldBounds SharedTypes \
+--     ReadTypes SharedTree SharedHeap SharedRange SharedNodes \
+--     SharedBorrow SharedSegment SharedRelease SharedRules CountRoots \
+--     SharedRoots CountLoad CountSteps TbTrace CountRun CountReceiver \
+--     WidthRead TbSteps SharedArith SharedOption SharedUse SharedFrame \
+--     ReadRecord SharedCall SharedReturn SharedMethod SharedFinish \
+--     SharedSeed SharedEntry SharedSubslice SharedGet KeySection \
+--     ReaderCall ReaderBounds WidthEffects ReaderWidth KeyCheck \
+--     SharedData SharedTry SharedWord ReaderSlices KeyTable ValueCheck \
+--     ValueTable SharedArray ReaderArray OffsetRead KeyFixed ValueFixed \
+--     KeyStart ValueStart ReaderRanges EntryReturn SharedPair \
+--     EntrySlices EntryCall ReaderProofs HeaderLaws BranchRecord \
+--     BranchContext BranchCall BranchReceiver BranchStart BranchBorrow \
+--     BranchMemory BranchConstruct BranchCount BranchOffset BranchKey \
+--     BranchPlain BranchWidth BranchEnd BranchNumber BranchChild \
+--     BranchChecksum BranchReadProofs LeafBuildProofs WriterFields \
+--     RawShape WriterTree WriterHeap WriterNodes WriterEvents \
+--     WriterSegment WriterBorrow WriterRules WriterSteps RawContext \
+--     WriterFrame WriterRoots WriterEntry RawState WriterBytes \
+--     WriterIndex RawLoan WriterCopy RawWrite WriterRetire RawDispose \
+--     WriterSpill WriterSpillValues RawTemp RawPlace WriterReference \
+--     RawSlice RawPure WriterLive WriterArray RawCast RawEncode \
+--     RawMaterial WriterSupported RawTypesEntry RawStart RawReturn \
+--     WriterCompare RawScalar RawRecord BranchBuildProofs RawBegin \
+--     RawIndex RawCall RawWidth RawSection RawPayloadKey RawPayload \
+--     RawOffset WriterSlice RawKeyEnd RawPrior RawIncrement RawAssert \
+--     RawAddress RawStep RawChildProofs LeafEraseProofs PageMutate \
+--     PageSequence DispositionProofs RootPlanProofs DispatchLeaf \
+--     DispatchChildren DispatchBranch DispatchRight DispatchSplit \
+--     DispatchRequest DispatchCode CallerProofs LeafDivisionRedo \
+--     LeafDivisionProofs BuilderGateBranch AssemblyVerify; do
+--   proof+=(--proof-file "$m=$F/$m.lean")
+-- done
+-- cargo anneal verify --export-lean-lib --lean-memory-mb 4096 \
+--   --format json --artifacts "$out/art" \
+--   --capture "$(command -v anneal-rustc-capture)" --sysroot "$sysroot" \
+--   --lean "$(command -v lean)" rustc src/lib.rs \
+--   --crate-name redb --edition 2024 --panic abort --overflow-checks \
+--   "${files[@]}" --select "$leaf::new" \
+--   --spec-decl AssemblySpec:Assembly.specs \
+--   --theorem AssemblyVerify:Assembly.verify \
+--   "${proof[@]}" >"$out/receipt.json"
+-- for m in ReadMir EditMir EraseMir LeafMir RawMir BranchMir \
+--     BuildMir SplitMir GateMir; do
+--   case $m in
+--     ReadMir) dir=readers ;;
+--     EditMir) dir=edits ;;
+--     EraseMir) dir=deletion ;;
+--     LeafMir) dir=leaf_writer ;;
+--     RawMir) dir=branch_writer ;;
+--     BranchMir) dir=branches ;;
+--     BuildMir) dir=builders ;;
+--     SplitMir) dir=split ;;
+--     GateMir) dir=gates ;;
+--   esac
+--   (
+--     cd "$out/$dir"
+--     export LEAN_PATH="$out/$dir:$out/art/lean-lib"
+--     opts=(-j1 -DElab.async=false -Ddebug.skipKernelTC=false)
+--     lean "${opts[@]}" -o Captured.olean Captured.lean
+--     lean "${opts[@]}" --stdin <<EOF
+-- prelude
+-- import Captured
+-- import $m
+-- theorem same_program : $m.program = Captured.program := rfl
+-- theorem same_meta : $m.tbProgramMeta = Captured.tbProgramMeta := rfl
+-- EOF
+--   )
+-- done
+-- cargo anneal inspect --format json --verify-artifacts "$out/art" \
+--   --allow-anneal-unstable=capture_alpha,mir_ast,mir_semantics,refinement \
+--   --require-exact-artifacts "$out/receipt.json"
+--
+-- Check the combined theorem against the other verified exports.
+-- Require identical captures for every shared program.
+-- cmp "$out/ReadMir.lean" "$readers/ReadMir.lean"
+-- cmp "$out/BranchMir.lean" "$readers/BranchMir.lean"
+-- cmp "$out/LeafMir.lean" "$writer/LeafMir.lean"
+-- cmp "$out/RawMir.lean" "$brancher/RawMir.lean"
+-- cmp "$out/EditMir.lean" "$editor/EditMir.lean"
+-- cmp "$out/EditMir.lean" "$eraser/EditMir.lean"
+-- cmp "$out/EraseMir.lean" "$eraser/EraseMir.lean"
+-- cmp "$out/ReadMir.lean" "$editor/ReadMir.lean"
+-- cmp "$out/ReadMir.lean" "$eraser/ReadMir.lean"
+-- (
+--   cd "$out"
+--   export LEAN_PATH="$out/art/lean-lib:$writer/art/lean-lib"
+--   export LEAN_PATH="$LEAN_PATH:$editor/art/lean-lib:$eraser/art/lean-lib"
+--   cp "$F/AssemblyLink.lean" .
+--   lean -j1 -DElab.async=false -Ddebug.skipKernelTC=false AssemblyLink.lean
+-- )
+
+-- Preserve all nine original captures with the constructor receipt.
+-- The two equality checks per capture above compare the MIR program
+-- and Tree Borrows metadata. The receipt checks the conditional
+-- theorems over those inputs. It issues one v2 receipt.
+--
+-- Coverage of btree_base.rs and btree_mutator.rs at the pin above
+--
+-- * BuilderLimit and BuilderSplit bound the allocation requests and
+--   counts for build and build_split. BuilderPlanProofs checks the
+--   resulting arguments for leaves, branches and range splices.
+--   A stored row can exceed the public input budget after replacing
+--   a value while retaining a longer encoding of its old key.
+--   SpliceLeaves and SpliceBranches cover packing and tail repair.
+-- * Narrow checks the count and end conversions in LeafMir and RawMir.
+--   It walks the variable ends in append order. Each conversion either
+--   preserves the exact integer or returns Err and unwrap panics.
+--   EndBoundary gives two 2147483604-byte separators whose final end
+--   fills 4 GiB. The end cannot convert even though it fits the buffer.
+--   This is a size witness. It does not assert tree reachability.
+-- * Dispatch.Run checks the value and control flow between calls in
+--   LeafBuilder::build, BranchBuilder::build and build_split. Check
+--   allocator arguments, indexing, both ranges, promoted key, child
+--   and checksum slots, append order, successful returns and drops.
+--   The B-tree sources in BuildMir are unchanged. The page store
+--   uses a fallible Vec-backed model. The separate SplitMir uses the
+--   indexed loops above for LeafBuilder::build_split with K = u64.
+--   LeafDivision.law checks its byte scan, clamp, recount, calls
+--   and separator arguments. The key policy supplies the separator.
+-- * GateMir checks both should_split methods, the leaf byte and u16
+--   count tests, BranchBuilder::required_bytes and to_single_child.
+--   Dispatch.Gate.law uses the same sizing code as BuildMir, including
+--   the case where the page fits the bytes but the count exceeds u16.
+-- * Dispatch.requests checks the size calculations. Dispatch.grantLaw
+--   checks that successful modeled grants cover the requested bytes.
+--   This projection erases borrows, moves and type layouts. Each
+--   successful allocation has a distinct logical ticket. It makes
+--   no claim about Rust aliasing or physical page identity.
+-- * DispositionProofs uses original entry ranges for plan_leaf_delete,
+--   including Delete on the final entry and the strict merge threshold.
+--   The caller must defer single removal until the value guard drops.
+-- * PageLog.law checks the writes in sequence, with arbitrary fresh
+--   buffers. It checks every leaf prefix, raw branch call and edit
+--   against the byte model, then reopens every live page.
+-- * PageLog.linked takes the raw leaf, edit and removal laws from
+--   the writer, editor and eraser receipts. Assembly.calls applies them to
+--   the pages supplied by PageLog.law. Assembly.dispatch pairs the
+--   builder traces with these calls. This checks the sequence of
+--   append and Drop calls, offset updates, compaction and final
+--   writes within the 256 MiB limit for each proof export.
+-- * PageLog.roots supplies the placed and written premises of Rebuild
+--   and re-reads a forest after root growth or contraction.
+--
+-- The log models the outer Rust control flow. Its inputs include
+-- search results, write permissions, allocation, shape, column widths
+-- and successful raw conversions on oversized multi-entry writes. The
+-- page store grants exclusive, disjoint live buffers. Each modeled call
+-- takes new borrows. Cache ownership, guard lifetimes and complete
+-- execution of the mutator and builder call stacks remain open.

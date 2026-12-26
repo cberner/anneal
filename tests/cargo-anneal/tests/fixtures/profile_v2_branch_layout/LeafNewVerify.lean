@@ -9,6 +9,7 @@
 prelude
 import Expected
 import LeafNewRun
+import WriteInput
 import LeafExecProofs
 import LeafBuildProofs
 import FieldBounds
@@ -77,6 +78,34 @@ theorem readable : ReadableBuild := by
   cases Option.some.inj (mem.symm.trans stored)
   exact fields
 
+theorem countAbort : CountAbort program := by
+  intro b hb old count kw vw budget room small over bound hk hv size
+  have body : body_0 = b := Option.some.inj hb
+  subst b
+  let cm := supplied .mut old
+  let v := view old
+  let q : Query := ⟨[v, word count, width kw, width vw, word budget], cm⟩
+  let ⟨hc, ref, _, _⟩ := supply .mut (xs := old) small
+  have good : ValidEntryArgsV2 body_0 q := by
+    have head := refsValidInMem_of_refValid ref
+    refine ⟨hc, ?_, ?_, ?_, ?_⟩
+    · have cnt := word_ok bound
+      exact Bool.and_eq_true_iff.mpr ⟨rfl, Bool.and_eq_true_iff.mpr
+        ⟨cnt, Bool.and_eq_true_iff.mpr ⟨width_ok hk, Bool.and_eq_true_iff.mpr
+          ⟨width_ok hv, Bool.and_eq_true_iff.mpr ⟨word_ok size, rfl⟩⟩⟩⟩⟩
+    · exact Bool.and_eq_true_iff.mpr ⟨head, by cases kw <;> cases vw <;> rfl⟩
+    · cases kw <;> cases vw <;> rfl
+    · cases kw <;> cases vw <;> rfl
+  exact ⟨good, by
+    let ⟨o, he, actual⟩ := (constructor.2.2 q good).2
+    let ret := initial v (width kw) (width vw) (word count) (word budget)
+    let n := (BitVec.ofNat 128 count).toNat
+    change start cm base (UInt64.ofNat old.length) 1 n ret = some o at he
+    unfold n at he
+    rw [countWord bound, tooMany 1 ret room small over] at he
+    cases he
+    exact actual⟩
+
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
   · decide
@@ -86,6 +115,6 @@ theorem verify : Expected.claim := by
     | succ i => cases h
   · exact ⟨rfl, ⟨body_0, constructor.1, rfl, fun q hv =>
       (constructor.2.2 q hv).2⟩, header, begins, LeafBuild.law, readable,
-      LeafExecProof.law⟩
+      LeafExecProof.law, countAbort⟩
 
 end LeafNew

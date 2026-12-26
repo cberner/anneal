@@ -235,21 +235,19 @@ private theorem addStop (a : Args) (d : Data) (fit : a.stop < 2 ^ 64)
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
   exact TbTrace.discard rfl rfl rfl rfl rfl rfl rfl next
 
-private theorem measure (a : Args)
+-- Slice length and checked addition need only the machine-word bounds.
+-- The next step tests whether the computed absolute end fits in u32.
+theorem measure (a : Args)
     (h : Running d (some a.key) page s x ls)
     (k : Kept (some a.row) ls s x) (owner : Owner x u)
-    (bound : a.stop < 4294967296)
+    (fit : a.stop < 2 ^ 64) (small : a.key.length < 2 ^ 63)
     (next : ∀ y, Running d (some a.key) page s y ls →
       Kept (some a.row) ls s y → Owner y u →
-      run .offset post s y 52 1 (RawSource.encoded .offset a d)
-        (both .offset t u)) :
+      run .offset post s y 49 3 (summed a d) (both .offset t u)) :
     run .offset post s x 47 3
       (RawDest.ready .offset a d (RawTarget.more .offset))
       (both .offset t u) := by
-  have fit : a.stop < 2 ^ 64 := Nat.lt_trans bound (by decide)
   have start := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) fit
-  have small : a.key.length < 2 ^ 63 := Nat.lt_trans
-    (Nat.lt_of_le_of_lt (Nat.le_add_left _ _) bound) (by decide)
   refine steps 8 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok start)
@@ -267,8 +265,7 @@ private theorem measure (a : Args)
   intro z valid keeps
   have more := grows.trans keeps
   refine addStop (s := s) (x := z) (t := t) (u := u) a d fit ?_
-  exact encode a d bound
-    (next z (h.extend valid more) (k.extend more) (owner.extend more))
+  exact next z (h.extend valid more) (k.extend more) (owner.extend more)
 
 theorem write (a : Args) (h : Running d (some a.key) page s x ls)
     (k : Kept (some a.row) ls s x)
@@ -281,8 +278,11 @@ theorem write (a : Args) (h : Running d (some a.key) page s x ls)
     before .offset a d post s x := by
   refine RawDest.prepare .offset a h k eq tip bound ?_
   intro y t u hy ky dest
-  refine measure a hy ky dest narrow ?_
+  have small := Nat.lt_of_le_of_lt (Nat.le_add_left _ _) narrow
+  refine measure a hy ky dest (Nat.lt_trans narrow (by decide))
+    (Nat.lt_trans small (by decide)) ?_
   intro z hz kz owned
+  refine encode a d narrow ?_
   exact RawMove.write .offset a hz kz owned bound next
 
 end RawMark
@@ -303,7 +303,7 @@ variable {d : Data} {s : StateTb} {x : Heap} {ls : List Allocation}
 private abbrev tested (a : Args) (d : Data) (empty : Bool) :=
   (RawOffset.start a d).set 93 (slot (.bool empty))
 
-private theorem checkWidth (a : Args) (h : Running d (some a.key) page s x ls)
+theorem checkWidth (a : Args) (h : Running d (some a.key) page s x ls)
     (k : Kept (some a.row) ls s x)
     (eq : d.kind = .branch a.width a.n (a.i + 1)) (tip : (x.path 1).tip = 2)
     (next : ∀ y, Running d (some a.key) page s y ls →
@@ -377,7 +377,7 @@ variable {d : Data} {s : StateTb} {x : WriterHeap.Heap} {ls : List Allocation}
 
 -- The cursor reads row i - 1 only for nonzero i. The table ends before
 -- the key data, including on pages where a key takes no bytes.
-private theorem prior (a : Args) (h : Running d (some a.key) page s x ls)
+theorem prior (a : Args) (h : Running d (some a.key) page s x ls)
     (eq : d.kind = .branch a.width a.n (a.i + 1)) (lt : a.i < a.n)
     (start : a.start = keyOffset a.width a.n page a.i)
     (space : dataStart a.width a.n ≤ d.page.length)

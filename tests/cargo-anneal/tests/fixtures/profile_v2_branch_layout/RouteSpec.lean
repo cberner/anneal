@@ -1,0 +1,650 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+prelude
+import LeafHeaderSpec
+import RouteCodeSpec
+import RedirectSpec
+import RootWriteSpec
+import InPlaceSpec
+import BatchInsertSpec
+import LiftBuildSpec
+import NearLawSpec
+import CursorSpec
+import SearchPathSpec
+import LevelBuildSpec
+import SpliceRunSpec
+import WindowContractSpec
+import CascadeSpec
+import RemovePathSpec
+import PruneSpec
+import FillInputSpec
+import ProposalSpec
+
+namespace Route
+open Spec PageInput Trusted.MirAst Trusted.MirSemantics
+
+-- Reuse the page-sequence and retained-byte theorems. Both refer to
+-- the same unsigned widths, page predicates, MIR and directory model.
+def Paths : Prop :=
+  PageLog.Law → PageLog.DeleteLaw → PageLog.LeafPlan →
+  BuilderBudget.LeafSplit → PageLog.BranchPlan → BuilderBudget.BranchSplit →
+  Splice.LeafLaw → Splice.BranchLaw → PageLog.BranchSplice →
+    PlanDelete.Law ∧ TreeFlow.Cut.Law ∧ TreeFlow.Redirect.Law ∧
+    TreeFlow.InPlace.Law ∧ TreeFlow.Finish.Law ∧
+    TreeFlow.Grow.Law ∧ TreeFlow.LeafCall.Law ∧
+    TreeFlow.Rebuild.PackLaw ∧ TreeFlow.Rebuild.Law ∧
+    TreeFlow.Lift.Law ∧ TreeFlow.Repair.Law ∧
+    TreeFlow.Driver.Law ∧ TreeFlow.Driver.CursorLaw ∧
+    TreeFlow.Packing.GreedyLaw ∧ TreeFlow.Packing.ReplacementLaw ∧
+    TreeFlow.Level.Law ∧
+    TreeFlow.Repack.Law ∧ TreeFlow.SpliceRun.Law ∧
+    TreeFlow.Window.Law ∧
+    TreeFlow.Cascade.Law ∧
+    TreeFlow.RemovePath.Law ∧
+    TreeFlow.Prune.Law
+
+noncomputable def specs : SpecsV2 :=
+  { property := fun p =>
+      p.pointerWidthBits = 64 ∧
+      Specifies p 0 "rust-path-v1::tree_store::btree_base::LeafAccessor::<'a>::new"
+        Header.openLeaf ∧ Header.CachedLaw p ∧ RouteCode.Law ∧
+      TreeFlow.Fill.Law ∧ (PageLog.Law → TreeFlow.Proposal.Law) ∧
+      Paths }
+
+end Route
+
+-- Reproduce in the same pinned tree and shell as AssemblySpec.lean.
+-- Use the pinned nightly's rustfmt. Keep the page-store adapter but
+-- use a fresh btree_base.rs for the planner. Expand map and sum into
+-- an indexed scan. The two helper fields below never enter the plan.
+-- Recreate the controller bodies from the pin and compare them with
+-- the regression fixture before capture.
+--
+-- assembly=$out
+-- set -eo pipefail
+-- sysroot=$(rustc --print sysroot)
+-- export LD_LIBRARY_PATH="$sysroot/lib:${LD_LIBRARY_PATH:-}"
+-- out=$(mktemp -d)
+-- find src -name '*.rs' | LC_ALL=C sort >"$out/files"
+-- files=()
+-- while read -r f; do files+=(--source-file "$f"); done <"$out/files"
+--
+-- leaf="tree_store::btree_base::LeafAccessor::<'a>"
+-- inst="tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>"
+-- args='["u64","u32"]'
+-- opts=(anneal-rustc-capture capture --sysroot "$sysroot"
+--   --crate-name redb --edition 2024 --panic abort --overflow-checks
+--   --target x86_64-unknown-linux-gnu --experimental-tree-borrows)
+-- (
+--   mkdir "$out/store"
+--   cp -R src "$out/store/"
+--   cd "$out/store"
+--   cp "$assembly/store/src/error.rs" src/
+--   cp -R "$assembly/store/src/tree_store/page_store/." \
+--     src/tree_store/page_store/
+--   m=src/tree_store/btree_mutator.rs
+--   sed -i "99s/Vec<PageNumber>/[u8]/;116s/freed,/freed: \&mut [],/;
+--     100s/Arc<PageTracker>/PageTracker/" "$m"
+--   cat >>"$m" <<'EOS'
+-- trait Release {
+--     fn push(&mut self, number: PageNumber);
+-- }
+-- impl Release for [u8] {
+--     fn push(&mut self, _: PageNumber) { panic!() }
+-- }
+-- EOS
+--   sed -i '126s/self.freed/\&mut vec![]/' "$m"
+--   sed -i '1143,1146c\
+--     let mut removed_bytes = 0usize;\
+--     for \&index in removed_indexes {\
+--         removed_bytes += accessor.length_of_pairs(index, index + 1);\
+--     }' src/tree_store/btree_base.rs
+--   "${opts[@]}" --crate-root src/lib.rs "${files[@]}" \
+--     --instantiate "{\"path\":\"$inst::plan_leaf_delete\",\"args\":$args}" \
+--     --out-dir "$out/plan" >"$out/plan.json"
+-- )
+-- mkdir -p "$out/controller"
+-- src="$out/controller/lib.rs"
+-- sed -n '1,/^ *\/\/ Extracted builder inputs$/p' "$F/routes.rs" >"$src"
+-- b=src/tree_store/btree_base.rs
+-- {
+--     sed -n '727,735p;863p;873,926p' "$b"
+--     echo '}'
+--     sed -n '2031,2080p' "$b"
+--     echo '}'
+-- } | sed -E '
+--   s/(self\.children)\[index\] = (\(child, checksum\))/\1.replace(index, \2)/
+--   s/fn push_all<T: Page>/fn push_all/
+--   s/BranchAccessor<\x27_, T>/BranchAccessor<\x27_>/
+-- ' >>"$src"
+-- echo '}' >>"$src"
+-- sed -n '/^ *\/\/ Extracted controllers$/p' "$F/routes.rs" >>"$src"
+-- m=src/tree_store/btree_mutator.rs
+-- child_loop='for \&?\(child, child_checksum\) in \&?((partial_)?children) \{'
+-- child_body='for i in 0..\1.len() { let (child, child_checksum) = \1[i];'
+-- key_loop='for key in \&((partial_)?keys) \{'
+-- key_body='for i in 0..\1.len() { let key = \&\1[i];'
+-- writable='if self.page_allocator.uncommitted(page.get_page_number()) \&\& {'
+-- (
+--   sed -n '24,106p;124,127p' "$m"
+--   sed -n '1353,1374p' "$m"
+--   echo
+--   sed -n '161,215p;670,1167p;1184,1351p;1376,1422p;1455,1796p' "$m"
+--   printf '}\n'
+-- ) | sed -E -e '
+--   s/Arc<\[u8\]>/Buffer/
+--   s/Vec<PageNumber>/Freed/
+--   s/Arc<PageTracker>/PageTracker/
+--   s/^                (page|deleted_pairs),$/                ref \1,/
+--   s/(PartialBranch) \{ (children), (keys) \} =>/\1 { ref \2, ref \3 } =>/
+--   s/: (partial_(children|keys|child_page)),/: ref \1,/
+--   s/^([ ]*)\&deleted_pairs,/\1deleted_pairs,/
+-- ' -e "s/$child_loop/$child_body/" -e "s/$key_loop/$key_body/" \
+--   -e "s/let has_inplace_space = \|\| -> bool \{/$writable/" -e '
+--   306,307c\                } {
+--   s/\.to_vec\(\)/.owned()/g
+--   s/let \(new_page1,/let Split(new_page1,/
+--   s/want_key.then\(\|\| (.*)\);/if want_key { Some(\1) } else { None };/
+--   s/arc\.clone\(\)/arc.owned()/
+-- ' >>"$src"
+-- sed -n '/^ *\/\/ Cursor adapters$/,/^ *\/\/ End cursor adapters$/p' \
+--   "$F/routes.rs" >>"$src"
+-- python3 -I -B - "$m" src/tree_store/btree_base.rs >>"$src" <<'PY'
+-- from pathlib import Path
+-- import re, sys
+--
+-- m, b = (Path(x).read_text().splitlines() for x in sys.argv[1:])
+-- def use(i, j, lines=m):
+--     for line in lines[i-1:j]:
+--         line = line.replace("Vec<(PageImpl, usize)>", "SavedPath")
+--         line = line.replace("mut path:", "path:")
+--         line = line.replace("mut replacement:", "replacement:")
+--         line = line.replace("&[SplicedNode]", "&Vec<SplicedNode>")
+--         line = re.sub(r"\.expect\(.*?\)", ".unwrap()", line) if (
+--             ".expect(" in line and "tree is empty" not in line
+--         ) else line
+--         line = line.replace('expect("Key not found (tree is empty)")',
+--                             "unwrap()")
+--         line = re.sub(r"&[KV]::SelfType<'_>", "&[u8]", line)
+--         print(re.sub(r"[KV]::as_bytes\((\w+)\).as_ref\(\)", r"\1", line))
+--
+-- def walk(n="path.len()"):
+--     print("for i in 0.." + n + " {")
+--     print("let (page, child_index) = path.step(" + n + " - (i + 1));")
+--
+-- use(1059, 1059, b)
+-- print("entries: &OwnedEntryBuffer,")
+-- use(1061, 1068, b)
+-- print("""for i in 0..entries.num_pairs() {
+--     let (key, value) = entries.entry(i);
+--     let pair_bytes = key.len() + value.len();""")
+-- use(1070, 1088, b)
+-- print("""fn fill<'a, 'b>(allocator: &'b PageAllocator,
+--     allocated: &'b PageTracker, entries: &'a OwnedEntryBuffer,
+--     range: Range<usize>, fixed_key: Width, fixed_value: Width)
+--     -> LeafBuilder<'a, 'b> {
+--     let mut builder = LeafBuilder::new(allocator, allocated,
+--         range.len(), fixed_key, fixed_value);
+--     for i in range { let (key, value) = entries.entry(i);""")
+-- use(434, 436)
+-- print("""}
+-- fn preserved(accessor: &BranchAccessor<'_>, i: usize) -> SplicedNode {
+--     (accessor.child_page(i).unwrap(), accessor.child_checksum(i).unwrap(),
+--     match accessor.key(i) { Some(k)=>Some(k.owned()), None=>None })
+-- }""")
+-- use(106, 106)
+-- use(135, 159)
+-- use(218, 225)
+-- walk()
+-- use(227, 249)
+-- walk()
+-- use(251, 254)
+-- use(1424, 1447)
+-- use(1800, 1812)
+-- use(260, 266)
+-- print("assert!(replaced_children.start < replaced_children.end);")
+-- use(268, 268)
+-- print("""let ancestors = path.len()-1;
+-- let (parent_page, _) = path.step(ancestors);""")
+-- use(272, 304)
+-- print("""entries = extend(entries, &neighbor, at_back);
+-- if at_back {
+--     replaced_children = replaced_children.start..replaced_children.end+1;
+-- } else {
+--     replaced_children = replaced_children.start-1..replaced_children.end;""")
+-- use(310, 315)
+-- print("""let mut removed_leaf_pages =
+--     Vec::with_capacity(replaced_children.len());
+-- for i in replaced_children.start..replaced_children.end {
+--     removed_leaf_pages.push(accessor.child_page(i).unwrap());
+-- }""")
+-- use(320, 332)
+-- use(348, 348)
+-- for span, fresh in [("0..replaced_children.start", False),
+--                     ("0..replacement_leaves.len()", True),
+--                     ("replaced_children.end..old_children", False)]:
+--     print("for i in " + span + " {")
+--     if fresh:
+--         print("""let (page, ref bound) = replacement_leaves[i];
+--             builder.push_child(page, DEFERRED);""")
+--     else:
+--         print("""let page = accessor.child_page(i).unwrap();
+--             let checksum = accessor.child_checksum(i).unwrap();
+--             let key = accessor.key(i);""")
+--         use(350, 350)
+--     use(351, 351)
+--     use(356, 356)
+--     if fresh:
+--         print("builder.push_key(bound);")
+--     else:
+--         use(357, 357)
+--     use(358, 359)
+-- use(361, 366)
+-- walk("ancestors")
+-- use(368, 377)
+-- print("for i in 0..removed_leaf_pages.len() {")
+-- print("let page_number = removed_leaf_pages[i];")
+-- use(379, 382)
+-- use(389, 395)
+-- print("let entries = buffer;")
+-- use(398, 402)
+-- print("entries,")
+-- use(404, 414)
+-- print("""let last = plan[plan.len()-1].clone();
+-- let mut last_bytes = 0;
+-- for i in last.start..last.end {
+--     let (key, value) = entries.entry(i);
+--     last_bytes += key.len() + value.len();
+-- }""")
+-- use(417, 418)
+-- print("""let prev = plan[plan.len()-2].clone();
+-- plan = earlier(plan);""")
+-- use(421, 424)
+-- use(438, 441)
+-- print("""for index in 0..plan.len() {
+--     let range = plan[index].clone();
+--     let page = fill(self.page_allocator, self.allocated, entries,
+--         range.clone(), fixed_key, fixed_value).build()?;
+--     let last_key = entries.entry(range.end - 1).0;
+--     let next = if index + 1 < plan.len() { Some(plan[index+1].start) }
+--         else { match balance_tail { Some(ref x)=>Some(x.start),
+--                None=>None } };
+--     let separator = match next {
+--         Some(next) => branch_separator::<K>(last_key, entries.entry(next).0),
+--         None => Cow::Borrowed(last_key),""")
+-- use(448, 450)
+-- print("""if let Some(ref range) = balance_tail {
+--     let Split(page1, split_key, page2) = fill(self.page_allocator,
+--         self.allocated, entries, range.clone(), fixed_key,
+--         fixed_value).build_split::<K>()?;
+--     leaves.push((page1.get_page_number(), split_key));
+--     leaves.push((page2.get_page_number(),
+--         entries.entry(range.end - 1).0.owned()));""")
+-- use(455, 457)
+-- use(468, 474)
+-- print("""assert!(matches!(replaced, Some(_)) == matches!(*self.root,
+--     Some(_)));
+-- let length = match *self.root { Some(header)=>header.length, None=>0 };""")
+-- use(477, 477)
+-- print("""let mut nodes: Vec<SplicedNode> = Vec::with_capacity(leaves.len());
+-- for i in 0..leaves.len() {
+--     let (page, ref bound) = leaves[i];
+--     nodes.push((page, DEFERRED, Some(bound.owned())));
+-- }""")
+-- use(482, 484)
+-- print("if let Some((ref path, replaced_leaf)) = replaced {")
+-- use(486, 486)
+-- walk()
+-- use(488, 496)
+-- print("""let routes = match stored {
+--     None => true,
+--     Some(stored) => match &nodes[0].2 {
+--         Some(bound) => routes_le(bound, stored),
+--         None => true,
+--     },
+-- };
+-- if routes {
+--     let carried = if matches!(stored, None) {
+--         owned_bound(&nodes[0].2)""")
+-- use(513, 521)
+-- print("""nodes = Vec::with_capacity(1);
+-- nodes.push((new_page, DEFERRED, carried));""")
+-- use(523, 533)
+-- print("let root = nodes[0].0;")
+-- use(535, 535)
+-- print("for i in 0..removed_pages.len() {"
+--       " let page_number = removed_pages[i];")
+-- use(537, 540)
+-- use(545, 557)
+-- use(563, 565)
+-- use(573, 573)
+-- print("""for i in 0..child_index { children.push(preserved(&accessor,i)); }
+-- for i in 0..replacement.len() {
+--     let node = &replacement[i];
+--     let bound = if i+1 == replacement.len() && matches!(node.2, None) {
+--         match accessor.key(child_index) {
+--             Some(k) => Some(k.owned()), None => None,
+--         }
+--     } else { owned_bound(&node.2) };
+--     children.push((node.0, node.1, bound));
+-- }
+-- for i in child_index+1..count { children.push(preserved(&accessor,i)); }""")
+-- use(577, 578)
+-- use(584, 585)
+-- print("match &node.2 { Some(k) => k, None => panic!() }")
+-- use(589, 623)
+-- print("""if plan[plan.len()-1].len() == 1 && plan.len() >= 2 {
+--     let last = plan[plan.len()-1].clone();
+--     let previous = plan[plan.len()-2].clone();
+--     plan = earlier(plan);""")
+-- use(627, 627)
+-- print("""let middle = previous.end - 1;
+--     plan.push(previous.start..middle);
+--     plan.push(middle..last.end);
+-- } else {
+--     plan.push(previous.start..last.end);""")
+-- use(633, 636)
+-- print("""for i in 0..plan.len() {
+--     let range = plan[i].clone();
+--     let n = range.end - range.start;""")
+-- use(639, 641)
+-- print("n,")
+-- use(643, 644)
+-- print("for j in 0..n {"
+--       " let (ref page,ref checksum,_) = children[range.start+j];")
+-- use(646, 647)
+-- print("for j in 0..n-1 { let node = &children[range.start+j];")
+-- use(649, 654)
+-- print("owned_bound(&children[range.end-1].2),")
+-- use(656, 659)
+-- use(129, 131)
+-- use(661, 668)
+-- use(1169, 1182)
+-- print("}\n}\n}")
+-- PY
+-- cat >"$out/controller/rustfmt.toml" <<'TOML'
+-- edition = "2024"
+-- use_small_heuristics = "Max"
+-- imports_granularity = "Crate"
+-- group_imports = "StdExternalCrate"
+-- TOML
+-- # Wrap the copied comments, then apply the repository code width.
+-- fmt="$out/controller/rustfmt.toml"
+-- rustfmt --config-path "$fmt" --config wrap_comments=true,max_width=80 \
+--   "$src"
+-- rustfmt --config-path "$fmt" "$src"
+-- cmp "$F/routes.rs" "$src"
+-- (
+--   cd "$out/controller"
+--   roots=()
+--   for f in delete_leaf_indexes delete_leaf_helper \
+--       apply_child_deletion_result finish_deletion insert_inplace_helper \
+--       insert_bytes pop_leaf_entry delete_leaf_entries delete_key \
+--       insert delete insert_inplace replace_leaf_children \
+--       splice_insert_run; do
+--     roots+=(--instantiate "{\"path\":\"$inst::$f\",\"args\":$args}")
+--   done
+--   "${opts[@]}" --crate-root lib.rs --source-file lib.rs \
+--     --shard-min-bodies 240 --allow-unstable-feature=register_tool \
+--     "${roots[@]}" --out-dir "$out/flow" >"$out/flow.json"
+--   base=tree_store::btree_mutator::fill
+--   l="$base::LeafBuilder::<'a, 'b>"
+--   b="$base::BranchBuilder::<'a, 'b>"
+--   roots=()
+--   for n in new push push_all_except push_all_except_indexes; do
+--       roots+=(--select "$l::$n")
+--   done
+--   for n in new replace_child push_child push_all; do
+--       roots+=(--select "$b::$n")
+--   done
+--   "${opts[@]}" --crate-root lib.rs --source-file lib.rs \
+--     --shard-min-bodies 160 --allow-unstable-feature=register_tool \
+--     "${roots[@]}" --out-dir "$out/fill" >"$out/fill.json"
+-- )
+--
+-- proof=()
+-- for m in ReadMir EditMir EraseMir LeafMir RawMir BranchMir; do
+--   proof+=(--spec-file "$m=$assembly/$m.lean")
+-- done
+-- for m in PlanMir FlowMir FillMir; do
+--   case $m in
+--     PlanMir) dir=plan ;;
+--     FlowMir) dir=flow ;;
+--     FillMir) dir=fill ;;
+--   esac
+--   sed -e "s/^namespace Captured$/namespace $m/" \
+--     -e "s/^end Captured$/end $m/" \
+--     -e 's/_root_\.Char\.ofNat/Char.ofNat/g' \
+--     -e 's/_root_\.List\>/List/g' \
+--     -e 's/_root_\.String\.ofList/String.ofList/g' \
+--     "$out/$dir/Captured.lean" >"$out/$m.lean"
+--   proof+=(--spec-file "$m=$out/$m.lean")
+-- done
+-- for m in Spec FieldsSpec PageInputSpec CountSpec ReaderSpec \
+--     LeafHeaderSpec FlowSitesSpec RouteCodeSpec DispatchDataSpec \
+--     DispatchBlockSpec DispatchSpec LeafBuildSpec BranchBuildSpec \
+--     BuilderBudgetSpec LeafInputSpec EditInputSpec LeafEditSpec \
+--     EditExecSpec EditTailSpec InsertTailSpec EditTraceSpec \
+--     LeafEraseSpec RemoveTailSpec BulkTailSpec EraseCalcSpec \
+--     BulkInputSpec CompactSpec EraseTraceSpec LeafExecSpec RawInputSpec \
+--     RawExecSpec BranchInputSpec BranchReaderSpec JournalSpec \
+--     PageCallsSpec DispositionSpec PlanQuerySpec TreeFlowSpec \
+--     TreeEffectSpec FlowBranchSpec RedirectSpec BuilderLimitSpec \
+--     FlowVectorSpec CutFlowSpec SingleFlowSpec NarrowPlanSpec \
+--     CutEffectSpec RootWriteSpec InPlaceSpec GrowSpec LeafActionSpec \
+--     BatchSpec SpliceSpec BuilderPlanSpec BatchWriteSpec \
+--     BatchInsertSpec LiftBuildSpec RepairSpec NeighborSpec JoinedSpec \
+--     RepairDropSpec InnerSpec NearLawSpec SearchPathSpec CursorSpec \
+--     GreedySpec TailSpec LeafOutputSpec LevelSpec LevelBuildSpec \
+--     LevelLiveSpec RepackSpec SpliceRiseSpec SpliceRunSpec \
+--     WindowBuildSpec WindowRangeSpec WindowContractSpec CascadeStepSpec \
+--     CascadeSpec RemovePathParentSpec RemovePathPlanSpec \
+--     RemovePathRootSpec RemovePathSpec PruneStartSpec PruneSpec \
+--     FillInputSpec ProposalSpec RouteSpec; do
+--   proof+=(--spec-file "$m=$F/$m.lean")
+-- done
+-- for m in RouteCodeProofs Tree Decode LeafEraseProofs LeafEditProofs \
+--     FillInput BuilderLimit NarrowLimits PageBase TreeEffect \
+--     ProposalProofs PlanDecide CutBulk SingleLookup CutEffect FlowFields \
+--     FlowSequence RedirectEqual RedirectEffect InPlacePath FlowIndex \
+--     RootWrites GrowWrite LeafSafety LeafMiss BatchFit BatchDouble \
+--     BatchSingle BatchInsert LiftFinish LiftFit Neighbors JoinedFit \
+--     NeighborWalk InnerMerge NearMerge SearchCall SearchDriver \
+--     CursorLoop CursorDriver GreedyFill GreedyPlan TailSum SpliceLeaves \
+--     LeafMore TailLayout LeafReplacement SpliceBranches LevelChoose \
+--     LevelFeed LevelLive SpliceLog SpliceCommit RepackOld RepackAdjust \
+--     RepackLaw SpliceWalk SpliceUp SplicePacked SpliceAlive SpliceProofs \
+--     WindowRebuild WindowRange WindowProofs CascadeHeld CascadeEdit \
+--     CascadeProofs RemovePathJoin RemovePathAction RemovePathRoot \
+--     RemovePathProofs PruneAvoid PruneProofs RoutePaths HeaderSlice \
+--     HeaderRun PageInputProofs FieldBounds SharedTypes ReadTypes \
+--     SharedTree SharedHeap SharedRange SharedNodes SharedBorrow \
+--     SharedSegment SharedRelease SharedRules CountRoots SharedRoots \
+--     CountLoad CountSteps TbTrace CountRun CountReceiver WidthRead \
+--     TbSteps SharedArith SharedOption SharedUse SharedFrame ReadRecord \
+--     SharedCall SharedReturn SharedMethod SharedFinish SharedSeed \
+--     SharedEntry SharedSubslice SharedGet KeySection ReaderCall \
+--     ReaderBounds WidthEffects ReaderWidth KeyCheck SharedData \
+--     SharedTry SharedWord ReaderSlices KeyTable ValueCheck ValueTable \
+--     SharedArray ReaderArray OffsetRead KeyFixed ValueFixed KeyStart \
+--     ValueStart ReaderRanges EntryReturn SharedPair EntrySlices \
+--     EntryCall ReaderProofs HeaderLaws RouteVerify; do
+--   proof+=(--proof-file "$m=$F/$m.lean")
+-- done
+-- cargo anneal verify --export-lean-lib --lean-memory-mb 4096 \
+--   --format json --artifacts "$out/art" \
+--   --capture "$(command -v anneal-rustc-capture)" --sysroot "$sysroot" \
+--   --lean "$(command -v lean)" rustc src/lib.rs \
+--   --crate-name redb --edition 2024 --panic abort --overflow-checks \
+--   "${files[@]}" --select "$leaf::new" \
+--   --spec-decl RouteSpec:Route.specs \
+--   --theorem RouteVerify:Route.verify \
+--   "${proof[@]}" >"$out/receipt.json"
+-- for m in PlanMir FlowMir FillMir; do
+--   case $m in
+--     PlanMir) dir=plan ;;
+--     FlowMir) dir=flow ;;
+--     FillMir) dir=fill ;;
+--   esac
+--   (
+--     cd "$out/$dir"
+--     export LEAN_PATH="$out/$dir:$out/art/lean-lib"
+--     opts=(-j1 -DElab.async=false -Ddebug.skipKernelTC=false)
+--     lean "${opts[@]}" -o Captured.olean Captured.lean
+--     lean "${opts[@]}" --stdin <<EOF
+-- prelude
+-- import Captured
+-- import $m
+-- theorem same_program : $m.program = Captured.program := rfl
+-- theorem same_meta : $m.tbProgramMeta = Captured.tbProgramMeta := rfl
+-- EOF
+--   )
+-- done
+-- cargo anneal inspect --format json --verify-artifacts "$out/art" \
+--   --allow-anneal-unstable=capture_alpha,mir_ast,mir_semantics,refinement \
+--   --require-exact-artifacts "$out/receipt.json"
+--
+-- Link the exact same programs that AssemblySpec checked above.
+-- (
+--   cd "$out"
+--   export LEAN_PATH="$out:$assembly/art/lean-lib:$out/art/lean-lib"
+--   export LEAN_PATH="$LEAN_PATH:$writer/art/lean-lib:$editor/art/lean-lib"
+--   export LEAN_PATH="$LEAN_PATH:$eraser/art/lean-lib:$brancher/art/lean-lib"
+--   opts=(-j1 -DElab.async=false -Ddebug.skipKernelTC=false)
+--   cp "$F/AssemblyLink.lean" "$F/RouteLink.lean" .
+--   lean "${opts[@]}" -o AssemblyLink.olean AssemblyLink.lean
+--   lean "${opts[@]}" -o RouteLink.olean RouteLink.lean
+--   for m in SplitCall SplitTail SplitPaths CastStart \
+--       BranchCastAbort BranchCastStep BranchCastSeries BranchCast CastBranch \
+--       LeafCastPlan LeafCastAbort LeafCastStep LeafCastSeries CastLeaf \
+--       MutationLinks; do
+--     cp "$F/$m.lean" .
+--     lean "${opts[@]}" -o "$m.olean" "$m.lean"
+--   done
+--   lean "${opts[@]}" --stdin <<'EOF'
+-- prelude
+-- import MutationLinks
+-- #print axioms Route.mutations
+-- #print axioms Route.dispatch
+-- #print axioms Route.permission
+-- #print axioms Route.proposals
+-- #print axioms RouteCode.law
+-- #print axioms SplitCall.insertLeaf
+-- #print axioms SplitCall.insertBranch
+-- #print axioms SplitCall.repairLeaves
+-- #print axioms SplitCall.repairBranches
+-- #print axioms SplitCall.tailSplit
+-- #print axioms CastPath.returns
+-- #print axioms CastPath.outcomes
+-- #print axioms CastPath.success
+-- #print axioms CastPath.lastByte
+-- EOF
+-- )
+
+-- Coverage at redb 9203dbccaaf0021baab2898820f32888c4120197
+--
+-- * PlanDelete checks plan_leaf_delete against the store adapter above.
+--   Check the scan against the saved leaf and the deletion thresholds.
+-- * Fill checks the builder inputs. Use a vector handle with a length
+--   and initial reservation. Specialize push_all to the page interface,
+--   push_key to a borrowed slice and indexed assignment to replace.
+--   Check the calls, arguments, counters and reservations before each
+--   write. The vector contract supplies successful allocation and stores
+--   each item at the indicated position. The copy loops read each
+--   surviving row or original child, checksum and key in order.
+-- * In TreeFlow, Cut covers delete_leaf_at_position, delete_leaf_helper,
+--   delete_leaf_indexes, build_leaf_except_indexes and deferred removal.
+--   Finish checks finish_deletion and finalize_branch_builder, including
+--   a saved image after retirement and the zero- and one-child cases.
+-- * Redirect checks replace_branch_child. Repair checks the five outcomes
+--   in apply_child_deletion_result. Check both neighbor choices, the
+--   large-leaf exception, sibling order, the parent separator, both
+--   builder identities, splitting again and the retirement calls.
+-- * InPlace follows insert_inplace_helper down the whole supplied path.
+--   Grow checks insert_bytes, including empty trees and new roots.
+--   LeafCall, Rebuild and Lift check insert_helper at leaves and branches.
+--   Cascade connects the calls across the full path, including the new
+--   root, and proves readability for the combined write sequence.
+--   Route.permission links the space tests to the same input page.
+--   Tip.Retains accounts for a longer stored key on an in-place hit.
+--   The public pair limit constrains new inputs. The builder limit
+--   for stored rows also admits such a retained key and new value.
+-- * Driver checks insert, delete, delete_key and insert_inplace. It
+--   follows delete_helper and delete_branch_helper, plus the saved paths
+--   in delete_leaf_entries and pop_leaf_entry. RemovePath links each
+--   return to the repair in the next frame and then to finish_deletion.
+--   Search and saved cursor paths both preserve the guarded page
+--   during ancestor repair. A single in-place erase follows root
+--   installation when the value guard drops. Bulk erases are immediate.
+-- * Packing checks pack_leaf_ranges, fill and build_replacement_leaves,
+--   including the sparse tail. Level checks the build_branch_nodes scan,
+--   repair and builder loops and the nested separator helper.
+-- * Repack checks preserved and rebuild_branch_level. SpliceRun follows
+--   splice_insert_run across the old path, pointer updates, extra branch
+--   levels, root installation and deferred releases. Root additions
+--   use Counted, a structural count witnessed by distinct live leaves
+--   enumerated in physical order. A run identifies the newly inserted
+--   segment between the retained prefix and suffix. Window follows
+--   replace_leaf_children, including absorption, all three child loops,
+--   the resulting builder arguments and retirement after ancestor repair.
+--   Prune checks the intervening repair calls on that saved path.
+--   It derives the empty tree count and checks the installed root
+--   survives releasing the parent and all replaced leaves.
+--   The cursor input supplies a subsequence of the replaced leaves and
+--   the count removed. Counts uses the public page size from
+--   tree_store/page_store/header.rs. Only test and fuzzing builds expose
+--   Builder::set_page_size (db.rs).
+-- * Route.proposals identifies the first failed count or offset cast
+--   and verifies the preceding writes. It also covers lists of writes
+--   for which every conversion succeeds.
+-- * CastPath.outcomes uses the leaf and branch constructor receipts
+--   and follows the raw writers through the first failed conversion.
+--   A count failure leaves the tag written. An offset failure includes
+--   the earlier changes to the buffer. CastPath.returns relates each
+--   build's conversions to those calls. CastPath.success discharges
+--   the conversion tests for a sequence of completed calls.
+--   CastPath.lastByte checks the two-separator boundary at 4 GiB.
+-- * SplitCall checks the original builder before the two writes.
+--   insertLeaf and insertBranch follow the insertion path. repairLeaves
+--   and repairBranches cover repeat splits after deletion. tailSplit
+--   uses the greedy rejection to justify an unconditional split of the
+--   last two leaf ranges and checks the grants after the earlier writes.
+-- * Route.mutations applies the page and split proofs from Assembly to
+--   the controllers. Route.dispatch converts their Verified logs into
+--   checked calls using the raw writers, edits and removal proofs. It
+--   checks each input prefix and the sizes of the resulting pages. For
+--   each new buffer, instantiate LeafStart or BranchStart with the
+--   corresponding constructor receipt to obtain the initialized bytes.
+--   Retained pages remain readable in every intermediate store.
+--
+-- RouteCode names every target, including the external interfaces.
+-- The controller adapter marks 70 methods and functions with
+-- assume_stub. These are call sites in the supplemental captures,
+-- outside the constructor selected by the v2 receipt. The controller
+-- checks use contracts for those calls. Route.dispatch supplies the
+-- corresponding page write results from independent proofs.
+-- The projection checks 64-bit values, branches, selected call operands
+-- and results. The adapter uses page and guard handles. It borrows saved
+-- vectors, replaces Arc by a byte vector, spells loops using indices,
+-- inlines the space-test closure and expands lazy options. The adapters
+-- read saved path entries and copy a range prefix for truncation.
+-- Copying a borrowed byte span uses the owned-slice interface. The two
+-- concrete types distinguish the key and value width queries. The proofs
+-- supply their answers symbolically for fixed or variable columns.
+--
+-- The contracts require lawful input widths and sizes, correct search
+-- positions, subtree order and counts, permitted writes and exclusive
+-- storage of the requested capacity. For oversized multi-entry writes,
+-- the completed paths require success of the checked conversions.
+-- The proposal theorem omits this premise for new leaves and branches.
+-- AssemblySpec describes the page-store boundary.
+-- The path relation erases borrow, layout and drop effects. It covers
+-- successful dispatch and uses call contracts at each layer. It does
+-- not establish cache ownership or the lifetimes of outstanding guards.
+-- Keep the linked kernel checks separate from the per-receipt audits.

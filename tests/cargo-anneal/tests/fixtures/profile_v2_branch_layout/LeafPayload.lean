@@ -30,7 +30,7 @@ private abbrev marked (c : Field) (d : Data) (a : Entry) :=
 private abbrev copied (c : Field) (d : Data) (a : Entry) :=
   LeafBuild.write (marked c d a) (pos c d) (input c a)
 
-private theorem bound (c : Field) (p : Plan d a) :
+private theorem bound (c : Field) (p : Attempt d a) :
     pos c d + (input c a).length ≤ (marked c d a).length := by
   cases c with
   | key => exact p.keyEmit.2.bound
@@ -140,7 +140,7 @@ private theorem prepare (c : Field) {t : Nat}
 
 private theorem measure (c : Field)
     (h : Running d (some a) (marked c d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a)
     (next : ∀ y t, Running d (some a) (marked c d a) s y → Owner y t →
       LeafPlan.run d a s y (pick c 42 75) 0 (measured c d a)
         (wholeTags c d t)) :
@@ -253,7 +253,7 @@ private theorem makeRange (c : Field) {t : Nat}
 
 private theorem index (c : Field) {t : Nat}
     (h : Running d (some a) (marked c d a) s x)
-    (full : Owner x t) (p : Plan d a)
+    (full : Owner x t) (p : Attempt d a)
     (next : ∀ y u, Running d (some a) (marked c d a) s y → Owner y u →
       LeafPlan.run d a s y (pick c 44 77) 0 (indexed c d a)
         (rangeTags c d u)) :
@@ -314,7 +314,7 @@ private theorem copyArgsAt (c : Field) (d : Data) (a : Entry) (t u q : Nat)
 private theorem store (c : Field) {t u q : Nat}
     (h : Running d (some a) (marked c d a) s x)
     (dest : Owner x u) (src : (x.path (LeafArgument.id c)).reader q)
-    (p : Plan d a)
+    (p : Attempt d a)
     (next : ∀ r y, Running d (some a) (copied c d a) r y →
       (y.path 1).tip = 2 →
       LeafPlan.run d a r y (pick c 45 78) 4
@@ -339,7 +339,7 @@ private theorem store (c : Field) {t u q : Nat}
 
 private theorem copy (c : Field) {t : Nat}
     (h : Running d (some a) (marked c d a) s x)
-    (range : Owner x t) (p : Plan d a)
+    (range : Owner x t) (p : Attempt d a)
     (next : ∀ u y, Running d (some a) (copied c d a) u y →
       (y.path 1).tip = 2 →
       LeafPlan.run d a u y (pick c 45 78) 4
@@ -368,7 +368,7 @@ private theorem copy (c : Field) {t : Nat}
 /-- Copy the key into its reserved range and restore the page writer
 before the budget check. -/
 theorem key (h : Running d (some a) (markedKey d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a)
     (next : ∀ u y, Running d (some a) (mid d a) u y →
       (y.path 1).tip = 2 →
       LeafPlan.run d a u y 45 4 (budget d a) (budgetTags d)) :
@@ -382,7 +382,7 @@ theorem key (h : Running d (some a) (markedKey d a) s x)
 /-- Copy the value into the page containing the key and restore the page
 writer before the counter increment. -/
 theorem value (h : Running d (some a) (markedValue d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a)
     (next : ∀ u y, Running d (some a) (after d a).page u y →
       (y.path 1).tip = 2 →
       LeafPlan.run d a u y 78 4 (LeafLocals.finish d a) (finalTags d)) :

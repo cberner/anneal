@@ -37,7 +37,7 @@ private abbrev tested (c : Field) (d : Data) (a : Entry) (missing : Bool) :=
 
 -- Both tables use the four-byte header plus the row displacement.
 -- Only the value table needs a further adjustment for the key table.
-private theorem locate (c : Field) (p : Plan d a)
+private theorem locate (c : Field) (p : Attempt d a)
     (limit : 4 + 4 * d.index < 2 ^ 64)
     (next : LeafPlan.run d a s x (pick c 30 56) 2
       (tableAt c d a (4 + 4 * d.index) (afterTable c d)) (tagList c d .none)) :
@@ -128,7 +128,7 @@ private theorem skipKeys (h : Running d (some a) (mid d a) s x)
 -- The fixed-width path bypasses the table write. Its pointer local
 -- remains blank and has no tag at the payload checkpoint.
 private theorem branch (c : Field) (h : Running d (some a) (page c d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a)
     (write : ∀ y, Running d (some a) (page c d a) s y → (y.path 1).tip = 2 →
       c.width d = none → loaded c d a s y)
     (fixed : ∀ n, c.width d = some n →
@@ -168,7 +168,7 @@ private theorem branch (c : Field) (h : Running d (some a) (page c d a) s x)
 /-- Load the row index into local 69. Variable-width keys use the slot
 immediately after the header and the preceding key offsets. -/
 theorem key (h : Running d (some a) d.page s x) (tip : (x.path 1).tip = 2)
-    (p : Plan d a)
+    (p : Attempt d a)
     (write : ∀ y, Running d (some a) d.page s y → (y.path 1).tip = 2 →
       d.c.keyWidth = none → LeafOffset.loaded .key d a s y)
     (fixed : ∀ y n, Running d (some a) d.page s y → (y.path 1).tip = 2 →
@@ -204,7 +204,7 @@ theorem key (h : Running d (some a) d.page s x) (tip : (x.path 1).tip = 2)
 /-- Select the value table on the page after the key write, retaining
 the optional key pointer and its tag across the width test. -/
 theorem value (h : Running d (some a) (mid d a) s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a)
     (write : ∀ y, Running d (some a) (mid d a) s y → (y.path 1).tip = 2 →
       d.c.valueWidth = none → LeafOffset.loaded .value d a s y)
     (fixed : ∀ y n, Running d (some a) (mid d a) s y → (y.path 1).tip = 2 →

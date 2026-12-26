@@ -127,3 +127,20 @@ theorem widthProv {w : Option Nat} {data : List AllocByte}
   cases w <;> exact h.clean
 
 end LeafRecord
+
+namespace PageInput
+open Spec
+
+theorem fit_column {xs : List Bytes} {w : Option Nat} {pos : Nat}
+    (nonempty : xs ≠ []) (column : fitsColumn w pos xs)
+    (small : xs.flatten.length < 18446744073709551616) : fits w := by
+  intro n eq
+  subst w
+  cases xs with
+  | nil => exact False.elim (nonempty rfl)
+  | cons x xs =>
+    have len := column x (.head _)
+    rw [List.flatten_cons, List.length_append, len] at small
+    exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) small
+
+end PageInput

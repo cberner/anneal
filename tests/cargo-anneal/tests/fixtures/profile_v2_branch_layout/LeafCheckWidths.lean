@@ -18,7 +18,7 @@ open Trusted.MirAst Trusted.MirSemantics Spec TbTrace
 open LeafContext LeafState WriterHeap
 open LeafWidth (Field)
 open LeafArgument (input)
-open LeafPlan (Plan)
+open LeafPlan (Attempt)
 open LeafSlots (head checks dead blank tags tail initial)
 open WriterSpill (pointer)
 open WriterCompare (WordAt pair pairTags)
@@ -284,7 +284,7 @@ private theorem fixed (f : Field)
 
 private theorem check (f : Field)
     (h : Running d (some a) d.page s x) (tip : (x.path 1).tip = 2)
-    (p : Plan d a)
+    (p : Attempt d a)
     (next : ∀ st y, Running d (some a) d.page st y → (y.path 1).tip = 2 →
       LeafPlan.run d a st y (start f + 6) 1 (initial a)) :
     LeafPlan.run d a s x (start f) (mentionIdx f) (active f a) := by
@@ -297,8 +297,8 @@ private theorem check (f : Field)
   | some n =>
     have same : n = (input f a).length := by
       cases f with
-      | key => exact p.keyMatches width
-      | value => exact p.valueMatches width
+      | key => exact p.key.width width
+      | value => exact p.value.width width
     rw [same] at width
     refine fixed f hy ty width ?_ next
     cases f with
@@ -307,7 +307,7 @@ private theorem check (f : Field)
 
 /-- At the first place mention, StorageLive has initialized local 4. -/
 theorem afterStorageLive (h : Running d (some a) d.page s x)
-    (tip : (x.path 1).tip = 2) (p : Plan d a)
+    (tip : (x.path 1).tip = 2) (p : Attempt d a)
     (next : ∀ u y, Running d (some a) d.page u y → (y.path 1).tip = 2 →
       LeafPlan.run d a u y 12 1 (initial a)) :
     LeafPlan.run d a s x 0 1 ((initial a).set 4 (slot .unit)) := by
@@ -318,7 +318,7 @@ theorem afterStorageLive (h : Running d (some a) d.page s x)
 /-- Both width checks restore the entry slots and the page tag at bb12:1.
 Each fixed-width check leaves two retired allocations in memory. -/
 theorem run (h : Running d (some a) d.page s x) (tip : (x.path 1).tip = 2)
-    (p : Plan d a)
+    (p : Attempt d a)
     (next : ∀ u y, Running d (some a) d.page u y → (y.path 1).tip = 2 →
       LeafPlan.run d a u y 12 1 (initial a)) :
     LeafPlan.run d a s x 0 0 (initial a) := by

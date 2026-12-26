@@ -74,11 +74,23 @@ def ReadableBuild : Prop :=
       old.length < 18446744073709551616 → db p = some page →
       Fields.LeafFields l.config page xs
 
+-- A large count must abort on the actual constructor, including its
+-- initial tag write. No table offsets or writer result are assumed.
+def CountAbort (p : Program) : Prop :=
+  ∀ b, Trusted.MirSemantics.getElem? p.bodies 0 = some b →
+    ∀ (old : Bytes) count kw vw budget,
+      4 ≤ old.length → old.length < 2^63 → 65536 ≤ count → count < 2^64 →
+      fits kw → fits vw → budget < 2^64 →
+      let q : Query := ⟨[view old, word count, width kw, width vw, word budget],
+        PageInput.supplied .mut old⟩
+      ValidEntryArgsV2 b q ∧
+        Exact p 0 q (.aborted (PageInput.supplied .mut (1 :: old.drop 1)))
+
 noncomputable def specs : SpecsV2 :=
   { property := fun p =>
       p.pointerWidthBits = 64 ∧
       Specifies p 0 "rust-path-v1::tree_store::btree_base::RawLeafBuilder::<'a>::new"
         model ∧ HeaderLaw p ∧ Begins p ∧ LeafBuild.BuildLaw ∧ ReadableBuild ∧
-        LeafExec.Law }
+        LeafExec.Law ∧ CountAbort p }
 
 end LeafNew

@@ -94,29 +94,34 @@ theorem update : ReadableUpdate := by
   | inl mem => exact valid q mem
   | inr eq => subst q; exact ok
 
-theorem buildCalls : RawExec.BuildCalls := by
-  intro c p old ps ks ready small sums
-  let ⟨_, _, _, bound, room, ne, narrow, _, fits⟩ := ready
-  have space : dataStart c.keyWidth ks.length ≤ old.length :=
-    Nat.le_trans (Nat.le_add_right _ ks.flatten.length) room
-  have len : ks.flatten.length < 18446744073709551616 :=
-    Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) room) bound
-  have fit := fit_column ne fits len
-  refine ⟨?_, ?_, ?_⟩
-  · intro child found ok
-    have same := (new_page false space).1
-    refine ⟨RawProof.first fit narrow ?_ ?_ ok _, write_first_page room found _ _⟩
-    · rw [same]
-      exact small
-    · rw [same]
-      exact Nat.le_trans (Nat.le_add_right _ _) space
-  · intro i page key child h atKey atChild ok
-    exact RawProof.step fit narrow small room fits h atKey atChild ok
-  · let ⟨out, ran, done⟩ :=
-      (build_law c p old ps ks ready).2 false sums |>.2 (fun _ => none)
-    refine ⟨out, ran, RawProof.finish fit narrow ?_⟩
-    rw [done.2.1]
-    exact small
+theorem countAbort : CountAbort program := by
+  intro b hb old count kw room small over bound hk
+  have body : body_0 = b := Option.some.inj hb
+  subst b
+  let cm := supplied .mut old
+  let v := view old
+  let q : Query := ⟨[v, word count, width kw], cm⟩
+  let ⟨hc, ref, _, _⟩ := supply .mut (xs := old) small
+  have good : ValidEntryArgsV2 body_0 q := by
+    have head := refsValidInMem_of_refValid ref
+    refine ⟨hc, ?_, ?_, ?_, ?_⟩
+    · have cnt := word_ok bound
+      exact Bool.and_eq_true_iff.mpr ⟨rfl, Bool.and_eq_true_iff.mpr
+        ⟨cnt, Bool.and_eq_true_iff.mpr ⟨width_ok hk, rfl⟩⟩⟩
+    · exact Bool.and_eq_true_iff.mpr ⟨head, by cases kw <;> rfl⟩
+    · cases kw <;> rfl
+    · cases kw <;> rfl
+  exact ⟨good, by
+    let ⟨o, he, actual⟩ := (constructor.2.2 q good).2
+    let ret := initial v (width kw) (word count)
+    let n := (BitVec.ofNat 128 count).toNat
+    change (if n = 0 then some (TerminalOut.aborted cm)
+      else start cm base (UInt64.ofNat old.length) 2 n ret) = some o at he
+    unfold n at he
+    rw [countWord bound, ite_eq_right (Nat.ne_of_gt (Nat.lt_of_lt_of_le
+      (by decide : 0 < 65536) over)), tooMany 2 ret room small over] at he
+    cases he
+    exact actual⟩
 
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
@@ -127,6 +132,6 @@ theorem verify : Expected.claim := by
     | succ i => cases h
   · exact ⟨rfl, ⟨body_0, constructor.1, rfl, fun q hv =>
       (constructor.2.2 q hv).2⟩, header, begins, build_law, readable,
-      replace_law, update, buildCalls, RawProof.replace⟩
+      replace_law, update, buildCalls, RawProof.replace, countAbort⟩
 
 end BranchNew

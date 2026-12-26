@@ -52,6 +52,11 @@ inductive Path (b : Body) (post : Data → Prop)
     step b pc s = some (t, .invoke id vs dst next) →
     Path b post stopAt next (put t dst (some v)) es →
     Path b post stopAt pc s (.call id vs v :: es)
+  | copy {pc s t dst lo hi src ret next es} :
+    step b pc s = some (t, .copy dst lo hi src ret next) →
+    lo ≤ hi ∧ hi ≤ dst.length ∧ src.length = hi - lo →
+    Path b post stopAt next (put t ret (some unit)) es →
+    Path b post stopAt pc s (.copy dst lo hi src :: es)
   | cursors {pc s t id page x y src dst span ret next u v es} :
     step b pc s = some (t, .cursors id page x y src dst span ret next) →
     Path b post stopAt next (put (put (put t x (some (.word u))) y
@@ -89,6 +94,13 @@ inductive Path (b : Body) (post : Data → Prop)
   | done {pc s t v} :
     step b pc s = some (t, .done v) → post v → Path b post stopAt pc s []
   | cut {pc s} : stopAt pc s → Path b post stopAt pc s []
+
+  -- Resolve a computed comparison before passing it to a callee.
+  -- The numeric flag has the same truth value as the original test.
+  | resolve {pc s p es} (i : Nat) (v : Bool) :
+    s i = some (.test p) → (p ↔ v = true) →
+    Path b post stopAt pc (put s i (some (.word (if v then 1 else 0)))) es →
+    Path b post stopAt pc s es
 
 abbrev Run (b : Body) (out : Data) :=
   Path b (fun v => v = out) (fun _ _ => False)

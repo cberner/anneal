@@ -486,12 +486,12 @@ mutual
     (`adtSingleOtherVariantV2`), and its fields must have layouts, be aligned,
     lie inside the enum, be pairwise disjoint (`structFieldSpansV2`), and not
     overlap the tag when tagged (`adtVariantTaggedV2`).
-  - When uninhabited (`isInhabitedV2TyList fs = false`), `rustc_abi` uses
-    `uninhabited_variant` (`FieldsShape::Union`, all fields nominally at
-    offset `0` without contributing size/alignment to the enum); it cannot be
-    the selected variant of `.single` or the untagged variant of `.niche`, and
-    every field must carry an offset and a valid Profile v2 layout
-    (`fieldsHaveLayoutV2`). -/
+  - When uninhabited (`isInhabitedV2TyList fs = false`), it holds no value, so
+    its fields may overlap each other, the tag, and the end of the enum. It
+    cannot be the selected variant of `.single` or the untagged variant of
+    `.niche`, and every field must carry an offset and a valid Profile v2
+    layout (`fieldsHaveLayoutV2`). The padding of a union depends on the
+    offsets (`isDataByteV2`), which are those of `rustc_abi`. -/
   noncomputable def adtVariantWfV2 (l : AdtEnumLayout) (i : Nat) :
       MirTy → Bool
     | .struct_ sl fs =>
@@ -517,8 +517,8 @@ mutual
     | _ => false
 
   /-- Return `true` when every field type in `tys` has a valid Profile v2
-  layout (`layoutOfArrayV2`). Used for uninhabited enum variants whose fields
-  are not placed in memory (`FieldsShape::Union`). -/
+  layout (`layoutOfArrayV2`). Used for uninhabited enum variants, whose fields
+  need not fit in the enum (`adtVariantWfV2`). -/
   noncomputable def fieldsHaveLayoutV2 : List MirTy → Bool
     | [] => true
     | ty :: tys =>

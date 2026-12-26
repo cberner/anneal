@@ -168,46 +168,26 @@ noncomputable def updateValAtProjV2 :
       | _, _ => .error .unsupported
     | _ => .error .unsupported
   | .union_ l fs, .bytes bs, .field idx fTy :: rest, newVal =>
-    if !isSupportedV2DataTy (.union_ l fs) then
-      .error .unsupported
-    else
-      match layoutOfTyV2 (.union_ l fs), getElem? fs idx with
-      | some uLay, some elemTy =>
-        if !Nat.beq bs.length uLay.size || !unionBytesNoProv bs ||
-            !MirTy.beq elemTy fTy then
-          .error .unsupported
-        else
-          match layoutOfTyV2 elemTy with
-          | none => .error .unsupported
-          | some fLay =>
-            if !Nat.ble fLay.size bs.length then
-              .error .unsupported
-            else
-              let updRes : Except FaultKind Val :=
-                match rest with
-                | [] =>
-                  if checkValV2 newVal elemTy then .ok newVal
-                  else .error .unsupported
-                | _ :: _ =>
-                  match decodeValV2 profileV2TargetEndian elemTy
-                      (bs.take fLay.size) with
-                  | .error k => .error k
-                  | .ok none => .error .undefined
-                  | .ok (some oldElem) =>
-                    updateValAtProjV2 elemTy oldElem rest newVal
-              match updRes with
-              | .error k => .error k
-              | .ok elem' =>
-                match encodeValV2 profileV2TargetEndian elemTy elem' with
-                | .error k => .error k
-                | .ok fBytes =>
-                  if !unionBytesNoProv fBytes then
-                    .error .unsupported
-                  else
-                    match overwriteBytesAt bs 0 fBytes with
-                    | some bs' => .ok (.bytes bs')
-                    | none => .error .unsupported
-      | _, _ => .error .unsupported
+    -- Only the bytes of the place that is written change. The rest of field
+    -- `idx` need not have a value, and its padding keeps the one it has.
+    match layoutOfTyV2 (.union_ l fs),
+        projectMemoryLayoutV2 (.union_ l fs) (.field idx fTy :: rest) with
+    | none, _ => .error .unsupported
+    | some _, .error k => .error k
+    | some uLay, .ok (leafTy, off) =>
+      if !Nat.beq bs.length uLay.size || !unionBytesNoProv bs ||
+          !checkValV2 newVal leafTy then
+        .error .unsupported
+      else
+        match encodeValV2 profileV2TargetEndian leafTy newVal with
+        | .error k => .error k
+        | .ok leafBytes =>
+          if !unionBytesNoProv leafBytes then
+            .error .unsupported
+          else
+            match overwriteBytesAt bs off leafBytes with
+            | some bs' => .ok (.bytes bs')
+            | none => .error .unsupported
   | _, _, _, _ => .error .unsupported
 
 /-- Validate a non-deref `.field` / `.constantIndex` projection tail against

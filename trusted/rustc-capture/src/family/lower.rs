@@ -1000,7 +1000,8 @@ impl<'tcx> LoweringCtx<'tcx> {
     }
 
     /// Lower what happens before a panic, with the new locals at the end of
-    /// `local_tys`.
+    /// `local_tys`. As for `PanicSequence::statements`, this can only fail if
+    /// there are too many locals.
     fn lower_panic_steps(
         &mut self,
         local_decls: &mir::LocalDecls<'tcx>,

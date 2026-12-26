@@ -389,6 +389,56 @@ pub fn local() -> u8 { m::Unnamed(1).g(2) }
             vec![open("m::Unnamed::g", &["m::Unnamed::g::<u8>"])],
         ),
         (
+            // `Public.make().g(5u64)` compiles in a downstream crate.
+            "type_from_a_private_name_in_an_impl_header",
+            "
+mod m {
+    pub struct Unnamed(pub(crate) u8);
+    impl Unnamed { pub fn g<T: Copy>(&self, t: T) -> T { t } }
+    impl Default for Unnamed { fn default() -> Self { Unnamed(0) } }
+}
+trait Leads { type To; }
+struct Private;
+impl Leads for Private { type To = m::Unnamed; }
+pub trait Make<T: Default> { fn make(&self) -> T { T::default() } }
+pub struct Public;
+impl Make<<Private as Leads>::To> for Public {}
+#[inline] pub fn local() -> u8 { m::Unnamed(1).g(2u8) }
+",
+            vec![
+                open("m::Unnamed::g", &["m::Unnamed::g::<u8>"]),
+                open("Make::make", &["<Public as Make<<Private as Leads>::To>>::make"]),
+            ],
+        ),
+        (
+            // `make(1u8)` returns what the only `Convert` impl for `u8` says.
+            "type_from_a_private_name_in_a_bound",
+            "
+mod m {
+    pub struct Unnamed(pub(crate) u8);
+    impl Unnamed { pub fn g<T: Copy>(&self, t: T) -> T { crate::helper(t) } }
+}
+trait Convert<T> { fn convert(self) -> T; }
+impl Convert<m::Unnamed> for u8 { fn convert(self) -> m::Unnamed { m::Unnamed(self) } }
+#[allow(private_bounds)] pub fn make<S: Convert<T>, T>(s: S) -> T { s.convert() }
+fn helper<T: Copy>(t: T) -> T { t }
+#[inline] pub fn local() -> u8 { m::Unnamed(1).g(2u8) }
+",
+            vec![
+                open("m::Unnamed::g", &["m::Unnamed::g::<u8>"]),
+                open("make", &[]),
+                open("helper", &["helper::<u8>"]),
+            ],
+        ),
+        (
+            // No proof covers a definition that nothing in the crate uses.
+            "unsound_without_an_instance",
+            "
+pub fn reinterpret<S: Copy, D: Copy>(s: S) -> D { unsafe { core::mem::transmute_copy(&s) } }
+",
+            vec![open("reinterpret", &[])],
+        ),
+        (
             "method_with_its_own_parameter",
             "
 trait Hidden { fn g<U: Copy>(&self, u: U) -> U { u } }
@@ -690,6 +740,24 @@ fn crate_scope_refuses_generic_items_that_act_without_a_call() {
         let output = command.output().unwrap();
         assert_refused(name, &fixture, &output, reason);
     }
+
+    // Each instance of this impl uses another one. rustc does not report that,
+    // because it compiles `stub` only in crates that call it.
+    let source = format!(
+        "pub struct Wrap<T>(pub T);
+         impl<T: Copy> core::fmt::Debug for Wrap<T> {{
+             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{
+                 Wrap((self.0,)).fmt(f)
+             }}
+         }}
+         #[inline] pub fn stub(x: u8) {{ let _ = format_args!(\"{{:?}}\", Wrap(x)); }}
+         {PLAIN}"
+    );
+    let fixture = Capture::new(source.as_bytes());
+    let args = ["--scope=crate", "--assume-stub=stub", "--exclude-trait=core::fmt::Debug"];
+    let output = fixture.command().args(args).output().unwrap();
+    let reason = "`<Wrap<T> as core::fmt::Debug>::fmt` seems to have an endless number of instances";
+    assert_refused("endless_instances", &fixture, &output, reason);
 
     // Without an instance there is no code to verify.
     let fixture = Capture::new(b"pub fn pair<T: Copy>(a: T, b: T) -> (T, T) { (b, a) }\n");

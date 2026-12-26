@@ -1547,7 +1547,7 @@ inclusive item sets the flag without stepping beyond a representable bound.
 See rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
 library/core/src/iter/range.rs:899-908 ("if self.start < self.end"),
 1301-1314 and 1346-1359 ("self.exhausted = true"), and
-library/core/src/iter/adapters/rev.rs:34-44 ("self.iter.next_back()"). -/
+library/core/src/iter/adapters/rev.rs:51-54 ("self.iter.next_back()"). -/
 noncomputable def rangeIteratorStep (inclusive reverse exhausted : Bool)
     (lo hi : Nat) : Option (Nat × Nat × Nat × Bool) :=
   if exhausted then none

@@ -24,6 +24,7 @@ use rustc_span::{Span, def_id::DefId, respan};
 use super::Result;
 
 /// The variants of `Option`: `None`, then `Some(T)`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L597-L606
 pub(super) const NONE: VariantIdx = VariantIdx::ZERO;
 pub(super) const SOME: VariantIdx = VariantIdx::from_u32(1);
 

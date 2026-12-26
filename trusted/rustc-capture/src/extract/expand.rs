@@ -546,8 +546,8 @@ fn skip_untaken<'tcx>(tcx: TyCtxt<'tcx>, body: &mut mir::Body<'tcx>) {
 }
 
 /// Write the discriminant of each zero-sized enum as a constant, as code
-/// generation does: "`Variants::Single { index } => { ... return
-/// bx.cx().const_uint_big(cast_to, discr_val);`".
+/// generation does for a layout with `Variants::Single { index }`:
+/// "`return bx.cx().const_uint_big(cast_to, discr_val);`".
 ///
 /// The place may never have been written, because one pass over an optimized
 /// body "Removes operations on ZST places, and convert ZST operands to

@@ -424,9 +424,10 @@ pub(super) fn is_str_constant(op: &ir::Operand) -> bool {
 /// `core::panicking::panic(s)`, which capture lowers to
 /// `CoreCallOp::PanicAbort` with operand `s`; this lowers it the same way.
 /// Captured crates cannot call `panic_fmt` directly (`core::panicking` is
-/// behind the `panic_internals` feature, which capture always refuses), so
-/// `s` is always the literal that `format_args!` passes; the checks on
-/// `args` and `s` keep that assumption from being load-bearing.
+/// behind the `panic_internals` feature, which capture refuses, except in a
+/// crate that is `core` itself, where this admits no call), so `s` is always
+/// the literal that `format_args!` passes; the checks on `args` and `s` keep
+/// that assumption from being load-bearing.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/panicking.rs#L138-L151
 fn abort_sink_message<'tcx>(
     tcx: TyCtxt<'tcx>,

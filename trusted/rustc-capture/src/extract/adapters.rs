@@ -14,6 +14,7 @@
 //! [`super::expand`] runs the library's own methods on it. Their bodies reach
 //! the wrapped iterator only through its `Iterator` methods, which end in a
 //! contract for the slice iterators and ranges.
+//! https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/skip.rs#L21-L46
 
 use rustc_hir::def::DefKind;
 use rustc_middle::ty::{self, TyCtxt};

@@ -80,17 +80,17 @@ a model of it.
      the final write.
    - `seqMutant_refuted`: `SeqLock` with a non-atomic payload read.
 3. **Functions that only the sequential machine covers**
-   (`bodyOnlySequentialV2`). The machines share an evaluator, but this one has no
-   list of memory accesses for some of its steps. So it admits no program with a
-   function that takes one:
+   (`bodyOnlySequentialV2`). The machines share an evaluator, but this one has
+   no list of memory accesses for some of its steps. So it admits no program
+   with a function that takes one:
    - `borrowed_optional_reference_rejected`,
      `size_of_optional_reference_rejected`: an `Option<&T>` in memory.
    - `bool_payload_in_memory_rejected`: the payload of an `Option<bool>` in
      memory.
    - `moved_variant_rejected`: a move of one of several fields of a variant, or
      out of a variant in memory.
-   - `mutable_borrow_of_tag_rejected`: a mutable borrow of a wide reference whose
-     data pointer is the tag of an enum.
+   - `mutable_borrow_of_tag_rejected`: a mutable borrow of a wide reference
+     whose data pointer is the tag of an enum.
    - `inequality_of_iterators_rejected`: a `!=` whose `==` takes a slice
      iterator.
 

@@ -2472,6 +2472,119 @@ theorem refute_bytes_adt_uninhabited_variant_decode_none :
       .ok (some (.adtVal 0 (.tuple [.scalar ⟨.i8, false, BitVec.ofNat 128 7⟩]))) :=
   ⟨rfl, rfl⟩
 
+/-! ### Padding of unions (`copyUnionBytesV2`) -/
+
+/-- `#[repr(C)] struct Padded { a: u16, b: u32 }`, whose bytes 2 and 3 are
+padding. -/
+noncomputable def pPaddedTy : MirTy :=
+  .struct_ ⟨101, 8, 2, [0, 4]⟩ [.int .i16 false, .int .i32 false]
+
+/-- `#[repr(C)] struct Half { a: u8, b: u16 }`, whose byte 1 is padding. -/
+noncomputable def pHalfTy : MirTy :=
+  .struct_ ⟨102, 4, 1, [0, 2]⟩ [.int .i8 false, .int .i16 false]
+
+/-- The bytes `1` to `n`. -/
+noncomputable def pBytes (n : Nat) : List AllocByte :=
+  List.map (fun i => .init (UInt8.ofNat (i + 1)) none) (List.range n)
+
+/-- The bytes `1` to `n` after a typed copy of a union with fields of types
+`tys`, with `0` for each byte that has no value. -/
+noncomputable def pCopied (tys : List MirTy) (n : Nat) : List Nat :=
+  List.map (fun | .init b _ => b.toNat | .uninit => 0)
+    (copyUnionBytesV2 tys 0 (pBytes n))
+
+/-- Guard `bytes_union_copy_padding`: a typed copy of a `MaybeUninit<Padded>`
+has no value in the padding of `Padded`, and one of a `MaybeUninit<[u8; 4]>`
+keeps every byte. -/
+theorem refute_bytes_union_copy_padding :
+    decodeValV2 profileV2TargetEndian
+        (.union_ ⟨103, 8, 2, [0, 0]⟩
+          [.unit, .struct_ ⟨104, 8, 2, [0]⟩ [pPaddedTy]]) (pBytes 8) =
+      .ok (some (.bytes [.init 1 none, .init 2 none, .uninit, .uninit,
+        .init 5 none, .init 6 none, .init 7 none, .init 8 none])) ∧
+    decodeValV2 profileV2TargetEndian
+        (.union_ ⟨105, 4, 0, [0, 0]⟩
+          [.unit, .struct_ ⟨106, 4, 0, [0]⟩ [.array (.int .i8 false) 4]])
+        (pBytes 4) =
+      .ok (some (.bytes (pBytes 4))) :=
+  ⟨rfl, rfl⟩
+
+/-- Guards `bytes_union_data_struct_offset`, `bytes_union_data_array_elem`,
+and `bytes_union_data_array_len`: a union keeps the bytes that a field can have
+data in: a struct from the offset of each of its fields on, an array the data
+of each of its elements, up to its length, and a nested union the data of its
+own fields. -/
+theorem refute_bytes_union_data_aggregates :
+    pCopied [pPaddedTy] 8 = [1, 2, 0, 0, 5, 6, 7, 8] ∧
+    pCopied [pPaddedTy, .array (.int .i32 false) 2] 8 =
+      [1, 2, 3, 4, 5, 6, 7, 8] ∧
+    pCopied [.array pHalfTy 2] 8 = [1, 0, 3, 4, 5, 0, 7, 8] ∧
+    pCopied [.int .i32 false, .array (.int .i8 false) 5] 8 =
+      [1, 2, 3, 4, 5, 0, 0, 0] ∧
+    pCopied [.union_ ⟨107, 4, 1, [0, 0]⟩ [.unit, pHalfTy], .bool] 4 =
+      [1, 0, 3, 4] ∧
+    pCopied [.unsafeCell pHalfTy, .atomic (.int .i8 false)] 4 =
+      [1, 0, 3, 4] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `bytes_union_data_scalar_size`: every byte of a scalar, a fieldless
+enum, or a SIMD vector can hold data, and no byte after it. -/
+theorem refute_bytes_union_data_scalar_size :
+    pCopied [.bool] 2 = [1, 0] ∧
+    pCopied [.int .i16 true] 4 = [1, 2, 0, 0] ∧
+    pCopied [.char] 6 = [1, 2, 3, 4, 0, 0] ∧
+    pCopied [.ordering] 2 = [1, 0] ∧
+    pCopied [.enum reprU8EnumTy] 2 = [1, 0] ∧
+    pCopied [.nonZero .i16 false] 4 = [1, 2, 0, 0] ∧
+    pCopied [.float .f32] 6 = [1, 2, 3, 4, 0, 0] ∧
+    pCopied [.simd (.int .i16 false) 2 2] 6 = [1, 2, 3, 4, 0, 0] ∧
+    pCopied [.atomic (.int .i8 false)] 2 = [1, 0] ∧
+    pCopied [.unit, .never] 1 = [0] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `bytes_union_data_tag_start`, `bytes_union_data_tag_end`, and
+`bytes_union_data_tag_none`: a union with an enum as a field keeps the bytes of
+the tag, if there is one, and the data of every variant, also of one without a
+value. The enums are
+`#[repr(C, u8)] enum { Short(u16), Long(u32, !) }`,
+`#[repr(C)] enum { Empty, Byte(u8) }`, whose tag has 4 bytes, one with a niche
+in the `u32` of a `Padded`, a `Result<!, u16>`, `enum { A(u8, u32, !) }`, and a
+`Result<(), !>` between the fields of a struct. The last three have no tag. -/
+theorem refute_bytes_union_data_tag :
+    pCopied [.adtEnum ⟨108, 8, 2, .isize, true, [0, 1], 0, .i8, false, 0, 1,
+        .direct⟩
+        [.struct_ ⟨109, 8, 2, [4]⟩ [.int .i16 false],
+         .struct_ ⟨110, 8, 2, [4, 8]⟩ [.int .i32 false, .never]]] 8 =
+      [1, 0, 0, 0, 5, 6, 7, 8] ∧
+    pCopied [.adtEnum ⟨119, 8, 2, .i32, false, [0, 1], 0, .i32, false, 0, 1,
+        .direct⟩
+        [.struct_ ⟨120, 8, 2, []⟩ [],
+         .struct_ ⟨121, 8, 2, [4]⟩ [.int .i8 false]]] 8 =
+      [1, 2, 3, 4, 5, 0, 0, 0] ∧
+    pCopied [.adtEnum ⟨111, 8, 2, .isize, true, [0, 1], 4, .i32, false, 1, 0,
+        .niche 1 0 0 0⟩
+        [.struct_ ⟨112, 8, 2, []⟩ [], .struct_ ⟨113, 8, 2, [0]⟩ [pPaddedTy]]]
+        8 =
+      [1, 2, 0, 0, 5, 6, 7, 8] ∧
+    pCopied [.adtEnum ⟨114, 2, 1, .isize, true, [0, 1], 0, .i8, false, 1, 1,
+        .single⟩
+        [.struct_ ⟨115, 2, 1, [0]⟩ [.never],
+         .struct_ ⟨116, 2, 1, [0]⟩ [.int .i16 false]], .array .bool 3] 4 =
+      [1, 2, 3, 0] ∧
+    pCopied [.adtEnum ⟨117, 8, 2, .isize, true, [0], 0, .i8, false, 0, 0,
+        .empty⟩
+        [.struct_ ⟨118, 8, 2, [4, 0, 5]⟩ [.int .i8 false, .int .i32 false,
+          .never]]] 8 =
+      [1, 2, 3, 4, 5, 0, 0, 0] ∧
+    pCopied [.struct_ ⟨122, 4, 1, [0, 1, 2]⟩ [.int .i8 false,
+        .adtEnum ⟨123, 0, 0, .isize, true, [0, 1], 0, .i8, false, 0, 0,
+          .single⟩
+          [.struct_ ⟨124, 0, 0, [0]⟩ [.unit],
+           .struct_ ⟨125, 0, 0, [0]⟩ [.never]],
+        .int .i16 false]] 4 =
+      [1, 0, 3, 4] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guards `bytes_decode_simd_admitted_guard` and
 `bytes_encode_simd_lane_check`: `decodeValV2` rejects non-admitted SIMD
 descriptors (`size = 12` not divisible by `align = 16`) and `encodeSimdLaneV2`

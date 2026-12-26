@@ -65,10 +65,10 @@ fn captures_derives_on_vec_option_and_bool_fields() {
     let ops = core_calls(&manifest);
     let option = json!({"kind": "option", "elem": vec_of(int("i8"))});
     for op in [
-        json!({"kind": "clone", "ty": vec_of(int("i8"))}),
+        json!({"kind": "clone", "ty": vec_of(int("i8")), "copies": true}),
         json!({"kind": "eq", "ty": vec_of(int("i8")), "is_ne": false}),
         json!({"kind": "cmp", "ty": vec_of(int("i8"))}),
-        json!({"kind": "clone", "ty": option}),
+        json!({"kind": "clone", "ty": option, "copies": true}),
         json!({"kind": "eq", "ty": option, "is_ne": false}),
         json!({"kind": "cmp", "ty": option}),
         json!({"kind": "cmp", "ty": {"kind": "bool"}}),

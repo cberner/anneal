@@ -13,9 +13,11 @@ use crate::ir::{BTreeSetOp, SliceOp, StructuralOp, VecOp};
 
 pub(super) fn structural_op(tys: &TyDefs, op: &StructuralOp, indent: usize) -> String {
     match op {
-        StructuralOp::Clone { ty } => {
-            family("structural", "StructuralOp.clone", &[ty_at(tys, ty, indent)])
-        }
+        StructuralOp::Clone { ty, copies } => family(
+            "structural",
+            "StructuralOp.clone",
+            &[ty_at(tys, ty, indent), copies.to_string()],
+        ),
         StructuralOp::Eq { ty, is_ne } => {
             family("structural", "StructuralOp.eq", &[ty_at(tys, ty, indent), is_ne.to_string()])
         }
@@ -52,8 +54,12 @@ pub(super) fn vec_op(tys: &TyDefs, op: &VecOp, indent: usize) -> String {
         VecOp::IndexRange { mutability } => {
             ("indexRange", vec![format!("Trusted.MirAst.Mutability.{}", mutability.lean_name())])
         }
-        VecOp::FromElem { elem } => ("fromElem", vec![ty_at(tys, elem, indent)]),
-        VecOp::FromSlice { elem } => ("fromSlice", vec![ty_at(tys, elem, indent)]),
+        VecOp::FromElem { elem, copies, zeroes } => {
+            ("fromElem", vec![ty_at(tys, elem, indent), copies.to_string(), zeroes.to_string()])
+        }
+        VecOp::FromSlice { elem, copies } => {
+            ("fromSlice", vec![ty_at(tys, elem, indent), copies.to_string()])
+        }
         VecOp::MemTake { ty } => ("memTake", vec![ty_at(tys, ty, indent)]),
     };
     family("vec", &format!("VecOp.{constructor}"), &args)

@@ -73,6 +73,42 @@ sanity_module = "StructuralContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "structural_copies_no_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "clonesBytesV2 never copies the bytes of an element that owns heap memory"
+anchor = "  isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)"
+replacement = "  isBytewiseTyV2 elem || copies"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_copies_no_owner"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_copies_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "clonesBytesV2 copies the bytes of elements that the library copies"
+anchor = "  isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)"
+replacement = "  isBytewiseTyV2 elem"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_copies_padding"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_drops_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "clonesBytesV2 clones other elements one by one, which drops their padding"
+anchor = "  isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)"
+replacement = "  isBytewiseTyV2 elem || !tyHasHeapHandleV2 elem"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_drops_padding"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "structural_clone_array_len"
 target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
 target_module = "Trusted/MirSemantics/StructuralContracts"

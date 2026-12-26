@@ -31,6 +31,15 @@ replacement = "            ty::Adt(adt, _) => true || matches!("
 unit_test_name = "extract::expand::tests::comparisons_run_library_bodies_where_capture_has_no_rule"
 
 [[guards]]
+guard_id = "extract_expand_clone_copies_bytes"
+target_file = "trusted/rustc-capture/src/extract/expand/elements.rs"
+mode = "unit"
+description = "clone_elements builds no loop for elements whose bytes the library copies"
+anchor = "    if implements_trivial_clone(tcx, trivial_clone, elem) {"
+replacement = "    if false && implements_trivial_clone(tcx, trivial_clone, elem) {"
+unit_test_name = "extract::expand::tests::a_clone_that_copies_bytes_runs_no_loop"
+
+[[guards]]
 guard_id = "extract_expand_safe_function"
 target_file = "trusted/rustc-capture/src/extract/expand.rs"
 mode = "unit"

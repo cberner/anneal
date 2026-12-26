@@ -404,11 +404,13 @@ fn every_core_call_op_round_trips() {
     let families = [
         ("slice", "swap reverse", json!({ "elem": ty })),
         ("slice", "binary_search", int.clone()),
-        ("structural", "clone cmp", json!({ "ty": ty })),
+        ("structural", "clone", json!({ "ty": ty, "copies": true })),
+        ("structural", "cmp", json!({ "ty": ty })),
         ("structural", "eq", json!({ "ty": ty, "is_ne": false })),
         ("vec", "is_empty clear truncate pop insert remove swap_remove extend_vec", json!({})),
         ("vec", "index_range", json!({ "mutability": "mut" })),
-        ("vec", "from_elem from_slice", json!({ "elem": ty })),
+        ("vec", "from_elem", json!({ "elem": ty, "copies": true, "zeroes": false })),
+        ("vec", "from_slice", json!({ "elem": ty, "copies": false })),
         ("vec", "mem_take", json!({ "ty": ty })),
         ("btree_set", "new len contains insert", json!({ "elem": ty })),
     ];

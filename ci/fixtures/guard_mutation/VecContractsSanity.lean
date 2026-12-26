@@ -174,12 +174,12 @@ theorem vec_sanity_range_structs :
   ⟨rfl, rfl, rfl⟩
 
 theorem vec_sanity_create :
-    (match execVecOpOutcome vsVecMem (.fromElem vsU8Ty)
+    (match execVecOpOutcome vsVecMem (.fromElem vsU8Ty true false)
         [(vsU8Ty, vsU8 6), vsUsize 2] vsVecU8Ty with
      | .ok (.vec p cap len) m =>
        some (p, cap, heapElemsOfV2 m vsU8Ty p len.toNat)
      | _ => none) = some (vsPtr 4, 2, .ok [vsU8 6, vsU8 6]) ∧
-      (match execVecOpOutcome vsVecMem (.fromSlice vsU8Ty)
+      (match execVecOpOutcome vsVecMem (.fromSlice vsU8Ty true)
           [(.ref .shared (.slice vsU8Ty), .slicePtr (vsPtr 2) 3)]
           vsVecU8Ty with
        | .ok (.vec p cap len) m =>

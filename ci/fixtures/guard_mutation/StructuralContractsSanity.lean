@@ -84,7 +84,7 @@ noncomputable def scBytes (m : MemoryState) (aid : AllocId) (n : Nat) :
 /-- Cloning `vec![7, 9]` copies the elements into the fresh allocation `4`, of
 exactly two bytes, and leaves the original's buffer alone. -/
 theorem structural_sanity_clone_vec :
-    (match evalStructuralClone scVecMem scVecU8Ty (scPtr 1) with
+    (match evalStructuralClone scVecMem scVecU8Ty true (scPtr 1) with
      | .ok (v, m) => some (v, scBytes m 2 2, scBytes m 4 2)
      | .error _ => none) =
       some (.vec (scPtr 4) 2 2, some [scB 7, scB 9], some [scB 7, scB 9]) :=
@@ -99,7 +99,7 @@ theorem structural_sanity_powerpc_clone :
             bytes := [scB 0, scB 0, scB 0, scB 2] ++
               List.replicate 4 (.init 0 (some 2)) ++
               [scB 0, scB 0, scB 0, scB 2] },
-          scBuf 2 [scB 7, scB 9]]) scVecU8Ty (scPtr 1) with
+          scBuf 2 [scB 7, scB 9]]) scVecU8Ty true (scPtr 1) with
      | .ok (v, m) => some (v, scBytes m 2 2, scBytes m 4 2)
      | .error _ => none) =
       some (.vec (scPtr 4) 2 2, some [scB 7, scB 9], some [scB 7, scB 9]) :=
@@ -109,7 +109,7 @@ theorem structural_sanity_powerpc_clone :
 in `scVecMem`. -/
 noncomputable def scClone (ty : MirTy) (v : Val) :
     Option (Val × Option (List AllocByte)) :=
-  match cloneValV2 scVecMem ty v with
+  match cloneValV2 true scVecMem ty v with
   | .ok (v1, m) => some (v1, scBytes m 4 2)
   | .error _ => none
 
@@ -139,7 +139,7 @@ theorem structural_sanity_clone_owned_parts :
 
 /-- A clone of `(true, [1, 2])` is the value itself. -/
 theorem structural_sanity_clone_data :
-    cloneValV2 MemoryState.empty (.tuple [.bool, .array scU8Ty 2])
+    cloneValV2 true MemoryState.empty (.tuple [.bool, .array scU8Ty 2])
         (.tuple [.bool true, .array [scU8 1, scU8 2]]) =
       .ok (.tuple [.bool true, .array [scU8 1, scU8 2]], MemoryState.empty) :=
   rfl

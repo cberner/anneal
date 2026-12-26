@@ -94,11 +94,16 @@ noncomputable def exactVecV2 (lay : LayoutData) (p : PtrVal) (count : Nat) :
 
 /-! ## Clones -/
 
-/-- Types whose every value has a single, fully initialized encoding, so that
-copying the bytes of a value copies the value. Unlike a copy of the value, it
-keeps the provenance of the bytes. They are all `TrivialClone`, for which
-`alloc` copies bytes instead of calling `clone`
-(`library/alloc/src/slice.rs:444-455`):
+/-- Types whose every value has a single, fully initialized encoding. They are
+all `TrivialClone`. -/
+noncomputable def isBytewiseTyV2 : MirTy → Bool
+  | .int _ _ | .bool | .char => true
+  | .array elem _ => isBytewiseTyV2 elem
+  | _ => false
+
+/-- Whether the library clones the elements of type `elem` in a buffer by
+copying their bytes, including padding and provenance. It does so for a
+`TrivialClone` type (`library/alloc/src/slice.rs:444-455`):
 
 > "impl<T: TrivialClone> ConvertVec for T {
 > ...
@@ -109,15 +114,16 @@ keeps the provenance of the bytes. They are all `TrivialClone`, for which
 >                 s.as_ptr().copy_to_nonoverlapping(v.as_mut_ptr(), len);
 >                 v.set_len(len);"
 
-(Dedented by eight spaces.) Every other type is copied value by value, which
-leaves padding uninitialized in the copy and integers without provenance. For a
-`TrivialClone` type, `alloc` copies the padding and the provenance too. The
-model then only knows less about the copy: reading its padding stays
-`.undefined`, and so does an access through a pointer made of such integers. -/
-noncomputable def isBytewiseTyV2 : MirTy → Bool
-  | .int _ _ | .bool | .char => true
-  | .array elem _ => isBytewiseTyV2 elem
-  | _ => false
+(Dedented by eight spaces.) A `Box<T>` does the same with
+`ptr::copy_nonoverlapping` (`library/core/src/clone/uninit.rs:55-64`).
+
+A type that owns heap memory is never `TrivialClone`, and one with a single
+encoding always is. Of the others, one whose `Clone` is derived next to a `Copy`
+is `TrivialClone`, one whose `Clone` is derived alone is not, and `MirTy` does
+not show the difference. So capture says it (`copies`), and refuses a call that
+clones some of these elements in one way and some in the other. -/
+noncomputable def clonesBytesV2 (copies : Bool) (elem : MirTy) : Bool :=
+  isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)
 
 /-- Clone each value of `vs` in order with `cloneVal`. -/
 noncomputable def cloneValsV2
@@ -146,8 +152,12 @@ a fresh buffer of exactly `count` elements, and return its pointer
 The caller has validated the buffer at `ptr`. The new buffer is allocated first
 and stays unreachable until every element is cloned, so writing all clones at
 once is the same as writing them one by one. No bytes are allocated for zero
-elements or for zero-sized ones. -/
-noncomputable def cloneBufV2
+elements or for zero-sized ones.
+
+A clone that is written like this has uninitialized padding, and its integers
+have no provenance. Elements whose bytes the library copies (`clonesBytesV2`)
+keep both. -/
+noncomputable def cloneBufV2 (copies : Bool)
     (cloneVal : MemoryState → Val → Except FaultKind (Val × MemoryState))
     (m : MemoryState) (elem : MirTy) (lay : LayoutData) (ptr : PtrVal)
     (count : Nat) : Except FaultKind (PtrVal × MemoryState) :=
@@ -156,7 +166,7 @@ noncomputable def cloneBufV2
   else
     let (m1, p) := allocHeapBuffer m (count * lay.size) lay.alignLog2
     let cloned : Except FaultKind (List AllocByte × MemoryState) :=
-      if isBytewiseTyV2 elem then
+      if clonesBytesV2 copies elem then
         match readBufBytesV2 m1 lay ptr 0 count with
         | .error k => .error k
         | .ok bytes => .ok (bytes, m1)
@@ -200,56 +210,56 @@ mutual
 
   - plain data is copied.
 
-  A recursive type (`.recAdt`), and every type that is neither owned nor plain
-  data, faults with `.unsupported`. -/
-  noncomputable def cloneValV2 (m : MemoryState) :
+  `copies` is as in `clonesBytesV2`. A recursive type (`.recAdt`), and every
+  type that is neither owned nor plain data, faults with `.unsupported`. -/
+  noncomputable def cloneValV2 (copies : Bool) (m : MemoryState) :
       MirTy → Val → Except FaultKind (Val × MemoryState)
     | .vec elem, .vec ptr _ len =>
       match layoutOfTyV2 elem with
       | none => .error .unsupported
       | some lay =>
-        match cloneBufV2 (fun m' v' => cloneValV2 m' elem v') m elem lay ptr
-            len.toNat with
+        match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' elem v') m
+            elem lay ptr len.toNat with
         | .error k => .error k
         | .ok (p, m1) => .ok (exactVecV2 lay p len.toNat, m1)
     | .box (.slice elem), .boxPtr ptr (some len) =>
       match layoutOfTyV2 elem with
       | none => .error .unsupported
       | some lay =>
-        match cloneBufV2 (fun m' v' => cloneValV2 m' elem v') m elem lay ptr
-            len.toNat with
+        match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' elem v') m
+            elem lay ptr len.toNat with
         | .error k => .error k
         | .ok (p, m1) => .ok (.boxPtr p (some len), m1)
     | .box pointee, .boxPtr ptr none =>
       match layoutOfTyV2 pointee with
       | none => .error .unsupported
       | some lay =>
-        match cloneBufV2 (fun m' v' => cloneValV2 m' pointee v') m pointee lay
-            ptr 1 with
+        match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' pointee v')
+            m pointee lay ptr 1 with
         | .error k => .error k
         | .ok (p, m1) => .ok (.boxPtr p none, m1)
     | .tuple ts, .tuple vs =>
-      match cloneFieldsV2 m ts vs with
+      match cloneFieldsV2 copies m ts vs with
       | .error k => .error k
       | .ok (vs1, m1) => .ok (.tuple vs1, m1)
     | .struct_ _ ts, .tuple vs =>
-      match cloneFieldsV2 m ts vs with
+      match cloneFieldsV2 copies m ts vs with
       | .error k => .error k
       | .ok (vs1, m1) => .ok (.tuple vs1, m1)
     | .option _, .optionVal none => .ok (.optionVal none, m)
     | .option inner, .optionVal (some v) =>
-      match cloneValV2 m inner v with
+      match cloneValV2 copies m inner v with
       | .error k => .error k
       | .ok (v1, m1) => .ok (.optionVal (some v1), m1)
     | .adtEnum _ vs, .adtVal i p =>
-      match cloneNthV2 m vs i p with
+      match cloneNthV2 copies m vs i p with
       | .error k => .error k
       | .ok (p1, m1) => .ok (.adtVal i p1, m1)
     | .array elem n, .array vs =>
       if !Nat.beq vs.length n then
         .error .unsupported
       else
-        match cloneValsV2 (fun m' v' => cloneValV2 m' elem v') m vs with
+        match cloneValsV2 (fun m' v' => cloneValV2 copies m' elem v') m vs with
         | .error k => .error k
         | .ok (vs1, m1) => .ok (.array vs1, m1)
     | ty, v =>
@@ -257,25 +267,25 @@ mutual
 
   /-- Clone the fields `vs : ts` in order (`cloneValV2`). A length mismatch
   faults with `.unsupported`. -/
-  noncomputable def cloneFieldsV2 (m : MemoryState) :
+  noncomputable def cloneFieldsV2 (copies : Bool) (m : MemoryState) :
       List MirTy → List Val → Except FaultKind (List Val × MemoryState)
     | [], [] => .ok ([], m)
     | t :: ts, v :: vs =>
-      match cloneValV2 m t v with
+      match cloneValV2 copies m t v with
       | .error k => .error k
       | .ok (v1, m1) =>
-        match cloneFieldsV2 m1 ts vs with
+        match cloneFieldsV2 copies m1 ts vs with
         | .error k => .error k
         | .ok (vs1, m2) => .ok (v1 :: vs1, m2)
     | _, _ => .error .unsupported
 
   /-- Clone `v` as the payload of variant `i` among `vs` (`cloneValV2`). A
   variant index outside `vs` faults with `.unsupported`. -/
-  noncomputable def cloneNthV2 (m : MemoryState) :
+  noncomputable def cloneNthV2 (copies : Bool) (m : MemoryState) :
       List MirTy → Nat → Val → Except FaultKind (Val × MemoryState)
     | [], _, _ => .error .unsupported
-    | t :: _, 0, v => cloneValV2 m t v
-    | _ :: ts, i + 1, v => cloneNthV2 m ts i v
+    | t :: _, 0, v => cloneValV2 copies m t v
+    | _ :: ts, i + 1, v => cloneNthV2 copies m ts i v
 end
 
 /-- Validate and read the owned value behind `p : &ty`. A zero-sized value has
@@ -307,10 +317,10 @@ noncomputable def readOwnedRefV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) :
 
 The clone never shares a buffer with the original. -/
 noncomputable def evalStructuralClone (m : MemoryState) (ty : MirTy)
-    (p : PtrVal) : Except FaultKind (Val × MemoryState) :=
+    (copies : Bool) (p : PtrVal) : Except FaultKind (Val × MemoryState) :=
   match readOwnedRefV2 m ty p with
   | .error k => .error k
-  | .ok v => cloneValV2 m ty v
+  | .ok v => cloneValV2 copies m ty v
 
 /-! ## Comparisons -/
 
@@ -498,11 +508,11 @@ unexpected types fault with `.unsupported`. `ne` is the negation of `eq`
 noncomputable def execStructuralOpOutcome (m : MemoryState) (op : StructuralOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
   match op, args, dstTy with
-  | .clone ty, [(.ref .shared inTy, .ptr p)], _ =>
+  | .clone ty copies, [(.ref .shared inTy, .ptr p)], _ =>
     if !MirTy.beq inTy ty || !MirTy.beq dstTy ty then
       .fault .unsupported
     else
-      CoreCallOutcome.ofExcept (evalStructuralClone m ty p)
+      CoreCallOutcome.ofExcept (evalStructuralClone m ty copies p)
   | .eq ty isNe, [a, b], .bool =>
     match evalStructuralCmp m ty a b with
     | .error k => .fault k

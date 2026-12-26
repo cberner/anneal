@@ -25,7 +25,7 @@ use super::{Body, IntTy, IntWidth, Mutability, StructTy, Ty};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StructuralOp {
-    Clone { ty: Ty },
+    Clone { ty: Ty, copies: bool },
     Eq { ty: Ty, is_ne: bool },
     Cmp { ty: Ty },
 }
@@ -34,7 +34,7 @@ impl StructuralOp {
     /// The types that the operation names (`StructuralOp.types`).
     pub fn types(&self) -> Vec<&Ty> {
         match self {
-            Self::Clone { ty } | Self::Eq { ty, .. } | Self::Cmp { ty } => vec![ty],
+            Self::Clone { ty, .. } | Self::Eq { ty, .. } | Self::Cmp { ty } => vec![ty],
         }
     }
 
@@ -43,7 +43,7 @@ impl StructuralOp {
     /// (`execStructuralOpOutcome`).
     pub(super) fn types_match(&self, args: &[Ty], dst: &Ty) -> bool {
         match (self, args) {
-            (Self::Clone { ty }, [arg]) => {
+            (Self::Clone { ty, .. }, [arg]) => {
                 ty.is_owned_data() && is_ref_to(arg, Mutability::Shared, ty) && dst == ty
             }
             (Self::Eq { ty, .. }, [a, b]) => {
@@ -118,8 +118,8 @@ pub enum VecOp {
     SwapRemove,
     ExtendVec,
     IndexRange { mutability: Mutability },
-    FromElem { elem: Ty },
-    FromSlice { elem: Ty },
+    FromElem { elem: Ty, copies: bool, zeroes: bool },
+    FromSlice { elem: Ty, copies: bool },
     MemTake { ty: Ty },
 }
 
@@ -127,9 +127,9 @@ impl VecOp {
     /// The types that the operation names (`VecOp.types`).
     pub fn types(&self) -> Vec<&Ty> {
         match self {
-            Self::FromElem { elem: ty } | Self::FromSlice { elem: ty } | Self::MemTake { ty } => {
-                vec![ty]
-            }
+            Self::FromElem { elem: ty, .. }
+            | Self::FromSlice { elem: ty, .. }
+            | Self::MemTake { ty } => vec![ty],
             Self::IsEmpty
             | Self::Clear
             | Self::Truncate
@@ -147,12 +147,13 @@ impl VecOp {
     /// (`execVecOpOutcome`).
     pub(super) fn types_match(&self, args: &[Ty], dst: &Ty) -> bool {
         match (self, args) {
-            (Self::FromElem { elem }, [value, count]) => {
+            (Self::FromElem { elem, .. }, [value, count]) => {
                 elem.is_owned_data() && value == elem && is_usize(count) && is_vec_of(dst, elem)
             }
-            (Self::FromSlice { elem }, [Ty::Ref { mutability: Mutability::Shared, pointee }]) => {
-                elem.is_owned_data() && is_slice_of(pointee, elem) && is_vec_of(dst, elem)
-            }
+            (
+                Self::FromSlice { elem, .. },
+                [Ty::Ref { mutability: Mutability::Shared, pointee }],
+            ) => elem.is_owned_data() && is_slice_of(pointee, elem) && is_vec_of(dst, elem),
             (Self::MemTake { ty }, [arg]) => {
                 let has_modeled_default =
                     matches!(ty, Ty::Int(_) | Ty::Bool | Ty::Vec { .. } | Ty::Option { .. })
@@ -357,6 +358,18 @@ pub(super) fn check_foreign_signatures(bodies: &[Body]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+impl Ty {
+    /// Whether every value of this type has a single encoding
+    /// (`Trusted.MirSemantics.isBytewiseTyV2`).
+    pub(crate) fn is_bytewise_v2(&self) -> bool {
+        match self {
+            Self::Int(_) | Self::Bool | Self::Char => true,
+            Self::Array { elem, .. } => elem.is_bytewise_v2(),
+            _ => false,
+        }
+    }
 }
 
 /// The size of an operation that names `types`, for

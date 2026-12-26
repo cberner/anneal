@@ -27,7 +27,7 @@ use rustc_middle::{
 use rustc_span::{DUMMY_SP, def_id::DefId, sym};
 
 use super::{
-    super::calls::core_or_alloc_def_path,
+    super::calls::{core_or_alloc_def_path, implements_trivial_clone},
     Result,
     build::Builder,
     collect::{core_trait, method_of, named, vec_elem},
@@ -83,9 +83,10 @@ pub(super) enum Elements {
     ///
     /// The body is `s.iter().cloned().collect()`, which also starts with room
     /// for `s.len()` elements and clones them in order. If a `clone` panics,
-    /// both drop the clones that were made and then the buffer. For a
-    /// `TrivialClone` type, the library copies all elements at once, which has
-    /// the same result.
+    /// both drop the clones that were made and then the buffer.
+    ///
+    /// For a `TrivialClone` type, the library copies the bytes of all elements
+    /// instead, padding included, so capture refuses this body.
     /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/slice.rs#L396-L461
     Clone,
     /// `eq` or `ne` of a `Vec` and a `Vec`, a `[T]`, or a `&[T]`, which is
@@ -164,6 +165,10 @@ fn clone_elements<'tcx>(b: &mut Builder<'tcx>, source: mir::Local) -> Result<()>
     let tcx = b.tcx;
     let vec = b.ty(mir::RETURN_PLACE);
     let (_, elem) = vec_elem(tcx, vec)?;
+    let trivial_clone = tcx.require_lang_item(LangItem::TrivialClone, DUMMY_SP);
+    if implements_trivial_clone(tcx, trivial_clone, elem) {
+        return Err(format!("it clones {elem:?} values by copying their bytes"));
+    }
     let by_ref = b.ty(source).into();
     let into_iter = tcx.require_lang_item(LangItem::IntoIterIntoIter, DUMMY_SP);
     let iter = b.local(b.output(into_iter, &[by_ref])?);

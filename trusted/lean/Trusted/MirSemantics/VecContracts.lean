@@ -64,8 +64,9 @@ noncomputable def panicOwningV2 (ty : MirTy) (v : Val) : CoreCallOutcome :=
 
 `with_capacity_in(s.len())` cannot overflow, because a valid slice spans at
 most `isize::MAX` bytes. -/
-noncomputable def evalSliceToVec (m : MemoryState) (elem : MirTy) (p : PtrVal)
-    (len : UInt64) : Except FaultKind (Val × MemoryState) :=
+noncomputable def evalSliceToVec (m : MemoryState) (elem : MirTy)
+    (copies : Bool) (p : PtrVal) (len : UInt64) :
+    Except FaultKind (Val × MemoryState) :=
   if !isOwnedDataTyV2 elem then
     .error .unsupported
   else
@@ -74,10 +75,17 @@ noncomputable def evalSliceToVec (m : MemoryState) (elem : MirTy) (p : PtrVal)
     | .error k, _ => .error k
     | _, none => .error .unsupported
     | .ok (), some lay =>
-      match cloneBufV2 (fun m' v' => cloneValV2 m' elem v') m elem lay p
-          len.toNat with
+      match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' elem v') m elem
+          lay p len.toNat with
       | .error k => .error k
       | .ok (p1, m1) => .ok (exactVecV2 lay p1 len.toNat, m1)
+
+/-- Whether every byte of `bytes` that has a value is zero. -/
+noncomputable def isZeroBytesV2 : List AllocByte → Bool
+  | [] => true
+  | .uninit :: bytes => isZeroBytesV2 bytes
+  | .init byte none :: bytes => Nat.beq byte.toNat 0 && isZeroBytesV2 bytes
+  | .init _ (some _) :: _ => false
 
 /-- `alloc::vec::from_elem::<T>(elem: T, n: usize) -> Vec<T>`, which
 `vec![x; n]` expands to. The generic implementation is
@@ -97,11 +105,24 @@ with `extend_with` (`library/alloc/src/vec/mod.rs:3666-3677`):
 >     ptr::write(ptr, value);"
 
 So the last element is `value` itself and the ones before it are clones of it.
-For `n = 0`, `value` is dropped. The specializations for zero values, `u8`,
-`i8`, and `()` allocate the same capacity and store the same elements. A
-capacity overflow panics, as in `evalVecWithCapacityOutcome`. -/
+For `n = 0`, `value` is dropped.
+
+The specializations for `u8`, `i8`, and `()` allocate the same capacity and
+store the same elements. So does the one for types with an `IsZero` impl, such
+as numbers, and tuples and arrays of them, but it also gives the padding of a
+zero `value` a value (`library/alloc/src/vec/spec_from_elem.rs:23-25`):
+
+> "if elem.is_zero() {
+>     return Vec { buf: RawVec::with_capacity_zeroed_in(n, alloc), len: n };
+> }"
+
+`zeroes` says whether `T` has an `is_zero` that holds for a value whose bytes
+are zero wherever they have a value. Some impls never hold, such as the one for
+arrays of more than 16 numbers, so capture finds this out.
+
+A capacity overflow panics, as in `evalVecWithCapacityOutcome`. -/
 noncomputable def evalVecFromElemOutcome (m : MemoryState) (elem : MirTy)
-    (value : Val) (n : UInt64) : CoreCallOutcome :=
+    (copies zeroes : Bool) (value : Val) (n : UInt64) : CoreCallOutcome :=
   if !isOwnedDataTyV2 elem || !checkValV2 value elem then
     .fault .unsupported
   else
@@ -119,7 +140,7 @@ noncomputable def evalVecFromElemOutcome (m : MemoryState) (elem : MirTy)
         .ok (exactVecV2 lay (danglingAligned lay.alignLog2) n.toNat) m
       else
         let (m1, p) := allocHeapBuffer m totalBytes lay.alignLog2
-        match cloneValsV2 (fun m' v' => cloneValV2 m' elem v') m1
+        match cloneValsV2 (fun m' v' => cloneValV2 copies m' elem v') m1
             (List.replicate (n.toNat - 1) value) with
         | .error k => .fault k
         | .ok (vs, m2) =>
@@ -127,6 +148,8 @@ noncomputable def evalVecFromElemOutcome (m : MemoryState) (elem : MirTy)
               (vs ++ [value]) with
           | .error k => .fault k
           | .ok bytes =>
+            let bytes := if zeroes && isZeroBytesV2 bytes then
+              List.replicate totalBytes (.init 0 none) else bytes
             match writeBufBytesV2 m2 lay p 0 bytes with
             | .error k => .fault k
             | .ok m3 => .ok (exactVecV2 lay p n.toNat) m3
@@ -565,16 +588,18 @@ noncomputable def execVecOpOutcome (m : MemoryState) (op : VecOp)
       .fault .unsupported
     else
       evalVecIndexRangeOutcome m reqMut elem selfPtr rangeTy range
-  | .fromElem elem, [(valTy, val), (.int .isize false, .scalar nSv)] =>
+  | .fromElem elem copies zeroes,
+      [(valTy, val), (.int .isize false, .scalar nSv)] =>
     if !MirTy.beq valTy elem || !MirTy.beq dstTy (.vec elem) then
       .fault .unsupported
     else
-      evalVecFromElemOutcome m elem val (UInt64.ofNat nSv.bits.toNat)
-  | .fromSlice elem, [(.ref .shared (.slice inElem), .slicePtr p len)] =>
+      evalVecFromElemOutcome m elem copies zeroes val
+        (UInt64.ofNat nSv.bits.toNat)
+  | .fromSlice elem copies, [(.ref .shared (.slice inElem), .slicePtr p len)] =>
     if !MirTy.beq inElem elem || !MirTy.beq dstTy (.vec elem) then
       .fault .unsupported
     else
-      CoreCallOutcome.ofExcept (evalSliceToVec m elem p len)
+      CoreCallOutcome.ofExcept (evalSliceToVec m elem copies p len)
   | .memTake ty, [(.ref .mut inTy, .ptr p)] =>
     if !MirTy.beq inTy ty || !MirTy.beq dstTy ty then
       .fault .unsupported

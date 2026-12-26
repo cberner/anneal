@@ -322,6 +322,21 @@ expected_baseline_diagnostic = "impl of `S` is not derived"
 panic_strategy = "abort"
 
 [[guards]]
+guard_id = "extract_structural_clone_one_way"
+target_file = "trusted/rustc-capture/src/extract/calls/structural.rs"
+mode = "capture"
+description = "A clone that copies the bytes of some elements and clones others one by one is refused"
+anchor = "        if *self.copies.get_or_insert(copied) != copied {"
+replacement = "        if *self.copies.get_or_insert(copied) != copied && false {"
+negative_source = """
+#[derive(Clone)]
+pub struct S(pub u32, pub u8);
+pub fn selected(v: &Vec<(Vec<S>, Vec<(u32, u8)>)>) -> Vec<(Vec<S>, Vec<(u32, u8)>)> { v.clone() }
+"""
+expected_baseline_diagnostic = "the library clones some elements by copying their bytes and others one by one"
+panic_strategy = "abort"
+
+[[guards]]
 guard_id = "extract_library_ops_sequential_model"
 target_file = "trusted/rustc-capture/src/extract/calls/vec_ops.rs"
 mode = "unit"

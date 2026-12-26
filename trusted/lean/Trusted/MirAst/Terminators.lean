@@ -162,20 +162,22 @@ New operations therefore go into a family, which takes one constructor of
 part and calls no hand-written impl of the captured crate. Capture checks this
 through every part before it emits one of these
 (`Trusted.MirSemantics.StructuralContracts`).
-- `.clone ty` is `<ty as Clone>::clone`.
+- `.clone ty copies` is `<ty as Clone>::clone`. `copies` says how the library
+  clones the elements of the buffers in the value: by copying their bytes, or
+  one by one (`Trusted.MirSemantics.clonesBytesV2`).
 - `.eq ty isNe` is `<ty as PartialEq>::eq`, or `ne` if `isNe`.
 - `.cmp ty` is `<ty as Ord>::cmp`.
 
 The arguments of the last two are `&ty`, or `&&ty` if the impl for `&ty`
 forwards to the one for `ty`. -/
 inductive StructuralOp where
-  | clone (ty : MirTy)
+  | clone (ty : MirTy) (copies : Bool)
   | eq (ty : MirTy) (isNe : Bool)
   | cmp (ty : MirTy)
 
 /-- The types that a `StructuralOp` names. -/
 noncomputable def StructuralOp.types : StructuralOp → List MirTy
-  | .clone ty | .eq ty _ | .cmp ty => [ty]
+  | .clone ty _ | .eq ty _ | .cmp ty => [ty]
 
 /-- Operations on the elements of a slice
 (`Trusted.MirSemantics.SliceContracts`).
@@ -218,10 +220,13 @@ noncomputable def BTreeSetOp.types : BTreeSetOp → List MirTy
 - `.indexRange mutability` indexes a `Vec<T>` by a range, whose kind is read
   from the index argument. Capture has `CoreCallOp.vecIndexFull` instead for
   `[..]` through a `&Vec<u8>`.
-- `.fromElem elem` is `alloc::vec::from_elem::<elem>`, which `vec![x; n]`
-  expands to.
-- `.fromSlice elem` is `<[elem]>::to_vec`, and also
-  `<Vec<elem> as From<&[elem]>>::from`, which calls it.
+- `.fromElem elem copies zeroes` is `alloc::vec::from_elem::<elem>`, which
+  `vec![x; n]` expands to. `copies` is as in `StructuralOp.clone`, for the
+  buffers in `x`. `zeroes` says whether the library fills the new buffer with
+  zero bytes if `x` is zero.
+- `.fromSlice elem copies` is `<[elem]>::to_vec`, and also
+  `<Vec<elem> as From<&[elem]>>::from`, which calls it. `copies` is as in
+  `StructuralOp.clone`, and also covers the slice.
 - `.memTake ty` is `core::mem::take::<ty>`
   (`library/core/src/mem/mod.rs:849-851`). -/
 inductive VecOp where
@@ -234,13 +239,13 @@ inductive VecOp where
   | swapRemove
   | extendVec
   | indexRange (mutability : Mutability)
-  | fromElem (elem : MirTy)
-  | fromSlice (elem : MirTy)
+  | fromElem (elem : MirTy) (copies : Bool) (zeroes : Bool)
+  | fromSlice (elem : MirTy) (copies : Bool)
   | memTake (ty : MirTy)
 
 /-- The types that a `VecOp` names. -/
 noncomputable def VecOp.types : VecOp → List MirTy
-  | .fromElem ty | .fromSlice ty | .memTake ty => [ty]
+  | .fromElem ty _ _ | .fromSlice ty _ | .memTake ty => [ty]
   | .isEmpty | .clear | .truncate | .pop | .insert | .remove | .swapRemove
   | .extendVec | .indexRange _ => []
 

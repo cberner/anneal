@@ -46,46 +46,102 @@ noncomputable def vrNestedMem : MemoryState :=
 /-- Guard `vec_to_vec_valid_slice`: a null `&[u8]` is `.undefined`, even when
 it has no elements to clone. -/
 theorem refute_vec_to_vec_valid_slice :
-    evalSliceToVec vsVecMem vsU8Ty ⟨none, 0, .isize⟩ 0 =
+    evalSliceToVec vsVecMem vsU8Ty true ⟨none, 0, .isize⟩ 0 =
       .error .undefined :=
   rfl
 
 /-- Guard `vec_from_elem_owned_elem`: `vec![r; 1]` of a reference is refused. -/
 theorem refute_vec_from_elem_owned_elem :
-    vrFault (evalVecFromElemOutcome vsVecMem (.ref .shared vsU8Ty)
+    vrFault (evalVecFromElemOutcome vsVecMem (.ref .shared vsU8Ty) true false
       (.ptr (vsPtr 2)) 1) = some .unsupported :=
   rfl
 
 /-- Guard `vec_from_elem_checks_value`: a value of another type is refused,
 even when it is only dropped. -/
 theorem refute_vec_from_elem_checks_value :
-    vrFault (evalVecFromElemOutcome vsVecMem vsU8Ty (.bool true) 0) =
-      some .unsupported :=
+    vrFault (evalVecFromElemOutcome vsVecMem vsU8Ty true true (.bool true)
+      0) = some .unsupported :=
   rfl
 
 /-- Guard `vec_from_elem_overflow_panics`: `vec![x; n]` of `2^63` bytes
 panics, and so does one of `2^31` bytes on a target with 32-bit pointers. -/
 theorem refute_vec_from_elem_overflow_panics :
-    vrPanics (evalVecFromElemOutcome vsVecMem vsU8Ty (vsU8 1)
+    vrPanics (evalVecFromElemOutcome vsVecMem vsU8Ty true true (vsU8 1)
         (UInt64.ofNat (Nat.pow 2 63))) = true ∧
       vrPanics (@evalVecFromElemOutcome littleEndian arm32Layout vsVecMem
-        vsU8Ty (vsU8 1) (UInt64.ofNat (Nat.pow 2 31))) = true :=
+        vsU8Ty true true (vsU8 1) (UInt64.ofNat (Nat.pow 2 31))) = true :=
   ⟨rfl, rfl⟩
 
 /-- Guard `vec_from_elem_zero_drops_value`: `vec![v; 0]` drops `v`, which frees
 its buffer (allocation `2`). -/
 theorem refute_vec_from_elem_zero_drops_value :
-    vsLive (evalVecFromElemOutcome vsVecMem vsVecU8Ty (.vec (vsPtr 2) 4 3) 0)
-      2 = some false :=
+    vsLive (evalVecFromElemOutcome vsVecMem vsVecU8Ty true false
+      (.vec (vsPtr 2) 4 3) 0) 2 = some false :=
   rfl
 
 /-- Guard `vec_from_elem_clones`: the elements of `vec![v; 2]` own different
 buffers. The first is a clone (allocation `5`) and the last is `v` itself. -/
 theorem refute_vec_from_elem_clones :
-    (match evalVecFromElemOutcome vsVecMem vsVecU8Ty (.vec (vsPtr 2) 4 3) 2 with
+    (match evalVecFromElemOutcome vsVecMem vsVecU8Ty true false
+         (.vec (vsPtr 2) 4 3) 2 with
      | .ok (.vec p _ _) m => some (heapElemsOfV2 m vsVecU8Ty p 2)
      | _ => none) =
       some (.ok [.vec (vsPtr 5) 3 3, .vec (vsPtr 2) 4 3]) :=
+  rfl
+
+/-- `#[repr(C)] struct S(u8, u16)`, whose second byte is padding. -/
+noncomputable def vrPaddedTy : MirTy :=
+  .struct_ ⟨1, 4, 1, [0, 2]⟩ [vsU8Ty, .int .i16 false]
+
+/-- The `S` of `vrPaddedTy` whose first field is `n` and whose second is `0`. -/
+noncomputable def vrPadded (n : Nat) : Val :=
+  .tuple [vsU8 n, .scalar ⟨.i16, false, 0⟩]
+
+/-- The first four bytes of the buffer of the `Vec` that a call returns, if it
+is allocation `4`. -/
+noncomputable def vrBytes (o : CoreCallOutcome) : Option (List AllocByte) :=
+  match o with
+  | .ok _ m =>
+    match readBytes m ⟨4, 0⟩ 4 0 with
+    | .ok bs => some bs
+    | .error _ => none
+  | _ => none
+
+/-- Guard `vec_from_elem_zero_fill`: if the library fills the buffer with zero
+bytes, the padding of the elements is zero, too. -/
+theorem refute_vec_from_elem_zero_fill :
+    vrBytes (evalVecFromElemOutcome vsVecMem vrPaddedTy true true
+      (vrPadded 0) 1) = some [vsB 0, vsB 0, vsB 0, vsB 0] :=
+  rfl
+
+/-- Guard `vec_from_elem_zero_fill_flag`: otherwise it has no value. -/
+theorem refute_vec_from_elem_zero_fill_flag :
+    vrBytes (evalVecFromElemOutcome vsVecMem vrPaddedTy true false
+      (vrPadded 0) 1) = some [vsB 0, .uninit, vsB 0, vsB 0] :=
+  rfl
+
+/-- Guard `vec_from_elem_zero_fill_value`: only a zero value fills the buffer
+with zero bytes. -/
+theorem refute_vec_from_elem_zero_fill_value :
+    vrBytes (evalVecFromElemOutcome vsVecMem vrPaddedTy true true
+      (vrPadded 1) 1) = some [vsB 1, .uninit, vsB 0, vsB 0] :=
+  rfl
+
+/-- Guard `vec_from_elem_zero_fill_provenance`: `Some(b)` for a `b: Box<u8>` is
+not zero. The bytes of the pointer to the start of an allocation are zeros with
+its provenance. -/
+theorem refute_vec_from_elem_zero_fill_provenance :
+    vrBytes (evalVecFromElemOutcome vsVecMem (.option (.box vsU8Ty)) true true
+      (.optionVal (some (.boxPtr (vsPtr 2) none))) 1) =
+      some (List.replicate 4 (.init 0 (some 2))) :=
+  rfl
+
+/-- Guard `vec_to_vec_copies_padding`: `to_vec` copies the padding of its
+elements if the library copies their bytes. -/
+theorem refute_vec_to_vec_copies_padding :
+    vrBytes (CoreCallOutcome.ofExcept (evalSliceToVec
+      (vsMem [{ vsBuf 2 [vsB 7, vsB 8, vsB 9, vsB 0] with alignLog2 := 1 }])
+      vrPaddedTy true (vsPtr 2) 1)) = some [vsB 7, vsB 8, vsB 9, vsB 0] :=
   rfl
 
 /-! ## Removing Elements -/
@@ -369,7 +425,7 @@ theorem refute_vec_extend_vec_source_type :
 /-- Guard `vec_from_elem_type`: `.fromElem elem` refuses a value of another
 type. -/
 theorem refute_vec_from_elem_type :
-    vrFault (execVecOpOutcome vsVecMem (.fromElem vsU8Ty)
+    vrFault (execVecOpOutcome vsVecMem (.fromElem vsU8Ty true true)
       [(.int .i8 true, vsU8 5), vsUsize 1] vsVecU8Ty) =
       some .unsupported :=
   rfl
@@ -377,7 +433,7 @@ theorem refute_vec_from_elem_type :
 /-- Guard `vec_from_slice_type`: `.fromSlice elem` refuses a slice of another
 element type. -/
 theorem refute_vec_from_slice_type :
-    vrFault (execVecOpOutcome vsVecMem (.fromSlice vsU8Ty)
+    vrFault (execVecOpOutcome vsVecMem (.fromSlice vsU8Ty true)
       [(.ref .shared (.slice (.int .i8 true)), .slicePtr (vsPtr 2) 1)]
       vsVecU8Ty) = some .unsupported :=
   rfl

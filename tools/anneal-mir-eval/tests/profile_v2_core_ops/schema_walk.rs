@@ -873,7 +873,8 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         // Values, part by part.
         "Structural::Clone" => {
             let args = [(reference(SHARED, array(U8, 2)), ptr(1, 0))];
-            returned(json!({ "ty": array(U8, 2) }), &args, array(U8, 2), u8s(&[1, 2]))
+            let op = json!({ "ty": array(U8, 2), "copies": true });
+            returned(op, &args, array(U8, 2), u8s(&[1, 2]))
         }
         "Structural::Eq" => {
             let op = json!({ "ty": U8, "is_ne": true });
@@ -1342,11 +1343,12 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         }
         "Vec::FromElem" => {
             let want = Val::Vec { ptr: at(NEW, 0), cap: 2, len: 2 };
-            returned(elem(&[]), &[byte(9), len(2)], vec_of(U8), want)
+            let op = elem(&[("copies", json!(true)), ("zeroes", json!(true))]);
+            returned(op, &[byte(9), len(2)], vec_of(U8), want)
         }
         "Vec::FromSlice" => {
             let want = Val::Vec { ptr: at(NEW, 0), cap: 5, len: 5 };
-            returned(elem(&[]), &[input()], vec_of(U8), want)
+            returned(elem(&[("copies", json!(true))]), &[input()], vec_of(U8), want)
         }
         "Vec::MemTake" => returned(json!({ "ty": vec_of(U8) }), &[vec_ref(MUT)], vec_of(U8), VEC),
         "BtreeSet::New" => {

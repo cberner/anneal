@@ -9,10 +9,13 @@
 //! Classification of the library calls that clone, move, or drop the elements
 //! of a `Vec`.
 
+use rustc_hir::LangItem;
 use rustc_middle::ty::{self, TyCtxt, TypingEnv};
+use rustc_span::DUMMY_SP;
+use rustc_trait_selection::infer::{InferCtxtExt as _, TyCtxtInferExt as _};
 
 use super::{
-    StructuralTrait, check_alloc_global_arg, check_structural, check_trivial_clone_arg,
+    check_alloc_global_arg, check_structural_clone, check_trivial_clone_arg,
     core_or_alloc_def_path, core_range, is_global_allocator,
 };
 use crate::{
@@ -85,15 +88,17 @@ pub(in crate::extract) fn vec_core_call_op<'tcx>(
     Ok(Some(match path {
         "alloc::vec::from_elem" => {
             let elem = type_arg(0)?;
-            check_structural(tcx, typing_env, StructuralTrait::Clone, elem, path)?;
+            let copies = check_structural_clone(tcx, typing_env, elem, path)?;
             check_callee_drop_glue(tcx, typing_env, elem, path)?;
-            vec(ir::VecOp::FromElem { elem: ty(tcx, elem)? })
+            let zeroes = from_elem_zeroes(tcx, typing_env, elem, path)?;
+            vec(ir::VecOp::FromElem { elem: ty(tcx, elem)?, copies, zeroes })
         }
         "alloc::slice::<impl [T]>::to_vec"
         | "<alloc::vec::Vec<T> as core::convert::From<&[T]>>::from" => {
             let elem = type_arg(0)?;
-            check_structural(tcx, typing_env, StructuralTrait::Clone, elem, path)?;
-            vec(ir::VecOp::FromSlice { elem: ty(tcx, elem)? })
+            let slice = ty::Ty::new_slice(tcx, elem);
+            let copies = check_structural_clone(tcx, typing_env, slice, path)?;
+            vec(ir::VecOp::FromSlice { elem: ty(tcx, elem)?, copies })
         }
         "alloc::vec::Vec::<T, A>::is_empty" => {
             global_alloc(1)?;
@@ -174,6 +179,76 @@ pub(in crate::extract) fn vec_index_range_op<'tcx>(
     }
     check_alloc_global_arg(tcx, fn_args, 2, path)?;
     Ok(Some(ir::CoreCallOp::Vec { op: ir::VecOp::IndexRange { mutability } }))
+}
+
+/// Whether `vec![x; n]` fills its buffer with zero bytes, padding included, if
+/// every byte of `x: elem` that has a value is zero
+/// (`Trusted.MirSemantics.evalVecFromElemOutcome`).
+///
+/// It does so if `x.is_zero()` holds for the trait `IsZero` of `alloc`
+/// (`library/alloc/src/vec/is_zero.rs`). For an integer, `bool`, `char`, or
+/// `Option`, `is_zero` is true for exactly the value with these bytes. For a
+/// tuple, it is true if it is for every field, and for an array of `N`
+/// elements, according to `:50-55,63-79`:
+///
+/// > "default fn is_zero(&self) -> bool {
+/// > ...
+/// >     N == 0
+/// > }"
+///
+/// > "if T::IS_ZST {
+/// > ...
+/// >     self.get(0).is_none_or(IsZero::is_zero)
+/// > } else {
+/// > ...
+/// >     N <= 16 && self.iter().all(IsZero::is_zero)
+/// > }"
+///
+/// The quotes are from `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
+fn from_elem_zeroes<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    elem: ty::Ty<'tcx>,
+    path: &str,
+) -> Result<bool> {
+    let alloc = tcx.require_lang_item(LangItem::OwnedBox, DUMMY_SP).krate;
+    let is_zero = tcx.traits(alloc).iter().copied().find(|&def_id| {
+        core_or_alloc_def_path(tcx, def_id).as_deref() == Some("alloc::vec::is_zero::IsZero")
+    });
+    let Some(is_zero) = is_zero else {
+        return Err(format!("missing trait `IsZero` for `{path}`"));
+    };
+    let (infcx, param_env) = tcx.infer_ctxt().build_with_typing_env(typing_env);
+    let mut parts = vec![elem];
+    while let Some(part) = parts.pop() {
+        if !infcx.type_implements_trait(is_zero, [part], param_env).must_apply_modulo_regions() {
+            return Ok(false);
+        }
+        match *part.kind() {
+            ty::Int(_) | ty::Uint(_) | ty::Float(_) | ty::Bool | ty::Char => {}
+            ty::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::Option) => {}
+            ty::Tuple(fields) => parts.extend(fields),
+            ty::Array(elem, len) => {
+                let Some(len) = len.try_to_target_usize(tcx) else {
+                    return Err(format!("`{path}` on `{part:?}` is unsupported: unknown length"));
+                };
+                let layout = tcx
+                    .layout_of(typing_env.as_query_input(elem))
+                    .map_err(|err| format!("`{path}` on `{part:?}` is unsupported: {err}"))?;
+                if len > 16 && !layout.is_zst() {
+                    return Ok(false);
+                }
+                if len > 0 {
+                    parts.push(elem);
+                }
+            }
+            _ => {
+                return Err(format!("the `IsZero` impl of `{part:?}` for `{path}` is not modeled"));
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Check that `<taken as Default>::default()` is a value that

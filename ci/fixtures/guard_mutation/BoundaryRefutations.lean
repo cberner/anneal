@@ -1892,14 +1892,14 @@ theorem refute_boundary_v2_vtable_keys_distinct :
 trait object needs the vtables of its trait. -/
 theorem refute_boundary_v2_vec_op_dyn_trait_ids :
     coreCallOpDynTraitIdsAdmittedV2 []
-        (.vec (.fromElem (.box (.dynTrait 0)))) = false :=
+        (.vec (.fromElem (.box (.dynTrait 0)) true true)) = false :=
   rfl
 
 /-- Guard `boundary_v2_structural_op_dyn_trait_ids`: a `CoreCallOp.structural`
 on a trait object needs the vtables of its trait. -/
 theorem refute_boundary_v2_structural_op_dyn_trait_ids :
     coreCallOpDynTraitIdsAdmittedV2 []
-        (.structural (.clone (.box (.dynTrait 0)))) = false :=
+        (.structural (.clone (.box (.dynTrait 0)) true)) = false :=
   rfl
 
 /-- Guard `boundary_v2_slice_op_dyn_trait_ids`: a `CoreCallOp.slice` on a

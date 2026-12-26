@@ -42,7 +42,8 @@ documentation promises instead, and trust `alloc` to keep the promise. Every
 **Representation.** Capture translates `BTreeSet<T>` to a struct whose one
 field is a `Vec<T>` that lists the elements in ascending order, with the size
 and alignment that `rustc` gives `BTreeSet<T>`. Moving, borrowing, cloning,
-comparing, and dropping a set then follow from the type. The representation is
+comparing, and dropping a set then follow from the type. (A set clones its
+elements one by one, which capture says in the operation.) The representation is
 not the one in memory, where a set is a pointer to a tree, the height of the
 tree, and a length. It is sound only because no body reads or writes the bytes
 of a set. Safe code cannot, since the fields of `BTreeSet` are private. What
@@ -56,7 +57,9 @@ keeps `unsafe` code from it depends on the program:
   a bounds check only yields a length (`isFakePtrMetadataLocalV2`). Transmutes
   (`evalTransmuteV2`), unions and with them `MaybeUninit`
   (`isSupportedV2DataTy`), and constants (`evalOperandToSlotV2`) admit no value
-  that holds a `Vec`. A function that takes raw pointers from its caller is
+  that holds a `Vec`. A transmuted function pointer can take a set and pass it
+  to a function that takes something else, but the call faults
+  (`fnPtrSigCheckV2`). A function that takes raw pointers from its caller is
   verified for all bytes behind them, so its claim does not use this
   representation.
 - Under Tree Borrows and in a concurrent program, other rules hold, and a raw

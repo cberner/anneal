@@ -18,7 +18,7 @@ use super::{IntTy, Mutability, Ty};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StructuralOp {
-    Clone { ty: Ty },
+    Clone { ty: Ty, copies: bool },
     Eq { ty: Ty, is_ne: bool },
     Cmp { ty: Ty },
 }
@@ -45,8 +45,8 @@ pub enum VecOp {
     SwapRemove,
     ExtendVec,
     IndexRange { mutability: Mutability },
-    FromElem { elem: Ty },
-    FromSlice { elem: Ty },
+    FromElem { elem: Ty, copies: bool, zeroes: bool },
+    FromSlice { elem: Ty, copies: bool },
     MemTake { ty: Ty },
 }
 

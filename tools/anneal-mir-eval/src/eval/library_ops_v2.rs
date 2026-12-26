@@ -275,7 +275,7 @@ pub(super) fn exec_structural(
         struct_cmp(mem, endian, ty, &a, &b)
     };
     match (op, dst_ty) {
-        (StructuralOp::Clone { ty }, _) => {
+        (StructuralOp::Clone { ty, copies }, _) => {
             let [(Ty::Ref { mutability: Mutability::Shared, pointee }, Val::Ptr(p))] = args else {
                 return Err(signature_mismatch());
             };
@@ -283,7 +283,7 @@ pub(super) fn exec_structural(
                 return Err(signature_mismatch());
             }
             let val = read_owned_ref(mem, endian, ty, *p, &mut budget)?;
-            returned(clone_val(mem, moved, endian, ty, &val)?)
+            returned(clone_val(mem, moved, endian, *copies, ty, &val)?)
         }
         (StructuralOp::Eq { ty, is_ne }, Ty::Bool) => {
             returned(Val::Bool((compare(mem, ty, args)? == OrderingVal::Equal) != *is_ne))

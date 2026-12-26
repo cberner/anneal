@@ -136,6 +136,18 @@ fn an_unsafe_function_runs_no_body() {
     });
 }
 
+/// `to_vec` copies the bytes of `TrivialClone` elements, padding included,
+/// which a loop over them does not.
+#[test]
+fn a_clone_that_copies_bytes_runs_no_loop() {
+    with_body("pub fn f<'a>(s: &[&'a u8]) -> Vec<&'a u8> { s.to_vec() }", |tcx, body| {
+        let env = TypingEnv::fully_monomorphized();
+        let library = expandable_call(tcx, env, &body, mir::START_BLOCK).unwrap();
+        let err = library_body(tcx, env, &library).unwrap_err();
+        assert!(err.ends_with("values by copying their bytes"), "{err}");
+    });
+}
+
 /// An intrinsic need not run its own body, and an attribute may make the call
 /// run other code.
 #[test]

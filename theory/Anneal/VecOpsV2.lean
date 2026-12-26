@@ -508,14 +508,14 @@ theorem exactVec_new {m : MemoryState} {w : IntWidth} {n : Nat}
     exact Nat.lt_irrefl _ (hF _ a hA)
 
 /-- Cloning the first `count` integers of a buffer into a new one. -/
-theorem cloneBuf_int {m : MemoryState} {w : IntWidth} (s : Bool)
+theorem cloneBuf_int {m : MemoryState} {w : IntWidth} (s copies : Bool)
     {f : MemoryState → Val → Except FaultKind (Val × MemoryState)}
     {ptr : PtrVal} {count : Nat} (hF : FreshV2 m)
     (hS : count * w.byteSize < isizeMaxBytes)
     (hRead : ∀ m1, FramedV2 (fun _ => False) m m1 →
       ∃ bs, readBufBytesV2 m1 (intLayout w) ptr 0 count = .ok bs ∧
         bs.length = count * w.byteSize ∧ isSliceAllInit bs = true) :
-    ∃ p m', cloneBufV2 f m (.int w s) (intLayout w) ptr count =
+    ∃ p m', cloneBufV2 copies f m (.int w s) (intLayout w) ptr count =
         .ok (p, m') ∧
       NewVecV2 m m' w (exactVecV2 (intLayout w) p count) count := by
   unfold cloneBufV2
@@ -529,19 +529,19 @@ theorem cloneBuf_int {m : MemoryState} {w : IntWidth} (s : Bool)
     let ⟨m', hW, hNew⟩ := exactVec_new hF hS hZ hLen hInit
     refine ⟨_, m', ?_, hNew⟩
     dsimp only
-    rw [iteT (isBytewiseTyV2 (.int w s)) rfl, hR]
+    rw [iteT (clonesBytesV2 copies (.int w s)) rfl, hR]
     dsimp only
     rw [hW]
 
-theorem sliceToVec_int {m : MemoryState} {w : IntWidth} {s : Bool}
+theorem sliceToVec_int {m : MemoryState} {w : IntWidth} {s copies : Bool}
     {p : PtrVal} {len : UInt64} (hF : FreshV2 m)
     (h : refValidInMem m .shared (.slice (.int w s)) (.slicePtr p len) =
       .ok ()) :
-    ∃ v m', evalSliceToVec m (.int w s) p len = .ok (v, m') ∧
+    ∃ v m', evalSliceToVec m (.int w s) copies p len = .ok (v, m') ∧
       NewVecV2 m m' w v len.toNat := by
   have hS := intSlice_of_valid h
-  let ⟨q, m', hC, hNew⟩ := cloneBuf_int s
-    (f := fun m' v' => cloneValV2 m' (.int w s) v') hF hS.size_lt
+  let ⟨q, m', hC, hNew⟩ := cloneBuf_int s copies
+    (f := fun m' v' => cloneValV2 copies m' (.int w s) v') hF hS.size_lt
     (fun m1 hFr => hS.readElems hFr)
   refine ⟨_, m', ?_, hNew⟩
   unfold evalSliceToVec
@@ -549,49 +549,51 @@ theorem sliceToVec_int {m : MemoryState} {w : IntWidth} {s : Bool}
   dsimp only
   rw [hC, iteF (!isOwnedDataTyV2 (.int w s)) rfl]
 
-theorem vecFromSlice_int {m : MemoryState} {w : IntWidth} {s : Bool}
+theorem vecFromSlice_int {m : MemoryState} {w : IntWidth} {s copies : Bool}
     {p : PtrVal} {len : UInt64} (hF : FreshV2 m)
     (h : refValidInMem m .shared (.slice (.int w s)) (.slicePtr p len) =
       .ok ()) :
-    ∃ v m', execCoreCallOpWithMemOutcome m (.vec (.fromSlice (.int w s)))
+    ∃ v m', execCoreCallOpWithMemOutcome m
+      (.vec (.fromSlice (.int w s) copies))
       [(.ref .shared (.slice (.int w s)), .slicePtr p len)] (.vec (.int w s)) =
         .ok v m' ∧ NewVecV2 m m' w v len.toNat := by
-  let ⟨v, m', hE, hNew⟩ := sliceToVec_int hF h
+  let ⟨v, m', hE, hNew⟩ := sliceToVec_int (copies := copies) hF h
   refine ⟨v, m', ?_, hNew⟩
   rw [exec_vec]
   change (if (!MirTy.beq (.int w s) (.int w s) ||
       !MirTy.beq (.vec (.int w s)) (.vec (.int w s))) = true
     then CoreCallOutcome.fault .unsupported
-    else CoreCallOutcome.ofExcept (evalSliceToVec m (.int w s) p len)) = _
+    else CoreCallOutcome.ofExcept
+      (evalSliceToVec m (.int w s) copies p len)) = _
   rw [tyBeq, tyBeq, iteF (!true || !true) rfl, hE]
   rfl
 
 /-- How a `Vec` is cloned. Unfolding `cloneValV2` instead would generate a
 splitter for each of its cases. -/
-theorem cloneVal_vec (m : MemoryState) (elem : MirTy) (ptr : PtrVal)
-    (cap len : UInt64) :
-    cloneValV2 m (.vec elem) (.vec ptr cap len) =
+theorem cloneVal_vec (copies : Bool) (m : MemoryState) (elem : MirTy)
+    (ptr : PtrVal) (cap len : UInt64) :
+    cloneValV2 copies m (.vec elem) (.vec ptr cap len) =
       match layoutOfTyV2 elem with
       | none => .error .unsupported
       | some lay =>
-        match cloneBufV2 (fun m' v' => cloneValV2 m' elem v') m elem lay ptr
-            len.toNat with
+        match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' elem v') m
+            elem lay ptr len.toNat with
         | .error k => .error k
         | .ok (p, m1) => .ok (exactVecV2 lay p len.toNat, m1) :=
   rfl
 
 /-- `Vec::clone`. -/
-theorem vecClone_int {m : MemoryState} {w : IntWidth} {s : Bool} {p : PtrVal}
-    {vm : VecModel} {aid : AllocId} {a : Allocation}
+theorem vecClone_int {m : MemoryState} {w : IntWidth} {s copies : Bool}
+    {p : PtrVal} {vm : VecModel} {aid : AllocId} {a : Allocation}
     (h : VecAtV2 m false w s p vm aid a) (hF : FreshV2 m) :
     ∃ v m', execCoreCallOpWithMemOutcome m
-      (.structural (.clone (.vec (.int w s))))
+      (.structural (.clone (.vec (.int w s)) copies))
       [(.ref .shared (.vec (.int w s)), .ptr p)] (.vec (.int w s)) =
         .ok v m' ∧ NewVecV2 m m' w v vm.len.toNat := by
   have hS : vm.len.toNat * w.byteSize < isizeMaxBytes :=
     Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ h.buf.len_le) h.buf.size_lt
-  let ⟨q, m', hC, hNew⟩ := cloneBuf_int s
-    (f := fun m' v' => cloneValV2 m' (.int w s) v') hF hS
+  let ⟨q, m', hC, hNew⟩ := cloneBuf_int s copies
+    (f := fun m' v' => cloneValV2 copies m' (.int w s) v') hF hS
     (fun m1 hFr => (h.buf.framed hFr (fun _ _ hN => hN)).readElems
       (Nat.le_of_eq (Nat.zero_add _)))
   refine ⟨_, m', ?_, hNew⟩
@@ -599,7 +601,7 @@ theorem vecClone_int {m : MemoryState} {w : IntWidth} {s : Bool} {p : PtrVal}
       !MirTy.beq (.vec (.int w s)) (.vec (.int w s))) = true
     then CoreCallOutcome.fault .unsupported
     else CoreCallOutcome.ofExcept
-      (evalStructuralClone m (.vec (.int w s)) p)) = _
+      (evalStructuralClone m (.vec (.int w s)) copies p)) = _
   rw [tyBeq, iteF (!true || !true) rfl]
   unfold evalStructuralClone readOwnedRefV2
   rw [iteF (isUnsizedTy _ || !isOwnedDataTyV2 _) rfl, h.refValid, h.id]
@@ -657,18 +659,37 @@ theorem mem_append {α : Type} {x : α} {B : List α} :
       | inl hA => exact .inl (.tail _ hA)
       | inr hB => exact .inr hB
 
-theorem vecFromElem_int {m : MemoryState} {w : IntWidth} {s : Bool} {v : Val}
-    (hF : FreshV2 m) (hV : checkValV2 v (.int w s) = true) (n : ScalarVal) :
-    execCoreCallOpWithMemOutcome m (.vec (.fromElem (.int w s)))
+/-- Zero bytes in place of `bs` are as good, if only the number of bytes and
+that they have values matter. -/
+theorem zeroFill_init {bs : List AllocByte} {n : Nat} (b : Bool)
+    (hL : bs.length = n) (hI : isSliceAllInit bs = true) :
+    (if b then List.replicate n (AllocByte.init 0 none) else bs).length = n ∧
+      isSliceAllInit
+        (if b then List.replicate n (AllocByte.init 0 none) else bs) = true := by
+  have hZ : ∀ k, isSliceAllInit
+      (List.replicate k (AllocByte.init 0 none)) = true := by
+    intro k
+    induction k with
+    | zero => rfl
+    | succ k ih => exact ih
+  cases b with
+  | false => exact ⟨hL, hI⟩
+  | true => exact ⟨List.length_replicate, hZ n⟩
+
+theorem vecFromElem_int {m : MemoryState} {w : IntWidth}
+    {s copies zeroes : Bool} {v : Val} (hF : FreshV2 m)
+    (hV : checkValV2 v (.int w s) = true) (n : ScalarVal) :
+    execCoreCallOpWithMemOutcome m (.vec (.fromElem (.int w s) copies zeroes))
       [(.int w s, v), (.int .isize false, .scalar n)] (.vec (.int w s)) =
         .panicked ∨
-    ∃ r m', execCoreCallOpWithMemOutcome m (.vec (.fromElem (.int w s)))
+    ∃ r m', execCoreCallOpWithMemOutcome m
+      (.vec (.fromElem (.int w s) copies zeroes))
       [(.int w s, v), (.int .isize false, .scalar n)] (.vec (.int w s)) =
         .ok r m' ∧ NewVecV2 m m' w r (UInt64.ofNat n.bits.toNat).toNat := by
   rw [exec_vec]
-  have hEx : execVecOpOutcome m (.fromElem (.int w s))
+  have hEx : execVecOpOutcome m (.fromElem (.int w s) copies zeroes)
       [(.int w s, v), (.int .isize false, .scalar n)] (.vec (.int w s)) =
-      evalVecFromElemOutcome m (.int w s) v
+      evalVecFromElemOutcome m (.int w s) copies zeroes v
         (UInt64.ofNat n.bits.toNat) := by
     change (if (!MirTy.beq (.int w s) (.int w s) ||
         !MirTy.beq (.vec (.int w s)) (.vec (.int w s))) = true
@@ -713,7 +734,8 @@ theorem vecFromElem_int {m : MemoryState} {w : IntWidth} {s : Bool} {v : Val}
       rw [List.length_append, List.length_replicate, List.length_cons,
         List.length_nil, Nat.zero_add,
         Nat.sub_add_cancel (Nat.pos_of_ne_zero (beq_ne h0))] at hL
-      let ⟨m', hW, hNew⟩ := exactVec_new hF hS hZ hL hI
+      let ⟨hL', hI'⟩ := zeroFill_init (zeroes && isZeroBytesV2 bs) hL hI
+      let ⟨m', hW, hNew⟩ := exactVec_new hF hS hZ hL' hI'
       refine .inr ⟨_, m', ?_, hNew⟩
       rw [hE]
       dsimp only
@@ -1675,11 +1697,11 @@ theorem boxVec_of_refValid {m : MemoryState} {w : IntWidth} {s : Bool}
           | _ => cases hW
 
 /-- `Box::clone` of a box that holds a `Vec` of integers. -/
-theorem boxVecClone_int {m : MemoryState} {w : IntWidth} {s : Bool}
+theorem boxVecClone_int {m : MemoryState} {w : IntWidth} {s copies : Bool}
     {p : PtrVal} (hF : FreshV2 m)
     (h : refValidInMem m .shared (.box (.vec (.int w s))) (.ptr p) = .ok ()) :
     ∃ q vm' bid' ba' m', execCoreCallOpWithMemOutcome m
-      (.structural (.clone (.box (.vec (.int w s)))))
+      (.structural (.clone (.box (.vec (.int w s))) copies))
       [(.ref .shared (.box (.vec (.int w s))), .ptr p)]
       (.box (.vec (.int w s))) = .ok (.boxPtr q none) m' ∧
       BoxVecV2 m' true w s q vm' bid' ba' ∧
@@ -1692,8 +1714,8 @@ theorem boxVecClone_int {m : MemoryState} {w : IntWidth} {s : Bool}
   have hSz : vm.len.toNat * w.byteSize < isizeMaxBytes :=
     Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ hB1.buf.len_le)
       hB1.buf.size_lt
-  let ⟨ip, m2, hC, hNew⟩ := cloneBuf_int s
-    (f := fun m' v' => cloneValV2 m' (.int w s) v') hF1 hSz
+  let ⟨ip, m2, hC, hNew⟩ := cloneBuf_int s copies
+    (f := fun m' v' => cloneValV2 copies m' (.int w s) v') hF1 hSz
     (fun m1 hFr => (hB1.buf.framed hFr (fun _ _ hN => hN)).readElems
       (Nat.le_of_eq (Nat.zero_add _)))
   let ⟨ip', ic, il, hV, hB2, _, hId⟩ := hNew.shape
@@ -1732,17 +1754,18 @@ theorem boxVecClone_int {m : MemoryState} {w : IntWidth} {s : Bool}
         !MirTy.beq (.box (.vec (.int w s))) (.box (.vec (.int w s)))) = true
       then CoreCallOutcome.fault .unsupported
       else CoreCallOutcome.ofExcept
-        (evalStructuralClone m (.box (.vec (.int w s))) p)) = _
+        (evalStructuralClone m (.box (.vec (.int w s))) copies p)) = _
     rw [tyBeq, iteF (!true || !true) rfl]
-    have hBuf : cloneBufV2 (fun m' v' => cloneValV2 m' (.vec (.int w s)) v') m
+    have hBuf : cloneBufV2 copies
+        (fun m' v' => cloneValV2 copies m' (.vec (.int w s)) v') m
         (.vec (.int w s)) ⟨24, 3⟩ bp 1 =
         .ok (⟨some m.nextAllocId, 0, .isize⟩, m3) := by
       unfold cloneBufV2
       rw [iteF (Nat.beq (1 * 24) 0) rfl, allocHeapBuffer_eq]
       dsimp only
-      rw [iteF (isBytewiseTyV2 (.vec (.int w s))) rfl, hB1.elems]
+      rw [iteF (clonesBytesV2 copies (.vec (.int w s))) rfl, hB1.elems]
       dsimp only
-      have hVal : cloneValV2 (allocMem m 24 3) (.vec (.int w s))
+      have hVal : cloneValV2 copies (allocMem m 24 3) (.vec (.int w s))
           (.vec vm.ptr vm.cap vm.len) = .ok (.vec ip' ic il, m2) := by
         rw [cloneVal_vec, layout_int]
         dsimp only
@@ -1750,8 +1773,9 @@ theorem boxVecClone_int {m : MemoryState} {w : IntWidth} {s : Bool}
         dsimp only
         rw [hV]
       have hVals : cloneValsV2
-          (fun m' v' => cloneValV2 m' (.vec (.int w s)) v') (allocMem m 24 3)
-          [.vec vm.ptr vm.cap vm.len] = .ok ([.vec ip' ic il], m2) := by
+          (fun m' v' => cloneValV2 copies m' (.vec (.int w s)) v')
+          (allocMem m 24 3) [.vec vm.ptr vm.cap vm.len] =
+            .ok ([.vec ip' ic il], m2) := by
         unfold cloneValsV2
         rw [hVal]
         rfl
@@ -1773,7 +1797,8 @@ theorem boxVecClone_int {m : MemoryState} {w : IntWidth} {s : Bool}
     change CoreCallOutcome.ofExcept (match layoutOfTyV2 (.vec (.int w s)) with
       | none => .error .unsupported
       | some lay =>
-        match cloneBufV2 (fun m' v' => cloneValV2 m' (.vec (.int w s)) v') m
+        match cloneBufV2 copies
+            (fun m' v' => cloneValV2 copies m' (.vec (.int w s)) v') m
             (.vec (.int w s)) lay bp 1 with
         | .error k => .error k
         | .ok (p, m1) => .ok (.boxPtr p none, m1)) = _

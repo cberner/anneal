@@ -83,6 +83,31 @@ fn captures_derives_on_btree_set_fields() {
     }
 }
 
+/// A set clones its elements one by one, while a `Vec` copies the bytes of
+/// these.
+#[test]
+fn a_set_clones_its_elements_one_by_one() {
+    let clone = |ty: &str| {
+        format!(
+            "use std::collections::BTreeSet;\n\
+             pub fn selected(s: &{ty}) -> {ty} {{ s.clone() }}"
+        )
+    };
+    for (ty, copies) in [
+        ("BTreeSet<(u32, u8)>", false),
+        ("Vec<(u32, u8)>", true),
+        // Both ways give the same bytes.
+        ("(BTreeSet<u32>, Vec<(u32, u8)>)", true),
+    ] {
+        let ops = selected_core_calls(&clone(ty));
+        assert_eq!(ops[0]["op"]["copies"], copies, "{ty}: {ops:?}");
+    }
+    assert_selected_refused(
+        &clone("(BTreeSet<(u32, u8)>, Vec<(u32, u8)>)"),
+        "the library clones some elements by copying their bytes and others one by one",
+    );
+}
+
 /// The contracts compare elements part by part, by the impl for the element
 /// type itself.
 #[test]

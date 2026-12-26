@@ -78,13 +78,73 @@ target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
 target_module = "Trusted/MirSemantics/VecContracts"
 description = "evalVecFromElemOutcome clones the value for every element but the last"
 anchor = """
-        match cloneValsV2 (fun m' v' => cloneValV2 m' elem v') m1
+        match cloneValsV2 (fun m' v' => cloneValV2 copies m' elem v') m1
             (List.replicate (n.toNat - 1) value) with"""
 replacement = """
         match (.ok (List.replicate (n.toNat - 1) value, m1) :
             Except FaultKind (List Val × MemoryState)) with"""
 fixture_module = "VecRefutations"
 theorem_name = "refute_vec_from_elem_clones"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_zero_fill"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome fills the buffer with zero bytes for a zero value"
+anchor = "            let bytes := if zeroes && isZeroBytesV2 bytes then"
+replacement = "            let bytes := if false then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_zero_fill"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_zero_fill_flag"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome fills the buffer with zero bytes only where the library does"
+anchor = "            let bytes := if zeroes && isZeroBytesV2 bytes then"
+replacement = "            let bytes := if isZeroBytesV2 bytes then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_zero_fill_flag"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_zero_fill_value"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalVecFromElemOutcome fills the buffer with zero bytes only for a zero value"
+anchor = "            let bytes := if zeroes && isZeroBytesV2 bytes then"
+replacement = "            let bytes := if zeroes then"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_zero_fill_value"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_from_elem_zero_fill_provenance"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "isZeroBytesV2 does not take the bytes of a pointer for zeros"
+anchor = "  | .init _ (some _) :: _ => false"
+replacement = "  | .init byte (some _) :: bytes => Nat.beq byte.toNat 0 && isZeroBytesV2 bytes"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_from_elem_zero_fill_provenance"
+sanity_module = "VecContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "vec_to_vec_copies_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/VecContracts.lean"
+target_module = "Trusted/MirSemantics/VecContracts"
+description = "evalSliceToVec copies the bytes of elements that the library copies"
+anchor = "      match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' elem v') m elem"
+replacement = "      match cloneBufV2 false (fun m' v' => cloneValV2 false m' elem v') m elem"
+fixture_module = "VecRefutations"
+theorem_name = "refute_vec_to_vec_copies_padding"
 sanity_module = "VecContractsSanity"
 needs_wf_helper = false
 

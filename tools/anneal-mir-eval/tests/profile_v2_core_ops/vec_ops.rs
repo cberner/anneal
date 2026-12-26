@@ -257,23 +257,22 @@ fn ranges_borrow_elements_of_a_vec() {
 }
 
 fn make_vecs(on: Target) {
-    let elem = json!({ "elem": U8 });
+    let from_elem = vec_op("from_elem", json!({ "elem": U8, "copies": true, "zeroes": true }));
+    let from_slice = vec_op("from_slice", json!({ "elem": U8, "copies": true }));
     let made = |op, args: &[(Ty, Val)], mem: &[Allocation]| {
-        let (got, mem) = call_for(on.name, mem, &op, args, &vec_of(U8));
+        let (got, mem) = call_for(on.name, mem, op, args, &vec_of(U8));
         let Returned(val @ Val::Vec { cap, len, .. }) = got else { panic!("{got:?}") };
         assert_eq!(cap, len);
         vec_elems(&mem, &val)
     };
     for n in 0..4 {
-        let op = vec_op("from_elem", elem.clone());
-        assert_eq!(made(op, &[(U8, Val::u8(7)), count(n)], &[]), vec![7; n]);
+        assert_eq!(made(&from_elem, &[(U8, Val::u8(7)), count(n)], &[]), vec![7; n]);
         let src = (reference(SHARED, slice(U8)), slice_at(2, 0, n as u64));
-        let op = vec_op("from_slice", elem.clone());
-        assert_eq!(made(op, &[src], &memory(on, &[&[1, 2, 3]])), &[1, 2, 3][..n]);
+        assert_eq!(made(&from_slice, &[src], &memory(on, &[&[1, 2, 3]])), &[1, 2, 3][..n]);
     }
     let huge = Val::usize_val(TargetLayout::current().isize_max_bytes());
     let args = [(U8, Val::u8(7)), (USIZE, huge)];
-    assert_eq!(call_for(on.name, &[], &vec_op("from_elem", elem), &args, &vec_of(U8)).0, Unwound);
+    assert_eq!(call_for(on.name, &[], &from_elem, &args, &vec_of(U8)).0, Unwound);
     let take = vec_op("mem_take", json!({ "ty": vec_of(U8) }));
     let mem = memory(on, &[&[1, 2, 3]]);
     let (got, mem) = call_for(on.name, &mem, &take, &[the_vec(MUT)], &vec_of(U8));
@@ -293,11 +292,55 @@ fn a_clone_of_bytes_keeps_their_provenance() {
         let mut mem = memory(on, &[&[1, 2, 3]]);
         mem[1].bytes[1] = AllocByte::Init { byte: 2, prov: Some(1) };
         let args = [(reference(SHARED, slice(U8)), slice_at(2, 0, 3))];
-        let op = vec_op("from_slice", json!({ "elem": U8 }));
-        let (got, after) = call_for(on.name, &mem, &op, &args, &vec_of(U8));
-        let Returned(Val::Vec { ptr, .. }) = got else { panic!("{got:?}") };
-        let copy = after.iter().find(|a| Some(a.alloc_id) == ptr.alloc_id).unwrap();
-        assert_eq!(copy.bytes, mem[1].bytes);
+        let op = vec_op("from_slice", json!({ "elem": U8, "copies": false }));
+        let made = call_for(on.name, &mem, &op, &args, &vec_of(U8));
+        assert_eq!(buffer_of(made), mem[1].bytes);
+    });
+}
+
+/// The bytes in the buffer of the `Vec` that a call returned.
+fn buffer_of((got, mem): (Got, Vec<Allocation>)) -> Vec<AllocByte> {
+    let Returned(Val::Vec { ptr, .. }) = got else { panic!("{got:?}") };
+    mem.into_iter().find(|a| Some(a.alloc_id) == ptr.alloc_id).unwrap().bytes
+}
+
+/// `struct S(u8, u16)`, whose second byte is padding.
+fn padded() -> Ty {
+    strukt(168, 4, 1, &[(0, U8), (2, U16)])
+}
+
+/// Copying bytes copies the padding, and cloning one by one does not.
+#[test]
+fn a_clone_keeps_the_padding_if_the_library_copies_bytes() {
+    on_each_target(|on| {
+        let mem = [Allocation { align_log2: 1, ..alloc(1, SHARED, &[1, 2, 3, 4]) }];
+        let args = [(reference(SHARED, slice(padded())), slice_at(1, 0, 1))];
+        for copies in [true, false] {
+            let op = vec_op("from_slice", json!({ "elem": padded(), "copies": copies }));
+            let mut want = mem[0].bytes.clone();
+            if !copies {
+                want[1] = AllocByte::Uninit;
+            }
+            assert_eq!(buffer_of(call_for(on.name, &mem, &op, &args, &vec_of(padded()))), want);
+        }
+    });
+}
+
+/// Where the library fills the buffer with zero bytes for a zero element, the
+/// padding is zero, too.
+#[test]
+fn a_zero_element_fills_the_padding_if_the_library_zeroes_the_buffer() {
+    on_each_target(|on| {
+        for (first, zeroes) in [(0, true), (0, false), (1, true)] {
+            let fields = json!({ "elem": padded(), "copies": true, "zeroes": zeroes });
+            let elem = Val::Tuple(vec![Val::u8(first), Val::u16(0)]);
+            let args = [(padded(), elem), count(2)];
+            let op = vec_op("from_elem", fields);
+            let init = |byte| AllocByte::Init { byte, prov: None };
+            let padding = if zeroes && first == 0 { init(0) } else { AllocByte::Uninit };
+            let want = [init(first), padding, init(0), init(0)].repeat(2);
+            assert_eq!(buffer_of(call_for(on.name, &[], &op, &args, &vec_of(padded()))), want);
+        }
     });
 }
 
@@ -365,7 +408,8 @@ fn clones_get_buffers_of_their_own() {
         let mem = memory(on, &[&[1, 2, 3]]);
         let holder = word_struct(98, 3, &[(0, vec_of(U8))]);
         let args = [(reference(SHARED, holder.clone()), ptr(1, 0))];
-        let op = json!({ "kind": "structural", "op": { "kind": "clone", "ty": holder } });
+        let clone = json!({ "kind": "clone", "ty": holder, "copies": true });
+        let op = json!({ "kind": "structural", "op": clone });
         let (got, mem) = call_for(on.name, &mem, &op, &args, &holder);
         let Returned(Val::Tuple(vals)) = got else { panic!("{got:?}") };
         let [val @ Val::Vec { ptr, .. }] = vals.as_slice() else { panic!("{vals:?}") };

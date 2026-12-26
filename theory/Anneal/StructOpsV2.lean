@@ -651,20 +651,20 @@ theorem vecLike_field {m : MemoryState} {l : StructLayout} {fs : List MirTy}
 
 /-- Cloning a `Vec` or an `Option` of one makes a new buffer. -/
 theorem cloneVal_vecLike {m : MemoryState} {isMut : Bool} {w : IntWidth}
-    {s : Bool} {t : MirTy} {v : Val} {ids : List AllocId} (hF : FreshV2 m)
-    (hV : VecLikeV2 m isMut w s t v ids) :
-    ∃ v' m' ids', cloneValV2 m t v = .ok (v', m') ∧
+    {s copies : Bool} {t : MirTy} {v : Val} {ids : List AllocId}
+    (hF : FreshV2 m) (hV : VecLikeV2 m isMut w s t v ids) :
+    ∃ v' m' ids', cloneValV2 copies m t v = .ok (v', m') ∧
       VecLikeV2 m' true w s t v' ids' ∧ FramedV2 (fun _ => False) m m' ∧
       FreshV2 m' := by
   have hVec : ∀ {b : PtrVal} {c n : UInt64}, IntBufV2 m isMut w b c n →
-      ∃ b' c' n' m', cloneValV2 m (.vec (.int w s)) (.vec b c n) =
+      ∃ b' c' n' m', cloneValV2 copies m (.vec (.int w s)) (.vec b c n) =
           .ok (.vec b' c' n', m') ∧ IntBufV2 m' true w b' c' n' ∧
         FramedV2 (fun _ => False) m m' ∧ FreshV2 m' := by
     intro b c n hB
     have hS : n.toNat * w.byteSize < isizeMaxBytes :=
       Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ hB.len_le) hB.size_lt
-    let ⟨q, m', hC, hNew⟩ := cloneBuf_int s
-      (f := fun m' v' => cloneValV2 m' (.int w s) v') hF hS
+    let ⟨q, m', hC, hNew⟩ := cloneBuf_int s copies
+      (f := fun m' v' => cloneValV2 copies m' (.int w s) v') hF hS
       (fun m1 hFr => (hB.framed hFr (fun _ _ hN => hN)).readElems
         (Nat.le_of_eq (Nat.zero_add _)))
     let ⟨b', c', n', hE, hB', _, _⟩ := hNew.shape
@@ -672,8 +672,9 @@ theorem cloneVal_vecLike {m : MemoryState} {isMut : Bool} {w : IntWidth}
     change (match layoutOfTyV2 (.int w s) with
       | none => Except.error FaultKind.unsupported
       | some lay =>
-        match cloneBufV2 (fun m' v' => cloneValV2 m' (.int w s) v') m
-            (.int w s) lay b n.toNat with
+        match cloneBufV2 copies
+            (fun m' v' => cloneValV2 copies m' (.int w s) v') m (.int w s) lay b
+            n.toNat with
         | .error k => Except.error k
         | .ok (p, m1) => Except.ok (exactVecV2 lay p n.toNat, m1)) = _
     rw [layout_int]
@@ -690,25 +691,26 @@ theorem cloneVal_vecLike {m : MemoryState} {isMut : Bool} {w : IntWidth}
     let ⟨b', c', n', m', hE, hB', hFr, hF'⟩ := hVec hB
     refine ⟨.optionVal (some (.vec b' c' n')), m', _, ?_, .optSome hB', hFr,
       hF'⟩
-    change (match cloneValV2 m (.vec (.int w s)) (.vec _ _ _) with
+    change (match cloneValV2 copies m (.vec (.int w s)) (.vec _ _ _) with
       | .error k => Except.error k
       | .ok (v1, m1) => Except.ok (Val.optionVal (some v1), m1)) = _
     rw [hE]
 
 /-- `Clone::clone` of a field of such a type. -/
 theorem clone_vecLike {m : MemoryState} {isMut : Bool} {w : IntWidth}
-    {s : Bool} {t : MirTy} {v : Val} {ids : List AllocId} {p : PtrVal}
+    {s copies : Bool} {t : MirTy} {v : Val} {ids : List AllocId} {p : PtrVal}
     (hF : FreshV2 m) (hV : VecLikeV2 m isMut w s t v ids)
     (hRd : readOwnedRefV2 m t p = .ok v) :
-    ∃ v' m', execCoreCallOpWithMemOutcome m (.structural (.clone t))
+    ∃ v' m', execCoreCallOpWithMemOutcome m (.structural (.clone t copies))
         [(.ref .shared t, .ptr p)] t = .ok v' m' ∧
       (∃ ids', VecLikeV2 m' true w s t v' ids') ∧
       FramedV2 (fun _ => False) m m' ∧ FreshV2 m' := by
-  let ⟨v', m', ids', hE, hV', hFr, hF'⟩ := cloneVal_vecLike hF hV
+  let ⟨v', m', ids', hE, hV', hFr, hF'⟩ :=
+    cloneVal_vecLike (copies := copies) hF hV
   refine ⟨v', m', ?_, ⟨ids', hV'⟩, hFr, hF'⟩
   change (if (!MirTy.beq t t || !MirTy.beq t t) = true
     then CoreCallOutcome.fault .unsupported
-    else CoreCallOutcome.ofExcept (evalStructuralClone m t p)) = _
+    else CoreCallOutcome.ofExcept (evalStructuralClone m t copies p)) = _
   rw [tyBeq, iteF (!true || !true) rfl]
   unfold evalStructuralClone
   rw [hRd]

@@ -30,8 +30,8 @@ use crate::{
     },
     target::TargetLayout,
     value::{
-        FaultDetail, OrderingVal, PtrVal, Val, check_val, is_data_ty_v2, is_owned_data_ty_v2,
-        needs_drop_v2,
+        AllocByte, FaultDetail, OrderingVal, PtrVal, Val, check_val, has_heap_handle_v2,
+        is_data_ty_v2, is_owned_data_ty_v2, needs_drop_v2,
     },
 };
 
@@ -82,6 +82,7 @@ fn clone_buffer(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
     endian: TargetEndian,
+    copies: bool,
     elem: &Ty,
     ptr: PtrVal,
     count: u64,
@@ -91,25 +92,31 @@ fn clone_buffer(
         return Ok(dangling_ptr(lay.align_log2));
     }
     let new = alloc_buffer(mem, lay, count)?;
-    if is_bytewise(elem) {
+    // `clonesBytesV2`
+    if is_bytewise(elem) || (copies && !has_heap_handle_v2(elem)) {
         let bytes = read(mem, lay, ptr, count * lay.size)?;
         write(mem, moved, lay, new, 0, &bytes)?;
     } else {
         let vals = read_elems(mem, endian, elem, ptr, count)?;
-        let clones = clone_vals(mem, moved, endian, elem, &vals)?;
+        let clones = clone_vals(mem, moved, endian, copies, elem, &vals)?;
         write_elems(mem, moved, endian, elem, new, &clones)?;
     }
     Ok(new)
 }
 
-/// Whether a clone of a buffer copies the bytes of its elements, with the
-/// provenance of each byte (`isBytewiseTyV2`).
+/// Whether every value of type `ty` has a single encoding (`isBytewiseTyV2`).
 fn is_bytewise(ty: &Ty) -> bool {
     match ty {
         Ty::Int(_) | Ty::Bool | Ty::Char => true,
         Ty::Array { elem, .. } => is_bytewise(elem),
         _ => false,
     }
+}
+
+fn encode_elems(endian: TargetEndian, elem: &Ty, vals: &[Val]) -> Checked<Vec<AllocByte>> {
+    let bytes: Checked<Vec<Vec<_>>> =
+        vals.iter().map(|val| encode_val(endian, elem, val, true)).collect();
+    bytes.map(|bytes| bytes.concat())
 }
 
 fn write_elems(
@@ -120,19 +127,18 @@ fn write_elems(
     ptr: PtrVal,
     vals: &[Val],
 ) -> Checked {
-    let bytes: Checked<Vec<Vec<_>>> =
-        vals.iter().map(|val| encode_val(endian, elem, val, true)).collect();
-    write(mem, moved, owned_layout(elem)?, ptr, 0, &bytes?.concat())
+    write(mem, moved, owned_layout(elem)?, ptr, 0, &encode_elems(endian, elem, vals)?)
 }
 
 fn clone_vals(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
     endian: TargetEndian,
+    copies: bool,
     ty: &Ty,
     vals: &[Val],
 ) -> Checked<Vec<Val>> {
-    vals.iter().map(|val| clone_val(mem, moved, endian, ty, val)).collect()
+    vals.iter().map(|val| clone_val(mem, moved, endian, copies, ty, val)).collect()
 }
 
 /// Clone `val` part by part. A clone never shares a buffer with the original
@@ -141,17 +147,18 @@ pub(super) fn clone_val(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
     endian: TargetEndian,
+    copies: bool,
     ty: &Ty,
     val: &Val,
 ) -> Checked<Val> {
     let mut fields = |mem: &mut MemoryState, tys: &[Ty], vals: &[Val]| {
         ok_if(tys.len() == vals.len())?;
-        let clones = tys.iter().zip(vals).map(|(t, v)| clone_val(mem, moved, endian, t, v));
+        let clones = tys.iter().zip(vals).map(|(t, v)| clone_val(mem, moved, endian, copies, t, v));
         clones.collect::<Checked<Vec<Val>>>().map(Val::Tuple)
     };
     match (ty, val) {
         (Ty::Vec { elem }, Val::Vec { ptr, len, .. }) => {
-            let new = clone_buffer(mem, moved, endian, elem, *ptr, *len)?;
+            let new = clone_buffer(mem, moved, endian, copies, elem, *ptr, *len)?;
             Ok(exact_vec(new, owned_layout(elem)?.size, *len))
         }
         (Ty::Box { pointee }, Val::BoxPtr { ptr, len }) => {
@@ -160,24 +167,24 @@ pub(super) fn clone_val(
                 (pt, None) => (pt, 1),
                 _ => return Err(signature_mismatch()),
             };
-            let new = clone_buffer(mem, moved, endian, elem, *ptr, count)?;
+            let new = clone_buffer(mem, moved, endian, copies, elem, *ptr, count)?;
             Ok(Val::BoxPtr { ptr: new, len: *len })
         }
         (Ty::Tuple { fields: tys }, Val::Tuple(vals)) => fields(mem, tys, vals),
         (Ty::Struct(sty), Val::Tuple(vals)) => fields(mem, &sty.fields, vals),
         (Ty::Option { .. }, Val::OptionVal(None)) => Ok(Val::OptionVal(None)),
         (Ty::Option { elem }, Val::OptionVal(Some(v))) => {
-            let v = clone_val(mem, moved, endian, elem, v)?;
+            let v = clone_val(mem, moved, endian, copies, elem, v)?;
             Ok(Val::OptionVal(Some(Box::new(v))))
         }
         (Ty::AdtEnum(aty), Val::AdtVal { variant, payload }) => {
             let vty = aty.variants.get(*variant).ok_or_else(signature_mismatch)?;
-            let payload = clone_val(mem, moved, endian, vty, payload)?;
+            let payload = clone_val(mem, moved, endian, copies, vty, payload)?;
             Ok(Val::AdtVal { variant: *variant, payload: Box::new(payload) })
         }
         (Ty::Array { elem, len }, Val::Array(vals)) => {
             ok_if(vals.len() as u64 == *len)?;
-            clone_vals(mem, moved, endian, elem, vals).map(Val::Array)
+            clone_vals(mem, moved, endian, copies, elem, vals).map(Val::Array)
         }
         _ => ok_if(is_data_ty_v2(ty)).map(|()| val.clone()),
     }
@@ -393,7 +400,7 @@ pub(super) fn exec_vec_op(
             ref_valid_in_mem(mem, endian, *mutability, &slice, &val)?;
             returned(val)
         }
-        (VecOp::FromElem { elem }, [(val_ty, val), count]) => {
+        (VecOp::FromElem { elem, copies, zeroes }, [(val_ty, val), count]) => {
             to_vec_of(elem)?;
             let lay = owned_layout(elem)?;
             ok_if(val_ty.structural_eq(elem) && check_val(val, elem, true))?;
@@ -410,18 +417,23 @@ pub(super) fn exec_vec_op(
                 check_host_val_nodes(count)?;
                 let last = core::slice::from_ref(val);
                 let clones = vec![val.clone(); count as usize - 1];
-                let mut vals = clone_vals(mem, moved, endian, elem, &clones)?;
+                let mut vals = clone_vals(mem, moved, endian, *copies, elem, &clones)?;
                 vals.extend_from_slice(last);
-                write_elems(mem, moved, endian, elem, ptr, &vals)?;
+                let mut bytes = encode_elems(endian, elem, &vals)?;
+                let zero = AllocByte::Init { byte: 0, prov: None };
+                if *zeroes && bytes.iter().all(|b| [zero, AllocByte::Uninit].contains(b)) {
+                    bytes.fill(zero);
+                }
+                write(mem, moved, lay, ptr, 0, &bytes)?;
             }
             returned(exact_vec(ptr, lay.size, count))
         }
-        (VecOp::FromSlice { elem }, [(ty, val)]) => {
+        (VecOp::FromSlice { elem, copies }, [(ty, val)]) => {
             to_vec_of(elem)?;
             let Val::SlicePtr { ptr, len } = val else { return Err(signature_mismatch()) };
             ok_if(is_ref(ty, Mutability::Shared, &slice_of(elem)) && is_owned_data_ty_v2(elem))?;
             ref_valid_in_mem(mem, endian, Mutability::Shared, &slice_of(elem), val)?;
-            let new = clone_buffer(mem, moved, endian, elem, *ptr, *len)?;
+            let new = clone_buffer(mem, moved, endian, *copies, elem, *ptr, *len)?;
             returned(exact_vec(new, owned_layout(elem)?.size, *len))
         }
         (VecOp::MemTake { ty }, [(arg_ty, dst)]) => {

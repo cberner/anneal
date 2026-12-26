@@ -27,19 +27,19 @@ fn captures_vec_element_operations() {
     for (source, op) in [
         (
             "pub fn selected(n: usize) -> Vec<u8> { vec![0; n] }",
-            json!({"kind": "from_elem", "elem": u8_ty}),
+            json!({"kind": "from_elem", "elem": u8_ty, "copies": true, "zeroes": true}),
         ),
         (
             "pub fn selected(x: Vec<u8>, n: usize) -> Vec<Vec<u8>> { vec![x; n] }",
-            json!({"kind": "from_elem", "elem": vec_u8}),
+            json!({"kind": "from_elem", "elem": vec_u8, "copies": true, "zeroes": false}),
         ),
         (
             "pub fn selected(s: &[u8]) -> Vec<u8> { s.to_vec() }",
-            json!({"kind": "from_slice", "elem": u8_ty}),
+            json!({"kind": "from_slice", "elem": u8_ty, "copies": true}),
         ),
         (
             "pub fn selected(s: &[u8]) -> Vec<u8> { Vec::from(s) }",
-            json!({"kind": "from_slice", "elem": u8_ty}),
+            json!({"kind": "from_slice", "elem": u8_ty, "copies": true}),
         ),
         ("pub fn selected(v: &Vec<u8>) -> bool { v.is_empty() }", json!({"kind": "is_empty"})),
         ("pub fn selected(v: &mut Vec<u8>) { v.clear() }", json!({"kind": "clear"})),
@@ -175,11 +175,103 @@ fn captures_structural_clones_of_vec_and_box() {
         ("Vec<Box<u8>>", vec_of(json!({"kind": "box", "pointee": int("i8")}))),
     ] {
         let source = format!("pub fn selected(v: &{ty}) -> {ty} {{ v.clone() }}");
+        let clone = json!({"kind": "clone", "ty": captured, "copies": true});
         assert_eq!(
             selected_core_calls(&source),
-            [json!({"kind": "structural", "op": {"kind": "clone", "ty": captured}})],
+            [json!({"kind": "structural", "op": clone})],
             "{source}"
         );
+    }
+}
+
+/// The types of the elements in the next two tests.
+const ELEMENTS: &str = "#[derive(Clone, Copy)]\n\
+    pub struct Copied { pub a: u32, pub b: u8 }\n\
+    #[derive(Clone)]\n\
+    pub struct OneByOne { pub a: u32, pub b: u8 }\n\
+    #[derive(Clone)]\n\
+    pub struct Marker;\n";
+
+/// `alloc` copies the bytes of the elements of a buffer, padding included, if
+/// they are `TrivialClone`. Integers always are, and elements that own heap
+/// memory never are, so the operation is about the others.
+#[test]
+fn captures_whether_a_clone_copies_the_bytes_of_the_elements() {
+    let clone = |ty: &str| format!("pub fn selected(v: &{ty}) -> {ty} {{ v.clone() }}");
+    let to_vec =
+        |elem: &str| format!("pub fn selected(s: &[{elem}]) -> Vec<{elem}> {{ s.to_vec() }}");
+    let from_elem =
+        |elem: &str| format!("pub fn selected(x: {elem}) -> Vec<{elem}> {{ vec![x; 2] }}");
+    for (body, copies) in [
+        (clone("Vec<Copied>"), true),
+        (clone("Vec<(u32, u8)>"), true),
+        (clone("Vec<Option<u32>>"), true),
+        (clone("Vec<[Copied; 2]>"), true),
+        (clone("Vec<OneByOne>"), false),
+        (clone("Vec<(Copied, OneByOne)>"), false),
+        (clone("Vec<Option<OneByOne>>"), false),
+        (clone("Box<(u8, OneByOne)>"), false),
+        (clone("Box<[OneByOne]>"), false),
+        (clone("Box<(Copied, Vec<Copied>)>"), true),
+        (clone("Vec<(Vec<u8>, OneByOne)>"), true),
+        (clone("Vec<(Vec<u8>, Vec<OneByOne>)>"), false),
+        (to_vec("Copied"), true),
+        (to_vec("OneByOne"), false),
+        (to_vec("Vec<Copied>"), true),
+        (to_vec("Vec<OneByOne>"), false),
+        // The elements of `vec![x; n]` are clones, but not of a buffer.
+        (from_elem("OneByOne"), true),
+        (from_elem("Vec<Copied>"), true),
+        (from_elem("Vec<OneByOne>"), false),
+    ] {
+        let ops = selected_core_calls(&format!("{ELEMENTS}{body}"));
+        let [op] = ops.as_slice() else { panic!("{body}: {ops:?}") };
+        assert_eq!(op["op"]["copies"], copies, "{body}");
+    }
+    // The model has one answer for all buffers in a value.
+    for ty in ["Vec<(Vec<Copied>, Box<OneByOne>)>", "Box<(Vec<OneByOne>, Vec<(u32, u8)>)>"] {
+        assert_selected_refused(
+            &format!("{ELEMENTS}{}", clone(ty)),
+            "the library clones some elements by copying their bytes and others one by one",
+        );
+    }
+}
+
+/// `vec![x; n]` fills its buffer with zero bytes if `alloc` can tell that `x`
+/// is zero, which it does not try for every type.
+#[test]
+fn captures_whether_vec_from_elem_zeroes_its_buffer() {
+    for (elem, zeroes) in [
+        ("char", true),
+        ("()", true),
+        ("(u32, u8)", true),
+        ("((u32, u8), bool)", true),
+        ("(u8, u8, u8, u8, u8, u8, u8, u32)", true),
+        ("(u8, u8, u8, u8, u8, u8, u8, u8, u32)", false),
+        ("[(u32, u8); 16]", true),
+        ("[(u32, u8); 17]", false),
+        ("([(); 17], u32, u8)", true),
+        ("([u8; 17], u32)", false),
+        ("([Marker; 0], u32, u8)", true),
+        ("([Marker; 1], u32, u8)", false),
+        ("([[Marker; 0]; 17], u32, u8)", true),
+        ("([[Marker; 1]; 2], u32, u8)", false),
+        ("Option<u32>", true),
+        ("(Option<u32>, u8)", true),
+        ("Option<char>", false),
+        ("Option<Option<u32>>", false),
+        ("Option<(u32, u8)>", false),
+        ("Option<Box<u32>>", true),
+        ("Vec<u8>", false),
+        ("Copied", false),
+        ("(Copied, u8)", false),
+    ] {
+        let source = format!(
+            "{ELEMENTS}pub fn selected(x: {elem}, n: usize) -> Vec<{elem}> {{ vec![x; n] }}"
+        );
+        let ops = selected_core_calls(&source);
+        let [op] = ops.as_slice() else { panic!("{elem}: {ops:?}") };
+        assert_eq!(op["op"]["zeroes"], zeroes, "{elem}");
     }
 }
 

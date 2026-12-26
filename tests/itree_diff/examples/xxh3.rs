@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! f05c84491bb0925e30b8c47dac9af93ec5e122de. From the Anneal root, run
+//! 30ae02876ac18f38ec3d0a60937c09fd57dc5f64. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the
@@ -194,16 +194,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "1bf221be414cee714e559e0b3a4840af710c46bf0db11416149609c019970e58"
         }
         (_, Build::Std, X86_64) => {
-            "e4075bfc1418b7470b0c6c2ad18770a9d9cf1e514671f1fc25910dad0663337a"
+            "f8b5e7031e0481cb706fa091e78843c2516c429f2a7a7906341f2e8df373fbb3"
         }
         (_, Build::Baseline, X86_64) => {
-            "af91bfe0c47143a8535bc93fc98e46cba1c14cbe1bc8c004e4f2424f44b53315"
+            "b7e19ce75f10a0c04da9b669079af40cb5d0647144ecbd390660865167ec5ea0"
         }
         (_, Build::Avx2, X86_64) => {
-            "c859ded797697a752f01567ae94c7dd845288aac29c656e23314b5fba5a67797"
+            "33ea76456b4e5ed811d77e0c3fb044ccfe1ac154041d3f5770d05e77005034a5"
         }
         (_, Build::Avx512f, X86_64) => {
-            "f3354fc7ed6559ce2f772d2551f31dc9728e4ea47c4f9e4ab8e7a2c98e924035"
+            "b3105ee173c0490e2f3a9b96f8bfa0f8b4c11078ce654b75b7b2985d55c04958"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
             "1e41569882ba496927fcdbb8cfc2e7d2a77abbad5c9619b842da071cba534eaa"
@@ -442,7 +442,7 @@ fn main() {
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
         ("lib.rs", "cc0f918b26e9a2470edad53c5aa1f033631a54114e2ed6293c9760b4f5d5d461"),
-        ("xxh3.rs", "b5058a8a839242add633e88c9b1ee06af66ee6467d2d1bf7d27abdc1dba737e7"),
+        ("xxh3.rs", "7ef908ad2a0a01297a9e4612217d8c9365802e712dc49de3dccb63536c529a47"),
     ] {
         fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
     }

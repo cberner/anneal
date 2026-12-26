@@ -34,7 +34,7 @@ macro "mir_short " value:ident : tactic => `(tactic| (
 set_option hygiene false in
 
 /-- Prove the reference value for more than 240 bytes. On x86 the 128-bit
-function also branches on whether the input is longer than 384 bytes. -/
+function also branches on whether the input is longer than 512 bytes. -/
 macro "mir_long " value:ident : tactic => `(tactic| (
   have hD : Dflt dflt := ⟨rfl⟩
   generalize hd : dflt = dD at hD
@@ -42,7 +42,7 @@ macro "mir_long " value:ident : tactic => `(tactic| (
   rw [← $value D n s h1 hs.len, ← secret_eq, hd]
   first
   | (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)
-  | (by_cases h2 : n ≤ 384 <;>
+  | (by_cases h2 : n ≤ 512 <;>
       (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))))
 
 set_option hygiene false in

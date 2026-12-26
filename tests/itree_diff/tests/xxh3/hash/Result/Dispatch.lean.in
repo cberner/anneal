@@ -35,7 +35,7 @@ def backend64 (avx2 avx512f : Bool) : DefId :=
   else if avx2 then fn% hash64_large_avx2 else fn% hash64_large_generic
 
 def backend128 (avx2 avx512f : Bool) (n : Nat) : DefId :=
-  if avx512f then (if n ≤ 384 then fn% hash128_large_avx512 else fn% hash128_large_avx512_blocks)
+  if avx512f then (if n ≤ 512 then fn% hash128_large_avx512 else fn% hash128_large_avx512_blocks)
   else if avx2 then fn% hash128_large_avx2 else fn% hash128_large_generic
 
 theorem supported (a b : Bool) (n : Nat) :
@@ -44,7 +44,7 @@ theorem supported (a b : Bool) (n : Nat) :
     (bodyAt (P (std a b)) (fn% hash64_0to240)).targetFeature = .baseline ∧
     (bodyAt (P (std a b)) (fn% hash128_0to240)).targetFeature = .baseline := by
   unfold backend128
-  by_cases h : n ≤ 384 <;> simp only [h, if_true, if_false] <;> cases a <;> cases b <;>
+  by_cases h : n ≤ 512 <;> simp only [h, if_true, if_false] <;> cases a <;> cases b <;>
     exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The static checks of the profile. One of them is `targetCallsAdmittedV2`,
@@ -130,7 +130,7 @@ theorem long_dispatch (a b : Bool) (q : Query) (hl : Long q) :
     generalize Anneal.XXH3.littleEndian (inputOf q) = D at *
     generalize seedOf q = s at *
     unfold backend128
-    by_cases h2 : n ≤ 384 <;> simp only [h2, if_true, if_false] <;> cases a <;> cases b <;>
+    by_cases h2 : n ≤ 512 <;> simp only [h2, if_true, if_false] <;> cases a <;> cases b <;>
       (mir_enter; mir_run; exact .now rfl)
 
 /-- info: 'Xxh.short_dispatch' depends on axioms: [propext, Classical.choice,

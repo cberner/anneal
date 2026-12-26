@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use super::identifiers::ImportEdge;
 
 /// The root modules of the automatic checkers.
-const CHECKERS: &[&str] = &["Anneal.AutoV2"];
+const CHECKERS: &[&str] = &["Anneal.AutoV2", "Anneal.EquivV2"];
 
 /// How a captured module declares a part of the machine that is not the
 /// default one.
@@ -75,7 +75,7 @@ mod tests {
     fn rejects_a_checker_for_another_machine() {
         let machine = declared_machine([ARMV7, ARMV7]);
         assert_eq!(Vec::from_iter(&machine), ["Trusted.MirAst.arm32Layout"]);
-        for import in ["Anneal.AutoV2", "Anneal.AutoV2.Program"] {
+        for import in ["Anneal.AutoV2", "Anneal.AutoV2.Program", "Anneal.EquivV2"] {
             let imports = imports(&["Expected", import]);
             let error = check_checker_machine("Proof", &imports, &machine).unwrap_err();
             for part in [&format!("Proof imports {import},"), "(Trusted.MirAst.arm32Layout)"] {

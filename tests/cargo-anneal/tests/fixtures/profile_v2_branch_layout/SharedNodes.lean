@@ -15,7 +15,7 @@ open SharedTree Trusted.MirSemantics
 
 -- Use list induction for map membership and appending a final element.
 -- The corresponding library lemmas would require quotient soundness.
-private theorem mapSource {α β : Type} {xs : List α} {f : α → β} {b : β}
+theorem mapSource {α β : Type} {xs : List α} {f : α → β} {b : β}
     (h : b ∈ xs.map f) : ∃ a, a ∈ xs ∧ f a = b := by
   induction xs with
   | nil => cases h
@@ -26,14 +26,14 @@ private theorem mapSource {α β : Type} {xs : List α} {f : α → β} {b : β}
       let ⟨x, hx, eq⟩ := ih rest
       exact ⟨x, .tail _ hx, eq⟩
 
-private theorem foldLast {α β : Type} {f : β → α → β}
+theorem foldLast {α β : Type} {f : β → α → β}
     {xs : List α} {x : α} {init : β} :
     (xs ++ [x]).foldl f init = f (xs.foldl f init) x := by
   induction xs generalizing init with
   | nil => rfl
   | cons a xs ih => exact ih
 
-private theorem found {tree : List MiriTopoNode} {tag : Nat}
+theorem found {tree : List MiriTopoNode} {tag : Nat}
     {n : MiriTopoNode} :
     miriFindTopoNode? tag tree = some n → n ∈ tree ∧ n.tag = tag := by
   unfold miriFindTopoNode?
@@ -49,7 +49,7 @@ private theorem found {tree : List MiriTopoNode} {tag : Nat}
       cases h
       exact ⟨hx, Nat.eq_of_beq_eq_true eq⟩
 
-private theorem natFoldPreserves {α : Type} (P : α → Prop)
+theorem natFoldPreserves {α : Type} (P : α → Prop)
     {init : α} {step : Nat → α → α} {fuel : Nat} (start : P init)
     (next : ∀ i acc, P acc → P (step i acc)) : P (natFold init step fuel) := by
   induction fuel with

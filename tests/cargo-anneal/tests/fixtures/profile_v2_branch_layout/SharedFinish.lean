@@ -20,7 +20,7 @@ open SharedReturn
 variable {p : Program} {mi : TbProgramMeta} {s : StateTb} {b : Body}
   {ty : MirTy} {v : Val} {tv : TbTagVal}
 
-private theorem lastStep {p : Program} {mi : TbProgramMeta}
+theorem lastStep {result : CallerMemory} {p : Program} {mi : TbProgramMeta}
     {f : FrameTb} {b : Body} {bb : BasicBlock} {st out : StateTb}
     {v : Val} {ty : MirTy} {tv tv' : TbTagVal}
     (head : st.frames = [f]) (body : activeFrameBody p f.frame = some b)
@@ -33,8 +33,7 @@ private theorem lastStep {p : Program} {mi : TbProgramMeta}
     (tags : Trusted.MirSemantics.getElem? f.localTags 0 = some tv)
     (close : tbExitFrameAndClean st f.frameId f.frame.locals = .ok s)
     (tm : facts mi f b = {}) (vt : b.vtables = [])
-    (cm : validCallerMemory s.callerMem = true)
-    (same : s.mem = entryMemoryWithCaller s.callerMem)
+    (ret : extractReturnMemoryV2 s.callerMem s.mem f.frame.locals = result)
     (rodata : hasEscapingRodataPtr s.callerMem s.mem ty v = false)
     (stay : refsStayInCallerMem s.callerMem ty v = true)
     (refs : entryRefsValidTb {} s.mem 0 [ty] [v] [] = true)
@@ -43,13 +42,10 @@ private theorem lastStep {p : Program} {mi : TbProgramMeta}
     (owned : tbReturnOwnedTreeOk [] s.mem ty v = true)
     (borrow : tbReborrowVal s none .default_ false ty v tv {} none [] [] =
       .ok (out, tv')) :
-    evalStepTbWith p mi 0 st = .done (.returned ⟨v, s.callerMem⟩) := by
+    evalStepTbWith p mi 0 st = .done (.returned ⟨v, result⟩) := by
   have read : tbReadRetLocal st ty f = .ok (v, tv, st) := by
     rw [tbReadRetLocal, val, tags]
     rfl
-  have ret : extractReturnMemoryV2 s.callerMem s.mem f.frame.locals =
-      s.callerMem := by
-    rw [same, extractReturnMemoryV2_entry_eq _ cm]
   unfold facts at tm
   simp only [evalStepTbWith, evalStepTbWithState, head, body, block, atEnd,
     getElem?_length_none, Nat.beq_refl, ite_prop_true True.intro, term,
@@ -93,9 +89,12 @@ theorem deliver {x y : Loans} {id size fn : Nat}
     rw [clean, frame, fresh]
   let ⟨_, _, step⟩ := borrow w valid
     (fun i t h => keep i t (grows.keep i t h)) st rfl
+  have ret : extractReturnMemoryV2 s.callerMem s.mem ls =
+      s.callerMem := by
+    rw [same, extractReturnMemoryV2_entry_eq _ cm]
   have last := lastStep (p := p) (mi := mi) (st := z.apply st)
     (f := f) (b := b) rfl body pos atEnd term ordinary retTy value tags
-    close tm vt cm same rodata stay refs spans owned step
+    close tm vt ret rodata stay refs spans owned step
   exact .done last rfl
 
 theorem top {x y : Loans} {id size fn : Nat}

@@ -231,18 +231,20 @@ private theorem findReplace (a : MiriAllocTree) (trees : List MiriAllocTree) :
 
 -- Isolate the final error and length checks so the induction can use the
 -- actual fold operation from miriPerformRangedAccess.
-private theorem finish {id root size known st a}
+private theorem finish {id size st a}
+    {P : List MiriTagEntry → Prop}
     (found : miriFindAllocTree? id st.allocTrees = some a)
-    (good : Good root size known a) (len : Nat) {res : Acc}
+    (len : Nat) {res : Acc}
     (h : ∃ out, res = (out, len, none) ∧
-      Tiling (fun s => Entries root known s.entries) 0 size out) :
+      Tiling (fun s => P s.entries) 0 size out) :
     let a' : MiriAllocTree := ⟨id, a.tree, res.1⟩
     let st' : MiriTbState := ⟨st.frames, miriReplaceAllocTree a' st.allocTrees⟩
     ∃ next, (match res.2.2 with
       | some err => MiriTbResult.err st' err
       | none => if Nat.beq res.2.1 len then .ok st'
         else .err st' (.uncoveredRange id)) = .ok next ∧
-      Tracks id root size known next ∧ next.frames = st.frames ∧
+      (∃ out, miriFindAllocTree? id next.allocTrees = some ⟨id, a.tree, out⟩ ∧
+        Tiling (fun s => P s.entries) 0 size out) ∧ next.frames = st.frames ∧
       Same id st next := by
   let ⟨out, run, tiles, entries⟩ := h
   rw [run]
@@ -250,7 +252,7 @@ private theorem finish {id root size known st a}
   rw [Nat.beq_refl]
   let updated : MiriAllocTree := ⟨id, a.tree, out⟩
   refine ⟨⟨st.frames, miriReplaceAllocTree updated st.allocTrees⟩, rfl,
-    ⟨updated, ?_, rfl, good.origin, good.nodes, tiles, entries⟩, rfl, ?_⟩
+    ⟨out, ?_, tiles, entries⟩, rfl, ?_⟩
   · have lookup := findReplace updated st.allocTrees
     dsimp only [updated] at lookup
     rw [found] at lookup
@@ -260,18 +262,32 @@ private theorem finish {id root size known st a}
       st.allocTrees (Bool.eq_false_iff.mpr
         (fun eq => ne (Nat.eq_of_beq_eq_true eq).symm))
 
-theorem ranged (step : SegmentLaw) : RangeLaw := by
-  intro id root size known st tracked free t off len mode ht bound
-  let ⟨a, found, _, good⟩ := tracked
-  let ⟨_, tag⟩ := good.nodes.complete t ht
+-- Reading and writing differ in the permission change on each
+-- segment. The coverage and allocation lookup checks are identical.
+theorem access {id size t off len : Nat} {st : MiriTbState} {a : MiriAllocTree}
+    {P : List MiriTagEntry → Prop} {k : MiriAccessKind} {mode : MiriVisitMode}
+    (found : miriFindAllocTree? id st.allocTrees = some a)
+    (node : ∃ n, miriFindTopoNode? t a.tree = some n)
+    (tiles : Tiled size 0 a.segments)
+    (entries : ∀ s, s ∈ a.segments → P s.entries)
+    (bound : off + len ≤ size)
+    (step : ∀ seg, P seg.entries → ∃ next,
+      miriPerformSegmentAccess a.tree (miriProtectedTagsOnAlloc id st.frames)
+        t k mode seg = .ok next ∧ next.offset = seg.offset ∧
+        next.size = seg.size ∧ P next.entries) :
+    ∃ next, miriPerformRangedAccess st id t off len k mode = .ok next ∧
+      (∃ out, miriFindAllocTree? id next.allocTrees = some ⟨id, a.tree, out⟩ ∧
+        Tiled size 0 out ∧ ∀ s, s ∈ out → P s.entries) ∧
+      next.frames = st.frames ∧ Same id st next := by
+  let ⟨_, tag⟩ := node
   -- Rewriting the two lookups directly avoids function extensionality
   -- under the existential for the next state.
   rw [miriPerformRangedAccess, found]
   dsimp only
   rw [tag]
   dsimp only
-  apply finish found good len
-  have tiles := splitTiling (Entries root known) off len good.tiles good.entries
+  apply finish found len
+  have tiles := splitTiling P off len tiles entries
   apply readFold tiles bound
   intro done s pos piece
   cases advance pos piece.2 with
@@ -283,12 +299,21 @@ theorem ranged (step : SegmentLaw) : RangeLaw := by
   | inr hit =>
     let ⟨overlap, start, count⟩ := hit
     let ⟨next, read, offset, width, entries⟩ :=
-      step root known a.tree good.nodes t ht _ free mode s piece.1
+      step s piece.1
     refine ⟨next, ?_, ?_⟩
     · dsimp only
       rw [overlap, (nat_beq_iff _ _).mpr start, read, count]
       rfl
     · rw [← offset, ← width]
       exact Tiling.single next (width.symm ▸ pos) entries
+
+theorem ranged (step : SegmentLaw) : RangeLaw := by
+  intro id root size known st tracked free t off len mode ht bound
+  let ⟨a, found, _, good⟩ := tracked
+  let ⟨next, read, ⟨out, same, tiles, entries⟩, frames, rest⟩ :=
+    access (P := Entries root known) found (good.nodes.complete t ht)
+      good.tiles good.entries bound (step root known _ good.nodes t ht _ free mode)
+  exact ⟨next, read, ⟨_, same, rfl, good.origin, good.nodes, tiles, entries⟩,
+    frames, rest⟩
 
 end SharedRange

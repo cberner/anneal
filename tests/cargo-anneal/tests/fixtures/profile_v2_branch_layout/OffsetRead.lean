@@ -9,7 +9,7 @@
 prelude
 import KeyTable
 import ValueTable
-import SharedArray
+import ReaderArray
 
 namespace OffsetRead
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Spec ReadMir TbTrace

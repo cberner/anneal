@@ -13,12 +13,12 @@ import Anneal.MirWp.TbFraming
 namespace SharedBorrow
 open SharedTree Trusted.MirSemantics
 
-private theorem beq_false {x y : Nat} (h : x ≠ y) : Nat.beq x y = false := by
+theorem beq_false {x y : Nat} (h : x ≠ y) : Nat.beq x y = false := by
   cases eq : Nat.beq x y with
   | false => rfl
   | true => exact False.elim (h (Nat.eq_of_beq_eq_true eq))
 
-private theorem fold_push {α β : Type} (f : β → α → β) (acc : β)
+theorem fold_push {α β : Type} (f : β → α → β) (acc : β)
     (xs : List α) (x : α) :
     (xs ++ [x]).foldl f acc = f (xs.foldl f acc) x := by
   induction xs generalizing acc with
@@ -27,7 +27,7 @@ private theorem fold_push {α β : Type} (f : β → α → β) (acc : β)
 
 -- The allocation and tag lookups both keep the last matching entry.
 -- A key-preserving map lets us update that entry without assuming uniqueness.
-private theorem lookup_map {α : Type} (key : α → Nat) (f : α → α)
+theorem lookup_map {α : Type} (key : α → Nat) (f : α → α)
     (stable : ∀ a, key (f a) = key a) (k : Nat) (xs : List α)
     (acc : Option α) :
     let step := fun (prev : Option α) a =>
@@ -42,7 +42,7 @@ private theorem lookup_map {α : Type} (key : α → Nat) (f : α → α)
     | true => exact ih (some x)
     | false => exact ih acc
 
-private theorem find_replaced {id : Nat} {trees : List MiriAllocTree}
+theorem find_replaced {id : Nat} {trees : List MiriAllocTree}
     {old new : MiriAllocTree} (found : miriFindAllocTree? id trees = some old)
     (oldId : old.allocId = id) (newId : new.allocId = id) :
     miriFindAllocTree? id (miriReplaceAllocTree new trees) = some new := by
@@ -121,7 +121,7 @@ private theorem collect_eq (id root : Nat) (pairs : List (Nat × Nat))
 
 -- Registration can extend several frame lists. It cannot change membership
 -- of the root, even when the protected tag lists already contain duplicates.
-private theorem register_free {id root fresh : Nat} {st : MiriTbState}
+theorem register_free {id root fresh : Nat} {st : MiriTbState}
     (free : Free id root st) (ne : root ≠ fresh) (frame : Option Nat) :
     Free id root (miriRegisterProtectorOpt st frame id fresh) := by
   cases frame with

@@ -10,7 +10,6 @@ prelude
 import SharedFrame
 import SharedRules
 import SharedOption
-import ReadMir
 import FieldsSpec
 import PageInputSpec
 import Tree
@@ -28,11 +27,14 @@ abbrev byte := MirTy.int .i8 false
 abbrev refBytes := MirTy.ref .shared (.slice byte)
 abbrev success (k n : Nat) := Val.adtVal 0 (.tuple [arrayVal (little k n)])
 
+abbrev sliceError (id : Nat) := MirTy.struct_ ⟨id, 0, 0, [0]⟩ [.unit]
+
 -- Keep the captured layouts as parameters so that each field width can
 -- use its own Result type.
-abbrev resultTy (k : Nat) (layout : AdtEnumLayout) (ok err : StructLayout) :=
+abbrev resultTy (k : Nat) (layout : AdtEnumLayout) (ok err : StructLayout)
+    (eid : Nat) :=
   MirTy.adtEnum layout
-    [.struct_ ok [.array byte k], .struct_ err [ReadMir.ty_1]]
+    [.struct_ ok [.array byte k], .struct_ err [sliceError eid]]
 
 private theorem decodeByte (b : BitVec 8) :
     decodeValV2 profileV2TargetEndian byte [.init (UInt8.ofBitVec b) none] =
@@ -71,18 +73,13 @@ theorem array_ok (k n : Nat) :
   change Nat.beq ((little k n).map byteVal).length k = true
   rw [List.length_map, Tree.little_length, Nat.beq_refl]
 
-variable {l : AdtEnumLayout} {ok err : StructLayout}
+variable {l : AdtEnumLayout} {ok err : StructLayout} {eid : Nat}
 
 theorem result_ok (k n : Nat) :
-    checkValV2 (success k n) (resultTy k l ok err) = true :=
+    checkValV2 (success k n) (resultTy k l ok err eid) = true :=
   Bool.and_eq_true_iff.mpr ⟨array_ok k n, rfl⟩
 
-theorem success_ok (n : Nat) :
-    checkValV2 (success 4 n) ReadMir.ty_11 = true :=
-  result_ok 4 n
-
 variable {m : MemoryState} {k n off t : Nat} {x : Loans} {page : Bytes}
-  {cm : CallerMemory}
 
 private theorem layout (k : Nat) :
     layoutOfTyV2 (.array byte k) = some ⟨k, 0⟩ := by
@@ -118,9 +115,9 @@ abbrev pagePtr (off : Nat) : PtrVal := ⟨some 1, UInt64.ofNat off, .isize⟩
 
 -- The same field provides the bytes for the indirect load and the
 -- provenance check on the protected read.
-private theorem prepare
+theorem prepare {mode : Mutability}
     (find : findAllocation 1 m.allocations =
-      some ⟨1, 0, .shared, storage page, true⟩)
+      some ⟨1, 0, mode, storage page, true⟩)
     (field : Fields.WordAt page off k n)
     (addr : (pagePtr off).offsetBytes.toNat = off)
     (len : (UInt64.ofNat k).toNat = k) (small : k < isizeMaxBytes) :
@@ -130,7 +127,7 @@ private theorem prepare
     ∀ a, findAllocation 1 m.allocations = some a →
       tbBytesHaveNoProv
         ((a.bytes.drop (pagePtr off).offsetBytes.toNat).take k) = true := by
-  let a : Allocation := ⟨1, 0, .shared, storage page, true⟩
+  let a : Allocation := ⟨1, 0, mode, storage page, true⟩
   have room : isInBounds a off k = true := by
     change Nat.ble (off + k) (storage page).length = true
     unfold storage
@@ -171,7 +168,7 @@ private theorem prepare
     rw [eq, addr, data]
     exact plain
 
-private theorem copy
+theorem copy
     (len : (UInt64.ofNat k).toNat = k)
     (check : sliceChunkPrecheckV2 m byte k (pagePtr off) (UInt64.ofNat k) =
       .ok 1)
@@ -180,7 +177,7 @@ private theorem copy
         .ok (some (arrayVal (little k n)))) :
     execSliceToArrayCall m (.arrayTryFromSlice byte k)
       [(refBytes, .slicePtr (pagePtr off) (UInt64.ofNat k))]
-      (resultTy k l ok err) = .ok (success k n) m := by
+      (resultTy k l ok err eid) = .ok (success k n) m := by
   dsimp only [execSliceToArrayCall, refBytes, resultTy]
   rw [Nat.beq_refl, check]
   dsimp only
@@ -199,7 +196,7 @@ theorem copyWord (valid : Valid m x) (found : Found m 1 page.length)
     (field : Fields.WordAt page off k n) (pos : 0 < k) (dst : Nat) :
     SharedSteps.Calls x m {} dst {} (.arrayTryFromSlice byte k)
       [(refBytes, .slicePtr (pagePtr off) (UInt64.ofNat k))] [TbTrace.tag t]
-      (resultTy k l ok err) (success k n) .none := by
+      (resultTy k l ok err eid) (success k n) .none := by
   intro st he
   subst m
   have fits : k < isizeMaxBytes :=
@@ -241,18 +238,6 @@ theorem copyWord (valid : Valid m x) (found : Found m 1 page.length)
   rw [show (z.apply st).mem = st.mem from rfl, copy len check loaded]
   exact finish
 
-theorem arrayTryFromSlice (valid : Valid m x) (found : Found m 1 page.length)
-    (known : x.known 1 t) (mem : m = entryMemoryWithCaller cm)
-    (find : findAllocation 1 cm.allocations =
-      some ⟨1, 0, .shared, storage page, true⟩)
-    (small : page.length < 9223372036854775808)
-    (field : Fields.WordAt page off 4 n) (dst : Nat) :
-    SharedSteps.Calls x m {} dst {} (.arrayTryFromSlice byte 4)
-      [(refBytes, .slicePtr (pagePtr off) 4)] [TbTrace.tag t]
-      ReadMir.ty_11 (success 4 n) .none := by
-  subst m
-  exact copyWord valid found known find small field (by decide) dst
-
 private theorem plain (m : MemoryState) (bs : Bytes) :
     refsValidInMemArray m byte (bs.map byteVal) = true := by
   induction bs with
@@ -262,8 +247,8 @@ private theorem plain (m : MemoryState) (bs : Bytes) :
 -- The owned bytes contain no references. Both remaining calls keep the
 -- whole Tree Borrows state unchanged, including tags and protectors.
 theorem unwrapWord (s : StateTb) (dst k n : Nat) :
-    execCoreCallTb {} dst {} s (.resultUnwrap (.array byte k) ReadMir.ty_1)
-      [(resultTy k l ok err, success k n)] [.none] (.array byte k) [] =
+    execCoreCallTb {} dst {} s (.resultUnwrap (.array byte k) (sliceError eid))
+      [(resultTy k l ok err eid, success k n)] [.none] (.array byte k) [] =
       (.ok (arrayVal (little k n)) s.mem, .none, s) := by
   have eq : MirTy.beq (.array byte k) (.array byte k) = true := by
     change (Nat.beq k k && true) = true
@@ -275,14 +260,12 @@ theorem unwrapWord (s : StateTb) (dst k n : Nat) :
     execCoreCallOpWithMemOutcome, execAllocCoreCallOutcome,
     execAllocCoreCallInfallible, execCoreCallWithMemOutcome,
     execCoreContractOpOutcome, resultTy, success]
-  simp only [adtResultShapeV2, eq, array_ok, refs]
+  have errEq : MirTy.beq (sliceError eid) (sliceError eid) = true := by
+    change (Nat.beq eid eid && true && true && true && true) = true
+    rw [Nat.beq_refl]
+    rfl
+  simp only [adtResultShapeV2, eq, array_ok, refs, errEq]
   rfl
-
-theorem resultUnwrap (s : StateTb) (dst n : Nat) :
-    execCoreCallTb {} dst {} s (.resultUnwrap (.array byte 4) ReadMir.ty_1)
-      [(ReadMir.ty_11, success 4 n)] [.none] (.array byte 4) [] =
-      (.ok (arrayVal (little 4 n)) s.mem, .none, s) :=
-  unwrapWord s dst 4 n
 
 -- The integer decoder checks each MIR scalar before reconstructing the
 -- little-endian bytes used by the page encoder.

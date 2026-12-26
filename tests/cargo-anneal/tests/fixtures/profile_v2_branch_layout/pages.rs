@@ -75,18 +75,19 @@
 // for m in Tree Decode FieldBounds PageInputProofs HeaderSlice \
 //     HeaderRun TbTrace TbSteps SharedTree SharedHeap SharedNodes \
 //     SharedSegment SharedRange SharedBorrow SharedRelease SharedRules \
-//     CountRoots SharedRoots CountLoad CountSteps ReadTypes CountRun \
-//     CountReceiver WidthRead SharedUse SharedFrame SharedOption \
-//     SharedArith ReadRecord KeySection SharedCall SharedReturn \
-//     SharedFinish SharedMethod SharedEntry SharedGet SharedTry \
-//     SharedArray SharedWord WidthEffects SharedData ReaderCall \
-//     ReaderBounds ReaderWidth KeyCheck ValueCheck ReaderSlices KeyFixed \
-//     ValueFixed KeyTable ValueTable OffsetRead KeyStart ValueStart \
-//     ReaderRanges SharedPair EntryReturn EntrySlices EntryCall \
-//     ReaderProofs BranchRecord BranchContext BranchReceiver BranchBorrow \
-//     BranchCount BranchMemory BranchPlain BranchNumber BranchWidth \
-//     BranchCall BranchOffset BranchStart BranchChecksum BranchKey \
-//     BranchConstruct BranchChild BranchEnd BranchReadProofs HeaderVerify; do
+//     CountRoots SharedRoots CountLoad CountSteps SharedTypes ReadTypes \
+//     CountRun CountReceiver WidthRead SharedUse SharedFrame \
+//     SharedOption SharedArith ReadRecord KeySection SharedCall \
+//     SharedReturn SharedFinish SharedMethod SharedSeed SharedEntry \
+//     SharedSubslice SharedGet SharedTry SharedArray SharedWord \
+//     WidthEffects SharedData ReaderCall ReaderBounds ReaderWidth \
+//     KeyCheck ValueCheck ReaderSlices KeyFixed ValueFixed KeyTable \
+//     ValueTable ReaderArray OffsetRead KeyStart ValueStart ReaderRanges \
+//     SharedPair EntryReturn EntrySlices EntryCall ReaderProofs \
+//     BranchRecord BranchContext BranchReceiver BranchBorrow BranchCount \
+//     BranchMemory BranchPlain BranchNumber BranchWidth BranchCall \
+//     BranchOffset BranchStart BranchChecksum BranchKey BranchConstruct \
+//     BranchChild BranchEnd BranchReadProofs HeaderVerify; do
 //   proof+=(--proof-file "$m=$F/$m.lean")
 // done
 // cargo anneal verify --export-lean-lib --lean-memory-mb 4096 \

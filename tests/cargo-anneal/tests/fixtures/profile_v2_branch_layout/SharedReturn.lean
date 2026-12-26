@@ -54,9 +54,24 @@ variable {prog : Program} {mi : TbProgramMeta} {post : TerminalOut → Prop}
   {callerBb : BasicBlock} {args : List Operand} {aa : UnwindAction} {ty : MirTy}
   {v : Val} {tv : TbTagVal} {ys : Slots} {us : TbTrace.Tags}
 
+-- Once a callee reaches return, transferring the result needs no
+-- assumptions on the paths in its borrow trees. Both read-only and
+-- mutable callers supply the transition that releases the protector.
+def AtReturn (prog : Program) (mi : TbProgramMeta) (post : TerminalOut → Prop)
+    (s : StateTb) (c : SharedFrame.Stack) (y : Loans) (fn : Nat) (b : Body)
+    (v : Val) (tv : TbTagVal) : Prop :=
+  ∀ block stmt ls ts bb,
+    Trusted.MirSemantics.getElem? b.basicBlocks block = some bb →
+    stmt = bb.statements.length → bb.terminator = .return_ →
+    bb.cleanup = false →
+    Trusted.MirSemantics.getElem? ls 0 = some (slot v) →
+    Trusted.MirSemantics.getElem? ts 0 = some tv →
+    (∀ z, tbRetireSlots z ls = .ok z) →
+    Runs prog mi post (SharedFrame.atFrame s c y fn block stmt ls ts)
+
 -- A return may release several protectors and then reborrow pointers
 -- embedded in the result. The continuation gets the tags after reborrowing.
-theorem deliver
+theorem transfer {w : Loans}
     (vt : prog.vtables = [])
     (body : Trusted.MirSemantics.getElem? prog.bodies calleeIdx = some callee)
     (retTy : Trusted.MirSemantics.getElem? callee.locals 0 = some ty)
@@ -74,7 +89,7 @@ theorem deliver
       (some target) aa)
     (pending : caller.pending = none)
     (dest : Trusted.MirSemantics.getElem? callerBody.locals dst = some ty)
-    (next : ∀ w, Valid s.mem w → Extends y w →
+    (next :
       ∃ z : Loans, miriExitCallFrame s.mem w.tree x.frame = .ok z.tree ∧
         z.frame = w.frame ∧ z.next = w.next ∧
         ∀ st : StateTb, st.mem = s.mem →
@@ -84,11 +99,11 @@ theorem deliver
             put dst caller.frame.locals caller.localTags v tag' =
               some (ys, us) ∧
             Runs prog mi post (jump caller rest (u.apply s) target ys us)) :
-    SharedFrame.Resume prog mi post s
+    AtReturn prog mi post s
       ⟨x.frame, some ⟨dst, []⟩, some target, caller :: rest⟩
-      y calleeIdx callee v tv := by
-  intro w hw grows pc stmt ls ts bb atBlock atEnd ret clean val tag retire
-  let ⟨z, exit, frame, fresh, cont⟩ := next w hw grows
+      w calleeIdx callee v tv := by
+  intro pc stmt ls ts bb atBlock atEnd ret clean val tag retire
+  let ⟨z, exit, frame, fresh, cont⟩ := next
   let c : SharedFrame.Stack :=
     ⟨x.frame, some ⟨dst, []⟩, some target, caller :: rest⟩
   let f := c.frame calleeIdx pc stmt ls ts
@@ -123,6 +138,41 @@ theorem deliver
   simp only [evalStepTbWith, evalStepTbWithState, head, calleeBody, calleeBlock,
     lastStmt, getElem?_length_none, Nat.beq_refl, ite_prop_true True.intro,
     ret, step]
+
+theorem deliver
+    (vt : prog.vtables = [])
+    (body : Trusted.MirSemantics.getElem? prog.bodies calleeIdx = some callee)
+    (retTy : Trusted.MirSemantics.getElem? callee.locals 0 = some ty)
+    (metadata : lookupBodyTbMeta calleeIdx callee.tbMeta mi.bodyMeta = {})
+    (typed : checkValV2 v ty = true)
+    (refs : entryRefsValidTb {} s.mem 0 [ty] [v] [] = true)
+    (spans : spansPairwiseDisjoint (tbEntryValueSpans {} s.mem 0 [ty] [v] []) =
+      true)
+    (owned : tbReturnOwnedTreeOk [] s.mem ty v = true)
+    (parent : activeFrameBody prog caller.frame = some callerBody)
+    (block : Trusted.MirSemantics.getElem? callerBody.basicBlocks
+      caller.frame.blockIdx = some callerBb)
+    (last : caller.frame.stmtIdx = callerBb.statements.length)
+    (term : callerBb.terminator = .call calleeIdx args ⟨dst, []⟩
+      (some target) aa)
+    (pending : caller.pending = none)
+    (dest : Trusted.MirSemantics.getElem? callerBody.locals dst = some ty)
+    (next : ∀ w, Valid s.mem w → Extends y w →
+      ∃ z : Loans, miriExitCallFrame s.mem w.tree x.frame = .ok z.tree ∧
+        z.frame = w.frame ∧ z.next = w.next ∧
+        ∀ st : StateTb, st.mem = s.mem →
+          ∃ u : Loans, ∃ tag' ys us,
+            tbReborrowVal (z.apply st) none .default_ false ty v tv {} none
+                [] [] = .ok (u.apply st, tag') ∧
+            put dst caller.frame.locals caller.localTags v tag' =
+              some (ys, us) ∧
+            Runs prog mi post (jump caller rest (u.apply s) target ys us)) :
+    SharedFrame.Resume prog mi post s
+      ⟨x.frame, some ⟨dst, []⟩, some target, caller :: rest⟩
+      y calleeIdx callee v tv := by
+  intro w hw grows
+  exact transfer (x := x) vt body retTy metadata typed refs spans owned parent
+    block last term pending dest (next w hw grows)
 
 /-- An ordinary call resumes with the callee's result in an immediate
 slot. The continuation can use every tag known before the call. -/

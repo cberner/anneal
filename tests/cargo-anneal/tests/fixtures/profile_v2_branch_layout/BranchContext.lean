@@ -14,7 +14,7 @@ import SharedReturn
 import SharedRules
 import SharedArith
 import SharedGet
-import SharedArray
+import ReaderArray
 import SharedTry
 import SharedWord
 

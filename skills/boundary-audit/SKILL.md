@@ -220,18 +220,12 @@ report. Before presenting a Bucket-3 draft, pass every check:
 1. Confirmed Bucket 3 (not 1 or 2), with every cited `Trusted.*` symbol read.
 2. Every required matrix half executed on the minimal standalone MRE; exact
    exit codes, outputs, and verified digests recorded.
-3. Security split: route `3f`, any unvetted `3a` or soundness-impacting `3b`
-   (undisclosed soundness or correspondence hole), and any security-impacting
-   `3c` defect (sandbox containment/integrity, taint suppression, or
-   receipt/digest-binding bypass) privately to https://g.co/vulnz first (if
-   unsure whether an Anneal defect is embargoed or security-relevant, report
-   privately first); route unfixed upstream `rustc`, LLVM, or Lean 4
+3. Security split: route unfixed upstream `rustc`, LLVM, or Lean 4
    soundness/security bugs privately to
    https://www.rust-lang.org/policies/security,
    https://llvm.org/docs/Security.html, or `security@lean-fro.org` (never a
-   public issue for any of these). Route confirmed non-embargoed Anneal defects
-   (non-soundness `3b`, `3c`-`3e`, or maintainer-vetted `3a`/`3b`) to
-   https://github.com/google/anneal/issues.
+   public issue for any of these). Route confirmed Anneal defects (`3a`-`3f`)
+   to https://github.com/google/anneal/issues.
 4. Distill proprietary user code into a synthetic minimal MRE, then scan the
    full title, body, and MRE and fail closed on internal shortlinks, internal
    hosts or filesystem paths, email addresses, usernames, proprietary crate or

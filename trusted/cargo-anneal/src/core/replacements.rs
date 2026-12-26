@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 /// The label of the program that a run verifies.
 pub const CAPTURED_PROGRAM: &str = "captured";
 
+/// The label of the program of the other revision in a run with a baseline.
+pub const BASELINE_LABEL: &str = "baseline";
+
 /// A function of an equivalence claim: a label for its program and its
 /// identity key in that program.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -46,11 +49,17 @@ impl fmt::Display for FunctionReplacement {
     }
 }
 
-/// Reject claims that do not name two functions of known programs.
-pub fn validate_replacements(replacements: &[FunctionReplacement]) -> Result<(), String> {
+/// Reject claims that do not name two functions of known programs. Only a run
+/// with a baseline has a second program.
+pub fn validate_replacements(
+    replacements: &[FunctionReplacement],
+    has_baseline: bool,
+) -> Result<(), String> {
     for claim in replacements {
         for side in [&claim.original, &claim.replacement] {
-            if side.program != CAPTURED_PROGRAM {
+            let known = side.program == CAPTURED_PROGRAM
+                || (has_baseline && side.program == BASELINE_LABEL);
+            if !known {
                 return Err(format!("unknown program `{}` in replacements", side.program));
             }
             if side.function.trim().is_empty() {
@@ -76,16 +85,19 @@ mod tests {
     }
 
     #[test]
-    fn accepts_and_renders_functions_of_the_captured_program() {
+    fn accepts_and_renders_functions_of_known_programs() {
         let ok = claim("captured", "rust-path-v1::g");
-        assert_eq!(validate_replacements(std::slice::from_ref(&ok)), Ok(()));
+        assert_eq!(validate_replacements(std::slice::from_ref(&ok), false), Ok(()));
         assert_eq!(ok.to_string(), "rust-path-v1::f (captured) -> rust-path-v1::g (captured)");
+        let baseline = claim("baseline", "rust-path-v1::g");
+        assert_eq!(validate_replacements(std::slice::from_ref(&baseline), true), Ok(()));
+        assert!(validate_replacements(&[baseline], false).is_err());
     }
 
     #[test]
     fn rejects_unknown_programs_empty_identities_and_extra_fields() {
         for bad in [claim("other", "rust-path-v1::g"), claim("captured", " ")] {
-            assert!(validate_replacements(&[bad.clone()]).is_err(), "{bad:?}");
+            assert!(validate_replacements(&[bad.clone()], true).is_err(), "{bad:?}");
         }
         let extra = json!({
             "original": {"program": "captured", "function": "f"},

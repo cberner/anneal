@@ -218,14 +218,13 @@ pub(in crate::extract) fn check_structural<'tcx>(
 /// [`check_structural`] for `Clone`. Return how the library clones the elements
 /// of the buffers in `cloned`, or of `cloned` itself if it is a slice: `true`
 /// if it copies their bytes, which it does for `TrivialClone` types
-/// (`library/alloc/src/slice.rs:436-459`), and `false` if it clones them one by
+/// (`library/alloc/src/slice.rs:444-459`), and `false` if it clones them one by
 /// one (`Trusted.MirSemantics.clonesBytesV2`).
 ///
 /// Two kinds of elements do not count, because the model knows how the library
 /// clones them: one by one if they own heap memory, and by their bytes if they
-/// are integers, `bool`, `char`, or arrays of these. The operation has one
-/// answer for all others, so a value for which the library does both is
-/// refused.
+/// are scalars or arrays of scalars. The operation has one answer for all
+/// others, so a value for which the library does both is refused.
 pub(in crate::extract) fn check_structural_clone<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,

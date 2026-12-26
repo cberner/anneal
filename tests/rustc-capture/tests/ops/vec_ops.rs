@@ -189,11 +189,13 @@ const ELEMENTS: &str = "#[derive(Clone, Copy)]\n\
     pub struct Copied { pub a: u32, pub b: u8 }\n\
     #[derive(Clone)]\n\
     pub struct OneByOne { pub a: u32, pub b: u8 }\n\
+    #[derive(Clone, Copy)]\n\
+    pub struct Generic<T> { pub a: T, pub b: u8 }\n\
     #[derive(Clone)]\n\
     pub struct Marker;\n";
 
 /// `alloc` copies the bytes of the elements of a buffer, padding included, if
-/// they are `TrivialClone`. Integers always are, and elements that own heap
+/// they are `TrivialClone`. Scalars always are, and elements that own heap
 /// memory never are, so the operation is about the others.
 #[test]
 fn captures_whether_a_clone_copies_the_bytes_of_the_elements() {
@@ -209,6 +211,14 @@ fn captures_whether_a_clone_copies_the_bytes_of_the_elements() {
         (clone("Vec<[Copied; 2]>"), true),
         (clone("Vec<OneByOne>"), false),
         (clone("Vec<(Copied, OneByOne)>"), false),
+        // The derive of a type with a type parameter does not make it
+        // `TrivialClone`, and `Result` never is.
+        (clone("Vec<Generic<u32>>"), false),
+        (clone("Vec<Result<u32, u8>>"), false),
+        // Scalars do not count.
+        (clone("Box<(Vec<f32>, Vec<OneByOne>)>"), false),
+        (clone("Box<(Vec<[char; 2]>, Vec<bool>, Vec<[f64; 2]>, Vec<OneByOne>)>"), false),
+        (clone("Box<(Vec<f32>, Vec<Copied>)>"), true),
         (clone("Vec<Option<OneByOne>>"), false),
         (clone("Box<(u8, OneByOne)>"), false),
         (clone("Box<[OneByOne]>"), false),

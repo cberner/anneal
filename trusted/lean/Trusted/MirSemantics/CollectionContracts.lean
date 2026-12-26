@@ -43,7 +43,8 @@ documentation promises instead, and trust `alloc` to keep the promise. Every
 field is a `Vec<T>` that lists the elements in ascending order, with the size
 and alignment that `rustc` gives `BTreeSet<T>`. Moving, borrowing, cloning,
 comparing, and dropping a set then follow from the type. (A set clones its
-elements one by one, which capture says in the operation.) The representation is
+elements one by one, which capture says in the operation. The model still copies
+the bytes of scalars, but no body can see the difference.) The representation is
 not the one in memory, where a set is a pointer to a tree, the height of the
 tree, and a length. It is sound only because no body reads or writes the bytes
 of a set. Safe code cannot, since the fields of `BTreeSet` are private. What

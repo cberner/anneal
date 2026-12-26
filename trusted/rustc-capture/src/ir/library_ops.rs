@@ -361,11 +361,11 @@ pub(super) fn check_foreign_signatures(bodies: &[Body]) -> Result<(), String> {
 }
 
 impl Ty {
-    /// Whether every value of this type has a single encoding
-    /// (`Trusted.MirSemantics.isBytewiseTyV2`).
+    /// Whether this is a scalar or an array of scalars, which are
+    /// `TrivialClone` in every program (`Trusted.MirSemantics.isBytewiseTyV2`).
     pub(crate) fn is_bytewise_v2(&self) -> bool {
         match self {
-            Self::Int(_) | Self::Bool | Self::Char => true,
+            Self::Int(_) | Self::Float { .. } | Self::Bool | Self::Char => true,
             Self::Array { elem, .. } => elem.is_bytewise_v2(),
             _ => false,
         }

@@ -109,6 +109,70 @@ sanity_module = "StructuralContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "structural_boxed_slice_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneValV2 passes `copies` on to the buffer of a boxed slice"
+anchor = '''
+        match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' elem v') m
+            elem lay ptr len.toNat with
+        | .error k => .error k
+        | .ok (p, m1) => .ok (.boxPtr p (some len), m1)'''
+replacement = '''
+        match cloneBufV2 true (fun m' v' => cloneValV2 copies m' elem v') m
+            elem lay ptr len.toNat with
+        | .error k => .error k
+        | .ok (p, m1) => .ok (.boxPtr p (some len), m1)'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_padding_everywhere"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_box_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneValV2 passes `copies` on to the pointee of a `Box`"
+anchor = "        match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' pointee v')"
+replacement = "        match cloneBufV2 true (fun m' v' => cloneValV2 copies m' pointee v')"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_padding_everywhere"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_nested_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneValV2 passes `copies` on to the elements of a `Vec`"
+anchor = '''
+        match cloneBufV2 copies (fun m' v' => cloneValV2 copies m' elem v') m
+            elem lay ptr len.toNat with
+        | .error k => .error k
+        | .ok (p, m1) => .ok (exactVecV2 lay p len.toNat, m1)'''
+replacement = '''
+        match cloneBufV2 copies (fun m' v' => cloneValV2 true m' elem v') m
+            elem lay ptr len.toNat with
+        | .error k => .error k
+        | .ok (p, m1) => .ok (exactVecV2 lay p len.toNat, m1)'''
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_padding_everywhere"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "structural_field_padding"
+target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
+target_module = "Trusted/MirSemantics/StructuralContracts"
+description = "cloneFieldsV2 passes `copies` on to each field"
+anchor = "      match cloneValV2 copies m t v with"
+replacement = "      match cloneValV2 true m t v with"
+fixture_module = "StructuralRefutations"
+theorem_name = "refute_structural_padding_everywhere"
+sanity_module = "StructuralContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "structural_clone_array_len"
 target_file = "trusted/lean/Trusted/MirSemantics/StructuralContracts.lean"
 target_module = "Trusted/MirSemantics/StructuralContracts"

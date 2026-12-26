@@ -33,9 +33,9 @@ variable [tp : TargetLayoutProfile]
 /-!
 # Structural Trait Contracts (`Trusted.MirSemantics.StructuralContracts`)
 
-`alloc` clones and compares the elements of a buffer by calling the trait
-method of `T` on each of them. This module models methods that handle a value
-part by part:
+`alloc` compares the elements of a buffer by calling the trait method of `T` on
+each of them. It clones them in the same way, or by copying their bytes
+(`clonesBytesV2`). This module models methods that handle a value part by part:
 - `cloneValV2` models a `T::clone` that rebuilds a value from clones of its
   parts, in declaration order, and copies plain data;
 - `structCmpV2` models a `T::cmp` that returns the first difference between the
@@ -94,10 +94,21 @@ noncomputable def exactVecV2 (lay : LayoutData) (p : PtrVal) (count : Nat) :
 
 /-! ## Clones -/
 
-/-- Types whose every value has a single, fully initialized encoding. They are
-all `TrivialClone`. -/
+/-- Scalars, and arrays of them. They are `TrivialClone` in every program
+(`library/core/src/clone.rs:706-716`, `library/core/src/array/mod.rs:461`):
+
+> "unsafe impl const TrivialClone for $t {}
+> ...
+> impl_clone! {
+>     usize u8 u16 u32 u64 u128
+>     isize i8 i16 i32 i64 i128
+>     f16 f32 f64 f128
+>     bool char
+> }"
+
+> "unsafe impl<T: TrivialClone, const N: usize> TrivialClone for [T; N] {}" -/
 noncomputable def isBytewiseTyV2 : MirTy → Bool
-  | .int _ _ | .bool | .char => true
+  | .int _ _ | .float _ | .bool | .char => true
   | .array elem _ => isBytewiseTyV2 elem
   | _ => false
 
@@ -115,13 +126,14 @@ copying their bytes, including padding and provenance. It does so for a
 >                 v.set_len(len);"
 
 (Dedented by eight spaces.) A `Box<T>` does the same with
-`ptr::copy_nonoverlapping` (`library/core/src/clone/uninit.rs:55-64`).
+`ptr::copy_nonoverlapping` (`library/core/src/clone/uninit.rs:55-63`).
 
-A type that owns heap memory is never `TrivialClone`, and one with a single
-encoding always is. Of the others, one whose `Clone` is derived next to a `Copy`
-is `TrivialClone`, one whose `Clone` is derived alone is not, and `MirTy` does
-not show the difference. So capture says it (`copies`), and refuses a call that
-clones some of these elements in one way and some in the other. -/
+A type that owns heap memory is never `TrivialClone`, and a scalar always is
+(`isBytewiseTyV2`). For any other type, `MirTy` does not show it. For example, a
+struct without type parameters is `TrivialClone` if it has
+`#[derive(Clone, Copy)]`, but not if it has only `#[derive(Clone)]`. So capture
+asks `rustc` and says it (`copies`). It refuses a call that clones some of these
+elements in one way and some in the other. -/
 noncomputable def clonesBytesV2 (copies : Bool) (elem : MirTy) : Bool :=
   isBytewiseTyV2 elem || (!tyHasHeapHandleV2 elem && copies)
 
@@ -154,7 +166,8 @@ and stays unreachable until every element is cloned, so writing all clones at
 once is the same as writing them one by one. No bytes are allocated for zero
 elements or for zero-sized ones.
 
-A clone that is written like this has uninitialized padding, and its integers
+A clone that is written like this is a new encoding of its value
+(`encodeValV2`), where the padding of a struct is uninitialized and integers
 have no provenance. Elements whose bytes the library copies (`clonesBytesV2`)
 keep both. -/
 noncomputable def cloneBufV2 (copies : Bool)

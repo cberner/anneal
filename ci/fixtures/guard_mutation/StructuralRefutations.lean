@@ -69,27 +69,57 @@ theorem refute_structural_bytewise_ty : srNestedClone false = some 5 := rfl
 bytes of the elements that own no heap memory. -/
 theorem refute_structural_copies_no_owner : srNestedClone true = some 5 := rfl
 
-/-- The buffer of a clone of the `Vec<S>` in allocation `1`, for
-`#[repr(C)] struct S(u8, u16)`. The second byte of an `S` is padding, and here
-it has a value. -/
-noncomputable def srPaddedClone (copies : Bool) : Option (List AllocByte) :=
+/-- `#[repr(C)] struct S(u8, u16)`, whose second byte is padding. -/
+noncomputable def srPaddedTy : MirTy :=
+  .struct_ ⟨1, 4, 1, [0, 2]⟩ [scU8Ty, .int .i16 false]
+
+/-- The bytes of the buffer `aid` in a clone of `v : ty`. Before the clone,
+allocation `1` is a `Vec<S>` that owns allocation `2`, whose padding has a
+value. -/
+noncomputable def srPaddedClone (copies : Bool)
+    (aid : AllocId) (ty : MirTy) (v : Val) : Option (List AllocByte) :=
   let m := scMem [scVecHandle 1 2 1 1,
     { scBuf 2 [scB 7, scB 8, scB 9, scB 0] with alignLog2 := 1 }]
-  let elem := .struct_ ⟨1, 4, 1, [0, 2]⟩ [scU8Ty, .int .i16 false]
-  match evalStructuralClone m (.vec elem) copies (scPtr 1) with
-  | .ok (_, m1) => scBytes m1 4 4
+  match cloneValV2 copies m ty v with
+  | .ok (_, m1) => scBytes m1 aid 4
   | .error _ => none
 
 /-- Guard `structural_copies_padding`: the padding is copied if the library
 copies the bytes of the elements. -/
 theorem refute_structural_copies_padding :
-    srPaddedClone true = some [scB 7, scB 8, scB 9, scB 0] :=
+    srPaddedClone true 4 (.vec srPaddedTy) (.vec (scPtr 2) 1 1) =
+      some [scB 7, scB 8, scB 9, scB 0] :=
   rfl
 
 /-- Guard `structural_drops_padding`: the padding has no value in elements that
 the library clones one by one. -/
 theorem refute_structural_drops_padding :
-    srPaddedClone false = some [scB 7, .uninit, scB 9, scB 0] :=
+    srPaddedClone false 4 (.vec srPaddedTy) (.vec (scPtr 2) 1 1) =
+      some [scB 7, .uninit, scB 9, scB 0] :=
+  rfl
+
+/-- Guards `structural_boxed_slice_padding`, `structural_box_padding`,
+`structural_nested_padding`, and `structural_field_padding`: the same holds in
+a boxed slice, in a `Box`, in a `Vec` that is an element of a buffer of each
+kind (the clone of its buffer is allocation `5`), and in a `Vec` that is a part
+of a value. -/
+theorem refute_structural_padding_everywhere :
+    let cloned := srPaddedClone false
+    let sTy := srPaddedTy
+    let vecTy := .vec sTy
+    let vec := .vec (scPtr 2) 1 1
+    let enumLay := ⟨3, 24, 3, .isize, true, [0], 0, .i64, false, 0, 0, .direct⟩
+    [ cloned 4 (.box (.slice sTy)) (.boxPtr (scPtr 2) (some 1)),
+      cloned 4 (.box sTy) (.boxPtr (scPtr 2) none),
+      cloned 5 (.vec vecTy) (.vec (scPtr 1) 1 1),
+      cloned 5 (.box (.slice vecTy)) (.boxPtr (scPtr 1) (some 1)),
+      cloned 5 (.box vecTy) (.boxPtr (scPtr 1) none),
+      cloned 4 (.tuple [vecTy]) (.tuple [vec]),
+      cloned 4 (.struct_ ⟨2, 24, 3, [0]⟩ [vecTy]) (.tuple [vec]),
+      cloned 4 (.option vecTy) (.optionVal (some vec)),
+      cloned 4 (.adtEnum enumLay [vecTy]) (.adtVal 0 vec),
+      cloned 4 (.array vecTy 1) (.array [vec]) ] =
+      List.replicate 10 (some [scB 7, .uninit, scB 9, scB 0]) :=
   rfl
 
 /-- Guard `structural_clone_array_len`: a value that has fewer elements than

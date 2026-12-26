@@ -104,10 +104,10 @@ fn clone_buffer(
     Ok(new)
 }
 
-/// Whether every value of type `ty` has a single encoding (`isBytewiseTyV2`).
+/// Whether `ty` is a scalar or an array of scalars (`isBytewiseTyV2`).
 fn is_bytewise(ty: &Ty) -> bool {
     match ty {
-        Ty::Int(_) | Ty::Bool | Ty::Char => true,
+        Ty::Int(_) | Ty::Float { .. } | Ty::Bool | Ty::Char => true,
         Ty::Array { elem, .. } => is_bytewise(elem),
         _ => false,
     }

@@ -11,7 +11,7 @@
 
 use std::{collections::BTreeSet, fmt::Debug};
 
-use anneal_mir_eval::{TargetLayout, decode_val};
+use anneal_mir_eval::{FloatWidth, TargetLayout, decode_val};
 
 use super::{
     library_ops::ordering,
@@ -285,16 +285,19 @@ fn new_vecs_have_buffers_of_their_size() {
     on_each_target(make_vecs);
 }
 
-/// `alloc` copies the bytes of integers.
+/// `alloc` copies the bytes of scalars.
 #[test]
-fn a_clone_of_bytes_keeps_their_provenance() {
+fn a_clone_of_scalars_keeps_their_provenance() {
+    let f32_ty = Ty::Float { width: FloatWidth::F32 };
     on_each_target(|on| {
-        let mut mem = memory(on, &[&[1, 2, 3]]);
-        mem[1].bytes[1] = AllocByte::Init { byte: 2, prov: Some(1) };
-        let args = [(reference(SHARED, slice(U8)), slice_at(2, 0, 3))];
-        let op = vec_op("from_slice", json!({ "elem": U8, "copies": false }));
-        let made = call_for(on.name, &mem, &op, &args, &vec_of(U8));
-        assert_eq!(buffer_of(made), mem[1].bytes);
+        let mut mem = Allocation { align_log2: 2, ..alloc(1, SHARED, &[1, 2, 3, 4]) };
+        mem.bytes[1] = AllocByte::Init { byte: 2, prov: Some(1) };
+        for (elem, len) in [(U8, 4), (f32_ty.clone(), 1), (array(f32_ty.clone(), 1), 1)] {
+            let args = [(reference(SHARED, slice(elem.clone())), slice_at(1, 0, len))];
+            let op = vec_op("from_slice", json!({ "elem": elem, "copies": false }));
+            let made = call_for(on.name, &[mem.clone()], &op, &args, &vec_of(elem));
+            assert_eq!(buffer_of(made), mem.bytes);
+        }
     });
 }
 

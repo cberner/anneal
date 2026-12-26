@@ -186,10 +186,10 @@ pub(in crate::extract) fn vec_index_range_op<'tcx>(
 /// (`Trusted.MirSemantics.evalVecFromElemOutcome`).
 ///
 /// It does so if `x.is_zero()` holds for the trait `IsZero` of `alloc`
-/// (`library/alloc/src/vec/is_zero.rs`). For an integer, `bool`, `char`, or
+/// (`library/alloc/src/vec/is_zero.rs`). For a number, `bool`, `char`, or
 /// `Option`, `is_zero` is true for exactly the value with these bytes. For a
 /// tuple, it is true if it is for every field, and for an array of `N`
-/// elements, according to `:50-55,63-79`:
+/// elements, according to `:51-57,63-80`:
 ///
 /// > "default fn is_zero(&self) -> bool {
 /// > ...

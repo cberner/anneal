@@ -62,7 +62,8 @@ theorem zero_vec (D : Nat) : vec 8 (sums D 0) = .array (List.replicate 8
 set_option hygiene false in
 
 /-- State and prove that a copy of the function for one vector accumulates k
-stripes. Every call site has its own copy, with the same body. -/
+stripes. The call sites have copies of their own, with the same body, except
+that the seeded 128-bit hash passes all of its blocks to one. -/
 macro "block_avx512 " f:ident : command => `(
   @[mir_spec] theorem $f (w : Build) {m c al A p o n k D q off n' E}
       (hf : Fresh m) (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
@@ -108,7 +109,6 @@ macro "block_avx512 " f:ident : command => `(
 block_avx512 accumulate_block_avx512_hash64
 block_avx512 accumulate_last_block_avx512_hash64
 block_avx512 accumulate_block_avx512_hash128
-block_avx512 accumulate_last_block_avx512_hash128
 block_avx512 accumulate_block_avx512_hash64_unseeded
 block_avx512 accumulate_last_block_avx512_hash64_unseeded
 block_avx512 accumulate_block_avx512_hash128_unseeded

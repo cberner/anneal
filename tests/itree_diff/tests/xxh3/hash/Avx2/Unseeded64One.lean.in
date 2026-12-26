@@ -13,16 +13,16 @@ import Entry.Constant
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The hash of 64 bytes or more with the constant secret, which is the one for
-a seed of 0, for inputs of at most one block. Each case has its own module, as
-for the 128-bit hash, where both in one exceed the driver's memory limit. -/
+a seed of 0, by the function that passes blocks of stripes to the function for
+blocks, for inputs of at most one block. Each case has its own module, since
+both in one exceed the driver's memory limit. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
 
-theorem hash64_large_avx2_unseeded_one (w : Build) {m p off n D E} (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n)
-    (hb : (n - 1) / 1024 = 0) :
-    Rtn (P w) (fn% hash64_large_avx2_unseeded) [slc (some p) off n] m
+theorem hash64_large_avx2_unseeded_blocks_one (w : Build) {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n) (hb : (n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_avx2_unseeded_blocks) [slc (some p) off n] m
         (u64 (hl D n E)) := by
   mir_blocks_one unseeded
 

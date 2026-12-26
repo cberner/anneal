@@ -33,17 +33,13 @@ macro "mir_short " value:ident : tactic => `(tactic| (
 
 set_option hygiene false in
 
-/-- Prove the reference value for more than 240 bytes. On x86 the 128-bit
-function also branches on whether the input is longer than 512 bytes. -/
+/-- Prove the reference value for more than 240 bytes. -/
 macro "mir_long " value:ident : tactic => `(tactic| (
   have hD : Dflt dflt := ⟨rfl⟩
   generalize hd : dflt = dD at hD
   have hs := h.toSlc
   rw [← $value D n s h1 hs.len, ← secret_eq, hd]
-  first
-  | (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)
-  | (by_cases h2 : n ≤ 512 <;>
-      (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))))
+  mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))
 
 set_option hygiene false in
 
@@ -94,17 +90,13 @@ set_option hygiene false in
 
 /-- Prove the reference value of a function without a seed for more than 240
 bytes. The functions that it selects from read the constant secret, which is
-the one that the reference derives from a seed of 0. On x86 the 128-bit function
-also branches on whether the input is longer than 512 bytes. -/
+the one that the reference derives from a seed of 0. -/
 macro "mir_unseeded_long " value:ident : tactic => `(tactic| (
   have hD : Dflt dflt := ⟨rfl⟩
   generalize hd : dflt = dD at hD
   have hs := h.toSlc
   rw [← $value D n 0 h1 hs.len, ← secret_eq, sec_zero, hd]
-  first
-  | (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)
-  | (by_cases h2 : n ≤ 512 <;>
-      (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))))
+  mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame))
 
 set_option hygiene false in
 

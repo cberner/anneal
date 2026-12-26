@@ -12,17 +12,18 @@ import Avx2.LastBlock128
 import Simd.Secret
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
-/-! The hash of 64 bytes or more, for inputs of at most one block. Each case has
-its own module, since both in one exceed the driver's memory limit. -/
+/-! The hash of 64 bytes or more, for inputs of more than 512 bytes and at most
+one block. Each case has its own module, since both in one exceed the driver's
+memory limit. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
 
 theorem hash128_large_avx2_one (w : Build) {m p off n D dD} (s) (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n)
-    (hb : (n - 1) / 1024 = 0) :
+    (h : Buf m p off n D) (hD : Dflt dD)
+    (h2 : ¬n ≤ 512) (hb : (n - 1) / 1024 = 0) :
     Rtn (P w) (fn% hash128_large_avx2) [slc (some p) off n, u64 s] m
         (u128 (join128 (pl D n (sec dD s)))) := by
-  mir_blocks_one
+  mir_blocks_one at 57 161
 
 end Xxh

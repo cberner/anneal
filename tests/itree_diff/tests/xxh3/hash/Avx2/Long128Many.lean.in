@@ -7,13 +7,16 @@
 -- those terms.
 
 import Hash.BlockScript
+import Avx512.Long128Many
 import Avx2.Block128
 import Avx2.LastBlock128
 import Simd.Secret
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The hash of 64 bytes or more, for inputs of more than one block. Each case
-has its own module, since both in one exceed the driver's memory limit. -/
+has its own module, since both in one exceed the driver's memory limit. Checking
+this one takes more than 8 GiB. It imports the AVX-512 one only so that the
+driver doesn't check the two at once. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
@@ -23,6 +26,7 @@ theorem hash128_large_avx2_many (w : Build) {m p off n D dD} (s) (hf : Fresh m)
     (hb : ¬(n - 1) / 1024 = 0) :
     Rtn (P w) (fn% hash128_large_avx2) [slc (some p) off n, u64 s] m
         (u128 (join128 (pl D n (sec dD s)))) := by
-  mir_blocks_many
+  have h2 : ¬n ≤ 512 := by omega
+  mir_blocks_many at 57 161
 
 end Xxh

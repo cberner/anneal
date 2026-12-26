@@ -14,17 +14,20 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 /-! The proof scripts shared by the functions that hash long inputs. The bodies
 of those that take a seed differ only in the functions they call. Those that
 read the constant secret also lack the call to the generator, which `scriptNum`
-accounts for. All return for 64 bytes or more. The public functions call them
-for more than 240. -/
+accounts for. A function can also hold two such bodies and select one by the
+length of the input. A script then runs one of them, `at` the numbers by which
+its blocks and its locals are higher. All return for 64 bytes or more. The
+public functions call them for more than 240. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
 
-/-- A number in a script. `n` is the number for a function that takes a seed. A
-function that reads the constant secret does not call the generator, and its
-numbers are lower by `less`. -/
-def scriptNum (unseeded : Bool) (less n : Nat) : Lean.TSyntax `num :=
-  Lean.Syntax.mkNumLit (toString (if unseeded then n - less else n))
+/-- A number in a script. `n` is the number for a function that takes a seed and
+has one body. A function that reads the constant secret does not call the
+generator, and its numbers are lower by `less`. In one of two bodies that a
+function selects from, the numbers are higher by `more`. -/
+def scriptNum (constant : Bool) (less more n : Nat) : Lean.TSyntax `num :=
+  Lean.Syntax.mkNumLit (toString ((if constant then n - less else n) + more))
 
 noncomputable section
 theorem ini_arr : arr 8 ini = .array [u64 3266489917#64, u64 11400714785074694791#64,
@@ -36,10 +39,10 @@ set_option hygiene false in
 
 /-- Enter a long hash that takes a seed and run it up to its first loop. `E`
 names the secret that the generator returns. -/
-macro "mir_long_enter" : tactic => `(tactic| (
+def longEnter (bs ls : Nat) : Lean.MacroM (Lean.TSyntax `tactic) := `(tactic| (
   mir_enter
-  mir_to 12 0
-  mir_slot 11 := arr 8 ini using ini_arr
+  mir_to $(scriptNum false 0 bs 12) 0
+  mir_slot $(scriptNum false 0 ls 11) := arr 8 ini using ini_arr
   generalize sec dD s = E))
 
 set_option hygiene false in
@@ -66,9 +69,8 @@ set_option hygiene false in
 /-- Run a long hash on 64 bytes, which are the last stripe. With `unseeded`, the
 function is one that reads the constant secret, here and in the scripts below.
 -/
-macro "mir_long_stripe" flag:(" unseeded")? : tactic => do
-  let enter ← if flag.isSome then `(tactic| mir_unseeded_enter)
-    else `(tactic| mir_long_enter)
+def longStripe (constant : Bool) (bs ls : Nat) : Lean.MacroM (Lean.TSyntax `tactic) := do
+  let enter ← if constant then `(tactic| mir_unseeded_enter) else longEnter bs ls
   `(tactic| (
   $enter:tactic
   mir_auto
@@ -78,14 +80,16 @@ macro "mir_long_stripe" flag:(" unseeded")? : tactic => do
   first | unfold hl fin | unfold join128 pl hl fin
   rfl))
 
+macro "mir_long_stripe" flag:(" unseeded")? : tactic => longStripe flag.isSome 0 0
+macro "mir_long_stripe" " at " bs:num ls:num : tactic => longStripe false bs.getNat ls.getNat
+
 set_option hygiene false in
 
 /-- Run a long hash with no full block before the last one. -/
-macro "mir_long_one" flag:(" unseeded")? : tactic => do
-  let b := scriptNum flag.isSome 1
-  let l := scriptNum flag.isSome 2
-  let enter ← if flag.isSome then `(tactic| mir_unseeded_enter)
-    else `(tactic| mir_long_enter)
+def longOne (constant : Bool) (bs ls : Nat) : Lean.MacroM (Lean.TSyntax `tactic) := do
+  let b := scriptNum constant 1 bs
+  let l := scriptNum constant 2 ls
+  let enter ← if constant then `(tactic| mir_unseeded_enter) else longEnter bs ls
   `(tactic| (
   $enter:tactic
   mir_to $(b 32) 6
@@ -105,14 +109,16 @@ macro "mir_long_one" flag:(" unseeded")? : tactic => do
   rw [hb]
   rfl))
 
+macro "mir_long_one" flag:(" unseeded")? : tactic => longOne flag.isSome 0 0
+macro "mir_long_one" " at " bs:num ls:num : tactic => longOne false bs.getNat ls.getNat
+
 set_option hygiene false in
 
 /-- Run a long hash with full blocks before the last one. -/
-macro "mir_long_many" flag:(" unseeded")? : tactic => do
-  let b := scriptNum flag.isSome 1
-  let l := scriptNum flag.isSome 2
-  let enter ← if flag.isSome then `(tactic| mir_unseeded_enter)
-    else `(tactic| mir_long_enter)
+def longMany (constant : Bool) (bs ls : Nat) : Lean.MacroM (Lean.TSyntax `tactic) := do
+  let b := scriptNum constant 1 bs
+  let l := scriptNum constant 2 ls
+  let enter ← if constant then `(tactic| mir_unseeded_enter) else longEnter bs ls
   `(tactic| (
   $enter:tactic
   mir_to $(b 20) 6
@@ -154,6 +160,8 @@ macro "mir_long_many" flag:(" unseeded")? : tactic => do
   first | unfold hl fin | unfold join128 pl hl fin
   rw [show (n - 1 - 1024 * ((n - 1) / 1024)) / 64 = (n - 1) / 64 - (n - 1) / 1024 * 16 by omega]
   rfl))
+
+macro "mir_long_many" flag:(" unseeded")? : tactic => longMany flag.isSome 0 0
 end
 
 end Xxh

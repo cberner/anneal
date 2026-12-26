@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! 30ae02876ac18f38ec3d0a60937c09fd57dc5f64. From the Anneal root, run
+//! 15e82ad00e79a13986580e508d01d187692ee0ed. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the
@@ -40,7 +40,8 @@
 //!
 //! The proofs of `--hash` for x86_64 take up to two hours of processor time.
 //! Those of `--scalar` and of `--hash` for aarch64 take about half an hour.
-//! They run on up to three cores and need up to 6 GB of memory for one module.
+//! They run on up to three cores and need up to 9 GiB of memory for one
+//! module.
 //! The limits of these modes are therefore higher than those of the others.
 //!
 //! Only the two pinned Rust files are staged. Only the three builds of
@@ -194,16 +195,16 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "1bf221be414cee714e559e0b3a4840af710c46bf0db11416149609c019970e58"
         }
         (_, Build::Std, X86_64) => {
-            "f8b5e7031e0481cb706fa091e78843c2516c429f2a7a7906341f2e8df373fbb3"
+            "3baab3e5920864d7c9a72649a92e80fa1e0f9b5f0c355b7fdbab91e8961e9046"
         }
         (_, Build::Baseline, X86_64) => {
-            "b7e19ce75f10a0c04da9b669079af40cb5d0647144ecbd390660865167ec5ea0"
+            "7a65ccd99a93fca48e3162755f45c52da9756d846928f909df83389266b628bd"
         }
         (_, Build::Avx2, X86_64) => {
-            "33ea76456b4e5ed811d77e0c3fb044ccfe1ac154041d3f5770d05e77005034a5"
+            "37145cce3a5c6f3764fe6f9d4a588d44cd5ffe3659b88f69f8546c812d831ee2"
         }
         (_, Build::Avx512f, X86_64) => {
-            "b3105ee173c0490e2f3a9b96f8bfa0f8b4c11078ce654b75b7b2985d55c04958"
+            "2027d5987d0172534fbf296c4fc01979140eac23606719ec07ab96bcb0b04afb"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
             "1e41569882ba496927fcdbb8cfc2e7d2a77abbad5c9619b842da071cba534eaa"
@@ -291,7 +292,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if selected.is_empty() {
         inv = inv.arg("--scope").arg("crate");
     }
-    run(&inv.arg("--shard-min-bodies").arg("78"), dir);
+    run(&inv.arg("--shard-min-bodies").arg("81"), dir);
 
     let record = fs::read(out.join("capture.json")).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
@@ -442,7 +443,7 @@ fn main() {
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
         ("lib.rs", "cc0f918b26e9a2470edad53c5aa1f033631a54114e2ed6293c9760b4f5d5d461"),
-        ("xxh3.rs", "7ef908ad2a0a01297a9e4612217d8c9365802e712dc49de3dccb63536c529a47"),
+        ("xxh3.rs", "886a918e91c7fc8b7c9f4120956011adae494d520f439935e158e687c43e40c1"),
     ] {
         fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
     }
@@ -502,8 +503,10 @@ fn main() {
             collect(&root, &dir, name, &mut modules);
             assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
         }
-        // Lean uses the last of several memory limits.
-        compile_all(&modules, |m| lean(&m.base, &m.name, &["-M6144"], 900));
+        // Lean uses the last of several memory limits. The seeded 128-bit
+        // functions that hold two bodies need more than 8 GiB for inputs
+        // of more than one block.
+        compile_all(&modules, |m| lean(&m.base, &m.name, &["-M9216"], 900));
         return;
     }
 

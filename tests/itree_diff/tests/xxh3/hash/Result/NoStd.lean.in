@@ -15,7 +15,6 @@ import Avx2.Long64
 import Avx2.Long128
 import Avx512.Long64
 import Avx512.Long128
-import Avx512.Long128Blocks
 import Spec.UpTo240
 import Spec.Long
 import NoStdBaseline

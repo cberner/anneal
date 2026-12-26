@@ -6,36 +6,27 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
-import Hash.BlockScript
-import Simd.Block
-import Simd.Secret
+import Avx512.Long64Short
+import Avx512.Long64One
+import Avx512.Long64Many
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
-/-! The hash of 64 bytes or more. -/
+/-! The hash of 64 bytes or more. This function has two bodies and selects one
+by the length of the input. Up to 512 bytes it accumulates stripe by stripe,
+and above that it passes blocks of stripes to the function for blocks. Both
+return the same value for every length. -/
 namespace Xxh
-set_option maxRecDepth 100000
-set_option maxHeartbeats 8000000
-
-theorem hash64_large_avx512_one (w : Build) {m p off n D dD} (s) (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n)
-    (hb : (n - 1) / 1024 = 0) :
-    Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off n, u64 s] m
-        (u64 (hl D n (sec dD s))) := by
-  mir_blocks_one
-
-theorem hash64_large_avx512_many (w : Build) {m p off n D dD} (s) (hf : Fresh m)
-    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n)
-    (hb : ¬(n - 1) / 1024 = 0) :
-    Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off n, u64 s] m
-        (u64 (hl D n (sec dD s))) := by
-  mir_blocks_many
 
 @[mir_spec] theorem hash64_large_avx512 (w : Build) {m p off n D dD} (s) (hf : Fresh m)
     (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n) :
     Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off n, u64 s] m
         (u64 (hl D n (sec dD s))) := by
+  by_cases h0 : n = 64
+  · subst h0; exact hash64_large_avx512_stripe w s hf h hD
+  by_cases h2 : n ≤ 512
+  · exact hash64_large_avx512_short w s hf h hD (by omega) h2
   by_cases hb : (n - 1) / 1024 = 0
-  · exact hash64_large_avx512_one w s hf h hD h1 hb
+  · exact hash64_large_avx512_one w s hf h hD h2 hb
   · exact hash64_large_avx512_many w s hf h hD h1 hb
 
 end Xxh

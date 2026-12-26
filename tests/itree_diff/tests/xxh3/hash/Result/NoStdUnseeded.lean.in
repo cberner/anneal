@@ -14,7 +14,6 @@ import Avx2.Unseeded64
 import Avx2.Unseeded128
 import Avx512.Unseeded64
 import Avx512.Unseeded128
-import Avx512.Unseeded128Blocks
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The builds without the standard library return the reference hash for a seed

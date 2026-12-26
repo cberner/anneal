@@ -14,7 +14,6 @@ import Spec.Long
 import Hash.Unseeded128
 import Avx2.Unseeded128
 import Avx512.Unseeded128
-import Avx512.Unseeded128Blocks
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The public 128-bit function without a seed on every processor. It returns

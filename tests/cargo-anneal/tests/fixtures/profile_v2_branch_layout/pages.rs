@@ -69,7 +69,7 @@
 //   proof+=(--spec-file "$m=$out/$m.lean")
 // done
 // for m in Spec FieldsSpec PageInputSpec CountSpec ReaderSpec \
-//     BranchInputSpec BranchReaderSpec HeaderSpec; do
+//     BranchInputSpec BranchReaderSpec LeafHeaderSpec HeaderSpec; do
 //   proof+=(--spec-file "$m=$F/$m.lean")
 // done
 // for m in Tree Decode FieldBounds PageInputProofs HeaderSlice \
@@ -87,7 +87,7 @@
 //     BranchRecord BranchContext BranchReceiver BranchBorrow BranchCount \
 //     BranchMemory BranchPlain BranchNumber BranchWidth BranchCall \
 //     BranchOffset BranchStart BranchChecksum BranchKey BranchConstruct \
-//     BranchChild BranchEnd BranchReadProofs HeaderVerify; do
+//     BranchChild BranchEnd BranchReadProofs HeaderLaws HeaderVerify; do
 //   proof+=(--proof-file "$m=$F/$m.lean")
 // done
 // cargo anneal verify --export-lean-lib --lean-memory-mb 4096 \
@@ -348,6 +348,13 @@ pub mod tree_store {
             }
 
             impl PageNumber {
+                pub(crate) fn new(region: u32, page_index: u32, page_order: u8) -> Self {
+                    debug_assert!(region <= 0x000F_FFFF);
+                    debug_assert!(page_index <= 0x000F_FFFF);
+                    debug_assert!(page_order <= 20);
+                    Self { region, page_index, page_order }
+                }
+
                 pub const fn serialized_size() -> usize {
                     8
                 }
@@ -382,5 +389,20 @@ impl tree_store::page_store::base::Page for BorrowedPage<'_> {
 
     fn get_page_number(&self) -> tree_store::page_store::base::PageNumber {
         tree_store::page_store::base::PageNumber { region: 0, page_index: 0, page_order: 0 }
+    }
+}
+
+pub struct SpacePage<'a> {
+    pub bytes: &'a [u8],
+    pub order: u8,
+}
+
+impl tree_store::page_store::base::Page for SpacePage<'_> {
+    fn memory(&self) -> &[u8] {
+        self.bytes
+    }
+
+    fn get_page_number(&self) -> tree_store::page_store::base::PageNumber {
+        tree_store::page_store::base::PageNumber::new(0, 0, self.order)
     }
 }

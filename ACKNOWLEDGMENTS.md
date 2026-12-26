@@ -183,6 +183,8 @@ exhaustive.
   and finalization code for the leaf invariant.
   The [branch writers][redb-writers] supplied the constructor, key
   and child writes, finalization and child replacement.
+  The [leaf mutator][redb-mutator] supplied the space checks, in-place
+  insertion, replacement, offset updates and writable page wrapper.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
   loop-header invariants.
@@ -267,6 +269,7 @@ and bundled static assets, see
 [redb-accessor]: https://github.com/cberner/redb/blob/9203dbccaaf0021baab2898820f32888c4120197/src/tree_store/btree_base.rs#L508-L720
 [redb-leaf]: https://github.com/cberner/redb/blob/9203dbccaaf0021baab2898820f32888c4120197/src/tree_store/btree_base.rs#L1166-L1322
 [redb-writers]: https://github.com/cberner/redb/blob/9203dbccaaf0021baab2898820f32888c4120197/src/tree_store/btree_base.rs#L2197-L2361
+[redb-mutator]: https://github.com/cberner/redb/blob/9203dbccaaf0021baab2898820f32888c4120197/src/tree_store/btree_base.rs#L1324-L1889
 [redb-occupancy]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_base.rs
 [redb-delete]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_mutator.rs
 [redb-page]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/page_store/base.rs

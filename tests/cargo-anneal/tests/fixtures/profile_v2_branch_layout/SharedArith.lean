@@ -132,6 +132,22 @@ variable {tm : TbTypeMeta} {i : Nat} {bodyLocals : List MirTy}
 
 -- Each operand can update the locals and borrow state. The binary
 -- operation adds no further effects and gives the result no tag.
+theorem scalarBinary {x y : BitVec 128} {w : IntWidth}
+    {sg : Bool} {op : BinOp} {ty : MirTy} {v : Val}
+    (lhs : evalPrimitiveOperandTb bodyLocals ls ts s a =
+      .ok (Val.scalar ⟨w, sg, x⟩, ls₁, ts₁, s₁))
+    (rhs : evalPrimitiveOperandTb bodyLocals ls₁ ts₁ s₁ b =
+      .ok (Val.scalar ⟨w, sg, y⟩, ls₂, ts₂, s₂))
+    (result : evalBinOp op (Val.scalar ⟨w, sg, x⟩) (Val.scalar ⟨w, sg, y⟩) = .ok v) :
+    evalRvalueTb tm (some i) bodyLocals ls ts s ty (.binaryOp op a b) vs =
+      .ok (v, .none, ls₂, ts₂, s₂) := by
+  rw [evalRvalueTb]
+  · simp only [lhs, rhs, result]
+  · -- Pointer offsets take a separate branch and cannot succeed on scalars.
+    intro h
+    subst op
+    cases w <;> cases sg <;> cases result
+
 theorem binary {op : BinOp} {ty : MirTy} {v : Val}
     (lhs : evalPrimitiveOperandTb bodyLocals ls ts s a =
       .ok (Spec.word m, ls₁, ts₁, s₁))
@@ -139,13 +155,8 @@ theorem binary {op : BinOp} {ty : MirTy} {v : Val}
       .ok (Spec.word n, ls₂, ts₂, s₂))
     (result : evalBinOp op (Spec.word m) (Spec.word n) = .ok v) :
     evalRvalueTb tm (some i) bodyLocals ls ts s ty (.binaryOp op a b) vs =
-      .ok (v, .none, ls₂, ts₂, s₂) := by
-  rw [evalRvalueTb]
-  · simp only [lhs, rhs, result]
-  · -- Pointer offsets take a separate branch and cannot succeed on words.
-    intro h
-    subst op
-    cases result
+      .ok (v, .none, ls₂, ts₂, s₂) :=
+  scalarBinary lhs rhs result
 
 -- An integer cast checks the operand's source type, so retain it in
 -- the operand result until the cast has consumed it.

@@ -7,7 +7,7 @@
 -- those terms.
 
 prelude
-import HeaderSpec
+import LeafHeaderSpec
 import Captured
 import Anneal.MirWp
 import Anneal.MirWp.LeBytesBridge

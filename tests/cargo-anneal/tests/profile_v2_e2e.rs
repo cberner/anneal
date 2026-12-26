@@ -185,6 +185,75 @@ fn rejects_omitted_last_branch_child() {
 }
 
 #[test]
+fn verifies_leaf_edits() {
+    core_contracts::check_leaf_edits(None);
+}
+
+#[test]
+fn rejects_leaf_edits_ignored_patch_index() {
+    core_contracts::check_leaf_edits(Some((
+        "mutator.replace(i, value)",
+        "mutator.replace(0, value)",
+    )));
+}
+
+#[test]
+fn rejects_leaf_edits_repeated_key_update() {
+    core_contracts::check_leaf_edits(Some((
+        "self.update_key_end(j, key_delta)",
+        "self.update_key_end(i, key_delta)",
+    )));
+}
+
+#[test]
+fn rejects_leaf_edits_strict_insert_capacity() {
+    core_contracts::check_leaf_edits(Some((
+        "required_delta <= remaining",
+        "required_delta < remaining",
+    )));
+}
+
+#[test]
+fn rejects_leaf_edits_strict_replace_capacity() {
+    core_contracts::check_leaf_edits(Some((
+        "required_delta <= isize::try_from(remaining).unwrap()",
+        "required_delta < isize::try_from(remaining).unwrap()",
+    )));
+}
+
+#[test]
+fn rejects_leaf_edits_double_increment() {
+    core_contracts::check_leaf_edits(Some((
+        "let new_num_pairs = num_pairs + 1;",
+        "let new_num_pairs = num_pairs + 2;",
+    )));
+}
+
+#[test]
+fn rejects_leaf_edits_wrong_move_source() {
+    core_contracts::check_leaf_edits(Some((
+        "copy_within(shift_value_start..last_value_end, dest)",
+        "copy_within(last_value_end..last_value_end, dest)",
+    )));
+}
+
+#[test]
+fn rejects_leaf_edits_shifted_key_slot() {
+    core_contracts::check_leaf_edits(Some((
+        "let offset = 4 + size_of::<u32>() * i;",
+        "let offset = 8 + size_of::<u32>() * i;",
+    )));
+}
+
+#[test]
+fn rejects_leaf_edits_wrong_value_table() {
+    core_contracts::check_leaf_edits(Some((
+        "offset += size_of::<u32>() * num_pairs;",
+        "offset += size_of::<u32>() * i;",
+    )));
+}
+
+#[test]
 fn verifies_raw_leaf_builder() {
     core_contracts::check_raw_leaf_builder(None);
 }

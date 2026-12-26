@@ -472,10 +472,22 @@ class TestDriverWiring(unittest.TestCase):
             return int(str(timeout["period"]).removesuffix("s")) * int(str(timeout["terminate-after"]))
 
         profiles = tomllib.loads((REPO_ROOT / ".config/nextest.toml").read_text(encoding="utf-8"))["profile"]
-        (override,) = profiles[ws_test.NEXTEST_PROFILE]["overrides"]
-        self.assertEqual((override["filter"], override["threads-required"]), ("all()", 1))
+        edits, other = profiles[ws_test.NEXTEST_PROFILE]["overrides"]
+        self.assertEqual(
+            edits["filter"],
+            "binary_id(=cargo-anneal-tests::profile_v2_e2e) & test(=verifies_leaf_edits)",
+        )
+        self.assertEqual(other["filter"], "all()")
+        self.assertEqual((edits["threads-required"], other["threads-required"]), (1, 1))
+        self.assertEqual((limit(edits), limit(other)), (1800, 1200))
+
+        # Only the matching local override can exceed the catch-all limit.
         default = [profiles["default"], *profiles["default"]["overrides"]]
-        self.assertGreaterEqual(limit(override), max(limit(o) for o in default if "slow-timeout" in o))
+        (local,) = [rule for rule in default if rule.get("filter") == edits["filter"]]
+        self.assertEqual((local["threads-required"], limit(local)), (2, limit(edits)))
+        for rule in default:
+            if rule is not local and "slow-timeout" in rule:
+                self.assertGreaterEqual(limit(other), limit(rule), rule.get("filter"))
 
     def test_ws_test_log_shows_the_failed_tests(self) -> None:
         """The driver prints the last 80 lines of a failed run, and nothing if the job is stopped before the run ends."""

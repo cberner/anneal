@@ -57,14 +57,15 @@
 //     WriterRules WriterFrame WriterRoots WriterEntry WriterSupported \
 //     LeafTypesEntry WriterSteps LeafContext LeafCall LeafState LeafEnds \
 //     LeafStart LeafSlots WriterReference LeafSlice WriterBytes \
-//     WriterIndex LeafLoan WriterCopy LeafWrite LeafWidth LeafArgument \
-//     LeafPlan LeafLocals SharedOption SharedSubslice SharedArray \
-//     WriterSlice WriterSliceOffset WriterRetire WriterSpill \
+//     WriterIndex LeafLoan WriterCopy LeafWrite LeafWidth WriterSource \
+//     LeafArgument LeafPlan LeafLocals SharedOption SharedSubslice \
+//     SharedArray WriterSlice WriterSliceOffset WriterRetire WriterSpill \
 //     WriterSpillValues WriterSpillLeaf LeafTemp LeafOffset WriterLive \
-//     LeafReturn LeafScalar LeafIncrement WriterArray LeafEncode \
-//     LeafArray WriterCompare LeafCheckWidths LeafSection LeafBudget \
-//     LeafKeyEnd LeafValueEnd LeafPositions LeafMarkSlot LeafPayload \
-//     LeafAppend LeafPanicking LeafDrop LeafExecProofs LeafNewVerify; do
+//     LeafReturn LeafScalar WriterOverflow LeafIncrement WriterArray \
+//     LeafEncode LeafArray WriterCompare LeafCheckWidths LeafSection \
+//     LeafBudget LeafKeyEnd LeafValueEnd LeafPositions LeafMarkSlot \
+//     LeafPayload LeafAppend LeafPanicking LeafDrop LeafExecProofs \
+//     LeafNewVerify; do
 //   proof+=(--proof-file "$m=$F/$m.lean")
 // done
 // cargo anneal verify --export-lean-lib --lean-memory-mb 4096 \

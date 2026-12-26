@@ -8,6 +8,7 @@
 
 prelude
 import LeafWrite
+import WriterSource
 import LeafWidth
 
 namespace LeafArgument
@@ -68,42 +69,7 @@ theorem length (h : Running d (some a) page s x locals) (field : Field)
     (active : (x.path (id field)).reader t) (dst : Nat) :
     WriterSteps.Calls x s.mem {} dst {} .sliceLen
       [(slice .shared, arg (id field) (input field a))] [tag t] usize
-      (word (input field a).length) .none := by
-  intro st mem
-  let bytes := input field a
-  have lookup := found h field
-  have valid := h.valid
-  rw [← mem] at lookup valid ⊢
-  have get : Found st.mem (id field) bytes.length :=
-    ⟨_, (CountRoots.miriFindAllocation_eq _ _).trans lookup, rfl,
-      List.length_map _⟩
-  have fit : bytes.length < 18446744073709551616 := Nat.lt_trans small (by decide)
-  have count := toNat_uint64_ofNat_lt fit
-  have size : tbPointeeSize (.slice byte)
-      ((some (UInt64.ofNat bytes.length)).map UInt64.toNat) none =
-      some bytes.length := by
-    change some ((UInt64.ofNat bytes.length).toNat * 1) = _
-    rw [count, Nat.mul_one]
-  let ⟨y, start, ok, new⟩ :=
-    beginCall (p := WriterEntry.ptr (id field)) {} (.slice byte)
-      (some (UInt64.ofNat bytes.length)) valid get (.inr active) rfl size
-      (Nat.le_of_eq (Nat.zero_add _))
-  let ⟨z, finish, good, kept, _⟩ :=
-    endCall valid ok new (word bytes.length) .none
-  have call : execCoreCallOp (y.apply st).mem .sliceLen
-      [(slice .shared, arg (id field) bytes)] usize = .ok (word bytes.length) := by
-    have safe := LeafTypes.sliceRef (m := (y.apply st).mem) lookup small
-    dsimp only [execCoreCallOp, slice, arg] at safe ⊢
-    rw [ite_bool_false (b := !MirTy.beq usize usize) rfl, safe]
-    dsimp only
-    rw [count, truncateBits_ofNat_of_lt .isize fit]
-    rfl
-  refine ⟨z, ?_, good, kept⟩
-  dsimp only [execCoreCallTb, slice, arg, Option.elim, bytes, WriterEntry.ptr]
-    at start call ⊢
-  rw [start]
-  dsimp only
-  rw [call]
-  exact finish
+      (word (input field a).length) .none :=
+  WriterSource.length h.valid (found h field) small active dst
 
 end LeafArgument

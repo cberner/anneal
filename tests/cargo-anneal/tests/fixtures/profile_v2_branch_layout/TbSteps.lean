@@ -74,9 +74,9 @@ theorem put_sound {xs ys : Slots} {ts us : Tags} {i : Nat}
     | _ => cases h
 
 variable {p : Program} {mi : TbProgramMeta} {post : TerminalOut → Prop}
-  {s : StateTb} {f : FrameTb} {rest : List FrameTb} {b : Body} {bb : BasicBlock}
-  {i : Nat} {rv : Rvalue} {ty : MirTy} {v : Val} {tv : TbTagVal} {xs ys : Slots}
-  {ts us : Tags}
+  {stop : StateTb → Prop} {s : StateTb} {f : FrameTb} {rest : List FrameTb}
+  {b : Body} {bb : BasicBlock} {i : Nat} {rv : Rvalue} {ty : MirTy} {v : Val}
+  {tv : TbTagVal} {xs ys : Slots} {ts us : Tags}
 
 noncomputable abbrev facts (mi : TbProgramMeta) (f : FrameTb) (b : Body) :=
   lookupBodyTbMeta f.frame.defId b.tbMeta mi.bodyMeta
@@ -102,7 +102,7 @@ theorem assign (head : s.frames = f :: rest)
     (saved : put i xs ts v tv = some (ys, us))
     (safe : checkAssignCopyHazardV2 b.locals f.frame.locals s.mem
       (.local i) ty rv = .ok ())
-    (next : Runs p mi post (advance f rest s₁ ys us)) : Runs p mi post s := by
+    (next : Chain p mi post stop (advance f rest s₁ ys us)) : Chain p mi post stop s := by
   refine .step ?_ next
   unfold facts at rhs
   simp only [evalStepTbWith, evalStepTbWithState, head, body, block, stmt,
@@ -139,8 +139,8 @@ theorem core {op : CoreCallOp} {args : List Operand} {target : Nat}
       (.ok v m, tv, s₂)) (same : s₂.mem = m)
     (ok : checkValV2 v ty = true)
     (saved : put i xs ts v tv = some (ys, us))
-    (next : Runs p mi post (jump f rest s₂ target ys us)) :
-    Runs p mi post s := by
+    (next : Chain p mi post stop (jump f rest s₂ target ys us)) :
+    Chain p mi post stop s := by
   refine .step ?_ next
   have atEnd : Trusted.MirSemantics.getElem? bb.statements f.frame.stmtIdx =
       none := by
@@ -162,3 +162,30 @@ theorem core {op : CoreCallOp} {args : List Operand} {target : Nat}
   rfl
 
 end TbTrace
+
+namespace LeafSlice
+open Trusted.MirAst Trusted.MirSemantics TbTrace
+
+variable {i : Nat} {ls : Slots} {ts : TbTrace.Tags}
+
+-- Append stores copies in locals 177 through 180. Reduce each list update
+-- one cons at a time so the kernel need not unfold a stack of nested matches.
+theorem setLive {α : Type} {xs : List α} {old : α}
+    (live : Trusted.MirSemantics.getElem? xs i = some old) (v : α) :
+    Trusted.MirSemantics.setElem? xs i v = some (xs.set i v) := by
+  induction xs generalizing i with
+  | nil => cases live
+  | cons a xs ih =>
+    cases i with
+    | zero => rfl
+    | succ j =>
+      rw [Trusted.MirSemantics.setElem?, ih live]
+      rfl
+
+theorem putLive {old : Option Val} {prev tv : TbTagVal} {v : Val}
+    (live : Trusted.MirSemantics.getElem? ls i = some (.immediate old))
+    (tagged : Trusted.MirSemantics.getElem? ts i = some prev) :
+    put i ls ts v tv = some (ls.set i (slot v), ts.set i tv) := by
+  rw [put, live, setLive live, setLive tagged]
+
+end LeafSlice

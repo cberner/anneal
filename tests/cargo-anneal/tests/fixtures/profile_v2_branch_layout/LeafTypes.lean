@@ -50,19 +50,8 @@ private theorem appendStorage : storageAnnotationsInBounds body_1 = true := by
   rw [appendLocals.1]
   rfl
 
-private theorem iterators {b : Body} {i : Nat} {ts : List MirTy}
-    (h : ts.any containsIteratorV2 = false) :
-    iteratorUsesValidFromV2 b i ts = true := by
-  induction ts generalizing i with
-  | nil => rfl
-  | cons t ts ih =>
-    rw [List.any_cons] at h
-    let ⟨head, tail⟩ := Bool.or_eq_false_iff.mp h
-    rw [iteratorUsesValidFromV2, head, ih tail]
-    rfl
-
 theorem append : BodyStaticAdmittedTb program body_1 = true := by
-  have it : bodyIteratorUsesValidV2 body_1 = true := iterators appendLocals.2.2
+  have it : bodyIteratorUsesValidV2 body_1 = true := ReadTypes.iterators appendLocals.2.2
   unfold BodyStaticAdmittedTb programRecTysAndVTablesAdmittedV2
   rw [all, appendLocals.1, appendLocals.2.1, it, appendStorage,
     show vtablesHaveHeapHandleTb program.vtables = false from rfl,

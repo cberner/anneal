@@ -184,7 +184,8 @@ exhaustive.
   The [branch writers][redb-writers] supplied the constructor, key
   and child writes, finalization and child replacement.
   The [leaf mutator][redb-mutator] supplied the space checks, in-place
-  insertion, replacement, offset updates and writable page wrapper.
+  insertion, replacement, offset updates, writable page wrapper,
+  single and bulk removal, and compaction methods.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
   loop-header invariants.

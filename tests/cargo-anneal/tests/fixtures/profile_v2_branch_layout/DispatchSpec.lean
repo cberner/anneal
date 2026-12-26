@@ -52,6 +52,11 @@ inductive Path (b : Body) (post : Data → Prop)
     step b pc s = some (t, .invoke id vs dst next) →
     Path b post stopAt next (put t dst (some v)) es →
     Path b post stopAt pc s (.call id vs v :: es)
+  | cursors {pc s t id page x y src dst span ret next u v es} :
+    step b pc s = some (t, .cursors id page x y src dst span ret next) →
+    Path b post stopAt next (put (put (put t x (some (.word u))) y
+      (some (.word v))) ret (some unit)) es →
+    Path b post stopAt pc s (.cursors id page src dst span u v :: es)
   | mapped {pc s t id f arg dst next v es} :
     step b pc s = some (t, .map id f arg dst next) →
     Path b post stopAt next (put t dst (some (.tagged 1 [v]))) es →
@@ -64,6 +69,15 @@ inductive Path (b : Body) (post : Data → Prop)
     step b pc s = some (t, .index xs i dst next) →
     xs[i]? = some v →
     Path b post stopAt next (put t dst (some v)) es → Path b post stopAt pc s es
+  | last {pc s t xs dst next v es} :
+    step b pc s = some (t, .last xs dst next) →
+    xs.getLast? = some v →
+    Path b post stopAt next (put t dst (some (.tagged 1 [v]))) es →
+    Path b post stopAt pc s es
+  | windows {pc s t id xs dst next ok es} :
+    step b pc s = some (t, .windowsAll id xs dst next) →
+    Path b post stopAt next (put t dst (some (.word (if ok then 1 else 0)))) es →
+    Path b post stopAt pc s (.windowsAll id xs ok :: es)
   | more {pc s t lo hi it dst next es} :
     step b pc s = some (t, .range lo hi it dst next) → lo < hi →
     Path b post stopAt next (advance t it dst lo hi) es → Path b post stopAt pc s es

@@ -35,7 +35,7 @@ theorem replace : BodyStaticAdmittedTb program body_0 = true := by
   rw [all, show body_0.locals.length = 128 from rfl]
   rfl
 
-private theorem dynTypes (vts : List VTableDesc) (ts : List MirTy) :
+theorem dynTypes (vts : List VTableDesc) (ts : List MirTy) :
     tyListDynTraitIdsAdmittedV2 vts ts =
       ts.all (tyDynTraitIdsAdmittedV2 vts) := by
   induction ts with

@@ -58,7 +58,7 @@ private theorem flag {tys : List MirTy} {st : StateTb}
 -- Redb checks each address operation for overflow before extracting
 -- the computed usize. Consume exactly the flag, preserving the value.
 theorem overflow {p : Program} {mi : TbProgramMeta}
-    {post : TerminalOut → Prop} {st : StateTb}
+    {post : TerminalOut → Prop} {stop : StateTb → Prop} {st : StateTb}
     {f : FrameTb} {rest : List FrameTb} {b : Body} {bb : BasicBlock}
     {op : BinOp} {target : Nat}
     (head : st.frames = f :: rest)
@@ -74,9 +74,9 @@ theorem overflow {p : Program} {mi : TbProgramMeta}
     (val : Trusted.MirSemantics.getElem? f.frame.locals i =
       some (slot (.tuple [word n, .bool false])))
     (empty : Trusted.MirSemantics.getElem? f.localTags i = some .none)
-    (next : Runs p mi post (jump f rest st target
+    (next : Chain p mi post stop (jump f rest st target
       (f.frame.locals.set i (.partialTuple [some (word n), none])) f.localTags)) :
-    Runs p mi post st := by
+    Chain p mi post stop st := by
   refine .step ?_ next
   simp only [evalStepTbWith, evalStepTbWithState, head, body, block,
     last, len, Nat.beq_refl, evalTerminatorTb, term, flag ty val empty]

@@ -84,6 +84,11 @@ def verify_regular_file(path: pathlib.Path, expected_sha256: str | None = None) 
     return digest
 
 
+def nextest_junit_config(store_dir: pathlib.Path, profile: str) -> str:
+    """Return a nextest config that records test durations in `store_dir/profile/junit.xml`: nextest's own store is in the read-only checkout."""
+    return f'[store]\ndir = {json.dumps(str(store_dir))}\n\n[profile.{profile}.junit]\npath = "junit.xml"\n\n'
+
+
 def tail_lines(text: str, max_lines: int = MAX_TAIL_LINES) -> str:
     lines = text.splitlines()
     return "\n".join(lines[-max_lines:] if len(lines) > max_lines else lines)

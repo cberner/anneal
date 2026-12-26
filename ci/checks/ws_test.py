@@ -57,11 +57,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--target-dir", type=pathlib.Path, default=_common.CANONICAL_TARGET_DIR)
     ap.add_argument("--scratch-dir", type=pathlib.Path, default=pathlib.Path("/scratch/ws-test"))
     ap.add_argument("--lean-bin", type=pathlib.Path, default=_common.DEFAULT_LEAN_BIN)
-    ap.add_argument(
-        "--zerocopy-root",
-        type=pathlib.Path,
-        default=pathlib.Path("/opt/zerocopy-dogfood/zerocopy"),
-    )
+    ap.add_argument("--zerocopy-root", type=pathlib.Path, default=pathlib.Path("/opt/zerocopy-dogfood/zerocopy"))
     ap.add_argument("--meta-out", type=pathlib.Path, default=None)
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args(argv)
@@ -146,7 +142,8 @@ def prepare_shard(args: argparse.Namespace) -> list[str]:
     filters = anneal_ci_lib.format_nextest_filter_chunks(shard)
     if list_tests(args, [*unpacked_archive_args(args), "--profile", NEXTEST_PROFILE], filters) != shard:
         raise RuntimeError(f"nextest does not select exactly the {len(shard)} tests of shard {index}/{total}")
-    priorities_path(args).write_text(priority_config(shard), encoding="utf-8")
+    junit = _common.nextest_junit_config(args.scratch_dir / "nextest-store", NEXTEST_PROFILE)  # The run prints no test that passes.
+    priorities_path(args).write_text(junit + priority_config(shard), encoding="utf-8")
     print(f"[ws-test] shard {index}/{total} runs {len(shard)} of {len(tests)} tests", file=sys.stderr, flush=True)
     return filters
 

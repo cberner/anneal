@@ -43,9 +43,11 @@ if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
   exit
 fi
 
-# `ANNEAL_CI_SHARD=<i>/<n>` runs one of `n` parts of the tests. The parts
-# take about equally long by these durations, in seconds on a 4-vCPU GitHub
-# runner with two tests at a time. A test that is not listed counts as 100.
+# `ANNEAL_CI_SHARD=<i>/<n>` runs one of `n` parts of the tests. The first
+# test of a kind (`captures`, `checks`, `verifies`) in a process takes about
+# two minutes longer than the next ones, so a part holds whole kinds where it
+# can. The durations are in seconds on a 4-vCPU GitHub runner with two tests
+# at a time, all in one process. A test that is not listed counts as 100.
 python3 -I -B - "${ANNEAL_CI_SHARD}" /scratch/pinned-redb-tests \
   > /scratch/pinned-redb-shard <<'PY'
 import re
@@ -84,14 +86,35 @@ index, total = int(match[1]), int(match[2])
 with open(sys.argv[2], encoding="utf-8") as listing:
     tests = sorted(line.removesuffix(": test\n") for line in listing
                    if line.endswith(": test\n"))
-# The longest test first, each to the part with the least work so far.
-load = [0] * total
-parts: list[list[str]] = [[] for _ in range(total)]
-for test in sorted(tests, key=lambda t: (-SECONDS.get(t, 100), t)):
-    part = load.index(min(load))
-    load[part] += SECONDS.get(test, 100)
-    parts[part].append(test)
-print("\n".join(sorted(parts[index - 1])))
+
+
+def seconds(group: list[str]) -> int:
+    return sum(SECONDS.get(test, 100) for test in group)
+
+
+def halves(group: list[str]) -> list[list[str]]:
+    """Split `group` in two: the longest test first, each to the lighter half."""
+    out: list[list[str]] = [[], []]
+    for test in sorted(group, key=lambda t: (-SECONDS.get(t, 100), t)):
+        min(out, key=seconds).append(test)
+    return out
+
+
+by_kind: dict[str, list[str]] = {}
+for test in tests:
+    by_kind.setdefault(test.split("_")[0], []).append(test)
+groups = sorted(by_kind.values(), key=lambda g: (seconds(g), g))
+# A kind that takes little time joins the next one, then the lightest groups
+# merge and the heaviest group splits until there are `total` groups.
+while len(groups) > 1 and (
+        len(groups) > total or 4 * total * seconds(groups[0]) < seconds(tests)):
+    groups = sorted([groups[0] + groups[1], *groups[2:]],
+                    key=lambda g: (seconds(g), g))
+while len(groups) < total and len(groups[-1]) > 1:
+    groups = sorted([*groups[:-1], *halves(groups[-1])],
+                    key=lambda g: (seconds(g), g))
+if index <= len(groups):
+    print("\n".join(sorted(groups[index - 1])))
 PY
 mapfile -t shard < /scratch/pinned-redb-shard
 echo "Shard ${ANNEAL_CI_SHARD} runs ${#shard[@]} of the tests:"

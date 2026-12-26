@@ -413,7 +413,13 @@ class TestDriverWiring(unittest.TestCase):
                     self.assertIn(f"not ({sel})", calls[0][calls[0].index("-E") + 1])
                 expected = ws_test.filter_args(filters)
                 self.assertEqual(calls[1][calls[1].index("-E"):][:len(expected)], expected)
-                self.assertEqual(ws_test.priorities_path(args).read_text(encoding="utf-8"), ws_test.priority_config(shard))
+                config = ws_test.priorities_path(args).read_text(encoding="utf-8")
+                self.assertTrue(config.endswith("\n\n" + ws_test.priority_config(shard)))
+                parsed = tomllib.loads(config)
+                # The record of test durations is in the scratch directory:
+                # nextest's default store is in the read-only checkout.
+                self.assertEqual(parsed["store"], {"dir": str(args.scratch_dir / "nextest-store")})
+                self.assertEqual(parsed["profile"][ws_test.NEXTEST_PROFILE]["junit"], {"path": "junit.xml"})
                 one_more = sorted([*shard, next(test for test in tests if test not in shard)])
                 for wrong in (shard[1:], one_more):
                     listed[:] = [tests, wrong]

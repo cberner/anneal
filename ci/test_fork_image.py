@@ -16,6 +16,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -440,6 +441,132 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(fork_image.main(["paths", ENV]), 0)
 
 
+class FetchOleansTests(unittest.TestCase):
+    """The cache of Lean modules comes from a trunk run of `fork-ci.yml`."""
+
+    NAME = fork_image.olean_artifact_name()
+    MEMBER = "olean-cache.tar.zst"
+    CI = ".github/workflows/fork-ci.yml"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / self.MEMBER
+        self.good = archive({self.MEMBER: b"modules"})
+
+    def fetch(self, runs: list[dict[str, Any]],
+              artifacts: list[dict[str, Any]],
+              archives: dict[int, bytes]) -> bool:
+        with fake_github(runs, artifacts, archives) as (url, seen):
+            self.seen = seen
+            variables = {"FORK_IMAGE_TOKEN": "tok", "GITHUB_REPOSITORY": "o/r",
+                         "GITHUB_REPOSITORY_ID": str(REPO_ID),
+                         "GITHUB_API_URL": url}
+            try:
+                fork_image.fetch_oleans(self.out, variables)
+            except fork_image.NoImage:
+                self.assertEqual(list(self.out.parent.iterdir()), [])
+                return False
+            self.assertEqual(
+                [p.name for p in self.out.parent.iterdir()], [self.MEMBER])
+            return True
+
+    def test_name_covers_the_scripts_that_compile_the_modules(self) -> None:
+        self.assertRegex(self.NAME, r"^fork-olean-cache-[0-9a-f]{32}$")
+        self.assertIn("ci/prebuild_bundled_oleans.py", fork_image.OLEAN_SCRIPTS)
+        root = self.out.parent / "root"
+        for rel in fork_image.OLEAN_SCRIPTS:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / rel, root / rel)
+        self.assertEqual(fork_image.olean_artifact_name(root), self.NAME)
+        names = {self.NAME}
+        for rel in fork_image.OLEAN_SCRIPTS:
+            with self.subTest(rel):
+                text = (root / rel).read_bytes()
+                (root / rel).write_bytes(text + b"\n")
+                names.add(fork_image.olean_artifact_name(root))
+                (root / rel).write_bytes(text)
+                (root / rel).rename(root / "moved")
+                with self.assertRaises(ValueError):
+                    fork_image.olean_artifact_name(root)
+                (root / rel).symlink_to(root / "moved")
+                with self.assertRaises(ValueError):
+                    fork_image.olean_artifact_name(root)
+                (root / rel).unlink()
+                (root / "moved").rename(root / rel)
+        self.assertEqual(len(names), 1 + len(fork_image.OLEAN_SCRIPTS))
+
+    def test_cache_that_other_scripts_compiled_is_not_taken(self) -> None:
+        for name in ("fork-olean-cache", "fork-olean-cache-" + "0" * 32):
+            with self.subTest(name):
+                listed = artifact(10, name, run(1, path=self.CI))
+                self.assertFalse(self.fetch(
+                    [run(1, path=self.CI)], [listed], {10: self.good}))
+                self.assertNotIn("anon /storage/10", self.seen)
+
+    def test_newest_cache_of_a_passing_trunk_run_is_fetched(self) -> None:
+        runs = [run(1, path=self.CI), run(2, path=self.CI),
+                run(3, path=self.CI, event="pull_request"),
+                run(4, path=self.CI, status="in_progress", conclusion=None)]
+        artifacts = [
+            artifact(10 * r["id"], self.NAME, r,
+                     created_at=f"2026-01-0{r['id']}T00:00:00Z")
+            for r in runs]
+        archives = {10: archive({self.MEMBER: b"old"}), 20: self.good,
+                    30: archive({self.MEMBER: b"pull request"}),
+                    40: archive({self.MEMBER: b"not yet passed"})}
+        self.assertTrue(self.fetch(runs, artifacts, archives))
+        self.assertEqual(self.out.read_bytes(), b"modules")
+
+    def test_cache_of_any_other_run_is_refused(self) -> None:
+        cases = {
+            "pull request": run(1, path=self.CI, event="pull_request"),
+            "other branch": run(1, path=self.CI, head_branch="feature"),
+            # A run of the image workflow may not name the cache, nor a run
+            # of this workflow an image.
+            "image workflow": run(1),
+            "fork": run(1, path=self.CI, head_repository={"id": 99}),
+            "failed": run(1, path=self.CI, conclusion="failure"),
+        }
+        for label, bad in cases.items():
+            with self.subTest(label):
+                listed = artifact(10, self.NAME, run(1, path=self.CI))
+                self.assertFalse(self.fetch([bad], [listed], {10: self.good}))
+                self.assertNotIn("anon /storage/10", self.seen)
+        self.assertFalse(fork_image.trusted_run(run(1, path=self.CI), REPO_ID))
+        self.assertTrue(
+            fork_image.trusted_run(run(1, path=self.CI), REPO_ID, self.CI))
+
+    def test_archive_must_hold_exactly_the_cache(self) -> None:
+        listed = artifact(10, self.NAME, run(1, path=self.CI))
+        for members in ({"other.tar.zst": b"x"},
+                        {self.MEMBER: b"x", "more": b"y"}, {}):
+            with self.subTest(sorted(members)):
+                self.assertFalse(self.fetch(
+                    [run(1, path=self.CI)], [listed], {10: archive(members)}))
+
+    def test_command_line_reports_no_cache_with_exit_code_three(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"FORK_IMAGE_TOKEN": ""}):
+            self.assertEqual(
+                fork_image.main(["fetch-oleans", "--out", str(self.out)]), 3)
+        self.assertFalse(self.out.exists())
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(fork_image.main(["olean-name"]), 0)
+        self.assertEqual(printed.getvalue(), self.NAME + "\n")
+
+    def test_command_line_fetches_the_cache(self) -> None:
+        runs = [run(1, path=self.CI)]
+        with fake_github(runs, [artifact(10, self.NAME, runs[0])],
+                         {10: self.good}) as (url, _):
+            env = {"FORK_IMAGE_TOKEN": "tok", "GITHUB_REPOSITORY": "o/r",
+                   "GITHUB_REPOSITORY_ID": str(REPO_ID), "GITHUB_API_URL": url}
+            with unittest.mock.patch.dict(os.environ, env):
+                self.assertEqual(fork_image.main(
+                    ["fetch-oleans", "--out", str(self.out)]), 0)
+        self.assertEqual(self.out.read_bytes(), b"modules")
+
+
 class ImportArgsTests(unittest.TestCase):
     def test_options_restore_environment_and_working_directory(self) -> None:
         config = {
@@ -545,8 +672,12 @@ if sys.argv[1] == "import-args":
     sys.exit(int(os.environ.get("FAKE_ARGS_RC", "0")))
 rc = int(os.environ.get("FAKE_FETCH_RC", "0"))
 if rc == 0:
-    with open(sys.argv[sys.argv.index("--out") + 1], "w") as out:
-        out.write("tree")
+    with open(sys.argv[sys.argv.index("--out") + 1], "wb") as out:
+        data = b"tree"
+        if sys.argv[1] == "fetch-oleans" and "FAKE_OLEANS" in os.environ:
+            with open(os.environ["FAKE_OLEANS"], "rb") as packed:
+                data = packed.read()
+        out.write(data)
 sys.exit(rc)
 """
 
@@ -694,6 +825,92 @@ class ContainerScriptTests(unittest.TestCase):
         (self.runner_temp / "vendor").mkdir()
         run = self.run_script("run", "anneal-base", "--", "true")[0]
         self.assertNotIn(str(self.tree), run)
+
+    def test_lean_modules_of_the_trunk_are_packed_and_unpacked(self) -> None:
+        cache = self.runner_temp / "scratch/olean-cache"
+        packed = self.tmp / "olean-cache.tar.zst"
+        # Without a token, as on the trunk: nothing is fetched, and the
+        # build fills the empty directory.
+        unpacked = self.runner_temp / "olean-cache.unpacked"
+        for args in (("fetch-oleans", "more"), ("save-oleans", str(packed))):
+            with self.subTest(args), self.assertRaises(
+                    subprocess.CalledProcessError) as failed:
+                self.run_script(*args)
+            self.assertEqual(failed.exception.returncode, 2)
+            self.assertEqual(self.left_over(), [])
+        unpacked.mkdir()
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.run_script("fetch-oleans")
+        self.assertEqual(failed.exception.returncode, 2)
+        unpacked.rmdir()
+        self.assertEqual(self.run_script("fetch-oleans"), [])
+        self.assertEqual(list(cache.iterdir()), [])
+        for args in (("save-oleans", str(packed)), ("save-oleans",),
+                     ("fetch-oleans",)):
+            with self.subTest(args), self.assertRaises(
+                    subprocess.CalledProcessError) as failed:
+                self.run_script(*args)
+            self.assertEqual(failed.exception.returncode, 2)
+        self.assertEqual(
+            sorted(path.name for path in self.tmp.glob("olean-cache*")), [])
+        (cache / "lib").mkdir()
+        (cache / "manifest.json").write_text("{}")
+        (cache / "lib/A.olean").write_text("compiled")
+        (cache / "lib/A.olean").chmod(0o444)
+        self.run_script("save-oleans", str(packed))
+        self.assertEqual(
+            sorted(path.name for path in self.tmp.glob("olean-cache*")),
+            [packed.name])
+
+        self.fresh_runner_temp("pull-request")
+        cache = self.runner_temp / "scratch/olean-cache"
+        # Not under the name that the trunk's job uploads.
+        fetch = ["fork_image fetch-oleans --out "
+                 f"{self.runner_temp}/olean-cache.fetched.tar.zst"]
+        self.assertEqual(self.run_script(
+            "fetch-oleans", FORK_IMAGE_TOKEN="tok",
+            FAKE_OLEANS=str(packed)), fetch)
+        self.assertEqual(
+            sorted(str(path.relative_to(cache)) for path in cache.rglob("*")),
+            ["lib", "lib/A.olean", "manifest.json"])
+        self.assertEqual((cache / "lib/A.olean").read_text(), "compiled")
+        self.assertEqual((cache / "lib/A.olean").stat().st_mode & 0o777, 0o444)
+        self.assertEqual(self.left_over(), ["scratch"])
+
+        # An archive that ends early leaves nothing where the build looks,
+        # though `tar` had unpacked a part of it.
+        cut = self.tmp / "cut.tar.zst"
+        (self.tmp / "big").mkdir()
+        for index in range(64):
+            (self.tmp / "big" / f"{index}.olean").write_bytes(
+                os.urandom(64 * 1024))
+        (self.tmp / "big/manifest.json").write_text("{}")
+        subprocess.run(
+            ["tar", "--zstd", "-cf", str(cut), "-C", str(self.tmp / "big"),
+             "."], check=True)
+        cut.write_bytes(cut.read_bytes()[:cut.stat().st_size // 2])
+        self.fresh_runner_temp("cut")
+        cache = self.runner_temp / "scratch/olean-cache"
+        self.run_script(
+            "fetch-oleans", FORK_IMAGE_TOKEN="tok", FAKE_OLEANS=str(cut))
+        self.assertEqual(list(cache.iterdir()), [])
+        self.assertEqual(self.left_over(), ["scratch"])
+
+    def test_missing_or_damaged_lean_modules_leave_an_empty_cache(
+            self) -> None:
+        cases = {"none": {"FAKE_FETCH_RC": "3"},
+                 "fails": {"FAKE_FETCH_RC": "1"},
+                 # The fake writes a file that is no archive.
+                 "damaged": {}}
+        for label, env in cases.items():
+            with self.subTest(label):
+                self.fresh_runner_temp(label)
+                cache = self.runner_temp / "scratch/olean-cache"
+                self.assertEqual(self.short(
+                    "fetch-oleans", FORK_IMAGE_TOKEN="tok", **env),
+                    ["fork_image fetch-oleans"])
+                self.assertEqual(list(cache.iterdir()), [])
+                self.assertEqual(self.left_over(), ["scratch"])
 
     def test_save_writes_the_tree_with_the_image_settings(self) -> None:
         out = self.runner_temp / "anneal-base.squashfs"

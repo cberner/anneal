@@ -21,8 +21,10 @@
 # `ws-bundle` jobs stand in for the engine's `build-workspace` stage and hand
 # their outputs to `ws-test` as artifacts kept for one day. The separate
 # `pinned-redb` job tests the pinned redb sources. Nothing is signed or
-# published, and no job writes what a later run reads, so a pass here is not
-# an `anneal-ci` receipt.
+# published, so a pass here is not an `anneal-ci` receipt. One job writes
+# what a later run reads: on the trunk, `ws-bundle (bundled-oleans)` uploads
+# its compiled Lean modules, and the same job of a pull request compiles only
+# the modules that differ from them; `ci/fork_image.py` explains.
 #
 # A pull request runs a check only if it changes a file that the check reads,
 # by the paths in `ci/checks.toml`; the first step of the check's jobs
@@ -408,7 +410,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
-      # To download an image that `fork-images.yml` built on the trunk.
+      # To download an image that `fork-images.yml` built on the trunk, and
+      # the Lean modules that this workflow compiled there.
       actions: read
       contents: read
     strategy:
@@ -418,13 +421,16 @@ jobs:
           - name: rustc-capture
             sub-sandbox: anneal-rustc-capture-v1
             mask-lean: false
+            olean-cache: false
           - name: nextest-archive
             sub-sandbox: anneal-ws-nextest-archive-v1
             # `disable_lean_elab = true` in `ci/checks.toml`.
             mask-lean: true
+            olean-cache: false
           - name: bundled-oleans
             sub-sandbox: anneal-bundled-oleans-v1
             mask-lean: false
+            olean-cache: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -469,6 +475,23 @@ jobs:
           ACTIONS_RUNTIME_URL: ''
         run: ci/scripts/fork_container.sh blobs
 
+      - name: Fetch the trunk's Lean modules
+        # Compiling the bundled Lean modules takes over four minutes, and
+        # every `ws-test` job waits for it. A pull request takes from the
+        # trunk's last passing run each module that it leaves alone, along
+        # with everything that the module imports. The trunk gets no token
+        # here and compiles every module, so what it uploads never comes from
+        # an earlier run.
+        if: steps.plan.outputs.run != 'false' && matrix.olean-cache
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          FORK_IMAGE_TOKEN: >-
+            ${{ github.event_name == 'pull_request' && github.token || '' }}
+        run: ci/scripts/fork_container.sh fetch-oleans
+
       - name: Build sub-sandbox
         if: steps.plan.outputs.run != 'false'
         env:
@@ -478,15 +501,21 @@ jobs:
           ACTIONS_RUNTIME_URL: ''
           SUB_SANDBOX: ${{ matrix.sub-sandbox }}
           MASK_LEAN: ${{ matrix.mask-lean }}
+          OLEAN_CACHE: ${{ matrix.olean-cache }}
         run: |
           set -euo pipefail
           opts=()
           if [ "${MASK_LEAN}" = true ]; then
             opts+=(--mask-lean)
           fi
+          cache=()
+          if [ "${OLEAN_CACHE}" = true ]; then
+            cache=(--base-cache-dir /scratch/olean-cache)
+          fi
           ci/scripts/fork_container.sh run anneal-verify "${opts[@]}" \
             -- python3 -I -B /work/ci/checks/ws_build.py \
-              --sub-sandbox "${SUB_SANDBOX}" --no-standalone-binaries
+              --sub-sandbox "${SUB_SANDBOX}" --no-standalone-binaries \
+              "${cache[@]}"
           # An artifact upload drops file modes, so pack the outputs.
           tar -cf "${RUNNER_TEMP}/${SUB_SANDBOX}.tar" \
             -C "${RUNNER_TEMP}/scratch/out" "${SUB_SANDBOX}"
@@ -501,6 +530,45 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+
+      - name: Pack the Lean modules for pull requests
+        # Without them a pull request compiles every module, as it would
+        # without this step, so a failure here does not fail the job, which
+        # `ws-test` waits for.
+        if: >-
+          steps.plan.outputs.run != 'false' && matrix.olean-cache
+          && github.event_name == 'push'
+        continue-on-error: true
+        id: pack-oleans
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          ci/scripts/fork_container.sh save-oleans \
+            "${RUNNER_TEMP}/olean-cache.tar.zst"
+          ls -l "${RUNNER_TEMP}/olean-cache.tar.zst"
+          # The name ends with a digest of the scripts that compiled the
+          # modules; a pull request that changes one finds no cache.
+          name="$(python3 -I -B ci/fork_image.py olean-name)"
+          echo "name=${name}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the Lean modules for pull requests
+        if: >-
+          steps.plan.outputs.run != 'false' && matrix.olean-cache
+          && github.event_name == 'push'
+          && steps.pack-oleans.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # `ci/fork_image.py` looks for this name and this file.
+          name: ${{ steps.pack-oleans.outputs.name }}
+          path: ${{ runner.temp }}/olean-cache.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          # A pull request that starts after a quiet weekend still finds it.
+          retention-days: 3
 
   ws-test:
     name: ws-test (${{ matrix.shard }})

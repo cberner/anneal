@@ -8,11 +8,13 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-"""Find a fork CI image that a trunk run already built.
+"""Find what a trunk run already built for fork CI: an image, Lean modules.
 
     ci/fork_image.py key ENV
     ci/fork_image.py paths ENV
     ci/fork_image.py fetch ENV --out FILE
+    ci/fork_image.py olean-name
+    ci/fork_image.py fetch-oleans --out FILE
     ci/fork_image.py import-args CONFIG
 
 `fork-ci.yml` builds each job's image from `ci/docker/<ENV>.Dockerfile`.
@@ -49,9 +51,26 @@ later heads, and nothing tells which head wrote it.
 `fetch` exits 0 after it has written FILE, and 3 when there is no such
 artifact or GitHub cannot be reached; the caller then builds the image. It
 reads the token from `FORK_IMAGE_TOKEN`, and the repository, its ID and the
-API address from the variables that GitHub Actions sets. A fetch makes three
-API requests, of the thousand an hour that a workflow token may make in a
+API address from the variables that GitHub Actions sets. A fetch normally
+makes three API requests, and one more for each newer run that it does not
+take, of the thousand an hour that a workflow token may make in a
 repository; past that limit jobs build their images.
+
+`fetch-oleans` downloads, by the same rules, the cache of compiled Lean
+modules that the newest passing trunk run of `fork-ci.yml` uploaded, as the
+archive that the run packed. The `bundled-oleans` job of a pull request
+gives the unpacked cache to `ci/prebuild_bundled_oleans.py`, which takes a
+module from it only if the module's source, its imports and the toolchain
+have the digests that the cache records, and compiles every other module.
+Those digests do not cover how a module is compiled, so `olean-name`, the
+name of the artifact, ends with a digest of the scripts that compile: a
+checkout that changes one of them finds no cache. The name does not depend
+on the Lean sources, because a cache of older sources still holds most
+modules. What the cache holds is trusted as the run is: the compiled files
+are checked against the cache's own record, not compiled again. A run
+uploads its cache before its tests end, so the newest cache often belongs
+to a run that has not passed yet, and an older one is taken. `fetch-oleans`
+exits 3 when there is no cache; the job then compiles every module.
 
 `import-args` prints the `docker import` options that give an image made of
 the tree's files the environment and working directory of the image that was
@@ -81,10 +100,24 @@ KEY_VERSION = "fork-image/v2"
 SCRIPTS = ("ci/fork_image.py", "ci/scripts/fork_container.sh")
 TRUNK_BRANCH = "my_fork"
 IMAGE_WORKFLOW = ".github/workflows/fork-images.yml"
+CI_WORKFLOW = ".github/workflows/fork-ci.yml"
+# The cache of compiled Lean modules that a trunk run of `fork-ci.yml` uploads.
+OLEAN_ARTIFACT = "fork-olean-cache"
+OLEAN_MEMBER = "olean-cache.tar.zst"
+OLEAN_KEY_VERSION = "fork-olean-cache/v1"
+# The scripts that decide how the modules are compiled and which are reused.
+OLEAN_SCRIPTS = (
+    "ci/anneal_ci_lib.py",
+    "ci/checks/_common.py",
+    "ci/checks/_olean_builder.py",
+    "ci/checks/ws_build.py",
+    "ci/prebuild_bundled_oleans.py",
+)
 # The events of a run that someone with push access started. Not among
 # them: `pull_request`, which a fork can cause.
 TRUSTED_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
-# Runs to look at before giving up; the newest trunk run normally matches.
+# Runs to look at before giving up. For an image the newest trunk run
+# normally matches; for Lean modules the newest runs may still be running.
 MAX_CANDIDATES = 5
 MAX_IMAGE_BYTES = 16 * 1024**3
 TIMEOUT_SECS = 60
@@ -92,7 +125,7 @@ NO_IMAGE = 3
 
 
 class NoImage(Exception):
-    """There is no trusted image; the caller builds one."""
+    """A trunk run built nothing that can be trusted; the caller builds."""
 
 
 def dockerfile(env_name: str) -> str:
@@ -171,6 +204,18 @@ def image_key(env_name: str, root: Path = ROOT) -> str:
     return digest.hexdigest()[:32]
 
 
+def olean_artifact_name(root: Path = ROOT) -> str:
+    """The name of the cache of Lean modules that this checkout may use."""
+    digest = hashlib.sha256(OLEAN_KEY_VERSION.encode())
+    for rel in OLEAN_SCRIPTS:
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"not a plain file in the checkout: {rel}")
+        content = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest.update(f"\0{rel}\0{content}".encode())
+    return f"{OLEAN_ARTIFACT}-{digest.hexdigest()[:32]}"
+
+
 def artifact_name(env_name: str, key: str) -> str:
     return f"fork-tree-{env_name}-{key}"
 
@@ -234,19 +279,20 @@ def copy_limited(source: Any, target: Any) -> None:
     while chunk := source.read(1024 * 1024):
         total += len(chunk)
         if total > MAX_IMAGE_BYTES:
-            raise NoImage("the image is larger than expected")
+            raise NoImage("the artifact is larger than expected")
         target.write(chunk)
 
 
-def trusted_run(run: Any, repo_id: int) -> bool:
-    """Whether a trunk run of `fork-images.yml` in this repository passed."""
+def trusted_run(run: Any, repo_id: int,
+                workflow: str = IMAGE_WORKFLOW) -> bool:
+    """Whether a trunk run of `workflow` in this repository passed."""
     try:
         return (
             run["repository"]["id"] == repo_id
             and run["head_repository"]["id"] == repo_id
             and run["head_branch"] == TRUNK_BRANCH
             and run["event"] in TRUSTED_EVENTS
-            and run["path"] == IMAGE_WORKFLOW
+            and run["path"] == workflow
             and run["status"] == "completed"
             and run["conclusion"] == "success"
         )
@@ -254,7 +300,8 @@ def trusted_run(run: Any, repo_id: int) -> bool:
         return False
 
 
-def select_artifact(github: GitHub, name: str, repo_id: int) -> int:
+def select_artifact(github: GitHub, name: str, repo_id: int,
+                    workflow: str = IMAGE_WORKFLOW) -> int:
     """Return the ID of the newest artifact `name` from a trusted run."""
     query = urllib.parse.urlencode({"name": name, "per_page": 100})
     listed = github.json(f"/actions/artifacts?{query}")["artifacts"]
@@ -276,14 +323,13 @@ def select_artifact(github: GitHub, name: str, repo_id: int) -> int:
                 f"/actions/runs/{artifact['workflow_run']['id']}")
         except (OSError, ValueError):
             continue
-        if trusted_run(run, repo_id):
+        if trusted_run(run, repo_id, workflow):
             return artifact["id"]
     raise NoImage(f"no trunk run has built {name}")
 
 
-def extract_image(archive: Path, env_name: str, out: Path) -> None:
-    """Write the image that the artifact's archive holds to `out`."""
-    member = f"{env_name}.squashfs"
+def extract_member(archive: Path, member: str, out: Path) -> None:
+    """Write the one file that the artifact's archive holds to `out`."""
     with zipfile.ZipFile(archive) as bundle:
         if bundle.namelist() != [member]:
             raise NoImage(f"the artifact does not hold exactly {member}")
@@ -324,23 +370,39 @@ def import_args(config: Any) -> list[str]:
 
 
 def fetch(env_name: str, out: Path, env: dict[str, str]) -> None:
+    """Write the image of `env_name` that a trunk run built to `out`."""
+    try:
+        name = artifact_name(env_name, image_key(env_name))
+    except (OSError, ValueError) as error:
+        raise NoImage(f"the image has no key: {error}") from error
+    fetch_member(name, f"{env_name}.squashfs", IMAGE_WORKFLOW, out, env)
+
+
+def fetch_oleans(out: Path, env: dict[str, str]) -> None:
+    """Write the archive of the trunk's cache of Lean modules to `out`."""
+    try:
+        name = olean_artifact_name()
+    except (OSError, ValueError) as error:
+        raise NoImage(f"the cache has no name: {error}") from error
+    fetch_member(name, OLEAN_MEMBER, CI_WORKFLOW, out, env)
+
+
+def fetch_member(name: str, member: str, workflow: str, out: Path,
+                 env: dict[str, str]) -> None:
+    """Write the file in the newest artifact `name` of a trusted run."""
     token = env.get("FORK_IMAGE_TOKEN", "")
     repo = env.get("GITHUB_REPOSITORY", "")
     repo_id = env.get("GITHUB_REPOSITORY_ID", "")
     if not token or not repo or not repo_id.isascii() or not repo_id.isdigit():
         raise NoImage("`FORK_IMAGE_TOKEN`, `GITHUB_REPOSITORY` or "
                       "`GITHUB_REPOSITORY_ID` is not set")
-    try:
-        name = artifact_name(env_name, image_key(env_name))
-    except (OSError, ValueError) as error:
-        raise NoImage(f"the image has no key: {error}") from error
     github = GitHub(env.get("GITHUB_API_URL", "https://api.github.com"),
                     repo, token)
     archive = out.with_name(out.name + ".zip")
     try:
-        artifact_id = select_artifact(github, name, int(repo_id))
+        artifact_id = select_artifact(github, name, int(repo_id), workflow)
         github.download(artifact_id, archive)
-        extract_image(archive, env_name, out)
+        extract_member(archive, member, out)
     except (OSError, ValueError, KeyError, TypeError,
             zipfile.BadZipFile) as error:
         out.unlink(missing_ok=True)
@@ -360,6 +422,9 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("env_name", metavar="ENV")
         if command == "fetch":
             sub.add_argument("--out", type=Path, required=True)
+    commands.add_parser("olean-name")
+    commands.add_parser("fetch-oleans").add_argument(
+        "--out", type=Path, required=True)
     commands.add_parser("import-args").add_argument("config", type=Path)
     args = parser.parse_args(argv)
     if args.command == "import-args":
@@ -376,6 +441,11 @@ def main(argv: list[str] | None = None) -> int:
             print(image_key(args.env_name))
         elif args.command == "paths":
             print("\n".join(context_files(args.env_name)))
+        elif args.command == "olean-name":
+            print(olean_artifact_name())
+        elif args.command == "fetch-oleans":
+            fetch_oleans(args.out, dict(os.environ))
+            print(f"fork_image: fetched {args.out}", file=sys.stderr)
         else:
             fetch(args.env_name, args.out, dict(os.environ))
             print(f"fork_image: fetched {args.out}", file=sys.stderr)

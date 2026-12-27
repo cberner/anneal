@@ -342,14 +342,28 @@ or audit them is permitted).
   [`references/ci-core.md`](references/ci-core.md#attested-anneal-bundled-oleans-v1-cache)
   and
   [`references/ci-core.md`](references/ci-core.md#attested-anneal-rustc-capture-v1-and-anneal-ws-nextest-archive-v1-caches)).
-  The one other unpinned input is Fork CI's image: a non-audit `fork-ci.yml`
-  job may load the image that `fork-images.yml` uploaded. Verify that
+  Fork CI has two other unpinned inputs. A non-audit `fork-ci.yml` job may
+  load the image that `fork-images.yml` uploaded. Verify that
   `ci/fork_image.py` takes it only from a successful run of that workflow in
   the same repository, on its trunk branch, that a push, a schedule or a
   manual dispatch started, never a pull request; that the artifact's name
   covers every checkout file the image is built from; and that no audit job
   holds `FORK_IMAGE_TOKEN`, so each always builds its image. Whoever may push
-  to the repository can publish such an image.
+  to the repository can publish such an image. A pull request's
+  `ws-bundle (bundled-oleans)` job may also take compiled Lean modules from
+  the cache that a trunk run of `fork-ci.yml` uploaded; no other job and no
+  trunk run may. Verify that `ci/fork_image.py` selects that run by the same
+  rules; that the artifact's name covers the scripts that compile the
+  modules; that the cache reaches the build only as the `--base-cache-dir`
+  of `ci/checks/ws_build.py`, where `ci/prebuild_bundled_oleans.py` reuses a
+  module only if its source, its imports and the toolchain have the digests
+  the cache records; that the job unpacks the cache outside `/scratch` and
+  moves it there whole; that the trunk's own job gets no token, compiles
+  every module, and is the only one to pack and upload a cache, never on
+  `pull_request`; and that the modules reach `ws-test` alone, never an audit
+  job. The compiled files are checked against the cache's own record, not
+  compiled again, so whoever may push to the repository can publish such a
+  cache too.
 - **Shell `set -e` fail-open traps:** Audit every shell guard in `ci/` and
   `.github/workflows/` for `errexit` suppression—especially `&&`, `||`, `!`,
   `if`, `while`, or `local x=$(cmd)` (command-substitution exit masking) where

@@ -148,8 +148,10 @@ WORKFLOW_JOB_PERM_POLICIES: dict[tuple[str, str], _JobPermPolicy] = {
 }
 # The Fork CI jobs that load an image may read this repository's workflow
 # runs and artifacts: `ci/fork_image.py` downloads the image that a trunk run
-# of `fork-images.yml` built. The audit jobs are not among them: each builds
-# its image, so that `anneal-audit` runs in nothing an earlier run produced.
+# of `fork-images.yml` built and, for one `ws-bundle` job, the Lean modules
+# that a trunk run of `fork-ci.yml` compiled. The audit jobs are not among
+# them: each builds its image, so that `anneal-audit` runs in nothing an
+# earlier run produced.
 WORKFLOW_JOB_PERM_POLICIES.update({
     (".github/workflows/fork-ci.yml", job): _JobPermPolicy(
         allowed_events=frozenset({"pull_request", "push"}),

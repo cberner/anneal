@@ -329,11 +329,10 @@ never proves defect absence or substitutes for CI or merge gates.
     - Verify `cargo-anneal` allows no ambient env var, target-crate config, or
       CLI flag to skip kernel checking, suppress verification errors, bypass
       audits, or silently substitute an unverified toolchain from repo or
-      target-crate overrides (explicit operator `setup --local-archive`
-      installs a user-supplied archive without a digest check; verify it never
-      fires automatically in place of pinned downloads, and flag any
-      development-only verification bypass that omits explicit user-visible
-      warning).
+      target-crate overrides (explicit operator `setup --local-archive` installs
+      a user-supplied archive without a digest check; verify it never fires
+      automatically in place of pinned downloads, and flag any development-only
+      verification bypass that omits explicit user-visible warning).
   - *Locks, provenance, and packaged bundles:* Audit what every changed pin
     resolves to (source, owner, version, provenance, conservative transitive
     deps, pinned `crates.io` checksums, and upstream Rust/Lean kernel,
@@ -348,42 +347,40 @@ never proves defect absence or substitutes for CI or merge gates.
     confirms embargoed guards privately), and deletion of workarounds whose
     upstream fix the new pin contains.
   - *`ci/` and `.github/`:* Verify that `ci/checks.toml`, run by
-    `.github/workflows/ci-core-{pr,trusted}.yml`, runs
-    `sha256sum --check --strict trusted/root-manifest.sha256`, rejects root
-    `.cargo` and `rust-toolchain*` with fail-closed checks, runs
-    `cargo run --locked --offline -p anneal-audit`, all gated by fail-closed
-    `ci-core / gate`. Pin Actions to full
-    40-char commit SHAs. Keep `permissions: contents: read` on PR- or
-    comment-triggered jobs (`pull_request`, `pull_request_target`,
+    `.github/workflows/ci-core-{pr,trusted}.yml`, runs `sha256sum --check
+    --strict trusted/root-manifest.sha256`, rejects root `.cargo` and
+    `rust-toolchain*` with fail-closed checks, runs `cargo run --locked
+    --offline -p anneal-audit`, all gated by fail-closed `ci-core / gate`. Pin
+    Actions to full 40-char commit SHAs. Keep `permissions: contents: read` on
+    PR- or comment-triggered jobs (`pull_request`, `pull_request_target`,
     `pull_request_review`, `pull_request_review_comment`, `workflow_run`,
     `merge_group`, `issue_comment`), forbid checking out PR heads with secrets
     available, require `persist-credentials: false`, and reserve write/OIDC
     scopes for release jobs in `.github/workflows/release.yml`. Only these
     workflows may add job scopes beyond that: `ci-core-pr.yml`,
     `actions`/`packages`/`pull-requests` read; `ci-core-trusted.yml`, on
-    `merge_group` and push to `main`, `packages`/`id-token` write (used only
-    by its reusable `publish` job) and `actions`/`pull-requests` read;
+    `merge_group` and push to `main`, `packages`/`id-token` write (used only by
+    its reusable `publish` job) and `actions`/`pull-requests` read;
     `anneal-pr-hygiene.yml`, on `pull_request` and `merge_group`,
-    `pull-requests` read; `fork-ci.yml`, `actions` read;
-    `ci-review-signal.yml`, none; and `ci-review-rerun.yml`, on
-    `workflow_run`, `actions` write and `contents`/`pull-requests` read.
-    Reject any other or broader scope. Strip
-    `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`, and `ACTIONS_RUNTIME_TOKEN`
-    when running scripts outside `trusted/`. Allow no new in-checkout caches or
+    `pull-requests` read; `fork-ci.yml`, `actions` read; `ci-review-signal.yml`,
+    none; and `ci-review-rerun.yml`, on `workflow_run`, `actions` write and
+    `contents`/`pull-requests` read. Reject any other or broader scope. Strip
+    `ACTIONS_CACHE_URL`, `ACTIONS_RESULTS_URL`, and `ACTIONS_RUNTIME_TOKEN` when
+    running scripts outside `trusted/`. Allow no new in-checkout caches or
     PR-writable trusted substituters, and verify caches cannot bypass
     `anneal-audit` or shadow source changes. Only `ci-core`'s non-audit
     `anneal-bundled-oleans-v1`, `anneal-bundled-oleans-base-v1`,
     `anneal-rustc-capture-v1`, and `anneal-ws-nextest-archive-v1` `public_cas`
-    slots are permitted as unpinned build caches (`anneal-ws-test`,
+    slots may be unpinned build caches (`anneal-ws-test`,
     `anneal-installed-smoke`, `anneal-dogfood-full` only, with
     `anneal-ws-nextest-archive-v1` mounted solely on `anneal-ws-test`; all must
     stay mounted outside the checkout and never published on `pull_request`
     runs, with `publish` writing only on `merge_group`/`main`, where in-check
     writers may populate entries that persist across reverts while key inputs
     match and must never reach `anneal-audit` or releases). Non-audit
-    `fork-ci.yml` jobs may load `fork-images.yml` images. Flag shell
-    `set -e` / `errexit` traps (`&&`, `||`, `!`, `if`, `while`, or
-    `local x=$(cmd)` masking non-zero exit).
+    `fork-ci.yml` jobs may load `fork-images.yml` images; PR `ws-bundle`, trunk
+    oleans. Flag shell `set -e` / `errexit` traps (`&&`, `||`, `!`, `if`,
+    `while`, or `local x=$(cmd)` masking non-zero exit).
 - **General pass:** Check correctness, error/boundary handling, cross-file
   contracts, test adequacy, maintainability, and unmechanized conventions
   (Fuchsia headers `Copyright <year> The Fuchsia Authors` matching

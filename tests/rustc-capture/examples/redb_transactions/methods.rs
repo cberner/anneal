@@ -263,3 +263,147 @@ pub const PUBLISH_PATHS: &[(&str, &str)] = &[
     ("register", "transaction_tracker::TransactionTracker::register_non_durable_commit"),
     ("clear", "transaction_tracker::TransactionTracker::clear_pending_non_durable_commits"),
 ];
+
+pub const ALLOCATION_PATHS: &[(&str, &str)] = &[
+    ("writeAccess", "tree_store::page_store::page_manager::TransactionalMemory::get_page_mut"),
+    ("claim", "tree_store::page_store::page_manager::TransactionalMemory::claim_unpersisted"),
+    ("freshAllocator", "tree_store::page_store::page_manager::PageAllocator::new"),
+    (
+        "cloneAllocator",
+        "<tree_store::page_store::page_manager::PageAllocator as core::clone::Clone>::clone",
+    ),
+    ("uncommitted", "tree_store::page_store::page_manager::PageAllocator::uncommitted"),
+    ("allocate", "tree_store::page_store::page_manager::PageAllocator::allocate"),
+    ("lowest", "tree_store::page_store::page_manager::PageAllocator::allocate_lowest"),
+    ("free", "tree_store::page_store::page_manager::PageAllocator::free"),
+    ("freeOwned", "tree_store::page_store::page_manager::PageAllocator::free_if_uncommitted"),
+    ("conditional", "tree_store::page_store::page_manager::PageAllocator::conditional_free"),
+    ("adopt", "tree_store::page_store::page_manager::PageAllocator::adopt_unpersisted"),
+    ("mutable", "tree_store::page_store::page_manager::PageAllocator::get_page_mut"),
+    ("query", "tree_store::page_store::page_manager::PageAllocator::get_page"),
+    ("takeAll", "tree_store::page_store::page_manager::UncommittedPages::take_all"),
+];
+
+pub const OWNERSHIP_PATHS: &[(&str, &str)] = &[
+    ("emptyShard", "tree_store::page_store::page_manager::UncommittedPages::new::{closure#0}"),
+    ("emptyBit", "tree_store::page_store::page_manager::UncommittedPages::new::{closure#1}"),
+    ("compare", "<tree_store::page_store::base::PageNumber as core::cmp::Ord>::cmp"),
+    ("pageSize", "tree_store::page_store::base::PageNumber::page_size_bytes"),
+    ("newSet", "tree_store::page_store::page_manager::UncommittedPages::new"),
+    ("shard", "tree_store::page_store::page_manager::UncommittedPages::shard"),
+    ("record", "tree_store::page_store::page_manager::UncommittedPages::insert"),
+    ("forget", "tree_store::page_store::page_manager::UncommittedPages::remove"),
+    ("contains", "tree_store::page_store::page_manager::UncommittedPages::contains"),
+    ("flag", "tree_store::page_store::page_manager::UncommittedPages::filter_bit"),
+    ("pageEq", "<tree_store::page_store::base::PageNumber as core::cmp::PartialEq>::eq"),
+    ("pageHash", "<tree_store::page_store::base::PageNumber as core::hash::Hash>::hash"),
+    (
+        "number",
+        "<tree_store::page_store::base::PageImpl as tree_store::page_store::base::Page>::get_page_number",
+    ),
+    (
+        "writableNumber",
+        "<tree_store::page_store::base::PageMut<'_> as tree_store::page_store::base::Page>::get_page_number",
+    ),
+    ("address", "tree_store::page_store::base::PageNumber::address_range"),
+];
+
+pub const EDIT_PATHS: &[(&str, &str)] = &[
+    ("insert", "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::insert_helper"),
+    (
+        "hasSpace",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::insert_helper::{closure#0}",
+    ),
+    (
+        "deleteOne",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::delete_leaf_at_position",
+    ),
+    ("deleteMany", "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::delete_leaf_indexes"),
+    (
+        "replaceChild",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::replace_branch_child",
+    ),
+    ("defer", "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::conditional_free"),
+    ("removeGuard", "tree_store::btree_base::AccessGuard::<'a, V>::remove_on_drop"),
+    ("guardDrop", "<tree_store::btree_base::AccessGuard<'_, V> as core::ops::Drop>::drop"),
+    (
+        "arcKey",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::delete_leaf_at_position::{closure#0}",
+    ),
+    (
+        "pageKey",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::delete_leaf_at_position::{closure#1}",
+    ),
+];
+
+pub const PATH_PATHS: &[(&str, &str)] = &[
+    ("force", "tree_store::btree::BtreeMut::<K, V>::force_uncommitted"),
+    ("treeInsert", "tree_store::btree::BtreeMut::<K, V>::insert"),
+    ("insertKey", "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::insert"),
+    ("insertBytes", "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::insert_bytes"),
+    (
+        "replaceValue",
+        "<tree_store::btree::BtreeMut<K, V> as tree_store::btree_base::ReplaceValue<V>>::replace_value",
+    ),
+    ("openFlush", "tree_store::table_tree::TableTreeMut::open_table_and_flush_table_root"),
+    ("createFlush", "tree_store::table_tree::TableTreeMut::create_table_and_flush_table_root"),
+    (
+        "asMutable",
+        "<tree_store::btree_base::AccessGuardMutInPlace<'_, V> as core::convert::AsMut<<V as types::MutInPlaceValue>::BaseRefType>>::as_mut",
+    ),
+    ("insertReserve", "tree_store::btree::BtreeMut::<K, V>::insert_reserve"),
+    ("makeGuard", "tree_store::btree_base::AccessGuardMutInPlace::<'a, V>::new"),
+    ("caller", "tree_store::btree::BtreeMut::<K, V>::insert_inplace"),
+    ("rootMut", "tree_store::btree::BtreeMut::<K, V>::get_mut"),
+    ("descend", "tree_store::btree::BtreeMut::<K, V>::get_mut_helper"),
+    ("putInPlace", "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::insert_inplace"),
+    (
+        "replaceInPlace",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::insert_inplace_helper",
+    ),
+    ("writeValue", "tree_store::btree_base::AccessGuardMut::<'a, V>::insert"),
+    ("checksum", "tree_store::btree::UntypedBtreeMut::finalize_dirty_checksums"),
+    ("sealTree", "tree_store::btree::UntypedBtreeMut::finalize_dirty_checksums_helper"),
+    ("visitor", "tree_store::btree::UntypedBtreeMut::dirty_leaf_visitor"),
+    ("visit", "tree_store::btree::UntypedBtreeMut::dirty_leaf_visitor_helper"),
+];
+
+pub const MOVE_PATHS: &[(&str, &str)] = &[
+    ("moveTables", "tree_store::table_tree::TableTreeMut::relocate_tables"),
+    ("splitLeaf", "tree_store::btree_base::LeafBuilder::<'a, 'b>::build_split"),
+    ("splitBranch", "tree_store::btree_base::BranchBuilder::<'a, 'b>::build_split"),
+    (
+        "buildExcept",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::build_leaf_except_indexes",
+    ),
+    ("leafValue", "tree_store::btree_base::LeafPageMut::<'a>::replace_value"),
+    ("mutMemory", "tree_store::page_store::base::PageMut::<'_>::memory_mut"),
+    ("compact", "transactions::WriteTransaction::compact_pages"),
+    ("relocate", "tree_store::btree::BtreeMut::<K, V>::relocate"),
+    ("relocateUntyped", "tree_store::btree::UntypedBtreeMut::relocate"),
+    ("movePage", "tree_store::btree::UntypedBtreeMut::relocate_helper"),
+    ("leaf", "tree_store::btree_base::LeafBuilder::<'a, 'b>::build"),
+    ("branch", "tree_store::btree_base::BranchBuilder::<'a, 'b>::build"),
+    ("retire", "tree_store::btree_pack::Packer::<'a>::free"),
+    ("moveContents", "tree_store::table_tree_base::InternalTableDefinition::relocate_tree"),
+    ("moveMulti", "tree_store::multimap_btree::relocate_subtrees"),
+];
+
+pub const PACK_PATHS: &[(&str, &str)] = &[
+    ("insertValue", "multimap_table::MultimapTable::<'txn, K, V>::insert_inner"),
+    ("removeValue", "multimap_table::MultimapTable::<'txn, K, V>::remove_inner"),
+    ("dropSet", "<multimap_table::MultimapValue<'_, V> as core::ops::Drop>::drop"),
+    ("compactTables", "transactions::WriteTransaction::pack_tables"),
+    ("packTables", "tree_store::table_tree::TableTreeMut::pack_tables"),
+    ("packData", "tree_store::table_tree_base::InternalTableDefinition::pack_tree"),
+    ("packChildren", "tree_store::multimap_btree::pack_subtrees"),
+    ("packTree", "tree_store::btree_pack::pack_tree"),
+    ("packer", "tree_store::btree_pack::Packer::<'a>::new"),
+    ("pack", "tree_store::btree_pack::Packer::<'a>::pack"),
+    ("packLeaves", "tree_store::btree_pack::Packer::<'a>::pack_leaves"),
+    ("packBranches", "tree_store::btree_pack::Packer::<'a>::pack_branches"),
+    ("makeLeaf", "tree_store::btree_pack::Packer::<'a>::build_leaf"),
+    ("makeBranch", "tree_store::btree_pack::Packer::<'a>::build_branch"),
+    ("sealMulti", "tree_store::multimap_btree::finalize_tree_and_subtree_checksums"),
+    ("sealValues", "tree_store::multimap_btree::finalize_tree_and_subtree_checksums::{closure#0}"),
+];

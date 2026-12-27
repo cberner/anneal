@@ -9,6 +9,8 @@
 prelude
 import Trusted.MirSemantics
 import Outcome
+import Directory
+import Packing
 
 namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
@@ -74,8 +76,18 @@ def Issues (p : Program) :=
 def Writing (p : Program) :=
   Control ∧ Issues p ∧ MVCC.Writers.Law ∧ MVCC.Cancellation.Law ∧ MVCC.Outcome.Law
 
+def Mutators :=
+  MVCC.AllocationCode.Law ∧ MVCC.OwnershipCode.Law ∧
+  MVCC.EditCode.Law ∧ MVCC.PathCode.Law ∧ MVCC.MoveCode.Law ∧
+  MVCC.Subtrees.Law
+
+def Copying :=
+  Mutators ∧ MVCC.Cow.Law ∧ MVCC.Gates.Law ∧ MVCC.Cow.Access ∧
+  MVCC.Moves.Law ∧ MVCC.Cow.Directory.Law ∧ MVCC.Cow.Snapshots ∧
+  MVCC.Packing.Law
+
 def specs : SpecsV2 := {
-  property := fun p => Ids p ∧ Reading ∧ Writing p
+  property := fun p => Ids p ∧ Reading ∧ Writing p ∧ Copying
 }
 
 end Spec

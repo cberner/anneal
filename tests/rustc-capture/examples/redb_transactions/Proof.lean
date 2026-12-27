@@ -16,6 +16,9 @@ import FinishProof
 import PublicationProof
 import WriterClient
 import OutcomeProof
+import EditCodeProof
+import PathCodeProof
+import CowClient
 
 namespace Proof
 open MVCC
@@ -26,6 +29,12 @@ theorem reading : Spec.Reading :=
 theorem control : Spec.Control :=
   ⟨WriterCode.law, FinishCode.law, FlushCode.law, CommitCode.law,
     Publication.law, ReturnCode.law⟩
+
+theorem copying : Spec.Copying :=
+  ⟨⟨AllocationCode.law, OwnershipCode.law, EditCode.law, PathCode.law,
+      MoveCode.law, Subtrees.law⟩,
+    Cow.law, Gates.law, Cow.access, Moves.law, Cow.Directory.law, Cow.snapshots,
+    Packing.law⟩
 
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
@@ -40,6 +49,6 @@ theorem verify : Expected.claim := by
         cases i with
         | zero => injection h with he; subst he; exact next_ok.entry.safe
         | succ _ => cases h
-  · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩⟩
+  · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩, copying⟩
 
 end Proof

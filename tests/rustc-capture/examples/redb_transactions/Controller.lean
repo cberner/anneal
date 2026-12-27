@@ -29,6 +29,7 @@ namespace Flow
 inductive Projection where
   | field (n : Nat)
   | index (slot : Nat)
+  | first
 
 structure Place where
   base : Nat
@@ -95,7 +96,8 @@ def get (e : Env) (p : Place) :=
   p.fields.foldl (fun v step =>
     match step with
     | .field i => .field v i
-    | .index i => .index v (e i)) (e p.base)
+    | .index i => .index v (e i)
+    | .first => .index v (.lit 0)) (e p.base)
 
 def arg (e : Env) : Arg → Value
   | .read p => get e p
@@ -214,6 +216,13 @@ def slice (b : Body) (first last : Nat) (decisions : List Nat) :=
 -- Step over the loop head once before stopping at the back edge.
 def turn (b : Body) (head : Nat) (decisions : List Nat) :=
   resume b (some head) (step b none head .input decisions id)
+
+-- origins stops on entry to the head. For a loop invariant, observe
+-- the named locals on return to the head after one entire iteration.
+def turnOrigins (b : Body) (head : Nat) (ds locals : List Nat) :=
+  match run b (some head) (step b none head .input ds id) with
+  | .done _ env => some (locals.map env)
+  | _ => none
 
 -- Common Rust control-flow patterns. The number on a result is the
 -- block that produced it. Field zero of a Continue or Break is its

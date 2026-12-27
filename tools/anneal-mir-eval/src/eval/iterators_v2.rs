@@ -32,8 +32,8 @@ use crate::{
     },
     memory::{MemoryState, TargetEndian, ptr_add_in_mem, refs_valid_in_mem},
     value::{
-        FaultDetail, ScalarVal, Val, is_enumerate, is_iterator_state, is_owning_iterator,
-        is_slice_iterator_state,
+        FaultDetail, ScalarVal, Val, is_bound_cursor, is_enumerate, is_iterator_state,
+        is_owning_iterator, is_range_pair, is_record_into_iter, is_slice_iterator_state,
     },
 };
 
@@ -65,7 +65,13 @@ pub(super) fn exec_iterator_op_v2(
             // The state of a `Windows` does not say how many items it has left.
             let windows = matches!(&**ty, Ty::Struct(sty)
                 if matches!(sty.fields.as_slice(), [_, Ty::NonZero(_)]));
-            if !dst_ok || !is_iterator_state(ty) || windows {
+            let private_vec = matches!(&**ty, Ty::Struct(s) if match s.fields.as_slice() {
+                [Ty::Vec { .. }] => is_bound_cursor(ty),
+                [Ty::Vec { elem }, next] =>
+                    next.is_usize() && is_record_into_iter(ty) && is_range_pair(elem),
+                _ => false,
+            });
+            if !dst_ok || !(is_iterator_state(ty) || private_vec) || windows {
                 return Err(signature_mismatch());
             }
             let (_, val) = load_receiver(mem, moved, endian, Mutability::Shared, ty, ptr)?;
@@ -135,6 +141,8 @@ fn items_left(state: &Val) -> Option<u64> {
         [slice, Val::Scalar(width), Val::Unit | Val::Scalar(_)] => {
             len(slice)?.checked_div(index(width))
         }
+        [Val::Vec { len, .. }] => Some(*len),
+        [Val::Vec { len, .. }, Val::Scalar(next)] => len.checked_sub(index(next)),
         [slice, Val::Scalar(_)] => len(slice),
         [Val::Scalar(next), Val::Scalar(stop), Val::Array(_)] => {
             Some(index(stop).saturating_sub(index(next)))
@@ -340,7 +348,17 @@ const fn takes_iterator(op: &CoreCallOp) -> bool {
             | CoreCallOp::SliceEnumerate
             | CoreCallOp::SliceZip
             | CoreCallOp::SliceChunksExact
+            | CoreCallOp::SliceWindows
             | CoreCallOp::SliceNext
+            | CoreCallOp::SliceTake
+            | CoreCallOp::SliceMap
+            | CoreCallOp::IterChain
+            | CoreCallOp::SliceTakeWhile
+            | CoreCallOp::VecIntoIter
+            | CoreCallOp::VecIntoIterRev
+            | CoreCallOp::VecIntoIterNextBack
+            | CoreCallOp::VecIntoIterNext
+            | CoreCallOp::VecCollectOwned
             | CoreCallOp::Iterator { .. }
             | CoreCallOp::MemReplace { .. }
             | CoreCallOp::MemSwap { .. }

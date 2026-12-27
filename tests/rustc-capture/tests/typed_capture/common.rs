@@ -259,6 +259,21 @@ pub(crate) fn assert_refused(name: &str, fixture: &Capture, output: &Output, exp
     fixture.assert_no_capture_artifacts();
 }
 
+/// Check the primary reason for refusal of a selected item.
+pub(crate) fn assert_unsupported_reason(
+    name: &str,
+    fixture: &Capture,
+    output: &Output,
+    needle: &str,
+) {
+    assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+    let failure = status(output);
+    assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+    let reason = failure["unsupported"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains(needle), "{name}: expected {needle:?}, got {failure}");
+    fixture.assert_no_capture_artifacts();
+}
+
 pub(crate) fn body_terminator_kinds(manifest: &Value, identity: &str) -> Vec<String> {
     let body = manifest["program"]["bodies"]
         .as_array()

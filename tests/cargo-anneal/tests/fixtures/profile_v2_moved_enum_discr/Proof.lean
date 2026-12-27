@@ -621,7 +621,9 @@ private theorem evalStepV2_drop_imm {p : Program} {frame : FrameState}
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
   rw [hTy, hSlot]; dsimp only
-  rw [ite_bool_false (!isSupportedV2LocalTy ty) (by rw [hSupp]; rfl)]
+  rw [ite_bool_false (!(isSupportedV2LocalTy ty || isPairCursorV2 ty ||
+    isRecordIntoIter ty || isPathCursor ty || isBorrowingVectorV2 ty ||
+    isServiceBufferV2 ty)) (by rw [hSupp]; rfl)]
   rw [ite_bool_false (!tyNeedsDropV2 ty) (by rw [hNeeds]; rfl)]
   rw [hGlue]; dsimp only; rw [hSet]; rfl
 
@@ -898,8 +900,7 @@ private theorem refsValidInMem_refU32 (cm : CallerMemory) (b0 : UInt8) :
   rw [hFind]
   dsimp only [aBoxU32]
   have hLay : layoutOfTyV2 u32T = some ⟨4, 2⟩ := rfl
-  have hGuard : (!isSupportedV2PointeeTy u32T &&
-      !(isIteratorReceiverV2 u32T || isOwnedDataTyV2 u32T)) = false := rfl
+  have hGuard : (unsupportedSizedRefV2 u32T) = false := rfl
   rw [ite_bool_false _ hGuard, hLay]
   dsimp only
   have hBnd : (!true ||

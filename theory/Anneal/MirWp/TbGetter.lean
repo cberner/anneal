@@ -227,6 +227,8 @@ structure PlainStruct [TargetLayoutProfile] (lay : StructLayout) (fs : List MirT
   tbOnly : isTbOnlyPointeeTy .shared (.struct_ lay fs) = true
   unsupported : isSupportedV2PointeeTy (.struct_ lay fs) = false
   plain : isOwnedDataTyV2 (.struct_ lay fs) = false
+  ordinary : (isTxnRef (.ref .shared (.struct_ lay fs)) ||
+    isServiceArcRef (.ref .shared (.struct_ lay fs))) = false
   frozen : tyContainsUnsafeCellOrAtomic (.struct_ lay fs) = false
   positive : 0 < dl.size
 
@@ -239,7 +241,8 @@ theorem fields [TargetLayoutProfile] [ByteOrder] {m : MemoryState} {l : StructLa
         l.fieldOffsets fs = .ok (some vs) := by
   unfold refValidInMemTb at h
   dsimp only at h
-  rw [shape.unsupported, shape.plain, shape.tbOnly, shape.layout, shape.frozen] at h
+  rw [shape.ordinary, shape.unsupported, shape.plain, shape.tbOnly, shape.layout,
+    shape.frozen] at h
   change (match p.allocId with
     | none => if Nat.beq p.offsetBytes.toNat 0 || Nat.blt 0 dl.size ||
           !Nat.beq (Nat.mod p.offsetBytes.toNat (Nat.pow 2 dl.alignLog2)) 0 then

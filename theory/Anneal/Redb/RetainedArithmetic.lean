@@ -125,7 +125,10 @@ theorem map (tm : TbTypeMeta) (dst : LocalId) (facts : MiriTypeFacts)
         [(iteratorTy it, .tuple [view]), (env, mapper)] [.seq [parent], captured]
         (mapperTy id env) vts =
       (.ok (.tuple [view, mapper]) st.mem, .seq [parent, captured], st) := by
-  change (if isSliceIteratorState (iteratorTy it) && isIndexMapTb (mapperTy id env) &&
+  change (if ((isSliceIteratorState (iteratorTy it) && isIndexMapTb (mapperTy id env)) ||
+      (isBufferCursorTb (iteratorTy it) && isBufferCursorTb (mapperTy id env)) ||
+      (isBoundCursorV2 (iteratorTy it) && isBoundCursorV2 (mapperTy id env)) ||
+      (isSharedRecordCursor (iteratorTy it) && isChildMapV2 (mapperTy id env))) &&
       MirTy.beq indexSlice indexSlice && MirTy.beq env env && checkValV2 mapper env then
       (CoreCallOutcome.ok (.tuple [view, mapper]) st.mem, TbTagVal.seq [parent, captured], st)
     else (.fault .unsupported, .none, st)) = _

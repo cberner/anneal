@@ -8,6 +8,250 @@
 
 use crate::{common::*, targets::captured_with_core};
 
+// A shared borrow for size_hint and a mutable one for next must
+// agree with the owned cursor at either pointer width.
+#[test]
+fn range_vectors_use_the_target_sized_iterator_at_every_call() {
+    let source = r#"
+        pub fn hint(v: Vec<core::ops::Range<usize>>) -> usize {
+            v.into_iter().size_hint().0
+        }
+        pub fn sum(v: Vec<core::ops::Range<usize>>) -> usize {
+            let mut n = 0;
+            for i in v { n ^= i.start; }
+            n
+        }
+    "#;
+    for target in ["x86_64-unknown-linux-gnu", "i686-unknown-linux-gnu"] {
+        if anneal_testkit::skips_without_std(&sysroot(), target, "iterating over a Vec of ranges") {
+            continue;
+        }
+        let fixture = crate::targets::captured_for(target, source);
+        let lean = fixture.lean_source();
+        for (op, n) in [("vecIntoIter", 2), ("sizeHint", 1), ("vecNext", 1)] {
+            let call = format!("(Trusted.MirAst.CoreCallOp.iterator .{op})");
+            assert_eq!(lean.matches(&call).count(), n, "{target}: {lean}");
+        }
+        compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+    }
+}
+
+// An adapter must not change the representation of another cursor of
+// the same type, even inside the same function.
+#[test]
+fn ordinary_owned_cursors_keep_shared_and_mutable_borrows() {
+    let fixture = Capture::new(
+        br#"
+        use core::ops::Range;
+        type Pair = (Range<usize>, Range<usize>);
+        pub struct Page(pub u64, pub u64);
+        type Bound = (Page, Vec<u8>);
+
+        pub fn pairs(v: Vec<Pair>) -> usize {
+            let mut it = v.into_iter();
+            let n = it.size_hint().0;
+            match it.next() { Some((r, _)) => n ^ r.start, None => n }
+        }
+        pub fn bounds(v: Vec<Bound>) -> usize {
+            let mut it = v.into_iter();
+            let n = it.size_hint().0;
+            match it.next() { Some((_, bytes)) => n ^ bytes.len(), None => n }
+        }
+        pub fn last(v: Vec<Pair>) -> usize {
+            let it = v.into_iter();
+            let n = it.size_hint().0;
+            let moved = it;
+            n ^ moved.rev().next().unwrap().0.start
+        }
+        pub fn both(x: Vec<Pair>, y: Vec<Pair>) -> usize {
+            let it = x.into_iter();
+            let n = it.size_hint().0;
+            let mut moved = it;
+            let z = match moved.next() { Some((r, _)) => n ^ r.start, None => n };
+            z ^ y.into_iter().rev().next().unwrap().0.start
+        }
+        pub fn mapped(v: Vec<Bound>) -> Option<usize> {
+            v.into_iter().map(|(_, b)| b.len()).next()
+        }
+        pub fn children(v: Vec<Bound>) -> (usize, Vec<(Page, u128, Option<Vec<u8>>)>) {
+            let it = v.into_iter();
+            let n = it.size_hint().0;
+            let moved = it;
+            (n, moved.map(|(page, key)| (page, 0u128, Some(key))).collect())
+        }
+        "#,
+    );
+    let out = fixture
+        .command()
+        .args(["--select=pairs", "--select=bounds", "--select=last"])
+        .args(["--select=both", "--select=mapped", "--select=children", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for (op, count) in [("vecIntoIter", 4), ("sizeHint", 5), ("vecNext", 4)] {
+        let call = format!("(Trusted.MirAst.CoreCallOp.iterator .{op})");
+        assert_eq!(lean.matches(&call).count(), count, "{op}");
+    }
+    assert_eq!(lean.matches("CoreCallOp.vecIntoIterNextBack ").count(), 2);
+    assert_eq!(lean.matches("CallVia.collectMap").count(), 1);
+    compile_captured_lean_if_trusted_sources_present(&fixture.output.join("Captured.lean"));
+}
+
+// The inline mapper has a mutable receiver. Binding the closure
+// first gives it a shared receiver, which entry collection cannot call.
+#[test]
+fn entry_collection_checks_the_mapper_receiver() {
+    let src = br#"
+        use std::collections::VecDeque;
+        use std::ops::Range;
+        type Pair = (Range<usize>, Range<usize>);
+        pub struct Buffer { pairs: VecDeque<Pair>, data: Vec<u8> }
+        impl Buffer {
+            pub fn inline(&self) -> usize {
+                self.pairs.iter()
+                    .map(|(k, v)| (&self.data[k.clone()], &self.data[v.clone()]))
+                    .collect::<Vec<_>>().len()
+            }
+            pub fn bound(&self) -> usize {
+                let f = |p: &Pair| (&self.data[p.0.clone()], &self.data[p.1.clone()]);
+                self.pairs.iter().map(f).collect::<Vec<_>>().len()
+            }
+        }
+    "#;
+    for (method, scan) in [("inline", false), ("bound", false), ("bound", true)] {
+        let fixture = Capture::new(src);
+        let mut cmd = fixture.command();
+        cmd.args(["--experimental-tree-borrows", "--panic=abort"])
+            .arg(format!("--select=Buffer::{method}"));
+        if scan {
+            cmd.arg("--report-unsupported");
+        }
+        let out = cmd.output().unwrap();
+        if method == "inline" {
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(fixture.lean_source().matches("CallVia.collectMap").count(), 1);
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let failure = status(&out);
+            let reason = "entry collection requires a mutable mapper receiver";
+            let message = failure["unsupported"][0]["reason"].as_str().unwrap();
+            assert!(message.ends_with(reason), "{failure}");
+            if scan {
+                assert_eq!(failure["report"]["by_reason"][reason], 1, "{failure}");
+            }
+            fixture.assert_no_capture_artifacts();
+        }
+    }
+}
+
+// Both profiles can return the private map. The loan in its closure
+// covers the exact 56-byte owner, including both the deque and the Vec.
+#[test]
+fn entry_map_checks_the_owner_layout() {
+    for layout in ["", "#[repr(C)]", "#[repr(align(16))]"] {
+        let source = format!(
+            r#"
+            use std::collections::VecDeque;
+            use std::ops::Range;
+            type Pair = (Range<usize>, Range<usize>);
+            {layout}
+            pub struct Buffer {{ pairs: VecDeque<Pair>, data: Vec<u8> }}
+            impl Buffer {{
+                pub fn entries(&self) -> impl Iterator<Item = (&[u8], &[u8])> {{
+                    self.pairs.iter()
+                        .map(|(k, v)| (&self.data[k.clone()], &self.data[v.clone()]))
+                }}
+            }}
+            "#
+        );
+        for tb in [false, true] {
+            let fixture = Capture::new(source.as_bytes());
+            let mut cmd = fixture.command();
+            cmd.args(["--select=Buffer::entries", "--panic=abort"]);
+            if tb {
+                cmd.arg("--experimental-tree-borrows");
+            }
+            let out = cmd.output().unwrap();
+            if layout == "#[repr(align(16))]" {
+                assert_eq!(out.status.code(), Some(1), "{out:?}");
+                let failure = status(&out);
+                assert_eq!(failure["unsupported"][0]["path"], "Buffer::entries", "{failure}");
+                let reason = failure["unsupported"][0]["reason"].as_str().unwrap();
+                assert!(reason.contains("vec_deque::Iter"), "{failure}");
+                fixture.assert_no_capture_artifacts();
+            } else {
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(fixture.lean_source().matches("CoreCallOp.sliceMap").count(), 1);
+            }
+        }
+    }
+}
+
+// A selected factory retains its callback body even without a caller
+// or a collection. Only Tree Borrows checks the arity of that return
+// slot and requires a mutable mapper receiver at body admission.
+#[test]
+fn standalone_entry_factories_check_both_bodies() {
+    let src = br#"
+        use std::collections::VecDeque;
+        use std::ops::Range;
+        type Pair = (Range<usize>, Range<usize>);
+        pub struct Buffer { pairs: VecDeque<Pair>, data: Vec<u8> }
+        impl Buffer {
+            pub fn extra(&self, _: usize) -> impl Iterator<Item = (&[u8], &[u8])> {
+                self.pairs.iter()
+                    .map(|(k, v)| (&self.data[k.clone()], &self.data[v.clone()]))
+            }
+            pub fn shared(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+                let f = |p: &Pair| (&self.data[p.0.clone()], &self.data[p.1.clone()]);
+                self.pairs.iter().map(f)
+            }
+        }
+    "#;
+    for (method, reason) in [
+        ("extra", "entry map factory requires exactly one argument"),
+        ("shared", "outside the Profile v3 Tree Borrows type fragment"),
+    ] {
+        for tb in [false, true] {
+            let fixture = Capture::new(src);
+            let mut cmd = fixture.command();
+            cmd.arg(format!("--select=Buffer::{method}")).arg("--panic=abort");
+            if tb {
+                cmd.arg("--experimental-tree-borrows");
+            }
+            let out = cmd.output().unwrap();
+            if tb {
+                assert_eq!(out.status.code(), Some(1), "{out:?}");
+                assert!(stdout(&out).contains(reason), "{out:?}");
+                fixture.assert_no_capture_artifacts();
+            } else {
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(fixture.manifest()["program"]["bodies"].as_array().unwrap().len(), 2);
+            }
+        }
+    }
+}
+
+// Expanding the integer Option::or checks the sources of references
+// in both bodies. The other or returns one of its shared inputs.
+#[test]
+fn range_fallback_keeps_its_reference_source_during_expansion() {
+    let fixture = Capture::new(
+        br#"
+        use core::ops::Range;
+        pub fn select<'a>(x: Option<&'a Range<usize>>, y: Option<&'a Range<usize>>)
+            -> Option<&'a Range<usize>> { x.or(y) }
+        pub fn expand(a: Option<u32>, b: Option<u32>) -> Option<u32> { a.or(b) }
+        "#,
+    );
+    let out = fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    assert!(lean.contains("CoreCallOp.optionOrRange"), "{lean}");
+    assert!(lean.contains("TerminatorKind.switchInt"), "{lean}");
+}
+
 #[test]
 fn captures_usize_range_iterators() {
     let fixture = Capture::new(
@@ -142,10 +386,13 @@ fn option_map_or_captures_a_static_callback_in_both_profiles() {
         assert_eq!(lean.matches("CallVia.optionMapOr").count(), 1, "{lean}");
         let manifest = fixture.manifest();
         let bodies = manifest["program"]["bodies"].as_array().unwrap();
-        assert!(bodies.iter().any(|b| {
-            let name = b["identity"].as_str().unwrap();
-            name.contains("len") && name.contains("{closure#0}")
-        }), "{manifest}");
+        assert!(
+            bodies.iter().any(|b| {
+                let name = b["identity"].as_str().unwrap();
+                name.contains("len") && name.contains("{closure#0}")
+            }),
+            "{manifest}"
+        );
     }
 }
 
@@ -288,6 +535,28 @@ fn tree_borrows_window_plan_keeps_the_predicate_and_borrowed_ranges() {
 
 #[test]
 fn tree_borrows_windows_only_allows_private_cursors_and_static_predicates() {
+    check_window_refusals(&["--experimental-tree-borrows"]);
+}
+
+#[test]
+fn sequential_windows_only_allows_private_cursors_and_static_predicates() {
+    check_window_refusals(&["--panic=abort"]);
+    let fixture =
+        Capture::new(b"pub fn selected(s: &[usize]) -> bool { s.windows(2).all(|w| w[0] < w[1]) }");
+    let out = fixture.selected_command().arg("--panic=unwind").output().unwrap();
+    assert_refused("window unwind", &fixture, &out, "Windows::all requires panic=abort");
+}
+
+fn check_window_refusals(flags: &[&str]) {
+    let sequential = !flags.contains(&"--experimental-tree-borrows");
+    let unsupported = if sequential {
+        "holds the private state of an iterator"
+    } else {
+        "unsupported slice iterator use"
+    };
+    // The sequential library expansion reaches the unsupported next
+    // on a Windows cursor before the private-use check.
+    let next = "invalid CoreCall SliceNext arguments";
     for (src, reason) in [
         (
             "pub fn selected(s: &[usize]) -> std::slice::Windows<'_, usize> { s.windows(2) }",
@@ -295,29 +564,29 @@ fn tree_borrows_windows_only_allows_private_cursors_and_static_predicates() {
         ),
         (
             "pub fn selected(s: &[usize]) -> usize { s.windows(2).count() }",
-            "unsupported slice iterator use",
+            if sequential { "unsupported core/alloc call" } else { unsupported },
         ),
         (
             "pub fn selected(s: &[usize], hi: usize) -> bool {
                  s.windows(2).all(|pair| pair[1] < hi)
              }",
-            "closure value escapes into a call",
+            if sequential { next } else { "closure value escapes into a call" },
         ),
         (
             "fn p(_: &[usize]) -> bool { true }
              pub fn selected(s: &[usize]) -> bool { s.windows(2).all(p) }",
-            "unsupported slice iterator use",
+            if sequential { next } else { unsupported },
         ),
         ("pub fn selected(s: &[u32]) -> bool { s.windows(2).all(|p| p[1] > p[0]) }", "Windows"),
         (
             "pub fn selected(s: &[usize]) -> [usize; 3] {
                  unsafe { std::mem::transmute(s.windows(2)) }
              }",
-            "unsupported slice iterator use",
+            unsupported,
         ),
     ] {
         let fixture = Capture::new(src.as_bytes());
-        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
+        let out = fixture.selected_command().args(flags).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         assert!(stdout(&out).contains(reason), "{reason}: {out:?}");
         fixture.assert_no_capture_artifacts();
@@ -361,6 +630,53 @@ fn tree_borrows_builder_keeps_both_borrows_and_the_map_body() {
     );
     assert_eq!(lean.matches("CallVia.mappedSum").count(), 1);
     assert!(!lean.contains("TerminatorKind.call\n"));
+}
+
+#[test]
+fn sequential_index_sum_requires_one_shared_byte_view() {
+    let source = r#"
+        pub struct View<'a> { page: &'a [u8], bias: usize }
+        impl View<'_> {
+            fn at(&self, i: usize) -> usize { self.page[i] as usize + self.bias }
+        }
+        pub fn selected(a: &View, xs: &[usize]) -> usize {
+            xs.iter().map(|&i| a.at(i)).sum()
+        }
+    "#;
+    let good = Capture::new(source.as_bytes());
+    let out =
+        good.selected_command().args(["--panic=abort", "--overflow-checks"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = good.lean_source();
+    for name in ["CoreCallOp.sliceIter", "CoreCallOp.sliceMap", "CallVia.mappedSum"] {
+        assert_eq!(text.matches(name).count(), 1, "{name}");
+    }
+    assert_eq!(good.manifest()["program"]["bodies"].as_array().unwrap().len(), 3);
+
+    let another = source.replace("xs: &[usize]", "xs: &[usize], b: &View");
+    // A closure outside the single-reader sum contract can run in
+    // the ordinary library loop. It must not use the specialized fold.
+    for expanded in [
+        source.replace("&'a [u8]", "&'a mut [u8]"),
+        another.replace("a.at(i)", "a.at(i) + b.at(i)"),
+    ] {
+        let fixture = Capture::new(expanded.as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{expanded}: {out:?}");
+        let text = fixture.lean_source();
+        assert!(!text.contains("CallVia.mappedSum"));
+        assert!(text.contains("CoreCallOp.sliceNext"));
+    }
+    let escape = "borrowed index mapper escapes Map -> sum or extend";
+    for (bad, needle) in [
+        (source.replace(".sum()", ".count()"), escape),
+        (source.replace("xs.iter()", "xs.iter().take(1)"), escape),
+        (another.replace("b: &View", "_: &mut usize"), "invalid index mapper signature"),
+    ] {
+        let fixture = Capture::new(bad.as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert_unsupported_reason(&bad, &fixture, &out, needle);
+    }
 }
 
 #[test]
@@ -1083,8 +1399,7 @@ fn rejects_iteration_over_nested_reference_elements() {
 
 #[test]
 fn byte_prefix_count_keeps_each_predicate_and_borrow() {
-    let fixture = Capture::new(
-        br#"
+    let src = br#"
         #![no_std]
         pub fn same(left: &[u8], right: &[u8]) -> usize {
             left.iter().zip(right).take_while(|(x,y)| x == y).count()
@@ -1092,65 +1407,165 @@ fn byte_prefix_count_keeps_each_predicate_and_borrow() {
         pub fn different(left: &[u8], right: &[u8]) -> usize {
             left.iter().zip(right).take_while(|(x,y)| x != y).count()
         }
-        "#,
+        "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(src);
+        let out = fixture
+            .command()
+            .args(flags)
+            .args(["--panic=abort", "--overflow-checks"])
+            .args(["--select=same", "--select=different"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 4);
+        assert!(bodies.iter().all(|b| b["is_external"] != true));
+        for name in ["same", "different"] {
+            let id = format!("rust-path-v1::{name}::{{closure#0}}");
+            assert!(bodies.iter().any(|b| b["identity"] == id), "{bodies:?}");
+        }
+        let lean = fixture.lean_source();
+        for op in ["sliceZip", "sliceTakeWhile"] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 2, "{lean}");
+        }
+        assert_eq!(lean.matches("CallVia.prefixCount").count(), 2);
+        for negate in ["false", "true"] {
+            let op =
+                format!("CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.i8 false {negate}");
+            assert_eq!(lean.matches(&op).count(), 1, "{lean}");
+        }
+    }
+    let fixture = Capture::new(src);
+    let out = fixture.command().args(["--panic=unwind", "--select=same"]).output().unwrap();
+    assert_unsupported_reason(
+        "unwinding count",
+        &fixture,
+        &out,
+        "prefix count requires panic=abort",
     );
-    let out = fixture
-        .command()
-        .args(["--experimental-tree-borrows", "--panic=abort", "--overflow-checks"])
-        .args(["--select=same", "--select=different"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-    let manifest = fixture.manifest();
-    let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    assert_eq!(bodies.len(), 4);
-    assert!(bodies.iter().all(|b| b["is_external"] != true));
-    for name in ["same", "different"] {
-        let id = format!("rust-path-v1::{name}::{{closure#0}}");
-        assert!(bodies.iter().any(|b| b["identity"] == id), "{bodies:?}");
-    }
-    let lean = fixture.lean_source();
-    for op in ["sliceZip", "sliceTakeWhile"] {
-        assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 2, "{lean}");
-    }
-    assert_eq!(lean.matches("CallVia.prefixCount").count(), 2);
-    for negate in ["false", "true"] {
-        let op = format!("CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.i8 false {negate}");
-        assert_eq!(lean.matches(&op).count(), 1, "{lean}");
-    }
 }
 
 #[test]
 fn byte_prefix_count_refuses_unsupported_adapters() {
-    for src in [
-        "pub fn selected(x: &&&u8) -> u8 { ***x }",
-        "pub fn selected(l: &[u16], r: &[u16]) -> usize {
+    let nested = "holds a closure inside another type";
+    // Expanding the general library loop in sequential mode can expose
+    // the adapter before checking whether its closure escapes.
+    let unsupported = "unsupported type: std::iter::TakeWhile";
+    let moved = "closure value escapes through move";
+    for (src, sequential, tree_borrows) in [
+        (
+            "pub fn selected(x: &&&u8) -> u8 { ***x }",
+            "invalid byte prefix predicate",
+            "triple byte reference outside a temporary",
+        ),
+        (
+            "pub fn selected(l: &[u16], r: &[u16]) -> usize {
             l.iter().zip(r).take_while(|(x,y)| x == y).count()
         }",
-        "pub fn selected(l: &[u8], r: &[u8], n: u8) -> usize {
+            unsupported,
+            nested,
+        ),
+        (
+            "pub fn selected(l: &[u8], r: &[u8], n: u8) -> usize {
             l.iter().zip(r).take_while(|(x,_)| **x == n).count()
         }",
-        "pub fn selected(l: &[u8], r: &mut [u8]) -> usize {
+            unsupported,
+            nested,
+        ),
+        (
+            "pub fn selected(l: &[u8], r: &mut [u8]) -> usize {
             l.iter().zip(r).take_while(|_| true).count()
         }",
-        "pub fn selected(l: &[u8], r: &[u8]) -> usize {
+            unsupported,
+            nested,
+        ),
+        (
+            "pub fn selected(l: &[u8], r: &[u8]) -> usize {
             l.iter().zip(r).take_while(|_| true).take(1).count()
         }",
-        "pub fn selected(l: &[u8], r: &[u8]) -> bool {
+            unsupported,
+            nested,
+        ),
+        (
+            "pub fn selected(l: &[u8], r: &[u8]) -> bool {
             l.iter().zip(r).take_while(|_| true).next().is_some()
         }",
-        "pub fn selected<'a>(l: &'a [u8], r: &'a [u8])
+            "closure value escapes into a call",
+            nested,
+        ),
+        (
+            "pub fn selected<'a>(l: &'a [u8], r: &'a [u8])
             -> impl Iterator<Item=(&'a u8, &'a u8)> {
             l.iter().zip(r).take_while(|_| true)
         }",
-        "pub fn selected(l: &[u8], r: &[u8]) -> [usize; 7] {
+            unsupported,
+            nested,
+        ),
+        (
+            "pub fn selected(l: &[u8], r: &[u8]) -> [usize; 7] {
             unsafe { core::mem::transmute(l.iter().zip(r).take_while(|_| true)) }
         }",
+            moved,
+            moved,
+        ),
     ] {
-        let fixture = Capture::new(src.as_bytes());
-        let out = fixture.selected_command().arg("--experimental-tree-borrows").output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{src}: {out:?}");
-        assert_eq!(status(&out)["status"], "unsupported", "{src}: {out:?}");
-        fixture.assert_no_capture_artifacts();
+        for (flags, reason) in
+            [(&[][..], sequential), (&["--experimental-tree-borrows"][..], tree_borrows)]
+        {
+            let fixture = Capture::new(src.as_bytes());
+            let out = fixture.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+            assert_unsupported_reason(&format!("{flags:?} {src}"), &fixture, &out, reason);
+        }
+    }
+}
+
+#[test]
+fn collect_owned_keys_requires_the_sysroot_mapper_and_private_cursor() {
+    let source = r#"
+use std::borrow::Cow;
+use std::sync::{Arc, atomic::AtomicBool};
+pub struct Alloc { inner: Arc<usize>, count: usize }
+pub struct Tracker { active: AtomicBool }
+pub struct Buffer<'a> {
+    children: Vec<(usize, u128)>,
+    keys: Vec<Cow<'a, [u8]>>,
+    a: &'a Alloc,
+    b: &'a Tracker,
+}
+fn other(key: Cow<'_, [u8]>) -> Vec<u8> { key.into_owned() }
+pub fn selected(b: Buffer<'_>) -> (Vec<(usize, u128)>, Vec<Vec<u8>>) {
+    let values = b.keys.into_iter().map(Cow::into_owned).collect();
+    (b.children, values)
+}
+"#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let bodies = fixture.manifest()["program"]["bodies"].as_array().unwrap().clone();
+        assert_eq!(bodies.len(), 1);
+        assert_ne!(bodies[0]["is_external"], true);
+        let lean = fixture.lean_source();
+        for op in ["vecIntoIter", "sliceMap", "vecCollectOwned"] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), 1, "{lean}");
+        }
+        assert!(lean.contains("MirTy.fnDef"), "{lean}");
+        for (from, to) in [
+            ("Cow::into_owned", "other"),
+            ("Cow::into_owned", "|k| k.into_owned()"),
+            ("Cow::into_owned", "Cow::into_owned as fn(_) -> _"),
+            ("into_iter()", "into_iter().skip(1)"),
+            ("let values", "let _p = &b.a; let values"),
+            ("let values", "let _n = b.a.count; let values"),
+        ] {
+            let bad = source.replace(from, to);
+            let fixture = Capture::new(bad.as_bytes());
+            let out = fixture.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{flags:?} {to}: {out:?}");
+            assert_eq!(status(&out)["status"], "unsupported", "{flags:?} {to}: {out:?}");
+            fixture.assert_no_capture_artifacts();
+        }
     }
 }

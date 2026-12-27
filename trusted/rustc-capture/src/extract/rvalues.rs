@@ -487,7 +487,8 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
             // Preserve the same logical fields for the retag decision.
             let op_ty = match super::calls::slice_iter_local(tcx, raw)? {
                 Some(iter) => iter,
-                None => ty(tcx, raw)?,
+                None => super::types::fresh_field(tcx, local_decls, raw)
+                    .map_or_else(|| ty(tcx, raw), Ok)?,
             };
             let operand_ir = operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?;
             if with_retag.yes() && !op_ty.is_retag_noop() {
@@ -920,7 +921,8 @@ pub(super) fn rvalue_with_fn_ptrs<'tcx>(
                     return Err(format!("unsupported struct aggregate: {value:?}"));
                 }
                 let struct_raw = ty::Ty::new_adt(tcx, tcx.adt_def(*adt_did), substs);
-                let struct_ir = ty(tcx, struct_raw)?;
+                let struct_ir = super::types::fresh_field(tcx, local_decls, struct_raw)
+                    .map_or_else(|| ty(tcx, struct_raw), Ok)?;
                 let mut fields = Vec::with_capacity(ops.len());
                 for op in ops.iter() {
                     fields.push(operand_with_fn_ptrs(tcx, typing_env, op, fn_ptrs.as_deref_mut())?);

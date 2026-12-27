@@ -559,8 +559,7 @@ private theorem stdlib_evalOperandToSlotV2_copy_local {bodyLocals : List MirTy}
   dsimp only
   rw [hTy, hSlot]
   dsimp only
-  have hNotSupp : (!isSupportedV2LocalTy ty) = false := by rw [hSupp]; rfl
-  rw [hNotSupp]
+  rw [unsupportedLocalReadV2, hSupp]
   rfl
 
 /-- Primitive operand evaluation of `Operand.copy ⟨lid, []⟩` on an immediate

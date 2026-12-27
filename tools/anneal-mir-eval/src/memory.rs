@@ -1715,6 +1715,25 @@ impl<'a> RefCheck<'a> {
 
     /// Check a reference to a slice of `elem`.
     fn slice(&mut self, elem: &Ty, ptr: PtrVal, len: u64) -> Result<(), FaultDetail> {
+        if !self.is_mut && (crate::value::is_stored_pair(elem) || is_byte_cow(elem)) {
+            // A shared builder slice can start inside an allocation.
+            // Validate each loan and keep a single owner set across all
+            // active Cow variants, including the enclosing buffer itself.
+            let lay = layout_of_ty(elem, true)
+                .ok_or_else(|| FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG))?;
+            slice_ref_raw_check(self.mem, false, lay.size, lay.align_log2, ptr, len)?;
+            let mut owned = OwnedBuffers {
+                mem: self.mem,
+                endian: self.endian,
+                is_mut: false,
+                owned: ptr.alloc_id.map(Owned::Alloc).into_iter().collect(),
+            };
+            for item in heap::read_elems(self.mem, self.endian, elem, ptr, len)? {
+                refs_valid_in_mem(self.mem, self.endian, elem, &item)?;
+                owned.check(elem, &item)?;
+            }
+            return Ok(());
+        }
         if !is_sized_no_ref_v2(elem) && !is_owned_data_ty_v2(elem) {
             return Err(FaultDetail::unsupported("unsupported slice reference element type"));
         }
@@ -1796,6 +1815,43 @@ impl<'a> RefCheck<'a> {
     }
 }
 
+/// Read the NonNull slot of the private service Arc. Its allocation
+/// must contain two live counts and an initialized token without
+/// provenance. No access to the service fields is exposed.
+pub(crate) fn read_service_arc(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    ptr: PtrVal,
+) -> Result<PtrVal, FaultDetail> {
+    let invalid = || FaultDetail::undefined("invalid service Arc");
+    let layout = crate::value::arc_service_layout(ty).ok_or_else(invalid)?;
+    let place = MemPlace { alloc_id: ptr.alloc_id.ok_or_else(invalid)?, offset: ptr.offset_bytes };
+    let Some(Val::Tuple(fields)) = load_indirect(mem, endian, ty, place, true)? else {
+        return Err(invalid());
+    };
+    let [Val::Ptr(p)] = fields.as_slice() else { return Err(invalid()) };
+    let id = p.alloc_id.ok_or_else(invalid)?;
+    let a = mem.find(id).ok_or_else(invalid)?;
+    let live_count = |bs: &[AllocByte]| {
+        bs.iter().any(|b| matches!(b, AllocByte::Init { byte, .. } if *byte != 0))
+    };
+    if id == 0
+        || p.width != IntWidth::Isize
+        || p.offset_bytes != 0
+        || !a.live
+        || a.align_log2 != 3
+        || a.mutability != Mutability::Mut
+        || a.bytes.len() != layout.size + 16
+        || !crate::value::is_opaque_token(&a.bytes)
+        || !live_count(&a.bytes[..8])
+        || !live_count(&a.bytes[8..16])
+    {
+        return Err(invalid());
+    }
+    Ok(*p)
+}
+
 /// Validate Rust language validity invariants for a reference value in `mem`
 /// (`Trusted.MirSemantics.refValidInMemWithVTables`).
 pub fn ref_valid_in_mem(
@@ -1823,7 +1879,9 @@ pub fn ref_valid_in_mem(
             check.place_bytes(LayoutData { size: 1, align_log2: 0 }, *p).map(|_| ())
         }
         (Ty::Ref { mutability: inner_mut, pointee: inner_pt }, Val::Ptr(p))
-            if !check.is_mut && is_supported_nested_ref_v2(inner_pt) =>
+            if !check.is_mut
+                && (is_supported_nested_ref_v2(inner_pt)
+                    || matches!(inner_pt.as_ref(), Ty::Range { elem } if elem.is_usize())) =>
         {
             let Some(lay) = layout_of_ty(pointee, true) else {
                 return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
@@ -1846,10 +1904,36 @@ pub fn ref_valid_in_mem(
                 _ => Err(FaultDetail::unsupported("unsupported two-level reference value")),
             }
         }
+        (pt, Val::Ptr(p)) if !check.is_mut && crate::value::arc_service_layout(pt).is_some() => {
+            read_service_arc(mem, endian, pt, *p).map(|_| ())
+        }
+        (pt, Val::Ptr(p)) if check.is_mut && crate::value::is_pair_cursor(pt) => check.thin(pt, *p),
+        (pt, Val::Ptr(p))
+            if crate::value::is_txn_record(pt)
+                || crate::value::is_branch_env(pt)
+                || crate::value::is_entry_env(pt)
+                || (!check.is_mut
+                    && (crate::value::is_reader(pt) || crate::value::is_read_view(pt))) =>
+        {
+            let lay = layout_of_ty(pt, true)
+                .ok_or_else(|| FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG))?;
+            let bytes = check.place_bytes(lay, *p)?;
+            let owner = decode_val(endian, pt, bytes, true)?
+                .ok_or_else(|| FaultDetail::undefined("invalid service loans"))?;
+            refs_valid_in_mem(mem, endian, pt, &owner)
+        }
         (pt, Val::Ptr(p)) if is_key_enum_receiver(pt) => check.key_enum(pt, *p).map(|_| ()),
         (pt, Val::Ptr(p)) if is_ref_holder_ty_v2(pt) => check.holder(pt, *p),
         (pt, Val::Ptr(p)) => {
-            if !is_supported_pointee_v2(pt) && !is_iterator_ty_v2(pt) && !is_owned_data_ty_v2(pt) {
+            if !is_supported_pointee_v2(pt)
+                && !is_iterator_ty_v2(pt)
+                && !crate::value::is_buffer_cursor(pt)
+                && !crate::value::is_record_cursor(pt)
+                && !crate::value::is_child_chain(pt, true)
+                && !crate::value::is_borrowing_vec(pt)
+                && !crate::value::is_stored_pair(pt)
+                && !is_owned_data_ty_v2(pt)
+            {
                 return Err(FaultDetail::unsupported("unsupported reference pointee type"));
             }
             check.thin(pt, *p)
@@ -1970,6 +2054,7 @@ fn check_refs(
         }
         (Ty::AdtEnum(_) | Ty::Array { .. }, v)
             if has_heap_handle_v2(ty)
+                && !matches!(ty, Ty::Array { elem, .. } if crate::value::is_stored_pair(elem))
                 && !is_ref_enum_ty_v2(ty)
                 && !is_byte_cow(ty)
                 && !is_ref_holder_ty_v2(ty) =>

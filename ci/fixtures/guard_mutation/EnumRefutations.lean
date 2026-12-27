@@ -959,11 +959,89 @@ theorem refute_enumerate_chunks_state :
     isSliceIteratorState (state 4294967296 .shared) = true :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Two shared slices can be a cursor or an element. Only the
+iterator id range admits zip, including both ends of that range. -/
+theorem refute_enum_v2_zip_pair_ids :
+    let bytes := MirTy.ref .shared (.slice (.int .i8 false))
+    let pair := fun id => MirTy.struct_ ⟨id, 32, 3, [0, 16]⟩ [bytes, bytes]
+    isSliceIteratorState (pair 4294967295) = false ∧
+    isSliceIteratorState (pair 4294967296) = true ∧
+    isSliceIteratorState (pair 8589934591) = true ∧
+    isSliceIteratorState (pair 8589934592) = false ∧
+    isSliceIteratorState (pair 30064771072) = false ∧
+    isBytePairV2 (pair 4294967296) = false ∧
+    isBytePairV2 (pair 30064771072) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guard `enum_v2_args_fit_16_bit`: a 16-bit pointer holds the address 65535
 but not the next one. -/
 theorem refute_enum_v2_args_fit_16_bit :
     ¬ @argsFitTargetV2 msp430Layout [.slicePtr ⟨none, 65536, .isize⟩ 0] True ∧
       @argsFitTargetV2 msp430Layout [.slicePtr ⟨none, 65535, .isize⟩ 0] True :=
   ⟨fun h => Bool.noConfusion h.1, rfl, trivial⟩
+
+theorem refute_m2_entry_shared :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let ty := MirTy.struct_ ⟨11, 32, 3, [16, 0]⟩ [slice, slice]
+    isByteViewRefV2 (.ref .shared ty) = true ∧
+    isByteViewRefV2 (.ref .mut ty) = false :=
+  ⟨rfl, rfl⟩
+
+theorem refute_m2_constructor_service_size :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let pair := MirTy.struct_ ⟨30064771072, 32, 3, [0, 16]⟩ [slice, slice]
+    let locals := fun size =>
+      let svc := MirTy.ref .shared (.struct_ ⟨12884901888, size, 0, []⟩ [])
+      let owner := MirTy.struct_ ⟨12, 40, 3, [0, 24, 32]⟩ [.vec pair, svc, svc]
+      [owner, svc, svc, .int .isize false, .option (.int .isize false)]
+    freshBufferLocalsV2 4 (locals 1) = true ∧
+    freshBufferLocalsV2 4 (locals 0) = false :=
+  ⟨rfl, rfl⟩
+
+theorem refute_m2_reader_index :
+    let w := MirTy.int .isize false
+    let service := MirTy.ref .shared (.opaqueHandle ⟨13, 32, 3, []⟩)
+    let view := MirTy.struct_ ⟨14, 32, 3, [16, 24, 0]⟩ [service, w, .option w]
+    let args := fun t => [w, MirTy.ref .shared view, t]
+    readerLocalsV2 2 (args w) = true ∧
+    readerLocalsV2 2 (args .bool) = false ∧
+    readerLocalsV2 1 [w, .ref .mut view] = false :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem refute_m2_service_arc_extent :
+    let slot := fun id n =>
+      MirTy.struct_ ⟨id, 8, 3, [0]⟩ [.rawPtr .shared (.array (.int .i8 false) n)]
+    arcServiceLayout (slot 25769803783 24) = some ⟨7, 8, 3, []⟩ ∧
+    arcServiceLayout (slot 25769803783 16) = none ∧
+    arcServiceLayout (slot 7 24) = none :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem refute_m2_builder_private_cursor :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let cursor := fun id e =>
+      let pair := MirTy.struct_ ⟨e, 32, 3, [0, 16]⟩ [slice, slice]
+      MirTy.struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec pair, .int .isize false]
+    isPairCursorV2 (cursor 4294967297 30064771073) = true ∧
+    isPairCursorV2 (cursor 1 30064771073) = false ∧
+    isPairCursorV2 (cursor 30064771072 30064771073) = false ∧
+    isPairCursorV2 (cursor 4294967297 1) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A private iterator may have the same fields as a reader.
+Only its own receiver rule permits it to advance. -/
+theorem refute_m2_guard_view :
+    let view := fun mu =>
+      MirTy.struct_ ⟨1, 16, 3, [0]⟩ [.ref mu (.slice (.int .i8 false))]
+    isByteViewRefV2 (.ref .shared (view .shared)) = true ∧
+    isByteViewRefV2 (.ref .mut (view .mut)) = true ∧
+    isByteViewRefV2 (.ref .mut (view .shared)) = false :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem refute_m2_review_option_slot :
+    let nested := fun t => MirTy.ref .shared (.option (.ref .shared t))
+    tyHasNestedRefV2 (nested (.int .isize false)) = true ∧
+    tyHasNestedRefV2 (.option (nested (.slice (.int .i8 false)))) = true ∧
+    tyHasNestedRefV2 (.option (.ref .shared (.int .isize false))) = false :=
+  ⟨rfl, rfl, rfl⟩
 
 end GuardMutation

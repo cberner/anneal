@@ -80,16 +80,21 @@ fn a_dropped_value_cannot_be_dropped_again() {
     });
 }
 
-/// Lean has no rule for `is_some` on an `Option` that may own a buffer.
+/// Only the byte-vector niche admits borrowed queries on these owners.
 #[test]
-fn an_option_of_an_owner_answers_no_query_by_reference() {
+fn only_the_byte_vector_answers_a_borrowed_option_query() {
     on_each_target(|on| {
         for (alloc_id, owner) in [(3, vec_of(U8)), (5, boxed(U8))] {
             for kind in ["option_is_some", "option_is_none"] {
                 let op = json!({ "kind": kind, "inner": owner });
                 let arg = (reference(SHARED, option(owner.clone())), ptr(alloc_id, 0));
                 let got = call_for(on.name, &on.memory(), &op, &[arg], &Ty::Bool).0;
-                assert_eq!(got, Unsupported, "{kind} of {owner:?}");
+                let expected = if alloc_id == 3 {
+                    Returned(Val::Bool(kind == "option_is_some"))
+                } else {
+                    Unsupported
+                };
+                assert_eq!(got, expected, "{kind} of {owner:?}");
             }
         }
     });
@@ -183,6 +188,61 @@ fn a_field_moves_out_of_a_variant_and_leaves_the_others() {
         // The value holds another variant.
         let other = [Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(Vec::new())) }];
         assert_eq!(on.run_blocks(&tys, &other, &blocks).0, Unsupported);
+    });
+}
+
+/// A field moved from a payload leaves the sibling available to move in
+/// either order. An inactive variant is unsupported. Rust projects a
+/// place without reading its tag, so a mismatch alone cannot establish UB.
+#[test]
+fn moving_one_owned_field_keeps_the_other_in_the_active_variant() {
+    on_each_target(|on| {
+        let vec_ty = vec_of(U8);
+        let box_ty = boxed(U8);
+        let fields = [(1, vec_ty.clone()), (4, box_ty.clone())];
+        let variants = [word_struct(232, 5, &[]), word_struct(233, 5, &fields)];
+        let en = tagged(231, words(5), TargetLayout::current().pointer_align_log2, &variants);
+        let take = |i: usize| {
+            let path = [json!({"kind": "downcast", "variant_idx": 1}), field(i, &fields[i].1)];
+            assign(i + 2, usage(move_place(1, &path)))
+        };
+        let tys = [Ty::Unit, en, vec_ty, box_ty];
+        for first in [0, 1] {
+            let blocks = [
+                block(&[take(first), take(1 - first)], drop_of(2, &[], 1)),
+                block(&[], drop_of(3, &[], 2)),
+                block(&[], ret()),
+            ];
+            let (got, ids) = on.run_blocks(&tys, &[variant(1, &[VEC, BOX])], &blocks);
+            assert_eq!((got, ids), (Returned(Val::Unit), vec![1, 2, 3, 5]));
+            let wrong = on.run_blocks(&tys, &[variant(0, &[])], &blocks);
+            assert_eq!(wrong.0, Unsupported);
+        }
+    });
+}
+
+/// The replacement builder borrows an Option<Range<usize>> before
+/// consuming its payload, so the last downcast reads a stack slot.
+#[test]
+fn borrowed_range_option_moves_out_of_its_stack_slot() {
+    on_each_target(|on| {
+        let span = range(USIZE);
+        let variants = [word_struct(235, 3, &[]), word_struct(236, 3, &[(1, span.clone())])];
+        let en = tagged(234, words(3), TargetLayout::current().pointer_align_log2, &variants);
+        let loan = assign(
+            2,
+            json!({
+                "kind": "ref", "mutability": "shared", "place": { "local": 1, "projection": [] }
+            }),
+        );
+        let path = [json!({ "kind": "downcast", "variant_idx": 1 }), field(0, &span)];
+        let take = assign(0, usage(move_place(1, &path)));
+        let blocks = [block(&[loan, take], ret())];
+        let tys = [span, en.clone(), reference(SHARED, en)];
+        let valid = on.run_blocks(&tys, &[variant(1, &[Val::range(3, 8)])], &blocks);
+        assert_eq!(valid.0, Returned(Val::range(3, 8)));
+        let wrong = on.run_blocks(&tys, &[variant(0, &[])], &blocks);
+        assert_eq!(wrong.0, Unsupported);
     });
 }
 

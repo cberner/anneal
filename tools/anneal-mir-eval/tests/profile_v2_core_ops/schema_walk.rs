@@ -180,7 +180,7 @@ fn names(list: &str, prefix: &str) -> BTreeSet<String> {
 }
 
 /// Lean, capture, and the evaluator each list the operations that may take the
-/// private state of an iterator. The evaluator has no `SliceWindows`.
+/// private state of an iterator.
 #[test]
 fn the_lists_of_iterator_operations_agree() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -194,13 +194,12 @@ fn the_lists_of_iterator_operations_agree() {
         list.split_once(end).unwrap().0.to_owned()
     };
     let lean = trusted.join("lean/Trusted/MirSemantics/State.lean");
-    let mut lean =
-        names(&list(lean, "coreCallTakesIteratorV2 : CoreCallOp → Bool", "=> true"), " .");
+    let lean = names(&list(lean, "coreCallTakesIteratorV2 : CoreCallOp → Bool", "=> true"), " .");
     let start = "fn takes_iterator(op: &CoreCallOp) -> bool {";
     let capture = list(trusted.join("rustc-capture/src/ir/iterators.rs"), start, "\n}");
     assert_eq!(names(&capture, "CoreCallOp::"), lean);
     let here = list(root.join("src/eval/iterators_v2.rs"), start, "\n}");
-    assert!(lean.remove("SliceWindows") && lean.len() == 11, "{lean:?}");
+    assert_eq!(lean.len(), 21, "{lean:?}");
     assert_eq!(names(&here, "CoreCallOp::"), lean);
 }
 
@@ -447,18 +446,19 @@ impl Target {
         ]
     }
 
-    /// [`Target::memory`], a `Cow<[u8]>`, and a `Bound<usize>`.
+    /// The base allocations, a Cow, a bound, and a shared slice slot.
     fn op_memory(self) -> Vec<Allocation> {
         let mut mem = self.memory();
         mem.push(self.holding(7, &byte_cow(), &variant(0, &[slice_at(1, 0, 3)])));
         mem.push(self.holding(8, &bound(210, 1, USIZE), &variant(0, &[Val::usize_val(5)])));
+        mem.push(self.holding(9, &bytes(), &slice_at(1, 2, 4)));
         mem
     }
 }
 pub(super) const VEC: Val = Val::Vec { ptr: owned(4), cap: 4, len: 3 };
 pub(super) const BOX: Val = Val::BoxPtr { ptr: owned(6), len: None };
 /// Id of the first allocation that a core operation makes.
-const NEW: u64 = 9;
+const NEW: u64 = 10;
 
 const fn owned(alloc_id: u64) -> PtrVal {
     PtrVal { alloc_id: Some(alloc_id), offset_bytes: 0, width: IntWidth::Isize }
@@ -666,10 +666,7 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "SliceFromRawParts"
         | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
-        "SliceGetRange" | "SliceCopyWithin" | "OptionBorrow" | "OptionExpect"
-        | "OptionFallback" | "BoundMapBytes" | "ArcAsBytes" | "ArcCloneBytes"
-        | "SliceToVecBytes" | "VecIntoIter" | "VecIntoIterNext" | "SliceTake" | "SliceMap"
-        | "SliceTakeWhile" | "RangeLen" | "RangeClone" | "SliceWindows" => {
+        "BoundMapBytes" | "ArcAsBytes" | "ArcCloneBytes" => {
             "only Tree Borrows captures contain this call"
         }
         _ => return None,
@@ -701,7 +698,34 @@ fn run_op(
         body(args.len(), &locals, &blocks),
         body(1, &[U8, reference(SHARED, U8)], &blocks[1..]),
     ]));
-    let (got, mem) = on.run(program, &vals, &on.op_memory());
+    let mut memory = on.op_memory();
+    match name {
+        "OptionBorrow" => {
+            let ty = tagged(
+                234,
+                24,
+                3,
+                &[word_struct(235, 3, &[]), word_struct(236, 3, &[(1, range(USIZE))])],
+            );
+            memory.push(on.holding(NEW, &ty, &variant(1, &[Val::range(3, 6)])));
+        }
+        "RangeIsEmpty" | "RangeLen" | "RangeClone" | "SliceLastMut" | "VecPop"
+        | "OptionOrRange" => {
+            let item = range(USIZE);
+            memory.push(on.holding(NEW, &item, &Val::range(3, 6)));
+            if name == "VecPop" {
+                let v = Val::Vec { ptr: at(NEW, 0), cap: 1, len: 1 };
+                memory.push(on.holding(NEW + 1, &vec_of(item), &v));
+            }
+        }
+        "OptionCloneVec" | "OptionVecAsDeref" => {
+            let v = Val::Vec { ptr: at(NEW, 0), cap: 2, len: 2 };
+            memory.push(Allocation { align_log2: 0, ..alloc(NEW, MUT, &[51, 52]) });
+            memory.push(on.holding(NEW + 1, &option(vec_of(U8)), &some(v)));
+        }
+        _ => {}
+    }
+    let (got, mem) = on.run(program, &vals, &memory);
     if let Some((id, bytes)) = after {
         let written = mem.iter().find(|alloc| alloc.alloc_id == id).expect("live allocation");
         let want: Vec<AllocByte> =
@@ -709,6 +733,750 @@ fn run_op(
         assert_eq!(written.bytes, want, "allocation {id} after `{name}`");
     }
     got
+}
+
+/// An option carrying a pointer with a checked enum layout.
+fn checked_option(id: u32, words: u64, item: Ty) -> Ty {
+    let size = words * 8;
+    tagged(id, size, 3, &[strukt(id + 1, size, 3, &[]), strukt(id + 2, size, 3, &[(8, item)])])
+}
+
+#[test]
+fn slice_results_use_the_destination_option_layout() {
+    on_targets(PTR64_TARGETS, |on| {
+        let span = (bytes(), slice_at(1, 0, 2));
+        let item = checked_option(610, 2, reference(SHARED, U8));
+        let view = checked_option(613, 3, bytes());
+        let run =
+            |op, args: &[(Ty, Val)], dst: &Ty| run_op(on, op, json!({"elem":U8}), args, dst, None);
+        let source = core::slice::from_ref(&span);
+        assert_eq!(run("SliceLast", source, &item), Returned(variant(1, &[ptr(1, 1)])));
+        assert_eq!(run("SliceLast", source, &view), Unsupported);
+        let past = [span.clone(), (USIZE, Val::usize_val(2))];
+        assert_eq!(run("SliceGet", &past, &item), Returned(variant(0, &[])));
+        let get = |end| {
+            let args = [span.clone(), (range(USIZE), Val::range(1, end))];
+            run("SliceGetRange", &args, &view)
+        };
+        assert_eq!(get(2), Returned(variant(1, &[slice_at(1, 1, 1)])));
+        assert_eq!(get(3), Returned(variant(0, &[])));
+        let plan = range(USIZE);
+        let out = checked_option(616, 2, reference(MUT, plan.clone()));
+        let last = |len| {
+            let args = [(reference(MUT, slice(plan.clone())), slice_at(NEW, 0, len))];
+            run_op(on, "SliceLastMut", json!({}), &args, &out, None)
+        };
+        assert_eq!(last(1), Returned(variant(1, &[ptr(NEW, 0)])));
+        assert_eq!(last(0), Returned(variant(0, &[])));
+    });
+}
+
+#[test]
+fn expect_moves_the_active_entry_guard() {
+    let owner = tagged(
+        620,
+        32,
+        3,
+        &[
+            word_struct(621, 4, &[(1, service(41))]),
+            word_struct(622, 4, &[(1, service(42))]),
+            word_struct(623, 4, &[(1, vec_of(U8))]),
+            word_struct(624, 4, &[(1, service(43))]),
+        ],
+    );
+    let drop_action = tagged(625, 1, 0, &[strukt(626, 1, 0, &[]), strukt(627, 1, 0, &[])]);
+    let guard =
+        word_struct(628, 7, &[(0, owner), (4, USIZE), (5, USIZE), (6, drop_action), (6, Ty::Unit)]);
+    let opt = checked_option(629, 8, guard.clone());
+    let stored = Val::Vec { ptr: at(1, 0), len: 2, cap: 2 };
+    let value = Val::Tuple(vec![
+        variant(2, &[stored]),
+        Val::usize_val(0),
+        Val::usize_val(2),
+        variant(0, &[]),
+        Val::Unit,
+    ]);
+    let mem =
+        [Allocation { align_log2: 0, ..alloc(1, MUT, &[3, 7]) }, alloc(2, SHARED, b"missing")];
+    let expect = |payload: Val| {
+        let args = [(opt.clone(), payload), (reference(SHARED, Ty::Str), slice_at(2, 0, 7))];
+        call_in(&mem, json!({"kind":"option_expect","inner":guard}), &args, &guard).0
+    };
+    assert_eq!(expect(variant(1, core::slice::from_ref(&value))), Returned(value));
+    assert_eq!(expect(variant(0, &[])), Unwound);
+}
+
+/// Consume a record with two unobserved service handles. The source
+/// buffer has one borrowed and one owned key, plus an unused slot.
+fn collect_keys(on: Target) -> (Got, Got) {
+    let service = |id| {
+        let Ty::Struct(mut ty) = word_struct(id, 1, &[]) else { unreachable!() };
+        ty.lean_id = Some((3 << 32) + u64::from(id));
+        reference(SHARED, Ty::Struct(ty))
+    };
+    let source = vec_of(byte_cow());
+    let keys = vec_of(vec_of(U8));
+    let item = Ty::FnDef { id: 3 };
+    let input = word_struct(
+        181,
+        6,
+        &[(0, USIZE), (1, source.clone()), (4, service(182)), (5, service(183))],
+    );
+    let output = word_struct(184, 4, &[(0, USIZE), (1, keys.clone())]);
+    let iter = iterator(word_struct(185, 4, &[(0, source.clone())]));
+    let map = iterator(word_struct(186, 4, &[(0, source.clone()), (3, item.clone())]));
+    let take = |i, ty| json!({ "kind": "move_place", "place": { "local": 1, "projection": [field(i, ty)] } });
+    let f = json!({ "kind": "constant", "ty": item, "lit": { "kind": "zero_sized" } });
+    let call = |name, args: &[Value], dst, target| {
+        block(&[], core_call(op_json(name, json!({})), args, dst, target))
+    };
+    let build = json!({ "kind": "aggregate_struct", "ty": output, "fields": [mv(2), mv(6)] });
+    let blocks = [
+        block(
+            &[assign(2, usage(take(0, &USIZE))), assign(3, usage(take(1, &source)))],
+            json!({ "kind": "goto", "block": 1 }),
+        ),
+        call("VecIntoIter", &[mv(3)], 4, 2),
+        call("SliceMap", &[mv(4), f], 5, 3),
+        call("VecCollectOwned", &[mv(5)], 6, 4),
+        block(&[assign(0, build)], json!({ "kind": "ret" })),
+    ];
+    let program = program(&[body(1, &[output, input, USIZE, source, iter, map, keys], &blocks)]);
+    let mut mem = on.memory();
+    let borrowed = variant(0, &[slice_at(1, 1, 2)]);
+    let owned = variant(1, &[VEC]);
+    let mut buf = on.holding(7, &byte_cow(), &borrowed);
+    buf.bytes.extend(on.holding(7, &byte_cow(), &owned).bytes);
+    buf.bytes.resize(72, AllocByte::Uninit);
+    mem.push(buf);
+    mem.push(alloc(8, MUT, &[0; 16]));
+    let outer = Val::Vec { ptr: at(7, 0), cap: 3, len: 2 };
+    let child = Val::usize_val(42);
+    let record = Val::Tuple(vec![child.clone(), outer.clone(), ptr(8, 0), ptr(8, 8)]);
+    // The borrow cannot overlap a key buffer or dangle.
+    for id in [4, 7, 99] {
+        let mut bad = mem.clone();
+        let key = variant(0, &[slice_at(id, 0, 2)]);
+        let bytes = on.holding(7, &byte_cow(), &key).bytes;
+        bad[6].bytes[..24].copy_from_slice(&bytes);
+        let (got, _) = on.run(program.clone(), std::slice::from_ref(&record), &bad);
+        assert!(matches!(got, Undefined(_)), "{id}: {got:?}");
+    }
+    let (got, after) = on.run(program, &[record], &mem);
+    if matches!(got, Returned(_)) {
+        let fresh: Vec<_> = after.iter().filter(|a| a.live && a.alloc_id > 8).collect();
+        assert_eq!(fresh.len(), 1);
+        let copy_id = fresh[0].alloc_id;
+        let copied = Val::Vec { ptr: at(copy_id, 0), cap: 2, len: 2 };
+        let mut want = on.holding(7, &vec_of(U8), &copied).bytes;
+        want.extend(on.holding(7, &vec_of(U8), &VEC).bytes);
+        want.resize(72, AllocByte::Uninit);
+        let bytes = |id| &after.iter().find(|a| a.alloc_id == id).unwrap().bytes;
+        assert_eq!(*bytes(7), want);
+        assert_eq!(*bytes(copy_id), alloc(copy_id, MUT, &[2, 3]).bytes);
+        assert_eq!(*bytes(4), mem[3].bytes);
+    }
+    (got, Returned(Val::Tuple(vec![child, outer])))
+}
+
+pub(super) fn ring_types() -> (Ty, Ty) {
+    let pair = word_struct(213, 4, &[(0, range(USIZE)), (2, range(USIZE))]);
+    let slot = ty(json!({ "kind": "union", "layout": {
+        "id": 214, "size": 32, "align_log2": 3, "field_offsets": [0, 0]
+    }, "fields": [Ty::Unit, array(USIZE, 4)] }));
+    let Ty::Struct(mut s) = word_struct(215, 4, &[(0, vec_of(slot)), (3, USIZE)]) else {
+        unreachable!()
+    };
+    s.lean_id = Some((2 << 32) + 2);
+    let ring = Ty::Struct(s);
+    (ring, pair)
+}
+
+/// A full wrapped allocation grows by moving the shorter piece.
+/// Prepending wraps to the last slot. Extend writes through the end,
+/// consumes its vector and leaves the unused slot uninitialized.
+fn ring(on: Target, name: &str) -> (Got, Got) {
+    let (ring, pair) = ring_types();
+    let header = |buf, cap, head, n| {
+        let prefix = Val::Vec { ptr: at(buf, 0), cap, len: head };
+        on.holding(8, &ring, &Val::Tuple(vec![prefix, Val::usize_val(n)]))
+    };
+    let record = |j: u64| Val::Tuple(vec![Val::range(j, j + 1), Val::range(j + 1, j + 3)]);
+    let slots = |ids: &[u64]| {
+        ids.iter()
+            .flat_map(|&i| {
+                if i == 0 {
+                    vec![AllocByte::Uninit; 32]
+                } else {
+                    on.holding(7, &pair, &record(i)).bytes
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let query = name == "DequeLen";
+    let out = if query { USIZE } else { Ty::Unit };
+    let mut last = Unsupported;
+    for head in if name == "DequeReserve" { &[1, 3][..] } else { &[0] } {
+        let mut tys = vec![out.clone(), reference(if query { SHARED } else { MUT }, ring.clone())];
+        let mut args = vec![ptr(8, 0)];
+        let mut mem = on.memory();
+        let mut inputs = vec![mv(1)];
+        let (old, new, start, next, count, final_len) = match name {
+            "DequeReserve" => {
+                tys.push(USIZE);
+                args.push(Val::usize_val(1));
+                let (next, new) = if *head == 1 {
+                    (1, vec![1, 2, 3, 4, 1, 0, 0, 0])
+                } else {
+                    (7, vec![1, 2, 3, 4, 0, 0, 0, 4])
+                };
+                (vec![1, 2, 3, 4], new, *head, next, 4, 4)
+            }
+            "DequeExtend" => {
+                tys.push(vec_of(pair.clone()));
+                args.push(Val::Vec { ptr: at(9, 0), cap: 3, len: 2 });
+                (vec![0, 0, 1, 2, 0], vec![4, 0, 1, 2, 3], 2, 2, 2, 4)
+            }
+            "DequePushFront" => {
+                tys.push(pair.clone());
+                args.push(record(9));
+                (vec![1, 2, 0, 0], vec![1, 2, 0, 9], 0, 3, 2, 3)
+            }
+            _ => (vec![2, 0, 0, 1], vec![2, 0, 0, 1], 3, 3, 2, 2),
+        };
+        let data = Allocation {
+            alloc_id: 7,
+            align_log2: 3,
+            mutability: MUT,
+            live: true,
+            bytes: slots(&old),
+        };
+        mem.push(data.clone());
+        mem.push(header(7, old.len() as u64, start, count));
+        if name == "DequeExtend" {
+            mem.push(Allocation { alloc_id: 9, bytes: slots(&[3, 4, 0]), ..data });
+        }
+        if !query {
+            inputs.push(mv(2));
+        }
+        let blocks = [
+            block(&[], core_call(op_json(name, json!({})), &inputs, 0, 1)),
+            block(&[], json!({ "kind": "ret" })),
+        ];
+        let prog = program(&[body(args.len(), &tys, &blocks)]);
+        let (got, after) = on.run(prog.clone(), &args, &mem);
+        if !matches!(got, Returned(_)) {
+            return (got, Returned(Val::Unit));
+        }
+        let get = |id| after.iter().find(|a| a.alloc_id == id).unwrap();
+        let grew = new.len() != old.len();
+        assert_ne!(get(7).live, grew);
+        if name == "DequeExtend" {
+            assert!(!get(9).live);
+        }
+        let buf = if grew {
+            after.iter().find(|a| a.live && a.alloc_id > 8).unwrap().alloc_id
+        } else {
+            7
+        };
+        assert_eq!(get(buf).bytes, slots(&new), "{name} head {head}");
+        assert_eq!(get(8).bytes, header(buf, new.len() as u64, next, final_len).bytes);
+        if query {
+            mem[7] = header(7, 4, 4, 2);
+            assert!(matches!(on.run(prog, &args, &mem).0, Undefined(_)));
+        }
+        last = got;
+    }
+    (last, Returned(if query { Val::usize_val(2) } else { Val::Unit }))
+}
+
+/// Vec::extend moves the nested byte allocation into a spare slot.
+/// The old source buffer dies. The byte allocation stays live.
+fn transfer_child(on: Target) -> (Got, Got) {
+    let page = word_struct(195, 1, &[(0, USIZE)]);
+    let child = strukt(
+        196,
+        48,
+        4,
+        &[(16, page), (0, int(IntWidth::I128, false)), (24, option(vec_of(U8)))],
+    );
+    let child_vec = vec_of(child.clone());
+    let bound = Val::Vec { ptr: at(7, 0), cap: 2, len: 2 };
+    let value = Val::Tuple(vec![Val::Tuple(vec![Val::usize_val(3)]), Val::u128(9), some(bound)]);
+    let mut mem = on.memory();
+    mem.push(Allocation { align_log2: 0, ..alloc(7, MUT, &[31, 32]) });
+    let src = Allocation { align_log2: 4, ..on.holding(8, &child, &value) };
+    mem.push(src.clone());
+    mem.push(Allocation {
+        alloc_id: 9,
+        align_log2: 4,
+        mutability: MUT,
+        live: true,
+        bytes: vec![AllocByte::Uninit; 48],
+    });
+    mem.push(on.holding(10, &child_vec, &Val::Vec { ptr: at(9, 0), cap: 1, len: 0 }));
+    let blocks = [
+        block(&[], core_call(op_json("VecExtendMove", json!({})), &[mv(1), mv(2)], 0, 1)),
+        block(&[], json!({ "kind": "ret" })),
+    ];
+    let tys = [Ty::Unit, reference(MUT, child_vec.clone()), child_vec.clone()];
+    let args = [ptr(10, 0), Val::Vec { ptr: at(8, 0), cap: 1, len: 1 }];
+    let (got, after) = on.run(program(&[body(2, &tys, &blocks)]), &args, &mem);
+    if matches!(got, Returned(_)) {
+        let get = |id| after.iter().find(|a| a.alloc_id == id).unwrap();
+        assert!(get(7).live && !get(8).live && get(9).live);
+        assert_eq!(get(9).bytes, src.bytes);
+        let dest = Val::Vec { ptr: at(9, 0), cap: 1, len: 1 };
+        assert_eq!(get(10).bytes, on.holding(10, &child_vec, &dest).bytes);
+    }
+    (got, Returned(Val::Unit))
+}
+
+/// Rev moves the back lease. Drop drains the front, sees None, then
+/// releases the whole buffer. A premature deallocation must fail.
+fn drain_path(on: Target) -> (Got, Got) {
+    let pair = word_struct(188, 2, &[(0, opaque_handle()), (1, USIZE)]);
+    let buf = vec_of(pair.clone());
+    let iter = |id| iterator(word_struct(id, 4, &[(0, buf.clone()), (3, USIZE)]));
+    let (forward, reverse) = (iter(189), iter(190));
+    let item =
+        tagged(191, 24, 3, &[word_struct(192, 3, &[]), word_struct(193, 3, &[(1, pair.clone())])]);
+    let out = word_struct(194, 9, &[(0, item.clone()), (3, item.clone()), (6, item.clone())]);
+    let tys = [
+        out.clone(),
+        buf,
+        forward,
+        reverse.clone(),
+        reference(MUT, reverse),
+        item.clone(),
+        item.clone(),
+        item,
+        Ty::Unit,
+    ];
+    let value = |n: u8| {
+        Val::Tuple(vec![
+            Val::Bytes(vec![AllocByte::Init { byte: n, prov: None }; 4]),
+            Val::usize_val(u64::from(n)),
+        ])
+    };
+    let mut mem = on.memory();
+    let mut allocation = on.holding(7, &pair, &value(1));
+    allocation.bytes.extend(on.holding(7, &pair, &value(2)).bytes);
+    allocation.bytes.resize(48, AllocByte::Uninit);
+    mem.push(allocation);
+    let run = |early| {
+        let mut blocks = vec![
+            block(&[], core_call(op_json("VecIntoIter", json!({})), &[mv(1)], 2, 1)),
+            block(&[], core_call(op_json("VecIntoIterRev", json!({})), &[mv(2)], 3, 2)),
+        ];
+        let borrow = json!({ "kind": "ref", "mutability": "mut",
+            "place": { "local": 3, "projection": [] } });
+        for (i, op) in
+            ["VecIntoIterNextBack", "VecIntoIterNext", "VecIntoIterNext"].iter().enumerate()
+        {
+            blocks.push(block(
+                &[assign(4, borrow.clone())],
+                core_call(
+                    op_json(op, json!({})),
+                    &[mv(4)],
+                    i + 5,
+                    if early && i == 0 { 5 } else { i + 3 },
+                ),
+            ));
+        }
+        blocks.push(block(
+            &[],
+            json!({
+                "kind": "drop", "place": { "local": 3, "projection": [] },
+                "target": 6, "unwind": "continue",
+            }),
+        ));
+        let build =
+            json!({ "kind": "aggregate_struct", "ty": out, "fields": [mv(5), mv(6), mv(7)] });
+        blocks.push(block(&[assign(0, build)], json!({ "kind": "ret" })));
+        let (got, after) = on.run(
+            program(&[body(1, &tys, &blocks)]),
+            &[Val::Vec { ptr: at(7, 0), cap: 3, len: 2 }],
+            &mem,
+        );
+        if matches!(got, Returned(_)) {
+            assert!(!after.iter().find(|a| a.alloc_id == 7).unwrap().live);
+        }
+        got
+    };
+    assert_eq!(run(true), Unsupported);
+    (
+        run(false),
+        Returned(Val::Tuple(vec![
+            variant(1, &[value(2)]),
+            variant(1, &[value(1)]),
+            variant(0, &[]),
+        ])),
+    )
+}
+
+/// Consume one borrowed pair and check the cursor at exhaustion.
+fn next_pair(on: Target) -> (Got, Got) {
+    let Ty::Struct(mut pair) = word_struct(181, 4, &[(0, bytes()), (2, bytes())]) else {
+        unreachable!()
+    };
+    pair.lean_id = Some((7 << 32) + 181);
+    let pair = Ty::Struct(pair);
+    let buf = vec_of(pair.clone());
+    let handle = |id| {
+        let Ty::Struct(s) = word_struct(id, 1, &[]) else { unreachable!() };
+        reference(SHARED, Ty::OpaqueHandle(s.layout))
+    };
+    let input = word_struct(182, 5, &[(0, buf.clone()), (3, handle(183)), (4, handle(184))]);
+    let it = iterator(word_struct(185, 4, &[(0, buf.clone()), (3, USIZE)]));
+    let tys = [
+        int(IntWidth::Isize, true),
+        input,
+        buf.clone(),
+        it.clone(),
+        reference(MUT, it),
+        option(tuple(&[bytes(), bytes()])),
+    ];
+    let take =
+        json!({ "kind": "move_place", "place": { "local": 1, "projection": [field(0, &buf)] } });
+    let mut mem = on.memory();
+    let data = Val::Tuple(vec![slice_at(1, 1, 2), slice_at(1, 3, 1)]);
+    let mut allocation = on.holding(7, &pair, &data);
+    allocation.bytes.resize(64, AllocByte::Uninit);
+    mem.push(allocation);
+    mem.push(alloc(8, MUT, &[0; 16]));
+    let record = Val::Tuple(vec![Val::Vec { ptr: at(7, 0), cap: 2, len: 1 }, ptr(8, 0), ptr(8, 8)]);
+    let run = |times: usize| {
+        let mut blocks = vec![block(
+            &[assign(2, usage(take.clone()))],
+            core_call(op_json("VecIntoIter", json!({})), &[mv(2)], 3, 1),
+        )];
+        for i in 1..=times {
+            let borrow = json!({ "kind": "ref", "mutability": "mut",
+                "place": { "local": 3, "projection": [] } });
+            blocks.push(block(
+                &[assign(4, borrow)],
+                core_call(op_json("VecIntoIterNext", json!({})), &[mv(4)], 5, i + 1),
+            ));
+        }
+        let disc = json!({ "kind": "discriminant", "place": { "local": 5, "projection": [] } });
+        blocks.push(block(
+            &[assign(0, disc)],
+            json!({
+                "kind": "drop", "place": { "local": 3, "projection": [] },
+                "target": times + 2, "unwind": "continue",
+            }),
+        ));
+        blocks.push(block(&[], json!({ "kind": "ret" })));
+        let (got, after) =
+            on.run(program(&[body(1, &tys, &blocks)]), std::slice::from_ref(&record), &mem);
+        if matches!(got, Returned(_)) {
+            assert!(!after.iter().find(|a| a.alloc_id == 7).unwrap().live);
+        }
+        got
+    };
+    assert_eq!(run(1), Returned(Val::isize_val(1)));
+    (run(2), Returned(Val::isize_val(0)))
+}
+
+pub(super) fn service(id: u32) -> Ty {
+    let Ty::Struct(s) = word_struct(id, 1, &[]) else { unreachable!() };
+    Ty::OpaqueHandle(s.layout)
+}
+
+pub(super) fn transaction(on: Target) -> (Ty, Ty, Vec<Allocation>) {
+    let Ty::Struct(mut slot) = word_struct(185, 1, &[(0, raw(SHARED, array(U8, 24)))]) else {
+        unreachable!()
+    };
+    slot.lean_id = Some((6 << 32) + 42);
+    let arc = Ty::Struct(slot);
+    let loan = reference(SHARED, arc.clone());
+    let queue = vec_of(U8);
+    let marker = strukt(186, 0, 0, &[(0, Ty::Unit)]);
+    let owner = word_struct(
+        187,
+        4,
+        &[
+            (0, reference(MUT, U64)),
+            (1, reference(SHARED, service(41))),
+            (2, reference(MUT, queue.clone())),
+            (3, loan.clone()),
+            (4, Ty::Unit),
+            (4, Ty::Unit),
+            (4, marker),
+        ],
+    );
+    let record = Val::Tuple(vec![
+        ptr(1, 0),
+        ptr(2, 0),
+        ptr(3, 0),
+        ptr(4, 0),
+        Val::Unit,
+        Val::Unit,
+        Val::Tuple(vec![Val::Unit]),
+    ]);
+    let mut counts = [0; 24];
+    counts[0] = 1;
+    counts[8] = 1;
+    let mem = vec![
+        alloc(1, MUT, &[0; 8]),
+        alloc(2, SHARED, &[0; 8]),
+        on.holding(3, &queue, &Val::Vec { ptr: at(5, 0), cap: 1, len: 0 }),
+        on.holding(4, &arc, &Val::Tuple(vec![ptr(6, 0)])),
+        Allocation { align_log2: 0, ..alloc(5, MUT, &[0]) },
+        alloc(6, MUT, &counts),
+        on.holding(7, &owner, &record),
+    ];
+    (owner, loan, mem)
+}
+
+/// Project a private service behind the fourth transaction loan.
+fn borrow_service(on: Target) -> (Got, Got) {
+    let (owner, loan, mem) = transaction(on);
+    let vals = [ptr(7, 0)];
+    let read = assign(2, usage(copy_place(1, &[json!({ "kind": "deref" }), field(3, &loan)])));
+    let blocks = [
+        block(&[read], core_call(op_json("ArcServiceRef", json!({})), &[mv(2)], 3, 1)),
+        block(&[], json!({ "kind": "ret" })),
+    ];
+    let dst = reference(SHARED, service(42));
+    let locals = [Ty::Unit, reference(MUT, owner.clone()), loan, dst];
+    let program = program(&[body(1, &locals, &blocks)]);
+    for off in [0, 8] {
+        let mut bad = mem.clone();
+        bad[5].bytes[off] = AllocByte::Init { byte: 0, prov: None };
+        let (got, _) = on.run(program.clone(), &vals, &bad);
+        assert!(matches!(got, Undefined(_)), "{off}: {got:?}");
+    }
+    let (got, _) = on.run(program, &vals, &mem);
+    (got, Returned(Val::Unit))
+}
+
+/// Chain the unchanged left interval, the replacement slice, and
+/// the right interval. A second run exchanges the two inputs of
+/// the first chain. They have incompatible logical fields.
+fn chain_children(on: Target) -> (Got, Got) {
+    use super::iterator_maps::child_mapper;
+    let (owner, _, mut mem) = transaction(on);
+    let page = word_struct(260, 2, &[(0, USIZE), (1, USIZE)]);
+    let item = word_struct(261, 5, &[(0, page.clone()), (2, vec_of(U8))]);
+    let view = reference(SHARED, slice(item.clone()));
+    let empty = strukt(262, 0, 0, &[]);
+    let handle = reference(SHARED, service(41));
+    let reader = word_struct(263, 4, &[(0, handle.clone()), (1, USIZE), (2, option(USIZE))]);
+    let read = reference(SHARED, reader.clone());
+    let env = word_struct(264, 1, &[(0, read.clone())]);
+    let f = reference(SHARED, env.clone());
+    let r = range(USIZE);
+    let it = iterator(word_struct(265, 2, &[(0, view.clone())]));
+    let old = iterator(word_struct(266, 3, &[(0, r.clone()), (2, f.clone())]));
+    let new = iterator(word_struct(267, 2, &[(0, view.clone()), (2, empty.clone())]));
+    let fields = [
+        (0, r.clone()),
+        (2, f.clone()),
+        (3, view.clone()),
+        (5, empty.clone()),
+        (5, r.clone()),
+        (7, f.clone()),
+    ];
+    let first = iterator(word_struct(268, 5, &fields[..4]));
+    let both = iterator(word_struct(269, 9, &fields));
+    let seq = vec_of(item.clone());
+    let borrow = |dst, local: usize| {
+        assign(
+            dst,
+            json!({
+                "kind": "ref", "mutability": "shared", "place": {"local": local, "projection": []},
+            }),
+        )
+    };
+    let make = |dst, ty: &Ty, fields: &[Value]| {
+        assign(
+            dst,
+            json!({
+                "kind": "aggregate_struct", "ty": ty, "fields": fields,
+            }),
+        )
+    };
+    let child = tuple(&[page.clone(), int(IntWidth::I128, false), option(bytes())]);
+    let locals = [
+        int(IntWidth::Isize, true),
+        reference(MUT, owner),
+        handle,
+        USIZE,
+        option(USIZE),
+        r.clone(),
+        r,
+        empty.clone(),
+        seq.clone(),
+        reader.clone(),
+        read,
+        env.clone(),
+        f.clone(),
+        reference(SHARED, seq),
+        view,
+        it,
+        old.clone(),
+        new,
+        first,
+        old,
+        both.clone(),
+        reference(MUT, both),
+        option(child.clone()),
+    ];
+    let init = [
+        make(9, &reader, &[mv(2), mv(3), mv(4)]),
+        borrow(10, 9),
+        make(11, &env, &[mv(10)]),
+        borrow(12, 11),
+        borrow(13, 8),
+    ];
+    let child = Val::Tuple(vec![Val::usize_val(7), Val::usize_val(8)]);
+    let key = Val::Vec { ptr: at(9, 0), cap: 1, len: 1 };
+    mem.push(on.holding(8, &item, &Val::Tuple(vec![child, key])));
+    mem.push(Allocation { align_log2: 0, ..alloc(9, MUT, &[42]) });
+    let args = [
+        ptr(7, 0),
+        ptr(2, 0),
+        Val::usize_val(5),
+        none(),
+        Val::range(0, 2),
+        Val::range(4, 5),
+        Val::Tuple(vec![]),
+        Val::Vec { ptr: at(8, 0), cap: 1, len: 1 },
+    ];
+    let run = |pair: [Value; 2], n: usize, panic| {
+        let call = |name, args: &[Value], dst, target| {
+            block(&[], core_call(op_json(name, json!({})), args, dst, target))
+        };
+        let mut blocks = vec![
+            block(&init, core_call(op_json("VecDeref", json!({})), &[mv(13)], 14, 1)),
+            call("SliceIter", &[mv(14)], 15, 2),
+            call("SliceMap", &[mv(5), cp(12)], 16, 3),
+            call("SliceMap", &[mv(15), mv(7)], 17, 4),
+            call("IterChain", &pair, 18, 5),
+            call("SliceMap", &[mv(6), mv(12)], 19, 6),
+            call("IterChain", &[mv(18), mv(19)], 20, 7),
+        ];
+        for _ in 0..n {
+            let borrow = json!({"kind":"ref","mutability":"mut",
+                "place":{"local":20,"projection":[]}});
+            let next = json!({"kind":"call_via","via":{"kind":"chain_next","inserted":2},
+                "callee":1,"args":[mv(21)],"dst":22,"target":blocks.len()+1,"unwind":"continue"});
+            blocks.push(block(&[assign(21, borrow)], next));
+        }
+        let disc = json!({"kind":"discriminant","place":{"local":22,"projection":[]}});
+        blocks.push(block(&[assign(0, disc)], json!({"kind":"ret"})));
+        let view = tuple(&[page.clone(), int(IntWidth::I128, false), option(bytes())]);
+        let keep = child_mapper(&view, &page, f.clone(), USIZE, false);
+        let replace = child_mapper(
+            &view,
+            &page,
+            reference(MUT, empty.clone()),
+            reference(SHARED, item.clone()),
+            panic,
+        );
+        let mut p = program(&[body(8, &locals, &blocks), keep, replace]);
+        p["panic"] = json!("abort");
+        on.run(p, &args, &mem).0
+    };
+    assert_eq!(run([mv(17), mv(16)], 1, false), Unsupported);
+    let forward = || [mv(16), mv(17)];
+    let present = Returned(Val::isize_val(1));
+    assert_eq!(run(forward(), 2, true), present);
+    assert_eq!(run(forward(), 3, true), Aborted);
+    assert_eq!(run(forward(), 4, false), present);
+    (run(forward(), 5, false), Returned(Val::isize_val(0)))
+}
+/// Moving the adapter records the predicate but does not call it.
+/// A state with the same field types and a different layout is not a
+/// byte zip. The predicate is exercised separately by prefix_count.
+fn take_while(on: Target) -> (Got, Got) {
+    let env = strukt(270, 0, 0, &[]);
+    let iter = iterator(word_struct(271, 2, &[(0, bytes())]));
+    let prefix = iterator(word_struct(273, 7, &[(0, bytes()), (2, bytes()), (4, env.clone())]));
+    let run = |words, cursor| {
+        let zip = iterator(word_struct(272, words, &[(0, bytes()), (2, bytes())]));
+        let locals = [Ty::Unit, bytes(), bytes(), env.clone(), iter.clone(), zip, prefix.clone()];
+        let call = |name, args: &[Value], dst, target| {
+            block(&[], core_call(op_json(name, json!({})), args, dst, target))
+        };
+        let blocks = [
+            call("SliceIter", &[mv(1)], 4, 1),
+            call("SliceZip", &[mv(4), mv(2)], 5, 2),
+            call("SliceTakeWhile", &[cursor, mv(3)], 6, 3),
+            block(&[], json!({"kind":"ret"})),
+        ];
+        let args = [slice_at(1, 0, 2), slice_at(2, 0, 2), Val::Tuple(vec![])];
+        on.run(program(&[body(3, &locals, &blocks)]), &args, &on.memory()).0
+    };
+    assert_eq!(run(4, mv(5)), Unsupported);
+    assert_eq!(run(6, cp(5)), Unsupported);
+    (run(6, mv(5)), Returned(Val::Unit))
+}
+
+/// A builder borrows two pairs, takes at most one, then calls next twice.
+fn take_pairs(on: Target) -> (Got, Got) {
+    let Ty::Struct(mut pair) = word_struct(274, 4, &[(0, bytes()), (2, bytes())]) else {
+        unreachable!()
+    };
+    pair.lean_id = Some((7 << 32) + 274);
+    let pair = Ty::Struct(pair);
+    let buf = vec_of(pair.clone());
+    let handle = |id| {
+        let Ty::Struct(s) = word_struct(id, 1, &[]) else { unreachable!() };
+        reference(SHARED, Ty::OpaqueHandle(s.layout))
+    };
+    let owner = word_struct(275, 5, &[(0, buf.clone()), (3, handle(276)), (4, handle(277))]);
+    let view = reference(SHARED, slice(pair.clone()));
+    let iter = iterator(word_struct(278, 2, &[(0, view.clone())]));
+    let limit = iterator(word_struct(279, 3, &[(0, view.clone()), (2, USIZE)]));
+    let tys = [
+        int(IntWidth::Isize, true),
+        owner,
+        USIZE,
+        buf.clone(),
+        reference(SHARED, buf.clone()),
+        view,
+        iter,
+        limit.clone(),
+        reference(MUT, limit),
+        option(reference(SHARED, pair.clone())),
+    ];
+    let take =
+        json!({ "kind": "move_place", "place": { "local": 1, "projection": [field(0, &buf)] } });
+    let mut mem = on.memory();
+    let data = Val::Tuple(vec![slice_at(1, 1, 2), slice_at(1, 3, 1)]);
+    let mut allocation = on.holding(7, &pair, &data);
+    allocation.bytes.extend(on.holding(7, &pair, &data).bytes);
+    mem.push(allocation);
+    mem.push(alloc(8, MUT, &[0; 16]));
+    let record = Val::Tuple(vec![Val::Vec { ptr: at(7, 0), cap: 2, len: 2 }, ptr(8, 0), ptr(8, 8)]);
+    let run = |n| {
+        let borrow = |m, local: usize| {
+            json!({ "kind":"ref", "mutability":m,
+            "place": { "local":local, "projection":[] } })
+        };
+        let call = |name, args: &[Value], dst, target| {
+            core_call(op_json(name, json!({})), args, dst, target)
+        };
+        let disc = json!({ "kind":"discriminant", "place": { "local":9, "projection":[] } });
+        let blocks = [
+            block(
+                &[assign(3, usage(take.clone())), assign(4, borrow("shared", 3))],
+                call("VecDeref", &[mv(4)], 5, 1),
+            ),
+            block(&[], call("SliceIter", &[mv(5)], 6, 2)),
+            block(&[], call("SliceTake", &[mv(6), mv(2)], 7, 3)),
+            block(&[assign(8, borrow("mut", 7))], call("SliceNext", &[mv(8)], 9, 4)),
+            block(&[assign(8, borrow("mut", 7))], call("SliceNext", &[mv(8)], 9, 5)),
+            block(&[assign(0, disc)], json!({"kind":"ret"})),
+        ];
+        let args = [record.clone(), Val::usize_val(n)];
+        on.run(program(&[body(2, &tys, &blocks)]), &args, &mem).0
+    };
+    assert_eq!(run(2), Returned(Val::isize_val(1)));
+    (run(1), Returned(Val::isize_val(0)))
 }
 
 /// What the witness of the core operation `name` does, and what it should do.
@@ -799,8 +1567,22 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let op = elem(&[("mutability", json!("shared"))]);
             returned(op, &[input(), to], bytes(), slice_at(1, 0, 2))
         }
+        "SliceGetRange" => returned(
+            elem(&[]),
+            &[input(), (range(USIZE), Val::range(2, 5))],
+            option(bytes()),
+            some(slice_at(1, 2, 3)),
+        ),
         "SliceLast" => returned(elem(&[]), &[input()], option(u8_ref()), some(ptr(1, 4))),
         "SliceGet" => returned(elem(&[]), &[input(), len(5)], option(u8_ref()), none()),
+        "SliceCopyWithin" => {
+            let args = [(bytes_mut(), slice_at(1, 0, 6)), (range(USIZE), Val::range(0, 4)), len(2)];
+            writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[1, 2, 1, 2, 3, 4, 7, 8])
+        }
+        "SliceAsRefBytes" => {
+            let slot = (reference(SHARED, bytes()), ptr(9, 0));
+            returned(no_fields(), &[slot], bytes(), slice_at(1, 2, 4))
+        }
         "SliceCopyFromSlice" => {
             let args = [(bytes_mut(), slice_at(1, 0, 3)), (bytes(), slice_at(2, 0, 3))];
             writes(elem(&[]), &args, Ty::Unit, Val::Unit, 1, &[11, 12, 13, 4, 5, 6, 7, 8])
@@ -887,6 +1669,10 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             returned(no_fields(), &[input()], byte_cow(), variant(0, &[slice_at(1, 0, 5)]))
         }
         "CowFromVec" => returned(no_fields(), &[(vec_of(U8), VEC)], byte_cow(), variant(1, &[VEC])),
+        "CowIdentity" => {
+            let value = variant(1, &[VEC]);
+            returned(no_fields(), &[(byte_cow(), value.clone())], byte_cow(), value)
+        }
         "CowIntoOwned" => {
             let borrowed = (byte_cow(), variant(0, &[slice_at(1, 0, 5)]));
             returned(no_fields(), &[borrowed], vec_of(U8), copied(5))
@@ -925,6 +1711,39 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let less = Val::Ordering(anneal_mir_eval::OrderingVal::Less);
             returned(on_ty(), &args, Ty::Ordering, less)
         }
+        "ArcServiceRef" => Some(borrow_service(on)),
+        "IterChain" => Some(chain_children(on)),
+        "DequeLen" | "DequeReserve" | "DequePushFront" | "DequeExtend" => Some(ring(on, name)),
+        "OptionEqWordRef" => {
+            let item = option(reference(SHARED, USIZE));
+            let mut mem = on.memory();
+            for (i, value) in [4, 4, 5].into_iter().enumerate() {
+                mem.push(on.holding(i as u64 + 7, &USIZE, &Val::usize_val(value)));
+            }
+            // Borrow option slots inside the function. A signature
+            // containing &Option<&usize> would hide an active loan.
+            let by_ref = reference(SHARED, item.clone());
+            let locals = [Ty::Bool, item.clone(), item, by_ref.clone(), by_ref];
+            let borrow = |dst, src| {
+                let place = json!({ "local": src, "projection": [] });
+                assign(dst, json!({ "kind": "ref", "mutability": "shared", "place": place }))
+            };
+            let op = op_json(name, json!({}));
+            let blocks = [
+                block(&[borrow(3, 1), borrow(4, 2)], core_call(op, &[mv(3), mv(4)], 0, 1)),
+                block(&[], json!({ "kind": "ret" })),
+            ];
+            let prog = program(&[body(2, &locals, &blocks)]);
+            let eq = |a, b| on.run(prog.clone(), &[a, b], &mem).0;
+            assert_eq!(eq(some(ptr(7, 0)), some(ptr(9, 0))), Returned(Val::Bool(false)));
+            assert_eq!(eq(some(ptr(7, 0)), none()), Returned(Val::Bool(false)));
+            assert_eq!(eq(none(), none()), Returned(Val::Bool(true)));
+            Some((eq(some(ptr(7, 0)), some(ptr(8, 0))), Returned(Val::Bool(true))))
+        }
+        "VecExtendMove" => Some(transfer_child(on)),
+        "VecIntoIterNext" => Some(next_pair(on)),
+        "VecIntoIterRev" | "VecIntoIterNextBack" => Some(drain_path(on)),
+        "VecIntoIter" | "SliceMap" | "VecCollectOwned" => Some(collect_keys(on)),
         // Iterators, up to their first item.
         "SliceIter" | "SliceNext" => {
             let iter = iterator(word_struct(160, 2, &[(0, bytes())]));
@@ -954,6 +1773,17 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let item = tuple(&[u8_ref(), u8_ref()]);
             let got = items_of("slice_next", &item, &args, &make);
             Some((Returned(got[1].clone()), Returned(pair(ptr(1, 1), ptr(2, 1)))))
+        }
+        "SliceTakeWhile" => Some(take_while(on)),
+        "SliceTake" => Some(take_pairs(on)),
+        "SliceWindows" => {
+            let words = reference(SHARED, slice(USIZE));
+            let width = Ty::NonZero(IntTy { width: IntWidth::Isize, signed: false });
+            let iter = iterator(word_struct(271, 3, &[(0, words.clone()), (2, width)]));
+            let args = [(words.clone(), slice_at(1, 0, 1)), len(1)];
+            let make = [("slice_windows", &[1, 2][..], iter)];
+            let got = items_of("slice_next", &words, &args, &make);
+            Some((Returned(got[0].clone()), Returned(slice_at(1, 0, 1))))
         }
         "SliceChunksExact" => {
             let chunks = iterator(word_struct(163, 3, &[(0, bytes()), (2, USIZE), (3, Ty::Unit)]));
@@ -1304,6 +2134,14 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let arg = (reference(MUT, option(U8)), ptr(1, 0));
             returned(on_inner(), &[arg], option(U8), some(Val::u8(2)))
         }
+        "OptionExpect" => {
+            let msg = (reference(SHARED, Ty::Str), slice_at(1, 0, 3));
+            returned(on_inner(), &[(option(U8), some(Val::u8(7))), msg], U8, Val::u8(7))
+        }
+        "OptionFallback" => {
+            let args = [(option(USIZE), Val::OptionVal(None))];
+            returned(json!({"use_default": true}), &args, USIZE, Val::usize_val(0))
+        }
         "OptionUnwrap" => returned(on_inner(), &[(option(U8), some(Val::u8(7)))], U8, Val::u8(7)),
         // The first byte in memory is 1, the tag of `Err`.
         "ResultIsOk" | "ResultIsErr" => {
@@ -1341,6 +2179,87 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         "VecWithCapacity" => {
             returned(elem(&[]), &[len(4)], vec_of(U8), Val::Vec { ptr: at(NEW, 0), cap: 4, len: 0 })
         }
+        "OptionBorrow" => {
+            let ty = tagged(
+                234,
+                24,
+                3,
+                &[word_struct(235, 3, &[]), word_struct(236, 3, &[(1, range(USIZE))])],
+            );
+            let input = (reference(SHARED, ty), ptr(NEW, 0));
+            let op = json!({ "mutability": "shared", "inner": range(USIZE) });
+            returned(op, &[input], option(reference(SHARED, range(USIZE))), some(ptr(NEW, 8)))
+        }
+        "OptionOrRange" => {
+            let ty = option(reference(SHARED, range(USIZE)));
+            let v = some(ptr(NEW, 0));
+            returned(no_fields(), &[(ty.clone(), none()), (ty.clone(), v.clone())], ty, v)
+        }
+        "RangeIsEmpty" => {
+            let input = (reference(SHARED, range(USIZE)), ptr(NEW, 0));
+            returned(no_fields(), &[input], Ty::Bool, Val::Bool(false))
+        }
+        "RangeLen" | "RangeClone" => {
+            let input = (reference(SHARED, range(USIZE)), ptr(NEW, 0));
+            if name == "RangeLen" {
+                returned(no_fields(), &[input], USIZE, Val::usize_val(3))
+            } else {
+                returned(no_fields(), &[input], range(USIZE), Val::range(3, 6))
+            }
+        }
+        "SliceLastMut" => {
+            let input = (reference(MUT, slice(range(USIZE))), slice_at(NEW, 0, 1));
+            returned(no_fields(), &[input], option(reference(MUT, range(USIZE))), some(ptr(NEW, 0)))
+        }
+        "VecPop" => {
+            let input = (reference(MUT, vec_of(range(USIZE))), ptr(NEW + 1, 0));
+            let dst = tagged(
+                231,
+                24,
+                3,
+                &[word_struct(232, 3, &[]), word_struct(233, 3, &[(1, range(USIZE))])],
+            );
+            returned(no_fields(), &[input], dst, variant(1, &[Val::range(3, 6)]))
+        }
+        "OptionCloneVec" | "OptionVecAsDeref" => {
+            let ty = option(vec_of(U8));
+            let arg = (reference(SHARED, ty.clone()), ptr(NEW + 1, 0));
+            if name == "OptionVecAsDeref" {
+                returned(no_fields(), &[arg], option(bytes()), some(slice_at(NEW, 0, 2)))
+            } else {
+                writes(
+                    no_fields(),
+                    &[arg],
+                    ty,
+                    some(Val::Vec { ptr: at(NEW + 2, 0), cap: 2, len: 2 }),
+                    NEW + 2,
+                    &[51, 52],
+                )
+            }
+        }
+        "OptionMapToVec" => {
+            let ty = option(bytes());
+            let dst = option(vec_of(U8));
+            let none = Val::OptionVal(None);
+            let absent =
+                returned(no_fields(), &[(ty.clone(), none.clone())], dst.clone(), none).unwrap();
+            assert_eq!(absent.0, absent.1);
+            writes(
+                no_fields(),
+                &[(ty, some(input().1))],
+                dst,
+                some(copied(5)),
+                NEW,
+                &[1, 2, 3, 4, 5],
+            )
+        }
+        "SliceToVecBytes" => {
+            writes(no_fields(), &[input()], vec_of(U8), copied(5), NEW, &[1, 2, 3, 4, 5])
+        }
+        "SliceToVecUsize" => {
+            let arg = (reference(SHARED, slice(USIZE)), slice_at(1, 0, 1));
+            writes(no_fields(), &[arg], vec_of(USIZE), copied(1), NEW, &[1, 2, 3, 4, 5, 6, 7, 8])
+        }
         "VecLen" => returned(no_fields(), &[vec_ref(SHARED)], USIZE, Val::usize_val(3)),
         "VecPush" => {
             let args = [vec_ref(MUT), byte(9)];
@@ -1355,6 +2274,12 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             writes(no_fields(), &args, Ty::Unit, Val::Unit, 4, &[21, 22, 23, 1])
         }
         "VecReserve" => returned(no_fields(), &[vec_ref(MUT), len(1)], Ty::Unit, Val::Unit),
+        "VecIndexRange" => returned(
+            no_fields(),
+            &[vec_ref(SHARED), (range(USIZE), Val::range(1, 3))],
+            reference(SHARED, slice(U8)),
+            slice_at(4, 1, 2),
+        ),
         "VecIndex" | "VecIndexMut" => {
             let m = if name == "VecIndex" { SHARED } else { MUT };
             returned(no_fields(), &[vec_ref(m), len(2)], reference(m, U8), ptr(4, 2))
@@ -1551,6 +2476,32 @@ fn refusal(on: Target, name: &str) -> String {
 /// The targets on which the walk runs the core operation `name`.
 fn targets_of(name: &str) -> &'static [&'static str] {
     match name {
+        "IterChain"
+        | "ArcServiceRef"
+        | "VecIntoIter"
+        | "VecIntoIterNext"
+        | "SliceMap"
+        | "SliceTake"
+        | "SliceTakeWhile"
+        | "VecCollectOwned"
+        | "VecIntoIterRev"
+        | "VecIntoIterNextBack"
+        | "DequeLen"
+        | "DequeReserve"
+        | "DequePushFront"
+        | "DequeExtend"
+        | "VecExtendMove"
+        | "OptionMapToVec"
+        | "OptionBorrow"
+        | "RangeIsEmpty"
+        | "RangeLen"
+        | "RangeClone"
+        | "SliceLastMut"
+        | "VecPop"
+        | "OptionOrRange"
+        | "OptionCloneVec"
+        | "OptionVecAsDeref"
+        | "SliceToVecUsize" => PTR64_TARGETS,
         _ if name.starts_with("X86") => X86_TARGETS,
         _ if name.starts_with("Neon") => NEON_TARGETS,
         _ if name.starts_with("BtreeSet::") => PTR64_TARGETS,

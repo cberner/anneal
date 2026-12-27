@@ -278,9 +278,10 @@ splitters.
 @[simp] theorem refsValidInMem_vec (m : MemoryState) (elem : MirTy)
     (bufPtr : PtrVal) (cap len : UInt64) :
     refsValidInMem m (.vec elem) (.vec bufPtr cap len) =
-      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
-      | .ok () => true
-      | .error _ => false :=
+      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len),
+          keyBufferLoansV2 m (.vec elem) (.vec bufPtr cap len) with
+      | .ok (), .ok _ => true
+      | _, _ => false :=
   rfl
 
 @[simp] theorem refsValidInMem_box (m : MemoryState) (pt : MirTy)
@@ -325,7 +326,7 @@ theorem refsValidInMem_array_of_noHeapHandle (m : MemoryState) (elem : MirTy)
     refsValidInMem m (.array elem n) (.array vs) =
       refsValidInMemArray m elem vs := by
   change
-    (if tyHasHeapHandleV2 elem = true then
+    (if (tyHasHeapHandleV2 elem && !isBytePairV2 elem) = true then
       match ownedValidInMem m true (.array elem n) (.array vs) with
       | .ok () => true
       | .error _ => false

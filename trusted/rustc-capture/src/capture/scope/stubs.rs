@@ -210,6 +210,10 @@ pub(in crate::capture) fn is_stubbable_item(tcx: TyCtxt<'_>, def: LocalDefId, ki
 /// `--assume-stub <def_path>`).
 #[derive(Default)]
 pub(in crate::capture) struct StubIndex {
+    // A struct id keys only its synthetic external drop body. It never
+    // excuses a definition from the item census or skips a Rust function.
+    pub(in crate::capture) drop_glue: HashMap<LocalDefId, String>,
+    pub(in crate::capture) snapshots: BTreeSet<extract::SnapshotOp>,
     pub(in crate::capture) reasons: HashMap<LocalDefId, String>,
     pub(in crate::capture) matched_paths: HashMap<LocalDefId, String>,
 }
@@ -262,6 +266,8 @@ impl StubIndex {
             .reasons
             .keys()
             .map(|&def| self.emitted_path_with_visible_owners(tcx, def, visible_owners))
+            .chain(self.drop_glue.values().cloned())
+            .chain(self.snapshots.iter().map(|op| op.path().to_owned()))
             .collect();
         paths.into_iter().collect()
     }
@@ -335,6 +341,12 @@ pub(in crate::capture) fn build_stub_index(
     }
     let mut index = StubIndex::default();
     let mut matched_cli = BTreeSet::new();
+    for op in extract::SnapshotOp::ALL {
+        if cli_stubs.contains(op.path()) {
+            index.snapshots.insert(op);
+            matched_cli.insert(op.path().to_owned());
+        }
+    }
     let mut cli_ineligible: BTreeMap<String, Vec<(u32, DefKind)>> = BTreeMap::new();
     let mut collisions = CallableCollisionIndex::default();
     for stub in cli_stubs {
@@ -347,6 +359,20 @@ pub(in crate::capture) fn build_stub_index(
             collisions.record_trait_impl(tcx, def);
         }
         let canon = extract::canonical_def_path(tcx, def);
+        if kind == DefKind::Struct {
+            // The reserved spelling cannot be the path of a Rust function.
+            let path = format!("drop-glue::<{canon}>");
+            if cli_stubs.contains(&path) {
+                if !matched_cli.insert(path.clone())
+                    || !extract::is_uninstantiated_callable(tcx, def.to_def_id())
+                {
+                    return Err(Failure::unsupported(format!(
+                        "drop contract `{path}` requires a unique local struct with no type or const parameters"
+                    )));
+                }
+                index.drop_glue.insert(def, path);
+            }
+        }
         let visible = extract::untrimmed_visible_def_path(tcx, def);
         if callable(kind) {
             collisions.record_def_with_paths(tcx, def, &canon, &visible);
@@ -404,6 +430,14 @@ pub(in crate::capture) fn build_stub_index(
                     .push((def.local_def_index.as_u32(), kind));
             }
             continue;
+        }
+        // The synthetic declaration already owns this selector. Never
+        // let a second local callable consume its authorization, even
+        // if only one of the two calls will occur in this unit.
+        if extract::SnapshotOp::ALL.iter().any(|op| op.path() == canon || op.path() == visible) {
+            return Err(Failure::unsupported(format!(
+                "local stub `{canon}` conflicts with a reserved snapshot operation"
+            )));
         }
         if let Some(matched_path) = cli_matched_path {
             matched_cli.insert(matched_path.to_owned());

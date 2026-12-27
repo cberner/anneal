@@ -836,17 +836,11 @@ private theorem layoutOfTyV2_u64 :
     layoutOfTyV2 (.int .i64 false) = some ⟨8, 3⟩ := rfl
 
 private theorem ptrGuard_u8 :
-    (!isSupportedV2PointeeTy (.int .i8 false) &&
-      !(isIteratorReceiverV2 (.int .i8 false) ||
-          isOwnedDataTyV2 (.int .i8 false))) = false := by decide
+    (unsupportedSizedRefV2 (.int .i8 false)) = false := by decide
 private theorem ptrGuard_u64 :
-    (!isSupportedV2PointeeTy (.int .i64 false) &&
-      !(isIteratorReceiverV2 (.int .i64 false) ||
-          isOwnedDataTyV2 (.int .i64 false))) = false := by decide
+    (unsupportedSizedRefV2 (.int .i64 false)) = false := by decide
 private theorem ptrGuard_boxSlice :
-    (!isSupportedV2PointeeTy (.box (.slice (.int .i8 false))) &&
-      !(isIteratorReceiverV2 (.box (.slice (.int .i8 false))) ||
-          isOwnedDataTyV2 (.box (.slice (.int .i8 false))))) = false := by decide
+    (unsupportedSizedRefV2 (.box (.slice (.int .i8 false)))) = false := by decide
 private theorem sliceGuard_u8 :
     (!isSizedNoRefV2Ty (.int .i8 false) &&
       !isOwnedDataTyV2 (.int .i8 false)) = false := by decide
@@ -871,9 +865,7 @@ private theorem nat_beq_false_of_lt {a b : Nat} (h : a < b) :
     exact False.elim (Nat.lt_irrefl b h)
 
 private theorem ptrGuard_vecU8 :
-    (!isSupportedV2PointeeTy (.vec (.int .i8 false)) &&
-      !(isIteratorReceiverV2 (.vec (.int .i8 false)) ||
-          isOwnedDataTyV2 (.vec (.int .i8 false)))) = false := by decide
+    (unsupportedSizedRefV2 (.vec (.int .i8 false))) = false := by decide
 
 private theorem allocIdListContains_nil (x : AllocId) :
     allocIdListContains x [] = false := rfl
@@ -1294,10 +1286,10 @@ private theorem readVecFromRef_u8_ok {m : MemoryState} {reqMut : Bool}
       .ok ⟨.int .i8 false, bufPtr, cap, len⟩ := by
   have hZ0 : (UInt64.ofNat 0).toNat = 0 := rfl
   unfold readVecFromRef
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
   dsimp only
-  rw [hRef]; dsimp only; rw [hZ0, hLoad]; dsimp only [vecValidInMem]
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [hRef]; dsimp only; rw [hZ0, hLoad]; dsimp only [vecRefValidInMem, vecBufferValidInMem]
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
   rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
     (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf]; rfl)]
   rw [hBuf]
@@ -1633,7 +1625,10 @@ private theorem refValidInMem_u8_ok {m : MemoryState}
       !Mutability.beq a.mutability .mut)
     (by cases reqMut <;> exact hMut)]
   rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.int .i8 false)) rfl]
-  rw [hDec]; exact recOwnedValidFromV2_int _
+  rw [hDec]
+  change recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid]
+    (.int .i8 false) decVal = .ok ()
+  exact recOwnedValidFromV2_int _
 
 private theorem refValidInMem_slice_u8_ok {m : MemoryState}
     {reqMut : Mutability} {aid : AllocId} {off len : UInt64} (a : Allocation)
@@ -1677,7 +1672,7 @@ private theorem evalVecPush_u8_inBounds {m m1 m2 : MemoryState}
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
-      !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
+      !pushElementMatchesV2 (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
   rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]
@@ -1719,7 +1714,7 @@ private theorem evalVecPush_u8_fromEmpty {m m2 m3 : MemoryState}
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
-      !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
+      !pushElementMatchesV2 (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
   rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]
@@ -1856,7 +1851,9 @@ private theorem evalVecExtendFromSlice_u8_inBounds {m m1 m2 : MemoryState}
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
       !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
-  rw [ite_bool_false (!isSupportedV2DataTy (.int .i8 false)) rfl]
+  unfold appendVecElementsV2
+  rw [ite_bool_false (!(if false then isSplicedChild (.int .i8 false)
+    else isSupportedV2DataTy (.int .i8 false))) rfl]
   rw [hRead, hSrcValid, layoutOfTyV2_u8]; dsimp only
   rw [ite_bool_false (!Nat.blt (curLen.toNat + srcLen.toNat) (Nat.pow 2 64))
     (by rw [hBound64]; rfl)]
@@ -1983,6 +1980,7 @@ private theorem evalBoxFromVec_u8_realloc {m m1 m3 : MemoryState}
   have hZ0 : UInt64.toNat 0 = 0 := rfl
   refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
   unfold execAllocCoreCallInfallible evalBoxFromVec vecValidInMem
+    vecBufferValidInMem
   try dsimp only
   rw [ite_bool_false (!MirTy.beq (.box (.slice (.int .i8 false)))
       (.box (.slice (.int .i8 false)))) rfl]
@@ -2227,7 +2225,8 @@ private theorem evalStepV2_assign_move_indirect {p : Program}
   unfold resolvePlaceDestV2; dsimp only [resolveIndexProjsV2, consResolvedProjV2]
   unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
-  rw [ite_bool_false (!isSupportedV2LocalTy ty) (by rw [hSupp]; rfl)]
+  rw [ite_bool_false (unsupportedLocalReadV2 true ty)
+    (by rw [unsupportedLocalReadV2, hSupp]; rfl)]
   rw [hLoad]; dsimp only; rw [hDeinit]
   rw [ite_bool_true true rfl]; dsimp only
   rw [ite_bool_false (!ty.beq ty) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
@@ -2264,7 +2263,8 @@ private theorem evalStepV2_assign_useRetag_indirect {p : Program}
   unfold resolvePlaceDestV2; dsimp only [resolveIndexProjsV2, consResolvedProjV2]
   unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
-  rw [ite_bool_false (!isSupportedV2LocalTy ty) (by rw [hSupp]; rfl)]
+  rw [ite_bool_false (unsupportedLocalReadV2 true ty)
+    (by rw [unsupportedLocalReadV2, hSupp]; rfl)]
   rw [hLoad]; dsimp only; rw [hDeinit]
   rw [ite_bool_true true rfl]; dsimp only
   rw [ite_bool_false (!ty.beq ty) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
@@ -2302,7 +2302,8 @@ private theorem evalStepV2_assign_useRetag_imm {p : Program}
   unfold resolvePlaceDestV2; dsimp only [resolveIndexProjsV2, consResolvedProjV2]
   unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
-  rw [ite_bool_false (!isSupportedV2LocalTy ty) (by rw [hSupp]; rfl)]
+  rw [ite_bool_false (unsupportedLocalReadV2 true ty)
+    (by rw [unsupportedLocalReadV2, hSupp]; rfl)]
   rw [hClr]
   rw [ite_bool_true true rfl]; dsimp only
   rw [ite_bool_false (!ty.beq ty) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
@@ -2455,6 +2456,7 @@ private theorem refsValidInMem_vec_true {m : MemoryState}
     refsValidInMem m (.vec (.int .i8 false)) (.vec ptr cap len) = true := by
   unfold refsValidInMem
   rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 h), h]
+  rfl
 
 private theorem refsValidInMem_box_slice_true {m : MemoryState}
     {ptr : PtrVal} {len : UInt64}
@@ -6591,13 +6593,14 @@ private theorem m1_tr_boxAsRef (cm : CallerMemory) :
         !Mutability.beq (mBox64 nid).mutability .mut) rfl]
     rw [ite_bool_false (tyContainsUnsafeCellOrAtomic (.int .i64 false)) rfl]
     unfold mBox64; dsimp only [List.drop, List.take]
-    rw [decodeValV2_u64_1234]; exact recOwnedValidFromV2_int _
+    rw [decodeValV2_u64_1234]
+    rfl
   rw [evalStepV2_stmt rfl rfl rfl rfl]
   unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2
     evalOperandToSlotV2 readPlaceV2 evalCastKindV2
   dsimp only [Captured.program, Captured.body_1,
     Trusted.MirSemantics.getElem?, m1_b1_1]
-  rw [ite_bool_false (!isSupportedV2LocalTy (.box (.int .i64 false))) rfl]
+  rw [ite_bool_false (unsupportedLocalReadV2 _ (.box (.int .i64 false))) rfl]
   rw [ite_bool_false false rfl]
   dsimp only
   rw [ite_bool_false (!(MirTy.ref .shared (.int .i64 false)).beq
@@ -6877,7 +6880,7 @@ private theorem body2_ok (q : Query)
           dsimp only [Captured.body_2, placeStaticTyV2,
             Trusted.MirSemantics.getElem?]
           rw [ite_bool_false
-            (!isSupportedV2LocalTy (.int .isize false)) rfl]
+            (unsupportedLocalReadV2 _ (.int .isize false)) rfl]
           rw [ite_bool_false false rfl]; dsimp only
           rw [ite_bool_false
             (!MirTy.beq (.int .isize false) (.int .isize false)) rfl]
@@ -6895,7 +6898,7 @@ private theorem body2_ok (q : Query)
           unfold evalArgOperandsV2 evalOperandToSlotV2 readPlaceV2
           dsimp only [Captured.body_2, Trusted.MirSemantics.getElem?]
           rw [ite_bool_false
-            (!isSupportedV2LocalTy (.int .isize false)) rfl]
+            (unsupportedLocalReadV2 _ (.int .isize false)) rfl]
           rfl
         cases hZero : Nat.beq capSv.bits.toNat 0 with
         | true =>
@@ -6912,8 +6915,7 @@ private theorem body2_ok (q : Query)
             rw [ite_bool_false (!MirTy.beq (.vec (.int .i8 false))
                 (.vec (.int .i8 false))) rfl]
             try dsimp only
-            rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false))
-              rfl]
+            rw [ite_bool_false (!canReserveV2 (.int .i8 false)) rfl]
             rw [layoutOfTyV2_u8]; dsimp only
             rw [hU64, Nat.mul_one]
             rw [ite_bool_false (!Nat.blt capSv.bits.toNat isizeMaxBytes)
@@ -6993,8 +6995,7 @@ private theorem body2_ok (q : Query)
             rw [ite_bool_false (!MirTy.beq (.vec (.int .i8 false))
                 (.vec (.int .i8 false))) rfl]
             try dsimp only
-            rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false))
-              rfl]
+            rw [ite_bool_false (!canReserveV2 (.int .i8 false)) rfl]
             rw [layoutOfTyV2_u8]; dsimp only
             rw [hU64, Nat.mul_one]
             rw [ite_bool_false (!Nat.blt n isizeMaxBytes)
@@ -7108,7 +7109,7 @@ private theorem evalStepV2_assign_boxAsRef_slice_u8 {p : Program}
   unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
   rw [ite_bool_false
-    (!isSupportedV2LocalTy (.box (.slice (.int .i8 false)))) rfl]
+    (unsupportedLocalReadV2 _ (.box (.slice (.int .i8 false)))) rfl]
   rw [ite_bool_false false rfl]
   unfold evalCastKindV2; dsimp only
   rw [ite_bool_false (!(MirTy.ref .shared (.slice (.int .i8 false))).beq
@@ -7643,7 +7644,7 @@ private theorem body3_ok (q : Query)
       .ok (.int .isize false, some sLenVal, ls_b2_1m, m0) := by
     unfold evalOperandToSlotV2 readPlaceV2
     dsimp only [Captured.body_3, Trusted.MirSemantics.getElem?, ls_b2_1]
-    rw [ite_bool_false (!isSupportedV2LocalTy (.int .isize false)) rfl]
+    rw [ite_bool_false (unsupportedLocalReadV2 _ (.int .isize false)) rfl]
     rw [ite_bool_true true rfl]
     rfl
   have hOp5 : evalOperandToSlotV2 Captured.body_3.locals ls_b2_1m m0
@@ -7651,7 +7652,7 @@ private theorem body3_ok (q : Query)
       .ok (.int .isize false, some bLenVal, ls_b2_1mm, m0) := by
     unfold evalOperandToSlotV2 readPlaceV2
     dsimp only [Captured.body_3, Trusted.MirSemantics.getElem?, ls_b2_1m]
-    rw [ite_bool_false (!isSupportedV2LocalTy (.int .isize false)) rfl]
+    rw [ite_bool_false (unsupportedLocalReadV2 _ (.int .isize false)) rfl]
     rw [ite_bool_true true rfl]
     rfl
   have hArgsOk : evalArgOperandsV2 Captured.body_3.locals ls_b2_1 m0
@@ -8064,11 +8065,11 @@ private theorem readVecFromRef_gen {m : MemoryState} {p : PtrVal}
     loadIndirectV2_ok layoutOfTyV2_vec_u8
       (readBytes_ok rfl hFind hLive hInB hAl) hDec
   unfold readVecFromRef
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
   dsimp only
   rw [hRef]; dsimp only; rw [hP]; dsimp only; rw [hLoad]
-  dsimp only [vecValidInMem]
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  dsimp only [vecRefValidInMem, vecBufferValidInMem]
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
   rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
     (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf]; rfl)]
   rw [hBuf]
@@ -8110,7 +8111,7 @@ private theorem readVec_inv {m : MemoryState} {p : PtrVal} {v : VecModel}
       ownedHeapBufValidInMem m true (.int .i8 false) v.ptr v.cap v.len =
         .ok () := by
   unfold readVecFromRef at hR
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl] at hR
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl] at hR
   dsimp only at hR
   cases hRef : refValidInMem m .mut (.vec (.int .i8 false)) (.ptr p) with
   | error k =>
@@ -8158,9 +8159,9 @@ private theorem readVec_inv {m : MemoryState} {p : PtrVal} {v : VecModel}
             | some d =>
               cases d with
               | vec bp c l =>
-                dsimp only [vecValidInMem] at hR
+                dsimp only [vecRefValidInMem, vecBufferValidInMem] at hR
                 rw [ite_bool_false
-                  (!isOwnedDataTyV2 (.int .i8 false)) rfl] at hR
+                  (!isVectorElementV2 (.int .i8 false)) rfl] at hR
                 cases hCapLt : Nat.blt c.toNat isizeMaxBytes with
                 | false =>
                   rw [ite_bool_true (!Nat.blt c.toNat isizeMaxBytes)
@@ -8358,7 +8359,7 @@ private theorem evalVecPush_inPlace {m m1 m2 : MemoryState} {p : PtrVal}
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
-      !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
+      !pushElementMatchesV2 (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
   rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]
@@ -8396,7 +8397,7 @@ private theorem evalVecPush_growEmpty {m m3 m4 : MemoryState} {p : PtrVal}
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
-      !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
+      !pushElementMatchesV2 (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
   rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]
@@ -8448,7 +8449,7 @@ private theorem evalVecPush_growCopy {m m1 m3 m4 m5 : MemoryState}
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
-      !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
+      !pushElementMatchesV2 (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
   rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]
@@ -8676,13 +8677,13 @@ private theorem readVec_of_refValid {m : MemoryState} {p : PtrVal}
                   (readBytes_ok rfl hF hLive hInB hAl) hD
               refine ⟨⟨.int .i8 false, bp, c, l⟩, ?_⟩
               unfold readVecFromRef
-              rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+              rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
               rw [show (if true = true then Mutability.mut else Mutability.shared) =
                 Mutability.mut from rfl]
               try dsimp only
               rw [hRef0]; try dsimp only; rw [hP]; try dsimp only; rw [hLoad]
-              dsimp only [vecValidInMem]
-              rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+              dsimp only [vecRefValidInMem, vecBufferValidInMem]
+              rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
               rw [ite_bool_false (!Nat.blt c.toNat isizeMaxBytes)
                 (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf]; rfl)]
               rw [hBuf]

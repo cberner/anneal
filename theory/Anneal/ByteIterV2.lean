@@ -530,6 +530,18 @@ theorem spans_apart {it : AllocId} {k : Nat} {p : PtrVal} {n : UInt64}
       rw [hN]
       cases Nat.beq k 0 <;> cases Nat.beq (n.toNat * 1) 0 <;> rfl
 
+-- Private iterator layouts never denote a captured byte or buffer view.
+private theorem IterTyV2.privateId {l : StructLayout} {c : Option Nat}
+    (t : IterTyV2 l c) : Nat.ble l.id 4294967295 = false := by
+  have range : (Nat.ble 4294967296 l.id && Nat.blt l.id 8589934592) = true := by
+    cases c <;> exact t.state
+  have lo := Nat.le_of_ble_eq_true (Anneal.InitLemmas.bool_and_left range)
+  cases hi : Nat.ble l.id 4294967295 with
+  | false => rfl
+  | true =>
+    exact False.elim (Nat.not_succ_le_self 4294967295
+      (Nat.le_trans lo (Nat.le_of_ble_eq_true hi)))
+
 /-- The receiver of `Iterator::next` is this local. -/
 theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
     {l : StructLayout} {c : Option Nat} {p : PtrVal} {n : UInt64}
@@ -538,18 +550,25 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
   let ⟨a, hA, hB⟩ := h.cell
   have hD := iter_decode h.ty h.width h.count
   have hLay := h.ty.layout
+  have shape : l = ⟨l.id, iterSize c, l.alignLog2, iterOffsets c⟩ := by
+    rw [← h.ty.size, ← h.ty.offsets]
+  have hid := h.ty.privateId
+  have view : isByteViewV2 (iterTy l c) = false := by
+    have eq : isByteViewV2 (iterTy l c) = (Nat.ble l.id 4294967295 && true) := by
+      cases c <;> rfl
+    rw [eq, hid]
+    rfl
   have hTake : (a.bytes.drop 0).take (iterSize c) = iterBytes p n c := by
     rw [hB]
     exact take_all (iterBytes_length p n c)
   refine ⟨?_, ⟨_, hLay, ?_⟩, ?_, ?_⟩
-  · have hP : (!isSupportedV2PointeeTy (iterTy l c) &&
-        !(isIteratorReceiverV2 (iterTy l c) ||
-          isOwnedDataTyV2 (iterTy l c))) = false := by
+  · have hP : unsupportedSizedRefV2 (iterTy l c) = false := by
       have hR : isIteratorReceiverV2 (iterTy l c) =
           (isSliceIteratorState (iterTy l c) && true) := by
         cases c <;> rfl
-      rw [hR, h.ty.state]
-      cases isSupportedV2PointeeTy (iterTy l c) <;> rfl
+      unfold unsupportedSizedRefV2
+      rw [hR, h.ty.state, Bool.true_and, Bool.or_true]
+      exact Bool.and_false _
     rw [refValidInMem_ptr_eq m .mut _ _ (by cases c <;> rfl)
       (by cases c <;> rfl)]
     unfold refPtrBody
@@ -566,6 +585,17 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
     · rw [hA.mutOk rfl]
       cases Nat.blt 0 (iterSize c) <;> rfl
     · rw [hTake, hD]
+      dsimp only
+      rw [view]
+      have loans : keyBufferLoansV2 m (iterTy l c) (iterVal p n c) = .ok [] := by
+        have ordinary : isBufferViewV2 (iterTy l c) = false := by
+          rw [shape]
+          cases c <;> unfold isBufferViewV2 isServiceBufferV2 <;>
+            dsimp only [iterTy, iterSize, iterOffsets] <;> rw [hid] <;> rfl
+        unfold keyBufferLoansV2
+        rw [ordinary, shape]
+        cases c <;> rfl
+      rw [loans, shape]
       cases c <;> rfl
   · unfold loadMutSwapEndpointV2
     dsimp only
@@ -606,6 +636,7 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
     have hH : tyHasNestedHeapHandleV2 (.ref .mut (iterTy l c)) = false := by
       have hN : tyHasNestedHeapHandleV2 (.ref .mut (iterTy l c)) =
           (!isSliceIteratorState (iterTy l c) && true || false || false) := by
+        rw [shape]
         cases c <;> rfl
       rw [hN, h.ty.state]
       rfl
@@ -614,7 +645,12 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
           refAccessSpans (.ref .mut (iterTy l c)) (.ptr (cellPtr it)) ++
             (refAccessSpans bytesRef (.slicePtr p n) ++ [] ++ []) := by
       unfold valueAccessSpansList tyListHasNestedHeapHandleV2
-      rw [hH]
+      have direct : isByteViewRefV2 (.ref .mut (iterTy l c)) = false := by
+        rw [shape]
+        cases c <;> unfold isByteViewRefV2 <;>
+          dsimp only [iterTy, iterSize, iterOffsets, bytesRef] <;>
+          unfold isByteViewV2 isServiceBufferV2 <;> dsimp only <;> rw [hid] <;> rfl
+      rw [hH, List.any_cons, direct]
       cases c <;> rfl
     rw [hV, hR, List.append_nil, List.append_nil]
     exact hO
@@ -1116,11 +1152,14 @@ theorem make_enumerate {m : MemoryState} {l k : StructLayout} {p : PtrVal}
     change 0 + n.toNat < _
     rw [Nat.zero_add]
     exact Anneal.InitLemmas.u64_toNat_lt n
-  change (if (!isSliceIteratorState (.struct_ l [bytesRef])) = true then
+  change (if (!(isSliceIteratorState (iterTy l none) ||
+      isSharedRecordCursor (iterTy l none))) = true then
       CoreCallOutcome.fault .unsupported
     else makeSliceIterator m (iterTy k (some 0))
       [bytesRef, .int .isize false] [.slicePtr p n, iteratorUsize 0]) = _
-  refine stepF (not_true_false hT.state) ?_
+  refine stepF ?_ ?_
+  · rw [hT.state]
+    rfl
   unfold makeSliceIterator iterTy
   dsimp only
   refine stepF ?_ (stepF ?_ rfl)
@@ -1143,7 +1182,9 @@ theorem into_iter {m : MemoryState} {l : StructLayout} {c : Option Nat}
     execCoreCallOpWithMemOutcome m .sliceIntoIter
       [(iterTy l c, iterVal p n c)] (iterTy l c) =
         .ok (iterVal p n c) m := by
-  change (if (!isSliceIteratorState (iterTy l c) ||
+  change (if (!(isSliceIteratorState (iterTy l c) ||
+      isBufferCursorV2 (iterTy l c) || isSharedRecordCursor (iterTy l c) ||
+      isChildChainV2 true (iterTy l c)) ||
       !MirTy.beq (iterTy l c) (iterTy l c)) = true then
       CoreCallOutcome.fault .unsupported
     else if (!tryPayloadValidV2 m (iterTy l c) (iterVal p n c)) = true then

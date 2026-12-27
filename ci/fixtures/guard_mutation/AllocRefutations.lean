@@ -838,6 +838,27 @@ theorem refute_page_vec_index_full :
     view (.int .isize false, usizeScalarVal 0) = some (.error .unsupported) :=
   ⟨rfl, rfl⟩
 
+/-- A scalar index borrows an element. A range borrows a slice.
+The allocation has a spare byte, but only one initialized byte. -/
+theorem refute_m2_vec_index_range :
+    let m := keyMemory (keyBound slice 24) borrowed
+    let arg := (MirTy.ref .shared bytes, Val.ptr (pagePtr 3))
+    let word := MirTy.int .isize false
+    let span := fun a b => (MirTy.range word, Val.range a b)
+    let call := fun op index dst => execAllocCoreCallOutcome m op [arg, index] dst
+    let first := (word, usizeScalarVal 0)
+    let item := MirTy.ref .shared (.int .i8 false)
+    call .vecIndex first item = some (.ok (.ptr (pagePtr 2)) m) ∧
+    call .vecIndexRange (span 0 1) slice = some (.ok (.slicePtr (pagePtr 2) 1) m) ∧
+    call .vecIndexRange (span 1 1) slice =
+      some (.ok (.slicePtr ⟨some 2, 1, .isize⟩ 0) m) ∧
+    call .vecIndexRange (span 1 0) slice = some .panicked ∧
+    call .vecIndexRange (span 0 2) slice = some .panicked ∧
+    call .vecIndexRange first slice = some (.fault .unsupported) ∧
+    call .vecIndexRange (span 0 1) item = some (.fault .unsupported) ∧
+    call .vecIndex (span 0 1) slice = some (.fault .unsupported) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 private def messageTy : MirTy :=
   .struct_ ⟨8589934592, 24, 3, [0]⟩ [bytes]
 
@@ -934,6 +955,207 @@ theorem refute_page_error_string :
       | _ => false) = true ∧
     execAllocCoreCallOutcome m1 .stringAsStr [recv] (.ref .shared .str) =
       some (.ok arg.2 m1) :=
+  ⟨rfl, rfl⟩
+
+private def loanPair : MirTy :=
+  .struct_ ⟨30064771072, 32, 3, [16, 0]⟩ [slice, slice]
+
+private def loans (p : PtrVal) : Val :=
+  .tuple [.slicePtr (pagePtr 2) 1, .slicePtr p 1]
+
+private noncomputable def loanMemory (elem : MirTy) (v : Val) (n : UInt64) :
+    MemoryState :=
+  let bs := bufferBytes elem v
+  let a : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut
+      bytes := bs ++ List.replicate bs.length .uninit }
+  let b : Allocation :=
+    { allocId := 2, alignLog2 := 0, mutability := .mut, bytes := [.init 5 none, .uninit] }
+  let c : Allocation :=
+    { allocId := 3, alignLog2 := 3, mutability := .mut
+      bytes := bufferBytes (.vec elem) (.vec (pagePtr 1) 2 n) }
+  { allocations := [a, b, c], nextAllocId := 4 }
+
+/-- The existing pair may share both inputs with the new element.
+Neither the mutable header nor an expired allocation can be borrowed
+by the incoming value. A Cow can transfer an independent owner. -/
+theorem refute_m2_push_loans :
+    let good := loans (pagePtr 2)
+    let m := loanMemory loanPair good 1
+    let call := fun v => evalVecPushOutcome m loanPair (pagePtr 3) v
+    let transfer := fun n => evalVecPushOutcome
+      (loanMemory pageCow borrowed n) pageCow (pagePtr 3) owned
+    (match call good with | .ok .unit _ => true | _ => false) = true ∧
+    call (loans (pagePtr 8)) = .fault .undefined ∧
+    call (loans (pagePtr 3)) = .fault .undefined ∧
+    (match transfer 0 with | .ok .unit _ => true | _ => false) = true ∧
+    transfer 1 = .fault .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Bounded indexing uses the stride of a pair. Validate both loans
+of the source even for an empty result. -/
+theorem refute_m2_pair_range :
+    let mem := fun i => loanMemory loanPair (loans (pagePtr i)) 1
+    let arg := (MirTy.ref .shared (.vec loanPair), Val.ptr (pagePtr 3))
+    let get := fun i a b => execAllocCoreCallOutcome (mem i) .vecIndexRange
+      [arg, (.range (.int .isize false), .range a b)] (.ref .shared (.slice loanPair))
+    get 2 0 1 = some (.ok (.slicePtr (pagePtr 1) 1) (mem 2)) ∧
+    get 2 1 1 = some (.ok (.slicePtr ⟨some 1, 32, .isize⟩ 0) (mem 2)) ∧
+    get 2 1 0 = some .panicked ∧ get 2 0 2 = some .panicked ∧
+    get 8 0 0 = some (.fault .undefined) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem refute_m2_constructor_reserve :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let pair := MirTy.struct_ ⟨30064771072, 32, 3, [0, 16]⟩ [slice, slice]
+    evalVecWithCapacityOutcome entryMemory pair 0 =
+      .ok (.vec (danglingAligned 3) 0 0) entryMemory ∧
+    evalVecWithCapacityOutcome entryMemory slice 0 = .fault .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- In-place collection consumes the initialized prefix. An owned
+key retains its allocation, while a borrowed one gets a fresh copy. -/
+theorem refute_m2_collect_slots :
+    let mapper := MirTy.struct_ ⟨4294967297, 32, 3, [0, 24]⟩
+      [.vec pageCow, .fnDef 8]
+    let v := Val.vec (pagePtr 1) 1 1
+    let run := fun key => execAllocCoreCallOutcome (input key) .vecCollectOwned
+      [(mapper, .tuple [v, .unit])] (.vec bytes)
+    run owned = some (.ok v (input owned)) ∧
+      (match run borrowed with
+       | some (.ok (.vec _ 1 1) m) =>
+         match loadIndirectV2 m bytes ⟨1, 0⟩ with
+         | .ok (some elem) => copied (.ok elem m)
+         | _ => false
+       | _ => false) = true :=
+  ⟨rfl, rfl⟩
+
+private def wordTy := MirTy.int .isize false
+private def planRange := MirTy.range wordTy
+private def rangePair := MirTy.struct_ ⟨8, 32, 3, [0, 16]⟩ [planRange, planRange]
+private def dequeTy :=
+  let slot := MirTy.union_ ⟨22, 32, 3, [0, 0]⟩ [.unit, .array wordTy 4]
+  MirTy.struct_ ⟨8589934594, 32, 3, [0, 24]⟩ [.vec slot, wordTy]
+
+private noncomputable def stored (ty : MirTy) (v : Val)
+    (payload : List AllocByte) (align : Nat := 3) : MemoryState :=
+  let hdr := Allocation.mk 1 3 .mut (bufferBytes ty v) true
+  let data := Allocation.mk 2 align .mut payload true
+  { allocations := [hdr, data], nextAllocId := 3 }
+
+/-- Borrowed bytes keep the old allocation. Cloning must copy the
+one initialized byte to a new allocation and exclude spare capacity. -/
+theorem refute_m2_option_vec :
+    let ty := MirTy.option bytes
+    let m := stored ty (.optionVal (some (.vec (pagePtr 2) 2 1)))
+      [.init 41 none, .uninit] 0
+    let call := fun op dst => execAllocCoreCallOutcome m op
+      [(.ref .shared ty, .ptr (pagePtr 1))] dst
+    let clone := match call .optionCloneVec ty with
+      | some (.ok (.optionVal (some v)) mem) => copied (.ok v mem)
+      | _ => false
+    call .optionVecAsDeref (.option slice) =
+        some (.ok (.optionVal (some (.slicePtr (pagePtr 2) 1))) m) ∧
+      clone = true ∧
+      call .optionVecAsDeref ty = some (.fault .unsupported) ∧
+      call .optionCloneVec (.option slice) = some (.fault .unsupported) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Word copies need the entire initialized word, even if byte zero
+is valid. Neither byte slices nor byte-vector results match. -/
+theorem refute_m2_slice_to_vec_usize :
+    let src := MirTy.ref .shared (.slice wordTy)
+    let p := Val.slicePtr (pagePtr 2) 1
+    let call := fun m t dst => execAllocCoreCallOutcome m .sliceToVecUsize [(t, p)] dst
+    let item := usizeScalarVal 1025
+    let good := stored .unit .unit (bufferBytes wordTy item)
+    let copied := match call good src (.vec wordTy) with
+      | some (.ok (.vec _ 1 1) mem) =>
+        loadIndirectV2 mem wordTy ⟨3, 0⟩
+      | _ => .error .unsupported
+    copied = .ok (some item) ∧
+      call (stored .unit .unit [.init 1 none]) src (.vec wordTy) =
+        some (.fault .undefined) ∧
+      call good src bytes = some (.fault .unsupported) ∧
+      call good slice (.vec wordTy) = some (.fault .unsupported) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The last element, including both endpoints, moves to Some.
+The length decreases by one, keeping the same buffer and capacity. -/
+theorem refute_m2_vec_pop :
+    let opt := MirTy.adtEnum ⟨7, 24, 3, .isize, true, [0, 1], 0, .i64,
+      false, 0, 1, .direct⟩
+      [.struct_ ⟨8, 24, 3, []⟩ [], .struct_ ⟨9, 24, 3, [8]⟩ [planRange]]
+    let v := MirTy.vec planRange
+    let hdr := fun n => Val.vec (pagePtr 2) 2 n
+    let buf := bufferBytes planRange (.range 1 4) ++ bufferBytes planRange (.range 8 9)
+    let m := stored v (hdr 2) buf
+    let call := fun t => execAllocCoreCallOutcome m .vecPop
+      [(.ref .mut v, .ptr (pagePtr 1))] t
+    let result := match call opt with
+      | some (.ok (.adtVal 1 (.tuple [.range 8 9])) mem) =>
+        loadIndirectV2 mem v ⟨1, 0⟩
+      | _ => .error .unsupported
+    result = .ok (some (hdr 1)) ∧ call .unit = some (.fault .unsupported) :=
+  ⟨rfl, rfl⟩
+
+/-- An empty extension moves a vector with spare capacity and retires
+its allocation. Reserving one more slot leaves the length at zero. -/
+theorem refute_m2_deque :
+    let buf := Val.vec (danglingAligned 3) 0 0
+    let m := stored dequeTy (.tuple [buf, usizeScalarVal 0])
+      (List.replicate 32 .uninit)
+    let recvr := (MirTy.ref .mut dequeTy, Val.ptr (pagePtr 1))
+    let extra := (wordTy, usizeScalarVal 1)
+    let source := (MirTy.vec rangePair, Val.vec (pagePtr 2) 1 0)
+    let call := fun op arg dst => execAllocCoreCallOutcome m op [recvr, arg] dst
+    let reserve := match call .dequeReserve extra .unit with
+      | some (.ok .unit mem) =>
+        match readDequeV2 mem .shared dequeTy (pagePtr 1) with
+        | .ok (v, 0) => Nat.blt 0 v.cap.toNat
+        | _ => false
+      | _ => false
+    let moved := match call .dequeExtend source .unit with
+      | some (.ok .unit mem) =>
+        match findAllocation 2 mem.allocations with
+        | some a => !a.live
+        | _ => false
+      | _ => false
+    reserve = true ∧ moved = true ∧
+      call .dequeReserve extra wordTy = some (.fault .unsupported) ∧
+      call .dequeExtend source wordTy = some (.fault .unsupported) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private def recordCursor (e : MirTy) :=
+  MirTy.struct_ ⟨4294967297, 32, 3, [0, 24]⟩ [.vec e, wordTy]
+
+/-- A reversed cursor takes the last pair and decrements the
+exclusive upper bound. The lower bound stays put. -/
+theorem refute_m2_vec_into_iter_next_back :
+    let ty := recordCursor rangePair
+    let hdr := fun (last : UInt64) (first : Nat) =>
+      Val.tuple [.vec (pagePtr 2) 2 last, usizeScalarVal first]
+    let x := Val.tuple [.range 1 2, .range 2 4]
+    let y := Val.tuple [.range 4 8, .range 8 9]
+    let m := stored ty (hdr 2 0) (bufferBytes rangePair x ++ bufferBytes rangePair y)
+    let step := fun op => execAllocCoreCallOutcome m op
+      [(.ref .mut ty, .ptr (pagePtr 1))] (.option rangePair)
+    let state := fun op => match step op with
+      | some (.ok (.optionVal (some v)) mem) =>
+        some (v, loadIndirectV2 mem ty ⟨1, 0⟩)
+      | _ => none
+    state .vecIntoIterNext = some (x, .ok (some (hdr 2 1))) ∧
+      state .vecIntoIterNextBack = some (y, .ok (some (hdr 1 0))) :=
+  ⟨rfl, rfl⟩
+
+/-- A path owns the allocation until its interval is empty. A
+lower bound beyond the end cannot release even a zero-capacity buffer. -/
+theorem refute_m2_vec_into_iter_retire :
+    let elem := MirTy.struct_ ⟨30, 16, 3, [0, 8]⟩
+      [.opaqueHandle ⟨31, 8, 3, []⟩, wordTy]
+    let call := fun first => dropGlueV2 entryMemory (recordCursor elem)
+      (.tuple [.vec (danglingAligned 3) 0 0, usizeScalarVal first])
+    call 0 = .ok entryMemory ∧ call 1 = .error .unsupported :=
   ⟨rfl, rfl⟩
 
 end GuardMutation

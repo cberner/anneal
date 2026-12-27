@@ -1497,6 +1497,28 @@ noncomputable def projsFieldOrDowncastV2 : List ProjectionElem → Bool
   | .field _ _ :: rest | .downcast _ :: rest => projsFieldOrDowncastV2 rest
   | _ :: _ => false
 
+/-- A layout-bearing enum with owned payloads can hold multiple
+independently dropped fields. As in moveLocalPlaceV2, check each active
+variant in memory and leave the discriminant and siblings intact.
+A single-field immediate keeps its existing moved-discriminant rule.
+A borrowed Option<Range<usize>> has already moved to a stack slot.
+Read its entire pair of bounds through the checked Some downcast.
+See isOwnedDataTyV2 for the layout of the two endpoints. -/
+noncomputable def storedVariantMoveV2 (ty : MirTy) (slot : LocalSlot)
+    (projs : List ProjectionElem) : Bool :=
+  match ty, projs with
+  | .adtEnum _ vs, .downcast vi :: .field fi _ :: rest =>
+    let immediateSingle := match slot, getElem? vs vi with
+      | .immediate _, some (.struct_ _ [_]) => rest.isEmpty && Nat.beq fi 0
+      | _, _ => false
+    let storedRange := match slot, vs with
+      | .indirect _, [.struct_ _ [], .struct_ _ [.range (.int .isize false)]] =>
+        Nat.beq vi 1 && Nat.beq fi 0 && rest.isEmpty
+      | _, _ => false
+    !immediateSingle && projsFieldOrDowncastV2 rest && isOwnedDataTyV2 ty &&
+      (tyHasHeapHandleV2 ty || storedRange) && (layoutOfTyV2 ty).isSome
+  | _, _ => false
+
 /-- A `move` out of the nested field/variant chain `(_t.idx).rest` (`rest`
 non-empty, holding only `.field` and `.downcast` elements, and containing at
 least one `.downcast`) of a tuple `_t` held directly in its local slot `slot`,
@@ -1610,6 +1632,31 @@ noncomputable def readOptionTupleFieldV2 (locals : List LocalSlot) (mem : Memory
             | _ => .error .undefined
   | _ => .error .unsupported
 
+/-- A pair cursor can be advanced only through its private borrow. -/
+noncomputable def isPairCursorRefV2 : MirTy → Bool
+  | .ref .mut cursor => isPairCursorV2 cursor || isSharedRecordCursor cursor ||
+    isRecordIntoIter cursor || isPathCursor cursor
+  | _ => false
+
+/-- Private locals extend the ordinary type grammar only for unprojected
+reads. A fresh vector with borrowing elements can move into an aggregate.
+Copying its ownership would leave two owners of the same allocation. -/
+noncomputable def unsupportedLocalReadV2 (isMove : Bool) (ty : MirTy) : Bool :=
+  !isSupportedV2LocalTy ty && !isByteViewRefV2 ty &&
+    !isPrefixLocalV2 ty && !isIndexLocalV2 ty &&
+    !isPairCursorRefV2 ty && !isRangeMetadataV2 ty &&
+    !isBranchCallbackV2 ty && !isBranchEnvV2 ty && !isChildViewV2 ty &&
+    !isChildOptionV2 ty && !isBoundComparison ty && !isLeafFactoryRef ty &&
+    !isLeafFactory ty &&
+    !(isSplitLoanV2 ty && !isBufferCursorV2 ty) &&
+    !(isMove && (isRingCursorV2 ty || isEntryMapV2 ty || isEntryMapperEnv ty ||
+      isSharedQueryEnv ty || isGuardEnv ty || isRangeMapV2 ty ||
+      isChildCursorV2 ty || isBoundCursorV2 ty ||
+      isSharedRecordCursor ty || isRecordIntoIter ty || isPathCursor ty ||
+      isBorrowingVectorV2 ty || isOwnedKeyCursor ty ||
+      isPairCursorV2 ty || isServiceBufferV2 ty || isBufferCursorV2 ty ||
+      isSplitTupleV2 ty || isSplitResultV2 ty))
+
 /-- Read a projected `Place` in Profile v2, supporting unprojected locals,
 immediate tuple/range/array `.field`/`.constantIndex` projections, and `.deref`
 (optionally followed by sub-projections) on sized references and raw pointers.
@@ -1692,7 +1739,7 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
   | some baseTy, some slot =>
     match place.projection with
     | [] =>
-      if !isSupportedV2LocalTy baseTy then
+      if unsupportedLocalReadV2 isMove baseTy then
         .error .unsupported
       else
         match slot with
@@ -1897,7 +1944,9 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
               | _ => false
           | _, _, _ => false
         if isMove && !allowDowncastMove then
-          if !projsFieldOrDowncastV2 place.projection then .error .unsupported
+          if storedVariantMoveV2 baseTy slot place.projection then
+            moveLocalPlaceV2 bodyLocals locals mem place
+          else if !projsFieldOrDowncastV2 place.projection then .error .unsupported
           else moveVariantFieldV2 bodyLocals locals mem place
         else
           match resolveIndexProjsV2 bodyLocals locals mem place.projection with
@@ -1939,9 +1988,10 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
   | _, _ => .error .unsupported
 
 /-- Return `true` when a move of `projs` out of a local of type `ty` in `slot`
-is one that `readPlaceV2` runs only for the sequential model: it takes a field
-out of a variant, and the variant has other fields or the enum is in memory
-(`moveLocalPlaceV2`). A move out of a dead local is undefined in every model. -/
+needs the sequential variant move in memory. Concurrent traces cannot
+represent that access. Tree Borrows uses an allocation tree for the
+subset that `storedVariantMoveV2` selects. A move out of
+a dead local is undefined in every model. -/
 noncomputable def moveOnlySequentialV2 (ty : MirTy) (slot : LocalSlot)
     (projs : List ProjectionElem) : Bool :=
   match slot, projs with
@@ -1968,9 +2018,10 @@ noncomputable def operandHasDowncastV2 : Operand → Bool
   | .constant _ => false
 
 /-- Return `true` when only the sequential model evaluates `op`: it moves out of
-a variant in memory (`moveOnlySequentialV2`), or it reads a payload in memory
-that no other model projects into (`cutSequentialPayloadV2`). It reads memory
-behind a dereference and in a local that is there. A move of a field of a struct
+a variant in memory with no checked Tree Borrows move, or it reads a
+payload in memory that no other model projects into
+(`cutSequentialPayloadV2`). It reads memory behind a dereference and
+in a local that is there. A move of a field of a struct
 puts the local there (`moveLocalPlaceV2`), one of a field of a tuple does not.
 An operand that is undefined before it gets to the payload is so in every
 model. -/
@@ -1985,7 +2036,8 @@ noncomputable def operandOnlySequentialV2 (bodyLocals : List MirTy)
       | .field _ _ :: _, _, .tuple _ => false
       | .field _ _ :: _, _, _ => isMove
       | _, _, _ => false
-    isMove && moveOnlySequentialV2 ty slot place.projection ||
+    isMove && moveOnlySequentialV2 ty slot place.projection &&
+      !storedVariantMoveV2 ty slot place.projection ||
       inMemory &&
         match cutSequentialPayloadV2 ty place.projection with
         | none => false
@@ -2721,6 +2773,8 @@ noncomputable def readPlaceTb (bodyLocals : List MirTy)
           match baseTy, slot, projs with
           | .tuple _, _, _ => false
           | _, .immediate (Option.some _), .field _ _ :: _ => true
+          | _, .immediate (Option.some _), .downcast _ :: _ =>
+            storedVariantMoveV2 baseTy slot projs
           | _, _, _ => false
       let preRes : Except FaultKind (List LocalSlot × List TbTagVal × StateTb) :=
         if needPromote then
@@ -2735,8 +2789,8 @@ noncomputable def readPlaceTb (bodyLocals : List MirTy)
             resolveIndexProjsV2 bodyLocals locals0 st0.mem projs with
         | .error k, _ | _, .error k => .error k
         | .ok st1, .ok projs' =>
-          -- Tree Borrows has no such payload in memory, and no tree for the
-          -- allocation that such a move makes for the local.
+          -- Reject projections without a corresponding tree. Stored
+          -- variant moves already have one or promote the local above.
           match localReadOnlySequentialV2 bodyLocals locals0 st1.mem slot isMove
               place with
           | true => .error .unsupported
@@ -2753,7 +2807,12 @@ noncomputable def readPlaceTb (bodyLocals : List MirTy)
                   mplace.offset baseTy [] projs' with
               | .error k => .error k
               | .ok (_, off, st1') =>
-                let deinit := isMove && !projsHaveDowncastV2 projs'
+                -- A stored move writes the field in the borrow tree
+                -- and clears its pointer tags. Through a downcast,
+                -- moveLocalPlaceV2 retains the bytes in mem1 so later
+                -- projections can still read a niche discriminant.
+                let deinit := isMove && (!projsHaveDowncastV2 projs' ||
+                  storedVariantMoveV2 baseTy curSlot projs')
                 match tbCommitMemRead st1' mem1 leafTy mplace.allocId off
                     rootTagOpt optVal deinit with
                 | .error k => .error k

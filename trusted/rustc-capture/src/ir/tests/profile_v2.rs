@@ -125,6 +125,7 @@ fn profile_v2_option_range_and_core_call_type_guards() {
         assert!(!ty.is_owned_data());
         assert!(!Ty::Vec { elem: Box::new(ty) }.is_supported_tb_local());
     }
+    // A shared guard on &mut Range<usize> can read the bounds.
     assert!(Ty::Ref {
         mutability: Mutability::Shared,
         pointee: Box::new(Ty::Ref {

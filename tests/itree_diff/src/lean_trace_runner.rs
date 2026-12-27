@@ -375,6 +375,24 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.Step.RvaluesV2",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Ops",
+            "Trusted.MirSemantics.Enum",
+            "Trusted.MirSemantics.Layout",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.State",
+            "Trusted.MirSemantics.CoreContracts",
+            "Trusted.MirSemantics.AllocContracts",
+            "Trusted.MirSemantics.Step.V1Core",
+            "Trusted.MirSemantics.Step.PlacesV2",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.Step.CoreDispatchV2",
         rel_tree: "trusted/lean",
         deps: &[
@@ -394,24 +412,8 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.VecContracts",
             "Trusted.MirSemantics.SliceContracts",
             "Trusted.MirSemantics.CollectionContracts",
-        ],
-    },
-    LeanDagSpec {
-        module: "Trusted.MirSemantics.Step.RvaluesV2",
-        rel_tree: "trusted/lean",
-        deps: &[
-            "Trusted.MirAst",
-            "Trusted.MirModel",
-            "Trusted.MirSemantics.Ops",
-            "Trusted.MirSemantics.Enum",
-            "Trusted.MirSemantics.Layout",
-            "Trusted.MirSemantics.Memory",
-            "Trusted.MirSemantics.Bytes",
-            "Trusted.MirSemantics.State",
-            "Trusted.MirSemantics.CoreContracts",
-            "Trusted.MirSemantics.AllocContracts",
-            "Trusted.MirSemantics.Step.V1Core",
             "Trusted.MirSemantics.Step.PlacesV2",
+            "Trusted.MirSemantics.Step.RvaluesV2",
         ],
     },
     LeanDagSpec {
@@ -2529,7 +2531,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .vec _ | .structural _ | .btreeSet _
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
               | .partialEqNe _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
-              | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
+              | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice | .sliceAsRefBytes
               | .slice _
               | .scalarClone _ | .manuallyDropDeref _ _ | .unsafeCellGet _ | .unsafeCellRawGet _
               | .unsafeCellGetMut _ | .cellAsPtr _ | .cellGet _ | .cellSet _ | .cellReplace _
@@ -2585,17 +2587,38 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .cowClone
               | .cowFromSlice
               | .cowFromVec
+              | .cowIdentity
               | .cowIntoOwned
               | .boundAsRef
               | .vecIndexFull
+              | .vecIndexRange
+              | .arcServiceRef
               | .arcAsBytes
               | .arcCloneBytes
               | .boundMapBytes
               | .sliceToVecBytes
+              | .iterChain
+              | .rangeIsEmpty
+              | .optionOrRange
+              | .optionEqWordRef
+              | .dequeExtend
+              | .dequePushFront
+              | .dequeReserve
+              | .dequeLen
+              | .vecExtendMove
+              | .optionMapToVec
+              | .vecIntoIterNextBack
+              | .vecIntoIterRev
+              | .optionVecAsDeref
+              | .optionCloneVec
+              | .sliceLastMut
+              | .vecPop
+              | .sliceToVecUsize
               | .strToString
               | .stringAsStr
               | .vecIntoIter
               | .vecIntoIterNext
+              | .vecCollectOwned
               | .sliceTake
               | .sliceMap
               | .sliceTakeWhile

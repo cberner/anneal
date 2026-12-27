@@ -35,8 +35,8 @@ noncomputable abbrev resuming (u : StateTb) (fid : Nat) (p : PtrVal) (t child : 
 variable {s u : StateTb} {p : PtrVal} {t child loan : TbTagVal} {cm : CallerMemory}
 
 theorem dispatch : startQueryTb prog (calling s p t loan) = some (body_1,
-    enterCalleeTb {bodyMeta := []} prog (queryParent p t) [] (calling s p t loan) 1 body_1
-      [(tokenRef,key p)] [loan] (localPlace 0) (some 1)) := rfl
+    tbContinueStep (enterCalleeTb {bodyMeta := []} prog (queryParent p t) []
+      (calling s p t loan) 1 body_1 [(tokenRef,key p)] [loan] (localPlace 0) (some 1))) := rfl
 
 noncomputable def toStep (res : StepResult StateTb (TerminalOut × StateTb)) :
     StepResult StateTb TerminalOut :=
@@ -101,6 +101,7 @@ theorem invoke (h : ValidEntryArgsTb body_0 ⟨[key p],cm⟩)
     let ⟨z,same,done⟩ := restoreAnswer (p := p) (t := tag) (ready.toPreserve.trans keep) top' c
     have call : startQueryTb prog cur = some (body_1,.step next) := by
       rw [dispatch,pushed]
+      rfl
     have sel : stubForV2 body_1 contracts = some (observation body_1.identity tokenLayout answer) := rfl
     refine ⟨z,same,Exact.query (f := callee) (caller := parent) (rest := [])
       (vs := [key p]) rfl call rfl sel rfl rfl ?_ ?_ done⟩

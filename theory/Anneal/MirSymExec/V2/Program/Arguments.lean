@@ -53,8 +53,9 @@ theorem disjoint {m : MemoryState} {ts : List MirTy} {vs : List Val}
     (h : PlainArgs m ts vs) :
     spansPairwiseDisjoint (valueAccessSpansList m ts vs) = true := by
   unfold valueAccessSpansList
-  rw [h.heap, ite_bool_true (b := !false) rfl, h.empty]
-  rfl
+  rw [h.heap, ite_bool_true (b := !false) rfl, h.empty,
+    byteViewSpansV2_of_empty m h.empty]
+  cases ts.any isByteViewRefV2 <;> rfl
 
 theorem nil (m : MemoryState) : PlainArgs m [] [] :=
   ⟨rfl, rfl, rfl, rfl⟩

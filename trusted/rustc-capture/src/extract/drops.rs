@@ -763,6 +763,46 @@ fn place_with_variant_field(
     ir::Place { local: place.local, projection }
 }
 
+/// Retain the MIR drop place and successor for a Global page path.
+/// Vec and IntoIter drop the remaining slice in place before freeing
+/// the allocation. Rev delegates to its field. A live opaque element
+/// needs the external lease destructor and cannot run as ordinary glue.
+/// "ptr::drop_in_place" takes the raw slice pointer
+/// "ptr::slice_from_raw_parts_mut(self.as_mut_ptr(), self.len)".
+/// "ptr::drop_in_place(guard.0.as_raw_mut_slice());"
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L4286-L4293
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/into_iter.rs#L541-L558
+pub(super) fn drop_lease_path<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    place: ir::Place,
+    raw: ty::Ty<'tcx>,
+    target: u32,
+    unwind: ir::UnwindAction,
+    in_cleanup: bool,
+) -> Result<RawTerminator> {
+    let (kind, pair, _) = super::calls::lease_path(tcx, raw)
+        .ok_or("expected a Global vector or iterator of page leases")?;
+    if in_cleanup
+        || unwind != ir::UnwindAction::Unreachable
+        || !matches!(ty::Instance::resolve_drop_glue(tcx, raw).def,
+            ty::InstanceKind::DropGlue(_, Some(t)) if t == raw)
+    {
+        return Err("page path drop requires abort and concrete drop glue".into());
+    }
+    let elem = ty(tcx, pair)?;
+    let valid = if kind == super::calls::PathKind::Vector {
+        matches!(ty(tcx, raw)?, ir::Ty::Vec { elem: field } if *field == elem)
+    } else {
+        place.projection.is_empty()
+            && super::calls::slice_iter_local(tcx, raw)?
+                .is_some_and(|it| it.path_cursor_item() == Some(&elem))
+    };
+    if !valid {
+        return Err("unexpected page path layout".into());
+    }
+    Ok(RawTerminator::Resolved(ir::Terminator::Drop { place, target, unwind }))
+}
+
 /// Lower a `Drop` of authenticated sysroot `core::cell::BorrowRef` or
 /// `core::cell::BorrowRefMut` at `place` into `CellGet` + wrapping `Sub`/`Add`
 /// `1isize` + `CellReplace`, after verifying `tcx.instance_mir` via
@@ -992,6 +1032,10 @@ pub(super) fn elaborate_drop<'tcx>(
     let t = tcx
         .try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(raw_ty))
         .map_err(|_| format!("Drop of unnormalizable type {raw_ty:?} is unsupported"))?;
+    if super::calls::lease_path(tcx, t).is_some() {
+        let term = drop_lease_path(tcx, place, t, target, unwind, in_cleanup)?;
+        return Ok((vec![], term));
+    }
     let model = ty(tcx, t)?;
     if !t.needs_drop(tcx, typing_env) {
         if !matches!(
@@ -1011,6 +1055,63 @@ pub(super) fn elaborate_drop<'tcx>(
         return Ok((Vec::new(), RawTerminator::Resolved(ir::Terminator::Goto { block: target })));
     }
     if matches!(model, ir::Ty::OpaqueHandle(_)) {
+        // The Reference includes "Recursively running the destructor of
+        // all of its fields." after any user Drop implementation.
+        // The opt-in contract consumes the *whole* lease. It must
+        // cover all those effects, including field drops at the original
+        // address. No caller may observe that address through an alias.
+        // https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/destructors.md?plain=1#L7-L15
+        if let ty::Adt(adt, _) = *t.kind()
+            && (super::has_lease_drop_contract(adt.did())
+                || (!adt.did().is_local()
+                    && super::has_snapshot_contract()
+                    && model == super::SnapshotOp::token()?))
+            && !in_cleanup
+            && matches!(unwind, ir::UnwindAction::Unreachable)
+            && matches!(ty::Instance::resolve_drop_glue(tcx, t).def,
+                ty::InstanceKind::DropGlue(_, Some(glue_ty)) if glue_ty == t)
+        {
+            let mut statements = Vec::new();
+            let local = if place.projection.is_empty() {
+                place.local
+            } else {
+                // Calls consume locals. Carry out the projected move at
+                // the original drop site and preserve the move marks.
+                let tmp = temps.push_uninit_with_raw(model, Some(t))?;
+                statements.push(ir::Statement::Assign {
+                    local: tmp,
+                    value: ir::Rvalue::Use {
+                        operand: ir::Operand::MovePlace { place },
+                        with_retag: false,
+                    },
+                });
+                tmp
+            };
+            let arg = ir::Operand::Move { local };
+            let dst = temps.push_uninit(ir::Ty::Unit)?;
+            if !adt.did().is_local() {
+                return Ok((
+                    statements,
+                    RawTerminator::SnapshotCall {
+                        op: super::SnapshotOp::Drop,
+                        args: vec![arg],
+                        dst,
+                        target: Some(target),
+                        unwind,
+                    },
+                ));
+            }
+            return Ok((
+                statements,
+                RawTerminator::LocalCall {
+                    callee: adt.did().expect_local(),
+                    args: vec![arg],
+                    dst,
+                    target: Some(target),
+                    unwind,
+                },
+            ));
+        }
         return Err("Drop of an opaque stub handle requires its unknown destructor".into());
     }
     if matches!(model, ir::Ty::OpaqueBoxedError) {
@@ -1797,6 +1898,8 @@ pub(super) fn mentions_user_dtor<'tcx>(
 ///   have the only `Drop` impls whose code the model runs
 ///   (`Trusted.MirSemantics.dropVecV2`, `dropBoxV2`, and `dropGlueItemsV2`);
 ///   their elements, pointee, or items are walked in turn.
+///   A deque of range pairs has no element destructors. Its checked
+///   ring representation owns a single allocation.
 /// - `BTreeSet<T>` drops as the `Vec<T>` that represents it
 ///   (`Trusted.MirSemantics.CollectionContracts`), so its elements are walked.
 /// - A boxed backend error inside an enum keeps the live `Drop`.
@@ -1903,6 +2006,15 @@ pub(super) fn check_drop_glue_tree<'tcx>(
                 {
                     Ok(())
                 }
+                // Opaque fields have no Lean field layout. Even when all
+                // their original fields have ordinary glue, dropping one
+                // needs the consuming contract in elaborate_drop.
+                ir::Ty::OpaqueHandle(_) => {
+                    Err(format!("Drop of opaque lease {t:?} requires an explicit destructor"))
+                }
+                // The synthetic ring owns a single RawVec. Capture checked
+                // the exact Global allocator and drop-free range elements.
+                t if t.is_range_deque() => Ok(()),
                 ir::Ty::Vec { .. } | ir::Ty::Box { .. } => {
                     let Some(inner) = args.first().and_then(|arg| arg.as_type()) else {
                         return Err(format!("unsupported owned handle type in drop glue: {t:?}"));

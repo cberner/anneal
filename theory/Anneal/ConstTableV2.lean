@@ -359,13 +359,18 @@ theorem ByteArrayV2.refValid {t : MirTy} {n : Nat} (h : ByteArrayV2 t n)
   rw [hAcc.find]
   dsimp only
   refine stepF hP.notKey (stepF ?_ (stepF ?_ (stepF rfl (stepF hP.noCell ?_))))
-  · rw [hP.owned, Bool.or_true]
+  · unfold unsupportedSizedRefV2
+    rw [hP.owned, Bool.or_true]
     exact Bool.and_false _
   · rw [hAcc.live, hAcc.aligned]
     unfold isInBounds
     rw [ble_of_le hAcc.bounds]
     rfl
-  · rw [hD]
+  · have view : isByteViewV2 t = false := by cases h <;> rfl
+    have loans : keyBufferLoansV2 m t v = .ok [] := by cases h <;> rfl
+    rw [hD]
+    dsimp only
+    rw [view, loans]
     exact valid_of_walk hW
 
 theorem validateElems_ok {t : MirTy} {n : Nat} (h : ByteArrayV2 t n)

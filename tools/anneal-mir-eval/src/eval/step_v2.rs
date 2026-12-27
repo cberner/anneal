@@ -712,19 +712,25 @@ impl MachineState {
         let callee = (self.frames.pop(), self.moved_locals_per_frame.pop());
         let old_caller = self.frames[frame_idx - 1].locals.clone();
         let old_caller_moved = self.moved_locals_per_frame[frame_idx - 1].clone();
-        if let Err(err) =
-            self.write_call_result_v2(caller_body, dst_local, &result, ret_val, config)
-        {
+        let resumed = if let CallResult::Fold(term) = result {
+            self.resume_iterator_v2(program, caller_body, term, ret_val, config)
+        } else {
+            self.write_call_result_v2(caller_body, dst_local, &result, ret_val, config).map(|()| {
+                let frame = self.active_frame();
+                frame.block_idx = target;
+                frame.stmt_idx = 0;
+                StepOutcome::Stepped { summary: format!("return(->bb{target})") }
+            })
+        };
+        // A checked sum can abort on return from its mapper. Terminal
+        // steps roll back too, so put back both frames before returning.
+        if !matches!(resumed, Ok(StepOutcome::Stepped { .. })) {
             self.frames[frame_idx - 1].locals = old_caller;
             self.moved_locals_per_frame[frame_idx - 1] = old_caller_moved;
             self.frames.extend(callee.0);
             self.moved_locals_per_frame.extend(callee.1);
-            return Err(err);
         }
-        let frame = self.active_frame();
-        frame.block_idx = target;
-        frame.stmt_idx = 0;
-        Ok(StepOutcome::Stepped { summary: format!("return(->bb{target})") })
+        resumed
     }
 
     /// Write what a call produced to its destination in the active frame.
@@ -757,7 +763,7 @@ impl MachineState {
 
     /// Start unwinding out of the active frame's terminator
     /// (`Trusted.MirSemantics.evalUnwindPanicV2`).
-    fn eval_unwind_panic_v2(
+    pub(super) fn eval_unwind_panic_v2(
         &mut self,
         program: &Program,
         body: &Body,

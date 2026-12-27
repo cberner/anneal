@@ -169,12 +169,12 @@ theorem readNil_cases {bl : List MirTy} {l : List LocalSlot}
       | dead => intro h; cases h
       | partialTuple _ | movedEnumDiscr _ =>
         dsimp only
-        cases isSupportedV2LocalTy bt <;> (intro h; cases h)
+        cases unsupportedLocalReadV2 mv bt <;> (intro h; cases h)
       | immediate o =>
         dsimp only
-        cases isSupportedV2LocalTy bt with
-        | false => intro h; cases h
-        | true =>
+        cases unsupportedLocalReadV2 mv bt with
+        | true => intro h; cases h
+        | false =>
           cases mv with
           | false =>
             intro h
@@ -192,9 +192,9 @@ theorem readNil_cases {bl : List MirTy} {l : List LocalSlot}
                 fun _ => hS⟩
       | indirect mp =>
         dsimp only
-        cases isSupportedV2LocalTy bt with
-        | false => intro h; cases h
-        | true =>
+        cases unsupportedLocalReadV2 mv bt with
+        | true => intro h; cases h
+        | false =>
           cases loadIndirectV2 m bt mp with
           | error e => intro h; cases h
           | ok o =>

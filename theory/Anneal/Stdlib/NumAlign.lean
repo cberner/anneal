@@ -1611,8 +1611,7 @@ private theorem numAlign_evalOperandToSlotV2_copy_local
   dsimp only
   rw [hTy, hSlot]
   dsimp only
-  have hNotSupp : (!isSupportedV2LocalTy ty) = false := by rw [hSupp]; rfl
-  rw [hNotSupp]
+  rw [unsupportedLocalReadV2, hSupp]
   rfl
 
 private theorem numAlign_evalOperandToSlotV2_const_uint

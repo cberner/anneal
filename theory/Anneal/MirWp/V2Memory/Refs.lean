@@ -308,7 +308,20 @@ private theorem refPtrBody_shared_of_mut
             rw [hD] at h4
             cases o with
             | none => cases h4
-            | some decVal => exact recOwnedValidFromV2_shared_of_mut h4
+            | some decVal =>
+              dsimp only at h4
+              dsimp only
+              cases hv : isByteViewV2 pointee with
+              | true =>
+                rw [hv, ite_bool_true rfl] at h4
+                exact h4
+              | false =>
+                rw [hv, ite_bool_false rfl] at h4
+                cases hk : keyBufferLoansV2 m pointee decVal with
+                | error _ => rw [hk] at h4; cases h4
+                | ok _ =>
+                  rw [hk] at h4
+                  exact recOwnedValidFromV2_shared_of_mut h4
 
 /-- The two checks of a shared reference to an integer behind a reference
 agree. -/
@@ -462,16 +475,26 @@ private theorem refValid_ref_shared_of_mut {m : MemoryState} {rm : Mutability}
       | false =>
         rw [refValidInMem_nestedRef_eq m .shared rm rpt p hInt hStr hSlice]
         unfold refNestedRefBody
-        cases hInner : isNestedRefInnerPointeeV2 rpt with
-        | false => exact holder
-        | true =>
-          rw [hAid]
+        cases bad : (!Mutability.beq .shared .shared ||
+            !(isNestedRefInnerPointeeV2 rpt ||
+              MirTy.beq rpt (.range (.int .isize false)))) with
+        | true => exact holder
+        | false =>
+          rw [ite_bool_false rfl, hAid]
           dsimp only
           rw [hFind]
           dsimp only
-          rw [ite_bool_false (rfl : (!Mutability.beq .shared .shared || !true) = false),
-            ite_bool_false hBounds, hRead]
-          rw [refDataValidV2_ref_ptr, isRefPlaceTyV2_of_inner hInner] at inner
+          rw [ite_bool_false hBounds, hRead]
+          dsimp only
+          have plain : isRefPlaceTyV2 rpt = false := by
+            cases hInner : isNestedRefInnerPointeeV2 rpt with
+            | true => exact isRefPlaceTyV2_of_inner hInner
+            | false =>
+              rw [hInner] at bad
+              cases rpt with
+              | range _ => rfl
+              | _ => cases bad
+          rw [refDataValidV2_ref_ptr, plain] at inner
           exact inner
 
 /-- Weaken `&mut T` / `&mut [T]` `refValidInMem` to shared `&T` / `&[T]`. -/
@@ -868,24 +891,30 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
               | false =>
                 rw [refValidInMem_slice_nonint_eq _ reqMut elem
                   ⟨some aid, pOff, pW⟩ len hInt] at h
-                let ⟨_, h1⟩ := ite_err_eq_ok h
-                cases hLay : layoutOfTyV2 elem with
-                | none => rw [hLay] at h1; cases h1
-                | some lay =>
-                  rw [hLay] at h1; dsimp only at h1
-                  unfold sliceNonIntBody at h1
-                  let ⟨_, h1b⟩ := ite_err_eq_ok h1
-                  cases hRes : sliceRefRawCheck (entryMemoryWithCaller cm)
-                      (Mutability.beq reqMut .mut) lay.size lay.alignLog2
-                      ⟨some aid, pOff, pW⟩ len with
-                  | error k => rw [hRes] at h1b; cases h1b
-                  | ok _ =>
-                    unfold sliceRefRawCheck entryMemoryWithCaller at hRes
-                    let ⟨_, h2⟩ := ite_err_eq_ok hRes
-                    dsimp only at h2
-                    cases hF : findAllocation aid cm.allocations with
-                    | none => rw [hF] at h2; dsimp only at h2; cases h2
-                    | some a => exact ⟨a, rfl⟩
+                cases g : (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) with
+                | true =>
+                  rw [g, ite_bool_true rfl] at h
+                  exact sharedBufferValidV2_alloc h
+                | false =>
+                  rw [g, ite_bool_false rfl] at h
+                  have h1 := h
+                  cases hLay : layoutOfTyV2 elem with
+                  | none => rw [hLay] at h1; cases h1
+                  | some lay =>
+                    rw [hLay] at h1; dsimp only at h1
+                    unfold sliceNonIntBody at h1
+                    let ⟨_, h1b⟩ := ite_err_eq_ok h1
+                    cases hRes : sliceRefRawCheck (entryMemoryWithCaller cm)
+                        (Mutability.beq reqMut .mut) lay.size lay.alignLog2
+                        ⟨some aid, pOff, pW⟩ len with
+                    | error k => rw [hRes] at h1b; cases h1b
+                    | ok _ =>
+                      unfold sliceRefRawCheck entryMemoryWithCaller at hRes
+                      let ⟨_, h2⟩ := ite_err_eq_ok hRes
+                      dsimp only at h2
+                      cases hF : findAllocation aid cm.allocations with
+                      | none => rw [hF] at h2; dsimp only at h2; cases h2
+                      | some a => exact ⟨a, rfl⟩
             | false =>
               cases pt with
               | str =>

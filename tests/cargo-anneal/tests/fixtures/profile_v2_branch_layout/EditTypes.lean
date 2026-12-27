@@ -43,6 +43,14 @@ theorem dynTypes (vts : List VTableDesc) (ts : List MirTy) :
   | cons t ts ih =>
     rw [tyListDynTraitIdsAdmittedV2, ih, List.all_cons]
 
+-- Rewrite the recursive pointer check so it too can use List.any_append.
+theorem handlePointers (ts : List MirTy) :
+    tyListHasHandleSlicePtrV2 ts = ts.any tyHasHandleSlicePtrV2 := by
+  induction ts with
+  | nil => rfl
+  | cons t ts ih =>
+    rw [tyListHasHandleSlicePtrV2, ih, List.any_cons]
+
 -- The insert body has 483 locals. Keep the capture's chunks separate
 -- when reducing each check to stay within Lean's recursion limit.
 private theorem insertLocals :
@@ -50,18 +58,20 @@ private theorem insertLocals :
     body_1.locals.all isSupportedTbLocalTy = true ∧
     body_1.locals.any containsIteratorV2 = false ∧
     body_1.locals.any tyHasHeapHandleTb = false ∧
+    tyListHasHandleSlicePtrV2 body_1.locals = false ∧
+    body_1.locals.any isTxnLocal = false ∧
     tyListDynTraitIdsAdmittedV2 program.vtables body_1.locals = true := by
-  simp only [body_1, dynTypes, List.append_eq, List.length_append,
-    List.all_append, List.any_append]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  simp only [body_1, dynTypes, handlePointers,
+    List.append_eq, List.length_append, List.all_append, List.any_append]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem insert : BodyStaticAdmittedTb program body_1 = true := by
-  let ⟨len, supported, noIter, noHeap, dyn⟩ := insertLocals
+  let ⟨len, supported, noIter, noHeap, noPtrs, noTxn, dyn⟩ := insertLocals
   have it : bodyIteratorUsesValidV2 body_1 = true := ReadTypes.iterators noIter
   unfold BodyStaticAdmittedTb programRecTysAndVTablesAdmittedV2
   unfold storageAnnotationsInBounds bodyMixesHeapHandleAndRawPtrTb
   unfold programVTablesAdmittedV2 bodyDynTraitIdsAdmittedV2
-  rw [all, len, supported, it, noHeap, dyn,
+  rw [all, len, supported, it, noHeap, noPtrs, noTxn, dyn,
     show vtablesHaveHeapHandleTb program.vtables = false from rfl,
     Bool.and_false]
   decide

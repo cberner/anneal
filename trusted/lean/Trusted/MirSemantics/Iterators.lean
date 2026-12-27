@@ -33,18 +33,23 @@ iterator, are in `Trusted.MirSemantics.CoreContracts` (`execSliceIterator`).
 Every citation of `library/` is to `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`.
 
-The library writes the methods of its iterator adapters, such as `Rev` and
-`Skip`, with these operations. Capture runs those methods from the library's own
-MIR, so the model needs no rule for an adapter.
+Capture can expand adapter methods such as `Skip` from the library's
+own MIR. A reversible range cursor uses dedicated operations instead.
+`vecIntoIterRev` transfers the cursor and `nextRecordV2` advances the
+appropriate end of the remaining interval.
 
-An iterator of these types is a value of logical fields that no other operation
-can see (`bodyIteratorsOpaqueV2`):
+Capture rejects projections into private iterator fields. For ordinary
+iterator states, `bodyIteratorsOpaqueV2` also checks this in Lean. The
+private range and page-bound cursors rely on the capture check.
 
 - `Iter` and `IterMut` hold the slice that is left (`isSliceIteratorState`).
 - `array::IntoIter` holds the indices of its next item and of the end of its
   items, and the array (`arrayIterItemsV2`).
-- `vec::IntoIter` holds the `Vec` that it was made from and the index of the
-  next item (`vecIterItemV2`).
+- `vec::IntoIter` holds its `Vec` and the index of the next item
+  (`vecIterItemV2`). In the two private 64-bit forms, a range cursor
+  keeps its position next to the original buffer and a page-bound
+  cursor transfers the whole vector to collection. Collection calls
+  the mapper once per element.
 - `Drain` holds the `Vec` that it drains and the indices of its items
   (`drainItemV2`).
 -/
@@ -88,6 +93,13 @@ noncomputable def iteratorItemsLeft : Val → Option Nat
     else some (Nat.div n.toNat width.bits.toNat)
   | .tuple [.scalar next, .scalar stop, .array _] =>
     some (stop.bits.toNat - next.bits.toNat)
+  -- The private page-bound cursor transfers the entire buffer to
+  -- collect. The reversible range cursor tracks both ends. As for the
+  -- ordinary IntoIter below, stop represents end and next represents ptr.
+  | .tuple [.vec _ _ stop] => some stop.toNat
+  | .tuple [.vec _ _ stop, .scalar next] =>
+    if Nat.ble next.bits.toNat stop.toNat then some (stop.toNat - next.bits.toNat)
+    else none
   | .tuple [.vec _ _ stop, .scalar next, .array []] =>
     some (stop.toNat - next.bits.toNat)
   | .tuple [.ptr _, .scalar next, .scalar stop, .scalar _] =>
@@ -503,6 +515,13 @@ noncomputable def execIteratorOp (m : MemoryState) (op : IteratorOp)
     -- data, as a struct with the layout of `rustc`.
     | .struct_ _ [.int .isize false, .option (.int .isize false)] =>
       match ty with
+      | .struct_ _ [.vec _] =>
+        if !Nat.beq tp.ptrBytes 8 || !isBoundCursorV2 ty then .fault .unsupported
+        else execSizeHint m ty p
+      | .struct_ _ [.vec e, .int .isize false] =>
+        if !Nat.beq tp.ptrBytes 8 || !(isRecordIntoIter ty && isRangePairV2 e) then
+          .fault .unsupported
+        else execSizeHint m ty p
       -- A `Windows` has "self.v.len() - self.size.get() + 1" items left
       -- (`library/core/src/slice/iter.rs:1369`), which `iteratorItemsLeft` does
       -- not say.

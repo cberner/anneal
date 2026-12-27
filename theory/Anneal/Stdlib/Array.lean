@@ -1067,8 +1067,8 @@ theorem arrayConstIndexU8_exec (cm : CallerMemory) (len off : Nat)
   have hRefs : refsValidInMemList (entryMemoryWithCaller cm)
       [.array (.int .i8 false) len] [.array xs] = true := by
     unfold refsValidInMemList refsValidInMem
-    rw [show tyHasHeapHandleV2 (.int .i8 false) = false from rfl,
-      ite_bool_false rfl]
+    rw [show (tyHasHeapHandleV2 (.int .i8 false) &&
+        !isBytePairV2 (.int .i8 false)) = false from rfl, ite_bool_false rfl]
     dsimp only
     rw [refsValidInMemArray_u8 _ xs hUnif]
     rfl
@@ -1266,15 +1266,15 @@ theorem arrayEqPairU8_exec (cm : CallerMemory) (a0 a1 b0 b1 : UInt8)
   have hRefA : refsValidInMem (entryMemoryWithCaller cm)
       (.array (.int .i8 false) 2) arrA = true := by
     unfold refsValidInMem
-    rw [show tyHasHeapHandleV2 (.int .i8 false) = false from rfl,
-      ite_bool_false rfl]
+    rw [show (tyHasHeapHandleV2 (.int .i8 false) &&
+        !isBytePairV2 (.int .i8 false)) = false from rfl, ite_bool_false rfl]
     dsimp only [arrA]
     exact refsValidInMemArray_u8 _ [va0, va1] hUnifA
   have hRefB : refsValidInMem (entryMemoryWithCaller cm)
       (.array (.int .i8 false) 2) arrB = true := by
     unfold refsValidInMem
-    rw [show tyHasHeapHandleV2 (.int .i8 false) = false from rfl,
-      ite_bool_false rfl]
+    rw [show (tyHasHeapHandleV2 (.int .i8 false) &&
+        !isBytePairV2 (.int .i8 false)) = false from rfl, ite_bool_false rfl]
     dsimp only [arrB]
     exact refsValidInMemArray_u8 _ [vb0, vb1] hUnifB
   have hRefs : refsValidInMemList (entryMemoryWithCaller cm)

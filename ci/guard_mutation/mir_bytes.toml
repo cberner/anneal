@@ -108,7 +108,7 @@ description = "refsValidInMem validates a payload enum's reference fields throug
 anchor = """
     | .adtEnum l vs, v =>
       if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
-          isRefHolderTyV2 (.adtEnum l vs) then
+          isRefHolderTyV2 (.adtEnum l vs) || isSplitResultV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -116,7 +116,7 @@ anchor = """
 replacement = """
     | .adtEnum l vs, v =>
       if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
-          isRefHolderTyV2 (.adtEnum l vs) then
+          isRefHolderTyV2 (.adtEnum l vs) || isSplitResultV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -179,6 +179,96 @@ fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_ref_access_spans_ref_enum"
 
 [[guards]]
+guard_id = "bytes_v2_ref_valid_callback_pair"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate the second byte in the borrowed pair."
+anchor = "| .ok () => refDataValidListV2 m vis ts vs"
+replacement = "| .ok () => .ok ()"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_callback_pair"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_callback_slot"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Follow the extra reference in a prefix comparison."
+anchor = "| .ok (aid, v) => refDataValidV2 m (aid :: vis) pt v"
+replacement = "| .ok _ => .ok ()"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_callback_slot"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_wrapper"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Ordinary reference holders may have the shape of a mapper."
+anchor = "if !(isRefHolderTyV2 pointee || isIteratorTyV2 pointee) then"
+replacement = "if isIndexEnvV2 pointee || !(isRefHolderTyV2 pointee || isIteratorTyV2 pointee) then"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_wrapper"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_writer_slot"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "A mutable view must point to writable bytes."
+anchor = "match sliceFromRawPartsCheck m (Mutability.beq mu .mut)"
+replacement = "match sliceFromRawPartsCheck m false"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_writer_slot"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_record_iterator"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Check the slice behind an ordinary record iterator."
+anchor = "(isSharedRecordCursor ty && !isIteratorTyV2 ty)"
+replacement = "isSharedRecordCursor ty"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_record_iterator"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_writer_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Count a writer's exclusive buffer once and reject a second alias."
+anchor = "if covered then rest else addByteViewSpanV2 snapshot arg rest"
+replacement = "if false && covered then rest else addByteViewSpanV2 snapshot arg rest"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_writer_overlap"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_buffer_spans"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Preserve extra loans held through a vector of keys."
+anchor = "(if tys.any isByteViewRefV2 then byteViewSpansV2 m tys vs else []) ++"
+replacement = "(if false then byteViewSpansV2 m tys vs else []) ++"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_key_overlap"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_key_length"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate the active slice in every borrowed key."
+anchor = "else match keyBufferLoansV2 m pointee decVal with"
+replacement = "else match keyBufferLoansV2 m .unit decVal with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_key_length"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_key_overlap"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Include borrowed keys in the argument disjointness check."
+anchor = "| .ok loans => loans ++ rest"
+replacement = "| .ok _ => rest"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_key_overlap"
+
+[[guards]]
 guard_id = "bytes_v2_ref_valid_nested_inner"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
@@ -195,12 +285,14 @@ guard_id = "bytes_v2_ref_valid_nested_shared_only"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem checks the slot of a mutable reference to a reference as a place that may be written"
-anchor = '''
+anchor = """
     if !Mutability.beq reqMut .shared ||
-        !isNestedRefInnerPointeeV2 innerPt then'''
-replacement = '''
+        !(isNestedRefInnerPointeeV2 innerPt ||
+          MirTy.beq innerPt (.range (.int .isize false))) then"""
+replacement = """
     if false ||
-        !isNestedRefInnerPointeeV2 innerPt then'''
+        !(isNestedRefInnerPointeeV2 innerPt ||
+          MirTy.beq innerPt (.range (.int .isize false))) then"""
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_nested_shared_only"
 
@@ -428,7 +520,7 @@ target_module = "Trusted/MirSemantics/Bytes"
 description = "refsValidInMem checks an array of owned data as owned data"
 anchor = """
     | .array elem n, v =>
-      if tyHasHeapHandleV2 elem then
+      if tyHasHeapHandleV2 elem && !isBytePairV2 elem then
         match ownedValidInMem m true (.array elem n) v with
         | .ok () => true
         | .error _ => false
@@ -437,7 +529,7 @@ anchor = """
         | .array vs => refsValidInMemArray m elem vs"""
 replacement = """
     | .array elem n, v =>
-      if tyHasHeapHandleV2 elem then
+      if tyHasHeapHandleV2 elem && !isBytePairV2 elem then
         match (Except.ok () : Except FaultKind Unit) with
         | .ok () => true
         | .error _ => false
@@ -901,8 +993,10 @@ guard_id = "bytes_ref_pointee_owned_validated"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem validates buffers owned by a reference pointee"
-anchor = "                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal"
-replacement = "                .ok ()"
+anchor = '''
+                      recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid]
+                        pointee decVal'''
+replacement = "                      .ok ()"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_ref_pointee_owned_validated"
 
@@ -1630,8 +1724,12 @@ guard_id = "bytes_v2_ref_valid_self_alias_ptr"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem seeds the owned-buffer visited list with [aid] so a referenced Vec/Box cannot own its own handle allocation"
-anchor = "                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal"
-replacement = "                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [] pointee decVal"
+anchor = '''
+                      recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid]
+                        pointee decVal'''
+replacement = '''
+                      recOwnedValidFromV2 m (Mutability.beq reqMut .mut) []
+                        pointee decVal'''
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_ref_valid_self_alias_ptr"
 needs_wf_helper = false
@@ -1706,7 +1804,7 @@ description = "nestedOwnedRefSpansV2 traverses .ref slice elements so valueAcces
 anchor = '''
             | .ok vs =>
               let refMut := isMut && Mutability.beq reqMut .mut
-              collectValSpansV2 (heapRec refMut elem) vs'''
+              borrowedElementSpansV2 elem vs ++ collectValSpansV2 (heapRec refMut elem) vs'''
 replacement = "            | .ok _ => []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_v2_nested_spans_ref_slice"
@@ -1810,12 +1908,8 @@ guard_id = "bytes_ref_slice_ref_elem_unsupported"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "refValidInMem refuses slices of references (fail closed)"
-anchor = """
-    if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
-      .error .unsupported"""
-replacement = """
-    if false then
-      .error .unsupported"""
+anchor = "if !Mutability.beq req .shared || !(isBytePairV2 elem || isByteCow elem) ||"
+replacement = "if !Mutability.beq req .shared ||"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_ref_slice_ref_elem_unsupported"
 sanity_module = "PositiveSanity"
@@ -1851,7 +1945,7 @@ guard_id = "bytes_owned_tree_by_value_root"
 target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
 target_module = "Trusted/MirSemantics/Bytes"
 description = "Owned data passed by value is an ownership root"
-anchor = "      | some fp => some [(true, none, fp)]"
+anchor = "      | some fp => bufferRootsV2 m ty v (true, none, fp)"
 replacement = "      | some _ => some []"
 fixture_module = "BytesRefutations"
 theorem_name = "refute_bytes_owned_tree_by_value_root"
@@ -2367,3 +2461,173 @@ fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_builder_roots"
 sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_service_live"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Check the service address even before a read-only query."
+anchor = "match ptrValidInMemFromV2 m false [] (.opaqueHandle l) p with"
+replacement = "match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_service_live"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_service_span"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Protect the last byte of a shared service handle."
+anchor = "| some aid => .ok [(false, aid, p.offsetBytes.toNat, l.size)]"
+replacement = "| some aid => .ok [(false, aid, p.offsetBytes.toNat, l.size - 1)]"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_service_span"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_pair_key"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate the key length even when the value fits."
+anchor = "addSliceLoanV2 m p n (addSliceLoanV2 m q k more)"
+replacement = "addSliceLoanV2 m p 0 (addSliceLoanV2 m q k more)"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_pair_key"
+
+[[guards]]
+guard_id = "bytes_v2_ref_valid_pair_value"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate the value length even when the key fits."
+anchor = "addSliceLoanV2 m p n (addSliceLoanV2 m q k more)"
+replacement = "addSliceLoanV2 m p n (addSliceLoanV2 m q 0 more)"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_bytes_v2_ref_valid_pair_value"
+
+[[guards]]
+guard_id = "m2_entry_second_loan"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Both shared slices in a named entry need valid loans."
+anchor = "else if isEntryViewV2 t then addElementLoansV2 m t v (.ok [])"
+replacement = "else if isEntryViewV2 t then .ok []"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_entry_second_loan"
+
+[[guards]]
+guard_id = "m2_service_arc_strong"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "ArcInner must have a positive strong count."
+anchor = "!countOk (a.bytes.take 8) || !countOk"
+replacement = "false || !countOk"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_service_arc_counts"
+
+[[guards]]
+guard_id = "m2_service_arc_weak"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "ArcInner must have a positive weak count."
+anchor = "!countOk ((a.bytes.drop 8).take 8) then"
+replacement = "false then"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_service_arc_counts"
+
+[[guards]]
+guard_id = "m2_service_arc_token"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Service bytes must be initialized and free of provenance."
+anchor = "|| !opaqueTokenV2 a.bytes ||"
+replacement = "|| false ||"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_service_arc_counts"
+
+[[guards]]
+guard_id = "m2_builder_allocator"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate the allocator even when the tracker is valid."
+anchor = "ptrValidInMemFromV2 m false [] (.opaqueHandle a) p,"
+replacement = "ptrValidInMemFromV2 m false [] (.opaqueHandle b) q,"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_builder_both_services"
+
+[[guards]]
+guard_id = "m2_builder_tracker"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate the tracker even when the allocator is valid."
+anchor = "ptrValidInMemFromV2 m false [] (.opaqueHandle b) q with"
+replacement = "ptrValidInMemFromV2 m false [] (.opaqueHandle a) p with"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_builder_both_services"
+
+[[guards]]
+guard_id = "m2_borrowed_pair"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Protect both key and value in a stored pair."
+anchor = "if isBytePairV2 elem then collectValSpansV2 (refAccessSpans elem) vs"
+replacement = "if isBytePairV2 elem then []"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_borrowed_elements"
+
+[[guards]]
+guard_id = "m2_borrowed_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Visit the active loans when moving the whole builder."
+anchor = "let loans := if inHeap then [] else borrowedElementSpansV2 elem vs"
+replacement = "let loans : List (Bool × AllocId × Nat × Nat) := []"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_borrowed_elements"
+
+[[guards]]
+guard_id = "m2_borrowed_slice"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Include the bytes lent by each Cow behind a shared slice."
+anchor = "borrowedElementSpansV2 elem vs ++ collectValSpansV2 (heapRec refMut elem) vs"
+replacement = "collectValSpansV2 (heapRec refMut elem) vs"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_borrowed_cow"
+
+[[guards]]
+guard_id = "m2_borrowed_element"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "A borrow of a stored pair also borrows both byte ranges."
+anchor = "if isRefHolderTyV2 pt && !isBorrowedKey pt then"
+replacement = "if isRefHolderTyV2 pt && !isBorrowedKey pt && !isBytePairV2 pt then"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_borrowed_elements"
+
+[[guards]]
+guard_id = "m2_review_buffer_roots"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Moved and borrowed vectors retain roots of active elements."
+anchor = "some (root :: embeddedRootsV2 (borrowedElementSpansV2 e vs))"
+replacement = "some [root]"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_review_buffer_roots"
+
+[[guards]]
+guard_id = "m2_review_slice_roots"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Slices retain the roots of embedded loans."
+anchor = "embeddedRootsV2 (borrowedElementSpansV2 elem vs))"
+replacement = "[])"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_review_buffer_roots"
+
+[[guards]]
+guard_id = "m2_review_array_loans"
+target_file = "trusted/lean/Trusted/MirSemantics/Bytes.lean"
+target_module = "Trusted/MirSemantics/Bytes"
+description = "Validate every stored pair in an immediate array."
+anchor = "if tyHasHeapHandleV2 elem && !isBytePairV2 elem then\n        match ownedValidInMem m true (.array elem n) v with\n        | .ok () => true\n        | .error _ => false\n      else\n        match v with\n        | .array vs => refsValidInMemArray m elem vs"
+replacement = "if tyHasHeapHandleV2 elem then\n        match ownedValidInMem m true (.array elem n) v with\n        | .ok () => true\n        | .error _ => false\n      else\n        match v with\n        | .array vs => refsValidInMemArray m elem vs"
+fixture_module = "BytesRefutations"
+theorem_name = "refute_m2_review_array_loans"

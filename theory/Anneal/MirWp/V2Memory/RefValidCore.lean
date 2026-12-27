@@ -325,8 +325,7 @@ variable [tp : TargetLayoutProfile]
     else match readByteKeyEnumV2 m pointee p with
       | .error k => .error k
       | .ok _ => .ok ()
-  else if !isSupportedV2PointeeTy pointee &&
-      !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
+  else if unsupportedSizedRefV2 pointee then
     refHolderValidV2 m reqMut pointee p
   else
     match layoutOfTyV2 pointee with
@@ -363,7 +362,19 @@ variable [tp : TargetLayoutProfile]
             else
               match decodeValV2 profileV2TargetEndian pointee sliceBytes with
               | .ok (some decVal) =>
-                recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
+                if isByteViewV2 pointee then
+                  match byteViewSliceV2 pointee decVal with
+                  | none => .error .unsupported
+                  | some (mu, q, n) =>
+                    match sliceFromRawPartsCheck m (Mutability.beq mu .mut)
+                        1 0 q n with
+                    | .error k => .error k
+                    | .ok _ => .ok ()
+                else match keyBufferLoansV2 m pointee decVal with
+                  | .error k => .error k
+                  | .ok _ =>
+                    recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid]
+                      pointee decVal
               | .ok none => .error .undefined
               | .error k => .error k
 
@@ -413,7 +424,9 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
 @[expose] noncomputable def refNestedRefBody (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     Except FaultKind Unit :=
-  if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt then
+  if !Mutability.beq reqMut .shared ||
+      !(isNestedRefInnerPointeeV2 innerPt ||
+        MirTy.beq innerPt (.range (.int .isize false))) then
     refHolderValidV2 m reqMut (.ref innerMut innerPt) p
   else
     match p.allocId with
@@ -430,7 +443,8 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
           match decodeValV2 profileV2TargetEndian (.ref innerMut innerPt)
               sliceBytes with
           | .ok (some (.ptr innerP)) =>
-            ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid] innerPt innerP
+            ptrValidInMemFromV2 m (Mutability.beq innerMut .mut) [aid]
+              innerPt innerP
           | .ok (some (.scalar _)) | .ok (some (.bool _)) | .ok (some (.char _))
           | .ok (some (.ordering _)) | .ok (some .unit) | .ok (some (.enumVal _ _))
           | .ok (some (.slicePtr _ _)) | .ok (some (.rangeTo _))
@@ -457,12 +471,35 @@ theorem refValidInMem_slice_int_eq (m : MemoryState)
           | .error k => .error k
           | .ok _ => .ok () := rfl
 
+theorem sharedBufferValidV2_alloc {m : MemoryState} {req : Mutability}
+    {elem : MirTy} {aid : AllocId} {off : UInt64} {w : IntWidth} {len : UInt64}
+    (h : sharedBufferValidV2 m req elem ⟨some aid, off, w⟩ len = .ok ()) :
+    ∃ a, findAllocation aid m.allocations = some a := by
+  unfold sharedBufferValidV2 at h
+  dsimp only at h
+  have ⟨_, h1⟩ := ite_err_eq_ok h
+  cases hLay : layoutOfTyV2 elem with
+  | none => rw [hLay] at h1; cases h1
+  | some lay =>
+    rw [hLay] at h1
+    dsimp only at h1
+    cases raw : sliceRefRawCheck (entryMemoryWithCaller ⟨m.allocations⟩)
+        false lay.size lay.alignLog2 ⟨some aid, off, w⟩ len with
+    | error k => rw [raw] at h1; cases h1
+    | ok _ =>
+      unfold sliceRefRawCheck entryMemoryWithCaller at raw
+      have ⟨_, h2⟩ := ite_err_eq_ok raw
+      dsimp only at h2
+      cases found : findAllocation aid m.allocations with
+      | none => rw [found] at h2; cases h2
+      | some a => exact ⟨a, rfl⟩
+
 theorem refValidInMem_slice_nonint_eq (m : MemoryState)
     (reqMut : Mutability) (elem : MirTy) (p : PtrVal) (len : UInt64)
     (hNotInt : v2IsIntMirTy elem = false) :
     refValidInMem m reqMut (.slice elem) (.slicePtr p len) =
       if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
-        .error .unsupported
+        sharedBufferValidV2 m reqMut elem p len
       else match layoutOfTyV2 elem with
         | none => .error .unsupported
         | some lay =>
@@ -510,7 +547,9 @@ than a thin pointer, as in `refValidInMem`. -/
 private theorem refNestedRefBody_eq (m : MemoryState)
     (reqMut innerMut : Mutability) (innerPt : MirTy) (p : PtrVal) :
     refNestedRefBody m reqMut innerMut innerPt p =
-      if !Mutability.beq reqMut .shared || !isNestedRefInnerPointeeV2 innerPt
+      if !Mutability.beq reqMut .shared ||
+          !(isNestedRefInnerPointeeV2 innerPt ||
+            MirTy.beq innerPt (.range (.int .isize false)))
       then refHolderValidV2 m reqMut (.ref innerMut innerPt) p
       else
         match p.allocId with

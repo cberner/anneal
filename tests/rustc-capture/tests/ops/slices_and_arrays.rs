@@ -296,6 +296,8 @@ fn captures_bound_payloads_and_range_endpoints() {
             matches!(b, Bound::Included(_))
         }
         pub fn unbounded() -> Bound<usize> { Bound::Unbounded }
+        pub fn at(v: &Vec<u8>, i: usize) -> &u8 { &v[i] }
+        pub fn part(v: &Vec<u8>, i: usize, j: usize) -> &[u8] { &v[i..j] }
         pub fn as_slices(b: &Bound<Vec<u8>>) -> Bound<&[u8]> {
             match b {
                 Bound::Included(v) => Bound::Included(&v[..]),
@@ -348,12 +350,18 @@ fn captures_bound_payloads_and_range_endpoints() {
             cap.command().args(flags).args(["--scope=crate", "--panic=abort"]).output().unwrap();
         assert!(out.status.success(), "{flags:?}: {}\n{}", stdout(&out), stderr(&out));
         let manifest = cap.manifest();
-        assert_eq!(manifest["selected"].as_array().unwrap().len(), 14, "{manifest}");
+        assert_eq!(manifest["selected"].as_array().unwrap().len(), 16, "{manifest}");
         let lean = cap.lean_source();
-        for (op, count) in [("boundAsRef", 4), ("vecIndexFull", 2)] {
-            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count, "{op}: {lean}");
+        for (op, count) in [("boundAsRef", 4), ("vecIndexFull", 2), ("vecIndex", 1)] {
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op} ")).count(), count, "{op}: {lean}");
         }
-        for (src, reason) in [
+        let range = if flags.is_empty() {
+            "VecOp.indexRange Trusted.MirAst.Mutability.shared"
+        } else {
+            "CoreCallOp.vecIndexRange "
+        };
+        assert_eq!(lean.matches(range).count(), 1, "{range}: {lean}");
+        let mut rejected = vec![
             ("pub fn selected(x: std::ops::Bound<&[u16]>) { let _ = x; }", "Bound"),
             ("pub fn selected(x: std::ops::Bound<&mut [u8]>) { let _ = x; }", "Bound"),
             (
@@ -362,7 +370,16 @@ fn captures_bound_payloads_and_range_endpoints() {
                  }",
                 "index type",
             ),
-        ] {
+        ];
+        if !flags.is_empty() {
+            // Only Profile v2 supports these through VecOp::IndexRange.
+            rejected.extend([
+                ("pub fn selected(x: &Vec<u8>) -> &[u8] { &x[1..] }", "index type"),
+                ("pub fn selected(x: &Vec<u16>) -> &[u16] { &x[..] }", "index type"),
+                ("pub fn selected(x: &Vec<u16>) -> &[u16] { &x[0..1] }", "index type"),
+            ]);
+        }
+        for (src, reason) in rejected {
             let bad = Capture::new(src.as_bytes());
             let out = bad
                 .command()
@@ -375,6 +392,47 @@ fn captures_bound_payloads_and_range_endpoints() {
             assert_eq!(fail["status"], "unsupported", "{fail}");
             assert!(fail["unsupported"][0]["reason"].as_str().unwrap().contains(reason), "{fail}");
             bad.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
+fn borrowed_bound_results_require_the_matching_shared_receiver() {
+    let src = br#"
+        use std::ops::Bound;
+
+        pub fn one<'a, 'b>(x: &'a Bound<&'b [u8]>) -> Bound<&'a &'b [u8]> {
+            x.as_ref()
+        }
+        pub fn two<'a, 'b>(x: &'a Bound<&'b [u8]>, _: usize) -> Bound<&'a &'b [u8]> {
+            x.as_ref()
+        }
+        pub fn wrong<'a, 'b>(_: &'a Bound<&'b [u8]>) -> Bound<&'a &'b Vec<u8>> {
+            Bound::Unbounded
+        }
+    "#;
+    for (item, supported) in [("one", true), ("two", false), ("wrong", false)] {
+        for scan in [false, true] {
+            let fixture = Capture::new(src);
+            let mut cmd = fixture.command();
+            cmd.args(["--select", item, "--panic=abort"]);
+            if scan {
+                cmd.arg("--report-unsupported");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.success(), supported, "{item} {scan} {out:?}");
+            if !supported {
+                let failure = status(&out);
+                assert_eq!(out.status.code(), Some(1));
+                assert_eq!(failure["status"], "unsupported", "{failure}");
+                let msg = failure["unsupported"][0]["reason"].as_str().unwrap();
+                assert!(msg.contains("nested `&&T` reference"), "{failure}");
+            } else if scan {
+                assert_eq!(status(&out)["report"]["by_item"], serde_json::json!({}));
+            }
+            if scan || !supported {
+                fixture.assert_no_capture_artifacts();
+            }
         }
     }
 }
@@ -1219,6 +1277,35 @@ fn captures_checked_slice_calls() {
     let failure = status(&out);
     assert!(failure.to_string().contains("index type (expected usize)"), "{failure}");
     neg.assert_no_capture_artifacts();
+}
+
+#[test]
+fn checked_byte_range_preserves_the_option_and_try_branch() {
+    let fixture = Capture::new(
+        br#"
+        pub fn selected(s: &[u8], first: usize, last: usize) -> Option<usize> {
+            Some(s.get(first..last)?.len())
+        }
+        "#,
+    );
+    let out = fixture.selected_command().output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lean = fixture.lean_source();
+    for op in ["sliceGetRange", "tryBranchOption", "fromResidualOption"] {
+        assert_eq!(lean.matches(&format!("CoreCallOp.{op} ")).count(), 1, "{lean}");
+    }
+    for src in [
+        "pub fn selected(s: &[u16]) -> Option<&[u16]> { s.get(0..1) }",
+        "pub fn selected(s: &[u8]) -> Option<&[u8]> { s.get(0..) }",
+    ] {
+        let bad = Capture::new(src.as_bytes());
+        let out = bad.selected_command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let refusal = status(&out);
+        assert_eq!(refusal["status"], "unsupported", "{refusal}");
+        assert!(refusal.to_string().contains("index type (expected usize)"), "{refusal}");
+        bad.assert_no_capture_artifacts();
+    }
 }
 
 #[test]

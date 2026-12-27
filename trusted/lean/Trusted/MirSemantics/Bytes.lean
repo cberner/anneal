@@ -2640,6 +2640,386 @@ noncomputable def refHolderValidV2 (m : MemoryState) (reqMut : Mutability)
       match refDataValidV2 m [aid] pointee v with
       | .error _ => .error .unsupported
       | .ok () => .ok ()
+/-- Each active slice is a separate shared loan, even when key and
+value use overlapping regions of the same allocation. -/
+noncomputable def addSliceLoanV2 (m : MemoryState) (p : PtrVal) (n : UInt64)
+    (more : Except FaultKind (List (Bool × AllocId × Nat × Nat))) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match sliceFromRawPartsCheck m false 1 0 p n with
+  | .error k => .error k
+  | .ok _ =>
+    match more with
+    | .error k => .error k
+    | .ok rest =>
+      match p.allocId with
+      | none => .ok rest
+      | some aid => .ok ((false, aid, p.offsetBytes.toNat, n.toNat) :: rest)
+
+/-- Collect only active borrowed payloads. The owned-buffer walk checks
+the vector's capacity and allocation and recurses through owned keys.
+See isByteCow for the pinned variants and ownedValidInMem for the
+Reference's requirements on each initialized payload. -/
+noncomputable def addElementLoansV2 (m : MemoryState) (elem : MirTy) (v : Val)
+    (more : Except FaultKind (List (Bool × AllocId × Nat × Nat))) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  if isBytePairV2 elem || isEntryViewV2 elem then
+    match v with
+    | .tuple [.slicePtr p n, .slicePtr q k] =>
+      addSliceLoanV2 m p n (addSliceLoanV2 m q k more)
+    | _ => .error .unsupported
+  else if isByteCow elem then
+    match v with
+    | .adtVal 0 (.tuple [.slicePtr p n]) => addSliceLoanV2 m p n more
+    | .adtVal 1 (.tuple [.vec _ _ _]) => more
+    | _ => .error .unsupported
+  else .error .unsupported
+
+noncomputable def borrowingVectorSlotV2 (t : MirTy) (v : Val) :
+    Option (MirTy × PtrVal × UInt64) :=
+  let slot : Option (MirTy × Val) := match t, v with
+    | .struct_ _ ts, .tuple vs =>
+      (ts.zip vs).find? (fun x => isBorrowingVectorV2 x.1)
+    | _, _ => some (t, v)
+  match slot with
+  | some (.vec e, .vec p _ n) => some (e, p, n)
+  | _ => none
+
+noncomputable def serviceSlotV2 (t : MirTy) (v : Val) : Option (StructLayout × PtrVal) :=
+  match t, v with
+  | .struct_ _ fields, .tuple vs =>
+    match (fields.zip vs).find? (fun x => isServiceFieldV2 x.1) with
+    | some (.ref .shared (.opaqueHandle l), .ptr p) => some (l, p)
+    | _ => none
+  | _, _ => none
+
+/-- A size service is borrowed, so the handle must decode as a live
+token at the referenced address. Include its entire extent in
+the shared loans, even if the caller takes a path without that call. -/
+noncomputable def serviceLoanV2 (m : MemoryState) (t : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  if !isServiceQueryV2 t then .ok []
+  else match serviceSlotV2 t v with
+    | none => .error .unsupported
+    | some (l, p) =>
+      match ptrValidInMemFromV2 m false [] (.opaqueHandle l) p with
+      | .error k => .error k
+      | .ok _ =>
+        match p.allocId with
+        | none => .ok []
+        | some aid => .ok [(false, aid, p.offsetBytes.toNat, l.size)]
+
+/-- A builder may query either service after the other one. Validate
+both shared loans at entry and keep both spans until return. -/
+noncomputable def builderServiceLoansV2 (m : MemoryState) (t : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  if !isServiceBufferV2 t then serviceLoanV2 m t v
+  else match t, v with
+    | .struct_ _ fields, .tuple vs =>
+      match (fields.zip vs).drop (fields.length - 2) with
+      | [(.ref .shared (.opaqueHandle a), .ptr p),
+          (.ref .shared (.opaqueHandle b), .ptr q)] =>
+        match ptrValidInMemFromV2 m false [] (.opaqueHandle a) p,
+              ptrValidInMemFromV2 m false [] (.opaqueHandle b) q with
+        | .error k, _ | _, .error k => .error k
+        | .ok _, .ok _ =>
+          match p.allocId, q.allocId with
+          | some i, some j =>
+            .ok [(false, i, p.offsetBytes.toNat, a.size),
+              (false, j, q.offsetBytes.toNat, b.size)]
+          | _, _ => .error .undefined
+      | _ => .error .unsupported
+    | _, _ => .error .unsupported
+
+/-- Validate the private NonNull word, both positive atomic counts and
+the entire initialized service token. Zero offset and exact extent keep
+the counter and service loans on one allocation. The locked weak-count
+sentinel is allowed. This reads no count on behalf of the program.
+"the implicit weak reference (present whenever any strong references
+are alive)" and "the value usize::MAX acts as a sentinel"
+(rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/sync.rs:391-397,1998-2002). -/
+noncomputable def serviceArcInner (m : MemoryState) (l : StructLayout) (v : Val) :
+    Except FaultKind PtrVal :=
+  let countOk (bs : List AllocByte) :=
+    match initBytes? bs with
+    | none => false
+    | some raw => Nat.blt 0 (decodeUInt profileV2TargetEndian raw)
+  match v with
+  | .tuple [.ptr p] =>
+    match p.allocId with
+    | none => .error .undefined
+    | some aid =>
+      if Nat.beq aid 0 || !IntWidth.beq p.width .isize ||
+          !Nat.beq p.offsetBytes.toNat 0 then .error .undefined
+      else match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !Nat.beq a.alignLog2 3 || !Nat.beq a.bytes.length (16 + l.size) ||
+              !Mutability.beq a.mutability .mut || !opaqueTokenV2 a.bytes ||
+              !countOk (a.bytes.take 8) || !countOk ((a.bytes.drop 8).take 8) then
+            .error .undefined
+          else .ok p
+  | _ => .error .undefined
+
+/-- The shared handle is itself an aligned live pointer slot. Keep its
+provenance separate from the private pointer it contains. -/
+noncomputable def readServiceArc (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (l : StructLayout) : Except FaultKind PtrVal :=
+  match arcServiceLayout ty, p.allocId with
+  | some target, some aid =>
+    if !StructLayout.beq target l then .error .unsupported
+    else match loadNonemptySlotV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok none => .error .undefined
+      | .ok (some v) => serviceArcInner m l v
+  | _, _ => .error .unsupported
+
+noncomputable def serviceArcLoan (m : MemoryState) (l : StructLayout) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match serviceArcInner m l v with
+  | .error k => .error k
+  | .ok inner =>
+    match inner.allocId with
+    | none => .error .undefined
+    | some aid => .ok [(false, aid, 0, 16 + l.size)]
+
+/-- Validate one ordinary nonempty transaction slot. Include its
+entire extent even if only one field is ever read. -/
+noncomputable def transactionSlot (m : MemoryState) (isMut : Bool)
+    (ty : MirTy) (p : PtrVal) : Except FaultKind (Bool × AllocId × Nat × Nat) :=
+  match ptrValidInMemFromV2 m isMut [] ty p with
+  | .error k => .error k
+  | .ok () =>
+    match p.allocId, layoutOfTyV2 ty with
+    | some aid, some lay => .ok (isMut, aid, p.offsetBytes.toNat, lay.size)
+    | _, _ => .error .unsupported
+
+/-- The two mutable loans must be disjoint from all shared loans and
+from the receiver itself. Count all of the list's capacity, including
+the part a service may fill. Only plain data can occur in it. -/
+noncomputable def transactionLoansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match ty, v with
+  | .struct_ _ (.ref .mut root :: .ref .shared alloc :: .ref .mut (.vec elem) ::
+      .ref .shared arc :: _), .tuple (.ptr r :: .ptr a :: .ptr f :: .ptr p :: _) =>
+    match transactionSlot m true root r, transactionSlot m false alloc a,
+        transactionSlot m true (.vec elem) f, arcServiceLayout arc, p.allocId with
+    | .ok sr, .ok sa, .ok sf, some l, some aid =>
+      match loadNonemptySlotV2 m (.vec elem) ⟨sf.2.1, f.offsetBytes.toNat⟩,
+          loadNonemptySlotV2 m arc ⟨aid, p.offsetBytes.toNat⟩ with
+      | .ok (some (.vec buf cap _)), .ok (some handle) =>
+        match serviceArcLoan m l handle with
+        | .error k => .error k
+        | .ok loans =>
+          .ok (sr :: sa :: sf :: (false, aid, p.offsetBytes.toNat, 8) ::
+            (ownedBufAccessSpans elem buf cap ++ loans))
+      | .error k, _ | _, .error k => .error k
+      | _, _ => .error .undefined
+    | .error k, _, _, _, _ | _, .error k, _, _, _ | _, _, .error k, _, _ => .error k
+    | _, _, _, _, _ => .error .undefined
+  | _, _ => .error .unsupported
+
+/-- Check the entire closure environment on entry, including inputs
+unused on the chosen branch. All five loans are shared. The caller's
+allocation set suffices for both the validity and alias checks. -/
+noncomputable def queryLoansV2 (m : MemoryState) (t : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match t, v with
+  | .struct_ _ [_, .ref .shared page, _, _, _],
+    .tuple [.ptr flag, .ptr lease, .ptr index, .slicePtr k kn, .slicePtr x xn] =>
+    match transactionSlot m false .bool flag, transactionSlot m false page lease,
+        transactionSlot m false (.int .isize false) index,
+        addSliceLoanV2 m k kn (addSliceLoanV2 m x xn (.ok [])) with
+    | .ok a, .ok b, .ok c, .ok loans => .ok (a :: b :: c :: loans)
+    | .error e, _, _, _ | _, .error e, _, _ | _, _, .error e, _ | _, _, _, .error e => .error e
+  | _, _ => .error .unsupported
+
+/-- The same extent check as addSliceLoanV2 for a word or two word
+bounds. The disjointness test consumes bytes, including both bounds
+of every range, even when the associated key is empty. -/
+noncomputable def addPlanLoanV2 (m : MemoryState) (range : Bool) (p : PtrVal) (n : UInt64)
+    (more : Except FaultKind (List (Bool × AllocId × Nat × Nat))) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  let size := if range then 16 else 8
+  match sliceFromRawPartsCheck m false size 3 p n, more with
+  | .error k, _ | _, .error k => .error k
+  | .ok _, .ok rest =>
+    match p.allocId with
+    | none => .ok rest
+    | some aid => .ok ((false, aid, p.offsetBytes.toNat, size * n.toNat) :: rest)
+
+/-- The mapper's single shared loan covers the entry buffer and its
+two allocations. Spare slots carry no references. Iteration separately
+checks that the two live slices are initialized. -/
+noncomputable def entryMapperLoansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match ty, v with
+  | .struct_ _ [.ref .shared t], .tuple [.ptr p] =>
+    match transactionSlot m false t p with
+    | .error k => .error k
+    | .ok header =>
+      match t, loadNonemptySlotV2 m t ⟨header.2.1, p.offsetBytes.toNat⟩ with
+      | _, .error k => .error k
+      | .struct_ _ [ring, _], .ok (some (.tuple [.tuple [.vec r cap _, _], .vec q n _])) =>
+        match dequeSlotV2 ring with
+        | none => .error .unsupported
+        | some e => .ok (header :: (ownedBufAccessSpansWithMut false e r cap ++
+            ownedBufAccessSpansWithMut false (.int .i8 false) q n))
+      | _, _ => .error .undefined
+  | _, _ => .error .unsupported
+
+/-- A shared factory cannot alias a mutable writer, including through
+the tracked service, the optional widths or the initialized entries.
+Validate the full vector header and the nested loans before each call. -/
+noncomputable def factoryLoansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match ty, v with
+  | .struct_ _ [.ref .shared page, .ref .shared arc, .ref .shared width, _,
+      .ref .shared (.vec e)], .tuple [.ptr a, .ptr b, .ptr k, .ptr x, .ptr p] =>
+    match transactionSlot m false page a, transactionSlot m false width k,
+        transactionSlot m false width x, arcServiceLayout arc, b.allocId, p.allocId with
+    | .ok sa, .ok sk, .ok sx, some l, some bid, some aid =>
+      match loadNonemptySlotV2 m arc ⟨bid, b.offsetBytes.toNat⟩,
+          loadNonemptySlotV2 m (.vec e) ⟨aid, p.offsetBytes.toNat⟩ with
+      | .ok (some handle), .ok (some (.vec q cap n)) =>
+        match serviceArcLoan m l handle, ownedValidInMem m false (.vec e) (.vec q cap n),
+            heapElemsOfV2 m e q n.toNat with
+        | .ok inner, .ok (), .ok vs =>
+          let spans := sa :: sk :: sx :: (false, bid, b.offsetBytes.toNat, 8) ::
+            (false, aid, p.offsetBytes.toNat, 24) ::
+            (ownedBufAccessSpansWithMut false e q cap ++ inner)
+          vs.foldr (addElementLoansV2 m e) (.ok spans)
+        | .error f, _, _ | _, .error f, _ | _, _, .error f => .error f
+      | .error f, _ | _, .error f => .error f
+      | _, _ => .error .undefined
+    | .error f, _, _, _, _, _ | _, .error f, _, _, _, _ | _, _, .error f, _, _, _ => .error f
+    | _, _, _, _, _, _ => .error .undefined
+  | _, _ => .error .unsupported
+
+/-- Inspect the initialized prefix, never the vector's spare capacity.
+The vector is either a direct receiver or the only borrowing vector. -/
+noncomputable def keyBufferLoansV2 (m : MemoryState) (t : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  let service := builderServiceLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
+  if isSharedOptionV2 t then
+    match t, v with
+    | _, .optionVal none => .ok []
+    | .option (.ref .shared (.int .isize false)), .optionVal (some (.ptr p)) =>
+      match sharedIntRefValidInMem m .isize false p, p.allocId with
+      | .error k, _ => .error k
+      | _, none => .error .undefined
+      | .ok (), some aid => .ok [(false, aid, p.offsetBytes.toNat, tp.ptrBytes)]
+    | .option (.ref .shared (.slice (.int .i8 false))),
+        .optionVal (some (.slicePtr p n)) =>
+      match sliceFromRawPartsCheck m false 1 0 p n with
+      | .error k => .error k
+      | .ok _ =>
+        match p.allocId with
+        | some aid => .ok [(false, aid, p.offsetBytes.toNat, n.toNat)]
+        | none => .ok []
+    | _, _ => .error .undefined
+  else if isBytePairV2 t then addElementLoansV2 m t v (.ok [])
+  else if isBranchEnvV2 t then
+    match t, v with
+    | .struct_ _ [.ref .shared view], .tuple [.ptr p] =>
+      match p.allocId, layoutOfTyV2 view with
+      | some aid, some lay =>
+        match loadNonemptySlotV2 m view ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .error k
+        | .ok none => .error .undefined
+        | .ok (some record) =>
+          match serviceLoanV2 (entryMemoryWithCaller ⟨m.allocations⟩) view record with
+          | .error k => .error k
+          | .ok loans => .ok ((false, aid, p.offsetBytes.toNat, lay.size) :: loans)
+      | _, _ => .error .undefined
+    | _, _ => .error .unsupported
+  else if isEntryMapperEnv t then
+    entryMapperLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
+  else if isLeafFactory t then
+    factoryLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
+  else if isSharedQueryEnv t then
+    queryLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
+  else if isRemovalPlanV2 t then
+    let snapshot := entryMemoryWithCaller ⟨m.allocations⟩
+    match v with
+    | .tuple [.slicePtr i ni, .slicePtr k nk, .slicePtr x nx, _, _, _, _] =>
+      addPlanLoanV2 snapshot false i ni
+        (addPlanLoanV2 snapshot true k nk (addPlanLoanV2 snapshot true x nx (.ok [])))
+    | _ => .error .unsupported
+  else if !isBufferViewV2 t then .ok []
+  else if isTxnRecord t then
+    -- Loan checks consult only the allocations, independently of
+    -- the caller's fresh-id counter and exposed address list.
+    transactionLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
+  else if (arcServiceLayout t).isSome then
+    match arcServiceLayout t with
+    | some l => serviceArcLoan m l v
+    | none => .error .unsupported
+  else if isEntryViewV2 t then addElementLoansV2 m t v (.ok [])
+  else match borrowingVectorSlotV2 t v with
+    | none => if isServiceQueryV2 t then service else .error .unsupported
+    | some (e, p, n) =>
+      match heapElemsOfV2 m e p n.toNat with
+      | .error k => .error k
+      | .ok vs => vs.foldr (addElementLoansV2 m e) service
+
+/-- Recover the provenance and length of a decoded byte view's first
+field. Callers first check the record shape with `isByteViewV2`. -/
+noncomputable def byteViewSliceV2 :
+    MirTy → Val → Option (Mutability × PtrVal × UInt64)
+  | .struct_ _ (.ref mu _ :: _), .tuple (.slicePtr p n :: _) =>
+    some (mu, p, n)
+  | _, _ => none
+
+/-- Sized pointer coverage after the dedicated key-enum case. The
+structures holding prefix pairs and mapper captures use the ordinary
+recursive reference check. Their layout alone cannot distinguish a
+fresh callback slot from shared fields of a single allocation. Byte views
+and borrowed buffers need additional loan checks below. Keep this separate
+from the plain pointee predicate used by raw pointers. -/
+noncomputable def unsupportedSizedRefV2 (ty : MirTy) : Bool :=
+  !isSupportedV2PointeeTy ty &&
+    !(isByteViewV2 ty || isBufferViewV2 ty ||
+      isIteratorReceiverV2 ty || isBufferCursorV2 ty || isBytePairV2 ty ||
+      -- Keep ordinary record iterators on the holder path. It checks
+      -- the decoded slice as well as the receiver's storage.
+      (isSharedRecordCursor ty && !isIteratorTyV2 ty) ||
+      isRecordIntoIter ty || isPathCursor ty ||
+      isChildChainV2 true ty ||
+      isOwnedDataTyV2 ty)
+
+/-- Only the initialized slice prefix may be borrowed. Check its
+extent and provenance, all nested byte loans, and the disjointness
+of the vectors owned by active Cow variants. See addElementLoansV2
+and recOwnedValidAtV2 for the validity requirements. -/
+noncomputable def sharedBufferValidV2 (m : MemoryState) (req : Mutability)
+    (elem : MirTy) (p : PtrVal) (len : UInt64) : Except FaultKind Unit :=
+  -- Validation inspects allocations alone, independently of the
+  -- exposed-provenance list and the next fresh id.
+  let m := entryMemoryWithCaller ⟨m.allocations⟩
+  -- Apply the same positive-length inhabitance check as for
+  -- ordinary element types before validating the nested loans.
+  if !Mutability.beq req .shared || !(isBytePairV2 elem || isByteCow elem) ||
+      (Nat.blt 0 len.toNat && !isInhabitedV2Ty elem) then
+    .error .unsupported
+  else match layoutOfTyV2 elem with
+    | none => .error .unsupported
+    | some lay =>
+      match sliceRefRawCheck m false lay.size lay.alignLog2 p len with
+      | .error k => .error k
+      | .ok none => if Nat.beq len.toNat 0 then .ok () else .error .undefined
+      | .ok (some a) =>
+        match decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat len.toNat with
+        | .error k => .error k
+        | .ok vs =>
+          match vs.foldr (addElementLoansV2 m elem) (.ok []) with
+          | .error k => .error k
+          | .ok _ =>
+            match recAllValsV2 (fun vis v =>
+                recOwnedValidAtV2 m false (m.allocations.length + 2) vis elem v)
+                [a.allocId] vs with
+            | .error k => .error k
+            | .ok _ => .ok ()
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, `&str`, or `&mut str` value `v` in `m`: non-null, provenance-backed
@@ -2702,7 +3082,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
     | .error k => .error k
   | .slice elem, .slicePtr p len =>
     if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
-      .error .unsupported
+      sharedBufferValidV2 m reqMut elem p len
     else
       match layoutOfTyV2 elem with
       | none => .error .unsupported
@@ -2870,7 +3250,8 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
   -- a reference to `innerPt` that is valid at its own mutability.
   | .ref innerMut innerPt, .ptr p =>
     if !Mutability.beq reqMut .shared ||
-        !isNestedRefInnerPointeeV2 innerPt then
+        !(isNestedRefInnerPointeeV2 innerPt ||
+          MirTy.beq innerPt (.range (.int .isize false))) then
       refHolderValidV2 m reqMut pointee p
     else
       match p.allocId with
@@ -2898,8 +3279,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
       else match readByteKeyEnumV2 m pointee p with
         | .error k => .error k
         | .ok _ => .ok ()
-    else if !isSupportedV2PointeeTy pointee &&
-        !(isIteratorReceiverV2 pointee || isOwnedDataTyV2 pointee) then
+    else if unsupportedSizedRefV2 pointee then
       refHolderValidV2 m reqMut pointee p
     else
       match layoutOfTyV2 pointee with
@@ -2938,7 +3318,19 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
               else
                 match decodeValV2 profileV2TargetEndian pointee sliceBytes with
                 | .ok (some decVal) =>
-                  recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid] pointee decVal
+                  if isByteViewV2 pointee then
+                    match byteViewSliceV2 pointee decVal with
+                    | none => .error .unsupported
+                    | some (mu, q, n) =>
+                      match sliceFromRawPartsCheck m (Mutability.beq mu .mut)
+                          1 0 q n with
+                      | .error k => .error k
+                      | .ok _ => .ok ()
+                  else match keyBufferLoansV2 m pointee decVal with
+                    | .error k => .error k
+                    | .ok _ =>
+                      recOwnedValidFromV2 m (Mutability.beq reqMut .mut) [aid]
+                        pointee decVal
                 | .ok none => .error .undefined
                 | .error k => .error k
   | _, _ => .error .unsupported
@@ -2999,16 +3391,17 @@ mutual
       refsValidInMemWithVTables vtables m inner innerV
     | .option _, .optionVal none => true
     | .vec elem, .vec bufPtr cap len =>
-      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
-      | .ok () => true
-      | .error _ => false
+      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len),
+          keyBufferLoansV2 m (.vec elem) (.vec bufPtr cap len) with
+      | .ok (), .ok _ => true
+      | _, _ => false
     | .box pt, .boxPtr boxP optLen =>
       match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
       | .ok () => true
       | .error _ => false
     | .tuple ts, .tuple vs => refsValidInMemListWithVTables vtables m ts vs
     | .array elem n, v =>
-      if tyHasHeapHandleV2 elem then
+      if tyHasHeapHandleV2 elem && !isBytePairV2 elem then
         match ownedValidInMem m true (.array elem n) v with
         | .ok () => true
         | .error _ => false
@@ -3023,7 +3416,7 @@ mutual
       | .error _ => false
     | .adtEnum l vs, v =>
       if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
-          isRefHolderTyV2 (.adtEnum l vs) then
+          isRefHolderTyV2 (.adtEnum l vs) || isSplitResultV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -3054,16 +3447,17 @@ mutual
         refsValidInMemWithVTables vtables m inner' innerV
       | .option _, .optionVal none => true
       | .vec elem, .vec bufPtr cap len =>
-        match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
-        | .ok () => true
-        | .error _ => false
+        match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len),
+            keyBufferLoansV2 m (.vec elem) (.vec bufPtr cap len) with
+        | .ok (), .ok _ => true
+        | _, _ => false
       | .box pt, .boxPtr boxP optLen =>
         match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
         | .ok () => true
         | .error _ => false
       | .tuple ts, .tuple vs => refsValidInMemListWithVTables vtables m ts vs
       | .array elem n, v =>
-        if tyHasHeapHandleV2 elem then
+        if tyHasHeapHandleV2 elem && !isBytePairV2 elem then
           match ownedValidInMem m true (.array elem n) v with
           | .ok () => true
           | .error _ => false
@@ -3078,7 +3472,7 @@ mutual
         | .error _ => false
       | .adtEnum l vs, v =>
         if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
-            isRefHolderTyV2 (.adtEnum l vs) then
+            isRefHolderTyV2 (.adtEnum l vs) || isSplitResultV2 (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -3141,18 +3535,20 @@ mutual
     | .option inner, .optionVal (some innerV) => refsValidInMem m inner innerV
     | .option _, .optionVal none => true
     | .vec elem, .vec bufPtr cap len =>
-      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
-      | .ok () => true
-      | .error _ => false
+      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len),
+          keyBufferLoansV2 m (.vec elem) (.vec bufPtr cap len) with
+      | .ok (), .ok _ => true
+      | _, _ => false
     | .box pt, .boxPtr boxP optLen =>
       match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
       | .ok () => true
       | .error _ => false
     | .tuple ts, .tuple vs => refsValidInMemList m ts vs
-    -- An array whose elements own heap buffers is checked as owned data, and
-    -- any other array element by element.
+    -- Stored byte pairs count as heap handles so the vector walk
+    -- reaches them. A pair owns no bytes. Validate both loans in
+    -- every array element, just as for a direct pair.
     | .array elem n, v =>
-      if tyHasHeapHandleV2 elem then
+      if tyHasHeapHandleV2 elem && !isBytePairV2 elem then
         match ownedValidInMem m true (.array elem n) v with
         | .ok () => true
         | .error _ => false
@@ -3170,7 +3566,7 @@ mutual
     -- the Vec. Other payload enums use the recursive owned-data walk.
     | .adtEnum l vs, v =>
       if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
-          isRefHolderTyV2 (.adtEnum l vs) then
+          isRefHolderTyV2 (.adtEnum l vs) || isSplitResultV2 (.adtEnum l vs) then
         match v with
         | .adtVal i (.tuple pvs) =>
           match getElem? vs i with
@@ -3190,16 +3586,17 @@ mutual
       | .option inner', .optionVal (some innerV) => refsValidInMem m inner' innerV
       | .option _, .optionVal none => true
       | .vec elem, .vec bufPtr cap len =>
-        match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
-        | .ok () => true
-        | .error _ => false
+        match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len),
+            keyBufferLoansV2 m (.vec elem) (.vec bufPtr cap len) with
+        | .ok (), .ok _ => true
+        | _, _ => false
       | .box pt, .boxPtr boxP optLen =>
         match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
         | .ok () => true
         | .error _ => false
       | .tuple ts, .tuple vs => refsValidInMemList m ts vs
       | .array elem n, v =>
-        if tyHasHeapHandleV2 elem then
+        if tyHasHeapHandleV2 elem && !isBytePairV2 elem then
           match ownedValidInMem m true (.array elem n) v with
           | .ok () => true
           | .error _ => false
@@ -3214,7 +3611,7 @@ mutual
         | .error _ => false
       | .adtEnum l vs, v =>
         if isRefEnumTyV2 (.adtEnum l vs) || isByteCow (.adtEnum l vs) ||
-            isRefHolderTyV2 (.adtEnum l vs) then
+            isRefHolderTyV2 (.adtEnum l vs) || isSplitResultV2 (.adtEnum l vs) then
           match v with
           | .adtVal i (.tuple pvs) =>
             match getElem? vs i with
@@ -3384,6 +3781,19 @@ mutual
 
 end
 
+/-- A pair stored in a vector or slice lends both byte ranges.
+A Cow lends bytes only in the borrowed variant. The owned variant
+contributes its buffer in the ordinary heap walk below. See
+addElementLoansV2 for the corresponding validity checks. -/
+noncomputable def borrowedElementSpansV2 (elem : MirTy) (vs : List Val) :
+    List (Bool × AllocId × Nat × Nat) :=
+  if isBytePairV2 elem then collectValSpansV2 (refAccessSpans elem) vs
+  else if isByteCow elem then
+    collectValSpansV2 (fun v => match v with
+      | .adtVal 0 _ => refAccessSpans elem v
+      | _ => []) vs
+  else []
+
 /-- Emit nested owned-buffer spans for a handle `(p, cap, len)` of closed
 element type `elem` reachable with mutability `isMut`: include
 `(isMut, aid, off, cap * size)` only when already inside an outer heap buffer
@@ -3400,7 +3810,12 @@ noncomputable def nestedOwnedEnterBufSpansV2 (m : MemoryState)
   else
     match heapElemsOfV2 m elem p len.toNat with
     | .error _ => own
-    | .ok vs => own ++ collectValSpansV2 (heapRec isMut elem) vs
+    | .ok vs =>
+      -- refAccessSpans visits the fields of a moved owner, but
+      -- cannot see the borrowed byte slices stored in its vector.
+      -- Borrowed receivers already visit these via byteViewSpansV2.
+      let loans := if inHeap then [] else borrowedElementSpansV2 elem vs
+      own ++ loans ++ collectValSpansV2 (heapRec isMut elem) vs
 
 /-- Collect owned heap-buffer spans reachable through a reference
 `.ref reqMut pt` with runtime value `v`, narrowing mutability to
@@ -3427,7 +3842,7 @@ noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
             | .error _ => []
             | .ok vs =>
               let refMut := isMut && Mutability.beq reqMut .mut
-              collectValSpansV2 (heapRec refMut elem) vs
+              borrowedElementSpansV2 elem vs ++ collectValSpansV2 (heapRec refMut elem) vs
       | _, _ => []
   | pt, .ptr p =>
     if !tyHasHeapHandleV2 pt && !isBorrowedKey pt && !isBorrowedBound pt then
@@ -3445,6 +3860,8 @@ noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
             -- exclusive inputs. A borrowed Vec reaches both its slot
             -- and the full buffer with the receiver's permission.
             let refMut := isMut && Mutability.beq reqMut .mut
+            -- A stored byte pair is a reference holder. Its two loans
+            -- are collected directly in nestedOwnedWalkSpansV2.
             if isBorrowedKey pt || isBorrowedBound pt then
               refAccessSpans pt decVal ++ heapRec refMut pt decVal
             else match isByteCow pt, decVal with
@@ -3569,15 +3986,80 @@ noncomputable def valueAccessSpans (m : MemoryState) (ty : MirTy) (v : Val) :
   else
     nestedOwnedAccessSpans m ty v ++ refAccessSpans ty v
 
-/-- List form of `valueAccessSpans`, reducing definitionally to
-`refAccessSpansList tys vs` whenever `tyListHasNestedHeapHandleV2 tys = false`.
--/
+/-- Include the active key borrows or the slice of a direct byte view.
+The owned walk counts the vector allocation and all owned keys.
+A shared reborrow of a writer can only read its buffer. The slice must
+still be valid for its declared type, as checked by `refValidInMem`.
+This uses the Profile v2 span rule on top of the Reference's requirement
+quoted there. A decode failure already rejects the argument. A slice
+without provenance can only be empty. -/
+noncomputable def addByteViewSpanV2 (m : MemoryState) (arg : MirTy × Val)
+    (rest : List (Bool × AllocId × Nat × Nat)) : List (Bool × AllocId × Nat × Nat) :=
+    match arg.1, arg.2 with
+    | .ref outer pt, .ptr p =>
+      match pt with
+      | .ref inner e =>
+        -- A transaction may take &&[u8]. Count the inner span too.
+        -- refValidInMem independently validates the slot and bytes.
+        match layoutOfTyV2 (.ref inner e), p.allocId with
+        | some _, some aid =>
+          match outer, inner, e with
+          | .shared, .shared, .slice (.int .i8 false) =>
+            match loadNonemptySlotV2 m (.ref inner e) ⟨aid, p.offsetBytes.toNat⟩ with
+            | .ok (some (.slicePtr q n)) =>
+              match q.allocId with
+              | some buf => (false, buf, q.offsetBytes.toNat, n.toNat) :: rest
+              | none => rest
+            | _ => rest
+          | _, _, _ => rest
+        | _, _ => rest
+      | _ =>
+        if !(isByteViewV2 pt || isBufferViewV2 pt) then rest
+        else match p.allocId with
+          | none => rest
+          | some aid =>
+            match loadNonemptySlotV2 m pt ⟨aid, p.offsetBytes.toNat⟩ with
+            | .ok (some value) =>
+              if isBufferViewV2 pt then
+                match keyBufferLoansV2 m pt value with
+                | .ok loans => loans ++ rest
+                | .error _ => rest
+              else match byteViewSliceV2 pt value with
+              | some (inner, q, n) =>
+                match q.allocId with
+                | some buf =>
+                  (Mutability.beq outer .mut && Mutability.beq inner .mut, buf,
+                    q.offsetBytes.toNat, n.toNat) :: rest
+                | none => rest
+              | none => rest
+            | _ => rest
+    | _, _ => rest
+
+noncomputable def byteViewSpansV2 (m : MemoryState) (ts : List MirTy)
+    (vs : List Val) : List (Bool × AllocId × Nat × Nat) :=
+  -- Span collection reads only allocation contents. It never allocates
+  -- or consults the next fresh identity. Use the same read-only snapshot
+  -- for all arguments, independently of the caller's fresh-id counters.
+  let snapshot := entryMemoryWithCaller ⟨m.allocations⟩
+  -- The nested walk already reads every reference field of a plain
+  -- holder, including the slice of an opened IterMut. Counting it a
+  -- second time would make an exclusive borrow conflict with itself.
+  -- Ownership roots and Tree Borrows call addByteViewSpanV2 directly.
+  (ts.zip vs).foldr (fun arg rest =>
+    let covered := match arg.1 with
+      | .ref _ pt => isByteViewV2 pt && isRefHolderTyV2 pt
+      | _ => false
+    if covered then rest else addByteViewSpanV2 snapshot arg rest) []
+
+/-- List form of `valueAccessSpans`. Direct byte views cannot occur
+inside other arguments or alongside a dynamic receiver. -/
 noncomputable def valueAccessSpansList (m : MemoryState) (tys : List MirTy)
     (vs : List Val) : List (Bool × AllocId × Nat × Nat) :=
-  if !tyListHasNestedHeapHandleV2 tys then
-    refAccessSpansList tys vs
-  else
-    nestedOwnedAccessSpansList m tys vs ++ refAccessSpansList tys vs
+  (if tys.any isByteViewRefV2 then byteViewSpansV2 m tys vs else []) ++
+    (if !tyListHasNestedHeapHandleV2 tys then
+      refAccessSpansList tys vs
+    else
+      nestedOwnedAccessSpansList m tys vs ++ refAccessSpansList tys vs)
 
 mutual
   /-- Vtable-aware reference access spans, classifying `&dyn`/`&mut dyn` via
@@ -3994,6 +4476,58 @@ noncomputable def keySlotRootsV2 (m : MemoryState) (isMut : Bool)
     | _ => none
   | _ => none
 
+/-- Both the Arc slot and its target borrow an allocation. Include
+both roots even when comparing against a zero-capacity vector. -/
+noncomputable def arcSlotRootsV2 (m : MemoryState) (pt : MirTy)
+    (p : PtrVal) : Option (List OwnedRootV2) :=
+  match arcServiceLayout pt with
+  | some l =>
+    match readServiceArc m pt p l with
+    | .ok inner => some [(false, p.allocId, []), (false, inner.allocId, [])]
+    | .error _ => none
+  | none => none
+
+/-- Reconstruct the four ownership roots in a borrowed transaction.
+Only the queue owns an allocation. Compare it to the receiver too. -/
+noncomputable def transactionRootsV2 (m : MemoryState) (pt : MirTy)
+    (aid off : Nat) : Option (List OwnedRootV2) :=
+  match pt, loadNonemptySlotV2 m pt ⟨aid, off⟩ with
+  | .struct_ _ (_ :: _ :: .ref .mut queue :: .ref .shared arc :: _),
+    .ok (some (.tuple (.ptr r :: .ptr a :: .ptr f :: .ptr p :: _))) =>
+    match f.allocId, arcSlotRootsV2 m arc p with
+    | some id, some roots =>
+      match loadNonemptySlotV2 m queue ⟨id, f.offsetBytes.toNat⟩ with
+      | .ok (some v) =>
+        match ownedFootprintV2 m true [] queue v with
+        | some fp =>
+          some ((true, some aid, []) :: (true, r.allocId, []) ::
+            (false, a.allocId, []) :: (true, f.allocId, fp) :: roots)
+        | none => none
+      | _ => none
+    | _, _ => none
+  | _, _ => none
+
+/-- A borrowed pair or Cow can reference an allocation even at
+length zero. Such a reference may share another reader's footprint
+but cannot coexist with a unique owner of that allocation. -/
+noncomputable def embeddedRootsV2 (spans : List (Bool × AllocId × Nat × Nat)) :
+    List OwnedRootV2 :=
+  spans.map (fun s => (false, some s.2.1, []))
+
+/-- Follow initialized entries only. The owning walk already counted
+the vector allocation and every owned Cow. A builder can have one
+borrowing vector. Its service fields stay under their own contracts. -/
+noncomputable def bufferRootsV2 (m : MemoryState) (ty : MirTy) (v : Val)
+    (root : OwnedRootV2) : Option (List OwnedRootV2) :=
+  if isBytePairV2 ty then some (root :: embeddedRootsV2 (refAccessSpans ty v))
+  else match borrowingVectorSlotV2 ty v with
+    | some (e, p, n) =>
+      if !isBorrowingVectorV2 (.vec e) then some [root]
+      else match heapElemsOfV2 m e p n.toNat with
+        | .error _ => none
+        | .ok vs => some (root :: embeddedRootsV2 (borrowedElementSpansV2 e vs))
+    | none => some [root]
+
 mutual
   /-- The ownership roots of `v : ty` in `m`: one by-value root for owned
   data that holds a heap handle, and one root per reference, whose
@@ -4010,7 +4544,7 @@ mutual
       Option (List OwnedRootV2) :=
     if tyHasHeapHandleV2 ty && (isOwnedDataTyV2 ty || isHeapHandleTyV2 ty) then
       match ownedFootprintV2 m true [] ty v with
-      | some fp => some [(true, none, fp)]
+      | some fp => bufferRootsV2 m ty v (true, none, fp)
       | none => none
     else
       match ty, v with
@@ -4031,7 +4565,8 @@ mutual
                 match recAllValsV2 (fun vis' ev =>
                     recOwnedValidAtV2 m isMut (m.allocations.length + 2)
                       vis' elem ev) [] vs with
-                | .ok fp => some [(isMut, some aid, fp)]
+                | .ok fp => some ((isMut, some aid, fp) ::
+                    embeddedRootsV2 (borrowedElementSpansV2 elem vs))
                 | .error _ => none
         | _, _ => some []
       | .ref reqMut .str, .slicePtr p _ =>
@@ -4046,8 +4581,15 @@ mutual
         let isMut := Mutability.beq reqMut .mut
         match layoutOfTyV2 pt, p.allocId with
         | some lay, some aid =>
-          if isBorrowedKey pt || isKeyEnumReceiverV2 pt then
+          -- The release vector owns its allocation even with zero
+          -- capacity. Its root must be disjoint from the transaction,
+          -- the four slots and ArcInner at allocation granularity.
+          if isTxnRecord pt then transactionRootsV2 m pt aid p.offsetBytes.toNat
+          else if (arcServiceLayout pt).isSome then arcSlotRootsV2 m pt p
+          else if isBorrowedKey pt || isKeyEnumReceiverV2 pt then
             keySlotRootsV2 m isMut pt aid p.offsetBytes.toNat
+          else if isReadViewV2 pt || isEntryViewV2 pt then
+            some ((isMut, some aid, []) :: embeddedRootsV2 (addByteViewSpanV2 m (ty, v) []))
           else if !tyHasHeapHandleV2 pt then
             some [(isMut, some aid, [])]
           else
@@ -4058,7 +4600,7 @@ mutual
               match decodeValV2 profileV2TargetEndian pt bytes with
               | .ok (some pv) =>
                 match ownedFootprintV2 m isMut [] pt pv with
-                | some fp => some [(isMut, some aid, fp)]
+                | some fp => bufferRootsV2 m pt pv (isMut, some aid, fp)
                 | none => none
               | _ => none
         | _, _ => some []

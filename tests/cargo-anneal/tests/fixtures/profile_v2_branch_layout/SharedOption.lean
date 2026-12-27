@@ -112,7 +112,8 @@ theorem optionIsNone (rules : Rules) (s : StateTb) (x : Loans)
   rw [show layoutOfTyV2 ty = some ⟨16, 3⟩ from rfl, start]
   dsimp only
   rw [Anneal.MirWp.ite_bool_false (b := Nat.beq 16 0) rfl,
-    Anneal.MirWp.ite_bool_true (b := MirTy.beq ty ty) rfl,
+    Anneal.MirWp.ite_bool_true (b := MirTy.beq ty ty ||
+      MirTy.beq ty (.option (.vec (.int .i8 false)))) rfl,
     show IntWidth.isize.byteSize = 8 from rfl, read]
   dsimp only
   rw [show (z.apply s).mem = s.mem from rfl, outcome]

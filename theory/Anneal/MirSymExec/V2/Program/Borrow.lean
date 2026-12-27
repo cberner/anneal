@@ -42,9 +42,15 @@ theorem valid_spill {m : MemoryState} {ty : MirTy} {v : Val} {l : LayoutData}
     (hf : Fresh m) (h : Readable ty v l) :
     refValidInMem (spill m ty v l) .shared ty (.ptr (pointer m)) = .ok () := by
   let ⟨hc, htag, hk, hs, hu, ho⟩ := h
-  have hs' : (!isSupportedV2PointeeTy ty &&
-      !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false := by
-    rw [hs]
+  have plain : keyBufferLoansV2 (spill m ty v l) ty v = .ok [] := by
+    cases ty with
+    | option elem =>
+      cases elem with
+      | ref _ _ => cases (show false = true from hs)
+      | _ => rfl
+    | _ => cases htag <;> rfl
+  have hs' : (unsupportedSizedRefV2 ty) = false := by
+    rw [unsupportedSizedRefV2, hs]
     rfl
   have hfind : findAllocation m.nextAllocId (spill m ty v l).allocations =
       some (stackAlloc m l (stored ty v) true) := find_extend hf _ _ _
@@ -75,6 +81,9 @@ theorem valid_spill {m : MemoryState} {ty : MirTy} {v : Val} {l : LayoutData}
        dsimp only
        rw [hz, ite_bool_false hcheck, ite_bool_false hm]
        rw [ite_bool_false hu, hdec]
+       dsimp only
+       rw [ite_bool_false (by rfl)]
+       rw [plain]
        exact ho _ _)
 
 @[expose] noncomputable def borrow (tys : List MirTy) (ls : List LocalSlot)

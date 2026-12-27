@@ -112,6 +112,22 @@ theorem constructor (h : Source d) :
   refine BranchConstruct.run (s := start d) (x := x) h.backing h.fits
     ok page active.tagged ?_
   intro y a vy xy known
+  -- Returning the accessor also loans its wrapper's backing slice.
+  let m := (start d).mem
+  let ⟨loans, roots⟩ := h.stored.wrapperLoans (m := m) rfl
+  have borrowed : tbOwnerBorrowSpans m ty_2 (record d.keys.length d.c.keyWidth) =
+      .ok [(false, 1, 0, (UInt64.ofNat d.page.length).toNat)] := by
+    change tbOwnerBorrowSpanList m [.ref .shared ty_0, usize, opt]
+      [.ptr wrapper, word d.keys.length, PageInput.width d.c.keyWidth] = _
+    rw [tbOwnerBorrowSpanList, loans]
+    cases d.c.keyWidth <;> rfl
+  have owned : ownedRootsWithVTablesV2 [] m ty_2
+      (record d.keys.length d.c.keyWidth) =
+      some [(false, some 2, []), (false, some 1, [])] := by
+    change ownedRootsListV2 m [.ref .shared ty_0, usize, opt]
+      [.ptr wrapper, word d.keys.length, PageInput.width d.c.keyWidth] = _
+    rw [ownedRootsListV2, roots]
+    cases d.c.keyWidth <;> rfl
   have refs : entryRefsValidTb {} (start d).mem 0 [ty_2]
       [record d.keys.length d.c.keyWidth] [] = true := by
     simp only [entryRefsValidTb, tbRefsValidList, lookupLocalFacts,
@@ -130,15 +146,20 @@ theorem constructor (h : Source d) :
         (.ptr wrapper) = .ok () at wrap
       rw [wrap]
       cases d.c.keyWidth <;> rfl
-    rw [nested]
+    rw [nested, tbOwnerBorrowSpanList, borrowed, ownedRootsListWithVTablesV2, owned]
     cases d.c.keyWidth <;> rfl
   refine SharedFinish.deliver (s := start d) (ty := ty_2) prior
     h.backing.wrapped (active.extend xy) rfl rfl rfl rfl h.create.1 rfl
     ?_ ?_ refs ?_ ?_ ?_
   · cases d.c.keyWidth <;> rfl
   · cases d.c.keyWidth <;> rfl
-  · cases d.c.keyWidth <;> rfl
-  · cases d.c.keyWidth <;> rfl
+  · unfold tbEntryValueSpans
+    rw [borrowed]
+    cases d.c.keyWidth <;> rfl
+  · change ownedTreeOkWithVTablesV2 [] m [ty_2]
+      [record d.keys.length d.c.keyWidth] = true
+    rw [ownedTreeOkWithVTablesV2, ownedRootsListWithVTablesV2, owned]
+    rfl
   intro w vw keep st same
   let ⟨z, step, _⟩ := BranchConstruct.borrowRecord h.backing vw
     (keep _ _ known) st same

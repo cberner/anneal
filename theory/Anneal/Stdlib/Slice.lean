@@ -664,7 +664,7 @@ theorem evalRvalueV2_ptrMetadata_slice (lid : Nat) {bodyLocals : List MirTy}
     evalRvalueV2 bodyLocals locals mem (.int .isize false)
         (.unaryOp .ptrMetadata (.copy ⟨lid, []⟩)) =
       .ok (.scalar (mkUint .isize len.toNat), locals, mem) := by
-  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
   dsimp only
   rw [hTy, hSlot]
   dsimp only
@@ -801,7 +801,7 @@ theorem evalRvalueV2_read_u8_slice_resolved (lid : Nat) {bodyLocals : List MirTy
       isAligned_zero a (p.offsetBytes.toNat + idx)]
     rfl
   have hLoad := loadIndirectV2_u8_ok hFind hLive hInB hByte
-  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
   dsimp only
   rw [hTy, hSlot]
   dsimp only [resolveIndexProjsV2]

@@ -14,6 +14,24 @@ use sha2::{Digest, Sha256};
 use crate::common::*;
 
 #[test]
+fn follows_shared_option_slots_at_entry_but_refuses_to_return_them() {
+    for source in [
+        "pub fn f(_: &Option<&usize>, _: &mut usize) {}",
+        "pub fn f(_: &Option<&[u8]>, _: &mut [u8]) {}",
+        "pub fn f(_: Option<&Option<&usize>>) {}",
+    ] {
+        let f = Capture::new(source.as_bytes());
+        let out = f.command().args(["--panic=abort", "--select=f"]).output().unwrap();
+        assert!(out.status.success(), "{source} {out:?}");
+    }
+    let source =
+        "pub fn f(x: &'static Option<&'static usize>) -> &'static Option<&'static usize> { x }";
+    let f = Capture::new(source.as_bytes());
+    let out = f.command().args(["--panic=abort", "--select=f"]).output().unwrap();
+    assert_refused(source, &f, &out, "nested `&&T` reference");
+}
+
+#[test]
 fn rejects_then_some_without_a_core_call_operation() {
     // Keep the MIR call intact. Capture cannot synthesize a switch and
     // option constructors in place of the unsupported sysroot operation.
@@ -73,9 +91,29 @@ fn tb_redb_option_access() {
 }
 
 #[test]
-fn tb_redb_option_rejects_unsupported_receivers() {
+fn v2_redb_option_data_and_shared_range() {
+    let fixture = Capture::new(
+        br#"
+        #![no_std]
+        use core::ops::Range;
+
+        pub fn length(x: Option<u64>) -> u64 { x.expect("nonempty") }
+        pub fn balance(x: &Option<Range<usize>>) -> Option<&Range<usize>> { x.as_ref() }
+        "#,
+    );
+    let out = fixture.command().args(["--scope=crate", "--panic=abort"]).output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert_eq!(lean.matches("CoreCallOp.optionExpect").count(), 1);
+    let borrow = "CoreCallOp.optionBorrow Trusted.MirAst.Mutability.shared";
+    assert_eq!(lean.matches(borrow).count(), 1);
+}
+
+#[test]
+fn redb_option_rejects_unsupported_receivers() {
     for (tb, src) in [
-        (false, "pub fn selected(x: Option<u64>) -> u64 { x.expect(\"empty\") }"),
+        (false, "pub fn selected(x: Option<&mut u64>) -> &mut u64 { x.expect(\"empty\") }"),
+        (false, "pub fn selected(x: Option<Vec<u8>>) -> Vec<u8> { x.expect(\"empty\") }"),
         (false, "pub fn selected(x: &Option<u64>) -> Option<&u64> { x.as_ref() }"),
         (true, "pub fn selected(x: &Option<()>) -> Option<&()> { x.as_ref() }"),
         (true, "pub fn selected(x: &Option<Vec<u8>>) -> Option<&Vec<u8>> { x.as_ref() }"),
@@ -1266,7 +1304,8 @@ fn profile_v2_refuses_unmodeled_payload_enums() {
 }
 
 /// A body may move one of several fields out of a variant, or the payload out
-/// of an `Option` that it has borrowed. The other models keep refusing this.
+/// of an `Option` that it has borrowed. Tree Borrows can also move
+/// heap-owning tuple fields through a checked variant projection.
 #[test]
 fn moves_single_fields_out_of_variants() {
     for (name, source) in [
@@ -1310,7 +1349,14 @@ fn moves_single_fields_out_of_variants() {
         for mode in ["--experimental-tree-borrows", "--concurrent"] {
             let fixture = Capture::new(source.as_bytes());
             let out = fixture.selected_command().args(["--panic=abort", mode]).output().unwrap();
-            assert_refused(name, &fixture, &out, "projected move operands");
+            if mode == "--experimental-tree-borrows" && name == "tuple-payload" {
+                assert!(out.status.success(), "{name} {mode} {out:?}");
+                compile_captured_lean_if_trusted_sources_present(
+                    &fixture.output.join("Captured.lean"),
+                );
+            } else {
+                assert_refused(name, &fixture, &out, "projected move operands");
+            }
         }
     }
 }
@@ -1609,11 +1655,8 @@ fn zero_variant_enums_capture_as_never_and_fail_closed_on_drop_and_uninhabited_a
     }
 
     // Completely uninhabited payload enums capture as `AdtTagEncoding::Empty`.
-    for (name, variant_count) in [
-        ("res_empty_empty", 2usize),
-        ("only_empty", 1),
-        ("pair_empty", 1),
-    ] {
+    for (name, variant_count) in [("res_empty_empty", 2usize), ("only_empty", 1), ("pair_empty", 1)]
+    {
         let ty = &find_body(name)["local_tys"][1];
         assert_eq!(ty["kind"], "adt_enum", "{name}: {ty}");
         assert_eq!(ty["layout"]["encoding"]["kind"], "empty", "{name}: {ty}");

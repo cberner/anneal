@@ -829,12 +829,10 @@ theorem vecIndexRange_int {m : MemoryState} {r : Mutability} {w : IntWidth}
 theorem refsValid_vec {m : MemoryState} {w : IntWidth} (s : Bool) {p : PtrVal}
     {cap len : UInt64} (h : IntBufV2 m true w p cap len) :
     refsValidInMem m (.vec (.int w s)) (.vec p cap len) = true := by
-  have hV := valid_of_walk (vecWalk_ok s (vis := []) h (fun _ _ => rfl))
-  change (match recOwnedValidFromV2 m true [] (.vec (.int w s))
-      (.vec p cap len) with
-    | .ok () => true
-    | .error _ => false) = true
-  rw [hV]
+  have hV : ownedValidInMem m true (.vec (.int w s)) (.vec p cap len) = .ok () :=
+    valid_of_walk (vecWalk_ok s (vis := []) h (fun _ _ => rfl))
+  have loans : keyBufferLoansV2 m (.vec (.int w s)) (.vec p cap len) = .ok [] := rfl
+  rw [refsValidInMem, hV, loans]
 
 /-- The heap buffer reachable through a reference to a `Vec`. -/
 theorem spans_ref_vec {m : MemoryState} {r : Mutability} {isMut : Bool}
@@ -1088,8 +1086,8 @@ theorem evalVecExtend_int {m : MemoryState} {w : IntWidth} {s : Bool}
     evalVecExtendFromSliceOutcome m (.int w s) p sp sn = .panicked ∨
     ∃ m', evalVecExtendFromSliceOutcome m (.int w s) p sp sn = .ok .unit m' ∧
       VecStepV2 m m' w s p vm aid (vm.len.toNat + sn.toNat) := by
-  unfold evalVecExtendFromSliceOutcome
-  rw [iteF (!isSupportedV2DataTy (.int w s)) rfl, h.read,
+  unfold evalVecExtendFromSliceOutcome appendVecElementsV2
+  rw [iteF false rfl, iteF (!isSupportedV2DataTy (.int w s)) rfl, h.read,
     sliceBuf_valid hSW hS, layout_int]
   dsimp only
   cases hC : Nat.blt (vm.len.toNat + sn.toNat) (Nat.pow 2 64) with

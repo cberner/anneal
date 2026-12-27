@@ -256,7 +256,15 @@ impl OwnedBuffers<'_> {
             return Ok(());
         }
         let elems = read_elems(self.mem, self.endian, elem, ptr, len)?;
-        elems.iter().try_for_each(|v| self.value(None, elem, v))
+        for v in &elems {
+            if crate::value::is_stored_pair(elem)
+                || (is_byte_cow(elem) && matches!(v, Val::AdtVal { variant: 0, .. }))
+            {
+                super::refs_valid_in_mem(self.mem, self.endian, elem, v)?;
+            }
+            self.value(None, elem, v)?;
+        }
+        Ok(())
     }
 }
 
@@ -352,6 +360,22 @@ impl NestedSpans<'_, '_> {
             && let Ok(vals) = read_elems(self.mem, self.endian, elem, ptr, len)
         {
             for v in &vals {
+                // The same slot can be reached through a moved owner, a
+                // vector reference, a slice or a single shared element.
+                // An owned Cow contributes its buffer in value() below.
+                if crate::value::is_stored_pair(elem)
+                    || (is_byte_cow(elem) && matches!(v, Val::AdtVal { variant: 0, .. }))
+                {
+                    collect_ref_access_spans(self.mem.vtables(), elem, v, self.out);
+                } else if crate::value::is_service_buffer(elem)
+                    && let (Ty::Struct(s), Val::Tuple(fields)) = (elem, v)
+                {
+                    for (t, x) in s.fields.iter().zip(fields) {
+                        if crate::value::is_service_field(t) {
+                            collect_ref_access_spans(self.mem.vtables(), t, x, self.out);
+                        }
+                    }
+                }
                 self.value(true, is_mut, None, elem, v);
             }
         }
@@ -378,6 +402,27 @@ impl NestedSpans<'_, '_> {
                 if let Some(vt) = self.mem.vtable(*vtable) {
                     let concrete = vt.concrete_ty.clone();
                     self.elems(is_mut, &concrete, *ptr, 1);
+                }
+            }
+            (pt, Val::Ptr(ptr)) if crate::value::is_txn_record(pt) => {
+                if let Ok(vals) = read_elems(self.mem, self.endian, pt, *ptr, 1) {
+                    for v in &vals {
+                        collect_ref_access_spans(self.mem.vtables(), pt, v, self.out);
+                        self.value(false, is_mut, None, pt, v);
+                    }
+                }
+            }
+            (pt, Val::Ptr(ptr)) if crate::value::arc_service_layout(pt).is_some() => {
+                if let Ok(inner) = super::read_service_arc(self.mem, self.endian, pt, *ptr)
+                    && let Some(id) = inner.alloc_id
+                    && let Some(a) = self.mem.find(id)
+                {
+                    self.out.push(RefAccessSpan {
+                        is_mut: false,
+                        alloc_id: id,
+                        offset: 0,
+                        size: a.bytes.len() as u128,
+                    });
                 }
             }
             (pt, Val::Ptr(ptr)) if is_borrowed_key(pt) || is_key_enum_receiver(pt) => {
@@ -408,8 +453,22 @@ fn value_access_spans(
 ) -> Vec<RefAccessSpan> {
     let mut out = Vec::new();
     // A trait object may hide a heap handle behind its reference.
-    if iterators || has_nested_heap_handle_v2(ty) || !mem.vtables().is_empty() {
+    if iterators
+        || has_nested_heap_handle_v2(ty)
+        || !mem.vtables().is_empty()
+        || crate::value::is_service_arc_ref(ty)
+        || matches!(ty, Ty::Ref { pointee, .. } if crate::value::is_txn_record(pointee))
+    {
         NestedSpans { mem, endian, iterators, out: &mut out }.value(false, true, None, ty, val);
+    }
+    if let (Ty::Ref { mutability: Mutability::Shared, pointee }, Val::Ptr(p)) = (ty, val)
+        && let Ty::Option { elem } = &**pointee
+        && crate::value::shared_niche(elem)
+        && let Some(alloc_id) = p.alloc_id
+        && let Ok(Some(v)) =
+            load_indirect(mem, endian, pointee, MemPlace { alloc_id, offset: p.offset_bytes }, true)
+    {
+        collect_ref_access_spans(mem.vtables(), pointee, &v, &mut out);
     }
     collect_ref_access_spans(mem.vtables(), ty, val, &mut out);
     out
@@ -488,6 +547,44 @@ fn borrowed_key_in<'a>(ty: &'a Ty, slot: &'a Val) -> Option<(&'a Ty, &'a Val)> {
     }
 }
 
+// Embedded shared roots still matter when their byte spans are empty.
+// Restrict the walk to initialized slots, skipping owned Cow buffers.
+fn embedded_roots(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    ty: &Ty,
+    val: &Val,
+    out: &mut Vec<EntryOwner>,
+) -> Checked {
+    use crate::value::{is_borrowing_vec, is_read_view, is_shared_bytes, is_stored_pair};
+    if let (Ty::Vec { elem }, Val::Vec { ptr, len, .. }) = (ty, val)
+        && is_borrowing_vec(ty)
+    {
+        for v in read_elems(mem, endian, elem, *ptr, *len)? {
+            embedded_roots(mem, endian, elem, &v, out)?;
+        }
+    } else if is_stored_pair(ty)
+        || is_read_view(ty)
+        || matches!(ty, Ty::Struct(s) if s.fields.len() == 2 && s.fields.iter().all(is_shared_bytes))
+        || (is_byte_cow(ty) && matches!(val, Val::AdtVal { variant: 0, .. }))
+    {
+        let mut spans = Vec::new();
+        collect_ref_access_spans(mem.vtables(), ty, val, &mut spans);
+        out.extend(spans.into_iter().map(|span| EntryOwner {
+            is_mut: false,
+            alloc: Some(span.alloc_id),
+            below: Vec::new(),
+        }));
+    } else if let (Ty::Struct(s), Val::Tuple(fields)) = (ty, val) {
+        for (t, v) in s.fields.iter().zip(fields) {
+            if is_borrowing_vec(t) {
+                embedded_roots(mem, endian, t, v, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn collect_entry_owners(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -500,7 +597,10 @@ fn collect_entry_owners(
         vals.iter().try_for_each(|v| walk.check(elem, v))?;
         Ok::<_, FaultDetail>(walk.owned)
     };
-    if has_heap_handle_v2(ty) && is_owned_data_ty_v2(ty) {
+    if has_heap_handle_v2(ty)
+        && (is_owned_data_ty_v2(ty) || matches!(ty, Ty::Vec { .. } | Ty::Box { .. }))
+    {
+        embedded_roots(mem, endian, ty, val, out)?;
         let below = below(true, ty, core::slice::from_ref(val))?;
         out.push(EntryOwner { is_mut: true, alloc: None, below });
         return Ok(());
@@ -531,9 +631,23 @@ fn collect_entry_owners(
                 return Ok(());
             }
             let is_mut = *mutability == Mutability::Mut;
+            if crate::value::is_txn_record(elem) {
+                out.push(EntryOwner { is_mut, alloc: ptr.alloc_id, below: Vec::new() });
+                for v in &read_elems(mem, endian, elem, ptr, 1)? {
+                    collect_entry_owners(mem, endian, elem, v, out)?;
+                }
+                return Ok(());
+            }
+            if crate::value::arc_service_layout(elem).is_some() {
+                let inner = super::read_service_arc(mem, endian, elem, ptr)?;
+                out.push(EntryOwner { is_mut: false, alloc: inner.alloc_id, below: Vec::new() });
+            }
             let is_key =
                 matches!(val, Val::Ptr(_)) && (is_borrowed_key(elem) || is_key_enum_receiver(elem));
-            let vals = if is_key || has_heap_handle_v2(elem) {
+            let view = crate::value::is_read_view(elem)
+                || matches!(elem, Ty::Struct(s)
+                    if s.fields.len() == 2 && s.fields.iter().all(crate::value::is_shared_bytes));
+            let vals = if is_key || has_heap_handle_v2(elem) || view {
                 read_elems(mem, endian, elem, ptr, count)?
             } else {
                 Vec::new()
@@ -545,6 +659,9 @@ fn collect_entry_owners(
             {
                 out.push(EntryOwner { is_mut, alloc: ptr.alloc_id, below: Vec::new() });
                 return collect_entry_owners(mem, endian, key_ty, key, out);
+            }
+            for v in &vals {
+                embedded_roots(mem, endian, elem, v, out)?;
             }
             let below = below(is_mut, elem, &vals)?;
             out.push(EntryOwner { is_mut, alloc: ptr.alloc_id, below });
@@ -634,6 +751,21 @@ fn drop_in_scope(
             let elem = resolve_rec(scope, elem).ok_or_else(unsupported)?;
             drop_buffer(mem, endian, &elem, *ptr, count, count)
         }
+        (Ty::Struct(it), Val::Tuple(fields)) if crate::value::is_path_cursor(ty) => {
+            let [v @ Val::Vec { ptr, cap, len }, Val::Scalar(first)] = fields.as_slice() else {
+                return Err(unsupported());
+            };
+            if !crate::value::check_val(&fields[1], &it.fields[1], true)
+                || first.bits != u128::from(*len)
+            {
+                return Err(unsupported());
+            }
+            owned_valid(mem, endian, true, &it.fields[0], v)?;
+            if *cap != 0 {
+                free_buffer(mem, *ptr)?;
+            }
+            Ok(())
+        }
         (Ty::Tuple { fields } | Ty::Struct(StructTy { fields, .. }), Val::Tuple(vals))
             if fields.len() == vals.len() =>
         {
@@ -669,7 +801,7 @@ fn drop_buffer(
     cap: u64,
     len: u64,
 ) -> Checked {
-    if !is_owned_data_ty_v2(elem) {
+    if !is_owned_data_ty_v2(elem) && !is_byte_cow(elem) && !crate::value::is_stored_pair(elem) {
         return Err(FaultDetail::unsupported("drop of a buffer whose elements are not owned data"));
     }
     if cap >= TargetLayout::current().isize_max_bytes() {
@@ -725,4 +857,90 @@ fn drop_items_left(
         return Err(FaultDetail::unsupported("malformed state of a Vec iterator"));
     };
     drop_elems(mem, endian, item, *ptr, next.truncated_bits() as u64..*stop)
+}
+
+#[test]
+fn pair_and_service_borrows_conflict_only_with_writers() {
+    use alloc::{boxed::Box, vec};
+
+    use crate::{
+        ir::{IntTy, StructLayout},
+        memory::{Allocation, encode_val},
+    };
+
+    let endian = TargetEndian::Little;
+    let ptr = |id| PtrVal { alloc_id: Some(id), offset_bytes: 0, width: IntWidth::Isize };
+    let reference = |mutability, ty| Ty::Ref { mutability, pointee: Box::new(ty) };
+    let shared = |ty| reference(Mutability::Shared, ty);
+    let slice = |ty| shared(Ty::Slice { elem: Box::new(ty) });
+    let byte = Ty::Int(IntTy::U8);
+    let layout = |id, size, field_offsets| StructLayout { id, size, align_log2: 3, field_offsets };
+    let pair = Ty::Struct(StructTy {
+        layout: layout(1, 32, vec![16, 0]),
+        fields: vec![slice(byte.clone()), slice(byte.clone())],
+        lean_id: Some(7 << 32),
+    });
+    let service = shared(Ty::OpaqueHandle(layout(2, 8, vec![])));
+    let vector = Ty::Vec { elem: Box::new(pair.clone()) };
+    let builder = Ty::Struct(StructTy {
+        layout: layout(3, 40, vec![0, 24, 32]),
+        fields: vec![vector.clone(), service.clone(), service],
+        lean_id: None,
+    });
+    let view = |id| Val::SlicePtr { ptr: ptr(id), len: 1 };
+    let keys = Val::Vec { ptr: ptr(5), cap: 1, len: 1 };
+    let owner = Val::Tuple(vec![keys, Val::Ptr(ptr(3)), Val::Ptr(ptr(4))]);
+    let allocation = |alloc_id, bytes| Allocation {
+        alloc_id,
+        align_log2: 3,
+        mutability: Mutability::Mut,
+        bytes,
+        live: true,
+    };
+    let mut allocs = Vec::new();
+    for id in 1..=4 {
+        let data = encode_val(endian, &byte, &Val::u8(7), true).unwrap();
+        allocs.push(allocation(id, data.repeat(8)));
+    }
+    let item = Val::Tuple(vec![view(1), view(2)]);
+    allocs.push(allocation(5, encode_val(endian, &pair, &item, true).unwrap()));
+    allocs.push(allocation(6, encode_val(endian, &builder, &owner, true).unwrap()));
+    let mem = MemoryState::new(7, allocs.clone());
+    let empty = Val::SlicePtr { ptr: ptr(2), len: 0 };
+    let fields = Val::Tuple(vec![view(1), empty]);
+    // A Vec<u8> owns a byte-aligned buffer, even for eight bytes.
+    allocs[1].align_log2 = 0;
+    allocs[4].bytes = encode_val(endian, &pair, &fields, true).unwrap();
+    let zero = MemoryState::new(7, allocs);
+    let unique = |ty, value| {
+        entry_ownership_ok(
+            &zero,
+            endian,
+            &[ty, Ty::Vec { elem: Box::new(byte.clone()) }],
+            &[value, Val::Vec { ptr: ptr(2), cap: 8, len: 1 }],
+        )
+    };
+    assert!(!unique(vector.clone(), Val::Vec { ptr: ptr(5), cap: 1, len: 1 }));
+    assert!(unique(vector.clone(), Val::Vec { ptr: ptr(5), cap: 1, len: 0 }));
+    assert!(!unique(shared(vector.clone()), Val::Ptr(ptr(6))));
+    assert!(!unique(slice(pair.clone()), view(5)));
+    assert!(unique(slice(pair.clone()), Val::SlicePtr { ptr: ptr(5), len: 0 }));
+    for (ty, value, last) in [
+        (shared(pair.clone()), Val::Ptr(ptr(5)), 2),
+        (slice(pair), view(5), 2),
+        (shared(vector), Val::Ptr(ptr(6)), 2),
+        (shared(builder), Val::Ptr(ptr(6)), 4),
+    ] {
+        let spans = value_access_spans(&mem, endian, false, &ty, &value);
+        assert!(spans_pairwise_disjoint(&spans));
+        for id in 1..=last {
+            let values = [value.clone(), Val::Ptr(ptr(id))];
+            let compatible = |access| {
+                let types = [ty.clone(), reference(access, byte.clone())];
+                values_disjoint(&mem, endian, &types, &values)
+            };
+            assert!(compatible(Mutability::Shared));
+            assert!(!compatible(Mutability::Mut), "{ty:?}, allocation {id}");
+        }
+    }
 }

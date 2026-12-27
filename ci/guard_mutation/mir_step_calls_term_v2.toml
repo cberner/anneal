@@ -1072,12 +1072,16 @@ guard_id = "core_mem_replace_dst_not_indirect"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "`mem::replace` refuses a destination local that lives in memory, where `*dest` may point"
-anchor = '''
+anchor = """
+| .memReplace ty =>
+    moveDefinitelyDisjoint args dst &&
       !localIsIndirectV2 locals dst.localId &&
-'''
-replacement = '''
+"""
+replacement = """
+| .memReplace ty =>
+    moveDefinitelyDisjoint args dst &&
       true &&
-'''
+"""
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_core_mem_replace_dst_not_indirect"
 
@@ -1988,8 +1992,10 @@ guard_id = "zip_prefix_unwind"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
 target_module = "Trusted/MirSemantics/Step/CallsTermV2"
 description = "A panic returns control to the count call cleanup block."
-anchor = "| .callVia .prefixCount _ _ _ _ uw\n            | .callVia .mappedSum"
-replacement = "| .callVia .mappedSum"
+anchor = """
+| .callVia .prefixCount _ _ _ _ uw
+            | .callVia (.chainNext _)"""
+replacement = "| .callVia (.chainNext _)"
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_zip_prefix"
 needs_wf_helper = false
@@ -2065,4 +2071,132 @@ replacement = "Nat.beq callee.argumentCount 1 && !callee.isExternal &&"
 fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_page_arc_view_call"
 sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_windows_stop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A false predicate must return without requesting another window."
+anchor = "if !keep then finish m false"
+replacement = "if false then finish m false"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_m2_windows_stop"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_guard_frame"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Protect the moved closure on the false branch."
+anchor = "(typedArgs.drop 1) [envTag] dst target"
+replacement = "(typedArgs.drop 1) [.none] dst target"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_m2_guard_loan"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_guard_retire"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Release the transient closure protector."
+anchor = "tbExitFrameAndClean entered st1.nextFrameId []"
+replacement = "(Except.ok entered : Except FaultKind StateTb)"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_m2_guard_loan"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_guard_result"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Keep the tag of the only field under the active Some variant."
+anchor = "=> TbTagVal.some (.seq [retTag'])"
+replacement = "=> retTag'"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_m2_guard_loan"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_guard_skip"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Validate the captured lease even when false skips the callback."
+anchor = "| .boolThen, [_, (env, v)] => refsValidInMem m env v"
+replacement = "| .boolThen, [_, (env, v)] => true"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_m2_guard_skip"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_collect_handler"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Preserve the local panic handler on mapped allocation overflow."
+anchor = '''mem cm p.panicStrategy unwind p.hasLocalPanicHandler
+      if !Nat.blt n'''
+replacement = '''mem cm p.panicStrategy unwind false
+      if !Nat.blt n'''
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_collect_capacity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_collect_tb"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Keep the local handler check when a Tree Borrows collection overflows."
+anchor = "let overflow := evalUnwindPanicTb p body f rest st unwind"
+replacement = "let overflow := evalUnwindPanicTb { p with hasLocalPanicHandler := false } body f rest st unwind"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_collect_capacity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_drop_separator"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A spliced child with an upper bound owns that allocation until drop."
+anchor = "else if !(isByteCow elem || isSplicedChild elem || isPageBoundV2 elem) then .error .unsupported"
+replacement = "else if !(isByteCow elem || isPageBoundV2 elem) then .error .unsupported"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_child_drop"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_extend_handler"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Respect local panic handlers on mapped extension overflow."
+anchor = "program.panicStrategy unwind program.hasLocalPanicHandler"
+replacement = "program.panicStrategy unwind false"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_extend_capacity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_extend_tb"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "End the Tree Borrows receiver protection on mapped extension overflow."
+anchor = "(.panicked, _, done) => evalUnwindPanicTb p body f rest done unwind"
+replacement = "(.panicked, _, _) => evalUnwindPanicTb p body f rest s1 unwind"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_extend_capacity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_drop"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Drop each owned separator before releasing the replacement vector."
+anchor = "else if !(isByteCow elem || isSplicedChild elem || isPageBoundV2 elem) then .error .unsupported"
+replacement = "else if !(isByteCow elem || isSplicedChild elem) then .error .unsupported"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_replacement_keys"
 needs_wf_helper = false

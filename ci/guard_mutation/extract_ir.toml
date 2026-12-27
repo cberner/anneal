@@ -527,6 +527,72 @@ replacement = "            && mode == AliasingMode::ConcurrentV2"
 unit_test_name = "ir::tests::fake_address_of::pointers_to_slices_with_heap_buffers_only_serve_bounds_checks"
 
 [[guards]]
+guard_id = "extract_ir_m2_pair_slice_pointer"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "Tree Borrows checks raw slice pointers to borrowed pairs even without a buffer owner"
+anchor = """    (local_tys.iter().any(Ty::has_heap_handle_tb)
+        || local_tys.iter().any(Ty::has_handle_slice_ptr_v2))"""
+replacement = "    local_tys.iter().any(Ty::has_heap_handle_tb)"
+unit_test_name = "ir::tests::types_layout::tb_slice_pointers_distinguish_borrowed_pairs_and_plain_bytes"
+
+[[guards]]
+guard_id = "extract_ir_writer_slice_slot"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "capture"
+description = "A helper must not replace a writer's slice through a reborrow"
+anchor = "if pointee.is_byte_view_v2())"
+replacement = "if false && pointee.is_byte_view_v2())"
+negative_source = '''
+pub struct View<'a> { bytes: &'a mut [u8], len: usize }
+fn store<'a>(p: &mut &'a mut [u8], b: &'a mut [u8]) { *p = b; }
+pub fn selected<'a>(v: &mut View<'a>, b: &'a mut [u8]) {
+    store(&mut v.bytes, b);
+}
+'''
+expected_baseline_diagnostic = "cannot mutably borrow a byte view's slice slot"
+
+[[guards]]
+guard_id = "extract_ir_stored_pair_id"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "capture"
+description = "Only the reserved pair layout can enter a V2 builder"
+anchor = "AliasingMode::NoAliasingV2 => s.is_stored_byte_pair(),"
+replacement = "AliasingMode::NoAliasingV2 => true,"
+negative_source = '''
+use std::sync::{Arc, atomic::AtomicBool};
+pub struct Alloc { inner: Arc<usize>, count: usize }
+pub struct Tracker { active: AtomicBool }
+pub struct Pair<T>(T, T);
+pub struct Buffer<'a> {
+    pairs: Vec<Pair<&'a [u8]>>,
+    width: Option<usize>,
+    a: &'a Alloc,
+    b: &'a Tracker,
+}
+pub fn selected<'a>(
+    a: &'a Alloc, b: &'a Tracker, cap: usize, width: Option<usize>,
+) -> Buffer<'a> {
+    Buffer::<'a> { pairs: Vec::with_capacity(cap), width, a, b }
+}
+'''
+expected_baseline_diagnostic = "unsupported type: std::sync::Arc"
+
+[[guards]]
+guard_id = "extract_ir_range_metadata_view"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "capture"
+description = "A range-slice length temporary requires a borrowed page in Profile v2"
+anchor = "    let has_byte_view = local_tys.iter().skip(1).any(Ty::is_byte_view_ref_v2);"
+replacement = "    let has_byte_view = true;"
+negative_source = """
+pub fn selected(xs: &mut [core::ops::Range<usize>], i: usize) {
+    xs[i].start = 3;
+}
+"""
+expected_baseline_diagnostic = "outside the Profile v2 type fragment"
+
+[[guards]]
 guard_id = "extract_ir_concurrent_ptr_extent_size"
 target_file = "trusted/rustc-capture/src/ir/body.rs"
 mode = "unit"
@@ -2157,6 +2223,15 @@ description = "asks_avx512f_twice counts a call of the AVX-512F detector"
 anchor = "        Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { avx512f: true },"
 replacement = "        Terminator::CoreCall { .. } => false,"
 unit_test_name = "ir::tests::detection::two_avx512f_queries_on_one_path_are_found"
+
+[[guards]]
+guard_id = "extract_ir_avx512f_repeated_callback"
+target_file = "trusted/rustc-capture/src/ir/detection.rs"
+mode = "unit"
+description = "A single iterator consumer can call a detecting predicate repeatedly"
+anchor = "WindowsAll | MappedSum | PrefixCount | CollectMap | ExtendMap => return true,"
+replacement = "WindowsAll | MappedSum | PrefixCount | CollectMap | ExtendMap => {},"
+unit_test_name = "ir::tests::detection::iterator_callbacks_can_detect_avx512f_twice_in_one_block"
 
 [[guards]]
 guard_id = "extract_ir_avx512f_twice_path"

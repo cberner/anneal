@@ -314,6 +314,266 @@ private def pairVecTy : MirTy :=
   let view := MirTy.ref .shared (.slice (.int .i8 false))
   .vec (.struct_ ⟨11, 32, 3, [0, 16]⟩ [view, view])
 
+/-- The iterator length fits usize but the destination allocation
+would cross isize::MAX. Do not enter the mapper, and preserve the
+moved slot in the terminal state. -/
+theorem refute_m2_collect_capacity :
+    let w := MirTy.int .isize false
+    let svc := MirTy.ref .shared (.opaqueHandle ⟨4, 8, 3, []⟩)
+    let reader := MirTy.struct_ ⟨5, 32, 3, [0, 8, 16]⟩ [svc, w, .option w]
+    let env := MirTy.struct_ ⟨6, 8, 3, [0]⟩ [.ref .shared reader]
+    let elem := MirTy.struct_ ⟨7, 8, 3, [0]⟩ [w]
+    let ty := MirTy.struct_ ⟨4294967301, 24, 3, [0, 16]⟩ [.range w, env]
+    let closure := Val.tuple [.ptr ⟨some 3, 0, .isize⟩]
+    let src := Val.tuple [.range 0 1152921504606846976, closure]
+    let b : Body := { argumentCount := 0, locals := [.vec elem, ty], basicBlocks := [] }
+    let cb : Body :=
+      { argumentCount := 2, locals := [elem, .ref .mut env, w], basicBlocks := [] }
+    let prog := fun flag =>
+      { dummyTbProg b with panicStrategy := .abort, hasLocalPanicHandler := flag }
+    let f : FrameState :=
+      { defId := 0, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some src)] }
+    let moved : FrameTb :=
+      { frameId := 1, frame := { f with locals := [.immediate none, .immediate none] }
+        localTags := [.none, .none] }
+    let run := fun flag => startCollectV2 (prog flag) .unreachable b f
+      emptyTbState.mem ⟨[]⟩ 1 cb [.move ⟨1, []⟩] ⟨0, []⟩ elem 1
+    let tree := fun flag => startCollectTb { bodyMeta := [] } (prog flag)
+      b moved [] emptyTbState 1 cb [.move ⟨1, []⟩] [(ty, src)] [.seq [.none, .none]]
+      ⟨0, []⟩ (.vec elem) 1 .unreachable
+    collectPlanV2 false ty (.tuple [.range 9 10, closure]) elem cb =
+      some (env, closure, 1) ∧
+    run true = .fault .unsupported ∧ run false = .done (.aborted ⟨[]⟩) ∧
+    tree true = .fault .unsupported ∧
+    tree false = .done (.aborted ⟨[]⟩, { emptyTbState with frames := [moved] }) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+private def childRecord : MirTy :=
+  .struct_ ⟨12, 64, 4, [40, 0, 16]⟩
+    [.struct_ ⟨13, 8, 3, [0]⟩ [.int .i64 false],
+      .int .i128 false, .option (.vec (.int .i8 false))]
+
+private def childValue (bound : Option Val) : Val :=
+  .tuple [.tuple [.scalar ⟨.i64, false, 3⟩], .scalar ⟨.i128, false, 9⟩, .optionVal bound]
+
+private noncomputable def childState : StateTb :=
+  let bytes := match encodeValV2 profileV2TargetEndian childRecord
+      (childValue (some (.vec ⟨some 3, 0, .isize⟩ 1 1))) with
+    | .ok bs => bs
+    | .error _ => []
+  let h : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 1 }
+  let old : Allocation :=
+    { allocId := 2, alignLog2 := 4, mutability := .mut, bytes := bytes }
+  let key : Allocation :=
+    { allocId := 3, alignLog2 := 0, mutability := .mut, bytes := [.init 4 none] }
+  let tb := miriInitAllocTree emptyTbState.tbState 1 1 24
+  let tb := miriInitAllocTree tb 2 2 64
+  { emptyTbState with
+    nextTag := 4, tbState := miriInitAllocTree tb 3 3 1
+    memTags := [⟨1, 8, 2⟩, ⟨2, 24, 3⟩], allocRootTags := [(1, 1), (2, 2), (3, 3)]
+    mem := { allocations := [h, old, key], nextAllocId := 4 } }
+
+-- A mapped range can exceed isize::MAX bytes even when its
+-- endpoints fit usize. Neither engine may enter the callback.
+private noncomputable def overflowAborted :
+    StepResult StateTb (TerminalOut × StateTb) → Bool
+  | .done (.aborted _, done) =>
+    done.tbState.frames.isEmpty &&
+      match done.frames with
+      | [frame] =>
+        match frame.frame.locals with
+        | [.immediate none, .immediate none, .immediate none] => true
+        | _ => false
+      | _ => false
+  | _ => false
+
+theorem refute_m2_extend_capacity :
+    let w := MirTy.int .isize false
+    let svc := MirTy.ref .shared (.opaqueHandle ⟨4, 8, 3, []⟩)
+    let reader := MirTy.struct_ ⟨5, 32, 3, [0, 8, 16]⟩ [svc, w, .option w]
+    let env := MirTy.struct_ ⟨6, 8, 3, [0]⟩ [.ref .shared reader]
+    let ty := MirTy.struct_ ⟨4294967301, 24, 3, [0, 16]⟩ [.range w, env]
+    let data := Val.tuple [.ptr ⟨some 5, 0, .isize⟩, usizeScalarVal 1, .optionVal none]
+    let bytes := match encodeValV2 profileV2TargetEndian reader data with
+      | .ok bs => bs
+      | .error _ => []
+    let r : Allocation := ⟨4, 3, .shared, bytes, true⟩
+    let h : Allocation := ⟨5, 3, .shared, List.replicate 8 (.init 0 none), true⟩
+    let mem : MemoryState :=
+      { allocations := r :: h :: childState.mem.allocations, nextAllocId := 6 }
+    let tb := miriInitAllocTree childState.tbState 4 4 32
+    let st : StateTb :=
+      { childState with
+        mem := mem, nextTag := 6, nextFrameId := 2
+        tbState := miriInitAllocTree tb 5 5 8
+        memTags := ⟨4, 0, 5⟩ :: childState.memTags
+        allocRootTags := (4, 4) :: (5, 5) :: childState.allocRootTags }
+    let dst := MirTy.ref .mut (.vec childRecord)
+    let recv := Val.ptr ⟨some 1, 0, .isize⟩
+    let closure := Val.tuple [.ptr ⟨some 4, 0, .isize⟩]
+    let src := Val.tuple [.range 0 18446744073709551615, closure]
+    let b : Body := { argumentCount := 0, locals := [.unit, dst, ty], basicBlocks := [] }
+    let cb : Body :=
+      { argumentCount := 2, locals := [childRecord, .ref .mut env, w], basicBlocks := [] }
+    let prog := fun flag =>
+      { dummyTbProg b with panicStrategy := .abort, hasLocalPanicHandler := flag }
+    let f : FrameState :=
+      { defId := 0, blockIdx := 0, stmtIdx := 0
+        locals := [.immediate none, .immediate (some recv), .immediate (some src)] }
+    let moved : FrameTb :=
+      { frameId := 1, frame := { f with locals := List.replicate 3 (.immediate none) }
+        localTags := [.none, .none, .none] }
+    let args := [Operand.move ⟨1, []⟩, .move ⟨2, []⟩]
+    let run := fun flag => startExtendV2 (prog flag) .unreachable b f mem ⟨[]⟩ 1 cb
+      args ⟨0, []⟩ 1
+    let tree := fun flag => startExtendTb { bodyMeta := [] } (prog flag)
+      b moved [] st 1 cb args [(dst, recv), (ty, src)]
+      [.ptrTag (some 1), .seq [.none, .seq [.ptrTag (some 4)]]]
+      ⟨0, []⟩ .unit 1 .unreachable
+    run true = .fault .unsupported ∧ run false = .done (.aborted ⟨[]⟩) ∧
+    tree true = .fault .unsupported ∧ overflowAborted (tree false) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A spliced child owns its optional key and needs its pointer tag.
+The key must be released once together with the vector buffer. -/
+private noncomputable def releaseChildren (s : StateTb) : Bool :=
+  match tbDropVector s childRecord ⟨some 2, 0, .isize⟩ 1 1 (.ptrTag (some 2)) with
+  | .ok done =>
+    let dead := fun id => match findAllocation id done.mem.allocations with
+      | some a => !a.live
+      | none => false
+    dead 2 && dead 3
+  | _ => false
+
+theorem refute_m2_child_drop :
+    isBufferOwnerTb (.vec childRecord) = true ∧
+    releaseChildren childState = true ∧
+    releaseChildren { childState with memTags := [⟨1, 8, 2⟩] } = false :=
+  ⟨rfl, rfl, rfl⟩
+
+-- Reallocate a full child vector, then drop the two-element result.
+-- A bound owned by the first element must survive relocation and be
+-- released exactly once. The second child has no owned bound.
+private noncomputable def relocateThenRelease (s : StateTb) : Bool :=
+  let ptr := PtrVal.mk (some 1) 0 .isize
+  let tag := TbTagVal.ptrTag (some 1)
+  match execCoreCallTb { implicitWrites := false } 0 { isFreeze := true } s .vecPush
+      [(.ref .mut (.vec childRecord), .ptr ptr), (childRecord, childValue none)]
+      [tag, .seq [.seq [.none], .none, .none]] .unit with
+  | (.ok .unit _, _, pushed) =>
+    match tbReadVector pushed childRecord ptr tag 0 with
+    | .ok (after, vec, bufTag) =>
+      match tbDropVector after childRecord vec.ptr vec.cap vec.len bufTag with
+      | .ok done =>
+        let dead := fun id => match findAllocation id done.mem.allocations with
+          | some a => !a.live
+          | none => false
+        Nat.beq vec.len.toNat 2 && dead 2 && dead 3 && dead 4
+      | _ => false
+    | _ => false
+  | _ => false
+
+theorem refute_m2_child_move :
+    relocateThenRelease childState = true ∧
+    relocateThenRelease { childState with memTags := [⟨1, 8, 2⟩] } = false :=
+  by decide +kernel
+
+-- The deferred-free queue stores page numbers. A replacement leaf
+-- adds a separator vector after four bytes of padding. Use both
+-- layouts from the pinned mutator.
+private def pageNumber : MirTy :=
+  .struct_ ⟨14, 12, 2, [0, 4, 8]⟩ [.int .i32 false, .int .i32 false, .int .i8 false]
+
+private def numbered : Val :=
+  .tuple [.scalar ⟨.i32, false, 4⟩, .scalar ⟨.i32, false, 9⟩, .scalar ⟨.i8, false, 1⟩]
+
+private def replacement : MirTy :=
+  .struct_ ⟨15, 40, 3, [0, 16]⟩ [pageNumber, .vec (.int .i8 false)]
+
+private def withKey (id : Nat) : Val :=
+  .tuple [numbered, .vec ⟨some id, 0, .isize⟩ 1 1]
+
+private noncomputable def pageBuffer (full keyed : Bool) : StateTb :=
+  let (ptr, n) := if full then (PtrVal.mk (some 2) 0 .isize, (1 : UInt64))
+    else (danglingAligned (if keyed then 3 else 2), 0)
+  let hdr : Allocation :=
+    ⟨1, 3, .mut, encodeVecHandleV2 profileV2TargetEndian ptr n n, true⟩
+  let raw := if keyed then encodeValV2 profileV2TargetEndian replacement (withKey 3)
+    else encodeValV2 profileV2TargetEndian pageNumber numbered
+  let bytes := match raw with | .ok bs => bs | _ => []
+  let old : Allocation := ⟨2, if keyed then 3 else 2, .mut, bytes, true⟩
+  let key : Allocation := ⟨3, 0, .mut, [.init 4 none], true⟩
+  let fresh : Allocation := ⟨4, 0, .mut, [.init 8 none], true⟩
+  let tb := miriInitAllocTree emptyTbState.tbState 1 1 24
+  let tb := if full then miriInitAllocTree tb 2 2 bytes.length else tb
+  let tags := if keyed then [MemPtrTag.mk 1 8 2, ⟨2, 24, 3⟩] else [⟨1, 8, 2⟩]
+  { emptyTbState with
+    nextTag := 5, tbState := miriInitAllocTree (miriInitAllocTree tb 3 3 1) 4 4 1
+    memTags := if full then tags else []
+    allocRootTags := (if full then [(2, 2)] else []) ++ [(1, 1), (3, 3), (4, 4)]
+    mem := { allocations := (if full then [old] else []) ++ [hdr, key, fresh]
+             nextAllocId := 5 } }
+
+private noncomputable def pushPage (s : StateTb) (keyed : Bool) (source : Nat) :=
+  let p := PtrVal.mk (some 1) 0 .isize
+  let tag := TbTagVal.ptrTag (some 1)
+  let numberTag := TbTagVal.seq [.none, .none, .none]
+  let (ty, v, t) := if keyed then
+    (replacement, withKey source, TbTagVal.seq [numberTag, .ptrTag (some source)])
+    else (pageNumber, numbered, numberTag)
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } s .vecPush
+    [(.ref .mut (.vec ty), .ptr p), (ty, v)] [tag, t] .unit
+
+-- Check the two key addresses through growth, then release both the
+-- vector and its keys. Unrelated allocations must still be live.
+private noncomputable def pushAndRelease (s : StateTb) (full keyed : Bool) : Bool :=
+  let p := PtrVal.mk (some 1) 0 .isize
+  let tag := TbTagVal.ptrTag (some 1)
+  let ty := if keyed then replacement else pageNumber
+  match pushPage s keyed 4 with
+  | (.ok .unit _, _, pushed) =>
+    match tbReadVector pushed ty p tag 0 with
+    | .ok (after, vec, bufTag) =>
+      let saved := fun off id =>
+        match loadIndirectV2 after.mem ty ⟨5, off⟩ with
+        | .ok (some (.tuple [_, .vec q 1 1])) =>
+          q.allocId == some id && tbLookupMemTag 5 (off + 24) after.memTags == some id
+        | _ => false
+      let stored := if keyed then
+        (if full then saved 0 3 && saved 40 4 else saved 0 4)
+        else match loadIndirectV2 after.mem ty ⟨5, if full then 12 else 0⟩ with
+          | .ok (some (.tuple [.scalar a, .scalar b, .scalar c])) =>
+            a.bits.toNat == 4 && b.bits.toNat == 9 && c.bits.toNat == 1
+          | _ => false
+      match tbDropOwner after (.vec ty) vec.toVal bufTag with
+      | .ok done =>
+        let dead := fun id => match findAllocation id done.mem.allocations with
+          | some a => !a.live
+          | none => false
+        stored && Nat.beq vec.len.toNat (if full then 2 else 1) && dead 5 &&
+          (!full || dead 2) && dead 4 == keyed && dead 3 == (keyed && full) &&
+          done.tbState.frames.isEmpty
+      | _ => false
+    | _ => false
+  | _ => false
+
+theorem refute_m2_replacement_keys :
+    pushAndRelease (pageBuffer false false) false false = true ∧
+    pushAndRelease (pageBuffer true false) true false = true ∧
+    isBufferOwnerTb (.vec replacement) = true ∧
+    isBufferRefTb .mut (.vec replacement) = true ∧
+    pushAndRelease (pageBuffer false true) false true = true ∧
+    pushAndRelease (pageBuffer true true) true true = true ∧
+    (match (pushPage (pageBuffer true true) true 3).1 with
+     | .fault .undefined => true
+     | _ => false) = true ∧
+    pushAndRelease { pageBuffer true true with memTags := [⟨1, 8, 2⟩] }
+      true true = false :=
+  by decide +kernel
+
 /-- Return 1 from the second mapper with usize::MAX accumulated.
 The original call has already moved the cursor. Its destination still
 contains 17 and a separate page must be dropped on cleanup. -/

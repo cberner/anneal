@@ -114,11 +114,11 @@ target_file = "trusted/rustc-capture/src/extract/closures.rs"
 mode = "unit"
 description = "check_closure_escapes refuses locals that hold a closure inside another type (a tuple, array, Option, or pointer) outside the default profile"
 anchor = """
-            && (sequential
-                || super::calls::slice_map(tcx, decl.ty).is_some()"""
+                && (sequential
+                    || super::calls::range_map(tcx, decl.ty).is_some()"""
 replacement = """
-            && (true
-                || super::calls::slice_map(tcx, decl.ty).is_some()"""
+                && (true
+                    || super::calls::range_map(tcx, decl.ty).is_some()"""
 unit_test_name = "extract::closures::tests::the_other_modes_keep_their_limits_on_closures"
 
 [[guards]]
@@ -405,6 +405,6 @@ guard_id = "extract_slice_iterator_drop_mode"
 target_file = "trusted/rustc-capture/src/extract/calls/iterators.rs"
 mode = "unit"
 description = "iter_use_errors refuses the drop of a slice iterator under Tree Borrows"
-anchor = "                && pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()"
-replacement = "                && (true || pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some())"
+anchor = "                    || pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()"
+replacement = "                    || true || pair_cursor(self.tcx, self.body.local_decls[local].ty).is_some()"
 unit_test_name = "extract::closures::tests::a_slice_iterator_is_dropped_only_in_the_default_profile"

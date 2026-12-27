@@ -31,7 +31,8 @@ theorem load_option {m : MemoryState} {ty : MirTy} {o : Option Val}
     (hp : isOptionPayloadSupportedV2 ty = true) :
     loadOptionRefV2 (spill m (.option ty) (.optionVal o) l) .shared ty
       (pointer m) = .ok o := by
-  have hc : (!isSizedNoRefV2Ty ty || !isOptionPayloadSupportedV2 ty) =
+  have hc : (!(isSizedNoRefV2Ty ty && isOptionPayloadSupportedV2 ty) &&
+      !MirTy.beq ty (.vec (.int .i8 false))) =
       false := by rw [hs, hp]; rfl
   unfold loadOptionRefV2
   dsimp only

@@ -14,9 +14,9 @@ import SeparatorSpec
 namespace TreeCheck
 open Spec TreeEdit Trusted.MirSemantics
 
--- Run the pinned separator test described in SeparatorSpec.lean.
--- After checking both versions of branch_separator, it reuses ByteMir
--- in the receipt that includes TreeCheck.verify. Combine those bytes
+-- Run verifies_pinned_redb_mutator with the pins in SeparatorSpec.lean.
+-- It generates the same ByteMir as the standalone separator test for
+-- the receipt that includes TreeCheck.verify. Combine those bytes
 -- with the constructor, builder and controller captures described in
 -- PackingCheckSpec.lean at the same source and toolchain revisions.
 --

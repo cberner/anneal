@@ -110,6 +110,11 @@ fn verifies_btree_set_and_discloses_its_model() {
 }
 
 #[test]
+fn checks_window_cursor_after_short_circuit() {
+    redb::checks_window_cursor_after_short_circuit();
+}
+
+#[test]
 fn verifies_profile_v2_arrays() {
     arrays_and_indexing::verifies_profile_v2_arrays();
 }
@@ -571,6 +576,18 @@ fn verifies_pinned_redb_header() {
 
 #[test]
 #[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_mutator() {
+    redb::verifies_pinned_redb_mutator();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn captures_pinned_redb_mutator() {
+    redb::captures_pinned_redb_mutator();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
 fn captures_pinned_redb_page_builders() {
     redb::captures_pinned_redb_page_builders();
 }
@@ -579,6 +596,30 @@ fn captures_pinned_redb_page_builders() {
 #[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
 fn checks_pinned_redb_byte_separator() {
     redb::checks_pinned_redb_byte_separator();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_builder_leases() {
+    redb::checks_pinned_redb_builder_leases();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_builder_splits() {
+    redb::checks_pinned_redb_builder_splits();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_entry_ring() {
+    redb::checks_pinned_redb_entry_ring();
+}
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn checks_pinned_redb_transaction_loans() {
+    redb::checks_pinned_redb_transaction_loans();
 }
 
 #[test]

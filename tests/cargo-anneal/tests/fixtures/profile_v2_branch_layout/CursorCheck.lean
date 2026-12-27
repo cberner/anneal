@@ -8,6 +8,7 @@
 
 prelude
 import EraseMir
+import Trusted.MirSemantics.Boundary
 
 namespace CursorCheck
 open Trusted.MirAst Trusted.MirSemantics EraseMir

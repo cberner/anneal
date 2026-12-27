@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Tree Borrows support for counting a common prefix. Both inputs must
+//! Sequential support for counting a common prefix. Both inputs must
 //! be shared byte slices. The only admitted chain is Iter.zip(&[u8])
 //! followed by take_while and count, with no escaping cursor. In
 //! particular, the predicate is a separately captured closure body.
@@ -27,7 +27,10 @@ use crate::{
 };
 
 fn byte_iter<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> bool {
-    current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+    let mode = current_aliasing_mode();
+    (mode == ir::AliasingMode::TreeBorrowsV3
+        || (mode == ir::AliasingMode::NoAliasingV2
+            && ir::TargetLayout::current().pointer_bytes() == 8))
         && matches!(*raw.kind(), ty::Adt(adt, ga)
             if core_def_path(tcx, adt.did()).as_deref() == Some("core::slice::iter::Iter")
                 && ga.types().next() == Some(tcx.types.u8))
@@ -149,6 +152,11 @@ pub(super) fn prefix_count<'tcx>(
     };
     if in_cleanup || !is_prefix_count(tcx, &body.local_decls, func, args) {
         return Ok(None);
+    }
+    if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && tcx.sess.panic_strategy().unwinds()
+    {
+        return Err("profile v2 prefix count requires panic=abort".into());
     }
     let (did, ga, _) = direct_core_call_callee(tcx, func).ok_or("missing Iterator::count")?;
     let instance = ty::Instance::try_resolve(tcx, env, did, ga)

@@ -2892,7 +2892,7 @@ pub fn plan_sysroot_pin_export(
     Ok(ExportPlan { modules: modules.into_iter().collect(), roots: roots.into_iter().collect() })
 }
 
-/// Plan the trusted `5a` export: `expected_declaration`, every
+/// Plan the trusted `5a` export to cover `expected_declaration`, every
 /// `Specification` constant except paired compiler auxiliaries (`partial`
 /// `p._unsafe_rec` or Lean 4.37+'s verified `unsafe` `T.ctorIdx._impl`), and
 /// roots covering every retained target constant that `proof_full` contains, so
@@ -2915,7 +2915,16 @@ pub fn plan_expected_export(
         .collect();
     spec_encoded.sort_unstable();
     for enc in spec_encoded {
-        ids.insert(arena.intern_encoded_name(enc));
+        let cid = arena.intern_encoded_name(enc);
+        // The frontier below already covers all retained constants in
+        // proof_full. Listing each one again as an explicit argument
+        // can exceed Bubblewrap's argument count on large captures.
+        // Keep independent roots for every other spec constant. The
+        // comparator still requires the entire authenticated spec
+        // inventory in the clean export, even if proof_full lies.
+        if !proof_full.constants.contains_key(&cid) {
+            ids.insert(cid);
+        }
     }
     let frontier = subset_roots(arena, proof_full, |cid| {
         target_const_origins
@@ -6098,7 +6107,7 @@ mod tests {
 
     #[test]
     fn plans_reexports_from_export_frontiers() {
-        let (_init_s, expected_s, proof_s) = synthetic_ndjson_fixture();
+        let (init_s, expected_s, proof_s) = synthetic_ndjson_fixture();
         let mut arena = CanonicalArena::new();
         let expected_env =
             parse_ndjson_reader(BufReader::new(expected_s.as_bytes()), &mut arena, "expected")
@@ -6116,8 +6125,8 @@ mod tests {
         assert_eq!(plan.modules, vec!["Init.A".to_owned(), "Init.B".to_owned()]);
         assert_eq!(plan.roots, vec!["Captured.program".to_owned(), "Spec.specs".to_owned()]);
 
-        // `5a` roots: the expected declaration, every safe spec constant, and
-        // the proof export's target-module frontier.
+        // Expected.claim already reaches Spec.specs. A declaration
+        // outside the proof export must still get its own root.
         let mut origins = default_origins();
         origins.insert(
             "Contract.extra".to_owned(),
@@ -6132,14 +6141,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.modules, vec!["Expected".to_owned(), "Spec".to_owned()]);
-        assert_eq!(
-            plan.roots,
-            vec![
-                "Contract.extra".to_owned(),
-                "Expected.claim".to_owned(),
-                "Spec.specs".to_owned()
-            ]
-        );
+        assert_eq!(plan.roots, vec!["Contract.extra".to_owned(), "Expected.claim".to_owned()]);
+
+        // Every specification entry is mandatory regardless of the
+        // export plan. Even a helper outside the proof must be present.
+        let sysroot = default_sysroot_map();
+        let req = default_req(false, &sysroot, &origins);
+        let err = run_compare_with(&init_s, &expected_s, &proof_s, &req).unwrap_err();
+        assert!(err.message.contains("specification constant `Contract.extra` is absent"), "{err}");
     }
 
     #[test]

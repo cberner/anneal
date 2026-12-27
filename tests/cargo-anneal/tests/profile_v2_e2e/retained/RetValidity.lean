@@ -42,8 +42,7 @@ private theorem item_valid (alloc : item.allocId = some id)
   unfold refValidInMem
   dsimp only
   rw [ifFalse (show isKeyEnumReceiverV2 unsigned = false from rfl)]
-  rw [ifFalse (show (!isSupportedV2PointeeTy unsigned &&
-      !(isIteratorReceiverV2 unsigned || isOwnedDataTyV2 unsigned)) = false from rfl),
+  rw [ifFalse (show (unsupportedSizedRefV2 unsigned) = false from rfl),
     show layoutOfTyV2 unsigned = some ⟨8,3⟩ from rfl]
   dsimp only
   rw [alloc]

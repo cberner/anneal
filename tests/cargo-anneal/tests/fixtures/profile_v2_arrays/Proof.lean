@@ -1716,9 +1716,7 @@ private theorem refValidInMem_u8x4_inv {m : MemoryState} {p : PtrVal}
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (by rfl)] at hRef
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
-          isOwnedDataTyV2 (.array (.int .i8 false) 4)))
+  rw [ite_bool_false (b := unsupportedSizedRefV2 (.array (.int .i8 false) 4))
     (by decide), layoutOfTyV2_u8x4] at hRef
   dsimp only at hRef
   cases hAid : p.allocId with
@@ -2029,9 +2027,7 @@ private theorem matches_pattern_correct (q : Query)
                 unfold refValidInMem
                 dsimp only
                 rw [ite_bool_false (by rfl)]
-                rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
-          isOwnedDataTyV2 (.array (.int .i8 false) 4)))
+                rw [ite_bool_false (b := unsupportedSizedRefV2 (.array (.int .i8 false) 4))
                   (by decide), layoutOfTyV2_u8x4]
                 dsimp only
                 rw [hPaId]; dsimp only

@@ -55,9 +55,10 @@ theorem start {q : Query} {p : PtrVal}
       params q.args [] = true := valid.2.2.1
   have owns : ownedTreeOkWithVTablesV2 [] (entryMemoryWithCaller q.callerMem)
       params q.args = true := by
-    rw [args]
-    cases p with
-    | mk id _ _ => cases id <;> rfl
+    have ok : ownedTreeOkV2 (entryMemoryWithCaller q.callerMem)
+        params q.args = true := valid.2.2.2.2
+    rw [args] at ok ⊢
+    exact ok
   have spans : spansPairwiseDisjoint
       (tbEntryValueSpans {} (entryMemoryWithCaller q.callerMem) 1 params q.args
         []) = true := valid.2.2.2.1 rfl

@@ -31,6 +31,8 @@ def Supported (b : Body) :=
     !discriminantTypesValidV2 b ||
     !castTypesValid b ||
     !assertConditionTypesValid b ||
+    (b.locals.any isTxnLocal &&
+      !transactionLocalsWith isServiceBufferTb b.argumentCount b.locals) ||
     !b.locals.all isSupportedTbLocalTy ||
     bodyMixesHeapHandleAndRawPtrTb b) = false
 

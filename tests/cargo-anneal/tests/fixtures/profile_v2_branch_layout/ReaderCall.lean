@@ -39,6 +39,24 @@ theorem refs (valid : ValidEntryArgsTb body_3 (Count.receiver page bs))
       [] = true := valid.2.2.1
   cases index <;> exact h
 
+-- A scalar index carries neither an ownership root nor an access
+-- span. Reuse the full receiver check, including the backing slice.
+theorem owns (valid : ValidEntryArgsTb body_3 (Count.receiver page bs))
+    (index : Option Nat) :
+    ownedTreeOkWithVTablesV2 [] (memory page bs) (params index)
+      (actual index) = true := by
+  have ok : ownedTreeOkV2 (memory page bs) (params none) (actual none) = true :=
+    valid.2.2.2.2
+  cases index <;> exact ok
+
+theorem spans (valid : ValidEntryArgsTb body_3 (Count.receiver page bs))
+    (index : Option Nat) :
+    spansPairwiseDisjoint (tbEntryValueSpans {} (memory page bs) 1
+      (params index) (actual index) []) = true := by
+  have ok : spansPairwiseDisjoint (tbEntryValueSpans {} (memory page bs) 1
+      (params none) (actual none) []) = true := valid.2.2.2.1 rfl
+  cases index <;> exact ok
+
 theorem accepted (valid : ValidEntryArgsTb body_3 (Count.receiver page bs))
     (small : PageInput.fits index)
     (args : (b.locals.drop 1).take b.argumentCount = params index)
@@ -49,7 +67,8 @@ theorem accepted (valid : ValidEntryArgsTb body_3 (Count.receiver page bs))
   cases index with
   | none => exact valid
   | some i =>
-    exact ⟨valid.1, typed small, refs valid (some i), fun _ => rfl, rfl⟩
+    exact ⟨valid.1, typed small, refs valid (some i),
+      fun _ => spans valid (some i), owns valid (some i)⟩
 
 noncomputable def seed (page : Bytes) (bs : List AllocByte)
     (index : Option Nat) : StateTb :=
@@ -84,7 +103,8 @@ theorem run {v : Val} {name : String}
   refine SharedEntry.run (obj := ty_2) (id := 2) (index := index)
     (cm := (Count.receiver page bs).callerMem)
     ?_ (accepted valid small args tm vt) body identity static rfl rfl
-    args tm vt support rfl rfl ?_ ?_ ?_ ?_ rfl found rfl exec
+    args tm vt support rfl rfl ?_ (owns valid index) (spans valid index)
+    ?_ rfl found rfl exec
   all_goals cases index <;> rfl
 
 end ReaderEntry
@@ -226,8 +246,8 @@ theorem invoke (h : Ready d s) (live : Live s x t) (known : x.known 2 tagId)
   · rw [h.mem]
     exact ReaderEntry.refs h.entry index
   · cases index <;> rfl
-  · cases index <;> rfl
-  · cases index <;> rfl
+  · rw [h.mem]; exact ReaderEntry.owns h.entry index
+  · rw [h.mem]; exact ReaderEntry.spans h.entry index
   · intro y ok active
     exact ⟨ok, active.tagged, active.keep _ _ live.page⟩
 

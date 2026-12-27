@@ -79,21 +79,27 @@ private theorem readField {root t a off n : Nat} {stack : Stack}
       h.small (Nat.le_of_eq (Nat.zero_add _)) rfl rfl rfl) rfl rfl rfl ?_
   intro y vy xy fullTag
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok pos) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok pos) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add pos (by decide) stop)) (pair_ok stop) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok stop) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateRange pos stop rfl rfl) rfl rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
 
   refine ReaderSlices.call (x := y) (m := s.mem) rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -105,23 +111,28 @@ private theorem readField {root t a off n : Nat} {stack : Stack}
       h.small field.bound rfl rfl rfl) rfl rfl rfl ?_
   intro p vp zp refTag
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.call (x := p) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl
     (SharedArray.copyWord vp h.found refTag h.find h.small field
       (by decide) _) (SharedArray.result_ok 16 _) rfl ?_
   intro c vc pc
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (SharedArray.unwrapWord _ _ 16 _) rfl (SharedArray.array_ok 16 _) rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (SharedArray.intFromLeBytes _ _ .i128 field.fits) rfl typed rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (aggregate field.fits rfl)
     typed rfl rfl ?_
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact next c vc ((xy.trans yz).trans (zp.trans pc))
     14 0 _ _ _ rfl rfl rfl rfl rfl rfl (fun _ => rfl)
 
@@ -139,9 +150,11 @@ theorem run (h : Ready d s) (hi : i ≤ d.keys.length)
       fun _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ => rfl⟩, ?_⟩
   intro root x t live stack post next
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
   intro y vy xy fresh
@@ -149,6 +162,7 @@ theorem run (h : Ready d s) (hi : i ≤ d.keys.length)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro z vz yz
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have cmp := ge small h.children
   rw [decide_eq_false (Nat.not_le_of_gt (Nat.lt_succ_of_le hi))] at cmp
   refine TbTrace.assign rfl rfl rfl rfl rfl (binary rfl rfl cmp) rfl rfl rfl ?_
@@ -164,18 +178,22 @@ theorem run (h : Ready d s) (hi : i ≤ d.keys.length)
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) small product)) (pair_ok product)
     rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok product) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add (by decide) product pos)) (pair_ok pos) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok pos) rfl rfl ?_
   refine steps 3 rfl ?_
@@ -183,6 +201,7 @@ theorem run (h : Ready d s) (hi : i ≤ d.keys.length)
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
 
   have checked := xy.trans yz
   refine BranchBorrow.copy h (live.extend vz checked)

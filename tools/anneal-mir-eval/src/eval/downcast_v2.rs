@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, ProjectionElem, StructTy, Ty},
-    memory::{MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect},
+    memory::{MemPlace, MemoryState, TargetEndian, VEC_CAP_OFFSET_V2, layout_of_ty, load_indirect},
     target::TargetLayout,
     value::{FaultDetail, FaultKind, Val, is_data_ty_v2, is_option_payload_supported_v2, unfolded},
 };
@@ -265,7 +265,7 @@ fn field_keeps_variant(
 /// The values, as closed ranges of unsigned integers, that the `width` bytes at
 /// `off` hold in the encodings of the valid values of `ty`, or `None` when they
 /// are not one whole scalar of a modeled kind
-/// (`Trusted.MirSemantics.nicheScalarRangesV2`, which also covers `Vec`).
+/// (`Trusted.MirSemantics.nicheScalarRangesV2`).
 fn scalar_ranges(ty: &Ty, off: u64, width: u64) -> Option<Vec<(u128, u128)>> {
     match ty {
         Ty::Bool => (off == 0 && width == 1).then(|| vec![(0, 1)]),
@@ -276,6 +276,28 @@ fn scalar_ranges(ty: &Ty, off: u64, width: u64) -> Option<Vec<(u128, u128)>> {
         Ty::Option { elem } if matches!(**elem, Ty::Int(_)) => {
             let tag_size = 1u64 << layout_of_ty(elem, true)?.align_log2;
             (off == 0 && width == tag_size).then(|| vec![(0, 1)])
+        }
+        Ty::Vec { .. } => {
+            let target = TargetLayout::current();
+            (off == VEC_CAP_OFFSET_V2 as u64 && width == target.words(1).size)
+                .then(|| vec![(0, u128::from(target.isize_max_bytes() - 1))])
+        }
+        Ty::AdtEnum(ty) => {
+            let [Ty::Struct(empty), payload] = ty.variants.as_slice() else { return None };
+            let AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start } =
+                ty.layout.encoding
+            else {
+                return None;
+            };
+            if !empty.fields.is_empty()
+                || off != ty.layout.tag_offset as u64
+                || width != ty.layout.tag.width.byte_size() as u64
+            {
+                return None;
+            }
+            let mut ranges = scalar_ranges(payload, off, width)?;
+            ranges.push((start, start));
+            Some(ranges)
         }
         Ty::Struct(sty) => {
             for (&start, field) in sty.layout.field_offsets.iter().zip(&sty.fields) {

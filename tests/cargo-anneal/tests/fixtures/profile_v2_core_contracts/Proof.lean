@@ -232,9 +232,8 @@ private theorem readPlaceV2_copy_local {bodyLocals : List MirTy}
   unfold readPlaceV2
   rw [hTy, hSlot]
   dsimp only
-  rw [hSup]
-  change (if false = true then Except.error FaultKind.unsupported else _) = _
-  rw [ite_bool_false rfl]
+  rw [ite_bool_false (b := unsupportedLocalReadV2 _ ty)
+    (by rw [unsupportedLocalReadV2, hSup]; rfl)]
   rfl
 
 private theorem readPlaceV2_move_local {bodyLocals : List MirTy}
@@ -250,9 +249,8 @@ private theorem readPlaceV2_move_local {bodyLocals : List MirTy}
   unfold readPlaceV2
   rw [hTy, hSlot]
   dsimp only
-  rw [hSup]
-  change (if false = true then Except.error FaultKind.unsupported else _) = _
-  rw [ite_bool_false rfl]
+  rw [ite_bool_false (b := unsupportedLocalReadV2 _ ty)
+    (by rw [unsupportedLocalReadV2, hSup]; rfl)]
   change (if true = true then match setElem? locals lid (liveUninitSlot ty) with
     | some locals1 => Except.ok (ty, optVal, locals1, mem)
     | none => Except.error FaultKind.unsupported else _) = _
@@ -1560,7 +1558,9 @@ private theorem execCoreCall_sliceIndexRange_u8_ok {m : MemoryState}
   dsimp only [execCoreCallWithMemOutcome, execCoreContractOpOutcome]
   rw [ite_bool_false (by decide)]
   unfold execSliceSubsliceOutcome
-  rw [ite_bool_false (b := !isSizedNoRefV2Ty (.int .i8 false)) (by decide)]
+  rw [ite_bool_false (b := !(isSizedNoRefV2Ty (.int .i8 false) ||
+    isSharedRecord (.int .i8 false) && Mutability.beq .shared .shared &&
+      Mutability.beq .shared .shared)) rfl]
   rw [ite_bool_false (by decide)]
   rw [hRef]; dsimp only
   have hALt64 : a < Nat.pow 2 64 :=
@@ -2893,8 +2893,7 @@ private theorem execMemReplace_u64_ok (m : MemoryState) (p : PtrVal)
   have hValid0 := hValid
   unfold refValidInMem at hValid
   dsimp only at hValid
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy (.int .i64 false) &&
-      !(isIteratorReceiverV2 (.int .i64 false) || isOwnedDataTyV2 (.int .i64 false))) rfl] at hValid
+  rw [ite_bool_false (b := unsupportedSizedRefV2 (.int .i64 false)) rfl] at hValid
   cases hAid : p.allocId with
   | none =>
     rw [hAid] at hValid
@@ -3245,9 +3244,7 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
   have hValid0 := hValid
   unfold refValidInMem at hValid
   dsimp only at hValid
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy (.option (.int .i64 false)) &&
-      !(isIteratorReceiverV2 (.option (.int .i64 false)) ||
-          isOwnedDataTyV2 (.option (.int .i64 false)))) rfl]
+  rw [ite_bool_false (b := unsupportedSizedRefV2 (.option (.int .i64 false))) rfl]
     at hValid
   cases hAid : p.allocId with
   | none =>
@@ -3289,9 +3286,7 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
                 unfold refValidInMem
                 dsimp only
                 rw [ite_bool_false
-                  (b := !isSupportedV2PointeeTy (.option (.int .i64 false)) &&
-      !(isIteratorReceiverV2 (.option (.int .i64 false)) ||
-          isOwnedDataTyV2 (.option (.int .i64 false)))) rfl]
+                  (b := unsupportedSizedRefV2 (.option (.int .i64 false))) rfl]
                 rw [hAid]; dsimp only
                 rw [hFind, layoutOfTyV2_opt_u64]; dsimp only
                 rw [ite_bool_false hBad, ite_bool_false (by rfl)]
@@ -3309,8 +3304,9 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
                   .ok (optBits.map (fun b => .scalar ⟨.i64, false, b⟩)) := by
                 unfold loadOptionRefV2
                 rw [ite_bool_false
-                  (b := !isSizedNoRefV2Ty (.int .i64 false) ||
-                    !isOptionPayloadSupportedV2 (.int .i64 false)) rfl]
+                  (b := !(isSizedNoRefV2Ty (.int .i64 false) &&
+                    isOptionPayloadSupportedV2 (.int .i64 false)) &&
+                    !MirTy.beq (.int .i64 false) (.vec (.int .i8 false))) rfl]
                 rw [hSharedValid]
                 dsimp only; rw [hAid]; dsimp only; rw [hLoad]
               have hLive : a.live = true := by

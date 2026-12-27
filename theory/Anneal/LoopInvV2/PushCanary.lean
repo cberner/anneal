@@ -865,8 +865,7 @@ theorem refValid_v {m : MemoryState} {cm : CallerMemory}
   unfold refValidInMem
   rw [layout_vec]
   dsimp only
-  rw [iteF (!isSupportedV2PointeeTy vecTy &&
-      !(isIteratorReceiverV2 vecTy || isOwnedDataTyV2 vecTy))
+  rw [iteF (unsupportedSizedRefV2 vecTy)
     (by decide)]
   rw [show (UInt64.ofNat 0).toNat = 0 from rfl, hFind]
   dsimp only
@@ -898,7 +897,7 @@ theorem readVec_v {m : MemoryState} {cm : CallerMemory}
     (hBuf : ownedHeapBufValidInMem m true byteTy bp c l = .ok ()) :
     readVecFromRef m true byteTy (vPtr cm) = .ok ⟨byteTy, bp, c, l⟩ := by
   unfold readVecFromRef
-  rw [iteF (!isOwnedDataTyV2 byteTy) rfl]
+  rw [iteF (!isVectorElementV2 byteTy) rfl]
   dsimp only
   have hRef : refValidInMem m (if true = true then .mut else .shared)
       byteTy.vec (.ptr (vPtr cm)) = .ok () :=
@@ -906,8 +905,8 @@ theorem readVec_v {m : MemoryState} {cm : CallerMemory}
   rw [hRef]
   dsimp only
   rw [show (UInt64.ofNat 0).toNat = 0 from rfl, load_S hFind hbs hDec]
-  dsimp only [vecValidInMem]
-  rw [iteF (!isOwnedDataTyV2 byteTy) rfl,
+  dsimp only [vecRefValidInMem, vecBufferValidInMem]
+  rw [iteF (!isVectorElementV2 byteTy) rfl,
     iteF (!Nat.blt c.toNat isizeMaxBytes)
       (by rw [decodeVec_cap_blt hDec]; rfl),
     hBuf]
@@ -969,9 +968,10 @@ theorem evalVecPush_inPlace {m m1 m2 : MemoryState} {p : PtrVal}
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
     evalVecPushOutcome
   dsimp only
-  rw [iteF (!MirTy.unit.beq .unit || !MirTy.beq byteTy byteTy) rfl]
+  rw [iteF (!MirTy.unit.beq .unit || !pushElementMatchesV2 byteTy byteTy) rfl]
   dsimp only
   rw [iteF (!checkValV2 val byteTy) (by rw [hVal]; rfl)]
+  rw [iteF (!pushLoansOkV2 m byteTy p val) rfl]
   rw [hRead, layout_byte, hEnc]
   dsimp only [ensureVecCapacityOutcome]
   rw [iteF (!Nat.ble curLen.toNat (curLen.toNat + 1))
@@ -1005,9 +1005,10 @@ theorem evalVecPush_growEmpty {m m3 m4 : MemoryState} {p : PtrVal}
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
     evalVecPushOutcome
   dsimp only
-  rw [iteF (!MirTy.unit.beq .unit || !MirTy.beq byteTy byteTy) rfl]
+  rw [iteF (!MirTy.unit.beq .unit || !pushElementMatchesV2 byteTy byteTy) rfl]
   dsimp only
   rw [iteF (!checkValV2 val byteTy) (by rw [hVal]; rfl)]
+  rw [iteF (!pushLoansOkV2 m byteTy p val) rfl]
   rw [hRead, layout_byte, hEnc]
   dsimp only [ensureVecCapacityOutcome, allocHeapBuffer,
     MemoryState.reserveAllocId]
@@ -1056,9 +1057,10 @@ theorem evalVecPush_growCopy {m m1 m3 m4 m5 : MemoryState}
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
     evalVecPushOutcome
   dsimp only
-  rw [iteF (!MirTy.unit.beq .unit || !MirTy.beq byteTy byteTy) rfl]
+  rw [iteF (!MirTy.unit.beq .unit || !pushElementMatchesV2 byteTy byteTy) rfl]
   dsimp only
   rw [iteF (!checkValV2 val byteTy) (by rw [hVal]; rfl)]
+  rw [iteF (!pushLoansOkV2 m byteTy p val) rfl]
   rw [hRead, layout_byte, hEnc]
   dsimp only [ensureVecCapacityOutcome]
   rw [iteF (!Nat.ble cap.toNat (cap.toNat + 1))
@@ -1780,7 +1782,7 @@ theorem readPlace_move_ind {l : List LocalSlot} {M M' : MemoryState}
   rw [show Trusted.MirSemantics.getElem? fillBody.locals 2 = some vecTy
     from rfl, hSlot]
   dsimp only
-  rw [iteF (!isSupportedV2LocalTy vecTy) rfl, hLoad]
+  rw [iteF (unsupportedLocalReadV2 true vecTy) rfl, hLoad]
   dsimp only
   rw [hDe]
   rfl
@@ -1897,12 +1899,15 @@ theorem fs_x10 (n : Nat) {bs : List AllocByte} (hIds : IdsOk cm R bid nxt)
   refine evalStepV2_return_ok fillBody_get rfl rfl rfl rfl rfl rfl rfl rfl
     ?_ ?_
   · change (match ownedValidInMem (heapMem cm bs false R bid cap n nxt) true
-        vecTy (vecOut bid cap n) with
-      | .ok () => true
-      | .error _ => false) = true
+        vecTy (vecOut bid cap n),
+        keyBufferLoansV2 (heapMem cm bs false R bid cap n nxt)
+          vecTy (vecOut bid cap n) with
+      | .ok (), .ok _ => true
+      | _, _ => false) = true
     rw [ownedValidInMem_vec_byte
         (by rw [toNat_cap hcap]; exact blt_true_of_lt hcap),
       hOwned]
+    rfl
   · change spansPairwiseDisjoint
         (if Nat.beq ((UInt64.ofNat cap).toNat * 1) 0 then []
         else [(true, bid, 0, (UInt64.ofNat cap).toNat * 1)]) = true

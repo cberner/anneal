@@ -10,6 +10,7 @@ pub(super) mod bound;
 mod box_clone;
 mod callees;
 mod cell_map_split;
+mod chain;
 mod conversions;
 mod core_ops;
 mod core_paths;
@@ -22,6 +23,7 @@ mod option;
 mod panic_args;
 mod panic_format;
 mod partial_eq_ord;
+mod records;
 mod slice_ops;
 mod slice_sort;
 mod slice_to_array;
@@ -63,6 +65,7 @@ use super::{CalleeRef, FnPtrCollector, RawTerminator, Result};
 pub(super) use self::box_clone::*;
 pub(super) use self::callees::*;
 pub(super) use self::cell_map_split::*;
+pub(super) use self::chain::is_chain_local;
 pub(super) use self::core_ops::*;
 pub(crate) use self::core_paths::*;
 pub(super) use self::folds::{is_mapped_sum, is_slice_map_call, slice_map};
@@ -71,10 +74,14 @@ pub(super) use self::int_try_from::*;
 pub(super) use self::iterators::*;
 pub(crate) use self::non_null::check_non_null_rvalue;
 pub(super) use self::non_null::*;
-pub(super) use self::option::is_static_option_map;
+pub(super) use self::option::{is_guard_then, is_static_option_map};
 pub(crate) use self::panic_args::{PanicSequence, PanicStep};
 pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
 pub(super) use self::partial_eq_ord::*;
+pub(super) use self::records::{
+    bound_iter, bound_map, branch_mapper, entry_factory_call, entry_map, pair_map, plan_call,
+    range_map, record_call, ring_iter,
+};
 pub(super) use self::slice_ops::*;
 pub(super) use self::slice_sort::*;
 pub(super) use self::slice_to_array::*;
@@ -601,6 +608,22 @@ pub(super) fn terminator<'tcx>(
             )? {
                 return Ok(term);
             }
+            if let Some(term) =
+                chain::lower(tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances)?
+            {
+                return Ok(term);
+            }
+            if let Some(term) = records::lower(
+                tcx,
+                typing_env,
+                body,
+                term,
+                in_cleanup,
+                call_unwind_mode,
+                instances,
+            )? {
+                return Ok(term);
+            }
             if let Some(term) = folds::mapped_sum(
                 tcx, typing_env, body, term, in_cleanup, call_unwind_mode, instances,
             )? {
@@ -876,7 +899,48 @@ pub(super) fn terminator<'tcx>(
                     Ok(op)
                 }) {
                     Ok(op) => {
+                        // Both representations use the checked Global IntoIter
+                        // impl. Match the operation to the chosen local type.
+                        let ordinary = |i| ordinary_owned_iter(tcx, body, i);
+                        let op = match op {
+                            ir::CoreCallOp::VecIntoIter
+                                if destination.as_local().is_some_and(ordinary) =>
+                            {
+                                ir::CoreCallOp::Iterator { op: ir::IteratorOp::VecIntoIter }
+                            }
+                            ir::CoreCallOp::VecIntoIterNext
+                                if matches!(args.as_slice(),
+                                    [ir::Operand::Move { local } | ir::Operand::Copy { local }]
+                                    if ordinary(mir::Local::from_u32(*local))) =>
+                            {
+                                ir::CoreCallOp::Iterator { op: ir::IteratorOp::VecNext }
+                            }
+                            _ => op,
+                        };
                         let unwind = unwind_action(*unwind, "call", call_unwind_mode)?;
+                        // Only the checked Arc<[u8], Global> impls above
+                        // can produce these two operations.
+                        if super::has_snapshot_contract()
+                            && !in_cleanup
+                            && matches!(unwind, ir::UnwindAction::Unreachable)
+                            && let Some(snapshot) = match op {
+                                ir::CoreCallOp::ArcCloneBytes => Some(super::SnapshotOp::Clone),
+                                ir::CoreCallOp::ArcAsBytes => Some(super::SnapshotOp::Bytes),
+                                _ => None,
+                            }
+                        {
+                            let dst = place(tcx, destination)?;
+                            if !dst.projection.is_empty() {
+                                return Err("projected snapshot destination".into());
+                            }
+                            return Ok(RawTerminator::SnapshotCall {
+                                op: snapshot,
+                                args,
+                                dst: dst.local,
+                                target: Some(target_bb.as_u32()),
+                                unwind,
+                            });
+                        }
                         RawTerminator::Resolved(ir::Terminator::CoreCall {
                             op,
                             args,
@@ -982,6 +1046,21 @@ pub(super) fn terminator<'tcx>(
             // on the elided path) agrees with `rustc`.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L1288-L1290
             let needs_drop = dropped_ty.needs_drop(tcx, typing_env);
+            // Generic MIR retains a drop for an iterator parameter.
+            // This monomorphic map contains only a shared slice iterator
+            // and a zero-sized closure. Check both drop predicates.
+            if !needs_drop
+                && dropped.projection.is_empty()
+                && pair_map(tcx, dropped_ty).is_some()
+                && slice_iter_local(tcx, dropped_ty)?.is_some_and(|model| !model.needs_drop_v2())
+            {
+                return Ok(RawTerminator::Resolved(lower_validated_drop_terminator(
+                    false,
+                    place(tcx, dropped)?,
+                    *target,
+                    unwind_ir,
+                )));
+            }
             // An unprojected owning iterator has exactly the drop glue
             // of its original vector of Copy pairs. Retain a real drop.
             // "ptr::drop_in_place(guard.0.as_raw_mut_slice());"
@@ -997,6 +1076,16 @@ pub(super) fn terminator<'tcx>(
                     *target,
                     unwind_ir,
                 )));
+            }
+            if needs_drop && lease_path(tcx, dropped_ty).is_some() {
+                return super::drops::drop_lease_path(
+                    tcx,
+                    place(tcx, dropped)?,
+                    dropped_ty,
+                    target.as_u32(),
+                    unwind_ir,
+                    in_cleanup,
+                );
             }
             let model_ty = ty(tcx, dropped_ty)?;
             if needs_drop {

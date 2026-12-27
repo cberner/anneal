@@ -34,7 +34,7 @@ noncomputable abbrev site : Site prog .next iter (.ref .shared elem) :=
     target := 3, body := structsBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 variable {bs : List AllocByte} {o n k : UInt64}
 
@@ -433,7 +433,7 @@ theorem all (span : Span bs 0 n) (prov : maxByteProvAllocId bs = 0) :
   | @head x o k checked rest =>
     refine ⟨rfl, self, point, loop n x unit un un here .dead .dead, mem bs o k, rfl,
       ready rest, ?_⟩
-    cases take_next (m := mem bs o k) (iterOk rest rfl) apart with
+    cases take_next (m := mem bs o k) rfl (iterOk rest rfl) apart with
     | inl done => exact .inl ⟨_, _, _, done.2, rfl, exit x checked⟩
     | inr more =>
       let ⟨_, j, taken, step⟩ := more

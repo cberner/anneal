@@ -236,6 +236,28 @@ private theorem oneShort {n : Nat} (h : 1 = 0 ∨ n < 1) : n < 1 := by
   | inl impossible => cases impossible
   | inr lt => exact lt
 
+-- Buffer adapters store borrowed pairs or Cow keys. The ordinary
+-- cursor types and the integer slice shapes above use a separate
+-- transition, even when they have the same field offsets.
+private def intHead : MirTy → Bool
+  | .struct_ _ (.ref _ (.slice (.int _ _)) :: _) => true
+  | _ => false
+
+private theorem ordinary (ty : MirTy) (h : intHead ty = true) :
+    isBufferCursorV2 ty = false := by
+  unfold isBufferCursorV2
+  induction ty using isBufferCursorWith.fun_cases with
+  | case1 id e | case2 id e =>
+    change (sliceIteratorIdV2 id && (isByteCow e || isBytePairV2 e)) = false
+    cases e <;> first | exact Bool.and_false _ | cases h
+  | case3 id e _ =>
+    change (sliceIteratorIdV2 id && isByteCow e) = false
+    cases e <;> first | exact Bool.and_false _ | cases h
+  | case4 id e _ =>
+    change (sliceIteratorIdV2 id && isBytePairV2 e) = false
+    cases e <;> first | exact Bool.and_false _ | cases h
+  | case5 t a b c d => exact isBufferCursorWith.eq_5 isBytePairV2 t a b c d
+
 /-- A call on a valid cursor either selects the exit discriminant, or
 yields a payload and a strictly smaller cursor of the original type.
 This includes pointer arithmetic in the supplied memory. -/
@@ -252,7 +274,8 @@ theorem IntSliceCursor.advance {ty : MirTy} {v : Val} {n : Nat}
       (valueAccessSpansList m [.ref .mut ty, ty] [.ptr p, v])) = false := by
     rw [valid, apart]; rfl
   unfold sliceNextValue
-  rw [ite_bool_false guard]
+  have head : intHead ty = true := by cases cursor <;> rfl
+  rw [ite_bool_false guard, ite_bool_false (ordinary ty head)]
   cases cursor with
   | iter l mu w s a len =>
     dsimp only
@@ -358,10 +381,21 @@ theorem IntSliceCursor.bound {ty : MirTy} {v : Val} {n : Nat}
   let ⟨_, _, h⟩ := go (n + 1) (Nat.le_refl _)
   exact Nat.not_succ_le_self n (Nat.le_trans (Nat.le_add_right _ _) h)
 
-/-- Static result type of the iterator operation, checked once per site. -/
+/-- Static result type of the ordinary slice loop, checked once per site.
+A buffer Take can use the same fields as Enumerate but yields another
+item type and can change its budget even on exhaustion. -/
 @[expose] def Typed (ty dst : MirTy) : Prop :=
   ∃ item, sliceIteratorItem ty = some item ∧
-    isSliceIteratorState ty = true ∧ MirTy.beq dst (.option item) = true
+    (isSliceIteratorState ty && !isBufferCursorV2 ty) = true ∧
+    MirTy.beq dst (.option item) = true
+
+private theorem plainCursor {ty : MirTy}
+    (s : (isSliceIteratorState ty && !isBufferCursorV2 ty) = true) :
+    isBufferCursorV2 ty = false := by
+  have h := bool_and_right s
+  cases e : isBufferCursorV2 ty with
+  | false => rfl
+  | true => rw [e] at h; cases h
 
 /-- Checked memory read of the iterator receiver immediately
 after evaluating the argument of a `sliceNext` call. -/
@@ -384,10 +418,42 @@ private theorem dispatch {ty dst : MirTy} {m : MemoryState}
   let ⟨item, get, state, eq⟩ := typed
   unfold execSliceIterator
   dsimp only
-  rw [get]
+  unfold cursorItemWith
+  rw [ite_bool_false (plainCursor state), get]
   dsimp only
-  rw [state, eq]
+  rw [bool_and_left state, eq]
   rfl
+
+-- Take can spend one unit even when it yields no item. In all other
+-- cases the unchanged receiver needs no write.
+@[expose] noncomputable def onEmpty (ty : MirTy) (v : Val)
+    (write skip : Except FaultKind (Val × MemoryState)) :=
+  match ty, v with
+  | .struct_ _ [_, .int .isize false], .tuple [_, .scalar n] =>
+    if isBufferCursorV2 ty && !Nat.beq n.bits.toNat 0 then write else skip
+  | _, _ => skip
+
+theorem onEmpty_plain (ty : MirTy) (v : Val)
+    (write skip : Except FaultKind (Val × MemoryState)) (h : isBufferCursorV2 ty = false) :
+    onEmpty ty v write skip = skip := by
+  induction ty, v using onEmpty.fun_cases with
+  | case1 _ _ _ _ =>
+    rw [onEmpty.eq_1, h]
+    rfl
+  | case2 _ _ _ _ =>
+    rw [onEmpty.eq_1, h]
+    rfl
+  | case3 t x ne => exact onEmpty.eq_2 t x write skip ne
+
+private theorem noWrite {ty dst : MirTy} (typed : Typed ty dst)
+    (m : MemoryState) (v : Val) (place : MemPlace) :
+    onEmpty ty v
+      (match storeIndirectV2 m ty place v with
+       | .error k => .error k
+       | .ok m1 => .ok (.optionVal none, m1))
+      (.ok (.optionVal none, m)) = .ok (.optionVal none, m) := by
+  let ⟨_, _, state, _⟩ := typed
+  exact onEmpty_plain ty v _ _ (plainCursor state)
 
 theorem Receiver.stop {ty dst : MirTy} {m : MemoryState}
     {ptr : PtrVal} {place : MemPlace} {v : Val}
@@ -403,7 +469,7 @@ theorem Receiver.stop {ty dst : MirTy} {m : MemoryState}
   rw [load]
   dsimp only
   rw [h]
-  rfl
+  exact congrArg CoreCallOutcome.ofExcept (noWrite typed m v place)
 
 theorem Receiver.yielded {ty dst : MirTy} {m m' : MemoryState}
     {ptr : PtrVal} {place : MemPlace} {v item tail : Val}
@@ -776,20 +842,21 @@ theorem bounded (site : Site p ty) {q : Query} {v : Val} {n budget : Nat}
       let ⟨place, val, ready⟩ := loaded run
       have same := read _ _ ready
       cases same
-      unfold execIteratorNext at run
-      let ⟨_, layout, load⟩ := ready.load
-      rw [ready.valid, layout] at run
-      dsimp only at run
-      rw [load] at run
-      dsimp only at run
       cases cur.advance ready.refs ready.apart with
       | inl done =>
-        rw [done.1] at run
-        cases run
+        have stopped := ready.stop site.typed done.1
+        rw [dispatch site.typed, run] at stopped
+        cases stopped
         rw [finish]
         exact (stop done.2 _ _ write).pad _
       | inr more =>
         let ⟨item, tail, r, yield, payload, next, dec⟩ := more
+        unfold execIteratorNext at run
+        let ⟨_, layout, load⟩ := ready.load
+        rw [ready.valid, layout] at run
+        dsimp only at run
+        rw [load] at run
+        dsimp only at run
         rw [yield] at run
         dsimp only at run
         cases store : storeIndirectV2 m₁ ty place tail with

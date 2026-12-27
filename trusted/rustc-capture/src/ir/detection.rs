@@ -30,15 +30,18 @@ use super::{
 /// of every body. No other terminator runs a body of the program.
 ///
 /// The body returned has two such blocks where one can execute after the
-/// other, or one that can execute again. If there is none, a run asks at most
-/// once, by induction on the depth of its calls. The outermost body executes at
-/// most one block that can ask, and that block asks itself or makes one call.
+/// other, one that can execute again, or a single iterator operation that
+/// can call its predicate or mapper more than once. Otherwise each frame
+/// can ask at most once, either directly or through one nested call.
 pub(crate) fn asks_avx512f_twice(bodies: &[Body]) -> Option<&Body> {
     // Whether each body can ask. The search starts from `false` everywhere, and
     // each round only adds bodies, so it ends.
     let mut asking = vec![false; bodies.len()];
     let can_ask = |term: &Terminator, asking: &[bool]| match term {
         Terminator::CoreCall { op, .. } => *op == CoreCallOp::X86Detect { avx512f: true },
+        Terminator::CallVia { via: super::CallVia::ChainNext { inserted }, callee, .. } => {
+            [callee, inserted].into_iter().any(|id| asking.get(*id) != Some(&false))
+        }
         Terminator::Call { callee, .. }
         | Terminator::CallNe { eq_callee: callee, .. }
         | Terminator::CallVia { callee, .. } => asking.get(*callee) != Some(&false),
@@ -67,6 +70,22 @@ pub(crate) fn asks_avx512f_twice(bodies: &[Body]) -> Option<&Body> {
     bodies.iter().find(|body| {
         let asks = |block: &usize| can_ask(&body.blocks[*block].terminator, &asking);
         (0..body.blocks.len()).filter(asks).any(|first| {
+            // One terminator can traverse the entire iterator. ChainNext,
+            // by contrast, runs at most one of the two mappers per step.
+            if let Terminator::CallVia { via, .. } = &body.blocks[first].terminator {
+                use super::CallVia::*;
+                match via {
+                    WindowsAll | MappedSum | PrefixCount | CollectMap | ExtendMap => return true,
+                    BoolThen
+                    | OptionMap
+                    | OptionMapOr
+                    | MapNext
+                    | ChainNext { .. }
+                    | RefPartialEq { .. }
+                    | BoxClone { .. }
+                    | PartialOrd { .. } => {}
+                }
+            }
             let mut later = vec![false; body.blocks.len()];
             let mut pending = vec![first];
             while let Some(from) = pending.pop() {

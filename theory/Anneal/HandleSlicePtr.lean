@@ -19,11 +19,13 @@ open Trusted.MirAst Trusted.MirSemantics
 /-!
 # Raw Pointers to Slices with Heap Buffers (`Anneal.HandleSlicePtr`)
 
-`isSupportedV2LocalTy` admits a `*const [T]` also for a `T` that owns a heap
-buffer, such as a `Vec`, whose bytes in the model are not those of Rust. No
-body may read a `T` through it. The theorems show what the admission checks make
-of such a local (`tyHasHandleSlicePtrV2`): it is a temporary of which the body
-reads only the length (`isFakePtrMetadataLocalV2`).
+`isSupportedV2LocalTy` admits a `*const [T]` for some elements that own
+buffers, such as a `Vec`. The mixing checks restrict such a local to a
+temporary used to read the length (`isFakePtrMetadataLocalV2`).
+
+The theorems cover every type that `tyHasHandleSlicePtrV2` recognizes.
+This includes pointers to slices of stored byte pairs. The pairs borrow
+their buffers, and the local type check rejects the pointer independently.
 
 - `only_length_of_unmixed` is about `bodyMixesRefsAndRawPtrsV2`, which the
   default mode checks for every entry, callee and external function. It holds
@@ -63,43 +65,11 @@ private theorem and_cases {a b : Bool} (h : (a && b) = true) :
 /-! ## What the Type Implies -/
 
 mutual
-  private theorem leads_of_owns :
-      ∀ ty : MirTy, tyHasHeapHandleV2 ty = true → tyHasHeapHandleTb ty = true
-    | .opaqueBoxedError, _ | .opaqueHandle _, _ | .vec _, _ | .box _, _ => rfl
-    | .array t _, h => leads_of_owns t h
-    | .option t, h => leads_of_owns t h
-    | .unsafeCell t, h => leads_of_owns t h
-    | .recAdt _ t, h => leads_of_owns t h
-    | .tuple fs, h => leads_of_owns_list fs h
-    | .struct_ _ fs, h => leads_of_owns_list fs h
-    | .union_ _ fs, h => leads_of_owns_list fs h
-    | .adtEnum _ fs, h => leads_of_owns_list fs h
-    | .bool, h | .int _ _, h | .nonZero _ _, h | .float _, h | .simd _ _ _, h
-    | .unit, h | .never, h | .char, h | .str, h | .ordering, h | .enum _, h
-    | .ref _ _, h | .rawPtr _ _, h | .slice _, h | .rangeTo _, h
-    | .rangeFrom _, h | .range _, h | .atomic _, h | .recSelf _, h
-    | .dynTrait _, h | .dynMetadata _, h | .unsupported, h | .fmtFormatter, h
-    | .opaquePanicLocation, h | .fnDef _, h | .fnPtr _, h => by cases h
-
-  private theorem leads_of_owns_list : ∀ ts : List MirTy,
-      tyListHasHeapHandleV2 ts = true → tyListHasHeapHandleTb ts = true
-    | [], h => by cases h
-    | t :: ts, h => by
-      cases or_cases h with
-      | inl h => exact or_left (leads_of_owns t h)
-      | inr h => exact or_right (leads_of_owns_list ts h)
-end
-
-mutual
-  /-- A type with such a pointer has a raw pointer and leads to a heap buffer,
-  as the checks see it. -/
+  /-- Both walks find the raw pointer even when a stored pair leads
+  to borrowed buffers. -/
   private theorem of_handle : ∀ ty : MirTy, tyHasHandleSlicePtrV2 ty = true →
-      tyHasRawPtrV2 ty = true ∧ tyHasRawPtrTb ty = true ∧
-        tyHasHeapHandleTb ty = true
-    | .rawPtr _ pt, h => ⟨rfl, rfl, by
-        cases pt with
-        | slice t => exact leads_of_owns t h
-        | _ => cases h⟩
+      tyHasRawPtrV2 ty = true ∧ tyHasRawPtrTb ty = true
+    | .rawPtr _ _, _ => ⟨rfl, rfl⟩
     | .tuple fs, h => of_handle_list fs h
     | .option t, h => of_handle t h
     | .unsafeCell t, h => of_handle t h
@@ -114,17 +84,16 @@ mutual
 
   private theorem of_handle_list : ∀ ts : List MirTy,
       tyListHasHandleSlicePtrV2 ts = true →
-      tyListHasRawPtrV2 ts = true ∧ tyListHasRawPtrTb ts = true ∧
-        tyListHasHeapHandleTb ts = true
+      tyListHasRawPtrV2 ts = true ∧ tyListHasRawPtrTb ts = true
     | [], h => by cases h
     | t :: ts, h => by
       cases or_cases h with
       | inl h =>
-        have ⟨a, b, c⟩ := of_handle t h
-        exact ⟨or_left a, or_left b, or_left c⟩
+        have ⟨a, b⟩ := of_handle t h
+        exact ⟨or_left a, or_left b⟩
       | inr h =>
-        have ⟨a, b, c⟩ := of_handle_list ts h
-        exact ⟨or_right a, or_right b, or_right c⟩
+        have ⟨a, b⟩ := of_handle_list ts h
+        exact ⟨or_right a, or_right b⟩
 end
 
 /-! ## The Walks over the Locals -/
@@ -138,16 +107,6 @@ private theorem list_has {ty : MirTy} (ht : tyHasHandleSlicePtrV2 ty = true) :
     cases hi
     exact or_left ht
   | _ :: _, _ + 1, hi => or_right (list_has ht hi)
-
-private theorem any_has {ty : MirTy} (ht : tyHasHeapHandleTb ty = true) :
-    ∀ {ts : List MirTy} {i : Nat},
-      Trusted.MirSemantics.getElem? ts i = some ty →
-      ts.any tyHasHeapHandleTb = true
-  | [], _, hi => by cases hi
-  | _ :: _, 0, hi => by
-    cases hi
-    exact or_left ht
-  | _ :: _, _ + 1, hi => or_right (any_has ht hi)
 
 private theorem fake_of_loop {body : Body} {ty : MirTy}
     (ht : tyHasRawPtrV2 ty = true) :
@@ -170,7 +129,7 @@ private theorem fake_of_loop {body : Body} {ty : MirTy}
     exact h
 
 private theorem fake_of_loop_tb {body : Body} {ty : MirTy}
-    (ht : tyHasRawPtrTb ty = true) :
+    (ht : tyHasRawPtrTb ty = true) (ordinary : isTxnLocal ty = false) :
     ∀ {ts : List MirTy} {n i : Nat},
       bodyHasRawPtrLocalLoopTb body n ts = false →
       Trusted.MirSemantics.getElem? ts i = some ty →
@@ -179,13 +138,13 @@ private theorem fake_of_loop_tb {body : Body} {ty : MirTy}
   | _ :: _, n, 0, h, hi => by
     cases hi
     have h := (or_false h).1
-    rw [ht] at h
+    rw [ht, ordinary] at h
     change isFakePtrMetadataLocalV2 body n = true
     cases hf : isFakePtrMetadataLocalV2 body n with
     | true => rfl
     | false => rw [hf] at h; cases h
   | _ :: _, n, i + 1, h, hi => by
-    have h := fake_of_loop_tb ht (or_false h).2 hi
+    have h := fake_of_loop_tb ht ordinary (or_false h).2 hi
     rw [Nat.add_assoc, Nat.add_comm 1 i] at h
     exact h
 
@@ -450,12 +409,14 @@ theorem only_length_of_unmixed_tb
     (hi : Trusted.MirSemantics.getElem? body.locals i = some ty)
     (ht : tyHasHandleSlicePtrV2 ty = true) :
     isFakePtrMetadataLocalV2 body i = true := by
-  have ⟨_, hp, hh⟩ := of_handle ty ht
+  have hp := (of_handle ty ht).2
+  have ordinary : isTxnLocal ty = false := by
+    cases ty <;> first | rfl | cases ht
   unfold bodyMixesHeapHandleAndRawPtrTb at h
-  rw [any_has hh hi] at h
+  rw [or_right (a := body.locals.any tyHasHeapHandleTb) (list_has ht hi)] at h
   cases hr : bodyHasRawPtrLocalTb body with
   | false =>
-    have h := fake_of_loop_tb hp hr hi
+    have h := fake_of_loop_tb hp ordinary hr hi
     rw [Nat.zero_add] at h
     exact h
   | true =>

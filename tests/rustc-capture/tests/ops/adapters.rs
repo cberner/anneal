@@ -277,6 +277,16 @@ fn adapters_call_the_methods_that_the_crate_overrides() {
     }
 }
 
+#[test]
+fn extend_from_vec_of_unpadded_records() {
+    let lean = captured(
+        "extend_records",
+        "pub struct S(pub u32, pub u32);
+         pub fn selected(v: &mut Vec<S>, w: Vec<S>) { v.extend(w); }",
+    );
+    assert_eq!(count(&lean, "vecIntoIter"), 1);
+}
+
 /// The library's own code runs where a loop over `next` would differ, and is
 /// refused if it needs something that the model lacks.
 #[test]

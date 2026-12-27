@@ -272,6 +272,20 @@ theorem symExecV2_identity_verified {p : Program} {defId : DefId} {body : Body}
           (valueAccessSpans (entryMemoryWithCaller q.callerMem) t v) = true := by
       have h := hValid.2.2.2.1
       rw [hParams, hArgs] at h
+      -- The list check may include additional spans for shared
+      -- views. Disjointness also holds for the remaining spans.
+      have suffix : ∀ xs ys : List (Bool × AllocId × Nat × Nat),
+          spansPairwiseDisjoint (xs ++ ys) = true →
+          spansPairwiseDisjoint ys = true := by
+        intro xs ys
+        induction xs with
+        | nil => exact fun e => e
+        | cons x xs ih =>
+          intro e
+          rw [List.cons_append, spansPairwiseDisjoint] at e
+          exact ih ((Bool.and_eq_true _ _).mp e).2
+      unfold valueAccessSpansList at h
+      have h := suffix _ _ h
       change spansPairwiseDisjoint
         (if !(tyHasNestedHeapHandleV2 t || false) then
           refAccessSpans t v ++ []

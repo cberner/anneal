@@ -687,8 +687,11 @@ fn terminator_callee_indices(body: &ir::Body) -> BTreeSet<usize> {
             ir::Terminator::CallNe { eq_callee, .. } => {
                 out.insert(*eq_callee);
             }
-            ir::Terminator::CallVia { callee, .. } => {
+            ir::Terminator::CallVia { via, callee, .. } => {
                 out.insert(*callee);
+                if let ir::CallVia::ChainNext { inserted } = via {
+                    out.insert(*inserted);
+                }
             }
             ir::Terminator::VtableCall { trait_id, slot_idx, .. } => {
                 for vt in body.vtables() {

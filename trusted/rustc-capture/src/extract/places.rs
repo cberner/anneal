@@ -29,9 +29,13 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
             mir::ProjectionElem::Deref => projection.push(ir::PlaceElem::Deref),
             mir::ProjectionElem::Field(idx, field_ty) => projection.push(ir::PlaceElem::Field {
                 index: idx.as_usize(),
-                ty: ty_nested(tcx, field_ty).or_else(|err| {
-                    super::types::service(tcx, field_ty).ok_or(err)
-                })?,
+                ty: match super::types::shared_service_field(tcx, field_ty, &mut Vec::new()) {
+                    Some(borrow) => borrow,
+                    // A read-only size query can have its own stub even
+                    // when the handle supplies no byte lease.
+                    None => ty_nested(tcx, field_ty)
+                        .or_else(|err| super::types::service(tcx, field_ty).ok_or(err))?,
+                },
             }),
             mir::ProjectionElem::ConstantIndex { offset, min_length, from_end } => {
                 let offset_usize = usize::try_from(offset).map_err(|_| {
@@ -370,8 +374,10 @@ pub(super) fn promote_box_as_ref(
             }
             let term_ok = match terminator {
                 RawTerminator::LocalCall { args, dst, .. }
+                | RawTerminator::SnapshotCall { args, dst, .. }
                 | RawTerminator::InstanceCall { args, dst, .. }
                 | RawTerminator::LocalCallNe { args, dst, .. }
+                | RawTerminator::LocalChainNext { args, dst, .. }
                 | RawTerminator::LocalCallVia { args, dst, .. } => {
                     *dst != lid && args.iter().all(|a| operand_only_shared_deref_reads(a, lid))
                 }

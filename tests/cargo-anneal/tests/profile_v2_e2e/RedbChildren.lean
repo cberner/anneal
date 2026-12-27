@@ -15,7 +15,8 @@ import RedbTb
 /-!
 Exercise all three BranchBuilder child paths on the pinned layouts.
 Reconstruct the expected 88-byte owner and its 32-byte records separately.
-A full allocation must stop at the unsupported growth operation.
+When the two slots fill, check that the next push moves the records to
+a fresh four-slot buffer and retires the old one.
 -/
 
 namespace RedbChildren
@@ -31,19 +32,23 @@ private def page (i : Nat) : Val :=
 private def checksum (i : Nat) := uint .i128 (2^96 + i)
 private def child (i : Nat) : Val := .tuple [page i, checksum i]
 
-private noncomputable def children (ids : List Nat) : Allocation :=
+private noncomputable def children (id cap : Nat) (ids : List Nat) : Allocation :=
   let data := ids.flatMap fun i => encode ty_1 (child i)
-  ⟨4, 4, .mut, data ++ List.replicate (64 - data.length) .uninit, true⟩
+  ⟨id, 4, .mut, data ++ List.replicate (32 * cap - data.length) .uninit, true⟩
 
 private def service (id size : Nat) : Allocation :=
   ⟨id, 3, .mut, List.replicate size .uninit, true⟩
 
-private noncomputable def query (t : MirTy) (ids : List Nat) (args : List Val) : Query :=
-  let owner := encode t (.tuple [.vec (ptr 4) 2 (UInt64.ofNat ids.length),
+private noncomputable def owner (t : MirTy) (id : Nat) (cap len : UInt64) : Allocation :=
+  let data := encode t (.tuple [.vec (ptr id) cap len,
     .vec (danglingAligned 3) 0 0, usizeScalarVal 0, .optionVal none,
     .ptr (ptr 2), .ptr (ptr 3)])
+  ⟨1, 3, .mut, data, true⟩
+
+private noncomputable def query (t : MirTy) (ids : List Nat) (args : List Val) : Query :=
   { args := .ptr (ptr 1) :: args
-    callerMem := ⟨[⟨1, 3, .mut, owner, true⟩, service 2 24, service 3 48, children ids]⟩ }
+    callerMem := ⟨[owner t 4 2 (UInt64.ofNat ids.length), service 2 24, service 3 48,
+      children 4 2 ids]⟩ }
 
 private noncomputable def replace (i : Nat) : Query :=
   query ty_7 [7] [usizeScalarVal i, page 9, checksum 9]
@@ -72,9 +77,11 @@ private noncomputable def readChild (ids : List Nat) (expected : Val) : Bool :=
       sameAllocations mem.allocations q.callerMem.allocations
   | _ => false
 
-private noncomputable def needsGrowth : Bool :=
+private noncomputable def grows : Bool :=
   match run 1 (push [7, 8]) 100 with
-  | .fault .unsupported => true
+  | .done (.returned ⟨.unit, mem⟩) =>
+    sameAllocations mem.allocations [owner ty_7 5 4 3, service 2 24, service 3 48,
+      { children 4 2 [7, 8] with live := false }, children 5 4 [7, 8, 9]]
   | _ => false
 
 example : ValidEntryArgsTb body_0 (replace 0) := by
@@ -92,7 +99,7 @@ example : ValidEntryArgsTb body_2 (inspect [7]) := by
 example : changed 0 (replace 0) [9] = true := by decide +kernel
 example : aborts 0 (replace 1) = true := by decide +kernel
 example : changed 1 (push [7]) [7, 9] = true := by decide +kernel
-example : needsGrowth = true := by decide +kernel
+example : grows = true := by decide +kernel
 
 example : readChild [7] (.adtVal 1 (.tuple [child 7])) = true := by decide +kernel
 example : readChild [7, 9] (.adtVal 0 (.tuple [])) = true := by decide +kernel

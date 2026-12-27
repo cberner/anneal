@@ -85,6 +85,43 @@ theorem setAt_of_refValid {m : MemoryState} {r : Mutability} {w : IntWidth}
     rw [contains_self] at hV
     cases hV
 
+/-- The single vector occupies the entire set. There is no place
+for a service handle or a borrowed key in this layout. -/
+private theorem IsSetV2.loans {w : IntWidth} {s : Bool} {l : StructLayout}
+    (h : IsSetV2 w s l) (m : MemoryState) (v : Val) :
+    keyBufferLoansV2 m (.struct_ l [.vec (.int w s)]) v = .ok [] := by
+  have shape : l = ⟨l.id, 24, 3, [0]⟩ := by
+    have lay := h.layout
+    change layoutOfArrayV2 (.struct_ l [.vec (.int w s)]) = _ at lay
+    unfold layoutOfArrayV2 at lay
+    cases hs : structFieldSpansV2 l.size l.alignLog2 l.fieldOffsets
+        [.vec (.int w s)] with
+    | none => rw [hs] at lay; cases lay
+    | some spans =>
+      rw [hs] at lay
+      dsimp only at lay
+      cases hc : (Nat.blt l.size structSizeBound && Nat.ble l.alignLog2 29 &&
+          Nat.beq (Nat.mod l.size (Nat.pow 2 l.alignLog2)) 0 &&
+          natSpansPairwiseDisjoint spans) with
+      | false => rw [hc] at lay; cases lay
+      | true =>
+        rw [hc] at lay
+        have eq : LayoutData.mk l.size l.alignLog2 = ⟨24, 3⟩ :=
+          Option.some.inj lay
+        have size := congrArg LayoutData.size eq
+        have align := congrArg LayoutData.alignLog2 eq
+        dsimp only at size align
+        rw [← size, ← align, ← h.offsets]
+  rw [shape]
+  have ordinary : isBufferViewV2 (.struct_ ⟨l.id, 24, 3, [0]⟩ [.vec (.int w s)]) =
+      false := by
+    unfold isBufferViewV2 isServiceBufferV2
+    dsimp only
+    cases Nat.ble l.id 4294967295 <;> rfl
+  unfold keyBufferLoansV2
+  rw [ordinary]
+  rfl
+
 /-- The converse: the `Vec` of the elements at `p` is a set at `p`. -/
 theorem setRef_valid {m : MemoryState} {r : Mutability} {w : IntWidth}
     {s : Bool} {l : StructLayout} {p : PtrVal} {vm : VecModel} {aid : AllocId}
@@ -101,7 +138,12 @@ theorem setRef_valid {m : MemoryState} {r : Mutability} {w : IntWidth}
   dsimp only
   rw [h.acc.find]
   dsimp only
-  refine stepF rfl (stepF hS.pointee (stepF ?_ (stepF ?_ (stepF rfl ?_))))
+  have pointee : unsupportedSizedRefV2 (.struct_ l [.vec (.int w s)]) = false := by
+    unfold unsupportedSizedRefV2
+    rw [show isOwnedDataTyV2 (.struct_ l [.vec (.int w s)]) = true from rfl,
+      Bool.or_true]
+    exact Bool.and_false _
+  refine stepF rfl (stepF pointee (stepF ?_ (stepF ?_ (stepF rfl ?_))))
   · rw [h.acc.live, h.acc.aligned]
     unfold isInBounds
     rw [ble_of_le h.acc.bounds]
@@ -121,6 +163,8 @@ theorem setRef_valid {m : MemoryState} {r : Mutability} {w : IntWidth}
       rw [List.drop_zero, list_take_take_le _ _ _ (Nat.le_refl 24), h.decode]
       rfl
     rw [hD]
+    dsimp only
+    rw [hS.loans]
     refine valid_of_walk (vis' := visEnter vm.ptr [aid]) ?_
     change (if !stringFieldsValidV2 m l [.vec (.int w s)]
           [.vec vm.ptr vm.cap vm.len] then

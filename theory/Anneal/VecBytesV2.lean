@@ -635,6 +635,11 @@ theorem push_noProv {m m' : MemoryState} {elem : MirTy} {selfPtr : PtrVal}
   | true => rw [iteT _ hC] at h; cases h
   | false =>
     rw [iteF _ hC] at h
+    have loans : (!pushLoansOkV2 m elem selfPtr v) = false := by
+      cases check : (!pushLoansOkV2 m elem selfPtr v) with
+      | false => rfl
+      | true => rw [iteT _ check] at h; cases h
+    rw [iteF _ loans] at h
     cases hR : readVecFromRef m true elem selfPtr with
     | error k => rw [hR] at h; cases h
     | ok vm =>

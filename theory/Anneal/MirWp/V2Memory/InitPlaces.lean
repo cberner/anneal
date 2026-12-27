@@ -575,8 +575,19 @@ private theorem sliceNonIntBody_allocations_eq {m1 m2 : MemoryState}
                 (m2.allocations.length + 2) vis elem v)
               [a.allocId] vs]
 
--- Case on the decoded slot before comparing payload reads. Rewriting
--- under the match binders would introduce function extensionality.
+-- All service and payload reads use the same allocation snapshot.
+private theorem keyBufferLoansV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (t : MirTy) (v : Val) :
+    keyBufferLoansV2 m1 t v = keyBufferLoansV2 m2 t v := by
+  unfold keyBufferLoansV2
+  cases m1 with
+  | mk n1 a1 _ =>
+    cases m2 with
+    | mk n2 a2 _ =>
+      dsimp only at hEq
+      subst hEq
+      rfl
+
 private theorem readByteKeyEnumV2_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (pt : MirTy) (p : PtrVal) :
     readByteKeyEnumV2 m1 pt p = readByteKeyEnumV2 m2 pt p := by
@@ -680,7 +691,16 @@ private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
           | ok o =>
             cases o with
             | none => rfl
-            | some d => dsimp only; rw [recOwnedValidFromV2_allocations_eq hEq]
+            | some d =>
+              dsimp only
+              rw [keyBufferLoansV2_allocations_eq hEq,
+                recOwnedValidFromV2_allocations_eq hEq]
+              cases byteViewSliceV2 pt d with
+              | none => rfl
+              | some fields =>
+                let ⟨mu, q, n⟩ := fields
+                dsimp only
+                rw [sliceFromRawPartsCheck_allocations_eq hEq]
 
 private noncomputable def sliceNonIntFromBody (m : MemoryState) (isMut : Bool)
     (outerVis : List AllocId) (elem : MirTy) (lay : LayoutData) (p : PtrVal)
@@ -1058,6 +1078,13 @@ private theorem refValidInMem_allocations_eq {m1 m2 : MemoryState}
         | false =>
           rw [refValidInMem_slice_nonint_eq m1 reqMut elem p len hInt,
               refValidInMem_slice_nonint_eq m2 reqMut elem p len hInt]
+          have hBuffer : sharedBufferValidV2 m1 reqMut elem p len =
+              sharedBufferValidV2 m2 reqMut elem p len := by
+            cases m1; cases m2
+            dsimp only at hEq
+            cases hEq
+            rfl
+          rw [hBuffer]
           cases layoutOfTyV2 elem with
           | none => rfl
           | some lay =>
@@ -1142,7 +1169,7 @@ private theorem refsValidInMem_step {m1 m2 : MemoryState}
     cases v with
     | vec _ _ _ =>
       dsimp only
-      rw [ownedValidInMem_allocations_eq hEq]
+      rw [ownedValidInMem_allocations_eq hEq, keyBufferLoansV2_allocations_eq hEq]
     | _ => rfl
   | box _ =>
     cases v with
@@ -1584,13 +1611,117 @@ theorem valueAccessSpans_allocations_eq {m1 m2 : MemoryState}
   unfold valueAccessSpans
   rw [nestedOwnedAccessSpans_allocations_eq hEq]
 
+private theorem byteViewSpansV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (ts : List MirTy) (vs : List Val) :
+    byteViewSpansV2 m1 ts vs = byteViewSpansV2 m2 ts vs := by
+  unfold byteViewSpansV2
+  rw [hEq]
+
+/-- A byte view can reach a second loan only through a live record
+with layout and provenance. Such a record has its own access span. -/
+private theorem byteViewSpansV2_cons_of_empty {t : MirTy} {v : Val}
+    (m : MemoryState) (ts : List MirTy) (vs : List Val)
+    (h : refAccessSpans t v = []) (hr : byteViewSpansV2 m ts vs = []) :
+    byteViewSpansV2 m (t :: ts) (v :: vs) = [] := by
+  let covered := match t with
+    | .ref _ pt => isByteViewV2 pt && isRefHolderTyV2 pt
+    | _ => false
+  change (if covered then byteViewSpansV2 m ts vs else
+    addByteViewSpanV2 (entryMemoryWithCaller ⟨m.allocations⟩)
+      (t, v) (byteViewSpansV2 m ts vs)) = []
+  rw [hr]
+  have empty (xs : List (Bool × AllocId × Nat × Nat)) (zero : xs = []) :
+      (if covered then [] else xs) = [] := by
+    rw [zero]
+    cases covered <;> rfl
+  apply empty
+  unfold addByteViewSpanV2
+  cases t with
+  | ref mu pt =>
+    cases v with
+    | ptr p =>
+      cases pt with
+      | struct_ l fs =>
+        dsimp only
+        cases hId : p.allocId with
+        | none => cases (isByteViewV2 (.struct_ l fs) ||
+            isBufferViewV2 (.struct_ l fs)) <;> rfl
+        | some aid =>
+          cases hv : (isByteViewV2 (.struct_ l fs) ||
+              isBufferViewV2 (.struct_ l fs)) with
+          | false => rfl
+          | true =>
+            cases hl : layoutOfTyV2 (.struct_ l fs) with
+            | none =>
+              dsimp only
+              unfold loadNonemptySlotV2
+              rw [hl]
+              rfl
+            | some lay =>
+              unfold refAccessSpans at h
+              rw [hId, hl] at h
+              cases h
+      | ref inner e =>
+        dsimp only
+        cases hl : layoutOfTyV2 (.ref inner e) with
+        | none => rfl
+        | some lay =>
+          cases hId : p.allocId with
+          | none => rfl
+          | some aid =>
+            unfold refAccessSpans at h
+            rw [hId, hl] at h
+            cases h
+      | option e =>
+        dsimp only
+        cases hId : p.allocId with
+        | none => cases (isByteViewV2 (.option e) || isBufferViewV2 (.option e)) <;> rfl
+        | some aid =>
+          cases hv : (isByteViewV2 (.option e) || isBufferViewV2 (.option e)) with
+          | false => rfl
+          | true =>
+            cases hl : layoutOfTyV2 (.option e) with
+            | none =>
+              dsimp only
+              unfold loadNonemptySlotV2
+              rw [hl]
+              rfl
+            | some lay =>
+              unfold refAccessSpans at h
+              rw [hId, hl] at h
+              cases h
+      | vec e =>
+        dsimp only
+        cases hId : p.allocId with
+        | none => cases (isByteViewV2 (.vec e) || isBufferViewV2 (.vec e)) <;> rfl
+        | some aid =>
+          unfold refAccessSpans at h
+          have hl : layoutOfTyV2 (.vec e) = some vecHandleLayoutV2 := rfl
+          rw [hId, hl] at h
+          cases h
+      | _ => rfl
+    | _ => rfl
+  | _ => rfl
+
+theorem byteViewSpansV2_of_empty (m : MemoryState) :
+    ∀ {ts vs}, refAccessSpansList ts vs = [] → byteViewSpansV2 m ts vs = []
+  | [], _, _ | _ :: _, [], _ => rfl
+  | t :: ts, v :: vs, h => by
+    unfold refAccessSpansList at h
+    cases he : refAccessSpans t v with
+    | cons x xs => rw [he] at h; cases h
+    | nil =>
+      rw [he] at h
+      exact byteViewSpansV2_cons_of_empty m ts vs he
+        (byteViewSpansV2_of_empty m h)
+
 /-- `valueAccessSpansList` depends only on `m.allocations`. -/
 theorem valueAccessSpansList_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (tys : List MirTy)
     (vs : List Val) :
     valueAccessSpansList m1 tys vs = valueAccessSpansList m2 tys vs := by
   unfold valueAccessSpansList
-  rw [nestedOwnedAccessSpansList_allocations_eq hEq]
+  rw [byteViewSpansV2_allocations_eq hEq, nestedOwnedAccessSpansList_allocations_eq hEq]
 
 private theorem refValidInMemWithVTables_dyn_allocations_eq
     {m1 m2 : MemoryState} (hEq : m1.allocations = m2.allocations)
@@ -1688,7 +1819,7 @@ private theorem refsValidInMemWithVTables_step {m1 m2 : MemoryState}
     cases v with
     | vec _ _ _ =>
       dsimp only
-      rw [ownedValidInMem_allocations_eq hEq]
+      rw [ownedValidInMem_allocations_eq hEq, keyBufferLoansV2_allocations_eq hEq]
     | _ => rfl
   | box _ =>
     cases v with
@@ -2246,10 +2377,29 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
   have r1 := bool_and_left r2
   have hPV := bool_and_right r1
   have hPW := bool_and_left r1
+  have hAllocEq := entryMemoryForArgsV2_allocations_eq q.callerMem
+    ((body.locals.drop 1).take body.argumentCount) q.args
+  unfold initStateV2
+  rw [ite_bool_false (by rw [hPW, hPV]; rfl)]
+  rw [ite_bool_false (by rw [hCM]; rfl)]
+  rw [hEntry]
+  dsimp only
+  rw [ite_bool_false (by rw [hNotExt, hEmpty]; rfl)]
+  rw [ite_bool_false (by rw [hArgLt]; rfl)]
+  rw [ite_bool_false (by rw [hSto]; rfl)]
+  rw [ite_bool_false (by rw [hDiscr]; rfl)]
+  rw [ite_bool_false (by rw [hCast]; rfl)]
+  rw [ite_bool_false (by rw [hAct]; rfl)]
+  rw [ite_bool_false (by rw [hLocs]; rfl)]
+  rw [ite_bool_false (by rw [hVt]; rfl)]
+  rw [ite_bool_false (by rw [hArgs]; rfl)]
   cases hDyn : tyListHasDynV2 ((body.locals.drop 1).take body.argumentCount) with
   | false =>
-    exact initStateV2_ok_of hPW hPV hCM hEntry hEmpty hArgLt hSto
-      hDiscr hCast hAct hLocs hArgs hRefs hDisj hNotExt hDyn hVt
+    rw [ite_bool_true (rfl : (!false) = true),
+      ite_bool_true (rfl : (!false) = true),
+      refsValidInMemList_allocations_eq hAllocEq,
+      valueAccessSpansList_allocations_eq hAllocEq, hRefs, hDisj]
+    rfl
   | true =>
     rw [hDyn] at hRest
     change refsValidInMemListWithVTables body.vtables
@@ -2262,41 +2412,11 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
         (entryMemoryWithCaller q.callerMem)
         ((body.locals.drop 1).take body.argumentCount) q.args = true at hRest
     let ⟨hRefsVt, hDisjVt, _⟩ := hRest
-    have hAllocEq := entryMemoryForArgsV2_allocations_eq q.callerMem
-      ((body.locals.drop 1).take body.argumentCount) q.args
-    have hRefsForArgs :
-        refsValidInMemListWithVTables body.vtables
-          (entryMemoryForArgsV2 q.callerMem
-            ((body.locals.drop 1).take body.argumentCount) q.args)
-          ((body.locals.drop 1).take body.argumentCount) q.args = true := by
-      rw [refsValidInMemListWithVTables_allocations_eq hAllocEq]
-      exact hRefsVt
-    have hSpansForArgs :
-        valueAccessSpansListWithVTables body.vtables
-          (entryMemoryForArgsV2 q.callerMem
-            ((body.locals.drop 1).take body.argumentCount) q.args)
-          ((body.locals.drop 1).take body.argumentCount) q.args =
-        valueAccessSpansListWithVTables body.vtables
-          (entryMemoryWithCaller q.callerMem)
-          ((body.locals.drop 1).take body.argumentCount) q.args :=
-      valueAccessSpansListWithVTables_allocations_eq hAllocEq _ _ _
-    unfold initStateV2
-    rw [ite_bool_false (by rw [hPW, hPV]; rfl)]
-    rw [ite_bool_false (by rw [hCM]; rfl)]
-    rw [hEntry]
-    dsimp only
-    rw [ite_bool_false (by rw [hNotExt, hEmpty]; rfl)]
-    rw [ite_bool_false (by rw [hArgLt]; rfl)]
-    rw [ite_bool_false (by rw [hSto]; rfl)]
-    rw [ite_bool_false (by rw [hDiscr]; rfl)]
-    rw [ite_bool_false (by rw [hCast]; rfl)]
-    rw [ite_bool_false (by rw [hAct]; rfl)]
-    rw [ite_bool_false (by rw [hLocs]; rfl)]
-    rw [ite_bool_false (by rw [hVt]; rfl)]
-    rw [ite_bool_false (by rw [hArgs]; rfl)]
-    rw [hDyn, ite_bool_false (rfl : (!true) = false),
-      ite_bool_false (rfl : (!true) = false)]
-    rw [ite_bool_false (by rw [hRefsForArgs, hSpansForArgs, hDisjVt]; rfl)]
+    rw [ite_bool_false (rfl : (!true) = false),
+      ite_bool_false (rfl : (!true) = false),
+      refsValidInMemListWithVTables_allocations_eq hAllocEq,
+      valueAccessSpansListWithVTables_allocations_eq hAllocEq, hRefsVt, hDisjVt]
+    rfl
 
 /-- Entry initialization equation specialized to `ctx.entryProg`. -/
 theorem BodyCtx.initStateV2_ok_of (ctx : BodyCtx) (h_body : ctx.HasBody)
@@ -2344,7 +2464,7 @@ theorem readPlaceV2_copy_local {bodyLocals : List MirTy}
   unfold readPlaceV2
   rw [hTy, hSlot]
   dsimp only
-  rw [hSup]
+  rw [unsupportedLocalReadV2, hSup]
   change (if false = true then Except.error FaultKind.unsupported else _) = _
   rw [ite_bool_false rfl]
   rfl
@@ -2364,7 +2484,7 @@ theorem readPlaceV2_move_local {bodyLocals : List MirTy}
   unfold readPlaceV2
   rw [hTy, hSlot]
   dsimp only
-  rw [hSup]
+  rw [unsupportedLocalReadV2, hSup]
   change (if false = true then Except.error FaultKind.unsupported else _) = _
   rw [ite_bool_false rfl]
   change (if true = true then match setElem? locals lid (liveUninitSlot ty) with

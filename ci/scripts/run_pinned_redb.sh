@@ -29,17 +29,19 @@ cargo_cmd=(
 "${cargo_cmd[@]}" build -p anneal-rustc-capture --bin anneal-rustc-capture
 
 # One test process shares the compiled Lean imports. Limit parallelism
-# because the largest proof modules each have a 5 GiB memory budget.
+# because the split test checks two complete writers in the kernel.
+# The test harness runs those reductions separately from the other
+# standalone MIR proofs.
 suite=("${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features
        --test profile_v2_e2e -- --ignored pinned_redb_)
 "${suite[@]}" --list > /scratch/pinned-redb-tests
 cat /scratch/pinned-redb-tests
-if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 23 ]]; then
-  echo "Expected 23 pinned redb tests" >&2
+if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 29 ]]; then
+  echo "Expected 29 pinned redb tests" >&2
   exit 1
 fi
 if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
-  "${suite[@]}" --test-threads=2
+  "${suite[@]}" --show-output --test-threads=2
   exit
 fi
 
@@ -47,7 +49,9 @@ fi
 # test of a kind (`captures`, `checks`, `verifies`) in a process takes about
 # two minutes longer than the next ones, so a part holds whole kinds where it
 # can. The durations are in seconds on a 4-vCPU GitHub runner with two tests
-# at a time, all in one process. A test that is not listed counts as 100.
+# at a time, all in one process. The initial estimates for the lease,
+# split, transaction, separator and mutator tests come from local runs.
+# Unlisted tests count as 100.
 python3 -I -B - "${ANNEAL_CI_SHARD}" /scratch/pinned-redb-tests \
   > /scratch/pinned-redb-shard <<'PY'
 import re
@@ -56,16 +60,21 @@ import sys
 SECONDS = {
     "captures_pinned_redb_branch_accessors": 155,
     "captures_pinned_redb_leaf_accessors": 5,
+    "captures_pinned_redb_mutator": 556,
     "captures_pinned_redb_page_builders": 251,
     "captures_pinned_redb_retained_bytes": 101,
+    "checks_pinned_redb_builder_leases": 120,
     "checks_pinned_redb_builder_sizes": 32,
-    "checks_pinned_redb_byte_separator": 24,
+    "checks_pinned_redb_builder_splits": 165,
+    "checks_pinned_redb_byte_separator": 245,
     "checks_pinned_redb_child_updates": 11,
     "checks_pinned_redb_entry_queries": 85,
     "checks_pinned_redb_insertion_space": 125,
     "checks_pinned_redb_leaf_count": 8,
     "checks_pinned_redb_leaf_planner": 139,
     "checks_pinned_redb_leaf_search": 267,
+    "checks_pinned_redb_entry_ring": 125,
+    "checks_pinned_redb_transaction_loans": 110,
     "matches_pinned_redb_delete_plan_source": 1,
     "verifies_pinned_redb_branch_occupancy": 275,
     "verifies_pinned_redb_compare": 95,
@@ -75,6 +84,7 @@ SECONDS = {
     "verifies_pinned_redb_key": 107,
     "verifies_pinned_redb_leaf_new": 98,
     "verifies_pinned_redb_leaf_occupancy": 127,
+    "verifies_pinned_redb_mutator": 1120,
     "verifies_pinned_redb_page_number": 133,
     "verifies_pinned_redb_slice": 88,
 }
@@ -124,4 +134,4 @@ if [[ "${#shard[@]}" -eq 0 || -z "${shard[0]}" ]]; then
   exit 1
 fi
 "${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features \
-  --test profile_v2_e2e -- --ignored --exact "${shard[@]}" --test-threads=2
+  --test profile_v2_e2e -- --ignored --exact "${shard[@]}" --show-output --test-threads=2

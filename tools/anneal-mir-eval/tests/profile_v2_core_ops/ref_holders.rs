@@ -281,6 +281,32 @@ fn a_call_has_no_verdict_about_a_dangling_stored_reference() {
     });
 }
 
+/// Range::len can take a shared reference to a mutable range reference.
+/// Both the slot and the range it points to must be initialized.
+#[test]
+fn a_forwarded_range_checks_the_slot_and_both_endpoints() {
+    on_each_target(|on| {
+        let mem = MemoryState::new(
+            6,
+            vec![
+                memory(1, MUT, &[on.word(3), on.word(6)]),
+                memory(2, SHARED, &[on.pointer((1, 0))]),
+                memory(3, SHARED, &[uninit_word()]),
+                memory(4, MUT, &[on.word(3), uninit_word()]),
+                memory(5, SHARED, &[on.pointer((4, 0))]),
+            ],
+        );
+        let slot = reference(MUT, range(USIZE));
+        let check = |id| ref_valid_in_mem(&mem, on.endian, SHARED, &slot, &ptr(id, 0));
+        assert_eq!(check(2), Ok(()));
+        for id in [3, 5] {
+            let err = check(id).unwrap_err();
+            assert_eq!(err.kind, FaultKind::Undefined);
+            assert_eq!(err.ub_class, Some(UbClass::RefPointeeUninitOrInvalid));
+        }
+    });
+}
+
 /// A reference that points to no place of its type is undefined behavior. If
 /// only a reference that is stored there is not valid, Miri does not mind, so
 /// the check is unsupported. So is a `&mut` to such a place in immutable

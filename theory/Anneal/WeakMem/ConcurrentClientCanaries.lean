@@ -2339,6 +2339,21 @@ theorem copy_empty_no_write (mem : MemoryState) :
     nonAtomicCoreOpAccesses mem (.sliceCopyFromSlice byte) args =
       .ok (argRefValAccesses mem args) := rfl
 
+/-- Reject forwarded range and buffer receivers before applying the
+direct receiver's access trace. Even a valid outer slot cannot make the
+inner allocation part of that trace. -/
+theorem sequential_iterator_receivers (mem : MemoryState) :
+    let word := MirTy.int .isize false
+    let range := MirTy.range word
+    let p := PtrVal.mk (some 1) 0 .isize
+    let trace := fun op t => nonAtomicCoreOpAccessesTb [] { implicitWrites := false }
+      mem op [] [(.ref .shared t, .ptr p)]
+    let slot := MirTy.union_ ⟨3, 32, 3, [0, 0]⟩ [.unit, .array word 4]
+    let ring := MirTy.struct_ ⟨8589934594, 32, 3, [0, 24]⟩ [.vec slot, word]
+    trace .rangeLen (.ref .mut range) = .error .unsupported ∧
+    trace .sliceIter (.vec range) = .error .unsupported ∧
+    trace .sliceIter ring = .error .unsupported := ⟨rfl, rfl, rfl⟩
+
 /-- A move on a subslice of words reads and writes byte ranges relative
 to its base. A failing move only retags the receiver. -/
 theorem copy_within_byte_accesses :
@@ -2593,11 +2608,25 @@ private theorem listHasHandleSlicePtr_eq_any : ∀ tys : List MirTy,
   | [] => rfl
   | ty :: tys => congrArg (tyHasHandleSlicePtrV2 ty || ·) (listHasHandleSlicePtr_eq_any tys)
 
-/-- So these checks refuse no assignment of a client, and no core call with a
-whole local as its operand. A call runs a body only if one of the two admissions
-of a callee accepts it, and both ask whether a local may have each of the types.
-The admission of the program refuses the raw pointer of a bounds check on a
-slice of `Vec`s. -/
+/-- A sequential callee may hold a vector of borrowed byte pairs. The
+program check must catch this even if the entry itself takes no arguments.
+An ordinary byte vector stays available in both modes. -/
+theorem borrowed_buffer_callee :
+    let bytes := MirTy.ref .shared (.slice byteTy)
+    let pair := MirTy.struct_ ⟨30064771072, 32, 3, [0, 16]⟩ [bytes, bytes]
+    let borrowed := typedBody [] [.ref .shared (.vec pair)]
+    let plain := typedBody [] [.ref .shared (.vec byteTy)]
+    bodyCallAdmittedV2 borrowed = true ∧
+      bodyCallConcurrentAdmittedV2 borrowed = false ∧
+      concEntryBodyAdmittedV2 (mkProg [retBody, borrowed]) retBody = false ∧
+      bodyCallAdmittedV2 plain = true ∧
+      concEntryBodyAdmittedV2 (mkProg [retBody, plain]) retBody = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- These checks refuse no assignment of a client and no core call with a
+whole local as its operand. A call uses one of the two callee admissions.
+The program check excludes the sequential exceptions for local types
+and the raw pointer of a bounds check on a slice of `Vec`s. -/
 theorem client_readsNoRefusedLocal (p : Program) (entry body : Body) (id : Nat)
     (admitted : concEntryBodyAdmittedV2 p entry = true)
     (found : Trusted.MirSemantics.getElem? p.bodies id = some body)
@@ -2605,6 +2634,12 @@ theorem client_readsNoRefusedLocal (p : Program) (entry body : Body) (id : Nat)
     (∀ (i : Nat) (ty : MirTy), Trusted.MirSemantics.getElem? body.locals i = some ty →
       concLocalTyRefused ty = false) ∧
       ∀ rv : Rvalue, rvalueReadsRefusedLocal body.locals rv = false := by
+  have allowed : bodyOnlySequentialV2 body = false := by
+    unfold concEntryBodyAdmittedV2 at admitted
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at admitted
+    exact of_any admitted.1.1.1.2 found
+  unfold bodyOnlySequentialV2 at allowed
+  have ⟨only, fallback⟩ := of_or allowed
   have supported : body.locals.all isSupportedV2LocalTy = true := by
     cases called with
     | inl h =>
@@ -2614,12 +2649,14 @@ theorem client_readsNoRefusedLocal (p : Program) (entry body : Body) (id : Nat)
     | inr h =>
       unfold bodyCallAdmittedV2 at h
       simp only [Bool.and_eq_true] at h
-      exact h.1.1.1.1.2
+      have types := h.1.1.1.1.2
+      cases hs : body.locals.all isSupportedV2LocalTy with
+      | true => rfl
+      | false =>
+        rw [hs, Bool.false_or] at types
+        rw [hs, types] at fallback
+        cases fallback
   have noPtr : body.locals.any tyHasHandleSlicePtrV2 = false := by
-    unfold concEntryBodyAdmittedV2 at admitted
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at admitted
-    have only := of_any admitted.1.1.1.2 found
-    unfold bodyOnlySequentialV2 at only
     exact listHasHandleSlicePtr_eq_any body.locals ▸ (of_or (of_or (of_or only).1).1).2
   have localOk : ∀ (i : Nat) (ty : MirTy),
       Trusted.MirSemantics.getElem? body.locals i = some ty →

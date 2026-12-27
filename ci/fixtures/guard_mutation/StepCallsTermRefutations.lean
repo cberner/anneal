@@ -3583,4 +3583,102 @@ theorem refute_page_arc_view_call :
       tbArcViewConflict root raw true = true :=
   by decide +kernel
 
+theorem refute_m2_windows_stop :
+    let slice := MirTy.ref .shared (.slice (.int .isize false))
+    let it := MirTy.struct_ ⟨4294967306, 24, 3, [0, 16]⟩
+      [slice, .nonZero .isize false]
+    let env := MirTy.struct_ ⟨21, 0, 0, []⟩ []
+    let caller : Body := { argumentCount := 0, locals := [.bool]
+                           basicBlocks := [] }
+    let cb : Body := { argumentCount := 2, locals := [.bool, .ref .mut env, slice]
+                       basicBlocks := [] }
+    let f : FrameState := { defId := 0, blockIdx := 0, stmtIdx := 0
+                            locals := [.immediate none] }
+    let step := advanceWindowsV2 caller f entryMemory ⟨[]⟩ 1 cb
+      ⟨0, []⟩ 1 it ⟨some 99, 0, .isize⟩ env
+    (match step false with
+     | .step { frames := [{ locals := [.immediate (some (.bool false))], .. }], .. } => True
+     | _ => False) ∧
+    step true = .fault .undefined :=
+  ⟨trivial, rfl⟩
+
+private def guardProgram : Program :=
+  let lease := MirTy.ref .shared (.opaqueHandle ⟨72, 1, 0, []⟩)
+  let env := MirTy.struct_ ⟨73, 24, 3, [0, 8]⟩ [lease, .range (.int .isize false)]
+  let dst := MirTy.adtEnum ⟨74, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨75, 2, 0, []⟩ [], .struct_ ⟨76, 2, 0, [1]⟩ [.bool]]
+  let caller : Body :=
+    { argumentCount := 2, locals := [dst, .bool, env]
+      basicBlocks := [
+        { statements := [], terminator := .callVia .boolThen 1
+            [.move ⟨1, []⟩, .move ⟨2, []⟩] ⟨0, []⟩ (some 1) .unreachable },
+        { statements := [], terminator := .return_ }] }
+  let cb : Body :=
+    { argumentCount := 1, locals := [.bool, env]
+      basicBlocks := [
+        { statements := [.assign ⟨0, []⟩ (.use (.constant ⟨.bool, .scalar 1⟩))]
+          terminator := .return_ }] }
+  { scope := .unit, pointerWidthBits := 64, mirProfileVersion := 3,
+    panicStrategy := .abort, hasLocalPanicHandler := false, bodies := [caller, cb] }
+
+private noncomputable def guardSkipV2 (mem : MemoryState) : Bool :=
+  let env := Val.tuple [.ptr ⟨some 1, 0, .isize⟩, .range 0 1]
+  let f : FrameState :=
+    { defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate none, .immediate (some (.bool false)), .immediate (some env)] }
+  match guardProgram.bodies with
+  | caller :: cb :: _ =>
+    match caller.locals with
+    | dst :: _ =>
+      match prepareOptionMapV2 .boolThen caller cb f mem
+          [.move ⟨1, []⟩, .move ⟨2, []⟩] ⟨0, []⟩ dst with
+      | .ok (.immediate (some (.adtVal 0 (.tuple []))) :: _, _, none) => true
+      | _ => false
+    | _ => false
+  | _ => false
+
+theorem refute_m2_guard_skip :
+    guardSkipV2 (entryMemoryWithCaller
+      ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut, bytes := [.init 7 none] }]⟩) = true ∧
+    guardSkipV2 entryMemory = false :=
+  by decide +kernel
+
+private noncomputable def guardStep (take live : Bool) :
+    StepResult StateTb TerminalOut :=
+  let mem : CallerMemory :=
+    ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut, bytes := [.init 7 none] }]⟩
+  let env := Val.tuple [.ptr ⟨some 1, 0, .isize⟩, .range 0 1]
+  let q : Query := { args := [.bool take, env], callerMem := mem }
+  match initStateTbWith guardProgram { bodyMeta := [] } q with
+  | .ok st =>
+    evalStepTbWith guardProgram { bodyMeta := [] } 0
+      (if live then st else { st with mem := { st.mem with allocations := [] } })
+  | .error k => .fault k
+
+/-- Both arms borrow the shared page. The false arm retires its protector
+before resuming. The true arm returns the payload tag under Some. -/
+theorem refute_m2_guard_loan :
+    (match guardStep false true with
+     | .step { frames := [f], nextFrameId := 3, tbState := { frames := [_], .. }, .. } =>
+       match f.frame.locals, f.localTags with
+       | .immediate (some (.adtVal 0 (.tuple []))) :: _, .some (.seq []) :: _ => true
+       | _, _ => false
+     | _ => false) = true ∧
+    (match guardStep false false with | .fault .undefined => true | _ => false) = true ∧
+    (let step := evalStepTbWith guardProgram { bodyMeta := [] } 0
+     match guardStep true true with
+     | .step a =>
+       match step a with
+       | .step b =>
+         match step b with
+         | .step { frames := [f], .. } =>
+           match f.frame.locals, f.localTags with
+           | .immediate (some (.adtVal 1 (.tuple [.bool true]))) :: _,
+             .some (.seq [.none]) :: _ => true
+           | _, _ => false
+         | _ => false
+       | _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
 end GuardMutation

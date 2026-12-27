@@ -96,7 +96,7 @@ private noncomputable def isStrTy : MirTy → Bool
   | .unsupported => false
 
 private noncomputable def isSharedStrRef : MirTy → Bool
-  | .ref .shared pt => isStrTy pt
+  | .ref .shared pt => V2Memory.Internal.isStrTy pt
   | .ref .mut _
   | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
   | .enum _ | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _
@@ -111,14 +111,6 @@ private noncomputable def isRefOrStrTy : MirTy → Bool
   | .rawPtr _ _ | .slice _ | .rangeTo _ | .rangeFrom _ | .range _
   | .option _ | .tuple _ | .array _ _ | .vec _ | .box _ | .struct_ _ _
   | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .unsupported | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => false
-
-private noncomputable def isSliceTy : MirTy → Bool
-  | .slice _ => true
-  | .bool | .int _ _ | .unit | .never | .char | .str | .ordering
-  | .enum _ | .rawPtr _ _ | .ref _ _ | .rangeTo _ | .rangeFrom _
-  | .range _ | .option _ | .tuple _ | .array _ _ | .vec _ | .box _
-  | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .nonZero _ _ | .float _ | .simd _ _ _ | .dynTrait _ | .dynMetadata _ | .adtEnum _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _
-  | .unsupported => false
 
 private noncomputable def isPtrOrSliceVal : Val → Bool
   | .ptr _ => true
@@ -187,7 +179,7 @@ private theorem eq_ptr_or_slicePtr_of_isPtrOrSliceVal {v : Val} :
   | _ => exact Function.comp False.elim bool_false_ne_true
 
 private theorem eq_slice_of_isSliceTy {t : MirTy} :
-    isSliceTy t = true → ∃ elem, t = .slice elem := by
+    V2Memory.Internal.isSliceTy t = true → ∃ elem, t = .slice elem := by
   cases t with
   | slice elem => intro _; exact ⟨elem, rfl⟩
   | _ => exact Function.comp False.elim bool_false_ne_true
@@ -203,6 +195,23 @@ private theorem eq_ref_or_str_of_isRefOrStrTy {t : MirTy} :
   cases t with
   | str => intro _; exact Or.inl rfl
   | ref rm rpt => intro _; exact Or.inr ⟨rm, rpt, rfl⟩
+  | _ => exact Function.comp False.elim bool_false_ne_true
+
+private theorem eq_shared_int_ref_of_isSharedIntRef {rm : Mutability}
+    {rpt : MirTy} :
+    V2Memory.Internal.isSharedIntRef (.ref rm rpt) = true →
+    rm = .shared ∧ ∃ w s, rpt = .int w s := by
+  cases rm with
+  | «mut» => exact Function.comp False.elim bool_false_ne_true
+  | shared =>
+    cases rpt with
+    | int w s => intro _; exact ⟨rfl, w, s, rfl⟩
+    | _ => exact Function.comp False.elim bool_false_ne_true
+
+private theorem eq_str_of_isStrTy {t : MirTy} :
+    V2Memory.Internal.isStrTy t = true → t = .str := by
+  cases t with
+  | str => intro _; rfl
   | _ => exact Function.comp False.elim bool_false_ne_true
 
 private theorem eq_shared_str_ref_of_isSharedStrRef {rm : Mutability}
@@ -273,7 +282,7 @@ private theorem refValidInMem_slice_nonint_eq (m : MemoryState)
     (hNotInt : isIntMirTy elem = false) :
     refValidInMem m reqMut (.slice elem) (.slicePtr p len) =
       if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
-        .error .unsupported
+        sharedBufferValidV2 m reqMut elem p len
       else match layoutOfTyV2 elem with
         | none => .error .unsupported
         | some lay =>
@@ -341,7 +350,7 @@ private theorem refAllocIds_ref_slicePtr_none (allocs : List Allocation)
 
 private theorem refAllocIds_ref_slice_or_str_some (reqMut : Mutability)
     (pt : MirTy) (aid : AllocId) (pOff : UInt64) (pW : IntWidth)
-    (len : UInt64) (hOk : isSliceTy pt = true ∨ pt = .str) :
+    (len : UInt64) (hOk : V2Memory.Internal.isSliceTy pt = true ∨ pt = .str) :
     refAllocIds (.ref reqMut pt) (.slicePtr ⟨some aid, pOff, pW⟩ len) = [aid] := by
   cases hOk with
   | inl hSl =>
@@ -351,7 +360,8 @@ private theorem refAllocIds_ref_slice_or_str_some (reqMut : Mutability)
 
 private theorem refValidInMem_nonSlice_nonStr_slicePtr_err (m : MemoryState)
     (reqMut : Mutability) (pointee : MirTy) (p : PtrVal) (len : UInt64)
-    (hNotSl : isSliceTy pointee = false) (hNotStr : pointee ≠ .str) :
+    (hNotSl : V2Memory.Internal.isSliceTy pointee = false)
+    (hNotStr : pointee ≠ .str) :
     refValidInMem m reqMut pointee (.slicePtr p len) = .error .unsupported := by
   cases pointee with
   | slice _ => cases hNotSl
@@ -510,9 +520,9 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
         | none =>
           exact refAllocIds_ref_slicePtr_none cm.allocations reqMut pt pOff pW len
         | some aid =>
-          have hFind : (isSliceTy pt = true ∨ pt = .str) ∧
+          have hFind : (V2Memory.Internal.isSliceTy pt = true ∨ pt = .str) ∧
               (findAllocation aid cm.allocations).isSome = true := by
-            cases hSl : isSliceTy pt with
+            cases hSl : V2Memory.Internal.isSliceTy pt with
             | true =>
               refine ⟨Or.inl rfl, ?_⟩
               let ⟨elem, helem⟩ := eq_slice_of_isSliceTy hSl
@@ -548,24 +558,31 @@ private theorem refsStay_of_refValid_callerScope {cm : CallerMemory}
               | false =>
                 rw [refValidInMem_slice_nonint_eq mem reqMut elem
                   ⟨some aid, pOff, pW⟩ len hInt] at hOk
-                let ⟨_, h1⟩ := ite_err_eq_ok hOk
-                cases hLay : layoutOfTyV2 elem with
-                | none => rw [hLay] at h1; cases h1
-                | some lay =>
-                  rw [hLay] at h1; dsimp only at h1
-                  unfold sliceNonIntBody at h1
-                  let ⟨_, h1b⟩ := ite_err_eq_ok h1
-                  cases hRes : sliceRefRawCheck mem
-                      (Mutability.beq reqMut .mut) lay.size lay.alignLog2
-                      ⟨some aid, pOff, pW⟩ len with
-                  | error k => rw [hRes] at h1b; cases h1b
-                  | ok _ =>
-                    unfold sliceRefRawCheck at hRes
-                    let ⟨_, h2⟩ := ite_err_eq_ok hRes
-                    dsimp only at h2
-                    cases hF : findAllocation aid mem.allocations with
-                    | none => rw [hF] at h2; dsimp only at h2; cases h2
-                    | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF
+                cases g : (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) with
+                | true =>
+                  rw [g, ite_bool_true rfl] at hOk
+                  have ⟨_, hf⟩ := Anneal.MirWp.V2Memory.Internal.sharedBufferValidV2_alloc hOk
+                  exact findAllocation_caller_isSome_of_callerScope hScope hf
+                | false =>
+                  rw [g, ite_bool_false rfl] at hOk
+                  have h1 := hOk
+                  cases hLay : layoutOfTyV2 elem with
+                  | none => rw [hLay] at h1; cases h1
+                  | some lay =>
+                    rw [hLay] at h1; dsimp only at h1
+                    unfold sliceNonIntBody at h1
+                    let ⟨_, h1b⟩ := ite_err_eq_ok h1
+                    cases hRes : sliceRefRawCheck mem
+                        (Mutability.beq reqMut .mut) lay.size lay.alignLog2
+                        ⟨some aid, pOff, pW⟩ len with
+                    | error k => rw [hRes] at h1b; cases h1b
+                    | ok _ =>
+                      unfold sliceRefRawCheck at hRes
+                      let ⟨_, h2⟩ := ite_err_eq_ok hRes
+                      dsimp only at h2
+                      cases hF : findAllocation aid mem.allocations with
+                      | none => rw [hF] at h2; dsimp only at h2; cases h2
+                      | some _ => exact findAllocation_caller_isSome_of_callerScope hScope hF
             | false =>
               cases pt with
               | str =>
@@ -766,7 +783,7 @@ inside `ty` is validated by `refsValidInMem`. -/
     | .nonZero _ _ | .float _ | .simd _ _ _ | .fmtFormatter | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _ | .fnDef _ | .fnPtr _ | .union_ _ _ | .unsafeCell _ | .atomic _ => true
     | .adtEnum l ts =>
       if isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) ||
-          isRefHolderTyV2 (.adtEnum l ts) then
+          isRefHolderTyV2 (.adtEnum l ts) || isSplitResultV2 (.adtEnum l ts) then
         mirTyListAll (refsTrackedByValidV2Go fuel) ts
       else mirTyListAll (tyHasNoRefV2Go fuel) ts
     | .dynTrait _ => true
@@ -863,7 +880,8 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
           unfold refsStayInCallerMem
           rw [hNil]; rfl
         | false =>
-          rw [hH, ite_bool_false rfl] at hTr hV
+          rw [hH, ite_bool_false rfl] at hTr
+          rw [hH, Bool.false_and, ite_bool_false (b := false) rfl] at hV
           have hArr : ∀ xs : List Val,
               refsValidInMemArray mem elem xs = true →
               (refAllocIdsArray elem xs).all
@@ -904,7 +922,7 @@ private theorem refsStayInCallerMem_of_callerScope_refsValidGo (cm : CallerMemor
       | adtVal i p =>
         dsimp only [refsTrackedByValidV2Go] at hTr
         cases hRE : isRefEnumTyV2 (.adtEnum l ts) || isByteCow (.adtEnum l ts) ||
-            isRefHolderTyV2 (.adtEnum l ts) with
+            isRefHolderTyV2 (.adtEnum l ts) || isSplitResultV2 (.adtEnum l ts) with
         | false =>
           rw [hRE, ite_bool_false rfl] at hTr
           have hNil : refAllocIds (.adtEnum l ts) (.adtVal i p) = [] :=

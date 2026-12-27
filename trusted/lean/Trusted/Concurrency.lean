@@ -2673,6 +2673,9 @@ noncomputable def bodyUsesVariantOnlySequentialV2 (body : Body) : Bool :=
   (`tyHasHandleSlicePtrV2`), which only the checks for that machine confine to
   the length of the slice. A concurrent callee is not even asked for
   `bodyFakeAddressOfValidV2` (FIXME(#222));
+- the callee depends on the sequential exceptions for page views or
+  prefix comparisons. A call that uses `bodyCallAdmittedV2` would otherwise
+  accept locals that `bodyCallConcurrentAdmittedV2` refuses.
 - a statement or a terminator is one that only that machine runs
   (`stmtOnlySequentialV2`, `termOnlySequentialV2`,
   `bodyUsesVariantOnlySequentialV2`).
@@ -2687,7 +2690,10 @@ noncomputable def bodyOnlySequentialV2 (body : Body) : Bool :=
     body.basicBlocks.any (fun bb =>
       bb.statements.any (stmtOnlySequentialV2 body.locals) ||
         termOnlySequentialV2 bb.terminator) ||
-    bodyUsesVariantOnlySequentialV2 body
+    bodyUsesVariantOnlySequentialV2 body ||
+    (!(body.locals.all isSupportedV2LocalTy) &&
+      (byteViewLocalsV2 body.argumentCount body.locals ||
+        prefixLocalsV2 body.argumentCount body.locals))
 
 /-- Closed-world callee admission predicate for concurrent MIR execution:
 permits `unsafe fn` callees (discharged jointly in closed-world traces),
@@ -3855,14 +3861,18 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   -- owned buffers. Do not omit any heap accesses from the trace.
   | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ | .vecDerefMut, _
   | .vecResize, _ | .vecLen, _ | .vecIndex, _ | .cowAsBytes, _ | .cowClone, _
-  | .boundAsRef, _ | .boundMapBytes, _ | .vecIndexFull, _
+  | .boundAsRef, _ | .boundMapBytes, _ | .vecIndexFull, _ | .vecIndexRange, _
+  | .arcServiceRef, _ | .sliceAsRefBytes, _
   | .arcAsBytes, _ | .arcCloneBytes, _ | .sliceToVecBytes, _ | .strToString, _ | .stringAsStr, _
-  | .cowFromSlice, _ | .cowFromVec, _ | .cowIntoOwned, _
+  | .cowFromSlice, _ | .cowFromVec, _ | .cowIdentity, _ | .cowIntoOwned, _
+  | .vecCollectOwned, _
   | .vecIntoIter, _ | .vecIntoIterNext, _ | .sliceTake, _ | .sliceMap, _
   | .sliceTakeWhile, _ =>
     .error .unsupported
-  | .sliceIter, [(.ref .shared ty, v)] =>
-    .ok ([], sliceRetag .shared ty v tmeta.implicitWrites)
+  -- Vec and VecDeque iterators also read an owner header and retag
+  -- the heap. Only a slice has all its accesses covered here.
+  | .sliceIter, [(.ref .shared (.slice elem), v)] =>
+    .ok ([], sliceRetag .shared (.slice elem) v tmeta.implicitWrites)
   | .sliceWindows, [(.ref .shared ty, v), (_, .scalar w)] =>
     let tags := sliceRetag .shared ty v tmeta.implicitWrites
     if Nat.beq w.bits.toNat 0 then .ok ([], tags)
@@ -3886,8 +3896,11 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
     let ret := tbReborrowValAccesses vtables tmeta.structFieldFacts none
       .default_ false inner x facts sz
     .ok ([], entry ++ ret)
-  | .rangeLen, [(.ref .shared ty, .ptr p)]
-  | .rangeClone, [(.ref .shared ty, .ptr p)] =>
+  -- A forwarded receiver first reads a separate pointer slot.
+  -- The single range access covers only a direct receiver.
+  | .rangeLen, [(.ref .shared (.range (.int .isize false)), .ptr p)]
+  | .rangeClone, [(.ref .shared (.range (.int .isize false)), .ptr p)] =>
+    let ty := MirTy.range (.int .isize false)
     match p.allocId with
     | none => .error .undefined
     | some aid =>

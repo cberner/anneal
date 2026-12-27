@@ -315,8 +315,8 @@ theorem refute_bytes_owned_vec_elems_validated :
 
 /-- Guard `bytes_owned_struct_fields_validated`: validating a struct checks
 the buffer of a `Box` field. -/
-theorem refute_bytes_owned_struct_fields_validated :
-    (match ownedValidInMem emptyMemory true
+theorem refute_bytes_owned_struct_fields_validated {m : MemoryState} :
+    (match ownedValidInMem m true
         (.struct_ ⟨7, 8, 3, [0]⟩ [.box .bool])
         (.tuple [.boxPtr ⟨none, 0, .isize⟩ none]) with
      | .error .undefined => True
@@ -325,8 +325,8 @@ theorem refute_bytes_owned_struct_fields_validated :
 
 /-- Guard `bytes_owned_option_some_validated`: validating `Some(box)` checks
 the box's buffer. -/
-theorem refute_bytes_owned_option_some_validated :
-    (match ownedValidInMem emptyMemory true (.option (.box .bool))
+theorem refute_bytes_owned_option_some_validated {m : MemoryState} :
+    (match ownedValidInMem m true (.option (.box .bool))
         (.optionVal (some (.boxPtr ⟨none, 0, .isize⟩ none))) with
      | .error .undefined => True
      | _ => False) :=
@@ -524,8 +524,8 @@ theorem positive_bytes_v2_rec_unbound_back_edge_faults :
 
 /-- Guard `bytes_v2_rec_walk_inline_self`: an inline `.recSelf` is never
 validated as data. -/
-theorem refute_bytes_v2_rec_walk_inline_self :
-    recOwnedValidV2 emptyMemory false (.recSelf 7) (bU64 0) =
+theorem refute_bytes_v2_rec_walk_inline_self {m : MemoryState} :
+    recOwnedValidV2 m false (.recSelf 7) (bU64 0) =
       .error .unsupported :=
   rfl
 
@@ -2623,5 +2623,309 @@ theorem refute_bytes_v2_fnptr_zero_prov_guards :
     decodeValV2 .little (.fnPtr 7) zeroProvOne8 =
       .ok (some (.ptr ⟨some 0, UInt64.ofNat 1, .isize⟩)) :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+-- A predicate's pair and its temporary references must still lead
+-- to two initialized bytes. Allocation 2 names the second byte.
+private noncomputable def callbackMemory (second : AllocByte) : MemoryState :=
+  { allocations := [
+      ⟨1, 0, .shared, [.init 8 none], true⟩,
+      ⟨2, 0, .shared, [second], true⟩,
+      ⟨3, 3, .shared, List.replicate 8 (.init 0 (some 1)) ++
+        List.replicate 8 (.init 0 (some 2)), true⟩,
+      ⟨4, 3, .shared, .init 8 (some 3) :: List.replicate 7 (.init 0 (some 3)), true⟩]
+    nextAllocId := 5 }
+
+private def byteRef : MirTy := .ref .shared (.int .i8 false)
+
+theorem refute_bytes_v2_ref_valid_callback_pair :
+    let pair := MirTy.struct_ ⟨7, 16, 3, [0, 8]⟩ [byteRef, byteRef]
+    let v := Val.ptr ⟨some 3, 0, .isize⟩
+    refValidInMem (callbackMemory (.init 9 none)) .shared pair v = .ok () ∧
+    refValidInMem (callbackMemory .uninit) .shared pair v = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+theorem refute_bytes_v2_ref_valid_callback_slot :
+    let ty := MirTy.ref .shared byteRef
+    let v := Val.ptr ⟨some 4, 0, .isize⟩
+    refValidInMem (callbackMemory (.init 9 none)) .shared ty v = .ok () ∧
+    refValidInMem (callbackMemory .uninit) .shared ty v = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+-- A closure and an ordinary wrapper can have the same shape. The
+-- wrapper can share a live allocation with either the reader or
+-- its backing byte. The two fields occupy disjoint ranges.
+private def sharedReader : MirTy :=
+  .struct_ ⟨73, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))]
+
+private def sharedWrapper : MirTy :=
+  .struct_ ⟨74, 8, 3, [0]⟩ [.ref .shared sharedReader]
+
+private def wrapperPtr (id offset : Nat) : List AllocByte :=
+  .init (UInt8.ofNat offset) (some id) :: List.replicate 7 (.init 0 (some id))
+
+private def readerBytes (id offset : Nat) : List AllocByte :=
+  wrapperPtr id offset ++ .init 1 none :: List.replicate 7 (.init 0 none)
+
+private def wrapperMemory (withReader : Bool) (b : AllocByte) : MemoryState :=
+  { allocations :=
+      if withReader then
+        [⟨1, 3, .shared, wrapperPtr 1 8 ++ readerBytes 2 0, true⟩,
+         ⟨2, 0, .shared, [b], true⟩]
+      else
+        [⟨1, 3, .shared, wrapperPtr 2 0 ++ [b], true⟩,
+         ⟨2, 3, .shared, readerBytes 1 8, true⟩]
+    nextAllocId := 3 }
+
+theorem refute_bytes_v2_ref_valid_wrapper :
+    let ok := AllocByte.init 42 none
+    let v := Val.ptr ⟨some 1, 0, .isize⟩
+    refValidInMem (wrapperMemory true ok) .shared sharedWrapper v = .ok () ∧
+    refValidInMem (wrapperMemory false ok) .shared sharedWrapper v = .ok () ∧
+    refValidInMem (wrapperMemory true .uninit) .shared sharedWrapper v =
+      .error .unsupported ∧
+    refValidInMem (wrapperMemory false .uninit) .shared sharedWrapper v =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+-- The first word of the view is a slice address. Its second word
+-- is the length. A writer needs both its own slot and the slice.
+private def writerView : MirTy :=
+  .struct_ ⟨7, 24, 3, [0, 16]⟩
+    [.ref .mut (.slice (.int .i8 false)), .int .isize false]
+
+private noncomputable def viewMemory (mu : Mutability) : MemoryState :=
+  { allocations := [
+      ⟨1, 0, mu, [.init 8 none], true⟩,
+      ⟨2, 3, .mut, List.replicate 8 (.init 0 (some 1)) ++
+        .init 1 none :: List.replicate 15 (.init 0 none), true⟩]
+    nextAllocId := 3 }
+
+theorem refute_bytes_v2_ref_valid_writer_slot :
+    let v := Val.ptr ⟨some 2, 0, .isize⟩
+    refValidInMem (viewMemory .mut) .mut writerView v = .ok () ∧
+    refValidInMem (viewMemory .shared) .mut writerView v = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+-- The slice starts in allocation 1, which holds exactly one byte.
+-- A record iterator also has to validate its slice, even though
+-- its own 16-byte slot can be loaded at either length.
+private noncomputable def recordIterator (n : UInt8) : MemoryState :=
+  { allocations := [
+      ⟨1, 0, .shared, [.init 8 none], true⟩,
+      ⟨2, 3, .mut, List.replicate 8 (.init 0 (some 1)) ++
+        .init n none :: List.replicate 7 (.init 0 none), true⟩]
+    nextAllocId := 3 }
+
+theorem refute_bytes_v2_ref_valid_record_iterator :
+    let elem := MirTy.struct_ ⟨3, 1, 0, [0]⟩ [.int .i8 false]
+    let it := MirTy.struct_ ⟨4294967296, 16, 3, [0]⟩ [.ref .shared (.slice elem)]
+    let v := Val.ptr ⟨some 2, 0, .isize⟩
+    isSharedRecordCursor it = true ∧
+    refValidInMem (recordIterator 1) .mut it v = .ok () ∧
+    refValidInMem (recordIterator 2) .mut it v = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem refute_bytes_v2_ref_valid_writer_overlap :
+    let ts := [MirTy.ref .mut writerView, byteRef]
+    let vs := [Val.ptr ⟨some 2, 0, .isize⟩, .ptr ⟨some 1, 0, .isize⟩]
+    let alone := valueAccessSpansList (viewMemory .mut) (ts.take 1) (vs.take 1)
+    spansPairwiseDisjoint alone = true ∧
+    spansPairwiseDisjoint (valueAccessSpansList (viewMemory .mut) ts vs) =
+      false :=
+  ⟨rfl, rfl⟩
+
+-- The active borrowed payload occupies bytes 8..24 of a byte Cow.
+-- The niche is the invalid capacity of its owned variant.
+private def keyElement : MirTy :=
+  .adtEnum {
+    id := 1, size := 24, alignLog2 := 3, discrWidth := .isize,
+    discrSigned := true, discriminants := [0, 1], tagOffset := 0,
+    tagWidth := .i64, tagSigned := false,
+    tagValidStart := 18446744073709551615,
+    tagValidEnd := 9223372036854775807,
+    encoding := .niche 1 0 0 18446744073709551615 }
+    [.struct_ ⟨2, 24, 3, [8]⟩ [.ref .shared (.slice (.int .i8 false))],
+     .struct_ ⟨3, 24, 3, [0]⟩ [.vec (.int .i8 false)]]
+
+private def keyRecord : MirTy :=
+  .struct_ ⟨4, 24, 3, [0]⟩ [.vec keyElement]
+
+private noncomputable def slotBytes (ty : MirTy) (v : Val) :=
+  match encodeValV2 profileV2TargetEndian ty v with
+  | .ok bs => bs
+  | .error _ => []
+
+private noncomputable def keyMemory (n : UInt64) : MemoryState :=
+  let key := Val.slicePtr ⟨some 1, 0, .isize⟩ n
+  let buffer := slotBytes keyElement (.adtVal 0 (.tuple [key]))
+  let owner := slotBytes keyRecord (.tuple [.vec ⟨some 2, 0, .isize⟩ 1 1])
+  { allocations := [
+      ⟨1, 0, .mut, [.init 8 none], true⟩,
+      ⟨2, 3, .mut, buffer, true⟩,
+      ⟨3, 3, .mut, owner, true⟩]
+    nextAllocId := 4 }
+
+theorem refute_bytes_v2_ref_valid_key_length :
+    let v := Val.ptr ⟨some 3, 0, .isize⟩
+    refValidInMem (keyMemory 1) .mut keyRecord v = .ok () ∧
+    refValidInMem (keyMemory 2) .mut keyRecord v = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+theorem refute_bytes_v2_ref_valid_key_overlap :
+    let ts := [MirTy.ref .mut keyRecord, .ref .mut (.int .i8 false)]
+    let vs := [Val.ptr ⟨some 3, 0, .isize⟩, .ptr ⟨some 1, 0, .isize⟩]
+    spansPairwiseDisjoint (valueAccessSpansList (keyMemory 1) ts vs) =
+      false :=
+  rfl
+
+private def queryOwner : MirTy :=
+  .struct_ ⟨7, 16, 3, [0, 8]⟩
+    [.ref .shared (.opaqueHandle ⟨8, 8, 3, []⟩), .int .isize false]
+
+private noncomputable def serviceMemory (live : Bool) : MemoryState :=
+  let owner := slotBytes queryOwner
+    (.tuple [.ptr ⟨some 1, 0, .isize⟩, usizeScalarVal 0])
+  { allocations := [
+      ⟨1, 3, .mut, List.replicate 8 (.init 0 none), live⟩,
+      ⟨2, 3, .shared, owner, true⟩]
+    nextAllocId := 3 }
+
+theorem refute_bytes_v2_ref_valid_service_live :
+    let v := Val.ptr ⟨some 2, 0, .isize⟩
+    refValidInMem (serviceMemory true) .shared queryOwner v = .ok () ∧
+    refValidInMem (serviceMemory false) .shared queryOwner v = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+-- Check the service loan in isolation as well. The nested holder walk
+-- can also see the shared token and mask a short loan in the union.
+theorem refute_bytes_v2_ref_valid_service_span :
+    let ts := [MirTy.ref .shared queryOwner, .ref .mut (.int .i8 false)]
+    let vs := [Val.ptr ⟨some 2, 0, .isize⟩, .ptr ⟨some 1, 7, .isize⟩]
+    addByteViewSpanV2 (serviceMemory true)
+      (.ref .shared queryOwner, .ptr ⟨some 2, 0, .isize⟩) [] = [(false, 1, 0, 8)] ∧
+    spansPairwiseDisjoint (valueAccessSpansList (serviceMemory true) ts vs) =
+      false :=
+  ⟨rfl, rfl⟩
+
+private def storedPair : MirTy :=
+  .struct_ ⟨30064771072, 32, 3, [16, 0]⟩
+    [.ref .shared (.slice (.int .i8 false)), .ref .shared (.slice (.int .i8 false))]
+
+private noncomputable def pairMemory (a b : UInt64) : MemoryState :=
+  let pair := slotBytes storedPair (.tuple [
+    .slicePtr ⟨some 1, 0, .isize⟩ a, .slicePtr ⟨some 2, 0, .isize⟩ b])
+  let owner := slotBytes (.vec storedPair) (.vec ⟨some 3, 0, .isize⟩ 1 1)
+  { allocations := [
+      ⟨1, 0, .shared, [.init 8 none], true⟩,
+      ⟨2, 0, .shared, [.init 9 none], true⟩,
+      ⟨3, 3, .mut, pair, true⟩,
+      ⟨4, 3, .mut, owner, true⟩]
+    nextAllocId := 5 }
+
+theorem refute_bytes_v2_ref_valid_pair_key :
+    let v := Val.ptr ⟨some 4, 0, .isize⟩
+    refValidInMem (pairMemory 1 1) .mut (.vec storedPair) v = .ok () ∧
+    refValidInMem (pairMemory 2 1) .mut (.vec storedPair) v = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+theorem refute_bytes_v2_ref_valid_pair_value :
+    let v := Val.ptr ⟨some 4, 0, .isize⟩
+    refValidInMem (pairMemory 1 1) .mut (.vec storedPair) v = .ok () ∧
+    refValidInMem (pairMemory 1 2) .mut (.vec storedPair) v = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- A moved builder, a shared range of pairs and a shared element
+must all protect both borrowed byte slices. A shared peer is allowed.
+Spare capacity lends no bytes, even with stale contents. -/
+theorem refute_m2_borrowed_elements :
+    let m := pairMemory 1 1
+    let m := { m with allocations := m.allocations.map (fun a => { a with mutability := .mut }) }
+    let p := PtrVal.mk (some 3) 0 .isize
+    let loan := fun (id : Nat) => Val.ptr ⟨some id, 0, .isize⟩
+    let test := fun ty x mu id => spansPairwiseDisjoint (valueAccessSpansList m
+      [ty, .ref mu (.int .i8 false)] [x, loan id])
+    let owner := MirTy.struct_ ⟨4, 24, 3, [0]⟩ [.vec storedPair]
+    let owns := fun n => test owner (.tuple [.vec p 1 n])
+    let range := test (.ref .shared (.slice storedPair)) (.slicePtr p 1)
+    let item := test (.ref .shared storedPair) (.ptr p)
+    owns 1 .mut 1 = false ∧ owns 1 .mut 2 = false ∧
+      owns 0 .mut 1 = true ∧ owns 1 .shared 2 = true ∧
+      range .mut 1 = false ∧ range .mut 2 = false ∧ range .shared 1 = true ∧
+      item .mut 1 = false ∧ item .mut 2 = false ∧ item .shared 2 = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A slice of Cow lends the inner bytes of its borrowed variant
+just as a moved vector does. Both permit a shared byte reader. -/
+theorem refute_m2_borrowed_cow :
+    let p := PtrVal.mk (some 2) 0 .isize
+    let test := fun ty x mu => spansPairwiseDisjoint (valueAccessSpansList
+      (keyMemory 1) [ty, .ref mu (.int .i8 false)] [x, .ptr ⟨some 1, 0, .isize⟩])
+    let moved := test (.vec keyElement) (.vec p 1 1)
+    let slice := test (.ref .shared (.slice keyElement)) (.slicePtr p 1)
+    moved .mut = false ∧ slice .mut = false ∧
+      moved .shared = true ∧ slice .shared = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem refute_m2_entry_second_loan :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let ty := MirTy.struct_ ⟨91, 32, 3, [0, 16]⟩ [slice, slice]
+    let item := fun n => Val.tuple [.slicePtr ⟨some 1, 0, .isize⟩ 1,
+      .slicePtr ⟨some 2, 0, .isize⟩ n]
+    keyBufferLoansV2 (pairMemory 1 1) ty (item 1) =
+      .ok [(false, 1, 0, 1), (false, 2, 0, 1)] ∧
+    keyBufferLoansV2 (pairMemory 1 1) ty (item 2) = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+theorem refute_m2_service_arc_counts :
+    let zero := AllocByte.init 0 none
+    let one := AllocByte.init 1 none
+    let word := fun b => b :: List.replicate 7 zero
+    let mem := fun a b c =>
+      let data := word a ++ word b ++ word c
+      { allocations := [⟨1, 3, .mut, data, true⟩], nextAllocId := 2 : MemoryState }
+    let inner := fun a b c => serviceArcInner (mem a b c) ⟨7, 8, 3, []⟩
+      (.tuple [.ptr ⟨some 1, 0, .isize⟩])
+    inner one one zero = .ok ⟨some 1, 0, .isize⟩ ∧
+    inner zero one zero = .error .undefined ∧
+    inner one zero zero = .error .undefined ∧
+    inner one one (.init 0 (some 2)) = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem refute_m2_builder_both_services :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let pair := MirTy.struct_ ⟨30064771073, 32, 3, [0, 16]⟩ [slice, slice]
+    let lease := MirTy.ref .shared (.opaqueHandle ⟨7, 8, 3, []⟩)
+    let owner := MirTy.struct_ ⟨11, 40, 3, [0, 24, 32]⟩ [.vec pair, lease, lease]
+    let slot := fun i => Val.ptr ⟨some i, 0, .isize⟩
+    let slots : List Allocation := [
+      ⟨1, 3, .shared, List.replicate 8 (.init 0 none), true⟩,
+      ⟨2, 3, .shared, List.replicate 8 (.init 0 none), true⟩]
+    let mem := { allocations := slots, nextAllocId := 3 : MemoryState }
+    let loans := fun i j => builderServiceLoansV2 mem owner
+      (.tuple [.vec ⟨none, 8, .isize⟩ 0 0, slot i, slot j])
+    loans 1 2 = .ok [(false, 1, 0, 8), (false, 2, 0, 8)] ∧
+    loans 1 3 = .error .undefined ∧ loans 3 2 = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+theorem refute_m2_review_array_loans :
+    let check := fun n => refsValidInMem (pairMemory 1 1) (.array storedPair 1)
+      (.array [.tuple [.slicePtr ⟨some 1, 0, .isize⟩ 1, .slicePtr ⟨some 2, 0, .isize⟩ n]])
+    check 1 = true ∧ check 2 = false :=
+  ⟨rfl, rfl⟩
+
+/-- Even an empty provenance-bearing slice conflicts with an
+independent owner of that allocation. Spare capacity has no loan. -/
+theorem refute_m2_review_buffer_roots :
+    let m := pairMemory 0 0
+    let m := { m with allocations := m.allocations.map (fun a => { a with mutability := .mut }) }
+    let p := PtrVal.mk (some 3) 0 .isize
+    let check := fun ty v => ownedTreeOkV2 m [ty, .vec (.int .i8 false)]
+      [v, .vec ⟨some 2, 0, .isize⟩ 1 1]
+    check (.vec storedPair) (.vec p 1 1) = false ∧
+    check (.vec storedPair) (.vec p 1 0) = true ∧
+    check (.ref .shared (.vec storedPair)) (.ptr ⟨some 4, 0, .isize⟩) = false ∧
+    check (.ref .shared (.slice storedPair)) (.slicePtr p 1) = false ∧
+    check (.ref .shared (.slice storedPair)) (.slicePtr p 0) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

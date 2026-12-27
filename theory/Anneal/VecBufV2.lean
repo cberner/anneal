@@ -668,8 +668,8 @@ theorem VecAtV2.read {m : MemoryState} {isMut : Bool} {w : IntWidth}
     (h : VecAtV2 m isMut w s p vm aid a) :
     readVecFromRef m isMut (.int w s) p = .ok vm := by
   have hE := h.elem
-  have hV : vecValidInMem m isMut vm = .ok () := by
-    unfold vecValidInMem
+  have hV : vecRefValidInMem m isMut vm = .ok () := by
+    unfold vecRefValidInMem vecBufferValidInMem
     rw [hE]
     exact stepF rfl (stepF (not_true_false h.capLt) (valid_of_intBuf s h.buf))
   unfold readVecFromRef

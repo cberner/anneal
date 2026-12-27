@@ -57,6 +57,19 @@ sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "m2_vec_index_range_result"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "The range result must be a shared slice over the same elements."
+anchor = """if !(isBytePairV2 elem || MirTy.beq elem (.int .i8 false)) ||
+        !MirTy.beq dstTy (.ref .shared (.slice elem)) then"""
+replacement = "if !(isBytePairV2 elem || MirTy.beq elem (.int .i8 false)) then"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_vec_index_range"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_vec_index_full"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
@@ -73,8 +86,14 @@ guard_id = "page_cow_from_slice"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "cowFromSlice must keep the original shared slice."
-anchor = "      | .ok v => .ok (.adtVal 0 (.tuple [v])) m"
-replacement = "      | .ok v => .ok (.adtVal 1 (.tuple [v])) m"
+anchor = """
+else match sliceFromRawPartsCheck m false 1 0 p n with
+      | .error k => .fault k
+      | .ok v => .ok (.adtVal 0 (.tuple [v])) m"""
+replacement = """
+else match sliceFromRawPartsCheck m false 1 0 p n with
+      | .error k => .fault k
+      | .ok v => .ok (.adtVal 1 (.tuple [v])) m"""
 fixture_module = "AllocRefutations"
 theorem_name = "refute_page_cow_from_slice"
 sanity_module = "AllocContractsSanity"
@@ -169,16 +188,8 @@ guard_id = "alloc_extend_from_slice_data_only"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "evalVecExtendFromSliceOutcome admits only data elements"
-anchor = '''
-  if !isSupportedV2DataTy elem then
-    .fault .unsupported
-  else
-    match readVecFromRef m true elem selfPtr,'''
-replacement = '''
-  if false then
-    .fault .unsupported
-  else
-    match readVecFromRef m true elem selfPtr,'''
+anchor = "if !(if transfer then isSplicedChild elem else isSupportedV2DataTy elem) then"
+replacement = "if !(if transfer then isSplicedChild elem else true) then"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_extend_from_slice_data_only"
 sanity_module = "AllocContractsSanity"
@@ -220,21 +231,13 @@ needs_wf_helper = false
 guard_id = "alloc_vec_valid_unsupported_elem"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
-description = "vecValidInMem refuses an element type that is not owned data (isOwnedDataTyV2) with .unsupported"
+description = "Consuming a vector requires an owned element type."
 anchor = '''
-  if !isOwnedDataTyV2 v.elem then
-    .error .unsupported
-  else if !Nat.blt v.cap.toNat isizeMaxBytes then
-    .error .undefined
-  else
-    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
+  if !isOwnedDataTyV2 v.elem then .error .unsupported
+  else vecBufferValidInMem m isMut v'''
 replacement = '''
-  if false then
-    .error .unsupported
-  else if !Nat.blt v.cap.toNat isizeMaxBytes then
-    .error .undefined
-  else
-    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
+  if false then .error .unsupported
+  else vecBufferValidInMem m isMut v'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_vec_valid_unsupported_elem"
 sanity_module = "AllocContractsSanity"
@@ -246,12 +249,12 @@ target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "vecValidInMem enforces cap < 2^63 (RawVecInner.cap UsizeNoHighBit) even for ZST elements"
 anchor = '''
-  else if !Nat.blt v.cap.toNat isizeMaxBytes then
+  if !Nat.blt v.cap.toNat isizeMaxBytes then
     .error .undefined
   else
     ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
 replacement = '''
-  else if false then
+  if false then
     .error .undefined
   else
     ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len'''
@@ -481,7 +484,7 @@ guard_id = "alloc_v2_drop_vec_valid"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropVecV2 validates the Vec handle before freeing its buffer"
-anchor = "  match vecValidInMem m true ⟨elem, ptr, cap, len⟩, layoutOfTyV2 elem with"
+anchor = "  match vecRefValidInMem m true ⟨elem, ptr, cap, len⟩, layoutOfTyV2 elem with"
 replacement = "  match (Except.ok () : Except FaultKind Unit), layoutOfTyV2 elem with"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_v2_drop_vec_valid"
@@ -559,12 +562,8 @@ guard_id = "alloc_v2_drop_owned_struct"
 target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
 target_module = "Trusted/MirSemantics/AllocContracts"
 description = "dropGlueV2 drops the fields of a struct owning heap buffers"
-anchor = '''
-        | .ok m1 => dropGlueFieldsV2 m1 ts vs
-      else dropGlueFieldsV2 m ts vs'''
-replacement = '''
-        | .ok m1 => dropGlueFieldsV2 m1 ts vs
-      else .ok m'''
+anchor = "if !isPathCursor (.struct_ l ts) then dropGlueFieldsV2 m ts vs"
+replacement = "if !isPathCursor (.struct_ l ts) then .ok m"
 fixture_module = "AllocRefutations"
 theorem_name = "refute_step_v2_drop_owned_struct_frees_buffers"
 sanity_module = "AllocContractsSanity"
@@ -729,5 +728,149 @@ replacement = '''
   | fuel + 1, m, ty, v =>'''
 fixture_module = "AllocRefutations"
 theorem_name = "refute_alloc_rec_drop_fuel"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_constructor_reserve"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Reserving a vector of arbitrary shared references remains unsupported."
+anchor = "if !canReserveV2 elem then"
+replacement = "if false then"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_constructor_reserve"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_vec_collect_owned_storage"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Collect every element of the original allocation."
+anchor = "collectKeySlots (step e) v mem p n.toNat 0 s"
+replacement = "collectKeySlots (step e) v mem p (n.toNat + 1) 0 s"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_collect_slots"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_deque_extend"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Consume the vector allocation even when its length is zero."
+anchor = "if Nat.beq cap.toNat 0 then updateDequeV2 m ty p 0 false []"
+replacement = "if Nat.beq len.toNat 0 then updateDequeV2 m ty p 0 false []"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_deque"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_deque_reserve"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Reserve enough space for every requested slot."
+anchor = "updateDequeV2 m ty p n.bits.toNat false []"
+replacement = "updateDequeV2 m ty p 0 false []"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_deque"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_option_vec_as_deref"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Borrow the initialized slice instead of cloning the optional vector."
+anchor = "some (evalOptionalVecV2 m false p dstTy)"
+replacement = "some (evalOptionalVecV2 m true p dstTy)"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_option_vec"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_option_clone_vec"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Clone the optional vector into a distinct allocation."
+anchor = "some (evalOptionalVecV2 m true p dstTy)"
+replacement = "some (evalOptionalVecV2 m false p dstTy)"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_option_vec"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_slice_to_vec_usize"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Copy every byte of each word in the input slice."
+anchor = "some (copyScalarVecV2 true m p n)"
+replacement = "some (copyScalarVecV2 false m p n)"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_slice_to_vec_usize"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_vec_pop"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Move the last initialized entry into the result."
+anchor = "loadIndirectV2 mem v.elem ⟨bid, v.ptr.offsetBytes.toNat + lay.size * n⟩"
+replacement = "loadIndirectV2 mem v.elem ⟨bid, v.ptr.offsetBytes.toNat + lay.size * 0⟩"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_vec_pop"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_vec_into_iter_retire"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Require an empty remaining interval before retirement."
+anchor = "!Nat.beq first.bits.toNat len.toNat then .error .unsupported"
+replacement = "Nat.blt first.bits.toNat len.toNat then .error .unsupported"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_vec_into_iter_retire"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_vec_into_iter_next_back"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Select the last live item when traversing the cursor in reverse."
+anchor = "let index := if back then len.toNat - 1 else i.bits.toNat"
+replacement = "let index := i.bits.toNat"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_vec_into_iter_next_back"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_push_loans"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Reject dangling or conflicting vector inputs before reserving space."
+anchor = "else if !pushLoansOkV2 m elem selfPtr value then"
+replacement = "else if false && !pushLoansOkV2 m elem selfPtr value then"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_push_loans"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_pair_range"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "A vector subslice inherits the stride and provenance of the original elements."
+anchor = "else match ptrAdvanceElem m lay.size p start with"
+replacement = "else match ptrAdvanceElem m 1 p start with"
+fixture_module = "AllocRefutations"
+theorem_name = "refute_m2_pair_range"
 sanity_module = "AllocContractsSanity"
 needs_wf_helper = false

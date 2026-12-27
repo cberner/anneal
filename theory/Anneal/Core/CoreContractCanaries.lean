@@ -207,10 +207,12 @@ theorem execSliceSubsliceOutcome_preserves_prov_and_bounds
     startOff ≤ endOff ∧ endOff ≤ len.toNat ∧
     len'.toNat = (UInt64.ofNat (endOff - startOff)).toNat := by
   unfold execSliceSubsliceOutcome at hOk
-  cases hNoRef : isSizedNoRefV2Ty elem with
-  | false => rw [hNoRef] at hOk; cases hOk
+  cases hType : (isSizedNoRefV2Ty elem ||
+      isSharedRecord elem && Mutability.beq inMut .shared &&
+        Mutability.beq reqMut .shared) with
+  | false => rw [hType] at hOk; cases hOk
   | true =>
-    rw [hNoRef] at hOk
+    rw [hType] at hOk
     cases hMut :
         (Mutability.beq inMut .shared && Mutability.beq reqMut .mut) with
     | true => rw [hMut] at hOk; cases hOk
@@ -666,13 +668,16 @@ theorem canary_univariant_and_nested_option_refused :
     BodyStaticAdmittedV2 prog badBody = false := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
   have hAll :
-      ({
+      let b := ({
         identity := "canary::bad_tuple_ref"
         argumentCount := 1
         locals := [.unit,
           .ref .shared (MirTy.tuple [canaryU8Ty, canaryU32Ty, canaryU8Ty])]
         basicBlocks := [{ statements := [], terminator := .return_ }]
-      } : Body).locals.all isSupportedV2LocalTy = false := rfl
+      } : Body)
+      (b.locals.all isSupportedV2LocalTy ||
+        byteViewLocalsV2 b.argumentCount b.locals ||
+        prefixLocalsV2 b.argumentCount b.locals) = false := rfl
   unfold BodyStaticAdmittedV2
   dsimp only
   rw [hAll, Bool.and_false, Bool.false_and]

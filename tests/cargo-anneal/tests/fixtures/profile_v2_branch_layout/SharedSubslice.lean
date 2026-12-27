@@ -71,7 +71,8 @@ theorem subslice {m : MemoryState} {mode : Mutability}
     (by rw [offset small]; exact room)
   unfold execSliceSubsliceOutcome
   rw [offset hi, offset (Nat.lt_of_le_of_lt lr hi),
-    ite_bool_false (b := !isSizedNoRefV2Ty byte) rfl,
+    ite_bool_false (b := !(isSizedNoRefV2Ty byte || isSharedRecord byte &&
+      Mutability.beq .shared .shared && Mutability.beq .shared .shared)) rfl,
     ite_bool_false (b := Mutability.beq .shared .shared &&
       Mutability.beq .shared .mut) rfl, valid]
   dsimp only

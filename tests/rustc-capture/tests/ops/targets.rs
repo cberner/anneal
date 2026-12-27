@@ -313,6 +313,14 @@ fn riscv64_captures_portable_code_only() {
 #[test]
 fn a_macos_run_detects_avx512f_at_most_once() {
     let macos = "x86_64-apple-darwin";
+    let windows = r#"
+        pub fn wide() -> bool { std::is_x86_feature_detected!("avx512f") }
+        pub fn selected(xs: &[usize]) -> bool { xs.windows(2).all(|_| wide()) }
+    "#;
+    let flags = ["--panic=abort"];
+    succeeded(X86_64, capture_for(X86_64, windows, &flags));
+    let (fixture, output) = capture_for(macos, windows, &flags);
+    assert_refused(windows, &fixture, &output, "selected` can detect AVX-512F twice");
     let source = |body: &str| {
         format!(
             r#"

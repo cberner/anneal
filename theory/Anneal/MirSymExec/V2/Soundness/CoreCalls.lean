@@ -117,17 +117,38 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cowClone => false
   | .cowFromSlice => false
   | .cowFromVec => false
+  | .cowIdentity => false
   | .cowIntoOwned => false
   | .boundAsRef => false
   | .vecIndexFull => false
+  | .vecIndexRange => false
+  | .arcServiceRef => false
   | .arcAsBytes => false
   | .arcCloneBytes => false
   | .boundMapBytes => false
   | .sliceToVecBytes => false
+  | .iterChain => false
+  | .rangeIsEmpty => false
+  | .optionOrRange => false
+  | .optionEqWordRef => false
+  | .dequeExtend => false
+  | .dequePushFront => false
+  | .dequeReserve => false
+  | .dequeLen => false
+  | .vecExtendMove => false
+  | .optionMapToVec => false
+  | .vecIntoIterNextBack => false
+  | .vecIntoIterRev => false
+  | .optionVecAsDeref => false
+  | .optionCloneVec => false
+  | .sliceLastMut => false
+  | .vecPop => false
+  | .sliceToVecUsize => false
   | .strToString => false
   | .stringAsStr => false
   | .vecIntoIter => false
   | .vecIntoIterNext => false
+  | .vecCollectOwned => false
   | .sliceTake => false
   | .sliceMap => false
   | .sliceTakeWhile => false
@@ -215,7 +236,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .defaultVal _ => false
   | .refIntPartialEq _ _ _ => false
   | .refIntOrdCmp _ _ => false
-  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice => false
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice | .sliceAsRefBytes => false
   | .unitPartialEq _ => false
   | .scalarClone _ => false
   | .ptrAdd _ _ => true
@@ -876,17 +897,38 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowClone
   | cowFromSlice
   | cowFromVec
+  | cowIdentity
   | cowIntoOwned
   | boundAsRef
   | vecIndexFull
+  | vecIndexRange
+  | arcServiceRef
   | arcAsBytes
   | arcCloneBytes
   | boundMapBytes
   | sliceToVecBytes
+  | iterChain
+  | rangeIsEmpty
+  | optionOrRange
+  | optionEqWordRef
+  | dequeExtend
+  | dequePushFront
+  | dequeReserve
+  | dequeLen
+  | vecExtendMove
+  | optionMapToVec
+  | vecIntoIterNextBack
+  | vecIntoIterRev
+  | optionVecAsDeref
+  | optionCloneVec
+  | sliceLastMut
+  | vecPop
+  | sliceToVecUsize
   | strToString
   | stringAsStr
   | vecIntoIter
   | vecIntoIterNext
+  | vecCollectOwned
   | sliceTake
   | sliceMap
   | sliceTakeWhile
@@ -914,7 +956,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | optionTake _ | optionUnwrap _ | tryBranchResult _ _
   | tryBranchOption _ | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
-  | byteSliceCmp _ _ | orderingTest _ | orderingEq _ | arrayAsSlice
+  | byteSliceCmp _ _ | orderingTest _ | orderingEq _ | arrayAsSlice | sliceAsRefBytes
   | unitPartialEq _
   | scalarClone _
   | ptrIsNull _ _
@@ -1058,17 +1100,38 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .cowClone => false
   | .cowFromSlice => false
   | .cowFromVec => false
+  | .cowIdentity => false
   | .cowIntoOwned => false
   | .boundAsRef => false
   | .vecIndexFull => false
+  | .vecIndexRange => false
+  | .arcServiceRef => false
   | .arcAsBytes => false
   | .arcCloneBytes => false
   | .boundMapBytes => false
   | .sliceToVecBytes => false
+  | .iterChain => false
+  | .rangeIsEmpty => false
+  | .optionOrRange => false
+  | .optionEqWordRef => false
+  | .dequeExtend => false
+  | .dequePushFront => false
+  | .dequeReserve => false
+  | .dequeLen => false
+  | .vecExtendMove => false
+  | .optionMapToVec => false
+  | .vecIntoIterNextBack => false
+  | .vecIntoIterRev => false
+  | .optionVecAsDeref => false
+  | .optionCloneVec => false
+  | .sliceLastMut => false
+  | .vecPop => false
+  | .sliceToVecUsize => false
   | .strToString => false
   | .stringAsStr => false
   | .vecIntoIter => false
   | .vecIntoIterNext => false
+  | .vecCollectOwned => false
   | .sliceTake => false
   | .sliceMap => false
   | .sliceTakeWhile => false
@@ -1142,7 +1205,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .defaultVal _ => false
   | .refIntPartialEq _ _ _ => false
   | .refIntOrdCmp _ _ => false
-  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice => false
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice | .sliceAsRefBytes => false
   | .unitPartialEq _ => false
   | .scalarClone _ => false
   | .ptrAdd _ _ => false
@@ -1331,8 +1394,7 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
           cases h0
   | false =>
     rw [ite_bool_false hc] at hRef
-    cases hSup : (!isSupportedV2PointeeTy (.adtEnum l vs) &&
-        !(isIteratorReceiverV2 (.adtEnum l vs) || isOwnedDataTyV2 (.adtEnum l vs))) with
+    cases hSup : (unsupportedSizedRefV2 (.adtEnum l vs)) with
     | true =>
       rw [ite_bool_true hSup] at hRef
       let ⟨_, _, hAid', hFind', hLive⟩ := refHolderValidV2_live hRef
@@ -1564,7 +1626,7 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
                       [.ref .mut (.adtEnum l vs), .adtEnum l vs]
                       [.ptr p, .adtVal 0 (.tuple [])]) = true := by
                 unfold valueAccessSpansList
-                rw [ite_bool_true (by rw [hNoNestedList]; rfl)]
+                rw [hNoNestedList]
                 change spansPairwiseDisjoint
                   (refAccessSpans (.ref .mut (.adtEnum l vs)) (.ptr p) ++
                     (refAccessSpans (.adtEnum l vs) (.adtVal 0 (.tuple [])) ++ [])) =
@@ -2219,17 +2281,38 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowClone
   | cowFromSlice
   | cowFromVec
+  | cowIdentity
   | cowIntoOwned
   | boundAsRef
   | vecIndexFull
+  | vecIndexRange
+  | arcServiceRef
   | arcAsBytes
   | arcCloneBytes
   | boundMapBytes
   | sliceToVecBytes
+  | iterChain
+  | rangeIsEmpty
+  | optionOrRange
+  | optionEqWordRef
+  | dequeExtend
+  | dequePushFront
+  | dequeReserve
+  | dequeLen
+  | vecExtendMove
+  | optionMapToVec
+  | vecIntoIterNextBack
+  | vecIntoIterRev
+  | optionVecAsDeref
+  | optionCloneVec
+  | sliceLastMut
+  | vecPop
+  | sliceToVecUsize
   | strToString
   | stringAsStr
   | vecIntoIter
   | vecIntoIterNext
+  | vecCollectOwned
   | sliceTake
   | sliceMap
   | sliceTakeWhile
@@ -2249,7 +2332,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | strAsBytes | ptrCast _ | tryBranchResult _ _ | tryBranchOption _
   | fromResidualResult _ _ | fromResidualOption _
   | defaultVal _ | refIntPartialEq _ _ _ | refIntOrdCmp _ _
-  | byteSliceCmp _ _ | orderingTest _ | orderingEq _ | arrayAsSlice
+  | byteSliceCmp _ _ | orderingTest _ | orderingEq _ | arrayAsSlice | sliceAsRefBytes
   | unitPartialEq _ | scalarClone _
   | ptrAdd _ _ | ptrIsNull _ _ | ptrIsAligned _ _ | ptrReadUnaligned _ _
   | ptrOffset _ _ | ptrSub _ _ | ptrWrappingOffset _ _

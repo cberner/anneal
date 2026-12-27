@@ -528,7 +528,7 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `.optionFallback`, `.defaultVal`,
   `.refIntPartialEq`,
   `.byteSliceCmp`, `.orderingTest`, `.orderingEq`, `.arrayAsSlice`,
-  `.refIntOrdCmp`, and `.unitPartialEq`
+  `.sliceAsRefBytes`, `.refIntOrdCmp`, and `.unitPartialEq`
   model the corresponding `core` slice, scalar, `NonZero`, `cmp`, `default`,
   `mem`, and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
 - `.tryBranchResult ok err` and `.tryBranchOption inner` are
@@ -868,6 +868,7 @@ inductive CoreCallOp where
   | cowClone
   | vecIntoIter
   | vecIntoIterNext
+  | vecCollectOwned
   | sliceTake
   | sliceMap
   | rangeLen
@@ -879,6 +880,7 @@ inductive CoreCallOp where
   | vecResize
   | vecExtendFromSlice
   | vecIndex
+  | vecIndexRange
   | vecIndexMut
   | vecDeref
   | vecDerefMut
@@ -900,18 +902,42 @@ inductive CoreCallOp where
   | atomicCompilerFence
   | spinLoop
   | arrayAsSlice
+  | sliceAsRefBytes
   | cowFromSlice
   | cowFromVec
+  | cowIdentity
   | cowIntoOwned
   | boundAsRef
   | vecIndexFull
   | strToString
   | stringAsStr
   | sliceTakeWhile
+  /-- Project the service out of the private ArcInner allocation.
+  "&self.inner().data" (rust-lang/rust
+  f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/alloc/src/sync.rs:2445-2452). -/
+  | arcServiceRef
   | arcAsBytes
   | arcCloneBytes
   | boundMapBytes
   | sliceToVecBytes
+  | iterChain
+  | rangeIsEmpty
+  | optionOrRange
+  | optionEqWordRef
+  | dequeExtend
+  | dequePushFront
+  | dequeReserve
+  | dequeLen
+  | vecExtendMove
+  | optionMapToVec
+  | vecIntoIterNextBack
+  | vecIntoIterRev
+  | optionVecAsDeref
+  | optionCloneVec
+  | sliceLastMut
+  | vecPop
+  | sliceToVecUsize
 
 /-- Closed set of `core::num` primitive arithmetic operations supported via
 pinned sysroot-body lowering (verified at capture time against `core`'s
@@ -1005,9 +1031,15 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   > F: [const] FnOnce(T) -> U + [const] Destruct,
   > Some(t) => f(t),
   > None => default,
-- `.optionMap` is the selected Tree Borrows contract for the inherent
-  `Option::map` on indices or a pair of nonempty, pointer-free struct
-  types. The callback is a capture-free closure.
+- `.boolThen` consumes the closure, entering it only on true. Its
+  environment contains a shared lease and a pair of bounds, so no drop
+  is required on false. The callback's owned result becomes Some.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/bool.rs:65-67:
+  > if self { Some(f()) } else { None }
+- `.optionMap` handles inherent `Option::map` on an index or a pair of
+  indices with a capture-free callback returning an index. Tree Borrows
+  also supports a pair as output or two nonempty, pointer-free structs.
   rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   library/core/src/option.rs:1157-1165:
   > Some(x) => Some(f(x)),
@@ -1032,9 +1064,13 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   >     ControlFlow::Break(try { acc })
   library/core/src/iter/traits/iterator.rs:224-233
   > const |accum, _elem| accum + 1,
+- `.collectMap` Collect a mapped ring or range with a static callback.
+- `.mapNext` Advance a borrowed map and invoke its callback once on Some.
+- `.chainNext` Choose the preserved or inserted mapper on a private Chain.
+- `.extendMap` appends the results of a static mapper on a range.
 - `.mappedSum` applies the mapper to each element of a bounded slice
   iterator, in order, and adds its result with the caller's overflow
-  checks. See `tbCowMapInput` for the specialized Take loop.
+  checks. See `tbBufferMapInput` for the specialized Take loop.
   rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   library/core/src/iter/traits/accum.rs:51-57:
   > iter.fold(
@@ -1046,10 +1082,15 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   > self.iter.fold(init, map_fold(self.f, g))
 -/
 inductive CallVia where
+  | boolThen
   | optionMap
   | optionMapOr
   | windowsAll
   | mappedSum
+  | extendMap
+  | chainNext (inserted : DefId)
+  | mapNext
+  | collectMap
   | prefixCount
   | refPartialEq (negate : Bool)
   | boxClone (pointee : MirTy)

@@ -248,7 +248,8 @@ theorem walkSelf {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs
 theorem Self.spans {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i)
     (mu : Mutability) (tys : List MirTy) (vs : List Val)
     (nested : tyHasNestedHeapHandleV2 (.ref mu T) = true)
-    (own : refAccessSpans (.ref mu T) me = [(Mutability.beq mu .mut, 1, 0, 24)]) :
+    (own : refAccessSpans (.ref mu T) me = [(Mutability.beq mu .mut, 1, 0, 24)])
+    (noViews : (MirTy.ref mu T :: tys).any isByteViewRefV2 = false) :
     valueAccessSpansList (mem ws bs i) (.ref mu T :: tys) (me :: vs) =
       reached (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) mu T v ++
         nestedOwnedAccessSpansList (mem ws bs i) tys vs ++
@@ -257,9 +258,9 @@ theorem Self.spans {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
       reached (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) mu T v := by
     rw [← walkSelf s, nestedOwnedAccessSpans, nested]
     rfl
-  simp only [valueAccessSpansList, tyListHasNestedHeapHandleV2, nested, Bool.true_or, Bool.not_true,
-    Bool.false_eq_true, ↓reduceIte, nestedOwnedAccessSpansList, walk, refAccessSpansList, own,
-    List.singleton_append]
+  simp only [valueAccessSpansList, noViews, List.nil_append, tyListHasNestedHeapHandleV2,
+    nested, Bool.true_or, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    nestedOwnedAccessSpansList, walk, refAccessSpansList, own, List.singleton_append]
 
 /-- The ownership forest of a call with `self` and the arguments `vs`. -/
 theorem Self.roots {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws bs i)
@@ -276,8 +277,7 @@ theorem Self.roots {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
 
 /-- A reference to a struct that holds references is valid when the place is. -/
 theorem refsValid_struct (m : MemoryState) (mu : Mutability) (l : StructLayout) (fs : List MirTy)
-    (p : PtrVal) (other : (!isSupportedV2PointeeTy (.struct_ l fs) &&
-      !(isIteratorReceiverV2 (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) = true) :
+    (p : PtrVal) (other : unsupportedSizedRefV2 (.struct_ l fs) = true) :
     refsValidInMem m (.ref mu (.struct_ l fs)) (.ptr p) =
       match refHolderValidV2 m mu (.struct_ l fs) p with
       | .ok () => true
@@ -303,8 +303,7 @@ theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List All
     (params : (body.locals.drop 1).take body.argumentCount = .ref mu (.struct_ l fs) :: tys)
     (args : checkArgsMatchV2 (me :: vs) (.ref mu (.struct_ l fs) :: tys) = true)
     (static : tyListHasDynV2 (.ref mu (.struct_ l fs) :: tys) = false)
-    (other : (!isSupportedV2PointeeTy (.struct_ l fs) &&
-      !(isIteratorReceiverV2 (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) = true)
+    (other : unsupportedSizedRefV2 (.struct_ l fs) = true)
     (valid : refsValidInMemList (mem ws bs i) tys vs = true)
     (nested : tyHasNestedHeapHandleV2 (.ref mu (.struct_ l fs)) = true)
     (own : refAccessSpans (.ref mu (.struct_ l fs)) me = [(Mutability.beq mu .mut, 1, 0, 24)])
@@ -317,6 +316,7 @@ theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List All
     (tree : (let roots := (Mutability.beq mu .mut, some 1, []) ::
         inner.map (fun r => (Mutability.beq mu .mut && r.1, r.2)) ++ rest
       roots.all ownedRootSelfOkV2 && ownedRootsPairwiseOkV2 roots) = true)
+    (noViews : (MirTy.ref mu (.struct_ l fs) :: tys).any isByteViewRefV2 = false := by rfl)
     (plain : MirTy.beqList (openIteratorRefsListV2 (.ref mu (.struct_ l fs) :: tys))
       (.ref mu (.struct_ l fs) :: tys) = true := by rfl) :
     ValidEntryArgsV2 body { args := me :: vs, callerMem := cm ws bs i } := by
@@ -331,7 +331,7 @@ theorem Self.entry {l : StructLayout} {fs : List MirTy} {v : Val} {ws : List All
   rw [static, entryMem one le prov]
   refine ⟨caller, args, ?_, ?_, ?_⟩
   · rw [refsValidInMemList, refsValid_struct _ _ _ _ _ other, s.valid mu, valid]; rfl
-  · rw [s.spans mu tys vs nested own]; exact apart
+  · rw [s.spans mu tys vs nested own noViews]; exact apart
   · change iteratorSlicesOkV2 (mem ws bs i) (.ref mu (.struct_ l fs) :: tys) (me :: vs)
       (if tyListHasRefToHolderV2 (.ref mu (.struct_ l fs) :: tys) then
         followedTreeOkV2 [] (mem ws bs i) (.ref mu (.struct_ l fs) :: tys) (me :: vs) = true

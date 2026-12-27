@@ -2408,7 +2408,9 @@ theorem refValidInMem_slice_requires_sliceFromRawParts
 
 /-- General slice-reference validity specification across all admitted element
 types `elem`: any `refValidInMem` success on `.slice elem` enforces
-that `elem` is a sized ref-free or owned data type, element inhabitance
+the ordinary sized ref-free or owned classification, or the shared
+byte-pair and Cow checks for borrowed elements. Both paths require
+element inhabitance
 whenever `0 < len.toNat`,
 and raw non-null, alignment, bounds, and (when `0 < len * size`) mutability
 invariants at the element's `layoutOfTyV2` layout. -/
@@ -2416,7 +2418,9 @@ theorem refValidInMem_slice_general_spec
     (m : MirSemantics.MemoryState) (reqMut : MirAst.Mutability) (elem : MirTy)
     (p : PtrVal) (len : UInt64)
     (h_rv : refValidInMem m reqMut (.slice elem) (.slicePtr p len) = .ok ()) :
-    (isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) = true ∧
+    ((isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) = true ∨
+      (reqMut = .shared ∧ (isBytePairV2 elem || isByteCow elem) = true ∧
+       sharedBufferValidV2 m reqMut elem p len = .ok ())) ∧
     (0 < len.toNat → isInhabitedV2Ty elem = true) ∧
     ∃ lay,
       layoutOfTyV2 elem = some lay ∧
@@ -2435,7 +2439,47 @@ theorem refValidInMem_slice_general_spec
             0 < len.toNat * lay.size → a.mutability = .mut)) := by
   dsimp only [refValidInMem] at h_rv
   cases h_sz : (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) with
-  | true => rw [h_sz] at h_rv; cases h_rv
+  | true =>
+    rw [h_sz, ite_pos_eq (c := true = true) rfl] at h_rv
+    have checked := h_rv
+    dsimp only [sharedBufferValidV2] at h_rv
+    cases reqMut with
+    | «mut» => cases h_rv
+    | shared =>
+      cases kind : (isBytePairV2 elem || isByteCow elem) with
+      | false => rw [kind] at h_rv; cases h_rv
+      | true =>
+        rw [kind] at h_rv
+        cases h_guard : (Nat.blt 0 len.toNat && !isInhabitedV2Ty elem) with
+        | true => rw [h_guard] at h_rv; cases h_rv
+        | false =>
+          rw [h_guard] at h_rv
+          have inh : 0 < len.toNat → isInhabitedV2Ty elem = true := by
+            intro pos
+            have nz : Nat.blt 0 len.toNat = true := Nat.ble_eq_true_of_le pos
+            rw [nz, Bool.true_and] at h_guard
+            cases h : isInhabitedV2Ty elem with
+            | true => rfl
+            | false => rw [h] at h_guard; cases h_guard
+          refine ⟨Or.inr ⟨rfl, rfl, checked⟩, inh, ?_⟩
+          cases layout : layoutOfTyV2 elem with
+          | none => rw [layout] at h_rv; cases h_rv
+          | some lay =>
+            rw [layout] at h_rv
+            dsimp only at h_rv
+            let view := entryMemoryWithCaller ⟨m.allocations⟩
+            cases raw : sliceRefRawCheck view false lay.size lay.alignLog2 p len with
+            | error k => rw [raw] at h_rv; cases h_rv
+            | ok result =>
+              let ⟨lt, plain, backed⟩ :=
+                sliceRefRawCheck_requires_nonnull_bounds_and_alignment
+                  view false lay.size lay.alignLog2 p len result raw
+              refine ⟨lay, rfl, lt, ?_, ?_⟩
+              · intro addr
+                exact (plain addr).2
+              · intro id addr
+                let ⟨a, _, located⟩ := backed id addr
+                exact ⟨a, located⟩
   | false =>
     rw [h_sz, ite_eq_right Bool.false_ne_true] at h_rv
     have h_sz_true :
@@ -2519,7 +2563,7 @@ theorem refValidInMem_slice_general_spec
             sliceFromRawPartsCheck_requires_nonnull_bounds_and_alignment
               m (Mutability.beq reqMut .mut) lay.size lay.alignLog2 p len sv
               h_sc
-          refine ⟨h_sz_true, fun _ => rfl, lay, rfl, h_lt, h_none, ?_⟩
+          refine ⟨Or.inl h_sz_true, fun _ => rfl, lay, rfl, h_lt, h_none, ?_⟩
           intro aid h_aid
           let ⟨a, h_fa, h_live, h_ib, h_al, h_mut, _⟩ := h_some aid h_aid
           exact ⟨a, h_fa, h_live, h_ib, h_al, h_mut⟩
@@ -2530,7 +2574,7 @@ theorem refValidInMem_slice_general_spec
       | dynMetadata _ | fmtFormatter | opaqueBoxedError | opaquePanicLocation | opaqueHandle _ | simd _ _ _ | fnDef _ | fnPtr _ | union_ _ _ | unsafeCell _ | atomic _ =>
         dsimp only at h_rv
         let ⟨h_inh, h_lt, h_none, h_some⟩ := h_other h_rv
-        exact ⟨h_sz_true, h_inh, lay, rfl, h_lt, h_none, h_some⟩
+        exact ⟨Or.inl h_sz_true, h_inh, lay, rfl, h_lt, h_none, h_some⟩
 
 /-- `sliceGetUncheckedCheck` always checks `startOff ≤ endOff ≤ len` and
 advances `p` via `ptrAddInMem` with the new length `endOff - startOff`. -/
@@ -3912,7 +3956,9 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
           | partialTuple _ | movedEnumDiscr _ => cases h_t
           | immediate optVal =>
             dsimp only at h_t
-            cases h_s : isSupportedV2LocalTy ty with
+            cases h_s : (isSupportedV2LocalTy ty || isPairCursorV2 ty ||
+                isRecordIntoIter ty || isPathCursor ty ||
+                isBorrowingVectorV2 ty || isServiceBufferV2 ty) with
             | false => rw [h_s] at h_t; cases h_t
             | true =>
               rw [h_s, ite_neg_eq (by decide : ¬ ((!true) = true))] at h_t
@@ -3940,7 +3986,9 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                     | some _ => rw [h_set] at h_t; cases h_t
           | indirect mplace =>
             dsimp only at h_t
-            cases h_s : isSupportedV2LocalTy ty with
+            cases h_s : (isSupportedV2LocalTy ty || isPairCursorV2 ty ||
+                isRecordIntoIter ty || isPathCursor ty ||
+                isBorrowingVectorV2 ty || isServiceBufferV2 ty) with
             | false => rw [h_s] at h_t; cases h_t
             | true =>
               rw [h_s, ite_neg_eq (by decide : ¬ ((!true) = true))] at h_t

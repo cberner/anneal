@@ -136,6 +136,18 @@ pub(in crate::extract) fn structural_compare_op<'tcx>(
     if !is_library_type {
         return Ok(None);
     }
+    // Option<&usize> compares the referenced integers. Leave this
+    // to the reference-forwarding check in try_verify_sysroot_partial_eq_call.
+    if !by_ref
+        && !is_ne
+        && compare == StructuralTrait::PartialEq
+        && let ty::Adt(adt, args) = *compared.kind()
+        && super::is_core_option(tcx, adt.did())
+        && matches!(args.types().next().map(|t| *t.kind()),
+            Some(ty::Ref(_, elem, ty::Mutability::Not)) if elem == tcx.types.usize)
+    {
+        return Ok(None);
+    }
     let compared_ty = ty(tcx, compared)?;
     // `CoreCallOp::ArrayEq` and `CoreCallOp::PartialEqNe`.
     if !by_ref

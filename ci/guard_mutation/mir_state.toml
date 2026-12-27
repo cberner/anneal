@@ -1345,8 +1345,8 @@ needs_wf_helper = false
 guard_id = "page_vector_view_shape"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"
-description = "A mutable projection must contain a vector of integer records or byte pairs."
-anchor = "| .vec e => isIntegerRecordTb e || isBytePairTb e"
+description = "A mutable view requires integer records, byte pairs or Cow<[u8]>."
+anchor = "| .vec e => isIntegerRecordTb e || isBytePairTb e || isByteCow e"
 replacement = "| .vec _ => true"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_vector_view"
@@ -1413,4 +1413,58 @@ replacement = "Nat.beq body.argumentCount 3 && !body.isUnsafe"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_bound_query"
 sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_review_reader_backing"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "A shared reader retains a loan of its backing slice."
+anchor = "isBufferOwnerTb pt || isReadViewV2 pt || isSharedOptionV2 pt"
+replacement = "isBufferOwnerTb pt || isSharedOptionV2 pt"
+fixture_module = "StateRefutations"
+theorem_name = "refute_m2_review_reader_backing"
+
+[[guards]]
+guard_id = "m2_fix_bound_signature"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Match both the input and returned Bound key shapes."
+anchor = "isBorrowedKey key && MirTy.beq key inner"
+replacement = "isBorrowedKey key || MirTy.beq key inner"
+fixture_module = "StateRefutations"
+theorem_name = "refute_m2_bound_signature"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "The replacement vector retains its key owners through drop."
+anchor = "      isPageBoundV2 elem ||"
+replacement = "      false ||"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_replacement_keys"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_receiver"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "The replacement vector may be borrowed for a push."
+anchor = "  | .mut, .vec e => isBytePairTb e || isByteCow e || isSplicedChild e || isPageBoundV2 e"
+replacement = "  | .mut, .vec e => isBytePairTb e || isByteCow e || isSplicedChild e"
+fixture_module = "TreeBorrowsExecRefutations"
+theorem_name = "refute_m2_replacement_keys"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_pair_slice_pointer"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Restrict raw pointers to slices of borrowed pairs to metadata."
+anchor = "(body.locals.any tyHasHeapHandleTb || tyListHasHandleSlicePtrV2 body.locals)"
+replacement = "body.locals.any tyHasHeapHandleTb"
+fixture_module = "StateRefutations"
+theorem_name = "refute_m2_pair_slice_pointer"
 needs_wf_helper = false

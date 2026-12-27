@@ -441,10 +441,10 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "readPlaceV2 refuses to move an element out of an array local"
 anchor = '''
-          if !projsFieldOrDowncastV2 place.projection then .error .unsupported
+          else if !projsFieldOrDowncastV2 place.projection then .error .unsupported
           else moveVariantFieldV2 bodyLocals locals mem place'''
 replacement = '''
-          moveVariantFieldV2 bodyLocals locals mem place'''
+          else moveVariantFieldV2 bodyLocals locals mem place'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_move_variant_fields_only"
 sanity_module = "StepPlacesSanity"
@@ -828,9 +828,9 @@ needs_wf_helper = false
 guard_id = "step_v2_seq_move"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
-description = "operandOnlySequentialV2 finds a move out of a variant"
-anchor = "    isMove && moveOnlySequentialV2 ty slot place.projection ||"
-replacement = "    false ||"
+description = "Exclude a variant move without a checked Tree Borrows projection"
+anchor = "    isMove && moveOnlySequentialV2 ty slot place.projection &&"
+replacement = "    false &&"
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_operand_only_sequential"
 sanity_module = "StepPlacesSanity"
@@ -1564,5 +1564,89 @@ anchor = "      if active then .error .undefined"
 replacement = "      if false then .error .undefined"
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_page_plan_deallocation"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_constructor_move"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "Transferring a new vector of borrowed pairs must consume the source."
+anchor = "!(isMove && (isRingCursorV2 ty || isEntryMapV2 ty || isEntryMapperEnv ty ||"
+replacement = "!(true && (isRingCursorV2 ty || isEntryMapV2 ty || isEntryMapperEnv ty ||"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_m2_constructor_move"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_stored_variant_range"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "Permit a move of the complete stored range after a borrow."
+anchor = "(tyHasHeapHandleV2 ty || storedRange)"
+replacement = "(tyHasHeapHandleV2 ty || storedRange && false)"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_m2_stored_variant"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_stored_variant_endpoint"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A stored range cannot be dismantled by a nested field move."
+anchor = "Nat.beq vi 1 && Nat.beq fi 0 && rest.isEmpty"
+replacement = "Nat.beq vi 1 && Nat.beq fi 0 && true"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_m2_stored_variant"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_stored_variant_owner"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "Permit moving an owned field from a stored active variant."
+anchor = "(tyHasHeapHandleV2 ty || storedRange)"
+replacement = "(false || storedRange)"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_m2_stored_variant"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_tb_stored_range"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "Allow the checked Tree Borrows move of a promoted range."
+anchor = "!storedVariantMoveV2 ty slot place.projection ||"
+replacement = "true ||"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_m2_stored_range_tb"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_tb_variant_write"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "Deinitializing a variant field emits a Tree Borrows write."
+anchor = "storedVariantMoveV2 baseTy curSlot projs')"
+replacement = "false)"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_m2_stored_range_tb"
+sanity_module = "StepPlacesSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_tb_variant_tags"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
+target_module = "Trusted/MirSemantics/Step/PlacesV2"
+description = "A stored move removes only the moved pointer's memory tag."
+anchor = "if deinit then tbClearMemTagsRange aid off lay.size st2.memTags else st2.memTags"
+replacement = "st2.memTags"
+fixture_module = "StepPlacesRefutations"
+theorem_name = "refute_m2_stored_owner_tags"
 sanity_module = "StepPlacesSanity"
 needs_wf_helper = false

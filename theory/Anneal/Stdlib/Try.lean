@@ -752,7 +752,7 @@ private theorem evalRvalueV2_use_option_some_field (w : IntWidth)
         (.use (.copy ⟨1, [.downcast 1, .field 0 (.int w false)]⟩)) =
       .ok (.scalar sv, l, entryMemoryWithCaller cm) := by
   cases w <;> (
-    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
     dsimp only
     rw [hTy, hSlot]
     rfl)
@@ -767,7 +767,7 @@ private theorem evalRvalueV2_use_result_ok_field (w : IntWidth)
         (.use (.copy ⟨1, [.downcast 0, .field 0 (.int w false)]⟩)) =
       .ok (.scalar sv, l, entryMemoryWithCaller cm) := by
   cases w <;> (
-    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
     dsimp only
     rw [hTy, hSlot]
     rfl)
@@ -782,7 +782,7 @@ private theorem evalRvalueV2_use_result_err_field (w : IntWidth)
         (.use (.copy ⟨1, [.downcast 1, .field 0 (.int w false)]⟩)) =
       .ok (.scalar sv, l, entryMemoryWithCaller cm) := by
   cases w <;> (
-    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
     dsimp only
     rw [hTy, hSlot]
     rfl)
@@ -798,7 +798,7 @@ private theorem evalRvalueV2_use_resultResidual_err_field (w : IntWidth)
         (.use (.copy ⟨1, [.downcast 1, .field 0 (.int w false)]⟩)) =
       .ok (.scalar sv, l, entryMemoryWithCaller cm) := by
   cases w <;> (
-    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+    unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
     dsimp only
     rw [hTy, hSlot]
     rfl)
@@ -827,7 +827,7 @@ private theorem evalRvalueV2_aggregateAdtEnum_singleton
   dsimp only
   have hNotEnum : (!MirTy.beq enumTy enumTy) = false := by rw [hEqEnum]; rfl
   rw [hNotEnum, ite_false_of (fun hc => by cases hc)]
-  unfold evalArgOperandsV2 evalOperandToSlotV2 readPlaceV2
+  unfold evalArgOperandsV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
   dsimp only
   rw [hTy, hSlot]
   dsimp only
@@ -1519,7 +1519,7 @@ private theorem evalRvalueV2_ptrMetadata_slice_u8
     evalRvalueV2 bodyLocals locals mem (.int .isize false)
         (.unaryOp .ptrMetadata (.copy ⟨lid, []⟩)) =
       .ok (.scalar (mkUint .isize len.toNat), locals, mem) := by
-  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
   dsimp only
   rw [hTy, hSlot]
   dsimp only
@@ -1684,7 +1684,7 @@ private theorem evalRvalueV2_read_u8_slice_constIdx
     rw [hRead]
     dsimp only
     rw [hDec]
-  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
+  unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
   dsimp only
   rw [hTy, hSlot]
   dsimp only [resolveIndexProjsV2, consResolvedProjV2, readDerefProjectedV2]

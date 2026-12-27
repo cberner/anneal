@@ -24,10 +24,12 @@ theorem supported {p : Program} {b : Body}
     (ok : BodyStaticAdmittedTb p b = true) : SharedEntry.Supported b := by
   unfold BodyStaticAdmittedTb at ok
   simp only [Bool.and_assoc, Bool.and_eq_true_iff, Bool.not_eq_true'] at ok
-  let ⟨_, _, _, concrete, count, bounds, discr, casts, cond, _, types, _,
+  let ⟨_, _, _, concrete, count, bounds, discr, casts, cond, loans, _, types, _,
     mixed, _⟩ := ok
+  have check (x y : Bool) (h : (!x || y) = true) : (x && !y) = false := by
+    cases x <;> cases y <;> cases h <;> rfl
   unfold SharedEntry.Supported
-  rw [concrete, count, bounds, discr, casts, cond, types, mixed]
+  rw [concrete, count, bounds, discr, casts, cond, check _ _ loans, types, mixed]
   rfl
 
 -- The backing page and both inputs are whole allocations. The same

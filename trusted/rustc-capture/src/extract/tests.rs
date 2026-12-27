@@ -3747,11 +3747,12 @@ fn unread_storage_is_limited_to_disjoint_scalar_queries() {
             for mode in [
                 crate::ir::AliasingMode::TreeBorrowsV3,
                 crate::ir::AliasingMode::NoAliasingV2,
+                crate::ir::AliasingMode::ConcurrentV2,
             ] {
                 let got = super::types::with_aliasing_mode(mode, || {
                     super::types::buffer_argument(tcx, &body, 1)
                 });
-                let yes = mode == crate::ir::AliasingMode::TreeBorrowsV3 && name == "size";
+                let yes = mode != crate::ir::AliasingMode::ConcurrentV2 && name == "size";
                 assert_eq!(got.is_some(), yes, "{name} {mode:?}");
             }
         }
@@ -3882,6 +3883,10 @@ fn pair_view_checks_counters_slices_and_reborrows() {
             b.len += k.len();
             b.rows.push((k,v));
         }
+        pub fn returns<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) -> &'a [u8] {
+            b.rows.push((k,v));
+            k
+        }
         pub fn forward<'a>(b: &mut Rows<'a>, k: &'a [u8], v: &'a [u8]) {
             push(b,k,v);
         }
@@ -3908,7 +3913,17 @@ fn pair_view_checks_counters_slices_and_reborrows() {
         }
     "#;
     crate::family::lower::tests::run_unit_tcx("pair_view", src, |tcx| {
-        for name in ["push", "forward", "counter", "leak", "borrow", "mixed", "wrong", "wrong_arg"] {
+        for name in [
+            "push",
+            "returns",
+            "forward",
+            "counter",
+            "leak",
+            "borrow",
+            "mixed",
+            "wrong",
+            "wrong_arg",
+        ] {
             let def = tcx
                 .hir_crate_items(())
                 .definitions()
@@ -3923,7 +3938,14 @@ fn pair_view_checks_counters_slices_and_reborrows() {
                 matches!(name, "push" | "forward"),
                 "{name}"
             );
-            assert!(check(crate::ir::AliasingMode::NoAliasingV2).is_none());
+            // The sequential view can update the pair vector and
+            // the counters. It may not forward the projected owner.
+            assert_eq!(
+                check(crate::ir::AliasingMode::NoAliasingV2).is_some(),
+                name == "push",
+                "{name}"
+            );
+            assert!(check(crate::ir::AliasingMode::ConcurrentV2).is_none());
         }
     });
 }

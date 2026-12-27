@@ -137,7 +137,9 @@ private theorem subSlice (cm : CallerMemory) (p : PtrVal) (len : UInt64)
     rfl, ?_, refValidInMem_of_sliceCheck hSub⟩
   have hAdd := ptrAddInMem_u8_of_sliceCheck off hSlice hOff
   unfold execSliceSubsliceOutcome
-  rw [ite_bool_false (b := !isSizedNoRefV2Ty u8Ty) rfl,
+  rw [ite_bool_false (b := !(isSizedNoRefV2Ty u8Ty ||
+      isSharedRecord u8Ty && Mutability.beq .shared .shared &&
+        Mutability.beq .shared .shared)) rfl,
     ite_bool_false (b := Mutability.beq .shared .shared &&
       Mutability.beq .shared .mut) rfl, hRef]
   dsimp only

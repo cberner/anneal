@@ -886,7 +886,9 @@ theorem execSliceSubsliceOutcome_ok {m : MemoryState}
     execSliceSubsliceOutcome m reqMut inMut elem p len startOff endOff =
       .ok (.slicePtr p' (UInt64.ofNat (endOff - startOff))) m := by
   unfold execSliceSubsliceOutcome
-  have hNotElem : (!isSizedNoRefV2Ty elem) = false := by rw [hElem]; rfl
+  have hNotElem : (!(isSizedNoRefV2Ty elem || isSharedRecord elem &&
+      Mutability.beq inMut .shared && Mutability.beq reqMut .shared)) = false := by
+    rw [hElem]; rfl
   rw [ite_bool_false hNotElem, ite_bool_false hNoUpgrade, hRef]
   dsimp only
   have hBnd : (!Nat.ble startOff endOff || !Nat.ble endOff len.toNat) = false := by
@@ -908,7 +910,9 @@ theorem execSliceSubsliceOutcome_panics_of_oob {m : MemoryState}
     execSliceSubsliceOutcome m reqMut inMut elem p len startOff endOff =
       .panicked := by
   unfold execSliceSubsliceOutcome
-  have hNotElem : (!isSizedNoRefV2Ty elem) = false := by rw [hElem]; rfl
+  have hNotElem : (!(isSizedNoRefV2Ty elem || isSharedRecord elem &&
+      Mutability.beq inMut .shared && Mutability.beq reqMut .shared)) = false := by
+    rw [hElem]; rfl
   rw [ite_bool_false hNotElem, ite_bool_false hNoUpgrade, hRef]
   dsimp only
   have hBnd : (!Nat.ble startOff endOff || !Nat.ble endOff len.toNat) = true := by
@@ -927,7 +931,9 @@ theorem execSliceSubsliceOutcome_ub_mut_upgrade {m : MemoryState}
     execSliceSubsliceOutcome m .mut .shared elem p len startOff endOff =
       .fault .undefined := by
   unfold execSliceSubsliceOutcome
-  have hNotElem : (!isSizedNoRefV2Ty elem) = false := by rw [hElem]; rfl
+  have hNotElem : (!(isSizedNoRefV2Ty elem || isSharedRecord elem &&
+      Mutability.beq .shared .shared && Mutability.beq .mut .shared)) = false := by
+    rw [hElem]; rfl
   rw [ite_bool_false hNotElem,
     ite_bool_true (rfl : (Mutability.beq .shared .shared &&
       Mutability.beq .mut .mut) = true)] <;> rfl
@@ -1700,7 +1706,15 @@ private theorem spansPairwiseDisjoint_slice_arg2 {m : MemoryState}
     change (tyHasNestedHeapHandleV2 (.ref muta (.slice elem)) ||
       (tyHasNestedHeapHandleV2 t2 || false)) = false
     rw [hN1, hN2]; rfl
-  rw [ite_bool_true (by rw [hNL]; rfl)]
+  have hViews : byteViewSpansV2 m [.ref muta (.slice elem), t2]
+      [.slicePtr p len, v2] = [] := by
+    exact byteViewSpansV2_of_empty (ts := [t2]) (vs := [v2]) m (by
+      unfold refAccessSpansList
+      rw [hSp2]
+      rfl)
+  rw [hViews, ite_bool_true (b := !tyListHasNestedHeapHandleV2
+    [.ref muta (.slice elem), t2]) (by rw [hNL]; rfl)]
+  rw [ite_self]
   change spansPairwiseDisjoint
     (refAccessSpans (.ref muta (.slice elem)) (.slicePtr p len) ++
       (refAccessSpans t2 v2 ++ [])) = true
@@ -1727,7 +1741,15 @@ private theorem spansPairwiseDisjoint_array_arg2 {m : MemoryState}
     change (tyHasNestedHeapHandleV2 (.ref muta (.array elem n)) ||
       (tyHasNestedHeapHandleV2 t2 || false)) = false
     rw [hN1, hN2]; rfl
-  rw [ite_bool_true (by rw [hNL]; rfl)]
+  have hViews : byteViewSpansV2 m [.ref muta (.array elem n), t2]
+      [.ptr p, v2] = [] := by
+    exact byteViewSpansV2_of_empty (ts := [t2]) (vs := [v2]) m (by
+      unfold refAccessSpansList
+      rw [hSp2]
+      rfl)
+  rw [hViews, ite_bool_true (b := !tyListHasNestedHeapHandleV2
+    [.ref muta (.array elem n), t2]) (by rw [hNL]; rfl)]
+  rw [ite_self]
   change spansPairwiseDisjoint
     (refAccessSpans (.ref muta (.array elem n)) (.ptr p) ++
       (refAccessSpans t2 v2 ++ [])) = true
@@ -1750,7 +1772,8 @@ private theorem evalOperandToSlotV2_copy_local {bodyLocals : List MirTy}
   dsimp only
   rw [hTy, hSlot]
   dsimp only
-  rw [ite_bool_false (by rw [hSupp]; rfl)] <;> rfl
+  rw [unsupportedLocalReadV2, hSupp]
+  rfl
 
 private theorem evalArgOperandsV2_copy12 {bodyLocals : List MirTy}
     {locals : List LocalSlot} {mem : MemoryState}

@@ -419,7 +419,7 @@ private theorem evalStepV2_copy_isize_body0 (cm : CallerMemory) (mem : MemorySta
   dsimp only
   rw [hSrcTy, hSrcVal]
   dsimp only
-  rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false)]
+  rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false)]
   rw [ite_prop_false (fun h => nomatch h)]
   dsimp only
   rw [ite_bool_false (rfl : (!MirTy.beq (.int .isize false) (.int .isize false)) = false)]
@@ -509,7 +509,7 @@ private theorem evalStepV2_binop_move_const_body0 (cm : CallerMemory) (mem : Mem
       dsimp only
       rw [hSrcTy, hSrcVal]
       dsimp only
-      rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false)]
+      rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false)]
       rw [ite_prop_false (fun h => nomatch h)]
       dsimp only
       rw [ite_bool_false (rfl : (!isPrimitiveReadableTy (.int .isize false)) = false)]
@@ -529,7 +529,7 @@ private theorem evalStepV2_binop_move_const_body0 (cm : CallerMemory) (mem : Mem
       dsimp only
       rw [hSrcTy, hSrcVal]
       dsimp only
-      rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false)]
+      rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false)]
       rw [ite_prop_true rfl]
       rw [hLive, hLoc1']
       dsimp only
@@ -608,7 +608,7 @@ private theorem evalStepV2_binop_move_move_body0 (cm : CallerMemory) (mem : Memo
   dsimp only
   rw [hLTy, hLVal]
   dsimp only
-  rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false), ite_prop_true rfl]
+  rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false), ite_prop_true rfl]
   have hLiveIsize : liveUninitSlot (.int .isize false) = .immediate none := rfl
   rw [hLiveIsize, hSet1]
   dsimp only
@@ -616,7 +616,7 @@ private theorem evalStepV2_binop_move_move_body0 (cm : CallerMemory) (mem : Memo
   dsimp only
   rw [hRTy, hRVal]
   dsimp only
-  rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false),
+  rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false),
     ite_prop_true rfl, hLiveIsize, hSet2]
   dsimp only
   rw [ite_bool_false (rfl : (!isPrimitiveReadableTy (.int .isize false)) = false)]
@@ -660,7 +660,7 @@ private theorem evalStepV2_assert_abort_body0 (cm : CallerMemory) (mem : MemoryS
   dsimp only
   rw [hTy, hVal]
   dsimp only
-  rw [ite_bool_false (rfl : (!isSupportedV2LocalTy .bool) = false)]
+  rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ .bool) = false)]
   have hLive : liveUninitSlot .bool = .immediate none := rfl
   rw [ite_prop_true rfl, hLive, hSet]
   dsimp only
@@ -702,7 +702,7 @@ private theorem evalStepV2_switchBool_0_4_3_body0 (cm : CallerMemory) (mem : Mem
   dsimp only
   rw [hTy, hVal]
   dsimp only
-  rw [ite_bool_false (rfl : (!isSupportedV2LocalTy .bool) = false), ite_prop_true rfl]
+  rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ .bool) = false), ite_prop_true rfl]
   have hLiveBool : liveUninitSlot .bool = .immediate none := rfl
   rw [hLiveBool, hSet]
   dsimp only
@@ -1700,8 +1700,7 @@ private theorem ref_mut_isize_store_ok (cm : CallerMemory) (pv : PtrVal) (a : Na
         ⟨aid, pv.offsetBytes.toNat⟩ (.scalar ⟨.isize, false, BitVec.ofNat 128 a⟩) = .ok mem' := by
   unfold refValidInMem at hRef
   dsimp only at hRef
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy (.int .isize false) &&
-      !(isIteratorReceiverV2 (.int .isize false) || isOwnedDataTyV2 (.int .isize false))) rfl,
+  rw [ite_bool_false (b := unsupportedSizedRefV2 (.int .isize false)) rfl,
     show layoutOfTyV2 (.int .isize false) = some ⟨8, 3⟩ from rfl] at hRef
   dsimp only at hRef
   cases hAid : pv.allocId with
@@ -1893,7 +1892,7 @@ private theorem body1_satisfies (q : Query)
     rw [evalStepV2_mk_body1 _ cm mem0 _ _ rfl rfl rfl rfl rfl]
     unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2 evalOperandToSlotV2 readPlaceV2
     dsimp only [Captured.body_1, l1, Trusted.MirSemantics.getElem?]
-    rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false),
+    rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false),
       ite_prop_false (fun h => nomatch h)]
     dsimp only
     rw [ite_bool_false (rfl : (!MirTy.beq (.int .isize false) (.int .isize false)) = false)]
@@ -1945,7 +1944,7 @@ private theorem body1_satisfies (q : Query)
     dsimp only
     unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2
     dsimp only [Captured.body_1, l2, Trusted.MirSemantics.getElem?, liveUninitSlot]
-    rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false),
+    rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false),
       ite_prop_true rfl, show setElem? l2 4 (.immediate none) = some l3 from rfl]
     dsimp only
     rw [ite_bool_false (rfl : (!MirTy.beq (.int .isize false) (.int .isize false)) = false)]
@@ -1961,7 +1960,7 @@ private theorem body1_satisfies (q : Query)
     rw [evalStepV2_mk_body1 _ cm mem' _ _ rfl rfl rfl rfl rfl]
     unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2 evalOperandToSlotV2 readPlaceV2
     dsimp only [Captured.body_1, l5, Trusted.MirSemantics.getElem?]
-    rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false),
+    rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false),
       ite_prop_false (fun h => nomatch h)]
     dsimp only
     rw [ite_bool_false (rfl : (!MirTy.beq (.int .isize false) (.int .isize false)) = false)]
@@ -1976,7 +1975,7 @@ private theorem body1_satisfies (q : Query)
     rw [evalStepV2_mk_body1 _ cm mem' _ _ rfl rfl rfl rfl rfl]
     unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2 evalOperandToSlotV2 readPlaceV2
     dsimp only [Captured.body_1, l7, Trusted.MirSemantics.getElem?]
-    rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false),
+    rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false),
       ite_prop_false (fun h => nomatch h)]
     dsimp only
     rw [ite_bool_false (rfl : (!MirTy.beq (.int .isize false) (.int .isize false)) = false)]
@@ -1989,7 +1988,7 @@ private theorem body1_satisfies (q : Query)
     rw [evalStepV2_mk_body1 _ cm mem' _ _ rfl rfl rfl rfl rfl]
     unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2 evalPrimitiveOperandV2 evalOperandToSlotV2 readPlaceV2
     dsimp only [Captured.body_1, l8, Trusted.MirSemantics.getElem?, setElem?]
-    rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false),
+    rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false),
       ite_prop_false (fun h => nomatch h)]
     dsimp only
     rw [ite_bool_false (rfl : (!isPrimitiveReadableTy (.int .isize false)) = false)]
@@ -2016,7 +2015,7 @@ private theorem body1_satisfies (q : Query)
       rw [evalStepV2_term_body1 _ cm mem' _ rfl rfl rfl rfl rfl rfl]
       unfold evalTerminatorV2 evalPrimitiveOperandV2 evalOperandToSlotV2 readPlaceV2
       dsimp only [Captured.body_1, l9, Trusted.MirSemantics.getElem?, liveUninitSlot, setElem?]
-      rw [ite_bool_false (rfl : (!isSupportedV2LocalTy .bool) = false), ite_prop_true rfl]
+      rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ .bool) = false), ite_prop_true rfl]
       dsimp only
       rw [ite_bool_false (rfl : (!isPrimitiveReadableTy .bool) = false), hBZ]
       rfl
@@ -2053,7 +2052,7 @@ private theorem body1_satisfies (q : Query)
       rw [evalStepV2_term_body1 _ cm mem' _ rfl rfl rfl rfl rfl rfl]
       unfold evalTerminatorV2 evalPrimitiveOperandV2 evalOperandToSlotV2 readPlaceV2
       dsimp only [Captured.body_1, l9, Trusted.MirSemantics.getElem?, liveUninitSlot, setElem?]
-      rw [ite_bool_false (rfl : (!isSupportedV2LocalTy .bool) = false), ite_prop_true rfl]
+      rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ .bool) = false), ite_prop_true rfl]
       dsimp only
       rw [ite_bool_false (rfl : (!isPrimitiveReadableTy .bool) = false), hBZ]
       rfl
@@ -2064,11 +2063,11 @@ private theorem body1_satisfies (q : Query)
       rw [evalStepV2_mk_body1 _ cm mem' _ _ rfl rfl rfl rfl rfl]
       unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2 evalPrimitiveOperandV2 evalOperandToSlotV2 readPlaceV2
       dsimp only [Captured.body_1, l_b1_0, Trusted.MirSemantics.getElem?, liveUninitSlot, setElem?]
-      rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false), ite_prop_true rfl]
+      rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false), ite_prop_true rfl]
       dsimp only
       rw [ite_bool_false (rfl : (!isPrimitiveReadableTy (.int .isize false)) = false)]
       dsimp only [Trusted.MirSemantics.getElem?, liveUninitSlot, setElem?]
-      rw [ite_bool_false (rfl : (!isSupportedV2LocalTy (.int .isize false)) = false), ite_prop_true rfl]
+      rw [ite_bool_false (rfl : (unsupportedLocalReadV2 _ (.int .isize false)) = false), ite_prop_true rfl]
       dsimp only [liveUninitSlot, setElem?]
       rw [ite_bool_false (rfl : (!isPrimitiveReadableTy (.int .isize false)) = false)]
       dsimp only

@@ -897,8 +897,7 @@ private theorem stdlib_evalOperandToSlotV2_copy_local_pub
   dsimp only
   rw [hTy, hSlot]
   dsimp only
-  have hNotSupp : (!isSupportedV2LocalTy ty) = false := by rw [hSupp]; rfl
-  rw [hNotSupp]
+  rw [unsupportedLocalReadV2, hSupp]
   rfl
 
 private theorem stdlib_evalOperandToSlotV2_copy_constIdx

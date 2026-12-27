@@ -162,15 +162,18 @@ private theorem endpointCall (site : Site) (h : Ready d s) (live : Live s x t)
        rfl rfl (reborrow h live rfl rfl rfl) rfl rfl rfl ?_
      intro y ok more fresh
      refine steps 1 rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
        (word_ok (h.index hi)) rfl rfl ?_
      refine invoke h (live.extend ok more) fresh cert
        rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
      intro z valid grows
      refine steps 2 rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
        SharedWord.tryBranchOption rfl (SharedWord.branch_ok small) rfl ?_
      refine steps 5 rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
        (word_ok small) rfl rfl ?_
      refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
@@ -187,6 +190,7 @@ private theorem startKey (h : Ready d s) (live : Live s x t)
     Runs api tbProgramMeta post
       (first s stack x 5 body_5 [.ptr addr, word i] [tag t, .none]) := by
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine ReaderSlices.copy h live rfl rfl rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl ?_
   intro y ok more
@@ -210,12 +214,14 @@ private theorem indexKey (h : Ready d s) (valid : Valid s.mem x)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateRange start stop rfl rfl) rfl rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine ReaderSlices.call (x := x) (m := s.mem) rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (ReaderSlices.sliceIndex h valid known order bound) rfl ?_
   intro y a ok more fresh
   refine ⟨_, _, rfl, ?_⟩
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (SharedTry.refDeref SharedRules.shared ok (ReaderSlices.page h)
       fresh h.small (room order bound) rfl rfl rfl) rfl rfl rfl ?_
@@ -229,6 +235,7 @@ private theorem startValue (h : Ready d s) (live : Live s x t)
     Runs api tbProgramMeta post (atFrame s stack x 5 12 5
       (keyDone d i) (keyDoneTags t k a)) := by
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine ReaderSlices.copy h live rfl rfl rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl ?_
   intro y ok more
@@ -252,12 +259,14 @@ private theorem indexValue (h : Ready d s) (valid : Valid s.mem x)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateRange start stop rfl rfl) rfl rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine ReaderSlices.call (x := x) (m := s.mem) rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (ReaderSlices.sliceIndex h valid known order bound) rfl ?_
   intro y b ok more fresh
   refine ⟨_, _, rfl, ?_⟩
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (SharedTry.refDeref SharedRules.shared ok (ReaderSlices.page h)
       fresh h.small (room order bound) rfl rfl rfl) rfl rfl rfl ?_
@@ -274,11 +283,13 @@ private theorem arguments (h : Ready d s) (valid : Valid s.mem x)
     Runs api tbProgramMeta post (atFrame s stack x 5 23 5
       (valueDone d i) (valueDoneTags t k a w b)) := by
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (SharedTry.refDeref SharedRules.shared valid (ReaderSlices.page h)
       keyTag h.small (room ko kb) rfl rfl rfl) rfl rfl rfl ?_
   intro y ok more u
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (SharedTry.refDeref SharedRules.shared ok (ReaderSlices.page h)
       (more.keep _ _ valueTag) h.small (room vo vb) rfl rfl rfl) rfl rfl rfl ?_

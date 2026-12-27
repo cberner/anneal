@@ -358,12 +358,12 @@ or audit them is permitted).
   of `ci/checks/ws_build.py`, where `ci/prebuild_bundled_oleans.py` reuses a
   module only if its source, its imports and the toolchain have the digests
   the cache records; that the job unpacks the cache outside `/scratch` and
-  moves it there whole; that the trunk's own job gets no token, compiles
-  every module, and is the only one to pack and upload a cache, never on
-  `pull_request`; and that the modules reach `ws-test` alone, never an audit
-  job. The compiled files are checked against the cache's own record, not
-  compiled again, so whoever may push to the repository can publish such a
-  cache too.
+  moves it there whole; that on the trunk the step that fetches a cache
+  gets no token, so that the job compiles every module; that only the
+  trunk's job packs and uploads a cache, never on `pull_request`; and that
+  the modules reach `ws-test` alone, never an audit job. The compiled files
+  are checked against the cache's own record, not compiled again, so whoever
+  may push to the repository can publish such a cache too.
 - **Shell `set -e` fail-open traps:** Audit every shell guard in `ci/` and
   `.github/workflows/` for `errexit` suppression—especially `&&`, `||`, `!`,
   `if`, `while`, or `local x=$(cmd)` (command-substitution exit masking) where

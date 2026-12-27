@@ -16,6 +16,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -495,6 +496,26 @@ class FetchOleansTests(unittest.TestCase):
                 (root / rel).unlink()
                 (root / "moved").rename(root / rel)
         self.assertEqual(len(names), 1 + len(fork_image.OLEAN_SCRIPTS))
+
+    def test_name_covers_what_the_compiling_scripts_import(self) -> None:
+        # A module of `ci/` that one of the scripts imports also decides how
+        # the modules are compiled.
+        local = {path.stem: str(path.relative_to(ROOT))
+                 for directory in ("ci", "ci/checks")
+                 for path in (ROOT / directory).glob("*.py")}
+        self.assertIn("anneal_ci_lib", local)
+        for rel in fork_image.OLEAN_SCRIPTS:
+            imported = re.findall(
+                r"^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)",
+                (ROOT / rel).read_text("utf-8"), re.MULTILINE)
+            for module in sorted(set(imported) & set(local)):
+                with self.subTest(script=rel, module=module):
+                    self.assertIn(local[module], fork_image.OLEAN_SCRIPTS)
+        # The scripts that start one another.
+        for rel, started in (
+                ("ci/checks/ws_build.py", "_olean_builder.py"),
+                ("ci/checks/_olean_builder.py", "prebuild_bundled_oleans.py")):
+            self.assertIn(started, (ROOT / rel).read_text("utf-8"))
 
     def test_cache_that_other_scripts_compiled_is_not_taken(self) -> None:
         for name in ("fork-olean-cache", "fork-olean-cache-" + "0" * 32):

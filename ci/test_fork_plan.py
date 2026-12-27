@@ -361,9 +361,10 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn("if", steps[1])
                 # A missing answer runs the step.
                 for step in steps[2:]:
-                    self.assertIn(" ".join(step["if"].split()), (
-                        NEEDED, "${{ !cancelled() && " + NEEDED + " }}",
-                        *OLEAN_CONDITIONS))
+                    allowed = [NEEDED, "${{ !cancelled() && " + NEEDED + " }}"]
+                    if name == "ws-bundle":
+                        allowed += OLEAN_CONDITIONS
+                    self.assertIn(" ".join(step["if"].split()), allowed)
 
     def test_only_a_pull_request_skips_checks(self) -> None:
         tmp = tempfile.TemporaryDirectory()

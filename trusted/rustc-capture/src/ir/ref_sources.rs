@@ -121,6 +121,7 @@ impl CoreCallOp {
             },
             Self::Structural { op } => match op {
                 StructuralOp::Clone { .. } => RefSource::New,
+                StructuralOp::Eq { .. } | StructuralOp::Cmp { .. } => return None,
             },
             Self::SliceGetUncheckedRangeTo
             | Self::SliceGetUncheckedRangeFrom

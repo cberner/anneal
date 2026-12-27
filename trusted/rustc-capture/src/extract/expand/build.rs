@@ -146,6 +146,15 @@ impl<'tcx> Builder<'tcx> {
         mir::Operand::Move(local.into())
     }
 
+    pub(super) fn copy(&self, local: mir::Local) -> mir::Operand<'tcx> {
+        mir::Operand::Copy(local.into())
+    }
+
+    pub(super) fn boolean(&self, value: bool) -> mir::Operand<'tcx> {
+        let bits = mir::interpret::Scalar::from_bool(value);
+        mir::Operand::const_from_scalar(self.tcx, self.tcx.types.bool, bits, self.span)
+    }
+
     /// The payload of an `Option` in `local` that is `Some`.
     pub(super) fn payload(&self, local: mir::Local) -> Result<mir::Operand<'tcx>> {
         let (option, t) = self.option(self.ty(local))?;

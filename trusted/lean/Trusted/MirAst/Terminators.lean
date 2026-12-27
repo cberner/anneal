@@ -164,13 +164,20 @@ through every part before it emits one of these
 (`Trusted.MirSemantics.StructuralContracts`).
 - `.clone ty copies` is `<ty as Clone>::clone`. `copies` says how the library
   clones the elements of the buffers in the value: by copying their bytes, or
-  one by one (`Trusted.MirSemantics.clonesBytesV2`). -/
+  one by one (`Trusted.MirSemantics.clonesBytesV2`).
+- `.eq ty isNe` is `<ty as PartialEq>::eq`, or `ne` if `isNe`.
+- `.cmp ty` is `<ty as Ord>::cmp`.
+
+The arguments of the last two are `&ty`, or `&&ty` if the impl for `&ty`
+forwards to the one for `ty`. -/
 inductive StructuralOp where
   | clone (ty : MirTy) (copies : Bool)
+  | eq (ty : MirTy) (isNe : Bool)
+  | cmp (ty : MirTy)
 
 /-- The types that a `StructuralOp` names. -/
 noncomputable def StructuralOp.types : StructuralOp → List MirTy
-  | .clone ty _ => [ty]
+  | .clone ty _ | .eq ty _ | .cmp ty => [ty]
 
 /-- Operations on the elements of a slice
 (`Trusted.MirSemantics.SliceContracts`).

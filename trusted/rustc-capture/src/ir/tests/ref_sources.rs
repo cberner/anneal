@@ -137,7 +137,11 @@ fn each_operation_of_a_family_names_its_source() {
     ] {
         assert_eq!(CoreCallOp::Slice { op: op.clone() }.ref_source(), None, "{op:?}");
     }
-    for (op, source) in [(StructuralOp::Clone { ty, copies }, Some(RefSource::New))] {
+    for (op, source) in [
+        (StructuralOp::Clone { ty: ty.clone(), copies }, Some(RefSource::New)),
+        (StructuralOp::Eq { ty: ty.clone(), is_ne: false }, None),
+        (StructuralOp::Cmp { ty }, None),
+    ] {
         assert_eq!(CoreCallOp::Structural { op: op.clone() }.ref_source(), source, "{op:?}");
     }
 }

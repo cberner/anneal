@@ -49,6 +49,8 @@ mod ctfe_and_consts;
 mod ctfe_audit_regressions;
 #[path = "ops/dyn_trait.rs"]
 mod dyn_trait;
+#[path = "ops/element_impls.rs"]
+mod element_impls;
 #[path = "ops/enums.rs"]
 mod enums;
 #[path = "ops/generic_items.rs"]
@@ -77,6 +79,8 @@ mod slices_and_arrays;
 mod statics;
 #[path = "ops/structs_and_tuples.rs"]
 mod structs_and_tuples;
+#[path = "ops/structural.rs"]
+mod structural;
 #[path = "ops/sysroot_and_externs.rs"]
 mod sysroot_and_externs;
 #[path = "ops/targets.rs"]

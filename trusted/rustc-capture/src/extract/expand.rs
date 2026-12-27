@@ -27,6 +27,9 @@
 //! The functions that fill a `Vec` from an iterator run a loop over `next` that
 //! capture builds ([`collect`]).
 //!
+//! Clones of a `Vec` or a slice, and comparisons of them by `==`, run a loop
+//! over the elements that capture builds ([`elements`]).
+//!
 //! A contract takes precedence over all of these ([`has_contract`]).
 //!
 //! # Undefined behavior
@@ -68,8 +71,9 @@
 //!   `SubUnchecked` after a test of the overflow. The model tests it, too.
 //! - `NonZero::new` and `get` change the type of a number, and `str::as_bytes`
 //!   that of a reference. The model tests that a `NonZero` is not 0.
-//! - The derived `==` of `ControlFlow` ends in an `unreachable` for a value of
-//!   no variant, which the model tests.
+//! - The derived `==` of `ControlFlow` and of `Result` and the derived `cmp`
+//!   of `Result` end in an `unreachable` for a value of no variant, which the
+//!   model tests.
 //! - `fmt::Arguments::new` and `from_str`, `Argument::new_debug`, and
 //!   `NonNull::from_ref`, `cast`, and `as_ptr` turn references into pointers
 //!   for the message of a panic ([`unsafe_part`]).
@@ -235,6 +239,7 @@ use crate::ir;
 
 mod build;
 mod collect;
+mod elements;
 mod in_place;
 mod loops;
 #[cfg(test)]
@@ -242,6 +247,7 @@ mod tests;
 mod variants;
 
 use collect::Collect;
+use elements::{Elements, forwards_comparison};
 use loops::{Pass, counts_in_usize};
 
 /// A body with this many blocks takes no more library bodies. Library bodies
@@ -352,10 +358,11 @@ impl Expansion<'_, '_> {
 /// inside a type that the model represents by other fields, such as a slice
 /// iterator (`super::calls::iterator_state_ty`).
 ///
-/// - The inherent methods of `Option` and `Result`, and the impls of
-///   `IntoIterator` for `Option`.
+/// - The inherent methods of `Option` and `Result`, their `clone`, `eq` and
+///   `cmp`, and the impls of `IntoIterator` for `Option`.
 /// - The conversions `impl<T, U: From<T>> Into<U> for T`,
 ///   `impl<T> From<T> for T`, and `impl From<bool> for $Int`.
+/// - `clone` of a shared reference.
 /// - The provided methods of `Iterator`, which reach the iterator only through
 ///   its other methods, and the closures and the `ControlFlow` methods with
 ///   which they are written.
@@ -373,6 +380,7 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
         path,
         "<T as core::convert::Into<U>>::into"
             | "<T as core::convert::From<T>>::from"
+            | "core::clone::impls::<impl core::clone::Clone for &T>::clone"
             | "core::iter::adapters::chain::and_then_or_clear"
             | "core::iter::adapters::flatten::and_then_or_clear"
             | "core::iter::adapters::fuse::and_then_or_clear"
@@ -408,6 +416,14 @@ fn expandable(tcx: TyCtxt<'_>, def: DefId, path: &str) -> bool {
     let method = tcx.item_name(def);
     match (trait_path.as_str(), method.as_str()) {
         ("core::convert::From", _) => self_ty.is_integral() && of.args.type_at(1).is_bool(),
+        ("core::clone::Clone", "clone")
+        | ("core::cmp::PartialEq", "eq")
+        | ("core::cmp::Ord", "cmp") => {
+            matches!(
+                adt_path(self_ty).as_deref(),
+                Some("core::option::Option" | "core::result::Result")
+            )
+        }
         ("core::iter::range::Step", "steps_between")
         | ("core::cmp::PartialOrd", "lt" | "le" | "gt" | "ge")
         | ("core::iter::traits::accum::Sum" | "core::iter::traits::accum::Product", _) => {
@@ -543,7 +559,14 @@ struct Library<'tcx> {
     def: DefId,
     path: String,
     /// The body to run instead of the one that `def` has.
-    collect: Option<Collect>,
+    rewrite: Option<Rewrite>,
+}
+
+/// A library function whose body capture builds itself.
+#[derive(Clone, Copy)]
+enum Rewrite {
+    Collect(Collect),
+    Elements(Elements),
 }
 
 /// The library function that the call ending block `bb` runs, if capture
@@ -582,14 +605,20 @@ fn expandable_call<'tcx>(
     // `None` for an impl or a closure in the captured crate, which is a
     // captured body.
     let mut path = core_or_alloc_def_path(tcx, resolved)?;
+    let mut rewrite = None;
     if is_iterator_method(tcx, def) && runs_provided_loop(tcx, typing_env, def, generic_args) {
         callee = ty::Instance::new_raw(def, generic_args);
         resolved = def;
         path = core_or_alloc_def_path(tcx, def)?;
     }
-    let collect = Collect::of(&path);
-    if collect.is_some() {
+    if let Some(collect) = Collect::of(&path) {
+        rewrite = Some(Rewrite::Collect(collect));
         callee = ty::Instance::new_raw(def, generic_args);
+    } else if let Some(elements) = Elements::of(&path) {
+        rewrite = Some(Rewrite::Elements(elements));
+        callee = ty::Instance::new_raw(def, generic_args);
+    } else if forwards_comparison(tcx, &path, generic_args) {
+        // The library's own body runs, as for the functions of `expandable`.
     } else if !expandable(tcx, resolved, &path) {
         return None;
     }
@@ -599,7 +628,7 @@ fn expandable_call<'tcx>(
     if has_contract(tcx, typing_env, def, generic_args, map_or, signature) {
         return None;
     }
-    Some(Library { callee, def: resolved, path, collect })
+    Some(Library { callee, def: resolved, path, rewrite })
 }
 
 /// Whether `body` is what the last MIR pass returns for an ordinary function.
@@ -649,15 +678,21 @@ fn unsafe_part(tcx: TyCtxt<'_>, body: &mir::Body<'_>) -> Option<DefId> {
 /// The body to run for `library`, monomorphized and with panics reported as
 /// [`plain_panics`] describes: the one that `rustc` generates code from, that
 /// of the trait ([`runs_provided_loop`]), or one that capture builds
-/// ([`Collect`]).
+/// ([`Rewrite`]).
 fn library_body<'tcx>(
     tcx: TyCtxt<'tcx>,
     typing_env: TypingEnv<'tcx>,
     library: &Library<'tcx>,
 ) -> Result<mir::Body<'tcx>> {
     let &Library { callee, def, .. } = library;
-    if let Some(collect) = library.collect {
-        return collect.body(tcx, typing_env, callee.def_id(), callee.args);
+    match library.rewrite {
+        Some(Rewrite::Collect(collect)) => {
+            return collect.body(tcx, typing_env, callee.def_id(), callee.args);
+        }
+        Some(Rewrite::Elements(elements)) => {
+            return elements.body(tcx, typing_env, callee.def_id(), callee.args);
+        }
+        None => {}
     }
     // As for a captured function, an intrinsic need not run its body, and a
     // codegen attribute may make the call run other code. This reads only the

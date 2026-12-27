@@ -11,7 +11,10 @@
 
 use std::collections::BTreeSet;
 
-use super::{super::ref_sources::RefSource, *};
+use super::{
+    super::{StructuralOp, VecOp, ref_sources::RefSource},
+    *,
+};
 
 /// A reference or a buffer needs a source if some body of the program runs a
 /// library body. `slice::from_raw_parts` is none, because it makes a reference
@@ -102,6 +105,33 @@ fn a_reference_without_a_source_goes_to_no_library_body() {
     }
     for make in [&number, &read, &looked_at] {
         assert_eq!(check(make, [true, true], 0), Ok(()));
+    }
+}
+
+/// Where the references and buffers come from in the result of every operation
+/// of a family. One without an answer returns no reference and no buffer.
+#[test]
+fn each_operation_of_a_family_names_its_source() {
+    let (mutability, copies, zeroes) = (Mutability::Mut, true, true);
+    let ty = Ty::Vec { elem: Box::new(u8_ty()) };
+    for (op, source) in [
+        (VecOp::IsEmpty, None),
+        (VecOp::Clear, None),
+        (VecOp::Truncate, None),
+        (VecOp::Pop, Some(RefSource::Moved)),
+        (VecOp::Insert, None),
+        (VecOp::Remove, Some(RefSource::Moved)),
+        (VecOp::SwapRemove, Some(RefSource::Moved)),
+        (VecOp::ExtendVec, None),
+        (VecOp::IndexRange { mutability }, Some(RefSource::Reborrowed)),
+        (VecOp::FromElem { elem: ty.clone(), copies, zeroes }, Some(RefSource::New)),
+        (VecOp::FromSlice { elem: ty.clone(), copies }, Some(RefSource::New)),
+        (VecOp::MemTake { ty: ty.clone() }, Some(RefSource::Moved)),
+    ] {
+        assert_eq!(CoreCallOp::Vec { op: op.clone() }.ref_source(), source, "{op:?}");
+    }
+    for (op, source) in [(StructuralOp::Clone { ty, copies }, Some(RefSource::New))] {
+        assert_eq!(CoreCallOp::Structural { op: op.clone() }.ref_source(), source, "{op:?}");
     }
 }
 

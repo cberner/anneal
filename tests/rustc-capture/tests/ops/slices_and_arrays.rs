@@ -356,8 +356,12 @@ fn captures_bound_payloads_and_range_endpoints() {
         for (src, reason) in [
             ("pub fn selected(x: std::ops::Bound<&[u16]>) { let _ = x; }", "Bound"),
             ("pub fn selected(x: std::ops::Bound<&mut [u8]>) { let _ = x; }", "Bound"),
-            ("pub fn selected(x: &Vec<u8>) -> &[u8] { &x[1..] }", "index type"),
-            ("pub fn selected(x: &Vec<u16>) -> &[u16] { &x[..] }", "index type"),
+            (
+                "use std::ops::Bound; pub fn selected(x: &Vec<u8>) -> &[u8] {
+                     &x[(Bound::Excluded(1), Bound::Unbounded)]
+                 }",
+                "index type",
+            ),
         ] {
             let bad = Capture::new(src.as_bytes());
             let out = bad

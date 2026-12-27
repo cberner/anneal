@@ -1579,15 +1579,24 @@ fn struct_ty_try_new_mirrors_struct_layout_valid() {
         }
         .is_supported_v2_local()
     );
-    assert!(
-        !Ty::RawPtr {
-            mutability: Mutability::Shared,
-            pointee: Box::new(Ty::Slice {
-                elem: Box::new(Ty::Vec { elem: Box::new(u8_ty()) }),
-            }),
-        }
-        .is_supported_v2_local()
-    );
+    // Only a bounds check may hold a raw pointer to a slice of `Vec`s, and no
+    // local one to a slice of owned data that no raw pointer may point to and
+    // that has no heap buffer.
+    let slice_ptr = |elem: Ty| Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
+    };
+    let vec_slice_ptr = slice_ptr(Ty::Vec { elem: Box::new(u8_ty()) });
+    assert!(vec_slice_ptr.is_supported_v2_local());
+    assert!(!slice_ptr(Ty::Range { elem: Box::new(usize_ty()) }).is_supported_v2_local());
+    for holder in [
+        vec_slice_ptr.clone(),
+        Ty::Tuple { fields: vec![u8_ty(), vec_slice_ptr.clone()] },
+        Ty::Option { elem: Box::new(vec_slice_ptr.clone()) },
+        Ty::UnsafeCell { inner: Box::new(vec_slice_ptr) },
+    ] {
+        assert!(holder.has_handle_slice_ptr_v2(), "{holder:?}");
+    }
     assert!(
         !Ty::RawPtr {
             mutability: Mutability::Shared,

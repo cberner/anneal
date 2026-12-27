@@ -112,6 +112,31 @@ theorem refute_enum_v2_overflow_pair_slice_elem :
         (.rawPtr .mut (.slice (.tuple [.int .i16 true, .bool]))) = false :=
   ⟨rfl, rfl⟩
 
+/-- Guards `enum_v2_handle_slice_ptr_owned` and
+`enum_v2_handle_slice_ptr_handle`: a raw pointer to a slice of `Vec`s is a local
+type. One to a slice of pairs with a reference is none, nor is one to a slice of
+structs with an `Option<u8>`: no raw pointer may point to such a struct, but it
+owns no heap buffer, so nothing would confine the pointer under Tree Borrows. -/
+theorem refute_enum_v2_handle_slice_ptr_elems :
+    let ptr (elem : MirTy) : MirTy := .rawPtr .shared (.slice elem)
+    let vec : MirTy := .vec (.int .i8 false)
+    let withOption : MirTy := .struct_
+      { id := 9106, size := 2, alignLog2 := 0, fieldOffsets := [0] }
+      [.option (.int .i8 false)]
+    isSupportedV2LocalTy (ptr vec) = true ∧
+    isSupportedV2LocalTy (ptr (.tuple [vec, .ref .shared .bool])) = false ∧
+    isSupportedV2LocalTy (ptr withOption) = false ∧
+    isSupportedTbLocalTy (ptr withOption) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Guard `enum_v2_handle_slice_ptr_nested`: `tyHasHandleSlicePtrV2` also finds
+the pointer in a tuple. -/
+theorem refute_enum_v2_handle_slice_ptr_nested :
+    tyHasHandleSlicePtrV2
+        (.tuple [.bool, .rawPtr .shared (.slice (.vec (.int .i8 false)))]) =
+      true :=
+  rfl
+
 /-- Anti-overreach canary: `Vec`, `Box`, and slices of scalar elements remain
 admitted local types. -/
 theorem positive_enum_v2_vec_box_slice_scalar_elems :

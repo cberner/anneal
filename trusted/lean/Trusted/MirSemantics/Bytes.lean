@@ -888,7 +888,8 @@ mutual
             (fun b => AllocByte.init b none))
       -- A `Vec` handle has `rustc`'s word order (`encodeVecHandleV2`).
       -- Profile v2 admits no raw pointer to a `Vec` or `Box`
-      -- (`isSupportedV2LocalTy`), so no program reads these bytes at
+      -- (`isSupportedV2LocalTy`), except to read the length of a slice of them
+      -- (`tyHasHandleSlicePtrV2`), so no program reads these bytes at
       -- another type. Capacities above `isize::MAX` are already refused above
       -- by `checkValV2`, matching `RawVecInner.cap : UsizeNoHighBit` and
       -- `decodeVecHandleV2`.

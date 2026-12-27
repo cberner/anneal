@@ -760,6 +760,8 @@ pub(super) fn collect_fake_ptr_metadata_locals_v2(
 /// fake borrows of a match guard. So does one whose type leads to a place with
 /// references ([`Ty::needs_ref_holder_v2`]), which only the default profile
 /// admits: a body is the same in every mode if it only has such a type here.
+/// So does what is left of a bounds check in dead code, a pointer that has no
+/// use without the check ([`Ty::has_handle_slice_ptr_v2`]).
 /// Every other local keeps its translation, so this depends only on the body.
 ///
 /// What is left of a fake borrow still counts as a reference for the check that
@@ -776,6 +778,7 @@ pub(crate) fn dead_local_ty(
         return translated;
     }
     match translated {
+        Ok(t) if t.has_handle_slice_ptr_v2() => Ok(Ty::Unit),
         Ok(t) if t.is_sized() && t.is_supported_v2_local() && !t.needs_ref_holder_v2() => Ok(t),
         _ => Ok(Ty::Unit),
     }
@@ -1161,6 +1164,19 @@ pub(crate) fn validate_local_tys_for_mode(
     mode: AliasingMode,
 ) -> Result<(), String> {
     let _scope = mode.enter();
+    // `Trusted.MirSemantics.tyHasHandleSlicePtrV2`: `rustc` reads the length of
+    // a slice whose elements own heap buffers through such a pointer. No other
+    // use of it is modeled, and concurrent bodies do not admit it at all.
+    for (idx, ty) in local_tys.iter().enumerate() {
+        if ty.has_handle_slice_ptr_v2()
+            && (mode == AliasingMode::ConcurrentV2 || !fake_meta_locals.contains(&idx))
+        {
+            return Err(format!(
+                "local _{idx} of type {ty:?}, a raw pointer to data that owns heap buffers, is \
+                 unsupported except in the bounds checks that rustc inserts"
+            ));
+        }
+    }
     match mode {
         AliasingMode::NoAliasingV2 => {
             validate_local_tys_with_exemptions(local_tys, fake_meta_locals)
@@ -3518,16 +3534,15 @@ impl Body {
                             CoreCallOp::SliceGetUncheckedIndex,
                             [Ty::Ref { mutability: in_mut, pointee }, idx_ty],
                         ) if *idx_ty == usize_ty
-                            && matches!(&**pointee, Ty::Slice { elem: e } if e.is_sized_no_ref())
-                            && *in_mut == Mutability::Shared
                             && matches!(
                                 &**pointee,
                                 Ty::Slice { elem: e }
-                                    if dst_ty
-                                        == Ty::Ref {
-                                            mutability: Mutability::Shared,
-                                            pointee: e.clone(),
-                                        }
+                                    if (e.is_sized_no_ref() || e.is_owned_data())
+                                        && dst_ty
+                                            == Ty::Ref {
+                                                mutability: *in_mut,
+                                                pointee: e.clone(),
+                                            }
                             ) => {}
                         (
                             CoreCallOp::PtrAdd { mutability, pointee },
@@ -4007,9 +4022,7 @@ impl Body {
                             CoreCallOp::SliceSplitAt { mutability, elem },
                             [input @ Ty::Ref { mutability: in_mut, pointee }, mid_ty],
                         ) if *mid_ty == usize_ty
-                            && (elem.is_sized_no_ref()
-                                || matches!(elem, Ty::Array { elem: inner, .. }
-                                    if matches!(**inner, Ty::Int(_))))
+                            && (elem.is_sized_no_ref() || elem.is_owned_data())
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && *in_mut == *mutability
                             // Tree Borrows gives shared byte pairs a
@@ -4890,6 +4903,7 @@ impl Body {
                         ) if matches!(&**pointee, Ty::Vec { .. })
                             && *add_ty == usize_ty
                             && dst_ty == Ty::Unit => {}
+                        (CoreCallOp::Slice { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::Vec { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::Structural { op }, tys) if op.types_match(tys, &dst_ty) => {}
                         (CoreCallOp::BoxFromVec, [Ty::Vec { elem }])
@@ -6372,6 +6386,7 @@ impl Body {
                         | CoreCallOp::AtomicFence
                         | CoreCallOp::AtomicCompilerFence
                         | CoreCallOp::SpinLoop => {}
+                        CoreCallOp::Slice { op } => op.types().into_iter().for_each(&mut *f),
                         CoreCallOp::Vec { op } => op.types().into_iter().for_each(&mut *f),
                         CoreCallOp::Structural { op } => op.types().into_iter().for_each(&mut *f),
                     }

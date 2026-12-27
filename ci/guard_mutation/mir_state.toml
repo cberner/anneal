@@ -512,6 +512,17 @@ theorem_name = "refute_boundary_v2_fake_ptr_metadata_requires_fake_assign"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_handle_slice_ptr_fake_only"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "bodyMixesRefsAndRawPtrsV2 confines raw pointers to slices with heap buffers to bounds checks"
+anchor = "  tyListHasHandleSlicePtrV2 body.locals && bodyHasRawPtrLocalV2 body ||"
+replacement = "  false ||"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_handle_slice_ptr_fake_only"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_fake_ptr_metadata_forbids_non_metadata_use"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"

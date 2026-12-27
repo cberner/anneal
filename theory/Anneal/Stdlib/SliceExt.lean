@@ -753,7 +753,8 @@ theorem coreCall_sliceGetUncheckedIndex_ok {m : MemoryState}
       .ok (.ptr p') := by
   unfold execCoreCallOp
   dsimp only
-  have hG1 : (!isSizedNoRefV2Ty elem || !MirTy.beq elem elem) = false := by
+  have hG1 : (!(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) ||
+      !MirTy.beq elem elem) = false := by
     rw [hElem, mirTy_beq_refl elem]; rfl
   rw [ite_bool_false hG1, ite_bool_false hNoUpgrade, hRef]
   dsimp only
@@ -809,7 +810,8 @@ theorem coreCall_sliceGetUncheckedIndex_ub_of_ge {m : MemoryState}
       .error .undefined := by
   unfold execCoreCallOp
   dsimp only
-  have hG1 : (!isSizedNoRefV2Ty elem || !MirTy.beq elem elem) = false := by
+  have hG1 : (!(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) ||
+      !MirTy.beq elem elem) = false := by
     rw [hElem, mirTy_beq_refl elem]; rfl
   rw [ite_bool_false hG1, ite_bool_false hNoUpgrade, hRef]
   dsimp only
@@ -860,7 +862,8 @@ theorem coreCall_sliceGetUncheckedIndex_ub_mut_upgrade {m : MemoryState}
       .error .undefined := by
   unfold execCoreCallOp
   dsimp only
-  have hG1 : (!isSizedNoRefV2Ty elem || !MirTy.beq elem elem) = false := by
+  have hG1 : (!(isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) ||
+      !MirTy.beq elem elem) = false := by
     rw [hElem, mirTy_beq_refl elem]; rfl
   rw [ite_bool_false hG1,
     ite_bool_true (rfl : (Mutability.beq .shared .shared &&

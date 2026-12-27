@@ -59,6 +59,18 @@ a model of it.
      shared `&Atomic` and `&UnsafeCell` references to one allocation.
    - `racyClient_refuted`: two threads writing one `UnsafeCell<u8>` without
      synchronization reach `FaultKind.undefined`, which refutes the claim.
+   - `boundsCheckCallee_admission`: a function may have the raw pointer of a
+     bounds check only for a slice of plain data.
+   - `boundsCheckUses_fault`: no operand on a concurrent machine is such a
+     pointer for a slice of `Vec`s, also if it is a part of a local.
+     `vecPtrTypes_refused`: nor a local of another type that leads to a `Vec`
+     behind a raw pointer.
+     `client_readsNoRefusedLocal`: no local of a client has such a type.
+     `tbOnlyTypes_refused`: the rule costs the machine with Tree Borrows some
+     types that lead to no `Vec`.
+   - `ownedSliceCalls_fault`: the machine refuses `get_unchecked_mut` and
+     `split_at_mut` on slices of owned data, which only the sequential machine
+     models. `ownedSliceCalls_fault_tb`: so does the one with Tree Borrows.
 2. **Mutants of synchronization primitives** (models of
    `tests/corpora/weakmem/*_mutant.rs`). Each mutant is statically admitted
    and has a valid entry, and a replayed trace reaches `FaultKind.undefined`
@@ -737,6 +749,30 @@ theorem retClientVacuous_rejected :
     ¬ ConcurrentClientClaim retClientVacuous :=
   concurrentClientClaim_rejects_vacuous_pre _ (fun _ _ _ _ h => h)
 
+/-- A callee with the locals of a bounds check on a `&mut [elem]`, for which
+`rustc` reads the length through a `*const [elem]`. -/
+@[expose] noncomputable def boundsCheckCallee (elem : MirTy) : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .mut (.slice elem), .rawPtr .shared (.slice elem)]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "canary::bounds_check"
+}
+
+/-- Concurrent code may index a slice of `u8`, but not a slice of `Vec<u8>`:
+nothing there confines the raw pointer to the length, as
+`bodyMixesRefsAndRawPtrsV2` does for sequential code. A thread must not run a
+program with such a function either, because a `!=` can call it. -/
+theorem boundsCheckCallee_admission :
+    let entry := typedBody [] []
+    let admits (elem : MirTy) : Bool × Bool :=
+      let callee := boundsCheckCallee elem
+      let program : Program := { retProg with bodies := [entry, callee] }
+      (bodyCallConcurrentAdmittedV2 callee,
+        concEntryBodyAdmittedV2 program entry)
+    admits (.int .i8 false) = (true, true) ∧
+      admits (.vec (.int .i8 false)) = (false, false) :=
+  ⟨rfl, rfl⟩
+
 /-! ## 4. Shared Fixtures for Memory-Sharing Clients -/
 
 @[expose] noncomputable def mutByteTy : MirTy := .ref .mut byteTy
@@ -1018,6 +1054,60 @@ theorem shareCellClient_claim :
       validConcArgs_intro (entries := shareEntries cellTy) rfl rfl rfl rfl
         rfl rfl rfl rfl rfl,
       ⟨0, rfl⟩, rfl⟩⟩
+
+/-- `struct S(u8)`. -/
+@[expose] noncomputable def structTy : MirTy :=
+  .struct_ { id := 7005, size := 1, alignLog2 := 0, fieldOffsets := [0] }
+    [byteTy]
+
+/-- `fn call(_1: &mut [elem], _2: usize) { let _3: dst = op(_1, _2); }`. -/
+@[expose] noncomputable def sliceCallBody (op : CoreCallOp)
+    (elem dst : MirTy) : Body where
+  argumentCount := 2
+  locals := [.unit, .ref .mut (.slice elem), .int .isize false, dst]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall op [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨3, []⟩
+        (some 1) .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::slice_call"
+
+/-- Whether a thread can call `op` on a slice of one `elem`, which is the
+payload byte, with the index or the middle `0`: `.ok` if it takes the step, and
+the fault otherwise. -/
+@[expose] noncomputable def sliceCall (op : CoreCallOp) (elem dst : MirTy) :
+    Option (Except FaultKind Unit) :=
+  let body := sliceCallBody op elem dst
+  let args := [.slicePtr ⟨some 1, 0, .isize⟩ 1, .scalar ⟨.isize, false, 0⟩]
+  match tryConcStepV2 (mkProg [body])
+      (initOr emptyConcState (syncCm 0) [⟨0, body, args⟩]) stepT0 with
+  | some (.step _) => some (.ok ())
+  | some (.fault k) => some (.error k)
+  | _ => none
+
+/-- `get_unchecked_mut`. -/
+@[expose] noncomputable def getCall (elem : MirTy) :
+    Option (Except FaultKind Unit) :=
+  sliceCall .sliceGetUncheckedIndex elem (.ref .mut elem)
+
+/-- `split_at_mut`. -/
+@[expose] noncomputable def splitCall (elem : MirTy) :
+    Option (Except FaultKind Unit) :=
+  let half : MirTy := .ref .mut (.slice elem)
+  sliceCall (.sliceSplitAt .mut elem) elem (.tuple [half, half])
+
+/-- Both calls run on a slice of `u8`, and `split_at_mut` also on a slice of
+integer arrays. On other elements they fault, also if the element is only a
+struct around the same byte. -/
+theorem ownedSliceCalls_fault :
+    (getCall byteTy = some (.ok ()) ∧ splitCall byteTy = some (.ok ()) ∧
+      splitCall (.array byteTy 1) = some (.ok ())) ∧
+    getCall (.array byteTy 1) = some (.error .unsupported) ∧
+    getCall structTy = some (.error .unsupported) ∧
+    splitCall structTy = some (.error .unsupported) ∧
+    getCall (.vec byteTy) = some (.error .unsupported) ∧
+    splitCall (.vec byteTy) = some (.error .unsupported) :=
+  ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## 6. Racy Non-Atomic `UnsafeCell` Client -/
 
@@ -1770,6 +1860,218 @@ finished with the expected outcome. -/
       else none
     | _ => none
   | _ => none
+
+/-- Steps that read the raw pointer `p` of a bounds check on a `&[elem]`, each
+with the value of `_1`. First `_1` is `p`, and then it is a pair with `p`:
+- `_2 = p as *const u8` and `_2 = p.cast()`;
+- `_3 = PtrMetadata(p)`, which is the length;
+- `_4 = p.is_null()`. -/
+@[expose] noncomputable def boundsCheckUses (elem : MirTy) :
+    List (Val × TbTagVal × Body) :=
+  let bytePtr : MirTy := .rawPtr .shared byteTy
+  let ptrTy : MirTy := .rawPtr .shared (.slice elem)
+  let ptr : Val := .slicePtr ⟨none, 8, .isize⟩ 1
+  let use (ty : MirTy) (value : Val) (tag : TbTagVal)
+      (projection : List ProjectionElem) : List (Val × TbTagVal × Body) :=
+    let body (statements : List StatementKind) (terminator : TerminatorKind) :
+        Val × TbTagVal × Body :=
+      (value, tag, {
+        argumentCount := 0
+        locals := [.unit, ty, bytePtr, .int .isize false, .bool]
+        basicBlocks := [{ statements := statements, terminator := terminator },
+          { statements := [], terminator := .return_ }]
+        identity := "canary::bounds_check_use" })
+    let p : Operand := .copy ⟨1, projection⟩
+    [body [.assign ⟨2, []⟩ (.cast .ptrToPtr p bytePtr)] .return_,
+      body [] (.coreCall (.ptrCast .shared) [p] ⟨2, []⟩ (some 1) .continue_),
+      body [.assign ⟨3, []⟩ (.unaryOp .ptrMetadata p)] .return_,
+      body [] (.coreCall (.ptrIsNull .shared (.slice elem)) [p] ⟨4, []⟩ (some 1)
+        .continue_)]
+  use ptrTy ptr (.ptrTag none) [] ++
+    use (.tuple [ptrTy, .int .isize false])
+      (.tuple [ptr, .scalar ⟨.isize, false, 0⟩])
+      (.seq [.ptrTag none, .none]) [.field 0 ptrTy]
+
+/-- The faults of the first step of a function on the two concurrent machines,
+if `_1` has a value and the others have none. -/
+@[expose] noncomputable def firstStepFaults :
+    Val × TbTagVal × Body → Option FaultKind × Option FaultKind
+  | (value, tag, body) =>
+    let frame : FrameState := {
+      defId := 0, blockIdx := 0, stmtIdx := 0
+      locals := [.immediate (some .unit), .immediate (some value),
+        .immediate none, .immediate none, .immediate none] }
+    let fault {σ : Type} (r : StepResult σ TerminalOut) : Option FaultKind :=
+      match r with
+      | .fault k => some k
+      | _ => none
+    let st : StateTb := {
+      frames := [{ frameId := 1, frame
+                   localTags := [.none, tag, .none, .none, .none] }]
+      nextFrameId := 2, nextTag := 1, allocRootTags := [], memTags := []
+      mem := .empty, tbState := { frames := [], allocTrees := [] } }
+    (fault (evalNonAtomicConcStepV2 (mkProg [body]) 0 emptyConcState
+        (initConcThreadState 0 [frame])),
+      fault (sliceStep { mkProg [body] with mirProfileVersion := 3 } st))
+
+/-- Neither machine reads the pointer if the elements are `Vec`s. A cast of it
+would show the bytes of a `Vec`. The admission of a client refuses the local
+(`boundsCheckCallee_admission`), but a `ConcurrentLibClaim` has no admission. -/
+theorem boundsCheckUses_fault :
+    (boundsCheckUses byteTy).map firstStepFaults =
+        List.replicate 8 (none, none) ∧
+      (boundsCheckUses (.vec byteTy)).map firstStepFaults =
+        List.replicate 8 (some .unsupported, some .unsupported) :=
+  ⟨rfl, rfl⟩
+
+/-- Nor do they read a local of another type that leads to a `Vec` behind a raw
+pointer. No local of a client may have these types. -/
+theorem vecPtrTypes_refused :
+    let slicePtr (elem : MirTy) : MirTy := .rawPtr .shared (.slice elem)
+    let vec : MirTy := .vec byteTy
+    let word : MirTy := .int .isize false
+    let layout : StructLayout :=
+      { id := 1, size := 16, alignLog2 := 3, fieldOffsets := [0] }
+    ([.rawPtr .shared vec, .tuple [.rawPtr .shared vec, word],
+      slicePtr vec, .tuple [slicePtr vec, word], .option (slicePtr vec),
+      .struct_ layout [slicePtr vec], .rawPtr .shared (slicePtr vec),
+      .ref .shared (slicePtr vec)] : List MirTy).map concLocalTyRefused =
+        List.replicate 8 true ∧
+      ([slicePtr byteTy, .tuple [slicePtr byteTy, word],
+        .tuple [.rawPtr .shared byteTy, vec], .ref .shared vec] :
+          List MirTy).map concLocalTyRefused = List.replicate 4 false :=
+  ⟨rfl, rfl⟩
+
+private theorem of_all {α : Type} {f : α → Bool} : ∀ {l : List α} {i : Nat} {x : α},
+    l.all f = true → Trusted.MirSemantics.getElem? l i = some x → f x = true
+  | [], i, _, _, h => by cases i <;> cases h
+  | y :: ys, i, x, all, h => by
+    have ⟨hy, hys⟩ := (Bool.and_eq_true (f y) (ys.all f)).mp all
+    cases i with
+    | zero => cases h; exact hy
+    | succ i => exact of_all (l := ys) hys h
+
+private theorem of_or : ∀ {a b : Bool}, (a || b) = false → a = false ∧ b = false
+  | false, false, _ => ⟨rfl, rfl⟩
+
+private theorem of_any {α : Type} {f : α → Bool} : ∀ {l : List α} {i : Nat} {x : α},
+    l.any f = false → Trusted.MirSemantics.getElem? l i = some x → f x = false
+  | [], i, _, _, h => by cases i <;> cases h
+  | y :: ys, i, x, any, h => by
+    have ⟨hy, hys⟩ := of_or (show (f y || ys.any f) = false from any)
+    cases i with
+    | zero => cases h; exact hy
+    | succ i => exact of_any (l := ys) hys h
+
+private theorem any_eq_false {α : Type} {f : α → Bool} (h : ∀ x, f x = false) :
+    ∀ l : List α, l.any f = false
+  | [] => rfl
+  | x :: xs => (congrArg (· || xs.any f) (h x)).trans (any_eq_false h xs)
+
+private theorem listHasHandleSlicePtr_eq_any : ∀ tys : List MirTy,
+    tyListHasHandleSlicePtrV2 tys = tys.any tyHasHandleSlicePtrV2
+  | [] => rfl
+  | ty :: tys => congrArg (tyHasHandleSlicePtrV2 ty || ·) (listHasHandleSlicePtr_eq_any tys)
+
+/-- So these checks refuse no assignment of a client, and no core call with a
+whole local as its operand. A call runs a body only if one of the two admissions
+of a callee accepts it, and both ask whether a local may have each of the types.
+The admission of the program refuses the raw pointer of a bounds check on a
+slice of `Vec`s. -/
+theorem client_readsNoRefusedLocal (p : Program) (entry body : Body) (id : Nat)
+    (admitted : concEntryBodyAdmittedV2 p entry = true)
+    (found : Trusted.MirSemantics.getElem? p.bodies id = some body)
+    (called : bodyCallConcurrentAdmittedV2 body = true ∨ bodyCallAdmittedV2 body = true) :
+    (∀ (i : Nat) (ty : MirTy), Trusted.MirSemantics.getElem? body.locals i = some ty →
+      concLocalTyRefused ty = false) ∧
+      ∀ rv : Rvalue, rvalueReadsRefusedLocal body.locals rv = false := by
+  have supported : body.locals.all isSupportedV2LocalTy = true := by
+    cases called with
+    | inl h =>
+      unfold bodyCallConcurrentAdmittedV2 at h
+      simp only [Bool.and_eq_true] at h
+      exact h.1.1.1.1.2
+    | inr h =>
+      unfold bodyCallAdmittedV2 at h
+      simp only [Bool.and_eq_true] at h
+      exact h.1.1.1.1.2
+  have noPtr : body.locals.any tyHasHandleSlicePtrV2 = false := by
+    unfold concEntryBodyAdmittedV2 at admitted
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at admitted
+    have only := of_any admitted.1.1.1.2 found
+    unfold bodyOnlySequentialV2 at only
+    exact listHasHandleSlicePtr_eq_any body.locals ▸ (of_or (of_or (of_or only).1).1).2
+  have localOk : ∀ (i : Nat) (ty : MirTy),
+      Trusted.MirSemantics.getElem? body.locals i = some ty →
+        concLocalTyRefused ty = false := by
+    intro i ty h
+    unfold concLocalTyRefused
+    rw [of_all supported h, of_any noPtr h]
+    rfl
+  have operandOk : ∀ op : Operand, operandInRefusedLocal body.locals op = false := by
+    intro op
+    cases op with
+    | constant => rfl
+    | copy place | move place =>
+      unfold operandInRefusedLocal
+      simp only
+      cases h : Trusted.MirSemantics.getElem? body.locals place.localId with
+      | none => rfl
+      | some ty => exact localOk _ _ h
+  have operandsOk := any_eq_false operandOk
+  refine ⟨localOk, fun rv => ?_⟩
+  cases rv with
+  | aggregateOption _ _ op =>
+    cases op <;> simp only [rvalueReadsRefusedLocal, operandOk]
+  | _ => simp only [rvalueReadsRefusedLocal, operandOk, operandsOk, Bool.or_false]
+
+/-- The machine with Tree Borrows refuses to read a local of a type that only
+the sequential Tree Borrows profile has, such as a pointer to a pointer. The
+bytes of a `Vec` do not need that: it is the cost of one rule for both machines.
+No claim speaks about this one. -/
+theorem tbOnlyTypes_refused :
+    let raw (ty : MirTy) : MirTy := .rawPtr .mut ty
+    let holder : MirTy :=
+      .struct_ { id := 1, size := 8, alignLog2 := 3, fieldOffsets := [0] }
+        [raw byteTy]
+    let copy (ty : MirTy) : Val × TbTagVal × Body :=
+      (.ptr ⟨none, 8, .isize⟩, .ptrTag none, {
+        argumentCount := 0
+        locals := [.unit, ty, ty, .unit, .unit]
+        basicBlocks := [
+          { statements := [.assign ⟨2, []⟩ (.use (.copy ⟨1, []⟩))]
+            terminator := .return_ }]
+        identity := "canary::tb_only" })
+    ([raw (raw byteTy), raw holder, .ref .mut holder, .ref .shared (raw byteTy),
+      .option (raw (raw byteTy))] : List MirTy).map
+        (fun ty => (isSupportedTbLocalTy ty, concLocalTyRefused ty)) =
+          List.replicate 5 (true, true) ∧
+      firstStepFaults (copy (raw byteTy)) = (none, none) ∧
+      firstStepFaults (copy (raw (raw byteTy))) =
+        (some .unsupported, some .unsupported) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The machine with Tree Borrows refuses the same calls as
+`ownedSliceCalls_fault`. -/
+theorem ownedSliceCalls_fault_tb :
+    let fault (op : CoreCallOp) (elem dst : MirTy) : Option FaultKind :=
+      match sliceCallTrace op dst
+          [(.ref .mut (.slice elem), .slicePtr ⟨some 3, 0, .isize⟩ 1),
+            (.int .isize false, .scalar ⟨.isize, false, 0⟩)] .continue_ with
+      | .ok _ => none
+      | .error k => some k
+    let get (elem : MirTy) :=
+      fault .sliceGetUncheckedIndex elem (.ref .mut elem)
+    let split (elem : MirTy) :=
+      let half : MirTy := .ref .mut (.slice elem)
+      fault (.sliceSplitAt .mut elem) elem (.tuple [half, half])
+    (get byteTy = none ∧ split byteTy = none ∧
+      split (.array byteTy 1) = none) ∧
+    get (.array byteTy 1) = some .unsupported ∧
+    get structTy = some .unsupported ∧ split structTy = some .unsupported ∧
+    get (.vec byteTy) = some .unsupported ∧
+    split (.vec byteTy) = some .unsupported :=
+  ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem copy_panic_exits_only_on_continue :
     let byte := MirTy.int .i8 false

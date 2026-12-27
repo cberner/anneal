@@ -243,6 +243,21 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
         ],
     },
     LeanDagSpec {
+        module: "Trusted.MirSemantics.SliceContracts",
+        rel_tree: "trusted/lean",
+        deps: &[
+            "Trusted.MirAst",
+            "Trusted.MirModel",
+            "Trusted.MirSemantics.Ops",
+            "Trusted.MirSemantics.Layout",
+            "Trusted.MirSemantics.Memory",
+            "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
+            "Trusted.MirSemantics.AllocContracts",
+            "Trusted.MirSemantics.StructuralContracts",
+        ],
+    },
+    LeanDagSpec {
         module: "Trusted.MirSemantics.Step.V1Core",
         rel_tree: "trusted/lean",
         deps: &[
@@ -288,6 +303,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Iterators",
             "Trusted.MirSemantics.StructuralContracts",
             "Trusted.MirSemantics.VecContracts",
+            "Trusted.MirSemantics.SliceContracts",
             "Trusted.MirSemantics.Step.PlacesV2",
         ],
     },
@@ -428,6 +444,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Iterators",
             "Trusted.MirSemantics.StructuralContracts",
             "Trusted.MirSemantics.VecContracts",
+            "Trusted.MirSemantics.SliceContracts",
             "Trusted.MirSemantics.Step",
             "Trusted.MirSemantics.Boundary",
             "Trusted.MirSemantics.CanaryFixtures",

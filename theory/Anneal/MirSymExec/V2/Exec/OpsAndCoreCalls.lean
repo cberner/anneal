@@ -400,6 +400,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
+  | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionBorrow _ _ | .optionExpect _
   | .optionFallback _
@@ -709,6 +710,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .sliceIndexRange _ _
   | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _ | .sliceSplitAt _ _
+  | .slice _
   | .sliceIndexRangeTo _ _ | .sliceLast _ | .sliceGet _
   | .optionBorrow _ _ | .optionExpect _
   | .optionFallback _

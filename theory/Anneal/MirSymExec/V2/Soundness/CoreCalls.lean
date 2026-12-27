@@ -70,6 +70,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
+  | .slice _ => false
   | .numIsMultipleOf _ _ => false
   | .numNextMultipleOf _ _ => false
   | .numDivCeil _ _ => false
@@ -842,6 +843,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | slice _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionBorrow _ _
   | optionExpect _
@@ -999,6 +1001,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .sliceSortByKey _ => false
   | .sliceIsEmpty _ => false
   | .sliceSplitAt _ _ => false
+  | .slice _ => false
   | .numIsMultipleOf _ _ => false
   | .numNextMultipleOf _ _ => false
   | .numDivCeil _ _ => false
@@ -2173,6 +2176,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | sliceLen | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
   | sliceGetUncheckedRange | sliceGetUncheckedIndex | sliceIndexRange _ _
   | sliceIndexRangeFrom _ _ | sliceIsEmpty _ | sliceSplitAt _ _
+  | slice _
   | sliceIndexRangeTo _ _ | sliceGet _ | sliceLast _
   | optionBorrow _ _
   | optionExpect _

@@ -19,7 +19,7 @@ use crate::mir_shared::check_neon_session;
 
 use super::{
     core_def_path, core_or_alloc_def_path, is_core_manually_drop_adt, is_core_maybe_uninit_adt, is_global_allocator, is_nonnull_ptr_ty, non_null_core_call_op, parse_core_cmp_ord_int_clamp, parse_core_num_impl_method, sysroot_core_crate, try_verify_sysroot_default_call, try_verify_sysroot_fmt_write_str_call, try_verify_sysroot_int_from_call, try_verify_sysroot_int_try_from_call, try_verify_sysroot_ord_cmp_call, try_verify_sysroot_partial_eq_call, try_verify_sysroot_slice_to_array_call,
-    structural_clone_op, vec_core_call_op, vec_index_range_op,
+    slice_core_call_op, structural_clone_op, vec_core_call_op, vec_index_range_op,
 };
 
 /// The single const argument of a stdarch intrinsic. Only values that fit in
@@ -691,9 +691,9 @@ fn try_key_call<'tcx>(
 /// - `<[T]>::get_unchecked::<I>`
 ///   (`get_unchecked<I>(&self, index: I) -> &I::Output`), admitted for
 ///   `I = Range<usize>`, `RangeTo<usize>`, `RangeFrom<usize>` (over integer
-///   slices `[Int]`), or `usize` (over sized ref-free elements,
-///   `SliceIndex<[T]>` in `library/core/src/slice/index.rs`);
-///   `get_unchecked_mut` is not captured;
+///   slices `[Int]`), or `usize` (over sized ref-free elements and owned data,
+///   `SliceIndex<[T]>` in `library/core/src/slice/index.rs`), and
+///   `<[T]>::get_unchecked_mut::<usize>` over the same elements;
 /// - `<*const T>::{add, offset, sub, wrapping_offset, wrapping_add,
 ///   wrapping_sub, byte_offset, byte_add, byte_sub, wrapping_byte_offset,
 ///   wrapping_byte_add, wrapping_byte_sub, cast, is_null, is_aligned, read,
@@ -754,8 +754,9 @@ fn try_key_call<'tcx>(
 ///
 /// It also maps the `Vec<T, Global>` and `Box<T, Global>` methods matched
 /// below, whose contracts are stated in `Trusted.MirSemantics.AllocContracts`,
-/// and the calls that clone, move, or drop their elements
-/// ([`vec_core_call_op`]).
+/// the calls that clone, move, or drop their elements
+/// ([`vec_core_call_op`]), and further slice operations
+/// ([`slice_core_call_op`]).
 ///
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L101-L138
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L639-L660
@@ -935,6 +936,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     }
     if let Some(op) = non_null_core_call_op(tcx, &path, fn_args) {
         return op;
+    }
+    if let Some(op) = slice_core_call_op(tcx, &path, fn_args)? {
+        return Ok(op);
     }
     if let Some(op) = structural_clone_op(tcx, typing_env, def_id, &path, fn_args)? {
         return Ok(op);

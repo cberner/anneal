@@ -1566,6 +1566,53 @@ noncomputable def deallocateFrameAccesses (mem : MemoryState) :
   | [] => []
   | s :: rest => deallocateLocalAccess mem s ++ deallocateFrameAccesses mem rest
 
+/-- Whether no local of a client may have the type `ty`: no local of Profile v2
+may have it (`isSupportedV2LocalTy`), or it has a raw pointer to a slice with
+heap buffers (`tyHasHandleSlicePtrV2`). No local of Profile v2 may have a raw
+pointer to a `Vec`, a struct with a pointer to such a slice, or a pointer to
+such a pointer.
+
+The machine with Tree Borrows asks the same. So its assignments also refuse to
+read a type that only the sequential Tree Borrows profile has for a local
+(`isSupportedTbLocalTy`), such as a pointer to a pointer. -/
+noncomputable def concLocalTyRefused (ty : MirTy) : Bool :=
+  !isSupportedV2LocalTy ty || tyHasHandleSlicePtrV2 ty
+
+/-- Whether an operand is a local with such a type, or a part of one. If it is a
+whole local, `readPlaceV2` checks that a local may have the type, but not if it
+is a part. -/
+noncomputable def operandInRefusedLocal (bodyLocals : List MirTy) :
+    Operand → Bool
+  | .copy place | .move place =>
+    match Trusted.MirSemantics.getElem? bodyLocals place.localId with
+    | some ty => concLocalTyRefused ty
+    | none => false
+  | .constant _ => false
+
+/-- Whether an operand of `rv` is such a local, or a part of one. No assignment
+of a concurrent machine has such an operand. After a cast, a raw pointer to a
+`Vec` would show the bytes that the model has for the `Vec`, which are not those
+of Rust. The admission checks refuse the local, but a `ConcurrentLibClaim` does
+not ask for them (#235).
+
+This check does not take the place of an admission. The kinds of values that
+have a place and no operand are not checked. With a raw borrow or a fake borrow
+of a field next to a `Vec`, a body without an admission still gets a raw pointer
+that it can make reach the `Vec`, also if every local may have its type
+(`FIXME(#222)`, `FIXME(#235)`). -/
+noncomputable def rvalueReadsRefusedLocal (bodyLocals : List MirTy) :
+    Rvalue → Bool
+  | .use op | .useRetag op | .unaryOp _ op | .cast _ op _ | .reifyFnPtr _ op _
+  | .repeat_ op _ _ | .aggregateRangeTo _ op | .aggregateRangeFrom _ op
+  | .aggregateUnion _ _ op | .aggregateOption _ _ (some op) =>
+    operandInRefusedLocal bodyLocals op
+  | .binaryOp _ a b | .aggregateRange _ a b | .aggregateRawPtr _ _ a b =>
+    operandInRefusedLocal bodyLocals a || operandInRefusedLocal bodyLocals b
+  | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops
+  | .aggregateAdtEnum _ _ ops => ops.any (operandInRefusedLocal bodyLocals)
+  | .discriminant _ | .ref _ _ | .addressOf _ _ | .fakeAddressOf _
+  | .aggregateOption _ _ none | .aggregateOrdering _ | .unsupported => false
+
 /-- Whether `op` is a synchronizing atomic operation executed by
 `evalAtomicConcCallV2` rather than `evalNonAtomicConcStepV2`. -/
 noncomputable def isAtomicCoreOp : CoreCallOp → Bool
@@ -1597,6 +1644,13 @@ noncomputable def sliceCopyAccesses (elem : MirTy) (src dst : PtrVal) (count : N
         .ok [{ kind := .read, allocId := s, offset := src.offsetBytes.toNat, size := size },
              { kind := .write, allocId := d, offset := dst.offsetBytes.toNat, size := size }]
       | _, _ => .error .undefined
+
+/-- Whether the concurrent machine runs `op`, which is `get_unchecked(_mut)` of
+an index or `split_at(_mut)`, on a slice of `elem`. The sequential machine also
+runs these calls on slices of owned data, such as structs and `Vec`s. -/
+noncomputable def concSliceElemAdmittedV2 : CoreCallOp → MirTy → Bool
+  | .sliceSplitAt _ _, .array (.int _ _) _ => true
+  | _, elem => isSizedNoRefV2Ty elem
 
 /-- The memory that a core operation other than an atomic one accesses, apart
 from the locals in memory that hold its operands or take its result.
@@ -1652,7 +1706,7 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   -- Tree Borrows calls. nonAtomicCoreOpAccessesTb delegates these here.
   | .optionBorrow _ _, _ | .optionExpect _, _
   | .optionFallback false, [_, (.ref _ _, _)] => .error .unsupported
-  | .unsafeCellGet _, _ | .unsafeCellRawGet _, _
+  | .unsafeCellGet _, _
   | .atomicNew _, _ | .atomicIntoInner _, _
   | .atomicAsPtr _, _ | .spinLoop, _
   | .orderingTest _, _
@@ -1676,12 +1730,18 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
   | .intToLeBytes _ _, _ | .intFromLeBytes _ _, _
   | .intToBeBytes _ _, _ | .intFromBeBytes _ _, _
   | .intToNeBytes _ _, _ | .intFromNeBytes _ _, _ | .intFrom _ _ _ _, _
-  | .intTryFrom _ _ _ _, _ | .ptrCast _, _
-  | .ptrNull _ _, _ | .ptrIsNull _ _, _ | .ptrIsAligned _ _, _
-  | .ptrSliceFromRawParts _ _, _ | .nonNullNewUnchecked _, _
+  | .intTryFrom _ _ _ _, _
+  | .ptrNull _ _, _
   | .optionFallback _, _ | .fromResidualOption _, _
   | .simdSplat _, _ | .simdFromArray _, _ | .simdToArray _, _ =>
     .ok []
+  -- These use only the address of a raw pointer. As in an assignment
+  -- (`rvalueReadsRefusedLocal`), its type must be one that a local may have.
+  | .unsafeCellRawGet _, (ty, _) :: _ | .ptrCast _, (ty, _) :: _
+  | .ptrIsNull _ _, (ty, _) :: _ | .ptrIsAligned _ _, (ty, _) :: _
+  | .ptrSliceFromRawParts _ _, (ty, _) :: _
+  | .nonNullNewUnchecked _, (ty, _) :: _ =>
+    if concLocalTyRefused ty then .error .unsupported else .ok []
   -- Try::branch validates the active payload before transferring it.
   | .tryBranchResult ok _, [(_, .adtVal 0 (.tuple [v]))] =>
     .ok (refValAccesses mem ok v)
@@ -1751,6 +1811,10 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
         | some aid =>
           .ok (reads ++ [{ kind := .write, allocId := aid
                            offset := dst.offsetBytes.toNat, size := size }])
+  | .sliceGetUncheckedIndex, (.ref _ (.slice elem), _) :: _
+  | .sliceSplitAt _ elem, _ =>
+    if concSliceElemAdmittedV2 op elem then .ok (argRefValAccesses mem argVals)
+    else .error .unsupported
   | .sliceCopyWithin elem, _ =>
     match sliceCopyWithinRegion mem elem argVals .unit with
     | .error k => .error k
@@ -1758,11 +1822,11 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     | .ok (some (src, dst, count)) => sliceCopyAccesses elem src dst count
   | .sliceGetRange _, _
   | .sliceLen, _ | .sliceGetUncheckedRangeTo, _ | .sliceGetUncheckedRangeFrom, _
-  | .sliceGetUncheckedRange, _ | .sliceGetUncheckedIndex, _
+  | .sliceGetUncheckedRange, _
   | .sliceIndexRange _ _, _ | .sliceIndexRangeFrom _ _, _
   | .sliceIndexRangeTo _ _, _ | .sliceLast _, _ | .sliceGet _, _
   | .sliceAsChunksMut _ _, _
-  | .sliceIsEmpty _, _ | .sliceSplitAt _ _, _
+  | .sliceIsEmpty _, _
   | .sliceFirstChunk _ _, _ | .sliceLastChunk _ _, _ | .sliceAsChunks _ _, _
   | .arrayRefTryFromSlice _ _, _ | .arrayTryFromSlice _ _, _
   | .sliceAsPtr _, _ | .sliceAsMutPtr _, _
@@ -1794,8 +1858,11 @@ noncomputable def stepAccessesV2 (p : Program) (body : Body) (frame : FrameState
       match placeStaticTyV2 body.locals dst with
       | none => .error .unsupported
       | some dstTy =>
-        .ok (rvalueReadAccesses body.locals frame.locals mem dstTy rvalue ++
-             destReadAndWriteAccesses body.locals frame.locals mem dst dstTy)
+        if rvalueReadsRefusedLocal body.locals rvalue then
+          .error .unsupported
+        else
+          .ok (rvalueReadAccesses body.locals frame.locals mem dstTy rvalue ++
+            destReadAndWriteAccesses body.locals frame.locals mem dst dstTy)
     | some (.placeMention place) =>
       .ok (indexProjReadAccesses body.locals frame.locals place.projection ++
         match place.projection with
@@ -2598,6 +2665,10 @@ noncomputable def bodyUsesVariantOnlySequentialV2 (body : Body) : Bool :=
 - a local has a type whose references only that machine follows
   (`tyNeedsRefHolderV2`), or the signature nests references in another way
   (`bodyHasNestedRefSignatureV2`);
+- a local has a raw pointer to a slice with heap buffers
+  (`tyHasHandleSlicePtrV2`), which only the checks for that machine confine to
+  the length of the slice. A concurrent callee is not even asked for
+  `bodyFakeAddressOfValidV2` (FIXME(#222));
 - a statement or a terminator is one that only that machine runs
   (`stmtOnlySequentialV2`, `termOnlySequentialV2`,
   `bodyUsesVariantOnlySequentialV2`).
@@ -2608,6 +2679,7 @@ take these, too. But nothing shows that its lists of memory accesses
 capture does for concurrent programs. -/
 noncomputable def bodyOnlySequentialV2 (body : Body) : Bool :=
   tyListNeedsRefHolderV2 body.locals || bodyHasNestedRefSignatureV2 body ||
+    tyListHasHandleSlicePtrV2 body.locals ||
     body.basicBlocks.any (fun bb =>
       bb.statements.any (stmtOnlySequentialV2 body.locals) ||
         termOnlySequentialV2 bb.terminator) ||
@@ -3696,7 +3768,9 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   | .memAlignOfVal ty, [(.ref .shared _, argVal)] =>
     .ok ([], sliceRetag .shared ty argVal tmeta.implicitWrites)
   | .sliceSplitAt reqMut elem, [(.ref _ (.slice _), argVal), _] =>
-    .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+    if concSliceElemAdmittedV2 op elem then
+      .ok ([], sliceRetag reqMut (.slice elem) argVal tmeta.implicitWrites)
+    else .error .unsupported
   | .sliceLen, [(.ref _ pt, argVal)]
   | .sliceAsPtr _, [(.ref .shared pt, argVal)]
   | .sliceIsEmpty _, [(.ref _ pt, argVal)] =>
@@ -3706,9 +3780,12 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
     .ok ([], sliceRetag .mut (.slice elem) argVal false)
   | .sliceGetUncheckedRangeTo, [(.ref inMut pt, argVal), _]
   | .sliceGetUncheckedRangeFrom, [(.ref inMut pt, argVal), _]
-  | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _]
-  | .sliceGetUncheckedIndex, [(.ref inMut pt, argVal), _] =>
+  | .sliceGetUncheckedRange, [(.ref inMut pt, argVal), _] =>
     .ok ([], sliceRetag inMut pt argVal tmeta.implicitWrites)
+  | .sliceGetUncheckedIndex, [(.ref inMut (.slice elem), argVal), _] =>
+    if concSliceElemAdmittedV2 op elem then
+      .ok ([], sliceRetag inMut (.slice elem) argVal tmeta.implicitWrites)
+    else .error .unsupported
   | .sliceIndexRangeTo reqMut elem, [(.ref _ pt, v), _]
   | .sliceIndexRange reqMut elem, [(.ref _ pt, v), _]
   | .sliceIndexRangeFrom reqMut elem, [(.ref _ pt, v), _] =>
@@ -3974,6 +4051,9 @@ noncomputable def stepAccessesV3Tb (p : Program) (progMeta : TbProgramMeta)
       match placeStaticTyV2 body.locals dst with
       | none => .error .unsupported
       | some dstTy =>
+        if rvalueReadsRefusedLocal body.locals rvalue then
+          .error .unsupported
+        else
         let dstIdOpt :=
           if dst.projection.isEmpty then Option.some dst.localId
           else Option.none

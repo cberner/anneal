@@ -1342,3 +1342,54 @@ fn fake_ptr_metadata_predicates_cover_every_arm() {
         2,
     ));
 }
+
+/// `rustc` reads the length of a `&mut [Vec<u8>]` for a bounds check through a
+/// `*const [Vec<u8>]`. A body may have such a local for nothing else, although
+/// it may use a `*const [u8]` in other ways, and concurrent bodies refuse it.
+#[test]
+fn pointers_to_slices_with_heap_buffers_only_serve_bounds_checks() {
+    let vec_u8 = Ty::Vec { elem: Box::new(u8_ty()) };
+    let body = |elem: Ty, make_ptr: bool, mode: AliasingMode| {
+        let slice = Ty::Slice { elem: Box::new(elem) };
+        let mut statements = Vec::new();
+        if make_ptr {
+            let place = Place { local: 1, projection: vec![PlaceElem::Deref] };
+            statements.push(Statement::Assign { local: 2, value: Rvalue::FakeAddressOf { place } });
+            let operand = Operand::Move { local: 2 };
+            let value = Rvalue::Unary { op: UnOp::PtrMetadata, operand };
+            statements.push(Statement::Assign { local: 0, value });
+        }
+        let first = if make_ptr { usize_ty() } else { Ty::Unit };
+        let arg = if make_ptr {
+            Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(slice.clone()) }
+        } else {
+            u8_ty()
+        };
+        Body::try_new_with_callees_abi_mode_and_vtables(
+            1,
+            false,
+            vec![
+                first,
+                arg,
+                Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(slice) },
+            ],
+            vec![Block { statements, terminator: Terminator::Ret, cleanup: false }],
+            "rust-path-v1::handle_slice_ptr".into(),
+            std::collections::BTreeSet::new(),
+            AbiKind::Rust,
+            mode,
+            Vec::new(),
+        )
+    };
+    use AliasingMode::{ConcurrentV2, NoAliasingV2, TreeBorrowsV3};
+    for mode in [NoAliasingV2, TreeBorrowsV3] {
+        body(u8_ty(), true, mode).unwrap();
+        body(u8_ty(), false, mode).unwrap();
+        body(vec_u8.clone(), true, mode).unwrap();
+    }
+    body(u8_ty(), true, ConcurrentV2).unwrap();
+    for (make_ptr, mode) in [(false, NoAliasingV2), (false, TreeBorrowsV3), (true, ConcurrentV2)] {
+        let err = body(vec_u8.clone(), make_ptr, mode).unwrap_err();
+        assert!(err.contains("a raw pointer to data that owns heap buffers"), "{err}");
+    }
+}

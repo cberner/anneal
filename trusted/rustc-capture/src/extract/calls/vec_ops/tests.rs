@@ -32,6 +32,9 @@ fn only_the_sequential_model_has_library_operations() {
         pub fn from_slice(s: &[u8]) -> Vec<u8> { Vec::from(s) }
         pub fn take(v: &mut Vec<u8>) -> Vec<u8> { core::mem::take(v) }
         pub fn clone_vec(v: &Vec<u8>) -> Vec<u8> { v.clone() }
+        pub fn swap(s: &mut [u8]) { s.swap(0, 1) }
+        pub fn reverse(s: &mut [u8]) { s.reverse() }
+        pub fn binary_search(s: &[u8]) -> bool { s.binary_search(&1).is_ok() }
     ";
     let options = |opts: &mut rustc_session::config::Options| {
         opts.unstable_opts.mir_preserve_ub = true;

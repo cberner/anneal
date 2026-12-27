@@ -607,3 +607,33 @@ pub const BUDDY_PATHS: &[(&str, &str)] = &[
     ("untrack", "tree_store::page_store::base::PageTracker::remove"),
     ("reset", "tree_store::page_store::base::PageTracker::reset"),
 ];
+
+pub const GAP_PATHS: &[(&str, &str)] = &[
+    ("next", "table::Cursor::<'a, K, V>::next"),
+    ("prev", "table::Cursor::<'a, K, V>::prev"),
+    ("peekNext", "table::Cursor::<'a, K, V>::peek_next"),
+    ("peekPrev", "table::Cursor::<'a, K, V>::peek_prev"),
+    ("wrapNext", "tree_store::btree_cursor::BtreeCursor::<K, V>::next"),
+    ("wrapPrev", "tree_store::btree_cursor::BtreeCursor::<K, V>::prev"),
+    ("wrapPeekNext", "tree_store::btree_cursor::BtreeCursor::<K, V>::peek_next"),
+    ("wrapPeekPrev", "tree_store::btree_cursor::BtreeCursor::<K, V>::peek_prev"),
+    ("innerNext", "tree_store::btree_cursor::Cursor::<K, V>::next"),
+    ("innerPrev", "tree_store::btree_cursor::Cursor::<K, V>::prev"),
+    ("innerPeekNext", "tree_store::btree_cursor::Cursor::<K, V>::peek_next"),
+    ("innerPeekPrev", "tree_store::btree_cursor::Cursor::<K, V>::peek_prev"),
+    ("seekLower", "tree_store::btree_cursor::BtreeCursor::<K, V>::seek_lower_bound"),
+    ("seekUpper", "tree_store::btree_cursor::BtreeCursor::<K, V>::seek_upper_bound"),
+    ("fromLower", "tree_store::btree_cursor::Position::<'a>::from_lower_bound"),
+    ("fromUpper", "tree_store::btree_cursor::Position::<'a>::from_upper_bound"),
+    ("guards", "tree_store::btree_cursor::entry_guards"),
+];
+
+pub const DRAFT_PATHS: &[(&str, &str)] = &[
+    ("mark", "transactions::TableNamespace::set_dirty"),
+    ("any", "transaction_tracker::TransactionTracker::any_savepoint_exists"),
+    ("disable", "tree_store::page_store::base::PageTracker::disable"),
+    ("point", "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::get"),
+    ("readTree", "tree_store::btree::BtreeMut::<K, V>::read_tree"),
+    ("get", "tree_store::btree::BtreeMut::<K, V>::get"),
+    ("range", "tree_store::btree::BtreeMut::<K, V>::range_bounds"),
+];

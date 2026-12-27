@@ -1322,6 +1322,94 @@ program this reduces (`rfl`) to `claim`. -/
   | false => claim
   | true => claim ∧ exits
 
+/-! ## Extents of raw pointers in concurrent programs -/
+
+/-- Whether a raw pointer of type `src` that becomes one of type `dst` reaches
+no further than before: the pointee stays the same type, or both pointees have
+a known layout and the new one is not larger. -/
+noncomputable def rawPtrExtentKeptV2 (src dst : Option MirTy) : Bool :=
+  match src, dst with
+  | some (.rawPtr _ srcPt), some (.rawPtr _ dstPt) =>
+    MirTy.beq srcPt dstPt ||
+      match layoutOfTyV2 srcPt, layoutOfTyV2 dstPt with
+      | some srcLay, some dstLay => Nat.ble dstLay.size srcLay.size
+      | _, _ => false
+  | _, _ => false
+
+/-- Whether `rv` gives no raw pointer more reach than the pointer or reference
+that it is made from, if the locals have the types `locals`. Each kind of value
+and of cast has its name here, so a new one cannot pass unnoticed.
+
+- `mem::transmute` to a raw pointer keeps the extent as `rawPtrExtentKeptV2`
+  says. `evalTransmuteV2` refuses every other type that holds a raw pointer.
+- `ptr::slice_from_raw_parts` is made of the aggregate, whose length is known
+  only at run time. The body may not use it.
+- `rawPtrsConfinedToUnsafeCellV2` itself has the rules for `.addressOf`, for
+  `BinOp.offset`, and for the casts `.ptrToPtr` and `.intToPtr`.
+- `.unsize` turns a pointer to an array into one to a slice of the same length,
+  or one to a value into one to the same value as a trait object.
+  `.fakeAddressOf` keeps the pointee. The other kinds copy a pointer or make
+  none. -/
+noncomputable def rvalueKeepsRawPtrExtentV2 (locals : List MirTy) :
+    Rvalue → Bool
+  | .cast .transmute opnd (.rawPtr mutability pt) =>
+    rawPtrExtentKeptV2 (operandTy? locals opnd)
+      (some (.rawPtr mutability pt))
+  | .aggregateRawPtr _ _ _ _ => false
+  | .cast .transmute _ _ | .cast .intToInt _ _ | .cast .ptrToPtr _ _
+  | .cast .intToPtr _ _ | .cast .ptrToInt _ _ | .cast .unsize _ _
+  | .cast .boxAsRef _ _ | .cast .unsafeFnPointer _ _ | .cast .unsupported _ _
+  | .use _ | .useRetag _ | .binaryOp _ _ _ | .unaryOp _ _ | .discriminant _
+  | .ref _ _ | .addressOf _ _ | .fakeAddressOf _ | .aggregateTuple _
+  | .aggregateArray _ _ | .repeat_ _ _ _ | .aggregateRangeTo _ _
+  | .aggregateRangeFrom _ _ | .aggregateRange _ _ _ | .aggregateOption _ _ _
+  | .aggregateStruct _ _ | .aggregateUnion _ _ _ | .aggregateAdtEnum _ _ _
+  | .aggregateOrdering _ | .reifyFnPtr _ _ _ | .unsupported => true
+
+/-- Whether no operation in `body` gives a raw pointer more reach than the
+pointer or reference that it is made from. `Trusted.Concurrency` requires this
+of the entry bodies of a client and of every body that a direct call runs. A
+pointer from `UnsafeCell::get` or `Atomic::as_ptr` may be used only for the
+memory of its cell, but the concurrent machine does not check that: through a
+wider pointer, a body could reach the bytes next to the cell, which a reference
+may borrow.
+
+- An assignment does what `rvalueKeepsRawPtrExtentV2` says.
+- `<*mut T>::cast::<U>`, which is also `NonNull::cast` and `NonNull::as_ptr`
+  (`CoreCallOp.ptrCast`), keeps the extent as `rawPtrExtentKeptV2` says.
+- `ptr::slice_from_raw_parts` and `ptr::slice_from_raw_parts_mut` take a length
+  that is known only at run time. The body may not use them.
+- Nor may it use `<[T]>::as_ptr` and `<[T]>::as_mut_ptr`: they point to a whole
+  element, but the slice may be empty, with other memory behind it.
+
+The other core calls have no name here. The concurrent machine runs only atomic
+operations, which move a pointer as it is, and calls with an entry in
+`Trusted.Concurrency.nonAtomicCoreOpAccesses`. Of these, the ones that make a
+raw pointer keep the pointee, like `UnsafeCell::get`, or make a null pointer.
+The machine also refuses `copy_nonoverlapping` as a statement. -/
+noncomputable def rawPtrsKeepExtentV2 (body : Body) : Bool :=
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ rv => rvalueKeepsRawPtrExtentV2 body.locals rv
+      | .storageLive _ | .storageDead _ | .nop | .placeMention _
+      | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
+      | .setDiscriminant _ _ | .unsupported => true) &&
+    match bb.terminator with
+    | .coreCall (.ptrCast _) args dst _ _ =>
+      args.all (fun arg =>
+        rawPtrExtentKeptV2 (operandTy? body.locals arg)
+          (operandTy? body.locals (.copy dst)))
+    | .coreCall (.ptrSliceFromRawParts _ _) _ _ _ _
+    | .coreCall (.sliceAsPtr _) _ _ _ _
+    | .coreCall (.sliceAsMutPtr _) _ _ _ _ => false
+    | .coreCall _ _ _ _ _
+    | .goto _ | .switchInt _ _ | .return_ | .unreachable | .unwindResume
+    | .assert _ _ _ _ _ | .call _ _ _ _ _ | .sysrootCall _ _ _ _ _
+    | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+    | .callIndirect _ _ _ _ _ _ | .osSync _ _ _ _ _ | .drop _ _ _
+    | .unsupported => true)
+
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory
 `q.callerMem`.

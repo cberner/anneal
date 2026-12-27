@@ -71,6 +71,11 @@ a model of it.
    - `ownedSliceCalls_fault`: the machine refuses `get_unchecked_mut` and
      `split_at_mut` on slices of owned data, which only the sequential machine
      models. `ownedSliceCalls_fault_tb`: so does the one with Tree Borrows.
+   - `wideBody_admission`: a pointer to a cell may be cast to a pointee of
+     the same or a smaller size, but not to one that reaches beyond the cell.
+   - `unnamedCoreCall_refused`: no concurrent step runs a core call that
+     `nonAtomicCoreOpAccesses` does not name. `copyCall_refused`: it names no
+     copy of memory, such as `ptr::copy`.
 2. **Mutants of synchronization primitives** (models of
    `tests/corpora/weakmem/*_mutant.rs`). Each mutant is statically admitted
    and has a valid entry, and a replayed trace reaches `FaultKind.undefined`
@@ -772,6 +777,77 @@ theorem boundsCheckCallee_admission :
     admits (.int .i8 false) = (true, true) ∧
       admits (.vec (.int .i8 false)) = (false, false) :=
   ⟨rfl, rfl⟩
+
+/-- `usize`. -/
+@[expose] noncomputable def wordTy : MirTy := .int .isize false
+
+/-- `const n` of type `ty`. -/
+@[expose] noncomputable def constOp (ty : MirTy) (n : Nat) : Operand :=
+  .constant ⟨ty, .scalar (BitVec.ofNat 128 n)⟩
+
+/-- The body that `anneal-rustc-capture` gives to `wide`, with the pointee of
+the cast and the value written through it as parameters:
+```text
+#[repr(C)]
+struct N { cell: UnsafeCell<usize>, other: usize }
+unsafe fn wide(c: &N) {
+    unsafe { c.cell.get().cast::<[usize; 2]>().write([1, 2]) }
+}
+``` -/
+@[expose] noncomputable def wideBody (pointee : MirTy) (value : Rvalue) :
+    Body where
+  argumentCount := 1
+  isUnsafe := true
+  locals := [.unit,
+    .ref .shared (.struct_
+      { id := 7004, size := 16, alignLog2 := 3, fieldOffsets := [0, 8] }
+      [.unsafeCell wordTy, wordTy]),
+    .rawPtr .mut pointee, .rawPtr .mut wordTy,
+    .ref .shared (.unsafeCell wordTy), pointee]
+  basicBlocks := [
+    { statements := [.storageLive 2, .storageLive 3, .storageLive 4,
+        .assign ⟨4, []⟩
+          (.ref .shared ⟨1, [.deref, .field 0 (.unsafeCell wordTy)]⟩)]
+      terminator := .coreCall (.unsafeCellGet wordTy) [.move ⟨4, []⟩]
+        ⟨3, []⟩ (some 1) .continue_ },
+    { statements := [.storageDead 4]
+      terminator := .coreCall (.ptrCast .mut) [.move ⟨3, []⟩]
+        ⟨2, []⟩ (some 2) .continue_ },
+    { statements := [.storageDead 3, .storageLive 5, .assign ⟨5, []⟩ value]
+      terminator := .coreCall (.ptrWrite pointee)
+        [.move ⟨2, []⟩, .move ⟨5, []⟩] ⟨0, []⟩ (some 3) .continue_ },
+    { statements := [.storageDead 5, .storageDead 2]
+      terminator := .return_ }]
+  identity := "canary::wide"
+
+/-- `wide` would write `other` next to the cell, which `c` borrows, so its cast
+is refused. A pointee of the same or a smaller size stays inside the cell. -/
+theorem wideBody_admission :
+    rawPtrsConfinedToUnsafeCellV2 (wideBody (.array wordTy 2)
+      (.aggregateArray wordTy [constOp wordTy 1, constOp wordTy 2])) = false ∧
+    bodyCallConcurrentAdmittedV2 (wideBody (.int .isize true)
+      (.use (constOp (.int .isize true) 1))) = true ∧
+    bodyCallConcurrentAdmittedV2 (wideBody byteTy
+      (.use (constOp byteTy 1))) = true :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The admission rule for pointers (`rawPtrsKeepExtentV2`) does not name every
+core call. It relies on this: a call without an entry in
+`nonAtomicCoreOpAccesses`, such as `Cell::as_ptr`, has no concurrent step. -/
+theorem unnamedCoreCall_refused (mem : MemoryState)
+    (args : List (MirTy × Val)) :
+    nonAtomicCoreOpAccesses mem (.cellAsPtr byteTy) args =
+      .error .unsupported :=
+  rfl
+
+/-- Nor has a copy of memory, which reaches as far as its count says. -/
+theorem copyCall_refused (mem : MemoryState) (mutability : Mutability)
+    (elem : MirTy) (args : List (MirTy × Val)) :
+    ([.ptrCopy mutability elem, .ptrCopyNonoverlapping mutability elem,
+      .ptrCopyFrom elem, .ptrCopyFromNonoverlapping elem] :
+        List CoreCallOp).map (nonAtomicCoreOpAccesses mem · args) =
+      List.replicate 4 (.error .unsupported) :=
+  rfl
 
 /-! ## 4. Shared Fixtures for Memory-Sharing Clients -/
 

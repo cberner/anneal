@@ -446,7 +446,8 @@ fn copy_spans_overlap_v2(a: &CopyPlaceSpanV2, b: &CopyPlaceSpanV2) -> bool {
 
 /// Path of `projs` into an immediate value of type `ty`, matching
 /// `Trusted.MirSemantics.normalizeImmProjPathV2`. A path into the payload of an
-/// enum stands for the whole enum (`[]`).
+/// enum stands for the whole enum (`[]`), and one into a union for the whole
+/// union, because its fields overlap.
 fn normalize_imm_proj_path_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Vec<ImmStepV2>> {
     let after = |step: ImmStepV2, ty: &Ty, rest: &[ProjectionElem]| {
         let mut steps = vec![step];
@@ -458,6 +459,7 @@ fn normalize_imm_proj_path_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Vec<I
         [ProjectionElem::Field { field_idx, ty: f_ty }, rest @ ..] => {
             let field_ty = match ty {
                 Ty::Struct(sty) => sty.fields.get(*field_idx as usize).cloned(),
+                Ty::Union(uty) => uty.fields.get(*field_idx as usize).cloned(),
                 Ty::RangeTo { elem } | Ty::RangeFrom { elem }
                     if elem.is_usize() && *field_idx == 0 =>
                 {
@@ -470,6 +472,9 @@ fn normalize_imm_proj_path_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<Vec<I
             }?;
             if !field_ty.structural_eq(f_ty) {
                 return None;
+            }
+            if matches!(ty, Ty::Union(_)) {
+                return normalize_imm_proj_path_v2(&field_ty, rest).map(|_| Vec::new());
             }
             after(ImmStepV2::Field(*field_idx), &field_ty, rest)
         }

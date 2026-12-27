@@ -2844,40 +2844,34 @@ pub(super) fn adt_enum_ty<'tcx>(
     let bound = is_core_bound(tcx, adt);
     let mut variants = Vec::with_capacity(n);
     for (vidx, variant) in adt.variants().iter_enumerated() {
-        // Never call `layout.for_variant` on `Variants::Empty` (rustc panics).
-        // When the whole enum is uninhabited, every variant is uninhabited and
-        // its unlaid-out fields sit at synthetic offset 0.
-        let (variant_uninhabited, offsets): (bool, Vec<Size>) = if uninhabited_enum {
-            (true, vec![Size::ZERO; variant.fields.len()])
-        } else {
-            let vlayout = layout.for_variant(&cx, vidx);
-            let var_uninhab = vlayout.is_uninhabited();
-            if var_uninhab
-                && (single == Some(vidx.as_usize())
-                    || matches!(
-                        encoding,
-                        ir::AdtTagEncoding::Niche { untagged, .. }
-                            if untagged as usize == vidx.as_usize()
-                    ))
-            {
-                return Err(format!(
-                    "uninhabited variant {} cannot be the untagged variant of {t:?}",
-                    vidx.as_usize()
-                ));
+        let vlayout = layout.for_variant(&cx, vidx);
+        let variant_uninhabited = vlayout.is_uninhabited();
+        if variant_uninhabited
+            && (single == Some(vidx.as_usize())
+                || matches!(
+                    encoding,
+                    ir::AdtTagEncoding::Niche { untagged, .. }
+                        if untagged as usize == vidx.as_usize()
+                ))
+        {
+            return Err(format!(
+                "uninhabited variant {} cannot be the untagged variant of {t:?}",
+                vidx.as_usize()
+            ));
+        }
+        // The offsets in a variant without a value count, too: a union keeps
+        // the bytes of its fields (`Trusted.MirSemantics.isDataByteV2`). A
+        // variant that the layout of the enum leaves out has only fields of
+        // size zero (`absent` in `rustc_abi`), all at offset 0.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout.rs#L84-L100
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout/simple.rs#L128-L139
+        let offsets: Vec<Size> = match &vlayout.fields {
+            FieldsShape::Arbitrary { offsets, .. } => offsets.iter().copied().collect(),
+            FieldsShape::Union(count) if variant_uninhabited => {
+                vec![Size::ZERO; count.get()]
             }
-            // An uninhabited variant has `rustc_abi`'s `uninhabited_variant`
-            // layout: its fields all at offset 0 (`FieldsShape::Union`), or
-            // none.
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout/simple.rs#L128-L139
-            let offs = match &vlayout.fields {
-                FieldsShape::Arbitrary { offsets, .. } => offsets.iter().copied().collect(),
-                FieldsShape::Union(count) if var_uninhab => {
-                    vec![Size::ZERO; count.get()]
-                }
-                FieldsShape::Primitive if variant.fields.is_empty() => Vec::new(),
-                _ => return Err(format!("unexpected enum variant field layout: {t:?}")),
-            };
-            (var_uninhab, offs)
+            FieldsShape::Primitive if variant.fields.is_empty() => Vec::new(),
+            _ => return Err(format!("unexpected enum variant field layout: {t:?}")),
         };
         if offsets.len() != variant.fields.len() {
             return Err(format!("enum variant layout field count disagrees with {t:?}"));

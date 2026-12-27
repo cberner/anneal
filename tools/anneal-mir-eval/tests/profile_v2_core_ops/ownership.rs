@@ -511,6 +511,38 @@ fn union_fields(on: Target) {
     assert_eq!(on.cast("transmute", &U8, (maybe_uninit(), uninit)), invalid);
 }
 
+/// A write to a field of a union, or to a part of one, changes the bytes of the
+/// place that it names and no others. The rest need not have a value.
+#[test]
+fn writes_to_a_part_of_a_union_keep_the_rest() {
+    on_each_target(union_parts);
+}
+
+fn union_parts(on: Target) {
+    // The second byte of `half` is padding, which `bytes` covers.
+    let half = strukt(231, 4, 1, &[(0, U8), (2, U16)]);
+    let layout = json!({ "id": 232, "size": 4, "align_log2": 1, "field_offsets": [0, 0] });
+    let fields = [half.clone(), array(U8, 4)];
+    let shape = ty(json!({ "kind": "union", "layout": layout, "fields": fields }));
+    let init = |byte| AllocByte::Init { byte, prov: None };
+    let write = |projection: &[Value], value: Value, old: [AllocByte; 4]| {
+        let place = json!({ "local": 1, "projection": projection });
+        let store = json!({ "kind": "assign_place", "place": place, "value": usage(value) });
+        let tys = [shape.clone(), shape.clone(), U16, half.clone()];
+        let args = [Val::Bytes(old.to_vec()), Val::u16(0x1234), pair(Val::u8(7), Val::u16(0x1234))];
+        on.run_blocks(&tys, &args, &[block(&[store, assign(0, usage(cp(1)))], ret())]).0
+    };
+    let [first, second] = on.stored_u16(0x1234).map(init);
+    let union = |bytes: [AllocByte; 4]| Returned(Val::Bytes(bytes.to_vec()));
+    let old = [1, 2, 3, 4].map(init);
+    let uninit = AllocByte::Uninit;
+    let word = [field(0, &half), field(1, &U16)];
+    assert_eq!(write(&word, cp(2), old), union([old[0], old[1], first, second]));
+    assert_eq!(write(&word, cp(2), [uninit; 4]), union([uninit, uninit, first, second]));
+    let whole = write(&[field(0, &half)], cp(3), old);
+    assert_eq!(whole, union([init(7), uninit, first, second]));
+}
+
 #[test]
 fn raw_pointers_are_built_from_an_address_and_metadata() {
     on_each_target(raw_pointer_parts);

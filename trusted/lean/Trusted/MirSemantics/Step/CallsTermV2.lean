@@ -279,7 +279,7 @@ and constant-index projections, with constant indices bounds-checked.
 
 A place through a variant (`(l.f as V).i`), which drop elaboration leaves
 for the fields a partial move out of the variant did not take, is resolved
-by `projectMemoryPlaceV2` instead (`.undefined` unless the enum holds `V`).
+by `projectMemoryPlaceV2` instead (which faults unless the tag names `V`).
 Its drop glue runs and the field is left in place, as `moveLocalPlaceV2`
 leaves a field moved out through a variant: a variant's field may hold a
 niche enum's tag, which a later downcast to drop another field reads. MIR

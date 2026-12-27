@@ -566,6 +566,55 @@ noncomputable def sRecFieldAssignFrame : FrameState := {
   ]
 }
 
+/-- Guard `step_v2_union_update_part`: a write to a part of a field of a union
+changes the bytes of that part and no others. The union is
+`#[repr(C)] union { padded: Padded, words: [u32; 2] }` with
+`#[repr(C)] struct Padded { a: u16, b: u32 }`. The write to `padded.b` needs no
+value of `a`, and keeps the padding of `Padded`, which `words` covers. A write
+to all of `padded` leaves no value in that padding. -/
+theorem refute_step_v2_union_update_part :
+    let u32Ty : MirTy := .int .i32 false
+    let padded : MirTy := .struct_ ⟨61, 8, 2, [0, 4]⟩ [.int .i16 false, u32Ty]
+    let byte (n : UInt8) : AllocByte := .init n none
+    let unionTy : MirTy := .union_ ⟨62, 8, 2, [0, 0]⟩ [padded, .array u32Ty 2]
+    let old : Val := .bytes [byte 1, .uninit, byte 3, .uninit, .uninit, .uninit,
+      .uninit, .uninit]
+    let nine : Val := .scalar ⟨.i32, false, 9⟩
+    updateValAtProjV2 unionTy old [.field 0 padded, .field 1 u32Ty] nine =
+      .ok (.bytes [byte 1, .uninit, byte 3, .uninit, byte 9, byte 0, byte 0,
+        byte 0]) ∧
+    updateValAtProjV2 unionTy old [.field 0 padded]
+        (.tuple [.scalar ⟨.i16, false, 5⟩, nine]) =
+      .ok (.bytes [byte 5, byte 0, .uninit, .uninit, byte 9, byte 0, byte 0,
+        byte 0]) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_union_update_size`: a write to a part of a union needs a
+value with as many bytes as the type has. The union is `union { word: u32 }`. -/
+theorem refute_step_v2_union_update_size :
+    let u32Ty : MirTy := .int .i32 false
+    let byte (n : UInt8) : AllocByte := .init n none
+    let write (old : List AllocByte) :=
+      updateValAtProjV2 (.union_ ⟨62, 4, 2, [0]⟩ [u32Ty]) (.bytes old)
+        [.field 0 u32Ty] (.scalar ⟨.i32, false, 9⟩)
+    write [.uninit, .uninit, .uninit, .uninit] =
+      .ok (.bytes [byte 9, byte 0, byte 0, byte 0]) ∧
+    write [.uninit, .uninit, .uninit, .uninit, .uninit] = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `step_v2_union_update_provenance`: a write to a part of a union is
+unsupported if any byte of the union has provenance, also one that the write
+does not change. The union is `union { bytes: [u8; 2] }`. -/
+theorem refute_step_v2_union_update_provenance :
+    let bytesTy : MirTy := .array (.int .i8 false) 2
+    let write (last : AllocByte) :=
+      updateValAtProjV2 (.union_ ⟨62, 2, 0, [0]⟩ [bytesTy])
+        (.bytes [.uninit, last])
+        [.field 0 bytesTy, .constantIndex 0 1 false] (.scalar ⟨.i8, false, 9⟩)
+    write (.init 1 none) = .ok (.bytes [.init 9 none, .init 1 none]) ∧
+    write (.init 1 (some 3)) = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `step_v2_rec_update_proj`: `validatePlaceProjV2` and
 `updateValAtProjV2` unfold `.recAdt` so field assignment on an immediate
 self-recursive struct local updates the field in place, while a mismatched

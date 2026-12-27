@@ -644,6 +644,208 @@ theorem refute_step_v2_adt_rec_downcast :
         [.downcast 0, .field 0 (.int .i8 false)] = .ok (.int .i8 false, 1) :=
   ⟨rfl, rfl⟩
 
+/-- `enum E { A(bool, u16), B(u16), C(u8, !) }` with a direct `u8` tag at 0. The
+payload fields are at bytes 1 and 2. -/
+noncomputable def upEnumTy : MirTy :=
+  .adtEnum ⟨301, 4, 1, .i8, false, [0, 1, 2], 0, .i8, false, 0, 2, .direct⟩
+    [.struct_ ⟨302, 4, 1, [1, 2]⟩ [.bool, .int .i16 false],
+     .struct_ ⟨303, 4, 1, [2]⟩ [.int .i16 false],
+     .struct_ ⟨304, 4, 1, [1, 4]⟩ [.int .i8 false, .never]]
+
+/-- `union U { raw: [u8; 4], e: E }`. -/
+noncomputable def upUnionTy : MirTy :=
+  .union_ ⟨305, 4, 1, [0, 0]⟩ [.array (.int .i8 false) 4, upEnumTy]
+
+/-- `union V { raw: [u8; 8], holder: Holder }`, where `Holder` is
+`#[repr(C)] struct Holder { head: [u8; 4], e: E }`. So `e` is at byte 4. -/
+noncomputable def upHolderTy : MirTy :=
+  .union_ ⟨306, 8, 1, [0, 0]⟩
+    [.array (.int .i8 false) 8,
+     .struct_ ⟨307, 8, 1, [0, 4]⟩ [.array (.int .i8 false) 4, upEnumTy]]
+
+/-- `enum P { A(&u8, bool) }` with a direct `u8` tag at 0. The reference is at
+byte 8 and the `bool` at byte 1. -/
+noncomputable def upRefEnumTy : MirTy :=
+  .adtEnum ⟨310, 16, 3, .i8, false, [0], 0, .i8, false, 0, 0, .direct⟩
+    [.struct_ ⟨311, 16, 3, [8, 1]⟩ [.ref .shared (.int .i8 false), .bool]]
+
+/-- `enum Q { A(fn(), u8) }` with a direct `u8` tag at 0. The function pointer
+is at byte 8 and the `u8` at byte 1. -/
+noncomputable def upFnEnumTy : MirTy :=
+  .adtEnum ⟨312, 16, 3, .i8, false, [0], 0, .i8, false, 0, 0, .direct⟩
+    [.struct_ ⟨313, 16, 3, [8, 1]⟩ [.fnPtr 0, .int .i8 false]]
+
+/-- The place of `e` in a `V`. -/
+noncomputable def upHolderEnum : List ProjectionElem :=
+  [.field 1 (.struct_ ⟨307, 8, 1, [0, 4]⟩
+    [.array (.int .i8 false) 4, upEnumTy]), .field 1 upEnumTy]
+
+/-- Four bytes: `tag`, `byte`, and the `u16` 5. -/
+noncomputable def upBytes (tag : UInt8) (byte : AllocByte) : List AllocByte :=
+  [.init tag none, byte, .init 5 none, .init 0 none]
+
+/-- Allocation 1 holds `bytes`. -/
+noncomputable def upMem (bytes : List AllocByte) : MemoryState := {
+  allocations := [{ allocId := 1, alignLog2 := 1, mutability := .shared, bytes }]
+  nextAllocId := 2
+}
+
+/-- Guards `step_v2_adt_mem_downcast_tag`,
+`step_v2_adt_mem_downcast_tag_uninit`, `step_v2_adt_mem_downcast_tag_bad_value`,
+`step_v2_adt_mem_downcast_tag_invalid`,
+`step_v2_adt_mem_downcast_tag_inhabited`, `step_v2_adt_mem_downcast_tag_offset`,
+`step_v2_adt_mem_downcast_tag_data`, `step_v2_adt_mem_downcast_tag_align`, and
+`step_v2_adt_mem_downcast_tag_kind`: in memory, the tag decides which variant an
+enum holds if its payload has no value or an invalid one. The other field of the
+payload is at its offset. A field of another variant, of an uninhabited one, of
+an enum whose tag names no variant, or of one that is not aligned is
+`.unsupported`, because Rust does not look at the tag. The tag is the one of the
+enum that the place goes into, and not the bytes at the start of what holds the
+enum. An enum with a function pointer has the same rule. One with a reference
+needs a valid value as a whole. -/
+theorem refute_step_v2_adt_mem_downcast_tag :
+    let place := fun bytes base => projectMemoryPlaceV2 (upMem bytes) 1 base
+      upEnumTy []
+    place (upBytes 0 .uninit) 0 [.downcast 0, .field 1 (.int .i16 false)] =
+      .ok (.int .i16 false, 2) ∧
+    place (upBytes 0 (.init 7 none)) 0
+      [.downcast 0, .field 1 (.int .i16 false)] = .ok (.int .i16 false, 2) ∧
+    place (upBytes 0 .uninit) 0 [.downcast 1, .field 0 (.int .i16 false)] =
+      .error .unsupported ∧
+    place (upBytes 2 (.init 7 none)) 0 [.downcast 2, .field 0 (.int .i8 false)] =
+      .error .unsupported ∧
+    place (upBytes 3 .uninit) 0 [.downcast 0, .field 1 (.int .i16 false)] =
+      .error .unsupported ∧
+    place (.uninit :: upBytes 0 .uninit) 1
+      [.downcast 0, .field 1 (.int .i16 false)] = .error .unsupported ∧
+    projectMemoryPlaceV2 (upMem (upBytes 1 .uninit ++ upBytes 0 .uninit)) 1 0
+        upHolderTy []
+        (upHolderEnum ++ [.downcast 0, .field 1 (.int .i16 false)]) =
+      .ok (.int .i16 false, 6) ∧
+    projectMemoryPlaceV2
+        { nextAllocId := 2
+          allocations := [{ allocId := 1, alignLog2 := 3, mutability := .shared
+                            bytes := .init 0 none :: List.replicate 15 .uninit }] }
+        1 0 upRefEnumTy []
+        [.downcast 0, .field 0 (.ref .shared (.int .i8 false))] =
+      .error .undefined ∧
+    projectMemoryPlaceV2
+        { nextAllocId := 2
+          allocations := [{ allocId := 1, alignLog2 := 3, mutability := .shared
+                            bytes := .init 0 none :: List.replicate 15 .uninit }] }
+        1 0 upFnEnumTy [] [.downcast 0, .field 1 (.int .i8 false)] =
+      .ok (.int .i8 false, 1) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_union_place_length` and `step_v2_union_place_no_prov`: a
+place in a union is `.unsupported` if the number of its bytes is wrong or if
+one of them has provenance. So is one in a union that the model does not
+support, here because of a function pointer. -/
+theorem refute_step_v2_union_place :
+    let projs := [ProjectionElem.field 1 upEnumTy]
+    (unionPlaceV2 upUnionTy (.bytes (upBytes 0 .uninit)) projs).map
+        (·.map (·.2.2.2)) = .ok (some (upEnumTy, 0)) ∧
+    unionPlaceV2 (.union_ ⟨306, 8, 3, [0, 0]⟩ [.fnPtr 0, upEnumTy])
+        (.bytes (upBytes 0 .uninit ++ upBytes 0 .uninit)) projs =
+      .error .unsupported ∧
+    unionPlaceV2 upUnionTy (.bytes ((upBytes 0 .uninit).take 3)) projs =
+      .error .unsupported ∧
+    unionPlaceV2 upUnionTy (.bytes (upBytes 0 (.init 1 (some 9)))) projs =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Read `projs` of a local of type `ty` with the value `v`, and return only
+the value that this reads. -/
+noncomputable def upRead (ty : MirTy) (v : Val) (projs : List ProjectionElem) :
+    Except FaultKind (Option Val) :=
+  (readPlaceV2 [.unit, ty] [.immediate none, .immediate (some v)]
+    MemoryState.empty false ⟨1, projs⟩).map (·.2.1)
+
+/-- Guards `step_v2_union_part_read`, `step_v2_union_part_offset`,
+`step_v2_union_part_invalid`, `step_v2_union_part_unsupported`, and
+`step_v2_union_part_no_union`: reading an element of an array in a union reads
+only the bytes of this element. If they are not a valid value, the result has
+none. A place that the model does not support stays `.unsupported`, and one that
+goes into no union keeps its fault. This holds by evaluation for every value. -/
+theorem refute_step_v2_union_part_read :
+    let read := fun i => upRead upUnionTy (.bytes (upBytes 1 .uninit))
+      [.field 0 (.array (.int .i8 false) 4), .constantIndex i 4 false]
+    read 0 = .ok (some (srU8 1)) ∧ read 1 = .ok none ∧
+    read 2 = .ok (some (srU8 5)) ∧
+    upRead upUnionTy (.bytes (upBytes 0 (.init 7 none)))
+      [.field 1 upEnumTy, .downcast 0, .field 0 .bool] = .ok none ∧
+    upRead upUnionTy (.bytes (upBytes 1 (.init 1 (some 9))))
+      [.field 0 (.array (.int .i8 false) 4), .constantIndex 0 4 false] =
+      .error .unsupported ∧
+    upRead seETy (.adtVal 1 (.tuple [seU16 4]))
+      [.downcast 0, .field 0 (.int .i32 false)] = .error .undefined ∧
+    ∀ v k, readUnionPartV2 seETy v [.downcast 0, .field 0 (.int .i32 false)] k =
+      .error k :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+
+/-- Guard `step_v2_union_place_align`: a union keeps the alignment of the place
+that holds it and gives it to its fields. So a field of a packed struct in a
+union, or of a union in a packed struct, is read with the alignment of the
+packed struct. A field that nothing misaligns has its own alignment. -/
+theorem refute_step_v2_union_place_align :
+    let word := MirTy.int .i16 false
+    let packed (ty : MirTy) := MirTy.struct_ ⟨308, 5, 0, [0, 1]⟩
+      [.int .i8 false, ty]
+    let inPacked := packed (.array word 2)
+    let holdsPacked := MirTy.union_ ⟨309, 6, 1, [0, 0]⟩ [word, inPacked]
+    let bytes := .uninit :: (upBytes 1 (.init 0 none) ++ [.uninit])
+    underAlignedPlaceAlignV2 (packed upUnionTy)
+        [.field 1 upUnionTy, .field 1 upEnumTy] = some 0 ∧
+    underAlignedPlaceAlignV2 holdsPacked
+        [.field 1 inPacked, .field 1 (.array word 2)] = some 0 ∧
+    underAlignedPlaceAlignV2 upHolderTy upHolderEnum = none ∧
+    upRead holdsPacked (.bytes bytes)
+        [.field 1 inPacked, .field 1 (.array word 2), .constantIndex 1 2 false] =
+      .ok (some (.scalar ⟨.i16, false, 5⟩)) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `union W { raw: [u8; 8], holder: Holder }`, where `Holder` is
+`#[repr(C)] struct Holder { head: [u8; 4], u: U }`. So `u` is at byte 4. -/
+noncomputable def upNestedTy : MirTy :=
+  .union_ ⟨314, 8, 1, [0, 0]⟩
+    [.array (.int .i8 false) 8,
+     .struct_ ⟨315, 8, 1, [0, 4]⟩ [.array (.int .i8 false) 4, upUnionTy]]
+
+/-- Guards `step_v2_union_part_read_element`, `step_v2_union_split_element`,
+`step_v2_union_split_subslice`, and `step_v2_union_split_field`: the same for a
+union in an array, in a subslice of one, in a tuple, in a variant, and in a
+struct in another union. The index of an element can be in a local. A place with
+a field of the wrong type is `.unsupported`, whether the named type or the type
+of the field is a union. -/
+theorem refute_step_v2_union_part_read_element :
+    let union := Val.bytes (upBytes 1 .uninit)
+    let raw := fun i => [ProjectionElem.field 0 (.array (.int .i8 false) 4),
+      .constantIndex i 4 false]
+    let read := fun ty v place => [1, 2].map fun i =>
+      (readPlaceV2 [.unit, ty, .int .isize false]
+        [.immediate none, .immediate (some v),
+         .immediate (some (.scalar ⟨.isize, false, 1⟩))]
+        MemoryState.empty false ⟨1, place ++ raw i⟩).map (·.2.1)
+    let part := [Except.ok none, Except.ok (some (srU8 5))]
+    let refused := List.replicate 2 (Except.error FaultKind.unsupported)
+    let holder := MirTy.struct_ ⟨315, 8, 1, [0, 4]⟩
+      [.array (.int .i8 false) 4, upUnionTy]
+    let pairTy := MirTy.tuple [.bool, upUnionTy]
+    let pair := Val.tuple [.bool true, union]
+    read (.array upUnionTy 2) (.array [union, union])
+      [.constantIndex 1 2 false] = part ∧
+    read (.array upUnionTy 2) (.array [.unit, union]) [.index 2] = part ∧
+    read (.array upUnionTy 2) (.array [union, union])
+      [.subslice 1 2 false, .constantIndex 0 1 false] = part ∧
+    read pairTy pair [.field 1 upUnionTy] = part ∧
+    read (.option upUnionTy) (.optionVal (some union))
+      [.downcast 1, .field 0 upUnionTy] = part ∧
+    read upNestedTy (.bytes (List.replicate 4 .uninit ++ upBytes 1 .uninit))
+      [.field 1 holder, .field 1 upUnionTy] = part ∧
+    read pairTy pair [.field 0 upUnionTy] = refused ∧
+    read pairTy pair [.field 1 (.array (.int .i8 false) 4)] = refused :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Non-heap single-field vs two-field payload enum for downcast-move guards:
 variant 0 has one `u8` field; variant 1 has two `u8` fields. -/
 noncomputable def dmPlainEnumTy : MirTy :=

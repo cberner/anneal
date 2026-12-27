@@ -76,6 +76,8 @@ a model of it.
    - `lateRead_refuted`: a field that a thread reads after it has published
      the enum races with a write by another thread, although the read of the
      tag does not. `early_read_completes` reads the field in time.
+   - `variant_read_of_part`: the same if the other field of the variant has no
+     value.
    - `option_take_accesses`, `take_refuted`: `Option::take` is an access to
      the whole `Option`, so it races with a read of the payload by another
      thread. `take_after_read_completes` waits for that read.
@@ -112,6 +114,9 @@ a model of it.
      cell, and then uses its `&mut` to the cell again, while another thread
      writes through the pointer. `shared_cell_completes`: a use of a `&` to the
      cell is no race.
+6. **Copies of unions.** `union_copy_leaves_padding`: a copy of a union from
+   memory has no value in the bytes that no field covers, as in the other
+   machines.
 
 ## What this module does not prove
 
@@ -2404,6 +2409,18 @@ theorem early_read_completes :
     traceCompletes (publishProg true) earlyReadTrace
       (publishS0 true (.init 4 none)) = true := rfl
 
+/-- A field of `Pair::Both` can be read if the other field has no value. Its
+bytes are the access, and the late read is a data race as before. The early read
+completes, so the read itself is defined. -/
+theorem variant_read_of_part :
+    variantAccesses pairTy [.init 0 none, .uninit, .init 5 none, .uninit]
+      (bothField 1) = List.replicate 3 [MemAccess.mk .read 3 6 1] ∧
+    traceCompletes (publishProg true) earlyReadTrace (publishS0 true .uninit) =
+      true ∧
+    traceFault (publishProg false) lateReadTrace (publishS0 false .uninit) =
+      some .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- `Option::take` reads and writes the whole `Option`, on both concurrent
 machines. -/
 theorem option_take_accesses (mem : MemoryState) :
@@ -3188,6 +3205,50 @@ theorem mut_cell_refuted :
     (validConcArgs_intro
       (entries := useCellEntries unsafeCellKind (some .mut)) rfl rfl rfl rfl rfl
       rfl rfl rfl rfl) rfl rfl rfl
+
+/-! ## 14. Copies of Unions -/
+
+/-- ```text
+fn read_as_u32(_1: &UnsafeCell<ty>) {
+  bb0: _2 = UnsafeCell::get(copy _1) -> bb1
+  bb1: _3 = copy (*_2); _4 = copy _3 as u32 (Transmute); return
+}
+``` -/
+@[expose] noncomputable def readAsU32Body (ty : MirTy) : Body where
+  argumentCount := 1
+  locals := [.unit, .ref .shared (.unsafeCell ty), .rawPtr .mut ty, ty,
+    .int .i32 false]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.unsafeCellGet ty) [.copy ⟨1, []⟩]
+        ⟨2, []⟩ (some 1) .continue_ },
+    { statements := [.assign ⟨3, []⟩ (.use (.copy ⟨2, [.deref]⟩)),
+        .assign ⟨4, []⟩
+          (.cast .transmute (.copy ⟨3, []⟩) (.int .i32 false))]
+      terminator := .return_ }]
+  identity := "canary::read_as_u32"
+
+/-- A copy of a `#[repr(C)] union { half: u16, bytes: [u8; 3] }` has no value in
+byte 3, so reading the copy as a `u32` is undefined behavior, although the bytes
+in memory are initialized. A union whose fields cover every byte has a value. -/
+theorem union_copy_leaves_padding :
+    let cm : CallerMemory :=
+      ⟨[{ allocId := 1, alignLog2 := 2, mutability := .mut
+          bytes := [.init 1 none, .init 2 none, .init 3 none, .init 4 none] }]⟩
+    let union (alignLog2 len : Nat) : MirTy :=
+      .union_ ⟨7060, 4, alignLog2, [0, 0]⟩
+        [.int .i16 false, .array byteTy len]
+    let prog (ty : MirTy) := mkProg [readAsU32Body ty]
+    let entries (ty : MirTy) : List ConcThreadEntry :=
+      [⟨0, readAsU32Body ty, [cellPtr]⟩]
+    let start (ty : MirTy) := initOr emptyConcState cm (entries ty)
+    concEntriesAdmittedV2 (prog (union 1 3)) (entries (union 1 3)) = true ∧
+    traceFault (prog (union 1 3)) [stepT0, stepT0, stepT0] (start (union 1 3)) =
+      some .undefined ∧
+    concEntriesAdmittedV2 (prog (union 1 4)) (entries (union 1 4)) = true ∧
+    traceCompletes (prog (union 1 4)) [stepT0, stepT0, stepT0, stepT0]
+      (start (union 1 4)) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

@@ -936,17 +936,21 @@ class ContainerScriptTests(unittest.TestCase):
     def test_save_writes_the_tree_with_the_image_settings(self) -> None:
         out = self.runner_temp / "anneal-base.squashfs"
         config = self.runner_temp / "anneal-base.config.json"
-        self.assertEqual(
-            self.run_script("save", "anneal-base", str(out)), [
-                "docker image inspect --format {{json .Config}} "
-                "anneal-base:fork",
-                "docker create anneal-base:fork true",
-                f"docker cp {config} container:/.fork-image.json",
-                "docker export container",
-                f"mksquashfs - {out} -tar -comp zstd -Xcompression-level 9 "
-                "-b 1M -noappend -no-progress -quiet",
-                "docker rm container",
-            ])
+        seen = self.run_script("save", "anneal-base", str(out))
+        # The two commands of the pipeline start at once, in either order.
+        piped = [
+            "docker export container",
+            f"mksquashfs - {out} -tar -comp zstd -Xcompression-level 9 "
+            "-b 1M -noappend -no-progress -quiet",
+        ]
+        self.assertEqual(sorted(seen[3:5]), piped)
+        self.assertEqual(seen[:3] + seen[5:], [
+            "docker image inspect --format {{json .Config}} "
+            "anneal-base:fork",
+            "docker create anneal-base:fork true",
+            f"docker cp {config} container:/.fork-image.json",
+            "docker rm container",
+        ])
         self.assertEqual(out.read_text(), "tree")
         self.assertEqual(self.left_over(), ["anneal-base.squashfs"])
 

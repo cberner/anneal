@@ -36,6 +36,11 @@ fn place(p: mir::Place<'_>) -> String {
             ProjectionElem::Deref | ProjectionElem::Downcast(..) => {}
             ProjectionElem::Field(f, _) => fields.push(format!(".field {}", f.as_u32())),
             ProjectionElem::Index(i) => fields.push(format!(".index {}", i.as_u32())),
+            // Packer::pack matches the final singleton child by slice
+            // pattern. Admit just the forward index in this pattern.
+            ProjectionElem::ConstantIndex { offset: 0, min_length: 1, from_end: false } => {
+                fields.push(".first".into());
+            }
             _ => panic!("unmodeled projection {e:?}"),
         }
     }

@@ -77,6 +77,29 @@
 //! need never produce them. Storage errors can make the disk outcome
 //! uncertain. The model excludes recovery, reopening, deferred database
 //! close and cross-process access.
+//!
+//! Pages.lean and Ownership.lean track the global set of live extents
+//! and the current writer's private subset. Reuse the M1 permission and
+//! disjointness predicates via routing(). Assume faithful finite sets,
+//! coherent cache reads of live pages, whole-extent storage operations,
+//! and page numbers normalized by the decoder. Each allocation must come
+//! from free space. Reclaiming old pages and irrevocably claiming private
+//! system metadata require separate evidence from the free-page protocol.
+//! The filter may have arbitrary collisions. A buffer can outlive a page.
+//!
+//! Gates.lean follows the ownership branches. Path.lean and Moves.lean
+//! derive the permissions used by the M1/M3 edits. Directory.lean covers
+//! callbacks that can move the reserved path. Subtrees.lean checks target
+//! selection inside multimap relocation. Packing.lean follows allocation,
+//! copies, rewrites and conditional retirement in multimap promotion and
+//! compaction. PackSites.lean checks nested checksums, ordinary builders,
+//! subtree collapse and deferred release on drop. These laws assume that
+//! consumed actions follow the checked call protocol. Iterator,
+//! builder, guard and callback contracts supply the stated arguments,
+//! frames and exclusive borrowing until release. M3 supplies legal trees,
+//! traversal, sizes, update bytes and a link relation covering all edges
+//! the directory and typed tables can follow. Assertions and storage
+//! failures confer no successful continuation past the failed check.
 
 #![feature(rustc_private)]
 
@@ -112,6 +135,13 @@ const MODULES: &[(&str, &str)] = &[
     ("StageMir", "specification"),
     ("CommitMir", "specification"),
     ("PublishMir", "specification"),
+    ("AllocationMir", "specification"),
+    ("OwnershipMir", "specification"),
+    ("EditMir", "specification"),
+    ("PathMir", "specification"),
+    ("MoveMir", "specification"),
+    ("PackMir", "specification"),
+    ("Routing", "specification"),
     ("SlotMir", "specification"),
     ("Slots", "specification"),
     ("ReadCode", "specification"),
@@ -130,6 +160,21 @@ const MODULES: &[(&str, &str)] = &[
     ("Writers", "specification"),
     ("Cancellation", "specification"),
     ("Outcome", "specification"),
+    ("AllocationCode", "specification"),
+    ("OwnershipCode", "specification"),
+    ("Pages", "specification"),
+    ("Ownership", "specification"),
+    ("Gates", "specification"),
+    ("EditCode", "specification"),
+    ("PathCode", "specification"),
+    ("MoveCode", "specification"),
+    ("Subtrees", "specification"),
+    ("Moves", "specification"),
+    ("Path", "specification"),
+    ("PackCode", "specification"),
+    ("PackSites", "specification"),
+    ("Packing", "specification"),
+    ("Directory", "specification"),
     ("Spec", "specification"),
     ("Ids", "proof"),
     ("SlotProof", "proof"),
@@ -149,6 +194,23 @@ const MODULES: &[(&str, &str)] = &[
     ("WriterClient", "proof"),
     ("CancellationProof", "proof"),
     ("OutcomeProof", "proof"),
+    ("AllocationProof", "proof"),
+    ("OwnershipProof", "proof"),
+    ("PagesProof", "proof"),
+    ("CowProof", "proof"),
+    ("PageClient", "proof"),
+    ("GatesProof", "proof"),
+    ("EditCodeProof", "proof"),
+    ("PathCodeProof", "proof"),
+    ("MoveCodeProof", "proof"),
+    ("SubtreesProof", "proof"),
+    ("MovesProof", "proof"),
+    ("PathProof", "proof"),
+    ("PackCodeProof", "proof"),
+    ("PackSitesProof", "proof"),
+    ("PackingProof", "proof"),
+    ("DirectoryProof", "proof"),
+    ("CowClient", "proof"),
     ("Proof", "proof"),
 ];
 
@@ -197,6 +259,12 @@ type Methods = &'static [(&'static str, &'static str)];
 
 const CONTROLLERS: &[(&str, Methods)] = &[
     ("ReadMir", methods::READERS),
+    ("MoveMir", methods::MOVE_PATHS),
+    ("PackMir", methods::PACK_PATHS),
+    ("PathMir", methods::PATH_PATHS),
+    ("EditMir", methods::EDIT_PATHS),
+    ("OwnershipMir", methods::OWNERSHIP_PATHS),
+    ("AllocationMir", methods::ALLOCATION_PATHS),
     ("PublishMir", methods::PUBLISH_PATHS),
     ("StageMir", methods::STAGE_PATHS),
     ("CommitMir", methods::COMMIT_PATHS),
@@ -340,6 +408,45 @@ fn selectors(unit: &Path, sysroot: &Path, files: &[String]) -> Result<String> {
         .replace("_root_.String.ofList", "String.ofList"))
 }
 
+// Reuse the M1 routing interface verbatim, without its generated MIR or
+// proofs. Its module named Spec would collide with this claim. Keep the
+// input declarations in their own namespace and fail on a missing bound.
+fn routing() -> Result<String> {
+    fn part<'a>(src: &'a str, first: &str, until: &str) -> Result<&'a str> {
+        let start = src.find(first).ok_or_else(|| format!("M1 lacks {first}"))?;
+        let (body, _) = src[start..]
+            .split_once(until)
+            .ok_or_else(|| format!("M1 lacks {until} after {first}"))?;
+        Ok(body)
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../cargo-anneal/tests/fixtures/profile_v2_branch_layout");
+    let spec = fs::read_to_string(dir.join("Spec.lean"))?;
+    let journal = fs::read_to_string(dir.join("JournalSpec.lean"))?;
+    let edits = fs::read_to_string(dir.join("LeafEditSpec.lean"))?;
+    let grow = fs::read_to_string(dir.join("GrowSpec.lean"))?;
+    let action = fs::read_to_string(dir.join("LeafActionSpec.lean"))?;
+    Ok([
+        "prelude\nimport Trusted.MirAst\n\nnamespace M1\n\n",
+        part(&spec, "abbrev Bytes :=", "abbrev Store :=")?,
+        part(&spec, "def offsetBytes ", "def fitsColumn ")?,
+        part(&spec, "def keyStart ", "noncomputable def payload ")?,
+        part(&spec, "def readNat :", "def readNumber ")?,
+        part(&spec, "inductive Node where", "noncomputable def readLeaf ")?,
+        part(&journal, "abbrev Directory :=", "def put ")?,
+        part(&journal, "def Disjoint ", "def extent ")?,
+        "namespace LeafEdit\n\n",
+        part(&edits, "def extra ", "def insertSpace ")?,
+        part(&edits, "def count ", "def write ")?,
+        "end LeafEdit\n\n",
+        part(&grow, "structure Source where", "def Source.call ")?,
+        part(&action, "structure Slot where", "def first (x : Slot)")?,
+        part(&action, "def Permission ", "def space (x : Slot)")?,
+        "end Slot\nend M1\n",
+    ]
+    .concat())
+}
+
 fn main() -> Result<()> {
     let args = env::args_os().skip(1).map(PathBuf::from).collect::<Vec<_>>();
     let [redb, unit, sysroot] = args.as_slice() else {
@@ -348,6 +455,7 @@ fn main() -> Result<()> {
     let files = sources(redb, unit)?;
     let mut capture = generate(unit, sysroot)?;
     capture.modules.insert("SlotMir", selectors(unit, sysroot, &files)?);
+    capture.modules.insert("Routing", routing()?);
     let mut inputs = Vec::new();
     for &(module, role) in MODULES {
         let path = format!("{module}.lean");

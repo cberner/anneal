@@ -384,10 +384,10 @@ target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "projectMemoryPlaceV2 faults on the field of a variant the enum does not hold"
 anchor = '''
           if !Nat.beq w vi then
-            .error .undefined'''
+            .error .unsupported'''
 replacement = '''
           if false then
-            .error .undefined'''
+            .error .unsupported'''
 fixture_module = "StepPlacesRefutations"
 theorem_name = "refute_step_v2_adt_mem_downcast_variant"
 sanity_module = "StepPlacesSanity"
@@ -628,17 +628,17 @@ sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 
 [[guards]]
-guard_id = "step_v2_downcast_none_undefined"
+guard_id = "step_v2_downcast_none_unsupported"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/PlacesV2.lean"
 target_module = "Trusted/MirSemantics/Step/PlacesV2"
 description = "projectMemoryPlaceV2 faults on the payload of an in-memory None"
-anchor = "          | .ok (some (.optionVal none)) | .ok none => .error .undefined"
+anchor = "          | .ok (some (.optionVal none)) | .ok none => .error .unsupported"
 replacement = '''
           | .ok (some (.optionVal none)) | .ok none =>
             projectMemoryPlaceAuxV2 mem aid (base + off + someOff) none inner
               [] rest'''
 fixture_module = "StepPlacesRefutations"
-theorem_name = "refute_step_v2_downcast_none_undefined"
+theorem_name = "refute_step_v2_downcast_none_unsupported"
 sanity_module = "StepPlacesSanity"
 needs_wf_helper = false
 

@@ -13,17 +13,13 @@
 use alloc::{vec, vec::Vec};
 
 use super::{
-    MoveView, enums_v2::mem_variant_v2, project_memory_layout_v2, project_place_v2,
-    step_projected_ty_v2,
+    enums_v2::mem_variant_v2, project_memory_layout_v2, project_place_v2, step_projected_ty_v2,
 };
 use crate::{
     ir::{AdtEnumLayout, AdtTagEncoding, IntWidth, ProjectionElem, StructTy, Ty},
     memory::{MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect},
     target::TargetLayout,
-    value::{
-        FaultDetail, FaultKind, UbClass, Val, is_data_ty_v2, is_option_payload_supported_v2,
-        unfolded,
-    },
+    value::{FaultDetail, FaultKind, Val, is_data_ty_v2, is_option_payload_supported_v2, unfolded},
 };
 
 pub(super) fn projs_have_downcast(projs: &[ProjectionElem]) -> bool {
@@ -35,17 +31,14 @@ pub(super) fn projs_have_downcast(projs: &[ProjectionElem]) -> bool {
 /// (`Trusted.MirSemantics.projectMemoryPlaceV2`).
 ///
 /// [`project_memory_layout_v2`] has no `Downcast`, because whether the payload
-/// exists depends on the value: the whole enum is read first, and a variant
-/// that it does not hold is undefined. Rust itself does not read the
-/// discriminant when it projects a place, but the MIR that `rustc` builds for
-/// a `match` tests it before the downcast. If an enum of plain data has no
-/// valid value as a whole, its tag decides
+/// exists depends on the value: the whole enum is read first. If an enum of
+/// plain data has no valid value as a whole, its tag decides
 /// (`Trusted.MirSemantics.loadVariantV2`), because one field of the payload can
-/// be read when another has no value. If the tag does not name the variant
-/// either, the read is unsupported.
+/// be read when another has no value. Rust itself reads no tag when it projects
+/// a place. So it may define a place in a variant that the enum does not hold,
+/// and such a place is unsupported.
 pub(super) fn project_memory_place_v2(
     mem: &MemoryState,
-    moved: MoveView<'_>,
     endian: TargetEndian,
     base_ty: &Ty,
     base: MemPlace,
@@ -67,13 +60,8 @@ pub(super) fn project_memory_place_v2(
         let (enum_ty, off) = project_memory_layout_v2(&ty, before)?;
         let enum_place = project_place_v2(place, off)?;
         let load = || load_indirect(mem, endian, &enum_ty, enum_place, true);
-        let invalid = || {
-            let size = layout_of_ty(&enum_ty, true).map_or(0, |lay| lay.size);
-            FaultDetail::undefined_classified(
-                moved.uninit_deref(enum_place, size),
-                "Downcast of an uninitialized or invalid enum",
-            )
-        };
+        let other_variant =
+            || FaultDetail::unsupported("Downcast of an enum that does not hold the variant");
         match unfolded(&enum_ty).as_ref() {
             Ty::Option { elem } => {
                 if *variant_idx != 1 || *field_idx != 0 || !elem.structural_eq(f_ty) {
@@ -86,15 +74,12 @@ pub(super) fn project_memory_place_v2(
                         "Option payload has no place in Profile v2 memory",
                     ));
                 };
-                match load()?.ok_or_else(invalid)? {
-                    Val::OptionVal(Some(_)) => {}
-                    Val::OptionVal(None) => {
-                        return Err(FaultDetail::undefined_classified(
-                            UbClass::InactiveOptionPayloadRead,
-                            "Option payload projection on None",
-                        ));
+                match load()? {
+                    Some(Val::OptionVal(Some(_))) => {}
+                    Some(Val::OptionVal(None)) | None => return Err(other_variant()),
+                    Some(_) => {
+                        return Err(FaultDetail::unsupported("Downcast of an unmodeled value"));
                     }
-                    _ => return Err(FaultDetail::unsupported("Downcast of an unmodeled value")),
                 }
                 let payload_ty = elem.as_ref().clone();
                 (ty, place, rest) = (payload_ty, project_place_v2(enum_place, some_off)?, tail);
@@ -106,25 +91,19 @@ pub(super) fn project_memory_place_v2(
                 let is_active = |variant: usize| variant as u64 == *variant_idx;
                 match load() {
                     Ok(Some(Val::AdtVal { variant, .. })) if is_active(variant) => {}
-                    Ok(Some(Val::AdtVal { .. })) => {
-                        return Err(FaultDetail::undefined("Downcast to an inactive enum variant"));
-                    }
+                    Ok(Some(Val::AdtVal { .. })) => return Err(other_variant()),
                     Ok(Some(_)) => {
                         return Err(FaultDetail::unsupported("Downcast of an unmodeled value"));
                     }
                     Ok(None) | Err(FaultDetail { kind: FaultKind::Undefined, .. })
                         if is_data_ty_v2(&enum_ty) =>
                     {
-                        // Rust reads no tag here, so the place may be defined
-                        // although the tag does not name the variant.
                         let tag = mem_variant_v2(mem, endian, &enum_ty, enum_place);
                         if !matches!(tag, Ok(Some(variant)) if is_active(variant)) {
-                            return Err(FaultDetail::unsupported(
-                                "Downcast of an enum whose tag does not name the variant",
-                            ));
+                            return Err(other_variant());
                         }
                     }
-                    Ok(None) => return Err(invalid()),
+                    Ok(None) => return Err(other_variant()),
                     Err(err) => return Err(err),
                 }
                 // The payload struct starts where the enum does, and its

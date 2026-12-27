@@ -78,6 +78,8 @@ a model of it.
      tag does not. `early_read_completes` reads the field in time.
    - `variant_read_of_part`: the same if the other field of the variant has no
      value.
+   - `changed_variant_unsupported`: the machine does not support a read of a
+     field if the tag has changed since its test, because Rust reads no tag.
    - `option_take_accesses`, `take_refuted`: `Option::take` is an access to
      the whole `Option`, so it races with a read of the payload by another
      thread. `take_after_read_completes` waits for that read.
@@ -2420,6 +2422,64 @@ theorem variant_read_of_part :
     traceFault (publishProg false) lateReadTrace (publishS0 false .uninit) =
       some .undefined :=
   ⟨rfl, rfl, rfl⟩
+
+/-- A `match` on a local enum with a guard that writes to it through a raw
+pointer: `match e { V(x) if { *p = write; true } => x, _ => 0 }`. The enum has
+type `ty`, `V` is its variant `vi` with a `u8`, and `p` is a `*mut pointee`. The
+body leaves out the reference through which `rustc` lets the guard see `x`.
+
+```text
+fn guard_writes() -> u8 {
+  bb0: _1 = init; _2 = &raw mut _1; _3 = copy _2 as *mut pointee (PtrToPtr);
+       _4 = discriminant(_1); switchInt(copy _4) -> [vi: bb1, otherwise: bb2]
+  bb1: (*_3) = write; _0 = copy ((_1 as V).0: u8); return
+  bb2: _0 = const 0_u8; return
+}
+``` -/
+@[expose] noncomputable def guardWritesBody (ty pointee : MirTy)
+    (init write : Rvalue) (vi : Nat) : Body where
+  argumentCount := 0
+  locals := [byteTy, ty, .rawPtr .mut ty, .rawPtr .mut pointee,
+    .int .isize true]
+  basicBlocks := [
+    { statements := [.assign ⟨1, []⟩ init,
+        .assign ⟨2, []⟩ (.addressOf .mut ⟨1, []⟩),
+        .assign ⟨3, []⟩
+          (.cast .ptrToPtr (.copy ⟨2, []⟩) (.rawPtr .mut pointee)),
+        .assign ⟨4, []⟩ (.discriminant ⟨1, []⟩)]
+      terminator := .switchInt (.copy ⟨4, []⟩)
+        ⟨[(BitVec.ofNat 128 vi, 1)], 2⟩ },
+    { statements := [.assign ⟨3, [.deref]⟩ write,
+        .assign ⟨0, []⟩ (.use (.copy ⟨1, [.downcast vi, .field 0 byteTy]⟩))]
+      terminator := .return_ },
+    { statements := [.assign ⟨0, []⟩ (.use (byteOp 0))]
+      terminator := .return_ }]
+  identity := "canary::guard_writes"
+
+/-- The guard writes `Err(9)` to an `Ok(5)`, or only the tag of a `Some(5)`.
+Rust reads no tag when it binds `x` after the guard, so it returns `9` and `5`.
+The machine must not report undefined behavior. A guard that keeps the tag is no
+problem: `Ok(9)` instead of `Ok(5)`, or a tag of `Some`. -/
+theorem changed_variant_unsupported :
+    let run (b : Body) (steps : Nat) :=
+      let entries : List ConcThreadEntry := [⟨0, b, []⟩]
+      let start := initOr emptyConcState ⟨[]⟩ entries
+      let trace := List.replicate steps stepT0
+      (concEntriesAdmittedV2 (mkProg [b]) entries,
+        traceFault (mkProg [b]) trace start,
+        traceCompletes (mkProg [b]) trace start)
+    let result (variant : Nat) :=
+      guardWritesBody resultByteTy resultByteTy
+        (.aggregateAdtEnum resultByteTy 0 [byteOp 5])
+        (.aggregateAdtEnum resultByteTy variant [byteOp 9]) 0
+    let option (tag : Nat) :=
+      guardWritesBody (.option byteTy) byteTy
+        (.aggregateOption 1 byteTy (some (byteOp 5))) (.use (byteOp tag)) 1
+    run (result 1) 7 = (true, some .unsupported, false) ∧
+    run (option 0) 7 = (true, some .unsupported, false) ∧
+    run (result 0) 8 = (true, none, true) ∧
+    run (option 1) 8 = (true, none, true) :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 /-- `Option::take` reads and writes the whole `Option`, on both concurrent
 machines. -/

@@ -430,7 +430,7 @@ payload enum variant that lies outside the tag (`adtDirectFieldOffTagV2`),
 or a field of a niche enum's untagged variant that no valid store can move
 into the niche (`adtNicheFieldUntaggedV2`), is admitted.
 `projectMemoryPlaceV2` resolves such a field only when the enum holds
-variant `vi` (`.undefined` otherwise), and the reference spans exactly the
+variant `vi` (`.unsupported` otherwise), and the reference spans exactly the
 field's bytes, so a store through it either leaves the tag alone or writes
 tag bytes that still decode as `vi`. -/
 noncomputable def projsDowncastMutUnsafeV2 : MirTy → List ProjectionElem → Bool

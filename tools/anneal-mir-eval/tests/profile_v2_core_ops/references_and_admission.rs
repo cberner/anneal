@@ -159,9 +159,9 @@ fn payloads_are_read_and_borrowed_through_references() {
     assert_eq!(borrowed(1, MUT, "mut"), Returned(ptr(1, 8)));
 
     // The enum holds another variant.
-    assert_eq!(one(0, SHARED, &U64, usage(copy_place(1, &path(1, &U64)))), Undefined(None));
-    assert_eq!(borrowed(0, SHARED, "shared"), Undefined(None));
-    assert_eq!(borrowed(0, MUT, "mut"), Undefined(None));
+    assert_eq!(one(0, SHARED, &U64, usage(copy_place(1, &path(1, &U64)))), Unsupported);
+    assert_eq!(borrowed(0, SHARED, "shared"), Unsupported);
+    assert_eq!(borrowed(0, MUT, "mut"), Unsupported);
 
     // An `Option` in an array in the payload has a tag of its own.
     let some_at = |i: u64| {
@@ -172,10 +172,7 @@ fn payloads_are_read_and_borrowed_through_references() {
         usage(copy_place(1, &[a, b, c, elem, downcast(1), field(0, &U32)]))
     };
     assert_eq!(one(2, SHARED, &U32, some_at(1)), Returned(Val::u32(7)));
-    assert_eq!(
-        one(2, SHARED, &U32, some_at(0)),
-        Undefined(Some(UbClass::InactiveOptionPayloadRead))
-    );
+    assert_eq!(one(2, SHARED, &U32, some_at(0)), Unsupported);
 }
 
 /// A write through `&mut` to the payload must not be able to change the

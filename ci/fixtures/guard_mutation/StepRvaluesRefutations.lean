@@ -399,14 +399,14 @@ noncomputable def dcRefTys : List MirTy :=
 
 /-- Guard `step_v2_downcast_ref_place`: `&((*r) as Some).0` borrows the
 payload of the `Option` that `r` points at, and borrowing the payload of a
-`None` is `.undefined`. -/
+`None` is `.unsupported`. -/
 theorem refute_step_v2_downcast_ref_place :
     evalRefRvalueV2 dcRefTys (dcRefLocals 1) dcMem (.ref .shared (.box dcU8))
         .shared ⟨1, [.deref, .downcast 1, .field 0 (.box dcU8)]⟩ =
       .ok (.ptr ⟨some 1, 0, .isize⟩, dcRefLocals 1, dcMem) ∧
     evalRefRvalueV2 dcRefTys (dcRefLocals 3) dcMem (.ref .shared (.box dcU8))
         .shared ⟨1, [.deref, .downcast 1, .field 0 (.box dcU8)]⟩ =
-      .error .undefined :=
+      .error .unsupported :=
   ⟨rfl, rfl⟩
 
 /-- The locals of a body whose `_1 : Option<u32>` lives in allocation 4. -/
@@ -597,7 +597,7 @@ noncomputable def seMutPlace : Place :=
 `&raw mut` of a payload enum variant's field is refused, while `&mut` of a
 field of the variant a `.direct` enum holds, outside its tag, and `&` of the
 same field are the address of the field, and `&mut` of a field of a variant
-it does not hold is `.undefined`. -/
+it does not hold is `.unsupported`. -/
 theorem refute_step_v2_adt_mut_downcast :
     evalRefRvalueV2 (seMutTys false) seMutLocals seMem
         (.ref .mut (.int .i16 false)) .mut seMutPlace =
@@ -605,7 +605,7 @@ theorem refute_step_v2_adt_mut_downcast :
     evalRefRvalueV2 (seMutTys false) seMutLocals seMem
         (.ref .mut (.int .i32 false)) .mut
         ⟨2, [.deref, .downcast 0, .field 0 (.int .i32 false)]⟩ =
-      .error .undefined ∧
+      .error .unsupported ∧
     evalAddressOfRvalueV2 (seMutTys true) seMutLocals seMem
         (.rawPtr .mut (.int .i16 false)) .mut seMutPlace = .error .unsupported ∧
     evalRefRvalueV2 (seMutTys false) seMutLocals seMem
@@ -954,7 +954,7 @@ noncomputable def nfLocals (aid : AllocId) : List LocalSlot :=
 /-- Guard `step_v2_ref_mut_niche_admitted`: `&mut (*_2 as Some).0`, whose
 `Option<u8>` holds `O`'s tag, and `&mut (*_2 as Some).1` are the addresses
 of the fields when `*_2` holds `Some`, and `&mut (*_2 as Some).0` is
-`.undefined` when `*_2` holds `None`. -/
+`.unsupported` when `*_2` holds `None`. -/
 theorem refute_step_v2_ref_mut_niche_admitted :
     evalRefRvalueV2 nfTys (nfLocals 1) nfMem (.ref .mut nfOptU8) .mut
         ⟨2, [.deref, .downcast 1, .field 0 nfOptU8]⟩ =
@@ -963,7 +963,7 @@ theorem refute_step_v2_ref_mut_niche_admitted :
         ⟨2, [.deref, .downcast 1, .field 1 (.int .i8 false)]⟩ =
       .ok (.ptr ⟨some 1, 2, .isize⟩, nfLocals 1, nfMem) ∧
     evalRefRvalueV2 nfTys (nfLocals 2) nfMem (.ref .mut nfOptU8) .mut
-        ⟨2, [.deref, .downcast 1, .field 0 nfOptU8]⟩ = .error .undefined :=
+        ⟨2, [.deref, .downcast 1, .field 0 nfOptU8]⟩ = .error .unsupported :=
   ⟨rfl, rfl, rfl⟩
 
 /-! ### Discriminant-only moved immediate enums (`LocalSlot.movedEnumDiscr`) -/

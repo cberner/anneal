@@ -77,7 +77,7 @@ theorem payload_pos (h : Width m aid off r.delta (some width) (size branch)) :
   refine Eq.trans (b := (match loadIndirectV2 m widthTy ⟨aid,startByte off r.delta⟩ with
     | .error k => Except.error k
     | .ok (some (.optionVal (some _))) => .ok (uint,startByte off (r.delta+1))
-    | .ok (some (.optionVal none)) | .ok none => .error .undefined
+    | .ok (some (.optionVal none)) | .ok none => .error .unsupported
     | .ok (some _) => .error .unsupported)) ?_ ?_
   · cases r with
     | mk v _ _ _ _ => cases branch <;> cases v <;> rfl

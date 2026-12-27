@@ -368,7 +368,10 @@ payload enum variant field (`.downcast v` then `.field i`), or fixed-size
 array elements through an immediate `Val` in Profile v2. The field of a
 variant other than the one the value holds is `.undefined`, as for `None`:
 `rustc`'s `project_downcast` does not read the discriminant, but the MIR it
-builds for a `match` downcasts only after testing it. -/
+builds for a `match` downcasts only after testing it. In between, only an
+assignment could change this value, because a local that is borrowed is in
+memory (`projectMemoryPlaceV2`). `rustc` refuses one in the guard of a `match`
+(E0506, E0510). -/
 noncomputable def projectValFieldV2 (ty : MirTy) (v : Val) :
     List ProjectionElem → Except FaultKind (MirTy × Val)
   | [] => .ok (ty, v)
@@ -853,7 +856,7 @@ noncomputable def projectMemoryPlaceAuxV2 (mem : MemoryState) (aid : AllocId) :
               | none => none
             projectMemoryPlaceAuxV2 mem aid (base + off + someOff) nextAlign?
               inner [] rest
-          | .ok (some (.optionVal none)) | .ok none => .error .undefined
+          | .ok (some (.optionVal none)) | .ok none => .error .unsupported
           | .ok (some _) => .error .unsupported
     | .ok (eTy, off) =>
       match adtVariantPayloadV2 eTy vi with
@@ -864,11 +867,11 @@ noncomputable def projectMemoryPlaceAuxV2 (mem : MemoryState) (aid : AllocId) :
         | .error k => .error k
         | .ok (some (.adtVal w _)) =>
           if !Nat.beq w vi then
-            .error .undefined
+            .error .unsupported
           else
             projectMemoryPlaceAuxV2 mem aid (base + off) midAlign? pTy
               [.field fi fTy] rest
-        | .ok none => .error .undefined
+        | .ok none => .error .unsupported
         | .ok (some _) => .error .unsupported
   | base, curAlign?, ty, pre, p :: rest =>
     projectMemoryPlaceAuxV2 mem aid base curAlign? ty (pre ++ [p]) rest
@@ -883,15 +886,18 @@ type and its byte offset in `aid`. The place `ty` starts at byte
 `projectMemoryLayoutV2` has no downcast: the `Some` payload exists only when
 the `Option` holds `Some`. So the whole `Option` is read first
 (`loadIndirectV2`, or `loadIndirectAtV2` when `pre` crosses an under-aligned
-packed prefix), which faults on uninitialized or out-of-bounds memory, and
-a `None` (or uninitialized) discriminant is `.undefined`. This is stricter
-than Rust, where projecting a place does not read the discriminant, but the
-MIR that `rustc` builds for a `match` downcasts only after testing it. A
-payload enum likewise is read whole, and a variant other than `v` is
-`.undefined`. If an enum of plain data has no valid value as a whole, its tag
+packed prefix), which faults on out-of-bounds memory. A payload enum likewise is
+read whole. If an enum of plain data has no valid value as a whole, its tag
 decides (`loadVariantV2`). Variant `v`'s payload struct starts at the enum's
 first byte, with its fields at their offsets in the enum. Any other downcast is
-unsupported. -/
+unsupported.
+
+If the enum holds another variant, `None`, or no value, the result is
+`.unsupported`, because Rust reads no tag here (`loadVariantV2` quotes the
+source), and the model has no rule for a read of the bytes of another variant. A
+program can get there although `rustc` tests the tag of a `match` first: the
+guard runs in between, and it can write to the enum through a reference with a
+lifetime that is longer than its borrow (#142). -/
 noncomputable def projectMemoryPlaceV2 (mem : MemoryState) (aid : AllocId)
     (base : Nat) (ty : MirTy) (pre rest : List ProjectionElem) :
     Except FaultKind (MirTy × Nat) :=

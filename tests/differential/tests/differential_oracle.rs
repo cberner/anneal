@@ -490,6 +490,8 @@ fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
 // `.config/nextest.toml`.
 #[path = "differential_oracle/cell_map_split_probes.rs"]
 mod cell_map_split_probes;
+#[path = "differential_oracle/changed_variant_probes.rs"]
+mod changed_variant_probes;
 #[path = "differential_oracle/const_generic_adt_probes.rs"]
 mod const_generic_adt_probes;
 #[path = "differential_oracle/drop_cleanup_abort_probes.rs"]

@@ -95,7 +95,7 @@ fn a_place_in_a_union_is_read_alone() {
         assert_eq!(run(&U8, nested, &array(union_ty.clone(), 2), both), Returned(Val::u8(8)));
 
         // The tag decides which variant the enum holds. Rust reads no tag here,
-        // so one that names no variant is unsupported.
+        // so one that does not name the variant is unsupported.
         let of =
             |variant, index, ty: &Ty| [field(1, &shape()), downcast(variant), field(index, ty)];
         for flag in [None, Some(7)] {
@@ -110,7 +110,7 @@ fn a_place_in_a_union_is_read_alone() {
             invalid
         );
         let held = |tag| read(&of(0, 1, &U8), &U8, &[tag, None, Some(5), None]);
-        assert!(matches!(held(Some(1)), Undefined(_)), "another variant");
+        assert_eq!(held(Some(1)), Unsupported, "another variant");
         assert_eq!(held(Some(3)), Unsupported, "no variant");
         assert_eq!(held(None), Unsupported, "no tag");
         let uninhabited = read(&of(2, 0, &U8), &U8, &[Some(2), Some(5), None, None]);
@@ -140,7 +140,7 @@ fn a_place_in_a_union_is_read_alone() {
         };
         assert_eq!(held([1, 0]), (Returned(Val::u8(5)), Returned(Val::isize_val(0))));
         let (other, discriminant) = held([0, 1]);
-        assert!(matches!(other, Undefined(_)), "{other:?}");
+        assert_eq!(other, Unsupported);
         assert_eq!(discriminant, Returned(Val::isize_val(1)));
 
         // The evaluator refuses a field that is not aligned, as everywhere.
@@ -249,9 +249,9 @@ fn a_field_of_an_enum_in_memory_needs_only_the_tag() {
     };
     // No `bool` is 7.
     assert_eq!(read(&[0, 7, 5]), Returned(Val::u8(5)));
-    assert!(matches!(read(&[1, 7, 5]), Undefined(_)));
-    // Rust reads no tag here. So the read is defined for a tag that names no
-    // variant, and could be for an enum of which a part cannot be read.
+    // Rust reads no tag here. So the read is defined for any other tag, and
+    // could be for an enum of which a part cannot be read.
+    assert_eq!(read(&[1, 7, 5]), Unsupported);
     assert_eq!(read(&[3, 7, 5]), Unsupported);
     assert_eq!(read(&[0, 7]), Unsupported);
 }

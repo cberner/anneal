@@ -639,10 +639,8 @@ impl CopyCtx<'_> {
         base: MemPlace,
         projs: &[ProjectionElem],
     ) -> Option<CopyPlaceSpanV2> {
-        let (locals, bytes) = (BTreeSet::new(), BTreeSet::new());
-        let moved = MoveView { locals: &locals, bytes: &bytes };
         let (leaf_ty, leaf) =
-            project_memory_place_v2(self.mem, moved, self.endian, ty, base, projs).ok()?;
+            project_memory_place_v2(self.mem, self.endian, ty, base, projs).ok()?;
         mem_range(leaf.alloc_id, Some(leaf.offset), &leaf_ty)
     }
 

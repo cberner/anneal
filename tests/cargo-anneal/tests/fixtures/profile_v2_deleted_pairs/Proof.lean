@@ -332,8 +332,8 @@ theorem project_batch {v : Val}
   change (match loadIndirectV2 m Spec.pairs (loc aid off) with
     | .error k => Except.error k
     | .ok (some (.adtVal w _)) =>
-      if !Nat.beq w 1 then .error .undefined else .ok (vec, off.toNat)
-    | .ok none => .error .undefined
+      if !Nat.beq w 1 then .error .unsupported else .ok (vec, off.toNat)
+    | .ok none => .error .unsupported
     | .ok (some _) => .error .unsupported) = _
   rw [hl]
   rfl

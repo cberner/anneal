@@ -293,13 +293,13 @@ noncomputable def dcMem : MemoryState := {
   nextAllocId := 8
 }
 
-/-- Guard `step_v2_downcast_none_undefined`: the `Some` payload of an
-in-memory `None` is `.undefined`, for both a niche and a direct tag. -/
-theorem refute_step_v2_downcast_none_undefined :
+/-- Guard `step_v2_downcast_none_unsupported`: the `Some` payload of an
+in-memory `None` is `.unsupported`, for both a niche and a direct tag. -/
+theorem refute_step_v2_downcast_none_unsupported :
     projectMemoryPlaceV2 dcMem 3 0 (.option (.box dcU8)) []
-        [.downcast 1, .field 0 (.box dcU8)] = .error .undefined ∧
+        [.downcast 1, .field 0 (.box dcU8)] = .error .unsupported ∧
     projectMemoryPlaceV2 dcMem 5 0 (.option dcU32) []
-        [.downcast 1, .field 0 dcU32] = .error .undefined :=
+        [.downcast 1, .field 0 dcU32] = .error .unsupported :=
   ⟨rfl, rfl⟩
 
 /-- Guard `step_v2_downcast_niche_offset`: the payload of a null-pointer
@@ -345,7 +345,7 @@ noncomputable def dcOptStruct : MirTy :=
 /-- Guards `step_v2_read_indirect_downcast` and
 `step_v2_read_indirect_field_downcast`: a promoted (`.indirect`) local reads
 an `Option` payload through `as Some`, directly or below a struct field, and
-the payload of an in-memory `None` is `.undefined`. -/
+the payload of an in-memory `None` is `.unsupported`. -/
 theorem refute_step_v2_read_indirect_downcast :
     readPlaceV2 [.unit, .option dcU32] [.immediate none, .indirect ⟨4, 0⟩]
         dcMem false
@@ -355,7 +355,7 @@ theorem refute_step_v2_read_indirect_downcast :
     readPlaceV2 [.unit, .option dcU32] [.immediate none, .indirect ⟨5, 0⟩]
         dcMem false
         { localId := 1, projection := [.downcast 1, .field 0 dcU32] } =
-      .error .undefined ∧
+      .error .unsupported ∧
     readPlaceV2 [.unit, dcOptStruct] [.immediate none, .indirect ⟨4, 0⟩]
         dcMem false { localId := 1, projection :=
           [.field 0 (.option dcU32), .downcast 1, .field 0 dcU32] } =
@@ -606,11 +606,11 @@ noncomputable def seMem : MemoryState := {
 }
 
 /-- Guard `step_v2_adt_mem_downcast_variant`: in memory too, the field of a
-variant the enum does not hold is `.undefined`; the field of the variant it
+variant the enum does not hold is `.unsupported`; the field of the variant it
 holds is at its offset in the enum. -/
 theorem refute_step_v2_adt_mem_downcast_variant :
     projectMemoryPlaceV2 seMem 1 0 seETy []
-        [.downcast 0, .field 0 (.int .i32 false)] = .error .undefined ∧
+        [.downcast 0, .field 0 (.int .i32 false)] = .error .unsupported ∧
     projectMemoryPlaceV2 seMem 1 0 seETy []
         [.downcast 1, .field 0 (.int .i16 false)] = .ok (.int .i16 false, 2) :=
   ⟨rfl, rfl⟩
@@ -728,7 +728,7 @@ theorem refute_step_v2_adt_mem_downcast_tag :
                             bytes := .init 0 none :: List.replicate 15 .uninit }] }
         1 0 upRefEnumTy []
         [.downcast 0, .field 0 (.ref .shared (.int .i8 false))] =
-      .error .undefined ∧
+      .error .unsupported ∧
     projectMemoryPlaceV2
         { nextAllocId := 2
           allocations := [{ allocId := 1, alignLog2 := 3, mutability := .shared

@@ -15,10 +15,10 @@
 //! undefined, because Rust reads only the bytes of the place. So these
 //! functions read the place as it is in memory.
 
-use alloc::{collections::BTreeSet, vec};
+use alloc::vec;
 
 use super::{
-    MoveView, ReadSlotVal, downcast_v2::project_memory_place_v2, enums_v2::mem_discriminant_v2,
+    ReadSlotVal, downcast_v2::project_memory_place_v2, enums_v2::mem_discriminant_v2,
     project_val_field_v2,
 };
 use crate::{
@@ -74,7 +74,6 @@ fn union_place_v2(
     let mem = MemoryState::new(2, vec![alloc]);
     let (ty, place) = project_memory_place_v2(
         &mem,
-        MoveView { locals: &BTreeSet::new(), bytes: &BTreeSet::new() },
         endian,
         &union_ty,
         MemPlace { alloc_id: 1, offset: 0 },

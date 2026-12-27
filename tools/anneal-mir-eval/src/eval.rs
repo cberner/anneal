@@ -3523,7 +3523,6 @@ fn project_place_v2(place: MemPlace, sub_off: u64) -> Result<MemPlace, FaultDeta
 /// to read the variant of an enum, so a `Downcast` through one is refused.
 fn project_pointee_v2(
     mem: &MemoryState,
-    moved: MoveView<'_>,
     endian: TargetEndian,
     pointee: &Ty,
     ptr: PtrVal,
@@ -3533,7 +3532,7 @@ fn project_pointee_v2(
         return project_memory_layout_v2(pointee, projs);
     };
     let base = MemPlace { alloc_id, offset: ptr.offset_bytes };
-    let (leaf_ty, leaf) = project_memory_place_v2(mem, moved, endian, pointee, base, projs)?;
+    let (leaf_ty, leaf) = project_memory_place_v2(mem, endian, pointee, base, projs)?;
     Ok((leaf_ty, leaf.offset - base.offset))
 }
 
@@ -4056,8 +4055,7 @@ fn move_local_place_v2(
 ) -> Result<(Ty, ReadSlotVal), FaultDetail> {
     let (local_ty, place) =
         promote_local_to_memory(body_locals, locals, moved, mem, local, endian)?;
-    let (leaf_ty, leaf) =
-        project_memory_place_v2(mem, moved.as_view(), endian, &local_ty, place, projection)?;
+    let (leaf_ty, leaf) = project_memory_place_v2(mem, endian, &local_ty, place, projection)?;
     let Some(val) = load_indirect(mem, endian, &leaf_ty, leaf, true)? else {
         return Err(FaultDetail::undefined_classified(
             moved.as_view().uninit_indirect_local(local, leaf, &leaf_ty, true),
@@ -4227,8 +4225,7 @@ fn copy_projected_local_v2(
             }
         }
         LocalSlot::Indirect { place } => {
-            let (leaf_ty, leaf) =
-                project_memory_place_v2(mem, moved, endian, base_ty, *place, &projs)?;
+            let (leaf_ty, leaf) = project_memory_place_v2(mem, endian, base_ty, *place, &projs)?;
             let val = match load_indirect(mem, endian, &leaf_ty, leaf, true)? {
                 Some(v) => ReadSlotVal::Init(v),
                 None => {
@@ -4478,7 +4475,7 @@ fn read_place_v2(
                     ));
                 };
                 let (leaf_ty, sub_off) =
-                    project_pointee_v2(mem, moved.as_view(), endian, pointee, pv, &resolved_rest)?;
+                    project_pointee_v2(mem, endian, pointee, pv, &resolved_rest)?;
                 let Some(leaf_lay) = layout_of_ty(&leaf_ty, true) else {
                     return Err(FaultDetail::unsupported(
                         "projected deref leaf has no Profile v2 layout",
@@ -5071,8 +5068,7 @@ fn projected_local_addr_v2(
         resolve_index_projs_v2(body_locals, locals, moved.as_view(), mem, projection, endian)?;
     let (local_ty, place) =
         promote_local_to_memory(body_locals, locals, moved, mem, local, endian)?;
-    let (leaf_ty, leaf) =
-        project_memory_place_v2(mem, moved.as_view(), endian, &local_ty, place, &projs)?;
+    let (leaf_ty, leaf) = project_memory_place_v2(mem, endian, &local_ty, place, &projs)?;
     let ptr =
         PtrVal { alloc_id: Some(leaf.alloc_id), offset_bytes: leaf.offset, width: IntWidth::Isize };
     Ok((leaf_ty, ptr))
@@ -5097,7 +5093,7 @@ fn place_in_memory_v2(
         (projs.as_slice(), base_ty)
     else {
         let LocalSlot::Indirect { place: base } = slot else { return Ok(None) };
-        return project_memory_place_v2(mem, moved, endian, base_ty, *base, &projs).map(Some);
+        return project_memory_place_v2(mem, endian, base_ty, *base, &projs).map(Some);
     };
     match (read_ptr_slot_v2(base_ty, place.local, slot, moved, mem, endian, "place")?, &**pointee) {
         (Val::SlicePtr { ptr, len }, Ty::Slice { elem }) => {
@@ -5110,7 +5106,7 @@ fn place_in_memory_v2(
             let lay = layout_of_ty(pointee, true)
                 .ok_or_else(|| FaultDetail::unsupported("pointee has no Profile v2 layout"))?;
             mem.read_bytes(base, lay.size, lay.align_log2)?;
-            project_memory_place_v2(mem, moved, endian, pointee, base, rest).map(Some)
+            project_memory_place_v2(mem, endian, pointee, base, rest).map(Some)
         }
         _ => Err(FaultDetail::unsupported("place behind an unmodeled pointer")),
     }
@@ -5382,7 +5378,7 @@ fn eval_ref_rvalue_v2(
                     ));
                 };
                 let (leaf_ty, sub_off) =
-                    project_pointee_v2(mem, moved.as_view(), endian, pointee, pv, &resolved_rest)?;
+                    project_pointee_v2(mem, endian, pointee, pv, &resolved_rest)?;
                 let Some(aid) = pv.alloc_id else {
                     return Err(FaultDetail::unsupported(
                         "Ref through provenance-free pointer is unsupported",
@@ -5631,7 +5627,7 @@ fn eval_address_of_rvalue_v2(
                     ));
                 };
                 let (leaf_ty, sub_off) =
-                    project_pointee_v2(mem, moved.as_view(), endian, pointee, pv, &resolved_rest)?;
+                    project_pointee_v2(mem, endian, pointee, pv, &resolved_rest)?;
                 let Some(aid) = pv.alloc_id else {
                     return Err(FaultDetail::unsupported(
                         "AddressOf through provenance-free pointer is unsupported",

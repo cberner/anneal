@@ -30,3 +30,7 @@ tempfile = "3.27"
 [[example]]
 name = "redb_builders"
 test = true
+
+[[example]]
+name = "redb_transactions"
+test = true

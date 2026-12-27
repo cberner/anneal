@@ -30,6 +30,11 @@ import BuddyCodeProof
 import HorizonProof
 import BuddyProof
 import ReclaimClient
+import QueryProof
+import DelayedProof
+import Exercise
+import Compound
+import SweepClient
 
 namespace Proof
 open MVCC
@@ -51,6 +56,12 @@ theorem sweeps : Spec.SweepCode :=
   ⟨HorizonCode.law, TableCode.law, QueueCode.law, TrackingCode.law, SaveCode.law,
     RestoreCode.law, BuddyCode.law, RepairCode.law⟩
 
+open Isolation in
+theorem histories : Spec.Histories Captured.program :=
+  ⟨readLaw, invariant, operations, cleanupLaw, installLaw, exitLaw,
+    historyLaw, isolationLaw, Gap.law, slotLaw, ByValue.law, Delayed.law, draftLaw,
+    Driver.law increment, boundaryLaw increment⟩
+
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
   · decide
@@ -67,6 +78,6 @@ theorem verify : Expected.claim := by
   · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩, copying,
       ⟨increment, sweeps, Reclaim.horizons, Buddy.law, Reclaim.law,
         Reclaim.publication, Reclaim.workLaw, Reclaim.handoff, Reclaim.DeferredQueue.law,
-        Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw⟩⟩
+        Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw⟩, histories⟩
 
 end Proof

@@ -127,6 +127,76 @@
 //! including between two publications in one commit. ReclaimClient.lean
 //! checks concrete cutoffs, duplicate guards, savepoint drops, allocator
 //! views and reuse at a different page order.
+//!
+//! HistoryProof.lean inducts over finite, single-threaded histories on one
+//! ExclusiveWriter database, with no reentry, crash or external writer.
+//! Reads, edits, drops and savepoint operations may interleave. A compound
+//! call can have several adjacent events. For example, ByValue.law joins
+//! an untyped lookup to the drop of its argument on all return paths.
+//! A table remains tied to its registration after the transaction drops.
+//! Failed registration, partial cleanup and late commit errors have
+//! separate transitions. Bulk mutations supply an ordered sequence of
+//! per-key updates and the final tree. A flush for another table may move
+//! the directory while preserving this table's binding, including absence.
+//! A borrowed writer point lookup or range traversal is one observation
+//! against the live private binding. It takes no reader slot. The borrow
+//! rules must prevent changes to that table until the traversal ends.
+//! Even a read-only use of the writer table requires a successful open.
+//! DraftCode.lean checks the store to the dirty flag and the savepoint
+//! rejection under the same lock. The flag survives table close.
+//!
+//! Delayed.lean places the in-place removal at AccessGuard::drop. While
+//! the guard holds the old bytes, readers can acquire and use snapshots.
+//! Sibling operations must respect the borrow and preserve the selected
+//! table. The deletion law requires a returned guard to be dropped.
+//!
+//! Boundary.lean connects the state at each cut to MIR effects and page
+//! permissions. An invalidated allocator blocks new writers, so no later
+//! sweep can rely on a failed pin. No progress or crash durability claim
+//! is made. A single observation uses the supplied iterator position.
+//! Use Lifetime.lean's Walk for a sequence of range results, including
+//! both ends across clones. Gap.lean's Tour tracks a cursor's position,
+//! peeks and direction reversals.
+//!
+//! Exit.lean is a safety relation, including internal commits with
+//! post-commit processing disabled. Driver.lean takes ordinary writers'
+//! service inputs and derives outcomes. M3 supplies ordered rows and
+//! in-memory vectors matching the journal after any restore, including
+//! empty system keys and the pagination of data when persisted.
+//! SweepTrace.lean follows the projected loops on those inputs. To use
+//! Driver.Run, match each physical call and its frame to the projection.
+//! This remains a production obligation. The loop interpreter assumes
+//! faithful service order, membership tests and branch replies.
+//! PreSweep.lean specifies the processed ids and eligible releases,
+//! including failed claims and pagination gaps. A preparation error
+//! before the sweep cannot free an old retirement. During a scan only
+//! an ordered prefix of whole row callbacks may have completed. After
+//! the sweep both lists must have been processed. A subsequent error
+//! leaves the tracker removals in place. The epilogue marks ids only
+//! after successful registration. Failed registration adds no work hint.
+//! Partial private edits can precede abort, forced rollback or Drop.
+//! After a successful durable memory commit, Extraction.lean uses the new
+//! DATA_FREED_TABLE and settled pins. The proof derives when a second
+//! publication is required and the visible header on success and error.
+//! SweepClient.lean checks how releasing a pin before or after the first
+//! scan changes that decision. A successful start requires healthy storage,
+//! including after a rollback error. No assumption of progress is needed.
+//!
+//! Apply HistoryClient.lean for one fixed typed table. Other typed
+//! tables still have distinct handles and guard transfers. Project
+//! their values separately. The outstanding M3 obligations for this
+//! revision are directory and codec agreement (#141), point and cursor
+//! dispatch including iterator position (#169, #170), byte-level edit
+//! results, staging and lineage (#171), and relocation addresses, bytes
+//! and child updates (#172). QueryClient.lean proves the map, frame and
+//! traversal laws with Anneal.Redb. Captures from a different source
+//! revision cannot discharge these obligations by themselves. Exercise.lean
+//! checks an overlapping history on real decoded leaf bytes, including
+//! rollback, publication, release and page reuse.
+//! Epilogue.lean follows a second publication into both the durable and
+//! deferred writer paths, including savepoints and allocator adoption.
+//! Compound.lean exercises table deletion, independent directory updates,
+//! delayed removal and a refused downgrade followed by a successful commit.
 
 #![feature(rustc_private)]
 
@@ -157,6 +227,8 @@ const LEAN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/redb_transacti
 const MODULES: &[(&str, &str)] = &[
     ("Controller", "specification"),
     ("ReadMir", "specification"),
+    ("GapMir", "specification"),
+    ("DraftMir", "specification"),
     ("StartMir", "specification"),
     ("FinishMir", "specification"),
     ("StageMir", "specification"),
@@ -224,6 +296,25 @@ const MODULES: &[(&str, &str)] = &[
     ("Work", "specification"),
     ("AllocatorView", "specification"),
     ("Pins", "specification"),
+    ("DraftCode", "specification"),
+    ("Queries", "specification"),
+    ("World", "specification"),
+    ("Operations", "specification"),
+    ("Cleanup", "specification"),
+    ("Install", "specification"),
+    ("Exit", "specification"),
+    ("GapCode", "specification"),
+    ("History", "specification"),
+    ("Lifetime", "specification"),
+    ("Gap", "specification"),
+    ("Boundary", "specification"),
+    ("Delayed", "specification"),
+    ("Extraction", "specification"),
+    ("Continuation", "specification"),
+    ("PreSweep", "specification"),
+    ("SweepTrace", "specification"),
+    ("Dispatch", "specification"),
+    ("Driver", "specification"),
     ("Spec", "specification"),
     ("Ids", "proof"),
     ("SlotProof", "proof"),
@@ -278,6 +369,38 @@ const MODULES: &[(&str, &str)] = &[
     ("AllocatorViewProof", "proof"),
     ("PinProof", "proof"),
     ("ReclaimClient", "proof"),
+    ("QueryProof", "proof"),
+    ("QueryClient", "proof"),
+    ("WorldProof", "proof"),
+    ("ReaderSteps", "proof"),
+    ("WriterSteps", "proof"),
+    ("CleanupProof", "proof"),
+    ("FlushProof", "proof"),
+    ("InstallProof", "proof"),
+    ("RollbackProof", "proof"),
+    ("ExitProof", "proof"),
+    ("Across", "proof"),
+    ("LogProof", "proof"),
+    ("HistoryProof", "proof"),
+    ("LifetimeProof", "proof"),
+    ("GapCodeProof", "proof"),
+    ("GapProof", "proof"),
+    ("HistoryClient", "proof"),
+    ("Schedule", "proof"),
+    ("Overlap", "proof"),
+    ("Exercise", "proof"),
+    ("BoundaryProof", "proof"),
+    ("DelayedProof", "proof"),
+    ("Epilogue", "proof"),
+    ("Compound", "proof"),
+    ("ExtractionProof", "proof"),
+    ("ContinuationProof", "proof"),
+    ("PreSweepProof", "proof"),
+    ("SweepTraceProof", "proof"),
+    ("DispatchProof", "proof"),
+    ("DriverProof", "proof"),
+    ("DriverClient", "proof"),
+    ("SweepClient", "proof"),
     ("Proof", "proof"),
 ];
 
@@ -326,6 +449,8 @@ type Methods = &'static [(&'static str, &'static str)];
 
 const CONTROLLERS: &[(&str, Methods)] = &[
     ("ReadMir", methods::READERS),
+    ("GapMir", methods::GAP_PATHS),
+    ("DraftMir", methods::DRAFT_PATHS),
     ("BuddyMir", methods::BUDDY_PATHS),
     ("SaveMir", methods::SAVE_PATHS),
     ("UnpersistedMir", methods::UNPERSISTED_PATHS),
@@ -561,4 +686,87 @@ fn main() -> Result<()> {
     });
     fs::write(unit.join("request.json"), serde_json::to_vec_pretty(&request)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_sources_fail_before_capture() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dest = temp.path().join("unit");
+        fs::create_dir(temp.path().join("src"))?;
+        fs::write(temp.path().join("src/lib.rs"), "pub fn another_crate() {}")?;
+        let err = sources(temp.path(), &dest).unwrap_err();
+        assert!(err.to_string().contains("pinned revision"));
+        assert!(!dest.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn request_includes_every_authored_module_once() -> Result<()> {
+        for file in fs::read_dir("examples/redb_transactions")? {
+            let path = file?.path();
+            if path.extension().is_some_and(|x| x == "lean") {
+                let name = path.file_stem().unwrap().to_str().unwrap();
+                assert_eq!(MODULES.iter().filter(|(m, _)| *m == name).count(), 1, "{name}");
+            }
+        }
+        Ok(())
+    }
+
+    // Check the input list in both directions without a redb checkout.
+    // Each authored file uses one import per line. A specification can
+    // depend on generated specifications, never on a proof client.
+    #[test]
+    fn request_closes_over_lean_inputs() -> Result<()> {
+        let roles: BTreeMap<_, _> = MODULES.iter().copied().collect();
+        assert_eq!(roles.len(), MODULES.len());
+        let mut generated = BTreeMap::from([("SlotMir", false), ("Routing", false)]);
+        let mut paths = std::collections::BTreeSet::new();
+        for &(module, methods) in CONTROLLERS {
+            assert!(generated.insert(module, true).is_none());
+            assert_eq!(roles[module], "specification");
+            let labels: BTreeMap<_, _> = methods.iter().copied().collect();
+            assert_eq!(labels.len(), methods.len(), "duplicate name in {module}");
+            for &(_, path) in methods {
+                assert!(paths.insert(path), "duplicate controller {path} in {module}");
+            }
+        }
+
+        let mut pending = vec!["Spec", "Proof"];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(module) = pending.pop() {
+            if !seen.insert(module) {
+                continue;
+            }
+            let role = roles[module];
+            if let Some(controller) = generated.remove(module) {
+                assert_eq!(role, "specification");
+                if controller {
+                    pending.push("Controller");
+                }
+                continue;
+            }
+            let source = fs::read_to_string(format!("examples/redb_transactions/{module}.lean"))?;
+            for name in source.lines().filter_map(|line| line.strip_prefix("import ")) {
+                if name.starts_with("Trusted.") || name.starts_with("Init.") {
+                    continue;
+                }
+                if name.starts_with("Anneal.") || matches!(name, "Captured" | "Expected") {
+                    assert_eq!(role, "proof", "proof import in {module}");
+                    continue;
+                }
+                let (dep, dep_role) = roles.get_key_value(name).ok_or_else(|| name.to_owned())?;
+                if role == "specification" {
+                    assert_eq!(*dep_role, role, "{module} imports {name}");
+                }
+                pending.push(dep);
+            }
+        }
+        assert!(generated.is_empty(), "unused generated input");
+        assert_eq!(seen.len(), roles.len(), "unimported proof source");
+        Ok(())
+    }
 }

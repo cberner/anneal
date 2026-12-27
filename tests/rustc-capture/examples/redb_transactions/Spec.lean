@@ -15,7 +15,9 @@ import RestoreCode
 import Buddy
 import AllocatorView
 import DeferredQueue
-import Pins
+import Delayed
+import Driver
+import Gap
 
 namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
@@ -103,8 +105,18 @@ def Reclamation (p : Program) :=
     MVCC.Reclaim.HandoffLaw ∧ MVCC.Reclaim.DeferredQueue.Law ∧
     MVCC.Reclaim.TrackerLaw ∧ MVCC.Reclaim.PinsLaw ∧ MVCC.Reclaim.ViewLaw
 
+def Histories (p : Program) :=
+  MVCC.Isolation.ReadLaw ∧ MVCC.Isolation.Invariant ∧
+    MVCC.Isolation.Operations ∧ MVCC.Isolation.CleanupLaw ∧
+    MVCC.Isolation.InstallLaw ∧ MVCC.Isolation.ExitLaw ∧
+    MVCC.Isolation.HistoryLaw ∧ MVCC.Isolation.IsolationLaw ∧
+    MVCC.Isolation.Gap.Law ∧ MVCC.Isolation.SlotLaw ∧
+    MVCC.Isolation.ByValue.Law ∧ MVCC.Isolation.Delayed.Law ∧
+    MVCC.Isolation.DraftLaw ∧ MVCC.Isolation.Driver.Law (Increments p) ∧
+    MVCC.Isolation.BoundaryLaw (Increments p)
+
 def specs : SpecsV2 := {
-  property := fun p => Ids p ∧ Reading ∧ Writing p ∧ Copying ∧ Reclamation p
+  property := fun p => Ids p ∧ Reading ∧ Writing p ∧ Copying ∧ Reclamation p ∧ Histories p
 }
 
 end Spec

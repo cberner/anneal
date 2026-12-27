@@ -815,6 +815,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
+  | .slice op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
   | .vec op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
   | .structural op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)
 
@@ -1284,7 +1285,8 @@ also takes for granted that a body frees a buffer only through its owner, since
 it overlooks a pointer that was in the caller's memory before
 (`leavesUsablePtrsV2`). For that it relies on what the body cannot have: a raw
 pointer next to a reference (`bodyMixesRefsAndRawPtrsV2`), a raw pointer to an
-owner (`isSupportedV2LocalTy`), and a call of `ManuallyDrop::drop`,
+owner (`isSupportedV2LocalTy`) for more than the length of a slice
+(`tyHasHandleSlicePtrV2`), and a call of `ManuallyDrop::drop`,
 `ManuallyDrop::take`, or `mem::transmute_copy`, which have no contract. -/
 noncomputable def bodyLeavesCallerSafeForV2
     (behavior : Program → Query → TerminalOut → Prop) (p : Program)

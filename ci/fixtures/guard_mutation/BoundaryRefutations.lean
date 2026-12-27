@@ -419,6 +419,37 @@ theorem refute_boundary_v2_fake_ptr_metadata_requires_fake_assign :
       unusedRawLocalWithRefBodyV2 (fun _ => False) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- Profile v2 body without references whose local `_1 : *const [Vec<u8>]` is
+not the result of a `.fakeAddressOf`. -/
+noncomputable def handleSlicePtrBodyV2 : Body := {
+  argumentCount := 0
+  locals := [.unit, .rawPtr .shared (.slice (.vec (.int .i8 false)))]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := false
+  identity := "guard_mutation::handle_slice_ptr_v2"
+}
+
+/-- Guard `boundary_v2_handle_slice_ptr_fake_only`: only a bounds check may hold
+a raw pointer to a slice of `Vec`s, whether the body is an entry, a callee, or
+an external function that takes one. -/
+theorem refute_boundary_v2_handle_slice_ptr_fake_only :
+    let prog (body : Body) (version : Nat) : Program :=
+      { scope := .unit, pointerWidthBits := 64, mirProfileVersion := version
+        bodies := [body] }
+    let stub : Body := { handleSlicePtrBodyV2 with
+      argumentCount := 1, basicBlocks := [], isUnsafe := true
+      isExternal := true }
+    BodyStaticAdmittedV2 (prog handleSlicePtrBodyV2 2) handleSlicePtrBodyV2 =
+        false ∧
+      bodyCallAdmittedV2 handleSlicePtrBodyV2 = false ∧
+      StubBodyStaticAdmittedV2 (prog stub 2) stub = false ∧
+      -- `bodyMixesHeapHandleAndRawPtrTb` refuses them under Tree Borrows.
+      BodyStaticAdmittedTb (prog handleSlicePtrBodyV2 3) handleSlicePtrBodyV2 =
+        false ∧
+      bodyCallAdmittedTb handleSlicePtrBodyV2 = false ∧
+      StubBodyStaticAdmittedTb (prog stub 3) stub = false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Profile v2 body that assigns `.fakeAddressOf` to `_2` and then dereferences
 `*_2` instead of passing `_2` exclusively to `.unaryOp .ptrMetadata`. -/
 noncomputable def derefFakeMetaBodyV2 : Body := {
@@ -1729,6 +1760,13 @@ on a trait object needs the vtables of its trait. -/
 theorem refute_boundary_v2_structural_op_dyn_trait_ids :
     coreCallOpDynTraitIdsAdmittedV2 []
         (.structural (.clone (.box (.dynTrait 0)) true)) = false :=
+  rfl
+
+/-- Guard `boundary_v2_slice_op_dyn_trait_ids`: a `CoreCallOp.slice` on a
+trait object needs the vtables of its trait. -/
+theorem refute_boundary_v2_slice_op_dyn_trait_ids :
+    coreCallOpDynTraitIdsAdmittedV2 []
+        (.slice (.swap (.box (.dynTrait 0)))) = false :=
   rfl
 
 /-- Guard `boundary_v2_body_dyn_trait_ids_admitted`: `BodyStaticAdmittedV2` and

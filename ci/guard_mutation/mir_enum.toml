@@ -442,6 +442,61 @@ fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_v2_overflow_pair_slice_elem"
 
 [[guards]]
+guard_id = "enum_v2_handle_slice_ptr_owned"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy admits a raw pointer to a slice of elements with heap buffers only if they are owned data"
+anchor = "        isOwnedDataTyV2 elem && tyHasHeapHandleV2 elem"
+replacement = "        tyHasHeapHandleV2 elem"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_handle_slice_ptr_elems"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_handle_slice_ptr_handle"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "isSupportedV2LocalTy admits a raw pointer to a slice of owned data only if the elements own a heap buffer"
+anchor = "        isOwnedDataTyV2 elem && tyHasHeapHandleV2 elem"
+replacement = "        isOwnedDataTyV2 elem"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_handle_slice_ptr_elems"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_handle_slice_ptr_nested"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyHasHandleSlicePtrV2 looks inside tuples"
+anchor = "    | .tuple fs => tyListHasHandleSlicePtrV2 fs"
+replacement = "    | .tuple _ => false"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_enum_v2_handle_slice_ptr_nested"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_handle_slice_ptr_option"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyHasHandleSlicePtrV2 looks inside options"
+anchor = "    | .option inner | .unsafeCell inner => tyHasHandleSlicePtrV2 inner"
+replacement = "    | .unsafeCell inner => tyHasHandleSlicePtrV2 inner"
+fixture_module = "HandleSliceRefutations"
+theorem_name = "refute_enum_v2_handle_slice_ptr_option"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "enum_v2_handle_slice_ptr_cell"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "tyHasHandleSlicePtrV2 looks inside UnsafeCells"
+anchor = "    | .option inner | .unsafeCell inner => tyHasHandleSlicePtrV2 inner"
+replacement = "    | .option inner => tyHasHandleSlicePtrV2 inner"
+fixture_module = "HandleSliceRefutations"
+theorem_name = "refute_enum_v2_handle_slice_ptr_cell"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "enum_v2_owned_struct_fields"
 target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"

@@ -27,6 +27,7 @@
     "trusted/lean/Trusted/MirSemantics/Layout.lean",
     "trusted/lean/Trusted/MirSemantics/Memory.lean",
     "trusted/lean/Trusted/MirSemantics/Ops.lean",
+    "trusted/lean/Trusted/MirSemantics/SliceContracts.lean",
     "trusted/lean/Trusted/MirSemantics/SliceSort.lean",
     "trusted/lean/Trusted/MirSemantics/State.lean",
     "trusted/lean/Trusted/MirSemantics/Step.lean",

@@ -79,11 +79,11 @@ use crate::{
     target::{TargetLayout, with_target_layout},
     value::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
-        check_args_match, check_val, enum_admitted, has_heap_handle_v2, has_provenance,
-        is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2, is_primitive_readable_ty,
-        is_rec_ty_well_formed, is_supported_local_ty, is_supported_pointee_v2,
-        is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
-        simd_int_elem, unfolded, val_words_fit_target,
+        check_args_match, check_val, enum_admitted, has_handle_slice_ptr_v2, has_heap_handle_v2,
+        has_provenance, is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2,
+        is_primitive_readable_ty, is_rec_ty_well_formed, is_supported_local_ty,
+        is_supported_pointee_v2, is_supported_v1_local_ty, is_supported_v2_local_ty,
+        is_unicode_scalar, is_zst_enum_ty, simd_int_elem, unfolded, val_words_fit_target,
     },
 };
 
@@ -599,14 +599,17 @@ pub fn body_has_raw_ptr_local_v2(body: &Body) -> bool {
 }
 
 /// Return `true` when `body` contains both non-fake raw-pointer-typed locals
-/// and reference-typed locals, function addresses, or the private state of an
-/// iterator, matching `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one
-/// shape in which both may appear is [`single_array_access_v2`].
+/// and reference-typed locals, function addresses, the private state of an
+/// iterator, or raw pointers to slices whose elements own heap buffers
+/// ([`has_handle_slice_ptr_v2`]), matching
+/// `Trusted.MirSemantics.bodyMixesRefsAndRawPtrsV2`. The one shape in which
+/// both may appear is [`single_array_access_v2`].
 pub fn body_mixes_refs_and_raw_ptrs_v2(body: &Body) -> bool {
-    (body.local_tys.iter().any(|ty| ty.has_ref_v2() || contains_iterator(ty))
-        || body_has_fn_ptr_source_v2(body))
-        && body_has_raw_ptr_local_v2(body)
-        && !single_array_access_v2(body)
+    body.local_tys.iter().any(has_handle_slice_ptr_v2) && body_has_raw_ptr_local_v2(body)
+        || (body.local_tys.iter().any(|ty| ty.has_ref_v2() || contains_iterator(ty))
+            || body_has_fn_ptr_source_v2(body))
+            && body_has_raw_ptr_local_v2(body)
+            && !single_array_access_v2(body)
 }
 
 /// `Trusted.MirSemantics.byteOrderAdmittedV2`: the machine stores integers in
@@ -6593,7 +6596,6 @@ fn exec_core_call_op(
             | CoreCallOp::SliceGetUncheckedRangeTo
             | CoreCallOp::SliceGetUncheckedRangeFrom
             | CoreCallOp::SliceGetUncheckedRange
-            | CoreCallOp::SliceGetUncheckedIndex
             | CoreCallOp::SliceIsEmpty { .. }
             | CoreCallOp::SliceLast { .. }
             | CoreCallOp::SliceGet { .. }
@@ -6622,6 +6624,12 @@ fn exec_core_call_op(
         ) => slices_v2::exec_slice_op_v2(mem, moved, op, args, dst_ty, endian),
         (CoreCallOp::Iterator { op }, _) => {
             iterators_v2::exec_iterator_op_v2(mem, moved, *op, args, dst_ty, endian)
+        }
+        (CoreCallOp::SliceGetUncheckedIndex, _) => {
+            library_ops_v2::exec_get_unchecked_index(mem, args, dst_ty, endian)
+        }
+        (CoreCallOp::Slice { op }, _) => {
+            library_ops_v2::exec_slice(mem, moved, op, args, dst_ty, endian)
         }
         (CoreCallOp::Structural { op }, _) => {
             library_ops_v2::exec_structural(mem, moved, op, args, dst_ty, endian)

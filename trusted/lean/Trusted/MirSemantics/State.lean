@@ -1771,7 +1771,9 @@ every use and return references rather than raw pointers. A body owning a
 `Vec` or `Box` therefore has no raw-pointer locals through which to read the
 model-internal handle bytes, and raw pointers to `Vec` or `Box` handles are
 not admitted local types (`isSupportedV2LocalTy`), so no body can derive an
-alias of a heap buffer from raw pointers.
+alias of a heap buffer from raw pointers. The one exception is a `*const [T]` of
+such handles (`tyHasHandleSlicePtrV2`). It counts as a reference itself, so a
+body may have it only to read the length of a slice.
 
 A local that holds or leads to the private state of an iterator or an
 `Enumerate` (`isLibraryIteratorV2`) counts as a reference as well. The logical
@@ -1796,6 +1798,7 @@ observing the symbolic body index instead of the address Miri reports. With
 no such source, every function pointer a raw-pointer body stores comes from
 provenance-free bits. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
+  tyListHasHandleSlicePtrV2 body.locals && bodyHasRawPtrLocalV2 body ||
   (tyListHasRefV2 body.locals || bodyHasFnPtrProvSourceV2 body ||
       tyListHasStructV2 isLibraryIteratorV2 body.locals) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
@@ -2384,8 +2387,9 @@ an admitted reference or raw pointer (including a pointer to a slot),
 a vector of borrowed data, a borrowed aggregate, or another such Option.
 The vector uses the existing handle layout. Borrowed payloads without
 an enum layout remain immediate values.
-Raw pointers still require heap-handle-free pointees, preserving
-Profile v2's `Vec`/`Box` handle encapsulation invariant. -/
+Raw pointers still require heap-handle-free pointees, except to read the length
+of a slice (`tyHasHandleSlicePtrV2`), preserving Profile v2's `Vec`/`Box` handle
+encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
   opaqueErrorStorageOkV2 false ty &&
   (isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||

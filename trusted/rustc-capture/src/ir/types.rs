@@ -2721,9 +2721,10 @@ impl Ty {
     /// handle whose element is owned data, a struct whose fields are all
     /// owned data, or an array of owned data. Owned data may be a `Vec`/`Box`
     /// element, a struct field, an array element, a local, or a reference
-    /// pointee, but never a raw-pointer pointee unless it is plain data, so
-    /// the model's handle encoding is never observable by reinterpreting
-    /// bytes.
+    /// pointee, but never a raw-pointer pointee unless it is plain data or the
+    /// pointer only serves to read the length of a slice
+    /// ([`Self::has_handle_slice_ptr_v2`]), so the model's handle encoding is
+    /// never observable by reinterpreting bytes.
     pub fn is_owned_data(&self) -> bool {
         match self {
             Self::OpaqueBoxedError | Self::OpaquePanicLocation | Self::OpaqueHandle(_) => true,
@@ -2898,7 +2899,12 @@ impl Ty {
                 }
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
-                Self::Slice { elem } => elem.is_supported_v2_pointee(),
+                // If the elements own heap buffers, the pointer only serves to
+                // read the length of the slice (`has_handle_slice_ptr_v2`).
+                Self::Slice { elem } => {
+                    elem.is_supported_v2_pointee()
+                        || elem.is_owned_data() && elem.has_heap_handle_v2()
+                }
                 // A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)`
                 // pointer with no validity invariant on its target, so both
                 // mutabilities are admitted
@@ -3541,6 +3547,21 @@ impl Ty {
                 }
                 _ => false,
             }
+    }
+
+    /// Whether this type contains a raw pointer to a slice whose elements own
+    /// heap buffers, mirroring `Trusted.MirSemantics.tyHasHandleSlicePtrV2`.
+    pub(super) fn has_handle_slice_ptr_v2(&self) -> bool {
+        match self {
+            Self::RawPtr { pointee, .. } => {
+                matches!(&**pointee, Self::Slice { elem } if elem.has_heap_handle_v2())
+            }
+            Self::Tuple { fields } => fields.iter().any(Self::has_handle_slice_ptr_v2),
+            Self::Option { elem } | Self::UnsafeCell { inner: elem } => {
+                elem.has_handle_slice_ptr_v2()
+            }
+            _ => false,
+        }
     }
 
     /// Whether a value of this type has drop glue, mirroring

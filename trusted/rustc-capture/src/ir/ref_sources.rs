@@ -33,7 +33,7 @@
 //! it, or a constant. The model has no `transmute` to a `&mut`.
 
 use super::{
-    IteratorOp, Mutability, StructuralOp, Ty, VecOp,
+    IteratorOp, Mutability, SliceOp, StructuralOp, Ty, VecOp,
     body::Body,
     rvalues::{CastKind, Operand, Rvalue, Statement},
     terminators::{CoreCallOp, Terminator},
@@ -113,6 +113,11 @@ impl CoreCallOp {
                 | VecOp::Truncate
                 | VecOp::Insert
                 | VecOp::ExtendVec => return None,
+            },
+            Self::Slice { op } => match op {
+                SliceOp::Swap { .. } | SliceOp::Reverse { .. } | SliceOp::BinarySearch(_) => {
+                    return None;
+                }
             },
             Self::Structural { op } => match op {
                 StructuralOp::Clone { .. } => RefSource::New,

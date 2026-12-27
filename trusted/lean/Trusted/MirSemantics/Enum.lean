@@ -990,7 +990,8 @@ mutual
 
   Owned data that contains a handle is never `isSupportedV2DataTy`: it may
   sit in a local, behind a reference, in a heap buffer, or in a fixed-size
-  array of owned data, but never behind a raw pointer, so the model's byte
+  array of owned data, but behind a raw pointer only in a slice whose length
+  that pointer serves to read (`tyHasHandleSlicePtrV2`). So the model's byte
   encoding of a handle (`encodeValV2`) is never observable by reinterpreting
   bytes. -/
   noncomputable def isOwnedDataTyV2 : MirTy → Bool
@@ -1557,7 +1558,8 @@ mutual
   (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
   are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
   encoding of a handle (`encodeValV2`) must not be observable by
-  reinterpreting its bytes.
+  reinterpreting its bytes. The one exception is a `*const [T]`, which a body
+  may use only to read the length of a slice (`tyHasHandleSlicePtrV2`).
 
   Overflow-pair pointees and array elements (`&(T, bool)`, `*const (T, bool)`,
   `[(T, bool); N]`, and `Vec`, `Box`, and slice elements) are rejected too.
@@ -1591,7 +1593,10 @@ mutual
     | .box (.slice elem) => isOwnedDataTyV2 elem
     | .box pt => isOwnedDataTyV2 pt
     | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
-    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem
+    | .rawPtr _ (.slice elem) => isSupportedV2PointeeTy elem ||
+        -- Only to read the length of a slice, as `rustc` does for the bounds
+        -- check on a `&mut [T]` (`tyHasHandleSlicePtrV2`).
+        isOwnedDataTyV2 elem && tyHasHeapHandleV2 elem
     | .ref _ .str => true
     | .ref _ (.dynTrait _) => true
     | .rawPtr _ (.dynTrait _) => true
@@ -1644,6 +1649,32 @@ mutual
   noncomputable def isSupportedV2LocalTyList : List MirTy → Bool
     | [] => true
     | t :: ts => isSupportedV2LocalTy t && isSupportedV2LocalTyList ts
+end
+
+mutual
+  /-- Return `true` when `ty` contains a raw pointer to a slice whose elements
+  own a heap buffer, such as `*const [Vec<u8>]`. `isSupportedV2LocalTy` admits
+  one only where this function looks. A local may have it only as a temporary
+  that serves to read the length of a slice (`isFakePtrMetadataLocalV2`):
+  - `bodyMixesRefsAndRawPtrsV2` counts it as a reference. So in a body with it,
+    every raw pointer is such a temporary. An external function has none.
+  - Under Tree Borrows, `bodyMixesHeapHandleAndRawPtrTb` does the same with
+    every type that leads to a heap buffer.
+  - Concurrent programs refuse it (`bodyOnlySequentialV2`). A
+    `ConcurrentLibClaim` has no such check of a body (#235). On a concurrent
+    machine, the pointer is in no operand of an assignment
+    (`rvalueReadsRefusedLocal`), and no cast takes it
+    (`nonAtomicCoreOpAccesses`). A raw borrow or a fake borrow may still use
+    it. -/
+  noncomputable def tyHasHandleSlicePtrV2 : MirTy → Bool
+    | .rawPtr _ (.slice elem) => tyHasHeapHandleV2 elem
+    | .tuple fs => tyListHasHandleSlicePtrV2 fs
+    | .option inner | .unsafeCell inner => tyHasHandleSlicePtrV2 inner
+    | _ => false
+
+  noncomputable def tyListHasHandleSlicePtrV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasHandleSlicePtrV2 t || tyListHasHandleSlicePtrV2 ts
 end
 
 mutual

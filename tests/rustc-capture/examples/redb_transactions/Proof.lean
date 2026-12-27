@@ -19,6 +19,17 @@ import OutcomeProof
 import EditCodeProof
 import PathCodeProof
 import CowClient
+import HorizonCodeProof
+import TableCodeProof
+import QueueCodeProof
+import DeferredQueueProof
+import TrackingCodeProof
+import SaveCodeProof
+import RestoreCodeProof
+import BuddyCodeProof
+import HorizonProof
+import BuddyProof
+import ReclaimClient
 
 namespace Proof
 open MVCC
@@ -36,6 +47,10 @@ theorem copying : Spec.Copying :=
     Cow.law, Gates.law, Cow.access, Moves.law, Cow.Directory.law, Cow.snapshots,
     Packing.law⟩
 
+theorem sweeps : Spec.SweepCode :=
+  ⟨HorizonCode.law, TableCode.law, QueueCode.law, TrackingCode.law, SaveCode.law,
+    RestoreCode.law, BuddyCode.law, RepairCode.law⟩
+
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
   · decide
@@ -49,6 +64,9 @@ theorem verify : Expected.claim := by
         cases i with
         | zero => injection h with he; subst he; exact next_ok.entry.safe
         | succ _ => cases h
-  · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩, copying⟩
+  · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩, copying,
+      ⟨increment, sweeps, Reclaim.horizons, Buddy.law, Reclaim.law,
+        Reclaim.publication, Reclaim.workLaw, Reclaim.handoff, Reclaim.DeferredQueue.law,
+        Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw⟩⟩
 
 end Proof

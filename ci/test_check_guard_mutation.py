@@ -1576,6 +1576,11 @@ class GuardMutationUnitTests(unittest.TestCase):
                 textwrap.dedent(
                     f"""\
                     args = sys.argv[1:]
+                    if os.environ.get("ANNEAL_TEST_RUSTC_LOG"):
+                        with open(
+                            os.environ["ANNEAL_TEST_RUSTC_LOG"], "a"
+                        ) as log:
+                            log.write(json.dumps(args) + "\\n")
                     if args == ["--version", "--verbose"]:
                         print("rustc 1.98.0-nightly (fake)")
                         print("commit-hash: {pinned_commit}")
@@ -5323,6 +5328,50 @@ class GuardMutationIncrementalTests(unittest.TestCase):
         self.assertNotIn("rustc-capture", " ".join(expected))
         source = SCRIPT.read_text(encoding="utf-8")
         self.assertEqual(source.count("*_HASH_OPT_CONFIG,"), 2)
+
+    def test_suite_passes_the_cache_and_the_slot_paths_to_rustc(self):
+        suite = GuardMutationUnitTests("_run_synthetic_extract_suite")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / "rustc.log"
+
+        def builds(*extra_args: str) -> list[list[str]]:
+            """Return the fake `rustc` commands that built a mutant."""
+            log.write_text("")
+            with mock.patch.dict(
+                os.environ, {"ANNEAL_TEST_RUSTC_LOG": str(log)}
+            ):
+                rc, out, err, _, _, _ = suite._run_synthetic_extract_suite(
+                    filter_name="extract_reject_fn_alignment",
+                    outcome="kill",
+                    extra_args=extra_args,
+                )
+            self.assertEqual(rc, 0, out + err)
+            commands = [
+                json.loads(line) for line in log.read_text().splitlines()
+            ]
+            return [cmd for cmd in commands if "-o" in cmd]
+
+        plain = builds()
+        self.assertEqual(len(plain), 2)
+        for cmd in plain:
+            self.assertFalse(any("incremental" in arg for arg in cmd), cmd)
+            self.assertNotIn("extract-slot-", " ".join(cmd))
+        lib, binary = builds("--incremental")
+        slot = re.fullmatch(
+            r"incremental=(/.*/anneal-gmut-base-[^/]+/extract-slot-0)"
+            r"/incremental/lib",
+            next(arg for arg in lib if "incremental" in arg),
+        )
+        self.assertIsNotNone(slot, lib)
+        assert slot is not None
+        work = f"{slot[1]}/work"
+        self.assertIn(f"{work}/src/lib.rs", lib)
+        self.assertEqual(
+            lib[lib.index("-o") + 1], f"{work}/libanneal_rustc_capture.rlib"
+        )
+        self.assertFalse(any("incremental" in arg for arg in binary), binary)
+        self.assertIn(f"{work}/src/main.rs", binary)
 
     def test_suite_runs_with_incremental_slots(self):
         suite = GuardMutationUnitTests("_run_synthetic_extract_suite")

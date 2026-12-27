@@ -95,7 +95,7 @@ fn neon_register_calls_have_one_signature() {
 
 #[test]
 fn neon_immediates_stay_in_the_range_of_the_intrinsic() {
-    use CoreCallOp::*;
+    use CoreCallOp::{NeonExtU64, NeonShlU64, NeonShrU64, NeonShrnU64};
     let admitted = |op: fn(usize) -> CoreCallOp, args: &[Ty], dst: Ty| -> Vec<usize> {
         (0..=256).filter(|imm| admits(&op(*imm), args, &dst)).collect()
     };

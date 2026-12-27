@@ -668,6 +668,28 @@ theorem_name = "refute_boundary_v2_body_dyn_trait_ids_admitted"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_vec_op_dyn_trait_ids"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "coreCallOpDynTraitIdsAdmittedV2 checks the types that a CoreCallOp.vec names"
+anchor = "  | .vec op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)"
+replacement = "  | .vec _ => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_vec_op_dyn_trait_ids"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_structural_op_dyn_trait_ids"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "coreCallOpDynTraitIdsAdmittedV2 checks the types that a CoreCallOp.structural names"
+anchor = "  | .structural op => op.types.all (tyDynTraitIdsAdmittedV2 vtables)"
+replacement = "  | .structural _ => true"
+fixture_module = "BoundaryRefutations"
+theorem_name = "refute_boundary_v2_structural_op_dyn_trait_ids"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_v2_program_has_unsafe_call_detects_call"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

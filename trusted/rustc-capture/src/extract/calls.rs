@@ -24,8 +24,10 @@ mod panic_format;
 mod partial_eq_ord;
 mod slice_sort;
 mod slice_to_array;
+mod structural;
 mod sysroot_num;
 mod sysroot_traits;
+mod vec_ops;
 mod windows;
 mod zip_prefix;
 
@@ -74,8 +76,10 @@ pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_era
 pub(super) use self::partial_eq_ord::*;
 pub(super) use self::slice_sort::*;
 pub(super) use self::slice_to_array::*;
+pub(super) use self::structural::*;
 pub(super) use self::sysroot_num::*;
 pub(super) use self::sysroot_traits::*;
+pub(super) use self::vec_ops::*;
 pub(super) use self::windows::is_windows_all;
 pub(super) use self::zip_prefix::{is_prefix_count, is_take_while, prefix_predicate};
 

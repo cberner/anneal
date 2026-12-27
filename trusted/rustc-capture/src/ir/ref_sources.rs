@@ -33,7 +33,7 @@
 //! it, or a constant. The model has no `transmute` to a `&mut`.
 
 use super::{
-    IteratorOp, Mutability, Ty,
+    IteratorOp, Mutability, StructuralOp, Ty, VecOp,
     body::Body,
     rvalues::{CastKind, Operand, Rvalue, Statement},
     terminators::{CoreCallOp, Terminator},
@@ -100,6 +100,22 @@ impl CoreCallOp {
                     RefSource::Reborrowed
                 }
                 IteratorOp::SizeHint | IteratorOp::DrainDrop => return None,
+            },
+            Self::Vec { op } => match op {
+                VecOp::Pop | VecOp::Remove | VecOp::SwapRemove | VecOp::MemTake { .. } => {
+                    RefSource::Moved
+                }
+                VecOp::IndexRange { .. } => RefSource::Reborrowed,
+                // `vec![x; n]` also moves `x` into the new buffer.
+                VecOp::FromElem { .. } | VecOp::FromSlice { .. } => RefSource::New,
+                VecOp::IsEmpty
+                | VecOp::Clear
+                | VecOp::Truncate
+                | VecOp::Insert
+                | VecOp::ExtendVec => return None,
+            },
+            Self::Structural { op } => match op {
+                StructuralOp::Clone { .. } => RefSource::New,
             },
             Self::SliceGetUncheckedRangeTo
             | Self::SliceGetUncheckedRangeFrom

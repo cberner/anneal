@@ -206,7 +206,9 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `946 -> 959`: Redb.BranchKeys adds two splitters, Redb.LookupPath
 ///   adds four and Redb.Range adds six. The expanded call rules also
 ///   generate one more splitter in MirWp.TbCore.
-const MAX_SPARSE_CASES_ON: usize = 959;
+/// - `959 -> 961`: `spans_ref_vec` in VecOpsV2 matches on a decoded value with
+///   a wildcard.
+const MAX_SPARSE_CASES_ON: usize = 961;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

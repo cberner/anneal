@@ -76,9 +76,9 @@ open Anneal.Framework.BoundaryKit
   hasUnsafeCall    := fun _ => false
   callSafetyAt     := fun _ _ _ => True
 
-/-- Abort-free guest fixture (`q = 0` returns, `q ≥ 1` returns) for positive
-literal-termination (`{terminates := true, noAbort := true}`) envelope
-canaries. -/
+/-- Panic-free guest fixture (`q = 0` returns, `q ≥ 1` returns) for positive
+literal-termination (`{terminates := true, noUnwind := true, noAbort := true}`)
+envelope canaries. -/
 @[expose] def abortFreeGuestModel :
     ExecutionModel Unit Unit Unit Nat Nat Nat :=
   { demoGuestModel with

@@ -313,14 +313,14 @@ noncomputable def mirProfileV2RequiredGaps (body : Body) :
 /-- Model-wide gaps required by Profile v2 (`mir_profile_v2`): records both
 the unmodeled panic-hook / abort-runtime abstraction
 (`DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"`, which also gates
-`ClaimShape.termination` on `noAbort = true` in `EnvelopeTheorem`) and
-`defaultMirDownstreamGaps`. -/
+`ClaimShape.termination` on `noAbort = true` and `noUnwind = true` in
+`EnvelopeTheorem`) and `defaultMirDownstreamGaps`. -/
 @[reducible] def mirProfileV2ModelGaps : List DisclosedGap :=
   .panicRuntimeAbstraction "mir_profile_v2" :: defaultMirDownstreamGaps
 
 /-- Claim-shape gaps required by Profile v2 (`mir_profile_v2`): claiming
 `termination` discloses `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"`,
-gating `terminates = true` on `noAbort = true`. -/
+gating `terminates = true` on `noAbort = true` and `noUnwind = true`. -/
 def mirProfileV2ClaimShapeGaps : ClaimShape → List DisclosedGap
   | .termination =>
       [.panicRuntimeAbstraction "mir_profile_v2"]

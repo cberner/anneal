@@ -376,17 +376,26 @@ pub fn emit_checks(
                 | Clause::Instantiate(_) => {}
             }
         }
-        // `check::DEFAULT_TERMINATES` is true, so every contract without
-        // `may_diverge` asserts termination by default.
+        // `check::DEFAULT_TERMINATES` is true, so a contract without
+        // `may_diverge` claims termination. There is one exception (see
+        // `emit::emit`). It depends on the profile of the capture, which is not
+        // known here, so the reason names it.
         if !may_diverge {
             let src = &sources[f.file];
             let span = f.attr_span;
+            let mut reason =
+                "termination is checked only up to tested inputs, not universally".to_string();
+            if opts.format != crate::Format::V2Specs && (may_panic || may_unwind) {
+                reason.push_str(
+                    "; for a Profile v2 capture, the contract does not claim it, because the \
+                     function may unwind",
+                );
+            }
             fn_unchecked.push(UncheckedClause {
                 function: f.path.clone(),
                 clause_kind: "terminates".to_string(),
                 clause_role: "effect".to_string(),
-                reason: "termination is checked only up to tested inputs, not universally"
-                    .to_string(),
+                reason,
                 file: Some(src.label.clone()),
                 span: Some(SourceMap::new(&src.text).span(span)),
             });

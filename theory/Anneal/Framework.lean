@@ -171,8 +171,8 @@ theorem hasPanicRuntimeAbstractionGap_of_mem {pid : String} :
 
 /-- Whenever a structured `EnvelopeTheorem` discloses
 `DisclosedGap.panicRuntimeAbstraction pid`, any verified entry claiming
-`terminates = true` must also enforce `noAbort = true`. -/
-theorem noAbort_of_envelopeTheorem_terminates
+`terminates = true` must also enforce `noAbort = true` and `noUnwind = true`. -/
+theorem noPanic_of_envelopeTheorem_terminates
     {Prog Body Sig Query Ret Mem : Type}
     {M : ExecutionModel Prog Body Sig Query Ret Mem}
     {prog : Prog}
@@ -188,7 +188,7 @@ theorem noAbort_of_envelopeTheorem_terminates
     (hGap : DisclosedGap.panicRuntimeAbstraction pid ∈ gaps)
     (hMem : e ∈ entries)
     (hTerm : e.contract.effects.terminates = true) :
-    e.contract.effects.noAbort = true := by
+    e.contract.effects.noAbort = true ∧ e.contract.effects.noUnwind = true := by
   have hEntry := (hThm.2.1 e hMem).2 hTerm
   have hFlag : hasPanicRuntimeAbstractionGap gaps = true :=
     hasPanicRuntimeAbstractionGap_of_mem hGap

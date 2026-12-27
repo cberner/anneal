@@ -20,13 +20,13 @@ use proc_macro2::Span;
 use serde_json::{json, Value};
 
 use crate::{
-    ast::{mangle_slug, PureFn, SpecFn, StructId, StructTable, Ty},
+    ast::{mangle_slug, Effect, PureFn, SpecFn, StructId, StructTable, Ty},
     check::{lean_ident, LoweredFn, Uses, INT, VAL},
     closure::{
         render_spec_closure_golden, CapturedBodySummary, CapturedProgramSummary, CapturedSignature,
         ClosureDecl, ClosureEntry, Scope,
     },
-    diag::SourceMap,
+    diag::{Diagnostic, SourceMap},
     safety_docs, Format, LowerError, Source,
 };
 
@@ -61,8 +61,9 @@ pub struct Lowered {
     /// output directory (`Specs/<crate>/<claim>.lean`); `None` for
     /// `Format::V1` and `Format::V2Specs`.
     pub module_path: Option<String>,
-    /// Non-fatal diagnostics (for example, `/// # Safety` doc-comment drift
-    /// when `--safety-docs=warn` is selected).
+    /// Non-fatal diagnostics: functions whose contract cannot claim that they
+    /// terminate, and `/// # Safety` doc-comment drift when
+    /// `--safety-docs=warn` is selected.
     pub warnings: Vec<LowerError>,
     /// Zero-TCB `Hints.lean` (`TargetRole::Proof`) when `--hint-span-map` is
     /// provided; `None` otherwise (`Spec.lean` stays 100% hint-free).
@@ -599,6 +600,7 @@ pub fn emit(
     }
     emit_pure_helpers(&mut w, helpers);
 
+    let mut warnings = Vec::new();
     let mut closure_entries = Vec::new();
     let mut lean_entries = Vec::new();
     let mut gap_lean_prefix = Vec::new();
@@ -716,9 +718,33 @@ pub fn emit(
         if l.post.is_some() {
             fields.push(format!("  postReturn := fn{k}_post"));
         }
+        // A panic runs the panic hook before it unwinds. No Profile v2 claim
+        // covers the hook, and it may never return. So `EnvelopeTheorem` admits
+        // no entry that terminates but may unwind.
+        let terminates = l.terminates && (l.no_unwind || !is_profile_v2);
+        if l.terminates && !terminates {
+            let advice = if l.max_steps.is_some() {
+                "`max_steps` still bounds the steps of the model"
+            } else {
+                "`may_diverge` states this without a warning"
+            };
+            let may_unwind = |c: &C| matches!(c, C::Effect(Effect::MayUnwind | Effect::MayPanic));
+            warnings.push(LowerError {
+                file: f.file,
+                diag: Diagnostic::new(
+                    "W_ANNEAL_TERMINATION_NOT_CLAIMED",
+                    clause_span(&may_unwind),
+                    format!("the contract does not claim that `{}` terminates", f.path),
+                )
+                .help(format!(
+                    "a panic runs the panic hook before it unwinds, and the hook may never \
+                     return; {advice}"
+                )),
+            });
+        }
         fields.push(format!(
-            "  effects := {{ terminates := {}, noUnwind := {}, noAbort := true }}",
-            l.terminates, l.no_unwind
+            "  effects := {{ terminates := {terminates}, noUnwind := {}, noAbort := true }}",
+            l.no_unwind
         ));
         w.push("");
         let decl = format!(
@@ -764,7 +790,7 @@ pub fn emit(
             behavior_pre: l.behavior_pre.clone(),
             post_return: l.post.clone(),
             max_steps: l.max_steps.clone(),
-            terminates: l.terminates,
+            terminates,
             no_unwind: l.no_unwind,
             no_abort: true,
             require_inhabited,
@@ -957,7 +983,7 @@ pub fn emit(
             span_map: String::new(),
             spec_closure,
             module_path,
-            warnings: Vec::new(),
+            warnings,
             hints_lean: None,
             hints_path: None,
         };
@@ -974,7 +1000,7 @@ pub fn emit(
         span_map,
         spec_closure,
         module_path,
-        warnings: Vec::new(),
+        warnings,
         hints_lean: None,
         hints_path: None,
     }

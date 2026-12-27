@@ -66,7 +66,7 @@ theorem verify : Expected.claim := by
     exact .tail _ (.tail _ (.tail _ hg))
   · intro e h
     cases h with
-    | head => exact ⟨List.Mem.head _, fun _ => ⟨.tail _ (.head _), rfl⟩⟩
+    | head => exact ⟨List.Mem.head _, fun _ => ⟨.tail _ (.head _), rfl, rfl⟩⟩
     | tail _ n => cases n
   · intro e h
     cases h with

@@ -847,12 +847,18 @@ pub unsafe fn split_at_unchecked(self, mid: usize) -> (&[u8], &[u8]) {
     assert!(
         !stmt_mixed.claim.non_normative_kinds.contains(&"functional (non-normative)".to_owned())
     );
-    assert!(stmt_mixed.claim.kinds.contains(
-        &"termination (correspondence inapplicable, unstable channel, experimental)".to_owned()
-    ));
+    // Only an entry that cannot panic counts as terminating.
+    assert!(
+        stmt_mixed.claim.kinds.contains(
+            &"termination (partial, correspondence inapplicable, unstable channel, experimental)"
+                .to_owned()
+        )
+    );
 
     // Under `panic = "unwind"`, `no_unwind: false` + `no_abort: true` must NOT
-    // claim panic-freedom.
+    // claim panic-freedom, and `terminates: true` must NOT claim literal
+    // `termination` then. A receipt can record this if it is older than the
+    // rule of `EnvelopeTheorem` that excludes it.
     let mut unwind_raw = raw.clone();
     unwind_raw["configuration"]["panic"] = json!("unwind");
     unwind_raw["audit"]["specificationEnvelope"]["entries"] = json!([{
@@ -887,7 +893,9 @@ pub unsafe fn split_at_unchecked(self, mid: usize) -> (&[u8], &[u8]) {
         profile_card_path: None,
     })
     .unwrap();
-    assert!(!stmt_unwind.claim.kinds.iter().any(|k| k.starts_with("panic-freedom")));
+    for kind in ["panic-freedom", "termination"] {
+        assert!(!stmt_unwind.claim.kinds.iter().any(|k| k.starts_with(kind)));
+    }
 
     // Under `panic = "abort"`, `terminates: true` + `no_abort: false` must NOT
     // claim literal `termination`.
@@ -4903,9 +4911,10 @@ end Pkg
         "duplicate horizon qualifier leaked:\n{horizon_md}"
     );
 
-    // Direct renderer guard: even if `max_steps` is set alongside
-    // `terminates = false`, `render_behavioral_clause` must never claim
-    // unconditional return or step-bounded termination.
+    // Direct renderer guard: if `max_steps` is set alongside
+    // `terminates = false`, `render_non_normative_clause` shows a bound on
+    // steps of the model, and must never claim unconditional return or
+    // step-bounded termination.
     let mut nonterm_steps = stmt.clone();
     nonterm_steps.claim.expanded_contracts.truncate(1);
     nonterm_steps.claim.expanded_contracts[0].terminates = false;
@@ -4917,7 +4926,7 @@ end Pkg
         nonterm_md.contains(
             "When the `Spec.lean` behavioral precondition holds, without panicking."
         ) && nonterm_md.contains(
-            "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x`."
+            "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x` (recorded bound on steps of the model, with no claim of termination: `16` steps)."
         ),
         "non-terminating max_steps overstated return:\n{nonterm_md}"
     );
@@ -5082,86 +5091,92 @@ end Pkg
         );
     }
 
-    // Under `panic == "abort"` with `no_abort == false`, `Plain-English
-    // contract scope` must withhold `terminates`/`terminating`/`within ...
-    // steps` just like `claim.kinds` withholds `termination`.
-    let abort_dir = td.path().join("panic_abort_may_abort");
-    let afx = write_synthetic_envelope_fixture(
-        &abort_dir,
-        &FixtureOpts { rust_src, no_abort: false, ..Default::default() },
-    );
-    let mut a_golden: Value =
-        serde_json::from_str(&fs::read_to_string(&afx.spec_closure).unwrap()).unwrap();
-    a_golden["envelope_summary"]["has_step_bounds"] = json!(true);
-    a_golden["envelope_summary"]["entries"] = json!([{
-        "identity": "rust-path-v1::partial_safe",
-        "is_unsafe": false,
-        "terminates": true,
-        "no_unwind": true,
-        "no_abort": false,
-        "require_inhabited": true
-    }]);
-    a_golden["non_normative_context"]["expanded_contracts"] = json!([{
-        "identity": "rust-path-v1::partial_safe",
-        "is_unsafe": false,
-        "signature": "fn partial_safe(x: u32) -> u32",
-        "safety_pre": null,
-        "behavior_pre": "x > 0",
-        "post_return": "ret == x",
-        "max_steps": "16",
-        "effects": { "terminates": true, "no_unwind": true, "no_abort": false },
-        "require_inhabited": true
-    }]);
-    let a_golden_bytes = serde_json::to_vec_pretty(&a_golden).unwrap();
-    let a_golden_sha = sha256_hex(&a_golden_bytes);
-    fs::write(&afx.spec_closure, &a_golden_bytes).unwrap();
-    let mut a_raw: Value =
-        serde_json::from_str(&fs::read_to_string(&afx.receipt).unwrap()).unwrap();
-    let mut a_insp: Value =
-        serde_json::from_str(&fs::read_to_string(&afx.inspect_json).unwrap()).unwrap();
-    a_raw["configuration"]["panic"] = json!("abort");
-    a_raw["spec_closure_sha256"] = json!(a_golden_sha);
-    a_raw["audit"]["specificationEnvelope"] = a_golden["envelope_summary"].clone();
-    a_insp["receipt"]["panic"] = json!("abort");
-    a_insp["receipt"]["spec_closure_sha256"] = json!(a_golden_sha);
-    a_insp["receipt"]["specification_envelope"] = a_golden["envelope_summary"].clone();
-    let a_raw_bytes = serde_json::to_vec_pretty(&a_raw).unwrap();
-    a_insp["receipt_sha256"] = json!(sha256_hex(&a_raw_bytes));
-    fs::write(&afx.receipt, &a_raw_bytes).unwrap();
-    fs::write(&afx.inspect_json, serde_json::to_vec_pretty(&a_insp).unwrap()).unwrap();
+    // `Plain-English contract scope` must withhold `terminates`/`terminating`/
+    // `within ... steps` from an entry that can panic, just like `claim.kinds`
+    // withholds `termination`: under `panic == "abort"` with
+    // `no_abort == false`, and under `panic == "unwind"` with
+    // `no_unwind == false`. The recorded `max_steps` stays, as a bound on steps
+    // of the model.
+    let [_, a_stmt] = [
+        ("unwind", false, true, "without aborting"),
+        ("abort", true, false, "without unwinding"),
+    ]
+    .map(|(panic, no_unwind, no_abort, effects)| {
+        let dir = td.path().join(format!("panic_{panic}_may_panic"));
+        let afx =
+            write_synthetic_envelope_fixture(&dir, &FixtureOpts { rust_src, ..Default::default() });
+        let mut a_golden: Value =
+            serde_json::from_str(&fs::read_to_string(&afx.spec_closure).unwrap()).unwrap();
+        a_golden["envelope_summary"]["has_step_bounds"] = json!(true);
+        a_golden["envelope_summary"]["entries"] = json!([{
+            "identity": "rust-path-v1::partial_safe",
+            "is_unsafe": false,
+            "terminates": true,
+            "no_unwind": no_unwind,
+            "no_abort": no_abort,
+            "require_inhabited": true
+        }]);
+        a_golden["non_normative_context"]["expanded_contracts"] = json!([{
+            "identity": "rust-path-v1::partial_safe",
+            "is_unsafe": false,
+            "signature": "fn partial_safe(x: u32) -> u32",
+            "safety_pre": null,
+            "behavior_pre": "x > 0",
+            "post_return": "ret == x",
+            "max_steps": "16",
+            "effects": { "terminates": true, "no_unwind": no_unwind, "no_abort": no_abort },
+            "require_inhabited": true
+        }]);
+        let a_golden_bytes = serde_json::to_vec_pretty(&a_golden).unwrap();
+        let a_golden_sha = sha256_hex(&a_golden_bytes);
+        fs::write(&afx.spec_closure, &a_golden_bytes).unwrap();
+        let mut a_raw: Value =
+            serde_json::from_str(&fs::read_to_string(&afx.receipt).unwrap()).unwrap();
+        let mut a_insp: Value =
+            serde_json::from_str(&fs::read_to_string(&afx.inspect_json).unwrap()).unwrap();
+        a_raw["configuration"]["panic"] = json!(panic);
+        a_raw["spec_closure_sha256"] = json!(a_golden_sha);
+        a_raw["audit"]["specificationEnvelope"] = a_golden["envelope_summary"].clone();
+        a_insp["receipt"]["panic"] = json!(panic);
+        a_insp["receipt"]["spec_closure_sha256"] = json!(a_golden_sha);
+        a_insp["receipt"]["specification_envelope"] = a_golden["envelope_summary"].clone();
+        let a_raw_bytes = serde_json::to_vec_pretty(&a_raw).unwrap();
+        a_insp["receipt_sha256"] = json!(sha256_hex(&a_raw_bytes));
+        fs::write(&afx.receipt, &a_raw_bytes).unwrap();
+        fs::write(&afx.inspect_json, serde_json::to_vec_pretty(&a_insp).unwrap()).unwrap();
 
-    let a_stmt = build_statement(&RenderInputs {
-        receipt_path: afx.receipt,
-        inspect_json_path: Some(afx.inspect_json),
-        cargo_anneal_bin: None,
-        artifacts_dir: None,
-        source_root: None,
-        spec_closure_path: Some(afx.spec_closure),
-        spec_lean_path: None,
-        capture_json_path: None,
-        root_manifest_path: None,
-        profile_card_path: None,
-    })
-    .expect("panic=abort may_abort statement builds");
-    assert!(!a_stmt.claim.kinds.iter().any(|k| k.starts_with("termination")));
-    assert!(!a_stmt.claim.expanded_contracts[0].terminates);
-    assert_eq!(a_stmt.claim.expanded_contracts[0].max_steps, None);
-    let a_md = render_statement_markdown(&a_stmt);
-    assert!(
-        a_md.contains("When the `Spec.lean` behavioral precondition holds, without unwinding.")
-            && a_md.contains(
-                "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x`."
-            )
-            && !a_md.contains("terminates")
-            && !a_md.contains("step bound"),
-        "panic=abort may_abort scope mismatch:\n{a_md}"
-    );
-    for forbidden in ["terminating", "terminates", "within `16` steps", "returns satisfying"] {
+        let a_stmt = build_statement(&RenderInputs {
+            receipt_path: afx.receipt,
+            inspect_json_path: Some(afx.inspect_json),
+            cargo_anneal_bin: None,
+            artifacts_dir: None,
+            source_root: None,
+            spec_closure_path: Some(afx.spec_closure),
+            spec_lean_path: None,
+            capture_json_path: None,
+            root_manifest_path: None,
+            profile_card_path: None,
+        })
+        .expect("statement of an entry that can panic builds");
+        assert!(!a_stmt.claim.kinds.iter().any(|k| k.starts_with("termination")), "{panic}");
+        assert!(!a_stmt.claim.expanded_contracts[0].terminates, "{panic}");
+        assert_eq!(a_stmt.claim.expanded_contracts[0].max_steps.as_deref(), Some("16"));
+        let a_md = render_statement_markdown(&a_stmt);
         assert!(
-            !a_md.contains(forbidden),
-            "panic=abort may_abort overstated `{forbidden}`:\n{a_md}"
+            a_md.contains(&format!(
+                "When the `Spec.lean` behavioral precondition holds, {effects}."
+            )) && a_md.contains(
+                "Recorded non-normative clause (NOT live-verified against `Spec.lean`):** When `x > 0` holds, recorded postcondition `ret == x` (recorded bound on steps of the model, with no claim of termination: `16` steps)."
+            ),
+            "panic={panic} scope mismatch:\n{a_md}"
         );
-    }
+        for forbidden in
+            ["terminating", "terminates", "step bound", "within `16` steps", "returns satisfying"]
+        {
+            assert!(!a_md.contains(forbidden), "panic={panic} overstated `{forbidden}`:\n{a_md}");
+        }
+        a_stmt
+    });
 
     // Qualification tags alone (e.g. `correspondence=inapplicable`) must block
     // the bare `Unconditional guarantee` label and render a qualified

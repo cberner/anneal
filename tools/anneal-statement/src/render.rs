@@ -865,12 +865,17 @@ fn render_non_normative_clause(c: &ExpandedContract, include_step_bound: bool) -
     let beh_pre = c.behavior_pre.as_deref().filter(|s| is_nontrivial_post_return(s));
     let raw_post = c.post_return.as_deref().filter(|s| is_nontrivial_post_return(s));
     let step_bound = if include_step_bound {
-        c.terminates.then(|| c.max_steps.as_deref().filter(|ms| !ms.trim().is_empty())).flatten()
+        c.max_steps.as_deref().filter(|ms| !ms.trim().is_empty())
     } else {
         None
     };
+    let bound_kind = if c.terminates {
+        "step bound"
+    } else {
+        "bound on steps of the model, with no claim of termination"
+    };
     let step_suffix = step_bound
-        .map(|ms| format!(" (recorded step bound: {} steps)", format_inline_code(ms)))
+        .map(|ms| format!(" (recorded {bound_kind}: {} steps)", format_inline_code(ms)))
         .unwrap_or_default();
     match (beh_pre, raw_post, step_bound) {
         (Some(pre), Some(post), _) => Some(format!(
@@ -885,7 +890,7 @@ fn render_non_normative_clause(c: &ExpandedContract, include_step_bound: bool) -
             Some(format!("Recorded postcondition {}{step_suffix}.", format_inline_code(post)))
         }
         (None, None, Some(ms)) => {
-            Some(format!("Recorded step bound: {} steps.", format_inline_code(ms)))
+            Some(format!("Recorded {bound_kind}: {} steps.", format_inline_code(ms)))
         }
         (None, None, None) => None,
     }

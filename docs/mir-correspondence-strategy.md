@@ -768,7 +768,7 @@ four outcome cases:
    correspondence is
    tracked against pinned `vendor/lean-miri/Miri/TreeBorrows/`;
    `EnvelopeTheorem` gates
-   `terminates = true` on `noAbort = true` whenever
+   `terminates = true` on `noAbort = true` and `noUnwind = true` whenever
    `DisclosedGap.panicRuntimeAbstraction` is disclosed in `gaps`. Crates with a
    crate-local `#[panic_handler]`,
    `UnwindAction::Terminate` in general, optional overflow checks elided under

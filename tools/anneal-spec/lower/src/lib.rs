@@ -786,7 +786,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             module_path,
             opts.safety_docs != SafetyDocsPolicy::Allow,
         );
-        lowered.warnings = safety_doc_warnings;
+        lowered.warnings.extend(safety_doc_warnings);
         if hints_lean.is_some() {
             lowered.hints_path = Some(match &lowered.module_path {
                 Some(path) => format!("{}/Hints.lean", path.strip_suffix(".lean").unwrap_or(path)),
@@ -1003,7 +1003,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         module_path,
         opts.safety_docs != SafetyDocsPolicy::Allow,
     );
-    lowered.warnings = safety_doc_warnings;
+    lowered.warnings.extend(safety_doc_warnings);
     if hints_lean.is_some() {
         lowered.hints_path = Some(match &lowered.module_path {
             Some(path) => format!("{}/Hints.lean", path.strip_suffix(".lean").unwrap_or(path)),

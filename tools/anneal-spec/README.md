@@ -159,8 +159,8 @@ When `--capture-json` is given, every specified item must match a captured
 | `requires(P)` | Behavioral precondition. On an `unsafe fn` it is also the caller's safety obligation. On a safe `fn` it can never excuse undefined behavior. |
 | `safety_requires(P)` | Caller safety obligation of an `unsafe fn` that does not restrict the behavioral domain. Rejected on safe functions. |
 | `ensures(\|ret\| Q)` | Postcondition on normal return. |
-| `may_diverge`, `may_unwind`, `may_panic`, `may_abort` | Negative effect opt-outs. Total, panic-free, abort-free normal return (`terminates := true`, `noUnwind := true`, `allowAbort := false`; Profile v2 `effects := EffectMaskV2.noAbort`, `postAbort := fun _ _ => False`) is the default (write bare `#[anneal::spec]` when no other clauses remain). `may_diverge` permits divergence (`terminates := false`); `may_abort` permits unconstrained aborts under `--format v2-specs` (`allowAbort := true`, `postAbort := fun _ _ => True`; rejected under `v1`/`v2-module`); `may_unwind` permits unwinding (`noUnwind := false`, `postUnwind := fun _ _ => True`; rejected under `--format v2-specs --panic abort`); `may_panic` permits unwinding in `v1`/`v2-module`, aborts under `--format v2-specs --panic abort`, and both unwinding and aborts under `--format v2-specs --panic unwind`. (Under `--panic unwind`, Profile v2 currently fails closed with `.fault .unsupported` on every panic, so `noUnwind := false` and `postUnwind` only become usable for panicking paths once unwinding semantics are modeled.) Positive default synonyms (`total`, `terminates`, `no_panic`, `no_unwind`, `no_abort`) fail closed with `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT`. Bare specs on `-> !` without a precondition or effect opt-out are rejected. |
-| `max_steps = E` | Upper bound (`Nat`) on deterministic MIR `Step` transitions over unsigned entry arguments (an algorithmic step budget, not physical wall-clock time or hardware cycles). Implies `terminates`, rejects `may_diverge`, and rejects signed values, unary `-`, and subtraction `-` so bounds never silently clamp below zero. |
+| `may_diverge`, `may_unwind`, `may_panic`, `may_abort` | Negative effect opt-outs. Total, panic-free, abort-free normal return (`terminates := true`, `noUnwind := true`, `allowAbort := false`; Profile v2 `effects := EffectMaskV2.noAbort`, `postAbort := fun _ _ => False`) is the default (write bare `#[anneal::spec]` when no other clauses remain). `may_diverge` permits divergence (`terminates := false`); `may_abort` permits unconstrained aborts under `--format v2-specs` (`allowAbort := true`, `postAbort := fun _ _ => True`; rejected under `v1`/`v2-module`); `may_unwind` permits unwinding (`noUnwind := false`, `postUnwind := fun _ _ => True`; rejected under `--format v2-specs --panic abort`); `may_panic` permits unwinding in `v1`/`v2-module`, aborts under `--format v2-specs --panic abort`, and both unwinding and aborts under `--format v2-specs --panic unwind`. In `v1`/`v2-module` with a Profile v2 capture, a function that may unwind also gets `terminates := false`, with a warning: the panic hook runs before the unwinding, and it may never return. Positive default synonyms (`total`, `terminates`, `no_panic`, `no_unwind`, `no_abort`) fail closed with `E_ANNEAL_REDUNDANT_EFFECT_DEFAULT`. Bare specs on `-> !` without a precondition or effect opt-out are rejected. |
+| `max_steps = E` | Upper bound (`Nat`) on deterministic MIR `Step` transitions over unsigned entry arguments (an algorithmic step budget, not physical wall-clock time or hardware cycles). Implies `terminates` (except in `v1`/`v2-module` with a Profile v2 capture if the function may unwind), rejects `may_diverge`, and rejects signed values, unary `-`, and subtraction `-` so bounds never silently clamp below zero. |
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
 | `claim = "C"` | Puts the item in verification claim `C`, which `--claim C` selects. `C` is 1 to 64 ASCII letters, digits, and `_`, starting with a letter, and not an Anneal module root, a reserved Lean name, or a name such as `panic` that specifications may not use. Without it, an item is alone in the claim derived from its path: `::` becomes `__`, `<T as Tr>` becomes `impl_Tr_for_T` (`impl_Tr_for_unit` for `()`), any other character becomes `_`, and a `c_` prefix is added if the result does not start with a letter. A derived claim may not coincide with another item's claim (`<usize as PointerMetadata>::from_elem_count` is in `impl_PointerMetadata_for_usize__from_elem_count`). |
 | `instantiate = [["u8"], ...]` | Generic instantiations to verify. Parsed and validated, but rejected by profile v1, which has no generics. |
@@ -552,8 +552,8 @@ generics.
 
 ## Diagnostics
 
-Errors are rendered `rustc`-style with exact spans: byte offsets index the
-UTF-8 source and columns count Unicode scalar values.
+Errors and warnings are rendered `rustc`-style with exact spans: byte offsets
+index the UTF-8 source and columns count Unicode scalar values.
 
 | Code | Rejects |
 | :--- | :--- |
@@ -602,6 +602,10 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_UNMATCHED_SPEC_IDENTITY` / `E_ANNEAL_DUPLICATE_CAPTURE_IDENTITY` | a specified item whose `rust-path-v1::...` identity matches 0 captured bodies in `--capture-json`, or duplicate body identities in `--capture-json` |
 | `E_ANNEAL_SIGNATURE_MISMATCH` / `E_ANNEAL_UNSUPPORTED_EXTERNAL_STUB` | in `--format v2-specs` with `--capture-json`, a signature/`isUnsafe` mismatch against a captured body, or an `is_external` stub in the capture manifest |
 | `E_ANNEAL_TARGET_REQUIRED` / `E_ANNEAL_VACUOUS_OK_REASON` / `E_ANNEAL_EMPTY_UNIT` / `E_ANNEAL_SPEC_ARITY` / `E_ANNEAL_SPEC_SYNTAX` | malformed input |
+
+The warning `W_ANNEAL_TERMINATION_NOT_CLAIMED` rejects nothing. It names a
+function that gets `terminates := false` only because it may unwind (see
+`may_unwind` above).
 
 ## Generated output
 

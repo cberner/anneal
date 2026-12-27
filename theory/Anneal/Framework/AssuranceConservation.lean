@@ -940,11 +940,16 @@ structure BoundaryTransform (Ret Ret' : Type) where
 
 /-- Compute the host-visible `EffectMask` guaranteed by `tr` over `eff`.
 Because `.aborted` models a pre-handler abort whose unverified panic hook or
-abort runtime may diverge outside `M.diverges` (so literal termination under
-`--panic abort` requires both `terminates = true` and `noAbort = true`),
-transforms that remap `.aborted` (`tr.onAbort.isAbort = false`) preserve
-`terminates = true` only when the guest already guarantees `eff.noAbort = true`.
--/
+abort runtime may diverge outside `M.diverges` (so literal termination requires
+`noAbort = true` besides `terminates = true`), transforms that remap `.aborted`
+(`tr.onAbort.isAbort = false`) preserve `terminates = true` only when the guest
+already guarantees `eff.noAbort = true`.
+
+The panic hook also runs before a guest unwinds, so literal termination requires
+`noUnwind = true`, too. The mask does not enforce this yet (#243): a transform
+that remaps `.unwound` preserves `terminates = true` for a guest that may
+unwind. So `terminates = true` does not say that such a guest's panic hook
+returns. -/
 @[expose] def BoundaryTransform.liftEffects {Ret Ret' : Type}
     (tr : BoundaryTransform Ret Ret') (eff : EffectMask) : EffectMask where
   terminates := eff.terminates && (eff.noAbort || tr.onAbort.isAbort)
@@ -1779,11 +1784,15 @@ theorem AdmittedTotalBody.withAttributedBoundary
     modelTotal_withAttributedBoundary isPinnedRef M tr kind hValid
       hAdm.model_total
 
-/-- No `BoundaryTransform` can manufacture a literal-termination mask
-(`terminates = true` and `noAbort = true`) from a guest mask with
+/-- No `BoundaryTransform` can manufacture a mask with `terminates = true` and
+`noAbort = true`, as literal termination requires, from a guest mask with
 `eff.noAbort = false`: whenever `tr.liftEffects eff` claims both
 `terminates = true` and `noAbort = true`, `eff` already had
-`eff.terminates = true` and `eff.noAbort = true`. -/
+`eff.terminates = true` and `eff.noAbort = true`.
+
+Literal termination also requires `noUnwind = true`. There is no such theorem
+for that bit: a transform that remaps `.unwound` to a return can set it although
+`eff.noUnwind = false` (see `BoundaryTransform.liftEffects`). -/
 theorem liftEffects_literal_termination_requires_guest
     {Ret Ret' : Type} (tr : BoundaryTransform Ret Ret') (eff : EffectMask)
     (hTerm : (tr.liftEffects eff).terminates = true)

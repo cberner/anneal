@@ -1011,6 +1011,54 @@ class GuardMutationUnitTests(unittest.TestCase):
         self.assertEqual(result["status"], "ERROR")
         self.assertIn("without a recognized", result["detail"])
 
+    def test_runner_lets_lean_refute_a_decided_theorem(self):
+        name = "refute_page_vector_view"
+        fixture = (
+            ANNEAL_ROOT
+            / "ci/fixtures/guard_mutation/StepCoreDispatchRefutations.lean"
+        )
+        target_line = check_guard_mutation.find_theorem_line_span(
+            fixture.read_text(encoding="utf-8"), name
+        )[1]
+        # This message is a kill if the guard's theorem does not use `decide`.
+        message = "failed to synthesize"
+        for negation_holds, theorem_holds, status, detail in (
+            (True, False, "KILLED", "Lean proved the negation"),
+            (False, True, "SURVIVED", "still compiled on mutant"),
+            (False, False, "ERROR", "neither the target theorem (proof failed"),
+        ):
+            with self.subTest(status=status):
+                fake_lean_body = textwrap.dedent(
+                    f"""\
+                    args = sys.argv[1:]
+                    if "-o" not in args:
+                        sys.exit(0)
+                    Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
+                    src = Path(args[-1])
+                    is_mutant = "anneal-gmut-base-" not in os.environ["LEAN_PATH"]
+                    is_own = src.parent.name.startswith("own_")
+                    is_negated = src.parent.name == "negated"
+                    if is_mutant and (is_own or is_negated):
+                        if ("theorem {name} : ¬ (" in src.read_text()) != is_negated:
+                            print("unknown identifier")
+                            sys.exit(1)
+                        if not ({negation_holds} if is_negated else {theorem_holds}):
+                            print(f"{{src}}:{target_line}:2: error: {message}")
+                            sys.exit(1)
+                    sys.exit(0)
+                    """
+                )
+                rc, out, err, report, _, _ = self._run_synthetic_suite(
+                    fake_lean_body,
+                    suite="mir_semantics",
+                    filter_name="page_vector_view_shape",
+                )
+                self.assertEqual(rc, status != "KILLED", out + err)
+                assert report is not None
+                (result,) = report["results"]
+                self.assertEqual(result["status"], status)
+                self.assertIn(detail, result["detail"])
+
     def test_runner_audit_headers_suite_detects_policy_flip(self):
         # Fake `lean` compiles TrustedBoundary, policy-rejects on baseline
         # (`tb_olean` in LEAN_PATH), and accepts on mutant (`anneal-gmut-` in

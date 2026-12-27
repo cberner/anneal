@@ -34,7 +34,8 @@ in temporary directories (never modifying the repository working tree):
    proof of the target theorem and nowhere else (or flips from reject to accept
    in `TrustedBoundary.lean` / `anneal-rustc-capture`, or breaks its targeted
    negative unit test). The mutant sees the targeted theorem without the others
-   of its file.
+   of its file. If the theorem is proved by `decide`, its failure is not enough:
+   Lean must prove its negation on the mutant.
 3. The check exits `0` only if 100% of executed guards are killed.
 
 What this check guarantees — and what it does NOT guarantee
@@ -70,7 +71,10 @@ guard lands in `trusted/rustc-capture/src/`:
 1. Add a minimal negative refutation theorem `refute_<guard_id>` in the
    corresponding `ci/fixtures/guard_mutation/*Refutations.lean` file (or a
    negative fixture/unit test for `AUDIT_HEADER_GUARDS`,
-   `AUDIT_BOUNDARY_GUARDS`, or `EXTRACT_GUARDS`).
+   `AUDIT_BOUNDARY_GUARDS`, or `EXTRACT_GUARDS`). A theorem that uses `decide`
+   must have the form `theorem NAME : STATEMENT := by decide` or
+   `theorem NAME : STATEMENT := by decide +kernel`, without parameters or
+   another tactic. The runner makes the negation from this text.
 2. Add a matching `MirSemanticsGuard`, `AuditHeaderGuard`,
    `AuditBoundaryGuard`, or `ExtractGuard` entry to the corresponding
    `ci/guard_mutation/*.toml` shard whose `anchor` matches
@@ -1179,6 +1183,33 @@ def isolate_theorem(fixture_text: str, theorem_name: str) -> str:
     return "\n".join(kept)
 
 
+def negate_decided_theorem(
+    fixture_text: str,
+    theorem_name: str,
+) -> str | None:
+    """Return a fixture without comments and with the negation of
+    `theorem_name`, or `None` if its proof is not just `decide`. No line changes
+    its number.
+
+    If Lean accepts the result on a mutant, the theorem is false there. The
+    theorem itself would fail then, but to explain that, Lean evaluates the
+    statement again outside the kernel. For some guards, this takes more than
+    13 GB of memory.
+    """
+    lines, _ = _theorem_blocks(fixture_text)
+    block = _find_theorem(fixture_text, theorem_name)
+    decided = re.fullmatch(
+        r"(theorem\s+\S+\s*:)(.*)(:=\s*by\s+decide(?: \+kernel)?\s*)",
+        "\n".join(lines[block]),
+        re.DOTALL,
+    )
+    if decided is None:
+        return None
+    negated = list(lines)
+    negated[block] = f"{decided[1]} ¬ ({decided[2]}) {decided[3]}".split("\n")
+    return "\n".join(negated)
+
+
 def classify_refutation_failure(
     returncode: int,
     combined_output: str,
@@ -1244,34 +1275,19 @@ def classify_refutation_failure(
     # a marker must be a word: "overflow" does not count as "rfl".
     expected = "|".join(map(re.escape, EXPECTED_PROOF_FAILURE_MARKERS))
     expected_re = re.compile(rf"\b(?:{expected})\b")
-    # A second diagnostic or even the proposition itself can contain a
-    # legacy marker such as "rfl". It cannot validate a failed decision.
+    # A theorem that is proved by `decide` is refuted by a proof of its negation
+    # (`negate_decided_theorem`), never by a message. The proposition in the
+    # message may contain a marker such as "rfl".
     if "Tactic `decide`" in combined_output or not any(
         position >= proof_start
         and message.startswith("error:")
         and expected_re.search(message)
         for position, message in errors
     ):
-        # The closed Tree Borrows probes use `decide +kernel` to bound
-        # elaborator memory. Accept its *negative* verdict only as a
-        # complete, single diagnostic on the target theorem. An inability
-        # to decide, truncated output or another error is inconclusive.
-        verdict = re.fullmatch(
-            rf"(?:[^\n]*/)?{re.escape(fixture_filename)}:(\d+):\d+: "
-            r"error: Tactic `decide` proved that the proposition\n"
-            r"(.+)\nis false",
-            combined_output.strip(),
-            re.DOTALL,
+        return (
+            "ERROR",
+            "Lean failed without a recognized proof/type mismatch diagnostic",
         )
-        if (
-            verdict is None
-            or len(re.findall(r":\s*error:", combined_output)) != 1
-            or not theorem_span[0] <= int(verdict[1]) <= theorem_span[1]
-        ):
-            return (
-                "ERROR",
-                "Lean failed without a recognized proof/type mismatch diagnostic",
-            )
 
     return (
         "KILLED",
@@ -3270,6 +3286,33 @@ def _check_one_mir_guard(
                 ),
             )
 
+        # If the theorem is proved by `decide`, the kernel can also prove that
+        # the mutant makes it false.
+        negated_text = negate_decided_theorem(fixture_text, guard.theorem_name)
+        if negated_text is not None:
+            negated_dir = tmp_path / "negated"
+            negated_dir.mkdir()
+            (negated_dir / fixture_path.name).write_text(
+                negated_text, encoding="utf-8"
+            )
+            negated_res = _compile_module(
+                lean_bin,
+                negated_dir,
+                guard.fixture_module,
+                negated_dir,
+                lean_path=lean_path,
+                timeout_sec=timeout_sec,
+            )
+            if negated_res.returncode == 0:
+                return GuardResult(
+                    suite="mir_semantics",
+                    guard_id=guard.guard_id,
+                    target_file=guard.target_file,
+                    status="KILLED",
+                    duration_sec=time.monotonic() - t0,
+                    detail="Lean proved the negation of the target theorem",
+                )
+
         # Compile the guard's negative refutation. It MUST fail with a
         # proof/type error inside `guard.theorem_name`.
         refute_res = _compile_module(
@@ -3288,6 +3331,14 @@ def _check_one_mir_guard(
             theorem_span,
             proof_start,
         )
+        if negated_text is not None and status != "SURVIVED":
+            # Only a proof of the negation refutes this theorem.
+            output = (negated_res.stdout + negated_res.stderr).strip()[:300]
+            status = "ERROR"
+            detail = (
+                f"Lean proved neither the target theorem ({detail}) nor its "
+                f"negation (rc={negated_res.returncode}): {output}"
+            )
         return GuardResult(
             suite="mir_semantics",
             guard_id=guard.guard_id,

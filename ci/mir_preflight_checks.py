@@ -204,6 +204,12 @@ _CORE_CALL_OWN_EXECUTORS: tuple[tuple[str, str, str, str | None], ...] = (
         "execSliceOpOutcome",
         "SliceOp",
     ),
+    (
+        "btreeSet",
+        "trusted/lean/Trusted/MirSemantics/CollectionContracts.lean",
+        "execBTreeSetOpOutcome",
+        "BTreeSetOp",
+    ),
 )
 
 _LEAN_DECL_RE = re.compile(

@@ -49,3 +49,13 @@ pub enum VecOp {
     FromSlice { elem: Ty, copies: bool },
     MemTake { ty: Ty },
 }
+
+/// Operations on a `BTreeSet`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BTreeSetOp {
+    New { elem: Ty },
+    Len { elem: Ty },
+    Contains { elem: Ty },
+    Insert { elem: Ty },
+}

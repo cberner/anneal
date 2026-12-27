@@ -275,6 +275,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .boxDerefMut => false
   | .boxClone => false
   | .boxNew _ => false
+  | .btreeSet _ => false
   | .partialEqNe _ => false
   | .unsafeCellNew _ => false
   | .unsafeCellGet _ => false
@@ -955,7 +956,9 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | vecDerefMut | vecReserve
   | vec _ | structural _
   | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _
+  | boxClone | boxNew _
+  | btreeSet _
+  | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _
   | unsafeCellNew _ | unsafeCellGet _ | unsafeCellRawGet _
@@ -1192,6 +1195,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .boxDerefMut => false
   | .boxClone => false
   | .boxNew _ => false
+  | .btreeSet _ => false
   | .partialEqNe _ => false
   | .unsafeCellNew _ => false
   | .unsafeCellGet _ => false
@@ -2264,7 +2268,9 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | vecDerefMut | vecReserve
   | vec _ | structural _
   | boxFromVec | boxDeref | boxDerefMut
-  | boxClone | boxNew _ | partialEqNe _
+  | boxClone | boxNew _
+  | btreeSet _
+  | partialEqNe _
   | numIsPowerOfTwo _ | nonZeroGet _ _ | nonZeroNew _ _
   | nonZeroNewUnchecked _ _
   | unsafeCellNew _ | unsafeCellGet _ | unsafeCellRawGet _

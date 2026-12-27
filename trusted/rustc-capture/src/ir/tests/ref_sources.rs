@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    super::{SliceOp, StructuralOp, VecOp, ref_sources::RefSource},
+    super::{BTreeSetOp, SliceOp, StructuralOp, VecOp, ref_sources::RefSource},
     *,
 };
 
@@ -136,6 +136,14 @@ fn each_operation_of_a_family_names_its_source() {
         SliceOp::BinarySearch(IntTy { width: IntWidth::I8, signed: false }),
     ] {
         assert_eq!(CoreCallOp::Slice { op: op.clone() }.ref_source(), None, "{op:?}");
+    }
+    for (op, source) in [
+        (BTreeSetOp::New { elem: u8_ty() }, Some(RefSource::New)),
+        (BTreeSetOp::Len { elem: u8_ty() }, None),
+        (BTreeSetOp::Contains { elem: u8_ty() }, None),
+        (BTreeSetOp::Insert { elem: u8_ty() }, None),
+    ] {
+        assert_eq!(CoreCallOp::BtreeSet { op: op.clone() }.ref_source(), source, "{op:?}");
     }
     for (op, source) in [
         (StructuralOp::Clone { ty: ty.clone(), copies }, Some(RefSource::New)),

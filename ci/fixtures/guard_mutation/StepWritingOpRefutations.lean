@@ -40,4 +40,10 @@ theorem refute_core_writing_vec_op_dst :
       writingOpOperandsV2 (.vec .swapRemove) = (false, false, true) :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-- Guard `core_writing_btree_set_op_dst`: `BTreeSet::insert`, which writes
+through its receiver, refuses an aliased or in-memory destination local. -/
+theorem refute_core_writing_btree_set_op_dst :
+    writingOpOperandsV2 (.btreeSet (.insert u8Ty)) = (false, false, true) :=
+  rfl
+
 end GuardMutation

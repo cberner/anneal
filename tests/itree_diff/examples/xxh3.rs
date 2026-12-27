@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! ce6d1dce4c8cf80b9f9acd10790d317db8de3e9b. From the Anneal root, run
+//! 06c2a718e67fa26e2d33031d4a3834e815eca23e. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the

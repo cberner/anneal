@@ -106,6 +106,12 @@ a model of it.
      thread, which got to know the reference before the copy.
      `cell_types_complete`: the same with a byte in a cell.
    - `cell_array_refuted`: the claim of such a program with an array.
+   - `mut_cell_type_reads`, `get_mut_accesses`: a mutable reference reads the
+     bytes in the cells, too.
+   - `mut_cell_refuted`, `mut_cell_races`: a thread publishes a pointer to a
+     cell, and then uses its `&mut` to the cell again, while another thread
+     writes through the pointer. `shared_cell_completes`: a use of a `&` to the
+     cell is no race.
 
 ## What this module does not prove
 
@@ -3017,6 +3023,171 @@ theorem cell_array_refuted :
     .undefined
     (validConcArgs_intro (entries := cellTypeEntries cellArray 2) rfl rfl
       rfl rfl rfl rfl rfl rfl rfl) rfl rfl rfl
+
+/-- A mutable reference reads all bytes of its type, also those in a cell. -/
+theorem mut_cell_type_reads :
+    cellTypes.map (fun c => retagReads .mut c.size c.ty) =
+      cellTypes.map (fun c => [(0, c.size)]) ∧
+    retagReads .mut 1 (.unsafeCell byteTy) = [(0, 1)] ∧
+    retagReads .mut 1 (.atomic byteTy) = [(0, 1)] ∧
+    (let read (m : Mutability) :=
+      refValAccesses (entryMemoryWithCaller (cellTypeCm 4))
+        (.ref m (.slice mixedTy)) (.slicePtr ⟨some 1, 0, .isize⟩ 2)
+    read .mut = [⟨.read, 1, 0, 4⟩] ∧
+      read .shared = [⟨.read, 1, 0, 1⟩, ⟨.read, 1, 2, 1⟩]) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `UnsafeCell::get_mut` and `AtomicU8::get_mut` read all bytes behind their
+argument. In the first case there is a cell in the cell. -/
+theorem get_mut_accesses :
+    let mem := entryMemoryWithCaller (cellTypeCm 2)
+    nonAtomicCoreOpAccesses mem (.unsafeCellGetMut mixedTy)
+      [(.ref .mut (.unsafeCell mixedTy), cellPtr)] = .ok [⟨.read, 1, 0, 2⟩] ∧
+    nonAtomicCoreOpAccesses mem (.unsafeCellGetMut byteTy)
+      [(.ref .mut (.unsafeCell byteTy), cellPtr)] = .ok [⟨.read, 1, 0, 1⟩] ∧
+    nonAtomicCoreOpAccesses mem (.atomicGetMut byteTy)
+      [(.ref .mut (.atomic byteTy), cellPtr)] = .ok [⟨.read, 1, 0, 1⟩] :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `UnsafeCell<u8>` or `AtomicU8`, and its functions that make a `*mut u8` and
+a `&mut u8`. -/
+structure CellKind where
+  ty : MirTy
+  pointer : CoreCallOp
+  getMut : CoreCallOp
+
+@[expose] noncomputable def cellKinds : List CellKind :=
+  [⟨.unsafeCell byteTy, .unsafeCellGet byteTy, .unsafeCellGetMut byteTy⟩,
+   ⟨.atomic byteTy, .atomicAsPtr byteTy, .atomicGetMut byteTy⟩]
+
+/-- `&AtomicPtr<u8>`. -/
+@[expose] noncomputable def pointerSlotTy : MirTy :=
+  .ref .shared (.atomic rawTy)
+
+/-- A function that publishes a pointer to the cell behind its argument, and
+then uses the argument again. It makes a reference of the kind `use`, or it
+calls `get_mut` for `none`.
+
+```text
+fn publish_and_use(_1: &mut Cell, _2: &AtomicPtr<u8>) {
+  bb0: _3 = &(*_1); _4 = Cell::get(move _3) -> bb1
+  bb1: _5 = AtomicPtr::store(copy _2, copy _4, Release) -> bb2
+  bb2: _6 = &mut (*_1); goto -> bb3     // or: _6 = &(*_1); goto -> bb3
+    // or: _6 = Cell::get_mut(copy _1) -> bb3
+  bb3: return
+}
+``` -/
+@[expose] noncomputable def useCellBody (k : CellKind)
+    (use : Option Mutability) : Body where
+  argumentCount := 2
+  locals := [.unit, .ref .mut k.ty, pointerSlotTy, .ref .shared k.ty, rawTy,
+    .unit, match use with
+      | some m => .ref m k.ty
+      | none => mutByteTy]
+  basicBlocks := [
+    { statements := [.assign ⟨3, []⟩ (.ref .shared ⟨1, [.deref]⟩)]
+      terminator := .coreCall k.pointer [.move ⟨3, []⟩] ⟨4, []⟩ (some 1)
+        .continue_ },
+    { statements := []
+      terminator := .coreCall (.atomicStore rawTy)
+        [.copy ⟨2, []⟩, .copy ⟨4, []⟩, ordRelease] ⟨5, []⟩ (some 2)
+        .continue_ },
+    { statements := match use with
+        | some m => [.assign ⟨6, []⟩ (.ref m ⟨1, [.deref]⟩)]
+        | none => []
+      terminator := match use with
+        | some _ => .goto 3
+        | none => .coreCall k.getMut [.copy ⟨1, []⟩] ⟨6, []⟩ (some 3)
+            .continue_ },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::publish_and_use"
+
+/-- ```text
+fn write_to_published(_1: &AtomicPtr<u8>) {
+  bb0: _2 = AtomicPtr::load(copy _1, Acquire) -> bb1
+  bb1: _3 = <*mut u8>::is_null(copy _2) -> bb2
+  bb2: switchInt(copy _3) -> [0: bb3, otherwise: bb4]
+  bb3: (*_2) = const 9_u8; goto -> bb4
+  bb4: return
+}
+``` -/
+@[expose] noncomputable def writePublishedBody : Body where
+  argumentCount := 1
+  locals := [.unit, pointerSlotTy, rawTy, .bool]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.atomicLoad rawTy)
+        [.copy ⟨1, []⟩, ordAcquire] ⟨2, []⟩ (some 1) .continue_ },
+    { statements := []
+      terminator := .coreCall (.ptrIsNull .mut byteTy) [.copy ⟨2, []⟩]
+        ⟨3, []⟩ (some 2) .continue_ },
+    { statements := []
+      terminator := .switchInt (.copy ⟨3, []⟩)
+        ⟨[(BitVec.ofNat 128 0, 3)], 4⟩ },
+    { statements := [.assign ⟨2, [.deref]⟩ (.use (byteOp 9))]
+      terminator := .goto 4 },
+    { statements := [], terminator := .return_ }]
+  identity := "canary::write_to_published"
+
+/-- The byte of the cell in allocation `1` and a null pointer in allocation `2`.
+-/
+@[expose] noncomputable def useCellCm : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none] },
+    { allocId := 2, alignLog2 := 3, mutability := .mut
+      bytes := List.replicate 8 (.init 0 none) }]⟩
+
+@[expose] noncomputable def useCellProg (k : CellKind)
+    (use : Option Mutability) : Program :=
+  mkProg [useCellBody k use, writePublishedBody]
+
+@[expose] noncomputable def useCellEntries (k : CellKind)
+    (use : Option Mutability) : List ConcThreadEntry :=
+  [⟨0, useCellBody k use, [cellPtr, atomPtr]⟩,
+    ⟨1, writePublishedBody, [atomPtr]⟩]
+
+@[expose] noncomputable def useCellS0 (k : CellKind)
+    (use : Option Mutability) : ConcurrentState :=
+  initOr emptyConcState useCellCm (useCellEntries k use)
+
+/-- Thread `0` publishes the pointer, thread `1` writes through it, and thread
+`0` then uses its reference. -/
+@[expose] def useCellTrace : List ConcChoice :=
+  [stepT0, stepT0, sel 0 0 tsA tsB, sel 1 1 tsA tsA, stepT1, stepT1, stepT1,
+    stepT0]
+
+/-- A new `&mut` to the cell is an access to its byte, and so is the argument of
+`get_mut`. The second part needs only the byte of the cell in the list of
+`get_mut`. `get_mut_accesses` has the whole list. -/
+theorem mut_cell_races :
+    cellKinds.map (fun k => traceFault (useCellProg k (some .mut)) useCellTrace
+      (useCellS0 k (some .mut))) = List.replicate 2 (some .undefined) ∧
+    cellKinds.map (fun k => traceFault (useCellProg k none) useCellTrace
+      (useCellS0 k none)) = List.replicate 2 (some .undefined) :=
+  ⟨rfl, rfl⟩
+
+/-- Paired control: a new `&` to the cell does not access it. -/
+theorem shared_cell_completes :
+    cellKinds.map (fun k => traceCompletes (useCellProg k (some .shared))
+      (useCellTrace ++ [stepT0, stepT0, stepT1, stepT1])
+      (useCellS0 k (some .shared))) = List.replicate 2 true := rfl
+
+/-- `UnsafeCell<u8>`, the first of `cellKinds`. -/
+@[expose] noncomputable def unsafeCellKind : CellKind :=
+  ⟨.unsafeCell byteTy, .unsafeCellGet byteTy, .unsafeCellGetMut byteTy⟩
+
+/-- Negative control: a new `&mut` to a cell that another thread writes refutes
+the claim. -/
+theorem mut_cell_refuted :
+    ¬ ConcurrentClientClaim ⟨useCellProg unsafeCellKind (some .mut),
+      pinnedSpec (fun tid => tid) useCellCm [[cellPtr, atomPtr], [atomPtr]]
+        concGaps⟩ :=
+  pinned_refuted (useCellProg unsafeCellKind (some .mut)) (fun tid => tid)
+    useCellCm [[cellPtr, atomPtr], [atomPtr]] concGaps
+    (useCellEntries unsafeCellKind (some .mut)) useCellTrace .undefined
+    (validConcArgs_intro
+      (entries := useCellEntries unsafeCellKind (some .mut)) rfl rfl rfl rfl rfl
+      rfl rfl rfl rfl) rfl rfl rfl
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

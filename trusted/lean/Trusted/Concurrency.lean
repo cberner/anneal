@@ -1225,19 +1225,22 @@ noncomputable def repeatFieldReads (reads : List MemAccess) (stride : Nat) :
 mutual
   /-- Non-atomic byte reads performed by `refsValidInMem m ty v`, stopping at
   `.unsafeCell` and `.atomic` subtrees whose interior bytes are opaque. For a
-  pointee with a cell, these are the reads of the retag (`mixedPointeeReads`).
-  -/
+  shared reference to a type with a cell, these are the reads of the retag
+  (`mixedPointeeReads`). The retag of a mutable one reads the cells, too.
+
+  Rust retags three more things, which have no reads yet: a `Box` (FIXME(#200)),
+  a `&dyn Trait` (FIXME(#201)), and the arguments of the first function of a
+  thread (FIXME(#198)). -/
   noncomputable def refValAccesses (m : MemoryState) :
       MirTy → Val → List MemAccess
     | .ref reqMut (.slice elem), .slicePtr p len =>
-      if tyContainsUnsafeCellOrAtomic elem then
+      if Mutability.beq reqMut .shared && tyContainsUnsafeCellOrAtomic elem then
         match p.allocId, layoutOfTyV2 elem with
         | some aid, some lay =>
           let reads := mixedPointeeReads aid 0 elem
           if reads.isEmpty || Nat.beq lay.size 0 then []
           else
-            match sliceRefRawCheck m (Mutability.beq reqMut .mut)
-                lay.size lay.alignLog2 p len with
+            match sliceRefRawCheck m false lay.size lay.alignLog2 p len with
             | .ok (some _) =>
               repeatFieldReads reads lay.size p.offsetBytes.toNat len.toNat
             | _ => []
@@ -1253,7 +1256,7 @@ mutual
       | some aid => [MemAccess.mk .read aid p.offsetBytes.toNat len.toNat]
       | none => []
     | .ref reqMut pt, .ptr p =>
-      if tyContainsUnsafeCellOrAtomic pt then
+      if Mutability.beq reqMut .shared && tyContainsUnsafeCellOrAtomic pt then
         match p.allocId with
         | some aid => mixedPointeeReads aid p.offsetBytes.toNat pt
         | none => []
@@ -1616,8 +1619,8 @@ bytes of `T` outside of cells, and calls it a "retag read"
 
 The retag of a `&mut T` is a read, too, under Tree Borrows
 (`borrow_tracker/tree_borrows/perms.rs:311-319`). By default it is a write
-(`borrow_tracker/stacked_borrows/mod.rs:80`). The lists have a read for it
-(FIXME(#199)).
+(`borrow_tracker/stacked_borrows/mod.rs:80`). In both cases it accesses all
+bytes of `T`, also those in cells. The lists have a read for it (FIXME(#199)).
 
 Rust does not retag a reference in a `ManuallyDrop`
 (`compiler/rustc_const_eval/src/interpret/validity.rs:1549`). `refValAccesses`
@@ -1691,15 +1694,9 @@ noncomputable def nonAtomicCoreOpAccesses (mem : MemoryState) (op : CoreCallOp)
     .ok (refValAccesses mem inner x)
   | .optionUnwrap _, [(.option _, .optionVal none)]
   | .optionUnwrap _, [(.adtEnum _ _, .adtVal 0 (.tuple []))] => .ok []
-  | .unsafeCellGetMut inner, [(.ref .mut (.unsafeCell _), .ptr p)]
-  | .atomicGetMut inner, [(.ref .mut (.atomic _), .ptr p)] =>
-    if tyContainsUnsafeCellOrAtomic inner then .ok []
-    else
-      match p.allocId, layoutOfTyV2 inner with
-      | some aid, some lay =>
-        .ok [{ kind := .read, allocId := aid, offset := p.offsetBytes.toNat
-               size := lay.size }]
-      | _, _ => .ok []
+  | .unsafeCellGetMut _, [(.ref .mut (.unsafeCell _), .ptr _)]
+  | .atomicGetMut _, [(.ref .mut (.atomic _), .ptr _)] =>
+    .ok (argRefValAccesses mem argVals)
   -- V2 loads the whole Option with loadOptionRefV2, even though the
   -- Tree Borrows operation below only reads its discriminant.
   | .resultIsOk _ _, [(.ref _ ty, .ptr p)]

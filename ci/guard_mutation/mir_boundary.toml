@@ -602,6 +602,274 @@ theorem_name = "refute_boundary_v2_raw_ptr_extent_aggregate"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "boundary_v2_concurrent_ptr_to_int"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rvalueHidesAddressV2 refuses a pointer-to-integer cast, because the model knows only one address of each allocation"
+anchor = "  | .cast .ptrToInt _ _ => false"
+replacement = "  | .cast .ptrToInt _ _ => true"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_concurrent_ptr_to_int"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cast_as"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rvalueHidesAddressV2 checks the pointees of an `as` cast between raw pointers"
+anchor = "    rawPtrCastHidesAddressV2 (operandTy? locals opnd) (some ty)"
+replacement = "    true"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cast_as"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cast_transmute"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rvalueHidesAddressV2 checks the pointees of a mem::transmute to a raw pointer"
+anchor = """
+    rawPtrCastHidesAddressV2 (operandTy? locals opnd)
+      (some (.rawPtr mutability pt))"""
+replacement = "    true"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cast_transmute"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cast_call"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyHidesAddressesV2 checks the pointees of <*mut T>::cast and of the NonNull methods with its lowering"
+anchor = """
+        rawPtrCastHidesAddressV2 (operandTy? body.locals arg)
+          (operandTy? body.locals (.copy dst)))"""
+replacement = "        true)"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cast_call"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_variant_borrow"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rvalueHidesAddressV2 refuses a raw borrow of a field in a variant of an enum"
+anchor = "      | .downcast _ => false"
+replacement = "      | .downcast _ => true"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_variant_borrow"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cast_source"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrCastHidesAddressV2 refuses to change a pointee that holds an address"
+anchor = "      tyHoldsNoAddressV2 srcPt && tyHoldsNoAddressV2 dstPt"
+replacement = "      tyHoldsNoAddressV2 dstPt"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cast_source"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cast_target"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrCastHidesAddressV2 refuses to change a pointee into one that holds an address"
+anchor = "      tyHoldsNoAddressV2 srcPt && tyHoldsNoAddressV2 dstPt"
+replacement = "      tyHoldsNoAddressV2 srcPt"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cast_target"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cast_not_raw"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "rawPtrCastHidesAddressV2 refuses a cast that is not from a raw pointer to another one"
+anchor = """
+      tyHoldsNoAddressV2 srcPt && tyHoldsNoAddressV2 dstPt
+  | _, _ => false"""
+replacement = """
+      tyHoldsNoAddressV2 srcPt && tyHoldsNoAddressV2 dstPt
+  | _, _ => true"""
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cast_not_raw"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_type"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyHoldsNoAddressV2 counts pointers, handles, and unknown types as holding an address"
+anchor = "    | .opaquePanicLocation | .opaqueHandle _ | .unsupported => false"
+replacement = "    | .opaquePanicLocation | .opaqueHandle _ | .unsupported => true"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_type"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_type_part"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyHoldsNoAddressV2 looks into a type that is made of another one"
+anchor = """
+    | .option ty | .recAdt _ ty | .unsafeCell ty | .atomic ty =>
+      tyHoldsNoAddressV2 ty"""
+replacement = """
+    | .option ty | .recAdt _ ty | .unsafeCell ty | .atomic ty =>
+      true"""
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_type_part"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_type_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyHoldsNoAddressV2 looks into the fields of a type"
+anchor = """
+    | .tuple tys | .struct_ _ tys | .union_ _ tys | .adtEnum _ tys =>
+      tyListHoldsNoAddressV2 tys"""
+replacement = """
+    | .tuple tys | .struct_ _ tys | .union_ _ tys | .adtEnum _ tys =>
+      true"""
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_type_fields"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_type_later_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyListHoldsNoAddressV2 looks at every field"
+anchor = "    | ty :: tys => tyHoldsNoAddressV2 ty && tyListHoldsNoAddressV2 tys"
+replacement = "    | ty :: _ => tyHoldsNoAddressV2 ty"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_type_later_field"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cell"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyHoldsCellV2 finds a cell and an atomic"
+anchor = "    | .unsafeCell _ | .atomic _ => true"
+replacement = "    | .unsafeCell _ | .atomic _ => false"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cell"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cell_part"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyHoldsCellV2 looks into a type that is made of another one"
+anchor = "    | .range ty | .option ty | .recAdt _ ty => tyHoldsCellV2 ty"
+replacement = "    | .range ty | .option ty | .recAdt _ ty => false"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cell_part"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cell_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyHoldsCellV2 looks into the fields of a type"
+anchor = """
+    | .tuple tys | .struct_ _ tys | .union_ _ tys | .adtEnum _ tys =>
+      tyListHoldsCellV2 tys"""
+replacement = """
+    | .tuple tys | .struct_ _ tys | .union_ _ tys | .adtEnum _ tys =>
+      false"""
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cell_fields"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_cell_later_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyListHoldsCellV2 looks at every field"
+anchor = "    | ty :: tys => tyHoldsCellV2 ty || tyListHoldsCellV2 tys"
+replacement = "    | ty :: _ => tyHoldsCellV2 ty"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_cell_later_field"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_enum"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyEnumsHideAddressV2 refuses an enum with both a cell and an address"
+anchor = """
+      (tyListHoldsNoAddressV2 tys || !tyListHoldsCellV2 tys) &&
+        tyListEnumsHideAddressV2 tys"""
+replacement = "        tyListEnumsHideAddressV2 tys"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_enum"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_enum_variant"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyEnumsHideAddressV2 looks into the variants of an enum"
+anchor = """
+      (tyListHoldsNoAddressV2 tys || !tyListHoldsCellV2 tys) &&
+        tyListEnumsHideAddressV2 tys"""
+replacement = "      (tyListHoldsNoAddressV2 tys || !tyListHoldsCellV2 tys)"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_enum_variant"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_enum_fields"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyEnumsHideAddressV2 looks into the fields of a type"
+anchor = """
+    | .tuple tys | .struct_ _ tys | .union_ _ tys =>
+      tyListEnumsHideAddressV2 tys"""
+replacement = "    | .tuple _ | .struct_ _ _ | .union_ _ _ => true"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_enum_fields"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_enum_later_field"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyListEnumsHideAddressV2 looks at every field"
+anchor = "    | ty :: tys => tyEnumsHideAddressV2 ty && tyListEnumsHideAddressV2 tys"
+replacement = "    | ty :: _ => tyEnumsHideAddressV2 ty"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_enum_later_field"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_enum_part"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "tyEnumsHideAddressV2 looks behind a pointer and into a type that is made of another one"
+anchor = "    | .unsafeCell ty | .atomic ty => tyEnumsHideAddressV2 ty"
+replacement = "    | .unsafeCell ty | .atomic ty => true"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_enum_part"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "boundary_v2_address_enum_local"
+target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
+target_module = "Trusted/MirSemantics/Boundary"
+description = "bodyHidesAddressesV2 checks the types of the locals"
+anchor = "  body.locals.all tyEnumsHideAddressV2 &&"
+replacement = "  true &&"
+fixture_module = "ConcurrentPointerRefutations"
+theorem_name = "refute_boundary_v2_address_enum_local"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "boundary_tb_requires_profile_v3"
 target_file = "trusted/lean/Trusted/MirSemantics/Boundary.lean"
 target_module = "Trusted/MirSemantics/Boundary"

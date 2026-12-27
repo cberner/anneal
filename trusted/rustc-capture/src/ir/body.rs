@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use super::{
+    addresses,
     library_ops::{BTreeSetOp, VecOp},
     rvalues::{
         AliasingMode, BinOp, CastKind, Operand, Place, PlaceElem, Rvalue, Statement, UnOp,
@@ -1423,7 +1424,8 @@ fn check_raw_ptr_extent(what: &str, src: Option<Ty>, dst: Option<Ty>) -> Result<
 /// `Trusted.MirSemantics.rawPtrsKeepExtentV2` covers give a pointer more reach:
 /// `CoreCallOp::PtrCast`, `CastKind::Transmute`,
 /// `CoreCallOp::PtrSliceFromRawParts`, `Rvalue::AggregateRawPtr`,
-/// `CoreCallOp::SliceAsPtr`, and `CoreCallOp::SliceAsMutPtr`.
+/// `CoreCallOp::SliceAsPtr`, and `CoreCallOp::SliceAsMutPtr`. No operation may
+/// show an address as data (`super::addresses`).
 fn check_raw_ptrs_confined_to_unsafe_cell(
     local_tys: &[Ty],
     blocks: &[Block],
@@ -1462,6 +1464,7 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
     check_sites(
         blocks,
         |stmt| {
+            addresses::check_statement(stmt, &check_op_ty)?;
             if let Statement::Assign { value, .. } | Statement::AssignPlace { value, .. } = stmt {
                 match value {
                     Rvalue::Binary { op: BinOp::Offset, .. } => {
@@ -1548,6 +1551,7 @@ fn check_raw_ptrs_confined_to_unsafe_cell(
             Ok(())
         },
         |block| {
+            addresses::check_terminator(&block.terminator, &check_op_ty)?;
             if matches!(
                 &block.terminator,
                 Terminator::CoreCall { op: CoreCallOp::PtrAdd { .. }, .. }
@@ -2000,6 +2004,7 @@ impl Body {
         }
         if mode == AliasingMode::ConcurrentV2 {
             check_raw_ptrs_confined_to_unsafe_cell(&local_tys, &blocks, None)?;
+            addresses::check_local_types(&local_tys)?;
         }
         // Mirrors `Trusted.MirSemantics.bodyReturnsNestedRefV2` and
         // `bodyTakesPtrInCellV2`, and `bodyHasNestedRefSignatureV2` for

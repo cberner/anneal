@@ -120,3 +120,23 @@ pub fn elaborate_captured_lean(captured_lean: &Path) {
     let src_root = captured_lean.parent().expect("Captured.lean parent");
     compile_module(&lean, src_root, "Captured", &trusted_lib, out.path());
 }
+
+/// Compiles `Captured.lean`, and then `source`, which may import it and the
+/// named modules. Does nothing without the trusted Lean sources.
+///
+/// # Panics
+///
+/// Panics if one of them does not compile.
+pub fn elaborate_with_captured_lean(captured_lean: &Path, modules: &[&str], source: &str) {
+    if !trusted_lean_root().join("Trusted/MirAst.lean").is_file() {
+        return;
+    }
+    let lean = default_lean_path().expect("resolve pinned Lean executable");
+    let lib = trusted_lean_lib(&lean, modules);
+    let out = tempfile::tempdir().expect("create temporary Lean build directory");
+    let src_root = captured_lean.parent().expect("Captured.lean parent");
+    compile_module(&lean, src_root, "Captured", &lib, out.path());
+    fs::write(out.path().join("Check.lean"), source).expect("write the Lean check");
+    let lean_path = std::env::join_paths([out.path(), &lib]).expect("join the Lean search path");
+    compile_module(&lean, out.path(), "Check", Path::new(&lean_path), out.path());
+}

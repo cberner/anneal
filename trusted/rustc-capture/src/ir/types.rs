@@ -2235,7 +2235,9 @@ impl Ty {
 
     /// Whether this type contains an `UnsafeCell` or atomic by value or
     /// through an owned handle (matching
-    /// `Trusted.MirSemantics.tyContainsUnsafeCellOrAtomic`).
+    /// `Trusted.MirSemantics.tyContainsUnsafeCellOrAtomic`). A range of cells
+    /// also counts, as in `Trusted.MirSemantics.tyHoldsCellV2`, but no body has
+    /// one. Each type has its name here, so a new one needs a decision.
     pub fn contains_unsafe_cell_or_atomic(&self) -> bool {
         match self {
             Self::UnsafeCell { .. } | Self::Atomic { .. } => true,
@@ -2245,11 +2247,36 @@ impl Ty {
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::contains_unsafe_cell_or_atomic),
             Self::Array { elem, .. }
             | Self::Slice { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
             | Self::Option { elem }
             | Self::Vec { elem } => elem.contains_unsafe_cell_or_atomic(),
             Self::Box { pointee } => pointee.contains_unsafe_cell_or_atomic(),
             Self::RecAdt { defn, .. } => defn.contains_unsafe_cell_or_atomic(),
-            _ => false,
+            Self::Bool
+            | Self::Int(_)
+            | Self::Char
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Enum(_)
+            | Self::NonZero(_)
+            | Self::Float { .. }
+            | Self::Simd { .. }
+            | Self::FnDef { .. }
+            | Self::FnPtr { .. }
+            | Self::OverflowPair(_)
+            | Self::Ref { .. }
+            | Self::RawPtr { .. }
+            | Self::Str
+            | Self::OpaqueBoxedError
+            | Self::OpaqueHandle(_)
+            | Self::OpaquePanicLocation
+            | Self::FmtFormatter
+            | Self::RecSelf { .. }
+            | Self::DynTrait { .. }
+            | Self::DynMetadata { .. } => false,
         }
     }
 

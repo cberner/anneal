@@ -76,6 +76,24 @@ a model of it.
    - `unnamedCoreCall_refused`: no concurrent step runs a core call that
      `nonAtomicCoreOpAccesses` does not name. `copyCall_refused`: it names no
      copy of memory, such as `ptr::copy`.
+   - `oddLocal_unverified`: no harness verifies a body that branches on the
+     address of a local.
+   - `storeBodies_admission`: a function may not store an `AtomicPtr` or a
+     function pointer in the memory of an integer. `fnBytes_refused`: no profile
+     verifies a function that reads a function pointer as an integer.
+     `view_refused`: the machine would not run one that turns a `&AtomicUsize`
+     into a `&AtomicPtr`.
+   - `address_types`: the types that hold an address, and those that do not.
+   - `slot_refused`, `slot_types_refused`: no function may have an enum with a
+     cell in one variant and an address in another one, because the machine
+     would read the address as an integer. `variantBorrow_refused`: nor may it
+     make a raw pointer to a field in a variant. `tyHoldsCellV2_of_contains`:
+     the rule finds each cell. `reassign_shows_no_address`: the machine reads
+     none if the type is another one. `address_unions_refused`: a union with an
+     address is refused. `vec_push_refused`: so is a `Vec` that grows.
+   - `limit_variantReference_readsAddress`: a known limit, not a guarantee. If a
+     body keeps a reference to a field in a variant and writes another variant,
+     the machine still reads through it, because it has no aliasing state.
 2. **Mutants of synchronization primitives** (models of
    `tests/corpora/weakmem/*_mutant.rs`). Each mutant is statically admitted
    and has a valid entry, and a replayed trace reaches `FaultKind.undefined`
@@ -1184,6 +1202,532 @@ theorem ownedSliceCalls_fault :
     getCall (.vec byteTy) = some (.error .unsupported) ∧
     splitCall (.vec byteTy) = some (.error .unsupported) :=
   ⟨⟨rfl, rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The body that `anneal-rustc-capture` gives to `odd_local`, with the value of
+`address` as a parameter:
+```text
+fn odd_local() {
+    let local = 0u8;
+    let address = &raw const local as usize;
+    if address & 1 == 1 {
+        unsafe { core::hint::unreachable_unchecked() }
+    }
+}
+``` -/
+@[expose] noncomputable def oddLocalBody (address : Rvalue) : Body where
+  argumentCount := 0
+  locals := [.unit, byteTy, wordTy, .rawPtr .shared byteTy, .bool, wordTy,
+    wordTy, .never]
+  basicBlocks := [
+    { statements := [.storageLive 1, .assign ⟨1, []⟩ (.use (constOp byteTy 0)),
+        .storageLive 2, .storageLive 3,
+        .assign ⟨3, []⟩ (.addressOf .shared ⟨1, []⟩),
+        .assign ⟨2, []⟩ address, .storageDead 3,
+        .storageLive 4, .storageLive 5, .storageLive 6,
+        .assign ⟨6, []⟩ (.use (.copy ⟨2, []⟩)),
+        .assign ⟨5, []⟩
+          (.binaryOp .bitAnd (.move ⟨6, []⟩) (constOp wordTy 1)),
+        .storageDead 6,
+        .assign ⟨4, []⟩ (.binaryOp .eq (.move ⟨5, []⟩) (constOp wordTy 1))]
+      terminator := .switchInt (.move ⟨4, []⟩) ⟨[(BitVec.ofNat 128 0, 2)], 1⟩ },
+    { statements := [.storageDead 5, .storageLive 7]
+      terminator := .unreachable },
+    { statements := [.storageDead 5,
+        .assign ⟨0, []⟩ (.use (.constant ⟨.unit, .zeroSized⟩)),
+        .storageDead 4, .storageDead 2, .storageDead 1]
+      terminator := .return_ }]
+  identity := "canary::odd_local"
+
+/-- `odd_local` itself. In the model, no address is odd. -/
+@[expose] noncomputable def oddLocalProg : Program :=
+  mkProg [oddLocalBody (.cast .ptrToInt (.move ⟨3, []⟩) wordTy)]
+
+/-- The same body is admitted if `address` is a constant, so only the cast is
+refused. -/
+theorem oddLocal_constant_admitted :
+    bodyCallConcurrentAdmittedV2
+      (oddLocalBody (.use (constOp wordTy 0))) = true :=
+  rfl
+
+/-- No harness with at least one thread verifies `odd_local`, if its
+precondition can hold. -/
+theorem oddLocal_unverified {n : Nat} (h : ConcurrentHarnessSpec (n + 1))
+    (cm : CallerMemory) (argss : List (List Val))
+    (hlen : argss.length = n + 1) (hpre : h.pre cm argss) :
+    ¬ ConcurrentHarnessVerified oddLocalProg h := by
+  intro hv
+  let ⟨entries, hres, hadm, _⟩ := hv cm argss hlen hpre
+  cases argss with
+  | nil => cases hlen
+  | cons args rest =>
+    unfold resolveConcEntries at hres
+    revert hres
+    cases h.threadEntry 0 with
+    | succ d => intro hres; cases hres
+    | zero =>
+      cases resolveConcEntries oddLocalProg h.threadEntry (0 + 1) rest with
+      | none => intro hres; cases hres
+      | some tl =>
+        intro hres
+        cases hres
+        cases hadm
+
+/-- `AtomicPtr<u8>`. -/
+@[expose] noncomputable def atomicPtrTy : MirTy := .atomic rawTy
+
+/-- Functions that write a value of type `stored`, which `make` puts into `_3`,
+into the memory of an integer, and return. With an `AtomicPtr<u8>`, the first
+one is `store` up to its branch:
+```text
+fn store() {
+    let mut local = 0u8;
+    let slot = UnsafeCell::new(0usize);
+    unsafe {
+        *(slot.get() as *mut AtomicPtr<u8>) = AtomicPtr::new(&raw mut local);
+        if *slot.get() & 1 == 1 {
+            core::hint::unreachable_unchecked()
+        }
+    }
+}
+```
+The next ones use `ptr::write`, then also `<*mut T>::cast`. In the others the
+slot is a `usize`, an `AtomicUsize`, and an `UnsafeCell<[usize; 1]>`. -/
+@[expose] noncomputable def storeBodies (stored : MirTy) (make : BasicBlock) :
+    List Body :=
+  let array := MirTy.array wordTy 1
+  let get (op : CoreCallOp) : BasicBlock := {
+    statements := [.assign ⟨7, []⟩ (.ref .shared ⟨2, []⟩)]
+    terminator := .coreCall op [.move ⟨7, []⟩] ⟨6, []⟩ (some 2) .continue_ }
+  let castAs : BasicBlock := {
+    statements := [.assign ⟨5, []⟩
+      (.cast .ptrToPtr (.move ⟨6, []⟩) (.rawPtr .mut stored))]
+    terminator := .goto 3 }
+  let castCall : BasicBlock := {
+    statements := []
+    terminator := .coreCall (.ptrCast .mut) [.move ⟨6, []⟩] ⟨5, []⟩ (some 3)
+      .continue_ }
+  let assign : BasicBlock := {
+    statements := [.assign ⟨5, [.deref]⟩ (.use (.move ⟨3, []⟩))]
+    terminator := .goto 4 }
+  let write : BasicBlock := {
+    statements := []
+    terminator := .coreCall (.ptrWrite stored) [.move ⟨5, []⟩, .move ⟨3, []⟩]
+      ⟨0, []⟩ (some 4) .continue_ }
+  let body (slot int : MirTy) (get cast put : BasicBlock) : Body := {
+    argumentCount := 0
+    locals := [.unit, byteTy, slot, stored, rawTy, .rawPtr .mut stored,
+      .rawPtr .mut int, .ref .shared slot]
+    basicBlocks := [make, get, cast, put,
+      { statements := [], terminator := .return_ }]
+    identity := "canary::store" }
+  let cell := body (.unsafeCell wordTy) wordTy (get (.unsafeCellGet wordTy))
+  [cell castAs assign, cell castAs write, cell castCall write,
+    body wordTy wordTy {
+      statements := [.assign ⟨6, []⟩ (.addressOf .mut ⟨2, []⟩)]
+      terminator := .goto 2 } castAs assign,
+    body (.atomic wordTy) wordTy (get (.atomicAsPtr wordTy)) castAs assign,
+    body (.unsafeCell array) array (get (.unsafeCellGet array)) castAs assign]
+
+/-- None of these functions is admitted if it stores an `AtomicPtr<u8>` or a
+`fn()`. The machine would then read the offset of the pointer in `local`, or the
+index of the function, as the integer. Each is admitted if it stores an
+`isize`. -/
+theorem storeBodies_admission :
+    (storeBodies atomicPtrTy {
+      statements := [.assign ⟨1, []⟩ (.use (constOp byteTy 0)),
+        .assign ⟨4, []⟩ (.addressOf .mut ⟨1, []⟩)]
+      terminator := .coreCall (.atomicNew rawTy) [.move ⟨4, []⟩] ⟨3, []⟩
+        (some 1) .continue_ }).map bodyCallConcurrentAdmittedV2 =
+      [false, false, false, false, false, false] ∧
+    (storeBodies (.fnPtr 1) {
+      statements := [.assign ⟨3, []⟩ (.reifyFnPtr 1
+        (.constant ⟨.fnDef 1, .zeroSized⟩) (.fnPtr 1))]
+      terminator := .goto 1 }).map bodyCallConcurrentAdmittedV2 =
+      [false, false, false, false, false, false] ∧
+    (storeBodies (.int .isize true) {
+      statements := [.assign ⟨3, []⟩ (.use (constOp (.int .isize true) 0))]
+      terminator := .goto 1 }).map bodyCallConcurrentAdmittedV2 =
+      [true, true, true, true, true, true] :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The body that `anneal-rustc-capture` gives to `small`, where `leaf` is a
+function without parameters:
+```text
+fn small() {
+    let f: fn() = leaf;
+    let w = unsafe { *(&raw const f as *const usize) };
+    if w > 16 {
+        unsafe { core::hint::unreachable_unchecked() }
+    }
+}
+``` -/
+@[expose] noncomputable def fnBytesBody : Body where
+  argumentCount := 0
+  locals := [.unit, .fnPtr 1, wordTy, .rawPtr .shared wordTy,
+    .rawPtr .shared (.fnPtr 1), .bool, wordTy, .never]
+  basicBlocks := [
+    { statements := [.storageLive 1,
+        .assign ⟨1, []⟩ (.reifyFnPtr 0 (.constant ⟨.fnDef 1, .zeroSized⟩)
+          (.fnPtr 1)),
+        .storageLive 2, .storageLive 3, .storageLive 4,
+        .assign ⟨4, []⟩ (.addressOf .shared ⟨1, []⟩),
+        .assign ⟨3, []⟩
+          (.cast .ptrToPtr (.move ⟨4, []⟩) (.rawPtr .shared wordTy)),
+        .storageDead 4, .assign ⟨2, []⟩ (.use (.copy ⟨3, [.deref]⟩)),
+        .storageDead 3, .storageLive 5, .storageLive 6,
+        .assign ⟨6, []⟩ (.use (.copy ⟨2, []⟩)),
+        .assign ⟨5, []⟩ (.binaryOp .gt (.move ⟨6, []⟩) (constOp wordTy 16))]
+      terminator := .switchInt (.move ⟨5, []⟩) ⟨[(BitVec.ofNat 128 0, 2)], 1⟩ },
+    { statements := [.storageDead 6, .storageLive 7]
+      terminator := .unreachable },
+    { statements := [.storageDead 6,
+        .assign ⟨0, []⟩ (.use (.constant ⟨.unit, .zeroSized⟩)),
+        .storageDead 5, .storageDead 2, .storageDead 1]
+      terminator := .return_ }]
+  identity := "canary::small"
+
+/-- No profile verifies `small`, whatever its specification is: a concurrent
+program may not cast the pointer, and the default profile admits no raw pointer
+next to a function pointer. -/
+theorem fnBytes_refused (specs : SpecsV2) :
+    bodyCallConcurrentAdmittedV2 fnBytesBody = false ∧
+      ¬ CrateTheoremV2 ⟨mkProg [retBody, fnBytesBody], specs⟩ := by
+  constructor
+  · rfl
+  · intro h
+    have hp : ProgramVerifiedV2 (mkProg [retBody, fnBytesBody]) specs := h.2
+    have ha : BodyStaticAdmittedV2 (mkProg [retBody, fnBytesBody]) fnBytesBody =
+        true := (hp.2.2.2.2.2.1 1 fnBytesBody rfl).2.1
+    cases ha
+
+/-- The body that `anneal-rustc-capture` gives to `view`, up to the reference:
+```text
+fn view() {
+    let slot = AtomicUsize::new(0);
+    let p = slot.as_ptr() as *const AtomicPtr<u8>;
+    let _ = unsafe { (*p).load(Relaxed) };
+}
+``` -/
+@[expose] noncomputable def viewBody : Body where
+  argumentCount := 0
+  locals := [.unit, .atomic wordTy, .rawPtr .shared atomicPtrTy,
+    .rawPtr .mut wordTy, .ref .shared (.atomic wordTy),
+    .ref .shared atomicPtrTy]
+  basicBlocks := [
+    { statements := [.storageLive 1]
+      terminator := .coreCall (.atomicNew wordTy) [constOp wordTy 0] ⟨1, []⟩
+        (some 1) .continue_ },
+    { statements := [.storageLive 2, .storageLive 3, .storageLive 4,
+        .assign ⟨4, []⟩ (.ref .shared ⟨1, []⟩)]
+      terminator := .coreCall (.atomicAsPtr wordTy) [.move ⟨4, []⟩] ⟨3, []⟩
+        (some 2) .continue_ },
+    { statements := [.storageDead 4,
+        .assign ⟨2, []⟩ (.cast .ptrToPtr (.move ⟨3, []⟩)
+          (.rawPtr .shared atomicPtrTy)),
+        .storageDead 3, .storageLive 5,
+        .assign ⟨5, []⟩ (.ref .shared ⟨2, [.deref]⟩)]
+      terminator := .return_ }]
+  identity := "canary::view"
+
+/-- The rule for casts refuses `view`. The machine would not run it to the end
+either: after eleven steps it has none for the reference to what a raw pointer
+leads to. -/
+theorem view_refused :
+    let run (steps : Nat) :=
+      traceFault (mkProg [viewBody]) (List.replicate steps ⟨0, .stepNormal⟩)
+        (initOr emptyConcState ⟨[]⟩ [⟨0, viewBody, []⟩])
+    bodyCallConcurrentAdmittedV2 viewBody = false ∧ run 11 = none ∧
+      run 12 = some .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Types that hold an address. The struct is a closure that borrows a `u8`. The
+empty array has no bytes, but only the type of its elements counts. -/
+@[expose] noncomputable def addressTypes : List MirTy :=
+  [.ref .shared byteTy, rawTy, .fnPtr 1, .vec byteTy, .box byteTy,
+    .box (.dynTrait 1), .dynTrait 1, .dynMetadata 1, .fmtFormatter,
+    .opaqueBoxedError, .opaquePanicLocation,
+    .opaqueHandle { id := 1, size := 8, alignLog2 := 3, fieldOffsets := [] },
+    .struct_ { id := 1, size := 8, alignLog2 := 3, fieldOffsets := [0] }
+      [.ref .shared byteTy],
+    .array rawTy 0, .slice (.fnPtr 1), .option (.fnPtr 1),
+    .tuple [wordTy, .fnPtr 1], atomicPtrTy, .unsafeCell (.fnPtr 1),
+    .recAdt 1 (.box (.recSelf 1)), .recSelf 1, .unsupported]
+
+/-- Types that hold none. `PhantomData<T>` is the first of them, for every `T`,
+and the second one is a closure that captures nothing. -/
+@[expose] noncomputable def plainTypes : List MirTy :=
+  [.unit,
+    .struct_ { id := 2, size := 0, alignLog2 := 0, fieldOffsets := [] } [],
+    .bool, .never, .char, .ordering, .str, .nonZero .i32 false, .float .f64,
+    .simd (.int .i32 false) 4 4, .fnDef 1, .enum ordTy, .array wordTy 2,
+    .slice byteTy, .option wordTy, .range wordTy, .rangeTo wordTy,
+    .rangeFrom wordTy, .tuple [wordTy, byteTy], .atomic wordTy,
+    .unsafeCell (.array byteTy 8),
+    .union_ { id := 3, size := 8, alignLog2 := 3, fieldOffsets := [0, 0] }
+      [wordTy, .array byteTy 8],
+    resultByteTy]
+
+mutual
+/-- The rule for enums finds each cell that `tyContainsUnsafeCellOrAtomic`
+finds, though that does not name every type. -/
+theorem tyHoldsCellV2_of_contains : ∀ ty : MirTy,
+    tyContainsUnsafeCellOrAtomic ty = true → tyHoldsCellV2 ty = true
+  | .unsafeCell _, _ | .atomic _, _ => rfl
+  | .slice ty, h | .array ty _, h | .vec ty, h | .box ty, h | .option ty, h
+  | .recAdt _ ty, h => tyHoldsCellV2_of_contains ty h
+  | .tuple tys, h | .struct_ _ tys, h | .union_ _ tys, h | .adtEnum _ tys, h =>
+    tyListHoldsCellV2_of_contains tys h
+  | .rangeTo _, h | .rangeFrom _, h | .range _, h | .bool, h | .int _ _, h
+  | .unit, h | .never, h | .char, h | .ordering, h | .enum _, h | .str, h
+  | .nonZero _ _, h | .float _, h | .simd _ _ _, h | .fnDef _, h | .fnPtr _, h
+  | .ref _ _, h | .rawPtr _ _, h | .recSelf _, h | .dynTrait _, h
+  | .dynMetadata _, h | .fmtFormatter, h | .opaqueBoxedError, h
+  | .opaquePanicLocation, h | .opaqueHandle _, h | .unsupported, h => nomatch h
+
+/-- The same for the types in a list. -/
+theorem tyListHoldsCellV2_of_contains : ∀ tys : List MirTy,
+    tyListContainsUnsafeCellOrAtomic tys = true → tyListHoldsCellV2 tys = true
+  | [], h => nomatch h
+  | ty :: tys, h => by
+    refine (Bool.or_eq_true _ _).mpr ?_
+    cases (Bool.or_eq_true _ _).mp h with
+    | inl head => exact .inl (tyHoldsCellV2_of_contains ty head)
+    | inr tail => exact .inr (tyListHoldsCellV2_of_contains tys tail)
+end
+
+/-- A concurrent program may not cast between these types and others. -/
+theorem address_types :
+    addressTypes.any tyHoldsNoAddressV2 = false ∧
+      plainTypes.all tyHoldsNoAddressV2 = true :=
+  ⟨rfl, rfl⟩
+
+/-- `enum { V0(fields 0), V1(fields 1) }` with a tag of eight bytes, and the
+field of each variant behind it. -/
+@[expose] noncomputable def twoVariants (first second : List MirTy) : MirTy :=
+  let variant (id : Nat) (fields : List MirTy) : MirTy :=
+    .struct_ { id := id, size := 16, alignLog2 := 3
+               fieldOffsets := fields.map fun _ => 8 } fields
+  .adtEnum
+    { id := 10, size := 16, alignLog2 := 3, discrWidth := .isize
+      discrSigned := true, discriminants := [0, 1], tagOffset := 0
+      tagWidth := .i64, tagSigned := false, tagValidStart := 0
+      tagValidEnd := 1, encoding := .direct }
+    [variant 11 first, variant 12 second]
+
+/-- `UnsafeCell<usize>`. -/
+@[expose] noncomputable def wordCellTy : MirTy := .unsafeCell wordTy
+
+/-- `enum Slot { Word(UnsafeCell<usize>), Call(fn()) }`. -/
+@[expose] noncomputable def slotTy : MirTy :=
+  twoVariants [wordCellTy] [.fnPtr 1]
+
+/-- A function that keeps a pointer to the integer in a cell of `slot`, assigns
+`slot`, and reads the integer through the pointer:
+```text
+fn reassign() -> int {
+    let mut slot: ty = first; // with an `UnsafeCell::new(7)`
+    let integer = slot.cell.get();
+    slot = second; // with the value that `make` leaves in `_4` or `_5`
+    unsafe { *integer }
+}
+``` -/
+@[expose] noncomputable def reassignBody (ty int part : MirTy)
+    (cell : List ProjectionElem) (first second : Rvalue) (make : BasicBlock) :
+    Body where
+  argumentCount := 0
+  locals := [int, ty, .ref .shared (.unsafeCell int), .rawPtr .mut int,
+    .unsafeCell int, part]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.unsafeCellNew int) [constOp int 7] ⟨4, []⟩
+        (some 1) .continue_ },
+    { statements := [.assign ⟨1, []⟩ first,
+        .assign ⟨2, []⟩ (.ref .shared ⟨1, cell⟩)]
+      terminator := .coreCall (.unsafeCellGet int) [.move ⟨2, []⟩] ⟨3, []⟩
+        (some 2) .continue_ },
+    make,
+    { statements := [.assign ⟨1, []⟩ second,
+        .assign ⟨0, []⟩ (.use (.copy ⟨3, [.deref]⟩))]
+      terminator := .return_ }]
+  identity := "canary::reassign"
+
+/-- The result of the only thread of `p` within `n` steps from `s`: the value
+that it returns, or its fault. -/
+@[expose] noncomputable def runAlone (p : Program) :
+    Nat → ConcurrentState → Option (Except FaultKind Val)
+  | 0, _ => none
+  | n + 1, s =>
+    match tryConcStepV2 p s ⟨0, .stepNormal⟩ with
+    | some (.step s') =>
+      match s'.threads with
+      | [{ status := .finished (.returned out), .. }] => some (.ok out.ret)
+      | _ => runAlone p n s'
+    | some (.fault k) => some (.error k)
+    | _ => none
+
+/-- `reassignBody` with a `slot` of type `slotTy`, which assigns `Call(leaf)`.
+The other function of the program is `leaf`. -/
+@[expose] noncomputable def slotBody : Body :=
+  reassignBody slotTy wordTy (.fnPtr 1) [.downcast 0, .field 0 wordCellTy]
+    (.aggregateAdtEnum slotTy 0 [.move ⟨4, []⟩])
+    (.aggregateAdtEnum slotTy 1 [.move ⟨5, []⟩])
+    { statements := [.assign ⟨5, []⟩ (.reifyFnPtr 1
+        (.constant ⟨.fnDef 1, .zeroSized⟩) (.fnPtr 1))]
+      terminator := .goto 3 }
+
+/-- Whether such a function is admitted, and what it does. -/
+@[expose] noncomputable def reassign (body : Body) :
+    Bool × Option (Except FaultKind Val) :=
+  (bodyCallConcurrentAdmittedV2 body,
+    runAlone (mkProg [body, retBody]) 12
+      (initOr emptyConcState ⟨[]⟩ [⟨0, body, []⟩]))
+
+/-- The machine lets `slotBody` read the index of `leaf`, plus one, as an
+integer. Under Tree Borrows, the pointer is still valid there, and in a real run
+the integer is the address of `leaf`. So the admission refuses the function, and
+the default profile refuses it because of its raw pointer. -/
+theorem slot_refused (specs : SpecsV2) :
+    reassign slotBody =
+        (false, some (.ok (.scalar ⟨.isize, false, 2⟩))) ∧
+      ¬ CrateTheoremV2 ⟨mkProg [slotBody, retBody], specs⟩ := by
+  constructor
+  · rfl
+  · intro h
+    have hp : ProgramVerifiedV2 (mkProg [slotBody, retBody]) specs := h.2
+    have ha : BodyStaticAdmittedV2 (mkProg [slotBody, retBody]) slotBody =
+        true := (hp.2.2.2.2.2.1 0 slotBody rfl).2.1
+    cases ha
+
+/-- A function that keeps a raw pointer or a reference to `place` in an enum,
+writes a function pointer into the other variant, and reads through it:
+```text
+fn borrow() -> pointee {
+    let mut slot = Word(7);
+    let integer = &raw const slot.place; // or a reference
+    slot = Call(leaf);
+    unsafe { *integer }
+}
+```
+rustc makes no raw borrow of the integer, because no Rust expression names a
+field in a variant. A `match` makes a reference to it. -/
+@[expose] noncomputable def borrowBody (pointer : MirTy → MirTy)
+    (borrow : Place → Rvalue) (place : List ProjectionElem) (pointee : MirTy) :
+    Body :=
+  let ty := twoVariants [wordTy] [.fnPtr 1]
+  { argumentCount := 0
+    locals := [pointee, ty, pointer pointee, .fnPtr 1]
+    basicBlocks := [
+      { statements := [
+          .assign ⟨1, []⟩ (.aggregateAdtEnum ty 0 [constOp wordTy 7]),
+          .assign ⟨2, []⟩ (borrow ⟨1, place⟩),
+          .assign ⟨3, []⟩ (.reifyFnPtr 1 (.constant ⟨.fnDef 1, .zeroSized⟩)
+            (.fnPtr 1)),
+          .assign ⟨1, []⟩ (.aggregateAdtEnum ty 1 [.move ⟨3, []⟩]),
+          .assign ⟨0, []⟩ (.use (.copy ⟨2, [.deref]⟩))]
+        terminator := .return_ }]
+    identity := "canary::borrow" }
+
+/-- With a raw pointer, the machine lets `borrowBody` read the index of `leaf`,
+plus one, as an integer, so the admission refuses the function. It may keep a
+pointer to the whole enum, through which it reads the function pointer as one.
+The enum may also be a field, or behind a pointer. -/
+theorem variantBorrow_refused :
+    let enum := twoVariants [wordTy] [.fnPtr 1]
+    let word : List ProjectionElem := [.downcast 0, .field 0 wordTy]
+    let body := borrowBody (.rawPtr .shared) (.addressOf .shared)
+    let hidden (path : List ProjectionElem) : Bool :=
+      rvalueHidesAddressV2 [] (.addressOf .shared ⟨1, path⟩)
+    reassign (body word wordTy) =
+        (false, some (.ok (.scalar ⟨.isize, false, 2⟩))) ∧
+      (reassign (body [] enum)).1 = true ∧
+      hidden (.field 0 enum :: word) = false ∧ hidden (.deref :: word) = false ∧
+      hidden [.field 0 enum] = true ∧ hidden [.deref] = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A known limit, not a guarantee: with a reference, the admission accepts the
+same function, and the machine reads the index of `leaf`, plus one, as the
+integer. In Rust, the write into the other variant ends the reference, and the
+read is undefined behavior. This machine has no aliasing state, as the receipt
+of a concurrent request says. Capture accepts programs with such a fault
+(#151). -/
+theorem limit_variantReference_readsAddress :
+    reassign (borrowBody (.ref .shared) (.ref .shared)
+      [.downcast 0, .field 0 wordTy] wordTy) =
+        (true, some (.ok (.scalar ⟨.isize, false, 2⟩))) :=
+  rfl
+
+/-- In other types, no address appears in the memory of a cell, so the functions
+are admitted:
+- An enum with an `UnsafeCell<u32>` in one variant and an `UnsafeCell<u64>` in
+  the other one: the function reads the low half of the second integer.
+- `Option<UnsafeCell<usize>>`: `None` leaves the bytes of the cell without a
+  value, so reading them is undefined.
+- `struct One(UnsafeCell<usize>)`: a local that is moved out and assigned again
+  has the same type, so the function reads the second integer. -/
+theorem reassign_shows_no_address :
+    let half : MirTy := .int .i32 false
+    let long : MirTy := .int .i64 false
+    let halfCell : MirTy := .unsafeCell half
+    let longCell : MirTy := .unsafeCell long
+    let widths := twoVariants [halfCell] [longCell]
+    let option := twoVariants [] [wordCellTy]
+    let one : MirTy :=
+      .struct_ { id := 13, size := 8, alignLog2 := 3, fieldOffsets := [0] }
+        [wordCellTy]
+    reassign (reassignBody widths half longCell
+      [.downcast 0, .field 0 halfCell]
+      (.aggregateAdtEnum widths 0 [.move ⟨4, []⟩])
+      (.aggregateAdtEnum widths 1 [.move ⟨5, []⟩])
+      { statements := []
+        terminator := .coreCall (.unsafeCellNew long)
+          [constOp long 0x100000002] ⟨5, []⟩ (some 3) .continue_ }) =
+      (true, some (.ok (.scalar ⟨.i32, false, 2⟩))) ∧
+    reassign (reassignBody option wordTy .unit
+      [.downcast 1, .field 0 wordCellTy]
+      (.aggregateAdtEnum option 1 [.move ⟨4, []⟩])
+      (.aggregateAdtEnum option 0 [])
+      { statements := [], terminator := .goto 3 }) =
+      (true, some (.error .undefined)) ∧
+    reassign (reassignBody one wordTy one [.field 0 wordCellTy]
+      (.aggregateStruct one [.move ⟨4, []⟩])
+      (.aggregateStruct one [.move ⟨4, []⟩])
+      { statements := [.assign ⟨5, []⟩ (.use (.move ⟨1, []⟩))]
+        terminator := .coreCall (.unsafeCellNew wordTy) [constOp wordTy 9]
+          ⟨4, []⟩ (some 3) .continue_ }) =
+      (true, some (.ok (.scalar ⟨.isize, false, 9⟩))) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- No function may have a `Slot`, a pointer to one, or a type with one in it.
+An enum may hold an address or a cell. -/
+theorem slot_types_refused :
+    let admitted (ty : MirTy) :=
+      bodyCallConcurrentAdmittedV2 (typedBody [] [ty])
+    admitted slotTy = false ∧ admitted (.rawPtr .mut slotTy) = false ∧
+    admitted (.ref .shared (.slice slotTy)) = false ∧
+    admitted (twoVariants [wordTy] [.fnPtr 1]) = true ∧
+    admitted (twoVariants [wordCellTy] [wordTy]) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The fields of a union share their bytes, too. But no local may have a union
+of an integer and an address, or a pointer to one, in any profile. -/
+theorem address_unions_refused :
+    let union (field : MirTy) : MirTy :=
+      .union_ { id := 14, size := 8, alignLog2 := 3, fieldOffsets := [0, 0] }
+        [wordTy, field]
+    let admitted (field : MirTy) : Bool :=
+      isSupportedV2LocalTy (union field) ||
+        isSupportedV2LocalTy (.rawPtr .mut (union field)) ||
+        isSupportedV2LocalTy (.ref .shared (union field))
+    admitted (.fnPtr 1) = false ∧ admitted rawTy = false ∧
+    admitted (.ref .shared byteTy) = false ∧ admitted atomicPtrTy = false ∧
+    admitted byteTy = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A `Vec` that grows leaves its old buffer, but no concurrent step calls
+`Vec::push`. -/
+theorem vec_push_refused (mem : MemoryState) (args : List (MirTy × Val)) :
+    nonAtomicCoreOpAccesses mem .vecPush args = .error .unsupported :=
+  rfl
 
 /-! ## 6. Racy Non-Atomic `UnsafeCell` Client -/
 

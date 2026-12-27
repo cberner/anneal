@@ -613,6 +613,152 @@ replacement = "                        return Ok(());"
 unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_makes_no_raw_slice_from_parts"
 
 [[guards]]
+guard_id = "extract_ir_concurrent_ptr_to_int"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "a concurrent program may not cast a pointer to an integer, because the model knows only one address of each allocation"
+anchor = """
+        Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => {
+            Err("concurrent raw pointers prohibit PtrToInt casts, because the model knows only \\
+                 one address of each allocation"
+                .into())
+        }"""
+replacement = "        Rvalue::Cast { cast_kind: CastKind::PtrToInt, .. } => Ok(()),"
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_casts_no_pointer_to_an_integer"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_cast_as"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "a concurrent program may not cast a pointer to an integer with `as` into one to a pointer"
+anchor = '            check_cast("PtrToPtr", operand_ty(operand), Some(ty.clone()))'
+replacement = """
+            let _ = (operand, ty);
+            Ok(())"""
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_shows_no_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_cast_transmute"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "nor may it with mem::transmute"
+anchor = '            check_cast("Transmute", operand_ty(operand), Some(ty.clone()))'
+replacement = """
+            let _ = (operand, ty);
+            Ok(())"""
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_shows_no_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_cast_call"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "nor may it with <*mut T>::cast or NonNull::cast"
+anchor = '    check_cast("PtrCast", args.first().and_then(operand_ty), dst)'
+replacement = """
+    let _ = (args, dst);
+    Ok(())"""
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_shows_no_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_variant_borrow"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_statement refuses a raw borrow of a field in a variant of an enum"
+anchor = "            if place.projection.iter().any(|elem| matches!(elem, PlaceElem::Downcast { .. })) =>"
+replacement = "            if false && place.projection.iter().any(|elem| matches!(elem, PlaceElem::Downcast { .. })) =>"
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_program_borrows_no_field_of_a_variant_as_raw"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_cast_source"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_cast refuses to change a pointee that holds an address"
+anchor = "    if src == dst || holds_no_address(&src) && holds_no_address(&dst) {"
+replacement = "    if src == dst || holds_no_address(&dst) {"
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_shows_no_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_cast_target"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_cast refuses to change a pointee into one that holds an address"
+anchor = "    if src == dst || holds_no_address(&src) && holds_no_address(&dst) {"
+replacement = "    if src == dst || holds_no_address(&src) {"
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_pointer_cast_shows_no_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_type"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "holds_no_address counts pointers and handles as holding an address"
+anchor = "        | Ty::OpaqueHandle(_) => false,"
+replacement = "        | Ty::OpaqueHandle(_) => true,"
+unit_test_name = "ir::tests::concurrent_pointers::types_that_hold_an_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_type_part"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "holds_no_address looks into a type that is made of another one"
+anchor = "        | Ty::Atomic { inner: elem } => holds_no_address(elem),"
+replacement = "        | Ty::Atomic { inner: elem } => holds_no_address(elem) || true,"
+unit_test_name = "ir::tests::concurrent_pointers::types_that_hold_an_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_type_tuple"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "holds_no_address looks into the fields of a tuple"
+anchor = "        Ty::Tuple { fields } => fields.iter().all(holds_no_address),"
+replacement = "        Ty::Tuple { .. } => true,"
+unit_test_name = "ir::tests::concurrent_pointers::types_that_hold_an_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_type_struct"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "holds_no_address looks into the fields of a struct"
+anchor = "        Ty::Struct(sty) => sty.fields().iter().all(holds_no_address),"
+replacement = "        Ty::Struct(_) => true,"
+unit_test_name = "ir::tests::concurrent_pointers::types_that_hold_an_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_type_union"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "holds_no_address looks into the fields of a union"
+anchor = "        Ty::Union(uty) => uty.fields().iter().all(holds_no_address),"
+replacement = "        Ty::Union(_) => true,"
+unit_test_name = "ir::tests::concurrent_pointers::types_that_hold_an_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_type_enum"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "holds_no_address looks into the variants of an enum"
+anchor = "        Ty::AdtEnum(aty) => aty.variants().iter().all(holds_no_address),"
+replacement = "        Ty::AdtEnum(_) => true,"
+unit_test_name = "ir::tests::concurrent_pointers::types_that_hold_an_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_enum"
+target_file = "trusted/rustc-capture/src/ir/addresses.rs"
+mode = "unit"
+description = "check_local_types refuses an enum with both a cell and an address"
+anchor = "        if !hidden {"
+replacement = "        if false && !hidden {"
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_enum_with_a_cell_holds_no_address"
+
+[[guards]]
+guard_id = "extract_ir_concurrent_address_enum_local"
+target_file = "trusted/rustc-capture/src/ir/body.rs"
+mode = "unit"
+description = "a concurrent body checks the types of its locals for such an enum"
+anchor = "            addresses::check_local_types(&local_tys)?;"
+replacement = "            let _ = addresses::check_local_types(&local_tys);"
+unit_test_name = "ir::tests::concurrent_pointers::a_concurrent_enum_with_a_cell_holds_no_address"
+
+[[guards]]
 guard_id = "extract_ir_synthetic_ptr_or_ref_non_empty_key"
 target_file = "trusted/rustc-capture/src/ir/types.rs"
 mode = "unit"

@@ -748,7 +748,7 @@ private theorem evalOperandToSlotV2_copy_local_uint {bodyLocals : List MirTy}
       some (.immediate (some v))) :
     evalOperandToSlotV2 bodyLocals locals mem (.copy ⟨lid, []⟩) =
       .ok (.int w false, some v, locals, mem) := by
-  unfold evalOperandToSlotV2 readPlaceV2
+  unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
   dsimp only
   rw [hTy, hSlot]
   dsimp only

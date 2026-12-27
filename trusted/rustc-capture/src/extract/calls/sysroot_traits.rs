@@ -615,6 +615,46 @@ pub(in crate::extract) fn try_verify_sysroot_default_call<'tcx>(
     {
         return Err(format!("{context}: resolved method does not implement core::default::Default"));
     }
+    // The only generic default here is the authenticated unit
+    // marker. The concrete marker also passes the ordinary ZST checks.
+    // "impl<T: PointeeSized> const Default for PhantomData<T>"
+    // "fn default() -> Self { Self }"
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/marker.rs#L859-L863
+    if inst.args.len() == 1
+        && inst.args[0].as_type().is_some()
+        && tcx.intrinsic(impl_method_did).is_none()
+    {
+        let bound_sig = tcx.fn_sig(impl_method_did).instantiate(tcx, inst.args);
+        let sig = tcx
+            .try_normalize_erasing_regions(typing_env, bound_sig)
+            .map_err(|_| format!("{context}: failed to normalize signature"))?
+            .skip_binder();
+        if sig.abi() == ExternAbi::Rust
+            && !sig.c_variadic()
+            && sig.inputs().is_empty()
+            && let ty::Adt(adt, args) = *sig.output().kind()
+            && super::super::types::is_core_phantom_data_adt(tcx, adt)
+            && args == inst.args
+            && ty(tcx, sig.output())? == ir::Ty::Unit
+        {
+            codegen_attrs_for_def(tcx, impl_method_did, false)?;
+            let body = tcx.instance_mir(inst.def);
+            let bb = &body.basic_blocks[mir::START_BLOCK];
+            if body.arg_count != 0
+                || body.tainted_by_errors.is_some()
+                || body.coroutine.is_some()
+                || body.spread_arg.is_some()
+                || body.basic_blocks.len() != 1
+                || body.local_decls.len() != 1
+                || bb.is_cleanup
+                || !bb.statements.is_empty()
+                || !matches!(bb.terminator().kind, mir::TerminatorKind::Return)
+            {
+                return Err(format!("unexpected PhantomData::default body {bb:?}"));
+            }
+            return Ok(Some(ir::CoreCallOp::DefaultVal { ty: ir::Ty::Unit }));
+        }
+    }
     if tcx.intrinsic(impl_method_did).is_some()
         || tcx.generics_of(impl_method_did).count() != 0
         || !tcx.predicates_of(impl_method_did).predicates.is_empty()
@@ -795,6 +835,47 @@ pub(in crate::extract) fn try_verify_sysroot_partial_eq_call<'tcx>(
                 pointee: pt1,
             },
         ) => {
+            // "(Some(l), Some(r)) => *l == *r,". Restrict the
+            // authenticated core impl to Option<&usize> and check
+            // forwarding through the reference to integer equality.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L2438-L2450
+            if !is_ne
+                && super::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && pt0 == pt1
+                && let ty::Ref(_, opt, _) = *sig.inputs()[0].kind()
+                && let ty::Adt(adt, a) = *opt.kind()
+                && super::is_core_option(tcx, adt.did())
+                && inst.args.len() == 1
+                && a.len() == 1
+                && let Some(r) = a[0].as_type()
+                && inst.args[0].as_type() == Some(r)
+                && matches!(*r.kind(), ty::Ref(_, p, rustc_ast::Mutability::Not)
+                    if p == tcx.types.usize)
+            {
+                let params = tcx.mk_args(&[r.into(), r.into()]);
+                let op = ty::Instance::try_resolve(tcx, typing_env, trait_item_did, params)
+                    .map_err(|err| format!("{context}: reference equality: {err:?}"))?
+                    .ok_or_else(|| format!("{context}: unresolved reference equality"))?;
+                let ty::InstanceKind::Item(did) = op.def else {
+                    return Err(format!("{context}: expected reference equality impl"));
+                };
+                if did.krate != core_crate || !tcx.is_mir_available(impl_method_did) {
+                    return Err(format!("{context}: unexpected Option equality impl"));
+                }
+                let n = IntTy { width: ir::IntWidth::Isize, signed: false };
+                verify_sysroot_ref_forwarding_partial_eq_mir(
+                    tcx,
+                    typing_env,
+                    did,
+                    op.args,
+                    peq_trait,
+                    trait_item_did,
+                    n,
+                    false,
+                    context,
+                )?;
+                return Ok(Some(ir::CoreCallOp::OptionEqWordRef));
+            }
             let (
                 ir::Ty::Ref {
                     mutability: ir::Mutability::Shared,
@@ -814,7 +895,7 @@ pub(in crate::extract) fn try_verify_sysroot_partial_eq_call<'tcx>(
             // field by reference. The comparison then passes &&&u8 to
             // the forwarding impl. Check each forwarding call and the
             // final integer operation against the sysroot MIR.
-            if super::current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+            if super::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
                 && let ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee } = &**inner0
                 && pointee.is_byte()
                 && inner0 == inner1

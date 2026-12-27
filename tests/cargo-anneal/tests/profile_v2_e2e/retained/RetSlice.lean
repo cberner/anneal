@@ -88,7 +88,9 @@ theorem iterCall (a : Arguments) (ref : Ref s indicesTy a.slice tag)
   let ⟨z, close, stable, pres⟩ := endTransient keep top (.tuple [a.slice]) (.seq [child])
   have ok : execSliceIterator mid.mem .sliceIter [(Retained.indexSlice, a.slice)] iterTy =
       .ok (.tuple [a.slice]) mid.mem := by
-    have pass : (!isSliceIteratorState iterTy || !MirTy.beq iterTy iterTy) = false := by decide +kernel
+    have pass : (!(isSliceIteratorState iterTy || isBufferCursorV2 iterTy ||
+        isSharedRecordCursor iterTy) || !MirTy.beq iterTy iterTy) = false := by
+      decide +kernel
     have payload : (!checkValV2 (.tuple [a.slice]) iterTy ||
         !tryPayloadValidV2 mid.mem iterTy (.tuple [a.slice])) = false := by
       rw [cursorValid a ref, canIter a (ref.keep keep)]

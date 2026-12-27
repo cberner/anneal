@@ -159,18 +159,20 @@ private theorem rangeLocals :
     body_13.locals.length = 278 ∧
     body_13.locals.all isSupportedTbLocalTy = true ∧
     body_13.locals.any tyHasHeapHandleTb = false ∧
+    tyListHasHandleSlicePtrV2 body_13.locals = false ∧
+    body_13.locals.any isTxnLocal = false ∧
     tyListDynTraitIdsAdmittedV2 program.vtables body_13.locals = true := by
-  simp only [body_13, EditTypes.dynTypes, List.append_eq, List.length_append,
-    List.all_append, List.any_append]
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  simp only [body_13, EditTypes.dynTypes, EditTypes.handlePointers,
+    List.append_eq, List.length_append, List.all_append, List.any_append]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem admitted : BodyStaticAdmittedTb program body_13 = true := by
-  let ⟨len, supported, noHeap, dyn⟩ := rangeLocals
+  let ⟨len, supported, noHeap, noPtrs, noTxn, dyn⟩ := rangeLocals
   have it : bodyIteratorUsesValidV2 body_13 = true := CursorCheck.valid13
   unfold BodyStaticAdmittedTb programRecTysAndVTablesAdmittedV2
   unfold storageAnnotationsInBounds bodyMixesHeapHandleAndRawPtrTb
   unfold programVTablesAdmittedV2 bodyDynTraitIdsAdmittedV2
-  rw [CompactStart.types, len, supported, it, noHeap, dyn,
+  rw [CompactStart.types, len, supported, it, noHeap, noPtrs, noTxn, dyn,
     show vtablesHaveHeapHandleTb program.vtables = false from rfl,
     Bool.and_false]
   decide

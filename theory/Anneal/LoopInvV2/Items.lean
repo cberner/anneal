@@ -80,10 +80,14 @@ result is the `Option` of the item and the iterator afterwards. -/
 from. The conditions hold by `rfl` for the type of a captured iterator. -/
 inductive Typed : Op → MirTy → MirTy → Prop where
   | iter {l : StructLayout} {mu : Mutability} {elem : MirTy}
-      (state : StructIdRangeV2.iteratorState.has l.id = true) :
+      (state : StructIdRangeV2.iteratorState.has l.id = true)
+      (plain : isBufferCursorV2
+        (.struct_ l [.ref mu (.slice elem)]) = false) :
     Typed next (.struct_ l [.ref mu (.slice elem)]) (.ref mu elem)
   | enumerate {l : StructLayout} {mu : Mutability} {elem : MirTy}
-      (state : StructIdRangeV2.iteratorState.has l.id = true) :
+      (state : StructIdRangeV2.iteratorState.has l.id = true)
+      (plain : isBufferCursorV2
+        (.struct_ l [.ref mu (.slice elem), .int .isize false]) = false) :
     Typed next (.struct_ l [.ref mu (.slice elem), .int .isize false])
       (.tuple [.int .isize false, .ref mu elem])
   | zip {l : StructLayout} {mu nu : Mutability} {a b : MirTy}
@@ -105,7 +109,9 @@ inductive Typed : Op → MirTy → MirTy → Prop where
       (.struct_ l [.ref .shared (.slice elem), .int .isize false, .int .isize false])
       (.tuple [.int .isize false, .ref .shared (.slice elem)])
   | nextBack {l : StructLayout} {mu : Mutability} {elem : MirTy}
-      (state : StructIdRangeV2.iteratorState.has l.id = true) :
+      (state : StructIdRangeV2.iteratorState.has l.id = true)
+      (plain : isBufferCursorV2
+        (.struct_ l [.ref mu (.slice elem)]) = false) :
     Typed (nextBack elem) (.struct_ l [.ref mu (.slice elem)]) (.ref mu elem)
   | arrayNext {l : StructLayout} {elem : MirTy} {n : Nat}
       (state : StructIdRangeV2.iteratorState.has l.id = true)
@@ -178,18 +184,35 @@ private theorem returned {op : Op} {item dst : MirTy} {out : Option Val → Val}
   | option => exact optionItem x
   | arrayNext enum | vecNext enum | drainNext enum => exact enumItem enum x
 
+-- A borrowed buffer can use the same fields for a Take budget that
+-- Enumerate uses for its index. Only the latter returns an indexed item.
+private theorem Op.Typed.plain {op : Op} {ty item : MirTy}
+    (typed : op.Typed ty item) : isBufferCursorV2 ty = false := by
+  unfold isBufferCursorV2
+  induction ty using isBufferCursorWith.fun_cases with
+  | case1 id e =>
+    cases typed with
+    | iter _ h | nextBack _ h => exact h
+  | case2 id e =>
+    cases typed with
+    | enumerate _ h => exact h
+  | case3 id e _ | case4 id e _ => cases typed
+  | case5 t a b c d => exact isBufferCursorWith.eq_5 isBytePairV2 t a b c d
+
 private theorem nextDispatch {ty item : MirTy}
     {m m' : MemoryState} {ptr : PtrVal} {out : Option Val}
     (h : execIteratorNext m ty ptr (sliceNextValue m ty ptr)
       (storeIndirectV2 m ty) = .ok (.optionVal out, m'))
     (get : sliceIteratorItem ty = some item)
-    (state : isSliceIteratorState ty = true) :
+    (state : isSliceIteratorState ty = true)
+    (plain : isBufferCursorV2 ty = false) :
     execCoreCallOpWithMemOutcome m .sliceNext [(.ref .mut ty, .ptr ptr)]
       (.option item) = .ok (.optionVal out) m' := by
   change execSliceIterator m .sliceNext [(.ref .mut ty, .ptr ptr)] _ = _
   unfold execSliceIterator
   dsimp only
-  rw [get]
+  unfold cursorItemWith
+  rw [ite_bool_false plain, get]
   dsimp only
   rw [state, mirTy_beq_refl]
   change CoreCallOutcome.ofExcept (execIteratorNext m ty ptr
@@ -206,17 +229,18 @@ theorem Op.Typed.dispatch {op : Op} {ty item dst : MirTy}
       .ok (.optionVal x, m')) :
     execCoreCallOpWithMemOutcome m op.call [(.ref .mut ty, .ptr ptr)] dst =
       .ok (out x) m' := by
+  have plain := typed.plain
   cases typed with
-  | iter state => cases returns with | option => exact nextDispatch h rfl state
-  | enumerate state =>
-    cases returns with | option => exact nextDispatch h rfl state
-  | zip state => cases returns with | option => exact nextDispatch h rfl state
-  | zip3 state => cases returns with | option => exact nextDispatch h rfl state
+  | iter state _ => cases returns with | option => exact nextDispatch h rfl state plain
+  | enumerate state _ =>
+    cases returns with | option => exact nextDispatch h rfl state plain
+  | zip state => cases returns with | option => exact nextDispatch h rfl state plain
+  | zip3 state => cases returns with | option => exact nextDispatch h rfl state plain
   | chunks state =>
-    cases returns with | option => exact nextDispatch h rfl state
+    cases returns with | option => exact nextDispatch h rfl state plain
   | enumerateChunks state =>
-    cases returns with | option => exact nextDispatch h rfl state
-  | @nextBack l mu elem state =>
+    cases returns with | option => exact nextDispatch h rfl state plain
+  | @nextBack l mu elem state _ =>
     cases returns
     change execIteratorOp m .sliceNextBack
       [(.ref .mut (.struct_ l [.ref mu (.slice elem)]), .ptr ptr)] _ = _
@@ -510,7 +534,23 @@ private theorem sliceChecked {m : MemoryState} {mu : Mutability} {elem : MirTy}
     unfold refValidInMem at h
     dsimp only at h
     cases ok : !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem with
-    | true => rw [ok] at h; cases h
+    | true =>
+      rw [ok, ite_bool_true rfl] at h
+      unfold sharedBufferValidV2 at h
+      dsimp only at h
+      cases mu with
+      | «mut» => cases h
+      | shared =>
+        have h := unguarded h
+        cases layout : layoutOfTyV2 elem with
+        | none => rw [layout] at h; cases h
+        | some lay =>
+          rw [layout] at h
+          dsimp only at h
+          cases raw : sliceRefRawCheck (entryMemoryWithCaller ⟨m.allocations⟩)
+              false lay.size lay.alignLog2 p n with
+          | ok a => exact ⟨lay, a, rfl, raw⟩
+          | error k => rw [raw] at h; cases h
     | false =>
       rw [ok] at h
       cases layout : layoutOfTyV2 elem with
@@ -542,9 +582,11 @@ theorem Op.Typed.fewer {op : Op} {ty item : MirTy} (typed : op.Typed ty item)
     (h : op.take m ty ptr v = .ok (.optionVal (some x), tail))
     (left : iteratorItemsLeft v = some n) :
     ∃ k, iteratorItemsLeft tail = some k ∧ k < n := by
+  have plain := typed.plain
   cases typed with
-  | @iter l mu elem _ =>
+  | @iter l mu elem _ _ =>
     have h := unguarded (show sliceNextValue m _ ptr v = _ from h)
+    rw [ite_bool_false plain] at h
     cases v with
     | tuple vs =>
       cases vs with
@@ -567,8 +609,9 @@ theorem Op.Typed.fewer {op : Op} {ty item : MirTy} (typed : op.Typed ty item)
               cases hs; cases ht; cases left
               exact ⟨_, rfl, lt⟩
     | _ => cases h
-  | @enumerate l mu elem _ =>
+  | @enumerate l mu elem _ _ =>
     have h := unguarded (show sliceNextValue m _ ptr v = _ from h)
+    rw [ite_bool_false plain] at h
     let ⟨s, i, eq⟩ : ∃ s i, v = .tuple [s, .scalar i] := by
       cases v with
       | tuple vs =>
@@ -601,6 +644,7 @@ theorem Op.Typed.fewer {op : Op} {ty item : MirTy} (typed : op.Typed ty item)
         exact ⟨_, rfl, lt⟩
   | @zip l mu nu a b _ =>
     have h := unguarded (show sliceNextValue m _ ptr v = _ from h)
+    rw [ite_bool_false plain] at h
     let ⟨s, t, eq⟩ : ∃ s t, v = .tuple [s, t] := by
       cases v with
       | tuple vs =>
@@ -638,6 +682,7 @@ theorem Op.Typed.fewer {op : Op} {ty item : MirTy} (typed : op.Typed ty item)
             exact ⟨_, rfl, minLt lt lt'⟩
   | @zip3 l mu nu xi a b c _ =>
     have h := unguarded (show sliceNextValue m _ ptr v = _ from h)
+    rw [ite_bool_false plain] at h
     let ⟨s, t, u, eq⟩ : ∃ s t u, v = .tuple [s, t, u] := by
       cases v with
       | tuple vs =>
@@ -687,6 +732,7 @@ theorem Op.Typed.fewer {op : Op} {ty item : MirTy} (typed : op.Typed ty item)
                 exact ⟨_, rfl, minLt (minLt lt lt') lt''⟩
   | @chunks l elem _ =>
     have h := unguarded (show sliceNextValue m _ ptr v = _ from h)
+    rw [ite_bool_false plain] at h
     let ⟨s, w, eq⟩ : ∃ s w, v = .tuple [s, .scalar w, .unit] := by
       cases v with
       | tuple vs =>
@@ -733,6 +779,7 @@ theorem Op.Typed.fewer {op : Op} {ty item : MirTy} (typed : op.Typed ty item)
         rfl
   | @enumerateChunks l elem _ =>
     have h := unguarded (show sliceNextValue m _ ptr v = _ from h)
+    rw [ite_bool_false plain] at h
     let ⟨s, w, i, eq⟩ : ∃ s w i, v = .tuple [s, .scalar w, .scalar i] := by
       cases v with
       | tuple vs =>
@@ -777,7 +824,7 @@ theorem Op.Typed.fewer {op : Op} {ty item : MirTy} (typed : op.Typed ty item)
           else some (Nat.div _ w.bits.toNat)) = _
         rw [ne]
         rfl
-  | @nextBack l mu elem _ =>
+  | @nextBack l mu elem _ _ =>
     change (if sliceCursorValid m (.struct_ l [.ref mu (.slice elem)]) ptr v then
       sliceNextBackValue m elem v else .error .unsupported) = _ at h
     cases ok : sliceCursorValid m (.struct_ l [.ref mu (.slice elem)]) ptr v with
@@ -956,9 +1003,10 @@ structure Taken (m : MemoryState) (elem : MirTy) (p : PtrVal) (n : UInt64)
     ptrAddInMem m lay.size p index = .ok at_
   length : k.toNat + 1 = n.toNat
 
-/-- `next` on an iterator over a valid slice of any element type succeeds. -/
+/-- An ordinary iterator can take the next item of any valid slice. -/
 theorem take_next {m : MemoryState} {l : StructLayout} {mu : Mutability}
     {elem : MirTy} {ptr p : PtrVal} {n : UInt64}
+    (plain : isBufferCursorV2 (.struct_ l [.ref mu (.slice elem)]) = false)
     (valid : refsValidInMem m (.struct_ l [.ref mu (.slice elem)])
       (.tuple [.slicePtr p n]) = true)
     (apart : spansPairwiseDisjoint (valueAccessSpansList m
@@ -984,6 +1032,7 @@ theorem take_next {m : MemoryState} {l : StructLayout} {mu : Mutability}
   unfold sliceNextValue
   rw [guard]
   dsimp only
+  rw [ite_bool_false plain]
   unfold sliceIteratorTake sliceIteratorStep
   dsimp only
   rw [layout]
@@ -1091,6 +1140,11 @@ theorem Ready.stop {op : Op} {ty item dst : MirTy} {out : Option Val → Val}
   rw [load]
   dsimp only
   rw [h]
+  exact Slice.onEmpty_plain ty v
+    (match storeIndirectV2 m ty place v' with
+     | .error k => .error k
+     | .ok m1 => .ok (.optionVal none, m1))
+    (.ok (.optionVal none, m)) typed.plain
 
 /-- A call that takes an item stores the iterator with the items after it. -/
 theorem Ready.yield {op : Op} {ty item dst : MirTy} {out : Option Val → Val}

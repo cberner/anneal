@@ -314,7 +314,17 @@ pub(super) fn closure_ty<'tcx>(
         if !sequential && mentions_closure(upvar) {
             return Err(format!("closures capturing closures are unsupported: {t:?}"));
         }
-        let field_ty = ty_in(tcx, upvar, visiting)?;
+        // As for field projection, a tracked service uses its nominal
+        // handle layout. Only the fully checked factory below may carry
+        // these two shared loans alongside the pair vector.
+        let service = closure_kind == ty::ClosureKind::Fn && upvars.len() == 5 && index < 2;
+        let field_ty = match service
+            .then(|| super::types::shared_service_field(tcx, upvar, visiting))
+            .flatten()
+        {
+            Some(t) => t,
+            None => ty_in(tcx, upvar, visiting)?,
+        };
         if !field_ty.rec_ty_wf(None) {
             return Err(format!(
                 "a recursive occurrence inside closure upvar {index} of {t:?} is unsupported"
@@ -323,7 +333,12 @@ pub(super) fn closure_ty<'tcx>(
         if !field_ty.is_owned_data()
             && !field_ty.is_ptr_or_ref_struct_field_v2()
             && !(sequential && field_ty.is_ref_data_v2())
-            && !(shared_index_mapper(tcx, t) && field_ty.is_supported_tb_struct_field())
+            && !(matches!(closure_kind, ty::ClosureKind::Fn | ty::ClosureKind::FnMut)
+                && (field_ty.is_entry_buffer_ref()
+                    || field_ty.is_leaf_factory_loan()
+                    || field_ty.is_service_arc_ref()))
+            && !((shared_index_mapper(tcx, t) || super::calls::branch_mapper(tcx, t))
+                && field_ty.is_supported_tb_struct_field())
         {
             return Err(format!(
                 "closure upvar {index} of type {upvar:?} is outside Profile v2 struct fields: \
@@ -352,23 +367,39 @@ pub(super) fn closure_ty<'tcx>(
         .map_err(|_| format!("closure size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
     let all_owned = fields.iter().all(ir::Ty::is_owned_data);
-    let index_mapper = shared_index_mapper(tcx, t);
+    let index_mapper = shared_index_mapper(tcx, t) || super::calls::branch_mapper(tcx, t);
+    let entry = matches!(closure_kind, ty::ClosureKind::Fn | ty::ClosureKind::FnMut)
+        && super::types::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+        && (ir::Ty::is_leaf_factory_fields(&fields)
+            || matches!(fields.as_slice(), [loan] if loan.is_entry_buffer_ref()));
     let sty = if all_owned {
         ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
-    } else if index_mapper {
+    } else if index_mapper || entry {
         ir::StructTy::try_new_synthetic_ptr_or_ref_tb(key, size, align_log2, field_offsets, fields)
     } else {
         ir::StructTy::try_new_synthetic_ptr_or_ref(key, size, align_log2, field_offsets, fields)
     }
     .map_err(|reason| format!("{reason}: {t:?}"))?;
     let struct_ty = ir::Ty::Struct(sty);
-    if index_mapper && struct_ty.is_supported_tb_struct() {
+    if entry || index_mapper && struct_ty.is_supported_tb_struct() {
         return Ok(struct_ty);
     }
     if !struct_ty.is_owned_data() && !struct_ty.is_ptr_or_ref_struct_v2() {
         return Err(format!(
             "closure upvars mix unsupported reference, raw-pointer, or heap-handle fields: {t:?}"
         ));
+    }
+    // A shared, zero-argument predicate may read scalar slots, frozen
+    // bytes and a service handle. It cannot capture a raw or mutable
+    // address or export a borrow.
+    if closure_kind == ty::ClosureKind::Fn
+        && struct_ty.is_shared_query_env()
+        && super::types::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+    {
+        let sig = tcx.instantiate_bound_regions_with_erased(closure_args.sig());
+        if sig.inputs() == [tcx.types.unit] && sig.output() == tcx.types.bool {
+            return Ok(struct_ty);
+        }
     }
     // `Fn` and `FnMut` closure bodies take `_1: &C` or `&mut C`, a reference to
     // a pointer-bearing struct (`&StructWithRef` / `&mut StructWithRef`). Only
@@ -686,13 +717,21 @@ fn resolve_adapter<'tcx>(
 /// The field and its referent must also pass the ordinary TB layout
 /// and struct-field checks in `closure_ty`.
 pub(super) fn shared_index_mapper<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
-    if super::types::current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+    if super::types::current_aliasing_mode() == ir::AliasingMode::ConcurrentV2 {
         return false;
     }
     let ty::Closure(_, params) = *t.kind() else { return false };
     let params = params.as_closure();
     let [upvar] = params.upvar_tys().as_slice() else { return false };
     let ty::Ref(_, pt, rustc_ast::Mutability::Not) = *upvar.kind() else { return false };
+    // In Profile v2 the single captured loan must be a read-only
+    // byte view. Its byte slice is validated at every callback.
+    if super::types::current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && (!matches!(*pt.kind(), ty::Adt(adt, _) if adt.is_struct() && adt.did().is_local())
+            || !super::types::ty(tcx, *upvar).is_ok_and(|t| t.is_shared_view_v2()))
+    {
+        return false;
+    }
     let env = TypingEnv::fully_monomorphized();
     let sig = tcx.instantiate_bound_regions_with_erased(params.sig());
     let input = ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, tcx.types.usize);
@@ -731,6 +770,16 @@ pub(super) fn static_callback<'tcx>(
     {
         return Err(format!("unsupported static callback {callback:?}"));
     }
+    resolve_callback(tcx, env, callback, tuple, kind)
+}
+
+pub(super) fn resolve_callback<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    callback: ty::Ty<'tcx>,
+    tuple: ty::Ty<'tcx>,
+    kind: ty::ClosureKind,
+) -> Result<LocalCallTarget<'tcx>> {
     let trait_id = tcx.fn_trait_kind_to_def_id(kind).ok_or("missing closure trait")?;
     let call = tcx
         .associated_item_def_ids(trait_id)
@@ -1280,10 +1329,24 @@ pub(super) fn check_closure_escapes<'tcx>(
         // The caller cannot name the type of this closure. Only its
         // private Map or TakeWhile cursor may contain it. The iterator
         // check also rejects field access and escape through a call.
-        if local.as_usize() > body.arg_count
-            && (sequential
-                || super::calls::slice_map(tcx, decl.ty).is_some()
-                || super::calls::prefix_predicate(tcx, decl.ty).is_some())
+        let pair_input = instance.is_some()
+            && local.as_usize() == 1
+            && body.arg_count == 4
+            && super::calls::pair_map(tcx, decl.ty).is_some();
+        let pair_recv = local.as_usize() > body.arg_count
+            && matches!(*decl.ty.kind(),
+            ty::Ref(_, t, rustc_ast::Mutability::Mut) if super::calls::pair_map(tcx, t).is_some());
+        if pair_input
+            || pair_recv
+            || ((local.as_usize() == 0 || local.as_usize() > body.arg_count)
+                && super::calls::entry_map(tcx, decl.ty).is_some())
+            || local.as_usize() > body.arg_count
+                && (sequential
+                    || super::calls::range_map(tcx, decl.ty).is_some()
+                    || super::calls::bound_map(tcx, decl.ty).is_some()
+                    || super::calls::is_chain_local(tcx, decl.ty)
+                    || super::calls::slice_map(tcx, decl.ty).is_some()
+                    || super::calls::prefix_predicate(tcx, decl.ty).is_some())
         {
             continue;
         }
@@ -1400,7 +1463,25 @@ pub(super) fn check_closure_escapes<'tcx>(
                 let dest_mentions = place_mentions(destination);
                 if target.is_some()
                     && destination.projection.is_empty()
-                    && (super::calls::is_slice_map_call(
+                    && (super::calls::entry_factory_call(
+                        tcx,
+                        local_decls,
+                        func,
+                        args,
+                        destination.ty(local_decls, tcx).ty,
+                    ) || super::calls::plan_call(
+                        tcx,
+                        local_decls,
+                        func,
+                        args,
+                        destination.ty(local_decls, tcx).ty,
+                    ) || super::calls::record_call(
+                        tcx,
+                        local_decls,
+                        func,
+                        args,
+                        destination.ty(local_decls, tcx).ty,
+                    ) || super::calls::is_slice_map_call(
                         tcx,
                         local_decls,
                         func,
@@ -1423,10 +1504,14 @@ pub(super) fn check_closure_escapes<'tcx>(
                 // or let a generic callee receive its environment.
                 if args.iter().any(|arg| {
                     arg.node.ty(local_decls, tcx).walk().any(|param| {
-                        param.as_type().is_some_and(|t| shared_index_mapper(tcx, t))
+                        param.as_type().is_some_and(|t| {
+                            shared_index_mapper(tcx, t) || super::calls::branch_mapper(tcx, t)
+                        })
                     })
                 }) {
-                    return Err(format!("{bb:?}: borrowed index mapper escapes Map -> sum"));
+                    return Err(format!(
+                        "{bb:?}: borrowed index mapper escapes Map -> sum or extend"
+                    ));
                 }
                 if target.is_some()
                     && !dest_mentions
@@ -1443,6 +1528,7 @@ pub(super) fn check_closure_escapes<'tcx>(
                 if target.is_some()
                     && !dest_mentions
                     && (super::calls::is_static_option_map(tcx, local_decls, func, args)
+                        || super::calls::is_guard_then(tcx, local_decls, func, args)
                         || super::calls::is_windows_all(tcx, local_decls, func, args))
                 {
                     continue;

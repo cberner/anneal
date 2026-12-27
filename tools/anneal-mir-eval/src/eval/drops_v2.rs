@@ -46,7 +46,11 @@ pub(super) fn drop_place_v2(
     let slot = locals.get(place.local as usize);
     let in_slots = match (body_locals.get(place.local as usize), slot, &*place.projection) {
         (Some(ty), Some(LocalSlot::Immediate { .. } | LocalSlot::Indirect { .. }), []) => {
-            if !is_supported_v2_local_ty(ty) {
+            if !is_supported_v2_local_ty(ty)
+                && !crate::value::is_vec_cursor(ty)
+                && !crate::value::is_borrowing_vec(ty)
+                && !crate::value::is_service_buffer(ty)
+            {
                 return Err(FaultDetail::unsupported("drop of a local of an unmodeled type"));
             }
             true

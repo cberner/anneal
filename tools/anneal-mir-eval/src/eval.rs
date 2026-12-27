@@ -2095,21 +2095,54 @@ fn core_call_operands_admitted_v2(
     // The first operand is a whole local that the call takes over.
     let takes_local = || matches!(args.first().and_then(|arg| arg.as_place()), Some((_, [], true)));
     match op {
+        CoreCallOp::VecExtendMove | CoreCallOp::DequeExtend => {
+            disjoint() && matches!(args.last().and_then(|arg| arg.as_place()), Some((_, [], true)))
+        }
+        CoreCallOp::OptionExpect { inner } => {
+            disjoint()
+                && !call_in_place_args_v2(locals, args)
+                && (!has_heap_handle_v2(inner) || takes_local())
+        }
         CoreCallOp::RangeNext
         | CoreCallOp::SliceNext
         | CoreCallOp::Iterator { .. }
         | CoreCallOp::SliceCopyFromSlice { .. }
         | CoreCallOp::SliceSortByKey { .. }
+        | CoreCallOp::OptionOrRange
+        | CoreCallOp::SliceCopyWithin { .. }
+        | CoreCallOp::SliceWindows
+        | CoreCallOp::OptionEqWordRef
+        | CoreCallOp::DequeLen
+        | CoreCallOp::DequeReserve
+        | CoreCallOp::DequePushFront
         | CoreCallOp::MemReplace { .. }
         | CoreCallOp::MemSwap { .. }
         | CoreCallOp::MaybeUninitWrite { .. }
         | CoreCallOp::OptionTake { .. }
         | CoreCallOp::BoundAsRef
+        | CoreCallOp::BoundMapBytes
         | CoreCallOp::VecIndexFull
+        | CoreCallOp::VecIndexRange
+        | CoreCallOp::ArcAsBytes
+        | CoreCallOp::ArcCloneBytes
         | CoreCallOp::StrToString
         | CoreCallOp::StringAsStr
         | CoreCallOp::CowAsBytes
         | CoreCallOp::CowClone
+        | CoreCallOp::ArcServiceRef
+        | CoreCallOp::VecIntoIterNext
+        | CoreCallOp::VecIntoIterNextBack
+        | CoreCallOp::SliceToVecBytes
+        | CoreCallOp::SliceToVecUsize
+        | CoreCallOp::SliceLastMut
+        | CoreCallOp::IterChain
+        | CoreCallOp::RangeIsEmpty
+        | CoreCallOp::RangeLen
+        | CoreCallOp::RangeClone
+        | CoreCallOp::OptionVecAsDeref
+        | CoreCallOp::OptionCloneVec
+        | CoreCallOp::OptionMapToVec
+        | CoreCallOp::VecPop
         | CoreCallOp::CowFromSlice
         | CoreCallOp::Vec {
             op: VecOp::MemTake { .. } | VecOp::Pop | VecOp::Remove | VecOp::SwapRemove,
@@ -2117,7 +2150,15 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
             disjoint() && !matches!(op, CoreCallOp::MemReplace { ty } if !takes_last(ty))
         }
-        CoreCallOp::CowFromVec | CoreCallOp::CowIntoOwned => disjoint() && takes_local(),
+        CoreCallOp::CowFromVec
+        | CoreCallOp::CowIdentity
+        | CoreCallOp::CowIntoOwned
+        | CoreCallOp::VecIntoIter
+        | CoreCallOp::VecIntoIterRev
+        | CoreCallOp::SliceMap
+        | CoreCallOp::SliceTake
+        | CoreCallOp::SliceTakeWhile
+        | CoreCallOp::VecCollectOwned => disjoint() && takes_local(),
         CoreCallOp::TryBranchResult { ok, err } => {
             !(has_heap_handle_v2(ok) || has_heap_handle_v2(err)) || disjoint() && takes_local()
         }
@@ -2143,6 +2184,8 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::SliceAsMutPtr { .. }
         | CoreCallOp::SliceFromRawParts { .. }
         | CoreCallOp::SliceFromRawPartsMut { .. }
+        | CoreCallOp::OptionBorrow { .. }
+        | CoreCallOp::OptionFallback { use_default: false }
         | CoreCallOp::MaybeUninitAsPtr { .. }
         | CoreCallOp::MaybeUninitAsMutPtr { .. }
         | CoreCallOp::MaybeUninitAssumeInitRead { .. }
@@ -2346,7 +2389,12 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
              `vec::IntoIter` or `vec::Drain` as an argument or result",
         ));
     }
-    if !body.local_tys.iter().all(|ty| is_supported_local_ty(ty, config.enable_profile_v2())) {
+    let admitted = if config.enable_profile_v2() {
+        admission_v2::locals_admitted(body)
+    } else {
+        body.local_tys.iter().all(|ty| is_supported_local_ty(ty, false))
+    };
+    if !admitted {
         return Err(FaultDetail::unsupported("body contains unsupported local variable type"));
     }
     if config.enable_profile_v2() && !body.local_tys.iter().all(is_rec_ty_well_formed) {
@@ -4067,6 +4115,34 @@ fn only_field_variant_v2(ty: &Ty, projs: &[ProjectionElem]) -> Option<u32> {
     u32::try_from(*variant_idx).ok().filter(|_| only_field)
 }
 
+/// Move from an active, addressable payload while keeping the tag and
+/// siblings readable. The only handle-free case is the complete range
+/// from an option that a previous borrow placed on the stack.
+fn stored_variant_move_v2(ty: &Ty, slot: &LocalSlot, projection: &[ProjectionElem]) -> bool {
+    let (
+        Ty::AdtEnum(adt),
+        [
+            ProjectionElem::Downcast { variant_idx },
+            ProjectionElem::Field { field_idx, .. },
+            rest @ ..,
+        ],
+    ) = (ty, projection)
+    else {
+        return false;
+    };
+    let stored_range = matches!(slot, LocalSlot::Indirect { .. })
+        && *variant_idx == 1
+        && *field_idx == 0
+        && rest.is_empty()
+        && matches!(adt.variants.as_slice(), [Ty::Struct(empty), Ty::Struct(some)]
+            if empty.fields.is_empty()
+                && matches!(some.fields.as_slice(), [Ty::Range { elem }] if elem.is_usize()));
+    rest.iter().all(|p| matches!(p, ProjectionElem::Field { .. } | ProjectionElem::Downcast { .. }))
+        && is_owned_data_ty_v2(ty)
+        && (has_heap_handle_v2(ty) || stored_range)
+        && layout_of_ty(ty, true).is_some()
+}
+
 fn tuple_slot_fields(slot: &LocalSlot) -> Option<Vec<Option<Val>>> {
     match slot {
         LocalSlot::Immediate { val: Some(Val::Tuple(vs)) } => {
@@ -4301,7 +4377,7 @@ fn read_place_v2(
     }
     match projection {
         [] => {
-            if !is_supported_v2_local_ty(base_ty) {
+            if !admission_v2::readable_local(base_ty, is_move) {
                 return Err(FaultDetail::unsupported("local type outside Profile v2 fragment"));
             }
             match slot {
@@ -4746,6 +4822,17 @@ fn read_place_v2(
                 .flatten()
                 .filter(|_| !matches!(slot, LocalSlot::Indirect { .. }));
             if is_move && moved_variant.is_none() {
+                if stored_variant_move_v2(base_ty, &slot, projection) {
+                    return move_local_place_v2(
+                        body_locals,
+                        locals,
+                        moved,
+                        mem,
+                        local,
+                        projection,
+                        endian,
+                    );
+                }
                 let is_field = |elem: &ProjectionElem| {
                     matches!(elem, ProjectionElem::Field { .. } | ProjectionElem::Downcast { .. })
                 };
@@ -6593,6 +6680,31 @@ fn exec_core_call_op(
             let detected = if *avx512f { config.x86_avx512f } else { config.x86_avx2 };
             Ok(CoreCallValue::Returned(Val::Bool(detected)))
         }
+        (CoreCallOp::SliceIter, [(Ty::Ref { mutability: Mutability::Shared, pointee }, _)])
+            if matches!(pointee.as_ref(), Ty::Struct(_)) =>
+        {
+            heap_v2::exec_heap_op_v2(mem, moved, op, args, dst_ty, endian)
+        }
+        (CoreCallOp::SliceIter, [(Ty::Ref { mutability: Mutability::Shared, pointee }, _)])
+            if matches!(pointee.as_ref(), Ty::Vec { .. })
+                && crate::value::is_record_cursor(dst_ty) =>
+        {
+            let Ty::Struct(s) = dst_ty else {
+                return Err(FaultDetail::unsupported("expected an iterator"));
+            };
+            let CoreCallValue::Returned(v) = heap_v2::exec_heap_op_v2(
+                mem,
+                moved,
+                &CoreCallOp::VecDeref,
+                args,
+                &s.fields[0],
+                endian,
+            )?
+            else {
+                return Err(FaultDetail::unsupported("invalid vector loan"));
+            };
+            slices_v2::exec_slice_op_v2(mem, moved, op, &[(s.fields[0].clone(), v)], dst_ty, endian)
+        }
         (
             CoreCallOp::SliceIndexRange { .. }
             | CoreCallOp::SliceIndexRangeFrom { .. }
@@ -6601,8 +6713,13 @@ fn exec_core_call_op(
             | CoreCallOp::SliceGetUncheckedRangeFrom
             | CoreCallOp::SliceGetUncheckedRange
             | CoreCallOp::SliceIsEmpty { .. }
+            | CoreCallOp::SliceLastMut
+            | CoreCallOp::RangeIsEmpty
+            | CoreCallOp::RangeLen
+            | CoreCallOp::RangeClone
             | CoreCallOp::SliceLast { .. }
             | CoreCallOp::SliceGet { .. }
+            | CoreCallOp::SliceGetRange { .. }
             | CoreCallOp::SliceSplitAt { .. }
             | CoreCallOp::SliceFirstChunk { .. }
             | CoreCallOp::SliceLastChunk { .. }
@@ -6610,6 +6727,7 @@ fn exec_core_call_op(
             | CoreCallOp::SliceAsChunksMut { .. }
             | CoreCallOp::ArrayTryFromSlice { .. }
             | CoreCallOp::ArrayRefTryFromSlice { .. }
+            | CoreCallOp::SliceCopyWithin { .. }
             | CoreCallOp::SliceCopyFromSlice { .. }
             | CoreCallOp::SliceSortByKey { .. }
             | CoreCallOp::SliceAsPtr { .. }
@@ -6623,6 +6741,9 @@ fn exec_core_call_op(
             | CoreCallOp::SliceEnumerate
             | CoreCallOp::SliceZip
             | CoreCallOp::SliceChunksExact
+            | CoreCallOp::SliceTake
+            | CoreCallOp::SliceTakeWhile
+            | CoreCallOp::SliceWindows
             | CoreCallOp::SliceNext,
             _,
         ) => slices_v2::exec_slice_op_v2(mem, moved, op, args, dst_ty, endian),
@@ -6699,6 +6820,7 @@ fn exec_core_call_op(
             CoreCallOp::ByteSliceCmp { .. }
             | CoreCallOp::OrderingTest { .. }
             | CoreCallOp::OrderingEq { .. }
+            | CoreCallOp::SliceAsRefBytes
             | CoreCallOp::ArrayAsSlice
             | CoreCallOp::BoundAsRef
             | CoreCallOp::VecIndexFull
@@ -6708,11 +6830,30 @@ fn exec_core_call_op(
             | CoreCallOp::CowClone
             | CoreCallOp::CowFromSlice
             | CoreCallOp::CowFromVec
+            | CoreCallOp::CowIdentity
+            | CoreCallOp::SliceToVecBytes
+            | CoreCallOp::SliceToVecUsize
+            | CoreCallOp::OptionVecAsDeref
+            | CoreCallOp::OptionCloneVec
+            | CoreCallOp::OptionMapToVec
+            | CoreCallOp::VecIntoIter
+            | CoreCallOp::VecIntoIterNext
+            | CoreCallOp::VecIntoIterNextBack
+            | CoreCallOp::VecIntoIterRev
+            | CoreCallOp::SliceMap
+            | CoreCallOp::IterChain
+            | CoreCallOp::VecCollectOwned
+            | CoreCallOp::ArcServiceRef
             | CoreCallOp::CowIntoOwned,
             _,
         ) => bytes_v2::exec_byte_op_v2(mem, moved, op, args, dst_ty, endian),
         (
-            CoreCallOp::OptionIsSome { .. }
+            CoreCallOp::OptionExpect { .. }
+            | CoreCallOp::OptionFallback { .. }
+            | CoreCallOp::OptionOrRange
+            | CoreCallOp::OptionBorrow { .. }
+            | CoreCallOp::OptionEqWordRef
+            | CoreCallOp::OptionIsSome { .. }
             | CoreCallOp::OptionIsNone { .. }
             | CoreCallOp::OptionTake { .. }
             | CoreCallOp::ResultIsOk { .. }
@@ -6784,10 +6925,17 @@ fn exec_core_call_op(
             CoreCallOp::VecNew { .. }
             | CoreCallOp::VecWithCapacity { .. }
             | CoreCallOp::VecLen
+            | CoreCallOp::VecPop
             | CoreCallOp::VecPush
             | CoreCallOp::VecResize
+            | CoreCallOp::VecExtendMove
+            | CoreCallOp::DequeLen
+            | CoreCallOp::DequeReserve
+            | CoreCallOp::DequePushFront
+            | CoreCallOp::DequeExtend
             | CoreCallOp::VecExtendFromSlice
             | CoreCallOp::VecIndex
+            | CoreCallOp::VecIndexRange
             | CoreCallOp::VecIndexMut
             | CoreCallOp::VecDeref
             | CoreCallOp::VecDerefMut
@@ -7259,26 +7407,9 @@ fn exec_core_call_op(
             | CoreCallOp::CellIntoInner { .. },
             _,
         ) => Err(FaultDetail::unsupported("`Cell` operations belong to Profile v3")),
-        (
-            CoreCallOp::SliceGetRange { .. }
-            | CoreCallOp::SliceCopyWithin { .. }
-            | CoreCallOp::OptionBorrow { .. }
-            | CoreCallOp::OptionExpect { .. }
-            | CoreCallOp::OptionFallback { .. }
-            | CoreCallOp::BoundMapBytes
-            | CoreCallOp::ArcAsBytes
-            | CoreCallOp::ArcCloneBytes
-            | CoreCallOp::SliceToVecBytes
-            | CoreCallOp::VecIntoIter
-            | CoreCallOp::VecIntoIterNext
-            | CoreCallOp::SliceTake
-            | CoreCallOp::SliceMap
-            | CoreCallOp::SliceTakeWhile
-            | CoreCallOp::RangeLen
-            | CoreCallOp::RangeClone
-            | CoreCallOp::SliceWindows,
-            _,
-        ) => Err(FaultDetail::unsupported(TREE_BORROWS_ONLY_MSG)),
+        (CoreCallOp::BoundMapBytes | CoreCallOp::ArcAsBytes | CoreCallOp::ArcCloneBytes, _) => {
+            Err(FaultDetail::unsupported(TREE_BORROWS_ONLY_MSG))
+        }
         (
             CoreCallOp::AtomicLoad { .. }
             | CoreCallOp::AtomicStore { .. }
@@ -7367,6 +7498,20 @@ fn exec_ptr_copy_nonoverlapping(
     dst_ptr: PtrVal,
     count: u64,
 ) -> Result<(), FaultDetail> {
+    exec_ptr_copy(mem, moved, elem, src_ptr, dst_ptr, count, false)
+}
+
+// Both memory and move marks are snapshotted before writing. Only the
+// safe copy_within adapter may request an overlapping transfer.
+fn exec_ptr_copy(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    elem: &Ty,
+    src_ptr: PtrVal,
+    dst_ptr: PtrVal,
+    count: u64,
+    overlap_allowed: bool,
+) -> Result<(), FaultDetail> {
     if elem.is_unsized()
         || elem.as_overflow_pair().is_some()
         || !is_supported_pointee_v2(elem)
@@ -7406,7 +7551,8 @@ fn exec_ptr_copy_nonoverlapping(
     let s_off_u128 = u128::from(s_off);
     let d_off_u128 = u128::from(d_off);
     let total_u128 = u128::from(total_u64);
-    if s_aid == d_aid
+    if !overlap_allowed
+        && s_aid == d_aid
         && !(s_off_u128 + total_u128 <= d_off_u128 || d_off_u128 + total_u128 <= s_off_u128)
     {
         return Err(FaultDetail::undefined_classified(
@@ -7688,6 +7834,60 @@ pub const fn is_undefined_fault(outcome: &Outcome) -> bool {
 mod place_projection_tests {
     use super::*;
     use crate::{StructLayout, UnionTy, memory::Allocation};
+
+    /// A counted iterator in `build_replacement_leaves` borrows its ranges.
+    /// Check the cursor writes and the stride of the returned references.
+    #[test]
+    fn enumerated_ranges_advance_by_two_words() {
+        use crate::ir::{StructLayout, StructTy};
+        let word = Ty::Int(IntTy::USIZE);
+        let range = Ty::Range { elem: Box::new(word.clone()) };
+        let shared = |t| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(t) };
+        let ranges = shared(Ty::Slice { elem: Box::new(range.clone()) });
+        let cursor = Ty::Struct(StructTy {
+            lean_id: Some((1 << 32) + 316),
+            layout: StructLayout { id: 316, size: 24, align_log2: 3, field_offsets: vec![0, 16] },
+            fields: vec![ranges, word.clone()],
+        });
+        let input = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(cursor.clone()) };
+        let output = Ty::Option { elem: Box::new(Ty::Tuple { fields: vec![word, shared(range)] }) };
+        let ptr = |id, offset| PtrVal {
+            alloc_id: Some(id),
+            offset_bytes: offset,
+            width: IntWidth::Isize,
+        };
+        let data = Allocation {
+            alloc_id: 1,
+            align_log2: 3,
+            mutability: Mutability::Shared,
+            bytes: vec![AllocByte::Init { byte: 0, prov: None }; 32],
+            live: true,
+        };
+        let mut mem = MemoryState::new(2, vec![data]);
+        let slot = mem.try_allocate_stack(layout_of_ty(&cursor, true).unwrap()).unwrap();
+        let value = Val::Tuple(vec![Val::SlicePtr { ptr: ptr(1, 0), len: 2 }, Val::usize_val(0)]);
+        let endian = TargetEndian::Little;
+        store_indirect(&mut mem, endian, &cursor, slot, &value, true).unwrap();
+        let args = [(input, Val::Ptr(ptr(slot.alloc_id, 0)))];
+        let mut moved =
+            MoveTracker { locals: &mut BTreeSet::new(), bytes: &mut MoveDeinitBytes::default() };
+        for i in 0..=2 {
+            let CoreCallValue::Returned(v) = slices_v2::exec_slice_op_v2(
+                &mut mem,
+                &mut moved,
+                &CoreCallOp::SliceNext,
+                &args,
+                &output,
+                endian,
+            )
+            .unwrap() else {
+                panic!("unexpected range iterator panic")
+            };
+            let item = (i < 2)
+                .then(|| Box::new(Val::Tuple(vec![Val::usize_val(i), Val::Ptr(ptr(1, 16 * i))])));
+            assert_eq!(v, Val::OptionVal(item));
+        }
+    }
 
     #[test]
     fn subslice_range_and_projection_parity() {
@@ -8122,6 +8322,42 @@ mod ptr_and_slice_core_call_tests {
         let mut moved = MoveTracker { locals: &mut locals, bytes: &mut bytes };
         let config = EvalConfig::profile_v2(endian);
         exec_core_call_op(mem, &mut moved, &Body::default(), op, args, dst_ty, &config)
+    }
+
+    #[test]
+    fn core_calls_check_cursor_moves_and_in_place_operands() {
+        let direct = LocalSlot::Immediate { val: None };
+        let indirect = LocalSlot::Indirect { place: MemPlace { alloc_id: 1, offset: 0 } };
+        let locals = [direct.clone(), direct, indirect];
+        let admit = |op: &CoreCallOp, args: &[Operand], dst| {
+            core_call_operands_admitted_v2(&locals, op, args, &Place::local(dst))
+        };
+        let mv = |local| Operand::Move { local, projection: vec![] };
+        let cp = |local| Operand::Copy { local, projection: vec![] };
+        for op in [CoreCallOp::SliceTake, CoreCallOp::SliceTakeWhile] {
+            assert!(admit(&op, &[mv(1), cp(2)], 0));
+            assert!(!admit(&op, &[cp(1), cp(2)], 0));
+        }
+        for op in [
+            CoreCallOp::SliceCopyWithin { elem: Ty::Int(IntTy::U8) },
+            CoreCallOp::SliceWindows,
+            CoreCallOp::VecIndexRange,
+            CoreCallOp::BoundMapBytes,
+            CoreCallOp::ArcAsBytes,
+            CoreCallOp::ArcCloneBytes,
+        ] {
+            assert!(admit(&op, &[mv(1)], 0));
+            assert!(!admit(&op, &[mv(1)], 1));
+            assert!(!admit(&op, &[mv(1)], 2));
+        }
+        let borrow =
+            CoreCallOp::OptionBorrow { mutability: Mutability::Shared, inner: Ty::Int(IntTy::U8) };
+        assert!(admit(&borrow, &[mv(1)], 0));
+        assert!(!admit(&borrow, &[mv(2)], 0));
+        let fallback = CoreCallOp::OptionFallback { use_default: false };
+        assert!(admit(&fallback, &[mv(1), cp(1)], 0));
+        assert!(!admit(&fallback, &[mv(1), cp(2)], 0));
+        assert!(!admit(&fallback, &[mv(1), cp(1)], 1));
     }
 
     #[test]

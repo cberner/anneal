@@ -133,6 +133,32 @@ fn ordering_operators(on: Target) {
     }
 }
 
+/// Both branches move the lease. Only true runs the closure.
+#[test]
+fn bool_then_checks_the_guard_and_wraps_the_callback_result() {
+    on_each_target(|on| {
+        use super::schema_walk::{opaque_handle, variant};
+        let lease = reference(SHARED, opaque_handle());
+        let env = targets::word_struct(309, 3, &[(0, lease), (1, range(USIZE))]);
+        let empty = strukt(310, 2, 0, &[]);
+        let full = strukt(311, 2, 0, &[(1, Ty::Bool)]);
+        let dst = tagged(312, 2, 0, &[empty, full]);
+        let result = assign(0, usage(constant(&Ty::Bool, 1)));
+        let callee = body(1, &[Ty::Bool, env.clone()], &[block(&[result], ret())]);
+        let call = call("call_via", json!({ "via": { "kind": "bool_then" }, "callee": 1 }), 2);
+        let program = calling(&dst, &[Ty::Bool, env], call, callee);
+        let run = |flag, id| {
+            let captured = Val::Tuple(vec![ptr(id, 0), Val::range(1, 3)]);
+            on.run(program.clone(), &[Val::Bool(flag), captured], &on.memory()).0
+        };
+        assert_eq!(run(false, 1), Returned(variant(0, &[])));
+        assert_eq!(run(true, 1), Returned(variant(1, &[Val::Bool(true)])));
+        for flag in [false, true] {
+            assert!(matches!(run(flag, 99), Undefined(_)));
+        }
+    });
+}
+
 /// `Option::map_or` calls the empty closure only on `Some(header)`.
 #[test]
 fn option_map_or_selects_the_default_or_calls_the_closure() {
@@ -170,9 +196,206 @@ fn option_map_or_selects_the_default_or_calls_the_closure() {
     });
 }
 
-/// `Option::map` and the like have a rule only for Tree Borrows.
 #[test]
-fn tree_borrows_only_wrappers_are_refused() {
+fn index_map_rewraps_some_and_skips_the_callback_on_none() {
+    on_each_target(|on| {
+        let env = strukt(308, 0, 0, &[]);
+        let run = |v, panic| {
+            let stmt = assign(0, usage(cp(2)));
+            let first = if panic {
+                block(
+                    &[],
+                    json!({
+                        "kind": "assert", "cond": constant(&Ty::Bool, 0), "expected": true,
+                        "msg": { "kind": "bounds_check" }, "target": 1, "unwind": "continue",
+                    }),
+                )
+            } else {
+                block(&[], json!({ "kind": "goto", "block": 1 }))
+            };
+            let cb = body(2, &[USIZE, env.clone(), USIZE], &[first, block(&[stmt], ret())]);
+            let call = call("call_via", json!({ "via": { "kind": "option_map" }, "callee": 1 }), 2);
+            let program = calling(&option(USIZE), &[option(USIZE), env.clone()], call, cb);
+            on.run(program, &[v, Val::Tuple(vec![])], &[]).0
+        };
+        let present = some(Val::usize_val(19));
+        assert_eq!(run(present.clone(), false), Returned(present.clone()));
+        assert_eq!(run(present, true), Unwound);
+        assert_eq!(run(Val::OptionVal(None), true), Returned(Val::OptionVal(None)));
+    });
+}
+
+fn adapter(kind: &str, args: &[Value], dst: usize, target: usize) -> Value {
+    json!({
+        "kind": "call_via", "via": {"kind": kind}, "callee": 1,
+        "args": args, "dst": dst, "target": target, "unwind": "continue",
+    })
+}
+
+fn aborting(caller: Value, callback: Value) -> Value {
+    let mut p = program(&[caller, callback]);
+    p["panic"] = json!("abort");
+    p
+}
+
+#[test]
+fn prefix_count_stops_at_the_first_false_pair() {
+    targets::on_targets(targets::PTR64_TARGETS, |on| {
+        let bytes = reference(SHARED, slice(U8));
+        let env = strukt(300, 0, 0, &[]);
+        let iter = iterator(targets::word_struct(301, 2, &[(0, bytes.clone())]));
+        let zip = iterator(targets::word_struct(302, 6, &[(0, bytes.clone()), (2, bytes.clone())]));
+        let prefix = iterator(targets::word_struct(
+            303,
+            7,
+            &[(0, bytes.clone()), (2, bytes.clone()), (4, env.clone())],
+        ));
+        let locals = [USIZE, bytes.clone(), bytes, env.clone(), iter, zip, prefix];
+        let blocks = [
+            block(&[], core_call(json!({"kind":"slice_iter"}), &[mv(1)], 4, 1)),
+            block(&[], core_call(json!({"kind":"slice_zip"}), &[mv(4), mv(2)], 5, 2)),
+            block(&[], core_call(json!({"kind":"slice_take_while"}), &[mv(5), mv(3)], 6, 3)),
+            block(&[], adapter("prefix_count", &[mv(6)], 0, 4)),
+            block(&[], ret()),
+        ];
+        let byte = reference(SHARED, U8);
+        let pair = targets::word_struct(304, 2, &[(0, byte.clone()), (1, byte.clone())]);
+        let params =
+            [Ty::Bool, reference(MUT, env), reference(SHARED, pair), byte.clone(), byte.clone()];
+        let load = |i| usage(copy_place(2, &[json!({"kind":"deref"}), field(i, &byte)]));
+        let equal =
+            json!({"kind":"binary", "op":"eq", "left":deref_place(3), "right":deref_place(4)});
+        let cb = body(
+            2,
+            &params,
+            &[block(&[assign(3, load(0)), assign(4, load(1)), assign(0, equal)], ret())],
+        );
+        let p = aborting(body(3, &locals, &blocks), cb);
+        let mem = [alloc(1, SHARED, &[1, 2, 3, 4]), alloc(2, SHARED, &[1, 2, 9])];
+        for (offset, len, count) in [(0, 3, 2), (0, 2, 2), (0, 0, 0), (1, 2, 0)] {
+            let args = [slice_at(1, 0, 4), slice_at(2, offset, len), Val::Tuple(vec![])];
+            assert_eq!(on.run(p.clone(), &args, &mem).0, Returned(Val::usize_val(count)));
+        }
+    });
+}
+
+#[test]
+fn windows_all_consumes_windows_until_the_predicate_fails() {
+    targets::on_targets(targets::PTR64_TARGETS, |on| {
+        let words = reference(SHARED, slice(USIZE));
+        let width = Ty::NonZero(IntTy { width: IntWidth::Isize, signed: false });
+        let iter = iterator(targets::word_struct(305, 3, &[(0, words.clone()), (2, width)]));
+        let env = strukt(306, 0, 0, &[]);
+        let locals = [Ty::Bool, words.clone(), env.clone(), iter.clone(), reference(MUT, iter)];
+        let borrow = json!({"kind":"ref", "mutability":"mut", "place":{"local":3,"projection":[]}});
+        let blocks = [
+            block(
+                &[],
+                core_call(json!({"kind":"slice_windows"}), &[mv(1), constant(&USIZE, 2)], 3, 1),
+            ),
+            block(&[assign(4, borrow)], adapter("windows_all", &[mv(4), mv(2)], 0, 2)),
+            block(&[], ret()),
+        ];
+        let params = [Ty::Bool, reference(MUT, env), words];
+        let mem = [alloc(1, SHARED, &[0; 32])];
+        for (len, keep, answer) in [(1, false, true), (4, false, false), (4, true, true)] {
+            let result = usage(constant(&Ty::Bool, u64::from(keep)));
+            let cb = body(2, &params, &[block(&[assign(0, result)], ret())]);
+            let p = aborting(body(2, &locals, &blocks), cb);
+            let args = [slice_at(1, 0, len), Val::Tuple(vec![])];
+            assert_eq!(on.run(p, &args, &mem).0, Returned(Val::Bool(answer)));
+        }
+    });
+}
+
+/// Two stored pairs and an empty function environment. The second
+/// argument of the callback must point to a pair in the source buffer.
+#[test]
+fn mapped_pairs_advance_before_call_and_sum_with_checked_overflow() {
+    targets::on_targets(targets::PTR64_TARGETS, |on| {
+        use targets::word_struct;
+
+        use super::schema_walk::vec_of;
+        let bytes = || reference(SHARED, slice(U8));
+        let Ty::Struct(mut pair) = word_struct(274, 4, &[(0, bytes()), (2, bytes())]) else {
+            unreachable!()
+        };
+        pair.lean_id = Some((7 << 32) + 274);
+        let pair = Ty::Struct(pair);
+        let buf = vec_of(pair.clone());
+        let handle = |id| {
+            let Ty::Struct(s) = word_struct(id, 1, &[]) else { unreachable!() };
+            reference(SHARED, Ty::OpaqueHandle(s.layout))
+        };
+        let owner = word_struct(275, 5, &[(0, buf.clone()), (3, handle(276)), (4, handle(277))]);
+        let view = reference(SHARED, slice(pair.clone()));
+        let iter = iterator(word_struct(278, 2, &[(0, view.clone())]));
+        let env = strukt(311, 0, 0, &[]);
+        let map = iterator(word_struct(312, 2, &[(0, view.clone()), (2, env.clone())]));
+        let take = json!({ "kind": "move_place", "place": { "local": 1, "projection": [field(0, &buf)] } });
+        let mut mem = on.memory();
+        let data = Val::Tuple(vec![slice_at(1, 1, 2), slice_at(1, 3, 1)]);
+        let mut allocation = on.holding(7, &pair, &data);
+        allocation.bytes.extend(on.holding(7, &pair, &data).bytes);
+        mem.push(allocation);
+        mem.push(alloc(8, MUT, &[0; 16]));
+        let record =
+            Val::Tuple(vec![Val::Vec { ptr: at(7, 0), cap: 2, len: 2 }, ptr(8, 0), ptr(8, 8)]);
+
+        let run = |sum: bool, n: usize, value, checks| {
+            let dst = if sum { USIZE } else { option(USIZE) };
+            let locals = [
+                dst,
+                owner.clone(),
+                buf.clone(),
+                reference(SHARED, buf.clone()),
+                view.clone(),
+                iter.clone(),
+                env.clone(),
+                map.clone(),
+                reference(MUT, map.clone()),
+            ];
+            let env_value = json!({"kind":"aggregate_struct", "ty":env, "fields":[]});
+            let borrow = |m, local: usize| json!({ "kind":"ref", "mutability":m, "place": { "local":local, "projection":[] } });
+            let mut blocks = vec![
+                block(
+                    &[assign(2, usage(take.clone())), assign(3, borrow("shared", 2))],
+                    core_call(json!({"kind":"vec_deref"}), &[mv(3)], 4, 1),
+                ),
+                block(&[], core_call(json!({"kind":"slice_iter"}), &[mv(4)], 5, 2)),
+                block(
+                    &[assign(6, env_value)],
+                    core_call(json!({"kind":"slice_map"}), &[mv(5), mv(6)], 7, 3),
+                ),
+            ];
+            if sum {
+                blocks.push(block(&[], adapter("mapped_sum", &[mv(7)], 0, 4)));
+            } else {
+                for i in 0..n {
+                    blocks.push(block(
+                        &[assign(8, borrow("mut", 7))],
+                        adapter("map_next", &[mv(8)], 0, i + 4),
+                    ));
+                }
+            }
+            blocks.push(block(&[], ret()));
+            let tys = [USIZE, reference(MUT, env.clone()), reference(SHARED, pair.clone())];
+            let cb = body(2, &tys, &[block(&[assign(0, usage(constant(&USIZE, value)))], ret())]);
+            let mut p = aborting(body(1, &locals, &blocks), cb);
+            p["overflow_checks"] = json!(checks);
+            on.run(p, std::slice::from_ref(&record), &mem).0
+        };
+        assert_eq!(run(false, 2, 5, true), Returned(some(Val::usize_val(5))));
+        assert_eq!(run(false, 3, 5, true), Returned(none()));
+        assert_eq!(run(true, 0, 5, true), Returned(Val::usize_val(10)));
+        assert_eq!(run(true, 0, u64::MAX, true), Aborted);
+        assert_eq!(run(true, 0, u64::MAX, false), Returned(Val::usize_val(u64::MAX - 1)));
+    });
+}
+
+/// A single Option<u8> without a callback cannot invoke any adapter.
+#[test]
+fn unsupported_callback_signatures_are_refused() {
     on_each_target(|on| {
         let callee = body(1, &[U8, U8], &[block(&[assign(0, usage(cp(1)))], ret())]);
         for kind in ["option_map", "windows_all", "mapped_sum", "prefix_count"] {

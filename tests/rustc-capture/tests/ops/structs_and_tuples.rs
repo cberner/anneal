@@ -1027,10 +1027,8 @@ pub fn freeze_read_only(x: &u32) -> u32 {
         let header = format!("def body_{idx} : Trusted.MirAst.Body :=");
         let start = lean_text.find(&header).unwrap_or_else(|| panic!("missing {header}"));
         let rest = &lean_text[start + header.len()..];
-        let end_rel = rest
-            .find("\ndef body_")
-            .or_else(|| rest.find("\ndef program :"))
-            .unwrap_or(rest.len());
+        let end_rel =
+            rest.find("\ndef body_").or_else(|| rest.find("\ndef program :")).unwrap_or(rest.len());
         &lean_text[start..start + header.len() + end_rel]
     };
     let uc_body_lean = body_lean_slice(body_idx_of("uc_write_shared"));
@@ -1077,12 +1075,8 @@ pub fn bad(s: &[(u32, UnsafeCell<u32>)]) -> usize { s.len() }
         ),
     ] {
         let bad = Capture::new(bad_src);
-        let bad_out = bad
-            .command()
-            .arg("--experimental-tree-borrows")
-            .arg("--select=bad")
-            .output()
-            .unwrap();
+        let bad_out =
+            bad.command().arg("--experimental-tree-borrows").arg("--select=bad").output().unwrap();
         assert_ne!(bad_out.status.code(), Some(0), "{name}: expected refusal");
         let bad_env = status(&bad_out);
         assert_eq!(bad_env["status"], "unsupported", "{name}: {bad_env}");
@@ -1299,6 +1293,148 @@ fn captures_phantom_data_aggregates_without_lowering_marker_arguments() {
     }
 }
 
+/// The constructor may carry unread references into its result but
+/// cannot project a service field or pass either handle to another call.
+#[test]
+fn empty_buffer_keeps_shared_service_pointers_without_inspecting_them() {
+    for tb in [false, true] {
+        for before in ["", "if cap != 0 { cap = a.count; }", "use_service(a);", "let a = &*a;"] {
+            let src = format!(
+                r#"
+use std::sync::{{Arc, atomic::AtomicBool}};
+
+pub struct Alloc {{ inner: Arc<usize>, count: usize }}
+pub struct Tracker {{ active: AtomicBool }}
+pub struct Pair<T>(T, T);
+pub struct Buffer<'a> {{
+    pairs: Vec<(&'a [u8], &'a [u8])>,
+    width: Option<usize>,
+    a: &'a Alloc,
+    b: &'a Tracker,
+}}
+
+fn use_service(_: &Alloc) {{}}
+
+pub fn selected<'a>(
+    a: &'a Alloc, b: &'a Tracker, mut cap: usize, width: Option<usize>,
+) -> Buffer<'a> {{
+    {before}
+    Buffer::<'a> {{ pairs: Vec::with_capacity(cap), width, a, b }}
+}}
+"#
+            );
+            let fixture = Capture::new(src.as_bytes());
+            let mut cmd = fixture.selected_command();
+            cmd.arg("--panic=abort");
+            if tb {
+                cmd.arg("--experimental-tree-borrows");
+            }
+            let out = cmd.output().unwrap();
+            if before.is_empty() {
+                assert!(out.status.success(), "{out:?}");
+                let lean = fixture.lean_source();
+                assert!(lean.contains("CoreCallOp.vecWithCapacity"));
+                assert!(lean.contains("Rvalue.aggregateStruct"));
+                if tb {
+                    assert!(lean.contains("isFreeze := false"));
+                }
+
+                // The fields alone do not confer the special Profile v2
+                // identity. Tree Borrows checks the two loans by shape.
+                let other = src.replace("(&'a [u8], &'a [u8])", "Pair<&'a [u8]>");
+                let pair = Capture::new(other.as_bytes());
+                let mut cmd = pair.selected_command();
+                cmd.arg("--panic=abort");
+                if tb {
+                    cmd.arg("--experimental-tree-borrows");
+                }
+                let out = cmd.output().unwrap();
+                if tb {
+                    assert!(out.status.success(), "{out:?}");
+                } else {
+                    assert_refused("generic pair", &pair, &out, "Arc");
+                }
+            } else {
+                assert_refused(before, &fixture, &out, "Arc");
+            }
+        }
+    }
+}
+
+#[test]
+fn profile_v2_borrows_byte_views_without_replacing_the_backing_slice() {
+    let src = br#"
+pub struct View<'a> { pub bytes: &'a mut [u8], pub len: usize }
+pub struct Reader<'a> { pub bytes: &'a [u8], pub width: Option<usize> }
+pub struct Pair<'a> { pub a: &'a [u8], pub b: &'a [u8] }
+
+pub fn get(b: &Reader<'_>) -> u8 { b.bytes[0] }
+pub fn mut_reader(b: &mut Reader<'_>) -> u8 { b.bytes[0] }
+pub fn change<'a>(b: &mut Reader<'a>, x: &'a [u8]) {
+    let slot = &mut b.bytes;
+    *slot = x;
+}
+pub struct LocalIter<'a>(pub &'a [u8]);
+pub fn mut_iter(b: &mut LocalIter<'_>) -> u8 { b.0[0] }
+pub fn len(b: &View<'_>) -> usize { b.len }
+pub fn put(b: &mut View<'_>, x: u8) {
+    let i = len(b);
+    b.bytes[i] = x;
+    b.len += 1;
+}
+
+pub fn give<'a>(v: &'a View<'a>) -> &'a View<'a> { v }
+pub fn replace<'a>(v: &mut View<'a>, bytes: &'a mut [u8]) { v.bytes = bytes; }
+fn store<'a>(slot: &mut &'a mut [u8], x: &'a mut [u8]) { *slot = x; }
+pub fn indirect<'a>(v: &mut View<'a>, x: &'a mut [u8]) { store(&mut v.bytes, x); }
+pub fn exchange<'a>(x: &mut View<'a>, y: &mut View<'a>) { core::mem::swap(x, y); }
+pub fn nested(x: Option<&View<'_>>) -> bool { x.is_some() }
+pub fn pair(x: &Pair<'_>) -> u8 { x.a[0] + x.b[0] }
+pub fn mut_pair(x: &mut Pair<'_>) -> u8 { x.a[0] }
+pub struct Extra<'a> { pub a: &'a [u8], pub b: &'a [u8], pub len: usize }
+pub fn extra(x: &Extra<'_>) -> u8 { x.a[0] }
+pub fn owner(v: &View<'_>, other: Vec<u8>) -> usize { v.len + other.len() }
+"#;
+    let good = Capture::new(src);
+    let out = good
+        .command()
+        .args([
+            "--select=get",
+            "--select=put",
+            "--select=pair",
+            // Ordinary reference holders now cover these readers.
+            "--select=nested",
+            "--select=mut_pair",
+            "--select=mut_reader",
+            "--select=change",
+            "--select=mut_iter",
+            "--select=extra",
+            "--panic=abort",
+            "--overflow-checks",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(status(&out)["status"], "captured");
+    for (name, why) in [
+        ("give", "cannot be returned"),
+        ("replace", "cannot replace"),
+        ("indirect", "cannot mutably borrow"),
+        ("exchange", "core call cannot take"),
+        ("owner", "requires plain data"),
+    ] {
+        let bad = Capture::new(src);
+        let out =
+            bad.command().arg("--panic=abort").arg(format!("--select={name}")).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let refusal = status(&out);
+        assert_eq!(refusal["status"], "unsupported", "{name}: {refusal}");
+        let reason = refusal["unsupported"][0]["reason"].as_str().unwrap_or("");
+        assert!(reason.contains(why), "{name}: {reason}");
+        bad.assert_no_capture_artifacts();
+    }
+}
+
 #[test]
 fn tree_borrows_v3_captures_nested_reference_structs_and_ref_ref_signatures() {
     // Shapes modeled on the zlib-rs inflate state: `InflateStream.state` is a
@@ -1420,15 +1556,255 @@ fn shared_size_read_refuses_observable_storage() {
         }",
     ] {
         let source = format!("{owner}\n{item}");
-        let fixture = Capture::new(source.as_bytes());
-        let out = fixture
-            .selected_command()
-            .arg("--experimental-tree-borrows")
-            .output()
-            .unwrap();
-        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(report["status"], "unsupported", "{item}: {report}");
+        for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+            let fixture = Capture::new(source.as_bytes());
+            let out = fixture.selected_command().args(flags).output().unwrap();
+            assert_unsupported_reason(
+                &format!("{flags:?}: {item}"),
+                &fixture,
+                &out,
+                "std::sync::Arc<usize",
+            );
+        }
     }
+}
+
+#[test]
+fn sequential_builder_projects_only_widths_and_child_records() {
+    let owner = r#"
+        pub struct Service(std::sync::Arc<usize>);
+        pub struct Builder<'a> {
+            children: Vec<(u32, u128)>,
+            entries: Vec<(&'a [u8], &'a [u8])>,
+            width: Option<usize>,
+            size: usize,
+            service: &'a Service,
+        }
+    "#;
+    for item in [
+        "pub fn selected(b: &Builder) -> usize { b.size }",
+        "pub fn selected(b: &Builder) -> usize { b.children.len() }",
+        "pub fn selected(b: &mut Builder, x: u32) { b.children.push((x, 77)); }",
+    ] {
+        let fixture = Capture::new(format!("{owner}\n{item}").as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{item}: {out:?}");
+        let manifest = fixture.manifest();
+        assert_eq!(manifest["program"]["mir_profile_version"], 2);
+        let b = &manifest["program"]["bodies"][0]["local_tys"][1]["pointee"];
+        let fields = b["fields"].as_array().unwrap();
+        assert_eq!(fields[0]["kind"], "vec");
+        assert_eq!(fields[2]["kind"], "option");
+        assert_eq!(fields[3]["kind"], "int");
+        for (i, size) in [(1, 24), (4, 8)] {
+            assert_eq!(fields[i]["kind"], "struct");
+            assert_eq!(fields[i]["fields"], serde_json::json!([]));
+            assert_eq!(fields[i]["layout"]["size"], size);
+            assert_eq!(fields[i]["layout"]["align_log2"], 3);
+        }
+    }
+
+    for item in [
+        "pub fn selected(b: &Builder) -> usize { *b.service.0 }",
+        "pub fn selected(b: &Builder) -> usize {
+            if b.size == 0 { return 1; }
+            let s = b.service;
+            *s.0
+        }",
+        "pub fn selected(b: &mut Builder) { b.size = 5; }",
+        "pub fn selected(b: &mut Builder) { b.children.push((b.size as u32, 1)); }",
+        "pub fn selected(b: &mut Builder) { b.entries.push((&[], &[])); }",
+        "pub fn selected(b: &mut Builder) { b.children.push((0, 1)); b.size += 1; }",
+        "pub fn selected(b: &Builder) -> usize { let p = &raw const b.size; p as usize }",
+        "pub fn selected(b: &Builder) -> usize { let p = &b.size; *p }",
+    ] {
+        let fixture = Capture::new(format!("{owner}\n{item}").as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert_unsupported_reason(item, &fixture, &out, "std::sync::Arc<usize");
+    }
+}
+
+#[test]
+fn sequential_pair_vector_uses_the_storage_layout_only_in_memory() {
+    let prefix = r#"
+        pub struct Store(std::sync::Arc<usize>);
+        pub struct Builder<'a> {
+            items: Vec<(&'a [u8], &'a [u8])>,
+            size: usize,
+            store: &'a Store,
+        }
+    "#;
+    for body in [
+        "pub fn selected(b: &Builder) -> usize { b.items.len() }",
+        "pub fn selected(b: &Builder) -> usize { b.items[0].1.len() }",
+        "pub fn selected<'a>(b: &mut Builder<'a>, k: &'a [u8], v: &'a [u8]) {
+            b.size += k.len();
+            b.items.push((k, v));
+        }",
+    ] {
+        let fixture = Capture::new(format!("{prefix}\n{body}").as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{body}: {out:?}");
+        let manifest = fixture.manifest();
+        let locals = &manifest["program"]["bodies"][0]["local_tys"];
+        let pair = &locals[1]["pointee"]["fields"][0]["elem"];
+        assert_eq!(pair["kind"], "struct");
+        assert_eq!(pair["layout"]["size"], 32);
+        assert_eq!(pair["layout"]["align_log2"], 3);
+        assert_eq!(pair["lean_id"].as_u64().unwrap() >> 32, 7);
+        for i in 0..2 {
+            assert_eq!(pair["fields"][i]["mutability"], "shared");
+            assert_eq!(pair["fields"][i]["pointee"]["kind"], "slice");
+        }
+        if body.contains("[0]") {
+            assert!(fixture.lean_source().contains("CoreCallOp.vecIndex"));
+        }
+        if body.contains("push") {
+            let temp = locals.as_array().unwrap().iter().find(|t| t["kind"] == "tuple").unwrap();
+            assert_eq!(temp["fields"], pair["fields"]);
+        }
+    }
+
+    let returning =
+        "pub fn selected<'a>(b: &mut Builder<'a>, k: &'a [u8], v: &'a [u8]) -> &'a [u8] {
+        b.items.push((k, v));
+        k
+    }";
+    let fixture = Capture::new(format!("{prefix}\n{returning}").as_bytes());
+    let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+    assert_unsupported_reason(returning, &fixture, &out, "std::sync::Arc<usize");
+
+    for body in [
+        "pub fn selected<'a>(b: &mut Builder<'a>, v: &'a [u8]) { b.items[0].1 = v; }",
+        "pub fn selected(b: &mut Builder, k: &[u8], v: &[u8]) {
+            b.items.clear();
+        }",
+        "pub fn selected(v: &Vec<(&[u8], &[u8])>) -> usize { v.len() }",
+        "pub fn selected(b: &mut Builder, k: &[u8], v: &mut [u8]) {
+            b.items.push((&[], &[]));
+        }",
+    ] {
+        let fixture = Capture::new(format!("{prefix}\n{body}").as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(status(&out)["status"], "unsupported", "{body}: {out:?}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn sequential_split_requires_a_declared_size_query() {
+    let prefix = r#"
+        use std::borrow::Cow;
+        pub struct Store(std::sync::Arc<usize>);
+        impl Store {
+            pub fn size(&self) -> usize { *self.0 }
+            pub fn small(&self) -> u32 { *self.0 as u32 }
+        }
+        pub struct Keys<'a> {
+            keys: Vec<Cow<'a, [u8]>>,
+            size: usize,
+            store: &'a Store,
+            other: &'a Other,
+        }
+        pub struct Other(std::sync::Arc<usize>);
+    "#;
+    let body = "pub fn selected(b: &Keys) -> bool {
+        b.keys.len() > 2 && b.size > b.store.size()
+    }";
+    let query = "--assume-stub=Store::size";
+    let fixture = Capture::new(format!("{prefix}\n{body}").as_bytes());
+    let out = fixture.selected_command().args(["--panic=abort", query]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[1]["is_external"], true);
+    let fields = &bodies[0]["local_tys"][1]["pointee"]["fields"];
+    assert_eq!(fields[0]["kind"], "vec");
+    assert_eq!(fields[2], bodies[1]["local_tys"][1]);
+    assert_eq!(fields[2]["pointee"]["kind"], "opaque_handle");
+    assert_eq!(fields[3]["fields"], serde_json::json!([]));
+
+    for (item, args) in [
+        (body, vec![]),
+        (
+            "pub fn selected(b: &Keys) -> bool { b.store.small() > 1 }",
+            vec!["--assume-stub=Store::small"],
+        ),
+        ("pub fn selected(b: &mut Keys) -> bool { b.size > b.store.size() }", vec![query]),
+        ("pub fn selected(b: &Keys) -> bool { *b.other.0 > b.store.size() }", vec![query]),
+        ("pub fn selected(b: &Keys) -> bool { *b.store.0 > b.store.size() }", vec![query]),
+        ("pub fn selected<'a>(b: &'a Keys) -> &'a Store { b.store }", vec![query]),
+    ] {
+        let fixture = Capture::new(format!("{prefix}\n{item}").as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").args(args).output().unwrap();
+        assert_unsupported_reason(item, &fixture, &out, "std::sync::Arc<usize");
+    }
+}
+
+#[test]
+fn key_writer_can_borrow_the_byte_cow_vector_only() {
+    let owner = r#"
+        use std::borrow::Cow;
+        pub struct Store(std::sync::Arc<usize>);
+        pub struct Keys<'a> {
+            keys: Vec<Cow<'a, [u8]>>,
+            records: Vec<(u32, u128)>,
+            size: usize,
+            store: &'a Store,
+        }
+    "#;
+    let push = r#"
+        pub fn selected<'a>(b: &mut Keys<'a>, key: &'a [u8]) {
+            let k: Cow<'a, [u8]> = key.into();
+            b.size += k.len();
+            b.keys.push(k);
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let capture = |fixture: &Capture| {
+            fixture
+                .selected_command()
+                .args(flags)
+                .args(["--panic=abort", "--overflow-checks"])
+                .output()
+                .unwrap()
+        };
+        let good = Capture::new(format!("{owner}\n{push}").as_bytes());
+        let out = capture(&good);
+        assert!(out.status.success(), "{flags:?}: {out:?}");
+        let mir = good.lean_source();
+        for op in ["cowFromSlice", "cowAsBytes", "vecPush"] {
+            assert!(mir.contains(&format!("CoreCallOp.{op}")), "missing {op}");
+        }
+
+        for edit in [
+            "let _service = b.store;",
+            "b.records.push((5, 7));",
+            "let _addr = &raw const b.size;",
+            "selected(b, key);",
+        ] {
+            let item = push.replace("b.keys.push(k);", &format!("{edit} b.keys.push(k);"));
+            let bad = Capture::new(format!("{owner}\n{item}").as_bytes());
+            let out = capture(&bad);
+            assert_eq!(status(&out)["status"], "unsupported", "{flags:?} {edit}: {out:?}");
+            bad.assert_no_capture_artifacts();
+        }
+    }
+
+    // A second key vector would require a second walk for active loans.
+    let both = owner.replace("size: usize,", "extra: Vec<Cow<'a, [u8]>>, size: usize,");
+    let bad = Capture::new(format!("{both}\n{push}").as_bytes());
+    let out = bad.selected_command().arg("--panic=abort").output().unwrap();
+    assert_eq!(status(&out)["status"], "unsupported", "{out:?}");
+    bad.assert_no_capture_artifacts();
+
+    let direct = Capture::new(
+        b"use std::borrow::Cow; pub fn selected(v: &Vec<Cow<[u8]>>) -> usize { v.len() }",
+    );
+    let out = direct.selected_command().arg("--panic=abort").output().unwrap();
+    assert_eq!(status(&out)["status"], "unsupported", "{out:?}");
+    direct.assert_no_capture_artifacts();
 }
 
 #[test]

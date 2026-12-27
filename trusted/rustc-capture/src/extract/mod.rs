@@ -64,7 +64,9 @@ pub(crate) use generics::{
 pub(crate) use calls::{PanicSequence, PanicStep, compute_panic_format_erasure};
 pub(crate) use collections::btree_set_elem;
 pub(crate) use drops::{UnwindMode, validate_dead_cleanup_blocks};
-pub(crate) use types::{enter_stub_scope, ty_nested, with_aliasing_mode};
+pub(crate) use types::{
+    enter_stub_scope, has_lease_drop_contract, has_snapshot_contract, ty_nested, with_aliasing_mode,
+};
 pub use types::ty;
 
 use calls::{collect_block_callees, terminator};
@@ -97,9 +99,81 @@ impl<'a, 'tcx> FnPtrCollector<'a, 'tcx> {
     }
 }
 
+/// Selected-unit contracts on a byte snapshot. These are separate
+/// external declarations. A page reader alone never installs them.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum SnapshotOp {
+    Clone,
+    Bytes,
+    Drop,
+}
+
+impl SnapshotOp {
+    pub(crate) const ALL: [Self; 3] = [Self::Clone, Self::Bytes, Self::Drop];
+    // First four bytes of SHA-256 of the nominal key
+    // "anneal:snapshot:v1:alloc::sync::Arc<[u8],Global>". Reject any
+    // conflicting local struct id in the census.
+    pub(crate) const ID: u32 = 0xe044_f5b7;
+
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::Clone => "snapshot::<alloc::sync::Arc<[u8]>>::clone",
+            Self::Bytes => "snapshot::<alloc::sync::Arc<[u8]>>::bytes",
+            Self::Drop => "snapshot::<alloc::sync::Arc<[u8]>>::drop",
+        }
+    }
+
+    fn identity(self) -> String {
+        format!("rust-path-v1::{}", self.path())
+    }
+
+    /// arc_ty checks this exact layout at every use.
+    fn token() -> Result<ir::Ty> {
+        ir::Ty::opaque_handle(Self::ID, 16, 3)
+    }
+
+    pub(crate) fn external(
+        self,
+        mode: ir::AliasingMode,
+        vtables: Vec<ir::VTableDesc>,
+    ) -> Result<ir::Body> {
+        let token = Self::token()?;
+        let shared = |ty| ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(ty) };
+        let tys = match self {
+            Self::Clone => vec![token.clone(), shared(token)],
+            Self::Bytes => vec![
+                shared(ir::Ty::Slice {
+                    elem: Box::new(ir::Ty::Int(ir::IntTy {
+                        width: ir::IntWidth::I8,
+                        signed: false,
+                    })),
+                }),
+                shared(token),
+            ],
+            Self::Drop => vec![ir::Ty::Unit, token],
+        };
+        ir::Body::try_new_external_stub_with_abi_mode_and_vtables(
+            1,
+            false,
+            tys,
+            self.identity(),
+            ir::AbiKind::Rust,
+            mode,
+            vtables,
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum RawTerminator {
     Resolved(ir::Terminator),
+    SnapshotCall {
+        op: SnapshotOp,
+        args: Vec<ir::Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: ir::UnwindAction,
+    },
     LocalCall {
         callee: LocalDefId,
         args: Vec<ir::Operand>,
@@ -122,6 +196,16 @@ pub(crate) enum RawTerminator {
     /// ([`calls::default_partial_eq_ne`]).
     LocalCallNe {
         eq_callee: CalleeRef,
+        args: Vec<ir::Operand>,
+        dst: u32,
+        target: Option<u32>,
+        unwind: ir::UnwindAction,
+    },
+    /// Chain::next dispatches to exactly one of two static bodies.
+    /// Both are resolved before the call can enter a Program.
+    LocalChainNext {
+        kept: CalleeRef,
+        inserted: CalleeRef,
         args: Vec<ir::Operand>,
         dst: u32,
         target: Option<u32>,
@@ -213,6 +297,13 @@ impl<'tcx> ExtractedBody<'tcx> {
         &self.local_callees
     }
 
+    pub(crate) fn snapshot_ops(&self) -> impl Iterator<Item = SnapshotOp> + '_ {
+        self.blocks.iter().filter_map(|(_, term, _)| match term {
+            RawTerminator::SnapshotCall { op, .. } => Some(*op),
+            _ => None,
+        })
+    }
+
     pub(crate) fn instances(&self) -> &[ty::Instance<'tcx>] {
         &self.instances
     }
@@ -228,7 +319,7 @@ impl<'tcx> ExtractedBody<'tcx> {
         body_indices: &BTreeMap<u32, usize>,
         instance_indices: &[usize],
     ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
-        self.resolve_with_vtables(body_indices, instance_indices, Vec::new())
+        self.resolve_with_vtables(body_indices, instance_indices, Vec::new(), &BTreeMap::new())
     }
 
     pub(crate) fn resolve_with_vtables(
@@ -236,6 +327,7 @@ impl<'tcx> ExtractedBody<'tcx> {
         body_indices: &BTreeMap<u32, usize>,
         instance_indices: &[usize],
         vtables: Vec<ir::VTableDesc>,
+        snapshots: &BTreeMap<SnapshotOp, usize>,
     ) -> Result<(ir::Body, Option<crate::ffi_exports::ExtractedFfiExport>)> {
         if self.is_external {
             if !self.blocks.is_empty() {
@@ -273,76 +365,44 @@ impl<'tcx> ExtractedBody<'tcx> {
                 }
                 let mut terminator = match terminator {
                     RawTerminator::Resolved(term) => term,
-                    RawTerminator::LocalCall {
-                        callee,
-                        args,
-                        dst,
-                        target,
-                        unwind,
-                    } => {
+                    RawTerminator::LocalCall { callee, args, dst, target, unwind } => {
                         let key = callee.local_def_index.as_u32();
                         let body_index = *body_indices.get(&key).ok_or_else(|| {
                             format!("resolved body index missing for local callee {callee:?}")
                         })?;
-                        ir::Terminator::Call {
-                            callee: body_index,
-                            args,
-                            dst,
-                            target,
-                            unwind,
-                        }
+                        ir::Terminator::Call { callee: body_index, args, dst, target, unwind }
                     }
-                    RawTerminator::InstanceCall {
-                        slot,
-                        args,
-                        dst,
-                        target,
-                        unwind,
-                    } => {
+                    RawTerminator::SnapshotCall { op, args, dst, target, unwind } => {
+                        let callee = *snapshots
+                            .get(&op)
+                            .ok_or_else(|| format!("missing snapshot contract {}", op.path()))?;
+                        ir::Terminator::Call { callee, args, dst, target, unwind }
+                    }
+                    RawTerminator::InstanceCall { slot, args, dst, target, unwind } => {
                         let body_index = *instance_indices.get(slot).ok_or_else(|| {
                             format!("resolved body index missing for instance callee {slot}")
                         })?;
-                        ir::Terminator::Call {
-                            callee: body_index,
+                        ir::Terminator::Call { callee: body_index, args, dst, target, unwind }
+                    }
+                    RawTerminator::LocalCallNe { eq_callee, args, dst, target, unwind } => {
+                        let body_index =
+                            resolve_callee_ref(eq_callee, body_indices, instance_indices)?;
+                        ir::Terminator::CallNe { eq_callee: body_index, args, dst, target, unwind }
+                    }
+                    RawTerminator::LocalChainNext { kept, inserted, args, dst, target, unwind } => {
+                        let resolve = |c| resolve_callee_ref(c, body_indices, instance_indices);
+                        ir::Terminator::CallVia {
+                            via: ir::CallVia::ChainNext { inserted: resolve(inserted)? },
+                            callee: resolve(kept)?,
                             args,
                             dst,
                             target,
                             unwind,
                         }
                     }
-                    RawTerminator::LocalCallNe {
-                        eq_callee,
-                        args,
-                        dst,
-                        target,
-                        unwind,
-                    } => {
-                        let body_index = resolve_callee_ref(
-                            eq_callee,
-                            body_indices,
-                            instance_indices,
-                        )?;
-                        ir::Terminator::CallNe {
-                            eq_callee: body_index,
-                            args,
-                            dst,
-                            target,
-                            unwind,
-                        }
-                    }
-                    RawTerminator::LocalCallVia {
-                        via,
-                        callee,
-                        args,
-                        dst,
-                        target,
-                        unwind,
-                    } => {
-                        let body_index = resolve_callee_ref(
-                            callee,
-                            body_indices,
-                            instance_indices,
-                        )?;
+                    RawTerminator::LocalCallVia { via, callee, args, dst, target, unwind } => {
+                        let body_index =
+                            resolve_callee_ref(callee, body_indices, instance_indices)?;
                         ir::Terminator::CallVia {
                             via,
                             callee: body_index,
@@ -614,6 +674,58 @@ pub(crate) fn extract_stub_body_with_aliasing<'tcx>(
     Ok((extracted, dyn_info))
 }
 
+/// Only the explicit drop-contract path uses a struct as the callee id.
+/// Reconstruct the consuming signature from its lifetime-erased type.
+pub(crate) fn extract_drop_stub(
+    tcx: TyCtxt<'_>,
+    def: LocalDefId,
+    aliasing_mode: ir::AliasingMode,
+) -> Result<ExtractedBody<'_>> {
+    let env = TypingEnv::fully_monomorphized();
+    let raw = tcx.type_of(def).instantiate_identity();
+    let t = tcx
+        .try_normalize_erasing_regions(env, raw)
+        .map_err(|_| "unnormalizable lease type".to_string())?;
+    let handle = types::with_aliasing_mode(aliasing_mode, || ty(tcx, t))?;
+    if !has_lease_drop_contract(def.to_def_id())
+        || !matches!(&handle, ir::Ty::OpaqueHandle(layout) if layout.size() > 0)
+        || !t.needs_drop(tcx, env)
+        || !t.is_freeze(tcx, env)
+        || !t.is_unpin(tcx, env)
+        || !matches!(*t.kind(), ty::Adt(adt, _) if !adt.repr().packed() && adt.did() == def.to_def_id())
+    {
+        return Err("drop contract requires a movable, nonempty byte lease with drop glue".into());
+    }
+    let extracted = ExtractedBody {
+        arg_count: 1,
+        is_unsafe: false,
+        target_feature: None,
+        local_tys: vec![ir::Ty::Unit, handle],
+        blocks: Vec::new(),
+        faulting_blocks: Vec::new(),
+        faulting_items: Vec::new(),
+        faulting_reference: None,
+        identity: drop_stub_identity(tcx, def),
+        runs_library_body: false,
+        is_external: true,
+        abi: ir::AbiKind::Rust,
+        local_callees: Vec::new(),
+        instances: Vec::new(),
+        fn_ptr_refs: Vec::new(),
+        callees: BTreeSet::new(),
+        ffi_export: None,
+        aliasing_mode,
+        tb_local_facts: Vec::new(),
+        tb_struct_field_facts: Vec::new(),
+    };
+    let _ = extracted.clone().resolve(&BTreeMap::new(), &[])?;
+    Ok(extracted)
+}
+
+fn drop_stub_identity(tcx: TyCtxt<'_>, def: LocalDefId) -> String {
+    format!("rust-path-v1::drop-glue::<{}>", canonical_def_path(tcx, def))
+}
+
 /// Translate the provider's exact body under `aliasing_mode`, evaluating all
 /// `required_consts` compile-time obligations before admitting the body.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L265-L271
@@ -711,8 +823,31 @@ fn local_decl_ty<'tcx>(
     used: bool,
 ) -> Result<ir::Ty> {
     let arg_count = body.arg_count;
-    if idx > arg_count && used && let Some(iter) = calls::slice_iter_local(tcx, raw)? {
+    if idx == 2
+        && arg_count == 2
+        && let Some(t) =
+            types::prefix_argument(tcx, raw, body.local_decls[mir::Local::from_usize(1)].ty)?
+    {
+        return Ok(t);
+    }
+    if (idx > arg_count && used
+        || idx == 0 && calls::entry_map(tcx, raw).is_some()
+        || idx == 1 && arg_count == 4 && calls::pair_map(tcx, raw).is_some())
+        && !calls::ordinary_owned_iter(tcx, body, mir::Local::from_usize(idx))
+        && let Some(iter) = calls::slice_iter_local(tcx, raw)?
+    {
+        // iteratorUsesValidFromV2 checks the factory even when selected
+        // by itself, with no caller to check its argument count.
+        if idx == 0
+            && arg_count != 1
+            && types::current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+        {
+            return Err("an entry map factory requires exactly one argument in Tree Borrows".into());
+        }
         return Ok(iter);
+    }
+    if let Some(t) = types::fresh_local(tcx, body, idx) {
+        return Ok(t);
     }
     ir::dead_local_ty(idx, arg_count, used, ty(tcx, raw))
         .or_else(|err| types::buffer_argument(tcx, body, idx).ok_or(err))
@@ -1019,11 +1154,11 @@ fn body_inner_in_mode<'tcx>(
             _ => t.clone(),
         })
         .collect();
-    let check_fragment = match aliasing_mode {
+    let check_fragment = |tys: &[ir::Ty]| match aliasing_mode {
         ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::ConcurrentV2 => {
-            ir::validate_local_ty_fragment
+            ir::validate_local_ty_fragment(tys, aliasing_mode)
         }
-        ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment,
+        ir::AliasingMode::TreeBorrowsV3 => ir::validate_local_tb_fragment(tys),
     };
     check_fragment(&promotable_view).map_err(|error| {
         let refused =
@@ -1134,17 +1269,21 @@ fn body_inner_in_mode<'tcx>(
     let (extra_tys, extra_raw_tys, extra_blocks) = closure_temps.into_parts();
     blocks.extend(extra_blocks);
     for (_, term, _) in &blocks {
-        if let RawTerminator::LocalCall { callee, .. }
-        | RawTerminator::LocalCallNe {
-            eq_callee: CalleeRef::Local(callee),
-            ..
+        if let RawTerminator::SnapshotCall { op, .. } = term {
+            callees.insert(op.identity());
         }
-        | RawTerminator::LocalCallVia {
-            callee: CalleeRef::Local(callee),
-            ..
-        } = term
-            && seen_callees.insert(callee.local_def_index.as_u32())
-        {
+        let targets: &[CalleeRef] = match term {
+            RawTerminator::LocalCall { callee, .. } => &[CalleeRef::Local(*callee)],
+            RawTerminator::LocalCallNe { eq_callee, .. } => std::slice::from_ref(eq_callee),
+            RawTerminator::LocalCallVia { callee, .. } => std::slice::from_ref(callee),
+            RawTerminator::LocalChainNext { kept, inserted, .. } => &[*kept, *inserted],
+            _ => &[],
+        };
+        for target in targets {
+            let CalleeRef::Local(callee) = target else { continue };
+            if !seen_callees.insert(callee.local_def_index.as_u32()) {
+                continue;
+            }
             local_callees.push(*callee);
             // A `CallNe`, `CallVia`, or synthesized user `Drop::drop` callee is
             // reached through a path that `collect_block_callees` does not see,
@@ -1152,7 +1291,11 @@ fn body_inner_in_mode<'tcx>(
             // computes callee shards from `callees`. An uninstantiated callee's
             // identity is `item_identity`, as for a `Body`; monomorphic
             // `CalleeRef::Instance` targets come from `instances` below.
-            callees.insert(item_identity(tcx, callee.to_def_id()));
+            callees.insert(if has_lease_drop_contract(callee.to_def_id()) {
+                drop_stub_identity(tcx, *callee)
+            } else {
+                item_identity(tcx, callee.to_def_id())
+            });
         }
     }
     local_tys.extend(extra_tys);
@@ -1277,7 +1420,13 @@ fn body_inner_in_mode<'tcx>(
         dummy_indices.insert(callee.local_def_index.as_u32(), 0);
     }
     let dummy_instance_indices = vec![0; extracted.instances.len()];
-    let _ = extracted.clone().resolve(&dummy_indices, &dummy_instance_indices)?;
+    let dummy_snapshots = extracted.snapshot_ops().map(|op| (op, 0)).collect();
+    let _ = extracted.clone().resolve_with_vtables(
+        &dummy_indices,
+        &dummy_instance_indices,
+        Vec::new(),
+        &dummy_snapshots,
+    )?;
     let dyn_info = types::collect_dyn_uses_from_body(
         tcx,
         typing_env,

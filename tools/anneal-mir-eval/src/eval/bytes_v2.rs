@@ -22,13 +22,14 @@ use super::{
 use crate::{
     ir::{BinOp, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
-        MemPlace, MemoryState, TargetEndian, owned_valid, ptr_add_in_mem, read_key_enum,
-        ref_valid_in_mem, slice_from_raw_parts_check, str_slice_utf8_in_mem,
+        MemPlace, MemoryState, TargetEndian, layout_of_ty, load_indirect, owned_valid,
+        ptr_add_in_mem, read_key_enum, ref_valid_in_mem, slice_from_raw_parts_check,
+        store_indirect, str_slice_utf8_in_mem, values_disjoint,
     },
     target::TargetLayout,
     value::{
-        AllocByte, FaultDetail, PtrVal, UbClass, Val, bound_payload, has_provenance,
-        is_bound_input, is_byte_cow, is_byte_vec, is_shared_bytes, is_string,
+        AllocByte, FaultDetail, PtrVal, UbClass, Val, bound_payload, check_val, has_provenance,
+        is_bound_input, is_byte_cow, is_byte_vec, is_owned_key_cursor, is_shared_bytes, is_string,
     },
 };
 
@@ -191,6 +192,27 @@ fn borrow_bound(
     returned(Val::AdtVal { variant, payload: Box::new(Val::Tuple(payload)) })
 }
 
+fn check_buffer(src: &Ty, v: &Val) -> Checked {
+    if check_val(v, src, true) { Ok(()) } else { Err(FaultDetail::undefined("invalid key buffer")) }
+}
+
+fn into_owned(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    cow: &Val,
+    dst: &Ty,
+    endian: TargetEndian,
+) -> OpResult {
+    match cow_payload(cow)? {
+        (0, Val::SlicePtr { ptr, len }) => copy_byte_vec(mem, moved, *ptr, *len),
+        (1, vec @ Val::Vec { .. }) => {
+            owned_valid(mem, endian, true, dst, vec)?;
+            returned(vec.clone())
+        }
+        _ => Err(signature_mismatch()),
+    }
+}
+
 /// Evaluate one of the operations of this module.
 pub(super) fn exec_byte_op_v2(
     mem: &mut MemoryState,
@@ -210,6 +232,18 @@ pub(super) fn exec_byte_op_v2(
     };
     let byte_vec = || Ty::Vec { elem: Box::new(Ty::Int(IntTy::U8)) };
     match (op, args) {
+        (
+            CoreCallOp::ArcServiceRef,
+            [(Ty::Ref { mutability: Mutability::Shared, pointee }, Val::Ptr(p))],
+        ) => {
+            let Some(l) = crate::value::arc_service_layout(pointee) else {
+                return Err(signature_mismatch());
+            };
+            ok_if(matches!(dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee }
+                if **pointee == Ty::OpaqueHandle(l)))?;
+            let inner = crate::memory::read_service_arc(mem, endian, pointee, *p)?;
+            returned(Val::Ptr(PtrVal { offset_bytes: 16, ..inner }))
+        }
         (CoreCallOp::OrderingTest { op }, [(Ty::Ordering, Val::Ordering(order))]) => {
             ok_if(*dst_ty == Ty::Bool)?;
             returned(Val::Bool(test_ordering(*op, (*order).into())?))
@@ -225,6 +259,14 @@ pub(super) fn exec_byte_op_v2(
             let lhs = compared_slice(mem, endian, *by_ref, lhs)?;
             let rhs = compared_slice(mem, endian, *by_ref, rhs)?;
             compare_slices(mem, *op, lhs, rhs, dst_ty)
+        }
+        (CoreCallOp::SliceAsRefBytes, [arg]) => {
+            ok_if(is_shared_bytes(dst_ty))?;
+            let (ptr, len) = compared_slice(mem, endian, true, arg)?;
+            let view = Val::SlicePtr { ptr, len };
+            let Ty::Ref { pointee, .. } = dst_ty else { return Err(signature_mismatch()) };
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, &view)?;
+            returned(view)
         }
         (
             CoreCallOp::ArrayAsSlice,
@@ -298,9 +340,91 @@ pub(super) fn exec_byte_op_v2(
                 _ => Err(signature_mismatch()),
             }
         }
+        (
+            CoreCallOp::SliceToVecBytes | CoreCallOp::SliceToVecUsize,
+            [(ty, Val::SlicePtr { ptr, len })],
+        ) => {
+            let words = matches!(op, CoreCallOp::SliceToVecUsize);
+            let e = Ty::Int(if words { IntTy::USIZE } else { IntTy::U8 });
+            ok_if(
+                *ty == shared(Ty::Slice { elem: Box::new(e.clone()) })
+                    && matches!(dst_ty, Ty::Vec { elem } if **elem == e),
+            )?;
+            super::heap_v2::copy_scalar_vec(mem, moved, *ptr, *len, words)
+        }
+        (
+            CoreCallOp::OptionCloneVec | CoreCallOp::OptionVecAsDeref,
+            [(Ty::Ref { mutability: Mutability::Shared, pointee }, ptr)],
+        ) => {
+            let clone = matches!(op, CoreCallOp::OptionCloneVec);
+            ok_if(
+                matches!(pointee.as_ref(), Ty::Option { elem } if is_byte_vec(elem))
+                    && if clone {
+                        pointee.structural_eq(dst_ty)
+                    } else {
+                        matches!(dst_ty, Ty::Option { elem } if is_shared_bytes(elem))
+                    },
+            )?;
+            let Val::OptionVal(opt) = load_pointee(mem, endian, Mutability::Shared, pointee, ptr)?
+            else {
+                return Err(signature_mismatch());
+            };
+            match opt.as_deref() {
+                None => returned(Val::OptionVal(None)),
+                Some(Val::Vec { ptr, len, .. }) if clone => {
+                    copied(copy_byte_vec(mem, moved, *ptr, *len), |v| {
+                        Val::OptionVal(Some(Box::new(v)))
+                    })
+                }
+                Some(Val::Vec { ptr, len, .. }) => {
+                    returned(Val::OptionVal(Some(Box::new(Val::SlicePtr { ptr: *ptr, len: *len }))))
+                }
+                _ => Err(signature_mismatch()),
+            }
+        }
+        (CoreCallOp::CowFromSlice, [(Ty::Ref { mutability: Mutability::Shared, pointee }, _)])
+            if is_byte_vec(pointee) && is_byte_cow(dst_ty) =>
+        {
+            let dst = shared(Ty::Slice { elem: Box::new(Ty::Int(IntTy::U8)) });
+            match exec_heap_op_v2(mem, moved, &CoreCallOp::VecDeref, args, &dst, endian)? {
+                CoreCallValue::Returned(v) => returned(enum_val(0, v)),
+                panic => Ok(panic),
+            }
+        }
         (CoreCallOp::CowFromSlice, [(ty, Val::SlicePtr { ptr, len })]) => {
             ok_if(is_shared_bytes(ty) && is_byte_cow(dst_ty))?;
             returned(enum_val(0, slice_from_raw_parts_check(mem, false, 1, 0, *ptr, *len)?))
+        }
+        (CoreCallOp::CowIdentity, [(ty, key)]) => {
+            ok_if(is_byte_cow(ty) && ty.structural_eq(dst_ty))?;
+            match cow_payload(key)? {
+                (0, Val::SlicePtr { ptr, len }) => {
+                    slice_from_raw_parts_check(mem, false, 1, 0, *ptr, *len)?;
+                }
+                (1, vec @ Val::Vec { .. }) => owned_valid(
+                    mem,
+                    endian,
+                    true,
+                    &Ty::Vec { elem: Box::new(Ty::Int(IntTy::U8)) },
+                    vec,
+                )?,
+                _ => return Err(signature_mismatch()),
+            }
+            returned(key.clone())
+        }
+        (CoreCallOp::OptionMapToVec, [(Ty::Option { elem }, Val::OptionVal(value))]) => {
+            ok_if(
+                is_shared_bytes(elem) && matches!(dst_ty, Ty::Option { elem } if is_byte_vec(elem)),
+            )?;
+            match value.as_deref() {
+                None => returned(Val::OptionVal(None)),
+                Some(Val::SlicePtr { ptr, len }) => {
+                    copied(copy_byte_vec(mem, moved, *ptr, *len), |v| {
+                        Val::OptionVal(Some(Box::new(v)))
+                    })
+                }
+                _ => Err(signature_mismatch()),
+            }
         }
         (CoreCallOp::CowFromVec, [(ty, vec)]) => {
             ok_if(is_byte_vec(ty) && is_byte_cow(dst_ty))?;
@@ -309,14 +433,219 @@ pub(super) fn exec_byte_op_v2(
         }
         (CoreCallOp::CowIntoOwned, [(ty, cow)]) => {
             ok_if(is_byte_cow(ty) && is_byte_vec(dst_ty))?;
-            match cow_payload(cow)? {
-                (0, Val::SlicePtr { ptr, len }) => copy_byte_vec(mem, moved, *ptr, *len),
-                (1, vec @ Val::Vec { .. }) => {
-                    owned_valid(mem, endian, true, dst_ty, vec)?;
-                    returned(vec.clone())
-                }
-                _ => Err(signature_mismatch()),
+            into_owned(mem, moved, cow, dst_ty, endian)
+        }
+        (CoreCallOp::VecIntoIter, [(src, v)]) if crate::value::is_vec_cursor(dst_ty) => {
+            let Ty::Struct(it) = dst_ty else { return Err(signature_mismatch()) };
+            ok_if(matches!(it.fields.as_slice(), [buf, _] if buf.structural_eq(src)))?;
+            check_buffer(src, v)?;
+            returned(Val::Tuple(vec![v.clone(), Val::usize_val(0)]))
+        }
+        (CoreCallOp::VecIntoIterRev, [(src, v)]) => {
+            let (Ty::Struct(a), Ty::Struct(b)) = (src, dst_ty) else {
+                return Err(signature_mismatch());
+            };
+            ok_if(
+                crate::value::is_reversible_cursor(src)
+                    && crate::value::is_reversible_cursor(dst_ty)
+                    && a.fields[0].structural_eq(&b.fields[0]),
+            )?;
+            check_buffer(src, v)?;
+            returned(v.clone())
+        }
+        (
+            CoreCallOp::VecIntoIterNext | CoreCallOp::VecIntoIterNextBack,
+            [(Ty::Ref { mutability: Mutability::Mut, pointee }, arg @ Val::Ptr(at))],
+        ) if crate::value::is_vec_cursor(pointee) => {
+            let back = matches!(op, CoreCallOp::VecIntoIterNextBack);
+            ok_if(!back || crate::value::is_reversible_cursor(pointee))?;
+            let Ty::Struct(cursor) = &**pointee else { return Err(signature_mismatch()) };
+            let [Ty::Vec { elem }, _] = cursor.fields.as_slice() else {
+                return Err(signature_mismatch());
+            };
+            let immediate = matches!(dst_ty, Ty::Option { .. });
+            if let Ty::Option { elem: out } = dst_ty {
+                ok_if(if crate::value::is_stored_pair(elem) {
+                    matches!(&**out, Ty::Tuple { fields }
+                        if fields.len() == 2 && fields.iter().all(is_shared_bytes))
+                } else {
+                    out.structural_eq(elem)
+                })?;
+            } else {
+                ok_if(
+                    !crate::value::is_stored_pair(elem)
+                        && super::options_v2::is_option_enum(dst_ty, elem),
+                )?;
             }
+            let Val::Tuple(fields) = load_pointee(mem, endian, Mutability::Mut, pointee, arg)?
+            else {
+                return Err(signature_mismatch());
+            };
+            let [Val::Vec { ptr, len, .. }, Val::Scalar(i)] = fields.as_slice() else {
+                return Err(signature_mismatch());
+            };
+            let first = i.bits as u64;
+            if first == *len {
+                return returned(if immediate {
+                    Val::OptionVal(None)
+                } else {
+                    Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(vec![])) }
+                });
+            }
+            if first > *len {
+                return Err(FaultDetail::undefined("vector iterator advanced beyond its bound"));
+            }
+            // Only one endpoint moves. A forward drain after a reverse
+            // read cannot visit the transferred suffix.
+            let pos = if back { len - 1 } else { first };
+            let endpoint = super::heap_v2::place(*at, if back { 16 } else { 24 })?;
+            store_indirect(
+                mem,
+                endian,
+                &Ty::Int(IntTy::USIZE),
+                endpoint,
+                &Val::usize_val(if back { pos } else { pos + 1 }),
+                true,
+            )?;
+            let stride = layout_of_ty(elem, true).ok_or_else(signature_mismatch)?.size;
+            let slot = super::heap_v2::place(
+                *ptr,
+                pos.checked_mul(stride)
+                    .ok_or_else(|| FaultDetail::undefined("record offset overflow"))?,
+            )?;
+            let v = load_indirect(mem, endian, elem, slot, true)?
+                .ok_or_else(|| FaultDetail::undefined("uninitialized record"))?;
+            returned(if immediate { Val::OptionVal(Some(Box::new(v))) } else { enum_val(1, v) })
+        }
+        (CoreCallOp::VecIntoIter, [(src, v)])
+            if is_owned_key_cursor(dst_ty) || crate::value::is_bound_cursor(dst_ty) =>
+        {
+            let Ty::Struct(it) = dst_ty else { return Err(signature_mismatch()) };
+            ok_if(matches!(it.fields.as_slice(), [buf] if buf.structural_eq(src)))?;
+            check_buffer(src, v)?;
+            returned(Val::Tuple(vec![v.clone()]))
+        }
+        (
+            CoreCallOp::IterChain,
+            [(a @ Ty::Struct(left), Val::Tuple(xs)), (b @ Ty::Struct(right), Val::Tuple(ys))],
+        ) => {
+            use crate::value::{is_child_chain, is_child_map};
+            let Ty::Struct(out) = dst_ty else { return Err(signature_mismatch()) };
+            let complete = is_child_chain(a, false);
+            ok_if(
+                (is_child_map(a) || complete)
+                    && is_child_map(b)
+                    && is_child_chain(dst_ty, complete)
+                    && out.fields.len() == left.fields.len() + right.fields.len()
+                    && left
+                        .fields
+                        .iter()
+                        .chain(&right.fields)
+                        .zip(&out.fields)
+                        .all(|(t, u)| t.structural_eq(u)),
+            )?;
+            let val = Val::Tuple(xs.iter().chain(ys).cloned().collect());
+            ok_if(check_val(&val, dst_ty, true))?;
+            super::slices_v2::check_payload_valid(mem, endian, dst_ty, &val)?;
+            returned(val)
+        }
+        (CoreCallOp::SliceMap, [(src @ Ty::Struct(it), Val::Tuple(vs)), (f, env)])
+            if (crate::value::is_buffer_cursor(src)
+                && crate::value::is_buffer_cursor(dst_ty)
+                && crate::value::empty_env(f))
+                || (crate::value::is_ring_cursor(src) && crate::value::is_entry_map(dst_ty))
+                || (crate::value::is_bound_cursor(src)
+                    && crate::value::is_bound_cursor(dst_ty))
+                || (crate::value::is_slice_iterator_state(src)
+                    && crate::value::is_index_cursor(dst_ty)) =>
+        {
+            let Ty::Struct(out) = dst_ty else { return Err(signature_mismatch()) };
+            let Some((closure, data)) = out.fields.split_last() else {
+                return Err(signature_mismatch());
+            };
+            ok_if(
+                f.structural_eq(closure)
+                    && data.len() == it.fields.len()
+                    && data.iter().zip(&it.fields).all(|(a, b)| a.structural_eq(b))
+                    && matches!(env, Val::Tuple(_)),
+            )?;
+            let mut fields = vs.clone();
+            fields.push(env.clone());
+            let v = Val::Tuple(fields);
+            if !check_val(&v, dst_ty, true) {
+                return Err(FaultDetail::undefined("invalid borrowed map"));
+            }
+            super::slices_v2::check_payload_valid(mem, endian, dst_ty, &v)?;
+            returned(v)
+        }
+        (CoreCallOp::SliceMap, [(src, val), (f, env)])
+            if crate::value::is_child_map(dst_ty) || crate::value::is_range_map(dst_ty) =>
+        {
+            let Ty::Struct(out) = dst_ty else { return Err(signature_mismatch()) };
+            let [data, closure] = out.fields.as_slice() else { return Err(signature_mismatch()) };
+            let input = match (src, val) {
+                (Ty::Range { elem }, _) if elem.is_usize() && src.structural_eq(data) => val,
+                (Ty::Struct(it), Val::Tuple(fields))
+                    if crate::value::is_record_cursor(src)
+                        && it.fields[0].structural_eq(data)
+                        && fields.len() == 1 =>
+                {
+                    &fields[0]
+                }
+                _ => return Err(signature_mismatch()),
+            };
+            ok_if(f.structural_eq(closure))?;
+            let val = Val::Tuple(vec![input.clone(), env.clone()]);
+            if !check_val(&val, dst_ty, true) {
+                return Err(FaultDetail::undefined("map fields disagree with the cursor"));
+            }
+            super::slices_v2::check_payload_valid(mem, endian, dst_ty, &val)?;
+            returned(val)
+        }
+        (CoreCallOp::SliceMap, [(t @ Ty::Struct(it), Val::Tuple(vals)), (f, Val::Unit)])
+            if is_owned_key_cursor(t) && is_owned_key_cursor(dst_ty) =>
+        {
+            let Ty::Struct(map) = dst_ty else { return Err(signature_mismatch()) };
+            let ([src], [v], [buf, g]) =
+                (it.fields.as_slice(), vals.as_slice(), map.fields.as_slice())
+            else {
+                return Err(signature_mismatch());
+            };
+            ok_if(src.structural_eq(buf) && f.structural_eq(g))?;
+            check_buffer(src, v)?;
+            returned(Val::Tuple(vec![v.clone(), Val::Unit]))
+        }
+        (CoreCallOp::VecCollectOwned, [(t @ Ty::Struct(it), Val::Tuple(vals))])
+            if is_owned_key_cursor(t) =>
+        {
+            let Ty::Vec { elem: out } = dst_ty else { return Err(signature_mismatch()) };
+            ok_if(is_byte_vec(out))?;
+            let (
+                [src @ Ty::Vec { elem }, Ty::FnDef { .. }],
+                [v @ Val::Vec { ptr, len, .. }, Val::Unit],
+            ) = (it.fields.as_slice(), vals.as_slice())
+            else {
+                return Err(signature_mismatch());
+            };
+            check_buffer(src, v)?;
+            owned_valid(mem, endian, true, src, v)?;
+            if !values_disjoint(mem, endian, core::slice::from_ref(src), core::slice::from_ref(v)) {
+                return Err(FaultDetail::undefined("overlapping key buffers"));
+            }
+            // The cursor checks both layouts and the complete source
+            // allocation before the first in-place conversion.
+            for i in 0..*len {
+                let slot = super::heap_v2::place(*ptr, i * 24)?;
+                let key = load_indirect(mem, endian, elem, slot, true)?
+                    .ok_or_else(|| FaultDetail::undefined("uninitialized key"))?;
+                match into_owned(mem, moved, &key, out, endian)? {
+                    CoreCallValue::Returned(val) => {
+                        store_indirect(mem, endian, out, slot, &val, true)?
+                    }
+                    panic @ CoreCallValue::Panicked(_) => return Ok(panic),
+                }
+            }
+            returned(v.clone())
         }
         _ => Err(signature_mismatch()),
     }

@@ -2365,6 +2365,13 @@ reason = "tier1_candidate"
 note = "Pure integer helper; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "sliceAsRefBytes"
+rust_variant = "SliceAsRefBytes"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Read a shared byte slice through AsRef on a shared reference."
+
+[[excluded]]
 lean_ctor = "arrayAsSlice"
 rust_variant = "ArrayAsSlice"
 dispatch = "both"
@@ -2406,11 +2413,25 @@ reason = "tier1_candidate"
 note = "Move a Vec into a Cow without copying."
 
 [[excluded]]
+lean_ctor = "cowIdentity"
+rust_variant = "CowIdentity"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Move a Cow through the reflexive Into implementation."
+
+[[excluded]]
 lean_ctor = "cowIntoOwned"
 rust_variant = "CowIntoOwned"
 dispatch = "both"
 reason = "tier1_candidate"
 note = "Copy borrowed bytes or reuse the owned Vec."
+
+[[excluded]]
+lean_ctor = "arcServiceRef"
+rust_variant = "ArcServiceRef"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Project an authenticated shared service from its borrowed Arc."
 
 [[excluded]]
 lean_ctor = "arcAsBytes"
@@ -2427,8 +2448,128 @@ note = "Sequential Tree Borrows only, with one checked byte Arc clone in a retur
 [[excluded]]
 lean_ctor = "sliceToVecBytes"
 rust_variant = "SliceToVecBytes"
+dispatch = "both"
 reason = "tier1_candidate"
-note = "Sequential Tree Borrows byte slice copy using the pinned TrivialClone specialization."
+note = "Copy bytes using the pinned TrivialClone specialization."
+
+[[excluded]]
+lean_ctor = "sliceToVecUsize"
+rust_variant = "SliceToVecUsize"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Copy a shared slice of indexes into a fresh Vec."
+
+[[excluded]]
+lean_ctor = "vecPop"
+rust_variant = "VecPop"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Move the last initialized record out of a Vec."
+
+[[excluded]]
+lean_ctor = "sliceLastMut"
+rust_variant = "SliceLastMut"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the last element of a mutable range or child slice."
+
+[[excluded]]
+lean_ctor = "optionCloneVec"
+rust_variant = "OptionCloneVec"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Clone an optional owned byte separator."
+
+[[excluded]]
+lean_ctor = "optionVecAsDeref"
+rust_variant = "OptionVecAsDeref"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the bytes of a present Vec without taking ownership."
+
+[[excluded]]
+lean_ctor = "vecIntoIterRev"
+rust_variant = "VecIntoIterRev"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Move a page path into its reverse adapter or forward that adapter."
+
+[[excluded]]
+lean_ctor = "vecIntoIterNextBack"
+rust_variant = "VecIntoIterNextBack"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Shorten the remaining path and transfer its last page lease."
+
+[[excluded]]
+lean_ctor = "optionMapToVec"
+rust_variant = "OptionMapToVec"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Copy an optional byte slice with the authenticated to_vec function item."
+
+[[excluded]]
+lean_ctor = "vecExtendMove"
+rust_variant = "VecExtendMove"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Transfer an owned vector of child records and release its old buffer."
+
+[[excluded]]
+lean_ctor = "dequeLen"
+rust_variant = "DequeLen"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Read the count of initialized range pairs in a Global deque."
+
+[[excluded]]
+lean_ctor = "dequeReserve"
+rust_variant = "DequeReserve"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Grow a circular buffer of range pairs, including a wrapped prefix."
+
+[[excluded]]
+lean_ctor = "dequePushFront"
+rust_variant = "DequePushFront"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Move the head back one slot and write one pair of ranges."
+
+[[excluded]]
+lean_ctor = "dequeExtend"
+rust_variant = "DequeExtend"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Move a vector of range pairs to the back of a Global deque."
+
+[[excluded]]
+lean_ctor = "optionEqWordRef"
+rust_variant = "OptionEqWordRef"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Compare two optional shared usize references by their integers."
+
+[[excluded]]
+lean_ctor = "optionOrRange"
+rust_variant = "OptionOrRange"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Keep the first populated optional range loan."
+
+[[excluded]]
+lean_ctor = "rangeIsEmpty"
+rust_variant = "RangeIsEmpty"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Compare the endpoints of a shared half-open usize range."
+
+[[excluded]]
+lean_ctor = "iterChain"
+rust_variant = "IterChain"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Join private mapped ranges around an iterator of shared records."
 
 [[excluded]]
 lean_ctor = "strToString"
@@ -2456,6 +2597,13 @@ rust_variant = "BoundAsRef"
 dispatch = "both"
 reason = "tier1_candidate"
 note = "Borrow a range endpoint without moving the key."
+
+[[excluded]]
+lean_ctor = "vecIndexRange"
+rust_variant = "VecIndexRange"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the checked subrange of a vector as a shared slice."
 
 [[excluded]]
 lean_ctor = "vecIndexFull"
@@ -2646,35 +2794,42 @@ note = "Borrow the same slice or clone the owned bytes."
 [[excluded]]
 lean_ctor = "vecIntoIter"
 rust_variant = "VecIntoIter"
-dispatch = "tree_borrows"
+dispatch = "both"
 reason = "tier1_candidate"
-note = "Transfer a vector of shared byte pairs into its private cursor."
+note = "Transfer a vector of byte keys or shared byte pairs to its cursor."
+
+[[excluded]]
+lean_ctor = "vecCollectOwned"
+rust_variant = "VecCollectOwned"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Collect byte keys in place, copying only borrowed bytes."
 
 [[excluded]]
 lean_ctor = "vecIntoIterNext"
 rust_variant = "VecIntoIterNext"
-dispatch = "tree_borrows"
+dispatch = "both"
 reason = "tier1_candidate"
 note = "Move the next pair of shared byte slices out of a vector."
 
 [[excluded]]
 lean_ctor = "sliceTake"
 rust_variant = "SliceTake"
-dispatch = "tree_borrows"
+dispatch = "both"
 reason = "tier1_candidate"
 note = "Bound a private iterator over a slice of byte Cow values."
 
 [[excluded]]
 lean_ctor = "sliceMap"
 rust_variant = "SliceMap"
-dispatch = "tree_borrows"
+dispatch = "both"
 reason = "tier1_candidate"
-note = "Retain a noncapturing adapter for a usize sum."
+note = "Keep the mapper with the cursor until sum or collect."
 
 [[excluded]]
 lean_ctor = "sliceTakeWhile"
 rust_variant = "SliceTakeWhile"
-dispatch = "tree_borrows"
+dispatch = "both"
 reason = "tier1_candidate"
 note = "Attach a static predicate to a private zip of borrowed byte iterators."
 
@@ -2820,15 +2975,16 @@ note = "Tree Borrows shared and mutable projections of the active Option field."
 [[excluded]]
 lean_ctor = "optionExpect"
 rust_variant = "OptionExpect"
+dispatch = "both"
 reason = "tier1_candidate"
-note = "Tree Borrows Option::expect with a protected panic message."
+note = "Option::expect validates the message, including on the success path."
 
 [[excluded]]
 lean_ctor = "optionFallback"
 rust_variant = "OptionFallback"
 dispatch = "both"
 reason = "tier1_candidate"
-note = "Tree Borrows index defaults and explicit index or shared-reference fallbacks."
+note = "Index defaults and explicit index fallbacks, plus shared references in Tree Borrows."
 
 [[excluded]]
 lean_ctor = "tryBranchResult"

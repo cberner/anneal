@@ -122,7 +122,8 @@ theorem count_slice {cm : CallerMemory} {p : PtrVal} {n : UInt64}
       unfold execSliceSubsliceOutcome
       have ok : refValidInMem m .shared (.slice byteTy) (.slicePtr p n) =
           .ok () := hv
-      rw [ite_bool_false (b := !isSizedNoRefV2Ty byteTy) rfl,
+      rw [ite_bool_false (b := !(isSizedNoRefV2Ty byteTy || isSharedRecord byteTy &&
+        Mutability.beq .shared .shared && Mutability.beq .shared .shared)) rfl,
         ite_bool_false (b := Mutability.beq .shared .shared &&
           Mutability.beq .shared .mut) rfl, ok]
       dsimp only

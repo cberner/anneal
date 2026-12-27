@@ -100,7 +100,13 @@ fn an_assumed_function_that_returns_a_reference_keeps_every_call() {
             let mut items = tcx.hir_crate_items(()).definitions();
             let stub_def = items.find(|d| tcx.def_path_str(d.to_def_id()) == stub).unwrap();
             let stubs = std::iter::once(stub_def.to_def_id());
-            let _scope = enter_stub_scope(tcx, stubs, ir::AliasingMode::NoAliasingV2);
+            let _scope = enter_stub_scope(
+                tcx,
+                stubs,
+                std::iter::empty(),
+                false,
+                ir::AliasingMode::NoAliasingV2,
+            );
             let expansion = expand_library_calls(tcx, TypingEnv::fully_monomorphized(), &body);
             assert_eq!(expansion.sites.len(), usize::from(replaced), "{stub}");
             let kept = expansion.kept.get(&mir::START_BLOCK);

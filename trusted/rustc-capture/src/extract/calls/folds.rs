@@ -25,30 +25,34 @@ use crate::{
     ir,
 };
 
-/// Require the exact Iter -> Take -> Map chain. The representation
-/// retains the slice and limit. The mapper is a drop-free ZST selected
+/// A shared Iter over Cow bytes or byte pairs. The representation
+/// retains the slice and any Take limit. A zero-sized mapper is selected
 /// by its closure type, which is also part of the Map cursor's identity.
-pub(super) fn cow_iter<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> {
+pub(super) fn buffer_iter<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> {
     let ty::Adt(adt, args) = *raw.kind() else { return None };
     let elem = args.types().next()?;
-    (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+    (current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
         && core_def_path(tcx, adt.did()).as_deref() == Some("core::slice::iter::Iter")
-        && matches!(*elem.kind(), ty::Adt(e, _)
-            if super::core_or_alloc_def_path(tcx, e.did()).as_deref() == Some("alloc::borrow::Cow"))
-        && ty(tcx, elem).is_ok_and(|e| e.is_byte_cow()))
+        && (matches!(*elem.kind(), ty::Adt(e, _)
+            if super::core_or_alloc_def_path(tcx, e.did()).as_deref() == Some("alloc::borrow::Cow")
+            && ty(tcx, elem).is_ok_and(|e| e.is_byte_cow()))
+            || matches!(*elem.kind(), ty::Tuple(_))
+                && ty(tcx, elem)
+                    .and_then(|e| super::super::types::vec_element(tcx, elem, e))
+                    .is_ok_and(|e| e.is_byte_pair())))
     .then_some(elem)
 }
 
-pub(super) fn cow_take<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> {
+pub(super) fn buffer_take<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> {
     let ty::Adt(adt, args) = *raw.kind() else { return None };
     if core_def_path(tcx, adt.did()).as_deref() != Some("core::iter::adapters::take::Take") {
         return None;
     }
-    cow_iter(tcx, args.types().next()?)
+    buffer_iter(tcx, args.types().next()?)
 }
 
 fn map_item<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> {
-    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+    if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2 {
         return None;
     }
     let ty::Adt(adt, args) = *raw.kind() else { return None };
@@ -57,7 +61,9 @@ fn map_item<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Option<ty::Ty<'tcx>> 
     {
         return Some(tcx.types.usize);
     }
-    cow_take(tcx, raw)
+    buffer_take(tcx, raw)
+        .filter(|e| !matches!(e.kind(), ty::Tuple(_)))
+        .or_else(|| buffer_iter(tcx, raw).filter(|e| matches!(e.kind(), ty::Tuple(_))))
 }
 
 fn static_mapper<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>, elem: ty::Ty<'tcx>) -> bool {

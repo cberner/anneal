@@ -105,11 +105,14 @@ theorem structAt_of_refValid {m : MemoryState} {r : Mutability}
     (hNoString : ∀ vs, stringFieldsValidV2 m l fs vs = true :=
       by exact fun _ => rfl) :
     ∃ aid a vs, StructAtV2 m (Mutability.beq r .mut) l fs lay p aid a vs := by
-  have hPt : (!isSupportedV2PointeeTy (.struct_ l fs) &&
-      !(isIteratorReceiverV2 (.struct_ l fs) ||
-        isOwnedDataTyV2 (.struct_ l fs))) = false := by
+  have hPt : unsupportedSizedRefV2 (.struct_ l fs) = false := by
+    unfold unsupportedSizedRefV2
     rw [hOwned, Bool.or_true]
     exact Bool.and_false _
+  have view : isByteViewV2 (.struct_ l fs) = false := by
+    cases fs with
+    | nil => rfl
+    | cons t _ => cases t <;> first | rfl | cases hOwned
   rw [refValidInMem_ptr_eq m r _ p rfl rfl] at h
   unfold refPtrBody at h
   rw [iteF _ (show isKeyEnumReceiverV2 (.struct_ l fs) = false from rfl),
@@ -157,6 +160,10 @@ theorem structAt_of_refValid {m : MemoryState} {r : Mutability}
         | none => cases h
         | some vs =>
           dsimp only at h
+          rw [view, iteF false rfl] at h
+          cases loans : keyBufferLoansV2 m (.struct_ l fs) (.tuple vs)
+          · rw [loans] at h; cases h
+          rw [loans] at h
           refine ⟨aid, a, vs, hP, hAcc, hD, ?_⟩
           unfold FieldsWalkV2
           change (match (if !stringFieldsValidV2 m l fs vs then
@@ -634,7 +641,7 @@ theorem vecLike_field {m : MemoryState} {l : StructLayout} {fs : List MirTy}
       rw [ble_of_le hAcc.bounds]
       rfl
     · rw [hDec']
-      exact valid_of_walk hWalk
+      cases hT <;> exact valid_of_walk hWalk
   refine ⟨hRef, ?_⟩
   unfold readOwnedRefV2
   rw [iteF _ (show (isUnsizedTy t || !isOwnedDataTyV2 t) = false from by
@@ -1056,6 +1063,10 @@ theorem TwoFieldsV2.second_ok {m : MemoryState} {w : IntWidth} {s : Bool}
     rw [ble_of_le hAcc.bounds]
     rfl
   · rw [hDec]
+    have view : isByteViewV2 u = false := by cases hP <;> rfl
+    have loans : keyBufferLoansV2 m u x = .ok [] := by cases hP <;> rfl
+    dsimp only
+    rw [view, loans]
     exact valid_of_walk (walk_of_plain x hP)
 
 /-- `Clone::clone` of the second field. -/

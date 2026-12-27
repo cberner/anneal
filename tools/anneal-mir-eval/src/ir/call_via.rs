@@ -24,6 +24,8 @@ pub enum CallVia {
     /// `PartialOrd` default comparison (`lt`/`le`/`gt`/`ge`) forwarding to
     /// `partial_cmp`.
     PartialOrd { greater: bool, or_equal: bool },
+    /// `bool::then` calls the captured closure only on true.
+    BoolThen,
     /// `Option::map`, which calls the closure on `Some`.
     OptionMap,
     /// `Option::map_or` forwarding to the captured closure on `Some`.
@@ -32,6 +34,14 @@ pub enum CallVia {
     WindowsAll,
     /// `Iterator::sum` over mapped slice elements.
     MappedSum,
+    /// Extend a vector with a mapped range.
+    ExtendMap,
+    /// Choose the preserved or inserted mapper on a private Chain.
+    ChainNext { inserted: u32 },
+    /// Advance a borrowed map and invoke its callback once on Some.
+    MapNext,
+    /// Collect a mapped ring or range with a static callback.
+    CollectMap,
     /// Count a prefix of a zipped byte iterator under a captured predicate.
     PrefixCount,
 }

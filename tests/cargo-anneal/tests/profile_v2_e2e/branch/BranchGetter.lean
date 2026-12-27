@@ -55,17 +55,22 @@ private theorem no_conflict (body : Body) (fs : List FrameTb)
         rw [heap]
         exact ih ok
 
-noncomputable def guarded (k : Link) (body : Body) (r : StepResult StateTb TerminalOut) :=
+noncomputable def guarded (k : Link) (body : Body) (r : StepResult StateTb TerminalOut) :
+    StepResult StateTb TerminalOut :=
   let conflict := k.rest.any fun fr => match get program.bodies fr.frame.defId with
     | some b => tbArcViewConflict b body true
     | none => true
-  continuing (if conflict then .fault .unsupported else r)
+  match (if conflict then .fault .unsupported else tbContinueStep r) with
+  | .step st => .step st
+  | .done (out, _) => .done out
+  | .fault k => .fault k
 
 theorem Clear.run {k : Link} (ok : Clear k) {body : Body} (r : StepResult StateTb TerminalOut) :
     guarded k body r = continuing r := by
   unfold guarded
   dsimp only
   rw [ite_bool_false (no_conflict body k.rest ok)]
+  rfl
 
 /-- Unary `&self -> usize` calls share the same calling convention despite
 different destination and scratch slots in the captured callers. -/

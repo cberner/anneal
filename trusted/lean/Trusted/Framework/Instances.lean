@@ -800,7 +800,7 @@ noncomputable def readOnlyQueryTb (p : Program) (b : Body) : Bool :=
 argument tags, opens the new frame and retags the argument at entry.
 Only this alternative rule accepts a signature without executable MIR. -/
 noncomputable def startQueryTb (p : Program) (s : StateTb) :
-    Option (Body × StepResult StateTb TerminalOut) :=
+    Option (Body × StepResult StateTb (TerminalOut × StateTb)) :=
   match s.frames with
   | [] => none
   | f :: rest =>

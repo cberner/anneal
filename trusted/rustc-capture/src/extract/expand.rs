@@ -502,8 +502,9 @@ fn runs_provided_loop<'tcx>(
 /// Whether the call lowers to a [`ir::CoreCallOp`] with operand and result
 /// types that the model admits for it, or to [`ir::CallVia::OptionMapOr`] if
 /// `map_or`. Some contracts cover only part of the types their function can be
-/// called with: `Option::is_none` has one for an integer payload and none for a
-/// `Vec`.
+/// called with. Prefer the library body of an Option query on an owned
+/// byte vector. If expansion is disallowed (e.g. a stub supplies a reference),
+/// ordinary lowering must still validate the dedicated contract.
 ///
 /// `calls::terminator` lowers some library calls in other ways. In the default
 /// profile, [`expandable`] lists none of these functions but `Option::map_or`.
@@ -515,13 +516,25 @@ fn has_contract<'tcx>(
     map_or: bool,
     signature: impl Iterator<Item = ty::Ty<'tcx>>,
 ) -> bool {
-    let Ok(tys) = signature.map(|t| ty(tcx, t)).collect::<Result<Vec<_>>>() else { return false };
+    // Use the same local representation as extract::local_decl_ty. In
+    // particular, IntoIter<Cow<[u8]>> stores the owning vector until
+    // collect consumes it. It is not a general-purpose Vec iterator.
+    let local = |t| match super::calls::slice_iter_local(tcx, t)? {
+        Some(iter) => Ok(iter),
+        None => ty(tcx, t),
+    };
+    let Ok(tys) = signature.map(local).collect::<Result<Vec<_>>>() else { return false };
     let args = (1..tys.len() as u32).map(|local| ir::Operand::Move { local }).collect();
     let call = if map_or {
         let (via, unwind) = (ir::CallVia::OptionMapOr, ir::UnwindAction::Unreachable);
         ir::Terminator::CallVia { via, callee: 0, args, dst: 0, target: Some(1), unwind }
     } else {
         let Ok(op) = core_call_op(tcx, typing_env, def, generic_args) else { return false };
+        if matches!(&op, ir::CoreCallOp::OptionIsNone { inner }
+            | ir::CoreCallOp::OptionIsSome { inner } if inner.is_byte_vec())
+        {
+            return false;
+        }
         core_call(op, args)
     };
     admits(call, &tys)
@@ -623,6 +636,25 @@ fn expandable_call<'tcx>(
         return None;
     }
     let result = destination.ty(body, tcx).ty;
+    // These private cursors have contracts on the original MIR call.
+    // Replacing it with a library loop loses the callback or exposes
+    // fields of the cursor. Ordinary lowering still checks the callee,
+    // all argument types, the destination and every use of the cursor.
+    let locals = &body.local_decls;
+    let private_map = |ty| {
+        super::calls::entry_map(tcx, ty).is_some() || super::calls::bound_map(tcx, ty).is_some()
+    };
+    if super::calls::is_mapped_sum(tcx, locals, func, args)
+        || super::calls::is_prefix_count(tcx, locals, func, args)
+        || super::calls::is_take_while(tcx, locals, func, args, result)
+        || super::calls::is_slice_map_call(tcx, locals, func, args, result)
+        || ((private_map(result)
+            || matches!(&args[..], [arg] if private_map(arg.node.ty(locals, tcx))))
+            && super::calls::record_call(tcx, locals, func, args, result))
+        || super::calls::is_windows_all(tcx, locals, func, args)
+    {
+        return None;
+    }
     let signature = std::iter::once(result).chain(args.iter().map(|arg| arg.node.ty(body, tcx)));
     let map_or = is_static_option_map(tcx, &body.local_decls, func, args);
     if has_contract(tcx, typing_env, def, generic_args, map_or, signature) {

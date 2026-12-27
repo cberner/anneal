@@ -636,7 +636,23 @@ fn inspect_local_tb_facts<'tcx>(
         if let Some(facts) = compute_pointee_facts(tcx, typing_env, pointee)? {
             out.push((idx, facts));
         }
-        if visible_non_freeze(tcx, typing_env, idx, pointee, ir_ty)? {
+        // A builder can hold a shared, non-Freeze service slot.
+        // Record each field's compiler facts just as for the owner,
+        // in addition to the shallow retag of the frozen container.
+        if let Some(Ty::Ref { pointee: builder, .. }) = ir_ty
+            && builder.is_service_buffer()
+            && pointee.is_freeze(tcx, typing_env)
+        {
+            collect_struct_field_facts(
+                tcx,
+                typing_env,
+                pointee,
+                builder,
+                MAX_FREEZE_VISIT_DEPTH,
+                struct_facts,
+                &format!("builder _{idx}"),
+            )?;
+        } else if visible_non_freeze(tcx, typing_env, idx, pointee, ir_ty)? {
             return Err(format!(
                 "local _{idx} has nested reference/Box to `!Freeze` pointee, which is \
                  unsupported until per-field TbTypeMeta lands: {raw_ty:?}"

@@ -245,7 +245,8 @@ private theorem test (h : Ready d s) (valid : WriterHeap.Valid s.mem x)
     rw [widthLayout, start]
     dsimp only
     rw [ite_bool_false (b := Nat.beq 16 0) rfl,
-      ite_bool_true (b := MirTy.beq opt opt) rfl,
+      ite_bool_true (b := MirTy.beq opt (.option usize) ||
+        MirTy.beq opt (.option (.vec (.int .i8 false)))) rfl,
       show IntWidth.isize.byteSize = 8 from rfl, readInt]
     dsimp only
     rw [show (z.apply st).mem = st.mem from rfl, result]

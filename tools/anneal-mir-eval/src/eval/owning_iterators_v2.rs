@@ -13,13 +13,13 @@
 //! The array or buffer keeps the bytes of an item that has moved out. No later
 //! operation reads them.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 
 use super::{
     CoreCallValue, MoveTracker,
     heap_v2::{self, VecPlace},
     iterators_v2::no_verdict,
-    options_v2::is_option_enum,
+    options_v2::option_item,
     slices_v2::load_receiver,
     store_indirect_tracked,
     values_v2::{OpResult, returned, signature_mismatch},
@@ -75,21 +75,6 @@ fn take_item(
     let owned = Vec::from([Owned::Alloc(place.alloc_id)]);
     OwnedBuffers { mem, endian, is_mut: true, owned }.check(elem, &item).map_err(no_verdict)?;
     Ok(item)
-}
-
-/// `item` as a value of type `ty`, which is `Option<elem>` in either form
-/// (`optionItemV2`).
-fn option_item(ty: &Ty, elem: &Ty, item: Option<Val>) -> Checked<Val> {
-    if matches!(ty, Ty::Option { elem: inner } if inner.structural_eq(elem)) {
-        return Ok(Val::OptionVal(item.map(Box::new)));
-    }
-    let native = !matches!(elem, Ty::Ref { .. })
-        && layout_of_ty(&Ty::Option { elem: Box::new(elem.clone()) }, true).is_some();
-    if native || !is_option_enum(ty, elem) {
-        return Err(signature_mismatch());
-    }
-    let fields: Vec<Val> = item.into_iter().collect();
-    Ok(Val::AdtVal { variant: fields.len(), payload: Box::new(Val::Tuple(fields)) })
 }
 
 fn index(val: &Val) -> Checked<u64> {

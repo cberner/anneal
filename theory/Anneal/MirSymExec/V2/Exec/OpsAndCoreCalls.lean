@@ -428,17 +428,38 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .cowClone
   | .cowFromSlice
   | .cowFromVec
+  | .cowIdentity
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .vecIndexRange
+  | .arcServiceRef
   | .arcAsBytes
   | .arcCloneBytes
   | .boundMapBytes
   | .sliceToVecBytes
+  | .iterChain
+  | .rangeIsEmpty
+  | .optionOrRange
+  | .optionEqWordRef
+  | .dequeExtend
+  | .dequePushFront
+  | .dequeReserve
+  | .dequeLen
+  | .vecExtendMove
+  | .optionMapToVec
+  | .vecIntoIterNextBack
+  | .vecIntoIterRev
+  | .optionVecAsDeref
+  | .optionCloneVec
+  | .sliceLastMut
+  | .vecPop
+  | .sliceToVecUsize
   | .strToString
   | .stringAsStr
   | .vecIntoIter
   | .vecIntoIterNext
+  | .vecCollectOwned
   | .sliceTake
   | .sliceMap
   | .sliceTakeWhile
@@ -466,7 +487,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
-  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice | .sliceAsRefBytes
   | .unitPartialEq _
   | .scalarClone _
   | .ptrIsNull _ _
@@ -742,17 +763,38 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .cowClone
   | .cowFromSlice
   | .cowFromVec
+  | .cowIdentity
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .vecIndexRange
+  | .arcServiceRef
   | .arcAsBytes
   | .arcCloneBytes
   | .boundMapBytes
   | .sliceToVecBytes
+  | .iterChain
+  | .rangeIsEmpty
+  | .optionOrRange
+  | .optionEqWordRef
+  | .dequeExtend
+  | .dequePushFront
+  | .dequeReserve
+  | .dequeLen
+  | .vecExtendMove
+  | .optionMapToVec
+  | .vecIntoIterNextBack
+  | .vecIntoIterRev
+  | .optionVecAsDeref
+  | .optionCloneVec
+  | .sliceLastMut
+  | .vecPop
+  | .sliceToVecUsize
   | .strToString
   | .stringAsStr
   | .vecIntoIter
   | .vecIntoIterNext
+  | .vecCollectOwned
   | .sliceTake
   | .sliceMap
   | .sliceTakeWhile
@@ -773,7 +815,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .tryBranchResult _ _ | .tryBranchOption _
   | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
-  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice | .sliceAsRefBytes
   | .unitPartialEq _ | .scalarClone _
   | .ptrIsNull _ _ | .ptrIsAligned _ _ | .ptrReadUnaligned _ _
   | .ptrNull _ _ | .ptrSliceFromRawParts _ _

@@ -544,6 +544,19 @@ impl StructTy {
         self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:iterator:"))
     }
 
+    pub(crate) fn service_arc_layout(&self) -> Option<(u32, usize, u32)> {
+        let id = self.synthetic.as_deref()?.strip_prefix(Ty::SERVICE_ARC_KEY)?.parse().ok()?;
+        let [Ty::RawPtr { mutability: Mutability::Shared, pointee }] = self.fields() else {
+            return None;
+        };
+        let Ty::Array { elem, len } = &**pointee else { return None };
+        (elem.is_byte() && *len > 16 && len.is_multiple_of(8)).then(|| (id, len - 16, 3))
+    }
+
+    fn is_stored_byte_pair(&self) -> bool {
+        self.synthetic.as_deref().is_some_and(|key| key.starts_with("anneal:byte-pair:v1:"))
+    }
+
     fn is_enumerate(&self) -> bool {
         self.synthetic.as_deref().is_some_and(|key| key.starts_with(Ty::ENUMERATE_KEY))
     }
@@ -554,6 +567,12 @@ impl StructTy {
         let id = self.layout.id();
         if self.synthetic.as_deref() == Some(Ty::STRING_KEY) {
             StructIdRange::OwnedBytes.id(0)
+        } else if self.synthetic.as_deref() == Some(Ty::DEQUE_KEY) {
+            StructIdRange::OwnedBytes.id(2)
+        } else if let Some((service, _, _)) = self.service_arc_layout() {
+            StructIdRange::ServiceArc.id(service)
+        } else if self.is_stored_byte_pair() {
+            StructIdRange::StoredPair.id(id)
         } else if self.is_vector_view() {
             StructIdRange::VectorView.id(id)
         } else if self.is_unread_storage() {
@@ -694,11 +713,12 @@ impl StructTy {
         field_offsets: Vec<usize>,
         fields: Vec<Ty>,
     ) -> Result<Self, String> {
+        let buffer = Ty::is_service_buffer_fields(&fields);
         // The other modes admit no reference data beyond the fields that they
         // share.
         let ref_data = AliasingMode::current() == AliasingMode::NoAliasingV2;
         Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
-            f.is_struct_field_v2() || (ref_data && f.is_ref_data_v2())
+            buffer || f.is_struct_field_v2() || (ref_data && f.is_ref_data_v2())
         })
     }
 
@@ -719,7 +739,8 @@ impl StructTy {
             f.is_struct_field_v2()
                 || f.is_supported_tb_struct_field()
                 || f.is_buffer_owner_tb()
-                || f.cow_slice_element().is_some()
+                || f.buffer_slice_element().is_some()
+                || f.record_slice_element().is_some()
         })
     }
 
@@ -737,7 +758,16 @@ impl StructTy {
             return Err("synthetic struct key must be non-empty".into());
         }
         let id = synthetic_struct_id(&key);
-        let sty = Self::try_new_ptr_or_ref_tb(id, size, align_log2, field_offsets, fields)?;
+        let sty = if key.starts_with("anneal:closure:v1:")
+            && (Ty::is_leaf_factory_fields(&fields)
+                || matches!(fields.as_slice(), [loan] if loan.is_entry_buffer_ref()))
+        {
+            Self::try_new_with(id, size, align_log2, field_offsets, fields, |t| {
+                matches!(t, Ty::Ref { mutability: Mutability::Shared, .. })
+            })?
+        } else {
+            Self::try_new_ptr_or_ref_tb(id, size, align_log2, field_offsets, fields)?
+        };
         Ok(Self { synthetic: Some(key), ..sty })
     }
 
@@ -931,6 +961,33 @@ impl StructTy {
         }
         let key = tuple_struct_key(size, align_log2, &field_offsets, &fields)?;
         Self::try_new_synthetic_ptr_or_ref_tb(key, size, align_log2, field_offsets, fields)
+    }
+
+    /// Profile v2 gives stored pairs a separate id range. Their loan
+    /// and framing rules must never apply to a plain record or to a
+    /// Tree Borrows tuple with the same field types.
+    pub(crate) fn try_new_stored_byte_pair(
+        size: usize,
+        align_log2: u32,
+        field_offsets: Vec<usize>,
+        fields: Vec<Ty>,
+    ) -> Result<Self, String> {
+        if size != 32
+            || align_log2 != 3
+            || !matches!(field_offsets.as_slice(), [0, 16] | [16, 0])
+            || fields.len() != 2
+            || !fields.iter().all(Ty::is_shared_bytes)
+        {
+            return Err("expected two shared byte slices with the target layout".into());
+        }
+        let tuple = tuple_struct_key(size, align_log2, &field_offsets, &fields)?;
+        Self::try_new_synthetic_ptr_or_ref_tb(
+            format!("anneal:byte-pair:v1:{tuple}"),
+            size,
+            align_log2,
+            field_offsets,
+            fields,
+        )
     }
 
     /// Mark this synthetic struct as an instantiation of the generic
@@ -2671,9 +2728,14 @@ impl Ty {
 
     /// A borrowed range enum or a payload enum with at least one reference
     /// and only [`Self::is_ref_enum_field_v2`] fields, such as `Result<&T, E>`.
-    /// Mirrors `Trusted.MirSemantics.isRefEnumTyV2`.
+    /// Also allow the byte slice in `ControlFlow<Option<Infallible>, &[u8]>`
+    /// produced by `?`. Mirrors `Trusted.MirSemantics.isRefEnumTyV2`.
     pub fn is_ref_enum_v2(&self) -> bool {
-        if self.is_borrowed_range_enum() {
+        if self.is_borrowed_range_enum()
+            || self.adt_control_flow_payloads().is_some_and(|(cont, brk)| {
+                cont.is_shared_bytes() && brk.adt_option_payload() == Some(&Self::Never)
+            })
+        {
             return true;
         }
         let Self::AdtEnum(aty) = self else { return false };
@@ -2699,7 +2761,7 @@ impl Ty {
     /// layout can be restricted to locals. Use the same test when deciding
     /// whether a matching method stub must keep the receiver opaque.
     pub(crate) fn is_struct_field_v2(&self) -> bool {
-        self.is_owned_data() || self.is_ptr_or_ref_struct_field_v2()
+        self.is_owned_data() || self.is_ptr_or_ref_struct_field_v2() || self.is_service_arc_ref()
     }
 
     /// Whether this type may be a field of a non-recursive `Freeze` struct
@@ -2740,6 +2802,175 @@ impl Ty {
         (sty.fields().iter().all(Self::is_ptr_or_ref_struct_field_v2)
             || sty.fields().iter().all(Self::is_ref_data_v2))
             && (self.has_ref_v2() || self.has_raw_ptr_v2())
+    }
+
+    /// A page cursor has a single byte slice followed by machine-word
+    /// metadata. Keep the slice's provenance and mutability through a
+    /// reference to the record, including a shared borrow of a writer.
+    /// Check declaration order here. The offset of the first field may
+    /// be nonzero. See `Trusted.MirSemantics.isByteViewV2`.
+    pub(super) fn is_byte_view_v2(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        let [Self::Ref { pointee, .. }, metadata @ ..] = s.fields() else { return false };
+        let word = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        u32::try_from(s.lean_data_id()).is_ok()
+            && matches!(&**pointee, Self::Slice { elem } if elem.is_byte())
+            && metadata.iter().all(|field| {
+                field == &word || matches!(field, Self::Option { elem } if **elem == word)
+            })
+    }
+
+    /// A read-only entry has exactly two shared byte slices. Its
+    /// identity stays outside the private iterator and vector layouts.
+    pub(crate) fn is_entry_view_v2(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_entry_v2())
+    }
+
+    pub(super) fn is_entry_v2(&self) -> bool {
+        matches!(self, Self::Struct(s)
+            if u32::try_from(s.lean_data_id()).is_ok()
+                && s.layout().size() == 32 && s.layout().align_log2() == 3
+                && matches!(s.layout().field_offsets(), [0, 16] | [16, 0])
+                && s.fields().len() == 2 && s.fields().iter().all(Self::is_shared_bytes))
+    }
+
+    /// The outer receiver exposes one vector of keys or pairs. Its
+    /// temporary reborrow retains the same element type. Keep other
+    /// borrowing elements and nested views out of the owned fragment.
+    pub(crate) fn is_borrowing_buffer_v2(&self) -> bool {
+        let borrowed =
+            |t: &Self| matches!(t, Self::Vec { elem } if elem.is_borrowing_vec_element());
+        match self {
+            Self::Struct(s) => {
+                self.is_service_buffer()
+                    || s.synthetic
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("anneal:field-view:v1:owned:borrowed:"))
+                        && s.fields().iter().filter(|f| borrowed(f)).count() == 1
+                        && s.fields().iter().all(|f| borrowed(f) || f.is_owned_data())
+            }
+            _ => borrowed(self),
+        }
+    }
+
+    /// One shared service address, with at most one borrowing vector.
+    /// No writable or whole-value form of this view exists.
+    pub(crate) fn is_service_query_v2(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        let handle = |t: &Self| {
+            matches!(t, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::OpaqueHandle(_)))
+        };
+        let keys = |t: &Self| matches!(t, Self::Vec { elem } if elem.is_borrowing_vec_element());
+        s.synthetic.as_deref().is_some_and(|k| {
+            k.starts_with("anneal:field-view:v1:query:")
+                || k.starts_with("anneal:field-view:v1:owned:size:")
+        }) && s.fields().iter().filter(|f| handle(f)).count() == 1
+            && s.fields().iter().filter(|f| keys(f)).count() <= 1
+            && s.fields().iter().all(|f| handle(f) || keys(f) || f.is_owned_data())
+    }
+
+    /// A transaction owner carries two independent mutable loans and
+    /// two shared service references. Match all fields, including the
+    /// marker fields and any lifetime witnesses.
+    pub(crate) fn is_txn_record(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        let [
+            Self::Ref { mutability: Mutability::Mut, pointee: root },
+            Self::Ref { mutability: Mutability::Shared, pointee: alloc },
+            Self::Ref { mutability: Mutability::Mut, pointee: freed },
+            Self::Ref { mutability: Mutability::Shared, pointee: tracker },
+            Self::Unit,
+            Self::Unit,
+            Self::Struct(marker),
+        ] = s.fields()
+        else {
+            return false;
+        };
+        root.is_supported_v2_data()
+            && !root.has_heap_handle_v2()
+            && matches!(&**alloc, Self::OpaqueHandle(_))
+            && matches!(&**freed, Self::Vec { elem } if elem.is_supported_v2_data()
+                && !elem.has_heap_handle_v2())
+            && tracker.service_arc_layout().is_some()
+            && marker.fields() == [Self::Unit]
+            && marker.layout().size() == 0
+            && marker.layout().align_log2() == 0
+    }
+
+    pub(crate) fn is_txn_ref(&self) -> bool {
+        matches!(self, Self::Ref { pointee, .. } if pointee.is_txn_record())
+    }
+
+    pub(crate) fn is_service_arc_ref(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.service_arc_layout().is_some())
+    }
+
+    pub(crate) fn is_txn_local(&self) -> bool {
+        self.is_txn_ref()
+            || self.is_txn_record()
+            || self.is_service_arc_ref()
+            || self.is_leaf_factory()
+            || matches!(self,
+                Self::Ref { mutability: Mutability::Shared, pointee } if pointee.is_leaf_factory())
+    }
+
+    pub(crate) fn is_reader_ref(&self) -> bool {
+        let Self::Ref { mutability: Mutability::Shared, pointee } = self else { return false };
+        let Self::Struct(s) = &**pointee else { return false };
+        let word = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        matches!(s.fields(), [Self::Ref { mutability: Mutability::Shared, pointee }, n,
+            Self::Option { elem }] if matches!(&**pointee, Self::OpaqueHandle(_))
+                && n == &word && **elem == word)
+    }
+
+    pub(super) fn is_service_ref_v2(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_service_query_v2() || pointee.is_txn_record())
+            || self.is_reader_ref()
+    }
+
+    /// Only the removal loop's checked FakeForPtrMetadata temporary.
+    pub(crate) fn is_range_metadata(&self) -> bool {
+        matches!(self, Self::RawPtr { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Slice { elem } if elem.is_half_open_usize_range()))
+    }
+
+    /// A removal plan contains borrowed indexes, key and value spans,
+    /// then their sizes and the leaf's original length and pair count.
+    pub(crate) fn is_removal_plan(&self) -> bool {
+        let word = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let slice = |t: &Self, range: bool| {
+            matches!(t,
+            Self::Ref { mutability: Mutability::Shared, pointee }
+                if matches!(&**pointee, Self::Slice { elem }
+                    if if range { elem.is_half_open_usize_range() } else { **elem == word }))
+        };
+        matches!(self, Self::Struct(s) if u32::try_from(s.lean_data_id()).is_ok() &&
+            matches!(s.fields(), [idx, keys, values, sizes @ ..]
+                if slice(idx, false) && slice(keys, true) && slice(values, true)
+                    && sizes.len() == 4 && sizes.iter().all(|t| *t == word)))
+    }
+
+    /// These borrows may appear only as direct parameters and temporaries.
+    /// Keep recursive local-type checks and the other profiles unchanged.
+    pub(crate) fn is_byte_view_ref_v2(&self) -> bool {
+        // A byte reader is not a writer or a private iterator receiver.
+        if matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
+            if matches!(&**pointee, Self::Struct(s)
+                if s.fields().first().is_some_and(Self::is_shared_bytes)))
+        {
+            return false;
+        }
+        matches!(self, Self::Ref { pointee, .. }
+            if pointee.is_byte_view_v2() || pointee.is_borrowing_buffer_v2())
+            || self.is_service_ref_v2()
+            || self.is_entry_view_v2()
+            || self.is_query_ref()
+            || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_removal_plan())
     }
 
     /// Whether this type is owned Profile v2 data
@@ -3128,6 +3359,13 @@ impl Ty {
 
     pub(crate) const BYTE_ARC_KEY: &str = "anneal:adt:v1:alloc::sync::Arc<[u8],Global>";
 
+    pub(crate) const SERVICE_ARC_KEY: &str = "anneal:service-arc:v1:";
+
+    pub(crate) fn service_arc_layout(&self) -> Option<(u32, usize, u32)> {
+        let Self::Struct(s) = self else { return None };
+        s.service_arc_layout()
+    }
+
     pub(crate) fn is_byte_arc(&self) -> bool {
         matches!(self, Self::Struct(sty) if sty.synthetic.as_deref() == Some(Self::BYTE_ARC_KEY)
             && sty.layout().field_offsets() == [0]
@@ -3327,6 +3565,20 @@ impl Ty {
         }
     }
 
+    pub(crate) const DEQUE_KEY: &str = "anneal:adt:v1:deque:range-pair";
+
+    pub(crate) fn is_range_deque(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.synthetic.as_deref() == Some(Self::DEQUE_KEY))
+    }
+
+    pub(crate) fn is_range_pair(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic()
+            && s.layout().field_offsets() == [0, 16]
+            && self.v2_layout() == Some((32, 3))
+            && matches!(s.fields(), [k, v] if k.is_half_open_usize_range()
+                && v.is_half_open_usize_range()))
+    }
+
     pub(crate) const STRING_KEY: &str = "anneal:adt:v1:alloc::string::String";
     /// The start of the key of each `Enumerate` that is lowered field by field
     /// ([`Ty::is_enumerate`]).
@@ -3336,6 +3588,15 @@ impl Ty {
         matches!(self, Self::Struct(sty) if sty.synthetic.as_deref() == Some(Self::STRING_KEY)
             && sty.layout().field_offsets() == [0]
             && matches!(sty.fields(), [v] if v.is_byte_vec() && v.v2_layout() == self.v2_layout()))
+    }
+
+    pub(crate) fn shared_word(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Int(IntTy { width: IntWidth::Isize, signed: false })))
+    }
+
+    pub(crate) fn shared_niche(&self) -> bool {
+        self.shared_word() || self.is_shared_bytes()
     }
 
     pub(crate) fn is_byte_vec(&self) -> bool {
@@ -3398,12 +3659,12 @@ impl Ty {
                     && matches!(owned.fields(), [Self::Vec { elem }] if elem.is_byte())))
     }
 
-    /// Only the private iterator stores a shared slice of byte Cows.
-    /// The fold passes each element directly to the mapper.
-    pub(crate) fn cow_slice_element(&self) -> Option<&Self> {
+    /// A shared slice of byte pairs or Cows. The fold passes each
+    /// element directly to the mapper.
+    pub(crate) fn buffer_slice_element(&self) -> Option<&Self> {
         let Self::Ref { mutability: Mutability::Shared, pointee } = self else { return None };
         let Self::Slice { elem } = &**pointee else { return None };
-        elem.is_byte_cow().then_some(&**elem)
+        elem.is_borrowing_vec_element().then_some(&**elem)
     }
 
     /// Private TakeWhile over two borrowed byte slices. The cursor
@@ -3423,18 +3684,52 @@ impl Ty {
         matches!(self, Self::Struct(s) if s.is_synthetic() && Self::byte_refs(s.fields()))
     }
 
+    pub(super) fn is_prefix_pair_ref(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_prefix_pair())
+    }
+
     fn byte_refs(fields: &[Self]) -> bool {
         fields.len() == 2 && fields.iter().all(|x| matches!(x,
             Self::Ref { mutability: Mutability::Shared, pointee } if pointee.is_byte()))
     }
 
-    /// The item and closure of a private Map cursor. A whole usize
-    /// slice carries its shared mapper borrow in place of a Take limit.
-    pub(super) fn mapped_slice(&self) -> Option<(&Self, &Self)> {
+    /// Shared reader whose first field is a borrowed byte slice.
+    pub(crate) fn is_shared_view_v2(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_byte_view_v2()
+                && matches!(&**pointee, Self::Struct(s)
+                    if s.fields()[0].is_shared_bytes()))
+    }
+
+    pub(super) fn is_index_env_v2(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.synthetic.as_deref()
+            .is_some_and(|k| k.starts_with("anneal:closure:v1:"))
+            && matches!(s.fields(), [view] if view.is_shared_view_v2()))
+    }
+
+    pub(super) fn is_index_map_v2(&self) -> bool {
+        self.mapped_slice().is_some_and(|(_, env)| env.is_index_env_v2())
+    }
+
+    pub(super) fn is_index_local_v2(&self) -> bool {
+        self.is_index_env_v2() || self.is_index_map_v2() || self.is_index_callback_v2()
+    }
+
+    pub(super) fn is_index_callback_v2(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
+            if pointee.is_index_env_v2())
+    }
+
+    pub(crate) fn mapped_slice(&self) -> Option<(&Self, &Self)> {
         let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
         match self.slice_iterator_fields()? {
-            [view, n, f] if *n == word && f.is_empty_env() && self.is_cow_cursor() => {
-                Some((view.cow_slice_element()?, f))
+            [view, f] if f.is_empty_env() && self.is_buffer_cursor() => {
+                let elem = view.buffer_slice_element()?;
+                elem.is_byte_pair().then_some((elem, f))
+            }
+            [view, n, f] if *n == word && f.is_empty_env() && self.is_buffer_cursor() => {
+                Some((view.buffer_slice_element()?, f))
             }
             [Self::Ref { mutability: Mutability::Shared, pointee }, f @ Self::Struct(env)]
                 if env.is_synthetic() && matches!(env.fields(),
@@ -3449,21 +3744,50 @@ impl Ty {
         }
     }
 
-    pub(crate) fn is_cow_cursor(&self) -> bool {
+    pub(crate) fn is_buffer_cursor(&self) -> bool {
         let Some([view, rest @ ..]) = self.slice_iterator_fields() else { return false };
         let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
-        view.cow_slice_element().is_some()
+        view.buffer_slice_element().is_some()
             && match rest {
                 [] => true,
-                [n] => *n == word,
+                [n] => {
+                    *n == word
+                        || (n.is_empty_env()
+                            && view.buffer_slice_element().is_some_and(Self::is_byte_pair))
+                }
                 [n, Self::Struct(f)] => *n == word && f.is_synthetic() && f.fields().is_empty(),
                 _ => false,
             }
     }
 
+    pub(super) fn is_split_loan(&self) -> bool {
+        self.is_buffer_cursor()
+            || self.buffer_slice_element().is_some()
+            || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_byte_pair())
+            || matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
+                if pointee.is_buffer_cursor())
+            || matches!(self, Self::Option { elem } if matches!(&**elem,
+                Self::Ref { mutability: Mutability::Shared, pointee } if pointee.is_byte_pair()))
+            || self.adt_option_payload().is_some_and(|p| {
+                matches!(p, Self::Ref { mutability: Mutability::Shared, pointee }
+                    if pointee.is_byte_pair())
+            })
+    }
+
+    /// Only the stored tuple has the reserved Profile v2 identity.
+    /// An ordinary generic struct can have the same fields. Tree
+    /// Borrows uses the ordinary layout id (see isBytePairTb).
     pub(crate) fn is_byte_pair(&self) -> bool {
-        matches!(self, Self::Struct(s) if s.is_synthetic()
-            && s.fields().len() == 2 && s.fields().iter().all(Self::is_shared_bytes))
+        let Self::Struct(s) = self else { return false };
+        s.is_synthetic()
+            && s.fields().len() == 2
+            && s.fields().iter().all(Self::is_shared_bytes)
+            && match AliasingMode::current() {
+                AliasingMode::NoAliasingV2 => s.is_stored_byte_pair(),
+                AliasingMode::TreeBorrowsV3 => u32::try_from(s.lean_data_id()).is_ok(),
+                AliasingMode::ConcurrentV2 => false,
+            }
     }
 
     /// Unlike plain owned elements, these require seeding and retaining
@@ -3499,9 +3823,10 @@ impl Ty {
             return false;
         }
         match self {
-            Self::OpaqueBoxedError => true,
+            Self::OpaqueBoxedError | Self::OpaqueHandle(_) => true,
             Self::Vec { elem } => {
                 elem.is_borrowing_vec_element()
+                    || elem.is_page_bound()
                     || (elem.is_owned_data() && !elem.has_heap_handle_v2())
             }
             Self::Struct(s) => s.fields().iter().all(field),
@@ -3511,6 +3836,380 @@ impl Ty {
                 .all(|v| matches!(v, Self::Struct(s) if s.fields().iter().all(field))),
             _ => false,
         }
+    }
+
+    /// Only the unadvanced IntoIter or its Map by a zero-sized
+    /// Cow::into_owned function item. Calls authenticate both items.
+    pub(super) fn is_owning_cow_iter(&self) -> bool {
+        matches!(self.slice_iterator_fields(), Some([Ty::Vec { elem }, f @ ..])
+            if elem.is_byte_cow() && elem.v2_layout() == Some((24, 3))
+                && matches!(f, [] | [Ty::FnDef { .. }]))
+    }
+
+    /// Storage-only records of integers, possibly nested one level,
+    /// and half-open ranges. IntoIter checks the concrete element has
+    /// no destructor. A shared iterator may also borrow an owned byte Vec.
+    pub(crate) fn is_storage_record(&self) -> bool {
+        self.is_half_open_usize_range() || self.is_range_pair() || self.is_integer_record()
+    }
+
+    fn is_integer_record(&self) -> bool {
+        let integer = |t: &Self| matches!(t, Self::Int(_));
+        matches!(self, Self::Struct(s)
+            if !s.fields().is_empty() && s.fields().iter().all(|f| integer(f)
+                || matches!(f, Self::Struct(t)
+                    if !t.fields().is_empty() && t.fields().iter().all(integer))))
+    }
+
+    pub(crate) fn is_cursor_element(&self) -> bool {
+        self.is_byte_pair() || self.is_storage_record()
+    }
+
+    /// Immediate comparison of the stored and carried upper bounds.
+    /// Each arm borrows bytes through the same niche.
+    pub(super) fn is_bound_comparison(&self) -> bool {
+        matches!(self, Self::Tuple { fields } if matches!(fields.as_slice(),
+                [a, b] if a == b && a.adt_option_payload().is_some_and(Ty::is_shared_bytes)
+                    && a.is_supported_tb_struct_field()))
+    }
+
+    pub(crate) fn is_page_bound(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic()
+            && self.v2_layout() == Some((40, 3))
+            && s.layout().field_offsets() == [0, 16]
+            && matches!(s.fields(), [page, key] if page.is_integer_record() && key.is_byte_vec()))
+    }
+
+    fn cursor_layout(&self, size: usize, offsets: &[usize]) -> bool {
+        matches!(self, Self::Struct(s) if s.is_slice_iterator()
+            && self.v2_layout() == Some((size, 3))
+            && s.layout().field_offsets() == offsets)
+    }
+
+    pub(super) fn is_bound_iter(&self) -> bool {
+        match self.slice_iterator_fields() {
+            Some([Ty::Vec { elem }]) => elem.is_page_bound() && self.cursor_layout(32, &[0]),
+            Some([Ty::Vec { elem }, f]) => {
+                elem.is_page_bound() && f.is_empty_env() && self.cursor_layout(32, &[0, 24])
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_shared_record(&self) -> bool {
+        self.is_storage_record()
+            || self.is_byte_vec()
+            || self.is_page_bound()
+            || matches!(self, Self::Struct(s) if s.is_synthetic()
+                && matches!(s.fields(), [page, Self::Int(IntTy { width: IntWidth::I128, signed: false }),
+                    Self::Option { elem }] if page.is_storage_record() && elem.is_byte_vec()))
+    }
+
+    pub(crate) fn is_spliced_child(&self) -> bool {
+        self.is_shared_record()
+            && matches!(self, Self::Struct(s)
+            if matches!(s.fields(), [_, _, Self::Option { .. }]))
+    }
+
+    pub(crate) fn is_path_element(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic()
+            && matches!(s.fields(), [Self::OpaqueHandle(_),
+                Self::Int(IntTy { width: IntWidth::Isize, signed: false })]))
+    }
+
+    pub(crate) fn record_slice_element(&self) -> Option<&Self> {
+        let Self::Ref { mutability: Mutability::Shared, pointee } = self else { return None };
+        let Self::Slice { elem } = &**pointee else { return None };
+        elem.is_shared_record().then_some(&**elem)
+    }
+
+    pub(super) fn is_record_cursor(&self) -> bool {
+        matches!(self.slice_iterator_fields(), Some([view]) if view.record_slice_element().is_some())
+            || matches!(self.slice_iterator_fields(), Some([view, Self::Int(IntTy {
+                width: IntWidth::Isize, signed: false })])
+                if view.record_slice_element().is_some_and(Self::is_half_open_usize_range))
+    }
+
+    /// The two successive borrowed slices of a range-pair deque.
+    pub(crate) fn is_ring_iter(&self) -> bool {
+        matches!(self.slice_iterator_fields(), Some([a, b]) if a == b
+            && self.cursor_layout(32, &[0, 16])
+            && a.record_slice_element().is_some_and(Self::is_range_pair))
+    }
+
+    pub(crate) fn is_entry_map(&self) -> bool {
+        matches!(self.slice_iterator_fields(), Some([a, b, f]) if a == b
+            && self.cursor_layout(40, &[0, 16, 32])
+            && a.record_slice_element().is_some_and(Self::is_range_pair)
+            && f.is_entry_mapper_env())
+    }
+
+    /// Match `isEntryBufferRef` in the semantics. A user-defined owner
+    /// can have the same fields but a larger alignment or trailing padding.
+    pub(crate) fn is_entry_buffer_ref(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Struct(s) if !s.is_synthetic()
+                && pointee.v2_layout() == Some((56, 3))
+                && s.layout().field_offsets() == [0, 32]
+                && matches!(s.fields(), [ring, bytes] if ring.is_range_deque() && bytes.is_byte_vec())))
+    }
+
+    pub(crate) fn is_entry_mapper_env(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic()
+            && u32::try_from(s.lean_data_id()).is_ok()
+            && self.v2_layout() == Some((8, 3)) && s.layout().field_offsets() == [0]
+            && matches!(s.fields(), [loan] if loan.is_entry_buffer_ref()))
+    }
+
+    pub(crate) fn is_leaf_factory_loan(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Vec { elem } if elem.is_byte_pair()))
+    }
+
+    pub(crate) fn is_leaf_factory_fields(fields: &[Self]) -> bool {
+        let service = |t: &Self| {
+            matches!(t, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::OpaqueHandle(_)))
+        };
+        let width = |t: &Self| {
+            matches!(t, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Option { elem }
+                if matches!(&**elem, Self::Int(IntTy { width: IntWidth::Isize, signed: false }))))
+        };
+        matches!(fields, [a, b, x, y, v]
+            if service(a) && b.is_service_arc_ref() && width(x) && width(y) && v.is_leaf_factory_loan())
+    }
+
+    pub(crate) fn is_leaf_factory(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic() && Self::is_leaf_factory_fields(s.fields()))
+    }
+
+    pub(crate) fn is_entry_closure(&self) -> bool {
+        self.is_leaf_factory()
+            || self.is_entry_mapper_env()
+            || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_leaf_factory() || pointee.is_entry_mapper_env())
+            || matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
+                if pointee.is_entry_mapper_env())
+    }
+
+    /// The closure holds one shared loan of a branch accessor with a
+    /// page lease reference, a count and an optional fixed key width.
+    pub(crate) fn is_branch_env(&self) -> bool {
+        matches!(self, Self::Struct(s)
+            if s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:closure:v1:"))
+                && self.v2_layout() == Some((8, 3)) && s.layout().field_offsets() == [0]
+                && matches!(s.fields(), [view] if view.is_reader_ref()))
+    }
+
+    /// The caller cannot project any of these flat cursor records.
+    /// Both ranges borrow the same closure type. The middle Map
+    /// takes shared page/key pairs and a zero-sized environment.
+    pub(super) fn is_child_map(&self) -> bool {
+        match self.slice_iterator_fields() {
+            Some([range, Ty::Ref { mutability: Mutability::Shared, pointee }]) => {
+                self.cursor_layout(24, &[0, 16])
+                    && range.is_half_open_usize_range()
+                    && pointee.is_branch_env()
+            }
+            Some([view, f]) => {
+                self.cursor_layout(16, &[0, 16])
+                    && view.record_slice_element().is_some_and(Ty::is_page_bound)
+                    && f.is_empty_env()
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_child_chain(&self) -> bool {
+        let Some([r, f, s, g, tail @ ..]) = self.slice_iterator_fields() else { return false };
+        r.is_half_open_usize_range()
+            && matches!(f, Ty::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_branch_env())
+            && s.record_slice_element().is_some_and(Ty::is_page_bound)
+            && g.is_empty_env()
+            && match tail {
+                [] => self.cursor_layout(40, &[0, 16, 24, 40]),
+                [u, v] => u == r && v == f && self.cursor_layout(72, &[0, 16, 24, 40, 40, 56]),
+                _ => false,
+            }
+    }
+
+    pub(super) fn complete_child_chain(&self) -> bool {
+        self.is_child_chain() && self.slice_iterator_fields().is_some_and(|f| f.len() == 6)
+    }
+
+    pub(super) fn child_key(&self) -> bool {
+        matches!(self, Self::Option { elem } if elem.is_shared_bytes())
+            || self.adt_option_payload().is_some_and(Ty::is_shared_bytes)
+    }
+
+    pub(super) fn child_fields(&self) -> Option<&[Self]> {
+        let Self::Tuple { fields } = self else { return None };
+        matches!(fields.as_slice(), [page, Self::Int(IntTy { width: IntWidth::I128, signed: false }), key]
+            if page.is_integer_record() && key.child_key()).then_some(fields)
+    }
+
+    pub(super) fn child_option(&self) -> Option<&[Self]> {
+        match self {
+            Self::Option { elem } => elem.child_fields(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_branch_callback(&self) -> bool {
+        matches!(self, Self::Ref { pointee, .. } if pointee.is_branch_env())
+    }
+
+    pub(crate) fn branch_mapper(&self) -> Option<&Ty> {
+        match self.slice_iterator_fields()? {
+            [range, f] if range.is_half_open_usize_range() && f.is_branch_env() => Some(f),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_shared_query_env(&self) -> bool {
+        let shared = |t: &Self, ty: Self| {
+            matches!(t,
+            Self::Ref { mutability: Mutability::Shared, pointee } if **pointee == ty)
+        };
+        matches!(self, Self::Struct(s) if s.is_synthetic() &&
+            matches!(s.fields(), [flag, Self::Ref { mutability: Mutability::Shared, pointee },
+                pos, key, value] if shared(flag, Self::Bool) &&
+                    matches!(&**pointee, Self::OpaqueHandle(_)) &&
+                    shared(pos, Self::Int(IntTy { width: IntWidth::Isize, signed: false })) &&
+                    key.is_shared_bytes() && value.is_shared_bytes()))
+    }
+
+    pub(crate) fn is_query_ref(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_shared_query_env())
+    }
+
+    /// One shared lease plus range data. A false bool::then invocation
+    /// has no destructor work. The callback takes the environment by value.
+    pub(crate) fn is_guard_env(&self) -> bool {
+        let lease = |t: &Self| {
+            matches!(t, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::OpaqueHandle(_)))
+        };
+        matches!(self, Self::Struct(s) if s.is_synthetic() && matches!(s.fields(), [a, b]
+            if lease(a) && b.is_half_open_usize_range() || lease(b) && a.is_half_open_usize_range()))
+    }
+
+    pub(super) fn is_pair_cursor(&self) -> bool {
+        matches!(self.slice_iterator_fields(), Some([Ty::Vec { elem }, Ty::Int(IntTy {
+            width: IntWidth::Isize, signed: false,
+        })]) if elem.is_cursor_element())
+    }
+
+    pub(crate) fn reversible_item(&self) -> Option<&Ty> {
+        let [Ty::Vec { elem }, Ty::Int(IntTy { width: IntWidth::Isize, signed: false })] =
+            self.slice_iterator_fields()?
+        else {
+            return None;
+        };
+        (elem.is_path_element() || elem.is_range_pair()).then_some(&**elem)
+    }
+
+    pub(crate) fn path_cursor_item(&self) -> Option<&Ty> {
+        let [Ty::Vec { elem }, Ty::Int(IntTy { width: IntWidth::Isize, signed: false })] =
+            self.slice_iterator_fields()?
+        else {
+            return None;
+        };
+        elem.is_path_element().then_some(&**elem)
+    }
+
+    pub(super) fn is_pair_local(&self) -> bool {
+        // Enumerate over a borrowed replacement plan yields an index
+        // and a shared reference to a range, carried in an immediate
+        // Option until the loop reads the two fields.
+        let item = match self {
+            Self::Option { elem } => elem.as_ref(),
+            _ => self,
+        };
+        let range = |t: &Self| {
+            matches!(t, Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_half_open_usize_range())
+        };
+        range(self)
+            // The last_mut().unwrap().len() receiver is a reborrow
+            // of the slot that carries the mutable plan entry.
+            || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+                if matches!(&**pointee, Self::Ref { mutability: Mutability::Mut, pointee }
+                    if pointee.is_half_open_usize_range()))
+            || matches!(self, Self::Tuple { fields } if matches!(fields.as_slice(),
+                [arg] if range(arg)))
+            || matches!(item, Self::Tuple { fields } if matches!(fields.as_slice(),
+                [Self::Int(IntTy { width: IntWidth::Isize, signed: false }), arg] if range(arg)))
+            || self.is_child_map()
+            || self.is_child_chain()
+            || matches!(self, Ty::Ref { mutability: Mutability::Mut, pointee }
+                if pointee.complete_child_chain())
+            || self.is_ring_iter()
+            || self.is_entry_map()
+            || self.is_bound_iter()
+            || self.path_cursor_item().is_some()
+            || self.is_pair_cursor()
+            || self.is_record_cursor()
+            || matches!(self, Ty::Ref { mutability: Mutability::Mut, pointee }
+                if pointee.path_cursor_item().is_some() || pointee.is_pair_cursor() || pointee.is_record_cursor())
+    }
+
+    pub(super) fn is_service_buffer_ref(&self) -> bool {
+        matches!(self, Ty::Ref { pointee, .. } if pointee.is_service_buffer())
+    }
+
+    fn is_service_buffer_fields(fields: &[Self]) -> bool {
+        let [data @ .., x, y] = fields else { return false };
+        let handle = |t: &Self| {
+            matches!(t, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::OpaqueHandle(_)))
+        };
+        let borrowed =
+            |t: &Self| matches!(t, Self::Vec { elem } if elem.is_borrowing_vec_element());
+        handle(x)
+            && handle(y)
+            && data.iter().filter(|t| borrowed(t)).count() == 1
+            && data.iter().all(|t| borrowed(t) || t.is_owned_data())
+    }
+
+    pub(crate) fn is_service_buffer(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.synthetic.is_none() && Self::is_service_buffer_fields(s.fields()))
+    }
+
+    pub(crate) fn is_fresh_buffer(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        let [data @ .., x, y] = s.fields() else { return false };
+        let handle = |t: &Self| {
+            matches!(t, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Struct(s) if s.is_unread_storage()))
+        };
+        let borrowed =
+            |t: &Self| matches!(t, Self::Vec { elem } if elem.is_borrowing_vec_element());
+        s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:field-view:v1:fresh:"))
+            && handle(x)
+            && handle(y)
+            && data.iter().filter(|t| borrowed(t)).count() == 1
+            && data.iter().all(|t| borrowed(t) || t.is_owned_data())
+    }
+
+    /// Two leases of the same nominal kind and a separator. The
+    /// separator can own its bytes or share the input backing store.
+    pub(crate) fn split_fields(fields: &[Self]) -> bool {
+        matches!(fields, [a @ Self::OpaqueHandle(_), sep, b]
+            if a == b && sep.is_byte_cow())
+    }
+
+    pub(crate) fn is_split_tuple(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic() && Self::split_fields(s.fields()))
+    }
+
+    pub(crate) fn is_split_result(&self) -> bool {
+        self.adt_result_payloads().is_some_and(|(ok, err)| {
+            ok.is_split_tuple() && err.is_owned_data() && !err.has_raw_ptr_tb()
+        })
     }
 
     pub(crate) fn byte_tuple_tb(fields: &[Self]) -> bool {
@@ -3530,10 +4229,28 @@ impl Ty {
         if !self.opaque_error_storage_ok(false) {
             return false;
         }
+        // isBufferRefTb admits the entry mapper through &mut only. The
+        // body retained by a factory must pass this check even when no
+        // captured consumer invokes it. Leaf factories still take &self.
+        if matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_entry_mapper_env())
+        {
+            return false;
+        }
         (self.is_supported_v2_local() && !self.needs_ref_holder_v2())
             || self.is_buffer_owner_tb()
-            || self.is_cow_cursor()
+            || self.is_txn_local()
+            || self.is_split_loan()
+            || self.is_pair_local()
+            || self.is_query_ref()
+            || self.is_entry_closure()
+            || self.is_branch_env()
+            || self.branch_mapper().is_some()
+            || self.is_branch_callback()
             || self.is_triple_byte_ref()
+            || self.is_bound_comparison()
+            || self.child_option().is_some()
+            || self.child_fields().is_some()
             || match self {
                 Self::Struct(_) => self.is_supported_tb_struct(),
                 Self::AdtEnum(_) => self.is_supported_tb_struct_field(),
@@ -3549,11 +4266,13 @@ impl Ty {
                 Self::Ref { mutability, pointee } => {
                     pointee.is_half_open_usize_range() || pointee.is_supported_tb_pointee()
                         || (*mutability == Mutability::Mut
-                            && matches!(&**pointee, Ty::Struct(s) if s.is_vector_view())
+                            && (pointee.is_service_buffer()
+                                || matches!(&**pointee, Ty::Struct(s) if s.is_vector_view()))
                             && pointee.is_buffer_owner_tb())
                         || (*mutability == Mutability::Mut
-                            && matches!(&**pointee, Ty::Vec { elem } if elem.is_byte_pair()))
-                        || (*mutability == Mutability::Mut && pointee.is_cow_cursor())
+                            && matches!(&**pointee, Ty::Vec { elem }
+                                if elem.is_borrowing_vec_element() || elem.is_page_bound()))
+                        || (*mutability == Mutability::Mut && pointee.is_buffer_cursor())
                         || (*mutability == Mutability::Mut
                             && matches!(pointee.slice_iterator_fields(), Some([Ty::Vec { elem }, _])
                                 if elem.is_byte_pair()))
@@ -3576,8 +4295,9 @@ impl Ty {
             }
     }
 
-    /// Whether this type contains a raw pointer to a slice whose elements own
-    /// heap buffers, mirroring `Trusted.MirSemantics.tyHasHandleSlicePtrV2`.
+    /// Look for a raw slice pointer to handles, including stored byte pairs,
+    /// as in `Trusted.MirSemantics.tyHasHandleSlicePtrV2`. The local type
+    /// check independently rejects the pointer to the borrowed pairs.
     pub(super) fn has_handle_slice_ptr_v2(&self) -> bool {
         match self {
             Self::RawPtr { pointee, .. } => {
@@ -3745,8 +4465,15 @@ impl Ty {
     /// mirroring `Trusted.MirSemantics.tyHasNestedRefV2`.
     pub fn has_nested_ref_v2(&self) -> bool {
         match self {
-            Self::Ref { pointee, .. } => matches!(pointee.as_ref(), Self::Ref { .. }),
+            Self::Ref { pointee, .. } => {
+                matches!(pointee.as_ref(), Self::Ref { .. })
+                    || matches!(pointee.as_ref(), Self::Option { elem }
+                        if matches!(elem.as_ref(), Self::Ref { .. }))
+            }
             Self::Tuple { fields } => fields.iter().any(Self::has_nested_ref_v2),
+            Self::Struct(st) => st.fields().iter().any(Self::has_nested_ref_v2),
+            Self::AdtEnum(adt) => adt.variants().iter().any(Self::has_nested_ref_v2),
+            Self::Array { elem, .. } => elem.has_nested_ref_v2(),
             Self::Option { elem } => elem.has_nested_ref_v2(),
             Self::UnsafeCell { inner } => inner.has_nested_ref_v2(),
             _ => false,
@@ -3826,8 +4553,9 @@ impl Ty {
         }
     }
 
-    /// Whether this type is or contains an owned `Vec` or `Box` handle,
-    /// mirroring `Trusted.MirSemantics.tyHasHeapHandleV2`.
+    /// Whether a stored element can reach further allocations through
+    /// owned buffers, service handles or a stored byte pair. Mirrors
+    /// `Trusted.MirSemantics.tyHasHeapHandleV2`.
     pub fn has_heap_handle_v2(&self) -> bool {
         match self {
             Self::Vec { .. }
@@ -3836,7 +4564,9 @@ impl Ty {
             | Self::OpaqueHandle(_) => true,
             Self::Array { elem, .. } | Self::Option { elem } => elem.has_heap_handle_v2(),
             Self::Tuple { fields } => fields.iter().any(Self::has_heap_handle_v2),
-            Self::Struct(sty) => sty.fields().iter().any(Self::has_heap_handle_v2),
+            Self::Struct(sty) => {
+                sty.is_stored_byte_pair() || sty.fields().iter().any(Self::has_heap_handle_v2)
+            }
             Self::Union(uty) => uty.fields().iter().any(Self::has_heap_handle_v2),
             Self::AdtEnum(aty) => aty.variants().iter().any(Self::has_heap_handle_v2),
             Self::RecAdt { defn, .. } => defn.has_heap_handle_v2(),
@@ -4507,6 +5237,27 @@ impl Ty {
         });
     }
 
+    /// A reference type parameter can occur solely as PhantomData.
+    /// Check the complete lowered representation, including nested
+    /// enum payloads, rather than inferring storage from that parameter.
+    pub(crate) fn owned_lease_payload(&self) -> bool {
+        let mut handle = false;
+        let mut pointer = false;
+        self.for_each_nested(&mut |part| {
+            handle |= matches!(part, Ty::OpaqueHandle(_));
+            pointer |= matches!(part, Ty::Ref { .. } | Ty::RawPtr { .. });
+        });
+        handle && !pointer && self.is_owned_data()
+    }
+
+    pub(crate) fn contains_stub_handle(&self, token: &Ty) -> bool {
+        let mut found = false;
+        self.for_each_nested(&mut |part| {
+            found |= part == token && matches!(part, Self::OpaqueHandle(_))
+        });
+        found
+    }
+
     /// Visit this type and every type nested inside it, in pre-order.
     pub(super) fn for_each_nested(&self, f: &mut dyn FnMut(&Ty)) {
         f(self);
@@ -4736,7 +5487,8 @@ fn option_int_tag_size(ity: IntTy) -> usize {
 /// niche-free `Option<int>`, a `Vec`'s capacity word (at most `isize::MAX`,
 /// at offset `0` in the model's word order, [`check_vec_layout`]), the data
 /// pointer of a reference, or those of the struct field that contains the
-/// span. `None` otherwise.
+/// span. For a nested two-variant niche enum the empty variant adds its one
+/// encoded niche, with a recursively checked payload. `None` otherwise.
 pub(super) fn niche_scalar_ranges(ty: &Ty, off: usize, w: usize) -> Option<Vec<(u128, u128)>> {
     match ty {
         Ty::Bool => (off == 0 && w == 1).then(|| vec![(0, 1)]),
@@ -4749,6 +5501,20 @@ pub(super) fn niche_scalar_ranges(ty: &Ty, off: usize, w: usize) -> Option<Vec<(
         // A reference is never null, and its data pointer comes first.
         Ty::Ref { .. } => (off == 0 && w == TargetLayout::current().pointer_bytes())
             .then(|| vec![(1, IntWidth::Isize.mask())]),
+        Ty::AdtEnum(aty) => {
+            let layout = aty.layout();
+            let AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start } = layout.encoding
+            else {
+                return None;
+            };
+            let [Ty::Struct(empty), payload] = aty.variants() else { return None };
+            if !empty.fields().is_empty() || layout.tag_span() != (off, w) {
+                return None;
+            }
+            let mut ranges = niche_scalar_ranges(payload, off, w)?;
+            ranges.push((start, start));
+            Some(ranges)
+        }
         Ty::Struct(sty) => {
             for (&o, field) in sty.layout().field_offsets().iter().zip(sty.fields()) {
                 let size = niche_walk_size(field)?;

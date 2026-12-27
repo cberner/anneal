@@ -653,12 +653,22 @@ fn try_key_call<'tcx>(
             let (Some(array), Some(slice)) = (shared(*arg), shared(sig.output())) else {
                 return Ok(None);
             };
-            if !matches!((array.kind(), slice.kind()),
+            // The forwarding impl calls "<T as AsRef<U>>::as_ref(*self)".
+            // For T = U = [u8] the second impl returns "self".
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/mod.rs#L712-L720
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/mod.rs#L845-L850
+            if shared(array) == Some(slice)
+                && bytes(slice)
+                && current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+            {
+                CoreCallOp::SliceAsRefBytes
+            } else if matches!((array.kind(), slice.kind()),
                 (ty::Array(a, _), ty::Slice(b)) if a == b)
             {
+                CoreCallOp::ArrayAsSlice
+            } else {
                 return Ok(None);
             }
-            CoreCallOp::ArrayAsSlice
         }
         (Some(op), [arg]) if ordering(*arg) && path.starts_with("core::cmp::Ordering::") => {
             CoreCallOp::OrderingTest { op }
@@ -704,9 +714,9 @@ fn try_key_call<'tcx>(
 /// and `Trusted.MirSemantics` states the operational semantics:
 ///
 /// - `<[T]>::{len, is_empty, split_at, split_at_mut, as_ptr, as_mut_ptr}`,
-///   `<[T]>::{last, copy_from_slice}`, `<[T]>::get::<usize>`, and under
-///   Tree Borrows, `get` and `copy_within` on integer slices with
-///   `Range<usize>`,
+///   `<[T]>::{last, copy_from_slice}`, `<[T]>::get::<usize>`, and
+///   `get` and `copy_within` with `Range<usize>` on byte slices in
+///   Profile v2 and integer slices under Tree Borrows,
 ///   `core::slice::{from_raw_parts, from_raw_parts_mut}`, and
 ///   `core::ops::index::{Index::index, IndexMut::index_mut}` on `[T]` and
 ///   `[T; N]` for `Range`, `RangeFrom`, and `RangeTo` over `usize` (mixing
@@ -969,6 +979,21 @@ pub(in crate::extract) fn core_call_op<'tcx>(
     if let Some(op) = structural_clone_op(tcx, typing_env, def_id, &path, fn_args)? {
         return Ok(op);
     }
+    // Stored ranges, children and page leases need the precise Option
+    // layout and ownership checks of VecPop in both profiles.
+    // "self.len -= 1;" precedes the move out of the old last slot.
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L2850-L2860
+    if path == "alloc::vec::Vec::<T, A>::pop"
+        && current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+        && fn_args.types().next().is_some_and(|t| {
+            ty(tcx, t).is_ok_and(|e| {
+                e.is_half_open_usize_range() || e.is_spliced_child() || e.is_path_element()
+            })
+        })
+    {
+        check_alloc_global_arg(tcx, fn_args, 1, &path)?;
+        return Ok(ir::CoreCallOp::VecPop);
+    }
     if let Some(op) = vec_core_call_op(tcx, typing_env, &path, fn_args)? {
         return Ok(op);
     }
@@ -1013,6 +1038,15 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         // > unsafe impl<T> const SliceIndex<[T]> for ops::Range<usize> {
         // > let count = src_end - src_start;
         // > ptr::copy(src_ptr, dest_ptr, count);
+        // "if let [.., last] = self { Some(last) } else { None }"
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L304-L306
+        "core::slice::<impl [T]>::last_mut"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.as_slice(), [arg] if arg.as_type().is_some_and(|t|
+                    ty(tcx, t).is_ok_and(|e| e.is_half_open_usize_range() || e.is_spliced_child()))) =>
+        {
+            Ok(ir::CoreCallOp::SliceLastMut)
+        }
         "core::slice::<impl [T]>::last"
         | "core::slice::<impl [T]>::get"
         | "core::slice::<impl [T]>::copy_within"
@@ -1021,6 +1055,25 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .first()
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing slice element type in {path}"))?;
+            // last returns a shared element of the same stored type.
+            // Even records owning a separator stay behind that borrow.
+            // "if let [.., last] = self { Some(last) } else { None }"
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/slice/mod.rs#L281-L283
+            if path.ends_with("::get")
+                && current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.get(1).and_then(|x| x.as_type()) == Some(tcx.types.usize)
+                && let Ok(elem) = ty(tcx, elem_ty)
+                && (elem.is_half_open_usize_range() || elem == usize_ty)
+            {
+                return Ok(ir::CoreCallOp::SliceGet { elem });
+            }
+            if path.ends_with("::last")
+                && current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && let Ok(elem) = ty(tcx, elem_ty)
+                && elem.is_shared_record()
+            {
+                return Ok(ir::CoreCallOp::SliceLast { elem });
+            }
             let elem = verify_pointee_v2_layout(tcx, typing_env, elem_ty, &path)?;
             if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 {
                 if !matches!(elem, ir::Ty::Int(_)) {
@@ -1048,8 +1101,26 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                     ir::CoreCallOp::SliceCopyWithin { elem }
                 });
             }
+            if path.ends_with("::copy_within")
+                && current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && elem.is_byte()
+                && fn_args.get(1).and_then(|a| a.as_type()).is_some_and(
+                    |i| matches!(ty(tcx, i), Ok(ir::Ty::Range { elem: e }) if *e == usize_ty),
+                )
+            {
+                return Ok(ir::CoreCallOp::SliceCopyWithin { elem });
+            }
             if path.ends_with("::get") {
-                if fn_args.get(1).and_then(|a| a.as_type()) != Some(tcx.types.usize) {
+                let index = fn_args.get(1).and_then(|a| a.as_type());
+                if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                    && elem.is_byte()
+                    && index.is_some_and(
+                        |i| matches!(ty(tcx, i), Ok(ir::Ty::Range { elem: e }) if *e == usize_ty),
+                    )
+                {
+                    return Ok(ir::CoreCallOp::SliceGetRange { elem });
+                }
+                if index != Some(tcx.types.usize) {
                     return Err(format!("unsupported {path} index type (expected usize)"));
                 }
                 Ok(ir::CoreCallOp::SliceGet { elem })
@@ -1529,6 +1600,18 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 inner: ty(tcx, inner_ty)?,
             })
         }
+        // "replace(dest, T::default())" uses "None" for the unique
+        // Option Default impl. Authenticate the concrete payload too.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/mem/mod.rs#L849-L851
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L2303-L2316
+        "core::mem::take"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.len() == 1
+                && let ir::Ty::Option { elem } = ty(tcx, fn_args.type_at(0))?
+                && elem.is_byte_vec() =>
+        {
+            Ok(ir::CoreCallOp::OptionTake { inner: *elem })
+        }
         "core::option::Option::<T>::take" => {
             let inner_ty = fn_args
                 .first()
@@ -1632,10 +1715,39 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L741-L768
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L965-L970
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L1035-L1043
+        // For usize, "!(self.start < self.end)" needs no callback.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L151-L157
+        "core::ops::range::Range::<Idx>::is_empty"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.len() == 1
+                && fn_args[0].as_type() == Some(tcx.types.usize) =>
+        {
+            Ok(ir::CoreCallOp::RangeIsEmpty)
+        }
+        // "x @ Some(_) => x," and "None => optb,". Both arguments
+        // contain at most a shared borrow, so neither needs drop glue.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L1618-L1626
+        "core::option::Option::<T>::or"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.len() == 1
+                && fn_args[0].as_type().is_some_and(|x| {
+                    matches!(*x.kind(), ty::Ref(_, r, rustc_ast::Mutability::Not)
+                        if ty(tcx, r).is_ok_and(|t| t.is_half_open_usize_range()))
+                }) =>
+        {
+            Ok(ir::CoreCallOp::OptionOrRange)
+        }
         "core::option::Option::<T>::as_ref"
         | "core::option::Option::<T>::as_mut"
         | "core::option::Option::<T>::expect"
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 && fn_args.len() == 1 =>
+            if fn_args.len() == 1
+                && (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                    || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                        && (path.ends_with("::expect")
+                            || (path.ends_with("::as_ref")
+                                && fn_args[0].as_type().is_some_and(|r| {
+                                    ty(tcx, r).is_ok_and(|t| t.is_half_open_usize_range())
+                                }))))) =>
         {
             let t = fn_args[0].as_type().ok_or_else(|| format!("missing type in {path}"))?;
             let inner = ty(tcx, t)?;
@@ -2015,7 +2127,24 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         {
             let src = ty(tcx, fn_args.type_at(0))?;
             match src {
+                // The reflexive From<T> for T returns "t". Match the
+                // actual source and destination, not just the layouts.
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/convert/mod.rs#L767-L790
+                t if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                    && fn_args.type_at(0) == fn_args.type_at(1)
+                    && t.is_byte_cow() =>
+                {
+                    Ok(ir::CoreCallOp::CowIdentity)
+                }
                 t if t.is_shared_bytes() => Ok(ir::CoreCallOp::CowFromSlice),
+                // "Cow::Borrowed(v.as_slice())" for a shared Vec.
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/cow.rs#L44-L54
+                ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }
+                    if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                        && pointee.is_byte_vec() =>
+                {
+                    Ok(ir::CoreCallOp::CowFromSlice)
+                }
                 ir::Ty::Vec { elem } if elem.is_byte() => Ok(ir::CoreCallOp::CowFromVec),
                 _ => Err(format!("unsupported byte Cow conversion from {src:?}")),
             }
@@ -2058,12 +2187,62 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 .and_then(|a| a.as_type())
                 .ok_or_else(|| format!("missing Vec element type in {path}"))?;
             Ok(ir::CoreCallOp::VecWithCapacity {
-                elem: ty(tcx, elem_ty)?,
+                elem: crate::extract::types::vec_element(tcx, elem_ty, ty(tcx, elem_ty)?)?,
             })
+        }
+        // For the checked range-pair ring, iterate both segments in
+        // order via "Iter::new(a.iter(), b.iter())". Read "self.len"
+        // and check "self.len.checked_add(additional)" before growth.
+        // Prepending delegates to "let _ = self.push_front_mut(value);".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/collections/vec_deque/mod.rs#L1109-L1116
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/collections/vec_deque/mod.rs#L1571-L1574
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/collections/vec_deque/mod.rs#L1705-L1707
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/collections/vec_deque/mod.rs#L2234-L2236
+        "alloc::collections::vec_deque::VecDeque::<T, A>::iter"
+        | "alloc::collections::vec_deque::VecDeque::<T, A>::len"
+        | "alloc::collections::vec_deque::VecDeque::<T, A>::reserve"
+        | "alloc::collections::vec_deque::VecDeque::<T, A>::push_front"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 =>
+        {
+            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
+            if !ty(tcx, fn_args.type_at(0))?.is_range_pair() {
+                return Err(format!("unsupported element in {path}"));
+            }
+            if path.ends_with("::iter") {
+                Ok(ir::CoreCallOp::SliceIter)
+            } else if path.ends_with("::len") {
+                Ok(ir::CoreCallOp::DequeLen)
+            } else if path.ends_with("::reserve") {
+                Ok(ir::CoreCallOp::DequeReserve)
+            } else {
+                Ok(ir::CoreCallOp::DequePushFront)
+            }
         }
         "alloc::vec::Vec::<T, A>::len" | "alloc::vec::Vec::<T>::len" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
             Ok(ir::CoreCallOp::VecLen)
+        }
+        // Deref on a byte Vec returns its initialized prefix. The Option
+        // method is "self.as_ref().map(Deref::deref)".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L1387-L1392
+        "core::option::Option::<T>::as_deref"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.as_slice(), [arg] if arg.as_type().is_some_and(|t|
+                    ty(tcx, t).is_ok_and(|e| e.is_byte_vec()))) =>
+        {
+            Ok(ir::CoreCallOp::OptionVecAsDeref)
+        }
+        // "Some(x) => Some(x.clone())," calls the byte Vec implementation,
+        // "<[T]>::to_vec_in(&**self, alloc)". No user Clone implementation.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L2277-L2282
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L3812-L3816
+        "<core::option::Option<T> as core::clone::Clone>::clone"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
+                && matches!(fn_args.as_slice(), [arg] if arg.as_type().is_some_and(|t|
+                    ty(tcx, t).is_ok_and(|e| e.is_byte_vec()))) =>
+        {
+            Ok(ir::CoreCallOp::OptionCloneVec)
         }
         "alloc::vec::Vec::<T, A>::push" | "alloc::vec::Vec::<T>::push" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
@@ -2109,6 +2288,30 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 check_alloc_global_arg(tcx, fn_args, 2, &path)?;
                 return Ok(ir::CoreCallOp::VecIndexFull);
             }
+            // A pair carries two borrowed byte buffers. Indexing
+            // its vector checks both loans for every element. The
+            // general VecOp covers ordinary ranges in Profile v2.
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && let Some(ty::Adt(adt, args)) = fn_args.types().nth(1).map(|t| *t.kind())
+                && args.len() == 1
+                && args.types().next() == Some(tcx.types.usize)
+                && let Some(range) = crate::mir_shared::core_range(tcx, adt.did())
+                && let Some(raw) = fn_args.types().next()
+            {
+                use crate::mir_shared::CoreRange;
+                let bytes = current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                    && raw == tcx.types.u8
+                    && matches!(range, CoreRange::Range);
+                let pairs = matches!(range, CoreRange::Range | CoreRange::From | CoreRange::To)
+                    && matches!(raw.kind(), ty::Tuple(_))
+                    && ty(tcx, raw)
+                        .and_then(|elem| super::super::types::vec_element(tcx, raw, elem))
+                        .is_ok_and(|elem| elem.is_byte_pair());
+                if bytes || pairs {
+                    check_alloc_global_arg(tcx, fn_args, 2, &path)?;
+                    return Ok(ir::CoreCallOp::VecIndexRange);
+                }
+            }
             if let Some(op) = vec_index_range_op(tcx, &path, fn_args, ir::Mutability::Shared)? {
                 return Ok(op);
             }
@@ -2125,25 +2328,32 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             check_alloc_global_arg(tcx, fn_args, 2, &path)?;
             Ok(ir::CoreCallOp::VecIndexMut)
         }
-        // The u8 TrivialClone specialization allocates exactly len
+        // The u8 and usize TrivialClone specializations allocate len
         // elements and calls
         // "s.as_ptr().copy_to_nonoverlapping(v.as_mut_ptr(), len);"
         // before "v.set_len(len);". No user clone runs.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/slice.rs#L372-L461
         "alloc::slice::<impl [T]>::to_vec"
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
                 && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
-                && matches!(fn_args.as_slice(), [t] if t.as_type() == Some(tcx.types.u8)) =>
+                && matches!(fn_args.as_slice(), [t] if t.as_type() == Some(tcx.types.u8)
+                    || t.as_type() == Some(tcx.types.usize)) =>
         {
-            Ok(ir::CoreCallOp::SliceToVecBytes)
+            Ok(if fn_args.type_at(0) == tcx.types.u8 {
+                ir::CoreCallOp::SliceToVecBytes
+            } else {
+                ir::CoreCallOp::SliceToVecUsize
+            })
         }
         // The authenticated alloc implementation increments strong
-        // before the overflow abort. The only reachable form is the
-        // separate, complete wrapper check in byte_arc_wrapper_clone.
+        // before the overflow abort. The concrete operation requires
+        // byte_arc_wrapper_clone. An explicit snapshot contract instead
+        // emits an external call accounting for the increment.
         // "let old_size = self.inner().strong.fetch_add(1, Relaxed);"
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L2401-L2436
         "<alloc::sync::Arc<T, A> as core::clone::Clone>::clone"
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+            if (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                || crate::extract::has_snapshot_contract())
                 && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
                 && matches!(fn_args.as_slice(), [b, a]
                     if matches!(b.as_type(), Some(t) if matches!(*t.kind(), ty::Slice(e)
@@ -2153,19 +2363,40 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             Ok(ir::CoreCallOp::ArcCloneBytes)
         }
         // Deref returns "&self.inner().data" and AsRef uses "&**self".
-        // byte_arc_ty also checks the receiver and ArcInner layouts.
+        // arc_ty also checks the receiver and ArcInner layouts.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L2445-L2451
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L4220-L4224
         "<alloc::sync::Arc<T, A> as core::ops::deref::Deref>::deref"
         | "<alloc::sync::Arc<T, A> as core::ops::Deref>::deref"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && matches!(fn_args.as_slice(), [t, a]
+                    if t.as_type().and_then(|x| super::super::types::service_token(tcx, x)).is_some()
+                        && a.as_type().is_some_and(|t| is_global_allocator(tcx, t))) =>
+        {
+            Ok(ir::CoreCallOp::ArcServiceRef)
+        }
+        "<alloc::sync::Arc<T, A> as core::ops::deref::Deref>::deref"
+        | "<alloc::sync::Arc<T, A> as core::ops::Deref>::deref"
         | "<alloc::sync::Arc<T, A> as core::convert::AsRef<T>>::as_ref"
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+            if (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                || crate::extract::has_snapshot_contract())
                 && matches!(fn_args.as_slice(), [b, a]
                     if matches!(b.as_type(), Some(t) if matches!(*t.kind(), ty::Slice(e)
                         if e == tcx.types.u8))
                     && a.as_type().is_some_and(|t| is_global_allocator(tcx, t))) =>
         {
             Ok(ir::CoreCallOp::ArcAsBytes)
+        }
+        // The byte Vec dereference calls "self.as_slice()".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L1854-L1863
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L3792-L3796
+        "alloc::vec::Vec::<T, A>::as_slice"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.len() == 2
+                && fn_args[0].as_type() == Some(tcx.types.u8) =>
+        {
+            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
+            Ok(ir::CoreCallOp::VecDeref)
         }
         "<alloc::vec::Vec<T, A> as core::ops::deref::Deref>::deref"
         | "<alloc::vec::Vec<T, A> as core::ops::Deref>::deref" => {
@@ -2457,10 +2688,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
 
 /// `<Vec<T, A> as Index<I>>` is generic over every `I: SliceIndex<[T]>`
 /// (`impl<T, I: SliceIndex<[T]>, A: Allocator> Index<I> for Vec<T, A>`), but
-/// `CoreCallOp::VecIndex`/`VecIndexMut` model only `I = usize`, which returns
-/// a single element. The shared byte RangeFull path is separate. Keep
-/// refusing all other ranges before the IR type check.
-pub(in crate::extract) fn check_vec_index_usize_arg(fn_args: ty::GenericArgsRef<'_>, path: &str) -> Result<()> {
+/// element projection requires `I = usize`. Only authenticated shared
+/// slice projections above bypass this check.
+pub(in crate::extract) fn check_vec_index_usize_arg(
+    fn_args: ty::GenericArgsRef<'_>,
+    path: &str,
+) -> Result<()> {
     match fn_args.get(1).and_then(|a| a.as_type()).map(|t| t.kind()) {
         Some(ty::Uint(ty::UintTy::Usize)) => Ok(()),
         _ => Err(format!("non-`usize` index type in `{path}` is unsupported")),

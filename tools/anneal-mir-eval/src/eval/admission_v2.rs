@@ -10,7 +10,11 @@
 //! mirroring `Trusted.MirSemantics.{State,Boundary}`. Every check that fails
 //! makes the evaluator report `Unsupported` instead of running the body.
 
+mod views;
+
 use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
+
+pub(super) use views::readable as readable_local;
 
 use super::{
     body_fake_address_of_valid_v2, body_mixes_refs_and_raw_ptrs_v2, cast_types_valid,
@@ -19,13 +23,14 @@ use super::{
 };
 use crate::{
     ir::{
-        AbiKind, Block, Body, CaptureTarget, CastKind, ConstLit, CoreCallOp, Mutability, Operand,
-        Place, Program, ProjectionElem, Rvalue, Statement, Terminator, Ty, UnwindAction,
+        AbiKind, Block, Body, CallVia, CaptureTarget, CastKind, ConstLit, CoreCallOp, Mutability,
+        Operand, Place, Program, ProjectionElem, Rvalue, Statement, Terminator, Ty, UnwindAction,
         X86Requirement,
     },
     value::{
-        FaultDetail, has_fn_ptr_v2, has_ptr_in_cell_v2, has_ref_to_holder_v2,
-        is_rec_ty_well_formed, is_supported_v2_local_ty, simd_int_elem,
+        FaultDetail, has_fn_ptr_v2, has_heap_handle_v2, has_ptr_in_cell_v2, has_ref_to_holder_v2,
+        is_byte_cow, is_byte_vec, is_owned_data_ty_v2, is_owned_key_cursor, is_rec_ty_well_formed,
+        is_shared_bytes, is_supported_v2_local_ty, simd_int_elem,
     },
 };
 
@@ -61,7 +66,7 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
         && cast_types_valid(callee)
         && assert_condition_types_valid(callee)
         && body_iterator_uses_valid_v2(callee)
-        && callee.local_tys.iter().all(is_supported_v2_local_ty)
+        && locals_admitted(callee)
         && !body_mixes_refs_and_raw_ptrs_v2(callee)
         && body_fake_address_of_valid_v2(callee)
         && !body_returns_nested_ref_v2(callee)
@@ -72,13 +77,28 @@ pub(super) fn body_call_admitted_v2(callee: &Body) -> bool {
 /// Whether the return type of `body` holds a reference to a place that holds
 /// references, matching `Trusted.MirSemantics.bodyReturnsNestedRefV2`.
 pub(super) fn body_returns_nested_ref_v2(body: &Body) -> bool {
-    body.local_tys.first().is_some_and(has_ref_to_holder_v2)
+    use crate::value::{bound_payload, is_borrowed_key, shared_pointee};
+    let Some(ret) = body.local_tys.first() else { return false };
+    if has_ref_to_holder_v2(ret) {
+        return true;
+    }
+    let Some(key) = bound_payload(ret).and_then(shared_pointee) else { return false };
+    is_borrowed_key(key)
+        && !(body.arg_count == 1
+            && body.local_tys.get(1).and_then(shared_pointee).and_then(bound_payload) == Some(key))
 }
 
 /// Whether a parameter of `body` holds a reference or an owned heap buffer in a
 /// cell, matching `Trusted.MirSemantics.bodyTakesPtrInCellV2`.
 pub(super) fn body_takes_ptr_in_cell_v2(body: &Body) -> bool {
     body.param_tys().is_some_and(|tys| tys.iter().any(has_ptr_in_cell_v2))
+}
+
+/// Keep the top-level and direct-call checks on the same set of local types.
+pub(super) fn locals_admitted(body: &Body) -> bool {
+    body.local_tys.iter().all(is_supported_v2_local_ty)
+        || prefix_callback(body)
+        || views::byte_view_locals(body)
 }
 
 // ---------------------------------------------------------------------------
@@ -180,6 +200,151 @@ pub(super) fn body_has_fn_ptr_source_v2(body: &Body) -> bool {
                 .iter()
                 .any(|stmt| stmt.as_assign().is_some_and(|(_, _, rv)| from_rvalue(rv)))
                 || from_terminator(&bb.terminator)
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Slice iterator state
+// ---------------------------------------------------------------------------
+
+/// Extract the child and key buffers of a single by-value record. The
+/// two service references must stay opaque (`takeBufferLocalsV2`).
+pub(super) fn takes_key_buffer(body: &Body) -> bool {
+    let [Ty::Struct(out), Ty::Struct(owner), temps @ ..] = body.local_tys.as_slice() else {
+        return false;
+    };
+    let [child, Ty::Vec { elem: output }] = out.fields.as_slice() else { return false };
+    let [first, keys @ Ty::Vec { elem }, rest @ .., a, b] = owner.fields.as_slice() else {
+        return false;
+    };
+    let service = |ty: &Ty| {
+        matches!(ty,
+        Ty::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Ty::Struct(s)
+                if s.lean_id.is_some_and(|id| (3 << 32..4 << 32).contains(&id))
+                    && s.layout.size > 0 && s.fields.is_empty() && s.layout.field_offsets.is_empty()))
+    };
+    body.arg_count == 1
+        && is_byte_vec(output)
+        && is_byte_cow(elem)
+        && is_owned_data_ty_v2(child)
+        && child.structural_eq(first)
+        && rest.iter().all(|t| is_owned_data_ty_v2(t) && !has_heap_handle_v2(t))
+        && ((service(a) && service(b))
+            || (crate::value::is_service_field(a) && crate::value::is_service_field(b)))
+        && temps
+            .iter()
+            .all(|t| is_supported_v2_local_ty(t) || is_owned_key_cursor(t) || keys.structural_eq(t))
+}
+
+/// The by-reference pair and extra level of borrowing for PartialEq
+/// exist only while executing the prefix predicate.
+pub(super) fn prefix_callback(body: &Body) -> bool {
+    let [
+        Ty::Bool,
+        Ty::Ref { pointee: env, .. },
+        Ty::Ref { mutability: Mutability::Shared, pointee: pair },
+        rest @ ..,
+    ] = body.local_tys.as_slice()
+    else {
+        return false;
+    };
+    body.arg_count == 2
+        && crate::value::empty_env(env)
+        && crate::value::is_prefix_pair(pair)
+        && rest.iter().all(|t| is_supported_v2_local_ty(t) || crate::value::is_prefix_temp(t))
+}
+
+pub(super) fn child_callback(body: &Body) -> bool {
+    use crate::value::{
+        empty_env, is_branch_env, is_child_view, is_entry_env, is_integer_record, is_page_bound,
+        is_range_pair, is_spliced_child,
+    };
+    let [ret, Ty::Ref { mutability, pointee: env }, item, rest @ ..] = body.local_tys.as_slice()
+    else {
+        return false;
+    };
+    if body.arg_count != 2 {
+        return false;
+    }
+    if is_branch_env(env) {
+        return item.is_usize()
+            && (is_child_view(ret) || is_integer_record(ret) || is_spliced_child(ret))
+            && rest.iter().all(|t| {
+                is_supported_v2_local_ty(t)
+                    || matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+                if crate::value::is_reader(pointee))
+            });
+    }
+    rest.iter().all(is_supported_v2_local_ty)
+        && match item {
+            Ty::Ref { mutability: Mutability::Shared, pointee } if is_page_bound(pointee) => {
+                empty_env(env) && is_child_view(ret)
+            }
+            Ty::Ref { mutability: Mutability::Shared, pointee } if is_range_pair(pointee) => {
+                *mutability == Mutability::Mut
+                    && is_entry_env(env)
+                    && matches!(ret, Ty::Tuple {fields} if fields.len()==2 && fields.iter().all(is_shared_bytes))
+            }
+            _ => is_page_bound(item) && empty_env(env) && is_spliced_child(ret),
+        }
+}
+
+pub(super) fn mapper_locals(body: &Body) -> bool {
+    use crate::value::{
+        empty_env, is_data_ty_v2, is_index_cursor, is_index_env, is_read_view, is_stored_pair,
+    };
+    let [
+        ret,
+        Ty::Ref { mutability, pointee: env },
+        Ty::Ref { mutability: Mutability::Shared, pointee: item },
+        rest @ ..,
+    ] = body.local_tys.as_slice()
+    else {
+        return false;
+    };
+    if body.arg_count != 2 {
+        return false;
+    }
+    let ordinary = |t: &Ty| {
+        is_supported_v2_local_ty(t)
+            || matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee } if is_read_view(pointee))
+    };
+    if *mutability == Mutability::Shared && is_read_view(env) {
+        return matches!(item.as_ref(), Ty::Slice { elem } if elem.is_usize())
+            && is_data_ty_v2(ret)
+            && rest.iter().all(|t| ordinary(t) || is_index_cursor(t) || is_index_env(t));
+    }
+    ret.is_usize()
+        && ((*mutability == Mutability::Mut
+            && is_index_env(env)
+            && item.is_usize()
+            && rest.iter().all(ordinary))
+            || (empty_env(env)
+                && is_stored_pair(item)
+                && rest.iter().all(is_supported_v2_local_ty)))
+}
+
+/// One builder owner and private locals including the owning cursor.
+pub(super) fn builds_page(body: &Body) -> bool {
+    use crate::value::{is_borrowing_vec, is_pair_cursor, is_service_buffer};
+    let [ret, owner, rest @ ..] = body.local_tys.as_slice() else { return false };
+    (body.arg_count == 1 || body.arg_count == 2 && rest.first().is_some_and(Ty::is_usize))
+        && (is_owned_data_ty_v2(ret) || views::split_result(ret))
+        && is_service_buffer(owner)
+        && rest.iter().all(|t| {
+            is_supported_v2_local_ty(t)
+                || views::view_ref(t)
+                || owner.structural_eq(t)
+                || views::split_tuple(t)
+                || views::split_result(t)
+                || is_pair_cursor(t)
+                || crate::value::is_split_loan(t)
+                || matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if is_borrowing_vec(pointee) || owner.structural_eq(pointee))
+                || is_borrowing_vec(t)
+                || matches!(t, Ty::Ref { mutability: Mutability::Mut, pointee }
+                if is_pair_cursor(pointee))
         })
 }
 
@@ -584,10 +749,19 @@ fn target_calls_admitted_v2(program: &Program, body: &Body) -> bool {
             })
         }
         Terminator::CallNe { eq_callee: callee, .. } | Terminator::CallVia { callee, .. } => {
-            program
-                .bodies
-                .get(*callee as usize)
-                .is_some_and(|callee| build_covers_x86(program, body, callee.target_feature))
+            let covered = |id: u32| {
+                program
+                    .bodies
+                    .get(id as usize)
+                    .is_some_and(|b| build_covers_x86(program, body, b.target_feature))
+            };
+            covered(*callee)
+                && match &bb.terminator {
+                    Terminator::CallVia { via: CallVia::ChainNext { inserted }, .. } => {
+                        covered(*inserted)
+                    }
+                    _ => true,
+                }
         }
         Terminator::CallIndirect { .. } | Terminator::VtableCall { .. } => {
             program.bodies.iter().all(|b| build_covers_x86(program, body, b.target_feature))
@@ -620,6 +794,14 @@ pub(super) fn check_reachable_targets_v2(
             ));
         }
         for bb in &body.blocks {
+            // Chain::next can call either mapper. The inserted mapper has
+            // its own captured body and may reach further callees.
+            if let Terminator::CallVia { via: CallVia::ChainNext { inserted }, .. } = &bb.terminator
+                && seen.insert(*inserted as usize)
+                && let Some(callback) = program.bodies.get(*inserted as usize)
+            {
+                pending.push(callback);
+            }
             let callees = match &bb.terminator {
                 Terminator::Call { callee, .. }
                 | Terminator::CallNe { eq_callee: callee, .. }

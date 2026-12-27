@@ -580,9 +580,8 @@ theorem readPlaceV2_copy_local {bodyLocals : List MirTy} {locals : List LocalSlo
   unfold readPlaceV2
   rw [hTy, hSlot]
   dsimp only
-  rw [hSup]
-  change (if false = true then Except.error FaultKind.unsupported else _) = _
-  rw [ite_bool_false rfl]
+  rw [ite_bool_false (b := unsupportedLocalReadV2 _ ty)
+    (by rw [unsupportedLocalReadV2, hSup]; rfl)]
   rfl
 
 theorem readPlaceV2_move_local {bodyLocals : List MirTy} {locals locals' : List LocalSlot}
@@ -595,9 +594,8 @@ theorem readPlaceV2_move_local {bodyLocals : List MirTy} {locals locals' : List 
   unfold readPlaceV2
   rw [hTy, hSlot]
   dsimp only
-  rw [hSup]
-  change (if false = true then Except.error FaultKind.unsupported else _) = _
-  rw [ite_bool_false rfl]
+  rw [ite_bool_false (b := unsupportedLocalReadV2 _ ty)
+    (by rw [unsupportedLocalReadV2, hSup]; rfl)]
   change (if true = true then
     match Trusted.MirSemantics.setElem? locals lid (liveUninitSlot ty) with
     | some locals1 => Except.ok (ty, optVal, locals1, mem)
@@ -1174,9 +1172,7 @@ private theorem pb_refValidInMem_u8x4_inv {m : MemoryState} {p : PtrVal}
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (by rfl)] at hRef
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
-          isOwnedDataTyV2 (.array (.int .i8 false) 4)))
+  rw [ite_bool_false (b := unsupportedSizedRefV2 (.array (.int .i8 false) 4))
     (by decide), (show layoutOfTyV2 (.array (.int .i8 false) 4) = some ⟨4, 0⟩
       from rfl)] at hRef
   dsimp only at hRef
@@ -1333,8 +1329,7 @@ private theorem pb_refValidInMem_digest_inv {m : MemoryState} {p : PtrVal}
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (by rfl)] at hRef
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy pb_digestTy &&
-      !(isIteratorReceiverV2 pb_digestTy || isOwnedDataTyV2 pb_digestTy)) (by decide)] at hRef
+  rw [ite_bool_false (b := unsupportedSizedRefV2 pb_digestTy) (by decide)] at hRef
   rw [pb_layoutOfTyV2_digest] at hRef
   dsimp only at hRef
   cases hAid : p.allocId with
@@ -1438,9 +1433,7 @@ private theorem pb_refValid_arr_of {m : MemoryState} {p : PtrVal} {aid : AllocId
   unfold refValidInMem
   dsimp only
   rw [ite_bool_false (by rfl)]
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !(isIteratorReceiverV2 (.array (.int .i8 false) 4) ||
-          isOwnedDataTyV2 (.array (.int .i8 false) 4)))
+  rw [ite_bool_false (b := unsupportedSizedRefV2 (.array (.int .i8 false) 4))
     (by decide), (show layoutOfTyV2 (.array (.int .i8 false) 4) = some ⟨4, 0⟩
       from rfl)]
   dsimp only
@@ -1862,8 +1855,7 @@ private theorem pb_refValid_digest_of {m : MemoryState} {p : PtrVal} {aid : Allo
   unfold refValidInMem
   dsimp only
   rw [ite_bool_false (by rfl)]
-  rw [ite_bool_false (b := !isSupportedV2PointeeTy pb_digestTy &&
-      !(isIteratorReceiverV2 pb_digestTy || isOwnedDataTyV2 pb_digestTy)) (by decide)]
+  rw [ite_bool_false (b := unsupportedSizedRefV2 pb_digestTy) (by decide)]
   rw [pb_layoutOfTyV2_digest]
   dsimp only
   rw [hId]; dsimp only

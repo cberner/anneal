@@ -774,7 +774,8 @@ private theorem refValid_rec_inv {m : MemoryState} {id : Nat} {defn : MirTy}
   unfold refValidInMem at hRef
   try dsimp only at hRef
   rw [ib_false _ (by rfl)] at hRef
-  rw [ib_false _ (by rw [hAdm, Bool.or_true, Bool.not_true, Bool.and_false])] at hRef
+  rw [ib_false _ (by rw [unsupportedSizedRefV2, hAdm, Bool.or_true,
+    Bool.not_true, Bool.and_false])] at hRef
   rw [hLay] at hRef
   try dsimp only at hRef
   cases hAid : pv.allocId with

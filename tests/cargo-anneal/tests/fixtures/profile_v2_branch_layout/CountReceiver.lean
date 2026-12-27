@@ -211,7 +211,47 @@ private theorem validEntry {xs : Bytes} {bs : List AllocByte}
       tbNestedRefsWalkList]
     rw [tbNestedRefsWalk, slice]
     cases kw <;> cases vw <;> rfl
-  refine ⟨?_, rfl, ?_, fun _ => rfl, rfl⟩
+  -- The receiver and its borrowed slice are different allocations.
+  -- Both the ownership check and the access-span check see the slice.
+  have bytes : readBytes m ⟨2, 0⟩ 56 3 = .ok bs := by
+    change (if !true || !Nat.ble 56 bs.length || !true then
+      Except.error FaultKind.undefined else .ok (bs.take 56)) = _
+    rw [len, List.take_of_length_le (Nat.le_of_eq len)]
+    rfl
+  have stored : loadNonemptySlotV2 m ty_2 ⟨2, 0⟩ = .ok (some val) := by
+    change (match readBytes m ⟨2, 0⟩ 56 3 with
+      | .error k => Except.error k
+      | .ok data => decodeValV2 profileV2TargetEndian ty_2 data) = _
+    rw [bytes]
+    exact dec
+  let arg := MirTy.ref .shared ty_2
+  let spans := [(false, 1, 0, (UInt64.ofNat xs.length).toNat)]
+  have loans : tbOwnerBorrowSpans m arg (.ptr ptr) = .ok spans := by
+    have shape : spans = [(false, 1, 0, (UInt64.ofNat xs.length).toNat * 1)] := by
+      rw [Nat.mul_one]
+    unfold tbOwnerBorrowSpans
+    rw [load, shape]
+    cases kw <;> cases vw <;> rfl
+  have viewSpan : addByteViewSpanV2 m (arg, .ptr ptr) [] = spans := by
+    change (match loadNonemptySlotV2 m ty_2 ⟨2, 0⟩ with
+      | .ok (some v) =>
+        match byteViewSliceV2 ty_2 v with
+        | some (_, q, z) =>
+          match q.allocId with
+          | some id => [(false, id, q.offsetBytes.toNat, z.toNat)]
+          | none => []
+        | none => []
+      | _ => []) = _
+    rw [stored]
+    rfl
+  let forest : List OwnedRootV2 := [(false, some 2, []), (false, some 1, [])]
+  have roots : ownedRootsV2 m arg (.ptr ptr) = some forest := by
+    change some ((false, some 2, []) :: embeddedRootsV2
+      (addByteViewSpanV2 m (arg, .ptr ptr) [])) = _
+    rw [viewSpan]
+    rfl
+  have owned : ownedRootsWithVTablesV2 [] m arg (.ptr ptr) = some forest := roots
+  refine ⟨?_, rfl, ?_, ?_, ?_⟩
   · change (true && Nat.blt bs.length isizeMaxBytes && true &&
       allocIdsValid [2] (supplied .shared xs).allocations) = true
     rw [len]
@@ -219,7 +259,16 @@ private theorem validEntry {xs : Bytes} {bs : List AllocByte}
   · change entryRefsValidTb {} m 1 [.ref .shared ty_2] [.ptr ptr] [] = true
     unfold entryRefsValidTb tbRefsValidList
     dsimp only
-    rw [outer, nested]
+    rw [outer, nested, tbOwnerBorrowSpanList, loans, ownedRootsListWithVTablesV2, owned]
+    rfl
+  · intro _
+    change spansPairwiseDisjoint (tbEntryValueSpans {} m 1 [arg] [.ptr ptr] []) = true
+    unfold tbEntryValueSpans
+    dsimp only
+    rw [loans]
+    rfl
+  · change ownedTreeOkV2 m [arg] [.ptr ptr] = true
+    rw [ownedTreeOkV2, ownedRootsListV2, roots]
     rfl
 
 -- Retain the field facts used by subsequent calls through the receiver.

@@ -17,7 +17,7 @@ use super::ref_sources::check_ref_sources;
 use super::terminators::{CoreCallOp, UnwindAction};
 use super::rvalues::{AliasingMode, Operand};
 use super::target_layout::TargetLayout;
-use super::terminators::{Terminator, VTableDesc, check_call_via_callee};
+use super::terminators::{CallVia, Terminator, VTableDesc, check_call_via_callee};
 use super::types::{Mutability, Ty, check_rec_tys};
 
 /// Every entry reaching a byte Arc must exclude writable peers all
@@ -62,6 +62,10 @@ fn check_byte_arc_calls(bodies: &[Body], vtables: &[VTableDesc]) -> Result<(), S
         });
         for block in &body.blocks {
             match &block.terminator {
+                Terminator::CallVia { via: CallVia::ChainNext { inserted }, callee, .. } => {
+                    callers[*callee].push(id);
+                    callers[*inserted].push(id);
+                }
                 Terminator::Call { callee, .. }
                 | Terminator::CallNe { eq_callee: callee, .. }
                 | Terminator::CallVia { callee, .. } => callers[*callee].push(id),
@@ -1053,11 +1057,17 @@ impl Program {
         // signature slots only. Compare both nominal identity and layout.
         let mut declared_handles = BTreeSet::new();
         let mut used_handles = BTreeSet::new();
+        let mut visible_records = BTreeSet::new();
         for body in &bodies {
             body.for_each_ty(&mut |ty| {
                 ty.for_each_nested(&mut |part| {
                     if let Ty::OpaqueHandle(layout) = part {
                         used_handles.insert((layout.id(), layout.size(), layout.align_log2()));
+                    } else if let Ty::Struct(sty) = part {
+                        if let Some(service) = sty.service_arc_layout() {
+                            used_handles.insert(service);
+                        }
+                        visible_records.insert(sty.layout().id());
                     }
                 });
             });
@@ -1072,6 +1082,11 @@ impl Program {
                     }
                 }
             }
+        }
+        // A single nominal handle cannot also have a concrete view,
+        // even through a nested type in a different selected root.
+        if used_handles.iter().any(|(id, _, _)| visible_records.contains(id)) {
+            return Err("stub handle also has a concrete representation in this unit".into());
         }
         if !used_handles.is_subset(&declared_handles) {
             return Err(
@@ -1118,6 +1133,15 @@ impl Program {
                     Ok(())
                 };
                 match &block.terminator {
+                    Terminator::CallVia {
+                        via: CallVia::ChainNext { inserted }, callee, ..
+                    } => {
+                        for id in [*callee, *inserted] {
+                            if let Some(target) = bodies.get(id) {
+                                check(target)?;
+                            }
+                        }
+                    }
                     Terminator::Call { callee, .. }
                     | Terminator::CallNe { eq_callee: callee, .. }
                     | Terminator::CallVia { callee, .. } => {
@@ -1222,7 +1246,7 @@ impl Program {
                             bodies.len()
                         )
                     })?;
-                    check_call_via_callee(&body.local_tys, via, args, *dst, callee_body)?;
+                    check_call_via_callee(&body.local_tys, via, args, *dst, callee_body, &bodies)?;
                 }
                 for stmt in &block.statements {
                     let mut out_of_bounds = None;
@@ -1645,19 +1669,22 @@ impl Manifest {
                     })?;
                 }
                 block.terminator.try_visit_fn_ptr_callees_mut(&mut |callee| {
-                    *callee = old_to_new
-                        .get(*callee)
-                        .and_then(|opt| *opt)
-                        .ok_or_else(|| {
-                            format!("fn pointer callee index {} out of bounds", *callee)
-                        })?;
+                    *callee = old_to_new.get(*callee).and_then(|opt| *opt).ok_or_else(|| {
+                        format!("fn pointer callee index {} out of bounds", *callee)
+                    })?;
                     Ok::<(), String>(())
                 })?;
+                if let Terminator::CallVia { via: CallVia::ChainNext { inserted }, .. } =
+                    &mut block.terminator
+                {
+                    *inserted =
+                        old_to_new.get(*inserted).and_then(|opt| *opt).ok_or_else(|| {
+                            format!("chain callback index {} out of bounds", *inserted)
+                        })?;
+                }
                 let callee = match &mut block.terminator {
                     Terminator::Call { callee, .. }
-                    | Terminator::CallNe {
-                        eq_callee: callee, ..
-                    }
+                    | Terminator::CallNe { eq_callee: callee, .. }
                     | Terminator::CallVia { callee, .. } => callee,
                     Terminator::Goto { .. }
                     | Terminator::SwitchInt { .. }

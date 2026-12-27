@@ -8,7 +8,7 @@
 
 //! `core` library contracts and sysroot arithmetic Profile v2 regressions.
 
-use std::{fs, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 use anneal_testkit::{VerifyReceipt, no_std_sysroot};
 use serde_json::{Value, json};
@@ -629,12 +629,57 @@ const LEAF_READERS: LayoutCapture<'static> = LayoutCapture {
     ],
 };
 
+// A receipt covers a primary selection and separately captured auxiliary
+// programs. The fixed clauses describe their interpretation. Enumerate
+// all external operations from those same captures in the staged input.
+fn disclosed_spec(
+    source: &str,
+    external: &BTreeSet<String>,
+    expected: &mut BTreeSet<String>,
+) -> String {
+    let (head, rest) = source.split_once("\nprelude\n").unwrap();
+    for line in head.lines().filter_map(|x| x.strip_prefix("-- anneal-assumes ")) {
+        assert!(expected.insert(line.to_owned()));
+    }
+    assert_eq!(expected.len(), 59);
+    for required in [
+        "a successful, isolated, 64-bit mutator value projection.",
+        "guard release publishes the one delayed erase when due.",
+        "the returned insert guard is released without mutation.",
+        "leaf and branch copies get the exact original extent.",
+        "tree height below 2^64 on a successful deletion hit.",
+        "cache writes and retirements follow Flush on release.",
+        "recursive MIR returns and edits refine Pushed and Pulled.",
+        "exclusive drop at the original, unobserved address.",
+        "no aliases to the dropped value survive.",
+        "publication changes only the target's bytes and liveness.",
+        "clones and to_arc retain one owner of the original image.",
+        "each drop releases one owner with valid counts and no panic.",
+    ] {
+        assert!(expected.contains(required), "{required}");
+    }
+    let mut text = head.to_owned();
+    for note in external {
+        assert!(note.bytes().all(|c| c.is_ascii_graphic() || c == b' '));
+        assert!(expected.insert(note.clone()));
+        text.push_str("-- anneal-assumes ");
+        text.push_str(note);
+        text.push('\n');
+    }
+    format!("{text}\nprelude\n{rest}")
+}
+
 /// Additional Tree Borrows programs are inputs to conditional execution
 /// theorems in the specification. Give each a distinct namespace and
 /// use the spelling of the identity string constructors that the
 /// specification parser admits. The reproduction checks equality with
 /// the original capture in Lean.
-fn tree_borrows_input(rust: &Path, name: &str, capture: &LayoutCapture<'_>) -> String {
+fn tree_borrows_input(
+    rust: &Path,
+    name: &str,
+    capture: &LayoutCapture<'_>,
+    disclosures: Option<&mut BTreeSet<String>>,
+) -> String {
     let module = capture.module;
     let tools = tools();
     let target = "x86_64-unknown-linux-gnu";
@@ -671,6 +716,18 @@ fn tree_borrows_input(rust: &Path, name: &str, capture: &LayoutCapture<'_>) -> S
     }
     let output = cmd.output().expect("capture Tree Borrows input");
     assert!(output.status.success(), "{output:?}");
+    if let Some(notes) = disclosures {
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("artifacts/capture.json")).unwrap())
+                .unwrap();
+        for body in manifest["program"]["bodies"].as_array().unwrap() {
+            if crate::redb::external_flag(body).expect("capture body with Boolean external flag") {
+                let path =
+                    body["identity"].as_str().unwrap().strip_prefix("rust-path-v1::").unwrap();
+                notes.insert(format!("the {module} adapter contract for {path}"));
+            }
+        }
+    }
     let input = fs::read_to_string(dir.path().join("artifacts/Captured.lean")).unwrap();
     assert_eq!(input.lines().filter(|s| *s == "namespace Captured").count(), 1);
     assert_eq!(input.lines().filter(|s| *s == "end Captured").count(), 1);
@@ -737,7 +794,7 @@ fn check_layout(
         let module = capture.module;
         let source = capture.source.map(&mut edit);
         let capture = LayoutCapture { source: source.as_deref(), ..*capture };
-        let text = tree_borrows_input(&rust, name, &capture);
+        let text = tree_borrows_input(&rust, name, &capture, None);
         let path = format!("{module}.lean");
         fs::write(lean.join(&path), text).unwrap();
         modules.push(json!({"module": module, "path": path, "role": "specification"}));
@@ -1562,6 +1619,76 @@ fn with_mutation_routes(check: impl FnOnce(&str, &str, LayoutProof<'_>, Value)) 
     );
 }
 
+// The branch adapter rebuilds the last two ranges by value. Exercise
+// both versions at the u16 key limit and check the tested statements
+// against each source, including the different singleton repairs.
+fn check_branch_repair(source: &str, adapter: &str) {
+    use std::ops::Range;
+
+    // The contract of the adapter's earlier service.
+    fn earlier(mut plan: Vec<Range<usize>>) -> Vec<Range<usize>> {
+        plan.truncate(plan.len() - 2);
+        plan
+    }
+    fn statements(text: &str) -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect()
+    }
+    macro_rules! repair {
+        ($text:expr, $plan:ident, $($code:tt)*) => {{
+            let method = $text.split_once("fn build_branch_nodes(").unwrap().1;
+            let tail = method.split_once("plan.push(start..children.len());").unwrap().1;
+            let body = tail.split_once("let mut nodes = Vec::with_capacity(plan.len());").unwrap().0;
+            assert_eq!(statements(body), statements(stringify!($($code)*)));
+            |mut $plan: Vec<Range<usize>>| {
+                $($code)*
+                $plan
+            }
+        }};
+    }
+    let pinned = repair!(
+        source,
+        plan,
+        if plan.last().unwrap().len() == 1 && plan.len() >= 2 {
+            let last = plan.pop().unwrap();
+            let previous = plan.last_mut().unwrap();
+            if previous.len() > usize::from(u16::MAX) {
+                previous.end -= 1;
+                let tail = previous.end..last.end;
+                plan.push(tail);
+            } else {
+                previous.end = last.end;
+            }
+        }
+    );
+    let adapted = repair!(
+        adapter,
+        plan,
+        if plan[plan.len() - 1].len() == 1 && plan.len() >= 2 {
+            let last = plan[plan.len() - 1].clone();
+            let previous = plan[plan.len() - 2].clone();
+            plan = earlier(plan);
+            if previous.len() > usize::from(u16::MAX) {
+                let middle = previous.end - 1;
+                plan.push(previous.start..middle);
+                plan.push(middle..last.end);
+            } else {
+                plan.push(previous.start..last.end);
+            }
+        }
+    );
+    for (input, want) in [
+        (vec![0..3, 3..5], vec![0..3, 3..5]),
+        (vec![0..3, 3..65_538, 65_538..65_539], vec![0..3, 3..65_539]),
+        (vec![0..3, 3..65_539, 65_539..65_540], vec![0..3, 3..65_538, 65_538..65_540]),
+    ] {
+        assert_eq!(pinned(input.clone()), want);
+        assert_eq!(adapted(input), want);
+    }
+}
+
 // Check shared split and merge decisions directly against the pinned
 // sources. The surrounding code still needs the adapters described in
 // AssemblySpec and RouteSpec. Ignore indentation and full-line comments.
@@ -1585,6 +1712,7 @@ fn check_packing_source(dir: &Path) {
     let mutator = fs::read_to_string(dir.join("src/tree_store/btree_mutator.rs")).unwrap();
     let routes = include_str!("../fixtures/profile_v2_branch_layout/routes.rs");
     let builders = include_str!("../fixtures/profile_v2_branch_layout/builders.rs");
+    check_branch_repair(&mutator, routes);
     check(
         &base,
         builders,
@@ -1625,7 +1753,12 @@ fn check_packing_source(dir: &Path) {
 // Share both M1 capture selections and all common inputs. Require
 // byte-for-byte agreement on every module present in both units.
 pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, bytes: Option<&str>) {
-    let unit = if bytes.is_some() { "TreeCheck" } else { "PackingCheck" };
+    let (spec, unit, namespace) = if bytes.is_some() {
+        ("EntrySuccessSpec", "EntryCheck", "Direct")
+    } else {
+        ("PackingCheckSpec", "PackingCheck", "PackingCheck")
+    };
+    let mut expected = BTreeSet::new();
     check_packing_source(dir.path());
     with_page_sequence(|_, pages, assembly, scope| {
         with_mutation_routes(|_, source, routes, other| {
@@ -1641,9 +1774,15 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, bytes: Opt
                     assert_eq!(old, files[module], "inconsistent {module}");
                 }
             };
+            let mut external = BTreeSet::new();
             for unit in [assembly, routes] {
                 for capture in unit.extra {
-                    let text = tree_borrows_input(input.path(), "redb_packing", capture);
+                    let text = tree_borrows_input(
+                        input.path(),
+                        "redb_packing",
+                        capture,
+                        bytes.is_some().then_some(&mut external),
+                    );
                     add(capture.module, "specification", text);
                 }
                 for (role, modules) in [("specification", unit.specs), ("proof", unit.proofs)] {
@@ -1689,10 +1828,68 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, bytes: Opt
                 crate::redb::separator_inputs(bytes, |role, module, text| {
                     add(module, role, text.to_owned());
                 });
-                for &(name, body) in
-                    layout_modules!(TreeEditSpec, InsertTreeSpec, DeleteTreeSpec, TreeCheckSpec)
-                {
-                    add(name, "specification", body.to_owned());
+                crate::redb::entry_programs(&mut add);
+                for &(name, body) in layout_modules!(
+                    TreeEditSpec,
+                    InsertTreeSpec,
+                    DeleteTreeSpec,
+                    TreeCheckSpec,
+                    EntryCodeSpec,
+                    EntryNamesSpec,
+                    EntryMir,
+                    EntryStepSpec,
+                    EntryTraceSpec,
+                    EntryPathSpec,
+                    EntryGateSpec,
+                    EntryResumeSpec,
+                    EntryPlanSpec,
+                    EntryHitSpec,
+                    EntryRootSpec,
+                    EntryRepairSpec,
+                    EntryPruneSpec,
+                    EntrySweepSpec,
+                    EntrySendSpec,
+                    EntryInnerSpec,
+                    EntryNearSpec,
+                    EntryRiseSpec,
+                    EntrySpliceSpec,
+                    EntryAtSpec,
+                    EntryFastSpec,
+                    EntryCopySpec,
+                    EntryEdgeSpec,
+                    EntryFeedSpec,
+                    EntryBatchSpec,
+                    EntryWrittenSpec,
+                    EntryAscendSpec,
+                    EntryCheckSpec,
+                    EntryResponseSpec,
+                    EntryReadsSpec,
+                    EntryCutsSpec,
+                    EntryReleaseSpec,
+                    EntryVisibilitySpec,
+                    EntryPrimitiveSpec,
+                    EntryPrimitiveBuildSpec,
+                    EntryPrimitiveInsertSpec,
+                    EntryPrimitiveRepairSpec,
+                    EntryPrimitiveDeleteSpec,
+                    EntryPrimitiveRunSpec,
+                    EntryReplaySpec,
+                    EntryDrivenSpec,
+                    EntrySuccessSpec
+                ) {
+                    if name == spec {
+                        // Put the auxiliary service inventory under the same
+                        // digest as the root specification. Keep it separate
+                        // from stubs of the primary selected unit.
+                        assert!(external.iter().any(|x| x.starts_with("the FlowMir adapter ")));
+                        for path in crate::redb::MUTATOR_SERVICES {
+                            assert!(external.insert(format!("the page-store contract for {path}")));
+                        }
+                        let source = disclosed_spec(body, &external, &mut expected);
+                        add(name, "specification", source);
+                    } else {
+                        add(name, "specification", body.to_owned());
+                    }
                 }
                 for &(name, body) in layout_modules!(
                     TreeImage,
@@ -1725,7 +1922,69 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, bytes: Opt
                     TreeEdits,
                     TreeReplace,
                     TreeGuard,
-                    TreeCheckVerify
+                    TreeCheckVerify,
+                    EntryUnique,
+                    EntryInsert,
+                    EntryDelete,
+                    EntryStore,
+                    EntryPath,
+                    EntryGate,
+                    EntryPlan,
+                    EntryGuards,
+                    EntryHit,
+                    EntryRoot,
+                    EntryRootLoops,
+                    EntryPublish,
+                    EntryFinalize,
+                    EntryRedirect,
+                    EntryPrune,
+                    EntrySweepStart,
+                    EntrySweepCopy,
+                    EntrySweepEnd,
+                    EntrySweep,
+                    EntrySend,
+                    EntryOpen,
+                    EntrySingle,
+                    EntrySequence,
+                    EntryGroup,
+                    EntryNearStart,
+                    EntryCombine,
+                    EntrySpare,
+                    EntryAscend,
+                    EntryRise,
+                    EntrySplice,
+                    EntrySpliceEnd,
+                    EntryAt,
+                    EntryFast,
+                    EntryCopy,
+                    EntryEdge,
+                    EntrySingleton,
+                    EntryFeed,
+                    EntryBatch,
+                    EntryDispose,
+                    EntryDual,
+                    EntryEdits,
+                    EntryWritten,
+                    EntryCommit,
+                    EntryInstances,
+                    EntryRoundTrip,
+                    EntryResponse,
+                    EntryReads,
+                    EntryCuts,
+                    EntryRelease,
+                    EntryVisibility,
+                    EntryPrimitive,
+                    EntryPrimitiveBuild,
+                    EntryPrimitiveInsert,
+                    EntryPrimitiveRepair,
+                    EntryPrimitiveDelete,
+                    EntryPrimitiveRun,
+                    EntryObserved,
+                    EntryReplay,
+                    EntryReplayWrite,
+                    EntryDriven,
+                    EntrySuccess,
+                    EntryCheckVerify
                 ) {
                     add(name, "proof", body.to_owned());
                 }
@@ -1740,10 +1999,10 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, bytes: Opt
                 .collect();
             request["proof"] = json!({
                 "source_root": ".",
-                "specification_module": format!("{unit}Spec"),
-                "specification": format!("{unit}.specs"),
+                "specification_module": spec,
+                "specification": format!("{namespace}.specs"),
                 "theorem_module": format!("{unit}Verify"),
-                "theorem": format!("{unit}.verify"),
+                "theorem": format!("{namespace}.verify"),
                 "sources": sources,
             });
         });
@@ -1754,11 +2013,171 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, bytes: Opt
     ok.expect_profile_v2_assumptions();
     let VerifyReceipt::Verified(receipt) = &ok.receipt else { unreachable!() };
     assert_eq!(receipt.audit["canonicalRoot"], "Trusted.MirSemantics.UnitTheoremV2");
-    assert_eq!(receipt.audit["theorem"], format!("{unit}.verify"));
-    assert_eq!(receipt.audit["specification"], format!("{unit}.specs"));
-    assert_eq!(receipt.selected.as_array().unwrap().len(), 1);
+    assert_eq!(receipt.audit["theorem"], format!("{namespace}.verify"));
+    assert_eq!(receipt.audit["specification"], format!("{namespace}.specs"));
+    let root = "tree_store::btree_base::LeafAccessor::<'a>::new";
+    crate::redb::checked_selection(dir, "packing", &receipt.selected, &[(root, root)]);
     let closure = receipt.audit["specificationClosure"].as_array().unwrap();
     if bytes.is_some() {
+        let notes: Vec<_> = receipt
+            .assumptions
+            .iter()
+            .filter_map(|a| a.strip_prefix("Specification author assumes "))
+            .collect();
+        assert_eq!(notes.len(), expected.len());
+        assert_eq!(
+            notes.iter().copied().collect::<BTreeSet<_>>(),
+            expected.iter().map(String::as_str).collect::<BTreeSet<_>>()
+        );
+        eprintln!("Mutator specification {}", receipt.specification_manifest_sha256);
+        for note in notes {
+            eprintln!("Specification author assumes {note}");
+        }
+        for name in [
+            "Direct.Backend.Contract",
+            "Direct.Backend.Tracks",
+            "Direct.Permitted",
+            "Direct.Run",
+            "Direct.Settles",
+            "Direct.Backed",
+            "Direct.InsertBytes",
+            "Direct.DeleteKey",
+            "Direct.Mutator",
+        ] {
+            assert!(
+                closure.iter().any(|d| d["module"] == "EntryCheckSpec" && d["name"] == name),
+                "missing page-store assumption or obligation {name}"
+            );
+        }
+        for (module, item) in [
+            ("EntrySuccessSpec", "Direct.Successful"),
+            ("EntrySuccessSpec", "Direct.Inserted"),
+            ("EntrySuccessSpec", "Direct.Deleted"),
+            ("EntrySuccessSpec", "Direct.Observed"),
+            ("EntryDrivenSpec", "Direct.Determines"),
+            ("EntryDrivenSpec", "Direct.Insertion"),
+            ("EntryDrivenSpec", "Direct.Missing"),
+            ("EntryDrivenSpec", "Direct.Deletion"),
+            ("EntryDrivenSpec", "Direct.Pushed"),
+            ("EntryDrivenSpec", "Direct.Pulled"),
+            ("EntryReplaySpec", "Direct.Replay.Stored"),
+            ("EntryReplaySpec", "Direct.Replay.Ended"),
+            ("EntryReplaySpec", "Direct.Replay.tick"),
+            ("EntryReplaySpec", "Direct.Replay.stepAt"),
+            ("EntryResponseSpec", "Direct.HeaderLaw"),
+            ("EntryResponseSpec", "Direct.newHeader"),
+            ("EntryResponseSpec", "Direct.Answers"),
+            ("EntryResponseSpec", "Direct.Observation.Ran"),
+            ("EntryResponseSpec", "Direct.Observation.Matches"),
+            ("EntryReadsSpec", "Direct.Reads.Path.up"),
+            ("EntryReadsSpec", "Direct.Reads.Path.Allowed"),
+            ("EntryReadsSpec", "Direct.Reads.Up.install"),
+            ("EntryCutsSpec", "Direct.Cuts.Path.up"),
+            ("EntryCutsSpec", "Direct.Cuts.Path.Allowed"),
+            ("EntryCutsSpec", "Direct.Cuts.install"),
+            ("EntryPrimitiveSpec", "Direct.Primitive.Success"),
+            ("EntryPrimitiveSpec", "Direct.Primitive.Feed"),
+            ("EntryPrimitiveSpec", "Direct.Primitive.miss"),
+            ("EntryPrimitiveBuildSpec", "Direct.Primitive.buildLeaf"),
+            ("EntryPrimitiveBuildSpec", "Direct.Primitive.buildBranch"),
+            ("EntryPrimitiveInsertSpec", "Direct.Primitive.insert"),
+            ("EntryPrimitiveRepairSpec", "Direct.Primitive.repair"),
+            ("EntryPrimitiveDeleteSpec", "Direct.Primitive.delete"),
+            ("EntryPrimitiveRunSpec", "Direct.Primitive.Preserves"),
+            ("EntryVisibilitySpec", "Direct.Visibility"),
+            ("EntryVisibilitySpec", "Direct.Flush"),
+            ("EntryVisibilitySpec", "Direct.Buffered"),
+            ("EntryReleaseSpec", "Direct.Written"),
+            ("EntryReleaseSpec", "Direct.Guarded"),
+            ("EntryReleaseSpec", "Direct.Release"),
+            ("EntryPathSpec", "Direct.Path.Walk"),
+            ("EntryPathSpec", "Direct.Path.Handle"),
+            ("EntryPathSpec", "Direct.Path.Lookup"),
+            ("EntryGateSpec", "Direct.Path.Bound"),
+            ("EntryGateSpec", "Direct.Path.Routed"),
+            ("EntryGateSpec", "Direct.Path.BranchPath"),
+            ("EntryGateSpec", "Direct.Path.Leaf"),
+            ("EntryResumeSpec", "Direct.Resume.borrow"),
+            ("EntryResumeSpec", "Direct.Resume.queue"),
+            ("EntryResumeSpec", "Direct.Resume.skip"),
+            ("EntryPlanSpec", "Direct.CutPath.Planned"),
+            ("EntryPlanSpec", "Direct.CutPath.Built"),
+            ("EntryPlanSpec", "Direct.CutPath.Linked"),
+            ("EntryHitSpec", "Direct.CutPath.FoundOn"),
+            ("EntryHitSpec", "Direct.CutPath.Hit"),
+            ("EntryHitSpec", "Direct.CutPath.guards"),
+            ("EntryHitSpec", "Direct.CutPath.pending"),
+            ("EntryRepairSpec", "Direct.Repair.Linked"),
+            ("EntryRepairSpec", "Direct.Repair.Finished"),
+            ("EntryRepairSpec", "Direct.Repair.Replace"),
+            ("EntryRepairSpec", "Direct.Repair.Updated"),
+            ("EntryPruneSpec", "Direct.Repair.Readers"),
+            ("EntryPruneSpec", "Direct.Repair.Dropped"),
+            ("EntryPruneSpec", "Direct.Repair.Started"),
+            ("EntrySweepSpec", "Direct.Repair.Sweep"),
+            ("EntrySweepSpec", "Direct.Repair.span"),
+            ("EntrySweepSpec", "Direct.Repair.release"),
+            ("EntrySendSpec", "Direct.Repair.Builders"),
+            ("EntrySendSpec", "Direct.Repair.deliver"),
+            ("EntryInnerSpec", "Direct.Repair.Inside"),
+            ("EntryNearSpec", "Direct.Repair.Combined"),
+            ("EntryNearSpec", "Direct.Repair.Spared"),
+            ("EntryAscendSpec", "Direct.Repair.Ascend"),
+            ("EntryAscendSpec", "Direct.Repair.Applied"),
+            ("EntryAscendSpec", "Direct.Repair.InsideRun"),
+            ("EntryAscendSpec", "Direct.Repair.NearRun"),
+            ("EntryAtSpec", "Direct.AtLeaf.Linked"),
+            ("EntryAtSpec", "Direct.AtLeaf.Allowed"),
+            ("EntryAtSpec", "Direct.AtLeaf.Closure"),
+            ("EntryFastSpec", "Direct.AtLeaf.Fast"),
+            ("EntryCopySpec", "Direct.AtLeaf.Copy"),
+            ("EntryCopySpec", "Direct.AtLeaf.Proceed"),
+            ("EntryEdgeSpec", "Direct.AtLeaf.Edge"),
+            ("EntryEdgeSpec", "Direct.AtLeaf.Large"),
+            ("EntryEdgeSpec", "Direct.AtLeaf.Append"),
+            ("EntryFeedSpec", "Direct.AtLeaf.Filled"),
+            ("EntryBatchSpec", "Direct.AtLeaf.Whole"),
+            ("EntryBatchSpec", "Direct.AtLeaf.Halves"),
+            ("EntryBatchSpec", "Direct.AtLeaf.Single"),
+            ("EntryBatchSpec", "Direct.AtLeaf.Double"),
+            ("EntryBatchSpec", "Direct.AtLeaf.release"),
+            ("EntryRiseSpec", "Direct.Rise.finish"),
+            ("EntryRiseSpec", "Direct.Rise.same"),
+            ("EntryRiseSpec", "Direct.Rise.installed"),
+            ("EntryRiseSpec", "Direct.Rise.copied"),
+            ("EntrySpliceSpec", "Direct.Splice.Prepared"),
+            ("EntrySpliceSpec", "Direct.Splice.Built"),
+            ("EntrySpliceSpec", "Direct.Splice.Split"),
+            ("EntryWrittenSpec", "Direct.AtLeaf.Refilled"),
+            ("EntryWrittenSpec", "Direct.AtLeaf.Edits"),
+            ("EntryWrittenSpec", "Direct.Rise.Rebuilt"),
+            ("EntryWrittenSpec", "Direct.Rise.Joined"),
+            ("EntryWrittenSpec", "Direct.Rise.Written"),
+            ("EntryRootSpec", "Direct.Publish.Linked"),
+            ("EntryRootSpec", "Direct.Publish.Writes"),
+            ("EntryRootSpec", "Direct.Publish.Tail"),
+            ("EntryRootSpec", "Direct.Publish.lend"),
+            ("EntryRootSpec", "Direct.Publish.branch"),
+            ("EntryMir", "Direct.Calls.ProgramLink"),
+            ("EntryMir", "Direct.Calls.fromBody"),
+            ("EntryNamesSpec", "Direct.Calls.External"),
+            ("EntryNamesSpec", "Direct.Calls.services"),
+            ("EntryNamesSpec", "Direct.Calls.links"),
+            ("WordProgram", "WordProgram.program"),
+            ("ByteProgram", "ByteProgram.program"),
+        ] {
+            assert!(
+                closure.iter().any(|d| d["module"] == module && d["name"] == item),
+                "missing {item}"
+            );
+        }
+        for item in ["insertWord", "insertBytes", "deleteWord", "deleteBytes"] {
+            let name = format!("Direct.Calls.{item}");
+            assert!(
+                closure.iter().any(|d| d["module"] == "EntryMir" && d["name"] == name),
+                "missing {name}"
+            );
+        }
         for name in ["ByteMir.program", "ByteMir.tbProgramMeta"] {
             assert!(closure.iter().any(|d| d["module"] == "ByteMir" && d["name"] == name));
         }

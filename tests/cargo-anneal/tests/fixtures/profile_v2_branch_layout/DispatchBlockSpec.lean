@@ -107,6 +107,9 @@ def core (s : Regs) (dst pc : Nat) : CoreCallOp → List Data → Block
   | .sliceLen, [.vector vs]
   | .vecLen, [.vector vs] => result s dst pc (.word vs.length)
   | .vecIndex, [.vector vs, .word i] => some (s, .index vs i dst pc)
+  -- Integer records use the general Vec iterator. Borrowed pairs
+  -- keep the private cursor. Both yield the vector in forward order.
+  | .iterator .vecIntoIter, [.vector vs]
   | .vecIntoIter, [.vector vs] | .vecDeref, [.vector vs]
   | .sliceIter, [.vector vs] => result s dst pc (.vector vs)
   | .vecDeref, [.bytes bs]
@@ -130,6 +133,7 @@ def core (s : Regs) (dst pc : Nat) : CoreCallOp → List Data → Block
   | .cowAsBytes, [.bytes xs] | .cowClone, [.bytes xs] =>
     result s dst pc (.bytes xs)
   | .sliceNext, [.alias i]
+  | .iterator .vecNext, [.alias i]
   | .vecIntoIterNext, [.alias i] => do
     let .vector vs ← s i | none
     match vs with

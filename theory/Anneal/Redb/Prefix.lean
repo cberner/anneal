@@ -70,7 +70,8 @@ noncomputable abbrev Site.advance (a : Site) (prev : Option IteratorFoldTb)
     a.callee a.cb a.dst word a.target a.ty a.cursor a.tags i keep
 
 noncomputable abbrev Site.finish (a : Site) (s : StateTb) (n : Nat) :=
-  finishCallbackTb a.body (a.frame none) a.rest s a.dst word a.target (usizeScalarVal n)
+  finishCallbackTb a.body (a.frame none) a.rest s a.dst word a.target
+    (usizeScalarVal n) .none
 
 noncomputable abbrev Site.enter (a : Site) (s : StateTb) (i : Nat)
     (arg : Val) (tag : TbTagVal) (slot : MemPlace) :=

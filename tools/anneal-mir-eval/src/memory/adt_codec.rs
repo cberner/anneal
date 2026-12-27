@@ -355,7 +355,7 @@ pub(crate) fn variant_tag(e: TargetEndian, ty: &Ty, idx: usize) -> Result<Varian
             }
             match (elem.as_ref(), idx) {
                 (Ty::Bool, 0) => stored(0, 1, 2),
-                (Ty::Box { .. }, 0) => stored(0, word(), 0),
+                (Ty::Ref { .. } | Ty::Box { .. }, 0) => stored(0, word(), 0),
                 (Ty::Vec { .. }, 0) => {
                     let niche = TargetLayout::current().usize_max();
                     stored(VEC_CAP_OFFSET_V2, word(), u128::from(niche))
@@ -713,12 +713,19 @@ pub(super) fn decode_val_v2(
         }
         Ty::Option { elem } => match &**elem {
             Ty::Box { pointee } => {
-                req(bs.len() == if pointee.is_unsized() { 2 * w } else { w }, "Option<Box> len")?;
+                req(
+                    bs.len() == if pointee.is_unsized() { 2 * w } else { w },
+                    "pointer Option len",
+                )?;
                 if bs[..w].iter().all(|b| matches!(b, AllocByte::Init { byte: 0, prov: None })) {
                     return Ok(Some(Some(Val::OptionVal(None))));
                 }
                 match decode_val_with_budget(e, elem, bs, true, budget)? {
-                    Some(Val::BoxPtr { ptr, .. }) if is_null(&ptr) => None,
+                    Some(Val::BoxPtr { ptr, .. } | Val::Ptr(ptr) | Val::SlicePtr { ptr, .. })
+                        if is_null(&ptr) =>
+                    {
+                        None
+                    }
                     other => opt_some(other),
                 }
             }

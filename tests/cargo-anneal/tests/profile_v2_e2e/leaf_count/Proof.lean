@@ -36,7 +36,7 @@ private structure Input (q : Query) (aid : AllocId) (off : UInt64) (a : Allocati
   plain : tbBytesHaveNoProv ((a.bytes.drop (off.toNat + 48)).take 8) = true
 
 private theorem shape : PlainStruct layout fieldsList ⟨56,3⟩ :=
-  ⟨rfl, rfl, rfl, rfl, rfl, by decide⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, by decide⟩
 
 private theorem scalar {bs : List AllocByte} {v : Val} (len : bs.length = 8)
     (h : decodeValV2 .little usize bs = .ok (some v)) :
@@ -121,11 +121,14 @@ private theorem entry {q : Query} {aid : AllocId} {off : UInt64} {a : Allocation
         .ok (call s (argument aid off) c 0 none) ∧
       Shared s.tbState aid r c off.toNat 56 a.bytes.length ∧
       s.mem = entryMemoryWithCaller q.callerMem ∧ s.callerMem = q.callerMem := by
-  let ⟨hc, _, refs, _⟩ := valid
+  let ⟨hc, _, refs, disjoint, owned⟩ := valid
   let arg := argument aid off
   let cm := q.callerMem
   let m := entryMemoryWithCaller cm
-  rw [h.args] at refs
+  rw [h.args] at refs disjoint owned
+  have safe : spansPairwiseDisjoint (tbEntryValueSpans {} m 1 [ptr] [arg] []) = true :=
+    disjoint rfl
+  have heap : ownedTreeOkWithVTablesV2 [] m [ptr] [arg] = true := owned
   change entryRefsValidTb {} m 1 [ptr] [arg] [] = true at refs
   let ⟨r, c, s, ready, shared, mem, caller⟩ :=
     retag (ty := ty_0) (cm := cm) (size := 56) (off := off) (aid := aid)
@@ -134,8 +137,11 @@ private theorem entry {q : Query} {aid : AllocId} {off : UInt64} {a : Allocation
   have begin := beginFrame (st := (rooted cm).tbState) (rooted_preserves cm).2.2
   unfold initStateTbWith
   rw [hc, h.args]
-  change (if !entryRefsValidTb {} m 1 [ptr] [arg] [] || !true then
+  change (if !entryRefsValidTb {} m 1 [ptr] [arg] [] ||
+      !ownedTreeOkWithVTablesV2 [] m [ptr] [arg] then
       Except.error FaultKind.undefined
+    else if !spansPairwiseDisjoint (tbEntryValueSpans {} m 1 [ptr] [arg] []) then
+      .error .undefined
     else match miriBeginFrame (rooted cm).tbState 1 with
       | .err _ _ => .error .undefined
       | .ok tb =>
@@ -146,7 +152,7 @@ private theorem entry {q : Query} {aid : AllocId} {off : UInt64} {a : Allocation
         | .ok (s', ts) => .ok {s' with frames := [FrameTb.mk 1
             {defId := 0, blockIdx := 0, stmtIdx := 0, locals := slots arg none}
             (tbInitCallLocalTags 1 ts 0 body_0.locals)]}) = _
-  rw [refs, begin]
+  rw [refs, heap, safe, begin]
   change (match tbRetagParamsLoop {} (seed cm ty_0 arg) (some 1) 1 [.ref .shared ty_0]
       [arg] [tbStampValFromRoots (seed cm ty_0 arg).allocRootTags arg] [] with
     | .error k => Except.error k

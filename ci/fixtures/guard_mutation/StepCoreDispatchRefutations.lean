@@ -1470,43 +1470,62 @@ theorem refute_step_v2_neon_tb_memory :
       isPureValueCoreCallOpTb .neonDetect = false :=
   ⟨rfl, rfl, rfl⟩
 
+-- Transfer the tag of a key in a relocated child without inventing
+-- provenance for a partial pointer immediately past the copied prefix.
+theorem refute_m2_child_growth :
+    let tags := movedVecTags [⟨2, 57, 9⟩, ⟨1, 8, 2⟩, ⟨2, 24, 3⟩]
+      ⟨some 2, 0, .isize⟩ ⟨some 4, 0, .isize⟩ 64
+    tbLookupMemTag 4 24 tags = some 3 ∧ tbLookupMemTag 4 57 tags = none :=
+  ⟨rfl, rfl⟩
 
 /-- A push needs a free slot and the stored buffer tag. A shared
 protector on either the last word of that slot or the length word
 forbids the corresponding write. The capacity word is read-only. -/
-theorem refute_page_plan_push :
-    let buffer : Allocation :=
-      { allocId := 2, alignLog2 := 3, mutability := .mut,
-        bytes := List.replicate 16 (.init 0 none) }
-    let handle (len : UInt64) : Allocation :=
-      { allocId := 1, alignLog2 := 3, mutability := .mut,
-        bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 len }
-    let tb := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24
-    let state (len : UInt64) : StateTb :=
-      { frames := [], nextFrameId := 2, nextTag := 3,
-        tbState := miriInitAllocTree tb 2 2 16,
-        memTags := [⟨1, 8, 2⟩], allocRootTags := [(1, 1), (2, 2)], callerMem := ⟨[]⟩,
-        mem := { allocations := [handle len, buffer], nextAllocId := 3 } }
-    let push (st : StateTb) :=
-      (tbPushRange st ⟨some 1, 0, .isize⟩ (.ptrTag (some 1)) (.range 2 5)).1
-    let protect (aid : Nat) (off : UInt64) :=
-      match tbBeginTransientSliceCall { implicitWrites := false } { isFreeze := true }
-          (state 0) (.ref .shared (.int .isize false)) (.ptr ⟨some aid, off, .isize⟩)
-          (.ptrTag (some aid)) with
-      | .error _ => CoreCallOutcome.fault .unsupported
-      | .ok (_, st, _) => push st
-    push (state 1) = .fault .unsupported ∧
-    push { state 0 with memTags := [] } = .fault .undefined ∧
-    protect 2 8 = .fault .undefined ∧
-    protect 1 16 = .fault .undefined ∧
-    (match protect 1 0 with
-      | .ok .unit m =>
-        match loadIndirectV2 m (.range (.int .isize false)) ⟨2, 0⟩ with
-        | .ok (some (.range 2 5)) => true
-        | _ => false
-      | _ => false) = true :=
-  ⟨rfl, rfl, rfl, rfl, rfl⟩
-
+private noncomputable def pagePlanPushChecks : Bool :=
+  let buffer : Allocation :=
+    { allocId := 2, alignLog2 := 3, mutability := .mut,
+      bytes := List.replicate 16 (.init 0 none) }
+  let handle (len : UInt64) : Allocation :=
+    { allocId := 1, alignLog2 := 3, mutability := .mut,
+      bytes := encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 len }
+  let tb := miriInitAllocTree { frames := [], allocTrees := [] } 1 1 24
+  let state (len : UInt64) : StateTb :=
+    { frames := [], nextFrameId := 2, nextTag := 3,
+      tbState := miriInitAllocTree tb 2 2 16,
+      memTags := [⟨1, 8, 2⟩], allocRootTags := [(1, 1), (2, 2)], callerMem := ⟨[]⟩,
+      mem := { allocations := [handle len, buffer], nextAllocId := 3 } }
+  let push (st : StateTb) :=
+    (tbPushGrowing (.range (.int .isize false)) st ⟨some 1, 0, .isize⟩
+      (.ptrTag (some 1)) (.range 2 5) .none).1
+  let protect (aid : Nat) (off : UInt64) :=
+    match tbBeginTransientSliceCall { implicitWrites := false } { isFreeze := true }
+        (state 0) (.ref .shared (.int .isize false)) (.ptr ⟨some aid, off, .isize⟩)
+        (.ptrTag (some aid)) with
+    | .error _ => CoreCallOutcome.fault .unsupported
+    | .ok (_, st, _) => push st
+  let denied := fun op => match op with
+    | CoreCallOutcome.fault .undefined => true
+    | _ => false
+  (match tbReadVector { state 0 with memTags := [] } (.range (.int .isize false))
+      ⟨some 1, 0, .isize⟩ (.ptrTag (some 1)) 0 with
+    | .ok (_, _, .ptrTag none) => true
+    | _ => false) &&
+  denied (protect 2 8) &&
+  (match push (state 1) with
+    | .ok .unit m =>
+      match loadIndirectV2 m (.range (.int .isize false)) ⟨3, 16⟩,
+          findAllocation 2 m.allocations with
+      | .ok (some (.range 2 5)), some a => !a.live
+      | _, _ => false
+    | _ => false) &&
+  denied (push { state 0 with memTags := [] }) &&
+  denied (protect 1 16) &&
+  (match protect 1 0 with
+    | .ok .unit m =>
+      match loadIndirectV2 m (.range (.int .isize false)) ⟨2, 0⟩ with
+      | .ok (some (.range 2 5)) => true
+      | _ => false
+    | _ => false)
 
 /-- Advancing a window reborrows the full suffix. Only the third word
 can be disabled here, so the item remains readable in both cases. The
@@ -1569,6 +1588,103 @@ private noncomputable def pageState (bufferAlign : Nat) (a b : List AllocByte)
     allocRootTags := [(1, 1), (2, 2), (3, 3)], callerMem := ⟨[]⟩,
     mem := { allocations := [first, second, third], nextAllocId := 4 } }
 
+-- Check the selected Result variant under a live receiver tag.
+-- A pointer in the discriminant is never an integer tag.
+private noncomputable def resultQuery (ok : Bool) (i : UInt8) (prov : Option Nat)
+    (dst : MirTy) (tag : Option Nat := some 1) :
+    CoreCallOutcome × TbTagVal × StateTb :=
+  let byte := MirTy.int .i8 false
+  let ty := MirTy.adtEnum ⟨962, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨963, 2, 0, [1]⟩ [byte], .struct_ ⟨964, 2, 0, [1]⟩ [byte]]
+  let op := if ok then CoreCallOp.resultIsOk byte byte else CoreCallOp.resultIsErr byte byte
+  let st := pageState 0 [.init i prov, .init 99 none] [] []
+  execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st op
+    [(.ref .shared ty, .ptr (pagePtr 1))] [.ptrTag tag] dst
+
+-- Each successful query borrows under a fresh tag, then closes
+-- the transient frame before returning its Boolean.
+private noncomputable def answered (ok : Bool) (i : UInt8) (want : Bool) : Bool :=
+  match resultQuery ok i none .bool with
+  | (.ok (.bool v) _, .none, st) =>
+    v == want && st.nextTag == 5 && st.nextFrameId == 2 && st.tbState.frames.isEmpty
+  | _ => false
+
+-- Result<&u8, u8> stores its tag separately. Result<&u8, ()>
+-- uses the null niche. In either case test the receiver without
+-- reborrowing or transferring the referenced payload.
+private noncomputable def resultWithRef (niche ok : Bool) (ready : Bool := true) : Bool :=
+  let byte := MirTy.int .i8 false
+  let inner := MirTy.ref .shared byte
+  let err := if niche then MirTy.unit else byte
+  let ty := if niche then
+    MirTy.adtEnum ⟨968, 8, 3, .isize, true, [0, 1], 0, .isize, false, 0,
+      18446744073709551615, .niche 0 1 1 0⟩
+      [.struct_ ⟨969, 8, 3, [0]⟩ [inner], .struct_ ⟨970, 8, 3, [0]⟩ [err]]
+    else MirTy.adtEnum ⟨965, 16, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨966, 16, 3, [8]⟩ [inner], .struct_ ⟨967, 16, 3, [1]⟩ [err]]
+  let v := if ok then Val.adtVal 0 (.tuple [.ptr (pagePtr 2)])
+    else Val.adtVal 1 (.tuple [if niche then .unit else .scalar ⟨.i8, false, 7⟩])
+  let tags := if ok && ready then [MemPtrTag.mk 1 (if niche then 0 else 8) 2] else []
+  -- A valid direct Ok tag alone cannot make an uninitialized &u8 valid.
+  let bytes := if ready then bufferBytes ty v else .init 0 none :: List.replicate 15 .uninit
+  let st := pageState 0 bytes [.init 47 none] tags
+  match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+      (.resultIsOk inner err) [(.ref .shared ty, .ptr (pagePtr 1))]
+      [.ptrTag (some 1)] .bool with
+  | (.ok (.bool r) _, .none, s) =>
+    ready && r == ok && s.nextTag == 5 && s.tbState.frames.isEmpty &&
+      (!ok || tbLookupMemTag 1 (if niche then 0 else 8) s.memTags == some 2)
+  | (.fault .undefined, _, _) => !ready
+  | _ => false
+
+theorem refute_m2_result_query :
+    (resultWithRef false true && resultWithRef false false &&
+     resultWithRef true true && resultWithRef true false &&
+     resultWithRef false true (ready := false) &&
+     answered true 0 true && answered true 1 false &&
+     answered false 0 false && answered false 1 true &&
+     match resultQuery true 1 (some 1) .bool, resultQuery true 0 none .unit,
+         resultQuery false 1 none .bool none with
+     | (.fault .unsupported, _, _), (.fault .unsupported, _, _),
+       (.fault .undefined, _, _) => true
+     | _, _, _ => false) = true :=
+  rfl
+
+-- A first push has no allocation for the old buffer. Both a deferred
+-- page number and a replacement leaf must grow before storing the item.
+private noncomputable def firstPagePush (keyed : Bool) : Bool :=
+  let page := MirTy.struct_ ⟨17, 8, 3, [0]⟩ [.int .i64 false]
+  let record := MirTy.struct_ ⟨18, 40, 3, [0, 16]⟩ [page, .vec (.int .i8 false)]
+  let ty := if keyed then record else page
+  let value := Val.tuple [.scalar ⟨.i64, false, 3⟩]
+  let tag := TbTagVal.seq [.none]
+  let x := if keyed then Val.tuple [value, .vec (pagePtr 2) 1 1] else value
+  let tv := if keyed then TbTagVal.seq [tag, .ptrTag (some 2)] else tag
+  let before := pageState 0 (List.replicate 24 .uninit) [.init 9 none] []
+  let header := match execCoreCallTb {} 0 {} before (.vecNew ty) [] [] (.vec ty) with
+    | (.ok (.vec p 0 0) m, .ptrTag none, s) =>
+      if p.allocId.isNone && p.offsetBytes.toNat == 8 && m.nextAllocId == 4 && s.nextTag == 4
+      then encodeVecHandleV2 profileV2TargetEndian p 0 0
+      else []
+    | _ => []
+  let st := pageState 0 header [.init 9 none] []
+  match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st .vecPush
+      [(.ref .mut (.vec ty), .ptr (pagePtr 1)), (ty, x)] [.ptrTag (some 1), tv] .unit with
+  | (.ok .unit _, _, s) =>
+    match tbReadVector s ty (pagePtr 1) (.ptrTag (some 1)) 0 with
+    | .ok (_, v, .ptrTag (some _)) =>
+      v.ptr.allocId == some 4 && v.len.toNat == 1 &&
+        (!keyed || tbLookupMemTag 4 24 s.memTags == some 2)
+    | _ => false
+  | _ => false
+
+-- First allocation and relocation both publish a buffer tag. Check
+-- them together so a lost tag produces one kernel decision.
+theorem refute_page_plan_push :
+    pagePlanPushChecks = true ∧ firstPagePush false = true ∧
+    firstPagePush true = true :=
+  by decide +kernel
+
 private noncomputable def cowInput : StateTb :=
   let v := Val.vec (pagePtr 2) 2 1
   pageState 0 (bufferBytes pageCow (.adtVal 1 (.tuple [v])))
@@ -1614,7 +1730,7 @@ private noncomputable def adapterInput (n i : Nat) :
   let cursor := Val.tuple [.slicePtr (pagePtr 2) 1, usizeScalarVal n, .tuple []]
   let st := pageState 3 (bufferBytes map cursor) (bufferBytes pageCow cow)
     [⟨1, 0, 2⟩, ⟨2, 8, 3⟩]
-  tbCowMapInput st.mem map cursor (.seq [.ptrTag (some 2), .none, .none]) i
+  tbBufferMapInput st.mem map cursor (.seq [.ptrTag (some 2), .none, .none]) i
 
 private noncomputable def cursorExhausted :
     CoreCallOutcome × TbTagVal × StateTb → Bool
@@ -1691,7 +1807,7 @@ theorem refute_page_builder_pairs :
                                    nextAllocId := 5 } }
     let start := execCoreCallTb { implicitWrites := false } 0 { isFreeze := true }
       st .vecIntoIter [(.vec pair, vec)] [tag] it
-    let next := fun state => tbNextBytePair state it (pagePtr 1)
+    let next := fun state => tbNextBytePair false state it (pagePtr 1)
       (.ptrTag (some 1)) (pageSome pair 32)
     initialPairs start = true ∧
     pairTags (next st) = true ∧
@@ -2416,8 +2532,8 @@ private def pageChild : MirTy :=
 private def childValue : Val :=
   .tuple [.tuple [.scalar ⟨.i32, false, 7⟩], .scalar ⟨.i128, false, 20⟩]
 
-/-- Mutable vector projections require integer records or pairs of byte slices,
-the dedicated owner id range and a hidden service referent. -/
+/-- Mutable vector projections require integer records, pairs of byte slices
+or `Cow<[u8]>` elements, the owner id range and a hidden service referent. -/
 theorem refute_page_vector_view :
     let view (outer inner : Nat) (e : MirTy) : MirTy :=
       .struct_ ⟨outer, 32, 3, [0, 24]⟩
@@ -2425,6 +2541,7 @@ theorem refute_page_vector_view :
     let valid := view 17179869184 12884901888
     let bytes := MirTy.ref .shared (.slice (.int .i8 false))
     isBufferRefTb .mut (valid pageChild) = true ∧
+      isBufferRefTb .mut (valid pageCow) = true ∧
       isBufferRefTb .mut
         (valid (.struct_ ⟨8043, 32, 3, [0, 16]⟩ [bytes, bytes])) = true ∧
       isVectorViewTb (view 17179869183 12884901888 pageChild) = false ∧
@@ -2630,6 +2747,84 @@ private def bytePair : MirTy :=
   let view := MirTy.ref .shared (.slice (.int .i8 false))
   .struct_ ⟨8043, 32, 3, [0, 16]⟩ [view, view]
 
+private noncomputable def pairInput (valueLen : UInt64) : StateTb :=
+  let key := Val.slicePtr (pagePtr 3) 1
+  let value := Val.slicePtr (pagePtr 3) valueLen
+  pageState 3 (encodeVecHandleV2 profileV2TargetEndian (pagePtr 2) 1 1)
+    (bufferBytes bytePair (.tuple [key, value])) [⟨1, 8, 2⟩, ⟨2, 0, 3⟩, ⟨2, 16, 3⟩]
+
+private noncomputable def pairLoan (valueLen : UInt64) (index : Option Nat) : Nat :=
+  let arg := (MirTy.ref .shared (.vec bytePair), Val.ptr (pagePtr 1))
+  let call := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+    (pairInput valueLen)
+  let res := match index with
+    | none => call .vecDeref [arg] [.ptrTag (some 1)] (.ref .shared (.slice bytePair))
+    | some i =>
+      call .vecIndex [arg, (.int .isize false, usizeScalarVal i)] [.ptrTag (some 1), .none]
+        (.ref .shared bytePair)
+  match res with
+  | (.ok _ _, .ptrTag (some _), _) => 0
+  | (.panicked, _, _) => 1
+  | (.fault .undefined, _, _) => 2
+  | _ => 3
+
+private noncomputable def pairRange (valueLen : UInt64) (index : MirTy × Val) :
+    List Nat :=
+  match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } (pairInput valueLen)
+      .vecIndexRange [(.ref .shared (.vec bytePair), .ptr (pagePtr 1)), index]
+      [.ptrTag (some 1), .none] (.ref .shared (.slice bytePair)) with
+  | (.ok (.slicePtr p n) _, .ptrTag (some _), after) =>
+    [p.allocId.getD 0, p.offsetBytes.toNat, n.toNat, after.tbState.frames.length]
+  | (.panicked, _, _) => [1]
+  | (.fault .undefined, _, _) => [2]
+  | _ => []
+
+/-- Every slice form uses the pair stride and the initialized prefix.
+Even an empty result borrows the full vector at entry. Its second
+field cannot lend two bytes from a one-byte allocation. The invalid
+borrow also takes precedence over the bounds panic. -/
+theorem refute_m2_pair_range :
+    let word := MirTy.int .isize false
+    pairLoan 2 none = 2 ∧ pairLoan 2 (some 0) = 2 ∧ pairLoan 2 (some 1) = 2 ∧
+    pairLoan 1 none = 0 ∧ pairLoan 1 (some 0) = 0 ∧ pairLoan 1 (some 1) = 1 ∧
+    pairRange 2 (.rangeTo word, .rangeTo 2) = [2] ∧
+    pairRange 1 (.range word, .range 0 1) = [2, 0, 1, 0] ∧
+    pairRange 1 (.rangeFrom word, .rangeFrom 1) = [2, 32, 0, 0] ∧
+    pairRange 1 (.rangeTo word, .rangeTo 0) = [2, 0, 0, 0] ∧
+    pairRange 1 (.range word, .range 1 0) = [1] ∧
+    pairRange 1 (.rangeTo word, .rangeTo 2) = [1] ∧
+    pairRange 2 (.rangeTo word, .rangeTo 0) = [2] :=
+  by decide +kernel
+
+-- Run both calls on the same memory, including the mutable slice
+-- tag produced by Vec::deref_mut. Only the live prefix may be lent.
+private noncomputable def lastSlot (e : MirTy) (v : Val) (size align : Nat) : List Nat :=
+  let h := encodeVecHandleV2 profileV2TargetEndian (pagePtr 2) 3 2
+  let bytes := bufferBytes e v
+  let st := pageState align h (bytes ++ bytes ++ List.replicate size .uninit) [⟨1, 8, 2⟩]
+  let slice := MirTy.ref .mut (.slice e)
+  let facts : TbTypeMeta := { implicitWrites := true }
+  match execCoreCallTb facts 0 { isFreeze := true } st .vecDerefMut
+      [(.ref .mut (.vec e), .ptr (pagePtr 1))] [.ptrTag (some 1)] slice with
+  | (.ok s _, t, st1) =>
+    match execCoreCallTb facts 0 { isFreeze := true } st1 .sliceLastMut [(slice, s)] [t]
+        (pageSome (.ref .mut e) 8) with
+    | (.ok (.adtVal 1 (.tuple [.ptr p])) _, .some (.seq [.ptrTag (some _)]), st2) =>
+      [p.allocId.getD 0, p.offsetBytes.toNat, st2.tbState.frames.length]
+    | _ => [1]
+  | _ => []
+
+theorem refute_m2_last_slot :
+    let w := MirTy.int .isize false
+    let page := MirTy.struct_ ⟨8042, 8, 3, [0]⟩ [.int .i64 false]
+    let child := MirTy.struct_ ⟨8043, 64, 4, [40, 0, 16]⟩
+      [page, .int .i128 false, .option (.vec (.int .i8 false))]
+    let value := Val.tuple [.tuple [.scalar ⟨.i64, false, 7⟩],
+      .scalar ⟨.i128, false, 20⟩, .optionVal none]
+    lastSlot (.range w) (.range 3 7) 16 3 = [2, 16, 0] ∧
+    lastSlot child value 64 4 = [2, 64, 0] ∧ lastSlot w (usizeScalarVal 4) 8 3 = [] :=
+  by decide +kernel
+
 private noncomputable def pairPush (source : Nat) :=
   let s := pageState 3 (encodeVecHandleV2 profileV2TargetEndian (pagePtr 2) 1 0)
     (List.replicate 32 .uninit) [⟨1, 8, 2⟩]
@@ -2791,6 +2986,118 @@ theorem refute_page_bound_query :
       bodyMixesHeapHandleAndRawPtrTb { root with basicBlocks := [write] } = true ∧
       bodyMixesHeapHandleAndRawPtrTb { root with locals := locals ++ [.rawPtr .shared .bool] } = true ∧
       bodyMixesHeapHandleAndRawPtrTb { root with locals := locals ++ [.ref .mut bytes] } = true :=
+  by decide +kernel
+
+private def keySource : MirTy :=
+  .struct_ ⟨4294967296, 32, 3, [0]⟩ [.vec pageCow]
+
+private def keyMap : MirTy :=
+  .struct_ ⟨4294967297, 32, 3, [0, 24]⟩ [.vec pageCow, .fnDef 8]
+
+/-- A mapper must agree with its slot, and collection must return
+the original outer buffer with the moved inner buffer and its tag. -/
+theorem refute_m2_vec_collect_owned :
+    let vec := Val.vec (pagePtr 1) 1 1
+    let m := cowInput.mem
+    let cursor := Val.tuple [vec]
+    let mapped := Val.tuple [vec, .unit]
+    let mapKey := fun id => execCoreCallWithMemOutcome m .sliceMap
+      [(keySource, cursor), (.fnDef id, .unit)] keyMap
+    let run := fun src => execCoreCallOpWithMemOutcome m .vecCollectOwned
+      [(src, mapped)] (.vec bytes)
+    let cast := MirTy.struct_ ⟨4294967297, 32, 3, [0, 24]⟩
+      [.vec pageCow, .unit]
+    let out := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      cowInput .vecCollectOwned [(keyMap, mapped)]
+      [.seq [.ptrTag (some 1), .none]] (.vec bytes)
+    let tags := match out with
+      | (.ok (.vec _ 1 1) _, .ptrTag (some 1), st) =>
+        match tbReadValTags 1 0 bytes (.vec (pagePtr 2) 2 1) st.memTags with
+        | .ptrTag (some 2) => true
+        | _ => false
+      | _ => false
+    execCoreCallWithMemOutcome m .vecIntoIter [(.vec pageCow, vec)] keySource =
+        .ok cursor m ∧
+      mapKey 8 = .ok mapped m ∧ mapKey 9 = .fault .unsupported ∧
+      run keyMap = .ok vec m ∧ run cast = .fault .unsupported ∧ tags = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- The reverse adapter retains ownership of the range pairs. Reject
+a missing buffer tag even when the cursor header has the right type. -/
+theorem refute_m2_vec_into_iter_rev :
+    let word := MirTy.int .isize false
+    let elem := MirTy.struct_ ⟨17, 32, 3, [0, 16]⟩ [.range word, .range word]
+    let cursor := fun id => MirTy.struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec elem, word]
+    let v := Val.tuple [.vec (pagePtr 2) 1 1, usizeScalarVal 0]
+    let st := pageState 3 []
+      (bufferBytes elem (.tuple [.range 1 2, .range 3 4])) []
+    let call := fun tag =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        st .vecIntoIterRev [(cursor 4294967297, v)] [.seq [tag, .none]]
+        (cursor 4294967298)
+    let tag := TbTagVal.ptrTag (some 2)
+    call tag = (.ok v st.mem, .seq [tag, .none], st) ∧
+      call .none = (.fault .undefined, .none, st) :=
+  ⟨rfl, rfl⟩
+
+/-- The first map captures a branch reader and the second borrows
+the replacement slice. The tags must line up before flattening.
+Checking only their combined length would not suffice. -/
+theorem refute_m2_iter_chain :
+    let word := MirTy.int .isize false
+    let reader := MirTy.struct_ ⟨901, 32, 3, [0, 8, 16]⟩
+      [.ref .shared (.opaqueHandle ⟨902, 1, 0, []⟩), word, .option word]
+    let env := MirTy.struct_ ⟨903, 8, 3, [0]⟩ [.ref .shared reader]
+    let empty := MirTy.struct_ ⟨904, 0, 0, []⟩ []
+    let page := MirTy.struct_ ⟨905, 16, 3, [0, 8]⟩ [word, word]
+    let bound := MirTy.struct_ ⟨906, 40, 3, [0, 16]⟩ [page, bytes]
+    let fields := [MirTy.range word, .ref .shared env]
+    let rep := [MirTy.ref .shared (.slice bound), empty]
+    let lhs := MirTy.struct_ ⟨4294967297, 24, 3, [0, 16]⟩ fields
+    let rhs := MirTy.struct_ ⟨4294967298, 16, 3, [0, 16]⟩ rep
+    let pair := MirTy.struct_ ⟨4294967299, 40, 3, [0, 16, 24, 40]⟩ (fields ++ rep)
+    let st := pageState 3 (bufferBytes env (.tuple [.ptr (pagePtr 2)]))
+      (bufferBytes reader (.tuple [.ptr (pagePtr 3), usizeScalarVal 1,
+        .optionVal none])) [⟨1, 0, 2⟩, ⟨2, 0, 3⟩]
+    let left := [Val.range 0 1, .ptr (pagePtr 1)]
+    let right := [Val.slicePtr (danglingAligned 3) 0, .tuple []]
+    let call := fun x y =>
+      execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+        st .iterChain [(lhs, .tuple left), (rhs, .tuple right)] [.seq x, .seq y] pair
+    let t := TbTagVal.ptrTag (some 1)
+    let z := TbTagVal.ptrTag none
+    call [.none, t] [z, .none] =
+        (.ok (.tuple (left ++ right)) st.mem, .seq [.none, t, z, .none], st) ∧
+      call [.none] [t, z, .none] = (.fault .unsupported, .none, st) ∧
+      call [.none] [z, .none] = (.fault .unsupported, .none, st) ∧
+      call [.none, t] [z] = (.fault .unsupported, .none, st) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private noncomputable def guardedDeque (off : UInt64) (extend : Bool)
+    (head : UInt64 := 0) : Option Bool :=
+  let word := MirTy.int .isize false
+  let st := pageState 3 (List.replicate 32 (.init 0 none)) [] []
+  let tag := TbTagVal.ptrTag (some 1)
+  match tbBeginTransientSliceCall { implicitWrites := true } { isFreeze := true }
+      st (.ref .shared word) (.ptr ⟨some 1, off, .isize⟩) tag with
+  | .error _ => Option.none
+  | .ok (_, s, _) =>
+    -- A wrapped pair at head 1 in a two-slot buffer moves to head 3.
+    let old := if Nat.beq head.toNat 0 then 0 else 1
+    let v : VecModel := ⟨word, pagePtr 2, 2, UInt64.ofNat old⟩
+    let w := if extend then v else { v with cap := 4, len := head }
+    match tbWriteDequeHeader s (pagePtr 1) (some 1) v w false extend with
+    | .error .undefined => some false
+    | .ok _ => some true
+    | _ => Option.none
+
+/-- A protected length blocks an empty extension and permits reserve.
+Growth writes both RawVec fields and only writes a relocated head. -/
+theorem refute_m2_deque_header :
+    guardedDeque 24 true = some false ∧ guardedDeque 24 false = some true ∧
+      guardedDeque 16 true = some true ∧ guardedDeque 16 false = some true ∧
+      guardedDeque 16 false 3 = some false ∧
+      guardedDeque 0 false = some false ∧ guardedDeque 8 false = some false :=
   by decide +kernel
 
 end GuardMutation

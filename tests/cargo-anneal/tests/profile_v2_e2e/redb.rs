@@ -9,6 +9,7 @@
 //! Opt-in captures and selected-unit proofs at a fixed redb revision.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
     process::Command,
@@ -110,6 +111,12 @@ pub(crate) fn verifies_pinned_redb_leaf_occupancy() {
 }
 
 fn tree_borrows_capture(dir: &TempDir, request: &Value) -> Command {
+    let mut cmd = page_capture(dir, request);
+    cmd.arg("--experimental-tree-borrows");
+    cmd
+}
+
+fn page_capture(dir: &TempDir, request: &Value) -> Command {
     let tools = tools();
     let mut cmd = Command::new(tools.capture.as_ref().expect("capture driver"));
     cmd.current_dir(dir.path())
@@ -117,7 +124,7 @@ fn tree_borrows_capture(dir: &TempDir, request: &Value) -> Command {
         .arg(&tools.sysroot)
         .args(["--crate-name", "redb", "--crate-root", "src/lib.rs", "--edition", "2024"])
         .args(["--target", "x86_64-unknown-linux-gnu", "--panic", "abort", "--overflow-checks"])
-        .args(["--experimental-tree-borrows", "--out-dir", "capture"]);
+        .args(["--out-dir", "capture"]);
     for source in request["compilation"]["source_files"].as_array().unwrap() {
         cmd.args(["--source-file", source.as_str().unwrap()]);
     }
@@ -208,6 +215,103 @@ pub(crate) fn verifies_pinned_redb_header() {
     );
 }
 
+// Capture omits the default false flag. Reject a present non-Boolean
+// even on a body outside the selection, including external services.
+pub(super) fn external_flag(body: &Value) -> Option<bool> {
+    match body.as_object()?.get("is_external") {
+        None => Some(false),
+        Some(flag) => flag.as_bool(),
+    }
+}
+
+// These pinned units instantiate each definition at most once. Match
+// the complete set by definition, specialization and body, independently
+// of rustc's order. A generic definition retains its original census path.
+fn matches_selection(manifest: &Value, expected: &BTreeMap<String, String>) -> bool {
+    let Some(selected) = manifest["selected"].as_array() else { return false };
+    let Some(census) = manifest["census"].as_array() else { return false };
+    let Some(bodies) = manifest["program"]["bodies"].as_array() else { return false };
+    let mut paths = BTreeSet::new();
+    let mut defs = BTreeSet::new();
+    let mut indices = BTreeSet::new();
+    selected.len() == expected.len()
+        && bodies.iter().all(|b| external_flag(b).is_some())
+        && selected.iter().all(|item| {
+            let Some(path) = item["path"].as_str() else { return false };
+            let Some(def) = item["def_id"].as_u64() else { return false };
+            let Some(i) = item["body_index"].as_u64().and_then(|i| usize::try_from(i).ok()) else {
+                return false;
+            };
+            let Some(source) = expected.get(path) else { return false };
+            let Some(body) = bodies.get(i) else { return false };
+            let mut definitions = census.iter().filter(|row| row["def_id"] == def);
+            let Some(row) = definitions.next() else { return false };
+            paths.insert(path)
+                && defs.insert(def)
+                && indices.insert(i)
+                && row["path"] == source.as_str()
+                && row["has_body"] == true
+                && definitions.next().is_none()
+                && external_flag(body) == Some(false)
+                && body["identity"] == format!("rust-path-v1::{path}")
+        })
+}
+
+#[test]
+fn selection_requires_the_requested_instances_and_matching_bodies() {
+    let roots = BTreeMap::from([
+        ("make::<u64>".to_owned(), "make".to_owned()),
+        ("read".to_owned(), "read".to_owned()),
+    ]);
+    let input = json!({
+        "selected": [
+            {"path": "read", "body_index": 1, "def_id": 12},
+            {"path": "make::<u64>", "body_index": 0, "def_id": 10}
+        ],
+        "census": [
+            {"def_id": 10, "path": "make", "has_body": true},
+            {"def_id": 12, "path": "read", "has_body": true}
+        ],
+        "program": {"bodies": [
+            {"identity": "rust-path-v1::make::<u64>", "is_external": false},
+            {"identity": "rust-path-v1::read"}
+        ]}
+    });
+    assert!(matches_selection(&input, &roots));
+    for (path, value) in [
+        ("/selected/0", input["selected"][1].clone()),
+        ("/selected/1/path", json!("make::<u32>")),
+        ("/selected/0/def_id", json!(10)),
+        ("/selected/1/body_index", json!(1)),
+        ("/selected/1/body_index", json!(2)),
+        ("/census/0/path", json!("read")),
+        ("/program/bodies/1/identity", json!("rust-path-v1::other")),
+        ("/program/bodies/0/is_external", json!(true)),
+        ("/program/bodies/0/is_external", json!("true")),
+        ("/program/bodies/0/is_external", json!(null)),
+        ("/program/bodies/0/is_external", json!(0)),
+    ] {
+        let mut changed = input.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(!matches_selection(&changed, &roots), "{path}");
+    }
+}
+
+pub(crate) fn checked_selection(
+    dir: &TempDir,
+    name: &str,
+    selected: &Value,
+    expected: &[(&str, &str)],
+) {
+    let capture = dir.path().join(format!("artifacts-{name}/capture/capture.json"));
+    let manifest: Value = serde_json::from_slice(&fs::read(capture).unwrap()).unwrap();
+    assert_eq!(selected, &manifest["selected"]);
+    let roots: BTreeMap<_, _> =
+        expected.iter().map(|&(path, src)| (path.to_owned(), src.to_owned())).collect();
+    assert_eq!(roots.len(), expected.len());
+    assert!(matches_selection(&manifest, &roots), "unexpected {name} roots: {selected}");
+}
+
 const GET_PAGE_SIZE: &str = "tree_store::page_store::page_manager::PageAllocator::get_page_size";
 
 fn check_capture(dir: &TempDir, cmd: Command, roots: usize, bodies: usize) {
@@ -216,10 +320,20 @@ fn check_capture(dir: &TempDir, cmd: Command, roots: usize, bodies: usize) {
 
 fn check_capture_with_query(
     dir: &TempDir,
+    cmd: Command,
+    roots: usize,
+    bodies: usize,
+    query: Option<(usize, &str)>,
+) {
+    check_capture_with_services(dir, cmd, roots, bodies, query.as_slice());
+}
+
+fn check_capture_with_services(
+    dir: &TempDir,
     mut cmd: Command,
     roots: usize,
     bodies: usize,
-    query: Option<usize>,
+    services: &[(usize, &str)],
 ) {
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -232,17 +346,18 @@ fn check_capture_with_query(
     let selected = captured["program"]["bodies"].as_array().unwrap();
     assert_eq!(selected.len(), bodies);
     for (i, body) in selected.iter().enumerate() {
-        assert_eq!(body["is_external"] == true, query == Some(i), "{body:?}");
+        assert_eq!(
+            external_flag(body).expect("capture body with Boolean external flag"),
+            services.iter().any(|&(id, _)| id == i),
+            "{body:?}"
+        );
     }
-    if let Some(i) = query {
-        assert_eq!(selected[i]["identity"], format!("rust-path-v1::{GET_PAGE_SIZE}"));
+    for &(i, name) in services {
+        assert_eq!(selected[i]["identity"], format!("rust-path-v1::{name}"));
     }
 }
 
-/// Capture the real page writers, including both fixed and variable widths.
-pub(crate) fn captures_pinned_redb_page_builders() {
-    let (dir, request) = stage_redb();
-    let mut cmd = tree_borrows_capture(&dir, &request);
+fn select_page_builders(mut cmd: Command) -> Command {
     let leaf = "tree_store::btree_base::RawLeafBuilder::<'a>";
     let branch = "tree_store::btree_base::RawBranchBuilder::<'b>";
     for builder in [leaf, branch] {
@@ -260,8 +375,34 @@ pub(crate) fn captures_pinned_redb_page_builders() {
     ] {
         cmd.arg("--select").arg(path);
     }
+    cmd
+}
+
+/// Capture the real page writers, including both fixed and variable widths.
+pub(crate) fn captures_pinned_redb_page_builders() {
+    let (single, request) = stage_redb();
+    let mut cmd = page_capture(&single, &request);
+    cmd.args(["--select", "tree_store::btree_base::is_single_large_value"]);
+    check_capture(&single, cmd, 1, 6);
+    let reader = supplemental_mir(&single.path().join("capture"), "SingleMir");
+
+    let (dir, request) = stage_redb();
+    let cmd = select_page_builders(page_capture(&dir, &request));
     check_capture(&dir, cmd, 14, 14);
-    check_tb_lemmas(
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SingleMir", &reader),
+            ("RawViews", include_str!("writer/RawViews.lean")),
+        ],
+    );
+
+    let (dir, request) = stage_redb();
+    let cmd = select_page_builders(tree_borrows_capture(&dir, &request));
+    check_capture(&dir, cmd, 14, 14);
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &[
             "Trusted/MirSemantics/Boundary",
@@ -294,16 +435,16 @@ pub(crate) fn captures_pinned_redb_page_builders() {
         cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
     }
     check_capture(&dir, cmd, 5, 16);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[("RedbTb", include_str!("RedbTb.lean")), ("RedbPairs", include_str!("RedbPairs.lean"))],
     );
 }
 
-// Use a second namespace for a Tree Borrows capture in a Profile v2
-// specification. The standalone kernel check compares the resulting
-// program and its metadata with the original by definitional equality.
+// Put a second capture in its own namespace. For Tree Borrows captures
+// in a Profile v2 specification, the standalone kernel check compares
+// the program and its metadata with the original by definitional equality.
 fn supplemental_mir(capture: &Path, module: &str) -> String {
     let input = fs::read_to_string(capture.join("Captured.lean")).unwrap();
     assert_eq!(input.lines().filter(|s| *s == "namespace Captured").count(), 1);
@@ -373,7 +514,7 @@ pub(crate) fn separator_inputs(bytes: &str, mut add: impl FnMut(&str, &str, &str
 // The byte method has a conditional contract on ordered input slices.
 // It needs no page-store assumptions.
 fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
-    request["scope"]["roots"] = json!([
+    let roots = [
         "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
         CURSOR_BOUNDS[0],
         CURSOR_BOUNDS[1],
@@ -381,7 +522,8 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
         "tree_store::page_store::base::PageNumber::to_le_bytes",
         "tree_store::page_store::base::PageNumber::from_le_bytes",
         "<u64 as types::Key>::compare",
-    ]);
+    ];
+    request["scope"]["roots"] = json!(roots);
     request["scope"]["instantiations"] =
         json!([{"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}]);
 
@@ -415,12 +557,20 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
         "sources": sources,
     });
     let args = ["--child-timeout-secs", "2400", "--lean-memory-mb", "4096"];
-    let ok = run_request_with_args(dir.path(), "separator", &request, &args);
+    let ok = {
+        let _permit = PROOFS.read().unwrap();
+        run_request_with_args(dir.path(), "separator", &request, &args)
+    };
     ok.expect_ok("selected_unit_verified");
     ok.expect_profile_v2_assumptions();
     let VerifyReceipt::Verified(receipt) = &ok.receipt else { unreachable!() };
     assert_eq!(receipt.audit["canonicalRoot"], "Trusted.MirSemantics.UnitTheoremV2");
-    assert_eq!(receipt.selected.as_array().unwrap().len(), 8);
+    let mut requested = roots.map(|root| (root, root)).to_vec();
+    requested.push((
+        "tree_store::btree_base::branch_separator::<u64>",
+        "tree_store::btree_base::branch_separator",
+    ));
+    checked_selection(dir, "separator", &receipt.selected, &requested);
     assert_eq!(receipt.audit["theorem"], "Separator.verify");
     assert_eq!(receipt.audit["specification"], "Separator.specs");
     let closure = receipt.audit["specificationClosure"].as_array().unwrap();
@@ -429,14 +579,19 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
     }
 }
 
-/// Check both the comparison predicate and the complete separator.
-/// The fixed-width version uses the left key directly.
-pub(crate) fn checks_pinned_redb_byte_separator() {
+/// Supply complete capture units for the controller theorems.
+pub(crate) fn entry_programs(add: impl FnMut(&str, &str, String)) {
+    mutator::programs(add);
+}
+
+fn byte_separator() -> String {
+    json!({"path":"tree_store::btree_base::branch_separator", "args":["&[u8]"]}).to_string()
+}
+
+fn byte_separator_mir() -> (TempDir, Value, String) {
     let (dir, request) = stage_redb();
     let mut cmd = tree_borrows_capture(&dir, &request);
-    cmd.arg("--instantiate").arg(
-        json!({"path":"tree_store::btree_base::branch_separator", "args":["&[u8]"]}).to_string(),
-    );
+    cmd.arg("--instantiate").arg(byte_separator());
     check_capture(&dir, cmd, 1, 5);
     let capture = dir.path().join("capture");
     let manifest: Value =
@@ -445,28 +600,314 @@ pub(crate) fn checks_pinned_redb_byte_separator() {
         manifest["program"]["bodies"][4]["identity"],
         "rust-path-v1::<&[u8] as types::Key>::separator::{closure#0}"
     );
+    let roots = BTreeMap::from([(
+        "tree_store::btree_base::branch_separator::<&[u8]>".to_owned(),
+        "tree_store::btree_base::branch_separator".to_owned(),
+    )]);
+    assert!(matches_selection(&manifest, &roots));
     let bytes = supplemental_mir(&capture, "ByteMir");
-    check_tb_lemmas(
+    (dir, request, bytes)
+}
+
+/// Check both the comparison predicate and the complete separator.
+/// The fixed-width version uses the left key directly.
+pub(crate) fn checks_pinned_redb_byte_separator() {
+    let selection = byte_separator();
+    let (dir, request) = stage_redb();
+    let mut cmd = page_capture(&dir, &request);
+    cmd.arg("--instantiate").arg(&selection);
+    check_capture(&dir, cmd, 1, 5);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SeqSeparator", include_str!("separator/SeqSeparator.lean")),
+        ],
+    );
+
+    let (dir, request, bytes) = byte_separator_mir();
+    let capture = dir.path().join("capture");
+    check_mir_lemmas(
         &capture,
         &["Anneal/MirWp/TbCalls", "Anneal/Redb/PrefixCompare"],
         &[
             ("RedbTb", include_str!("RedbTb.lean")),
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
             ("ByteMir", &bytes),
             ("RedbPredicate", include_str!("RedbPredicate.lean")),
             ("RedbSeparator", include_str!("RedbSeparator.lean")),
         ],
     );
     verify_separator(&dir, request, &bytes);
+}
 
-    // Compose both specializations with the controller's recursive
-    // insertion and deletion paths in the same pinned source tree.
+/// Compose both specializations with the controller's recursive
+/// insertion and deletion paths in the same pinned source tree.
+pub(crate) fn verifies_pinned_redb_mutator() {
+    let (_, _, bytes) = byte_separator_mir();
     let (dir, request) = stage_redb();
     crate::core_contracts::check_pinned_packing(&dir, request, Some(&bytes));
 }
 
-/// Exercise calls to the raw sizing helpers through the actual buffer
-/// owners. The allocator and page tracker are never projected.
+/// Only the shared page read is external. Both loops, both pushes,
+/// the accessor and the child and key decoders stay in the unit.
+fn check_branch_copy() {
+    const MEMORY: &str = concat!(
+        "<tree_store::page_store::base::PageImpl as ",
+        "tree_store::page_store::base::Page>::memory"
+    );
+    let copy = |mut cmd: Command| {
+        let root = json!({
+            "path": "tree_store::btree_base::BranchBuilder::<'a, 'b>::push_all",
+            "args": ["tree_store::page_store::base::PageImpl"]
+        });
+        cmd.args(["--assume-stub", MEMORY, "--instantiate"]).arg(root.to_string());
+        cmd
+    };
+    let (dir, request) = stage_redb();
+    let cmd = copy(page_capture(&dir, &request));
+    check_capture_with_query(&dir, cmd, 1, 14, Some((5, MEMORY)));
+    let sequential = supplemental_mir(&dir.path().join("capture"), "SequentialMir");
+
+    let (dir, request) = stage_redb();
+    let cmd = copy(tree_borrows_capture(&dir, &request));
+    check_capture_with_query(&dir, cmd, 1, 14, Some((5, MEMORY)));
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/Framework/Instances"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("SequentialMir", &sequential),
+            ("CopyBranch", include_str!("writer/CopyBranch.lean")),
+        ],
+    );
+}
+
+/// Check both allocating builders, including their raw writers, under
+/// the same two service signatures in each aliasing profile.
+pub(crate) fn checks_pinned_redb_builder_leases() {
+    const SERVICES: &[(usize, &str)] = &[
+        (3, "tree_store::page_store::page_manager::PageAllocator::allocate"),
+        (7, "tree_store::page_store::base::PageMut::<'_>::memory_mut"),
+    ];
+    let check = |dir: &TempDir, mut cmd: Command| {
+        cmd.args(["--shard-min-bodies", "48"]);
+        for &(_, path) in SERVICES {
+            cmd.args(["--assume-stub", path]);
+        }
+        for builder in ["LeafBuilder", "BranchBuilder"] {
+            cmd.arg("--select").arg(format!("tree_store::btree_base::{builder}::<'a, 'b>::build"));
+        }
+        check_capture_with_services(dir, cmd, 2, 22, SERVICES);
+    };
+    let (dir, request) = stage_redb();
+    check(&dir, page_capture(&dir, &request));
+    let sequential = supplemental_mir(&dir.path().join("capture"), "SequentialMir");
+    let (dir, request) = stage_redb();
+    check(&dir, tree_borrows_capture(&dir, &request));
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/Framework/Instances"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SequentialMir", &sequential),
+            ("BuildServices", include_str!("writer/BuildServices.lean")),
+            ("BuildCases", include_str!("writer/BuildCases.lean")),
+        ],
+    );
+}
+
+/// Both split builders transfer two leases, with a Cow between them.
+/// The only additional service releases an allocation on an error path.
+pub(crate) fn checks_pinned_redb_builder_splits() {
+    const SERVICES: &[(usize, &str)] = &[
+        (4, "tree_store::page_store::page_manager::PageAllocator::allocate"),
+        (9, "tree_store::page_store::base::PageMut::<'_>::memory_mut"),
+        (10, "drop-glue::<tree_store::page_store::base::PageMut>"),
+    ];
+    let check = |dir: &TempDir, mut cmd: Command| {
+        cmd.args(["--shard-min-bodies", "48"]);
+        for &(_, path) in SERVICES {
+            cmd.args(["--assume-stub", path]);
+        }
+        let leaf = "tree_store::btree_base::LeafBuilder::<'a, 'b>::build_split";
+        cmd.arg("--instantiate").arg(json!({"path": leaf, "args": ["u64"]}).to_string());
+        cmd.args(["--select", "tree_store::btree_base::BranchBuilder::<'a, 'b>::build_split"]);
+        check_capture_with_services(dir, cmd, 2, 31, SERVICES);
+    };
+    let (dir, request) = stage_redb();
+    check(&dir, page_capture(&dir, &request));
+    let sequential = supplemental_mir(&dir.path().join("capture"), "SequentialMir");
+    let (dir, request) = stage_redb();
+    check(&dir, tree_borrows_capture(&dir, &request));
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/Framework/Instances"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SequentialMir", &sequential),
+            ("BuildServices", include_str!("writer/BuildServices.lean")),
+            ("SplitCases", include_str!("writer/SplitCases.lean")),
+        ],
+    );
+}
+
+/// Copy a leaf into a circular entry buffer in both directions.
+pub(crate) fn checks_pinned_redb_entry_ring() {
+    let check = |dir: &TempDir, mut cmd: Command| {
+        cmd.args([
+            "--select",
+            "tree_store::btree_base::OwnedEntryBuffer::extend_from_leaf",
+            "--select",
+            "tree_store::btree_base::OwnedEntryBuffer::entries",
+        ]);
+        // The mapper is captured even when no caller consumes the iterator.
+        check_capture(dir, cmd, 2, 18);
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("capture/capture.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            manifest["program"]["bodies"][9]["identity"],
+            "rust-path-v1::tree_store::btree_base::OwnedEntryBuffer::entries::{closure#0}"
+        );
+    };
+    let (dir, request) = stage_redb();
+    check(&dir, page_capture(&dir, &request));
+    let sequential = supplemental_mir(&dir.path().join("capture"), "SequentialMir");
+    let (dir, request) = stage_redb();
+    check(&dir, tree_borrows_capture(&dir, &request));
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/Framework/Instances"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SequentialMir", &sequential),
+            ("RingCases", include_str!("writer/RingCases.lean")),
+            ("EntrySlices", include_str!("writer/EntrySlices.lean")),
+        ],
+    );
+}
+
+#[path = "mutator.rs"]
+mod mutator;
+pub(crate) use mutator::SERVICES as MUTATOR_SERVICES;
+
+/// Check all builders and mutators under both memory profiles.
+pub(crate) fn captures_pinned_redb_mutator() {
+    mutator::check();
+}
+
+/// The allocator itself decides whether to push onto the release queue.
+/// The only external call is the test-and-free of an uncommitted page.
+pub(crate) fn checks_pinned_redb_transaction_loans() {
+    const RELEASE: &str =
+        concat!("tree_store::page_store::page_manager::PageAllocator::", "free_if_uncommitted");
+    for key in ["u64", "&[u8]"] {
+        let select = |mut cmd: Command| {
+            let path = "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>";
+            cmd.args(["--assume-stub", RELEASE]);
+            for name in ["new", "conditional_free"] {
+                let args = json!({"path": format!("{path}::{name}"), "args": [key, key]});
+                cmd.arg("--instantiate").arg(args.to_string());
+            }
+            cmd
+        };
+        let (dir, request) = stage_redb();
+        let cmd = select(page_capture(&dir, &request));
+        check_capture_with_query(&dir, cmd, 2, 5, Some((4, RELEASE)));
+        let sequential = supplemental_mir(&dir.path().join("capture"), "SequentialMir");
+        let (dir, request) = stage_redb();
+        let cmd = select(tree_borrows_capture(&dir, &request));
+        check_capture_with_query(&dir, cmd, 2, 5, Some((4, RELEASE)));
+        check_mir_lemmas(
+            &dir.path().join("capture"),
+            &["Trusted/Framework/Instances"],
+            &[
+                ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+                ("SequentialMir", &sequential),
+                ("ReleaseCases", include_str!("writer/ReleaseCases.lean")),
+            ],
+        );
+    }
+}
+
+/// Exercise construction, consumption and sizing of the actual buffer
+/// owners. Neither buffer transfer observes either service handle.
 pub(crate) fn checks_pinned_redb_builder_sizes() {
+    let transfers = |mut cmd: Command| {
+        for name in ["Leaf", "Branch"] {
+            cmd.arg("--select")
+                .arg(format!("tree_store::btree_base::{name}Builder::<'a, 'b>::new"));
+        }
+        cmd.arg("--select").arg("tree_store::btree_base::BranchBuilder::<'a, 'b>::into_parts");
+        cmd
+    };
+    let (dir, request) = stage_redb();
+    check_capture(&dir, transfers(page_capture(&dir, &request)), 3, 3);
+    let sequential = supplemental_mir(&dir.path().join("capture"), "SequentialMir");
+
+    let (dir, request) = stage_redb();
+    check_capture(&dir, transfers(tree_borrows_capture(&dir, &request)), 3, 3);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("SequentialMir", &sequential),
+            ("BufferCreation", include_str!("writer/BufferCreation.lean")),
+        ],
+    );
+
+    check_branch_copy();
+
+    let (owners, request) = stage_redb();
+    let mut cmd = page_capture(&owners, &request);
+    cmd.arg("--select").arg("tree_store::btree_base::LeafBuilder::<'a, 'b>::required_bytes");
+    for method in ["replace_child", "push_child", "to_single_child"] {
+        cmd.arg("--select")
+            .arg(format!("tree_store::btree_base::BranchBuilder::<'a, 'b>::{method}"));
+    }
+    check_capture(&owners, cmd, 4, 5);
+    let sizes = supplemental_mir(&owners.path().join("capture"), "SizeMir");
+
+    // Supply a concrete iterator for the anonymous type parameter.
+    // This exercises the original greedy loop with increasing lengths.
+    let pack = json!({
+        "path": "tree_store::btree_base::pack_leaf_ranges",
+        "args": ["core::ops::Range<usize>"]
+    });
+    let (dir, request) = stage_redb();
+    let mut cmd = page_capture(&dir, &request);
+    cmd.arg("--instantiate").arg(pack.to_string());
+    check_capture(&dir, cmd, 1, 4);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SizeMir", &sizes),
+            ("PackingPlan", include_str!("writer/PackingPlan.lean")),
+            ("SeqBuilder", include_str!("writer/SeqBuilder.lean")),
+        ],
+    );
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    cmd.arg("--instantiate").arg(pack.to_string());
+    check_capture(&dir, cmd, 1, 4);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("PackingPlan", include_str!("writer/PackingPlan.lean")),
+            ("TbPacking", include_str!("writer/TbPacking.lean")),
+        ],
+    );
+
     let (dir, request) = stage_redb();
     let mut cmd = tree_borrows_capture(&dir, &request);
     for name in ["Leaf", "Branch"] {
@@ -474,12 +915,44 @@ pub(crate) fn checks_pinned_redb_builder_sizes() {
             .arg(format!("tree_store::btree_base::{name}Builder::<'a, 'b>::required_bytes"));
     }
     check_capture(&dir, cmd, 2, 5);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
             ("RedbTb", include_str!("RedbTb.lean")),
             ("RedbBuilders", include_str!("RedbBuilders.lean")),
+        ],
+    );
+
+    // Both builders and both sequential planners use the same service
+    // signature. Preserve the order of the bodies in the proof.
+    let (dir, request) = stage_redb();
+    let mut cmd = page_capture(&dir, &request);
+    cmd.args([
+        "--shard-min-bodies",
+        "48",
+        "--assume-stub",
+        GET_PAGE_SIZE,
+        "--select",
+        "tree_store::btree_base::LeafBuilder::<'a, 'b>::push",
+        "--select",
+        "tree_store::btree_base::LeafBuilder::<'a, 'b>::should_split",
+        "--select",
+        "tree_store::btree_base::BranchBuilder::<'a, 'b>::should_split",
+    ]);
+    for key in ["u64", "&[u8]"] {
+        let path = "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::plan_leaf_delete";
+        cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
+    }
+    check_capture_with_query(&dir, cmd, 5, 25, Some((5, GET_PAGE_SIZE)));
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/Framework/Instances"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("ServiceRun", include_str!("planner/ServiceRun.lean")),
+            ("SequentialPairs", include_str!("planner/SequentialPairs.lean")),
+            ("SequentialQueries", include_str!("planner/SequentialQueries.lean")),
         ],
     );
 
@@ -492,13 +965,13 @@ pub(crate) fn checks_pinned_redb_builder_sizes() {
         cmd.arg("--select")
             .arg(format!("tree_store::btree_base::{name}Builder::<'a, 'b>::should_split"));
     }
-    check_capture_with_query(&dir, cmd, 2, 8, Some(2));
+    check_capture_with_query(&dir, cmd, 2, 8, Some((2, GET_PAGE_SIZE)));
     macro_rules! split {
         ($name:literal) => {
             ($name, include_str!(concat!("split/", $name, ".lean")))
         };
     }
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Anneal/MirWp/TbQueries", "Trusted/MirSemantics/Boundary"],
         &[
@@ -514,9 +987,97 @@ pub(crate) fn checks_pinned_redb_builder_sizes() {
     );
 }
 
-/// Write a page number and its checksum through a borrowed owner.
-/// Reallocation is outside the preallocated push contract.
+/// The leaf copier uses Windows::all inside a debug assertion. Check
+/// short circuit and cursor reuse in a separate, unconditional caller.
+pub(crate) fn checks_window_cursor_after_short_circuit() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        r#"#![no_std]
+        pub fn selected(xs: &[usize], width: usize) -> bool {
+            let mut windows = xs.windows(width);
+            if windows.all(|x| x[0] < x[1]) { return true; }
+            windows.all(|x| x[0] + 1 == x[1])
+        }"#,
+    )
+    .unwrap();
+    let request = json!({"compilation": {"source_files": ["src/lib.rs"]}});
+    let mut cmd = page_capture(&dir, &request);
+    cmd.args(["--select", "selected"]);
+    check_capture(&dir, cmd, 1, 3);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("WindowCheck", include_str!("writer/WindowCheck.lean")),
+        ],
+    );
+}
+
+/// Write keys, page numbers and checksums through a borrowed owner.
+/// In Tree Borrows, the child record buffer can grow. Pushing a borrowed
+/// `Cow` key still requires a spare slot.
 pub(crate) fn checks_pinned_redb_child_updates() {
+    let (dir, request) = stage_redb();
+    let mut cmd = page_capture(&dir, &request);
+    cmd.args([
+        "--select",
+        "tree_store::btree_base::LeafBuilder::<'a, 'b>::push_all_except",
+        "--select",
+        "tree_store::btree_base::LeafBuilder::<'a, 'b>::push_all_except_indexes",
+    ]);
+    for key in ["u64", "&[u8]"] {
+        let method = "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>";
+        let path = format!("{method}::push_all_except_deleted");
+        cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
+    }
+    check_capture(&dir, cmd, 4, 16);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SequentialCopy", include_str!("writer/SequentialCopy.lean")),
+        ],
+    );
+
+    // Use the slice-to-Cow instantiation from push_all. Read both
+    // variants in the old prefix before appending a borrowed key.
+    let key = json!({
+        "path": "tree_store::btree_base::BranchBuilder::<'a, 'b>::push_key",
+        "args": ["&[u8]"]
+    });
+    let (dir, request) = stage_redb();
+    let mut cmd = page_capture(&dir, &request);
+    cmd.arg("--select")
+        .arg("tree_store::btree_base::BranchBuilder::<'a, 'b>::required_bytes")
+        .arg("--instantiate")
+        .arg(key.to_string());
+    check_capture(&dir, cmd, 2, 4);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SequentialKeys", include_str!("writer/SequentialKeys.lean")),
+        ],
+    );
+
+    let (dir, request) = stage_redb();
+    let mut cmd = tree_borrows_capture(&dir, &request);
+    cmd.arg("--instantiate").arg(key.to_string());
+    check_capture(&dir, cmd, 1, 1);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbTb", include_str!("RedbTb.lean")),
+            ("RedbKeys", include_str!("writer/RedbKeys.lean")),
+        ],
+    );
+
     let (dir, request) = stage_redb();
     let mut cmd = tree_borrows_capture(&dir, &request);
     for method in ["replace_child", "push_child", "to_single_child"] {
@@ -524,7 +1085,7 @@ pub(crate) fn checks_pinned_redb_child_updates() {
             .arg(format!("tree_store::btree_base::BranchBuilder::<'a, 'b>::{method}"));
     }
     check_capture(&dir, cmd, 3, 3);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
@@ -675,9 +1236,22 @@ const RETAINED_IMPORTS: &[&str] = &[
 /// The deletion planner and cursor both use the retained byte count.
 /// The captured mapper must call the real accessor on each removed index.
 pub(crate) fn captures_pinned_redb_retained_bytes() {
+    let root = "tree_store::btree_base::retained_after_removals";
+    let (dir, request) = stage_redb();
+    let mut cmd = page_capture(&dir, &request);
+    cmd.args(["--select", root]);
+    check_capture(&dir, cmd, 1, 11);
+    check_mir_lemmas(
+        &dir.path().join("capture"),
+        &["Trusted/MirSemantics/Boundary"],
+        &[
+            ("RedbKernel", include_str!("writer/RedbKernel.lean")),
+            ("SequentialRetained", include_str!("retained/SequentialRetained.lean")),
+        ],
+    );
+
     let (dir, request) = stage_redb();
     let mut cmd = tree_borrows_capture(&dir, &request);
-    let root = "tree_store::btree_base::retained_after_removals";
     cmd.args(["--select", root]);
     check_capture(&dir, cmd, 1, 11);
     let capture = dir.path().join("capture");
@@ -685,7 +1259,7 @@ pub(crate) fn captures_pinned_redb_retained_bytes() {
         ("LeafIds", include_str!("retained/LeafIds.lean")),
         ("RetIds", include_str!("retained/RetIds.lean")),
     ]);
-    check_tb_lemmas(&capture, RETAINED_IMPORTS, &modules);
+    check_mir_lemmas(&capture, RETAINED_IMPORTS, &modules);
     let lean = fs::read_to_string(capture.join("Captured.lean")).unwrap();
     for op in ["CoreCallOp.sliceIter", "CoreCallOp.sliceMap", "CallVia.mappedSum"] {
         assert_eq!(lean.matches(op).count(), 1, "{op}");
@@ -715,7 +1289,7 @@ pub(crate) fn checks_pinned_redb_leaf_planner() {
         let path = "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::plan_leaf_delete";
         cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
     }
-    check_capture_with_query(&dir, cmd, 3, 20, Some(7));
+    check_capture_with_query(&dir, cmd, 3, 20, Some((7, GET_PAGE_SIZE)));
     let capture = dir.path().join("capture");
 
     macro_rules! planner {
@@ -789,7 +1363,7 @@ pub(crate) fn checks_pinned_redb_leaf_planner() {
         "Anneal/Redb/LeafUpdate",
         "Anneal/Redb/LeafField",
     ]);
-    check_tb_lemmas(&capture, &imports, &modules);
+    check_mir_lemmas(&capture, &imports, &modules);
 }
 
 /// The 17-body capture shares the retained-index and large-value
@@ -943,7 +1517,7 @@ pub(crate) fn checks_pinned_redb_insertion_space() {
         "Anneal/MirWp/LeBytesBridge",
         "Anneal/Redb/Extents",
     ]);
-    check_tb_lemmas(&capture, &imports, &modules);
+    check_mir_lemmas(&capture, &imports, &modules);
 }
 
 /// These accessors observe one field and leave the service handles
@@ -964,7 +1538,7 @@ pub(crate) fn checks_pinned_redb_entry_queries() {
             cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
         }
         check_capture(&dir, cmd, 2, count);
-        check_tb_lemmas(
+        check_mir_lemmas(
             &dir.path().join("capture"),
             &["Trusted/MirSemantics/Boundary"],
             &[("RedbTb", include_str!("RedbTb.lean")), (module, source)],
@@ -982,7 +1556,7 @@ pub(crate) fn checks_pinned_redb_entry_queries() {
         }
     }
     check_capture(&dir, cmd, 4, 5);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
@@ -1004,7 +1578,7 @@ pub(crate) fn checks_pinned_redb_entry_queries() {
         }
     }
     check_capture(&dir, cmd, 6, 6);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
@@ -1022,7 +1596,7 @@ pub(crate) fn checks_pinned_redb_entry_queries() {
         cmd.arg("--instantiate").arg(json!({"path": path, "args": [key]}).to_string());
     }
     check_capture(&dir, cmd, 2, 2);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
@@ -1039,7 +1613,7 @@ pub(crate) fn checks_pinned_redb_entry_queries() {
         cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
     }
     check_capture(&dir, cmd, 2, 3);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
@@ -1058,7 +1632,7 @@ pub(crate) fn checks_pinned_redb_entry_queries() {
         cmd.arg("--instantiate").arg(json!({"path": path, "args": [key, key]}).to_string());
     }
     check_capture(&dir, cmd, 2, 8);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
@@ -1082,7 +1656,7 @@ pub(crate) fn checks_pinned_redb_entry_queries() {
         cmd.arg("--select").arg(method);
     }
     check_capture(&dir, cmd, 3, 3);
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &["Trusted/MirSemantics/Boundary"],
         &[
@@ -1190,7 +1764,7 @@ pub(crate) fn checks_pinned_redb_leaf_search() {
         assert_eq!(offset.matches(from).count(), 1, "{from}");
         offset = offset.replacen(from, to, 1);
     }
-    check_tb_lemmas(
+    check_mir_lemmas(
         &capture,
         &[
             "Anneal/MirSymExec/V2/MemLawsCodec",
@@ -1430,10 +2004,10 @@ pub(crate) fn captures_pinned_redb_leaf_accessors() {
     check_capture(&dir, cmd, 28, 32);
 }
 
-/// Kernel-check standalone Tree Borrows lemmas over the captured MIR.
+/// Kernel-check standalone lemmas over the captured MIR.
 /// The theorem statements include their own preconditions, so these
 /// tests make no unconditional verification claim.
-fn check_tb_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) {
+fn check_mir_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) {
     let lean = &tools().lean;
     let lib = anneal_testkit::captured_lean::workspace_lean_lib(lean, imports);
     let proof = TempDir::new().unwrap();
@@ -1442,20 +2016,20 @@ fn check_tb_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) {
         fs::write(proof.path().join(format!("{name}.lean")), source).unwrap();
     }
     for module in std::iter::once("Captured").chain(modules.iter().map(|m| m.0)) {
-        // Reducing the complete append operation in the kernel retains
-        // the intermediate page stores until the comparison finishes.
-        let limit =
-            if matches!(module, "RedbWriters" | "RawLeafOne") { "-M5120" } else { "-M2048" };
-        let out = Command::new(lean)
-            .current_dir(proof.path())
-            .env("LEAN_PATH", std::env::join_paths([lib.as_path(), proof.path()]).unwrap())
-            .args(["-j1", limit, "-t0", "-DwarningAsError=true", "-DElab.async=false"])
-            .args(["-Ddebug.skipKernelTC=false", "-DautoImplicit=false", "-o"])
-            .arg(format!("{module}.olean"))
-            .arg(format!("{module}.lean"))
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{module}: {out:?}");
+        // Complete appends retain intermediate page stores in the kernel.
+        // A mapped sum also retains the nested accessor and callback
+        // frames through the comparison at the planner's return.
+        let limit = match module {
+            "SplitCases" => "-M9216",
+            "BuildCases" => "-M6144",
+            "RedbWriters" | "RawLeafOne" | "RawViews" | "RingCases" => "-M5120",
+            // The late mismatch executes the callback four times and
+            // retains the nested caller, loan and return comparisons.
+            "RedbSeparator" | "SequentialRetained" | "SequentialQueries" | "SequentialCopy"
+            | "CopyBranch" => "-M4096",
+            _ => "-M2048",
+        };
+        compile_mir(proof.path(), &lib, module, limit);
         if module == "RedbKernel" {
             // The kernel must reject a false equality via this tactic.
             let wrong =
@@ -1482,6 +2056,35 @@ fn check_tb_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) {
     }
 }
 
+// The separator verification subprocess and standalone checks share
+// the memory budget with the split comparison in this test binary.
+static PROOFS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn compile_mir(proof: &Path, lib: &Path, module: &str, limit: &str) {
+    let lean = &tools().lean;
+    // One split runs two writers and retains both intermediate
+    // heaps in a single kernel comparison. Keep the other pinned
+    // tests parallel except during that comparison.
+    let run = || {
+        Command::new(lean)
+            .current_dir(proof)
+            .env("LEAN_PATH", std::env::join_paths([lib, proof]).unwrap())
+            .args(["-j1", limit, "-t0", "-DwarningAsError=true", "-DElab.async=false"])
+            .args(["-Ddebug.skipKernelTC=false", "-DautoImplicit=false", "-o"])
+            .arg(format!("{module}.olean"))
+            .arg(format!("{module}.lean"))
+            .output()
+    };
+    let out = if module == "SplitCases" {
+        let _permit = PROOFS.write().unwrap();
+        run()
+    } else {
+        let _permit = PROOFS.read().unwrap();
+        run()
+    }
+    .unwrap();
+    assert!(out.status.success(), "{module}: {out:?}");
+}
 const LEAF_COUNT: &str = "tree_store::btree_base::LeafAccessor::<'a>::num_pairs";
 
 fn check_leaf_count(dir: &TempDir, request: &Value) -> String {
@@ -1502,7 +2105,7 @@ pub(crate) fn checks_pinned_redb_leaf_count() {
     fs::write(reduced.path().join("src/lib.rs"), include_str!("leaf_count/lib.rs")).unwrap();
     let sources = json!({"compilation": {"source_files": ["src/lib.rs"]}});
     assert_eq!(pinned, check_leaf_count(&reduced, &sources));
-    check_tb_lemmas(
+    check_mir_lemmas(
         &dir.path().join("capture"),
         &[
             "Anneal/MirWp/TbGetter",
@@ -1557,7 +2160,7 @@ pub(crate) fn captures_pinned_redb_branch_accessors() {
         manifest["program"]["bodies"][12]["identity"],
         format!("rust-path-v1::<{page} as tree_store::page_store::base::Page>::memory")
     );
-    check_tb_lemmas(
+    check_mir_lemmas(
         &capture,
         &[
             "Trusted/MirSemantics/Boundary",

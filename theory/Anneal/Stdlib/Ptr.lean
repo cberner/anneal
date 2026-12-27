@@ -880,7 +880,7 @@ theorem ptrCastThin_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
         .ok (.rawPtr srcMut srcPt, some (.ptr p),
           [.immediate none, .immediate (some (.ptr p))],
           ptrEntryMem cm b [.ptr p]) := by
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only [b, ptrCastThinBody, Trusted.MirSemantics.getElem?]
       rw [hSrcNot]
       rfl
@@ -955,7 +955,7 @@ theorem ptrCastThin_constToMut_no_ret (cm : CallerMemory) (srcPt dstPt : MirTy)
       .ok (.rawPtr .shared srcPt, some (.ptr p),
         [.immediate none, .immediate (some (.ptr p))],
         ptrEntryMem cm b [.ptr p]) := by
-    unfold evalOperandToSlotV2 readPlaceV2
+    unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
     dsimp only [b, ptrCastThinBody, Trusted.MirSemantics.getElem?]
     rw [hSrcNot]
     rfl
@@ -1044,7 +1044,7 @@ theorem ptrSliceAsPtr_exec (cm : CallerMemory) (srcMut dstMut : Mutability)
         .ok (.rawPtr srcMut (.slice elem), some (.slicePtr p len),
           [.immediate none, .immediate (some (.slicePtr p len))],
           ptrEntryMem cm b [.slicePtr p len]) := by
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only [b, ptrSliceAsPtrBody, Trusted.MirSemantics.getElem?]
       rw [hSrcNot]
       rfl
@@ -1116,7 +1116,7 @@ theorem ptrSliceLen_exec (cm : CallerMemory) (ptrMut : Mutability)
         .ok (.rawPtr ptrMut (.slice elem), some (.slicePtr p len),
           [.immediate none, .immediate (some (.slicePtr p len))],
           ptrEntryMem cm b [.slicePtr p len]) := by
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only [b, ptrSliceLenBody, Trusted.MirSemantics.getElem?]
       rw [hSrcNot]
       rfl
@@ -1193,7 +1193,7 @@ theorem ptrWithoutProvenance_exec (cm : CallerMemory) (ptrMut : Mutability)
         .ok (.int .isize false, some (.scalar addrSv),
           [.immediate none, .immediate (some (.scalar addrSv))],
           ptrEntryMem cm b [.scalar addrSv]) := by
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only [b, ptrWithoutProvenanceBody, Trusted.MirSemantics.getElem?]
       rfl
     unfold evalRvalueV2
@@ -1383,13 +1383,13 @@ theorem ptrOffset_nonneg_exec (cm : CallerMemory) (ptrMut : Mutability)
       .ok (.ptr p', locs0, m0) := by
     have hOp1 : evalOperandToSlotV2 b.locals locs0 m0 (.copy ⟨1, []⟩) =
         .ok (.rawPtr ptrMut pt, some (.ptr p), locs0, m0) := by
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only [b, ptrOffsetBody, locs0, Trusted.MirSemantics.getElem?]
       rw [hSrcNot]
       rfl
     have hOp2 : evalOperandToSlotV2 b.locals locs0 m0 (.copy ⟨2, []⟩) =
         .ok (.int .isize true, some (.scalar countSv), locs0, m0) := by
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only [b, ptrOffsetBody, locs0, Trusted.MirSemantics.getElem?]
       rfl
     have hOff : evalPtrOffsetV2 m0 lay.size p (.scalar countSv) =
@@ -1482,13 +1482,13 @@ theorem ptrOffset_nonzero_noProv_no_ret (cm : CallerMemory)
   let m0 := ptrEntryMem cm b [.ptr p, .scalar countSv]
   have hOp1 : evalOperandToSlotV2 b.locals locs0 m0 (.copy ⟨1, []⟩) =
       .ok (.rawPtr ptrMut pt, some (.ptr p), locs0, m0) := by
-    unfold evalOperandToSlotV2 readPlaceV2
+    unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
     dsimp only [b, ptrOffsetBody, locs0, Trusted.MirSemantics.getElem?]
     rw [hSrcNot]
     rfl
   have hOp2 : evalOperandToSlotV2 b.locals locs0 m0 (.copy ⟨2, []⟩) =
       .ok (.int .isize true, some (.scalar countSv), locs0, m0) := by
-    unfold evalOperandToSlotV2 readPlaceV2
+    unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
     dsimp only [b, ptrOffsetBody, locs0, Trusted.MirSemantics.getElem?]
     rfl
   have hOffErr : evalPtrOffsetV2 m0 lay.size p (.scalar countSv) =

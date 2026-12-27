@@ -134,7 +134,11 @@ impl<'a> VecPlace<'a> {
         if mutability == Mutability::Mut && *arg_mut != Mutability::Mut {
             return Err(signature_mismatch());
         }
-        let lay = owned_layout(elem)?;
+        let lay = if crate::value::is_borrowing_vec(vec_ty) {
+            layout_of_ty(elem, true).ok_or_else(signature_mismatch)?
+        } else {
+            owned_layout(elem)?
+        };
         ref_valid_in_mem(mem, endian, mutability, vec_ty, val)?;
         let place = place(*self_ptr, 0)?;
         match load_indirect(mem, endian, vec_ty, place, true)? {
@@ -272,6 +276,136 @@ fn box_from_vec(
     returned(Val::BoxPtr { ptr, len: Some(len) })
 }
 
+/// See readDequeV2, growDequeV2 and writeRingV2 in AllocContracts.
+fn deque_op(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    endian: TargetEndian,
+    op: &CoreCallOp,
+    args: &[(Ty, Val)],
+    dst: &Ty,
+) -> OpResult {
+    let [(recv @ Ty::Ref { mutability, pointee }, p @ Val::Ptr(at)), rest @ ..] = args else {
+        return Err(signature_mismatch());
+    };
+    let (vec_ty, elem) = crate::value::ring_storage(pointee).ok_or_else(signature_mismatch)?;
+    let iter = matches!(op, CoreCallOp::SliceIter);
+    let query = matches!(op, CoreCallOp::DequeLen) || iter;
+    if query != (*mutability == Mutability::Shared)
+        || (iter && !crate::value::is_ring_cursor(dst))
+        || (query && !iter && !dst.is_usize())
+        || (!query && *dst != Ty::Unit)
+    {
+        return Err(signature_mismatch());
+    }
+    ref_valid_in_mem(mem, endian, *mutability, pointee, p)?;
+    let header = place(*at, 0)?;
+    let Some(Val::Tuple(parts)) = load_indirect(mem, endian, pointee, header, true)? else {
+        return Err(FaultDetail::undefined("invalid deque reference"));
+    };
+    let [Val::Vec { ptr, cap, len: head }, Val::Scalar(n)] = parts.as_slice() else {
+        return Err(signature_mismatch());
+    };
+    let len = n.bits as u64;
+    if len > *cap || (*head != 0 && head >= cap) {
+        return Err(FaultDetail::undefined("invalid deque bounds"));
+    }
+    let mut head = *head;
+    // Preserve the complete old allocation, including any wrapped part.
+    let lay = owned_layout(elem)?;
+    let mut buf = VecPlace { vec_ty, elem, lay, place: header, ptr: *ptr, cap: *cap, len: *cap };
+    let mut retire = None;
+    let (extra, data) = match (op, rest) {
+        (CoreCallOp::SliceIter, []) => {
+            let start = if len == 0 { 0 } else { head };
+            let first = len.min(cap - start);
+            let q = ptr_add_in_mem(mem, 32, *ptr, start)?;
+            let v = Val::Tuple(alloc::vec![
+                Val::SlicePtr { ptr: q, len: first },
+                Val::SlicePtr { ptr: *ptr, len: len - first },
+            ]);
+            super::slices_v2::check_payload_valid(mem, endian, dst, &v)?;
+            return returned(v);
+        }
+        (CoreCallOp::DequeLen, []) => return returned(Val::usize_val(len)),
+        (CoreCallOp::DequeReserve, [arg]) => (int_arg(arg, IntTy::USIZE)?.bits as u64, Vec::new()),
+        (CoreCallOp::DequePushFront, [(ty, val)])
+            if crate::value::is_range_pair(ty) && check_val(val, ty, true) =>
+        {
+            (1, encode_val(endian, ty, val, true)?)
+        }
+        (
+            CoreCallOp::DequeExtend,
+            [(ty @ Ty::Vec { elem }, v @ Val::Vec { ptr: q, cap: c, len: n })],
+        ) if crate::value::is_range_pair(elem) => {
+            crate::memory::owned_valid(mem, endian, true, ty, v)?;
+            if !crate::memory::values_disjoint(
+                mem,
+                endian,
+                &[recv.clone(), ty.clone()],
+                &[p.clone(), v.clone()],
+            ) || (*c != 0 && q.alloc_id == ptr.alloc_id)
+            {
+                return Err(FaultDetail::undefined("overlapping deque and vector"));
+            }
+            if *c != 0 {
+                retire = Some(*q);
+            }
+            let bytes = read(mem, lay, *q, n * 32)?;
+            if has_provenance(&bytes) {
+                return Err(signature_mismatch());
+            }
+            (*n, bytes)
+        }
+        _ => return Err(signature_mismatch()),
+    };
+    let Some(need) = len.checked_add(extra) else { return Ok(CAPACITY_OVERFLOW) };
+    if !buf.ensure_capacity(mem, moved, need)? {
+        return Ok(CAPACITY_OVERFLOW);
+    }
+    if buf.cap != *cap && head + len > *cap {
+        let first = cap - head;
+        let last = len - first;
+        let (src, dst, count) = if first > last && buf.cap - cap >= last {
+            (0, *cap, last)
+        } else {
+            let old = head;
+            head = buf.cap - first;
+            (old, head, first)
+        };
+        let bytes = mem.read_bytes(place(buf.ptr, src * 32)?, count * 32, 3)?;
+        write(mem, moved, lay, buf.ptr, dst * 32, &bytes)?;
+    }
+    let count = if data.is_empty() { len } else { need };
+    if !data.is_empty() {
+        let start = if matches!(op, CoreCallOp::DequePushFront) {
+            head = (head + buf.cap - 1) % buf.cap;
+            head
+        } else {
+            (head + len) % buf.cap
+        };
+        let room = ((buf.cap - start) * 32).min(data.len() as u64);
+        let (first, last) = data.split_at(room as usize);
+        write(mem, moved, lay, buf.ptr, start * 32, first)?;
+        write(mem, moved, lay, buf.ptr, 0, last)?;
+    }
+    buf.len = head;
+    buf.store(mem, moved, endian)?;
+    store_indirect_tracked(
+        mem,
+        moved,
+        endian,
+        &Ty::Int(IntTy::USIZE),
+        place(*at, 24)?,
+        &Val::usize_val(count),
+        true,
+    )?;
+    if let Some(q) = retire {
+        free_buffer(mem, q)?;
+    }
+    returned(Val::Unit)
+}
+
 /// Evaluate one of the operations of this module.
 pub(super) fn exec_heap_op_v2(
     mem: &mut MemoryState,
@@ -285,6 +419,14 @@ pub(super) fn exec_heap_op_v2(
     let usize_arg = |arg: &(Ty, Val)| int_arg(arg, IntTy::USIZE).map(|sv| sv.bits as u64);
     let is_unit = *dst_ty == Ty::Unit;
     match (op, args) {
+        (
+            CoreCallOp::SliceIter
+            | CoreCallOp::DequeLen
+            | CoreCallOp::DequeReserve
+            | CoreCallOp::DequePushFront
+            | CoreCallOp::DequeExtend,
+            _,
+        ) => deque_op(mem, moved, endian, op, args, dst_ty),
         (CoreCallOp::VecNew { elem }, []) => {
             ok_if(matches!(dst_ty, Ty::Vec { elem: e } if e.structural_eq(elem)))?;
             let ptr = dangling_ptr(owned_layout(elem)?.align_log2);
@@ -292,7 +434,12 @@ pub(super) fn exec_heap_op_v2(
         }
         (CoreCallOp::VecWithCapacity { elem }, [cap]) => {
             ok_if(matches!(dst_ty, Ty::Vec { elem: e } if e.structural_eq(elem)))?;
-            let (lay, cap) = (owned_layout(elem)?, usize_arg(cap)?);
+            let lay = if crate::value::is_stored_pair(elem) || crate::value::is_byte_cow(elem) {
+                layout_of_ty(elem, true).ok_or_else(signature_mismatch)?
+            } else {
+                owned_layout(elem)?
+            };
+            let cap = usize_arg(cap)?;
             let limit = TargetLayout::current().isize_max_bytes();
             if cap.checked_mul(lay.size).is_none_or(|bytes| bytes >= limit) {
                 return Ok(CAPACITY_OVERFLOW);
@@ -304,9 +451,47 @@ pub(super) fn exec_heap_op_v2(
             ok_if(dst_ty.is_usize())?;
             returned(Val::usize_val(VecPlace::read(mem, endian, arg, Mutability::Shared)?.len))
         }
+        (CoreCallOp::VecPop, [arg]) => {
+            let mut vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
+            let path = matches!(vec.elem, Ty::Struct(s)
+                if s.lean_id.is_none_or(|id| id <= u64::from(u32::MAX))
+                    && matches!(s.fields.as_slice(), [Ty::OpaqueHandle(_), n] if n.is_usize()));
+            ok_if(
+                (path || crate::value::is_plan_or_child(vec.elem))
+                    && super::options_v2::is_option_enum(dst_ty, vec.elem),
+            )?;
+            let value = if vec.len == 0 {
+                Val::AdtVal { variant: 0, payload: Box::new(Val::Tuple(Vec::new())) }
+            } else {
+                vec.len -= 1;
+                vec.store(mem, moved, endian)?;
+                let last = ptr_add_in_mem(mem, vec.lay.size, vec.ptr, vec.len)?;
+                let item = load_indirect(mem, endian, vec.elem, place(last, 0)?, true)?
+                    .ok_or_else(|| FaultDetail::undefined("uninitialized Vec::pop element"))?;
+                Val::AdtVal { variant: 1, payload: Box::new(Val::Tuple(alloc::vec![item])) }
+            };
+            returned(value)
+        }
         (CoreCallOp::VecPush, [arg, (val_ty, val)]) => {
             let vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
-            ok_if(is_unit && val_ty.structural_eq(vec.elem) && check_val(val, val_ty, true))?;
+            let immediate = crate::value::is_stored_pair(vec.elem)
+                && matches!(val_ty, Ty::Tuple { fields }
+                    if fields.len() == 2 && fields.iter().all(crate::value::is_shared_bytes));
+            ok_if(
+                is_unit
+                    && (val_ty.structural_eq(vec.elem) || immediate)
+                    && check_val(val, vec.elem, true),
+            )?;
+            if crate::value::is_borrowing_vec(vec.vec_ty) {
+                let tys = [arg.0.clone(), vec.elem.clone()];
+                let vals = [arg.1.clone(), val.clone()];
+                crate::memory::refs_valid_in_mem(mem, endian, vec.elem, val)?;
+                if !crate::memory::entry_ownership_ok(mem, endian, &tys, &vals)
+                    || !crate::memory::values_disjoint(mem, endian, &tys, &vals)
+                {
+                    return Err(FaultDetail::undefined("overlapping Vec::push loans"));
+                }
+            }
             let bytes = encode_val(endian, vec.elem, val, true)?;
             vec.append(mem, moved, endian, 1, &bytes)
         }
@@ -332,6 +517,30 @@ pub(super) fn exec_heap_op_v2(
             let bytes = encode_val(endian, vec.elem, val, true)?.repeat(copies);
             vec.append(mem, moved, endian, count, &bytes)
         }
+        (CoreCallOp::VecExtendMove, [arg, (src, v @ Val::Vec { ptr, cap, len })]) => {
+            let dest = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
+            ok_if(
+                is_unit
+                    && dest.vec_ty.structural_eq(src)
+                    && crate::value::is_spliced_child(dest.elem),
+            )?;
+            crate::memory::owned_valid(mem, endian, true, src, v)?;
+            if !crate::memory::values_disjoint(
+                mem,
+                endian,
+                &[arg.0.clone(), src.clone()],
+                &[arg.1.clone(), v.clone()],
+            ) || (*cap != 0 && ptr.alloc_id == dest.ptr.alloc_id)
+            {
+                return Err(FaultDetail::undefined("overlapping Vec::extend owners"));
+            }
+            let bytes = read(mem, dest.lay, *ptr, len * dest.lay.size)?;
+            let result = dest.append(mem, moved, endian, *len, &bytes)?;
+            if matches!(&result, CoreCallValue::Returned(_)) && *cap != 0 {
+                free_buffer(mem, *ptr)?;
+            }
+            Ok(result)
+        }
         (
             CoreCallOp::VecExtendFromSlice,
             [arg, (Ty::Ref { pointee, .. }, Val::SlicePtr { ptr: src, len: count })],
@@ -355,6 +564,35 @@ pub(super) fn exec_heap_op_v2(
                 ));
             }
             vec.append(mem, moved, endian, *count, &bytes)
+        }
+        (CoreCallOp::VecIndexRange, [arg, (idx, val)])
+            if matches!(idx, Ty::Range { .. } | Ty::RangeFrom { .. } | Ty::RangeTo { .. }) =>
+        {
+            let vec = VecPlace::read(mem, endian, arg, Mutability::Shared)?;
+            let slice = slice_of(vec.elem);
+            ok_if(
+                is_ref(dst_ty, Mutability::Shared, &slice)
+                    && (*vec.elem == Ty::Int(IntTy::U8) || crate::value::is_stored_pair(vec.elem)),
+            )?;
+            ref_valid_in_mem(
+                mem,
+                endian,
+                Mutability::Shared,
+                &slice,
+                &Val::SlicePtr { ptr: vec.ptr, len: vec.len },
+            )?;
+            let (elem, start, end) = match (idx, val) {
+                (Ty::Range { elem }, Val::Range { start, end }) => (elem, *start, *end),
+                (Ty::RangeFrom { elem }, Val::RangeFrom(start)) => (elem, *start, vec.len),
+                (Ty::RangeTo { elem }, Val::RangeTo(end)) => (elem, 0, *end),
+                _ => return Err(signature_mismatch()),
+            };
+            ok_if(elem.is_usize())?;
+            if start > end || end > vec.len {
+                return Ok(CoreCallValue::Panicked("Vec range out of bounds"));
+            }
+            let ptr = ptr_add_in_mem(mem, vec.lay.size, vec.ptr, start)?;
+            returned(Val::SlicePtr { ptr, len: end - start })
         }
         (CoreCallOp::VecIndex | CoreCallOp::VecIndexMut, [arg, index]) => {
             let mutability = mut_or_shared(matches!(op, CoreCallOp::VecIndexMut));
@@ -445,9 +683,25 @@ pub(super) fn copy_byte_vec(
     src: PtrVal,
     len: u64,
 ) -> OpResult {
-    let lay = LayoutData { size: 1, align_log2: 0 };
+    copy_scalar_vec(mem, moved, src, len, false)
+}
+
+/// Copy the initialized prefix using the element stride, preserving
+/// neither spare capacity nor the source's allocation identity.
+pub(super) fn copy_scalar_vec(
+    mem: &mut MemoryState,
+    moved: &mut MoveTracker<'_>,
+    src: PtrVal,
+    len: u64,
+    words: bool,
+) -> OpResult {
+    let lay = if words {
+        owned_layout(&Ty::Int(IntTy::USIZE))?
+    } else {
+        LayoutData { size: 1, align_log2: 0 }
+    };
     slice_from_raw_parts_check(mem, false, lay.size, lay.align_log2, src, len)?;
-    let bytes = read(mem, lay, src, len)?;
+    let bytes = read(mem, lay, src, len * lay.size)?;
     if has_provenance(&bytes) {
         return Err(FaultDetail::unsupported("copy of bytes that belong to a pointer"));
     }

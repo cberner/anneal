@@ -1187,7 +1187,7 @@ private theorem evalCallViaV2_append_callers {p : Program} {body : Body}
                     cases via with
                     | optionMapOr =>
                       dsimp only [ite_false_eq_true', ite_true_eq_true']
-                      cases prepareOptionMapOrV2 body calleeBody frame mem args dst dstTy with
+                      cases prepareOptionMapV2 .optionMapOr body calleeBody frame mem args dst dstTy with
                       | error _ => intro h; cases h
                       | ok prepared =>
                         cases prepared with
@@ -1203,7 +1203,45 @@ private theorem evalCallViaV2_append_callers {p : Program} {body : Body}
                             | some params =>
                               intro h
                               exact enterCalleeV2_append_callers h
-                    | optionMap | windowsAll | mappedSum | prefixCount => intro h; cases h
+                    | boolThen =>
+                      dsimp only [ite_false_eq_true', ite_true_eq_true']
+                      cases prepareOptionMapV2 .boolThen body calleeBody frame mem args dst dstTy with
+                      | error _ => intro h; cases h
+                      | ok prepared =>
+                        cases prepared with
+                        | mk slots pair =>
+                          cases pair with
+                          | mk m typed =>
+                            cases typed with
+                            | none =>
+                              intro h
+                              injection h with hEq
+                              subst hEq
+                              rfl
+                            | some params =>
+                              intro h
+                              exact enterCalleeV2_append_callers h
+                    | optionMap =>
+                      dsimp only [ite_false_eq_true', ite_true_eq_true']
+                      cases prepareOptionMapV2 .optionMap body calleeBody frame mem args dst dstTy with
+                      | error _ => intro h; cases h
+                      | ok prepared =>
+                        cases prepared with
+                        | mk slots pair =>
+                          cases pair with
+                          | mk m typed =>
+                            cases typed with
+                            | none =>
+                              intro h
+                              injection h with hEq
+                              subst hEq
+                              rfl
+                            | some params =>
+                              intro h
+                              exact enterCalleeV2_append_callers h
+                    | mappedSum | collectMap | mapNext | chainNext _ | extendMap | prefixCount | windowsAll =>
+                      intro h
+                      exact attachCallers_append_step cs extra _ h
                     | refPartialEq neg =>
                       dsimp only [ite_false_eq_true', ite_true_eq_true']
                       cases (!MirTy.beq retTy .bool || !MirTy.beq dstTy .bool ||
@@ -1868,7 +1906,51 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                                     injection h with hEq
                                     subst hEq
                                     rfl
-                          | optionMap | windowsAll | mappedSum | prefixCount => intro h; cases h
+                          | boolThen =>
+                            dsimp only [ite_false_eq_true', ite_true_eq_true']
+                            cases Trusted.MirSemantics.getElem? callerBody.locals dst.localId with
+                            | none => intro h; cases h
+                            | some dstTy =>
+                              dsimp only [ite_false_eq_true', ite_true_eq_true']
+                              cases (!Nat.beq caller.stmtIdx callerBb.statements.length ||
+                                  !dst.projection.isEmpty) with
+                              | true => intro h; cases h
+                              | false =>
+                                dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                cases writePlaceV2 callerBody.locals caller.locals mem1 dst dstTy
+                                    (.adtVal 1 (.tuple [retVal])) with
+                                | error _ => intro h; cases h
+                                | ok wr =>
+                                  cases wr with
+                                  | mk _ _ =>
+                                    intro h
+                                    injection h with hEq
+                                    subst hEq
+                                    rfl
+                          | optionMap =>
+                            dsimp only [ite_false_eq_true', ite_true_eq_true']
+                            cases Trusted.MirSemantics.getElem? callerBody.locals dst.localId with
+                            | none => intro h; cases h
+                            | some dstTy =>
+                              dsimp only [ite_false_eq_true', ite_true_eq_true']
+                              cases (!Nat.beq caller.stmtIdx callerBb.statements.length ||
+                                  !dst.projection.isEmpty) with
+                              | true => intro h; cases h
+                              | false =>
+                                dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                cases writePlaceV2 callerBody.locals caller.locals mem1 dst dstTy
+                                    (.optionVal (some retVal)) with
+                                | error _ => intro h; cases h
+                                | ok wr =>
+                                  cases wr with
+                                  | mk _ _ =>
+                                    intro h
+                                    injection h with hEq
+                                    subst hEq
+                                    rfl
+                          | mappedSum | collectMap | mapNext | chainNext _ | extendMap | prefixCount | windowsAll =>
+                            intro h
+                            exact attachCallers_append_step rest extra _ h
                           | boxClone pt =>
                             dsimp only [ite_false_eq_true', ite_true_eq_true']
                             intro h
@@ -2070,7 +2152,51 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                                       injection h with hEq
                                       subst hEq
                                       rfl
-                            | optionMap | windowsAll | mappedSum | prefixCount => intro h; cases h
+                            | boolThen =>
+                              dsimp only [ite_false_eq_true', ite_true_eq_true']
+                              cases Trusted.MirSemantics.getElem? callerBody.locals dst.localId with
+                              | none => intro h; cases h
+                              | some dstTy =>
+                                dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                cases (!Nat.beq caller.stmtIdx callerBb.statements.length ||
+                                    !dst.projection.isEmpty) with
+                                | true => intro h; cases h
+                                | false =>
+                                  dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                  cases writePlaceV2 callerBody.locals caller.locals mem1 dst dstTy
+                                      (.adtVal 1 (.tuple [retVal])) with
+                                  | error _ => intro h; cases h
+                                  | ok wr =>
+                                    cases wr with
+                                    | mk _ _ =>
+                                      intro h
+                                      injection h with hEq
+                                      subst hEq
+                                      rfl
+                            | optionMap =>
+                              dsimp only [ite_false_eq_true', ite_true_eq_true']
+                              cases Trusted.MirSemantics.getElem? callerBody.locals dst.localId with
+                              | none => intro h; cases h
+                              | some dstTy =>
+                                dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                cases (!Nat.beq caller.stmtIdx callerBb.statements.length ||
+                                    !dst.projection.isEmpty) with
+                                | true => intro h; cases h
+                                | false =>
+                                  dsimp only [ite_false_eq_true', ite_true_eq_true']
+                                  cases writePlaceV2 callerBody.locals caller.locals mem1 dst dstTy
+                                      (.optionVal (some retVal)) with
+                                  | error _ => intro h; cases h
+                                  | ok wr =>
+                                    cases wr with
+                                    | mk _ _ =>
+                                      intro h
+                                      injection h with hEq
+                                      subst hEq
+                                      rfl
+                            | mappedSum | collectMap | mapNext | chainNext _ | extendMap | prefixCount | windowsAll =>
+                              intro h
+                              exact attachCallers_append_step rest extra _ h
                             | boxClone pt =>
                               dsimp only [ite_false_eq_true', ite_true_eq_true']
                               intro h

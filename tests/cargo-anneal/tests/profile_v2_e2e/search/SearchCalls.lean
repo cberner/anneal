@@ -136,7 +136,15 @@ theorem InputValid {x : Val} (h : Header s.mem x n) (q : View s v t xs) :
   let ⟨aid, off, _, shape, _⟩ := h.count
   let ⟨p, len, shape', plain⟩ := q.data
   subst x v
-  refine ⟨rfl, rfl, ?_, ?_, ?_, ?_⟩
+  have input : ∃ ys, ownedRootsListWithVTablesV2 [] s.mem
+      [slice] [.slicePtr p len] = some (embeddedRootsV2 ys) := by
+    cases p with
+    | mk addr _ _ => cases addr with
+      | none => exact ⟨[],rfl⟩
+      | some id => exact ⟨[(false,id,0,0)],rfl⟩
+  let ⟨ys, shared⟩ := input
+  refine ⟨rfl, rfl, ?_, Anneal.Redb.LeafHeader.accessor_refs h.nested ys shared rfl ?_,
+    Anneal.Redb.LeafHeader.accessor_owned ys shared, ?_⟩
   · change (true && (checkValV2 (.slicePtr p len) slice && true)) = true
     rw [q.check]
     rfl
@@ -144,11 +152,12 @@ theorem InputValid {x : Val} (h : Header s.mem x n) (q : View s v t xs) :
         (lookupPointeeSize 1 []) [] [] = .ok () := h.valid
     have yes : refsValidInMemTb s.mem slice (.slicePtr p len) (lookupLocalFacts (1+1) [])
         (lookupPointeeSize (1+1) []) [] [] = .ok () := plain.valid
-    dsimp only [entryRefsValidTb, tbRefsValidList]
+    dsimp only [tbRefsValidList]
     rw [ok, h.nested, yes]
     rfl
-  all_goals cases p with
-    | mk aid _ _ => cases aid <;> rfl
+  · apply Anneal.Redb.LeafHeader.accessor_disjoint h.nested
+    cases p with
+    | mk addr _ _ => cases addr <;> intro _ <;> exact ⟨rfl,rfl⟩
 
 def captured (a : Frame) (s : StateTb) (ord : KeyOrder) (q : Bytes) (ks : List Bytes)
     (fit : ks.length ≤ 65535) : Context :=

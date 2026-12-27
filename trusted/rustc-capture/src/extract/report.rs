@@ -177,7 +177,12 @@ fn probe_sites<'tcx>(
     // operation depending on a missing type may use the padding value.
     let mut local_tys = vec![ir::Ty::Unit; body.local_decls.len()];
     let mut missing = vec![false; body.local_decls.len()];
-    for (local, decl) in body.local_decls.iter_enumerated() {
+    // Check the receiver before the result. A borrowed Bound result
+    // needs the first parameter's exact type, even in a site report.
+    let mut locals = body.local_decls.iter_enumerated();
+    let result = locals.next();
+    let first = locals.next();
+    for (local, decl) in first.into_iter().chain(result).chain(locals) {
         let idx = local.as_usize();
         if erasure.as_ref().is_some_and(|e| e.never_locals[idx]) {
             local_tys[idx] = ir::Ty::Never;
@@ -187,11 +192,10 @@ fn probe_sites<'tcx>(
             continue;
         }
         let used = mentioned.as_ref().is_none_or(|m| m[idx]);
-        let check =
-            super::local_decl_ty(tcx, decl.ty, idx, body, used).and_then(|t| {
-                check_fragment(t.clone(), idx, body.arg_count, mode)?;
-                Ok(t)
-            });
+        let check = super::local_decl_ty(tcx, decl.ty, idx, body, used).and_then(|t| {
+            check_fragment(t.clone(), idx, body.arg_count, mode, local_tys.get(1))?;
+            Ok(t)
+        });
         match check {
             Ok(t) => local_tys[idx] = t,
             Err(reason) => {
@@ -387,11 +391,22 @@ fn diagnostic_terminator(term: RawTerminator) -> ir::Terminator {
     match term {
         RawTerminator::Resolved(term) => term,
         RawTerminator::LocalCall { args, dst, target, unwind, .. }
+        | RawTerminator::SnapshotCall { args, dst, target, unwind, .. }
         | RawTerminator::InstanceCall { args, dst, target, unwind, .. } => {
             ir::Terminator::Call { callee: 0, args, dst, target, unwind }
         }
         RawTerminator::LocalCallNe { args, dst, target, unwind, .. } => {
             ir::Terminator::CallNe { eq_callee: 0, args, dst, target, unwind }
+        }
+        RawTerminator::LocalChainNext { args, dst, target, unwind, .. } => {
+            ir::Terminator::CallVia {
+                via: ir::CallVia::ChainNext { inserted: 1 },
+                callee: 0,
+                args,
+                dst,
+                target,
+                unwind,
+            }
         }
         RawTerminator::LocalCallVia { via, args, dst, target, unwind, .. } => {
             ir::Terminator::CallVia { via, callee: 0, args, dst, target, unwind }
@@ -406,6 +421,7 @@ fn check_fragment(
     idx: usize,
     arg_count: usize,
     mode: ir::AliasingMode,
+    first: Option<&ir::Ty>,
 ) -> Result<(), String> {
     let view = match t {
         ir::Ty::RawPtr { mutability: ir::Mutability::Shared, pointee }
@@ -419,11 +435,11 @@ fn check_fragment(
         ir::AliasingMode::TreeBorrowsV3 => {
             ir::validate_local_tb_fragment(std::slice::from_ref(&view))
         }
-        _ => ir::validate_local_ty_fragment(std::slice::from_ref(&view)),
+        _ => ir::validate_local_ty_fragment(std::slice::from_ref(&view), mode),
     };
     result.map_err(|msg| msg.replacen("local _0 ", &format!("local _{idx} "), 1))?;
     if idx <= arg_count {
-        ir::Body::check_signature_local(idx, arg_count, &view, mode)?;
+        ir::Body::check_input_local(idx, arg_count, &view, mode, first)?;
     }
     Ok(())
 }

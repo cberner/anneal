@@ -1037,7 +1037,7 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
     spare capacity. Private iterator \
     cursors model logical positions and captured callback arguments, \
     and cannot cross the verification boundary. \
-    Where shared Arc<[u8], Global> handles occur, entry assumes root-tagged \
+    For concrete shared Arc<[u8], Global> handles, entry assumes root-tagged \
     backing pointers to live, aligned ArcInner objects with space for tail \
     padding, initialized data and two nonzero provenance-free reference \
     counts. The model does not reconstruct external owners or check other \
@@ -1049,7 +1049,8 @@ const PROFILE_V3_TB_SEMANTICS_ASSUMPTION: &str = "\
 
 const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     experimental Profile v2 MIR semantics: caller memory, references \
-    (including references stored behind references) and raw pointers, \
+    (including references stored behind references), checked loans in \
+    byte views, builders and transaction records, and raw pointers, \
     the byte order of the target, and no \
     aliasing model (Stacked or Tree Borrows); bodies mixing reference \
     and non-fake raw-pointer locals are refused except for one \
@@ -1104,6 +1105,78 @@ const PROFILE_V2_SEMANTICS_ASSUMPTION: &str = "\
     answers are assumed stable throughout execution and a positive \
     result assumes CPU and OS support for the feature, including its \
     implied features and required extended state";
+
+/// Include the specification author's explicit environmental assumptions
+/// in the receipt, even for programs that are auxiliary inputs to a proof.
+/// Only read the leading line comments of the specification entry module,
+/// from the same staged bytes as its manifest digest. These labels are
+/// disclosures, never authority to discharge a check or admit a stub.
+fn specification_assumptions(source: &[u8]) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    for raw in source.split(|&c| c == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        if !line.starts_with(b"--") {
+            break;
+        }
+        let Some(rest) = line.strip_prefix(b"-- anneal-assumes ") else {
+            continue;
+        };
+        if notes.len() >= 512
+            || rest.len() > 256
+            || rest.iter().all(u8::is_ascii_whitespace)
+            || !rest.iter().all(|c| (b' '..=b'~').contains(c))
+        {
+            return Err(error(
+                "unsupported",
+                "spec",
+                "invalid specification assumption (up to 512 nonempty printable ASCII lines, \
+                 each at most 256 bytes)",
+            ));
+        }
+        let note = std::str::from_utf8(rest)
+            .map_err(|_| error("unsupported", "spec", "invalid specification assumption"))?;
+        notes.push(format!("Specification author assumes {note}"));
+    }
+    Ok(notes)
+}
+
+/// A snapshot may outlive a byte lease. Disclose each external
+/// obligation once, even if a capture uses several operations.
+fn record_page_contracts(captured_stubs: &BTreeSet<&str>, assumptions: &mut Vec<String>) {
+    // Match the reserved SnapshotOp paths, never a generic local
+    // method whose receiver happens to be named snapshot.
+    if [
+        "snapshot::<alloc::sync::Arc<[u8]>>::clone",
+        "snapshot::<alloc::sync::Arc<[u8]>>::bytes",
+        "snapshot::<alloc::sync::Arc<[u8]>>::drop",
+    ]
+    .iter()
+    .any(|path| captured_stubs.contains(path))
+    {
+        assumptions.push(
+            "The listed Arc<[u8]> snapshot operations are page-store contracts. A getter \
+             or clone creates a live logical owner of the same immutable byte image. \
+             Reads must preserve its provenance, length, contents and lifetime. Drop \
+             consumes exactly one owner. The contracts cover allocation, reference counts, \
+             all releases and cache effects, including the final release. They assume \
+             valid inputs, no concurrent interference, no overflow and no panic."
+                .into(),
+        );
+    }
+    if captured_stubs.iter().any(|path| path.starts_with("drop-glue::<")) {
+        assumptions.push(
+            "Each listed drop-glue contract consumes one live byte lease. It assumes \
+             exclusive ownership at destruction, no observable address or surviving aliases, \
+             and successful destruction without panic. It must account for the entire \
+             destructor at the original address, including user Drop, field glue, cache \
+             writes, release, and every effect on the store. None of that code is verified."
+                .into(),
+        );
+    }
+}
 
 /// What Profile v2 and v3 receipts say about panics under `--panic unwind`.
 /// `evalTerminatorV2` also panics on failed optional overflow checks if the
@@ -7410,6 +7483,10 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         ));
     }
     let spec_bytes = fs::read(&spec_entry.source).map_err(|e| io("spec", e))?;
+    if sha256_bytes(&spec_bytes) != spec_entry.expected_sha256 {
+        return Err(error("tool_failed", "spec", "staged specification digest mismatch"));
+    }
+    let declared_assumptions = specification_assumptions(&spec_bytes)?;
     if let Some(ref loaded_sc) = loaded_spec_closure {
         verify_spec_closure_sources(
             loaded_sc,
@@ -8003,8 +8080,13 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
              any call edge from verified code (such as load-time .init_array constructors or \
              linker-level .globl symbol definitions) and must be discharged separately. \
              For opaque handles in stub signatures, the contract must interpret logical tokens \
-             of the captured size and alignment and account for all hidden state and effects"
+             of the captured size and alignment and account for all hidden state and effects. \
+             Where a transaction borrows an Arc to an opaque service, its live backing \
+             allocation includes both reference counts. Deref lends the same service at \
+             offset 16. The service contract covers its interior state, including any \
+             atomic accesses, and must preserve all caller loans"
         ));
+        record_page_contracts(&captured_stubs, &mut assumptions);
     }
     if let Some(summary) = audit.get("specificationEnvelope") {
         let env: SpecEnvelopeSummary = serde_json::from_value(summary.clone())
@@ -8042,6 +8124,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 .to_owned(),
         );
     }
+    assumptions.extend(declared_assumptions);
     let mut deferred: Vec<&str> = Vec::new();
     if active_sandbox == ActiveSandbox::None {
         deferred.push("hostile Lean elaborator effects");
@@ -11883,7 +11966,69 @@ mod tests {
     }
 
     #[test]
+    fn specification_disclosures_are_bounded_and_header_only() {
+        let source = b"-- license\r\n\r\n-- anneal-assumes first\r\n-- anneal-assumes second\n\
+                       prelude\n-- anneal-assumes after header";
+        assert_eq!(
+            specification_assumptions(source).unwrap(),
+            ["Specification author assumes first", "Specification author assumes second"]
+        );
+        assert!(
+            specification_assumptions(b"def x := \"\n-- anneal-assumes text\n\"")
+                .unwrap()
+                .is_empty()
+        );
+        for bad in ["", "   ", "hidden\rline", "a\tb", "\x1b[31m", "\u{202e}", &"x".repeat(257)] {
+            let source = format!("-- anneal-assumes {bad}\n");
+            assert!(specification_assumptions(source.as_bytes()).is_err());
+        }
+        let line = format!("-- anneal-assumes {}\n", "x".repeat(256));
+        assert_eq!(specification_assumptions(line.repeat(512).as_bytes()).unwrap().len(), 512);
+        assert!(specification_assumptions(line.repeat(513).as_bytes()).is_err());
+    }
+
+    #[test]
+    fn page_contracts_disclose_only_the_assumed_operations() {
+        const DROP: &str = "drop-glue::<Lease>";
+        const SNAPSHOT: &str = "snapshot::<alloc::sync::Arc<[u8]>>::clone";
+        for (stubs, snapshot, drop) in [
+            (vec!["Store::get", "Lease::drop", "snapshot::bytes"], false, false),
+            (vec!["snapshot::<'a>::read", "snapshot::<u64>::bytes"], false, false),
+            (vec!["snapshot::<alloc::sync::Arc<[u8]>>::read"], false, false),
+            (vec!["snapshot::<alloc::sync::Arc<[u8]>>::bytes"], true, false),
+            (vec![DROP], false, true),
+            (vec![SNAPSHOT], true, false),
+            (vec![DROP, SNAPSHOT, "snapshot::<alloc::sync::Arc<[u8]>>::drop"], true, true),
+        ] {
+            let mut clauses = Vec::new();
+            record_page_contracts(&stubs.iter().copied().collect(), &mut clauses);
+            assert_eq!(clauses.len(), usize::from(snapshot) + usize::from(drop), "{stubs:?}");
+            let report = clauses.join(" ");
+            for clause in [
+                "same immutable byte image",
+                "reference counts",
+                "including the final release",
+                "no concurrent interference",
+            ] {
+                assert_eq!(report.contains(clause), snapshot, "{stubs:?} {clause}");
+            }
+            for clause in [
+                "one live byte lease",
+                "exclusive ownership at destruction",
+                "entire destructor at the original address",
+                "every effect on the store",
+            ] {
+                assert_eq!(report.contains(clause), drop, "{stubs:?} {clause}");
+            }
+        }
+    }
+
+    #[test]
     fn profile_v2_receipt_assumption_states_owned_tree_invariant() {
+        assert!(
+            PROFILE_V2_SEMANTICS_ASSUMPTION
+                .contains("checked loans in byte views, builders and transaction records")
+        );
         assert!(
             PROFILE_V2_SEMANTICS_ASSUMPTION.contains(
                 "assumed disjoint from its own reference handle allocation (via refValidInMem/ptrValidInMemFromV2) and from every other reference or owned-buffer argument span (enforced by ValidEntryArgsV2 via valueAccessSpans)"

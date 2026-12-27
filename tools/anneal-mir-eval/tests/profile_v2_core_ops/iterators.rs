@@ -15,7 +15,7 @@ use anneal_mir_eval::{StructLayout, UnionTy, decode_val, encode_val};
 use super::{
     references_and_admission::{borrow, deref, ret},
     schema_walk::vec_of,
-    targets::{Target, on_each_target, word_struct, words},
+    targets::{PTR64_TARGETS, Target, on_each_target, on_targets, word_struct, words},
     *,
 };
 
@@ -119,6 +119,46 @@ fn size_hint_is_the_number_of_items_left() {
         assert_eq!(last_of(on, &[("next", None), ("slice_next_back", None), hinted]), hint(3));
         assert_eq!(last_of(on, &[("slice_nth", Some(1)), hinted]), hint(3));
         assert_eq!(last_of(on, &[("slice_nth", Some(7)), hinted]), hint(0));
+    });
+}
+
+/// A shared query uses the position of a reversible range iterator.
+/// The page-bound iterator still owns the entire buffer before Map.
+#[test]
+fn size_hint_before_rev_and_map() {
+    on_targets(PTR64_TARGETS, |on| {
+        let pair = word_struct(71, 4, &[(0, range(USIZE)), (2, range(USIZE))]);
+        let buf = vec_of(pair.clone());
+        let cursor = iterator(word_struct(72, 4, &[(0, buf.clone()), (3, USIZE)]));
+        let make = (json!({ "kind": "vec_into_iter" }), buf, cursor);
+        let next = (json!({ "kind": "vec_into_iter_next" }), None);
+        let query = (iterator_op("size_hint"), None);
+        let item = tagged(76, 40, 3, &[word_struct(77, 5, &[]), word_struct(78, 5, &[(1, pair)])]);
+        let mut data = alloc(1, MUT, &[0; 96]);
+        data.bytes.resize(128, AllocByte::Uninit);
+        let args = [Val::Vec { ptr: at(1, 0), cap: 4, len: 3 }];
+        let mem = [data];
+        for (consumed, expected) in [(1, 2), (3, 0)] {
+            let mut ops = vec![next.clone(); consumed];
+            let mut types = vec![item.clone(); consumed];
+            ops.push(query.clone());
+            types.push(hint_ty());
+            let b = after(make.clone(), &ops, &types);
+            assert_eq!(on.run(program(&[b]), &args, &mem).0, hint(expected));
+        }
+
+        let page = word_struct(73, 2, &[(0, USIZE), (1, USIZE)]);
+        let bound = word_struct(74, 5, &[(0, page), (2, vec_of(U8))]);
+        let buf = vec_of(bound.clone());
+        let cursor = iterator(word_struct(75, 4, &[(0, buf.clone())]));
+        let make = (json!({ "kind": "vec_into_iter" }), buf, cursor);
+        let b = after(make, &[query], &[hint_ty()]);
+        let row = Val::Tuple(vec![Val::Tuple(vec![Val::usize_val(7); 2]), vec_at(2, 1)]);
+        let mut data = on.holding(1, &bound, &row);
+        data.bytes.resize(80, AllocByte::Uninit);
+        let mem = [data, byte_buffer(2, &[12])];
+        let buf = Val::Vec { ptr: at(1, 0), cap: 2, len: 1 };
+        assert_eq!(on.run(program(&[b]), &[buf], &mem).0, hint(1));
     });
 }
 

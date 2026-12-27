@@ -551,7 +551,8 @@ theorem plan_ok {id : Nat} {b : Body} {tag : Nat} {width : Option Val}
       (bool_and_left (bool_and_right hr))
       (bool_and_left (bool_and_right (bool_and_right hr)))
     exact suffix_disjoint (xs := refAccessSpans (.ref .shared (receiver tag))
-      (.ptr (ptr aid off))) (ys := refAccessSpansList paramTys [.ptr (ptr p o), xs]) disj
+      (.ptr (ptr aid off))) (ys := refAccessSpansList paramTys [.ptr (ptr p o), xs])
+      (by cases ht <;> subst tag <;> exact disj)
 
 theorem zero_test {n : BitVec 128} (hn : n.toNat < M) :
     evalBinOp .eq (word n) (word (BitVec.ofNat 128 0)) =

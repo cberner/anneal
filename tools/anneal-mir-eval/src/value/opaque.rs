@@ -14,7 +14,7 @@
 
 use super::{AllocByte, PtrVal, Val};
 use crate::{
-    ir::{IntWidth, StructLayout, Ty},
+    ir::{IntTy, IntWidth, Mutability, StructLayout, Ty},
     memory::offset_is_aligned,
     target::TargetLayout,
 };
@@ -28,6 +28,64 @@ pub fn is_opaque_handle_admitted(layout: &StructLayout) -> bool {
         && size < TargetLayout::current().obj_size_bound()
         && layout.align_log2 <= 29
         && offset_is_aligned(size, layout.align_log2)
+}
+
+/// Resolve the reserved Arc identity to its service layout. The private
+/// pointer records the size of the whole allocation, including both counts.
+pub(crate) fn arc_service_layout(ty: &Ty) -> Option<StructLayout> {
+    let Ty::Struct(s) = ty else { return None };
+    let [Ty::RawPtr { mutability: Mutability::Shared, pointee }] = s.fields.as_slice() else {
+        return None;
+    };
+    let Ty::Array { elem, len } = &**pointee else { return None };
+    if TargetLayout::current().pointer_bytes() != 8
+        || s.layout.size != 8
+        || s.layout.align_log2 != 3
+        || s.layout.field_offsets != [0]
+        || **elem != Ty::Int(IntTy::U8)
+        || *len >= TargetLayout::current().obj_size_bound()
+    {
+        return None;
+    }
+    let layout = StructLayout {
+        id: u32::try_from(s.lean_id?.checked_sub(6 << 32)?).ok()?,
+        size: usize::try_from(len.checked_sub(16)?).ok()?,
+        align_log2: 3,
+        field_offsets: alloc::vec::Vec::new(),
+    };
+    is_opaque_handle_admitted(&layout).then_some(layout)
+}
+
+pub(crate) fn is_service_arc_ref(ty: &Ty) -> bool {
+    matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
+        if arc_service_layout(pointee).is_some())
+}
+
+/// Four live loans and zero-sized markers (`isTxnRecord`).
+pub(crate) fn is_txn_record(ty: &Ty) -> bool {
+    use super::{has_heap_handle_v2, is_data_ty_v2};
+    let Ty::Struct(s) = ty else { return false };
+    let [
+        Ty::Ref { mutability: Mutability::Mut, pointee: root },
+        Ty::Ref { mutability: Mutability::Shared, pointee: service },
+        Ty::Ref { mutability: Mutability::Mut, pointee: queue },
+        arc,
+        Ty::Unit,
+        Ty::Unit,
+        Ty::Struct(marker),
+    ] = s.fields.as_slice()
+    else {
+        return false;
+    };
+    is_data_ty_v2(root)
+        && !has_heap_handle_v2(root)
+        && matches!(&**service, Ty::OpaqueHandle(l) if is_opaque_handle_admitted(l))
+        && matches!(&**queue, Ty::Vec { elem } if is_data_ty_v2(elem) && !has_heap_handle_v2(elem))
+        && is_service_arc_ref(arc)
+        && marker.layout.size == 0
+        && marker.layout.align_log2 == 0
+        && marker.layout.field_offsets == [0]
+        && marker.fields == [Ty::Unit]
 }
 
 /// Whether `bytes` may name an opaque struct

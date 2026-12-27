@@ -270,13 +270,18 @@ noncomputable abbrev subslice (m : MemoryState) (p : PtrVal) (n : UInt64) :=
   execCoreCallOpWithMemOutcome m (.sliceIndexRange .shared byteTy)
     [(.ref .shared bytes, .slicePtr p n), (.range usizeTy, .range 2 4)] (.ref .shared bytes)
 
+private theorem sharedBytes :
+    (!(isSizedNoRefV2Ty byteTy || isSharedRecord byteTy &&
+      Mutability.beq .shared .shared && Mutability.beq .shared .shared)) =
+        false := rfl
+
 private theorem short {m : MemoryState} {p : PtrVal} {n : UInt64}
     (hr : refValidInMem m .shared bytes (.slicePtr p n) = .ok ())
     (h : Nat.ble 4 n.toNat = false) :
     subslice m p n = .panicked := by
   change execSliceSubsliceOutcome m .shared .shared byteTy p n 2 4 = _
   unfold execSliceSubsliceOutcome
-  rw [ite_bool_false (show (!isSizedNoRefV2Ty byteTy) = false from rfl),
+  rw [ite_bool_false sharedBytes,
     ite_bool_false (show (Mutability.beq .shared .shared && Mutability.beq .shared .mut) =
       false from rfl), hr]
   dsimp only
@@ -327,7 +332,7 @@ private theorem header {cm : CallerMemory} {id : Option AllocId} {off n : UInt64
       good_length valid rfl rfl read check⟩
     change execSliceSubsliceOutcome _ .shared .shared byteTy ⟨some aid, off, .isize⟩ n 2 4 = _
     unfold execSliceSubsliceOutcome
-    rw [ite_bool_false (show (!isSizedNoRefV2Ty byteTy) = false from rfl),
+    rw [ite_bool_false sharedBytes,
       ite_bool_false (show (Mutability.beq .shared .shared && Mutability.beq .shared .mut) =
         false from rfl)]
     unfold page at hr

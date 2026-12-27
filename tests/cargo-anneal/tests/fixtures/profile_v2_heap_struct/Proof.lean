@@ -1387,6 +1387,7 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
     (hLay : layoutOfTyV2 (.struct_ l fs) = some lay)
     (hPos : Nat.blt 0 lay.size = true)
     (hRef : refValidInMem m .shared (.struct_ l fs) (.ptr pv) = .ok ())
+    (hNoView : isByteViewV2 (.struct_ l fs) = false := by rfl)
     (hNoCell : tyContainsUnsafeCellOrAtomic (.struct_ l fs) = false := by rfl) :
     ∃ (aid : AllocId) (a : Allocation) (w : Val),
       pv.allocId = some aid ∧
@@ -1399,7 +1400,8 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
   unfold refValidInMem at hRef
   try dsimp only at hRef
   rw [ib_false _ (by rfl)] at hRef
-  rw [ib_false _ (by rw [hAdm, Bool.or_true, Bool.not_true, Bool.and_false])] at hRef
+  rw [ib_false _ (by rw [unsupportedSizedRefV2, hAdm, Bool.or_true,
+    Bool.not_true, Bool.and_false])] at hRef
   rw [hLay] at hRef
   try dsimp only at hRef
   cases hAid : pv.allocId with
@@ -1433,7 +1435,13 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
           | none => rw [hDec] at hRef; cases hRef
           | some w =>
             rw [hDec] at hRef
-            exact ⟨aid, a, w, rfl, hFind, hChk, hDec, hRef⟩
+            dsimp only at hRef
+            rw [ib_false _ hNoView] at hRef
+            cases hLoans : keyBufferLoansV2 m (.struct_ l fs) w with
+            | error k => rw [hLoans] at hRef; cases hRef
+            | ok spans =>
+              rw [hLoans] at hRef
+              exact ⟨aid, a, w, rfl, hFind, hChk, hDec, hRef⟩
 
 private theorem chk_parts {a : Allocation} {off size al : Nat}
     (h : (!a.live || !isInBounds a off size || !isAligned a off al) = false) :
@@ -1671,7 +1679,7 @@ private theorem evalStepV2_assign_boxAsRef {p : Program}
   unfold resolvePlaceDestV2; dsimp only [resolveIndexProjsV2, consResolvedProjV2]
   unfold evalRvalueV2 evalOperandToSlotV2 readPlaceV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
-  rw [ib_false (!isSupportedV2LocalTy boxT) rfl]
+  rw [ib_false (unsupportedLocalReadV2 _ boxT) rfl]
   rw [ib_false false rfl]
   unfold evalCastKindV2; dsimp only
   rw [ib_false (!MirTy.beq sliceRefT sliceRefT) rfl]
@@ -1817,8 +1825,7 @@ private theorem verifier_facts {cm : CallerMemory} {pv : PtrVal}
       (.ptr ⟨some aid, pv.offsetBytes, .isize⟩) = .ok () := by
     unfold refValidInMem
     try dsimp only
-    rw [ib_false (!isSupportedV2PointeeTy boxT &&
-        !(isIteratorReceiverV2 boxT || isOwnedDataTyV2 boxT)) rfl]
+    rw [ib_false (unsupportedSizedRefV2 boxT) rfl]
     rw [layoutOfTyV2_box]
     try dsimp only
     rw [hFind]

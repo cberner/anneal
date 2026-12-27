@@ -317,6 +317,9 @@ mutual
   - `.vec _`: its capacity word at `vecCapOffsetV2` is at most `isize::MAX`
     (`checkValV2`);
   - `.ref _ _`: its data pointer, which comes first, is not null;
+  - A nested niche enum with an empty first variant stores either
+    that variant's one niche value or the second variant's field. See
+    adtDecodeVariantV2 and the tag encoding quoted there.
   - `.struct_ l fs`: the bytes of the field that contains the whole span; a
     span in padding, or across a field boundary, is `none`.
   Each of these bytes is initialized, and only those of a reference may carry
@@ -341,6 +344,14 @@ mutual
       if Nat.beq off 0 && Nat.beq w tp.ptrBytes then
         some [(1, Nat.pow 2 tp.ptrBits - 1)]
       else none
+    | .adtEnum l [.struct_ _ [], payload], off, w =>
+      match l.encoding with
+      | .niche 1 0 0 start =>
+        if !Nat.beq l.tagOffset off || !Nat.beq l.tagWidth.byteSize w then none
+        else match nicheScalarRangesV2 payload off w with
+          | none => none
+          | some rs => some ((start, start) :: rs)
+      | _ => none
     | .struct_ l fs, off, w => nicheFieldRangesV2 l.fieldOffsets fs off w
     | _, _, _ => none
 
@@ -2976,7 +2987,7 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
     if !MirTy.beq dstTy (.int .isize true) then .error .unsupported
     else
       let tagSpec : Option (Nat × Nat × Bool) := match inner with
-        | .box _ => Option.some (0, 8, false)
+        | .ref _ _ | .box _ => Option.some (0, 8, false)
         | .vec _ => Option.some (vecCapOffsetV2, 8, true)
         | _ => match optionSomeOffsetV2 inner with
           | Option.some someOff => Option.some (0, someOff, true)
@@ -2989,7 +3000,7 @@ noncomputable def tbReadMemDiscriminant (st : StateTb) (aid base : Nat)
             if needNoProv && !tbBytesHaveNoProv tagBytes then .error .unsupported
             else
               let isSomeRes : Except FaultKind Bool := match inner with
-                | .box _ =>
+                | .ref _ _ | .box _ =>
                   if isAllZeroNoProv tagBytes then .ok false
                   else match initBytes? tagBytes, readPtrProv? tagBytes with
                     | Option.some raw, Option.some prov =>

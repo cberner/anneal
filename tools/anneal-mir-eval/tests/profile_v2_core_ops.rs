@@ -26,6 +26,8 @@ mod bytes;
 mod calls;
 #[path = "profile_v2_core_ops/indirect_calls.rs"]
 mod indirect_calls;
+#[path = "profile_v2_core_ops/iterator_maps.rs"]
+mod iterator_maps;
 #[path = "profile_v2_core_ops/iterators.rs"]
 mod iterators;
 #[path = "profile_v2_core_ops/library_ops.rs"]
@@ -720,6 +722,17 @@ fn slice_queries_and_splits() {
     assert_eq!(of(last.clone(), 5, &byte), Returned(some(ptr(1, 4))));
     assert_eq!(of(last, 0, &byte), Returned(none()));
 
+    let sub = |len, start, end| {
+        let args = [(bytes.clone(), slice_at(1, 0, len)), (range(USIZE), Val::range(start, end))];
+        let op = json!({ "kind": "slice_get_range", "elem": U8 });
+        call_in(&mem, op, &args, &option(bytes.clone())).0
+    };
+    assert_eq!(sub(5, 2, 5), Returned(some(slice_at(1, 2, 3))));
+    assert_eq!(sub(5, 5, 5), Returned(some(slice_at(1, 5, 0))));
+    assert_eq!(sub(5, 4, 3), Returned(none()));
+    assert_eq!(sub(5, 0, 6), Returned(none()));
+    assert!(matches!(sub(6, 0, 7), Undefined(_)));
+
     let chunk = |n| option(reference(SHARED, array(U8, n)));
     let first = |n: u64| json!({ "kind": "slice_first_chunk", "elem": U8, "len": n });
     let last = |n: u64| json!({ "kind": "slice_last_chunk", "elem": U8, "len": n });
@@ -1040,6 +1053,19 @@ fn chunks_of_arrays_follow_the_machine() {
 }
 
 /// Mutable items reach the caller's memory.
+#[test]
+fn windows_overlap_and_discard_the_short_tail() {
+    let mem = [alloc(1, SHARED, &[0; 32])];
+    let words = reference(SHARED, slice(USIZE));
+    let size = Ty::NonZero(IntTy { width: IntWidth::Isize, signed: false });
+    let iter = iterator(strukt(74, 24, 3, &[(0, words.clone()), (16, size)]));
+    let make = [("slice_windows", &[1, 2][..], iter)];
+    let args = |width| [(words.clone(), slice_at(1, 0, 4)), (USIZE, Val::usize_val(width))];
+    let got = items("slice_next", &words, &args(3), &make, &mem);
+    assert_eq!(got, [slice_at(1, 0, 3), slice_at(1, 8, 3)]);
+    assert!(items("slice_next", &words, &args(5), &make, &mem).is_empty());
+}
+
 #[test]
 fn mutable_slice_iterator_items_are_writable() {
     let items = reference(MUT, slice(U8));

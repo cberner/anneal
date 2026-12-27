@@ -175,7 +175,13 @@ theorem ownedValidInMem_vec_noHeap {m : MemoryState} {isMut : Bool}
 theorem vecValidInMem_congr {m m' : MemoryState} {isMut : Bool}
     {v : VecModel} (h : SameAtPtr m m' v.ptr) :
     vecValidInMem m' isMut v = vecValidInMem m isMut v := by
-  unfold vecValidInMem
+  unfold vecValidInMem vecBufferValidInMem
+  rw [ownedHeapBufValidInMem_congr h]
+
+private theorem vecRefValidInMem_congr {m m' : MemoryState} {isMut : Bool}
+    {v : VecModel} (h : SameAtPtr m m' v.ptr) :
+    vecRefValidInMem m' isMut v = vecRefValidInMem m isMut v := by
+  unfold vecRefValidInMem vecBufferValidInMem
   rw [ownedHeapBufValidInMem_congr h]
 
 theorem or3_false :
@@ -369,7 +375,8 @@ private theorem refPointeeBytesValidV2_vec_of_cell (m : MemoryState)
   exact iteT (tyContainsUnsafeCellOrAtomic (.vec elem)) h
 
 private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
-    (elem : MirTy) (p : PtrVal) (aid : AllocId) (hp : p.allocId = some aid) :
+    (elem : MirTy) (p : PtrVal) (aid : AllocId) (hp : p.allocId = some aid)
+    (hNH : tyHasHeapHandleV2 elem = false) :
     refValidInMem m r (.vec elem) (.ptr p) =
       if !isSupportedV2PointeeTy (.vec elem) && !isOwnedDataTyV2 (.vec elem)
       then .error .unsupported
@@ -394,7 +401,16 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
             | .error k => .error k := by
   unfold refValidInMem
   dsimp only
-  rw [iteF _ (show isKeyEnumReceiverV2 (.vec elem) = false from rfl)]
+  have hK : isBufferViewV2 (.vec elem) = false := by
+    have hBuf : isBorrowingBufferV2 (.vec elem) = false := by
+      change (tyHasHeapHandleV2 elem && (isByteCow elem || isBytePairV2 elem)) = false
+      rw [hNH]
+      rfl
+    unfold isBufferViewV2
+    rw [hBuf]
+    rfl
+  unfold keyBufferLoansV2 unsupportedSizedRefV2
+  rw [hK, iteF _ (show isKeyEnumReceiverV2 (.vec elem) = false from rfl)]
   rw [show layoutOfTyV2 (.vec elem) = some ⟨24, 3⟩ from rfl, hp]
   cases r <;> (
     dsimp only
@@ -440,8 +456,8 @@ theorem refValidInMem_vec_congr {m m' : MemoryState} {r : Mutability}
       .ok (some (.vec bp c l)) → SameAtPtr m m' bp) :
     refValidInMem m' r (.vec elem) (.ptr p) =
       refValidInMem m r (.vec elem) (.ptr p) := by
-  rw [refValidInMem_vec_unfold m' r elem p aid hp,
-    refValidInMem_vec_unfold m r elem p aid hp]
+  rw [refValidInMem_vec_unfold m' r elem p aid hp hNH,
+    refValidInMem_vec_unfold m r elem p aid hp hNH]
   refine ite_congr_else _ _ _ _ (fun _ => ?_)
   rw [hA]
   cases hF : findAllocation aid m.allocations with
@@ -471,7 +487,7 @@ theorem readVecFromRef_frame {m m' : MemoryState} {r : Bool} {elem : MirTy}
   rw [← h]
   unfold readVecFromRef at h
   unfold readVecFromRef
-  cases hO : isOwnedDataTyV2 elem with
+  cases hO : isVectorElementV2 elem with
   | false => rfl
   | true =>
     rw [hO] at h
@@ -510,13 +526,13 @@ theorem readVecFromRef_frame {m m' : MemoryState} {r : Bool} {elem : MirTy}
               | vec bp c l =>
                 dsimp only at h
                 dsimp only
-                cases hV : vecValidInMem m r ⟨elem, bp, c, l⟩ with
+                cases hV : vecRefValidInMem m r ⟨elem, bp, c, l⟩ with
                 | error k => rw [hV] at h; cases h
                 | ok u2 =>
                   rw [hV] at h
                   injection h with h
                   subst h
-                  rw [vecValidInMem_congr hB, hV]
+                  rw [vecRefValidInMem_congr hB, hV]
               | _ => rfl
       · intro bp c l hLd
         cases hR : refValidInMem m (if r then .mut else .shared) (.vec elem)
@@ -527,7 +543,7 @@ theorem readVecFromRef_frame {m m' : MemoryState} {r : Bool} {elem : MirTy}
           dsimp only at h
           rw [hLd] at h
           dsimp only at h
-          cases hV : vecValidInMem m r ⟨elem, bp, c, l⟩ with
+          cases hV : vecRefValidInMem m r ⟨elem, bp, c, l⟩ with
           | error k => rw [hV] at h; cases h
           | ok u2 =>
             rw [hV] at h
@@ -1320,7 +1336,7 @@ theorem readVecFromRef_inv {m : MemoryState} {r : Bool} {elem : MirTy}
     {p : PtrVal} {vm : VecModel} (h : readVecFromRef m r elem p = .ok vm) :
     (∃ aid, p.allocId = some aid) ∧ vm.elem = elem := by
   unfold readVecFromRef at h
-  cases hO : isOwnedDataTyV2 elem with
+  cases hO : isVectorElementV2 elem with
   | false => rw [hO] at h; cases h
   | true =>
     rw [hO] at h
@@ -1347,7 +1363,7 @@ theorem readVecFromRef_inv {m : MemoryState} {r : Bool} {elem : MirTy}
             cases d with
             | vec bp c l =>
               dsimp only at h
-              cases hV : vecValidInMem m r ⟨elem, bp, c, l⟩ with
+              cases hV : vecRefValidInMem m r ⟨elem, bp, c, l⟩ with
               | error k => rw [hV] at h; cases h
               | ok u2 =>
                 rw [hV] at h
@@ -1443,6 +1459,11 @@ theorem evalVecPush_inv {m m' : MemoryState} {elem : MirTy}
   | true => rw [iteT _ hC] at h; cases h
   | false =>
     rw [iteF _ hC] at h
+    have loans : (!pushLoansOkV2 m elem selfPtr val) = false := by
+      cases check : (!pushLoansOkV2 m elem selfPtr val) with
+      | false => rfl
+      | true => rw [iteT _ check] at h; cases h
+    rw [iteF _ loans] at h
     cases hR : readVecFromRef m true elem selfPtr with
     | error k => rw [hR] at h; cases h
     | ok vm =>
@@ -1517,7 +1538,7 @@ theorem vecPush_eval {m m' : MemoryState} {elem valTy dstTy : MirTy}
     v = .unit ∧ evalVecPushOutcome m elem selfPtr val = .ok .unit m' := by
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome at h
   dsimp only at h
-  cases hc : (!MirTy.beq dstTy .unit || !MirTy.beq valTy elem) with
+  cases hc : (!MirTy.beq dstTy .unit || !pushElementMatchesV2 elem valTy) with
   | true => rw [iteT _ hc] at h; cases h
   | false =>
     rw [iteF _ hc] at h
@@ -1527,6 +1548,11 @@ theorem vecPush_eval {m m' : MemoryState} {elem valTy dstTy : MirTy}
       | true => rw [iteT _ hC] at h; cases h
       | false =>
         rw [iteF _ hC] at h
+        have loans : (!pushLoansOkV2 m elem selfPtr val) = false := by
+          cases check : (!pushLoansOkV2 m elem selfPtr val) with
+          | false => rfl
+          | true => rw [iteT _ check] at h; cases h
+        rw [iteF _ loans] at h
         cases hR : readVecFromRef m true elem selfPtr with
         | error k => rw [hR] at h; cases h
         | ok vm =>
@@ -1687,7 +1713,7 @@ theorem readPlace_move_ind_inv {bodyLocals : List MirTy}
   | some baseTy =>
     rw [hT] at h
     dsimp only at h
-    cases hS : (!isSupportedV2LocalTy baseTy) with
+    cases hS : unsupportedLocalReadV2 true baseTy with
     | true => rw [iteT _ hS] at h; cases h
     | false =>
       rw [iteF _ hS] at h
@@ -1717,9 +1743,9 @@ theorem readVecFromRef_parts {m : MemoryState} {r : Bool} {elem : MirTy}
     ∃ aid, p.allocId = some aid ∧
       loadIndirectV2 m (.vec elem) ⟨aid, p.offsetBytes.toNat⟩ =
         .ok (some (.vec vm.ptr vm.cap vm.len)) ∧
-      vecValidInMem m r vm = .ok () := by
+      vecRefValidInMem m r vm = .ok () := by
   unfold readVecFromRef at h
-  cases hO : isOwnedDataTyV2 elem with
+  cases hO : isVectorElementV2 elem with
   | false => rw [hO] at h; cases h
   | true =>
     rw [hO] at h
@@ -1746,7 +1772,7 @@ theorem readVecFromRef_parts {m : MemoryState} {r : Bool} {elem : MirTy}
             cases d with
             | vec bp c l =>
               dsimp only at h
-              cases hV : vecValidInMem m r ⟨elem, bp, c, l⟩ with
+              cases hV : vecRefValidInMem m r ⟨elem, bp, c, l⟩ with
               | error k => rw [hV] at h; cases h
               | ok u2 =>
                 rw [hV] at h
@@ -1821,8 +1847,8 @@ theorem readVecFromRef_found {m : MemoryState} {r : Bool} {elem : MirTy}
     injection hp' with hp'
     subst hp'
     exact loadIndirectV2_found hLd
-  · unfold vecValidInMem ownedHeapBufValidInMem at hV
-    cases hO : isOwnedDataTyV2 vm.elem with
+  · unfold vecRefValidInMem vecBufferValidInMem ownedHeapBufValidInMem at hV
+    cases hO : isVectorElementV2 vm.elem with
     | false => rw [hO] at hV; cases hV
     | true =>
       rw [hO] at hV

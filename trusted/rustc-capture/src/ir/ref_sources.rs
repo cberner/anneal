@@ -87,6 +87,12 @@ impl CoreCallOp {
             | Self::SliceTakeWhile
             | Self::VecIntoIter
             | Self::VecIntoIterNext
+            | Self::VecIntoIterNextBack
+            | Self::VecIntoIterRev
+            | Self::VecCollectOwned
+            | Self::VecPop
+            | Self::CowIdentity
+            | Self::IterChain
             | Self::CowFromSlice
             | Self::CowFromVec
             | Self::BoxFromVec => RefSource::Moved,
@@ -156,6 +162,11 @@ impl CoreCallOp {
             | Self::BoundMapBytes
             | Self::ArcAsBytes
             | Self::OptionBorrow { .. }
+            | Self::SliceAsRefBytes
+            | Self::ArcServiceRef
+            | Self::OptionVecAsDeref
+            | Self::SliceLastMut
+            | Self::VecIndexRange
             | Self::VecIndex
             | Self::VecIndexMut
             | Self::VecIndexFull
@@ -168,15 +179,25 @@ impl CoreCallOp {
             | Self::MaybeUninitAssumeInitRef { .. }
             | Self::MaybeUninitAssumeInitMut { .. } => RefSource::Reborrowed,
             Self::MemZeroed { .. } => RefSource::Zero,
-            Self::CowClone => RefSource::Copied,
+            Self::CowClone | Self::OptionOrRange => RefSource::Copied,
             Self::CowIntoOwned
+            | Self::SliceToVecUsize
+            | Self::OptionCloneVec
+            | Self::OptionMapToVec
             | Self::SliceToVecBytes
             | Self::StrToString
             | Self::VecNew { .. }
             | Self::VecWithCapacity { .. }
             | Self::BoxClone
             | Self::BoxNew { .. } => RefSource::New,
-            Self::SliceLen
+            Self::RangeIsEmpty
+            | Self::OptionEqWordRef
+            | Self::DequeExtend
+            | Self::DequePushFront
+            | Self::DequeReserve
+            | Self::DequeLen
+            | Self::VecExtendMove
+            | Self::SliceLen
             | Self::SliceCopyFromSlice { .. }
             | Self::SliceCopyWithin { .. }
             | Self::SliceSortByKey { .. }

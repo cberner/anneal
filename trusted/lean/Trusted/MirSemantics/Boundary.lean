@@ -775,7 +775,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32
   | .neonGetLowU32 | .neonMlalHighU32
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
-  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
+  | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice | .sliceAsRefBytes
   | .sliceSortByKey _
   | .rangeInclusiveNew
   | .rangeRev
@@ -785,17 +785,38 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .cowClone
   | .cowFromSlice
   | .cowFromVec
+  | .cowIdentity
   | .cowIntoOwned
   | .boundAsRef
   | .vecIndexFull
+  | .vecIndexRange
+  | .arcServiceRef
   | .arcAsBytes
   | .arcCloneBytes
   | .boundMapBytes
   | .sliceToVecBytes
+  | .iterChain
+  | .rangeIsEmpty
+  | .optionOrRange
+  | .optionEqWordRef
+  | .dequeExtend
+  | .dequePushFront
+  | .dequeReserve
+  | .dequeLen
+  | .vecExtendMove
+  | .optionMapToVec
+  | .vecIntoIterNextBack
+  | .vecIntoIterRev
+  | .optionVecAsDeref
+  | .optionCloneVec
+  | .sliceLastMut
+  | .vecPop
+  | .sliceToVecUsize
   | .strToString
   | .stringAsStr
   | .vecIntoIter
   | .vecIntoIterNext
+  | .vecCollectOwned
   | .sliceTake
   | .sliceMap
   | .sliceTakeWhile
@@ -826,7 +847,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .optionMap | .optionMapOr | .windowsAll | .mappedSum | .prefixCount
+  | .boolThen | .optionMap | .optionMapOr | .windowsAll | .mappedSum | .collectMap | .mapNext | .chainNext _ | .extendMap | .prefixCount
   | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via
@@ -1106,6 +1127,11 @@ noncomputable def targetCallsAdmittedV2 (p : Program) (body : Body) : Bool :=
         | .baseline => true
         | .avx2 => guardedBackend body e.2 false
         | .avx512f => guardedBackend body e.2 true
+    | .callVia (.chainNext inserted) kept _ _ _ _ =>
+      match getElem? p.bodies inserted, getElem? p.bodies kept with
+      | some a, some b =>
+        buildCoversX86 p body a.targetFeature && buildCoversX86 p body b.targetFeature
+      | _, _ => false
     | .callNe id _ _ _ _ | .callVia _ id _ _ _ _ =>
       match getElem? p.bodies id with
       | none => false
@@ -1146,7 +1172,9 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     bodyFakeAddressOfValidV2 body &&
     !(bodyReturnsNestedRefV2 body || bodyTakesPtrInCellV2 body) &&
     bodyIteratorsOpaqueV2 body &&
-    body.locals.all isSupportedV2LocalTy &&
+    (body.locals.all isSupportedV2LocalTy ||
+      byteViewLocalsV2 body.argumentCount body.locals ||
+      prefixLocalsV2 body.argumentCount body.locals) &&
     programRecTysAndVTablesAdmittedV2 p body
 
 /-- Static admission predicate for an external stub body
@@ -1734,6 +1762,10 @@ noncomputable def vtablesCallUnsafe (p : Program) : List VTableDesc → Bool
 /-- Return `true` when terminator `term` can invoke an intra-crate `unsafe fn`
 body in `p`. -/
 noncomputable def terminatorCallsUnsafeV2 (p : Program) : TerminatorKind → Bool
+  | .callVia (.chainNext inserted) kept _ _ _ _ =>
+    match getElem? p.bodies inserted, getElem? p.bodies kept with
+    | some a, some b => a.isUnsafe || b.isUnsafe
+    | _, _ => true
   | .call callee _ _ _ _
   | .callNe callee _ _ _ _
   | .callVia _ callee _ _ _ _ =>
@@ -2005,6 +2037,7 @@ noncomputable def BodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     discriminantTypesValidV2 body &&
     castTypesValid body &&
     assertConditionTypesValid body &&
+    (!body.locals.any isTxnLocal || transactionLocalsWith isServiceBufferTb body.argumentCount body.locals) &&
     bodyFakeAddressOfValidV2 body &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&
@@ -2018,6 +2051,7 @@ noncomputable def StubBodyStaticAdmittedTb (p : Program) (body : Body) : Bool :=
     Nat.beq p.mirProfileVersion 3 &&
     !stringIsEmpty body.identity &&
     body.isExternal && body.basicBlocks.isEmpty &&
+    !body.locals.any isTxnLocal &&
     Nat.beq body.locals.length (body.argumentCount + 1) &&
     body.locals.all isSupportedTbLocalTy &&
     bodyIteratorUsesValidV2 body &&

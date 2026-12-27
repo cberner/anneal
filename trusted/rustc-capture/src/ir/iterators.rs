@@ -370,6 +370,15 @@ fn takes_iterator(op: &CoreCallOp) -> bool {
             | CoreCallOp::SliceChunksExact
             | CoreCallOp::SliceWindows
             | CoreCallOp::SliceNext
+            | CoreCallOp::SliceTake
+            | CoreCallOp::SliceMap
+            | CoreCallOp::IterChain
+            | CoreCallOp::SliceTakeWhile
+            | CoreCallOp::VecIntoIter
+            | CoreCallOp::VecIntoIterRev
+            | CoreCallOp::VecIntoIterNextBack
+            | CoreCallOp::VecIntoIterNext
+            | CoreCallOp::VecCollectOwned
             | CoreCallOp::Iterator { .. }
             | CoreCallOp::MemReplace { .. }
             | CoreCallOp::MemSwap { .. }

@@ -536,7 +536,7 @@ theorem boxAsRefNoDrop_exec_sized (cm : CallerMemory) (pt : MirTy) (p : PtrVal)
           [LocalSlot.immediate none,
            LocalSlot.immediate (some (.boxPtr p none))] 1 =
           some (LocalSlot.immediate (some (.boxPtr p none))) := rfl
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only
       rw [hTy, hSl]
       dsimp only
@@ -650,7 +650,7 @@ theorem boxAsRefNoDrop_exec_slice (cm : CallerMemory) (elem : MirTy) (p : PtrVal
           [LocalSlot.immediate none,
            LocalSlot.immediate (some (.boxPtr p (some len)))] 1 =
           some (LocalSlot.immediate (some (.boxPtr p (some len)))) := rfl
-      unfold evalOperandToSlotV2 readPlaceV2
+      unfold evalOperandToSlotV2 readPlaceV2 unsupportedLocalReadV2
       dsimp only
       rw [hTy, hSl]
       dsimp only
@@ -757,7 +757,7 @@ private theorem evalRvalueV2_deref_ref_u8 {bodyLocals : List MirTy}
     rw [hRead]; dsimp only; rw [hDec]
   have hReadPlace : readPlaceV2 bodyLocals locals mem false ⟨2, [.deref]⟩ =
       .ok (.int .i8 false, some (.scalar (mkUint .i8 b.toNat)), locals, mem) := by
-    unfold readPlaceV2
+    unfold readPlaceV2 unsupportedLocalReadV2
     rw [hTy, hSlot]
     change (match p.allocId with
       | none =>
@@ -896,8 +896,8 @@ theorem allocCall_vecWithCapacity_panics_of_overflow {m : MemoryState}
   dsimp only
   have hNotDst : (!MirTy.beq (.vec elem) (.vec elem)) = false := by
     unfold MirTy.beq; rw [mirTy_beq_refl elem]; rfl
-  have hNotOwned : (!isOwnedDataTyV2 elem) = false := by
-    rw [hOwned]; rfl
+  have hNotOwned : (!canReserveV2 elem) = false := by
+    rw [canReserveV2, hOwned]; rfl
   have hNotBlt : (!Nat.blt ((UInt64.ofNat capSv.bits.toNat).toNat * lay.size)
       isizeMaxBytes) = true := by
     rw [(nat_blt_false_iff _ _).mpr hOvf]; rfl
@@ -921,8 +921,8 @@ theorem allocCall_vecWithCapacity_zero_ok {m : MemoryState} {elem : MirTy}
   dsimp only
   have hNotDst : (!MirTy.beq (.vec elem) (.vec elem)) = false := by
     unfold MirTy.beq; rw [mirTy_beq_refl elem]; rfl
-  have hNotOwned : (!isOwnedDataTyV2 elem) = false := by
-    rw [hOwned]; rfl
+  have hNotOwned : (!canReserveV2 elem) = false := by
+    rw [canReserveV2, hOwned]; rfl
   have hLt : (UInt64.ofNat capSv.bits.toNat).toNat * lay.size <
       isizeMaxBytes := by
     rw [hZero]; exact (nat_blt_iff _ _).mp rfl
@@ -1032,7 +1032,7 @@ private theorem readVecFromRef_elem {m : MemoryState} {reqMut : Bool}
     (hRead : readVecFromRef m reqMut elem selfPtr = .ok v) :
     v.elem = elem := by
   unfold readVecFromRef at hRead
-  cases hOwn : isOwnedDataTyV2 elem with
+  cases hOwn : isVectorElementV2 elem with
   | false =>
     rw [hOwn, ite_true_of (by decide)] at hRead
     cases hRead
@@ -1062,7 +1062,7 @@ private theorem readVecFromRef_elem {m : MemoryState} {reqMut : Bool}
             cases val with
             | vec bufPtr cap len =>
               dsimp only at hRead
-              cases hV : vecValidInMem m reqMut ⟨elem, bufPtr, cap, len⟩ with
+              cases hV : vecRefValidInMem m reqMut ⟨elem, bufPtr, cap, len⟩ with
               | error _ => rw [hV] at hRead; cases hRead
               | ok u2 =>
                 cases u2
@@ -1074,7 +1074,8 @@ private theorem readVecFromRef_elem {m : MemoryState} {reqMut : Bool}
             | ordering _ | unit | enumVal _ _ | adtVal _ _ | tuple _
             | array _ | bytes _ | dynPtr _ _ | dynMeta _ => cases hRead
 
-/-- In-capacity fast-path law for `CoreCallOp.vecPush`: when
+/-- If a stored loan conflicts with a push, the call faults before writing.
+For a loan-compatible push via `CoreCallOp.vecPush`: when
 `v.len.toNat + 1 ≤ v.cap.toNat` and `0 < lay.size`, `evalVecPushOutcome` does
 not reallocate (`ptr` and `cap` unchanged), writes `val` at offset
 `v.ptr.offsetBytes + v.len * lay.size`, increments `len` to `v.len.toNat + 1`,
@@ -1099,12 +1100,12 @@ theorem allocCall_vecPush_inCap_ok {m m1 m2 : MemoryState} {elem : MirTy}
     (hNeBuf : bufAid ≠ id) (hNeSelf : selfAid ≠ id) :
     execAllocCoreCallOutcome m .vecPush
         [(.ref .mut (.vec elem), .ptr selfPtr), (elem, value)] .unit =
-      some (.ok .unit m2) ∧
+      some (if !pushLoansOkV2 m elem selfPtr value then .fault .undefined else .ok .unit m2) ∧
     m2.nextAllocId = m.nextAllocId ∧
     findAllocation id m2.allocations = findAllocation id m.allocations := by
   have hNotDst : (!MirTy.beq .unit .unit) = false := rfl
-  have hNotVal : (!MirTy.beq elem elem) = false := by
-    rw [mirTy_beq_refl elem]; rfl
+  have hNotVal : (!pushElementMatchesV2 elem elem) = false := by
+    rw [pushElementMatchesV2, mirTy_beq_refl elem]; rfl
   have hNotChk : (!checkValV2 value elem) = false := by
     rw [hChk]; rfl
   have hNotSz0 : Nat.beq lay.size 0 = false := by
@@ -1128,32 +1129,38 @@ theorem allocCall_vecPush_inCap_ok {m m1 m2 : MemoryState} {elem : MirTy}
     rfl
   have hExec : execAllocCoreCallOutcome m .vecPush
       [(.ref .mut (.vec elem), .ptr selfPtr), (elem, value)] .unit =
-      some (.ok .unit m2) := by
+      some (if !pushLoansOkV2 m elem selfPtr value then .fault .undefined else .ok .unit m2) := by
     unfold execAllocCoreCallOutcome evalVecPushOutcome
     dsimp only
     rw [hNotDst, hNotVal, ite_false_of (fun hc => by cases hc)]
     rw [hNotChk, ite_false_of (fun hc => by cases hc)]
-    rw [hRead, hLay, hEnc]
-    dsimp only
-    rw [hEns]
-    dsimp only
-    rw [hNotSz0, ite_false_of (fun hc => by cases hc), hBufAid]
-    dsimp only
-    rw [hWrBuf]
-    dsimp only
-    unfold unitOutcomeOfExcept writeVecToRef
-    rw [hSelfAid]
-    dsimp only
-    have hVElem := readVecFromRef_elem hRead
-    rw [hVElem]
-    rw [hVElem] at hWrSelf
-    rw [hWrSelf]
+    cases loans : (!pushLoansOkV2 m elem selfPtr value) with
+    | true => rfl
+    | false =>
+      rw [ite_false_of (fun hc => by cases hc)]
+      rw [hRead, hLay, hEnc]
+      dsimp only
+      rw [hEns]
+      dsimp only
+      rw [hNotSz0, ite_false_of (fun hc => by cases hc), hBufAid]
+      dsimp only
+      rw [hWrBuf]
+      dsimp only
+      unfold unitOutcomeOfExcept writeVecToRef
+      rw [hSelfAid]
+      dsimp only
+      have hVElem := readVecFromRef_elem hRead
+      rw [hVElem]
+      rw [hVElem] at hWrSelf
+      rw [hWrSelf]
+      rfl
   have ⟨hNext1, hFind1⟩ := writeBytes_frame hWrBuf hNeBuf
   have ⟨hNext2, hFind2⟩ := storeIndirectV2_frame hWrSelf hNeSelf
   exact ⟨hExec, by rw [hNext2, hNext1], by rw [hFind2, hFind1]⟩
 
 /-- Bounds/panic law for `CoreCallOp.vecPush` when capacity is exhausted and
-`vecGrowCap` overflows (`none`): returns `.panicked`. -/
+`vecGrowCap` overflows (`none`): a valid loan check leads to a panic. An invalid
+loan faults before the growth attempt. -/
 theorem allocCall_vecPush_panics_of_overflow {m : MemoryState} {elem : MirTy}
     {lay : LayoutData} {selfPtr : PtrVal} {value : Val}
     {valBytes : List AllocByte} {v : VecModel}
@@ -1166,10 +1173,10 @@ theorem allocCall_vecPush_panics_of_overflow {m : MemoryState} {elem : MirTy}
     (hGrowNone : vecGrowCap lay.size v.cap.toNat (v.len.toNat + 1) = none) :
     execAllocCoreCallOutcome m .vecPush
         [(.ref .mut (.vec elem), .ptr selfPtr), (elem, value)] .unit =
-      some .panicked := by
+      some (if !pushLoansOkV2 m elem selfPtr value then .fault .undefined else .panicked) := by
   have hNotDst : (!MirTy.beq .unit .unit) = false := rfl
-  have hNotVal : (!MirTy.beq elem elem) = false := by
-    rw [mirTy_beq_refl elem]; rfl
+  have hNotVal : (!pushElementMatchesV2 elem elem) = false := by
+    rw [pushElementMatchesV2, mirTy_beq_refl elem]; rfl
   have hNotChk : (!checkValV2 value elem) = false := by
     rw [hChk]; rfl
   have hNotSz0 : Nat.beq lay.size 0 = false := by
@@ -1303,7 +1310,7 @@ theorem allocCall_vecExtendFromSlice_nil_ok {m m1 : MemoryState} {elem : MirTy}
       dsimp only
       have hInv : Nat.ble v.len.toNat v.cap.toNat = true := by
         unfold readVecFromRef at hRead
-        cases hO : !isOwnedDataTyV2 elem with
+        cases hO : !isVectorElementV2 elem with
         | true => rw [hO] at hRead; cases hRead
         | false =>
           rw [hO, ite_false_of (fun hc => by cases hc)] at hRead
@@ -1327,14 +1334,14 @@ theorem allocCall_vecExtendFromSlice_nil_ok {m m1 : MemoryState} {elem : MirTy}
                   cases val with
                   | vec bp bc bl =>
                     rw [hLd] at hRead; dsimp only at hRead
-                    cases hV : vecValidInMem m true ⟨elem, bp, bc, bl⟩ with
+                    cases hV : vecRefValidInMem m true ⟨elem, bp, bc, bl⟩ with
                     | error _ => rw [hV] at hRead; cases hRead
                     | ok _ =>
                       rw [hV] at hRead
                       injection hRead with hEq
                       subst hEq
                       dsimp only
-                      unfold vecValidInMem at hV
+                      unfold vecRefValidInMem vecBufferValidInMem at hV
                       rw [hO, ite_false_of (fun hc => by cases hc)] at hV
                       cases hCap : !Nat.blt bc.toNat isizeMaxBytes with
                       | true => rw [hCap] at hV; cases hV
@@ -1369,7 +1376,9 @@ theorem allocCall_vecExtendFromSlice_nil_ok {m m1 : MemoryState} {elem : MirTy}
     unfold execAllocCoreCallOutcome evalVecExtendFromSliceOutcome
     dsimp only
     rw [hNotDst, ite_false_of (fun hc => by cases hc)]
-    rw [hNotData, ite_false_of (fun hc => by cases hc), hRead, hSrc, hLay]
+    unfold appendVecElementsV2
+    rw [ite_false_of (show ¬false = true from by intro h; cases h),
+      hNotData, ite_false_of (fun hc => by cases hc), hRead, hSrc, hLay]
     dsimp only
     rw [hNotBlt64, ite_false_of (fun hc => by cases hc)]
     rw [hNewEq, hEns]
@@ -1725,8 +1734,13 @@ theorem vecNewCall_exec (cm : CallerMemory) (elem : MirTy) (lay : LayoutData)
     dsimp only
     rw [hClosed, ite_true_of rfl]
     dsimp only
+    have hBuf : isBorrowingBufferV2 (.vec elem) = false := by
+      change (tyHasHeapHandleV2 elem && (isByteCow elem || isBytePairV2 elem)) = false
+      rw [hNoHeap]
+      rfl
     unfold recEnterBufV2 ownedHeapBufValidInMem heapBufValidInMem
-    rw [hDAlloc, hDWidth]
+      keyBufferLoansV2 isBufferViewV2
+    rw [hBuf, hDAlloc, hDWidth]
     dsimp only
     rw [hLay]
     dsimp only

@@ -568,6 +568,7 @@ pub enum CoreCallOp {
         is_ne: bool,
     },
     ArrayAsSlice,
+    SliceAsRefBytes,
     UnitPartialEq {
         is_ne: bool,
     },
@@ -715,20 +716,42 @@ pub enum CoreCallOp {
     CowClone,
     CowFromSlice,
     CowFromVec,
+    CowIdentity,
     CowIntoOwned,
     BoundAsRef,
     /// Bound<&Vec<u8>>::map(Vec::as_slice), with a checked function item.
     BoundMapBytes,
     VecIndexFull,
     ArcAsBytes,
+    /// Read the data pointer behind a borrowed Arc of a service.
+    ArcServiceRef,
     /// Checked sequential clone of a byte Arc into a returned wrapper.
     ArcCloneBytes,
-    /// Copy a shared byte slice into a fresh Vec in sequential Tree Borrows.
+    /// Copy a shared slice into a fresh Vec using TrivialClone.
     SliceToVecBytes,
+    IterChain,
+    RangeIsEmpty,
+    OptionOrRange,
+    OptionEqWordRef,
+    DequeExtend,
+    DequePushFront,
+    DequeReserve,
+    DequeLen,
+    VecExtendMove,
+    OptionMapToVec,
+    VecIntoIterNextBack,
+    VecIntoIterRev,
+    OptionVecAsDeref,
+    OptionCloneVec,
+    SliceLastMut,
+    VecPop,
+    SliceToVecUsize,
     StrToString,
     StringAsStr,
     VecIntoIter,
     VecIntoIterNext,
+    /// Collect Map<IntoIter<Cow<[u8]>>, Cow::into_owned> in place.
+    VecCollectOwned,
     SliceTake,
     SliceMap,
     /// Attach a static predicate to a zip of two shared byte iterators.
@@ -832,6 +855,7 @@ pub enum CoreCallOp {
     VecResize,
     VecExtendFromSlice,
     VecIndex,
+    VecIndexRange,
     VecIndexMut,
     VecDeref,
     VecDerefMut,
@@ -1053,6 +1077,8 @@ pub struct SysrootNumOp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallVia {
+    /// bool::then on an owned, drop-free FnOnce environment.
+    BoolThen,
     /// Option::map calls the static FnOnce body only on Some.
     OptionMap,
     /// Option::map_or uses the default on None and calls the mapper on Some.
@@ -1062,6 +1088,14 @@ pub enum CallVia {
     /// Default Iterator::sum over a private Map cursor on a shared
     /// usize slice or a Take-bounded byte-Cow slice.
     MappedSum,
+    /// Extend the destination with a statically mapped range of children.
+    ExtendMap,
+    /// Choose the preserved or inserted mapper on a private Chain.
+    ChainNext { inserted: usize },
+    /// Advance a borrowed map and invoke its callback once on Some.
+    MapNext,
+    /// Collect a mapped ring or range with a static callback.
+    CollectMap,
     /// Invoke a static predicate until it fails or one input is exhausted.
     PrefixCount,
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
@@ -1268,6 +1302,7 @@ pub(super) fn check_call_via_callee(
     args: &[Operand],
     dst: u32,
     callee_body: &Body,
+    bodies: &[Body],
 ) -> Result<(), String> {
     let arg_ty = |op: &Operand| match op {
         Operand::Copy { local } | Operand::Move { local } => {
@@ -1278,6 +1313,38 @@ pub(super) fn check_call_via_callee(
     };
     let params = callee_body.local_tys.iter().skip(1).take(callee_body.arg_count);
     match via {
+        CallVia::ChainNext { inserted } => {
+            let [Operand::Move { local }] = args else {
+                return Err("chain requires a moved mutable reference".into());
+            };
+            let Some(Ty::Ref { mutability: Mutability::Mut, pointee }) =
+                local_tys.get(*local as usize)
+            else {
+                return Err("missing chain receiver".into());
+            };
+            let Some([_, f, view, g, _, _]) = pointee.slice_iterator_fields() else {
+                return Err("incomplete chain cursor".into());
+            };
+            let out = local_tys
+                .get(dst as usize)
+                .and_then(Ty::child_option)
+                .ok_or("expected optional child")?;
+            let middle = bodies.get(*inserted).ok_or("missing inserted child mapper")?;
+            let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+            if !pointee.complete_child_chain()
+                || callee_body.arg_count != 2
+                || middle.arg_count != 2
+                || !matches!(callee_body.local_tys.as_slice(), [ret, env, item, ..]
+                    if ret.child_fields() == Some(out) && env == f && item == &word)
+                || !matches!(middle.local_tys.as_slice(),
+                    [ret, Ty::Ref { pointee: recv, .. },
+                        Ty::Ref { mutability: Mutability::Shared, pointee: input }, ..]
+                    if ret.child_fields() == Some(out) && **recv == *g
+                        && view.record_slice_element() == Some(input))
+            {
+                return Err("incompatible chain callbacks".into());
+            }
+        }
         CallVia::PrefixCount => {
             let [Operand::Move { local }] = args else {
                 return Err("prefix count consumes its iterator".into());
@@ -1301,6 +1368,90 @@ pub(super) fn check_call_via_callee(
                 || !item.is_prefix_pair()
             {
                 return Err("prefix count predicate signature mismatch".into());
+            }
+        }
+        CallVia::CollectMap | CallVia::MapNext => {
+            let [Operand::Move { local }] = args else {
+                return Err("mapped iterator needs a single move".into());
+            };
+            let src = local_tys.get(*local as usize).ok_or("missing mapped iterator")?;
+            let out = local_tys.get(dst as usize).ok_or("missing mapped result")?;
+            let [ret, Ty::Ref { mutability, pointee: env }, item, ..] =
+                callee_body.local_tys.as_slice()
+            else {
+                return Err("invalid mapped callback parameters".into());
+            };
+            let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+            let borrow =
+                |t: &Ty| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(t.clone()) };
+            let valid = match (via, src, out) {
+                (
+                    CallVia::MapNext,
+                    Ty::Ref { mutability: Mutability::Mut, pointee },
+                    Ty::Option { elem },
+                ) => {
+                    ret == &word
+                        && **elem == word
+                        && pointee.mapped_slice().is_some_and(|(e, f)| {
+                            e.is_byte_pair() && **env == *f && *item == borrow(e)
+                        })
+                }
+                (CallVia::CollectMap, it, Ty::Vec { elem }) if it.is_entry_map() => {
+                    // Only the mutable receiver is modeled for the entry
+                    // mapper. An Fn body would need a shared reborrow.
+                    *mutability == Mutability::Mut
+                        && matches!(it.slice_iterator_fields(), Some([a, _, f])
+                            if **env == *f && a.record_slice_element().is_some_and(|e| *item == borrow(e)))
+                        && elem.is_byte_pair()
+                        && (**elem == *ret
+                            || matches!(ret, Ty::Tuple { fields } if fields.len() == 2
+                        && fields.iter().all(Ty::is_shared_bytes)))
+                }
+                (CallVia::CollectMap, it, Ty::Vec { elem }) if it.is_bound_iter() => {
+                    matches!(it.slice_iterator_fields(), Some([Ty::Vec { elem: e }, f])
+                        if **env == *f && *item == **e)
+                        && elem.is_spliced_child()
+                        && elem.v2_layout() == Some((64, 4))
+                        && **elem == *ret
+                }
+                (CallVia::CollectMap, it, Ty::Vec { elem }) => {
+                    elem.is_storage_record()
+                        && **elem == *ret
+                        && *item == word
+                        && it.branch_mapper() == Some(env.as_ref())
+                }
+                _ => false,
+            };
+            if !valid || callee_body.arg_count != 2 {
+                return Err("mapped callback signature mismatch".into());
+            }
+        }
+        CallVia::ExtendMap => {
+            let [Operand::Move { local: first }, Operand::Move { local: second }] = args else {
+                return Err("mapped extend requires two moves".into());
+            };
+            let Some(Ty::Ref { mutability: Mutability::Mut, pointee }) =
+                local_tys.get(*first as usize)
+            else {
+                return Err("invalid extend receiver".into());
+            };
+            let Ty::Vec { elem } = &**pointee else { return Err("expected a vector".into()) };
+            let Some(env) = local_tys.get(*second as usize).and_then(Ty::branch_mapper) else {
+                return Err("missing range mapper".into());
+            };
+            let [ret, Ty::Ref { pointee: closure, .. }, item, ..] =
+                callee_body.local_tys.as_slice()
+            else {
+                return Err("invalid extension mapper parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || !elem.is_spliced_child()
+                || local_tys.get(dst as usize) != Some(&Ty::Unit)
+                || closure.as_ref() != env
+                || ret != elem.as_ref()
+                || *item != Ty::Int(IntTy { width: IntWidth::Isize, signed: false })
+            {
+                return Err("extension mapper signature mismatch".into());
             }
         }
         CallVia::MappedSum => {
@@ -1370,6 +1521,21 @@ pub(super) fn check_call_via_callee(
                     || matches!(receiver, Ty::Ref { pointee, .. } if **pointee == env))
             {
                 return Err("Option::map_or callback signature mismatch".into());
+            }
+        }
+        CallVia::BoolThen => {
+            let [test, f] = args else {
+                return Err("bool::then expects a bool and a closure".into());
+            };
+            let Some(env) = arg_ty(f) else { return Err("missing bool::then callback".into()) };
+            if arg_ty(test) != Some(Ty::Bool)
+                || !env.is_guard_env()
+                || callee_body.arg_count != 1
+                || callee_body.local_tys.get(1) != Some(&env)
+                || local_tys.get(dst as usize).and_then(Ty::adt_option_payload)
+                    != callee_body.local_tys.first()
+            {
+                return Err("bool::then callback signature mismatch".into());
             }
         }
         CallVia::OptionMap => {
@@ -1655,17 +1821,38 @@ impl Terminator {
                     | CoreCallOp::CowClone
                     | CoreCallOp::CowFromSlice
                     | CoreCallOp::CowFromVec
+                    | CoreCallOp::CowIdentity
                     | CoreCallOp::CowIntoOwned
                     | CoreCallOp::BoundAsRef
                     | CoreCallOp::BoundMapBytes
                     | CoreCallOp::VecIndexFull
+                    | CoreCallOp::VecIndexRange
                     | CoreCallOp::SliceToVecBytes
+                    | CoreCallOp::IterChain
+                    | CoreCallOp::RangeIsEmpty
+                    | CoreCallOp::OptionOrRange
+                    | CoreCallOp::OptionEqWordRef
+                    | CoreCallOp::DequeExtend
+                    | CoreCallOp::DequePushFront
+                    | CoreCallOp::DequeReserve
+                    | CoreCallOp::DequeLen
+                    | CoreCallOp::VecExtendMove
+                    | CoreCallOp::OptionMapToVec
+                    | CoreCallOp::VecIntoIterNextBack
+                    | CoreCallOp::VecIntoIterRev
+                    | CoreCallOp::OptionVecAsDeref
+                    | CoreCallOp::OptionCloneVec
+                    | CoreCallOp::SliceLastMut
+                    | CoreCallOp::VecPop
+                    | CoreCallOp::SliceToVecUsize
                     | CoreCallOp::ArcCloneBytes
                     | CoreCallOp::ArcAsBytes
+                    | CoreCallOp::ArcServiceRef
                     | CoreCallOp::StrToString
                     | CoreCallOp::StringAsStr
                     | CoreCallOp::VecIntoIter
                     | CoreCallOp::VecIntoIterNext
+                    | CoreCallOp::VecCollectOwned
                     | CoreCallOp::SliceTake
                     | CoreCallOp::SliceMap
                     | CoreCallOp::SliceTakeWhile
@@ -1726,6 +1913,7 @@ impl Terminator {
                     | CoreCallOp::OrderingTest { .. }
                     | CoreCallOp::OrderingEq { .. }
                     | CoreCallOp::ArrayAsSlice
+                    | CoreCallOp::SliceAsRefBytes
                     | CoreCallOp::UnitPartialEq { .. }
                     | CoreCallOp::AtomicFence
                     | CoreCallOp::AtomicCompilerFence

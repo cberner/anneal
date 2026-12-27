@@ -152,9 +152,9 @@ fn a_dead_bounds_check_refuses_no_body() {
     }
 }
 
-/// Tree Borrows admits a `*const [Range<usize>]` for any use. In the default
-/// mode, no local may hold one, not even for the bounds check of a `&mut`
-/// slice.
+/// Tree Borrows admits these uses of `*const [Range<usize>]`. The default
+/// mode reserves the pointer for a bounds check in a borrowed page body.
+/// Even a length temporary is outside the fragment here.
 #[test]
 fn raw_pointers_to_ranges_are_locals_only_under_tree_borrows() {
     for source in [

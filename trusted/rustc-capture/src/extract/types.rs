@@ -7,13 +7,14 @@
 // those terms.
 
 mod field_view;
-pub(super) use field_view::{buffer_argument, service, unread};
-
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
 
+pub(super) use field_view::{
+    buffer_argument, fresh_field, fresh_local, service, shared_service_field, unread,
+};
 use rustc_abi::{
     BackendRepr, FieldIdx, FieldsShape, HasDataLayout, Integer, Primitive, Size, TagEncoding,
     VariantIdx, Variants,
@@ -50,10 +51,21 @@ use crate::{
     mir_shared::closures_by_path,
 };
 
+#[derive(Clone, Copy, Default)]
+struct StubUses {
+    borrowed: bool,
+    size_query: bool,
+    byte_reader: bool,
+    byte_writer: bool,
+    drop_glue: bool,
+    snapshot: bool,
+    shared_arg: bool,
+}
+
 thread_local! {
     // A borrowed occurrence requires one representation that is valid
     // in memory and when moved. A value-only signature can stay immediate.
-    static STUB_HANDLES: RefCell<HashMap<DefId, bool>> = RefCell::new(HashMap::new());
+    static STUB_HANDLES: RefCell<HashMap<DefId, StubUses>> = RefCell::new(HashMap::new());
     static STUB_GIVES_REFS: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -63,9 +75,11 @@ thread_local! {
 pub(crate) fn enter_stub_scope(
     tcx: TyCtxt<'_>,
     stubs: impl Iterator<Item = DefId>,
+    drop_glue: impl Iterator<Item = DefId>,
+    snapshots: bool,
     mode: ir::AliasingMode,
 ) -> impl Drop {
-    struct Restore(HashMap<DefId, bool>, bool);
+    struct Restore(HashMap<DefId, StubUses>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             STUB_HANDLES.replace(std::mem::take(&mut self.0));
@@ -74,7 +88,7 @@ pub(crate) fn enter_stub_scope(
     }
 
     let stubs: Vec<_> = stubs.collect();
-    let mut handles = HashMap::new();
+    let mut handles = HashMap::<DefId, StubUses>::new();
     // Concurrent calls require executable bodies. A stub signature cannot
     // make an otherwise unsupported struct opaque in that profile.
     if !matches!(mode, ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::TreeBorrowsV3) {
@@ -83,19 +97,81 @@ pub(crate) fn enter_stub_scope(
     }
     for &def in &stubs {
         let sig = tcx.fn_sig(def).instantiate_identity().skip_binder();
-        if mode == ir::AliasingMode::TreeBorrowsV3 {
-            // Only opaque, immutable size queries cross this boundary.
-            if let [arg, ret] = sig.inputs_and_output.as_slice()
-                && !sig.safety().is_unsafe()
-                && sig.abi() == rustc_abi::ExternAbi::Rust
-                && !sig.c_variadic()
-                && matches!(*ret.kind(), ty::Uint(ty::UintTy::Usize))
-                && let ty::Ref(_, t, rustc_ast::Mutability::Not) = *arg.kind()
-                && let ty::Adt(adt, args) = *t.kind()
-                && adt.did().is_local() && adt.is_struct() && args.is_empty()
+        // A shared byte reader or size query can name a service stored
+        // behind another shared reference. No other signature can
+        // introduce a service field.
+        if let [arg, ret] = sig.inputs_and_output.as_slice()
+            && !sig.safety().is_unsafe()
+            && sig.abi() == rustc_abi::ExternAbi::Rust
+            && !sig.c_variadic()
+            && let ty::Ref(_, t, rustc_ast::Mutability::Not) = *arg.kind()
+            && let ty::Adt(adt, args) = *t.kind()
+            && adt.did().is_local()
+            && adt.is_struct()
+            && args.is_empty()
+        {
+            if snapshots
+                && let ty::Adt(out, params) = *ret.kind()
+                && core_or_alloc_def_path(tcx, out.did()).as_deref() == Some("alloc::sync::Arc")
+                && matches!(params.as_slice(), [elem, alloc]
+                    if elem.as_type().is_some_and(|b| matches!(*b.kind(), ty::Slice(e) if e == tcx.types.u8))
+                        && alloc.as_type().is_some_and(|a| is_global_allocator(tcx, a)))
             {
-                handles.insert(adt.did(), true);
+                handles.entry(adt.did()).or_default().snapshot = true;
             }
+            let size = matches!(*ret.kind(), ty::Uint(ty::UintTy::Usize));
+            let bytes = matches!(*ret.kind(), ty::Ref(_, slice, rustc_ast::Mutability::Not)
+                if matches!(*slice.kind(), ty::Slice(elem) if elem == tcx.types.u8));
+            if size || bytes {
+                let usage = handles.entry(adt.did()).or_default();
+                usage.borrowed = true;
+                usage.size_query |= size;
+                usage.byte_reader |= bytes;
+            }
+        }
+        // A byte lease can travel in Result and ControlFlow before
+        // the caller lends it to the only operation exposing its bytes.
+        if let [arg, ret] = sig.inputs_and_output.as_slice()
+            && !sig.safety().is_unsafe()
+            && sig.abi() == rustc_abi::ExternAbi::Rust
+            && !sig.c_variadic()
+            && let ty::Ref(_, t, rustc_ast::Mutability::Mut) = *arg.kind()
+            && let ty::Adt(adt, args) = *t.kind()
+            && adt.did().is_local()
+            && adt.is_struct()
+            && args.iter().all(|arg| arg.as_region().is_some())
+            && let ty::Ref(_, slice, rustc_ast::Mutability::Mut) = *ret.kind()
+            && matches!(*slice.kind(), ty::Slice(elem) if elem == tcx.types.u8)
+        {
+            let usage = handles.entry(adt.did()).or_default();
+            usage.borrowed = true;
+            usage.byte_writer = true;
+        }
+        // A service can receive a reference to a private transaction
+        // handle. The handle stays behind that shared reference and
+        // no body may inspect its state. Never open this path through
+        // a return type, mutable parameter, raw pointer or cast.
+        if !sig.safety().is_unsafe()
+            && sig.abi() == rustc_abi::ExternAbi::Rust
+            && !sig.c_variadic()
+            && let [receiver, _, tracker, ..] = sig.inputs()
+            && matches!(receiver.kind(), ty::Ref(_, _, rustc_ast::Mutability::Not))
+            && matches!(tracker.kind(), ty::Ref(_, _, rustc_ast::Mutability::Not))
+        {
+            for arg in [receiver, tracker] {
+                if let ty::Ref(_, inner, rustc_ast::Mutability::Not) = *arg.kind()
+                    && let ty::Adt(adt, args) = *inner.kind()
+                    && adt.did().is_local()
+                    && adt.is_struct()
+                    && args.is_empty()
+                {
+                    let uses = handles.entry(adt.did()).or_default();
+                    uses.shared_arg = true;
+                    uses.borrowed = true;
+                }
+            }
+        }
+        if mode == ir::AliasingMode::TreeBorrowsV3 {
             continue;
         }
         for t in sig.inputs_and_output.iter() {
@@ -107,8 +183,13 @@ pub(crate) fn enter_stub_scope(
                 && adt.is_struct()
                 && adt.did().is_local()
             {
-                *handles.entry(adt.did()).or_insert(false) |= borrowed;
+                handles.entry(adt.did()).or_default().borrowed |= borrowed;
             }
+        }
+    }
+    for def in drop_glue {
+        if let Some(uses) = handles.get_mut(&def) {
+            uses.drop_glue = uses.byte_reader || uses.byte_writer;
         }
     }
     let handles = STUB_HANDLES.replace(handles);
@@ -129,6 +210,14 @@ fn gives_refs(tcx: TyCtxt<'_>, def: DefId) -> bool {
 /// same place.
 pub(in crate::extract) fn a_stub_gives_refs() -> bool {
     STUB_GIVES_REFS.get()
+}
+
+pub(crate) fn has_snapshot_contract() -> bool {
+    STUB_HANDLES.with_borrow(|h| h.values().any(|u| u.snapshot && u.byte_reader && u.drop_glue))
+}
+
+pub(crate) fn has_lease_drop_contract(def: DefId) -> bool {
+    STUB_HANDLES.with_borrow(|h| h.get(&def).is_some_and(|u| u.drop_glue))
 }
 
 /// Active [`ir::AliasingMode`] during MIR body extraction, which has to be
@@ -582,7 +671,16 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
     elem: &ir::Ty,
 ) -> Result<()> {
     let opt_ty = ir::Ty::Option { elem: Box::new(elem.clone()) };
-    let Some((expected_size, expected_align_log2)) = opt_ty.v2_layout() else {
+    // Tree Borrows lowers the two shared index and byte-slice niches
+    // to a payload enum. Check the null niche against the reference
+    // itself without giving a native Option<&T> a layout in that mode.
+    let expected =
+        if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3 && elem.shared_niche() {
+            elem.v2_layout()
+        } else {
+            opt_ty.v2_layout()
+        };
+    let Some((expected_size, expected_align_log2)) = expected else {
         return Err(format!("addressable Option lacks a Profile v2 layout: {t:?}"));
     };
     let expected_align = 1u64
@@ -902,8 +1000,18 @@ fn ty_in_position<'tcx>(
                 rustc_ast::Mutability::Not => ir::Mutability::Shared,
                 rustc_ast::Mutability::Mut => ir::Mutability::Mut,
             };
+            if mutability == ir::Mutability::Shared && allow_handle {
+                if let Some(borrow) = shared_txn_handle(tcx, pointee)? {
+                    return Ok(ir::Ty::Ref { mutability, pointee: Box::new(borrow) });
+                }
+            }
             let direct = allow_handle && matches!(pointee.kind(), ty::Adt(..));
-            let pointee = Box::new(ty_in_position(tcx, pointee, visiting, direct)?);
+            let ty = ty_in_position(tcx, pointee, visiting, direct)?;
+            let pointee = Box::new(if mutability == ir::Mutability::Shared {
+                vec_element(tcx, pointee, ty)?
+            } else {
+                ty
+            });
             Ok(ir::Ty::Ref { mutability, pointee })
         }
         ty::RawPtr(pointee, mutability) => {
@@ -922,7 +1030,7 @@ fn ty_in_position<'tcx>(
             Ok(ir::Ty::RawPtr { mutability, pointee: Box::new(pointee_ty) })
         }
         ty::Slice(elem) => {
-            let elem_ty = ty_in(tcx, elem, visiting)?;
+            let elem_ty = vec_element(tcx, elem, ty_in(tcx, elem, visiting)?)?;
             if !elem_ty.is_sized() {
                 return Err(format!("unsized slice element in {t:?} is unsupported"));
             }
@@ -988,10 +1096,57 @@ fn ty_in_position<'tcx>(
             Ok(ir::Ty::Box { pointee: Box::new(handle_pointee_ty(tcx, pointee_ty, visiting)?) })
         }
         ty::Adt(adt, _)
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-                && core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::sync::Arc") =>
+            if (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                || has_snapshot_contract())
+                && core_or_alloc_def_path(tcx, adt.did()).as_deref()
+                    == Some("alloc::sync::Arc") =>
         {
-            byte_arc_ty(tcx, t)
+            let arc = arc_ty(tcx, t, None)?;
+            if has_snapshot_contract() { super::SnapshotOp::token() } else { Ok(arc) }
+        }
+        // "head: WrappedIndex", "len: usize", "buf: RawVec<T, A>".
+        // The head occupies the third word. Represent the first three
+        // words as a Vec of possibly uninitialized slots so no read or
+        // drop requires the unused prefix to hold initialized ranges.
+        // Only the ring operations interpret its initialized interval.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/collections/vec_deque/mod.rs#L104-L116
+        ty::Adt(adt, args)
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && core_or_alloc_def_path(tcx, adt.did()).as_deref()
+                    == Some("alloc::collections::vec_deque::VecDeque")
+                && args.len() == 2
+                && args[1].as_type().is_some_and(|a| is_global_allocator(tcx, a)) =>
+        {
+            let elem = args[0].as_type().ok_or("missing deque element")?;
+            let env = TypingEnv::fully_monomorphized();
+            let layout =
+                tcx.layout_of(env.as_query_input(t)).map_err(|e| format!("deque layout: {e}"))?;
+            if !matches!(elem.kind(), ty::Tuple(_))
+                || !ty_in(tcx, elem, visiting)?.is_range_pair()
+                || elem.needs_drop(tcx, env)
+                || layout.size.bytes() != 32
+                || layout.align.abi.bytes() != 8
+                || struct_field_path_offset(tcx, t, &["buf", "inner", "cap"])? != (0, 8)
+                || struct_field_path_offset(tcx, t, &["buf", "inner", "ptr"])? != (8, 8)
+                || struct_field_path_offset(tcx, t, &["head"])? != (16, 8)
+                || struct_field_path_offset(tcx, t, &["len"])? != (24, 8)
+            {
+                return Err(format!("unsupported deque element or layout: {t:?}"));
+            }
+            let word = ir::Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false });
+            let slot = ir::Ty::Union(ir::UnionTy::try_new_synthetic(
+                "anneal:adt:v1:deque:slot".into(),
+                32,
+                3,
+                vec![ir::Ty::Unit, ir::Ty::Array { elem: Box::new(word.clone()), len: 4 }],
+            )?);
+            Ok(ir::Ty::Struct(ir::StructTy::try_new_synthetic(
+                ir::Ty::DEQUE_KEY.into(),
+                32,
+                3,
+                vec![0, 24],
+                vec![ir::Ty::Vec { elem: Box::new(slot) }, word],
+            )?))
         }
         // `alloc::vec::Vec<T, A>` (`library/alloc/src/vec/mod.rs:438-441`, at
         // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
@@ -1017,6 +1172,7 @@ fn ty_in_position<'tcx>(
                 return Err(format!("unsupported Vec element type: {t:?}"));
             };
             let elem = handle_pointee_ty(tcx, elem_ty, visiting)?;
+            let elem = vec_element(tcx, elem_ty, elem)?;
             if !elem.is_sized() {
                 return Err(format!("unsized Vec element in {t:?} is unsupported"));
             }
@@ -1369,7 +1525,9 @@ fn ty_in_position<'tcx>(
             if !elem.is_sized() {
                 return Err(format!("unsized Option payload in {t:?} is unsupported"));
             }
+            let shared = elem.shared_niche();
             if matches!(elem, ir::Ty::Box { .. } | ir::Ty::Vec { .. })
+                || shared
                 || elem.is_option_ref_payload_v2()
                 || (elem.is_sized_no_ref() && elem.is_option_payload_supported_v2())
             {
@@ -1415,7 +1573,7 @@ fn ty_in_position<'tcx>(
             let option = ir::Ty::Option { elem: Box::new(elem) };
             if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
                 && needs_enum_layout
-                && option.v2_layout().is_none()
+                && (shared || option.v2_layout().is_none())
             {
                 return adt_enum_ty(tcx, t, adt, args, std_adt_id(t), false, visiting);
             }
@@ -2608,8 +2766,66 @@ pub(super) fn tuple_ty<'tcx>(
     t: ty::Ty<'tcx>,
     fields: Vec<ir::Ty>,
 ) -> Result<ir::Ty> {
-    let borrowed = current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-        && ir::Ty::byte_tuple_tb(&fields);
+    let borrowed = (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+        && ir::Ty::byte_tuple_tb(&fields))
+        || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+            && ir::Ty::split_fields(&fields));
+    layout_tuple_ty(tcx, t, fields, borrowed)
+}
+
+/// A static prefix predicate receives a reference to a stack pair.
+/// Use the same compiler offsets as Tree Borrows, without changing
+/// immediate tuples returned by other iterators.
+pub(super) fn prefix_argument<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    raw: ty::Ty<'tcx>,
+    env: ty::Ty<'tcx>,
+) -> Result<Option<ir::Ty>> {
+    if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && ir::TargetLayout::current().pointer_bytes() == 8
+        && let ty::Ref(_, receiver, _) = *env.kind()
+        && let ty::Closure(_, params) = *receiver.kind()
+        && params.as_closure().upvar_tys().is_empty()
+        && let ty::Ref(_, pair, Mutability::Not) = *raw.kind()
+        && let ty::Tuple(fields) = *pair.kind()
+        && fields.len() == 2
+        && fields
+            .iter()
+            .all(|t| matches!(*t.kind(), ty::Ref(_, byte, Mutability::Not) if byte == tcx.types.u8))
+    {
+        let items = fields.iter().map(|t| ty(tcx, t)).collect::<Result<_>>()?;
+        let pointee = Box::new(layout_tuple_ty(tcx, pair, items, true)?);
+        return Ok(Some(ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }));
+    }
+    Ok(None)
+}
+
+/// Pair temporaries stay immediate. A stored pair needs the tuple's
+/// actual offsets in Vec, in a slice, and through a shared reference.
+pub(in crate::extract) fn vec_element<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    raw: ty::Ty<'tcx>,
+    elem: ir::Ty,
+) -> Result<ir::Ty> {
+    match elem {
+        ir::Ty::Tuple { fields }
+            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && ir::TargetLayout::current().pointer_bytes() == 8
+                && fields.len() == 2
+                && fields.iter().all(ir::Ty::is_shared_bytes) =>
+        {
+            layout_tuple_ty(tcx, raw, fields, true)
+        }
+        t => Ok(t),
+    }
+}
+
+fn layout_tuple_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    fields: Vec<ir::Ty>,
+    borrowed: bool,
+) -> Result<ir::Ty> {
     if !borrowed && !fields.iter().all(ir::Ty::is_owned_data) {
         return Ok(ir::Ty::Tuple { fields });
     }
@@ -2659,8 +2875,15 @@ pub(super) fn tuple_ty<'tcx>(
     let size = usize::try_from(layout.size.bytes())
         .map_err(|_| format!("tuple size overflows usize in {t:?}"))?;
     let align_log2 = layout.align.abi.bytes().trailing_zeros();
-    let constructor =
-        if borrowed { ir::StructTy::try_new_byte_tuple_tb } else { ir::StructTy::try_new_tuple };
+    let constructor = if !borrowed {
+        ir::StructTy::try_new_tuple
+    } else if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && fields.iter().all(ir::Ty::is_shared_bytes)
+    {
+        ir::StructTy::try_new_stored_byte_pair
+    } else {
+        ir::StructTy::try_new_byte_tuple_tb
+    };
     let sty = constructor(size, align_log2, field_offsets, fields)
         .map_err(|reason| format!("{reason}: {t:?}"))?;
     Ok(ir::Ty::Struct(sty))
@@ -2991,6 +3214,12 @@ pub(super) fn adt_enum_ty<'tcx>(
                 && !no_ptr(field_raw)
                 && !(is_core_option(tcx, adt.did())
                     && field_ty.as_ref().is_ok_and(ir::Ty::is_owned_data))
+                && !(matches!(
+                    core_def_path(tcx, adt.did()).as_deref(),
+                    Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
+                ) && field_ty
+                    .as_ref()
+                    .is_ok_and(|ty| ty.owned_lease_payload() || ty.is_split_tuple()))
             {
                 return Err(format!(
                     "enum field {index:?} of type {field_raw:?} contains a reference or raw \
@@ -3044,12 +3273,21 @@ pub(super) fn adt_enum_ty<'tcx>(
             )
         } else if tree_borrows
             || is_byte_cow_adt(tcx, adt, args)
-            || (local
-                && current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
-                && matches!(&*fields, [key] if key.is_shared_bytes()))
+            || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && matches!(&*fields, [pair] if pair.is_split_tuple())
+                && matches!(
+                    core_def_path(tcx, adt.did()).as_deref(),
+                    Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
+                ))
+            || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && matches!(&*fields, [key] if key.is_shared_bytes())
+                && (local
+                    || core_def_path(tcx, adt.did()).as_deref()
+                        == Some("core::ops::control_flow::ControlFlow")))
         {
             // This layout constructor admits wide references. Check the
-            // full Cow or Bound in ty_in and local enums in is_ref_enum_v2.
+            // full Cow or Bound in ty_in and the shape of local enums
+            // and ControlFlow in is_ref_enum_v2.
             ir::StructTy::try_new_variant_tb(
                 variant_struct_id(id, vidx.as_usize()),
                 size,
@@ -3134,15 +3372,68 @@ pub(super) fn struct_field_path_offset<'tcx>(
     Ok((offset, size))
 }
 
-/// Verify both sides of Arc's indirection. The fat pointer names ArcInner,
-/// not its data. NonNull carries the slice length as its metadata.
+/// A non-Freeze service handle may occur only behind a shared
+/// reference. The caller can pass the loan but cannot move, project
+/// or deallocate the service state. The compiler's size, alignment
+/// and Tree Borrows freeze spans remain authoritative.
+pub(in crate::extract) fn service_token<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> Option<ir::Ty> {
+    let env = TypingEnv::fully_monomorphized();
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    if !STUB_HANDLES.with_borrow(|h| h.get(&adt.did()).is_some_and(|u| u.shared_arg))
+        || !args.is_empty()
+        || t.is_freeze(tcx, env)
+        || !t.is_unpin(tcx, env)
+        || t.has_unsafe_fields()
+        || adt.repr().packed()
+        || adt.repr().simd()
+        || adt.repr().scalable()
+    {
+        return None;
+    }
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    if !layout.is_sized()
+        || layout.is_uninhabited()
+        || layout.align.abi.bytes() != 8
+        || layout.size.bytes() == 0
+        || !matches!(layout.variants, Variants::Single { index } if index.as_usize() == 0)
+        || !matches!(layout.fields, FieldsShape::Arbitrary { .. })
+    {
+        return None;
+    }
+    ir::Ty::opaque_handle(struct_id(tcx, adt.did()), usize::try_from(layout.size.bytes()).ok()?, 3)
+        .ok()
+}
+
+fn shared_txn_handle<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<Option<ir::Ty>> {
+    if let ty::Adt(adt, args) = *t.kind()
+        && core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::sync::Arc")
+        && let Some(inner) = args.types().next()
+        && let Some(ir::Ty::OpaqueHandle(l)) = service_token(tcx, inner)
+    {
+        return arc_ty(tcx, t, Some(l.id())).map(Some);
+    }
+    Ok(service_token(tcx, t))
+}
+
+/// Verify both sides of Arc's indirection. The pointer addresses
+/// ArcInner. NonNull carries the slice length for a byte snapshot.
+/// The sized service case uses a thin pointer.
 /// "ptr: NonNull<ArcInner<T>>" and "#[repr(C, align(2))]" with two
 /// "Atomic<usize>" fields preceding "data: T".
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L269-L276
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L382-L397
-fn byte_arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
+fn arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, service: Option<u32>) -> Result<ir::Ty> {
     let env = TypingEnv::fully_monomorphized();
-    let refused = || format!("unexpected Arc<[u8]> layout or allocator: {t:?}");
+    let refused = || {
+        if service.is_some() {
+            format!("unexpected Arc service layout or allocator: {t:?}")
+        } else {
+            format!("unexpected Arc<[u8]> layout or allocator: {t:?}")
+        }
+    };
     let layout = |ty| tcx.layout_of(env.as_query_input(ty)).map_err(|_| refused());
     let field = |owner: ty::Ty<'tcx>, name: &str| {
         let ty::Adt(adt, args) = *owner.kind() else { return Err(refused()) };
@@ -3153,7 +3444,7 @@ fn byte_arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     let ty::Adt(adt, args) = *t.kind() else { return Err(refused()) };
     let [elem, alloc] = args.as_slice() else { return Err(refused()) };
     let bytes = elem.as_type().ok_or_else(refused)?;
-    if !matches!(*bytes.kind(), ty::Slice(e) if e == tcx.types.u8)
+    if (service.is_none() && !matches!(*bytes.kind(), ty::Slice(e) if e == tcx.types.u8))
         || !alloc.as_type().is_some_and(|a| is_global_allocator(tcx, a))
         || !adt.is_struct()
         || !adt.has_dtor(tcx)
@@ -3164,14 +3455,25 @@ fn byte_arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     }
     let handle = layout(t)?;
     let dl = tcx.data_layout();
-    if handle.size.bytes() != 16
-        || handle.align.abi.bytes() != 8
-        || !matches!(handle.backend_repr, BackendRepr::ScalarPair(p, n)
-            if matches!(p.primitive(), Primitive::Pointer(_))
-                && p.valid_range(dl).start == 1 && p.valid_range(dl).end == u64::MAX as u128
+    let width = if service.is_some() { 8 } else { 16 };
+    let data = match handle.backend_repr {
+        BackendRepr::Scalar(p) if service.is_some() => p,
+        BackendRepr::ScalarPair(p, n)
+            if service.is_none()
                 && n.primitive() == Primitive::Int(Integer::I64, false)
-                && n.valid_range(dl).start == 0 && n.valid_range(dl).end == u64::MAX as u128)
-        || struct_field_path_offset(tcx, t, &["ptr"])? != (0, 16)
+                && n.valid_range(dl).start == 0
+                && n.valid_range(dl).end == u64::MAX as u128 =>
+        {
+            p
+        }
+        _ => return Err(refused()),
+    };
+    if handle.size.bytes() != width
+        || handle.align.abi.bytes() != 8
+        || !matches!(data.primitive(), Primitive::Pointer(_))
+        || data.valid_range(dl).start != 1
+        || data.valid_range(dl).end != u64::MAX as u128
+        || struct_field_path_offset(tcx, t, &["ptr"])? != (0, width)
     {
         return Err(refused());
     }
@@ -3186,7 +3488,7 @@ fn byte_arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
         || core_or_alloc_def_path(tcx, def.did()).as_deref() != Some("alloc::sync::ArcInner")
         || !def.repr().c()
         || def.non_enum_variant().fields.len() != 3
-        || !layout(inner)?.is_unsized()
+        || layout(inner)?.is_unsized() != service.is_none()
         || layout(inner)?.align.abi.bytes() != 8
         || field(inner, "data")? != bytes
         || struct_field_path_offset(tcx, inner, &["data"])?.0 != 16
@@ -3204,6 +3506,28 @@ fn byte_arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
         }
     }
 
+    if let Some(id) = service {
+        if layout(inner)?.size.bytes() != layout(bytes)?.size.bytes() + 16 {
+            return Err(refused());
+        }
+        // Private NonNull, addressing byte zero of ArcInner. The
+        // nominal id binds the service at offset 16. Keep the full
+        // allocation extent, including both counters, for loan checks.
+        return ir::StructTy::try_new_synthetic_ptr_or_ref(
+            format!("{}{id}", ir::Ty::SERVICE_ARC_KEY),
+            8,
+            3,
+            vec![0],
+            vec![ir::Ty::RawPtr {
+                mutability: ir::Mutability::Shared,
+                pointee: Box::new(ir::Ty::Array {
+                    elem: Box::new(ir::Ty::Int(IntTy { width: IntWidth::I8, signed: false })),
+                    len: usize::try_from(layout(inner)?.size.bytes()).map_err(|_| refused())?,
+                }),
+            }],
+        )
+        .map(ir::Ty::Struct);
+    }
     // The private field retains the original address and metadata.
     // ArcAsBytes projects the data. ArcCloneBytes preserves the complete
     // handle and increments only the first word in ArcInner.
@@ -3468,11 +3792,13 @@ fn struct_ty<'tcx>(
     visiting: &mut Vec<RecVisit>,
     allow_handle: bool,
 ) -> Result<ir::Ty> {
-    let stub = if allow_handle
+    let lease = STUB_HANDLES
+        .with_borrow(|h| h.get(&adt.did()).is_some_and(|u| u.byte_writer || u.drop_glue));
+    let stub = if (allow_handle || lease)
         && (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
             || (t.is_freeze(tcx, TypingEnv::fully_monomorphized()) && !adt.repr().packed()))
     {
-        STUB_HANDLES.with_borrow(|handles| handles.get(&adt.did()).copied())
+        STUB_HANDLES.with_borrow(|handles| handles.get(&adt.did()).map(|uses| uses.borrowed))
     } else {
         None
     };
@@ -3493,6 +3819,18 @@ fn struct_ty<'tcx>(
     let ir::Ty::Struct(sty) = &ty else { return Ok(ty) };
     let (size, align) = (sty.layout().size(), sty.layout().align_log2());
     let ty = if back_edge { ir::Ty::RecAdt { id, defn: Box::new(ty) } } else { ty };
+
+    // The implementation of the byte reader is external. Never give
+    // the same receiver a concrete Arc projection or an Arc contract.
+    // The program must contain the matching external declaration.
+    if stub == Some(true)
+        && STUB_HANDLES.with_borrow(|h| h.get(&adt.did()).is_some_and(|u| u.byte_reader))
+        && (ty.byte_arc_record_offset().is_some()
+            || (has_snapshot_contract()
+                && STUB_HANDLES.with_borrow(|h| h.get(&adt.did()).is_some_and(|u| u.snapshot))))
+    {
+        return ir::Ty::opaque_handle(id, size, align);
+    }
 
     // Even supported fields can form an unsupported local, for example
     // by mixing borrowed and owned buffers. A borrow additionally needs
@@ -3637,12 +3975,35 @@ pub(super) fn struct_ty_with_args<'tcx>(
         // A field can translate as a local but lack a memory layout
         // or be inadmissible as a struct field (such as RangeFrom).
         let field_ty = if let StructIdentity::FieldView(ref key) = identity
-            && key.starts_with("anneal:field-view:v1:query:")
+            && key.starts_with(field_view::OWNED_VIEW)
+        {
+            field_view::owned_field(tcx, field_raw, key, index.as_usize(), visiting)
+        } else if let StructIdentity::FieldView(ref key) = identity
+            && key.starts_with(field_view::FRESH_VIEW)
+        {
+            if matches!(field_raw.kind(), ty::Ref(_, _, Mutability::Not)) {
+                field_view::storage(tcx, field_raw, key, index.as_usize())
+                    .ok_or_else(|| format!("unsupported fresh service slot {field_raw:?}"))
+            } else {
+                ty_in(tcx, field_raw, visiting)
+            }
+        } else if let StructIdentity::FieldView(ref key) = identity
+            && key.starts_with(field_view::QUERY_VIEW)
         {
             field_view::query_slot(tcx, field_raw, key, index.as_usize())
                 .ok_or_else(|| format!("unsupported query receiver slot {field_raw:?}"))
         } else {
-            let field_ty = ty_in(tcx, field_raw, visiting);
+            let field_ty = if (matches!(identity, StructIdentity::LocalInstance(_))
+                || (matches!(identity, StructIdentity::Local { .. })
+                    && matches!(field_raw.kind(), ty::Ref(_, t, Mutability::Not)
+                    if matches!(t.kind(), ty::Adt(adt, _) if STUB_HANDLES.with_borrow(
+                        |h| h.get(&adt.did()).is_some_and(|u| u.shared_arg))))))
+                && let Some(service) = field_view::shared_service_field(tcx, field_raw, visiting)
+            {
+                Ok(service)
+            } else {
+                ty_in(tcx, field_raw, visiting)
+            };
             if let StructIdentity::FieldView(ref owner) = identity
                 && !field_ty.as_ref().is_ok_and(|t| field_view::visible(t, owner))
             {
@@ -3717,6 +4078,27 @@ pub(super) fn struct_ty_with_args<'tcx>(
                 field_offsets,
                 fields,
             )
+        }
+        StructIdentity::FieldView(key)
+            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && (key.starts_with(field_view::BORROWED_VIEW)
+                    || key.starts_with(field_view::FRESH_VIEW)
+                    || key.starts_with(field_view::SIZE_VIEW)
+                    || key.starts_with(field_view::QUERY_VIEW)) =>
+        {
+            ir::StructTy::try_new_synthetic_ptr_or_ref_tb(
+                key,
+                size,
+                align_log2,
+                field_offsets,
+                fields,
+            )
+        }
+        StructIdentity::FieldView(key)
+            if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                && key.starts_with(field_view::OWNED_VIEW) =>
+        {
+            ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
         }
         StructIdentity::FieldView(_) => return Err("field view requires Tree Borrows".into()),
         StructIdentity::LocalInstance(key) | StructIdentity::Adapter(key) => {

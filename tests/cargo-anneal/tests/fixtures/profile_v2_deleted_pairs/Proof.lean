@@ -277,13 +277,14 @@ theorem Header.vec_len (h : Header m aid off a) {bp : PtrVal} {c n : UInt64}
       .ok (.scalar ⟨.isize, false, BitVec.ofNat 128 n.toNat⟩) m := by
   have hread : readVecFromRef m false uint (ptr aid off) = .ok ⟨uint, bp, c, n⟩ := by
     unfold readVecFromRef
-    rw [ite_bool_false (rfl : (!isOwnedDataTyV2 uint) = false)]
+    rw [ite_bool_false (rfl : (!isVectorElementV2 uint) = false)]
     dsimp only [ptr]
     rw [ite_bool_false (rfl : false = false), h.vec_ref hd ho]
     dsimp only
     rw [h.load (t := vec) rfl, hd]
     dsimp only
-    rw [vec_valid ho]
+    have valid : vecRefValidInMem m false ⟨uint, bp, c, n⟩ = .ok () := vec_valid ho
+    rw [valid]
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
     execAllocCoreCallInfallible evalVecLen
   dsimp only [vec]

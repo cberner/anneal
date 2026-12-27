@@ -29,7 +29,15 @@ private theorem call_args {v : Val} (h : Header s.mem v n)
       [accessor,Retained.indexSlice] [v,.slicePtr q l] := by
   let ⟨aid,off,_,shape,_⟩ := h.count
   subst v
-  refine ⟨rfl,rfl,?_,?_,?_,?_⟩
+  have input : ∃ ys, ownedRootsListWithVTablesV2 [] s.mem
+      [Retained.indexSlice] [.slicePtr q l] = some (embeddedRootsV2 ys) := by
+    cases q with
+    | mk addr _ _ => cases addr with
+      | none => exact ⟨[],rfl⟩
+      | some id => exact ⟨[(false,id,0,0)],rfl⟩
+  let ⟨ys, shared⟩ := input
+  refine ⟨rfl, rfl, ?_, accessor_refs h.nested ys shared rfl ?_,
+    accessor_owned ys shared, ?_⟩
   · change (true && (checkValV2 (.slicePtr q l) Retained.indexSlice && true)) = true
     rw [query.check]
     rfl
@@ -38,13 +46,12 @@ private theorem call_args {v : Val} (h : Header s.mem v n)
     have b : refsValidInMemTb s.mem Retained.indexSlice (.slicePtr q l)
         (lookupLocalFacts (1 + 1) []) (lookupPointeeSize (1 + 1) []) [] [] = .ok () :=
       query.valid
-    dsimp only [entryRefsValidTb,tbRefsValidList]
+    dsimp only [tbRefsValidList]
     rw [a,h.nested,b]
     rfl
-  · cases q with
-    | mk id off width => cases id <;> rfl
-  · cases q with
-    | mk id off width => cases id <;> rfl
+  · apply accessor_disjoint h.nested
+    cases q with
+    | mk id off width => cases id <;> intro _ <;> exact ⟨rfl,rfl⟩
 
 /-- A normal MIR call transfers two shared parameters. Neither the
 caller nor the backing page and index slice are changed. -/

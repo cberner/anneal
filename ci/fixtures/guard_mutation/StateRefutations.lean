@@ -717,6 +717,26 @@ noncomputable def byteViewBody : Body := {
   identity := "guard_mutation::byte_view"
 }
 
+private def borrowedBound (t : MirTy) : MirTy :=
+  .adtEnum ⟨11, 24, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+    [.struct_ ⟨12, 24, 3, [8]⟩ [t], .struct_ ⟨13, 24, 3, [8]⟩ [t],
+     .struct_ ⟨14, 24, 3, []⟩ []]
+
+/-- A reborrowed key must come from a sole matching shared Bound. -/
+theorem refute_m2_bound_signature :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let vec := MirTy.ref .shared (.vec (.int .i8 false))
+    let borrow := fun t => borrowedBound (.ref .shared t)
+    let input := fun t => MirTy.ref .shared (borrowedBound t)
+    let b := fun key out =>
+      { byteViewBody with locals := [borrow out, input key, .unit] }
+    bodyHasNestedRefSignatureV2 (b slice slice) = false ∧
+    bodyHasNestedRefSignatureV2 (b vec vec) = false ∧
+    bodyHasNestedRefSignatureV2 (b slice vec) = true ∧
+    bodyHasNestedRefSignatureV2 { b slice slice with isExternal := true } = true ∧
+    bodyHasNestedRefSignatureV2 { b vec vec with argumentCount := 2 } = true :=
+  ⟨rfl,rfl,rfl,rfl,rfl⟩
+
 theorem admit_state_single_byte_view_parameter :
     bodyHasNestedRefSignatureV2 byteViewBody = false := rfl
 
@@ -761,5 +781,35 @@ theorem refute_state_seeds_deep_arc :
     entryRefsValidTb { localFacts := [] } m 1 ts args = true ∧
       tbLookupMemTag 1 32 tags = some 2 :=
   by decide +kernel
+
+/-- The mutable root loan and the reader slot are in different
+allocations. The backing slice still has to avoid the root. -/
+theorem refute_m2_review_reader_backing :
+    let view := MirTy.struct_ ⟨14, 16, 3, [0]⟩ [.ref .shared (.slice (.int .i8 false))]
+    let bytes := match encodeValV2 .little view
+        (.tuple [.slicePtr ⟨some 2, 0, .isize⟩ 1]) with
+      | .ok bs => bs
+      | .error _ => []
+    let m := entryMemoryWithCaller ⟨[⟨1, 3, .shared, bytes, true⟩,
+      ⟨2, 0, .mut, [.init 8 none, .init 9 none], true⟩]⟩
+    let check := fun implicitWrites offset =>
+      spansPairwiseDisjoint ((true, 2, offset, 1) :: tbEntryValueSpans
+        { implicitWrites := implicitWrites } m 1 [.ref .shared view] [.ptr ⟨some 1, 0, .isize⟩])
+    check true 0 = false ∧ check true 1 = true ∧
+    check false 0 = false ∧ check false 1 = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- A pointer to a slice of stored pairs reaches borrowed bytes, even
+though the pair owns no heap buffer. A plain byte slice has no handles. -/
+theorem refute_m2_pair_slice_pointer :
+    let bytes := MirTy.ref .shared (.slice (.int .i8 false))
+    let pair := MirTy.struct_ ⟨30064771072, 32, 3, [0, 16]⟩ [bytes, bytes]
+    let body := fun t => { byteViewBody with
+      locals := [.unit, .rawPtr .shared (.slice t)] }
+    tyHasHeapHandleTb pair = false ∧
+    isSupportedV2LocalTy (.rawPtr .shared (.slice pair)) = false ∧
+    bodyMixesHeapHandleAndRawPtrTb (body pair) = true ∧
+    bodyMixesHeapHandleAndRawPtrTb (body (.int .i8 false)) = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end GuardMutation

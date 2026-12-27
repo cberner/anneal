@@ -467,11 +467,36 @@ fn collect_crate<'tcx>(
         tcx.hir_body_owners().map(|def| def.local_def_index.as_u32()).collect();
     let cli_stubs = args.resolved_assume_stubs()?;
     let stub_index = build_stub_index(tcx, &body_owners, &cli_stubs, &exclusion_index)?;
+    if (!stub_index.drop_glue.is_empty() || !stub_index.snapshots.is_empty())
+        && (!matches!(scope, ir::Scope::SelectedUnit { .. })
+            || tcx.sess.panic_strategy() != RustcPanicStrategy::Abort
+            || args.concurrent)
+    {
+        return Err(Failure::unsupported(
+            "drop contracts require selected-unit sequential capture with panic=abort",
+        ));
+    }
     let _stub_scope = extract::enter_stub_scope(
         tcx,
         stub_index.reasons.keys().map(|def| def.to_def_id()),
+        stub_index.drop_glue.keys().map(|def| def.to_def_id()),
+        !stub_index.snapshots.is_empty(),
         aliasing_mode,
     );
+    if !stub_index.snapshots.is_empty() && !extract::has_snapshot_contract() {
+        return Err(Failure::unsupported(
+            "snapshot contracts require an explicit byte reader, Arc<[u8]> getter and drop contract on the same lease",
+        ));
+    }
+    let mut leases: Vec<_> = stub_index.drop_glue.iter().collect();
+    leases.sort_unstable_by(|a, b| a.1.cmp(b.1));
+    for (def, path) in leases {
+        if !extract::has_lease_drop_contract(def.to_def_id()) {
+            return Err(Failure::unsupported(format!(
+                "drop contract `{path}` requires an explicit byte access stub"
+            )));
+        }
+    }
     let generics = match scope {
         ir::Scope::Crate { .. } => {
             GenericIndex::new(tcx, &body_owners, &exclusion_index, &stub_index)
@@ -1160,6 +1185,20 @@ fn collect_crate<'tcx>(
                 while let Some(callee) = self.callee_queue.pop_front() {
                     let key = callee.local_def_index.as_u32();
                     if !visited_callees.insert(key) {
+                        continue;
+                    }
+                    if let Some(path) = stub_index.drop_glue.get(&callee) {
+                        match extract::extract_drop_stub(tcx, callee, self.aliasing_mode) {
+                            Ok(extracted) => {
+                                self.body_indices.insert(key, self.raw_bodies.len());
+                                self.push_raw_body(callee, path.clone(), extracted, 0, None);
+                            }
+                            Err(reason) => self.unsupported.push(ir::Unsupported {
+                                def_id: key,
+                                path: path.clone(),
+                                reason,
+                            }),
+                        }
                         continue;
                     }
                     let kind = tcx.def_kind(callee);
@@ -2047,7 +2086,11 @@ fn collect_crate<'tcx>(
         ));
     }
     for (def, _, _) in &state.raw_bodies {
-        ctfe::record_selected_body(def.to_def_id());
+        // A lease-drop contract is a synthetic external signature. Its
+        // struct id is not a callable body and cannot own selected CTFE.
+        if !stub_index.drop_glue.contains_key(def) {
+            ctfe::record_selected_body(def.to_def_id());
+        }
     }
     ctfe::audit_after_analysis(tcx, stdlib_crate);
     let body_indices = state.body_indices;
@@ -2100,6 +2143,18 @@ fn collect_crate<'tcx>(
     let mut feature_stubs = BTreeSet::new();
     let mut bodies = Vec::with_capacity(state.raw_bodies.len());
     let mut extracted_ffi_exports = Vec::new();
+    let snapshots: BTreeSet<_> =
+        state.raw_bodies.iter().flat_map(|(_, _, extracted)| extracted.snapshot_ops()).collect();
+    let mut snapshot_indices = BTreeMap::new();
+    for (i, &op) in snapshots.iter().enumerate() {
+        if !stub_index.snapshots.contains(&op) {
+            return Err(Failure::unsupported(format!(
+                "snapshot operation requires --assume-stub {}",
+                op.path()
+            )));
+        }
+        snapshot_indices.insert(op, state.raw_bodies.len() + i);
+    }
     for (def, path, extracted) in state.raw_bodies {
         let instance_indices = extracted
             .instances()
@@ -2115,7 +2170,12 @@ fn collect_crate<'tcx>(
             .collect::<Result<Vec<_>, String>>();
         let (body, ffi_export) = instance_indices
             .and_then(|indices| {
-                extracted.resolve_with_vtables(&body_indices, &indices, vtables.clone())
+                extracted.resolve_with_vtables(
+                    &body_indices,
+                    &indices,
+                    vtables.clone(),
+                    &snapshot_indices,
+                )
             })
             .map_err(|reason| {
                 Failure::unsupported_items(vec![ir::Unsupported {
@@ -2124,7 +2184,21 @@ fn collect_crate<'tcx>(
                     reason,
                 }])
             })?;
-        if body.is_external() && aliasing_mode == ir::AliasingMode::NoAliasingV2 {
+        // Check the final monomorphized identity as well as the two
+        // selector spellings checked by build_stub_index.
+        if body.is_external()
+            && extract::SnapshotOp::ALL
+                .iter()
+                .any(|op| body.identity().strip_prefix("rust-path-v1::") == Some(op.path()))
+        {
+            return Err(Failure::unsupported(
+                "local stub identity conflicts with a reserved snapshot operation",
+            ));
+        }
+        if body.is_external()
+            && aliasing_mode == ir::AliasingMode::NoAliasingV2
+            && !stub_index.drop_glue.contains_key(&def)
+        {
             let attrs = tcx.codegen_fn_attrs(def.to_def_id());
             if !attrs.target_features.is_empty() || attrs.safe_target_features {
                 feature_stubs.insert(bodies.len());
@@ -2134,6 +2208,9 @@ fn collect_crate<'tcx>(
         if let Some(export) = ffi_export {
             extracted_ffi_exports.push(export);
         }
+    }
+    for op in snapshots {
+        bodies.push(op.external(aliasing_mode, vtables.clone()).map_err(Failure::unsupported)?);
     }
     if !feature_stubs.is_empty()
         && bodies.iter().any(|body| body.calls_feature_stub(&feature_stubs))
@@ -2160,6 +2237,17 @@ fn collect_crate<'tcx>(
         body.collect_enum_ids(&mut admitted_enum_ids);
         body.collect_struct_ids(&mut admitted_struct_ids);
     }
+    // The snapshot key names a sysroot type. Reserve it against
+    // local and synthetic types even if its consumer is in another
+    // body. All other handles must name real local definitions.
+    let mut reserved_structs: BTreeSet<_> = struct_ids.keys().copied().collect();
+    if !stub_index.snapshots.is_empty() {
+        let id = extract::SnapshotOp::ID;
+        if !reserved_structs.insert(id) || enum_ids.contains_key(&id) {
+            return Err(Failure::unsupported("local nominal id collides with byte snapshot"));
+        }
+        admitted_struct_ids.remove(&id);
+    }
     check_admitted_nominal_collisions(tcx, "enum", &enum_ids, &admitted_enum_ids)?;
     check_admitted_nominal_collisions(tcx, "struct", &struct_ids, &admitted_struct_ids)?;
     collisions.check()?;
@@ -2174,7 +2262,7 @@ fn collect_crate<'tcx>(
     }
     ir::check_synthetic_struct_ids(
         &synthetic_structs,
-        &struct_ids.keys().copied().collect(),
+        &reserved_structs,
         &enum_ids.keys().copied().collect(),
     )
     .map_err(Failure::unsupported)?;
@@ -2182,8 +2270,8 @@ fn collect_crate<'tcx>(
     for body in &bodies {
         body.collect_synthetic_unions(&mut synthetic_unions);
     }
-    let union_reserved: BTreeSet<u32> = struct_ids
-        .keys()
+    let union_reserved: BTreeSet<u32> = reserved_structs
+        .iter()
         .chain(enum_ids.keys())
         .copied()
         .chain(synthetic_structs.iter().map(|sty| sty.layout().id()))

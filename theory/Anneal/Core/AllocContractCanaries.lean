@@ -251,8 +251,8 @@ theorem evalVecNew_vecWf {m : MemoryState} {isMut : Bool} {elem : MirTy}
       injection hNew with hv
       subst hv
       refine ⟨danglingAligned lay.alignLog2, 0, 0, rfl, ?_⟩
-      unfold VecWf vecValidInMem ownedHeapBufValidInMem heapBufValidInMem
-        zeroCapPtrValidInMem danglingAligned
+      unfold VecWf vecValidInMem vecBufferValidInMem ownedHeapBufValidInMem
+        heapBufValidInMem zeroCapPtrValidInMem danglingAligned
       rw [hSup]
       dsimp only
       rw [hLay]
@@ -286,7 +286,7 @@ theorem evalVecWithCapacityOutcome_disjoint_and_frame {m m' : MemoryState}
         val = .vec ⟨some m.nextAllocId, 0, .isize⟩ cap 0 ∧
         AllocDisjoint m m.nextAllocId) := by
   unfold evalVecWithCapacityOutcome at hCall
-  cases hSup : isOwnedDataTyV2 elem with
+  cases hSup : canReserveV2 elem with
   | false => rw [hSup] at hCall; cases hCall
   | true =>
     rw [hSup] at hCall
@@ -490,7 +490,7 @@ theorem evalBoxFromVec_inPlace_boxWf {m m' : MemoryState} {elem : MirTy}
       injection hCall with hPair
       refine ⟨(congrArg Prod.fst hPair).symm,
         (congrArg Prod.snd hPair).symm, ?_⟩
-      unfold vecValidInMem at hVec
+      unfold vecValidInMem vecBufferValidInMem at hVec
       cases hSup : isOwnedDataTyV2 elem with
       | false => rw [hSup] at hVec; cases hVec
       | true =>

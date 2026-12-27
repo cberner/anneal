@@ -706,9 +706,14 @@ impl Ty {
         match self {
             Self::Ref { mutability, pointee } => {
                 matches!(pointee.as_ref(), Self::Ref { .. })
+                    || matches!(pointee.as_ref(), Self::Option { elem }
+                        if matches!(elem.as_ref(), Self::Ref { .. }))
                     || (*mutability == Mutability::Mut && is_slice_iterator_state(pointee))
             }
             Self::Tuple { fields } => fields.iter().any(Self::has_nested_ref_v2),
+            Self::Struct(st) => st.fields.iter().any(Self::has_nested_ref_v2),
+            Self::AdtEnum(adt) => adt.variants.iter().any(Self::has_nested_ref_v2),
+            Self::Array { elem, .. } => elem.has_nested_ref_v2(),
             Self::Option { elem } | Self::UnsafeCell { inner: elem } => elem.has_nested_ref_v2(),
             _ => false,
         }
@@ -1684,6 +1689,7 @@ pub enum CoreCallOp {
     Structural {
         op: StructuralOp,
     },
+    SliceAsRefBytes,
     UnitPartialEq {
         is_ne: bool,
     },
@@ -1824,13 +1830,32 @@ pub enum CoreCallOp {
     CowClone,
     CowFromSlice,
     CowFromVec,
+    CowIdentity,
     CowIntoOwned,
     /// `core::ops::Bound::as_ref`.
     BoundAsRef,
     BoundMapBytes,
+    ArcServiceRef,
     ArcAsBytes,
     ArcCloneBytes,
     SliceToVecBytes,
+    IterChain,
+    RangeIsEmpty,
+    OptionOrRange,
+    OptionEqWordRef,
+    DequeExtend,
+    DequePushFront,
+    DequeReserve,
+    DequeLen,
+    VecExtendMove,
+    OptionMapToVec,
+    VecIntoIterNextBack,
+    VecIntoIterRev,
+    OptionVecAsDeref,
+    OptionCloneVec,
+    SliceLastMut,
+    VecPop,
+    SliceToVecUsize,
     /// `<Vec<u8> as Index<RangeFull>>::index`.
     VecIndexFull,
     /// `<str as ToString>::to_string`.
@@ -1841,9 +1866,11 @@ pub enum CoreCallOp {
     VecIntoIter,
     /// `next` on the iterator that `VecIntoIter` makes.
     VecIntoIterNext,
+    /// Collect byte Cows into owned vectors in the original allocation.
+    VecCollectOwned,
     /// `Iterator::take` on a slice iterator over byte `Cow`s.
     SliceTake,
-    /// `Iterator::map` on a slice iterator or the result of `SliceTake`.
+    /// `Iterator::map` on a slice, a bounded iterator, or an owning cursor.
     SliceMap,
     /// `Iterator::take_while` on a zipped byte iterator.
     SliceTakeWhile,
@@ -1936,6 +1963,7 @@ pub enum CoreCallOp {
     VecResize,
     VecExtendFromSlice,
     VecIndex,
+    VecIndexRange,
     VecIndexMut,
     VecDeref,
     VecDerefMut,

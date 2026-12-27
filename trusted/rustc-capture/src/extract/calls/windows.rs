@@ -45,7 +45,7 @@ pub(in crate::extract) fn is_windows_all<'tcx>(
     func: &mir::Operand<'tcx>,
     args: &[Spanned<mir::Operand<'tcx>>],
 ) -> bool {
-    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 {
+    if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2 {
         return false;
     }
     let Some((_, ga, path)) = direct_core_call_callee(tcx, func) else { return false };
@@ -83,6 +83,11 @@ pub(super) fn windows_all<'tcx>(
     };
     if in_cleanup || !is_windows_all(tcx, &body.local_decls, func, args) {
         return Ok(None);
+    }
+    if current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+        && tcx.sess.panic_strategy().unwinds()
+    {
+        return Err("profile v2 Windows::all requires panic=abort".into());
     }
     let (did, ga, _) = direct_core_call_callee(tcx, func).ok_or("missing Iterator::all")?;
     let instance = ty::Instance::try_resolve(tcx, env, did, ga)

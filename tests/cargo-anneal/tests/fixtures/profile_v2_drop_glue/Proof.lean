@@ -655,9 +655,7 @@ private theorem ownedBuf_int_ok {m : MemoryState} {isMut : Bool}
     hLay hLaySz hCapPos hFind hLenEq hAlEq
 
 private theorem ptrGuard_vecU8 :
-    (!isSupportedV2PointeeTy (.vec (.int .i8 false)) &&
-      !(isIteratorReceiverV2 (.vec (.int .i8 false)) ||
-          isOwnedDataTyV2 (.vec (.int .i8 false)))) = false := by decide
+    (unsupportedSizedRefV2 (.vec (.int .i8 false))) = false := by decide
 
 private theorem allocIdListContains_nil (x : AllocId) :
     allocIdListContains x [] = false := rfl
@@ -787,10 +785,10 @@ private theorem readVecFromRef_u8_ok {m : MemoryState} {reqMut : Bool}
       .ok ⟨.int .i8 false, bufPtr, cap, len⟩ := by
   have hZ0 : (UInt64.ofNat 0).toNat = 0 := rfl
   unfold readVecFromRef
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
   dsimp only
-  rw [hRef]; dsimp only; rw [hZ0, hLoad]; dsimp only [vecValidInMem]
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [hRef]; dsimp only; rw [hZ0, hLoad]; dsimp only [vecRefValidInMem, vecBufferValidInMem]
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
   rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
     (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf]; rfl)]
   rw [hBuf]
@@ -1070,7 +1068,7 @@ private theorem evalVecPush_u8_inBounds {m m1 m2 : MemoryState}
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
-      !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
+      !pushElementMatchesV2 (.int .i8 false) (.int .i8 false)) rfl]
   try dsimp only
   rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]
@@ -1174,8 +1172,8 @@ private theorem dropGlueV2_vec_u8_ok {m m1 : MemoryState} {aid : AllocId}
     dropGlueV2 m (.vec (.int .i8 false)) (.vec ⟨some aid, 0, .isize⟩ cap len) =
       .ok m1 := by
   unfold dropGlueV2
-  unfold dropVecV2 vecValidInMem
-  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  unfold dropVecV2 vecRefValidInMem vecBufferValidInMem
+  rw [ite_bool_false (!isVectorElementV2 (.int .i8 false)) rfl]
   rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
     (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hValid]; rfl)]
   rw [hValid, layoutOfTyV2_u8]
@@ -1213,7 +1211,9 @@ private theorem evalStepV2_drop_indirect {p : Program} {frame : FrameState}
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
   rw [hTy, hSlot]; dsimp only
-  rw [ite_bool_false (!isSupportedV2LocalTy ty) (by rw [hSupp]; rfl)]
+  rw [ite_bool_false (!(isSupportedV2LocalTy ty || isPairCursorV2 ty ||
+    isRecordIntoIter ty || isPathCursor ty || isBorrowingVectorV2 ty ||
+    isServiceBufferV2 ty)) (by rw [hSupp]; rfl)]
   rw [ite_bool_false (!tyNeedsDropV2 ty) (by rw [hNeeds]; rfl)]
   rw [hLoad]; dsimp only; rw [hGlue]; dsimp only; rw [hDeinit]; rfl
 

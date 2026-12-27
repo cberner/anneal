@@ -270,7 +270,9 @@ theorem index_memory {m : MemoryState} (plain : PlainSlice m (p,len) raw)
     (UInt64.ofNat y).toNat = _
   rw [toNat_uint64_ofNat_lt left, toNat_uint64_ofNat_lt small]
   unfold execSliceSubsliceOutcome
-  rw [ite_bool_false (show (!isSizedNoRefV2Ty byte) = false from rfl),
+  rw [ite_bool_false (show (!(isSizedNoRefV2Ty byte ||
+      (isSharedRecord byte && Mutability.beq .shared .shared &&
+        Mutability.beq .shared .shared))) = false from rfl),
     ite_bool_false (show (Mutability.beq .shared .shared && Mutability.beq .shared .mut) =
       false from rfl)]
   have valid : refValidInMem m .shared bytes (.slicePtr p len) = .ok () := plain.valid

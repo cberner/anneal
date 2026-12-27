@@ -8,6 +8,9 @@
 
 prelude
 import WriterLive
+-- Reuse the equations for evalTerminatorV2 from the control-flow
+-- proofs. Both imports reach the edit and removal tests.
+import Anneal.MirSymExec.V2.Program.Control
 
 namespace TbTrace
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp

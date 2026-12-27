@@ -62,13 +62,14 @@ theorem indexArgs {m : MemoryState} {v : Val} {n i : Nat}
     Valid m [(accessor,v),(unsigned,usize i)] [accessor,unsigned] [v,usize i] := by
   let ⟨aid, off, _, shape, _⟩ := h.count
   subst v
-  refine ⟨rfl, rfl, ?_, ?_, rfl, rfl⟩
+  refine ⟨rfl, rfl, ?_, Anneal.Redb.LeafHeader.accessor_refs h.nested [] rfl rfl ?_,
+    h.call.owned, h.call.disjoint⟩
   · change (true && (checkValV2 (usize i) unsigned && true)) = true
     rw [valid fit]
     rfl
   · have ok : refsValidInMemTb m accessor (argument aid off) (lookupLocalFacts 1 [])
         (lookupPointeeSize 1 []) [] [] = .ok () := h.valid
-    dsimp only [entryRefsValidTb, tbRefsValidList]
+    dsimp only [tbRefsValidList]
     rw [ok, h.nested]
     rfl
 

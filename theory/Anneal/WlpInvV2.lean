@@ -112,11 +112,11 @@ theorem evalOperandToSlotV2_copy_imm {bl : List MirTy} {l : List LocalSlot}
   | some tyk =>
     rw [hTy] at h
     dsimp only at h
-    cases hS : isSupportedV2LocalTy tyk with
-    | false =>
+    cases hS : unsupportedLocalReadV2 false tyk with
+    | true =>
       rw [hS] at h
       cases h
-    | true =>
+    | false =>
       rw [hS] at h
       cases h
       exact ⟨rfl, rfl, rfl, rfl⟩
@@ -141,11 +141,11 @@ theorem evalOperandToSlotV2_move_imm {bl : List MirTy} {l : List LocalSlot}
   | some tyk =>
     rw [hTy] at h
     dsimp only at h
-    cases hS : isSupportedV2LocalTy tyk with
-    | false =>
+    cases hS : unsupportedLocalReadV2 true tyk with
+    | true =>
       rw [hS] at h
       cases h
-    | true =>
+    | false =>
       rw [hS] at h
       cases hSet : Trusted.MirSemantics.setElem? l k (liveUninitSlot tyk)
         with
@@ -4122,7 +4122,9 @@ theorem WlpV2.drop_imm {p : Program} {body : Body} {bb : BasicBlock}
   dsimp only
   rw [hTy, hSlot]
   dsimp only
-  cases isSupportedV2LocalTy ty with
+  cases (isSupportedV2LocalTy ty || isPairCursorV2 ty ||
+    isRecordIntoIter ty || isPathCursor ty || isBorrowingVectorV2 ty ||
+    isServiceBufferV2 ty) with
   | false =>
     rw [ite_bool_true (b := !false) rfl, attachCallers_fault]
     exact True.intro
@@ -4199,7 +4201,9 @@ theorem WlpV2.drop_indirect {p : Program} {body : Body} {bb : BasicBlock}
   dsimp only
   rw [hTy, hSlot]
   dsimp only
-  cases isSupportedV2LocalTy ty with
+  cases (isSupportedV2LocalTy ty || isPairCursorV2 ty ||
+    isRecordIntoIter ty || isPathCursor ty || isBorrowingVectorV2 ty ||
+    isServiceBufferV2 ty) with
   | false =>
     rw [ite_bool_true (b := !false) rfl, attachCallers_fault]
     exact True.intro

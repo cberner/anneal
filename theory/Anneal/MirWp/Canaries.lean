@@ -984,9 +984,9 @@ private theorem divUsize_abort_of_zero {ps : PanicStrategy} {q : Query}
     rw [evalStepV2Choice_eq_of_noFmt hNoFmt]
     unfold evalStepV2 evalTerminatorV2 evalPrimitiveOperandV2
       evalOperandToSlotV2 readPlaceV2
-    -- State the one type check needed: unfolding `isSupportedV2LocalTy` would
+    -- State the one type check needed: unfolding `unsupportedLocalReadV2` would
     -- bring in an equation for each of its arms.
-    have hSup : isSupportedV2LocalTy .bool = true := rfl
+    have hSup : unsupportedLocalReadV2 false .bool = false := rfl
     simp [divUsizeProgV2, divUsizeBodyV2, Trusted.MirSemantics.getElem?,
       hSup, isPrimitiveReadableTy, assertMsgMayPanicV2,
       evalSingleFrameUnwindPanicV2, activeFrameBody]
@@ -1020,9 +1020,9 @@ theorem canary_safe_contract_v2_div_usize :
       { behaviorPre := fun _ => True,
         effects := { allowAbort := true },
         postAbort := fun _ _ => True } := by
-  -- The one type check needed below; unfolding `isSupportedV2LocalTy` would
+  -- The one type check needed below; unfolding `unsupportedLocalReadV2` would
   -- bring in an equation for each of its arms.
-  have hBoolSup : isSupportedV2LocalTy .bool = true := rfl
+  have hBoolSup : unsupportedLocalReadV2 false .bool = false := rfl
   have hCommon : ∀ (allowAbort : Bool) (q : Query),
       ValidEntryArgsV2 divUsizeBodyV2 q →
       (if allowAbort then True else
@@ -2244,7 +2244,7 @@ theorem canary_structIdRanges_exact (l : StructLayout) (t : MirTy)
     isVectorViewTb (.struct_ l fs) =
       (StructIdRangeV2.vectorView.has l.id && isBufferOwnerTb (.struct_ l fs) &&
         (fs.any fun f => match f with
-          | .vec e => isIntegerRecordTb e || isBytePairTb e
+          | .vec e => isIntegerRecordTb e || isBytePairTb e || isByteCow e
           | _ => false) &&
         (fs.any fun f => match f with
           | .ref .shared (.struct_ h []) => StructIdRangeV2.unreadStorage.has h.id

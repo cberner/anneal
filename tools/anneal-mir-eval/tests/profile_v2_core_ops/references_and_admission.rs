@@ -196,6 +196,26 @@ fn mutable_payload_borrows_keep_the_variant() {
     assert_eq!(borrowed(&ty(wire), "mut", MUT), Unsupported);
 }
 
+/// An empty inner variant can use a niche that no payload uses. Include it
+/// in the set of values that could be written through the returned borrow.
+#[test]
+fn nested_niche_borrows_preserve_both_tags() {
+    let inner = niche_enum(&[]);
+    let variants = [strukt(85, 1, 0, &[]), strukt(86, 1, 0, &[(0, inner.clone())])];
+    let borrowed = |start: &str| {
+        let mut wire = serde_json::to_value(tagged(84, 1, 0, &variants)).unwrap();
+        wire["layout"]["encoding"] =
+            json!({ "kind": "niche", "untagged": 1, "first": 0, "last": 0, "start": start });
+        wire["layout"]["tag_valid_end"] = json!("3");
+        let place = [deref(), downcast(1), field(0, &inner)];
+        let tys = [reference(MUT, inner.clone()), reference(MUT, ty(wire))];
+        let blocks = [block(&[assign(0, borrow("mut", 1, &place))], ret())];
+        run(body(1, &tys, &blocks), &[ptr(1, 0)], &[alloc(1, MUT, &[1])]).0
+    };
+    assert_eq!(borrowed("3"), Returned(ptr(1, 0)));
+    assert_eq!(borrowed("2"), Unsupported);
+}
+
 /// The payload of an `Option<bool>` is the byte that is `2` for `None`, and
 /// that of an `Option<()>` comes after the tag. The payload of a `None` has no
 /// verdict.
@@ -316,4 +336,150 @@ fn a_constant_false_guard_is_a_plain_use() {
     };
     assert_eq!(guarded("use"), Returned(Val::u64(5)));
     assert_eq!(guarded("use_retag"), Unsupported);
+}
+
+/// Admission walks both closure edges even if this run never enters
+/// the block. The second mapper can itself call a restricted function.
+#[test]
+fn child_chain_checks_the_inserted_mapper_and_its_callees() {
+    let check = |inserted: usize, restricted: Option<usize>| {
+        let via = json!({
+            "kind": "call_via", "callee": 1, "args": [], "dst": 0, "target": 0,
+            "via": { "kind": "chain_next", "inserted": inserted }, "unwind": "continue",
+        });
+        let call = json!({
+            "kind": "call", "callee": 3, "args": [], "dst": 0, "target": 1,
+            "unwind": "continue",
+        });
+        let done = block(&[assign(0, usage(constant(&U64, 5)))], ret());
+        let leaf = body(0, &[U64], std::slice::from_ref(&done));
+        let mut bodies = [
+            body(0, &[U64], &[done.clone(), block(&[], via)]),
+            leaf.clone(),
+            body(0, &[U64], &[block(&[], call), done]),
+            leaf,
+        ];
+        if let Some(id) = restricted {
+            bodies[id]["target_feature"] = json!("avx2");
+        }
+        run_program(&program(&bodies), &[], &[]).0
+    };
+    assert_eq!(check(2, None), Returned(Val::u64(5)));
+    assert_eq!(check(4, None), Unsupported);
+    for id in 1..=3 {
+        assert_eq!(check(2, Some(id)), Unsupported);
+    }
+}
+
+fn admits(arity: usize, locals: &[Ty]) -> bool {
+    let wire = program(&[body(arity, locals, &[block(&[], ret())])]);
+    let program = CaptureInput::from_json_str(&wire.to_string()).unwrap().into_program();
+    let config = EvalConfig::profile_v2(anneal_mir_eval::TargetEndian::Little);
+    anneal_mir_eval::eval::validate_body_in_program(&program, &program.bodies[0], &config).is_ok()
+}
+
+/// Sharing a transaction for a query leaves its mutable root and free
+/// queue loans in place. Both entry forms must validate the tracker.
+#[test]
+fn shared_transactions_keep_the_four_live_loans() {
+    use anneal_mir_eval::{MemoryState, memory::refs_valid_in_mem};
+
+    targets::on_each_target(|on| {
+        let (txn, _, allocations) = schema_walk::transaction(on);
+        let check = |access, allocations| {
+            let mem = MemoryState::entry_memory_with_caller(&CallerMemory { allocations }).unwrap();
+            refs_valid_in_mem(&mem, on.endian, &reference(access, txn.clone()), &ptr(7, 0))
+        };
+        for access in [SHARED, MUT] {
+            if targets::words(1) != 8 {
+                // The private Arc layout has two eight-byte counts.
+                assert!(check(access, allocations.clone()).is_err());
+                continue;
+            }
+            check(access, allocations.clone()).unwrap();
+            // Omitting the root, allocator, queue, tracker or backing
+            // storage invalidates even an unused lease.
+            for id in 1..=6 {
+                let mut incomplete = allocations.clone();
+                incomplete.retain(|a| a.alloc_id != id);
+                assert_eq!(check(access, incomplete).unwrap_err().kind, FaultKind::Undefined);
+            }
+        }
+    });
+}
+
+#[test]
+fn transactions_admit_shared_key_queries_only_under_the_declared_loans() {
+    let allocator = ty(json!({
+        "kind":"opaque_handle","id":100,"size":16,"align_log2":3,"field_offsets":[]
+    }));
+    let mut arc = strukt(101, 8, 3, &[(0, raw(SHARED, array(U8, 48)))]);
+    let Ty::Struct(s) = &mut arc else { unreachable!() };
+    s.lean_id = Some((6 << 32) + 102);
+    let queue = Ty::Vec { elem: Box::new(USIZE) };
+    let marker = strukt(103, 0, 0, &[(0, Ty::Unit)]);
+    let txn = |tracker| {
+        strukt(
+            104,
+            32,
+            3,
+            &[
+                (0, reference(MUT, USIZE)),
+                (8, reference(SHARED, allocator.clone())),
+                (16, reference(MUT, queue.clone())),
+                (24, reference(SHARED, tracker)),
+                (32, Ty::Unit),
+                (32, Ty::Unit),
+                (32, marker.clone()),
+            ],
+        )
+    };
+    let key = reference(SHARED, slice(U8));
+    let lookup = reference(SHARED, key.clone());
+    let receiver = reference(MUT, txn(arc.clone()));
+    assert!(admits(2, &[Ty::Unit, receiver.clone(), lookup.clone()]));
+
+    // Only a private local can hold the counted range cursor.
+    let ranges = reference(SHARED, slice(range(USIZE)));
+    let counted = iterator(strukt(316, 24, 3, &[(0, ranges), (16, USIZE)]));
+    let borrow = reference(MUT, counted.clone());
+    assert!(admits(1, &[Ty::Unit, receiver.clone(), counted.clone(), borrow]));
+    assert!(!admits(2, &[Ty::Unit, receiver.clone(), counted.clone()]));
+    assert!(!admits(1, &[counted, receiver.clone()]));
+    assert!(!admits(2, &[lookup.clone(), receiver.clone(), lookup.clone()]));
+    assert!(!admits(2, &[Ty::Unit, receiver.clone(), reference(MUT, key)]));
+    assert!(!admits(2, &[Ty::Unit, receiver, reference(SHARED, reference(SHARED, U64))]));
+    let Ty::Struct(s) = &mut arc else { unreachable!() };
+    s.lean_id = None;
+    assert!(!admits(2, &[Ty::Unit, reference(MUT, txn(arc)), lookup]));
+}
+
+#[test]
+fn reader_and_planner_locals_stay_in_their_signatures() {
+    let bytes = reference(SHARED, slice(U8));
+    let view = reference(SHARED, strukt(317, 24, 3, &[(0, bytes.clone()), (16, USIZE)]));
+    assert!(admits(1, &[USIZE, view.clone()]));
+    assert!(!admits(1, &[view.clone(), view.clone()]));
+    // A different second field is ordinary reference data. It may be
+    // borrowed as a parameter, but this borrow still cannot escape.
+    let data = reference(SHARED, strukt(317, 24, 3, &[(0, bytes), (16, Ty::Bool)]));
+    assert!(admits(1, &[USIZE, data.clone()]));
+    assert!(!admits(1, &[data.clone(), data]));
+
+    let mut pair = strukt(
+        318,
+        32,
+        3,
+        &[(0, reference(SHARED, slice(U8))), (16, reference(SHARED, slice(U8)))],
+    );
+    let Ty::Struct(s) = &mut pair else { unreachable!() };
+    s.lean_id = Some((7 << 32) + 318);
+    let env = strukt(319, 0, 0, &[]);
+    let map = iterator(strukt(320, 16, 3, &[(0, reference(SHARED, slice(pair))), (16, env)]));
+    let result = Ty::Vec { elem: Box::new(range(USIZE)) };
+    let mut plan = [result, map, option(USIZE), option(USIZE), USIZE];
+    assert!(admits(4, &plan));
+    assert!(!admits(3, &plan));
+    plan[3] = view;
+    assert!(!admits(4, &plan));
 }

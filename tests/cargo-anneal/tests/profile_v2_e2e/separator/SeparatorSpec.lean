@@ -16,10 +16,11 @@ open Spec Trusted.MirAst Trusted.MirSemantics
 -- Run checks_pinned_redb_byte_separator in the profile_v2_e2e test binary
 -- with ANNEAL_TEST_REDB pointing to cberner/redb at
 -- c64caaa41b960e0daa5bb3e06e91f88387c39dda. Use the nightly-2026-05-31
--- x86_64-unknown-linux-gnu toolchain and Lean 4.35.0. Both captures use
+-- x86_64-unknown-linux-gnu toolchain and Lean 4.35.0. All captures use
 -- no_std, overflow checks and panic abort, with debug assertions off.
--- The test checks the source digest, captures branch_separator::<&[u8]>
--- with experimental Tree Borrows, checks equality with ByteMir and runs
+-- The test checks the source digest and executes branch_separator::<&[u8]>
+-- in Profile v2. It also captures the same specialization under experimental
+-- Tree Borrows, checks equality with ByteMir and runs
 -- cargo anneal verify for Separator.verify. The receipt's selected roots
 -- are the Profile v2 unit. Its spec closure includes the byte program and
 -- metadata. The byte claim covers the call from the wrapper, including
@@ -80,7 +81,7 @@ def Law (p : Program) (tb : TbProgramMeta) : Prop :=
       Reads cm v k ∧ Routes a b k
 
 -- The primary selection includes the fixed-width separator. The byte
--- specialization needs Tree Borrows for the zipped comparison callback.
+-- specialization uses Tree Borrows for the general callback proof.
 -- Capture it from the same source tree and include that program in the
 -- audited specification so the receipt binds both specializations.
 noncomputable def specs : SpecsV2 :=

@@ -9,6 +9,7 @@
 module
 prelude
 public import Anneal.LoopInvV2.Range
+public import Anneal.LoopInvV2.Slice
 public import Anneal.MirWp.Scalars
 public import Anneal.MirWp.V2Memory.RefValidCore
 
@@ -259,13 +260,25 @@ private theorem struct_decoded {id size al : Nat} {offs : List Nat} {fs : List M
   rw [len, hvs]
   rfl
 
-/-- A struct cursor that fills the cell is a valid `&mut` receiver. -/
+-- An integer range has no borrowed fields or Take budget. Check these
+-- conditions at both concrete layouts before using the shared cell rules.
+private def Plain (m : MemoryState) (ty : MirTy) (v : Val) : Prop :=
+  unsupportedSizedRefV2 ty = false ∧
+  isByteViewV2 ty = false ∧ keyBufferLoansV2 m ty v = .ok [] ∧
+  isBufferCursorV2 ty = false
+
+private theorem notService (l : StructLayout) (fs : List MirTy)
+    (h : (fs.drop (fs.take (fs.length - 2)).length).all isServiceFieldV2 = false) :
+    isServiceBufferV2 (.struct_ l fs) = false := by
+  rw [isServiceBufferV2]
+  rw [h, Bool.and_false]
+  rfl
+
+/-- A plain cursor occupying the entire cell is a valid mutable receiver. -/
 private theorem cell_valid {id size al : Nat} {offs : List Nat} {fs : List MirTy}
     {bytes : List AllocByte} {vs : List Val}
     (hl : layoutOfTyV2 (.struct_ ⟨id, size, al, offs⟩ fs) = some ⟨size, al⟩)
-    (admitted : (!isSupportedV2PointeeTy (.struct_ ⟨id, size, al, offs⟩ fs) &&
-      !(isIteratorReceiverV2 (.struct_ ⟨id, size, al, offs⟩ fs) ||
-        isOwnedDataTyV2 (.struct_ ⟨id, size, al, offs⟩ fs))) = false)
+    (plain : Plain (cell al bytes) (.struct_ ⟨id, size, al, offs⟩ fs) (.tuple vs))
     (freeze : tyContainsUnsafeCellOrAtomic (.struct_ ⟨id, size, al, offs⟩ fs) = false)
     (len : Nat.beq bytes.length size = true)
     (sized : Nat.blt 0 size = true)
@@ -284,18 +297,16 @@ private theorem cell_valid {id size al : Nat} {offs : List Nat} {fs : List MirTy
       some { allocId := 2, alignLog2 := al, mutability := .mut, bytes := bytes } := rfl
   rw [V2Memory.Internal.refValidInMem_ptr_eq _ _ _ _ rfl]
   unfold V2Memory.Internal.refPtrBody
-  rw [admitted, hl]
+  rw [show isKeyEnumReceiverV2 (.struct_ ⟨id, size, al, offs⟩ fs) = false from rfl,
+    plain.1, hl]
   dsimp only
   rw [found]
   dsimp only
   rw [show (!true || !isInBounds _ (UInt64.toNat 0) size ||
     !isAligned _ (UInt64.toNat 0) al) = false from place, sized, freeze]
-  change (match decodeValV2 profileV2TargetEndian (.struct_ ⟨id, size, al, offs⟩ fs)
-      ((bytes.drop 0).take size) with
-    | .ok (some v) => recOwnedValidFromV2 (cell al bytes) true [2] _ v
-    | .ok none => .error .undefined
-    | .error k => .error k) = _
-  rw [whole, dec]
+  rw [show (UInt64.toNat 0) = 0 from rfl, whole, dec]
+  dsimp only
+  rw [plain.2.1, plain.2.2.1]
   exact owned
 
 /-- `Iterator::next` through `&mut` to such a cursor steps the decoded fields.
@@ -306,9 +317,7 @@ private theorem next_cell {id size al : Nat} {offs : List Nat} {fs : List MirTy}
     {step : Val → Except FaultKind (Val × Val)}
     {store : MemPlace → Val → Except FaultKind MemoryState}
     (hl : layoutOfTyV2 (.struct_ ⟨id, size, al, offs⟩ fs) = some ⟨size, al⟩)
-    (admitted : (!isSupportedV2PointeeTy (.struct_ ⟨id, size, al, offs⟩ fs) &&
-      !(isIteratorReceiverV2 (.struct_ ⟨id, size, al, offs⟩ fs) ||
-        isOwnedDataTyV2 (.struct_ ⟨id, size, al, offs⟩ fs))) = false)
+    (plain : Plain (cell al bytes) (.struct_ ⟨id, size, al, offs⟩ fs) (.tuple vs))
     (freeze : tyContainsUnsafeCellOrAtomic (.struct_ ⟨id, size, al, offs⟩ fs) = false)
     (len : Nat.beq bytes.length size = true)
     (sized : Nat.blt 0 size = true)
@@ -334,7 +343,7 @@ private theorem next_cell {id size al : Nat} {offs : List Nat} {fs : List MirTy}
     | succ _ => rfl
   have found : findAllocation 2 (cell al bytes).allocations =
       some { allocId := 2, alignLog2 := al, mutability := .mut, bytes := bytes } := rfl
-  have valid := cell_valid hl admitted freeze len sized whole place hvs owned
+  have valid := cell_valid hl plain freeze len sized whole place hvs owned
   have loaded : loadMutSwapEndpointV2 (cell al bytes) (.struct_ ⟨id, size, al, offs⟩ fs)
       ⟨size, al⟩ Range.ptr = .ok (some Range.point, .tuple vs) := by
     unfold loadMutSwapEndpointV2 loadIndirectV2 readBytes
@@ -357,6 +366,11 @@ private theorem next_cell {id size al : Nat} {offs : List Nat} {fs : List MirTy}
     rw [loaded]
     dsimp only
     rw [hstep]
+    exact Slice.onEmpty_plain (.struct_ ⟨id, size, al, offs⟩ fs) (.tuple vs)
+      (match store Range.point v with
+       | .error k => .error k
+       | .ok m1 => .ok (.optionVal none, m1))
+      (.ok (.optionVal none, cell al bytes)) plain.2.2.2
   · intro x v m hstep hstore
     unfold execIteratorNext
     rw [valid, hl]
@@ -387,6 +401,17 @@ private theorem stored {al : Nat} {bytes : List AllocByte} {ty : MirTy} {v : Val
 noncomputable abbrev halfOpen (id : Nat) (w : IntWidth) (s : Bool) : MirTy :=
   .struct_ ⟨id, 2 * w.byteSize, (intLayout w).alignLog2, [0, w.byteSize]⟩
     [.int w s, .int w s]
+
+private theorem halfOpen_plain (id : Nat) (w : IntWidth) (s : Bool)
+    (m : MemoryState) (v : Val) : Plain m (halfOpen id w s) v := by
+  have ns : isServiceBufferV2 (halfOpen id w s) = false := notService _ _ rfl
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · cases w <;> cases s <;> rfl
+  · cases w <;> rfl
+  · unfold keyBufferLoansV2 isBufferViewV2
+    rw [ns]
+    cases w <;> cases s <;> rfl
+  · cases w <;> rfl
 
 /-- The cursor `i..n` on the stack at the polling site. -/
 noncomputable abbrev mem (w : IntWidth) (s : Bool) (i n : Nat) : MemoryState :=
@@ -464,7 +489,7 @@ theorem poll {id i n : Nat} {w : IntWidth} {s : Bool}
   have next := next_cell (vs := [num w s i, num w s n])
     (step := intRangeIteratorNextValue)
     (store := storeRangeProgress (mem w s i n) (halfOpen id w s))
-    (halfOpen_layout id w s) (by cases w <;> cases s <;> rfl)
+    (halfOpen_layout id w s) (halfOpen_plain id w s _ _)
     rfl (by cases w <;> rfl) (by cases w <;> rfl) (by cases w <;> rfl)
     (by cases w <;> rfl) (halfOpen_fields hi hn) (by cases w <;> rfl)
   have step := halfOpen_step (s := s) hi hn
@@ -538,6 +563,17 @@ noncomputable abbrev closedOffsets (w : IntWidth) : List Nat :=
 noncomputable abbrev closed (id : Nat) (w : IntWidth) (s : Bool) : MirTy :=
   .struct_ ⟨id, 3 * w.byteSize, (intLayout w).alignLog2, closedOffsets w⟩
     [.int w s, .int w s, .bool]
+
+private theorem closed_plain (id : Nat) (w : IntWidth) (s : Bool)
+    (m : MemoryState) (v : Val) : Plain m (closed id w s) v := by
+  have ns : isServiceBufferV2 (closed id w s) = false := notService _ _ rfl
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · cases w <;> cases s <;> rfl
+  · cases w <;> rfl
+  · unfold keyBufferLoansV2 isBufferViewV2
+    rw [ns]
+    cases w <;> cases s <;> rfl
+  · cases w <;> rfl
 
 noncomputable abbrev flag (done : Bool) : AllocByte :=
   .init (if done then 1 else 0) none
@@ -674,7 +710,7 @@ private theorem closed_next {id i n : Nat} {w : IntWidth} {s done : Bool}
         (storeRangeProgress (closedMem w s i n done) (closed id w s)) =
           .ok (.optionVal (some x), m)) :=
   next_cell (vs := [num w s i, num w s n, .bool done])
-    (closed_layout id w s) (by cases w <;> cases s <;> rfl)
+    (closed_layout id w s) (closed_plain id w s _ _)
     rfl (by cases w <;> rfl) (by cases w <;> rfl) (by cases w <;> rfl)
     (by cases w <;> rfl) (closed_fields hi hn) (by cases w <;> rfl)
 
@@ -947,7 +983,7 @@ theorem halfOpen_valid {id i n : Nat} {w : IntWidth} {s : Bool}
     (hi : fits w i) (hn : fits w n) :
     refValidInMem (mem w s i n) .mut (halfOpen id w s) (.ptr Range.ptr) = .ok () :=
   cell_valid (vs := [num w s i, num w s n])
-    (halfOpen_layout id w s) (by cases w <;> cases s <;> rfl)
+    (halfOpen_layout id w s) (halfOpen_plain id w s _ _)
     rfl (by cases w <;> rfl) (by cases w <;> rfl) (by cases w <;> rfl)
     (by cases w <;> rfl) (halfOpen_fields hi hn) (by cases w <;> rfl)
 
@@ -955,7 +991,7 @@ theorem closed_valid {id i n : Nat} {w : IntWidth} {s done : Bool}
     (hi : fits w i) (hn : fits w n) :
     refValidInMem (closedMem w s i n done) .mut (closed id w s) (.ptr Range.ptr) = .ok () :=
   cell_valid (vs := [num w s i, num w s n, .bool done])
-    (closed_layout id w s) (by cases w <;> cases s <;> rfl)
+    (closed_layout id w s) (closed_plain id w s _ _)
     rfl (by cases w <;> rfl) (by cases w <;> rfl) (by cases w <;> rfl)
     (by cases w <;> rfl) (closed_fields hi hn) (by cases w <;> rfl)
 

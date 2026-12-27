@@ -30,6 +30,10 @@ pub(super) enum StructIdRange {
     VectorView = 17179869184,
     /// The `Enumerate`s that the library's own methods run on.
     Enumerate = 21474836480,
+    /// A page-store Arc with its checked payload layout.
+    ServiceArc = 25769803776,
+    /// Pairs of byte-slice loans stored in page builders.
+    StoredPair = 30064771072,
 }
 
 impl StructIdRange {

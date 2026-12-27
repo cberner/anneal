@@ -700,8 +700,7 @@ private theorem vec_facts {m : MemoryState} {pv : PtrVal}
       ownedHeapBufValidInMem m false eT bp cap len = .ok () := by
   unfold refValidInMem at hRef
   rw [layoutOfTyV2_vecE] at hRef; dsimp only at hRef
-  rw [ib_false (!isSupportedV2PointeeTy (.vec eT) &&
-      !(isIteratorReceiverV2 (.vec eT) || isOwnedDataTyV2 (.vec eT)))
+  rw [ib_false (unsupportedSizedRefV2 (.vec eT))
     (by decide)] at hRef
   cases hP : pv.allocId with
   | none =>
@@ -751,12 +750,12 @@ private theorem readVec_ok {m : MemoryState} {pv : PtrVal} {aid : AllocId}
   have hRef' : refValidInMem m (if false = true then .mut else .shared)
       (.vec eT) (.ptr pv) = .ok () := hRef
   unfold readVecFromRef
-  rw [ib_false (!isOwnedDataTyV2 eT) (by decide)]
+  rw [ib_false (!isVectorElementV2 eT) (by decide)]
   dsimp only
   first | rw [hRef'] | rw [hRef]
   dsimp only; rw [hAid]; dsimp only; rw [hLoad]
-  dsimp only [vecValidInMem]
-  rw [ib_false (!isOwnedDataTyV2 eT) (by decide)]
+  dsimp only [vecRefValidInMem, vecBufferValidInMem]
+  rw [ib_false (!isVectorElementV2 eT) (by decide)]
   rw [ib_false (!Nat.blt cap.toNat isizeMaxBytes) (by rw [hCap]; rfl)]
   rw [hOwn]
 

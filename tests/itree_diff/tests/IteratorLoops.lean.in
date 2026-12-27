@@ -58,9 +58,7 @@ theorem reachEnd {p : Program} {post : TerminalOut → Prop} {s c : State} (n : 
 /-- A reference to a struct that holds references is valid when the place is. -/
 theorem holderRef (m : MemoryState) (mu : Mutability) (l : StructLayout)
     (fs : List MirTy) (p : PtrVal)
-    (other : (!isSupportedV2PointeeTy (.struct_ l fs) &&
-      !(isIteratorReceiverV2 (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) =
-        true) :
+    (other : unsupportedSizedRefV2 (.struct_ l fs) = true) :
     refValidInMem m mu (.struct_ l fs) (.ptr p) =
       refHolderValidV2 m mu (.struct_ l fs) p := by
   unfold refValidInMem
@@ -80,21 +78,21 @@ noncomputable abbrev tupleSite : LoopSite tupleId tupleBody .next 11 10 :=
     body := tupleBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev vecsSite : LoopSite vecsId vecsBody .next 13 12 :=
   { id := vecsId, block := 4, index := 6, arg := .move ⟨13, []⟩, dst := 12, target := 5
     body := vecsBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev vecSite : LoopSite vecId vecBody .next 10 9 :=
   { id := vecId, block := 2, index := 6, arg := .move ⟨10, []⟩, dst := 9, target := 3
     body := vecBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev ownedSite :
     LoopSite ownedId ownedBody (.vecNext (.int .i8 false)) 10 9 :=
@@ -117,49 +115,49 @@ noncomputable abbrev revSite :
     body := revBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .nextBack rfl, returns := .option }
+    result := rfl, typed := .nextBack rfl rfl, returns := .option }
 
 noncomputable abbrev skipSite : LoopSite skipId skipBody .next 32 25 :=
   { id := skipId, block := 19, index := 3, arg := .move ⟨32, []⟩, dst := 25, target := 15
     body := skipBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev takeSite : LoopSite takeId takeBody .next 28 25 :=
   { id := takeId, block := 14, index := 4, arg := .move ⟨28, []⟩, dst := 25, target := 15
     body := takeBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev chainASite : LoopSite chainId chainBody .next 70 65 :=
   { id := chainId, block := 49, index := 11, arg := .move ⟨70, []⟩, dst := 65, target := 46
     body := chainBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev chainBSite : LoopSite chainId chainBody .next 64 41 :=
   { id := chainId, block := 32, index := 13, arg := .move ⟨64, []⟩, dst := 41, target := 23
     body := chainBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev filterSite : LoopSite filterId filterBody .next 43 47 :=
   { id := filterId, block := 41, index := 1, arg := .copy ⟨43, []⟩, dst := 47, target := 42
     body := filterBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev collectSite : LoopSite collectId collectBody .next 45 44 :=
   { id := collectId, block := 36, index := 3, arg := .move ⟨45, []⟩, dst := 44, target := 37
     body := collectBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .iter rfl, returns := .option }
+    result := rfl, typed := .iter rfl rfl, returns := .option }
 
 noncomputable abbrev drainSite :
     LoopSite drainId drainBody (.drainNext (itemTy drainBody 12)) 13 12 :=

@@ -49,7 +49,12 @@
 //!   borrow. They never follow the NonNull or visit a reference count.
 //!   In sequential Tree Borrows only, a separately validated Arc
 //!   wrapper clone performs one indivisible relaxed increment in
-//!   tbCloneByteArc. It admits no arbitrary atomic method or pointer.
+//!   tbCloneByteArc. With an explicit page contract, snapshot methods
+//!   are external. A tracker Arc can lend its opaque service through
+//!   Deref. Try, Option and path operations can move a lease without
+//!   accessing its internals. All other fields and generic arguments
+//!   still undergo the atomic check. No arbitrary atomic method or
+//!   pointer is admitted.
 //!   `ptr::read`, `ptr::write`, `ptr::copy`,
 //!   `mem::size_of` and the atomic methods themselves are thus refused.
 //!
@@ -93,6 +98,14 @@ const MAX_ADT_EXPANSIONS: usize = 1024;
 /// that cannot be normalized, an alias that survives normalization, or a walk
 /// that exceeds [`MAX_ADT_EXPANSIONS`] counts as mentioning an atomic.
 pub(crate) fn mentions_core_atomic<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
+    mentions_outside_handle(tcx, t, None)
+}
+
+fn mentions_outside_handle<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    handle: Option<&ir::Ty>,
+) -> bool {
     let typing_env = TypingEnv::fully_monomorphized();
     let Ok(t) = tcx.try_normalize_erasing_regions(typing_env, ty::Unnormalized::new(t)) else {
         return true;
@@ -110,6 +123,18 @@ pub(crate) fn mentions_core_atomic<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> 
             }
             if seen.len() > MAX_ADT_EXPANSIONS {
                 return true;
+            }
+            // Moving an external byte lease through Result cannot
+            // access a private field. Keep checking the error payload,
+            // all peer fields and every generic argument.
+            if let Some(payload) = handle
+                && adt.is_struct()
+                && ((adt.did().is_local() && args.iter().all(|arg| arg.as_region().is_some()))
+                    || (super::has_snapshot_contract() && !adt.did().is_local()))
+                && let Ok(token @ ir::Ty::OpaqueHandle(_)) = super::types::ty(tcx, inner)
+                && payload.contains_stub_handle(&token)
+            {
+                continue;
             }
             for field in adt.all_fields() {
                 match tcx.try_normalize_erasing_regions(typing_env, field.ty(tcx, args)) {
@@ -237,7 +262,7 @@ pub(super) fn check_body<'tcx>(tcx: TyCtxt<'tcx>, body: &mir::Body<'tcx>) -> Res
 
 /// Refuse the `core` call to `def_id` with `fn_args`, classified as `op`, if
 /// its generic arguments or instantiated signature mention an atomic type,
-/// except for the operations documented above. See byte_arc_ty
+/// except for the operations documented above. See arc_ty
 /// and tbReadByteArc for the private ArcInner layout and reborrows.
 pub(super) fn check_core_call<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -248,7 +273,10 @@ pub(super) fn check_core_call<'tcx>(
     if matches!(op, ir::CoreCallOp::PtrCast { .. } | ir::CoreCallOp::OptionUnwrap { .. }) {
         return Ok(());
     }
-    if matches!(op, ir::CoreCallOp::ArcAsBytes | ir::CoreCallOp::ArcCloneBytes) {
+    if matches!(
+        op,
+        ir::CoreCallOp::ArcAsBytes | ir::CoreCallOp::ArcCloneBytes | ir::CoreCallOp::ArcServiceRef
+    ) {
         return Ok(());
     }
     // The authenticated byte Arc is the only source of an atomic in
@@ -274,11 +302,36 @@ pub(super) fn check_core_call<'tcx>(
     // signature's types may be passed unnormalized.
     let sig = tcx.fn_sig(def_id).instantiate(tcx, fn_args).skip_norm_wip();
     let sig = tcx.instantiate_bound_regions_with_erased(sig);
+    // An authenticated path adapter may move the page lease but never
+    // dereference it. Skip only that handle in the signature walk.
+    let path_item = match op {
+        ir::CoreCallOp::VecIntoIter
+        | ir::CoreCallOp::VecIntoIterRev
+        | ir::CoreCallOp::VecIntoIterNextBack => fn_args
+            .types()
+            .next()
+            .and_then(|t| super::calls::lease_path(tcx, t))
+            .and_then(|(_, elem, _)| super::types::ty(tcx, elem).ok()),
+        ir::CoreCallOp::VecPop => fn_args
+            .types()
+            .next()
+            .and_then(|elem| super::types::ty(tcx, elem).ok())
+            .filter(ir::Ty::is_path_element),
+        _ => None,
+    };
+    let handle = match op {
+        ir::CoreCallOp::OptionExpect { inner } if inner.owned_lease_payload() => Some(inner),
+        ir::CoreCallOp::TryBranchResult { ok, .. }
+        | ir::CoreCallOp::FromResidualResult { ok, .. }
+        | ir::CoreCallOp::OptionIsSome { inner: ok }
+        | ir::CoreCallOp::OptionIsNone { inner: ok } => Some(ok),
+        _ => path_item.as_ref(),
+    };
     let mentions = fn_args
         .types()
         .chain(sig.inputs().iter().copied())
         .chain(std::iter::once(sig.output()))
-        .any(|t| mentions_core_atomic(tcx, t));
+        .any(|t| mentions_outside_handle(tcx, t, handle));
     if mentions {
         return Err(format!(
             "core call `{}` is unsupported: outside the byte Arc data borrow only pointer casts and Option unwrap may mention an atomic type",

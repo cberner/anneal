@@ -284,10 +284,34 @@ fn a_borrowed_bound_points_to_the_limit() {
         for kind in [0, 1] {
             let want = Returned(variant(kind, std::slice::from_ref(&limit)));
             assert_eq!(as_ref(1, &USIZE, variant(kind, &[Val::usize_val(5)]), &USIZE), want);
-            assert_eq!(as_ref(2, &bytes(), variant(kind, &[slice_at(1, 0, 3)]), &bytes()), want);
             assert_eq!(as_ref(3, &vec_of(U8), variant(kind, &[VEC]), &vec_of(U8)), want);
-            let by_ref = reference(SHARED, vec_of(U8));
-            assert_eq!(as_ref(1, &by_ref, variant(kind, &[ptr(3, 0)]), &by_ref), want);
+            // A sole shared key Bound can return its borrowed slot.
+            // A caller can also reload the original key through it.
+            for (size, inner, value) in
+                [(2, bytes(), slice_at(1, 0, 3)), (1, reference(SHARED, vec_of(U8)), ptr(3, 0))]
+            {
+                let val = variant(kind, std::slice::from_ref(&value));
+                assert_eq!(as_ref(size, &inner, val.clone(), &inner), want);
+                let input = bound(310, size, inner.clone());
+                let outer = reference(SHARED, inner.clone());
+                let result = bound(320, 1, outer.clone());
+                let get = copy_place(
+                    2,
+                    &[json!({ "kind": "downcast", "variant_idx": kind }), field(0, &outer)],
+                );
+                let blocks = [
+                    block(&[], core_call(json!({"kind":"bound_as_ref"}), &[mv(1)], 2, 1)),
+                    block(
+                        &[assign(3, usage(get)), assign(0, usage(copy_place(3, &[deref()])))],
+                        ret(),
+                    ),
+                ];
+                let types = [inner, reference(SHARED, input.clone()), result, outer];
+                let mut mem = on.memory();
+                mem.push(on.holding(7, &input, &val));
+                let prog = program(&[body(1, &types, &blocks)]);
+                assert_eq!(on.run(prog, &[ptr(7, 0)], &mem).0, Returned(value));
+            }
         }
         assert_eq!(as_ref(1, &USIZE, variant(2, &[]), &USIZE), Returned(variant(2, &[])));
         assert_eq!(as_ref(1, &USIZE, variant(0, &[Val::usize_val(5)]), &bytes()), Unsupported);

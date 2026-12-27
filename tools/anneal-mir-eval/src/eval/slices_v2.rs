@@ -18,7 +18,9 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::slice::from_ref;
 
 use super::{
-    CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping, store_indirect_tracked,
+    CoreCallValue, MoveTracker, exec_ptr_copy_nonoverlapping,
+    options_v2::{is_option, is_option_enum, option_item},
+    store_indirect_tracked,
     values_v2::int_arg,
 };
 use crate::{
@@ -140,6 +142,57 @@ pub(super) fn exec_slice_op_v2(
             check_slice(mem, endian, s.mutability, elem, s.ptr, s.len)?;
             returned(Val::Bool(s.len == 0))
         }
+        CoreCallOp::SliceLastMut => {
+            let [arg] = args else { return Err(signature_mismatch()) };
+            let s = slice_arg(arg).ok_or_else(signature_mismatch)?;
+            let item = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(s.elem.clone()) };
+            if !crate::value::is_plan_or_child(s.elem) || s.mutability != Mutability::Mut {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, Mutability::Mut, s.elem, s.ptr, s.len)?;
+            let last = match s.len.checked_sub(1) {
+                None => None,
+                Some(idx) => Some(Val::Ptr(ptr_add_in_mem(mem, elem_size(s.elem)?, s.ptr, idx)?)),
+            };
+            returned(option_item(dst_ty, &item, last)?)
+        }
+        // A range miss is None. Invalid memory still faults before
+        // the bounds check, just as in execSliceGetRange.
+        CoreCallOp::SliceGetRange { elem } => {
+            let [(src, _), (Ty::Range { elem: idx }, Val::Range { start, end })] = args else {
+                return Err(signature_mismatch());
+            };
+            // Only byte slices have the native option here. The
+            // checked enum representation also admits other integers.
+            let valid = match dst_ty {
+                Ty::Option { elem: slice } => {
+                    crate::value::is_shared_bytes(src) && slice.structural_eq(src)
+                }
+                _ => {
+                    matches!(elem, Ty::Int(_))
+                        && matches!(slice_ref(src), Some((Mutability::Shared, _)))
+                        && is_option_enum(dst_ty, src)
+                }
+            };
+            if !valid {
+                return Err(signature_mismatch());
+            }
+            let item = match exec_subslice(
+                mem,
+                endian,
+                Mutability::Shared,
+                elem,
+                args,
+                src,
+                idx,
+                *start,
+                Some(*end),
+            )? {
+                CoreCallValue::Returned(value) => Some(value),
+                CoreCallValue::Panicked(_) => None,
+            };
+            returned(option_item(dst_ty, src, item)?)
+        }
         CoreCallOp::SliceLast { elem } => {
             let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
             exec_slice_element(mem, endian, elem, &s, s.len.checked_sub(1), dst_ty)
@@ -204,6 +257,30 @@ pub(super) fn exec_slice_op_v2(
             chunk_precheck(mem, endian, elem, is_sized_no_ref_v2, *len, &s)?;
             returned(try_from_slice_result((s.len == *len).then_some(Val::Ptr(s.ptr))))
         }
+        CoreCallOp::SliceCopyWithin { elem } => {
+            let [arg, (Ty::Range { elem: idx }, Val::Range { start, end }), offset] = args else {
+                return Err(signature_mismatch());
+            };
+            let s = slice_arg(arg).ok_or_else(signature_mismatch)?;
+            let offset = int_arg(offset, IntTy::USIZE)?.bits as u64;
+            if s.mutability != Mutability::Mut
+                || !idx.is_usize()
+                || !matches!(elem, Ty::Int(_))
+                || elem != s.elem
+                || *dst_ty != Ty::Unit
+            {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, Mutability::Mut, elem, s.ptr, s.len)?;
+            if start > end || *end > s.len || offset > s.len - (end - start) {
+                return Ok(CoreCallValue::Panicked("copy_within out of range"));
+            }
+            let size = elem_size(elem)?;
+            let src = ptr_add_in_mem(mem, size, s.ptr, *start)?;
+            let dst = ptr_add_in_mem(mem, size, s.ptr, offset)?;
+            super::exec_ptr_copy(mem, moved, elem, src, dst, end - start, true)?;
+            returned(Val::Unit)
+        }
         CoreCallOp::SliceCopyFromSlice { elem } => {
             let [dst, src] = args else { return Err(signature_mismatch()) };
             let (Some(dst), Some(src)) = (slice_arg(dst), slice_arg(src)) else {
@@ -266,9 +343,44 @@ pub(super) fn exec_slice_op_v2(
             }
             _ => Err(signature_mismatch()),
         },
+        CoreCallOp::RangeIsEmpty | CoreCallOp::RangeLen | CoreCallOp::RangeClone => {
+            let [(Ty::Ref { mutability: Mutability::Shared, pointee }, ptr)] = args else {
+                return Err(signature_mismatch());
+            };
+            let load =
+                |ty, p| super::cells_v2::load_pointee(mem, endian, Mutability::Shared, ty, p);
+            let (ty, value) = match pointee.as_ref() {
+                Ty::Ref { mutability: Mutability::Mut, pointee: inner }
+                    if matches!(op, CoreCallOp::RangeLen) =>
+                {
+                    let q = load(pointee, ptr)?;
+                    (inner.as_ref(), load(inner, &q)?)
+                }
+                ty => (ty, load(ty, ptr)?),
+            };
+            let (Ty::Range { elem }, Val::Range { start, end }) = (ty, &value) else {
+                return Err(signature_mismatch());
+            };
+            if !elem.is_usize() {
+                return Err(signature_mismatch());
+            }
+            match op {
+                CoreCallOp::RangeClone if ty.structural_eq(dst_ty) => returned(value),
+                CoreCallOp::RangeIsEmpty if *dst_ty == Ty::Bool => {
+                    returned(Val::Bool(start >= end))
+                }
+                CoreCallOp::RangeLen if dst_ty.is_usize() => {
+                    returned(Val::usize_val(end.saturating_sub(*start)))
+                }
+                _ => Err(signature_mismatch()),
+            }
+        }
         CoreCallOp::RangeNext => exec_range_next(mem, moved, endian, args, dst_ty),
         CoreCallOp::SliceNext => exec_slice_next(mem, moved, endian, args, dst_ty),
         CoreCallOp::SliceIter
+        | CoreCallOp::SliceTake
+        | CoreCallOp::SliceTakeWhile
+        | CoreCallOp::SliceWindows
         | CoreCallOp::SliceIntoIter
         | CoreCallOp::SliceEnumerate
         | CoreCallOp::SliceZip
@@ -287,16 +399,19 @@ fn exec_slice_element(
     index: Option<u64>,
     dst_ty: &Ty,
 ) -> OpResult {
-    let dst_ok = matches!(dst_ty, Ty::Option { elem: r } if matches!(r.as_ref(),
-        Ty::Ref { mutability: Mutability::Shared, pointee } if pointee.structural_eq(elem)));
-    if !is_sized_no_ref_v2(elem) || !elem.structural_eq(s.elem) || !dst_ok {
+    let item = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(elem.clone()) };
+    if !(is_sized_no_ref_v2(elem) || crate::value::is_shared_record(elem))
+        || !elem.structural_eq(s.elem)
+        || !is_option(dst_ty, &item)
+    {
         return Err(signature_mismatch());
     }
     check_slice(mem, endian, Mutability::Shared, elem, s.ptr, s.len)?;
-    let Some(index) = index.filter(|i| *i < s.len) else {
-        return returned(Val::OptionVal(None));
+    let value = match index.filter(|i| *i < s.len) {
+        None => None,
+        Some(i) => Some(Val::Ptr(ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, i)?)),
     };
-    returned(some(Val::Ptr(ptr_add_in_mem(mem, elem_size(elem)?, s.ptr, index)?)))
+    returned(option_item(dst_ty, &item, value)?)
 }
 
 /// `slice.get_unchecked(index)` and `get_unchecked_mut`. An index out of bounds
@@ -370,7 +485,10 @@ fn exec_subslice(
         || !elem.structural_eq(s.elem)
         || !elem.structural_eq(out_elem)
         || req_mut != out_mut
-        || !is_sized_no_ref_v2(elem)
+        || !(is_sized_no_ref_v2(elem)
+            || (crate::value::is_shared_record(elem)
+                && s.mutability == Mutability::Shared
+                && req_mut == Mutability::Shared))
     {
         return Err(signature_mismatch());
     }
@@ -788,6 +906,7 @@ fn slice_iterator_item(sty: &StructTy) -> Option<Ty> {
     let pair = |x: Ty, y: Ty| Ty::Tuple { fields: vec![x, y] };
     match sty.fields.as_slice() {
         [s] => elem_ref(s),
+        [s, Ty::NonZero(IntTy::USIZE)] => Some(s.clone()),
         [s, n] if n.is_usize() => Some(pair(n.clone(), elem_ref(s)?)),
         [s, t] => Some(pair(elem_ref(s)?, elem_ref(t)?)),
         [s, w, Ty::Unit] if w.is_usize() => {
@@ -849,7 +968,17 @@ fn exec_slice_next(
         return Err(signature_mismatch());
     };
     let Ty::Struct(sty) = ty.as_ref() else { return Err(signature_mismatch()) };
-    let item_ty = slice_iterator_item(sty).filter(|_| is_slice_iterator_state(ty));
+    let buffer = crate::value::is_buffer_cursor(ty);
+    let item_ty = if buffer {
+        match sty.fields.as_slice() {
+            [s] | [s, Ty::Int(IntTy::USIZE)] => slice_ref(s)
+                .map(|(mutability, e)| Ty::Ref { mutability, pointee: Box::new(e.clone()) }),
+            _ => None,
+        }
+    } else {
+        slice_iterator_item(sty)
+            .filter(|_| is_slice_iterator_state(ty) || crate::value::is_record_cursor(ty))
+    };
     let dst_ok = matches!((dst_ty, &item_ty), (Ty::Option { elem }, Some(item))
         if elem.structural_eq(item));
     if !dst_ok {
@@ -868,6 +997,41 @@ fn exec_slice_next(
             .ok_or_else(|| FaultDetail::unsupported("enumerate count exceeds usize"))
     };
     let item = match (sty.fields.as_slice(), vals.as_slice()) {
+        // Take decrements the limit before asking for an item. Even a
+        // failed read at the end of the slice consumes one unit.
+        ([s_ty, n_ty], [s, n @ Val::Scalar(limit)]) if buffer => {
+            if !check_val(n, n_ty, true) {
+                return Err(FaultDetail::undefined("invalid take limit"));
+            }
+            let remaining = limit.truncated_bits() as u64;
+            if remaining == 0 {
+                return returned(Val::OptionVal(None));
+            }
+            next[1] = Val::usize_val(remaining - 1);
+            let Some((head, tail)) = take_front(mem, s_ty, s, 1)? else {
+                store_indirect_tracked(mem, moved, endian, ty, place, &Val::Tuple(next), true)?;
+                return returned(Val::OptionVal(None));
+            };
+            next[0] = tail;
+            Val::Ptr(head)
+        }
+        // Each window keeps its full width, but the cursor advances by
+        // only one element. A short suffix yields no more windows.
+        ([s_ty, width @ Ty::NonZero(IntTy::USIZE)], [s @ Val::SlicePtr { ptr, len }, w]) => {
+            if !check_val(w, width, true) {
+                return Err(FaultDetail::undefined("invalid window width"));
+            }
+            let Val::Scalar(n) = w else { return Err(signature_mismatch()) };
+            let size = n.truncated_bits() as u64;
+            if size > *len {
+                return returned(Val::OptionVal(None));
+            }
+            let Some((_, tail)) = take_front(mem, s_ty, s, 1)? else {
+                return Err(signature_mismatch());
+            };
+            next[0] = tail;
+            Val::SlicePtr { ptr: *ptr, len: size }
+        }
         // `chunks_exact` yields a slice of `w` elements, and its `enumerate`
         // pairs that slice with the count.
         ([s_ty, w_ty, last_ty], [s, Val::Scalar(w), last])
@@ -948,6 +1112,42 @@ fn exec_make_iterator(
         (CoreCallOp::SliceIter, [(ty, s)]) => {
             (fields, vals) = (vec![ty.clone()], vec![s.clone()]);
         }
+        (CoreCallOp::SliceTake, [(ty @ Ty::Struct(src), Val::Tuple(vs)), (count, n)])
+            if count.is_usize()
+                && crate::value::is_buffer_cursor(ty)
+                && crate::value::is_buffer_cursor(dst_ty)
+                && src.fields.len() == 1
+                && vs.len() == 1 =>
+        {
+            fields = vec![src.fields[0].clone(), usize_ty];
+            vals = vec![vs[0].clone(), n.clone()];
+        }
+        (
+            CoreCallOp::SliceTakeWhile,
+            [(ty @ Ty::Struct(src), Val::Tuple(vs)), (f, Val::Tuple(env))],
+        ) if env.is_empty()
+            && crate::value::is_byte_zip(ty)
+            && crate::value::is_prefix_cursor(dst_ty)
+            && vs.len() == 2 =>
+        {
+            fields = src.fields.clone();
+            fields.push(f.clone());
+            vals = vs.clone();
+            vals.push(Val::Tuple(vec![]));
+        }
+        (CoreCallOp::SliceWindows, [view, width]) => {
+            let s = shared_slice_arg(core::slice::from_ref(view)).ok_or_else(signature_mismatch)?;
+            if !s.elem.is_usize() {
+                return Err(signature_mismatch());
+            }
+            let n = int_arg(width, IntTy::USIZE)?;
+            check_slice(mem, endian, Mutability::Shared, s.elem, s.ptr, s.len)?;
+            if n.bits == 0 {
+                return Ok(CoreCallValue::Panicked("window size must be non-zero"));
+            }
+            fields = vec![view.0.clone(), Ty::NonZero(IntTy::USIZE)];
+            vals = vec![view.1.clone(), width.1.clone()];
+        }
         (CoreCallOp::SliceChunksExact, [(ty, s), (w_ty, w @ Val::Scalar(_))])
             if w_ty.is_usize() =>
         {
@@ -955,7 +1155,12 @@ fn exec_make_iterator(
             vals = vec![s.clone(), w.clone(), Val::Unit];
         }
         (CoreCallOp::SliceIntoIter, [(ty, val)]) => {
-            if !is_slice_iterator_state(ty) || !ty.structural_eq(dst_ty) {
+            if !(is_slice_iterator_state(ty)
+                || crate::value::is_buffer_cursor(ty)
+                || crate::value::is_record_cursor(ty)
+                || crate::value::is_child_chain(ty, true))
+                || !ty.structural_eq(dst_ty)
+            {
                 return Err(signature_mismatch());
             }
             check_payload_valid(mem, endian, ty, val)?;
@@ -1001,7 +1206,12 @@ fn exec_make_iterator(
     // `makeSliceIterator`.
     let dst_ok = matches!(dst_ty, Ty::Struct(sty) if sty.fields.len() == fields.len()
         && sty.fields.iter().zip(&fields).all(|(a, b)| a.structural_eq(b)));
-    if !dst_ok || !is_slice_iterator_state(dst_ty) {
+    if !dst_ok
+        || !(is_slice_iterator_state(dst_ty)
+            || crate::value::is_record_cursor(dst_ty)
+            || crate::value::is_buffer_cursor(dst_ty)
+            || matches!(op, CoreCallOp::SliceTakeWhile) && crate::value::is_prefix_cursor(dst_ty))
+    {
         return Err(signature_mismatch());
     }
     let zero_width = matches!(op, CoreCallOp::SliceChunksExact)
@@ -1019,7 +1229,7 @@ fn exec_make_iterator(
 }
 
 /// `tryPayloadValidV2`.
-fn check_payload_valid(
+pub(super) fn check_payload_valid(
     mem: &MemoryState,
     endian: TargetEndian,
     ty: &Ty,

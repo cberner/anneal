@@ -45,7 +45,8 @@ private theorem subslice {m : MemoryState}
     (UInt64.ofNat (k + n)).toNat = _
   unfold execSliceSubsliceOutcome
   rw [offset hi, offset (Nat.lt_of_le_of_lt start hi),
-    ite_bool_false (b := !isSizedNoRefV2Ty byte) rfl,
+    ite_bool_false (b := !(isSizedNoRefV2Ty byte || isSharedRecord byte &&
+      Mutability.beq .mut .shared && Mutability.beq .mut .shared)) rfl,
     ite_bool_false (b := Mutability.beq .mut .shared &&
       Mutability.beq .mut .mut) rfl, valid]
   dsimp only

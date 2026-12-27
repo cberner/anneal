@@ -14,7 +14,6 @@ use alloc::{collections::BTreeSet, format, vec, vec::Vec};
 
 use super::{
     CallReturnTarget, EvalConfig, FrameState, LocalSlot, MachineState, ReadSlotVal, StepOutcome,
-    TREE_BORROWS_ONLY_MSG,
     admission_v2::body_call_admitted_v2,
     call_in_place_args_v2, eval_arg_operands_v2, eval_operand_to_slot_v2,
     heap_v2::{alloc_box, fill_box, free_box},
@@ -37,6 +36,8 @@ use crate::{
     },
 };
 
+mod iterators;
+
 type Checked<T = ()> = Result<T, FaultDetail>;
 
 fn unsupported(reason: &'static str) -> FaultDetail {
@@ -57,6 +58,10 @@ pub(super) struct CallSite<'a> {
 /// How the value that a callee returns becomes the value of the call.
 pub(super) enum CallResult<'a> {
     Same,
+    /// A callback result advances an iterator in the suspended caller.
+    Fold(&'a Terminator),
+    IndexSome,
+    GuardSome,
     /// `!=` calls `eq`.
     Negated,
     /// `<`, `<=`, `>` and `>=` call `partial_cmp`.
@@ -86,11 +91,14 @@ pub(super) fn call_result(bb: &Block) -> Option<(CallResult<'_>, UnwindAction)> 
                     CallResult::Ordering { greater: *greater, or_equal: *or_equal }
                 }
                 CallVia::BoxClone { pointee } => CallResult::IntoBox { pointee },
-                // No run makes such a call.
-                CallVia::OptionMap
-                | CallVia::WindowsAll
+                CallVia::OptionMap => CallResult::IndexSome,
+                CallVia::BoolThen => CallResult::GuardSome,
+                CallVia::MapNext | CallVia::ChainNext { .. } => CallResult::IndexSome,
+                CallVia::WindowsAll
+                | CallVia::CollectMap
+                | CallVia::ExtendMap
                 | CallVia::MappedSum
-                | CallVia::PrefixCount => return None,
+                | CallVia::PrefixCount => CallResult::Fold(&bb.terminator),
             };
             (result, *unwind)
         }
@@ -103,6 +111,10 @@ impl CallResult<'_> {
     pub(super) fn of(&self, returned: Val) -> Checked<Val> {
         Ok(match (self, returned) {
             (Self::Same, val) => val,
+            (Self::GuardSome, val) => {
+                Val::AdtVal { variant: 1, payload: alloc::boxed::Box::new(Val::Tuple(vec![val])) }
+            }
+            (Self::IndexSome, val) => Val::OptionVal(Some(alloc::boxed::Box::new(val))),
             (Self::Negated, Val::Bool(eq)) => Val::Bool(!eq),
             (Self::Ordering { greater, or_equal }, Val::AdtVal { variant, payload }) => {
                 match (variant, payload.as_ref()) {
@@ -324,25 +336,45 @@ impl MachineState {
                     && !pointee.is_unsized()
                     && is_owned_data_ty_v2(pointee)
             }
-            CallVia::OptionMapOr => {
+            CallVia::OptionMapOr | CallVia::OptionMap | CallVia::BoolThen => {
                 let args = self.call_args_v2(body, site, config)?;
-                return match select_option_map_or(ret_ty, params, dst_ty, &args)? {
+                let selected = if matches!(via, CallVia::BoolThen) {
+                    super::options_v2::select_bool_then(ret_ty, params, dst_ty, &args)?
+                } else if matches!(via, CallVia::OptionMap) {
+                    super::options_v2::select_index_map(ret_ty, params, dst_ty, &args)?
+                } else {
+                    select_option_map_or(ret_ty, params, dst_ty, &args)?
+                };
+                return match selected {
                     MapOr::Call(inner) => {
                         self.enter_callee_v2(callee, callee_body, inner, site, config)
                     }
                     MapOr::Default(value) => {
+                        // A skipped callback still consumes the captured lease.
+                        if let (CallVia::BoolThen, [_, (ty, v)]) = (via, args.as_slice()) {
+                            crate::memory::refs_valid_in_mem(&self.mem, endian, ty, v)?;
+                        }
                         let target =
-                            site.target.ok_or_else(|| unsupported("map_or without target"))?;
+                            site.target.ok_or_else(|| unsupported("callback without target"))?;
                         self.write_local_v2(&body.local_tys, site.dst_local, value, config)?;
-                        Ok(self.jump(target, format!("option_map_or(->bb{target})")))
+                        let op = match via {
+                            CallVia::BoolThen => "bool_then",
+                            CallVia::OptionMap => "option_map",
+                            _ => "option_map_or",
+                        };
+                        Ok(self.jump(target, format!("{op}(->bb{target})")))
                     }
                 };
             }
-            CallVia::OptionMap
-            | CallVia::WindowsAll
+            CallVia::WindowsAll
+            | CallVia::CollectMap
+            | CallVia::MapNext
+            | CallVia::ChainNext { .. }
+            | CallVia::ExtendMap
             | CallVia::MappedSum
             | CallVia::PrefixCount => {
-                return Err(unsupported(TREE_BORROWS_ONLY_MSG));
+                let call = iterators::Adapter { body, site, callee, callback: callee_body, dst_ty };
+                return call.start(self, program, via, config);
             }
         };
         if !signature_ok {

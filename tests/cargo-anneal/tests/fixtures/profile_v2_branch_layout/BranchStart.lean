@@ -233,14 +233,21 @@ theorem create (h : Source d)
         (first (start d) {id := 1} y 4 body_4
           [.ptr wrapper, PageInput.width d.c.keyWidth]
           [tag 3, widthTag d.c.keyWidth]) := by
+    let m := entryMemoryWithCaller (initCm d)
+    let ⟨loans, roots⟩ := h.stored.wrapperLoans (m := m) rfl
+    have owned : ownedRootsWithVTablesV2 [] m (.ref .shared ty_0) (.ptr wrapper) =
+        some [(false, some 2, []), (false, some 1, [])] := roots
     refine SharedEntry.enter (b := body_4) (cm := initCm d)
       (tys := [.ref .shared ty_0, opt])
       (vals := [.ptr wrapper, PageInput.width d.c.keyWidth])
       (ts := [tag 1, widthTag d.c.keyWidth])
       h.create rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_ ?_ ?_ ?_ enter ?_
     · cases d.c.keyWidth <;> rfl
-    · cases d.c.keyWidth <;> rfl
-    · cases d.c.keyWidth <;> rfl
+    · rw [ownedTreeOkWithVTablesV2, ownedRootsListWithVTablesV2, owned]
+      cases d.c.keyWidth <;> rfl
+    · unfold tbEntryValueSpans
+      rw [loans]
+      cases d.c.keyWidth <;> rfl
     · cases d.c.keyWidth <;> rfl
     · rw [tbRetagParamsLoop]
       dsimp only [lookupLocalFacts, lookupPointeeSize]

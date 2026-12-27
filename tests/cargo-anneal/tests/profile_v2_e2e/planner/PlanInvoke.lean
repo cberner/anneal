@@ -82,6 +82,7 @@ theorem invoke (f : Frame) (n b : Nat) (tag : TbTagVal)
     have start : startQueryTb f.prog cur = some (body_7,.step next) := by
       rw [f.dispatch n b outer]
       rw [pushed]
+      rfl
     exact ⟨z,same,Exact.query (f := callee) (caller := parent) (rest := f.k.rest)
       (vs := [.ptr ptr]) (f.deferred n b) start rfl (select size) rfl rfl
       (input found (key.keep moved) ok) (output ok small) done⟩

@@ -34,15 +34,27 @@ private theorem pageValid (h : Backing d s pg) :
 
 private theorem receiverValid (h : Backing d s pg) :
     entryRefsValidTb {} s.mem 1 [.ref .shared ty_0] [.ptr wrapper] [] =
-      true := by
+      true ∧
+      ownedTreeOkWithVTablesV2 [] s.mem [.ref .shared ty_0] [.ptr wrapper] = true ∧
+      spansPairwiseDisjoint (tbEntryValueSpans {} s.mem 1
+        [.ref .shared ty_0] [.ptr wrapper] []) = true := by
   have nested := (BranchReceiver.wrapperValid h.stored
     (findWrapper h) (pageValid h)).2
   have outer : refsValidInMemTb s.mem (.ref .shared ty_0) (.ptr wrapper)
       (lookupLocalFacts 1 []) (lookupPointeeSize 1 []) [] [] = .ok () := h.ref
-  unfold entryRefsValidTb tbRefsValidList
-  dsimp only
-  rw [outer, nested]
-  rfl
+  let ⟨loans, roots⟩ := h.stored.wrapperLoans (findWrapper h)
+  have owned : ownedRootsWithVTablesV2 [] s.mem (.ref .shared ty_0)
+      (.ptr wrapper) = some [(false, some 2, []), (false, some 1, [])] := roots
+  refine ⟨?_, ?_, ?_⟩
+  · unfold entryRefsValidTb tbRefsValidList
+    dsimp only
+    rw [outer, nested, tbOwnerBorrowSpanList, loans, ownedRootsListWithVTablesV2, owned]
+    rfl
+  · rw [ownedTreeOkWithVTablesV2, ownedRootsListWithVTablesV2, owned]
+    rfl
+  · unfold tbEntryValueSpans
+    rw [loans]
+    rfl
 
 private abbrev locals : Slots :=
   [.immediate none, slot (.ptr wrapper), .immediate none]
@@ -192,10 +204,11 @@ theorem invoke (h : Backing d s pg) (valid : Valid s.mem x)
     rfl
   let ⟨tree, y, vy, active, start, retagged⟩ :=
     SharedCall.retag (s := st) ty_0 none shared valid h.wrapped known rfl
+  let ⟨refs, owned, spans⟩ := receiverValid (s := s) h
   have entered := SharedCall.dispatch (s := st) (x := x) (y := y)
     (prog := p) (mi := tbProgramMeta) rfl rfl body block last term unwind
     place dest lookup rfl rfl rfl rfl rfl ret rfl operands out rfl rfl rfl rfl
-    (receiverValid (s := s) h) rfl rfl start retagged
+    refs owned spans start retagged
   let caller := { f with
     frame := { f.frame with locals := xs }, localTags := ts }
   refine .step entered ?_

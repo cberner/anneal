@@ -249,7 +249,7 @@ theorem useField (rules : Rules) (valid : Valid m x)
   dsimp only [evalOperandToSlotTb, readPlaceTb]
   rw [ty, val]
   dsimp only [slot, tbTouchIndexProjs, resolveIndexProjsV2, consResolvedProjV2]
-  rw [ite_bool_false (b := false && false) rfl]
+  rw [Bool.false_and, ite_bool_false (b := false) rfl]
   dsimp only
   rw [field]
   dsimp only

@@ -1512,9 +1512,9 @@ theorem refute_loaded_ref_fault :
   ⟨rfl, rfl, rfl⟩
 
 /-- Guards `tb_move_variant_without_tree` and `tb_copy_payload_in_memory`: Tree
-Borrows does not support a move out of a variant of an enum in memory, neither
-of one that `readPlaceV2` puts there, where it has no tree, nor of one that was
-there before, nor of the `Option<bool>` of a struct. It does not copy the
+Borrows refuses plain variant moves without a checked allocation tree.
+This includes the plain enum below before and after promotion and the
+`Option<bool>` of a struct. It does not copy the
 payload of an `Option<bool>` in memory either, and refuses that before it reads
 the tag of the enum around it, which is undefined here because the allocation
 has no tree. -/
@@ -1547,5 +1547,95 @@ theorem refute_tb_move_variant_without_tree :
         false ⟨0, [.downcast 0, .field 0 (.option .bool), .downcast 1, .field 0 .bool]⟩ =
       .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+theorem refute_m2_constructor_move :
+    let slice := MirTy.ref .shared (.slice (.int .i8 false))
+    let pair := MirTy.struct_ ⟨30064771072, 32, 3, [0, 16]⟩ [slice, slice]
+    let v := Val.vec ⟨none, 8, .isize⟩ 0 0
+    let read := fun mv => readPlaceV2 [.vec pair] [.immediate (some v)]
+      entryMemory mv ⟨0, []⟩
+    read true = .ok (.vec pair, some v, [.immediate none], entryMemory) ∧
+    read false = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- A stored option can release the entire range. Neither individual
+endpoint nor an unrelated, heap-free payload is a supported move.
+An enum with a heap owner still uses the stored-variant rule. -/
+theorem refute_m2_stored_variant :
+    let slot := LocalSlot.indirect ⟨1, 0⟩
+    let word := MirTy.int .isize false
+    let opt := MirTy.adtEnum ⟨97, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+      [.struct_ ⟨98, 24, 3, []⟩ [], .struct_ ⟨99, 24, 3, [8]⟩ [.range word]]
+    let take := fun t tail => storedVariantMoveV2 t slot
+      (.downcast 1 :: .field 0 (.range word) :: tail)
+    take opt [] = true ∧ take opt [.field 0 word] = false ∧
+    storedVariantMoveV2 dmPlainEnumTy slot [.downcast 1, .field 0 (.int .i8 false)] = false ∧
+    storedVariantMoveV2 dmHeapEnumTy slot [.downcast 1, .field 0 (.box (.int .i8 false))] = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+-- A borrowed plan can move the range after promotion. Extend the
+-- protected reservation from the one-byte test to the full 24-byte
+-- enum. Reading its tag is allowed, deinitializing the payload is not.
+private noncomputable def storedRangeMove (protect : Bool) :
+    Except FaultKind (Option Val × TbTagVal × Except FaultKind (Option Val) ×
+      List MemPtrTag) :=
+  let word := MirTy.int .isize false
+  let opt := MirTy.adtEnum ⟨97, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+    [.struct_ ⟨98, 24, 3, []⟩ [], .struct_ ⟨99, 24, 3, [8]⟩ [.range word]]
+  let slot := LocalSlot.immediate (some (.adtVal 1 (.tuple [.range 3 8])))
+  let st : StateTb :=
+    { frames := [], nextFrameId := 1, nextTag := 1
+      tbState := { frames := [], allocTrees := [] }
+      memTags := [], allocRootTags := [], mem := MemoryState.empty }
+  match promoteLocalToMemoryTb [opt] [slot] [.none] st 0 with
+  | .error k => .error k
+  | .ok (_, mp, ls, ts, s) =>
+    let tree := tbMoveDeinitState.tbState
+    let guarded := { tree with allocTrees := tree.allocTrees.map fun a =>
+      { a with segments := a.segments.map fun v => { v with size := 24 } } }
+    let use := if protect then { s with tbState := guarded, nextTag := 3 } else s
+    let src : Place := ⟨0, [.downcast 1, .field 0 (.range word)]⟩
+    (readPlaceTb [opt] ls ts use true src).map fun (_, v, tv, _, _, out) =>
+      (v, tv, loadIndirectV2 out.mem opt mp, out.memTags)
+
+theorem refute_m2_stored_range_tb :
+    storedRangeMove false =
+      .ok (some (.range 3 8), .none, .ok (some (.adtVal 1 (.tuple [.range 3 8]))), []) ∧
+    storedRangeMove true = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+-- The moved pointer takes its tag with it. Keep the other pointer's
+-- tag in the slot and preserve the whole encoding, including the tag
+-- of the active variant. Observing the backing bytes here does not
+-- authorize the program to use the moved field again.
+private noncomputable def storedOwnerTy : MirTy :=
+  let owner := MirTy.box (.int .i8 false)
+  .adtEnum ⟨100, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+    [.struct_ ⟨101, 24, 3, []⟩ [], .struct_ ⟨102, 24, 3, [8, 16]⟩ [owner, owner]]
+
+private def storedOwner (i : Nat) : Val := .boxPtr ⟨some i, 0, .isize⟩ none
+
+private def storedPair : Val := .adtVal 1 (.tuple [storedOwner 2, storedOwner 3])
+
+private noncomputable def storedOwnerMove :
+    Except FaultKind (Option Val × TbTagVal × Except FaultKind (List AllocByte) ×
+      List MemPtrTag) :=
+  let st : StateTb :=
+    { frames := [], nextFrameId := 1, nextTag := 4
+      tbState := { frames := [], allocTrees := [] }
+      memTags := [], allocRootTags := [], mem := MemoryState.empty }
+  let tags := TbTagVal.some (.seq [.ptrTag (some 2), .ptrTag (some 3)])
+  match promoteLocalToMemoryTb [storedOwnerTy]
+      [.immediate (some storedPair)] [tags] st 0 with
+  | .error k => .error k
+  | .ok (_, mp, ls, ts, s) =>
+    let src : Place := ⟨0, [.downcast 1, .field 0 (.box (.int .i8 false))]⟩
+    (readPlaceTb [storedOwnerTy] ls ts s true src).map fun (_, v, tv, _, _, out) =>
+      (v, tv, readBytes out.mem mp 24 3, out.memTags)
+
+theorem refute_m2_stored_owner_tags :
+    storedOwnerMove = .ok (some (storedOwner 2), .ptrTag (some 2),
+      encodeValV2 profileV2TargetEndian storedOwnerTy storedPair, [⟨1, 16, 3⟩]) :=
+  rfl
 
 end GuardMutation

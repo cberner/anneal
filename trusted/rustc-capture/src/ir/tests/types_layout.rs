@@ -1533,6 +1533,43 @@ fn niche_field_untagged_mirrors_lean() {
     });
 }
 
+fn slice_ptr(elem: Ty) -> Ty {
+    Ty::RawPtr {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
+    }
+}
+
+#[test]
+fn tb_slice_pointers_distinguish_borrowed_pairs_and_plain_bytes() {
+    let bytes = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }),
+    };
+    let pair = StructTy::try_new_stored_byte_pair(32, 3, vec![0, 16], vec![bytes; 2]).unwrap();
+    let pairs = slice_ptr(Ty::Struct(pair));
+    assert!(!pairs.has_heap_handle_tb());
+    assert!(pairs.has_handle_slice_ptr_v2());
+    assert!(!pairs.is_supported_v2_local());
+
+    // Exercise the mixing check directly, even when individual pointer
+    // validation would reject the local first.
+    let none = BTreeSet::new();
+    let length_only = BTreeSet::from([1]);
+    let locals = [Ty::Unit, pairs];
+    assert!(mixes_heap_handle_and_raw_ptr_tb(&locals, &none));
+    assert!(!mixes_heap_handle_and_raw_ptr_tb(&locals, &length_only));
+    let plain = [Ty::Unit, slice_ptr(u8_ty())];
+    assert!(!mixes_heap_handle_and_raw_ptr_tb(&plain, &none));
+
+    let tb = AliasingMode::TreeBorrowsV3;
+    let error = validate_local_tys_for_mode(&locals, &none, tb).unwrap_err();
+    assert!(error.contains("borrowed handles"), "{error}");
+    let error = validate_local_tys_for_mode(&locals, &length_only, tb).unwrap_err();
+    assert!(error.contains("outside the Profile v3"), "{error}");
+    validate_local_tys_for_mode(&plain, &none, tb).unwrap();
+}
+
 #[test]
 fn struct_ty_try_new_mirrors_struct_layout_valid() {
     assert!(StructTy::try_new(1, 0, 0, vec![], vec![]).is_ok());
@@ -1579,13 +1616,7 @@ fn struct_ty_try_new_mirrors_struct_layout_valid() {
         }
         .is_supported_v2_local()
     );
-    // Only a bounds check may hold a raw pointer to a slice of `Vec`s, and no
-    // local one to a slice of owned data that no raw pointer may point to and
-    // that has no heap buffer.
-    let slice_ptr = |elem: Ty| Ty::RawPtr {
-        mutability: Mutability::Shared,
-        pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
-    };
+    // Only a bounds check may hold a raw pointer to a slice of handles.
     let vec_slice_ptr = slice_ptr(Ty::Vec { elem: Box::new(u8_ty()) });
     assert!(vec_slice_ptr.is_supported_v2_local());
     assert!(!slice_ptr(Ty::Range { elem: Box::new(usize_ty()) }).is_supported_v2_local());

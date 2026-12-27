@@ -31,7 +31,7 @@ noncomputable abbrev site : Site prog (.nextBack U) iter (.ref .shared U) :=
     target := 14, body := rev_wordsBody, dstTy := _, out := _
     active := fun _ => rfl
     lookup := ⟨_, _, rfl, rfl, rfl, rfl⟩
-    result := rfl, typed := .nextBack rfl, returns := .option }
+    result := rfl, typed := .nextBack rfl rfl, returns := .option }
 
 variable {bs : List AllocByte} {n k : UInt64}
 

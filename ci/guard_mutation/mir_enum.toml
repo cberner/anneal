@@ -1158,3 +1158,107 @@ anchor = "  | .tuple [.int .isize false, .ref _ e] => isArrayEqElemSupported e"
 replacement = "  | .tuple [.int .isize false, .ref _ e] => true"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_cursor_option_element_only"
+
+[[guards]]
+guard_id = "enum_v2_zip_pair_ids"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Keep a stored byte pair out of the private iterator id range."
+anchor = "def sliceIteratorIdV2 (id : Nat) : Bool :=\n  StructIdRangeV2.iteratorState.has id"
+replacement = "def sliceIteratorIdV2 (id : Nat) : Bool :=\n  Nat.blt 4294967295 id"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_builder_private_cursor"
+
+[[guards]]
+guard_id = "m2_entry_shared"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Retain the shared-only named entry with two byte slices."
+anchor = "(isEntryViewV2 pt || isRemovalPlanV2 pt || isSharedQueryEnv pt)"
+replacement = "(isRemovalPlanV2 pt || isSharedQueryEnv pt)"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_entry_shared"
+
+[[guards]]
+guard_id = "m2_constructor_service_size"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "The service extent must cover at least one byte."
+anchor = "Nat.blt id 17179869184 && Nat.blt 0 size"
+replacement = "Nat.blt id 17179869184"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_constructor_service_size"
+
+[[guards]]
+guard_id = "m2_reader_index"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "The position supplied to a page reader must be a usize."
+anchor = """
+(Nat.beq count 2 && match rest with
+        | .int .isize false :: _ | .ref .shared (.slice (.int .i8 false)) :: _ => true"""
+replacement = """
+(Nat.beq count 2 && match rest with
+        | _ :: _ => true"""
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_reader_index"
+
+[[guards]]
+guard_id = "m2_service_arc_extent"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "The Arc must hold both counts and a nonempty service."
+anchor = "Nat.blt 16 n && Nat.blt n tp.objSizeBound"
+replacement = "Nat.ble 16 n && Nat.blt n tp.objSizeBound"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_service_arc_extent"
+
+[[guards]]
+guard_id = "m2_service_arc_identity"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Only the reserved id range denotes a service Arc."
+anchor = "StructIdRangeV2.serviceArc.has id"
+replacement = "Nat.blt id 30064771072"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_service_arc_extent"
+
+[[guards]]
+guard_id = "m2_builder_cursor"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Only a private iterator can advance a pair buffer."
+anchor = "sliceIteratorIdV2 id && isBytePairV2 elem"
+replacement = "isBytePairV2 elem"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_builder_private_cursor"
+
+[[guards]]
+guard_id = "m2_builder_pair"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Only stored pairs have a checked element layout."
+anchor = "sliceIteratorIdV2 id && isBytePairV2 elem"
+replacement = "sliceIteratorIdV2 id"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_builder_private_cursor"
+
+[[guards]]
+guard_id = "m2_guard_view"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Keep the writer view restricted to a mutable backing slice."
+anchor = "| .ref .mut (.struct_ _ (.ref .shared (.slice (.int .i8 false)) :: _)) => false"
+replacement = "| .ref .mut (.struct_ _ (.ref .shared (.slice (.int .i8 false)) :: _)) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_guard_view"
+
+[[guards]]
+guard_id = "m2_review_option_slot"
+target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
+target_module = "Trusted/MirSemantics/Enum"
+description = "Keep shared niche slots out of ordinary entry and return types."
+anchor = ".ref _ (.ref _ _) | .ref _ (.option (.ref _ _)) => true"
+replacement = ".ref _ (.ref _ _) => true"
+fixture_module = "EnumRefutations"
+theorem_name = "refute_m2_review_option_slot"

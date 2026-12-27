@@ -725,3 +725,75 @@ fixture_module = "IteratorOpsRefutations"
 theorem_name = "refute_iterator_item_union_padding"
 sanity_module = "IteratorOpsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_hint_range_state"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "Only a private range cursor exposes a position for size_hint."
+anchor = "if !Nat.beq tp.ptrBytes 8 || !(isRecordIntoIter ty && isRangePairV2 e) then"
+replacement = "if !Nat.beq tp.ptrBytes 8 then"
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_m2_cursor_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_hint_bound_state"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "Check the cursor identity before reading a page-bound count."
+anchor = "if !Nat.beq tp.ptrBytes 8 || !isBoundCursorV2 ty then"
+replacement = "if !Nat.beq tp.ptrBytes 8 then"
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_m2_cursor_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_hint_range_left"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "A shared borrow must count only unconsumed ranges."
+anchor = "if Nat.ble next.bits.toNat stop.toNat then some (stop.toNat - next.bits.toNat)"
+replacement = "if Nat.ble next.bits.toNat stop.toNat then some stop.toNat"
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_m2_cursor_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_hint_bound_left"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "The owned page-bound source has all its elements before Map."
+anchor = "| .tuple [.vec _ _ stop] => some stop.toNat"
+replacement = "| .tuple [.vec _ _ stop] => none"
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_m2_cursor_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_hint_range_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "The private range layout requires 64-bit pointers."
+anchor = "if !Nat.beq tp.ptrBytes 8 || !(isRecordIntoIter ty && isRangePairV2 e) then"
+replacement = "if !(isRecordIntoIter ty && isRangePairV2 e) then"
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_m2_cursor_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_hint_bound_width"
+target_file = "trusted/lean/Trusted/MirSemantics/Iterators.lean"
+target_module = "Trusted/MirSemantics/Iterators"
+description = "The private bound layout requires 64-bit pointers."
+anchor = "if !Nat.beq tp.ptrBytes 8 || !isBoundCursorV2 ty then"
+replacement = "if !isBoundCursorV2 ty then"
+fixture_module = "IteratorOpsRefutations"
+theorem_name = "refute_m2_cursor_hint"
+sanity_module = "IteratorOpsSanity"
+needs_wf_helper = false

@@ -203,4 +203,30 @@ theorem refute_page_plan_range :
     execCoreContractOpOutcome m .rangeClone args r = .ok (.range 5 2) m :=
   ⟨rfl, rfl⟩
 
+-- The two vectors have the right types when concatenated. Moving
+-- the closure into the second cursor must still be refused before
+-- the reference validity checks on the combined record.
+theorem refute_m2_chain_boundary :
+    let word := MirTy.int .isize false
+    let reader := MirTy.struct_ ⟨901, 32, 3, [0, 8, 16]⟩
+      [.ref .shared (.opaqueHandle ⟨902, 1, 0, []⟩), word, .option word]
+    let env := MirTy.struct_ ⟨903, 8, 3, [0]⟩ [.ref .shared reader]
+    let empty := MirTy.struct_ ⟨904, 0, 0, []⟩ []
+    let page := MirTy.struct_ ⟨905, 16, 3, [0, 8]⟩ [word, word]
+    let bound := MirTy.struct_ ⟨906, 40, 3, [0, 16]⟩ [page, .vec (.int .i8 false)]
+    let fields := [MirTy.range word, .ref .shared env]
+    let rep := [MirTy.ref .shared (.slice bound), empty]
+    let lhs := MirTy.struct_ ⟨4294967297, 24, 3, [0, 16]⟩ fields
+    let rhs := MirTy.struct_ ⟨4294967298, 16, 3, [0, 16]⟩ rep
+    let pair := MirTy.struct_ ⟨4294967299, 40, 3, [0, 16, 24, 40]⟩ (fields ++ rep)
+    let it := Val.range 0 1
+    let f := Val.ptr ⟨some 1, 0, .isize⟩
+    let s := Val.slicePtr ⟨none, 8, .isize⟩ 0
+    let call := fun x y => execCoreContractOpOutcome MemoryState.empty .iterChain
+      [(lhs, .tuple x), (rhs, .tuple y)] pair
+    call [it] [f, s, .tuple []] = .fault .unsupported ∧
+    call [it, f, s] [.tuple []] = .fault .unsupported ∧
+    call [it, f] [s, .tuple []] = .fault .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

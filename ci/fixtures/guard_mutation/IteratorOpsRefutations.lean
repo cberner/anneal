@@ -87,6 +87,38 @@ theorem refute_iterator_size_hint :
       itUnsupported :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Before Rev, the cursor can hold two pairs, a single pair with spare
+capacity or no remaining pairs. Before Map, the entire buffer is available.
+Neither shared query may move the cursor, accept a matching ordinary
+struct or treat padding on a 32-bit target as a 64-bit cursor. -/
+theorem refute_m2_cursor_hint :
+    let pair := MirTy.struct_ ⟨7, 32, 3, [0, 16]⟩ [.range itUsize, .range itUsize]
+    let page := MirTy.struct_ ⟨8, 16, 3, [0, 8]⟩ [itUsize, itUsize]
+    let bound := MirTy.struct_ ⟨9, 40, 3, [0, 16]⟩ [page, itVecU8]
+    let ranges := fun id => MirTy.struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec pair, itUsize]
+    let bounds := fun id => MirTy.struct_ ⟨id, 32, 3, [0]⟩ [.vec bound]
+    let buf := List.replicate 64 (AllocByte.init 0 none)
+    let row := itWord 5 ++ itWord 6 ++ itVecBytes 3 1 1 ++ List.replicate 40 .uninit
+    let query := fun ty bytes data =>
+      itResult 2 (itRun { allocations := [itAlloc 1 3 data, itAlloc 2 3 bytes,
+          itAlloc 3 0 [.init 12 none]], nextAllocId := 4 } .sizeHint .shared ty itHint)
+    let narrow := fun ty =>
+      itResult 2 (@execIteratorOp littleEndian ilp32Layout
+        { allocations := [], nextAllocId := 1 } .sizeHint [(.ref .shared ty, itRef 2)] itHint)
+    let a := fun n i => itVecBytes 1 2 n ++ itWord i
+    let b := itVecBytes 1 2 1 ++ List.replicate 8 .uninit
+    let hint := fun n => Val.tuple [iteratorUsize n, .optionVal (some (iteratorUsize n))]
+    query (ranges 4294967296) (a 2 1) buf = .ok (hint 1, a 2 1) ∧
+    query (ranges 4294967296) (a 1 0) buf = .ok (hint 1, a 1 0) ∧
+    query (ranges 4294967296) (a 2 2) buf = .ok (hint 0, a 2 2) ∧
+    query (bounds 4294967297) b row = .ok (hint 1, b) ∧
+    query (ranges 10) (a 2 1) buf = itUnsupported ∧
+    query (bounds 11) b row = itUnsupported ∧
+    query (ranges 4294967296) (a 2 3) buf = itUnsupported ∧
+    narrow (ranges 4294967296) = itUnsupported ∧
+    narrow (bounds 4294967297) = itUnsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Guards `iterator_slice_next_back_state`, `iterator_slice_next_back_dst`, and
 `iterator_slice_next_back_last`: `next_back` takes the last element of a slice
 iterator, as a reference of the mutability of the slice. -/

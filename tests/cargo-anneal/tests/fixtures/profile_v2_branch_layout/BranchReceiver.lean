@@ -226,6 +226,55 @@ theorem wrapperValid (f : Fields page w n ws bs)
   rw [tbNestedRefsWalk, slice]
   rfl
 
+theorem Fields.wrapperLoans (f : Fields page w n ws bs)
+    (found : findAllocation 2 m.allocations =
+      some ⟨2, 3, .shared, ws, true⟩) :
+    tbOwnerBorrowSpans m (.ref .shared ty_0) (.ptr wrapper) =
+        .ok [(false, 1, 0, (UInt64.ofNat page.length).toNat)] ∧
+      ownedRootsV2 m (.ref .shared ty_0) (.ptr wrapper) =
+        some [(false, some 2, []), (false, some 1, [])] := by
+  -- The receiver and its borrowed slice are different allocations.
+  -- Both the ownership check and the access-span check see the slice.
+  have room : isInBounds ⟨2, 3, .shared, ws, true⟩ 0 16 = true :=
+    Nat.ble_eq_true_of_le (Nat.le_of_eq f.wrapperLength.symm)
+  have bytes : readBytes m ⟨2, 0⟩ 16 3 = .ok ws := by
+    rw [Anneal.MirWp.readBytes_ok_of_alloc found rfl room rfl]
+    exact congrArg Except.ok
+      (List.take_of_length_le (Nat.le_of_eq f.wrapperLength))
+  have stored : loadNonemptySlotV2 m ty_0 ⟨2, 0⟩ = .ok (some (.tuple [view page])) := by
+    change (match readBytes m ⟨2, 0⟩ 16 3 with
+      | .error k => Except.error k
+      | .ok data => decodeValV2 profileV2TargetEndian ty_0 data) = _
+    rw [bytes]
+    exact f.wrapperDecoded
+  let arg := MirTy.ref .shared ty_0
+  let spans := [(false, 1, 0, (UInt64.ofNat page.length).toNat)]
+  have loans : tbOwnerBorrowSpans m arg (.ptr wrapper) = .ok spans := by
+    have shape : spans = [(false, 1, 0, (UInt64.ofNat page.length).toNat * 1)] := by
+      rw [Nat.mul_one]
+    unfold tbOwnerBorrowSpans
+    rw [(f.wrapperRef (m := m) found).2, shape]
+    rfl
+  have viewSpan : addByteViewSpanV2 m (arg, .ptr wrapper) [] = spans := by
+    change (match loadNonemptySlotV2 m ty_0 ⟨2, 0⟩ with
+      | .ok (some v) =>
+        match byteViewSliceV2 ty_0 v with
+        | some (_, q, z) =>
+          match q.allocId with
+          | some id => [(false, id, q.offsetBytes.toNat, z.toNat)]
+          | none => []
+        | none => []
+      | _ => []) = _
+    rw [stored]
+    rfl
+  let forest : List OwnedRootV2 := [(false, some 2, []), (false, some 1, [])]
+  have roots : ownedRootsV2 m arg (.ptr wrapper) = some forest := by
+    change some ((false, some 2, []) :: embeddedRootsV2
+      (addByteViewSpanV2 m (arg, .ptr wrapper) [])) = _
+    rw [viewSpan]
+    rfl
+  exact ⟨loans, roots⟩
+
 private theorem validInput (small : page.length < isizeMaxBytes)
     (hw : fits w) (f : Fields page w n ws bs) :
     ValidEntryArgsTb body_4 (input page ws w) := by
@@ -233,6 +282,10 @@ private theorem validInput (small : page.length < isizeMaxBytes)
   let ⟨outer, nested⟩ := wrapperValid (m := m) f rfl (supply .shared small).2.1
   have ref : refsValidInMemTb m (.ref .shared ty_0) (.ptr wrapper)
       (lookupLocalFacts 1 []) (lookupPointeeSize 1 []) [] [] = .ok () := outer
+  let arg := MirTy.ref .shared ty_0
+  let forest : List OwnedRootV2 := [(false, some 2, []), (false, some 1, [])]
+  let ⟨loans, roots⟩ := f.wrapperLoans (m := m) rfl
+  have owned : ownedRootsWithVTablesV2 [] m arg (.ptr wrapper) = some forest := roots
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · change (true && Nat.blt ws.length isizeMaxBytes && true &&
       allocIdsValid [2] (supplied .shared page).allocations) = true
@@ -247,10 +300,19 @@ private theorem validInput (small : page.length < isizeMaxBytes)
       [.ptr wrapper, width w] [] = true
     unfold entryRefsValidTb tbRefsValidList
     dsimp only
-    rw [ref, nested]
+    rw [ref, nested, tbOwnerBorrowSpanList, loans, ownedRootsListWithVTablesV2, owned]
     cases w <;> rfl
-  · cases w <;> exact fun _ => rfl
-  · cases w <;> rfl
+  · intro _
+    change spansPairwiseDisjoint (tbEntryValueSpans {} m 1
+      [arg, .option (.int .isize false)] [.ptr wrapper, width w] []) = true
+    unfold tbEntryValueSpans
+    dsimp only
+    rw [loans]
+    cases w <;> rfl
+  · change ownedTreeOkV2 m [arg, .option (.int .isize false)]
+      [.ptr wrapper, width w] = true
+    rw [ownedTreeOkV2, ownedRootsListV2, roots]
+    cases w <;> rfl
 
 private theorem validQuery (small : page.length < isizeMaxBytes)
     (f : Fields page w n ws bs) :

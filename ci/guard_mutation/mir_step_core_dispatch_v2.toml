@@ -173,8 +173,8 @@ guard_id = "page_vec_index_full_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "vecIndexFull lends the buffer through its own tag."
-anchor = "| .ok (st2, v, bufTag) => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem bufTag"
-replacement = "| .ok (st2, v, bufTag) => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem tag"
+anchor = "| .ok () => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem bufTag"
+replacement = "| .ok () => reborrowRes st2 (.slicePtr v.ptr v.len) st2.mem tag"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_vec_index_full_tag"
 sanity_module = "StepCoreDispatchSanity"
@@ -1467,7 +1467,8 @@ anchor = """
         runSlice .shared inMut optTy (.ptr p) t0 fun st1 selfTag =>
           let stReadRes : Except FaultKind StateTb :=
             if Nat.beq lay.size 0 then .ok st1
-            else if MirTy.beq optTy (.option (.int .isize false)) then
+            else if MirTy.beq optTy (.option (.int .isize false)) ||
+                MirTy.beq optTy (.option (.vec (.int .i8 false))) then
               tbReadIntegerBytes st1 p selfTag IntWidth.isize.byteSize
             else
               tbAccessMem st1 p.allocId (tbExtractPtrTag? selfTag)
@@ -1482,8 +1483,7 @@ anchor = """
             | .fault k => (.fault k, .none, st2)
             | .panicked => (.panicked, .none, st2)
             | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })"""
-replacement = """
-        execPure .none"""
+replacement = "        execPure .none"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_tb_adt_option_guards"
 sanity_module = "StepCoreDispatchSanity"
@@ -1513,11 +1513,11 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "execCoreCallTb fails closed on payload-enum Option::take over reference/heap-handle payloads"
 anchor = """
-    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        optionTyIsNativeV2 inner || tyHasRefV2 optTy then"""
+if !adtOptionShapeV2 inner vs || (layoutOfTyV2 (.option inner)).isSome ||
+            tyHasRefV2 optTy then Option.none"""
 replacement = """
-    if !adtOptionShapeV2 inner vs || !MirTy.beq dstTy optTy ||
-        optionTyIsNativeV2 inner || false then"""
+if !adtOptionShapeV2 inner vs || (layoutOfTyV2 (.option inner)).isSome ||
+            false then Option.none"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_step_v2_tb_adt_option_guards"
 sanity_module = "StepCoreDispatchSanity"
@@ -2644,9 +2644,9 @@ needs_wf_helper = false
 guard_id = "page_plan_push_capacity"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "A full range vector requires growth outside this fragment"
-anchor = "if !Nat.blt v.len.toNat v.cap.toNat ||"
-replacement = "if !Nat.ble v.len.toNat v.cap.toNat ||"
+description = "A full range vector must grow before the new slot is written."
+anchor = "if Nat.blt v.len.toNat v.cap.toNat then tbPushInCapacity"
+replacement = "if Nat.ble v.len.toNat v.cap.toNat then tbPushInCapacity"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_plan_push"
 sanity_module = "StepCoreDispatchSanity"
@@ -2658,7 +2658,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "A range slot must be accessed through the stored buffer tag"
 anchor = "let t := tbLookupMemTag aid (off + vecPtrOffsetV2) st1.memTags"
-replacement = "let t := v.ptr.allocId"
+replacement = "let t := if MirTy.beq elem (.range (.int .isize false)) then v.ptr.allocId else tbLookupMemTag aid (off + vecPtrOffsetV2) st1.memTags"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_plan_push"
 sanity_module = "StepCoreDispatchSanity"
@@ -2670,7 +2670,7 @@ target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "The insertion writes both words of the range"
 anchor = "match tbAccessMem st1 v.ptr.allocId (tbExtractPtrTag? bufTag) start layout.size .write,"
-replacement = "match tbAccessMem st1 v.ptr.allocId (tbExtractPtrTag? bufTag) start 8 .write,"
+replacement = "match tbAccessMem st1 v.ptr.allocId (tbExtractPtrTag? bufTag) start (if MirTy.beq elem (.range (.int .isize false)) then 8 else layout.size) .write,"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_plan_push"
 sanity_module = "StepCoreDispatchSanity"
@@ -2753,8 +2753,8 @@ guard_id = "page_builder_vec_into_iter_next_position"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "Advance after reading a pair so exhaustion is observable."
-anchor = "let next := usizeScalarVal (i.bits.toNat + 1)"
-replacement = "let next := usizeScalarVal i.bits.toNat"
+anchor = "let next := usizeScalarVal (if back then index else index + 1)"
+replacement = "let next := usizeScalarVal index"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_builder_pairs"
 sanity_module = "StepCoreDispatchSanity"
@@ -2970,8 +2970,16 @@ guard_id = "page_vector_index_bound"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "A spare slot is out of bounds for mutable indexing."
-anchor = "            if !Nat.blt n.bits.toNat v.len.toNat then (.panicked, .none, st3)"
-replacement = "            if !Nat.blt n.bits.toNat v.cap.toNat then (.panicked, .none, st3)"
+anchor = '''          match tbReborrowVal st2 Option.none .default_ false (.ref .mut (.slice e))
+              (.slicePtr v.ptr v.len) bufTag { isFreeze := true } Option.none with
+          | .error k => (.fault k, .none, st2)
+          | .ok (st3, sliceTag) =>
+            if !Nat.blt n.bits.toNat v.len.toNat then (.panicked, .none, st3)'''
+replacement = '''          match tbReborrowVal st2 Option.none .default_ false (.ref .mut (.slice e))
+              (.slicePtr v.ptr v.len) bufTag { isFreeze := true } Option.none with
+          | .error k => (.fault k, .none, st2)
+          | .ok (st3, sliceTag) =>
+            if !Nat.blt n.bits.toNat v.cap.toNat then (.panicked, .none, st3)'''
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_vector_index"
 sanity_module = "StepCoreDispatchSanity"
@@ -2982,8 +2990,12 @@ guard_id = "page_vector_index_tag"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "Mutable indexing requires a tag stored in the buffer pointer."
-anchor = "              (.slicePtr v.ptr v.len) bufTag { isFreeze := true } Option.none with"
-replacement = "              (.slicePtr v.ptr v.len) (.ptrTag v.ptr.allocId) { isFreeze := true } Option.none with"
+anchor = """
+match tbReborrowVal st2 Option.none .default_ false (.ref .mut (.slice e))
+              (.slicePtr v.ptr v.len) bufTag { isFreeze := true } Option.none with"""
+replacement = """
+match tbReborrowVal st2 Option.none .default_ false (.ref .mut (.slice e))
+              (.slicePtr v.ptr v.len) (.ptrTag v.ptr.allocId) { isFreeze := true } Option.none with"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_vector_index"
 sanity_module = "StepCoreDispatchSanity"
@@ -3066,8 +3078,8 @@ guard_id = "page_pair_fresh_loans"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "Use the new pair loans instead of forwarding the input tags."
-anchor = "tbPushInCapacity e s p tag v pair"
-replacement = "tbPushInCapacity e s p tag v (let _ := pair; val)"
+anchor = "tbPushInCapacity e s p tag v valueTag"
+replacement = "tbPushInCapacity e s p tag v (let _ := valueTag; val)"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_pair_push"
 sanity_module = "StepCoreDispatchSanity"
@@ -3078,8 +3090,8 @@ guard_id = "page_pair_frame"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "End the transient push frame and release both protectors."
-anchor = "tbEndTransientSliceCall fid (tbPushInCapacity e s p tag v pair)"
-replacement = "tbPushInCapacity e s p tag v pair"
+anchor = "tbEndTransientSliceCall fid (tbPushInCapacity e s p tag v valueTag)"
+replacement = "tbPushInCapacity e s p tag v valueTag"
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_pair_push"
 sanity_module = "StepCoreDispatchSanity"
@@ -3161,4 +3173,234 @@ replacement = "tbReborrowVal s1 Option.none .default_ false bytes view (let _ :=
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_map_bound"
 sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_vec_collect_owned_mapper"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Require the function item carried by Map."
+anchor = "!MirTy.beq src buf || !MirTy.beq f g then .fault .unsupported"
+replacement = "!MirTy.beq src buf || !MirTy.beq f f || !MirTy.beq g g then .fault .unsupported"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_vec_collect_owned"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_vec_collect_owned_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Return the owning tag for the reused allocation."
+anchor = "| (.ok v m, s) => (.ok v m, t, s)"
+replacement = "| (.ok v m, s) => (.ok v m, .none, s)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_vec_collect_owned"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_vec_into_iter_rev"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Preserve the tag of the buffer owned by the reversed cursor."
+anchor = """else execPure (.seq [t, .none])
+  | .vecIntoIterNext, [(.ref .mut ty,"""
+replacement = """else execPure (.seq [.none, .none])
+  | .vecIntoIterNext, [(.ref .mut ty,"""
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_vec_into_iter_rev"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_iter_chain_left"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Check that the left operand supplies a tag per field."
+anchor = "if !Nat.beq xs.length left.length || !Nat.beq ys.length right.length then"
+replacement = "if !Nat.beq xs.length xs.length || !Nat.beq ys.length right.length then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_iter_chain"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_cursor_iter_chain_right"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Check that the right operand supplies a tag per field."
+anchor = "if !Nat.beq xs.length left.length || !Nat.beq ys.length right.length then"
+replacement = "if !Nat.beq xs.length left.length || !Nat.beq ys.length ys.length then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_iter_chain"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_deque_header_count"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Charge the length write even when extend copies no records."
+anchor = "let countWrite := extend || front"
+replacement = "let countWrite := extend && grow || front"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_deque_header"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_deque_header_head"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Do not write the head on growth of a contiguous deque."
+anchor = "let headWrite := front || !Nat.beq v.len.toNat w.len.toNat"
+replacement = "let headWrite := front || grow"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_deque_header"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_deque_header_capacity"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Growing a deque requires a write to both RawVec words."
+anchor = "let raw := if grow then tbAccessMem s2 p.allocId loan off 16 .write"
+replacement = "let raw := if grow then tbAccessMem s2 p.allocId loan (off + 8) 8 .write"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_deque_header"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_record_growth"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Publish the fresh buffer tag with the grown handle."
+anchor = "let ready := { s2 with memTags := moved ++ s2.memTags }"
+replacement = "let ready := { s2 with memTags := moved ++ s1.memTags }"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_page_plan_push"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_child_growth"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Move the initialized key pointer during child buffer growth."
+anchor = "⟨b, toOff + (t.byteOffset - lo), t.tag⟩ :: tail"
+replacement = "⟨a, toOff + (t.byteOffset - lo), t.tag⟩ :: tail"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_child_growth"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_child_full"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Do not move a partially copied key pointer."
+anchor = "Nat.ble (t.byteOffset + 8) (lo + bytes) then"
+replacement = "Nat.ble (t.byteOffset + 1) (lo + bytes) then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_child_growth"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_tb_pair_range"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Reject stale nested slices even when selecting an empty pair range."
+anchor = "if isBytePairTb e || isByteCow e then"
+replacement = "if isByteCow e then"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_pair_range"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_fix_last_slot"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A mutable plan or spliced child supports Vec dereference followed by last_mut."
+anchor = "Mutability.beq req .mut && !MirTy.beq e (.int .i8 false) && !isPlanOrChild e"
+replacement = "Mutability.beq req .mut && !MirTy.beq e (.int .i8 false)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_m2_last_slot"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_page_growth"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Grow a full or unallocated deferred-free queue before storing a page."
+anchor = "tbPushGrowing e st1 p tag value .none"
+replacement = "tbPushInCapacity e st1 p tag value .none"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_page_plan_push"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_push"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Grow a full replacement vector without losing its owned keys."
+anchor = "if isSplicedChild e || isPageBoundV2 e then"
+replacement = "if isSplicedChild e then"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_page_plan_push"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_empty_vector"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Vec::new must produce an unallocated buffer with a pointer tag slot."
+anchor = "| .ok v => (.ok v st.mem, .ptrTag Option.none, st)"
+replacement = "| .ok v => (.ok v st.mem, .none, st)"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_page_plan_push"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_result_query"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Result::is_ok and is_err must distinguish opposite variants."
+anchor = "let index := match op with | .resultIsOk _ _ => 0 | _ => 1"
+replacement = "let index := match op with | .resultIsOk _ _ => 0 | _ => 0"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_m2_result_query"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_result_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Protect Result with the actual receiver tag. Reject a missing loan."
+anchor = "| .ok () => runSlice .shared .shared ty (.ptr p) t0 fun st1 tag =>"
+replacement = "| .ok () => runSlice .shared .shared ty (.ptr p) (.ptrTag (some 1)) fun st1 tag =>"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_m2_result_query"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "m2_bound_result_payload"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Reject a Result receiver with an uninitialized active reference."
+anchor = "else match refValidInMemTb st.mem .shared ty (.ptr p) recvFacts Option.none vtables with"
+replacement = "else match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "StepCoreDispatchRefutations"
+sanity_module = "StepCoreDispatchSanity"
+theorem_name = "refute_m2_result_query"
 needs_wf_helper = false

@@ -27,18 +27,20 @@ private theorem removeLocals :
     body_0.locals.all isSupportedTbLocalTy = true ∧
     body_0.locals.any containsIteratorV2 = false ∧
     body_0.locals.any tyHasHeapHandleTb = false ∧
+    tyListHasHandleSlicePtrV2 body_0.locals = false ∧
+    body_0.locals.any isTxnLocal = false ∧
     tyListDynTraitIdsAdmittedV2 program.vtables body_0.locals = true := by
-  simp only [body_0, EditTypes.dynTypes, List.append_eq, List.length_append,
-    List.all_append, List.any_append]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  simp only [body_0, EditTypes.dynTypes, EditTypes.handlePointers,
+    List.append_eq, List.length_append, List.all_append, List.any_append]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem admitted : BodyStaticAdmittedTb program body_0 = true := by
-  let ⟨len, supported, noIter, noHeap, dyn⟩ := removeLocals
+  let ⟨len, supported, noIter, noHeap, noPtrs, noTxn, dyn⟩ := removeLocals
   have it : bodyIteratorUsesValidV2 body_0 = true := ReadTypes.iterators noIter
   unfold BodyStaticAdmittedTb programRecTysAndVTablesAdmittedV2
   unfold storageAnnotationsInBounds bodyMixesHeapHandleAndRawPtrTb
   unfold programVTablesAdmittedV2 bodyDynTraitIdsAdmittedV2
-  rw [CompactStart.types, len, supported, it, noHeap, dyn,
+  rw [CompactStart.types, len, supported, it, noHeap, noPtrs, noTxn, dyn,
     show vtablesHaveHeapHandleTb program.vtables = false from rfl,
     Bool.and_false]
   decide

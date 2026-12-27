@@ -391,7 +391,7 @@ pub fn has_heap_handle_v2(ty: &Ty) -> bool {
         | Ty::UnsafeCell { inner }
         | Ty::RecAdt { defn: inner, .. } => has_heap_handle_v2(inner),
         Ty::Tuple { fields } => fields.iter().any(has_heap_handle_v2),
-        Ty::Struct(sty) => sty.fields.iter().any(has_heap_handle_v2),
+        Ty::Struct(sty) => super::is_stored_pair(ty) || sty.fields.iter().any(has_heap_handle_v2),
         Ty::Union(uty) => uty.fields.iter().any(has_heap_handle_v2),
         Ty::AdtEnum(aty) => aty.variants.iter().any(has_heap_handle_v2),
         _ => false,
@@ -646,7 +646,13 @@ pub fn is_supported_nested_ref_v2(inner_pt: &Ty) -> bool {
 /// `Trusted.MirSemantics.isRefEnumTyV2`.
 pub fn is_ref_enum_ty_v2(ty: &Ty) -> bool {
     let Ty::AdtEnum(aty) = ty else { return false };
-    if is_borrowed_range_enum(ty) {
+    // A checked subslice can return a borrowed Continue or Break(None).
+    // Only the residual with a never payload has this shape.
+    if is_borrowed_range_enum(ty)
+        || matches!(super::variant_fields(ty).as_deref(),
+        Some([[slice], [residual]]) if super::is_shared_bytes(slice)
+            && matches!(super::variant_fields(residual).as_deref(), Some([[], [Ty::Never]])))
+    {
         return true;
     }
     let field_ok = |f: &Ty| match f {

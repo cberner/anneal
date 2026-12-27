@@ -29,8 +29,10 @@ variable {d : Data} {s u : StateTb} {x : Heap} {i : EditFlow.Spill}
 private theorem refs (h : Backing d s)
     (found : findAllocation i.id s.mem.allocations = some i.slot)
     (fields : CountReceiver.Fields d.page d.kw d.vw n i.bytes) :
-    entryRefsValidTb {} s.mem 1 [.ref .shared ty_4] [.ptr (pointer i.id)]
-      [] = true := by
+    entryRefsValidTb {} s.mem 1 [.ref .shared ty_4] [.ptr (pointer i.id)] [] = true ∧
+      ownedTreeOkWithVTablesV2 [] s.mem [.ref .shared ty_4] [.ptr (pointer i.id)] = true ∧
+      spansPairwiseDisjoint (tbEntryValueSpans {} s.mem 1
+        [.ref .shared ty_4] [.ptr (pointer i.id)] []) = true := by
   let v := Val.tuple [view d.page, width d.kw, width d.vw, word n]
   have room : checkRefAllocTb s.mem i.id 0 56 (some 3) .shared =
       .ok i.slot := by
@@ -77,9 +79,53 @@ private theorem refs (h : Backing d s)
     dsimp only [v, tbNestedRefsValidAt, tbNestedRefsWalk, tbNestedRefsWalkList]
     rw [tbNestedRefsWalk, slice]
     cases d.kw <;> cases d.vw <;> rfl
-  dsimp only [entryRefsValidTb, tbRefsValidList]
-  rw [outer, nested]
-  rfl
+  -- The spill points at the page. Account for both shared loans
+  -- when checking the value's roots and the call's access spans.
+  let arg := MirTy.ref .shared ty_4
+  let ptr := pointer i.id
+  let spans := [(false, 1, 0, (UInt64.ofNat d.page.length).toNat)]
+  have loans : tbOwnerBorrowSpans s.mem arg (.ptr ptr) = .ok spans := by
+    have shape : spans = [(false, 1, 0, (UInt64.ofNat d.page.length).toNat * 1)] := by
+      rw [Nat.mul_one]
+    unfold tbOwnerBorrowSpans
+    rw [load, shape]
+    unfold v
+    cases d.kw <;> cases d.vw <;> rfl
+  have stored : loadNonemptySlotV2 s.mem ty_4 ⟨i.id, 0⟩ = .ok (some v) := by
+    change (match readBytes s.mem ⟨i.id, 0⟩ 56 3 with
+      | .error k => Except.error k
+      | .ok data => decodeValV2 profileV2TargetEndian ty_4 data) = _
+    have size : isInBounds i.slot 0 56 = true :=
+      Nat.ble_eq_true_of_le (Nat.le_of_eq fields.length.symm)
+    simp only [readBytes, found, size]
+    exact whole
+  have viewSpan : addByteViewSpanV2 s.mem (arg, .ptr ptr) [] = spans := by
+    change (match loadNonemptySlotV2 s.mem ty_4 ⟨i.id, 0⟩ with
+      | .ok (some w) =>
+        match byteViewSliceV2 ty_4 w with
+        | some (_, q, z) =>
+          match q.allocId with
+          | some id => [(false, id, q.offsetBytes.toNat, z.toNat)]
+          | none => []
+        | none => []
+      | _ => []) = _
+    rw [stored]
+    rfl
+  have owned : ownedRootsWithVTablesV2 [] s.mem arg (.ptr ptr) =
+      some [(false, some i.id, []), (false, some 1, [])] := by
+    change some ((false, some i.id, []) :: embeddedRootsV2
+      (addByteViewSpanV2 s.mem (arg, .ptr ptr) [])) = _
+    rw [viewSpan]
+    rfl
+  refine ⟨?_, ?_, ?_⟩
+  · dsimp only [entryRefsValidTb, tbRefsValidList]
+    rw [outer, nested, tbOwnerBorrowSpanList, loans, ownedRootsListWithVTablesV2, owned]
+    rfl
+  · rw [ownedTreeOkWithVTablesV2, ownedRootsListWithVTablesV2, owned]
+    rfl
+  · unfold tbEntryValueSpans
+    rw [loans]
+    rfl
 
 private theorem readCount {m : MemoryState} {ls : Slots} {ts : TbTrace.Tags}
     (found : findAllocation i.id m.allocations = some i.slot)
@@ -173,10 +219,11 @@ theorem invoke {post : TerminalOut → Prop} {f : FrameTb} {rest : List FrameTb}
   have m : SharedMethod.Method program ty_4 3 body_3 none usize := by
     constructor <;> rfl
   have tm : lookupBodyTbMeta 3 body_3.tbMeta tbProgramMeta.bodyMeta = {} := rfl
+  let ⟨entryRefs, owned, spans⟩ := refs (s := s) h found fields
   have entered := dispatch (s := st) (prog := api root) (mi := tbProgramMeta)
     (x := loans x) (y := loans y) rfl rfl body block last term unwind place
     dest m.body m.admitted m.raw m.heap rfl m.empty m.ret m.same operands out tm
-    m.args rfl rfl (refs (s := s) h found fields) rfl rfl
+    m.args rfl rfl entryRefs owned spans
     (beginFrame valid).1 retagged
   refine .step entered ?_
 

@@ -100,17 +100,28 @@ structure BoxModel where
 noncomputable def VecModel.toVal (v : VecModel) : Val :=
   .vec v.ptr v.cap v.len
 
-/-- Decidable check that `v : VecModel` satisfies `Vec` invariants in `m`,
-including `RawVecInner.cap : UsizeNoHighBit` (`cap < isizeMaxBytes`) even for
-ZSTs. -/
-noncomputable def vecValidInMem (m : MemoryState) (isMut : Bool)
+/-- Check the vector buffer and initialized prefix, including
+`RawVecInner.cap : UsizeNoHighBit` (`cap < isizeMaxBytes`) even for ZSTs. -/
+noncomputable def vecBufferValidInMem (m : MemoryState) (isMut : Bool)
     (v : VecModel) : Except FaultKind Unit :=
-  if !isOwnedDataTyV2 v.elem then
-    .error .unsupported
-  else if !Nat.blt v.cap.toNat isizeMaxBytes then
+  if !Nat.blt v.cap.toNat isizeMaxBytes then
     .error .undefined
   else
     ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len
+
+/-- Transferring the buffer to a Box still requires an element type
+with no borrowed keys. Drop also accepts keys and pairs below. -/
+noncomputable def vecValidInMem (m : MemoryState) (isMut : Bool)
+    (v : VecModel) : Except FaultKind Unit :=
+  if !isOwnedDataTyV2 v.elem then .error .unsupported
+  else vecBufferValidInMem m isMut v
+
+/-- For access through a reference, `readVecFromRef` first checks the
+active borrows and nested owned buffers via `refValidInMem`. -/
+noncomputable def vecRefValidInMem (m : MemoryState) (isMut : Bool)
+    (v : VecModel) : Except FaultKind Unit :=
+  if !isVectorElementV2 v.elem then .error .unsupported
+  else vecBufferValidInMem m isMut v
 
 /-- Decidable check that `b : BoxModel` satisfies `Box` invariants in `m`. -/
 noncomputable def boxValidInMem (m : MemoryState) (isMut : Bool)
@@ -305,7 +316,7 @@ noncomputable def unitOutcomeOfExcept :
 or `&mut Vec<elem>`. -/
 noncomputable def readVecFromRef (m : MemoryState) (reqMut : Bool)
     (elem : MirTy) (selfPtr : PtrVal) : Except FaultKind VecModel :=
-  if !isOwnedDataTyV2 elem then
+  if !isVectorElementV2 elem then
     .error .unsupported
   else
     let refMut := if reqMut then Mutability.mut else Mutability.shared
@@ -318,7 +329,7 @@ noncomputable def readVecFromRef (m : MemoryState) (reqMut : Bool)
         match loadIndirectV2 m (.vec elem) ⟨aid, selfPtr.offsetBytes.toNat⟩ with
         | .ok (some (.vec bufPtr cap len)) =>
           let model : VecModel := ⟨elem, bufPtr, cap, len⟩
-          match vecValidInMem m reqMut model with
+          match vecRefValidInMem m reqMut model with
           | .error k => .error k
           | .ok () => .ok model
         | .ok _ => .error .undefined
@@ -373,6 +384,13 @@ noncomputable def evalVecNew (elem : MirTy) : Except FaultKind Val :=
     | none => .error .unsupported
     | some lay => .ok (.vec (danglingAligned lay.alignLog2) 0 0)
 
+/-- A new vector has an empty initialized prefix, so reserving its
+storage creates no element loans. Keep the stored byte formats
+out of the general owned-data predicate. -/
+noncomputable def canReserveV2 (elem : MirTy) : Bool :=
+  isOwnedDataTyV2 elem || isBytePairV2 elem || isBytePairTb elem ||
+    isEntryViewV2 elem || isByteCow elem
+
 /-- `alloc::vec::Vec::<T>::with_capacity(capacity: usize)`, which reaches
 `RawVecInner::try_allocate_in` (`library/alloc/src/raw_vec/mod.rs:446-481`):
 
@@ -395,7 +413,7 @@ capacity field `0`, so the model stores `0` too; a ZST capacity is never
 observable (`vecGrowCap`). -/
 noncomputable def evalVecWithCapacityOutcome (m : MemoryState) (elem : MirTy)
     (cap : UInt64) : CoreCallOutcome :=
-  if !isOwnedDataTyV2 elem then
+  if !canReserveV2 elem then
     .fault .unsupported
   else
     match layoutOfTyV2 elem with
@@ -418,6 +436,19 @@ noncomputable def evalVecLen (m : MemoryState) (elem : MirTy)
   | .error k => .error k
   | .ok v => .ok (usizeScalarVal v.len.toNat)
 
+/-- A push can relocate the buffer. Check both incoming slice loans
+or the active Cow payload against the mutable header, existing storage
+and nested owned allocations before reserving or writing any bytes.
+Use the stored pair's field types even for an immediate tuple. -/
+noncomputable def pushLoansOkV2 (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (value : Val) : Bool :=
+  if !isBorrowingVectorV2 (.vec elem) then true
+  else
+    let tys := [MirTy.ref .mut (.vec elem), elem]
+    let vs := [Val.ptr p, value]
+    refsValidInMem m elem value && ownedTreeOkV2 m tys vs &&
+      spansPairwiseDisjoint (valueAccessSpansList m tys vs)
+
 /-- `alloc::vec::Vec::<T>::push(&mut self, value: T)`, which calls `push_mut`
 (`library/alloc/src/vec/mod.rs:1035-1049`):
 
@@ -437,6 +468,8 @@ noncomputable def evalVecPushOutcome (m : MemoryState) (elem : MirTy)
     (selfPtr : PtrVal) (value : Val) : CoreCallOutcome :=
   if !checkValV2 value elem then
     .fault .unsupported
+  else if !pushLoansOkV2 m elem selfPtr value then
+    .fault .undefined
   else
     match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem,
         encodeValV2 profileV2TargetEndian elem value with
@@ -560,11 +593,12 @@ retires a buffer that `other` points into, reading the source from the
 post-reserve memory faults with `.undefined` rather than copying stale
 bytes. The elided copy is `ptr::copy_nonoverlapping`, so a source that
 overlaps the destination range also faults with `.undefined`. Only data
-elements (`isSupportedV2DataTy`) are admitted, as for `evalVecResizeOutcome`. -/
-noncomputable def evalVecExtendFromSliceOutcome (m : MemoryState)
+elements can be cloned. The separate IntoIter specialization transfers
+ownership and must release the source buffer on success. -/
+noncomputable def appendVecElementsV2 (transfer : Bool) (m : MemoryState)
     (elem : MirTy) (selfPtr srcPtr : PtrVal) (srcLen : UInt64) :
     CoreCallOutcome :=
-  if !isSupportedV2DataTy elem then
+  if !(if transfer then isSplicedChild elem else isSupportedV2DataTy elem) then
     .fault .unsupported
   else
     match readVecFromRef m true elem selfPtr,
@@ -620,6 +654,25 @@ noncomputable def evalVecExtendFromSliceOutcome (m : MemoryState)
               unitOutcomeOfExcept (writeVecToRef m2 selfPtr
                 { v1 with len := UInt64.ofNat newLen })
 
+noncomputable def evalVecExtendFromSliceOutcome :=
+  appendVecElementsV2 false
+
+/-- The specialization for IntoIter transfers the initialized prefix.
+"self.append_elements(iterator.as_slice() as _);" is followed by
+"iterator.forget_remaining_elements_and_dealloc();". Check the
+destination and both ownership trees before the first write.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/spec_extend.rs:31-39. -/
+noncomputable def appendOwnedV2 (m : MemoryState) (elem : MirTy)
+    (p q : PtrVal) (cap len : UInt64) : CoreCallOutcome :=
+  let src := Val.vec q cap len
+  if !isSplicedChild elem then .fault .unsupported
+  else if !spansPairwiseDisjoint (valueAccessSpansList m
+      [.ref .mut (.vec elem), .vec elem] [.ptr p, src]) then .fault .undefined
+  else match ownedValidInMem m true (.vec elem) src with
+    | .error k => .fault k
+    | .ok () => appendVecElementsV2 true m elem p q len
+
 /-- `<alloc::vec::Vec<T> as Index<usize>>::index` and `IndexMut::index_mut`
 (`library/alloc/src/vec/mod.rs:3866-3881`):
 
@@ -646,6 +699,37 @@ noncomputable def evalVecIndexOutcome (m : MemoryState) (reqMut : Mutability)
         match refValidInMem m reqMut elem (.ptr elemPtr) with
         | .error k => .fault k
         | .ok () => .ok (.ptr elemPtr) m
+
+/-- Vec first borrows the initialized slice. Preserve its provenance
+when the returned prefix or suffix has length zero.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/mod.rs:3866-3873
+> Index::index(&**self, index)
+library/core/src/slice/index.rs:435-445,528-530,567-575
+> if let Some(new_len) = usize::checked_sub(self.end, self.start)
+>     && self.end <= slice.len()
+> (0..self.end).index(slice)
+> if self.start > slice.len() {
+>     slice_index_fail(self.start, slice.len(), slice.len())
+-/
+noncomputable def vecSharedRange (m : MemoryState) (elem : MirTy)
+    (p : PtrVal) (len : UInt64) (index : MirTy × Val) : CoreCallOutcome :=
+  -- Both call sites have validated the initialized slice and its
+  -- nested loans. Keep the shared pair layouts out of the generic
+  -- mutable slice operations. All three index forms use the same
+  -- element stride, bounds and provenance.
+  let bounds : Option (Nat × Nat) := match index with
+    | (.range (.int .isize false), .range start stop) => some (start.toNat, stop.toNat)
+    | (.rangeTo (.int .isize false), .rangeTo stop) => some (0, stop.toNat)
+    | (.rangeFrom (.int .isize false), .rangeFrom start) => some (start.toNat, len.toNat)
+    | _ => none
+  match bounds, layoutOfTyV2 elem with
+  | some (start, stop), some lay =>
+    if !Nat.ble start stop || !Nat.ble stop len.toNat then .panicked
+    else match ptrAdvanceElem m lay.size p start with
+      | .error k => .fault k
+      | .ok q => .ok (.slicePtr q (UInt64.ofNat (stop - start))) m
+  | _, _ => .fault .unsupported
 
 /-- `<alloc::vec::Vec<T> as Deref>::deref` and `DerefMut::deref_mut`
 (`library/alloc/src/vec/mod.rs:3789-3805`), which return
@@ -1017,7 +1101,10 @@ noncomputable def dropVecV2
     (glue : MemoryState → Val → Except FaultKind MemoryState) (m : MemoryState)
     (elem : MirTy) (ptr : PtrVal) (cap len : UInt64) :
     Except FaultKind MemoryState :=
-  match vecValidInMem m true ⟨elem, ptr, cap, len⟩, layoutOfTyV2 elem with
+  -- An owning iterator over Copy pairs retains its original buffer.
+  -- Release it even if there are no elements left. Borrowed elements
+  -- never free their referents. Only an owned Cow payload has glue.
+  match vecRefValidInMem m true ⟨elem, ptr, cap, len⟩, layoutOfTyV2 elem with
   | .error k, _ => .error k
   | _, none => .error .unsupported
   | .ok (), some lay =>
@@ -1161,6 +1248,26 @@ noncomputable def dropGlueFuelV2 :
   | 0, _, _, _ => .error .unsupported
   | fuel + 1, m, ty, v => dropGlueRecV2 (dropGlueFuelV2 fuel) none m ty v
 
+/-- IntoIter's drop guard uses "self.0.dealloc_only();" after
+"ptr::drop_in_place(guard.0.as_raw_mut_slice());". A page path's
+unvisited interval contains opaque leases with external destructors.
+Stop at that boundary. Never visit a consumed prefix again or free a
+path with leases outstanding.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/into_iter.rs:541-559. -/
+noncomputable def exhaustedPathV2 (m : MemoryState) (ty : MirTy) (vs : List Val) :
+    Except FaultKind (PtrVal × Nat) :=
+  match ty, vs with
+  | .struct_ _ [.vec elem, _], [.vec p cap len, .scalar first] =>
+    if !isPathCursor ty || !checkValV2 (.scalar first) (.int .isize false) ||
+        !Nat.beq first.bits.toNat len.toNat then .error .unsupported
+    else match ownedValidInMem m true (.vec elem) (.vec p cap len),
+        layoutOfTyV2 elem with
+      | .ok (), some lay => .ok (p, cap.toNat * lay.size)
+      | .error k, _ => .error k
+      | _, none => .error .unsupported
+  | _, _ => .error .unsupported
+
 mutual
   /-- Run the drop glue of value `v : ty` against `m`:
   - `Vec` and `Box` handles drop their elements or pointee and then free their
@@ -1211,7 +1318,11 @@ mutual
         match dropGlueItemsV2 m vs ts with
         | .error k => .error k
         | .ok m1 => dropGlueFieldsV2 m1 ts vs
-      else dropGlueFieldsV2 m ts vs
+      else if !isPathCursor (.struct_ l ts) then dropGlueFieldsV2 m ts vs
+      else match exhaustedPathV2 m (.struct_ l ts) vs with
+        | .error k => .error k
+        | .ok (ptr, size) =>
+          if Nat.beq size 0 then .ok m else retireHeapBuffer m ptr
     | .option _, .optionVal none => .ok m
     | .option inner, .optionVal (some v) => dropGlueV2 m inner v
     | .adtEnum _ vs, .adtVal i p => dropGlueNthV2 m vs i p
@@ -1285,6 +1396,67 @@ noncomputable def isFullByteIndex : List (MirTy × Val) → Bool
       (.struct_ l [], .tuple [])] =>
     Nat.beq l.size 0 && Nat.beq l.alignLog2 0 && l.fieldOffsets.isEmpty
   | _ => false
+
+/-- A stored pair yields an immediate tuple. Records and ranges
+retain their concrete layout. A path transfers ownership of the
+lease to the caller. The cursor always retains the allocation. -/
+noncomputable def recordItemV2 (ty dst : MirTy) (v : Option Val) (m : MemoryState) :
+    CoreCallOutcome :=
+  match dst with
+  | .adtEnum _ vs =>
+    if !(isStorageRecord ty || isPathElement ty) || !adtOptionShapeV2 ty vs then .fault .unsupported
+    else match v with
+      | none => .ok (.adtVal 0 (.tuple [])) m
+      | some item => .ok (.adtVal 1 (.tuple [item])) m
+  | .option t =>
+    let elem := match ty with
+      | .struct_ _ fs => if isBytePairV2 ty then MirTy.tuple fs else ty
+      | _ => ty
+    if !MirTy.beq t elem then .fault .unsupported else .ok (.optionVal v) m
+  | _ => .fault .unsupported
+
+/-- Advance the owned iterator once per successful read. The stored
+pair uses the compiler's actual offsets. A path drains the remaining
+interval before freeing the allocation including spare capacity.
+"let old = self.ptr;" "old.add(1)" "ptr.read()" (rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/into_iter.rs:262-269). Rev delegates to
+"self.iter.next_back()" (library/core/src/iter/adapters/rev.rs:53).
+On nonempty paths "self.end = self.end.sub(1);" precedes
+"Some(ptr::read(self.end))" (into_iter.rs:438-444, same pin). -/
+noncomputable def nextRecordV2 (back : Bool) (m : MemoryState)
+    (args : List (MirTy × Val)) (dst : MirTy) : CoreCallOutcome :=
+  match args with
+  | [(.ref .mut ty, .ptr p)] =>
+    match ty, p.allocId with
+    | .struct_ _ [.vec elem, _], some aid =>
+      if !(isReversibleCursorV2 ty || (!back && (isPairCursorV2 ty || isRecordIntoIter ty))) then
+        .fault .unsupported
+      else match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+        | .error k => .fault k
+        | .ok none => .fault .undefined
+        | .ok (some (.tuple [.vec q _ len, .scalar i])) =>
+          if Nat.beq i.bits.toNat len.toNat then recordItemV2 elem dst none m
+          else if Nat.blt len.toNat i.bits.toNat then .fault .undefined
+          else match q.allocId, layoutOfTyV2 elem with
+            | none, _ => .fault .undefined
+            | _, none => .fault .unsupported
+            | some bid, some l =>
+              let index := if back then len.toNat - 1 else i.bits.toNat
+              let pos := usizeScalarVal (if back then index else index + 1)
+              let field := if back then vecLenOffsetV2 else 24
+              let slot := p.offsetBytes.toNat + field
+              match storeIndirectV2 m (.int .isize false) ⟨aid, slot⟩ pos with
+              | .error k => .fault k
+              | .ok m1 =>
+                let start := q.offsetBytes.toNat + l.size * index
+                match loadIndirectV2 m1 elem ⟨bid, start⟩ with
+                | .error k => .fault k
+                | .ok none => .fault .undefined
+                | .ok (some v) => recordItemV2 elem dst (some v) m1
+        | .ok _ => .fault .unsupported
+    | _, _ => .fault .unsupported
+  | _ => .fault .unsupported
 
 /-- Execute an allocation `CoreCallOp` without a modeled panic path in `m`,
 returning `none` when `op` is not such an operation. -/
@@ -1380,27 +1552,87 @@ noncomputable def validateStringView (m : MemoryState) :
         if strSliceUtf8InMem m p n then .ok () else .error .undefined
   | _ => .error .unsupported
 
-/-- `[u8]::to_owned` allocates exactly the slice length and copies the
+/-- The TrivialClone specialization of `to_vec` on bytes and indexes
+allocates exactly the slice length and copies the
 initialized bytes. Even an empty input produces the Vec dangling pointer.
 "let mut v = Vec::with_capacity_in(len, alloc);" followed by
 "s.as_ptr().copy_to_nonoverlapping(v.as_mut_ptr(), len);" and
 "v.set_len(len);" (library/alloc/src/slice.rs:446-458,838-843,
 rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). -/
-noncomputable def copyByteVecV2 (m : MemoryState) (p : PtrVal) (n : UInt64) :
-    CoreCallOutcome :=
-  let byte := MirTy.int .i8 false
-  match sliceFromRawPartsCheck m false 1 0 p n with
+noncomputable def copyScalarVecV2 (words : Bool) (m : MemoryState)
+    (p : PtrVal) (n : UInt64) : CoreCallOutcome :=
+  let elem := if words then MirTy.int .isize false else MirTy.int .i8 false
+  match sliceFromRawPartsCheck m false (if words then 8 else 1) (if words then 3 else 0) p n with
   | .error k => .fault k
   | .ok _ =>
-    match evalVecWithCapacityOutcome m byte n with
+    match evalVecWithCapacityOutcome m elem n with
     | .fault k => .fault k
     | .panicked => .panicked
     | .ok (.vec dest cap _) m1 =>
       if Nat.beq n.toNat 0 then .ok (.vec dest cap n) m1
-      else match execPtrCopyNonoverlapping m1 byte p dest n.toNat with
+      else match execPtrCopyNonoverlapping m1 elem p dest n.toNat with
         | .error k => .fault k
         | .ok (_, m2) => .ok (.vec dest cap n) m2
     | .ok _ _ => .fault .unsupported
+
+noncomputable def copyByteVecV2 := copyScalarVecV2 false
+
+/-- Reading the last element moves its value. The old bytes are spare
+capacity, inaccessible through a slice of the shortened vector. The
+unchanged pointer and capacity still belong to the vector. Rust performs
+"self.len -= 1;" and "Some(ptr::read(self.as_ptr().add(self.len())))".
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/mod.rs:2850-2860. -/
+noncomputable def popStoredV2 (m : MemoryState) (p : PtrVal) (v : VecModel)
+    (dst : MirTy) : CoreCallOutcome :=
+  let ret := fun x mem => sharedItemOption v.elem dst (.ok (.optionVal x) mem)
+  if !(isPlanOrChild v.elem || isPathElement v.elem) then .fault .unsupported
+  else if Nat.beq v.len.toNat 0 then ret none m
+  else
+    let n := v.len.toNat - 1
+    match writeVecToRef m p { v with len := UInt64.ofNat n }, v.ptr.allocId,
+        layoutOfTyV2 v.elem with
+    | .error k, _, _ => .fault k
+    | .ok mem, some bid, some lay =>
+      match loadIndirectV2 mem v.elem ⟨bid, v.ptr.offsetBytes.toNat + lay.size * n⟩ with
+      | .error k => .fault k
+      | .ok none => .fault .undefined
+      | .ok (some x) => ret (some x) mem
+    | _, _, _ => .fault .unsupported
+
+/-- For the optional owned upper bound, "self.as_ref().map(Deref::deref)"
+borrows the initialized prefix. "Some(x) => Some(x.clone())," clones
+that prefix with "<[T]>::to_vec_in(&**self, alloc)". None leaves the
+inactive storage untouched and allocates nothing.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/option.rs:1387-1392,2277-2282 and
+library/alloc/src/vec/mod.rs:3812-3816. -/
+noncomputable def readOptionalVecV2 (m : MemoryState) (p : PtrVal) :
+    Except FaultKind (Option Val) :=
+  let ty := MirTy.option (.vec (.int .i8 false))
+  match refValidInMem m .shared ty (.ptr p), p.allocId with
+  | .error k, _ => .error k
+  | _, none => .error .undefined
+  | .ok (), some aid =>
+    match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+    | .error k => .error k
+    | .ok (some (.optionVal v)) => .ok v
+    | _ => .error .undefined
+
+noncomputable def evalOptionalVecV2 (m : MemoryState) (clone : Bool)
+    (p : PtrVal) (dst : MirTy) : CoreCallOutcome :=
+  let inner := if clone then MirTy.vec (.int .i8 false)
+    else MirTy.ref .shared (.slice (.int .i8 false))
+  if !MirTy.beq dst (.option inner) then .fault .unsupported
+  else match readOptionalVecV2 m p with
+    | .error k => .fault k
+    | .ok none => .ok (.optionVal none) m
+    | .ok (some (.vec q _ n)) =>
+      if !clone then .ok (.optionVal (some (.slicePtr q n))) m
+      else match copyByteVecV2 m q n with
+        | .ok v m1 => .ok (.optionVal (some v)) m1
+        | other => other
+    | _ => .fault .unsupported
 
 /-- Clone preserves "Borrowed(b) => Borrowed(b)" and uses
 "Owned(b.to_owned())" for Owned. Deref returns "Borrowed(borrowed) =>
@@ -1434,11 +1666,27 @@ noncomputable def evalByteCowMove (m : MemoryState) (op : CoreCallOp)
     (arg : MirTy × Val) (dstTy : MirTy) : CoreCallOutcome :=
   let vec := MirTy.vec (.int .i8 false)
   match op, arg with
+  -- "Cow::Borrowed(v.as_slice())" for a shared Vec, library/alloc/src/
+  -- vec/cow.rs:44-54 at the same pin. The Vec keeps its allocation.
+  | .cowFromSlice, (.ref .shared (.vec (.int .i8 false)), .ptr p) =>
+    if !isByteCow dstTy then .fault .unsupported
+    else match evalVecDeref m .shared (.int .i8 false) p with
+      | .error k => .fault k
+      | .ok v => .ok (.adtVal 0 (.tuple [v])) m
   | .cowFromSlice, (.ref .shared (.slice (.int .i8 false)), .slicePtr p n) =>
     if !isByteCow dstTy then .fault .unsupported
     else match sliceFromRawPartsCheck m false 1 0 p n with
       | .error k => .fault k
       | .ok v => .ok (.adtVal 0 (.tuple [v])) m
+  -- The reflexive Into preserves the discriminant, provenance,
+  -- length and capacity. There is no clone of an owned key.
+  -- "U::from(self)" and "fn from(t: T) -> T { t }" in
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/convert/mod.rs:767-791.
+  | .cowIdentity, (ty, v) =>
+    if !isByteCow dstTy || !MirTy.beq ty dstTy then .fault .unsupported
+    else if !checkValV2 v ty || !tryPayloadValidV2 m ty v then .fault .undefined
+    else .ok v m
   | .cowFromVec, (.vec (.int .i8 false), v) =>
     if !isByteCow dstTy then .fault .unsupported
     else match ownedValidInMem m true vec v with
@@ -1455,6 +1703,231 @@ noncomputable def evalByteCowMove (m : MemoryState) (op : CoreCallOp)
       | _, _ => .fault .unsupported
   | _, _ => .fault .unsupported
 
+/-- An immediate Rust pair and its stored form have the same two
+shared slice fields in declaration order. The tuple temporary has no
+layout. Only the destination element supplies the verified offsets for
+encoding its bytes. See isBytePairV2 and the push contract above. -/
+noncomputable def pushElementMatchesV2 (elem actual : MirTy) : Bool :=
+  MirTy.beq actual elem || (isBytePairV2 elem &&
+    MirTy.beq actual (.tuple [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))]))
+
+/-- In-place, one-for-one collection. Read each source element before
+overwriting that slot, and leave every slot beyond len alone. Both
+types occupy 24 bytes with alignment 8. The IntoIter ratios are one,
+and Map forwards them. There is no alignment change or remainder.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/into_iter.rs:566-569 "NonZero::new(1)"
+library/core/src/iter/adapters/map.rs:225-228 "I::EXPAND_BY", "I::MERGE_BY"
+library/alloc/src/vec/in_place_collect.rs:168-211,232-270,298-331
+"if in_place_collectible::<T, I::Src>(I::MERGE_BY, I::EXPAND_BY)"
+"inner.cap.unchecked_mul(size_of::<I::Src>()) / size_of::<T>()"
+"Vec::from_parts(dst_buf, len, dst_cap)"
+The profile-specific step performs the read, conversion and write. -/
+noncomputable def collectKeySlots {σ : Type}
+    (step : σ → MemPlace → CoreCallOutcome × σ)
+    (v : Val) (mem : σ → MemoryState) (buf : PtrVal) :
+    Nat → Nat → σ → CoreCallOutcome × σ
+  | 0, _, s => (.ok v (mem s), s)
+  | n + 1, i, s =>
+    match buf.allocId with
+    | none => (.fault .undefined, s)
+    | some aid =>
+      match step s ⟨aid, buf.offsetBytes.toNat + 24 * i⟩ with
+      | (.ok _ _, s1) => collectKeySlots step v mem buf n (i + 1) s1
+      | other => other
+
+/-- Validate the full input before reusing its storage. The original
+Vec remains the owner of the same allocation throughout. All borrowed
+key ranges must be valid and disjoint from every owned buffer. -/
+noncomputable def collectOwnedKeys {σ : Type} (mem : σ → MemoryState)
+    (step : MirTy → σ → MemPlace → CoreCallOutcome × σ)
+    (s : σ) (args : List (MirTy × Val)) (dst : MirTy) : CoreCallOutcome × σ :=
+  match args, dst with
+  | [(.struct_ l [.vec e, .fnDef item], .tuple [.vec p cap n, .unit])],
+      .vec (.vec (.int .i8 false)) =>
+    let it := MirTy.struct_ l [.vec e, .fnDef item]
+    let v := Val.vec p cap n
+    let m := mem s
+    if !isOwnedKeyCursor it then (.fault .unsupported, s)
+    else if !checkValV2 v (.vec e) || !ownedTreeOkV2 m [.vec e] [v] then
+      (.fault .undefined, s)
+    else match ownedValidInMem m true (.vec e) v, keyBufferLoansV2 m (.vec e) v with
+      | .error k, _ | _, .error k => (.fault k, s)
+      | .ok _, .ok _ =>
+        if !spansPairwiseDisjoint (valueAccessSpans m (.vec e) v) then
+          (.fault .undefined, s)
+        else collectKeySlots (step e) v mem p n.toNat 0 s
+  | _, _ => (.fault .unsupported, s)
+
+/-- The mapper uses the same byte-copy or owned move as the direct
+Cow::into_owned call. See evalByteCowMove for the pinned match. -/
+noncomputable def collectKeyV2 (e : MirTy) (m : MemoryState) (place : MemPlace) :
+    CoreCallOutcome × MemoryState :=
+  let out := MirTy.vec (.int .i8 false)
+  match loadIndirectV2 m e place with
+  | .error k => (.fault k, m)
+  | .ok none => (.fault .undefined, m)
+  | .ok (some key) =>
+    match evalByteCowMove m .cowIntoOwned (e, key) out with
+    | .ok v m1 =>
+      match storeIndirectV2 m1 out place v with
+      | .error k => (.fault k, m1)
+      | .ok m2 => (.ok .unit m2, m2)
+    | other => (other, m)
+
+/-- The last two words of VecDeque are the head and the count.
+"`self[0]`, if it exists, is `buf[head]`." The raw buffer contains
+uninitialized slots outside that interval. Its element is a union of
+unit and four words, so even the prefix before the head need not be
+initialized. The pointer, capacity and head use the same physical
+order as the three words of Vec, verified by capture. The head uses
+the len field in VecModel.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/collections/vec_deque/mod.rs:104-116,1705-1707. -/
+noncomputable def readDequeV2 (m : MemoryState) (req : Mutability)
+    (ty : MirTy) (p : PtrVal) : Except FaultKind (VecModel × Nat) :=
+  match dequeSlotV2 ty, p.allocId with
+  | none, _ => .error .unsupported
+  | _, none => .error .undefined
+  | some slot, some aid =>
+    match refValidInMem m req ty (.ptr p) with
+    | .error k => .error k
+    | .ok () =>
+      match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.tuple [.vec q cap head, .scalar n])) =>
+        if !Nat.ble n.bits.toNat cap.toNat ||
+            !(Nat.blt head.toNat cap.toNat || Nat.beq head.toNat 0)
+        then .error .undefined
+        else .ok (⟨slot, q, cap, head⟩, n.bits.toNat)
+      | .ok _ => .error .undefined
+
+/-- "Iter::new(a.iter(), b.iter())". The full range splits at the
+physical end, with "(0..0, 0..0)" on empty. The wrapped portion
+always begins at offset zero. See "let tail_len = len - head_len;"
+and "(wrapped_start.as_index()..self.capacity(), 0..tail_len)" at
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/collections/vec_deque/mod.rs:1571-1574,1635-1640,1738-1767. -/
+noncomputable def ringIterV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (dstTy : MirTy) : CoreCallOutcome :=
+  if !isRingCursorV2 dstTy then .fault .unsupported
+  else match readDequeV2 m .shared ty p with
+    | .error k => .fault k
+    | .ok (v, n) =>
+      let start := if Nat.beq n 0 then 0 else v.len.toNat
+      let first := Nat.min n (v.cap.toNat - start)
+      match ptrAdvanceElem m 32 v.ptr start with
+      | .error k => .fault k
+      | .ok q =>
+        let parts := Val.tuple [.slicePtr q (UInt64.ofNat first),
+          .slicePtr v.ptr (UInt64.ofNat (n - first))]
+        if !tryPayloadValidV2 m dstTy parts then .fault .undefined
+        else .ok parts m
+
+/-- Copy the shorter section when a wrapped buffer grows. The
+second section can stay at the front if the first one moves to the
+new end. "if head_len > tail_len && new_capacity - old_capacity >=
+tail_len" selects the other case. "self.copy(self.head, new_head,
+head_len)" permits overlap. Snapshot the bytes before writing.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/collections/vec_deque/mod.rs:671-719. -/
+noncomputable def growDequeV2 (m : MemoryState) (v : VecModel)
+    (n need : Nat) : Option (Except FaultKind (MemoryState × VecModel)) :=
+  let cap := v.cap.toNat
+  let head := v.len.toNat
+  if Nat.ble need cap then some (.ok (m, v))
+  else match ensureVecCapacityOutcome m ⟨32, 3⟩ { v with len := v.cap } need with
+    | none => none
+    | some (.error k) => some (.error k)
+    | some (.ok (m1, w)) => some (
+      if Nat.ble (head + n) cap then .ok (m1, { w with len := v.len })
+      else match w.ptr.allocId with
+        | none => .error .undefined
+        | some aid =>
+          let first := cap - head
+          let last := n - first
+          let tail := Nat.blt last first && Nat.ble last (w.cap.toNat - cap)
+          let src := if tail then 0 else head
+          let dst := if tail then cap else w.cap.toNat - first
+          let count := if tail then last else first
+          match readBytes m1 ⟨aid, src * 32⟩ (count * 32) 3 with
+          | .error k => .error k
+          | .ok bs =>
+            match writeBytes m1 ⟨aid, dst * 32⟩ 3 bs with
+            | .error k => .error k
+            | .ok m2 =>
+              .ok (m2, { w with len := if tail then v.len else UInt64.ofNat dst }))
+
+/-- Copy a consecutive sequence of range pairs into its one or two
+physical portions. "self.copy_slice(self.to_wrapped_index(self.len),
+slice)" is followed by "self.len += slice.len();" and
+"iterator.forget_remaining_elements_and_dealloc();".
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/collections/vec_deque/spec_extend.rs:80-90. -/
+noncomputable def writeRingV2 (m : MemoryState) (v : VecModel)
+    (start : Nat) (data : List AllocByte) : Except FaultKind MemoryState :=
+  if data.isEmpty then .ok m
+  else match v.ptr.allocId with
+    | none => .error .undefined
+    | some aid =>
+      let room := (v.cap.toNat - start) * 32
+      match writeBytes m ⟨aid, start * 32⟩ 3 (data.take room) with
+      | .error k => .error k
+      | .ok m1 =>
+        if Nat.ble data.length room then .ok m1
+        else writeBytes m1 ⟨aid, 0⟩ 3 (data.drop room)
+
+/-- "let new_cap = self.len.checked_add(additional).expect(\"capacity
+overflow\");" grows only when necessary. For a prepend,
+"self.head = self.wrap_sub(self.head, 1);" and "self.len += 1;"
+precede "self.buffer_write(self.head, value)". No stored element can
+drop, run user code or observe the intermediate header.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/collections/vec_deque/mod.rs:1109-1120,2252-2262. -/
+noncomputable def updateDequeV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (extra : Nat) (front : Bool) (data : List AllocByte) : CoreCallOutcome :=
+  match readDequeV2 m .mut ty p, p.allocId with
+  | .error k, _ => .fault k
+  | _, none => .fault .undefined
+  | .ok (v, n), some aid =>
+    match growDequeV2 m v n (n + extra) with
+    | none => .panicked
+    | some (.error k) => .fault k
+    | some (.ok (m1, w)) =>
+      let head := w.len.toNat
+      let cap := w.cap.toNat
+      let start := if front then Nat.mod (head + cap - 1) cap else Nat.mod (head + n) cap
+      let newHead := if front then UInt64.ofNat start else w.len
+      let count := if data.isEmpty then n else n + extra
+      let hdr := Val.tuple [.vec w.ptr w.cap newHead, usizeScalarVal count]
+      match storeIndirectV2 m1 ty ⟨aid, p.offsetBytes.toNat⟩ hdr with
+      | .error k => .fault k
+      | .ok m2 => unitOutcomeOfExcept (writeRingV2 m2 w start data)
+
+/-- The source is a distinct owned vector with no pointer fields.
+The transfer consumes even an empty vector with spare capacity. -/
+noncomputable def extendDequeV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
+    (e : MirTy) (q : PtrVal) (cap len : UInt64) : CoreCallOutcome :=
+  let src := Val.vec q cap len
+  if !isRangePairV2 e then .fault .unsupported
+  else if !spansPairwiseDisjoint (valueAccessSpansList m
+      [.ref .mut ty, .vec e] [.ptr p, src]) then .fault .undefined
+  else match ownedValidInMem m true (.vec e) src with
+    | .error k => .fault k
+    | .ok () =>
+      if Nat.beq cap.toNat 0 then updateDequeV2 m ty p 0 false []
+      else match q.allocId with
+        | none => .fault .undefined
+        | some aid =>
+          match readBytes m ⟨aid, 0⟩ (len.toNat * 32) 3 with
+          | .error k => .fault k
+          | .ok bs =>
+            if !unionBytesNoProv bs then .fault .unsupported
+            else match updateDequeV2 m ty p len.toNat false bs with
+              | .ok _ m1 => unitOutcomeOfExcept (retireHeapBuffer m1 q)
+              | other => other
+
 /-- Execute an allocation `CoreCallOp` in `m`, returning `none` when `op` is
 not an allocation contract operation (so `Step.lean` falls back to
 `execCoreCallWithMemOutcome`). Safe unconditional panics (`Vec` index out of
@@ -1462,6 +1935,41 @@ bounds and capacity overflow) return `some .panicked`. -/
 noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Option CoreCallOutcome :=
   match op, args with
+  | .vecIntoIterNext, _ => some (nextRecordV2 false m args dstTy)
+  | .vecIntoIterNextBack, _ => some (nextRecordV2 true m args dstTy)
+  | .dequeLen, [(.ref .shared ty, .ptr p)] =>
+    if !MirTy.beq dstTy (.int .isize false) then some (.fault .unsupported)
+    else some (match readDequeV2 m .shared ty p with
+      | .error k => .fault k
+      | .ok (_, n) => .ok (usizeScalarVal n) m)
+  | .dequeReserve, [(.ref .mut ty, .ptr p), (.int .isize false, .scalar n)] =>
+    if !MirTy.beq dstTy .unit ||
+        !checkValV2 (.scalar n) (.int .isize false) then some (.fault .unsupported)
+    else some (updateDequeV2 m ty p n.bits.toNat false [])
+  | .dequePushFront, [(.ref .mut ty, .ptr p), (e, v)] =>
+    if !MirTy.beq dstTy .unit || !isRangePairV2 e || !checkValV2 v e then
+      some (.fault .unsupported)
+    else some (match encodeValV2 profileV2TargetEndian e v with
+      | .error k => .fault k
+      | .ok bs => updateDequeV2 m ty p 1 true bs)
+  | .dequeExtend, [(.ref .mut ty, .ptr p), (.vec e, .vec q cap len)] =>
+    if !MirTy.beq dstTy .unit then some (.fault .unsupported)
+    else some (extendDequeV2 m ty p e q cap len)
+  | .dequeLen, _ | .dequeReserve, _ | .dequePushFront, _
+  | .dequeExtend, _ => some (.fault .unsupported)
+  -- "self.iter()" borrows only the initialized slice. The
+  -- allocation and every owned key stay with the caller.
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/alloc/src/vec/mod.rs:3977-3984.
+  | .sliceIter, [(.ref .shared (.vec elem), .ptr p)] =>
+    if !isSharedRecordCursor dstTy then some (.fault .unsupported)
+    else some (match evalVecDeref m .shared elem p with
+      | .error k => .fault k
+      | .ok s => makeSliceIterator m dstTy [.ref .shared (.slice elem)] [s])
+  | .sliceIter, [(.ref .shared (.struct_ l fields), .ptr p)] =>
+    some (ringIterV2 m (.struct_ l fields) p dstTy)
+  | .vecCollectOwned, _ =>
+    some (collectOwnedKeys (fun s => s) collectKeyV2 m args dstTy).1
   -- For str the ToString specialization runs "let s: &str = self;"
   -- then "String::from(s)", which calls "s.to_owned()" and
   -- "String::from_utf8_unchecked(self.as_bytes().to_owned())".
@@ -1496,9 +2004,51 @@ noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
     some (evalByteCowRef m false ty p dstTy)
   | .cowClone, [(.ref .shared ty, .ptr p)] =>
     some (evalByteCowRef m true ty p dstTy)
-  | .cowFromSlice, [arg] | .cowFromVec, [arg] | .cowIntoOwned, [arg] =>
+  -- As for the borrowed arm of Cow::into_owned, copy exactly the
+  -- initialized slice. See copyByteVecV2 for the pinned specialization.
+  | .vecPop, [(.ref .mut (.vec e), .ptr p)] =>
+    match readVecFromRef m true e p with
+    | .error k => some (.fault k)
+    | .ok v => some (popStoredV2 m p v dstTy)
+  | .vecExtendMove, [(.ref .mut (.vec e), .ptr p), (.vec f, .vec q cap len)] =>
+    if !MirTy.beq e f || !MirTy.beq dstTy .unit then some (.fault .unsupported)
+    else some (match appendOwnedV2 m e p q cap len with
+      | .ok v m1 =>
+        if Nat.beq cap.toNat 0 then .ok v m1
+        else match retireHeapBuffer m1 q with
+          | .error k => .fault k
+          | .ok m2 => .ok v m2
+      | other => other)
+  -- "Some(x) => Some(f(x))," with the inherent to_vec on [u8].
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/option.rs:1157-1166 and
+  -- library/alloc/src/slice.rs:372-379. See copyByteVecV2.
+  | .optionMapToVec, [(.option (.ref .shared (.slice (.int .i8 false))), .optionVal v)] =>
+    if !MirTy.beq dstTy (.option (.vec (.int .i8 false))) then some (.fault .unsupported)
+    else some (match v with
+      | none => .ok (.optionVal none) m
+      | some (.slicePtr p n) =>
+        match copyByteVecV2 m p n with
+        | .ok vec m1 => .ok (.optionVal (some vec)) m1
+        | other => other
+      | some _ => .fault .unsupported)
+  | .vecExtendMove, _ | .optionMapToVec, _ => some (.fault .unsupported)
+  | .optionVecAsDeref, [(.ref .shared (.option (.vec (.int .i8 false))), .ptr p)] =>
+    some (evalOptionalVecV2 m false p dstTy)
+  | .optionCloneVec, [(.ref .shared (.option (.vec (.int .i8 false))), .ptr p)] =>
+    some (evalOptionalVecV2 m true p dstTy)
+  | .vecPop, _ | .optionVecAsDeref, _ | .optionCloneVec, _ => some (.fault .unsupported)
+  | .sliceToVecBytes, [(.ref .shared (.slice (.int .i8 false)), .slicePtr p n)] =>
+    if MirTy.beq dstTy (.vec (.int .i8 false)) then some (copyByteVecV2 m p n)
+    else some (.fault .unsupported)
+  | .sliceToVecUsize, [(.ref .shared (.slice (.int .isize false)), .slicePtr p n)] =>
+    if MirTy.beq dstTy (.vec (.int .isize false)) then some (copyScalarVecV2 true m p n)
+    else some (.fault .unsupported)
+  | .sliceToVecBytes, _ | .sliceToVecUsize, _ => some (.fault .unsupported)
+  | .cowFromSlice, [arg] | .cowFromVec, [arg] | .cowIdentity, [arg]
+  | .cowIntoOwned, [arg] =>
     some (evalByteCowMove m op arg dstTy)
-  | .cowAsBytes, _ | .cowClone, _ | .cowFromSlice, _ | .cowFromVec, _
+  | .cowAsBytes, _ | .cowClone, _ | .cowFromSlice, _ | .cowFromVec, _ | .cowIdentity, _
   | .cowIntoOwned, _ => some (.fault .unsupported)
   | .vecWithCapacity elem, [(.int .isize false, .scalar capSv)] =>
     if !MirTy.beq dstTy (.vec elem) then
@@ -1507,7 +2057,7 @@ noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
       some (evalVecWithCapacityOutcome m elem (UInt64.ofNat capSv.bits.toNat))
   | .vecWithCapacity _, _ => some (.fault .unsupported)
   | .vecPush, [(.ref .mut (.vec elem), .ptr selfPtr), (valTy, val)] =>
-    if !MirTy.beq dstTy .unit || !MirTy.beq valTy elem then
+    if !MirTy.beq dstTy .unit || !pushElementMatchesV2 elem valTy then
       some (.fault .unsupported)
     else
       some (evalVecPushOutcome m elem selfPtr val)
@@ -1540,6 +2090,15 @@ noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
       some (evalVecIndexOutcome m .shared elem selfPtr
         (UInt64.ofNat idxSv.bits.toNat))
   | .vecIndex, _ => some (.fault .unsupported)
+  | .vecIndexRange, [(.ref .shared (.vec elem), .ptr p), index] =>
+    if !(isBytePairV2 elem || MirTy.beq elem (.int .i8 false)) ||
+        !MirTy.beq dstTy (.ref .shared (.slice elem)) then
+      some (.fault .unsupported)
+    else some (match evalVecDeref m .shared elem p with
+      | .error k => .fault k
+      | .ok (.slicePtr q n) => vecSharedRange m elem q n index
+      | .ok _ => .fault .unsupported)
+  | .vecIndexRange, _ => some (.fault .unsupported)
   | .vecIndexMut,
       [(.ref .mut (.vec elem), .ptr selfPtr),
        (.int .isize false, .scalar idxSv)] =>

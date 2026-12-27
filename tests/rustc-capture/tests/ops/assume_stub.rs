@@ -712,6 +712,7 @@ pub fn call_number(page: &PageImpl) -> u32 { page.number() }
 pub fn destroy(_: PageImpl) {}
 pub fn raw(page: &PageImpl) -> *const PageImpl { page }
 pub fn auxiliary(x: u32) -> u32 { x }
+pub fn mixed(page: &PageImpl, x: u32) -> bool { auxiliary(x) != 0 && is_leaf(page) }
 "#;
 
 #[test]
@@ -860,6 +861,459 @@ fn opaque_stub_handle_requires_a_matching_stub_and_forbids_inspection() {
 }
 
 #[test]
+fn shared_byte_reader_keeps_the_entire_receiver_abstract() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let fix = Capture::new(PAGE_HANDLE);
+        let stub = "--assume-stub=PageImpl::memory";
+        let out = fix.command().args(flags).args(["--select=is_leaf", stub]).output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fix.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 2);
+        let handle = &bodies[0]["local_tys"][1]["pointee"];
+        assert_eq!(handle["kind"], "opaque_handle");
+        assert_eq!(handle["size"], 24);
+        assert_eq!(bodies[1]["local_tys"][1]["pointee"], *handle);
+        assert_eq!(bodies[1]["is_external"], true);
+        assert!(!fix.lean_source().contains("arcAsBytes"));
+
+        let fix = Capture::new(PAGE_HANDLE);
+        let out = fix
+            .command()
+            .args(flags)
+            .args(["--select=is_leaf", "--select=PageImpl::number", stub])
+            .output()
+            .unwrap();
+        assert_refused("field access", &fix, &out, "field 1 projection on OpaqueHandle");
+    }
+}
+
+const LEASE: &[u8] = br#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::AtomicUsize;
+pub struct Lease<'a> { data: Vec<u8>, cache: Arc<AtomicUsize>, id: u32, slot: &'a u32 }
+
+pub fn allocate() -> Result<Lease<'static>, u32> { Err(1) }
+pub fn memory<'a>(p: &'a mut Lease<'_>) -> &'a mut [u8] { &mut p.data }
+pub fn build() -> Result<Lease<'static>, u32> {
+    let mut p = allocate()?;
+    memory(&mut p)[0] = 7;
+    Ok(p)
+}
+pub fn peek() -> Result<Lease<'static>, u32> {
+    let mut p = allocate()?;
+    memory(&mut p)[0] = 7;
+    assert!(p.id == 2);
+    Ok(p)
+}
+pub fn destroy() -> Result<(), u32> {
+    let mut p = allocate()?;
+    memory(&mut p)[0] = 7;
+    Ok(())
+}
+pub fn leak(p: &mut Lease<'static>) -> *const Lease<'static> {
+    memory(p)[0] = 7;
+    p
+}
+"#;
+
+#[test]
+fn byte_lease_moves_through_result_without_exposing_private_fields() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let capture = |name: &str, writer: bool| {
+            let fix = Capture::new(LEASE);
+            let mut cmd = fix.command();
+            cmd.args(flags).args(["--panic=abort", "--select", name, "--assume-stub=allocate"]);
+            if writer {
+                cmd.arg("--assume-stub=memory");
+            }
+            let out = cmd.output().unwrap();
+            (fix, out)
+        };
+        let (fix, out) = capture("build", true);
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let generated = fix.lean_source();
+        assert!(generated.contains("MirTy.opaqueHandle"));
+        assert!(generated.contains("CoreCallOp.tryBranchResult"));
+        assert!(generated.contains("CoreCallOp.fromResidualResult"));
+        for (name, reason) in [
+            ("peek", "field 2 projection on OpaqueHandle"),
+            ("destroy", "Drop of an opaque stub handle"),
+            ("leak", "OpaqueHandle"),
+        ] {
+            let (fix, out) = capture(name, true);
+            assert_refused(name, &fix, &out, reason);
+        }
+        let (fix, out) = capture("build", false);
+        assert_refused("missing byte writer", &fix, &out, "Arc");
+    }
+}
+
+#[test]
+fn byte_lease_drop_requires_a_separate_consuming_contract() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let capture = |name: &str, writer: bool, panic: &str| {
+            let fix = Capture::new(LEASE);
+            let mut cmd = fix.command();
+            cmd.args(flags).args([
+                panic,
+                "--select",
+                name,
+                "--assume-stub=allocate",
+                "--assume-stub=drop-glue::<Lease>",
+            ]);
+            if writer {
+                cmd.arg("--assume-stub=memory");
+            }
+            let out = cmd.output().unwrap();
+            (fix, out)
+        };
+        let (fix, out) = capture("destroy", true, "--panic=abort");
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fix.manifest();
+        assert_eq!(
+            manifest["configuration"]["assumed_stubs"],
+            serde_json::json!(["allocate", "drop-glue::<Lease>", "memory"])
+        );
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let drop = bodies
+            .iter()
+            .find(|b| b["identity"] == "rust-path-v1::drop-glue::<Lease>")
+            .expect("explicit lease-drop body");
+        assert_eq!(drop["is_external"], true);
+        assert_eq!(drop["arg_count"], 1);
+        assert_eq!(drop["local_tys"][0]["kind"], "unit");
+        assert_eq!(drop["local_tys"][1]["kind"], "opaque_handle");
+        assert!(drop["blocks"].as_array().unwrap().is_empty());
+
+        let (fix, out) = capture("destroy", false, "--panic=abort");
+        assert_refused("missing writer", &fix, &out, "requires an explicit byte access stub");
+        let (fix, out) = capture("destroy", true, "--panic=unwind");
+        assert_refused("unwind", &fix, &out, "sequential capture with panic=abort");
+        let (fix, out) = capture("peek", true, "--panic=abort");
+        assert_refused("peek", &fix, &out, "field 2 projection on OpaqueHandle");
+    }
+}
+
+#[test]
+fn opaque_writer_cannot_drop_its_concrete_fields() {
+    // Both fields separately have modeled drop glue. The mixed lease
+    // has no exposed fields and must use its own destructor contract.
+    const SOURCE: &[u8] = br#"#![no_std]
+extern crate alloc;
+use alloc::vec::Vec;
+pub struct Lease<'a> { data: Vec<u8>, slot: &'a u32 }
+pub fn memory<'a>(p: &'a mut Lease<'_>) -> &'a mut [u8] { &mut p.data }
+pub fn destroy(mut p: Lease<'_>) { memory(&mut p)[0] = 7; }
+"#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let capture = |contract: bool| {
+            let fix = Capture::new(SOURCE);
+            let mut cmd = fix.command();
+            cmd.args(flags).args(["--panic=abort", "--select=destroy", "--assume-stub=memory"]);
+            if contract {
+                cmd.arg("--assume-stub=drop-glue::<Lease>");
+            }
+            let out = cmd.output().unwrap();
+            (fix, out)
+        };
+        let (fix, out) = capture(false);
+        assert_refused("no destructor", &fix, &out, "requires its unknown destructor");
+        let (fix, out) = capture(true);
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fix.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let id = bodies
+            .iter()
+            .position(|b| b["identity"] == "rust-path-v1::drop-glue::<Lease>")
+            .expect("explicit destructor");
+        assert!(bodies[0]["blocks"].as_array().unwrap().iter().any(|b| {
+            let t = &b["terminator"];
+            t["kind"] == "call" && t["callee"] == id
+        }));
+    }
+}
+
+#[test]
+fn local_method_cannot_consume_a_snapshot_selector() {
+    let fix = Capture::new(
+        br#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+#[allow(non_camel_case_types)]
+pub struct snapshot<T>(T);
+impl snapshot<Arc<[u8]>> {
+    pub fn bytes() -> u64 { 12 }
+}
+pub fn read() -> u64 { snapshot::<Arc<[u8]>>::bytes() }
+"#,
+    );
+    let out = fix
+        .command()
+        .args([
+            "--panic=abort",
+            "--select",
+            "read",
+            "--assume-stub",
+            "snapshot::<alloc::sync::Arc<[u8]>>::bytes",
+        ])
+        .output()
+        .unwrap();
+    assert_refused("snapshot collision", &fix, &out, "reserved snapshot operation");
+}
+
+#[test]
+fn snapshot_stubs_share_the_selected_program_vtables() {
+    let fix = Capture::new(
+        br#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+pub struct Page { bytes: Arc<[u8]>, number: u64 }
+pub fn memory(p: &Page) -> &[u8] { &p.bytes }
+pub fn snapshot(p: &Page) -> Arc<[u8]> { p.bytes.clone() }
+pub fn read(p: Page) -> u8 { snapshot(&p)[0] }
+pub trait Tag { fn tag(&self) -> u32; }
+#[repr(C)]
+pub struct Header { pub id: u32 }
+impl Tag for Header { fn tag(&self) -> u32 { self.id } }
+pub fn inspect(h: &Header) -> u32 {
+    let d: &dyn Tag = h;
+    d.tag()
+}
+"#,
+    );
+    let mut cmd = fix.command();
+    cmd.args(["--panic=abort", "--select", "read", "--select", "inspect"]);
+    for stub in [
+        "memory",
+        "snapshot",
+        "drop-glue::<Page>",
+        "snapshot::<alloc::sync::Arc<[u8]>>::bytes",
+        "snapshot::<alloc::sync::Arc<[u8]>>::drop",
+    ] {
+        cmd.args(["--assume-stub", stub]);
+    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fix.manifest();
+    let program = &manifest["program"];
+    assert_eq!(program["vtables"].as_array().unwrap().len(), 1);
+    assert!(program.to_string().contains("\"vtable_call\""));
+    let mut snapshots = 0;
+    for body in program["bodies"].as_array().unwrap() {
+        assert_eq!(body["vtables"], program["vtables"]);
+        if body["identity"].as_str().unwrap().starts_with("rust-path-v1::snapshot::<") {
+            assert_eq!(body["is_external"], true);
+            snapshots += 1;
+        }
+    }
+    assert_eq!(snapshots, 2);
+}
+
+#[test]
+fn byte_lease_snapshot_operations_require_individual_contracts() {
+    const SOURCE: &[u8] = br#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+pub struct Page { bytes: Arc<[u8]>, number: u64 }
+pub fn memory(p: &Page) -> &[u8] { &p.bytes }
+pub fn snapshot(p: &Page) -> Arc<[u8]> { p.bytes.clone() }
+pub fn read(p: Page) -> u8 {
+    let old = memory(&p)[0];
+    let s = snapshot(&p);
+    let t = s.clone();
+    old ^ t[0]
+}
+"#;
+    let operations = [
+        "snapshot::<alloc::sync::Arc<[u8]>>::clone",
+        "snapshot::<alloc::sync::Arc<[u8]>>::bytes",
+        "snapshot::<alloc::sync::Arc<[u8]>>::drop",
+    ];
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let capture = |omit: &str| {
+            let fix = Capture::new(SOURCE);
+            let mut cmd = fix.command();
+            cmd.args(flags).args(["--panic=abort", "--select", "read"]);
+            for stub in ["memory", "snapshot", "drop-glue::<Page>"].into_iter().chain(operations) {
+                if stub != omit {
+                    cmd.args(["--assume-stub", stub]);
+                }
+            }
+            let out = cmd.output().unwrap();
+            (fix, out)
+        };
+        let (fix, out) = capture("");
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fix.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        for op in operations {
+            let id = format!("rust-path-v1::{op}");
+            let stub = bodies.iter().find(|b| b["identity"] == id).unwrap();
+            assert_eq!(stub["is_external"], true);
+            assert_eq!(stub["arg_count"], 1);
+            let (fix, out) = capture(op);
+            assert_refused(op, &fix, &out, op);
+        }
+        let (fix, out) = capture("snapshot");
+        assert_refused("no getter", &fix, &out, "explicit byte reader, Arc");
+        let (fix, out) = capture("drop-glue::<Page>");
+        assert_refused("no destructor", &fix, &out, "drop contract on the same lease");
+    }
+}
+
+const RELEASE: &[u8] = br#"#![no_std]
+extern crate alloc;
+use alloc::{sync::Arc, vec::Vec};
+use core::{marker::PhantomData, sync::atomic::AtomicU64};
+
+pub struct Service(Arc<[u8]>);
+pub struct Tracker { flags: AtomicU64, id: u64 }
+pub struct Scoped<'a>(PhantomData<&'a ()>);
+pub struct Updates<'a, K> {
+    root: &'a mut u64,
+    store: &'a Service,
+    queue: &'a mut Vec<u64>,
+    live: &'a Arc<Tracker>,
+    key: PhantomData<K>,
+    value: PhantomData<u8>,
+    scope: Scoped<'a>,
+}
+pub fn release(store: &Service, page: u64, live: &Tracker, queue: &mut Vec<u64>) {}
+pub fn forward(owner: &mut Updates<'_, u64>, page: u64) {
+    release(owner.store, page, owner.live, owner.queue)
+}
+pub fn make<'a>(root: &'a mut u64, store: &'a Service, queue: &'a mut Vec<u64>,
+    live: &'a Arc<Tracker>) -> Updates<'a, u64> {
+    Updates { root, store, queue, live, key: PhantomData, value: PhantomData,
+        scope: Scoped(PhantomData::default()) }
+}
+pub fn inspect(t: &Tracker) -> u64 { t.id }
+pub fn extract(t: &Arc<Tracker>) -> &Tracker { t }
+"#;
+
+#[test]
+fn transaction_handles_bind_the_data_layout_and_forbid_inspection() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let stub = "--assume-stub=release";
+        let fix = Capture::new(RELEASE);
+        let out = fix
+            .command()
+            .args(flags)
+            .args(["--select=forward", "--select=make", stub])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fix.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[2]["is_external"], true);
+        let target = &bodies[2]["local_tys"][3]["pointee"];
+        assert_eq!(target["kind"], "opaque_handle");
+        assert_eq!(target["size"], 16);
+        let arc = &bodies[1]["local_tys"][4]["pointee"];
+        assert_eq!(arc["layout"]["size"], 8);
+        assert_eq!(arc["lean_id"], (6_u64 << 32) + target["id"].as_u64().unwrap());
+        assert_eq!(arc["fields"][0]["pointee"]["len"], 32);
+        let generated = fix.lean_source();
+        assert!(generated.contains("CoreCallOp.arcServiceRef"));
+        assert!(generated.contains("CoreCallOp.defaultVal Trusted.MirAst.MirTy.unit"));
+        for (name, reason) in [
+            ("inspect", "field 1 projection on OpaqueHandle"),
+            ("extract", "unsupported transaction loan or receiver"),
+            ("make", "requires a matching external declaration"),
+        ] {
+            let fix = Capture::new(RELEASE);
+            let out = fix.command().args(flags).args(["--select", name, stub]).output().unwrap();
+            assert_refused(name, &fix, &out, reason);
+        }
+    }
+}
+
+#[test]
+fn child_chain_keeps_each_callback_and_rejects_other_adapters() {
+    let body = r#"
+pub struct Store(Arc<[u8]>);
+impl Store {
+    pub fn bytes(&self) -> &[u8] { &self.0 }
+}
+#[derive(Clone, Copy)]
+pub struct Page { region: u32, index: u32, order: u8 }
+pub struct View<'a>(&'a Store, usize, Option<usize>);
+impl View<'_> {
+    fn page(&self, i: usize) -> Page {
+        Page { region: self.1 as u32, index: i as u32, order: 0 }
+    }
+}
+pub fn selected(owner: &mut Updates<'_, u64>, v: Store,
+                replacement: Vec<(Page, Vec<u8>)>) -> usize {
+    release(owner.store, 0, owner.live, owner.queue);
+    let view = View(&v, v.bytes().len(), None);
+    let keep = |i: usize| (view.page(i), 1u128, None);
+    let children = (0..2).map(&keep)
+        .chain(replacement.iter().map(|(p, k)| (*p, 7u128, Some(k.as_slice()))))
+        .chain((4..6).map(&keep));
+    let mut n = 0;
+    for _ in children { n += 1; }
+    n
+}
+"#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        let capture = |src: &str| {
+            let fixture = Capture::new(&[RELEASE, src.as_bytes()].concat());
+            let out = fixture
+                .selected_command()
+                .args(flags)
+                .args([
+                    "--panic=abort",
+                    "--assume-stub=release",
+                    "--assume-stub=Store::bytes",
+                    "--assume-stub=drop-glue::<Store>",
+                ])
+                .output()
+                .unwrap();
+            (fixture, out)
+        };
+        let (fixture, out) = capture(body);
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let manifest = fixture.manifest();
+        let bodies = manifest["program"]["bodies"].as_array().unwrap();
+        let next = bodies[0]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| &block["terminator"])
+            .find(|call| call["via"]["kind"] == "chain_next")
+            .expect("Chain::next");
+        for (i, target) in [&next["callee"], &next["via"]["inserted"]].into_iter().enumerate() {
+            let callback = &bodies[target.as_u64().unwrap() as usize];
+            assert_eq!(callback["identity"], format!("rust-path-v1::selected::{{closure#{i}}}"));
+            assert!(!callback["blocks"].as_array().unwrap().is_empty());
+        }
+        let lean = fixture.lean_source();
+        for (op, count) in
+            [("CoreCallOp.iterChain", 2), ("CoreCallOp.sliceMap", 3), ("CallVia.chainNext", 1)]
+        {
+            assert_eq!(lean.matches(op).count(), count, "{flags:?} {op}");
+        }
+        let escape = "borrowed index mapper escapes Map -> sum or extend";
+        for (from, to, reason) in [
+            ("(4..6).map(&keep)", "(4..6).map(|i| keep(i))", escape),
+            (".chain((4..6).map(&keep))", "", escape),
+            ("for _ in children", "for _ in children.rev()", escape),
+            ("7u128", "view.1 as u128", "closure value escapes into a call"),
+        ] {
+            let reason =
+                if flags.is_empty() { reason } else { "holds a closure inside another type" };
+            let (fixture, out) = capture(&body.replace(from, to));
+            assert_unsupported_reason(&format!("{flags:?} {from} -> {to}"), &fixture, &out, reason);
+        }
+    }
+}
+
+#[test]
 fn shared_arc_read_rejects_an_external_callee_in_the_call_graph() {
     // The concrete byte Arc now lowers under Tree Borrows. Its backing
     // allocation is protected by the read-only call graph restriction.
@@ -867,7 +1321,7 @@ fn shared_arc_read_rejects_an_external_callee_in_the_call_graph() {
     let fix = Capture::new(PAGE_HANDLE);
     let out = fix
         .command()
-        .args(["--select=is_leaf", "--assume-stub=PageImpl::memory", "--experimental-tree-borrows"])
+        .args(["--select=mixed", "--assume-stub=auxiliary", "--experimental-tree-borrows"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");

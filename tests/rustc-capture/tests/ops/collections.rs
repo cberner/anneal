@@ -410,7 +410,7 @@ fn refuses_unmodeled_collections_and_operations() {
         ),
         (
             "pub fn selected(s: &std::collections::VecDeque<u32>) -> usize { s.len() }",
-            "unsupported type: std::collections::VecDeque",
+            "unsupported deque element or layout: std::collections::VecDeque<u32",
         ),
         (
             "pub fn selected(s: &std::sync::Arc<u32>) -> u32 { **s }",

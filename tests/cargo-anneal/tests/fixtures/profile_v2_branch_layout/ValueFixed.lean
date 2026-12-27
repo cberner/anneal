@@ -40,38 +40,48 @@ private theorem finish {start last : Nat} (valid : Valid s.mem x)
   have base := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) limit
   have product := Nat.lt_of_le_of_lt (Nat.le_add_left _ _) limit
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok base) rfl rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok base) rfl rfl ?_
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fits) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add small (by decide) succ)) (pair_ok succ) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok succ) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul fits succ product)) (pair_ok product) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok product) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add base product limit)) (pair_ok limit) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok limit) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateOption limit rfl) (SharedWord.option_ok limit)
     rfl rfl ?_
   refine steps 9 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact next x valid (.refl _) 44 0 _ _ _ rfl rfl rfl rfl rfl rfl
     (fun _ => rfl)
 
@@ -85,6 +95,7 @@ theorem run (h : Ready d s) (live : Live s x t) (hi : i < d.rows.length)
     Runs (api root) tbProgramMeta post
       (atFrame s stack x 2 3 5 (options i true) (tags t)) := by
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have fits := h.fields.values.fixedWidth _ present
   have enc := h.stored.value
   rw [present] at enc
@@ -94,10 +105,12 @@ theorem run (h : Ready d s) (live : Live s x t) (hi : i < d.rows.length)
     (word_ok fits) rfl rfl ?_
   intro y ok g _
   refine steps 5 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (reborrow h (live.extend ok g) rfl rfl rfl) rfl rfl rfl ?_
   intro z valid more fresh
   refine steps 4 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   -- The count read uses the original receiver tag. It must also preserve
   -- the fresh tag in local 15 for the subsequent key_end call.
   have borrowed := g.trans more
@@ -112,14 +125,17 @@ theorem run (h : Ready d s) (live : Live s x t) (hi : i < d.rows.length)
     (SharedWord.checkedSubOne h.read.small pos) rfl
     (SharedWord.option_ok lastFits) rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     SharedWord.tryBranchOption rfl (SharedWord.branch_ok lastFits) rfl ?_
   refine steps 5 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok lastFits) rfl rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok lastFits) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have call := ends _ last
   rw [Nat.sub_add_cancel pos] at call
   have grows := borrowed.trans ext
@@ -135,9 +151,11 @@ theorem run (h : Ready d s) (live : Live s x t) (hi : i < d.rows.length)
   rw [eq] at limit next
   have base := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) limit
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     SharedWord.tryBranchOption rfl (SharedWord.branch_ok base) rfl ?_
   refine steps 4 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have succ : i + 1 < 18446744073709551616 :=
     Nat.lt_of_le_of_lt hi h.read.small
   refine finish (last := d.rows.length - 1) (t := t) validW succ fits limit ?_

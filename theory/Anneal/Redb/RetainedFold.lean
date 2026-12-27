@@ -73,7 +73,8 @@ noncomputable abbrev Site.resume (a : Site) (s : StateTb) (i acc amount : Nat) :
     a.callee a.cb a.dst unsigned a.target a.uw (a.pending i acc) (scalar amount)
 
 noncomputable abbrev Site.finish (a : Site) (s : StateTb) (n : Nat) :=
-  finishCallbackTb a.body (a.frame none) a.rest s a.dst unsigned a.target (usizeScalarVal n)
+  finishCallbackTb a.body (a.frame none) a.rest s a.dst unsigned a.target
+    (usizeScalarVal n) .none
 
 noncomputable abbrev Site.enter (a : Site) (s : StateTb) (i acc : Nat)
     (ptr : PtrVal) (envTag itemTag : TbTagVal) :=

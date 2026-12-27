@@ -614,8 +614,20 @@ noncomputable def isNicheFreeOptionPayloadV2 : MirTy → Bool
   | .int _ _ | .rawPtr _ _ => true
   | _ => false
 
+/-- Capture checks the null data-pointer niche on these two shared
+references. Only the ordinary profile stores this shortened encoding.
+Tree Borrows keeps rustc's full enum layout and its payload facts. -/
+noncomputable def isSharedNicheV2 : MirTy → Bool
+  | .ref .shared (.int .isize false)
+  | .ref .shared (.slice (.int .i8 false)) => true
+  | _ => false
+
+noncomputable def isSharedOptionV2 : MirTy → Bool
+  | .option inner => isSharedNicheV2 inner
+  | _ => false
+
 /-- Payloads with a dedicated representation, including the iterator
-pairs below. A memory layout also requires `isSizedNoRefV2Ty`. Keep
+pairs below. Only selected payloads have a memory layout. Keep
 `isImmediateOptionPayloadV2` out of layout and iterator checks. -/
 noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   match inner with
@@ -666,7 +678,9 @@ the name that capture gives a type, and has a range for every one.
   a struct whose other fields have one, both under Tree Borrows only
   (`isVectorViewTb`).
 - `enumerate`: an `Enumerate` that the library's own methods run on
-  (`isEnumerateV2`). -/
+  (`isEnumerateV2`).
+- `serviceArc`: a page-store handle with a checked payload layout.
+- `storedPair`: byte-slice pairs, distinct from private zip cursors. -/
 inductive StructIdRangeV2 where
   | plain
   | iteratorState
@@ -674,6 +688,8 @@ inductive StructIdRangeV2 where
   | unreadStorage
   | vectorView
   | enumerate
+  | serviceArc
+  | storedPair
 
 /-- The first id of a range. -/
 noncomputable def StructIdRangeV2.start : StructIdRangeV2 → Nat
@@ -683,10 +699,17 @@ noncomputable def StructIdRangeV2.start : StructIdRangeV2 → Nat
   | .unreadStorage => 12884901888
   | .vectorView => 17179869184
   | .enumerate => 21474836480
+  | .serviceArc => 25769803776
+  | .storedPair => 30064771072
 
 /-- Return `true` when `id` is one of the `2^32` ids of the range `r`. -/
 noncomputable def StructIdRangeV2.has (r : StructIdRangeV2) (id : Nat) : Bool :=
   Nat.ble r.start id && Nat.blt id (r.start + 4294967296)
+
+/-- A stored pair can have the same fields as a zip cursor. Test
+the entire range instead of only its lower bound. -/
+noncomputable def sliceIteratorIdV2 (id : Nat) : Bool :=
+  StructIdRangeV2.iteratorState.has id
 
 /-- Capture uses the namespace `StructIdRangeV2.iteratorState` for private
 slice iterator cursors. Ordinary structs with identical fields must never
@@ -820,14 +843,16 @@ noncomputable def isIteratorReceiverV2 : MirTy → Bool
   | ty => isScalarIteratorState ty
 
 mutual
-  /-- Return `true` when `ty` is or contains a two-level reference (`&&T`).
-  External stubs (`StubBodyStaticAdmittedV2`) and concurrent callees
-  (`bodyCallConcurrentAdmittedV2`) must not have such types in their
-  signatures. -/
+  /-- Two levels of references include a shared niche inside an
+  addressable Option. Keep these slots internal, even when wrapped.
+  The signature check in `bodyHasNestedRefSignatureV2` permits only
+  the specific shared slots whose provenance the entry, ownership
+  and return rules follow. -/
   noncomputable def tyHasNestedRefV2 : MirTy → Bool
-    | .ref _ (.ref _ _) => true
+    | .ref _ (.ref _ _) | .ref _ (.option (.ref _ _)) => true
     | .ref .mut pt => isScalarIteratorState pt
-    | .tuple fs => tyListHasNestedRefV2 fs
+    | .tuple fs | .struct_ _ fs | .adtEnum _ fs => tyListHasNestedRefV2 fs
+    | .array elem _ => tyHasNestedRefV2 elem
     | .option inner | .unsafeCell inner => tyHasNestedRefV2 inner
     | _ => false
 
@@ -1029,15 +1054,30 @@ mutual
     | t :: ts => isOwnedDataTyV2 t && isOwnedDataTyListV2 ts
 end
 
+/-- A leaf stores a pair of shared byte slices at the compiler's tuple
+offsets. The sequential target has 64-bit pointers. Reserve the id
+interval [7 * 2^32, 8 * 2^32) solely for these stored pairs. Ordinary
+structs and Tree Borrows tuples keep their original framing rules.
+As with isByteViewV2, either order of the fields in memory is possible. -/
+noncomputable def isBytePairV2 : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, offsets⟩ [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] =>
+    StructIdRangeV2.storedPair.has id &&
+      (offsets == [0, 16] || offsets == [16, 0])
+  | _ => false
+
 mutual
-  /-- Return `true` when `ty` contains an owned `Vec` or `Box` handle (itself,
-  or in a field, tuple component, array element, or `Option` payload). -/
+  /-- A stored element may reach further allocations through a vector,
+  box, service handle or byte pair. A pair borrows both buffers. Keeping
+  it out of the heap-free fragment ensures that validating the enclosing
+  vector also checks its initialized elements and their loans. -/
   noncomputable def tyHasHeapHandleV2 : MirTy → Bool
     | .opaqueBoxedError | .opaqueHandle _ => true
     | .vec _ | .box _ => true
     | .array elem _ | .option elem | .unsafeCell elem => tyHasHeapHandleV2 elem
-    | .tuple fs | .struct_ _ fs | .union_ _ fs | .adtEnum _ fs =>
-      tyListHasHeapHandleV2 fs
+    | .struct_ l fs =>
+      isBytePairV2 (.struct_ l fs) || tyListHasHeapHandleV2 fs
+    | .tuple fs | .union_ _ fs | .adtEnum _ fs => tyListHasHeapHandleV2 fs
     | .recAdt _ defn => tyHasHeapHandleV2 defn
     | _ => false
 
@@ -1138,6 +1178,12 @@ active payload. None of these enums own their payload buffers. Only the
 sequential model follows the references of such an enum that is a struct field
 or a pointee, and those of other payload enums (`isRefHolderTyV2`). -/
 noncomputable def isRefEnumTyV2 : MirTy → Bool
+  -- `?` on a checked byte subslice branches on a borrowed Continue or
+  -- Break(None). No other wide reference payloads enter this grammar.
+  -- "Some(v) => ControlFlow::Continue(v)," in library/core/src/option.rs:2781,
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .adtEnum _ [.struct_ _ [.ref .shared (.slice (.int .i8 false))],
+      .struct_ _ [.adtEnum _ [.struct_ _ [], .struct_ _ [.never]]]] => true
   | .adtEnum l vs =>
     (isRefEnumVariantsV2 vs && variantsHaveRefFieldV2 vs) ||
       isBorrowedRangeEnum (.adtEnum l vs)
@@ -1651,11 +1697,843 @@ mutual
     | t :: ts => isSupportedV2LocalTy t && isSupportedV2LocalTyList ts
 end
 
+/-- One byte slice and plain counters. The slice is first in declaration
+order only. The byte decoder follows the captured offsets. See
+`rust-lang/reference` `ad35aca481751a06afeb23820a672b0f3b11a476`,
+`src/type-layout.md:184`: "There are no other guarantees of data layout made
+by this representation." Exclude the reserved private layout ids. -/
+noncomputable def isByteViewV2 : MirTy → Bool
+  | .struct_ l (.ref _ (.slice (.int .i8 false)) :: fields) =>
+    Nat.ble l.id 4294967295 && fields.all (fun field =>
+      match field with
+      | .int .isize false | .option (.int .isize false) => true
+      | _ => false)
+  | _ => false
+
+/-- The input of a capture-free byte predicate. As in `prefixPairTb`,
+the pair is a stack value with the captured tuple offsets. -/
+noncomputable def isPrefixPairV2 : MirTy → Bool
+  | .struct_ ⟨id, 16, 3, offsets⟩ [.ref .shared (.int .i8 false),
+      .ref .shared (.int .i8 false)] =>
+    Nat.ble id 4294967295 && (offsets == [0, 8] || offsets == [8, 0])
+  | _ => false
+
+noncomputable def isPrefixTempV2 : MirTy → Bool
+  | .ref .shared (.ref .shared (.ref .shared (.int .i8 false))) => true
+  | _ => false
+
+noncomputable def isPrefixLocalV2 : MirTy → Bool
+  | .ref .shared pair =>
+    isPrefixPairV2 pair || isPrefixTempV2 (.ref .shared pair)
+  | _ => false
+
+/-- Only the two arguments of a static callback. No other argument
+can access the two borrowed bytes. The environment has size zero and
+the extra level of borrowing in PartialEq is local to the predicate. -/
+noncomputable def prefixLocalsV2 (count : Nat) : List MirTy → Bool
+  | .bool :: .ref _ (.struct_ ⟨_, 0, 0, []⟩ []) :: .ref .shared pair :: rest =>
+    Nat.beq count 2 && isPrefixPairV2 pair &&
+      rest.all (fun t => isSupportedV2LocalTy t || isPrefixTempV2 t)
+  | _ => false
+
+/-- A byte Cow can either own or borrow its key. A byte pair borrows
+both slices. Neither is an owned or heap-free element. -/
+noncomputable def isBorrowingVectorV2 : MirTy → Bool
+  | .vec elem => tyHasHeapHandleV2 elem && (isByteCow elem || isBytePairV2 elem)
+  | _ => false
+
+noncomputable def isVectorElementV2 (elem : MirTy) : Bool :=
+  isOwnedDataTyV2 elem || isBorrowingVectorV2 (.vec elem)
+
+/-- A shared handle for a size query or a byte reader. The pointer
+remains a loan on the entire handle. See serviceLoanV2. -/
+noncomputable def isServiceFieldV2 : MirTy → Bool
+  | .ref .shared (.opaqueHandle l) => opaqueHandleAdmitted l
+  | _ => false
+
+noncomputable def isServiceQueryV2 : MirTy → Bool
+  | .struct_ _ fields =>
+    Nat.beq (fields.filter isServiceFieldV2).length 1 &&
+      Nat.ble (fields.filter isBorrowingVectorV2).length 1 &&
+      fields.all (fun f => isServiceFieldV2 f || isBorrowingVectorV2 f || isOwnedDataTyV2 f)
+  | _ => false
+
+noncomputable def isServiceRefV2 : MirTy → Bool
+  | .ref .shared pt => isServiceQueryV2 pt
+  | _ => false
+
+/-- A receiver may hold one vector of keys or pairs alongside ordinary
+owned fields. Require a single such vector so the reference walk below
+always sees every active borrow. -/
+noncomputable def isBorrowingBufferV2 : MirTy → Bool
+  | .struct_ _ fields =>
+    Nat.beq (fields.filter isBorrowingVectorV2).length 1 &&
+      fields.all (fun f => isBorrowingVectorV2 f || isOwnedDataTyV2 f)
+  | t => isBorrowingVectorV2 t
+
+/-- A shared entry can expose either slice. Both are read-only
+and must be checked even if the selected method uses just one. -/
+noncomputable def isEntryViewV2 : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, offsets⟩ [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] =>
+    Nat.ble id 4294967295 && (offsets == [0, 16] || offsets == [16, 0])
+  | _ => false
+
+/-- One private NonNull slot points at the beginning of the complete
+ArcInner allocation. Capture checks the repr(C) offsets, Global, and
+eight-byte alignment of the service. The reserved identity stores the
+service id. The raw pointer records the extent, including both counts.
+"ptr: NonNull<ArcInner<T>>", "strong: Atomic<usize>", "weak: Atomic<usize>"
+and "data: T" (rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/sync.rs:269-276,387-397). -/
+noncomputable def arcServiceLayout : MirTy → Option StructLayout
+  | .struct_ ⟨id, 8, 3, [0]⟩ [.rawPtr .shared (.array (.int .i8 false) n)] =>
+    if Nat.beq tp.ptrBytes 8 && StructIdRangeV2.serviceArc.has id &&
+        Nat.blt 16 n && Nat.blt n tp.objSizeBound && Nat.beq (Nat.mod n 8) 0 then
+      some ⟨id - StructIdRangeV2.serviceArc.start, n - 16, 3, []⟩
+    else none
+  | _ => none
+
+noncomputable def isServiceArcRef : MirTy → Bool
+  | .ref .shared pt => (arcServiceLayout pt).isSome
+  | _ => false
+
+/-- Only four live loans and three zero-sized marker fields. The root
+and each element of the release list are plain data. -/
+noncomputable def isTxnRecord : MirTy → Bool
+  | .struct_ _ [.ref .mut root, alloc, .ref .mut (.vec elem), tracker,
+      .unit, .unit, .struct_ ⟨_, 0, 0, [0]⟩ [.unit]] =>
+    isSupportedV2DataTy root && !tyHasHeapHandleV2 root &&
+      isServiceFieldV2 alloc && isSupportedV2DataTy elem &&
+      !tyHasHeapHandleV2 elem && isServiceArcRef tracker
+  | _ => false
+
+noncomputable def isTxnRef : MirTy → Bool
+  | .ref _ pt => isTxnRecord pt
+  | _ => false
+
+noncomputable def isTxnQuery : MirTy → Bool
+  | .ref .shared pt => isTxnRecord pt
+  | _ => false
+
+/-- A pair of shared byte slices carries two independent borrow tags.
+Ids above the 32-bit type namespace are reserved for private layouts. -/
+noncomputable def isBytePairTb : MirTy → Bool
+  | .struct_ l [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] => Nat.ble l.id 4294967295
+  | _ => false
+
+noncomputable def isEntryVectorLoan : MirTy → Bool
+  | .ref .shared (.vec e) => isBytePairV2 e || isBytePairTb e
+  | _ => false
+
+/-- A replacement-page constructor captures two shared services,
+two optional widths and the vector of borrowed pairs. The only raw
+slot is inside the checked Arc. No code sees the allocator's state. -/
+noncomputable def isLeafFactory : MirTy → Bool
+  | .struct_ ⟨id, 40, 3, [0, 8, 16, 24, 32]⟩ [alloc, tracker,
+      .ref .shared (.option (.int .isize false)),
+      .ref .shared (.option (.int .isize false)), entries] =>
+    Nat.ble id 4294967295 && isServiceFieldV2 alloc && isServiceArcRef tracker &&
+      isEntryVectorLoan entries
+  | _ => false
+
+noncomputable def isLeafFactoryRef : MirTy → Bool
+  | .ref .shared t => isLeafFactory t
+  | _ => false
+
+noncomputable def isTxnLocal (t : MirTy) : Bool :=
+  isTxnRef t || isTxnRecord t || isServiceArcRef t || isLeafFactory t || isLeafFactoryRef t
+
+/-- A builder has two shared services and one vector of pairs or keys.
+All remaining fields are owned. A borrowing vector has an independent
+loan for each borrowed element of its initialized prefix. -/
+noncomputable def isServiceBufferV2 : MirTy → Bool
+  | .struct_ l fields =>
+    let data := fields.take (fields.length - 2)
+    Nat.ble l.id 4294967295 && Nat.ble 2 fields.length &&
+      (fields.drop data.length).all isServiceFieldV2 &&
+      Nat.beq (data.filter isBorrowingVectorV2).length 1 &&
+      data.all (fun t => isOwnedDataTyV2 t || isBorrowingVectorV2 t)
+  | _ => false
+
+/-- Integer-only records in a branch's child vector. No field can
+contain borrowed data, provenance, an owned buffer or an UnsafeCell.
+The second layer accounts for the page number paired with a checksum. -/
+noncomputable def isIntegerRecordTb : MirTy → Bool
+  | .struct_ _ fs => !fs.isEmpty && fs.all fun f =>
+    match f with
+    | .int _ _ => true
+    | .struct_ _ xs => !xs.isEmpty && xs.all fun x =>
+      match x with
+      | .int _ _ => true
+      | _ => false
+    | _ => false
+  | _ => false
+
+/-- Pair of ranges with rustc-checked word order and no padding. -/
+noncomputable def isRangePairV2 : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 16]⟩ [.range (.int .isize false),
+      .range (.int .isize false)] => Nat.ble id 4294967295
+  | _ => false
+
+/-- The first three words of this private header encode capacity,
+pointer and head. Unused slots can be uninitialized, including the
+entire prefix before the head. See readDequeV2. -/
+noncomputable def dequeSlotV2 : MirTy → Option MirTy
+  | .struct_ ⟨8589934594, 32, 3, [0, 24]⟩ [.vec slot, .int .isize false] =>
+    match slot with
+    | .union_ ⟨_, 32, 3, [0, 0]⟩ [.unit, .array (.int .isize false) 4] => some slot
+    | _ => none
+  | _ => none
+
+/-- IntoIter may keep the original bytes of consumed records because
+they are private and need no drop glue. The captured instance must
+use Global. See nextRecordV2 for the corresponding Rust code. -/
+noncomputable def isStorageRecord : MirTy → Bool
+  | .range (.int .isize false) => true
+  | t => isIntegerRecordTb t || isRangePairV2 t
+
+noncomputable def isRecordIntoIter : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec e, .int .isize false] =>
+    sliceIteratorIdV2 id && isStorageRecord e
+  | _ => false
+
+/-- A replacement leaf transfers its page number and owned upper key.
+The iterator keeps the original Vec until all keys have been moved.
+As in isOwnedKeyCursor the private position begins at zero. -/
+noncomputable def isPageBoundV2 : MirTy → Bool
+  | .struct_ ⟨id, 40, 3, [0, 16]⟩ [page, .vec (.int .i8 false)] =>
+    Nat.ble id 4294967295 && isIntegerRecordTb page
+  | _ => false
+
+noncomputable def isBoundCursorV2 : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0]⟩ [.vec e]
+  | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec e, .struct_ ⟨_, 0, 0, []⟩ []] =>
+    sliceIteratorIdV2 id && isPageBoundV2 e
+  | _ => false
+
+/-- Only the two options compared to decide whether a replacement
+still uses the same separator. Neither owns the bytes it exposes. -/
+noncomputable def isBoundComparison : MirTy → Bool
+  | .tuple [a, b] => MirTy.beq a b && match a with
+    | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .shared (.slice (.int .i8 false))]] => true
+    | _ => false
+  | _ => false
+
+/-- Unlike an owning iterator, a shared one may also read a Vec of
+bytes or a child record with an optional owned upper bound. -/
+noncomputable def isSharedRecord : MirTy → Bool
+  | .vec (.int .i8 false) => true
+  | .struct_ _ [page, .int .i128 false, .option (.vec (.int .i8 false))] =>
+    isStorageRecord page
+  | t => isStorageRecord t || isPageBoundV2 t
+
+/-- Children own their optional upper bound. A path element owns a
+page lease and the index of the child chosen during descent. -/
+noncomputable def isSplicedChild : MirTy → Bool
+  | .struct_ l [page, .int .i128 false, .option (.vec (.int .i8 false))] =>
+    Nat.ble l.id 4294967295 && isStorageRecord page
+  | _ => false
+
+noncomputable def isPathElement : MirTy → Bool
+  | .struct_ l [.opaqueHandle h, .int .isize false] =>
+    Nat.ble l.id 4294967295 && opaqueHandleAdmitted h
+  | _ => false
+
+/-- Both directions use a private half-open interval. The vector
+retains its capacity and current upper bound. The second field
+stores the lower bound. Drop frees a drained buffer. Nonempty
+intervals need the external destructor. See exhaustedPathV2. -/
+noncomputable def isPathCursor : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec e, .int .isize false] =>
+    sliceIteratorIdV2 id && isPathElement e
+  | _ => false
+
+noncomputable def isReversibleCursorV2 (ty : MirTy) : Bool :=
+  isPathCursor ty || (isRecordIntoIter ty && match ty with
+    | .struct_ _ [.vec e, _] => isRangePairV2 e
+    | _ => false)
+
+/-- An entry guard owns one of several nominal leases or a byte
+vector. Every remaining field must be owned data. Expect moves the
+active payload together with its tag. -/
+noncomputable def isLeaseGuardV2 (ty : MirTy) : Bool :=
+  match ty with
+  | .struct_ _ [.adtEnum _ [.struct_ _ [.opaqueHandle _],
+      .struct_ _ [.opaqueHandle _], .struct_ _ [.vec (.int .i8 false)],
+      .struct_ _ [.opaqueHandle _]], .int .isize false, .int .isize false,
+      .adtEnum _ _, .unit] => isOwnedDataTyV2 ty
+  | _ => false
+
+noncomputable def isPlanOrChild (t : MirTy) : Bool :=
+  MirTy.beq t (.range (.int .isize false)) || isSplicedChild t
+
+noncomputable def isSharedRecordCursor : MirTy → Bool
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩
+      [.ref .shared (.slice (.range (.int .isize false))), .int .isize false] =>
+    sliceIteratorIdV2 id
+  | .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice e)] =>
+    sliceIteratorIdV2 id && isSharedRecord e
+  | _ => false
+
+noncomputable def isRecordCursorLocal : MirTy → Bool
+  -- The plan reference and its argument tuple for a closure call.
+  | .ref .shared (.range (.int .isize false))
+  | .ref .shared (.ref .mut (.range (.int .isize false)))
+  | .tuple [.ref .shared (.range (.int .isize false))] => true
+  -- Enumerate yields a plan item and wraps it in Option.
+  | .tuple [.int .isize false, .ref .shared (.range (.int .isize false))]
+  | .option (.tuple [.int .isize false, .ref .shared (.range (.int .isize false))]) =>
+    true
+  | .ref .mut t => isSharedRecordCursor t || isRecordIntoIter t || isPathCursor t
+  | t => isSharedRecordCursor t || isRecordIntoIter t || isPathCursor t
+
+/-- A split returns the two page leases and their separating key.
+The page type must agree, including its nominal id. Result and the
+ControlFlow produced by `?` put the triple in variant zero. -/
+noncomputable def isSplitTupleV2 : MirTy → Bool
+  | .struct_ l [.opaqueHandle a, key, .opaqueHandle b] =>
+    Nat.ble l.id 4294967295 && MirTy.beq (.opaqueHandle a) (.opaqueHandle b) &&
+      opaqueHandleAdmitted a && isByteCow key
+  | _ => false
+
+noncomputable def isSplitResultV2 : MirTy → Bool
+  | .adtEnum _ [.struct_ _ [ok], .struct_ _ [err]] =>
+    isSplitTupleV2 ok && isOwnedDataTyV2 err
+  | _ => false
+
+/-- Iter stores the remaining slice. Take also stores the limit.
+Map adds a zero-sized mapper. A pair mapper traverses the selected
+prefix, a Cow mapper traverses a bounded iterator. See the source for
+Take in sliceNextValue and for Map in isIndexMapTb. -/
+noncomputable def isBufferCursorWith (pair : MirTy → Bool) : MirTy → Bool
+  | .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice e)]
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.ref .shared (.slice e), .int .isize false] =>
+    sliceIteratorIdV2 id && (isByteCow e || pair e)
+  | .struct_ ⟨id, 24, 3, [0, 16, 24]⟩ [.ref .shared (.slice e), .int .isize false,
+      .struct_ ⟨_, 0, 0, []⟩ []] =>
+    sliceIteratorIdV2 id && isByteCow e
+  | .struct_ ⟨id, 16, 3, [0, 16]⟩ [.ref .shared (.slice e),
+      .struct_ ⟨_, 0, 0, []⟩ []] =>
+    sliceIteratorIdV2 id && pair e
+  | _ => false
+
+noncomputable def isBufferCursorV2 := isBufferCursorWith isBytePairV2
+
+noncomputable def isSplitLoanV2 : MirTy → Bool
+  | .ref .shared (.slice e) => isBytePairV2 e || isByteCow e
+  | .ref .shared e | .option (.ref .shared e) => isBytePairV2 e
+  | .ref .mut c => isBufferCursorV2 c
+  | c => isBufferCursorV2 c
+
+/-- The iterator over Copy pairs owns its Vec and a private position.
+The position represents the distance from buf to ptr in elements.
+"IntoIter { buf, phantom: PhantomData, cap, alloc, ptr: buf, end }"
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/mod.rs:3959-3973. -/
+noncomputable def isPairCursorV2 : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec elem, .int .isize false] =>
+    sliceIteratorIdV2 id && isBytePairV2 elem
+  | _ => false
+
+/-- The shared predicate borrows a flag, a page, an index and two byte
+slices. No field grants write access. The owning callback instead moves
+just a range together with a shared page loan, so the false arm of
+`bool::then` has no destructor to run. Capture checks the closure kind.
+"if self { Some(f()) } else { None }"
+(library/core/src/bool.rs:65-67, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1). -/
+noncomputable def isSharedQueryEnv : MirTy → Bool
+  | .struct_ l [.ref .shared .bool, .ref .shared (.opaqueHandle _),
+      .ref .shared (.int .isize false), .ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] => Nat.ble l.id 4294967295
+  | _ => false
+
+noncomputable def isQueryRef : MirTy → Bool
+  | .ref .shared t => isSharedQueryEnv t
+  | _ => false
+
+noncomputable def isGuardEnv : MirTy → Bool
+  | .struct_ l [.ref .shared (.opaqueHandle _), .range (.int .isize false)]
+  | .struct_ l [.range (.int .isize false), .ref .shared (.opaqueHandle _)] =>
+    Nat.ble l.id 4294967295
+  | _ => false
+
+noncomputable def pageSpaceQuery : List MirTy → Bool
+  | [t] => isQueryRef t
+  | .ref .shared (.opaqueHandle _) :: .int .isize false ::
+    .option (.int .isize false) :: .option (.int .isize false) ::
+    .ref .shared (.slice (.int .i8 false)) :: more =>
+    match more with
+    | [] | [.ref .shared (.slice (.int .i8 false))] => true
+    | _ => false
+  | _ => false
+
+/-- Admit a metadata-only local in the presence of a borrowed page.
+bodyMixesRefsAndRawPtrsV2 checks every use of this temporary. -/
+noncomputable def isRangeMetadataV2 : MirTy → Bool
+  | .rawPtr .shared (.slice (.range (.int .isize false))) => true
+  | _ => false
+
+/-- A removal plan pairs indexes with key and value spans. Its four
+counters are data. All three slices are separate shared loans. -/
+noncomputable def isRemovalPlanV2 : MirTy → Bool
+  | .struct_ l [.ref .shared (.slice (.int .isize false)),
+      .ref .shared (.slice (.range (.int .isize false))),
+      .ref .shared (.slice (.range (.int .isize false))),
+      .int .isize false, .int .isize false, .int .isize false, .int .isize false] =>
+    Nat.ble l.id 4294967295
+  | _ => false
+
+/-- An accessor borrows a single service and holds the key count
+and an optional fixed width. Capture requires an explicit external
+declaration for the service. Ordinary field operations cannot read
+its contents. -/
+noncomputable def isReaderRefV2 : MirTy → Bool
+  | .ref .shared (.struct_ _ [service, .int .isize false,
+      .option (.int .isize false)]) => isServiceFieldV2 service
+  | _ => false
+
+/-- The only upvar is a shared, frozen branch accessor. -/
+noncomputable def isBranchEnvV2 : MirTy → Bool
+  | .struct_ ⟨id, 8, 3, [0]⟩ [view] => Nat.ble id 4294967295 && isReaderRefV2 view
+  | _ => false
+
+noncomputable def isBranchCallbackV2 : MirTy → Bool
+  | .ref _ t => isBranchEnvV2 t
+  | _ => false
+
+/-- Map of an integer range by a shared closure, or a map of the
+replacement slice by an empty closure. Each returns the same child
+description. See childChainNextV2 for the pinned adapter. -/
+noncomputable def isChildMapV2 : MirTy → Bool
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.range (.int .isize false), .ref .shared env] =>
+    sliceIteratorIdV2 id && isBranchEnvV2 env
+  | .struct_ ⟨id, 16, 3, [0, 16]⟩ [.ref .shared (.slice e),
+      .struct_ ⟨_, 0, 0, []⟩ []] =>
+    sliceIteratorIdV2 id && isPageBoundV2 e
+  | _ => false
+
+/-- The second chain appends a range of the same type as the first.
+The logical fields occupy 64 bytes. The receiver loan spans the full
+72-byte rustc layout, including space for the outer option tag. -/
+noncomputable def isChildChainV2 (complete : Bool) : MirTy → Bool
+  | .struct_ l (.range (.int .isize false) :: .ref .shared env ::
+      .ref .shared (.slice e) :: .struct_ ⟨_, 0, 0, []⟩ [] :: tail) =>
+    sliceIteratorIdV2 l.id && Nat.beq l.alignLog2 3 &&
+      isBranchEnvV2 env && isPageBoundV2 e &&
+      if complete then
+        Nat.beq l.size 72 && l.fieldOffsets == [0, 16, 24, 40, 40, 56] &&
+          MirTy.beqList tail [.range (.int .isize false), .ref .shared env]
+      else Nat.beq l.size 40 && l.fieldOffsets == [0, 16, 24, 40] && tail.isEmpty
+  | _ => false
+
+noncomputable def isChildCursorV2 : MirTy → Bool
+  | .ref .mut t => isChildChainV2 true t
+  | t => isChildMapV2 t || isChildChainV2 false t || isChildChainV2 true t
+
+/-- The optional slice is an immediate Option in Profile v2 and
+a layout-carrying enum under Tree Borrows. -/
+noncomputable def isChildViewV2 : MirTy → Bool
+  | .tuple [page, .int .i128 false, key] =>
+    isIntegerRecordTb page && match key with
+      | .option (.ref .shared (.slice (.int .i8 false)))
+      | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .shared (.slice (.int .i8 false))]] => true
+      | _ => false
+  | _ => false
+
+noncomputable def isChildOptionV2 : MirTy → Bool
+  | .option t => isChildViewV2 t
+  | _ => false
+
+/-- The standard Map stores "Map { iter, f }". Its logical fields
+are private to the local that will be moved to the consumer.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/iter/adapters/map.rs:66-71. -/
+noncomputable def isRangeMapV2 : MirTy → Bool
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.range (.int .isize false), env] =>
+    sliceIteratorIdV2 id && isBranchEnvV2 env
+  | _ => false
+
+/-- The immutable entry mapper borrows the owner of both the ring
+and the byte vector. This is a thin reference to the complete buffer. -/
+noncomputable def isEntryMapperEnv : MirTy → Bool
+  | .struct_ ⟨id, 8, 3, [0]⟩ [.ref .shared
+      (.struct_ ⟨_, 56, 3, [0, 32]⟩ [ring, .vec (.int .i8 false)])] =>
+    Nat.ble id 4294967295 && (dequeSlotV2 ring).isSome
+  | _ => false
+
+/-- "i1: slice::Iter<'a, T>," and "i2: slice::Iter<'a, T>," at
+library/alloc/src/collections/vec_deque/iter.rs:13-21. Both iterators
+have a single element type. The second one carries the wrapped suffix.
+Map appends its private closure field. See isRangeMapV2 for the pin. -/
+noncomputable def isRingCursorV2 : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 16]⟩ [.ref .shared (.slice e), .ref .shared (.slice f)] =>
+    sliceIteratorIdV2 id && isRangePairV2 e && MirTy.beq e f
+  | _ => false
+
+noncomputable def isEntryMapV2 : MirTy → Bool
+  | .struct_ ⟨id, 40, 3, [0, 16, 32]⟩ [.ref .shared (.slice e), .ref .shared (.slice f), env] =>
+    sliceIteratorIdV2 id && isRangePairV2 e && MirTy.beq e f && isEntryMapperEnv env
+  | _ => false
+
+noncomputable def isEntryBufferRef : MirTy → Bool
+  | .ref .shared (.struct_ ⟨_, 56, 3, [0, 32]⟩ [ring, .vec (.int .i8 false)]) =>
+    (dequeSlotV2 ring).isSome
+  | _ => false
+
+noncomputable def isPairMapV2 : MirTy → Bool
+  | .struct_ ⟨id, 16, 3, [0, 16]⟩ [.ref .shared (.slice e),
+      .struct_ ⟨_, 0, 0, []⟩ []] =>
+    sliceIteratorIdV2 id && (isBytePairV2 e || isBytePairTb e)
+  | _ => false
+
+noncomputable def isBufferViewV2 (pt : MirTy) : Bool :=
+  isSharedOptionV2 pt || isRemovalPlanV2 pt || isSharedQueryEnv pt || isBranchEnvV2 pt ||
+  isLeafFactory pt || isEntryMapperEnv pt ||
+  isBorrowingBufferV2 pt || isServiceQueryV2 pt || isEntryViewV2 pt ||
+    isServiceBufferV2 pt || isPairCursorV2 pt ||
+    isTxnRecord pt || (arcServiceLayout pt).isSome
+
+/-- A reader with a shared byte slice is a shared view only. In
+particular a user record with a single such field cannot stand in
+for a mutable iterator receiver. A writer borrows a mutable slice. -/
+noncomputable def isByteViewRefV2 : MirTy → Bool
+  | .ref .mut (.struct_ _ (.ref .shared (.slice (.int .i8 false)) :: _)) => false
+  | .ref mu pt => isByteViewV2 pt || isBorrowingBufferV2 pt ||
+      isServiceRefV2 (.ref mu pt) || isServiceBufferV2 pt || isBranchEnvV2 pt ||
+      (Mutability.beq mu .shared &&
+        (isEntryViewV2 pt || isRemovalPlanV2 pt || isSharedQueryEnv pt)) ||
+      isTxnRef (.ref mu pt) || isServiceArcRef (.ref mu pt)
+  | _ => false
+
+/-- A slice mapper stores a single shared borrow of a byte view. Both
+the view and its slice must be shared. No mapper can capture a writer. -/
+noncomputable def isReadViewV2 : MirTy → Bool
+  | .struct_ l (.ref .shared pt :: rest) =>
+    isByteViewV2 (.struct_ l (.ref .shared pt :: rest))
+  | _ => false
+
+noncomputable def isIndexEnvV2 : MirTy → Bool
+  | .struct_ ⟨id, 8, 3, [0]⟩ [.ref .shared view] =>
+    Nat.ble id 4294967295 && isReadViewV2 view
+  | _ => false
+
+/-- The logical Map state stores the unconsumed indices and the closure.
+Only the adapter reads it. See isIndexMapTb for the pinned fields. -/
+noncomputable def isIndexCursorV2 : MirTy → Bool
+  | .struct_ ⟨id, 24, 3, [0, 16]⟩ [.ref .shared (.slice (.int .isize false)), env] =>
+    sliceIteratorIdV2 id && isIndexEnvV2 env
+  | _ => false
+
+noncomputable def isIndexLocalV2 : MirTy → Bool
+  | .ref .mut env => isIndexEnvV2 env
+  | t => isIndexEnvV2 t || isIndexCursorV2 t
+
+noncomputable def isMapLocalV2 (t : MirTy) : Bool :=
+  isSupportedV2LocalTy t ||
+    match t with
+    | .ref .shared view => isReadViewV2 view
+    | _ => false
+
+/-- A Map cursor stays private to its caller, which takes just the
+shared byte view and shared indices. The callback receives a mutable
+environment and a shared reference to one index. -/
+noncomputable def indexLocalsV2 (count : Nat) : List MirTy → Bool
+  | ret :: .ref .shared view :: .ref .shared (.slice (.int .isize false)) :: rest =>
+    Nat.beq count 2 && isSupportedV2DataTy ret && isReadViewV2 view &&
+      rest.all (fun t => isMapLocalV2 t || isIndexCursorV2 t || isIndexEnvV2 t)
+  | .int .isize false :: .ref .mut env :: .ref .shared (.int .isize false) :: rest =>
+    Nat.beq count 2 && isIndexEnvV2 env &&
+      rest.all isMapLocalV2
+  | _ => false
+
+/-- Queries may also receive a position. Forwarding both child and
+key writes borrows one mutable key builder and the shared accessor.
+Only the service contract can supply a byte slice for a handle. -/
+noncomputable def readerLocalsV2 (count : Nat) : List MirTy → Bool
+  | ret :: first :: rest =>
+    let ordinary := fun t => isSupportedV2LocalTy t || isReaderRefV2 t
+    if isBranchCallbackV2 first then
+      Nat.beq count 2 && (isSplicedChild ret || isStorageRecord ret || isChildViewV2 ret) &&
+        (match rest with | .int .isize false :: _ => true | _ => false) &&
+        rest.all (fun t => ordinary t || match t with
+          | .ref .shared (.slice (.int .i8 false))
+          | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .shared (.slice (.int .i8 false))]] =>
+            true
+          | _ => false)
+    else if isReaderRefV2 first then
+      (Nat.beq count 1 || (Nat.beq count 2 && match rest with
+        | .int .isize false :: _ | .ref .shared (.slice (.int .i8 false)) :: _ => true
+        | _ => false)) && isSupportedV2LocalTy ret && rest.all ordinary
+    else match ret, first, rest with
+      | .unit, .ref .mut (.struct_ l fields), view :: temps =>
+        Nat.beq count 2 && isReaderRefV2 view &&
+          (isBorrowingBufferV2 (.struct_ l fields) ||
+            isServiceBufferV2 (.struct_ l fields)) &&
+          fields.any (fun t => match t with
+            | .vec elem => isByteCow elem
+            | _ => false) &&
+          temps.all (fun t => ordinary t || MirTy.beq t first)
+      | _, _, _ => false
+  | _ => false
+
+/-- Sizing reads a shared builder. Planning can additionally read an
+accessor and a shared slice of positions. The latter two have the same
+types as the corresponding inputs to the index mapper. -/
+noncomputable def serviceLocalsV2 (count : Nat) : List MirTy → Bool
+  | ret :: first :: rest =>
+    (isServiceRefV2 first || isTxnQuery first) && isSupportedV2DataTy ret &&
+      ((Nat.beq count 1 && MirTy.beq ret .bool && rest.all (fun t =>
+        isSupportedV2LocalTy t || match t with
+        | .ref .shared (.vec elem) => isBorrowingVectorV2 (.vec elem)
+        | _ => false)) ||
+       (Nat.beq count 3 && indexLocalsV2 2 (ret :: rest) && rest.all isMapLocalV2))
+  | _ => false
+
+/-- The constructor takes the four loans verbatim. A receiver can
+forward them or read a size for planning. No borrow escapes. -/
+noncomputable def transactionLocalsWith (buffer : MirTy → Bool) (count : Nat) : List MirTy → Bool
+  | ret :: first :: rest =>
+    if isTxnRecord ret then
+      match ret with
+      | .struct_ _ fields =>
+        Nat.beq count 4 && MirTy.beqList (fields.take 4) ((first :: rest).take 4) &&
+          (rest.drop 3).all (fun t => isSupportedV2LocalTy t ||
+            MirTy.beqList [t] ((fields.drop 3).take 1))
+      | _ => false
+    else if isLeafFactoryRef first then
+      Nat.beq count 2 && buffer ret &&
+        (match rest with | .ref .shared (.range (.int .isize false)) :: _ => true | _ => false) &&
+        rest.all (fun t => isSupportedV2LocalTy t || isServiceArcRef t ||
+          isEntryVectorLoan t || isSplitLoanV2 t || buffer t || match t with
+          | .ref .shared (.slice e) => isBytePairTb e
+          | .ref _ pt => buffer pt || isBytePairTb pt || isBufferCursorWith isBytePairTb pt
+          | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .shared e]] => isBytePairTb e
+          | _ => isBufferCursorWith isBytePairTb t)
+    else if isTxnQuery first && !(Nat.beq count 2 && rest.any isLeafFactory &&
+        (rest.take 1).all isEntryBufferRef) then
+      Nat.beq count 3 && serviceLocalsV2 count (ret :: first :: rest)
+    else Nat.blt 0 count && isTxnRef first && isOwnedDataTyV2 ret &&
+      (rest.take (count - 1)).all (fun t =>
+        match t with
+        | .ref .shared (.slice (.int .isize false))
+        | .ref .shared (.slice (.int .i8 false)) => true
+        | .ref .shared (.ref .shared (.slice (.int .i8 false))) => true
+        | .ref .shared (.opaqueHandle l) => opaqueHandleAdmitted l
+        | .ref .shared (.slice e) => isSplicedChild e
+        | .ref .shared pt => isEntryBufferRef t || isReadViewV2 pt || isSupportedV2DataTy pt
+        | _ => isOwnedDataTyV2 t) &&
+      (rest.drop (count - 1)).all (fun t =>
+        isSupportedV2LocalTy t || isServiceArcRef t || MirTy.beq t first ||
+        isByteViewRefV2 t || buffer t || isSplitTupleV2 t || isSplitResultV2 t ||
+        isLeafFactory t || isLeafFactoryRef t || isEntryVectorLoan t || isEntryMapV2 t ||
+        isSplitLoanV2 t || isBufferCursorWith isBytePairTb t ||
+        (match t with
+        | .vec e | .ref .shared (.slice e) | .ref .shared e => isBytePairV2 e || isBytePairTb e
+        | _ => false) ||
+        isBranchEnvV2 t || isBranchCallbackV2 t || isRangeMapV2 t ||
+        isBoundCursorV2 t || isBoundComparison t ||
+        isChildCursorV2 t || isChildOptionV2 t || isChildViewV2 t ||
+        isRecordCursorLocal t || isQueryRef t || isSharedQueryEnv t || isGuardEnv t ||
+        match t with
+        | .ref .shared (.adtEnum _ [.struct_ _ [],
+            .struct_ _ [.ref .shared (.slice (.int .i8 false))]]) => true
+        | .ref _ pt => buffer pt
+        | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .shared (.slice (.int .i8 false))]] =>
+          true
+        | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .shared e]] => isSharedRecord e
+        | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .mut e]] => isPlanOrChild e
+        | .adtEnum _ [.struct_ _ [], .struct_ _ [entry]] => isEntryViewV2 entry
+        | _ => false)
+  | _ => false
+
+noncomputable def transactionLocals := transactionLocalsWith isServiceBufferV2
+
+/-- A writer can forward a single reborrow to another method with
+the same receiver layout. The caller supplies a read-only source
+and an optional position, a list of positions, or a shared enum
+of owned removal data. All other inputs stay in the usual fragment. -/
+noncomputable def forwardingInputsV2 : MirTy → List MirTy → Bool
+  | .unit, [.ref .mut (.struct_ l fields), .adtEnum k vs] =>
+    (isBorrowingBufferV2 (.struct_ l fields) ||
+        isServiceBufferV2 (.struct_ l fields)) &&
+      isByteCow (.adtEnum k vs) &&
+      fields.any (fun t => MirTy.beq t (.vec (.adtEnum k vs)))
+  | .unit, [.ref .mut (.struct_ l fields), .ref .shared (.vec (.int .i8 false))] =>
+    (isBorrowingBufferV2 (.struct_ l fields) ||
+        isServiceBufferV2 (.struct_ l fields)) &&
+      fields.any (fun t => match t with
+        | .vec elem => isByteCow elem
+        | _ => false)
+  | .unit, [.ref .mut (.struct_ _ [ring, .vec (.int .i8 false)]),
+      .ref .shared view, .ref .shared (.slice (.int .isize false)), .bool] =>
+    (dequeSlotV2 ring).isSome && isReadViewV2 view
+  | .unit, [.ref .mut (.struct_ l fields), .ref .shared view, last] =>
+    (isBorrowingBufferV2 (.struct_ l fields) ||
+            isServiceBufferV2 (.struct_ l fields)) &&
+      fields.any (fun t => match t with
+        | .vec elem => isBytePairV2 elem
+        | _ => false) &&
+      isReadViewV2 view &&
+      (match last with
+      | .ref .shared (.slice (.int .isize false))
+      | .option (.int .isize false) => true
+      | .ref .shared (.adtEnum e fs) => isOwnedDataTyV2 (.adtEnum e fs)
+      | _ => false)
+  | _, _ => false
+
+/-- An unread shared service pointer names a real, nonempty referent
+with the captured size and alignment in the reserved extent namespace.
+The constructor and consuming projection use the same representation. -/
+noncomputable def isBufferServiceV2 : MirTy → Bool
+  | .ref .shared (.struct_ ⟨id, size, _, []⟩ []) =>
+    Nat.ble 12884901888 id && Nat.blt id 17179869184 && Nat.blt 0 size
+  | _ => false
+
+/-- A constructor returns an owner with two shared, unobserved
+service pointers. Only the temporary vectors it allocates may have
+borrowing elements. They are never constructor parameters. -/
+noncomputable def freshBufferLocalsV2 (count : Nat) : List MirTy → Bool
+  | .struct_ l fields :: x :: y :: rest =>
+    let borrowed := fun t => match t with
+      | MirTy.vec e => isBytePairV2 e || isByteCow e
+      | _ => false
+    let data := fields.take (fields.length - 2)
+    (Nat.beq count 4 || Nat.beq count 5) &&
+      ((isBufferServiceV2 x && isBufferServiceV2 y) ||
+        isServiceBufferV2 (.struct_ l fields)) &&
+      MirTy.beqList (fields.drop data.length) [x, y] &&
+      Nat.beq (data.filter borrowed).length 1 &&
+      data.all (fun t => borrowed t || isOwnedDataTyV2 t) &&
+      (match rest.take (count - 2) with
+       | [.int .isize false, .option (.int .isize false)]
+       | [.int .isize false, .option (.int .isize false),
+          .option (.int .isize false)] => true
+       | _ => false) &&
+      (rest.drop (count - 2)).all (fun t => borrowed t || isSupportedV2LocalTy t)
+  | _ => false
+
+/-- Vec::into_iter leaves the pointer at the start and the capacity
+unchanged. Map stores the iterator and the zero-sized function item.
+Neither may advance before collection. The logical vector and function
+item determine the state, not the bytes of the private cursor.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/mod.rs:3959-3973
+"IntoIter { buf, phantom: PhantomData, cap, alloc, ptr: buf, end }"
+library/core/src/iter/adapters/map.rs:61-65 "pub(crate) iter: I". -/
+noncomputable def isOwnedKeyCursor : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0]⟩ [.vec e]
+  | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec e, .fnDef _] =>
+    sliceIteratorIdV2 id && isByteCow e &&
+      match e with
+      | .adtEnum l _ => Nat.beq l.size 24 && Nat.beq l.alignLog2 3
+      | _ => false
+  | _ => false
+
+/-- The only input is a buffer owner. The body can take out its
+child vector and its keys. Field views have two unobserved slots.
+A full builder carries two validated service loans instead. -/
+noncomputable def takeBufferLocalsV2 (count : Nat) : List MirTy → Bool
+  | .struct_ _ [out, .vec (.vec (.int .i8 false))] ::
+      .struct_ _ (child :: .vec key :: rest) :: temps =>
+    Nat.beq count 1 && isByteCow key && isOwnedDataTyV2 out && MirTy.beq out child &&
+      Nat.ble 2 rest.length &&
+      (rest.take (rest.length - 2)).all (fun t =>
+        isOwnedDataTyV2 t && !tyHasHeapHandleV2 t) &&
+      ((rest.drop (rest.length - 2)).all isBufferServiceV2 ||
+        (rest.drop (rest.length - 2)).all isServiceFieldV2) &&
+      temps.all (fun t => isSupportedV2LocalTy t || isOwnedKeyCursor t ||
+        MirTy.beq t (.vec key))
+  | _ => false
+
+/-- A consuming builder has a single owner argument. Its locals may
+borrow that owner or transfer a vector into a private cursor. No cursor
+or borrowing vector can cross the function boundary. -/
+noncomputable def buildBufferLocalsV2 (count : Nat) : List MirTy → Bool
+  | ret :: owner :: rest =>
+    (Nat.beq count 1 ||
+      (Nat.beq count 2 && match rest with
+        | .int .isize false :: _ => true
+        | _ => false)) &&
+      (isOwnedDataTyV2 ret || isSplitResultV2 ret) &&
+      isServiceBufferV2 owner &&
+      rest.all (fun t => isSupportedV2LocalTy t || isByteViewRefV2 t ||
+        MirTy.beq t owner || isSplitLoanV2 t || isSplitTupleV2 t || isSplitResultV2 t ||
+        isBorrowingVectorV2 t || isPairCursorV2 t || match t with
+        | .ref .mut cursor => isPairCursorV2 cursor
+        | .ref .shared pt => MirTy.beq pt owner
+        | _ => false)
+  | _ => false
+
+/-- Only a closed pair-to-usize mapper crosses the range planner's
+argument boundary. Its first argument has one direct specialization. -/
+noncomputable def isPlannerBody (count : Nat) : List MirTy → Bool
+  | .vec (.range (.int .isize false)) :: it :: .option (.int .isize false) ::
+      .option (.int .isize false) :: .int .isize false :: rest =>
+    Nat.beq count 4 && isPairMapV2 it &&
+      rest.all (fun t => isSupportedV2LocalTy t || MirTy.beq t it || MirTy.beq t (.ref .mut it))
+  | _ => false
+
+/-- The only mutable parameter is the closure's local environment.
+Its entry buffer and both range fields are borrowed immutably.
+The returned slices point into the byte buffer. -/
+noncomputable def entryMapperLocalsV2 (count : Nat) : List MirTy → Bool
+  | .tuple [.ref .shared (.slice (.int .i8 false)),
+      .ref .shared (.slice (.int .i8 false))] ::
+      .ref .mut env :: .ref .shared item :: temps =>
+    Nat.beq count 2 && isEntryMapperEnv env && isRangePairV2 item &&
+      temps.all isSupportedV2LocalTy
+  | _ => false
+
+/-- A pair mapper takes an empty receiver and a shared element. Its
+integer result carries no loan out of the caller's frame. -/
+noncomputable def pairMapperLocalsV2 (count : Nat) : List MirTy → Bool
+  | .int .isize false :: .ref _ (.struct_ ⟨_, 0, 0, []⟩ []) ::
+      .ref .shared item :: temps =>
+    Nat.beq count 2 && isBytePairV2 item && temps.all isSupportedV2LocalTy
+  | _ => false
+
+/-- Sequential borrows only. A vector of keys or pairs may pass from a
+record into a temporary. Only a constructor can return such a buffer.
+Other arguments cannot hide a further reference to the backing storage
+behind a dynamic receiver. -/
+noncomputable def byteViewLocalsV2 (count : Nat) : List MirTy → Bool
+  | ret :: rest =>
+    if (ret :: rest).any isTxnLocal then transactionLocals count (ret :: rest)
+    else if rest.any isServiceRefV2 then
+      serviceLocalsV2 count (ret :: rest) || readerLocalsV2 count (ret :: rest)
+    else isPlannerBody count (ret :: rest) || freshBufferLocalsV2 count (ret :: rest) ||
+      takeBufferLocalsV2 count (ret :: rest) ||
+      buildBufferLocalsV2 count (ret :: rest) ||
+      pairMapperLocalsV2 count (ret :: rest) || entryMapperLocalsV2 count (ret :: rest) ||
+      indexLocalsV2 count (ret :: rest) ||
+      (isSupportedV2LocalTy ret &&
+       rest.all (fun t => isSupportedV2LocalTy t || isByteViewRefV2 t || isRangeMetadataV2 t) &&
+       (rest.any isByteViewRefV2 || !rest.any isRangeMetadataV2) &&
+       ((MirTy.beq ret .bool && pageSpaceQuery (rest.take count)) ||
+        forwardingInputsV2 ret (rest.take count) ||
+         (match ret, rest.take count with
+          | .unit, [.ref .mut pt, .ref .shared (.slice (.int .isize false))] =>
+            isByteViewRefV2 (.ref .mut pt)
+          | .unit, [.ref .mut pt, plan] =>
+            isByteViewRefV2 (.ref .mut pt) && isRemovalPlanV2 plan
+          | .unit, [.ref .mut (.struct_ l fields)] =>
+            isOwnedDataTyV2 (.struct_ l fields) && tyHasHeapHandleV2 (.struct_ l fields)
+          | _, _ => false) ||
+         (rest.take count).all (fun t =>
+           match t with
+           | .ref _ (.vec _) => false
+           | .ref _ (.slice (.int .i8 false)) => true
+           | _ => isByteViewRefV2 t || isSupportedV2DataTy t)))
+  | [] => false
+
 mutual
-  /-- Return `true` when `ty` contains a raw pointer to a slice whose elements
-  own a heap buffer, such as `*const [Vec<u8>]`. `isSupportedV2LocalTy` admits
-  one only where this function looks. A local may have it only as a temporary
-  that serves to read the length of a slice (`isFakePtrMetadataLocalV2`):
+  /-- Look for a raw pointer to a slice of handles, such as `*const [Vec<u8>]`.
+  This includes stored byte pairs even though `isSupportedV2LocalTy` rejects
+  a raw slice pointer to those pairs. Where admitted, the pointer may serve
+  only as a temporary to read the slice length (`isFakePtrMetadataLocalV2`).
   - `bodyMixesRefsAndRawPtrsV2` counts it as a reference. So in a body with it,
     every raw pointer is such a temporary. An external function has none.
   - Under Tree Borrows, `bodyMixesHeapHandleAndRawPtrTb` does the same with

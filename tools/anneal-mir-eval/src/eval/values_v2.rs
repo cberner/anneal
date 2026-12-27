@@ -238,7 +238,7 @@ fn exec_rotate(ity: IntTy, left: bool, args: &[(Ty, Val)], dst_ty: &Ty) -> OpRes
 
 /// `Option::unwrap`, also on an `Option` that was captured as a payload enum
 /// because it has no layout of its own in the model.
-fn exec_option_unwrap(
+pub(super) fn exec_option_unwrap(
     mem: &MemoryState,
     endian: TargetEndian,
     inner: &Ty,

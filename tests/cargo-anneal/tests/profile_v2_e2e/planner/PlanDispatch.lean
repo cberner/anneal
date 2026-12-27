@@ -44,9 +44,9 @@ theorem admitted (f : Frame) : readOnlyQueryTb f.prog body_7 = true := by
 
 theorem dispatch (f : Frame) (n b : Nat) (outer : f.k.rest = []) :
     let current := f.calling s n b ptr tag loan
-    startQueryTb f.prog current = some (body_7,enterCalleeTb { bodyMeta := [] }
+    startQueryTb f.prog current = some (body_7,tbContinueStep (enterCalleeTb { bodyMeta := [] }
       f.prog (f.queryParent n b ptr tag) f.k.rest current 7 body_7
-      [(tokenRef,.ptr ptr)] [loan] (localPlace 17) (some 6)) := by
+      [(tokenRef,.ptr ptr)] [loan] (localPlace 17) (some 6))) := by
   let cur := f.calling s n b ptr tag loan
   let call := f.k.frame f.id 5 4
     (f.serviceSlots n b unset (live (.ptr ptr)) (live (.ptr ptr))) (f.serviceTags loan tag)

@@ -33,7 +33,7 @@
 //! it, or a constant. The model has no `transmute` to a `&mut`.
 
 use super::{
-    IteratorOp, Mutability, SliceOp, StructuralOp, Ty, VecOp,
+    BTreeSetOp, IteratorOp, Mutability, SliceOp, StructuralOp, Ty, VecOp,
     body::Body,
     rvalues::{CastKind, Operand, Rvalue, Statement},
     terminators::{CoreCallOp, Terminator},
@@ -116,6 +116,14 @@ impl CoreCallOp {
             },
             Self::Slice { op } => match op {
                 SliceOp::Swap { .. } | SliceOp::Reverse { .. } | SliceOp::BinarySearch(_) => {
+                    return None;
+                }
+            },
+            Self::BtreeSet { op } => match op {
+                BTreeSetOp::New { .. } => RefSource::New,
+                BTreeSetOp::Len { .. }
+                | BTreeSetOp::Contains { .. }
+                | BTreeSetOp::Insert { .. } => {
                     return None;
                 }
             },

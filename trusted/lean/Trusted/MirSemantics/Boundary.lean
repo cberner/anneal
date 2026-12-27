@@ -1410,6 +1410,226 @@ noncomputable def rawPtrsKeepExtentV2 (body : Body) : Bool :=
     | .callIndirect _ _ _ _ _ _ | .osSync _ _ _ _ _ | .drop _ _ _
     | .unsupported => true)
 
+/-! ## Addresses in concurrent programs -/
+
+mutual
+  /-- Whether no byte of a value of type `ty` belongs to an address, also not to
+  that of a function or of a vtable. Each type has its name here, and one that
+  the model does not know holds an address.
+
+  - A struct, a tuple, an array, an enum, or a union has the bytes of its
+    fields, a tag, and padding, which holds no data. A cell or an atomic has the
+    bytes of the value in it. So each of these holds an address only if a part
+    of it does. A closure is the struct of what it captures.
+  - `Vec`, `Box`, and the opaque types have a pointer in them.
+  - Only the type counts, not the size: an empty array of references holds an
+    address. `PhantomData<T>` does not, because it is `()` in the model. -/
+  noncomputable def tyHoldsNoAddressV2 : MirTy → Bool
+    | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _ | .str
+    | .nonZero _ _ | .float _ | .simd _ _ _ | .fnDef _ => true
+    | .slice ty | .array ty _ | .rangeTo ty | .rangeFrom ty | .range ty
+    | .option ty | .recAdt _ ty | .unsafeCell ty | .atomic ty =>
+      tyHoldsNoAddressV2 ty
+    | .tuple tys | .struct_ _ tys | .union_ _ tys | .adtEnum _ tys =>
+      tyListHoldsNoAddressV2 tys
+    | .ref _ _ | .rawPtr _ _ | .fnPtr _ | .vec _ | .box _ | .recSelf _
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .unsupported => false
+
+  noncomputable def tyListHoldsNoAddressV2 : List MirTy → Bool
+    | [] => true
+    | ty :: tys => tyHoldsNoAddressV2 ty && tyListHoldsNoAddressV2 tys
+end
+
+mutual
+  /-- Whether there is a cell or an atomic in a value of type `ty`, or in what a
+  `Vec` or a `Box` in it owns. It finds each one that
+  `tyContainsUnsafeCellOrAtomic` finds, and also one in a range. Each type has
+  its name here, so a new one needs a decision. No operation of the model gives
+  a pointer into an opaque type. -/
+  noncomputable def tyHoldsCellV2 : MirTy → Bool
+    | .unsafeCell _ | .atomic _ => true
+    | .slice ty | .array ty _ | .vec ty | .box ty | .rangeTo ty | .rangeFrom ty
+    | .range ty | .option ty | .recAdt _ ty => tyHoldsCellV2 ty
+    | .tuple tys | .struct_ _ tys | .union_ _ tys | .adtEnum _ tys =>
+      tyListHoldsCellV2 tys
+    | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _ | .str
+    | .nonZero _ _ | .float _ | .simd _ _ _ | .fnDef _ | .fnPtr _ | .ref _ _
+    | .rawPtr _ _ | .recSelf _ | .dynTrait _ | .dynMetadata _ | .fmtFormatter
+    | .opaqueBoxedError | .opaquePanicLocation | .opaqueHandle _
+    | .unsupported => false
+
+  noncomputable def tyListHoldsCellV2 : List MirTy → Bool
+    | [] => false
+    | ty :: tys => tyHoldsCellV2 ty || tyListHoldsCellV2 tys
+end
+
+mutual
+  /-- Whether no enum in `ty`, also behind a pointer, holds both an address and
+  a cell or an atomic. The variants of an enum share their bytes. Under Tree
+  Borrows, a pointer from `UnsafeCell::get` to an integer in one variant stays
+  valid when the body writes a function pointer into another one. Then the body
+  could read the address through it.
+
+  In a program without an aliasing fault, nothing else puts an address into the
+  memory of an integer without a cast, for these reasons:
+  - The fields of a struct or a tuple and the elements of an array share no
+    bytes.
+  - The fields of a union do, but no local may have a union with a field that
+    holds an address, or a pointer to one (`isSupportedV2DataTy`).
+  - A local has one type for the whole call. When its storage ends, or a `Vec`
+    grows, the new memory is another allocation, because the model never uses
+    the number of one again.
+  - `Option<UnsafeCell<T>>` has one variant with a field. `None` writes a tag,
+    which is no address, and leaves the bytes of the cell without a value.
+  - A raw pointer to a field in a variant would stay valid without a cell, too.
+    So `rvalueHidesAddressV2` refuses a raw borrow of such a field. No Rust
+    syntax that capture accepts makes one.
+  - In Rust, a write into another variant ends a reference to such a field, and
+    a read through it is undefined behavior. The model does not end it. It has
+    no aliasing state, so it takes the step and reads the address (canary
+    `limit_variantReference_readsAddress`). So the rule holds only for a program
+    without an aliasing fault. In safe code, the borrow checker sees to that,
+    except for a hole in rustc (#205). Capture accepts unsafe code that has one
+    (#151).
+  - Capture must refuse types that are not `Unpin`. Tree Borrows gives a `&mut`
+    to one no tag of its own, so a write into another variant does not end it
+    (`src/tools/miri/src/borrow_tracker/tree_borrows/mod.rs:160`,
+    `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+    > "// Mutable reference / Box to pinning type: retagging is a NOP."
+
+  The walk follows every type that has another one in it or points to one. Each
+  type has its name here, so a new one needs a decision. A trait object hides
+  the type of its value, but no concurrent step calls a method of it. It is
+  enough to look at the types of the locals, because a body reaches memory only
+  through them. Capture refuses statics. The value of a constant goes into a
+  local, or into memory that a local leads to. -/
+  noncomputable def tyEnumsHideAddressV2 : MirTy → Bool
+    | .adtEnum _ tys =>
+      (tyListHoldsNoAddressV2 tys || !tyListHoldsCellV2 tys) &&
+        tyListEnumsHideAddressV2 tys
+    | .tuple tys | .struct_ _ tys | .union_ _ tys =>
+      tyListEnumsHideAddressV2 tys
+    | .ref _ ty | .rawPtr _ ty | .slice ty | .array ty _ | .vec ty | .box ty
+    | .rangeTo ty | .rangeFrom ty | .range ty | .option ty | .recAdt _ ty
+    | .unsafeCell ty | .atomic ty => tyEnumsHideAddressV2 ty
+    | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _ | .str
+    | .nonZero _ _ | .float _ | .simd _ _ _ | .fnDef _ | .fnPtr _ | .recSelf _
+    | .dynTrait _ | .dynMetadata _ | .fmtFormatter | .opaqueBoxedError
+    | .opaquePanicLocation | .opaqueHandle _ | .unsupported => true
+
+  noncomputable def tyListEnumsHideAddressV2 : List MirTy → Bool
+    | [] => true
+    | ty :: tys => tyEnumsHideAddressV2 ty && tyListEnumsHideAddressV2 tys
+end
+
+/-- Whether a raw pointer of type `src` that becomes one of type `dst` shows no
+address as data: the pointee stays the same type, or neither pointee holds an
+address. Otherwise a body could store a pointer through the one and read an
+integer through the other. It could also read a stored pointer as one that
+reaches further. -/
+noncomputable def rawPtrCastHidesAddressV2 (src dst : Option MirTy) : Bool :=
+  match src, dst with
+  | some (.rawPtr _ srcPt), some (.rawPtr _ dstPt) =>
+    MirTy.beq srcPt dstPt ||
+      tyHoldsNoAddressV2 srcPt && tyHoldsNoAddressV2 dstPt
+  | _, _ => false
+
+/-- Whether `rv` shows no address as data, if the locals have the types
+`locals`. Each kind of value and of cast has its name here, so a new one cannot
+pass unnoticed.
+
+- `.ptrToInt` gives the address itself. The body may not use it.
+- `.ptrToPtr` and `mem::transmute` between raw pointers hide the address as
+  `rawPtrCastHidesAddressV2` says. An `.unsize` cast keeps the type of what the
+  pointer leads to.
+- `.addressOf` may not name a place in a variant, because another variant can
+  put an address into the same bytes later. This also refuses the payload of an
+  `Option`, which shares no bytes with another field.
+- `.ref` may name such a place, because every `match` on a reference to an enum
+  makes one. In Rust, the write into the other variant ends the reference. The
+  model still reads through it, so the rule holds only for a program without an
+  aliasing fault (`tyEnumsHideAddressV2`).
+- `.fakeAddressOf` copies a pointer, or makes a raw pointer from a reference
+  without a retag, so the same limit holds for it. An entry body may use the
+  copy only to read a length (`bodyFakeAddressOfValidV2`). Nothing asks this of
+  the functions that it calls (`FIXME(#222)`).
+- The other kinds need no rule. `rawPtrsConfinedToUnsafeCellV2` refuses
+  `.intToPtr`. A comparison of raw pointers faults, as does a `mem::transmute`
+  of a value with an address to an integer. No type of a local has a union with
+  a field that holds an address (`isSupportedV2LocalTy`). -/
+noncomputable def rvalueHidesAddressV2 (locals : List MirTy) : Rvalue → Bool
+  | .cast .ptrToInt _ _ => false
+  | .cast .ptrToPtr opnd ty =>
+    rawPtrCastHidesAddressV2 (operandTy? locals opnd) (some ty)
+  | .cast .transmute opnd (.rawPtr mutability pt) =>
+    rawPtrCastHidesAddressV2 (operandTy? locals opnd)
+      (some (.rawPtr mutability pt))
+  | .addressOf _ place =>
+    place.projection.all fun elem =>
+      match elem with
+      | .downcast _ => false
+      | .deref | .field _ _ | .index _ | .constantIndex _ _ _
+      | .subslice _ _ _ | .unsupported => true
+  | .cast .transmute _ _ | .cast .intToInt _ _ | .cast .intToPtr _ _
+  | .cast .unsize _ _ | .cast .boxAsRef _ _ | .cast .unsafeFnPointer _ _
+  | .cast .unsupported _ _
+  | .use _ | .useRetag _ | .binaryOp _ _ _ | .unaryOp _ _ | .discriminant _
+  | .ref _ _ | .fakeAddressOf _ | .aggregateTuple _
+  | .aggregateArray _ _ | .repeat_ _ _ _ | .aggregateRangeTo _ _
+  | .aggregateRangeFrom _ _ | .aggregateRange _ _ _ | .aggregateOption _ _ _
+  | .aggregateStruct _ _ | .aggregateUnion _ _ _ | .aggregateAdtEnum _ _ _
+  | .aggregateRawPtr _ _ _ _ | .aggregateOrdering _ | .reifyFnPtr _ _ _
+  | .unsupported => true
+
+/-- Whether no operation in `body` shows an address as data.
+`Trusted.Concurrency` requires this of the entry bodies of a client and of every
+body that a direct call runs.
+
+The model gives allocation `n` the address `n * 2^32` (`allocBaseAddr`). In a
+real run, any address that has the alignment of the allocation is possible, and
+two allocations may be neighbors. An integer that is read from the bytes of a
+pointer is not even that address in the model, but the offset of the pointer in
+its allocation, or the index of a function in the program. If a body branches on
+such an integer, the model follows one of its ways only, and a claim about all
+runs would leave out the others.
+
+- No local has a type with an enum that could show one (`tyEnumsHideAddressV2`).
+- An assignment does what `rvalueHidesAddressV2` says.
+- `<*mut T>::cast` and the methods of `NonNull` with the same lowering
+  (`CoreCallOp.ptrCast`) hide the address as `rawPtrCastHidesAddressV2` says.
+- No other core call needs a rule. Those that read or write memory do so at the
+  type of the pointee. `is_null` and `is_aligned` answer only what holds at
+  every address that the allocation may have, and fault otherwise.
+  `compare_exchange` on an `AtomicPtr` returns a `Result` of raw pointers, which
+  no local may hold.
+
+Two gaps are left (#151). Two arguments may name the same memory, one as a
+pointer and one as an integer. Then the machine still reads the offset of the
+pointer as the integer. And a body with an aliasing fault may read an address
+through a reference to a field in a variant (`tyEnumsHideAddressV2`). -/
+noncomputable def bodyHidesAddressesV2 (body : Body) : Bool :=
+  body.locals.all tyEnumsHideAddressV2 &&
+  body.basicBlocks.all (fun bb =>
+    bb.statements.all (fun stmt =>
+      match stmt with
+      | .assign _ rv => rvalueHidesAddressV2 body.locals rv
+      | .storageLive _ | .storageDead _ | .nop | .placeMention _
+      | .intrinsicAssume _ | .intrinsicCopyNonoverlapping _ _ _ _
+      | .setDiscriminant _ _ | .unsupported => true) &&
+    match bb.terminator with
+    | .coreCall (.ptrCast _) args dst _ _ =>
+      args.all (fun arg =>
+        rawPtrCastHidesAddressV2 (operandTy? body.locals arg)
+          (operandTy? body.locals (.copy dst)))
+    | .coreCall _ _ _ _ _
+    | .goto _ | .switchInt _ _ | .return_ | .unreachable | .unwindResume
+    | .assert _ _ _ _ _ | .call _ _ _ _ _ | .sysrootCall _ _ _ _ _
+    | .callNe _ _ _ _ _ | .callVia _ _ _ _ _ _ | .vtableCall _ _ _ _ _ _
+    | .callIndirect _ _ _ _ _ _ | .osSync _ _ _ _ _ | .drop _ _ _
+    | .unsupported => true)
+
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory
 `q.callerMem`.

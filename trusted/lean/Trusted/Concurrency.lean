@@ -2509,8 +2509,9 @@ noncomputable def osSyncTerminatorsWellTypedV2 (body : Body) : Bool :=
 /-- Check that all intra-body `& -> *` raw-pointer derivations stay confined to
 `CoreCallOp.{unsafeCellGet, atomicAsPtr}` without pointer-offset arithmetic,
 `intToPtr`, size-widening `ptrToPtr` casts, or any other operation that gives a
-raw pointer more reach (`rawPtrsKeepExtentV2`). Nothing asks this of the `==`
-that a `!=` runs (FIXME(#222)). -/
+raw pointer more reach (`rawPtrsKeepExtentV2`), and that no operation shows an
+address as data (`bodyHidesAddressesV2`). Nothing asks this of the `==` that a
+`!=` runs (FIXME(#222)). -/
 noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
   body.basicBlocks.all (fun bb =>
     let stmtsOk := bb.statements.all (fun stmt =>
@@ -2548,7 +2549,7 @@ noncomputable def rawPtrsConfinedToUnsafeCellV2 (body : Body) : Bool :=
       | .coreCall (.ptrWrappingByteSub _ _) _ _ _ _ => false
       | _ => true
     stmtsOk && termOk) &&
-    rawPtrsKeepExtentV2 body
+    rawPtrsKeepExtentV2 body && bodyHidesAddressesV2 body
 
 /-- Return `true` when only the sequential machine runs `stmt`:
 - a borrow of a place in a local that holds an `Option` of a reference

@@ -9,6 +9,7 @@
 //! Owned capture data. Metadata and semantic constructors stay separate so that
 //! Rust names and paths never become executable Lean source.
 
+mod addresses;
 mod body;
 mod byte_order;
 mod detection;

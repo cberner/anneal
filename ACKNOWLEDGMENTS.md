@@ -192,7 +192,8 @@ exhaustive.
   splice and rebuild methods for the caller and page sequence proofs.
 - Christopher Berner's [`raptorq`][raptorq] supplied the GF(256) multiplication
   with two `while` loops that an end-to-end regression test verifies from its
-  loop-header invariants.
+  loop-header invariants, and the [table lookups][raptorq-tables] without bounds
+  checks that another one proves to be in bounds.
 - The [`google/zerocopy`][zerocopy] contributors incubated Anneal and provide
   its primary first-customer verification targets and dogfood corpus.
 - The [Fuchsia] and [Starnix eBPF][starnix-ebpf] contributors' production Rust
@@ -284,6 +285,7 @@ and bundled static assets, see
 [redb-cursor]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/tree_store/btree_cursor.rs
 [redb-keys]: https://github.com/cberner/redb/blob/c64caaa41b960e0daa5bb3e06e91f88387c39dda/src/types.rs
 [raptorq]: https://github.com/cberner/raptorq/tree/f5fa585754806e369b0311a23e93a5a98eb97a66
+[raptorq-tables]: https://github.com/cberner/raptorq/tree/5bb2cd4e8d59cb9a1ff625e1f8a6846b5b9f9856
 [x86-tso-paper]: https://doi.org/10.1007/978-3-642-03359-9_27
 [xxh3-rust]: https://github.com/cberner/xxh3/tree/9a1ebc79489fdd846c5bf73cee808c26bb9219ed
 [xxh3-spec]: https://github.com/Cyan4973/xxHash/blob/e626a72bc2321cd320e953a0ccf1584cad60f363/doc/xxhash_spec.md

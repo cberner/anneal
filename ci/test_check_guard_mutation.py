@@ -457,6 +457,32 @@ class GuardMutationUnitTests(unittest.TestCase):
             f"expected import-ceiling error, got {errs}",
         )
 
+        # The theorem of a guard must be one of its fixture.
+        with mock.patch.object(
+            check_guard_mutation,
+            "MIR_SEMANTICS_GUARDS",
+            (dataclasses.replace(layout_guard, theorem_name="refute_missing"),),
+        ):
+            errs = check_guard_mutation.validate_catalog_invariants(ANNEAL_ROOT)
+        self.assertIn(
+            f"{layout_guard.guard_id}: theorem 'refute_missing' not found in "
+            "fixture source",
+            errs,
+        )
+
+        # No two theorems of a fixture may have the same name.
+        module, name = layout_guard.fixture_module, layout_guard.theorem_name
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _create_isolated_extract_anneal_root(Path(tmp) / "anneal")
+            fixture = root / f"ci/fixtures/guard_mutation/{module}.lean"
+            with fixture.open("a", encoding="utf-8") as f:
+                f.write(f"theorem {name} : True := trivial\n")
+            errs = check_guard_mutation.validate_catalog_invariants(root)
+        self.assertIn(
+            f"{layout_guard.guard_id}: fixture has two theorems named {name!r}",
+            errs,
+        )
+
         # `public`, `meta`, `import all`, multi-module `import A B`, inline
         # block comments, `;`-separated imports, and multiline imports are all
         # parsed, while Lean char literals containing `"` or `\"` do not blind
@@ -654,7 +680,7 @@ class GuardMutationUnitTests(unittest.TestCase):
     def test_classify_refutation_failure_blocks_crash_masquerading(self):
         # Surviving mutant (rc=0) must be reported as SURVIVED.
         status, _ = check_guard_mutation.classify_refutation_failure(
-            0, "", "OpsRefutations.lean", (20, 30)
+            0, "", "OpsRefutations.lean", (20, 30), (22, 4)
         )
         self.assertEqual(status, "SURVIVED")
 
@@ -664,7 +690,7 @@ class GuardMutationUnitTests(unittest.TestCase):
             "  rfl\nhas type\n  False\n"
         )
         status, _ = check_guard_mutation.classify_refutation_failure(
-            1, good_err, "OpsRefutations.lean", (20, 30)
+            1, good_err, "OpsRefutations.lean", (20, 30), (22, 4)
         )
         self.assertEqual(status, "KILLED")
 
@@ -674,16 +700,21 @@ class GuardMutationUnitTests(unittest.TestCase):
             "  rfl\nhas type\n  False\n"
         )
         status, _ = check_guard_mutation.classify_refutation_failure(
-            1, wrong_line_err, "OpsRefutations.lean", (20, 30)
+            1, wrong_line_err, "OpsRefutations.lean", (20, 30), (22, 4)
         )
         self.assertEqual(status, "ERROR")
 
         # Parse errors, missing identifiers, and timeouts never count as kills.
         for bad_marker in (
             "unknown identifier 'foo'",
+            "Unknown identifier `foo`",
+            "Unknown constant `foo`",
             "expected token",
             "maximum recursion depth has been reached",
+            "(kernel) deep recursion detected",
+            "(kernel) excessive memory consumption detected",
             "deterministic timeout",
+            "(deterministic) timeout at `whnf`, maximum number of heartbeats",
             "heartbeat_limit_exceeded",
             "recursion_depth_exceeded",
             "PANIC at Lean.Kernel",
@@ -693,13 +724,13 @@ class GuardMutationUnitTests(unittest.TestCase):
                 f"{bad_marker}\n"
             )
             status, _ = check_guard_mutation.classify_refutation_failure(
-                1, bad_out, "OpsRefutations.lean", (20, 30)
+                1, bad_out, "OpsRefutations.lean", (20, 30), (22, 4)
             )
             self.assertEqual(status, "ERROR", bad_marker)
 
         # Signal or non-1 exit code is an operational ERROR, never a kill.
         status, _ = check_guard_mutation.classify_refutation_failure(
-            -9, good_err, "OpsRefutations.lean", (20, 30)
+            -9, good_err, "OpsRefutations.lean", (20, 30), (22, 4)
         )
         self.assertEqual(status, "ERROR")
 
@@ -708,6 +739,8 @@ class GuardMutationUnitTests(unittest.TestCase):
         fake_lean_body: str,
         *,
         suite: str = "all",
+        filter_name: str | None = None,
+        jobs: int = 1,
         extra_env: dict[str, str] | None = None,
     ) -> tuple[int, str, str, dict[str, object] | None, dict[str, str], dict[str, str]]:
         """Run `check_guard_mutation.py` with a fake `lean` binary."""
@@ -726,7 +759,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                 for p in tracked_files
             }
 
-            filter_name = (
+            filter_name = filter_name or (
                 "ops_div_rem_by_zero"
                 if suite == "mir_semantics"
                 else (
@@ -754,7 +787,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                     "--filter",
                     filter_name,
                     "--jobs",
-                    "1",
+                    str(jobs),
                     "--json-out",
                     str(json_out),
                 ],
@@ -801,7 +834,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                 Path(args[out_idx]).write_bytes(b"fake-olean")
                 src = args[-1]
                 if is_mutant and src.endswith("OpsRefutations.lean"):
-                    print(f"{{src}}:{ops_span[0]}:2: error: Type mismatch (rfl)")
+                    print(f"{{src}}:{ops_span[1]}:2: error: Type mismatch (rfl)")
                     sys.exit(1)
                 sys.exit(0)
             sys.exit(0)
@@ -858,6 +891,125 @@ class GuardMutationUnitTests(unittest.TestCase):
         assert report2 is not None
         self.assertEqual(report2["errors"], 1)
         self.assertEqual(report2["killed"], 0)
+
+    def test_runner_judges_a_guard_by_its_own_theorem(self):
+        name = "refute_ops_div_rem_by_zero"
+        fixture = ANNEAL_ROOT / "ci/fixtures/guard_mutation/OpsRefutations.lean"
+        first, last = check_guard_mutation.find_theorem_line_span(
+            fixture.read_text(encoding="utf-8"), name
+        )
+        # The mutant breaks every theorem that it sees: the guard's own as
+        # expected, all others in a way that never counts as a kill. If
+        # `fails_alone`, the guard's own theorem also fails without a mutation.
+        for fails_alone, killed, detail in (
+            (False, 1, "proof failed inside target theorem"),
+            (True, 0, f"{name} without the other theorems of OpsRefutations"),
+        ):
+            with self.subTest(fails_alone=fails_alone):
+                fake_lean_body = textwrap.dedent(
+                    f"""\
+                    args = sys.argv[1:]
+                    if "-o" not in args:
+                        sys.exit(0)
+                    Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
+                    src = Path(args[-1])
+                    if src.name != "OpsRefutations.lean":
+                        sys.exit(0)
+                    failed = False
+                    is_mutant = "anneal-gmut-base-" not in os.environ["LEAN_PATH"]
+                    is_own = src.parent.name.startswith("own_")
+                    if is_mutant or ({fails_alone} and is_own):
+                        for number, line in enumerate(src.read_text().split("\\n"), 1):
+                            if number == {first}:
+                                print(f"{{src}}:{last}:2: error: Type mismatch")
+                                failed = True
+                            elif line.startswith("theorem "):
+                                print(f"{{src}}:{{number}}:2: error: unknown identifier")
+                                failed = True
+                    sys.exit(failed)
+                    """
+                )
+                rc, out, err, report, _, _ = self._run_synthetic_suite(
+                    fake_lean_body, suite="mir_semantics"
+                )
+                self.assertEqual(rc, 1 - killed, out + err)
+                assert report is not None
+                self.assertEqual(report["killed"], killed)
+                self.assertEqual(report["errors"], 1 - killed)
+                self.assertIn(detail, report["results"][0]["detail"])
+
+    def test_runner_checks_each_theorem_once_before_any_guard(self):
+        # Five guards share three theorems. The check of one of them takes a
+        # while. When a check ends, it adds a line to the log, and so does
+        # everything that is compiled on a mutant.
+        with tempfile.NamedTemporaryFile("r", suffix=".log") as log:
+            fake_lean_body = textwrap.dedent(
+                f"""\
+                import time
+                args = sys.argv[1:]
+                if "-o" not in args:
+                    sys.exit(0)
+                Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
+                src = Path(args[-1])
+                entry = "mutant"
+                if "anneal-gmut-base-" in os.environ["LEAN_PATH"]:
+                    if not src.parent.name.startswith("own_"):
+                        sys.exit(0)
+                    if "theorem refute_core_contracts_cmp_clamp" in src.read_text():
+                        time.sleep(1)
+                    entry = "check"
+                with open({log.name!r}, "a") as log:
+                    print(entry, file=log)
+                sys.exit(0)
+                """
+            )
+            rc, out, err, report, _, _ = self._run_synthetic_suite(
+                fake_lean_body,
+                suite="mir_semantics",
+                filter_name="core_contracts_cmp_",
+                jobs=4,
+            )
+            self.assertEqual(rc, 1, out + err)
+            assert report is not None
+            self.assertEqual(report["survived"], 5)
+            entries = log.read().split()
+            self.assertEqual(entries[:3], ["check"] * 3)
+            self.assertEqual(entries.count("check"), 3)
+
+    def test_runner_takes_no_name_for_a_proof_failure(self):
+        # The marker "rfl" is a part of the theorem's name and a word in the
+        # path that Lean prints, but the message does not have it.
+        guard_id = "ops_arith_unchecked_overflow"
+        fixture = ANNEAL_ROOT / "ci/fixtures/guard_mutation/OpsRefutations.lean"
+        target_line = check_guard_mutation.find_theorem_line_span(
+            fixture.read_text(encoding="utf-8"), f"refute_{guard_id}"
+        )[1]
+        fake_lean_body = textwrap.dedent(
+            f"""\
+            args = sys.argv[1:]
+            if "-o" not in args:
+                sys.exit(0)
+            Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
+            src = Path(args[-1])
+            is_mutant = "anneal-gmut-base-" not in os.environ["LEAN_PATH"]
+            if is_mutant and src.name == "OpsRefutations.lean":
+                print(f"{{src}}:{target_line}:2: error: another failure")
+                sys.exit(1)
+            sys.exit(0)
+            """
+        )
+        with tempfile.TemporaryDirectory(prefix="rfl-") as tmp:
+            rc, out, err, report, _, _ = self._run_synthetic_suite(
+                fake_lean_body,
+                suite="mir_semantics",
+                filter_name=guard_id,
+                extra_env={"TMPDIR": tmp},
+            )
+        self.assertEqual(rc, 1, out + err)
+        assert report is not None
+        (result,) = report["results"]
+        self.assertEqual(result["status"], "ERROR")
+        self.assertIn("without a recognized", result["detail"])
 
     def test_runner_audit_headers_suite_detects_policy_flip(self):
         # Fake `lean` compiles TrustedBoundary, policy-rejects on baseline
@@ -1027,7 +1179,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                 for suffix in artifacts:
                     Path(f"{{out_stem}}{{suffix}}").write_bytes(b"fake-olean")
                 if is_mutant and src.endswith("OpsRefutations.lean"):
-                    print(f"{{src}}:{ops_span[0]}:2: error: Type mismatch (rfl)")
+                    print(f"{{src}}:{ops_span[1]}:2: error: Type mismatch (rfl)")
                     sys.exit(1)
                 sys.exit(0)
             sys.exit(0)
@@ -1969,7 +2121,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                     if "-o" in args:
                         Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
                         if is_mutant and args[-1].endswith("OpsRefutations.lean"):
-                            print(f"{{args[-1]}}:{ops_span[0]}:2: error: Type mismatch (rfl)")
+                            print(f"{{args[-1]}}:{ops_span[1]}:2: error: Type mismatch (rfl)")
                             sys.exit(1)
                         sys.exit(0)
                     sys.exit(0)
@@ -2937,7 +3089,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                     if "-o" in args:
                         Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
                         if is_mutant and args[-1].endswith("OpsRefutations.lean"):
-                            print(f"{{args[-1]}}:{ops_span[0]}:2: error: Type mismatch (rfl)")
+                            print(f"{{args[-1]}}:{ops_span[1]}:2: error: Type mismatch (rfl)")
                             sys.exit(1)
                         sys.exit(0)
                     sys.exit(0)
@@ -3464,7 +3616,7 @@ class GuardMutationUnitTests(unittest.TestCase):
                     if "-o" in args:
                         Path(args[args.index("-o") + 1]).write_bytes(b"fake-olean")
                         if is_mutant and args[-1].endswith("OpsRefutations.lean"):
-                            print(f"{{args[-1]}}:{ops_span[0]}:2: error: Type mismatch (rfl)")
+                            print(f"{{args[-1]}}:{ops_span[1]}:2: error: Type mismatch (rfl)")
                             sys.exit(1)
                         sys.exit(0)
                     sys.exit(0)
@@ -6505,8 +6657,8 @@ class GuardMutationDiffConeTests(unittest.TestCase):
             fix_text = (
                 root / "ci/fixtures/guard_mutation/ContractRefutations.lean"
             ).read_text(encoding="utf-8")
-            span_lines = [
-                check_guard_mutation.find_theorem_line_span(fix_text, g.theorem_name)[0]
+            spans = [
+                check_guard_mutation.find_theorem_line_span(fix_text, g.theorem_name)
                 for g in contract_guards
             ]
             fake_lean = tmp_path / "fake_lean"
@@ -6522,8 +6674,10 @@ class GuardMutationDiffConeTests(unittest.TestCase):
                         Path(args[out_idx]).write_bytes(b"fake-olean")
                         src = args[-1]
                         if is_mutant and src.endswith("ContractRefutations.lean"):
-                            for ln in {span_lines!r}:
-                                print(f"{{src}}:{{ln}}:2: error: Type mismatch (rfl)")
+                            # The guard's own theorem is the last one left.
+                            lines = Path(src).read_text().split("\\n")
+                            end = max(b for a, b in {spans!r} if lines[a - 1])
+                            print(f"{{src}}:{{end}}:2: error: Type mismatch (rfl)")
                             sys.exit(1)
                         sys.exit(0)
                     sys.exit(0)

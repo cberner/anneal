@@ -30,9 +30,11 @@ in temporary directories (never modifying the repository working tree):
    `tempfile.TemporaryDirectory()` copy, confirms that the mutated TCB module
    and positive sanity checks still compile/pass cleanly (preventing syntax or
    type errors from masquerading as mutant kills), and verifies that the
-   guard's targeted negative refutation fails with a proof/type error on the
-   target theorem (or flips from reject to accept in `TrustedBoundary.lean` /
-   `anneal-rustc-capture`, or breaks its targeted negative unit test).
+   guard's targeted negative refutation fails with a proof/type error in the
+   proof of the target theorem and nowhere else (or flips from reject to accept
+   in `TrustedBoundary.lean` / `anneal-rustc-capture`, or breaks its targeted
+   negative unit test). The mutant sees the targeted theorem without the others
+   of its file.
 3. The check exits `0` only if 100% of executed guards are killed.
 
 What this check guarantees — and what it does NOT guarantee
@@ -73,7 +75,10 @@ guard lands in `trusted/rustc-capture/src/`:
    `AuditBoundaryGuard`, or `ExtractGuard` entry to the corresponding
    `ci/guard_mutation/*.toml` shard whose `anchor` matches
    the guard expression uniquely and whose `replacement` weakens only that
-   guard while keeping the mutated source well-typed.
+   guard while keeping the mutated source well-typed. The fixture must compile
+   on the mutant up to the proof that fails, so no definition may change its
+   type. If the guard is the only use of an instance such as the byte order,
+   `true` removes a parameter, but `(guard || true)` keeps it.
 3. For Lean or auditor guards, run
    `python3 -I -B ci/check_guard_mutation.py --lean <path-to-lean>`; for
    `ExtractGuard` entries, run `python3 -I -B` on
@@ -386,12 +391,17 @@ FIXTURE_HELPERS_BOUNDARY: tuple[str, ...] = (
 # than a kill so broken fixtures or crashes can never masquerade as kills.
 NON_KILL_ERROR_MARKERS: tuple[str, ...] = (
     "unknown identifier",
+    "Unknown identifier",
     "unknown constant",
+    "Unknown constant",
     "unknown module",
     "expected token",
     "unexpected token",
     "maximum recursion depth",
+    "deep recursion",
     "deterministic timeout",
+    "(deterministic) timeout",
+    "excessive memory consumption",
     "heartbeat_limit_exceeded",
     "recursion_depth_exceeded",
     "PANIC",
@@ -1054,23 +1064,35 @@ def apply_single_guard_mutation(
     return source_text.replace(anchor, replacement, 1)
 
 
-_DECL_LINE_RE = re.compile(
-    r"^(?:(?:private|protected|noncomputable|partial|unsafe)\s+)*"
-    r"(?:theorem|lemma|def|example|instance|"
-    r"abbrev|structure|inductive|class|opaque|end)\b|^@\["
+_THEOREM_LINE_RE = re.compile(
+    r"(?:(?:private|protected|noncomputable)\s+)*theorem\s+([^\s:({\[]+)"
 )
 
 
 @functools.lru_cache(maxsize=256)
-def _decl_lines(text: str) -> tuple[int, tuple[tuple[int, str], ...]]:
-    """Return the line count and each `(1-based number, line)` starting a
-    top-level declaration. Cached because many guards share one fixture."""
-    lines = text.splitlines()
-    return len(lines), tuple(
-        (number, line)
-        for number, line in enumerate(lines, start=1)
-        if _DECL_LINE_RE.match(line)
-    )
+def _theorem_blocks(text: str) -> tuple[tuple[str, ...], dict[str, slice]]:
+    """Return the lines of `text` without comments, and which of them belong to
+    each theorem: it ends before the next line that starts in the first column.
+    """
+    lines = tuple(_strip_lean_comments_only(text).split("\n"))
+    starts = [i for i, line in enumerate(lines) if line[:1].strip()]
+    blocks: dict[str, slice] = {}
+    for start, end in zip(starts, [*starts[1:], len(lines)]):
+        if match := _THEOREM_LINE_RE.match(lines[start]):
+            if match[1] in blocks:
+                raise ValueError(f"fixture has two theorems named {match[1]!r}")
+            blocks[match[1]] = slice(start, end)
+    return lines, blocks
+
+
+def _find_theorem(text: str, theorem_name: str) -> slice:
+    """Return the lines of `theorem_name` in `_theorem_blocks(text)`."""
+    _, blocks = _theorem_blocks(text)
+    if theorem_name not in blocks:
+        raise ValueError(
+            f"theorem {theorem_name!r} not found in fixture source"
+        )
+    return blocks[theorem_name]
 
 
 def find_theorem_line_span(
@@ -1081,21 +1103,80 @@ def find_theorem_line_span(
 
     Used to confirm that a Lean proof failure on a mutated semantics actually
     originated inside the guard's dedicated refutation theorem rather than in
-    an unrelated declaration or file header.
+    another declaration or command, or in the file header.
     """
-    line_count, decl_lines = _decl_lines(fixture_text)
-    target_re = re.compile(rf"^theorem\s+{re.escape(theorem_name)}\b")
-    start: int | None = None
-    for number, line in decl_lines:
-        if start is not None:
-            return (start, number - 1)
-        if target_re.match(line):
-            start = number
-    if start is None:
-        raise ValueError(
-            f"theorem {theorem_name!r} not found in fixture source"
-        )
-    return (start, line_count)
+    block = _find_theorem(fixture_text, theorem_name)
+    return (block.start + 1, block.stop)
+
+
+# Literals, names, and what can separate the statement of a theorem from its
+# proof.
+_STATEMENT_TOKEN_RE = re.compile(
+    r"""
+    "(?:[^"\\]|\\.)*"
+    | '(?:[^'\\]|\\[^']*)'
+    | [^\W\d][\w.'!?]*
+    | := | \|+ | [(\[{⟨)\]}⟩]
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+
+def find_proof_start(fixture_text: str, theorem_name: str) -> tuple[int, int]:
+    """Return the 1-based line and the 0-based column of the `:=` before the
+    proof of `theorem_name`.
+
+    The statement can have a `:=`, too: in brackets, or after a `let` or `have`.
+    A definition by patterns after a `let` has a `|` instead.
+    """
+    lines, _ = _theorem_blocks(fixture_text)
+    block = _find_theorem(fixture_text, theorem_name)
+    text = "\n".join(lines[block])
+    depth = bindings = 0
+    for token in _STATEMENT_TOKEN_RE.finditer(text):
+        if token[0] in "([{⟨":
+            depth += 1
+        elif token[0] in ")]}⟩":
+            depth -= 1
+        elif depth > 0:
+            continue
+        elif token[0] in ("let", "letI", "have", "haveI"):
+            bindings += 1
+        elif token[0] in (":=", "|") and bindings > 0:
+            bindings -= 1
+        elif token[0] == ":=":
+            before = text[: token.start()].split("\n")
+            return (block.start + len(before), len(before[-1]))
+    raise ValueError(f"theorem {theorem_name!r} has no `:=` before a proof")
+
+
+def isolate_theorem(fixture_text: str, theorem_name: str) -> str:
+    """Return a fixture without comments and without the theorems that
+    `theorem_name` does not use. All other lines keep their numbers.
+
+    A mutant may break other theorems of the same fixture, too. What Lean says
+    about those can hide whether this one failed.
+
+    A theorem counts as used if a used one contains the last part of its name as
+    a word. This may keep too many. If it kept too few, the result would not
+    compile against the unmodified semantics either.
+    """
+    lines, blocks = _theorem_blocks(fixture_text)
+    used: set[str] = set()
+    pending = [theorem_name]
+    while pending:
+        name = pending.pop()
+        if name in used:
+            continue
+        used.add(name)
+        block = _find_theorem(fixture_text, name)
+        words = set(re.findall(r"[\w'!?]+", "\n".join(lines[block])))
+        pending += [t for t in blocks if t.rpartition(".")[2] in words]
+    kept = list(lines)
+    for name, block in blocks.items():
+        if name not in used:
+            kept[block] = [""] * (block.stop - block.start)
+    return "\n".join(kept)
 
 
 def classify_refutation_failure(
@@ -1103,6 +1184,7 @@ def classify_refutation_failure(
     combined_output: str,
     fixture_filename: str,
     theorem_span: tuple[int, int],
+    proof_start: tuple[int, int],
 ) -> tuple[str, str]:
     """Classify Lean output on a mutated refutation fixture.
 
@@ -1110,10 +1192,10 @@ def classify_refutation_failure(
     - `SURVIVED`: Lean accepted (`rc == 0`) the negative refutation even after
       the guard was disabled.
     - `KILLED`: Lean rejected (`rc == 1`) with a genuine proof/type failure
-      localized inside the target theorem's line span and with no crash/parse
+      localized inside the target theorem's proof and with no crash/parse
       markers.
     - `ERROR`: Unexpected exit status, crash/parse/timeout marker, or error
-      outside the target theorem span (never counted as a kill).
+      outside the target theorem's proof (never counted as a kill).
     """
     if returncode == 0:
         return ("SURVIVED", "refutation theorem still compiled on mutant")
@@ -1128,10 +1210,47 @@ def classify_refutation_failure(
                 "ERROR",
                 f"non-proof failure marker {marker!r} in Lean output",
             )
+
+    # Lean prints `<path>:<line>:<col>: error: <message>`. Some errors have a
+    # name, as in `error(lean.invalidField): <message>`.
+    _, *rest = re.split(
+        rf"^(?:.*/)?{re.escape(fixture_filename)}:(\d+):(\d+): ",
+        combined_output,
+        flags=re.MULTILINE,
+    )
+    errors = [
+        ((int(line), int(column)), message)
+        for line, column, message in zip(rest[::3], rest[1::3], rest[2::3])
+        if message.startswith(("error:", "error("))
+    ]
+    error_lines = [line for (line, _), _ in errors]
+    # The fixture compiles on the unmodified semantics. So an error outside the
+    # proof means that the mutant broke the fixture, not that the proof fails.
+    start, end = theorem_span
+    if not all(start <= line <= end for line in error_lines):
+        return (
+            "ERROR",
+            f"expected errors only in target theorem lines {start}-{end} "
+            f"(saw error lines: {error_lines})",
+        )
+    # An error about the whole theorem has the position of its first word.
+    if any((start, 0) < position < proof_start for position, _ in errors):
+        return (
+            "ERROR",
+            "the statement of the target theorem did not compile "
+            f"(saw error lines: {error_lines})",
+        )
+    # Only the message of an error without a name can show a proof failure, and
+    # a marker must be a word: "overflow" does not count as "rfl".
+    expected = "|".join(map(re.escape, EXPECTED_PROOF_FAILURE_MARKERS))
+    expected_re = re.compile(rf"\b(?:{expected})\b")
     # A second diagnostic or even the proposition itself can contain a
     # legacy marker such as "rfl". It cannot validate a failed decision.
     if "Tactic `decide`" in combined_output or not any(
-        m in combined_output for m in EXPECTED_PROOF_FAILURE_MARKERS
+        position >= proof_start
+        and message.startswith("error:")
+        and expected_re.search(message)
+        for position, message in errors
     ):
         # The closed Tree Borrows probes use `decide +kernel` to bound
         # elaborator memory. Accept its *negative* verdict only as a
@@ -1154,24 +1273,9 @@ def classify_refutation_failure(
                 "Lean failed without a recognized proof/type mismatch diagnostic",
             )
 
-    # Extract `<path>:<line>:<col>: error:` diagnostics belonging to the
-    # fixture file and confirm at least one lies inside `theorem_span`.
-    diag_re = re.compile(
-        rf"{re.escape(fixture_filename)}:(\d+):\d+:\s*error:",
-        re.MULTILINE,
-    )
-    error_lines = [int(m.group(1)) for m in diag_re.finditer(combined_output)]
-    start, end = theorem_span
-    matching = [ln for ln in error_lines if start <= ln <= end]
-    if not matching:
-        return (
-            "ERROR",
-            f"no error diagnostic in target theorem lines {start}-{end} "
-            f"(saw error lines: {error_lines})",
-        )
     return (
         "KILLED",
-        f"proof failed inside target theorem at line(s) {matching}",
+        f"proof failed inside target theorem at line(s) {error_lines}",
     )
 
 
@@ -2940,6 +3044,48 @@ def _build_boundary_fixtures(
     return spec_reqs, target_reqs, audit_reqs
 
 
+@dataclass(frozen=True)
+class OwnTheorem:
+    """A fixture without the theorems that a guard's own one does not use."""
+
+    src_dir: Path
+    # What Lean says if the theorem fails on the unmodified semantics.
+    failure: str | None
+
+
+def _check_own_theorem(
+    fixture_path: Path,
+    theorem_name: str,
+    *,
+    src_dir: Path,
+    lean_bin: Path,
+    base_olean_dir: Path,
+    timeout_sec: int,
+) -> OwnTheorem:
+    """Write `isolate_theorem` of a fixture to the new directory `src_dir` and
+    compile it on the unmodified semantics. The theorem must hold there, or its
+    failure on a mutant would mean nothing."""
+    src_dir.mkdir()
+    text = fixture_path.read_text(encoding="utf-8")
+    (src_dir / fixture_path.name).write_text(
+        isolate_theorem(text, theorem_name), encoding="utf-8"
+    )
+    with tempfile.TemporaryDirectory(prefix="anneal-gmut-own-") as out_dir:
+        res = _compile_module(
+            lean_bin,
+            src_dir,
+            fixture_path.stem,
+            Path(out_dir),
+            lean_path=[base_olean_dir],
+            timeout_sec=timeout_sec,
+        )
+    failure = None
+    if res.returncode != 0:
+        output = (res.stdout + res.stderr).strip()[:300]
+        failure = f"(rc={res.returncode}): {output}"
+    return OwnTheorem(src_dir, failure)
+
+
 def _check_one_mir_guard(
     guard: MirSemanticsGuard,
     *,
@@ -2947,6 +3093,7 @@ def _check_one_mir_guard(
     lean_bin: Path,
     base_olean_dir: Path,
     fixtures_dir: Path,
+    own_theorem: OwnTheorem,
     timeout_sec: int,
 ) -> GuardResult:
     t0 = time.monotonic()
@@ -2970,9 +3117,23 @@ def _check_one_mir_guard(
             detail=str(exc),
         )
 
-    fixture_path = fixtures_dir / f"{guard.fixture_module}.lean"
+    if own_theorem.failure is not None:
+        return GuardResult(
+            suite="mir_semantics",
+            guard_id=guard.guard_id,
+            target_file=guard.target_file,
+            status="ERROR",
+            duration_sec=time.monotonic() - t0,
+            detail=(
+                f"{guard.theorem_name} without the other theorems of "
+                f"{guard.fixture_module} failed on the unmodified semantics "
+                f"{own_theorem.failure}"
+            ),
+        )
+    fixture_path = own_theorem.src_dir / f"{guard.fixture_module}.lean"
     fixture_text = fixture_path.read_text(encoding="utf-8")
     theorem_span = find_theorem_line_span(fixture_text, guard.theorem_name)
+    proof_start = find_proof_start(fixture_text, guard.theorem_name)
 
     with tempfile.TemporaryDirectory(
         prefix=f"anneal-gmut-{guard.guard_id}-"
@@ -3109,11 +3270,11 @@ def _check_one_mir_guard(
                 ),
             )
 
-        # Compile the guard's negative refutation module. It MUST fail with a
+        # Compile the guard's negative refutation. It MUST fail with a
         # proof/type error inside `guard.theorem_name`.
         refute_res = _compile_module(
             lean_bin,
-            fixtures_dir,
+            own_theorem.src_dir,
             guard.fixture_module,
             mut_olean_dir,
             lean_path=lean_path,
@@ -3125,6 +3286,7 @@ def _check_one_mir_guard(
             combined,
             f"{guard.fixture_module}.lean",
             theorem_span,
+            proof_start,
         )
         return GuardResult(
             suite="mir_semantics",
@@ -5735,7 +5897,7 @@ def validate_catalog_invariants(
                         f"tokens {bad_toks}"
                     )
             try:
-                find_theorem_line_span(ftext, guard.theorem_name)
+                find_proof_start(ftext, guard.theorem_name)
             except ValueError as exc:
                 errors.append(f"{guard.guard_id}: {exc}")
 
@@ -7233,6 +7395,27 @@ def run_guard_mutation_suite(
 
             worker_count = max(1, min(jobs, len(mir_guards)))
             with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                # Guards can share a theorem, so each one is checked once. All
+                # these checks end before a guard starts, so no guard waits for
+                # one and blocks a worker.
+                theorems = dict.fromkeys(
+                    (g.fixture_module, g.theorem_name) for g in mir_guards
+                )
+                own_futures = {
+                    (module, theorem): pool.submit(
+                        _check_own_theorem,
+                        fixtures_dir / f"{module}.lean",
+                        theorem,
+                        src_dir=base_path / f"own_{index}",
+                        lean_bin=lean_bin,
+                        base_olean_dir=base_olean_dir,
+                        timeout_sec=timeout_sec,
+                    )
+                    for index, (module, theorem) in enumerate(theorems)
+                }
+                own_theorems = {
+                    key: fut.result() for key, fut in own_futures.items()
+                }
                 future_map = {
                     pool.submit(
                         _check_one_mir_guard,
@@ -7241,6 +7424,9 @@ def run_guard_mutation_suite(
                         lean_bin=lean_bin,
                         base_olean_dir=base_olean_dir,
                         fixtures_dir=fixtures_dir,
+                        own_theorem=own_theorems[
+                            guard.fixture_module, guard.theorem_name
+                        ],
                         timeout_sec=timeout_sec,
                     ): guard
                     for guard in mir_guards

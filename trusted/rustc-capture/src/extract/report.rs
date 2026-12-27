@@ -116,6 +116,47 @@ impl Report {
     }
 }
 
+/// The validated cleanup blocks of a Rust-ABI `body`, for [`unwind_mode`].
+fn cleanup_blocks(body: &mir::Body<'_>, abort: bool) -> Result<Vec<bool>, String> {
+    if abort {
+        drops::validate_dead_cleanup_blocks(&body.basic_blocks)
+    } else {
+        drops::validate_unwind_cleanup_blocks(&body.basic_blocks)
+    }
+}
+
+fn unwind_mode(cleanup: &Result<Vec<bool>, String>, abort: bool) -> UnwindMode<'_> {
+    match cleanup {
+        Ok(blocks) if abort => UnwindMode::EraseDeadCleanup(blocks),
+        Ok(blocks) => UnwindMode::LiveCleanup(blocks),
+        Err(_) => UnwindMode::RefuseCleanup,
+    }
+}
+
+/// The blocks of `body` that extraction would capture as a block that faults,
+/// had it not refused `body` for another reason. There is no captured body
+/// here, so this may only choose between diagnostics
+/// ([`super::ExtractedBody::faulting_blocks`] serves for the rest).
+pub(crate) fn predicted_faulting_blocks<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    body: &mir::Body<'tcx>,
+) -> Vec<bool> {
+    let abort = !tcx.sess.panic_strategy().unwinds();
+    let cleanup = cleanup_blocks(body, abort);
+    match compute_panic_format_erasure(tcx, env, body, unwind_mode(&cleanup, abort)) {
+        Ok(erasure) => super::faulting::blocks(
+            body,
+            |block| erasure.erased_blocks[block],
+            |block| {
+                erasure.abort_terminators[block].is_some()
+                    || erasure.panic_sequences[block].is_some()
+            },
+        ),
+        Err(_) => Vec::new(),
+    }
+}
+
 fn probe_sites<'tcx>(
     tcx: TyCtxt<'tcx>,
     expansion: &Expansion<'_, 'tcx>,
@@ -128,16 +169,8 @@ fn probe_sites<'tcx>(
     // A failed setup remains an item refusal. In that case no erasure is
     // justified, so still check the independent sites in the original MIR.
     let abort = !tcx.sess.panic_strategy().unwinds();
-    let cleanup = if abort {
-        drops::validate_dead_cleanup_blocks(&body.basic_blocks)
-    } else {
-        drops::validate_unwind_cleanup_blocks(&body.basic_blocks)
-    };
-    let unwind = match &cleanup {
-        Ok(blocks) if abort => UnwindMode::EraseDeadCleanup(blocks),
-        Ok(blocks) => UnwindMode::LiveCleanup(blocks),
-        Err(_) => UnwindMode::RefuseCleanup,
-    };
+    let cleanup = cleanup_blocks(body, abort);
+    let unwind = unwind_mode(&cleanup, abort);
     let erasure = compute_panic_format_erasure(tcx, env, body, unwind).ok();
     let mentioned = erasure.as_ref().map(|e| mentioned_locals(body, e));
     // Preserve indices for IR checks, even after a local refusal. No

@@ -232,14 +232,13 @@ never proves defect absence or substitutes for CI or merge gates.
     `run_cmd`, `include_str`, `#eval`, `#reduce`, `set_option`, `initialize`,
     `builtin_initialize`, `macro`, `elab`, `syntax`, `local`/`scoped` attribute
     overrides (except Pass 1 `theory/`'s closed `localSemireducibleAllowlist`),
-    `@[implemented_by]`, `@[extern]`, `@[csimp]`,
-    `Lean.ofReduceBool`, `Lean.trustCompiler`, silent `_unsafe_rec`/`isPartial`
-    auxiliaries, and `noncomputable section` (`TrustedBoundary.lean` admits
-    `noncomputable` modifiers; `correspondence/` may use `noncomputable def`;
-    flag redundant `noncomputable` on `: Prop` as a non-blocking note). Never
-    declare constants in the `Trusted` root namespace or place
-    `-- anneal-trust-tier:` directives outside
-    `trusted/{lean,correspondence}/`.
+    `@[implemented_by]`, `@[extern]`, `@[csimp]`, `Lean.ofReduceBool`,
+    `Lean.trustCompiler`, silent `_unsafe_rec`/`isPartial` auxiliaries, and
+    `noncomputable section` (`TrustedBoundary.lean` admits `noncomputable`
+    modifiers; `correspondence/` may use `noncomputable def`; flag redundant
+    `noncomputable` on `: Prop` as a non-blocking note). Never declare constants
+    in the `Trusted` root namespace or place `-- anneal-trust-tier:` directives
+    outside `trusted/{lean,correspondence}/`.
   - *Specifications, `theory/` seams, and waivers:* Even when `trusted/` is
     untouched, audit stated specs (`requires`, `ensures`, spec types), helper
     predicates, constants, types, or trait impls specs depend on,
@@ -347,17 +346,18 @@ never proves defect absence or substitutes for CI or merge gates.
     confirms embargoed guards privately), and deletion of workarounds whose
     upstream fix the new pin contains.
   - *`ci/` and `.github/`:* Verify that `ci/checks.toml`, run by
-    `.github/workflows/ci-core-{pr,trusted}.yml`, runs `sha256sum --check
-    --strict trusted/root-manifest.sha256`, rejects root `.cargo` and
-    `rust-toolchain*` with fail-closed checks, runs `cargo run --locked
-    --offline -p anneal-audit`, all gated by fail-closed `ci-core / gate`. Pin
-    Actions to full 40-char commit SHAs. Keep `permissions: contents: read` on
-    PR- or comment-triggered jobs (`pull_request`, `pull_request_target`,
-    `pull_request_review`, `pull_request_review_comment`, `workflow_run`,
-    `merge_group`, `issue_comment`), forbid checking out PR heads with secrets
-    available, require `persist-credentials: false`, and reserve write/OIDC
-    scopes for release jobs in `.github/workflows/release.yml`. Only these
-    workflows may add job scopes beyond that: `ci-core-pr.yml`,
+    `.github/workflows/ci-core-{pr,trusted}.yml`, runs
+    `sha256sum --check --strict trusted/root-manifest.sha256`, rejects root
+    `.cargo` and `rust-toolchain*` with fail-closed checks, runs
+    `cargo run --locked --offline -p anneal-audit`, all gated by fail-closed
+    `ci-core / gate`. Pin Actions to full 40-char commit SHAs. Keep
+    `permissions: contents: read` on PR- or comment-triggered jobs
+    (`pull_request`, `pull_request_target`, `pull_request_review`,
+    `pull_request_review_comment`, `workflow_run`, `merge_group`,
+    `issue_comment`), forbid checking out PR heads with secrets available,
+    require `persist-credentials: false`, and reserve write/OIDC scopes for
+    release jobs in `.github/workflows/release.yml`. Only these workflows may
+    add job scopes beyond that: `ci-core-pr.yml`,
     `actions`/`packages`/`pull-requests` read; `ci-core-trusted.yml`, on
     `merge_group` and push to `main`, `packages`/`id-token` write (used only by
     its reusable `publish` job) and `actions`/`pull-requests` read;

@@ -105,13 +105,15 @@ CI_WORKFLOW = ".github/workflows/fork-ci.yml"
 OLEAN_ARTIFACT = "fork-olean-cache"
 OLEAN_MEMBER = "olean-cache.tar.zst"
 OLEAN_KEY_VERSION = "fork-olean-cache/v1"
-# The scripts that decide how the modules are compiled and which are reused.
+# The scripts that decide how the modules are compiled and which are reused,
+# with every module of `ci/` that one of them imports.
 OLEAN_SCRIPTS = (
     "ci/anneal_ci_lib.py",
     "ci/checks/_common.py",
     "ci/checks/_olean_builder.py",
     "ci/checks/ws_build.py",
     "ci/prebuild_bundled_oleans.py",
+    "ci/workflow_yaml.py",
 )
 # The events of a run that someone with push access started. Not among
 # them: `pull_request`, which a fork can cause.

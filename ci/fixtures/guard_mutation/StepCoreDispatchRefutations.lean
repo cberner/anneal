@@ -2416,14 +2416,17 @@ private def pageChild : MirTy :=
 private def childValue : Val :=
   .tuple [.tuple [.scalar ⟨.i32, false, 7⟩], .scalar ⟨.i128, false, 20⟩]
 
-/-- Mutable vector projections require an integer record, the dedicated
-owner id range and a hidden service referent. -/
+/-- Mutable vector projections require integer records or pairs of byte slices,
+the dedicated owner id range and a hidden service referent. -/
 theorem refute_page_vector_view :
     let view (outer inner : Nat) (e : MirTy) : MirTy :=
       .struct_ ⟨outer, 32, 3, [0, 24]⟩
         [.vec e, .ref .shared (.struct_ ⟨inner, 8, 3, []⟩ [])]
     let valid := view 17179869184 12884901888
+    let bytes := MirTy.ref .shared (.slice (.int .i8 false))
     isBufferRefTb .mut (valid pageChild) = true ∧
+      isBufferRefTb .mut
+        (valid (.struct_ ⟨8043, 32, 3, [0, 16]⟩ [bytes, bytes])) = true ∧
       isVectorViewTb (view 17179869183 12884901888 pageChild) = false ∧
       isVectorViewTb (view 21474836480 12884901888 pageChild) = false ∧
       isVectorViewTb (view 17179869184 12884901887 pageChild) = false ∧

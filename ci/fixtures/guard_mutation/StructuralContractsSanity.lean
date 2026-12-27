@@ -144,4 +144,20 @@ theorem structural_sanity_clone_data :
       .ok (.tuple [.bool true, .array [scU8 1, scU8 2]], MemoryState.empty) :=
   rfl
 
+/-- `[1, 2]` is equal to itself, and `true` is greater than `false`. -/
+theorem structural_sanity_cmp_data :
+    structCmpV2 MemoryState.empty (.array scU8Ty 2)
+        (.array [scU8 1, scU8 2]) (.array [scU8 1, scU8 2]) = .ok .equal ∧
+      structCmpV2 MemoryState.empty .bool (.bool true) (.bool false) =
+        .ok .greater :=
+  ⟨rfl, rfl⟩
+
+/-- `v == v` for the `Vec<u8>` in allocation `1`. -/
+theorem structural_sanity_eq_vec :
+    execStructuralOpOutcome scVecMem (.eq scVecU8Ty false)
+      [(.ref .shared scVecU8Ty, .ptr (scPtr 1)),
+        (.ref .shared scVecU8Ty, .ptr (scPtr 1))] .bool =
+      .ok (.bool true) scVecMem :=
+  rfl
+
 end GuardMutation

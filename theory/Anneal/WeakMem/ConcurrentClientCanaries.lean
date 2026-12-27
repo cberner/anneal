@@ -93,6 +93,19 @@ a model of it.
    - `moved_reference_accesses_tb`: the lists of `Cell::new`,
      `Cell::into_inner`, `UnsafeCell::new` and `slice::from_raw_parts` on the
      machine with Tree Borrows.
+5. **References to a type with a cell.** A copy of a shared reference reads all
+   bytes of the type that are in no cell.
+   - `cell_type_reads`: the reads for `cellTypes`, such as structs with a cell,
+     arrays of them, an enum with one variant, padding, and empty cells.
+     `no_cells_reads`: an array of no cells hides nothing.
+     `cell_type_no_reads`: there are none for a union and for an enum with
+     several variants, as in Rust. `cell_owner_reads`: a `Box` or a `Vec` of
+     cells is read, because the cells are not in it. So are an enum and a union
+     with a pointer to a cell, also next to a cell.
+   - `cell_types_race`: a write to one byte outside of the cells by another
+     thread, which got to know the reference before the copy.
+     `cell_types_complete`: the same with a byte in a cell.
+   - `cell_array_refuted`: the claim of such a program with an array.
 
 ## What this module does not prove
 
@@ -2806,6 +2819,204 @@ theorem moved_reference_accesses_tb :
     trace (.sliceFromRawParts byteTy) (raw .shared) = .ok ([], [retag]) ∧
     trace (.sliceFromRawPartsMut byteTy) (raw .mut) = .ok ([], [retag]) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ## 13. References to a Type with a Cell -/
+
+/-- A type with a cell in it, the size of its values, the offset of a byte that
+is in no cell, and the offset of a byte that is in one. -/
+structure CellType where
+  ty : MirTy
+  size : Nat
+  outside : UInt64
+  inside : UInt64
+
+/-- `struct Mixed { a: u8, c: UnsafeCell<u8> }`. -/
+@[expose] noncomputable def mixedTy : MirTy :=
+  .struct_ ⟨7090, 2, 0, [0, 1]⟩ [byteTy, .unsafeCell byteTy]
+
+/-- These types, with an offset outside of the cells and one in a cell:
+
+- `Mixed`, `[Mixed; 2]`, and `[[Mixed; 2]; 1]`
+- `struct Nest { x: u8, m: [Mixed; 2] }`
+- `enum One { V(u8, UnsafeCell<u8>) }`, and `One` with an uninhabited variant
+  before `V`
+- `#[repr(C)] struct Pad { a: u8, c: UnsafeCell<u32> }`
+- `struct Order { d: UnsafeCell<u8>, a: u8, c: UnsafeCell<u32> }`, for which
+  `rustc` puts `c` first
+- `struct Node { a: u8, c: UnsafeCell<u8>, next: Option<Box<Node>> }`, for which
+  it puts `next` first
+- `struct Empty { a: UnsafeCell<u32>, z: UnsafeCell<[u64; 0]> }`, and
+  `struct Empty2 { a: UnsafeCell<u8>, z: UnsafeCell<[u16; 0]>, b: u8 }`. The
+  empty cell is at the offset of the other one.
+
+For `Pad`, `Order`, `Node` and `Empty`, the first offset is one of the padding.
+-/
+@[expose] noncomputable def cellTypes : List CellType :=
+  let one (first last : Nat) (variants : List MirTy) : MirTy :=
+    .adtEnum ⟨7092, 2, 0, .isize, true, List.range (last + 1), 0, .i8, false,
+      first, last, .single⟩ variants
+  [⟨mixedTy, 2, 0, 1⟩,
+   ⟨.array mixedTy 2, 4, 2, 3⟩,
+   ⟨.array (.array mixedTy 2) 1, 4, 2, 3⟩,
+   ⟨.struct_ ⟨7091, 5, 0, [0, 1]⟩ [byteTy, .array mixedTy 2], 5, 3, 4⟩,
+   ⟨one 0 0 [mixedTy], 2, 0, 1⟩,
+   ⟨one 1 1 [.struct_ ⟨7093, 2, 0, [0]⟩ [.never], mixedTy], 2, 0, 1⟩,
+   ⟨.struct_ ⟨7094, 8, 2, [0, 4]⟩ [byteTy, .unsafeCell (.int .i32 false)],
+     8, 1, 4⟩,
+   ⟨.struct_ ⟨7095, 8, 2, [4, 5, 0]⟩
+       [.unsafeCell byteTy, byteTy, .unsafeCell (.int .i32 false)], 8, 6, 0⟩,
+   ⟨.recAdt 7096 (.struct_ ⟨7096, 16, 3, [8, 9, 0]⟩
+       [byteTy, .unsafeCell byteTy, .option (.box (.recSelf 7096))]),
+     16, 10, 9⟩,
+   ⟨.struct_ ⟨7101, 8, 3, [0, 0]⟩ [.unsafeCell (.int .i32 false),
+       .unsafeCell (.array (.int .i64 false) 0)], 8, 4, 0⟩,
+   ⟨.struct_ ⟨7102, 2, 1, [0, 0, 1]⟩ [.unsafeCell byteTy,
+       .unsafeCell (.array (.int .i16 false) 0), byteTy], 2, 1, 0⟩]
+
+/-- Caller memory with `size` zero bytes in allocation `1` and an atomic word,
+initially `0`, in allocation `2`. -/
+@[expose] noncomputable def cellTypeCm (size : Nat) : CallerMemory :=
+  ⟨[{ allocId := 1, alignLog2 := 3, mutability := .mut
+      bytes := List.replicate size (.init 0 none) },
+    { allocId := 2, alignLog2 := 0, mutability := .mut
+      bytes := [.init 0 none] }]⟩
+
+/-- The reads of allocation `1` for a retag of a reference of type `m ty`, each
+as an offset and a size. -/
+@[expose] noncomputable def retagReads (m : Mutability) (size : Nat)
+    (ty : MirTy) : List (Nat × Nat) :=
+  (refValAccesses (entryMemoryWithCaller (cellTypeCm size)) (.ref m ty)
+    cellPtr).map (fun a => (a.offset, a.size))
+
+/-- All bytes outside of the cells are read, with the padding of `Pad`. -/
+theorem cell_type_reads :
+    cellTypes.map (fun c => retagReads .shared c.size c.ty) =
+      [[(0, 1)], [(0, 1), (2, 1)], [(0, 1), (2, 1)], [(0, 2), (3, 1)],
+        [(0, 1)], [(0, 1)], [(0, 4)], [(5, 3)], [(0, 9), (10, 6)],
+        [(4, 4)], [(1, 1)]] := rfl
+
+/-- `union { a: u8, c: UnsafeCell<u8> }` and
+`enum Two { V(u8, UnsafeCell<u8>), W }` count as one cell. So does `Two` with a
+`[UnsafeCell<u8>; 0]` in place of the cell, but not with a `u8` there.
+`struct Loop { c: UnsafeCell<Option<Box<Loop>>> }` is one cell. An array of any
+of them has no bytes outside of its cells, either. -/
+theorem cell_type_no_reads :
+    let two (size : Nat) (field : MirTy) : MirTy :=
+      .adtEnum
+        ⟨7098, size, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+        [.struct_ ⟨7099, size, 0, [1, 2]⟩ [byteTy, field],
+          .struct_ ⟨7100, size, 0, []⟩ []]
+    let cells : List MirTy :=
+      [.union_ ⟨7097, 1, 0, [0, 0]⟩ [byteTy, .unsafeCell byteTy],
+        two 3 (.unsafeCell byteTy), two 2 (.array (.unsafeCell byteTy) 0),
+        .recAdt 7106 (.struct_ ⟨7106, 8, 3, [0]⟩
+          [.unsafeCell (.option (.box (.recSelf 7106)))])]
+    cells.map (retagReads .shared 8) = [[], [], [], []] ∧
+    cells.map (fun ty => retagReads .shared 8 (.array ty 1)) =
+      [[], [], [], []] ∧
+    retagReads .shared 8 (two 3 byteTy) = [(0, 3)] :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- An array of no cells hides nothing in a struct or in an enum with one
+variant: `struct Tail { a: u16, c: [UnsafeCell<u8>; 0], b: u8 }`, and `One` with
+such an array. -/
+theorem no_cells_reads :
+    retagReads .shared 4 (.struct_ ⟨7103, 4, 1, [0, 2, 2]⟩
+      [.int .i16 false, .array (.unsafeCell byteTy) 0, byteTy]) = [(0, 4)] ∧
+    retagReads .shared 1
+      (.adtEnum ⟨7104, 1, 0, .isize, true, [0], 0, .i8, false, 0, 0, .single⟩
+        [.struct_ ⟨7105, 1, 0, [0, 1]⟩
+          [byteTy, .array (.unsafeCell byteTy) 0]]) = [(0, 1)] :=
+  ⟨rfl, rfl⟩
+
+/-- `Box<UnsafeCell<u8>>`, `Vec<UnsafeCell<u8>>`, and
+`Option<Box<UnsafeCell<u8>>>` hold a pointer, and no cell. The same holds for
+`enum Boxes { A(Box<UnsafeCell<u8>>), B(Box<UnsafeCell<u8>>) }` and
+`union Raw { p: *const UnsafeCell<u8>, n: usize }`. So a struct with a `Boxes`,
+a `Raw`, and an `UnsafeCell<u8>` hides only the last one. -/
+theorem cell_owner_reads :
+    ([.box (.unsafeCell byteTy), .vec (.unsafeCell byteTy),
+      .option (.box (.unsafeCell byteTy))] : List MirTy).map
+      (retagReads .shared 24) = [[(0, 8)], [(0, 24)], [(0, 8)]] ∧
+    (let boxed : MirTy :=
+      .struct_ ⟨7107, 16, 3, [8]⟩ [.box (.unsafeCell byteTy)]
+    retagReads .shared 32 (.struct_ ⟨7108, 32, 3, [0, 16, 24]⟩
+      [.adtEnum ⟨7109, 16, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1,
+          .direct⟩ [boxed, boxed],
+        .union_ ⟨7110, 8, 3, [0, 0]⟩
+          [.rawPtr .shared (.unsafeCell byteTy), .int .isize false],
+        .unsafeCell byteTy])) = [(0, 24), (25, 7)] :=
+  ⟨rfl, rfl⟩
+
+/-- A function that publishes its argument and then copies it.
+
+```text
+fn publish_and_copy(_1: &Atomic<u8>, _2: &ty) {
+  bb0: _3 = Atomic::store(copy _1, const 1_u8, Release) -> bb1
+  bb1: _4 = copy _2     // and a retag
+       return
+}
+``` -/
+@[expose] noncomputable def copyRefBody (ty : MirTy) : Body where
+  argumentCount := 2
+  locals := [.unit, atomTy, .ref .shared ty, .unit, .ref .shared ty]
+  basicBlocks := [
+    { statements := []
+      terminator := .coreCall (.atomicStore byteTy)
+        [.copy ⟨1, []⟩, byteOp 1, ordRelease] ⟨3, []⟩ (some 1) .continue_ },
+    { statements := [.assign ⟨4, []⟩ (.useRetag (.copy ⟨2, []⟩))]
+      terminator := .return_ }]
+  identity := "canary::publish_and_copy"
+
+/-- The second thread is `write_if_published`. It gets a reference to a cell
+that is byte `offset` of the value. -/
+@[expose] noncomputable def cellTypeArgss (offset : UInt64) : List (List Val) :=
+  [[atomPtr, cellPtr], [atomPtr, .ptr ⟨some 1, offset, .isize⟩]]
+
+@[expose] noncomputable def cellTypeProg (c : CellType) : Program :=
+  mkProg [copyRefBody c.ty, writeIfBody]
+
+@[expose] noncomputable def cellTypeEntries (c : CellType) (offset : UInt64) :
+    List ConcThreadEntry :=
+  [⟨0, copyRefBody c.ty, [atomPtr, cellPtr]⟩,
+    ⟨1, writeIfBody, [atomPtr, .ptr ⟨some 1, offset, .isize⟩]⟩]
+
+@[expose] noncomputable def cellTypeS0 (c : CellType) (offset : UInt64) :
+    ConcurrentState :=
+  initOr emptyConcState (cellTypeCm c.size) (cellTypeEntries c offset)
+
+/-- The programs run from entries that the claims about concurrent programs
+admit. -/
+theorem cell_types_admitted :
+    cellTypes.map (fun c => concEntriesAdmittedV2 (cellTypeProg c)
+      (cellTypeEntries c c.outside)) = List.replicate 11 true := rfl
+
+/-- The copy of the reference reads the byte that the other thread writes. The
+order of the steps is that of `ref_calls_race`. -/
+theorem cell_types_race :
+    cellTypes.map (fun c => traceFault (cellTypeProg c) lateCallTrace
+      (cellTypeS0 c c.outside)) = List.replicate 11 (some .undefined) := rfl
+
+/-- Paired control: the other thread may write the byte in the cell. -/
+theorem cell_types_complete :
+    cellTypes.map (fun c => traceCompletes (cellTypeProg c)
+      (lateCallTrace ++ [stepT0, stepT1, stepT1]) (cellTypeS0 c c.inside)) =
+      List.replicate 11 true := rfl
+
+/-- `[Mixed; 2]`, the second of `cellTypes`. -/
+@[expose] noncomputable def cellArray : CellType :=
+  ⟨.array mixedTy 2, 4, 2, 3⟩
+
+/-- Negative control: a write to a plain field in an array of `Mixed` refutes
+the claim. -/
+theorem cell_array_refuted :
+    ¬ ConcurrentClientClaim ⟨cellTypeProg cellArray,
+      pinnedSpec (fun tid => tid) (cellTypeCm 4) (cellTypeArgss 2) concGaps⟩ :=
+  pinned_refuted (cellTypeProg cellArray) (fun tid => tid) (cellTypeCm 4)
+    (cellTypeArgss 2) concGaps (cellTypeEntries cellArray 2) lateCallTrace
+    .undefined
+    (validConcArgs_intro (entries := cellTypeEntries cellArray 2) rfl rfl
+      rfl rfl rfl rfl rfl rfl rfl) rfl rfl rfl
 
 end Anneal.WeakMem.ConcurrentClientCanaries
 

@@ -1095,28 +1095,123 @@ noncomputable def refValAccessesFold (f : Val → List MemAccess) :
   | [] => []
   | v :: vs => f v ++ refValAccessesFold f vs
 
+/-- `parts` at the offsets `off`, `off + stride`, and so on, `count` times. -/
+noncomputable def repeatParts (parts : List (Nat × Nat)) (stride : Nat) :
+    Nat → Nat → List (Nat × Nat)
+  | _, 0 => []
+  | off, count + 1 =>
+    parts.map (fun part => (off + part.1, part.2)) ++
+      repeatParts parts stride (off + stride) count
+
+/-- All of a cell of type `ty` at offset `off`, as an offset and a size. An
+empty one is left out (`src/tools/miri/src/helpers.rs:499`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "// Now handle this `UnsafeCell`, unless it is empty."
+
+One without a layout is left out, too. Then the type around it has no layout
+either (see `mixedPointeeReads`). -/
+noncomputable def cellPart (off : Nat) (ty : MirTy) : List (Nat × Nat) :=
+  match layoutOfTyV2 ty with
+  | some lay => if Nat.beq lay.size 0 then [] else [(off, lay.size)]
+  | none => []
+
+/-- Put `part` into `parts`, which are in the order of their offsets. -/
+noncomputable def insertPart (part : Nat × Nat) :
+    List (Nat × Nat) → List (Nat × Nat)
+  | [] => [part]
+  | first :: rest =>
+    if Nat.ble part.1 first.1 then part :: first :: rest
+    else first :: insertPart part rest
+
+/-- The parts from offset `start` to `stop` that are between the `cells`, which
+are in the order of their offsets. -/
+noncomputable def partsBetween (start stop : Nat) :
+    List (Nat × Nat) → List (Nat × Nat)
+  | [] => if Nat.blt start stop then [(start, stop - start)] else []
+  | (off, size) :: cells =>
+    let rest := partsBetween (Nat.max start (off + size)) stop cells
+    if Nat.blt start off then (start, off - start) :: rest else rest
+
 mutual
-  /-- Mirror `refPointeeBytesValidV2` when the type contains a cell
-  or atomic. Only structs and recursive binders descend further. -/
-  noncomputable def mixedPointeeReads (aid : AllocId) (off : Nat) :
-      MirTy → List MemAccess
-    | .struct_ layout fs => mixedFieldReads aid off layout.fieldOffsets fs
-    | .recAdt _ defn => mixedPointeeReads aid off defn
+  /-- Whether there is a cell in a value of this type, so that the type is not
+  `Freeze`. What a pointer, a `Box` or a `Vec` points to is no part of the
+  value. A type that is not named here counts as frozen, so that all of its
+  bytes are read. -/
+  noncomputable def holdsCell : MirTy → Bool
+    | .unsafeCell _ | .atomic _ => true
+    | .tuple ts | .struct_ _ ts | .union_ _ ts | .adtEnum _ ts =>
+      anyHoldsCell ts
+    | .recAdt _ t | .array t _ | .option t => holdsCell t
+    | _ => false
+
+  noncomputable def anyHoldsCell : List MirTy → Bool
+    | [] => false
+    | t :: ts => holdsCell t || anyHoldsCell ts
+end
+
+mutual
+  /-- The parts of a value of type `ty` at offset `off` that are not frozen, as
+  offsets and sizes. They are what `UnsafeCellVisitor` finds
+  (`src/tools/miri/src/helpers.rs:517-588` at the same commit): each cell, and
+  all of a union or of an enum of several variants if there is a cell in it.
+
+  > "// A (non-frozen) union. We fall back to whatever the type says."
+
+  > "// A multi-variant enum, or coroutine, or so.
+  > // Treat this like a union: [...]" -/
+  noncomputable def cellParts (off : Nat) : MirTy → List (Nat × Nat)
+    | .unsafeCell t => cellPart off (.unsafeCell t)
+    | .atomic t => cellPart off (.atomic t)
+    | .struct_ l fs => cellPartsFields off l.fieldOffsets fs
+    | .recAdt _ defn => cellParts off defn
+    | .array elem len =>
+      match layoutOfTyV2 elem with
+      | some lay =>
+        if holdsCell elem then
+          repeatParts (cellParts 0 elem) lay.size off len
+        else []
+      | none => []
+    | .union_ l fs =>
+      if anyHoldsCell fs then cellPart off (.union_ l fs) else []
+    | .adtEnum l vs =>
+      match l.encoding with
+      | .single => cellPartsVariant off l.tagValidStart vs
+      | _ => if anyHoldsCell vs then cellPart off (.adtEnum l vs) else []
     | _ => []
 
-  /-- Follow the checked layout offsets, including when declaration
-  order differs from byte order. Frozen fields are decoded in full. -/
-  noncomputable def mixedFieldReads (aid : AllocId) (off : Nat) :
-      List Nat → List MirTy → List MemAccess
-    | n :: ns, f :: fs =>
-      let reads := if tyContainsUnsafeCellOrAtomic f then
-          mixedPointeeReads aid (off + n) f
-        else match layoutOfTyV2 f with
-          | some lay => [MemAccess.mk .read aid (off + n) lay.size]
-          | none => []
-      reads ++ mixedFieldReads aid off ns fs
+  noncomputable def cellPartsFields (off : Nat) :
+      List Nat → List MirTy → List (Nat × Nat)
+    | n :: ns, f :: fs => cellParts (off + n) f ++ cellPartsFields off ns fs
     | _, _ => []
+
+  /-- The parts of the only inhabited variant of an enum. -/
+  noncomputable def cellPartsVariant (off : Nat) :
+      Nat → List MirTy → List (Nat × Nat)
+    | 0, v :: _ => cellParts off v
+    | i + 1, _ :: vs => cellPartsVariant off i vs
+    | _, [] => []
 end
+
+/-- The reads of a retag of a shared reference to a value of type `ty` at offset
+`off` of allocation `aid`. These are all bytes that are not in a cell
+(`cellParts`), with the padding (`visit_freeze_sensitive`,
+`src/tools/miri/src/helpers.rs:471` and `:509` at the same commit):
+
+> "// Everything between the cur_ptr and this `UnsafeCell` is frozen."
+
+> "// The part between the end_ptr and the end of the place is also frozen."
+
+A type without a layout has no reads here. No step succeeds with a reference to
+one, because `refValidInMem` is `.unsupported` for it. -/
+noncomputable def mixedPointeeReads (aid : AllocId) (off : Nat) (ty : MirTy) :
+    List MemAccess :=
+  match layoutOfTyV2 ty with
+  | none => []
+  | some lay =>
+    (partsBetween 0 lay.size ((cellParts 0 ty).foldr insertPart [])).map
+      (fun part => { kind := .read, allocId := aid, offset := off + part.1
+                     size := part.2 })
 
 /-- A validated slice checks the same frozen fields in every element.
 Use the offsets relative to the first element for the remaining ones. -/
@@ -1129,7 +1224,9 @@ noncomputable def repeatFieldReads (reads : List MemAccess) (stride : Nat) :
 
 mutual
   /-- Non-atomic byte reads performed by `refsValidInMem m ty v`, stopping at
-  `.unsafeCell` and `.atomic` subtrees whose interior bytes are opaque. -/
+  `.unsafeCell` and `.atomic` subtrees whose interior bytes are opaque. For a
+  pointee with a cell, these are the reads of the retag (`mixedPointeeReads`).
+  -/
   noncomputable def refValAccesses (m : MemoryState) :
       MirTy → Val → List MemAccess
     | .ref reqMut (.slice elem), .slicePtr p len =>

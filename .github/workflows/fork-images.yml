@@ -7,9 +7,10 @@
 # those terms.
 
 # Builds the two images of `fork-ci.yml` on this fork's trunk and uploads
-# each as an artifact, so that the jobs of `fork-ci.yml` load an image instead
-# of building it. `ci/fork_image.py` names the artifact after the files that
-# the image is built from, and explains which runs' artifacts a job accepts.
+# the files of each as an artifact, so that the jobs of `fork-ci.yml` mount
+# them instead of building the image. `ci/fork_image.py` names the artifact
+# after the files that the image is built from, and explains which runs'
+# artifacts a job accepts.
 #
 # A run starts when one of those files changes on the trunk, and every week,
 # because an image also holds packages that no file in the checkout pins. An
@@ -80,8 +81,9 @@ jobs:
           echo "artifact=fork-tree-${ENV_NAME}-${key}" >> "${GITHUB_OUTPUT}"
 
       - name: Check that a job can use the saved image
-        # As a job of `fork-ci.yml` uses it, so that a tree that cannot be
-        # mounted, or that a check cannot run in, is never uploaded.
+        # With the commands that the jobs of `fork-ci.yml` give it, so that
+        # a tree that cannot be mounted, vendor the crates or run a check is
+        # never uploaded.
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
@@ -93,15 +95,24 @@ jobs:
           docker image rm "${ENV_NAME}:fork"
           ci/scripts/fork_container.sh use "${ENV_NAME}" \
             "${RUNNER_TEMP}/${ENV_NAME}.squashfs"
-          mkdir -p "${RUNNER_TEMP}/vendor"
+          if [ "${ENV_NAME}" = anneal-verify ]; then
+            ci/scripts/fork_container.sh blobs
+          else
+            mkdir -p "${RUNNER_TEMP}/vendor"
+          fi
           ci/scripts/fork_container.sh run "${ENV_NAME}" --nested-sandbox \
             -- sh -ec '
               cargo --version
               rustc --version
-              if [ -x /opt/anneal-lean/bin/lean ]; then lean --version; fi
+              lean --version
               unshare --user --map-root-user --mount true
               touch /scratch/written
               if touch /usr/bin/written 2>/dev/null; then exit 1; fi
+            '
+          ci/scripts/fork_container.sh run "${ENV_NAME}" --mask-lean \
+            -- sh -ec '
+              cargo --version
+              if lean --version 2>/dev/null; then exit 1; fi
             '
 
       - name: Upload the image

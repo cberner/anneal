@@ -136,9 +136,9 @@ use_tree() {
 # Stop using a tree that `use_tree` could not make an image of.
 drop_tree() {
   local root="${TREE_DIR}/$1"
-  if mountpoint -q "${root}"; then
+  while mountpoint -q "${root}"; do
     sudo umount "${root}"
-  fi
+  done
   docker image rm --force "$1:fork" >/dev/null 2>&1 || true
 }
 
@@ -182,6 +182,11 @@ build_images() {
     require_env_name "${env_name}"
     loaded="$(load_trunk_image "${env_name}")"
     if [ "${loaded}" != loaded ]; then
+      # An image that is built here holds all its files, so no container of
+      # it may get the directories of a tree.
+      if mountpoint -q "${TREE_DIR}/${env_name}"; then
+        drop_tree "${env_name}"
+      fi
       docker build \
         --file "${GITHUB_WORKSPACE}/ci/docker/${env_name}.Dockerfile" \
         --tag "${env_name}:fork" \
@@ -221,12 +226,15 @@ vendor_crates() {
   local blob_dir="${RUNNER_TEMP}/blob"
   mkdir -p "${blob_dir}" "${VENDOR_DIR}"
   # The script strips Cargo configuration and credentials from the tree it
-  # packs.
+  # packs. Cargo downloads the crates into its home directory, which is the
+  # image's `/opt/cargo`; that is read-only when it comes from a tree, so
+  # give Cargo a home that it can write to.
   tree_mounts anneal-verify
   docker run --rm \
     -v "${GITHUB_WORKSPACE}:/work:ro" \
     -v "${blob_dir}:/out:rw" \
     "${TREE_MOUNTS[@]}" \
+    -e CARGO_HOME=/tmp/cargo-home \
     -w /work \
     anneal-verify:fork \
     python3 -I -B /work/ci/docker/vendor_crates_blob.py \

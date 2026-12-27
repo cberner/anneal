@@ -296,19 +296,24 @@ def import_args(config: Any) -> list[str]:
 
     `config` is the `Config` of the image, as `docker image inspect` prints
     it. `fork_container.sh` imports the image's files, which carry neither
-    the environment nor the working directory.
+    the environment nor the working directory. A value with `$`, which
+    `docker import` would expand, or with a character outside printable
+    ASCII is refused, so that no value changes on the way.
     """
     if not isinstance(config, dict):
         raise ValueError("the image configuration is not an object")
     args = []
-    for item in config.get("Env") or []:
+    env = config.get("Env") or []
+    if not isinstance(env, list):
+        raise ValueError("the image's environment is not a list")
+    for item in env:
         match = re.fullmatch(
-            r"([A-Za-z_][A-Za-z0-9_]*)=([^\0-\x1f\x7f]*)", str(item))
+            r"([A-Za-z_][A-Za-z0-9_]*)=([ !-#%-~]*)", str(item))
         if not match or not isinstance(item, str):
             raise ValueError(f"unsupported environment entry: {item!r}")
         args += ["--change", f"ENV {match[1]}={json.dumps(match[2])}"]
     workdir = config.get("WorkingDir") or ""
-    if not isinstance(workdir, str) or re.search(r"[\0-\x1f\x7f]", workdir):
+    if not isinstance(workdir, str) or re.search(r"[^ !-#%-~]", workdir):
         raise ValueError(f"unsupported working directory: {workdir!r}")
     if workdir:
         args += ["--change", f"WORKDIR {json.dumps(workdir)}"]

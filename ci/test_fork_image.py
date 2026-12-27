@@ -444,14 +444,14 @@ class ImportArgsTests(unittest.TestCase):
     def test_options_restore_environment_and_working_directory(self) -> None:
         config = {
             "Env": ["PATH=/opt/lean/bin:/usr/bin", "LANG=C.UTF-8",
-                    'ODD=a b "c" \\ $d', "EMPTY="],
+                    'ODD=a b "c" \\ d', "EMPTY="],
             "Cmd": ["/bin/bash"], "WorkingDir": "/work",
             "Entrypoint": None, "Labels": {"x": "y"}, "Volumes": None,
         }
         self.assertEqual(fork_image.import_args(config), [
             "--change", 'ENV PATH="/opt/lean/bin:/usr/bin"',
             "--change", 'ENV LANG="C.UTF-8"',
-            "--change", 'ENV ODD="a b \\"c\\" \\\\ $d"',
+            "--change", 'ENV ODD="a b \\"c\\" \\\\ d"',
             "--change", 'ENV EMPTY=""',
             "--change", 'WORKDIR "/work"',
         ])
@@ -463,6 +463,9 @@ class ImportArgsTests(unittest.TestCase):
                 [], "x", {"Env": ["NOVALUE"]}, {"Env": ["1A=b"]},
                 {"Env": ["A=b\nENV C=d"]}, {"Env": [["A=b"]]},
                 {"Env": ["A=b\tc"]}, {"WorkingDir": "/work\nUSER 0"},
+                {"Env": ["A=$PATH"]}, {"Env": ["A=caf\u00e9"]},
+                {"Env": {"A=b": 1}}, {"WorkingDir": "/w/$HOME"},
+                {"WorkingDir": "/caf\u00e9"},
                 {"WorkingDir": ["/work"]}, {"Entrypoint": ["/bin/sh"]},
                 {"User": "0"}, {"Volumes": {"/data": {}}},
                 {"Shell": ["/bin/sh"]}, {"OnBuild": ["RUN x"]}):
@@ -675,6 +678,22 @@ class ContainerScriptTests(unittest.TestCase):
         vendor = self.log.read_text().splitlines()[0]
         self.assertIn(f"-v {tree}/usr/bin:/usr/bin:ro", vendor)
         self.assertIn(f"-v {tree}/opt/tool:/opt/tool:ro", vendor)
+        # The image's Cargo home is in a tree directory, which is read-only.
+        self.assertIn("-e CARGO_HOME=/tmp/cargo-home", vendor)
+
+    def test_image_built_here_gets_no_tree(self) -> None:
+        self.archive.write_text("tree")
+        self.run_script("use", "anneal-base", str(self.archive))
+        self.assertTrue(self.mounted())
+        # No token: the image is built, and the tree of an earlier `use`
+        # must not reach its containers.
+        self.assertEqual(self.short("image", "anneal-base"), [
+            f"umount {self.tree}", "docker image", "docker build",
+            "docker image"])
+        self.assertFalse(self.mounted())
+        (self.runner_temp / "vendor").mkdir()
+        run = self.run_script("run", "anneal-base", "--", "true")[0]
+        self.assertNotIn(str(self.tree), run)
 
     def test_save_writes_the_tree_with_the_image_settings(self) -> None:
         out = self.runner_temp / "anneal-base.squashfs"

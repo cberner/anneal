@@ -25,6 +25,7 @@ const fn vector(width: IntWidth, lanes: usize, align_log2: u32) -> Ty {
 const U8X16: Ty = vector(IntWidth::I8, 16, 4);
 const U64X2: Ty = vector(IntWidth::I64, 2, 4);
 const U32X2: Ty = vector(IntWidth::I32, 2, 3);
+const U32X4: Ty = vector(IntWidth::I32, 4, 4);
 
 fn raw(mutability: Mutability, pointee: Ty) -> Ty {
     Ty::RawPtr { mutability, pointee: Box::new(pointee) }
@@ -77,10 +78,15 @@ fn neon_register_calls_have_one_signature() {
         (NeonExtU64 { imm: 1 }, vec![U64X2, U64X2], U64X2),
         (NeonMullU32, vec![U32X2, U32X2], U64X2),
         (NeonMlalU32, vec![U64X2, U32X2, U32X2], U64X2),
+        (NeonReinterpretU32U8, vec![U8X16], U32X4),
+        (NeonUzp1U32, vec![U32X4, U32X4], U32X4),
+        (NeonUzp2U32, vec![U32X4, U32X4], U32X4),
+        (NeonGetLowU32, vec![U32X4], U32X2),
+        (NeonMlalHighU32, vec![U64X2, U32X4, U32X4], U64X2),
     ] {
         assert!(admits(&op, &args, &dst), "{op:?}");
         // No other vector type is accepted in any position.
-        for other in [U8X16, U64X2, U32X2, vector(IntWidth::I64, 4, 5)] {
+        for other in [U8X16, U64X2, U32X2, U32X4, vector(IntWidth::I64, 4, 5)] {
             assert_eq!(admits(&op, &args, &other), other == dst, "{op:?} -> {other:?}");
             for i in 0..args.len() {
                 let mut changed = args.clone();

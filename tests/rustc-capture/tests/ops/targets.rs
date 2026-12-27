@@ -224,6 +224,13 @@ fn neon_intrinsics_capture_operations_and_immediates() {
                 let sum = vaddq_u64(top, veorq_u64(vshrq_n_u64::<64>(a), bytes));
                 vaddq_u64(sum, vdupq_n_u64(c as u64))
             }}
+            #[target_feature(enable = "neon")]
+            pub fn halves(a: uint64x2_t, b: uint8x16_t, c: uint8x16_t) -> uint64x2_t {{
+                let (x, y) = (vreinterpretq_u32_u8(b), vreinterpretq_u32_u8(c));
+                let (low, high) = (vuzp1q_u32(x, y), vuzp2q_u32(x, y));
+                let sum = vmlal_u32(a, vget_low_u32(low), vget_low_u32(high));
+                vmlal_high_u32(sum, low, high)
+            }}
             // A caller needs no `target_feature` of its own.
             pub fn first_immediates(a: uint64x2_t) -> uint32x2_t {{
                 unsafe {{
@@ -273,6 +280,19 @@ fn neon_intrinsics_capture_operations_and_immediates() {
                 json!({"kind": "simd_add", "ty": u64x2}),
                 json!({"kind": "simd_splat", "ty": u64x2}),
                 json!({"kind": "simd_add", "ty": u64x2}),
+            ],
+        ),
+        (
+            "halves",
+            vec![
+                json!({"kind": "neon_reinterpret_u32_u8"}),
+                json!({"kind": "neon_reinterpret_u32_u8"}),
+                json!({"kind": "neon_uzp1_u32"}),
+                json!({"kind": "neon_uzp2_u32"}),
+                json!({"kind": "neon_get_low_u32"}),
+                json!({"kind": "neon_get_low_u32"}),
+                json!({"kind": "neon_mlal_u32"}),
+                json!({"kind": "neon_mlal_high_u32"}),
             ],
         ),
         (

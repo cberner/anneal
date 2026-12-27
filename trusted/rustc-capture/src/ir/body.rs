@@ -165,7 +165,8 @@ fn x86_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
 }
 
 /// The NEON vector type with these unsigned lanes. The storage types are
-/// aligned to their size (`uint64x2_t` to 16 bytes, `uint32x2_t` to 8).
+/// aligned to their size (`uint64x2_t` and `uint32x4_t` to 16 bytes,
+/// `uint32x2_t` to 8).
 const fn neon_ty(width: IntWidth, lanes: usize, align_log2: u32) -> Ty {
     let elem = super::SimdElemTy::Int(IntTy { width, signed: false });
     Ty::Simd { elem, lanes, align_log2 }
@@ -190,6 +191,7 @@ fn neon_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     let u8x16 = neon_ty(IntWidth::I8, 16, 4);
     let u64x2 = neon_ty(IntWidth::I64, 2, 4);
     let u32x2 = neon_ty(IntWidth::I32, 2, 3);
+    let u32x4 = neon_ty(IntWidth::I32, 4, 4);
     let element_ptr = |m, arg: &Ty, vector: &Ty| {
         matches!(arg, Ty::RawPtr { mutability, pointee } if *mutability == m
             && neon_transfer(m, vector).is_some_and(|(elem, _)| **pointee == elem))
@@ -216,6 +218,11 @@ fn neon_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
         }
         CoreCallOp::NeonMullU32 => *dst == u64x2 && args == [u32x2.clone(), u32x2],
         CoreCallOp::NeonMlalU32 => *dst == u64x2 && args == [u64x2, u32x2.clone(), u32x2],
+        CoreCallOp::NeonReinterpretU32U8 => *dst == u32x4 && args == [u8x16],
+        CoreCallOp::NeonUzp1U32 => *dst == u32x4 && args == [u32x4.clone(), u32x4],
+        CoreCallOp::NeonUzp2U32 => *dst == u32x4 && args == [u32x4.clone(), u32x4],
+        CoreCallOp::NeonGetLowU32 => *dst == u32x2 && args == [u32x4],
+        CoreCallOp::NeonMlalHighU32 => *dst == u64x2 && args == [u64x2, u32x4.clone(), u32x4],
         _ => false,
     }
 }
@@ -5334,6 +5341,11 @@ impl Body {
                         | CoreCallOp::NeonShlU64 { .. }
                         | CoreCallOp::NeonMullU32
                         | CoreCallOp::NeonMlalU32
+                        | CoreCallOp::NeonReinterpretU32U8
+                        | CoreCallOp::NeonUzp1U32
+                        | CoreCallOp::NeonUzp2U32
+                        | CoreCallOp::NeonGetLowU32
+                        | CoreCallOp::NeonMlalHighU32
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::VecLen

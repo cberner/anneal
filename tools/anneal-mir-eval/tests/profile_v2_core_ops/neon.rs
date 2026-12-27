@@ -17,6 +17,7 @@ const fn vector(width: IntWidth, lanes: usize, align_log2: u32) -> Ty {
 const U8X16: Ty = vector(IntWidth::I8, 16, 4);
 const U64X2: Ty = vector(IntWidth::I64, 2, 4);
 const U32X2: Ty = vector(IntWidth::I32, 2, 3);
+const U32X4: Ty = vector(IntWidth::I32, 4, 4);
 
 fn u64x2(lanes: [u64; 2]) -> (Ty, Val) {
     (U64X2, Val::Array(lanes.map(Val::u64).to_vec()))
@@ -24,6 +25,10 @@ fn u64x2(lanes: [u64; 2]) -> (Ty, Val) {
 
 fn u32x2(lanes: [u32; 2]) -> (Ty, Val) {
     (U32X2, Val::Array(lanes.map(Val::u32).to_vec()))
+}
+
+fn u32x4(lanes: [u32; 4]) -> (Ty, Val) {
+    (U32X4, Val::Array(lanes.map(Val::u32).to_vec()))
 }
 
 /// Run one core call in a program for `target`.
@@ -67,7 +72,21 @@ fn cases() -> Vec<Case> {
     let (a, b, c, d) = (u64x2(A), u64x2(B), u32x2(C), u32x2(D));
     let bytes: Vec<u8> = (1..=16).collect();
     let product = |i: usize| u64::from(C[i]) * u64::from(D[i]);
+    let (e, f) = (u32x4([1, 2, C[0], C[1]]), u32x4([5, 6, D[0], D[1]]));
     vec![
+        (
+            plain("neon_reinterpret_u32_u8"),
+            vec![(U8X16, u8s(&bytes))],
+            u32x4([0x0403_0201, 0x0807_0605, 0x0c0b_0a09, 0x100f_0e0d]),
+        ),
+        (plain("neon_uzp1_u32"), vec![e.clone(), f.clone()], u32x4([1, C[0], 5, D[0]])),
+        (plain("neon_uzp2_u32"), vec![e.clone(), f.clone()], u32x4([2, C[1], 6, D[1]])),
+        (plain("neon_get_low_u32"), vec![e.clone()], u32x2([1, 2])),
+        (
+            plain("neon_mlal_high_u32"),
+            vec![b.clone(), e, f],
+            u64x2([product(0) - 1, B[1].wrapping_add(product(1))]),
+        ),
         (
             plain("neon_reinterpret_u64_u8"),
             vec![(U8X16, u8s(&bytes))],
@@ -105,7 +124,7 @@ fn register_operations_compute_the_named_lanes() {
 
 #[test]
 fn register_operations_have_one_signature() {
-    let vectors = [(U8X16, u8s(&[1; 16])), u64x2(A), u32x2(C)];
+    let vectors = [(U8X16, u8s(&[1; 16])), u64x2(A), u32x2(C), u32x4([1, 2, 3, 4])];
     for (op, args, (ret_ty, _)) in cases() {
         for other in vectors.iter().filter(|(ty, _)| *ty != ret_ty) {
             assert_eq!(neon(&op, &args, &other.0), Unsupported, "{op} -> {:?}", other.0);

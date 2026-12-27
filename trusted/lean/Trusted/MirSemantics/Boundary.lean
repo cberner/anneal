@@ -754,6 +754,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .x86Detect _ _ | .neonDetect
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
   | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32 | .neonGetLowU32
+  | .neonMlalHighU32
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
   | .rangeInclusiveNew
   | .rangeRev
@@ -968,7 +970,9 @@ https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/
 noncomputable def isNeonCoreCall : CoreCallOp → Bool
   | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
   | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
-  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32 | .neonGetLowU32
+  | .neonMlalHighU32 => true
   | _ => false
 
 /-- A body may use only the machine that `Program.target` names. An `aarch64`

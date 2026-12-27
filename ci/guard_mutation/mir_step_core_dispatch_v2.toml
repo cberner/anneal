@@ -2154,6 +2154,86 @@ sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "step_v2_neon_reinterpret_u32_u8_typed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "neonReinterpretU32U8 checks its result type and its operand"
+anchor = '''
+  | .neonReinterpretU32U8, [(.simd (.int .i8 false) 16 4, v)] =>
+    if !typed u32x4 then .error .unsupported'''
+replacement = '''
+  | .neonReinterpretU32U8, [(.simd (.int .i8 false) 16 4, v)] =>
+    if false then .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_halves_typed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_uzp1_u32_typed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "neonUzp1U32 checks its result type and its operands"
+anchor = '''
+    if !typed u32x4 then .error .unsupported
+    else .ok (.array [a0, a2, b0, b2])'''
+replacement = '''
+    if false then .error .unsupported
+    else .ok (.array [a0, a2, b0, b2])'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_halves_typed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_uzp2_u32_typed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "neonUzp2U32 checks its result type and its operands"
+anchor = '''
+    if !typed u32x4 then .error .unsupported
+    else .ok (.array [a1, a3, b1, b3])'''
+replacement = '''
+    if false then .error .unsupported
+    else .ok (.array [a1, a3, b1, b3])'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_halves_typed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_get_low_u32_typed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "neonGetLowU32 checks its result type and its operand"
+anchor = '''
+    if !typed u32x2 then .error .unsupported
+    else .ok (.array [a0, a1])'''
+replacement = '''
+    if false then .error .unsupported
+    else .ok (.array [a0, a1])'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_halves_typed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "step_v2_neon_mlal_high_u32_typed"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "neonMlalHighU32 checks its result type and its operands"
+anchor = '''
+      (.simd (.int .i32 false) 4 4, .array [_, _, .scalar c, .scalar d])] =>
+    if !typed u64x2 then .error .unsupported'''
+replacement = '''
+      (.simd (.int .i32 false) 4 4, .array [_, _, .scalar c, .scalar d])] =>
+    if false then .error .unsupported'''
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_step_v2_neon_halves_typed"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "step_v2_neon_ptr_mutability"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"

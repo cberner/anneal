@@ -318,7 +318,8 @@ fn every_core_call_op_round_trips() {
         vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
         vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone atomic_fence \
         atomic_compiler_fence spin_loop panic_abort neon_detect neon_reinterpret_u64_u8 \
-        neon_movn_u64 neon_mull_u32 neon_mlal_u32";
+        neon_movn_u64 neon_mull_u32 neon_mlal_u32 neon_reinterpret_u32_u8 neon_uzp1_u32 \
+        neon_uzp2_u32 neon_get_low_u32 neon_mlal_high_u32";
     const ON_INT: &str = "num_is_multiple_of num_next_multiple_of num_div_ceil num_checked_add \
         num_checked_mul num_checked_sub num_checked_shl num_saturating_add num_saturating_sub \
         num_saturating_mul num_wrapping_shl num_wrapping_shr num_rotate_left num_rotate_right \
@@ -392,7 +393,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{kind} parses like another operation");
         }
     }
-    assert_eq!(seen.len(), 228);
+    assert_eq!(seen.len(), 233);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

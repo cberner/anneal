@@ -2152,10 +2152,14 @@ fn neon_contracts() {
 use core::arch::aarch64::*;
 #[target_feature(enable = "neon")]
 pub unsafe fn all(p: *const u8, s: *const u64, q: *mut u64) {
-    let a = vreinterpretq_u64_u8(veorq_u8(unsafe { vld1q_u8(p) }, unsafe { vld1q_u8(p) }));
+    let bytes = veorq_u8(unsafe { vld1q_u8(p) }, unsafe { vld1q_u8(p) });
+    let a = vreinterpretq_u64_u8(bytes);
     let b = veorq_u64(unsafe { vld1q_u64(s) }, vshlq_n_u64::<32>(vextq_u64::<1>(a, a)));
     let c = vmull_u32(vmovn_u64(b), vshrn_n_u64::<32>(vshrq_n_u64::<47>(b)));
     let d = veorq_u64(b, vdupq_n_u64(3));
+    let w = vreinterpretq_u32_u8(bytes);
+    let (low, high) = (vuzp1q_u32(w, w), vuzp2q_u32(w, w));
+    let d = vmlal_high_u32(vmlal_u32(d, vget_low_u32(low), vget_low_u32(high)), low, high);
     unsafe { vst1q_u64(q, vaddq_u64(vmlal_u32(c, vmovn_u64(a), vdup_n_u32(7)), d)) }
 }
 #[target_feature(enable = "neon")]

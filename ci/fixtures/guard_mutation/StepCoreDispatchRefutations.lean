@@ -1056,10 +1056,16 @@ theorem refute_step_v2_x86_immediate :
 
 noncomputable def neonU64x2Ty : MirTy := .simd (.int .i64 false) 2 4
 noncomputable def neonU32x2Ty : MirTy := .simd (.int .i32 false) 2 3
+noncomputable def neonU32x4Ty : MirTy := .simd (.int .i32 false) 4 4
 
 /-- A vector value of two unsigned lanes. -/
 noncomputable def neonPair (w : IntWidth) (x y : BitVec 128) : Val :=
   .array [.scalar ⟨w, false, x⟩, .scalar ⟨w, false, y⟩]
+
+/-- A vector value of four unsigned 32-bit lanes. -/
+noncomputable def neonQuad (a b c d : BitVec 128) : Val :=
+  .array [.scalar ⟨.i32, false, a⟩, .scalar ⟨.i32, false, b⟩,
+    .scalar ⟨.i32, false, c⟩, .scalar ⟨.i32, false, d⟩]
 
 /-- Guards `step_v2_neon_result_type` and `step_v2_neon_valid_lanes`: a NEON
 operation has one result type, and its lanes are integers of the lane type. -/
@@ -1097,12 +1103,51 @@ theorem refute_step_v2_neon_immediate :
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guard `step_v2_neon_operand_types`: a NEON operation refuses vectors with
-other lanes. -/
+other lanes. The operations on four 32-bit lanes take the lanes that their
+upstream bodies name. -/
 theorem refute_step_v2_neon_operand_types :
-    execCoreCallOp MemoryState.empty .neonMullU32
-      [(neonU64x2Ty, neonPair .i64 1 2), (neonU64x2Ty, neonPair .i64 3 4)]
-      neonU64x2Ty = .error .unsupported :=
-  rfl
+    let run := execCoreCallOp MemoryState.empty
+    let wide := (neonU64x2Ty, neonPair .i64 10 20)
+    let half := (neonU32x2Ty, neonPair .i32 1 2)
+    let x := (neonU32x4Ty, neonQuad 1 2 3 4)
+    let y := (neonU32x4Ty, neonQuad 5 6 7 8)
+    let bytes : Val := .array ((List.range 16).map fun i =>
+      .scalar ⟨.i8, false, BitVec.ofNat 128 (i + 1)⟩)
+    run .neonMullU32 [wide, wide] neonU64x2Ty = .error .unsupported ∧
+      run .neonUzp1U32 [half, half] neonU32x4Ty = .error .unsupported ∧
+      run .neonUzp2U32 [x, wide] neonU32x4Ty = .error .unsupported ∧
+      run .neonGetLowU32 [wide] neonU32x2Ty = .error .unsupported ∧
+      run .neonMlalHighU32 [wide, half, half] neonU64x2Ty =
+        .error .unsupported ∧
+      run .neonReinterpretU32U8 [wide] neonU32x4Ty = .error .unsupported ∧
+      run .neonUzp1U32 [x, y] neonU32x4Ty = .ok (neonQuad 1 3 5 7) ∧
+      run .neonUzp2U32 [x, y] neonU32x4Ty = .ok (neonQuad 2 4 6 8) ∧
+      run .neonGetLowU32 [x] neonU32x2Ty = .ok (neonPair .i32 1 2) ∧
+      run .neonMlalHighU32 [wide, x, y] neonU64x2Ty =
+        .ok (neonPair .i64 31 52) ∧
+      run .neonReinterpretU32U8 [(.simd (.int .i8 false) 16 4, bytes)]
+          neonU32x4Ty =
+        .ok (neonQuad 0x04030201 0x08070605 0x0c0b0a09 0x100f0e0d) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guards `step_v2_neon_reinterpret_u32_u8_typed`, `step_v2_neon_uzp1_u32_typed`,
+`step_v2_neon_uzp2_u32_typed`, `step_v2_neon_get_low_u32_typed`, and
+`step_v2_neon_mlal_high_u32_typed`: each operation on four 32-bit lanes has one
+result type. -/
+theorem refute_step_v2_neon_halves_typed :
+    let run := execCoreCallOp MemoryState.empty
+    let wide := (neonU64x2Ty, neonPair .i64 10 20)
+    let x := (neonU32x4Ty, neonQuad 1 2 3 4)
+    let y := (neonU32x4Ty, neonQuad 5 6 7 8)
+    let bytes : Val := .array ((List.range 16).map fun i =>
+      .scalar ⟨.i8, false, BitVec.ofNat 128 (i + 1)⟩)
+    run .neonReinterpretU32U8 [(.simd (.int .i8 false) 16 4, bytes)]
+        neonU64x2Ty = .error .unsupported ∧
+      run .neonUzp1U32 [x, y] neonU32x2Ty = .error .unsupported ∧
+      run .neonUzp2U32 [x, y] neonU64x2Ty = .error .unsupported ∧
+      run .neonGetLowU32 [x] neonU32x4Ty = .error .unsupported ∧
+      run .neonMlalHighU32 [wide, x, y] neonU32x4Ty = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guards `step_v2_neon_ptr_mutability` and `step_v2_neon_ptr_element`: the
 memory intrinsics take a pointer of one mutability to one element type. -/

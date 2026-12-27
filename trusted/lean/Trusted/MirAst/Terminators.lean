@@ -284,6 +284,9 @@ Every other external `Call` remains `.unsupported`.
   `vshrq_n_u64`, `vshlq_n_u64`, `vmull_u32`, and `vmlal_u32`. Each has one
   signature, so no type is carried. `imm` is the monomorphized `const N: i32`.
   `Trusted.MirSemantics.execNeonV2` quotes their bodies.
+- `.neonReinterpretU32U8`, `.neonUzp1U32`, `.neonUzp2U32`, `.neonGetLowU32`,
+  and `.neonMlalHighU32` are `vreinterpretq_u32_u8`, `vuzp1q_u32`,
+  `vuzp2q_u32`, `vget_low_u32`, and `vmlal_high_u32`, in the same way.
 - `.neonLd1 ty` is `vld1q_u8` or `vld1q_u64` with the vector result `ty`, and
   `.neonSt1 ty` is `vst1q_u64` with the vector argument `ty`. The pointer
   argument points to one element of `ty`. See
@@ -678,6 +681,11 @@ inductive CoreCallOp where
   | neonShlU64 (imm : Nat)
   | neonMullU32
   | neonMlalU32
+  | neonReinterpretU32U8
+  | neonUzp1U32
+  | neonUzp2U32
+  | neonGetLowU32
+  | neonMlalHighU32
   | simdAdd (ty : MirTy)
   | simdSub (ty : MirTy)
   | simdMul (ty : MirTy)

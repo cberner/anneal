@@ -1455,6 +1455,17 @@ pub enum CoreCallOp {
     NeonMullU32,
     /// `vmlal_u32`: add the full product of each lane to the first vector.
     NeonMlalU32,
+    /// `vreinterpretq_u32_u8`.
+    NeonReinterpretU32U8,
+    /// `vuzp1q_u32`: the even lanes of the two vectors in a row.
+    NeonUzp1U32,
+    /// `vuzp2q_u32`: the odd lanes of the two vectors in a row.
+    NeonUzp2U32,
+    /// `vget_low_u32`: the lower two lanes.
+    NeonGetLowU32,
+    /// `vmlal_high_u32`: `vmlal_u32` on the upper two lanes of the second
+    /// and third vectors.
+    NeonMlalHighU32,
     /// `core::intrinsics::simd::simd_add`.
     SimdAdd {
         ty: Ty,

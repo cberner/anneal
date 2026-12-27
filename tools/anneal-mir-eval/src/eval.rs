@@ -6062,6 +6062,11 @@ fn exec_core_call_op(
             | CoreCallOp::NeonShlU64 { .. }
             | CoreCallOp::NeonMullU32
             | CoreCallOp::NeonMlalU32
+            | CoreCallOp::NeonReinterpretU32U8
+            | CoreCallOp::NeonUzp1U32
+            | CoreCallOp::NeonUzp2U32
+            | CoreCallOp::NeonGetLowU32
+            | CoreCallOp::NeonMlalHighU32
             | CoreCallOp::SimdAdd { .. }
             | CoreCallOp::SimdSub { .. }
             | CoreCallOp::SimdMul { .. }

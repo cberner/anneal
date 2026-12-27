@@ -118,9 +118,9 @@ fn x86_call<'tcx>(
 
 /// Map the closed set of authenticated NEON stdarch paths to their contracts.
 /// Every caller may use them, because the session enables NEON everywhere.
-/// `check_neon_session` also requires a little-endian target: `vextq_u64` has
-/// another body on big-endian ones. MIR validation checks the operands and
-/// the result.
+/// `check_neon_session` also requires a little-endian target: `vextq_u64`,
+/// `vget_low_u32`, `vget_high_u32`, `vuzp1q_u32` and `vuzp2q_u32` have another
+/// body on big-endian ones. MIR validation checks the operands and the result.
 ///
 /// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
 /// library/stdarch/crates/core_arch/src/:
@@ -181,6 +181,11 @@ fn neon_call<'tcx>(
         "arm_shared::neon::generated::vmovn_u64" => ir::CoreCallOp::NeonMovnU64,
         "arm_shared::neon::generated::vmull_u32" => ir::CoreCallOp::NeonMullU32,
         "arm_shared::neon::generated::vmlal_u32" => ir::CoreCallOp::NeonMlalU32,
+        "arm_shared::neon::generated::vreinterpretq_u32_u8" => ir::CoreCallOp::NeonReinterpretU32U8,
+        "aarch64::neon::generated::vuzp1q_u32" => ir::CoreCallOp::NeonUzp1U32,
+        "aarch64::neon::generated::vuzp2q_u32" => ir::CoreCallOp::NeonUzp2U32,
+        "arm_shared::neon::generated::vget_low_u32" => ir::CoreCallOp::NeonGetLowU32,
+        "aarch64::neon::generated::vmlal_high_u32" => ir::CoreCallOp::NeonMlalHighU32,
         "arm_shared::neon::generated::vdup_n_u32" => {
             ir::CoreCallOp::SimdSplat { ty: vector(IntWidth::I32, 2, 3) }
         }

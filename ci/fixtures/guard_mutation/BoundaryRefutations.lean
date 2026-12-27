@@ -1171,7 +1171,9 @@ theorem refute_boundary_v2_neon_core_calls_listed :
     let vec := MirTy.simd (.int .i64 false) 2 4
     [CoreCallOp.neonDetect, .neonLd1 vec, .neonSt1 vec, .neonReinterpretU64U8,
       .neonMovnU64, .neonShrnU64 1, .neonExtU64 1, .neonShrU64 1,
-      .neonShlU64 1, .neonMullU32, .neonMlalU32].all isNeonCoreCall = true :=
+      .neonShlU64 1, .neonMullU32, .neonMlalU32, .neonReinterpretU32U8,
+      .neonUzp1U32, .neonUzp2U32, .neonGetLowU32,
+      .neonMlalHighU32].all isNeonCoreCall = true :=
   rfl
 
 /-- A Profile v1 body marked `isExternal := true` (even with non-empty blocks)

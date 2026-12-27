@@ -46,7 +46,12 @@ pub(super) fn exec_simd_op_v2(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) 
         | CoreCallOp::NeonShrU64 { .. }
         | CoreCallOp::NeonShlU64 { .. }
         | CoreCallOp::NeonMullU32
-        | CoreCallOp::NeonMlalU32 => exec_neon(op, args, dst_ty),
+        | CoreCallOp::NeonMlalU32
+        | CoreCallOp::NeonReinterpretU32U8
+        | CoreCallOp::NeonUzp1U32
+        | CoreCallOp::NeonUzp2U32
+        | CoreCallOp::NeonGetLowU32
+        | CoreCallOp::NeonMlalHighU32 => exec_neon(op, args, dst_ty),
         _ => exec_x86(op, args, dst_ty),
     }?;
     Ok(CoreCallValue::Returned(Val::Array(lanes)))
@@ -101,6 +106,7 @@ const fn neon_ty(width: IntWidth, lanes: usize, align_log2: u32) -> Ty {
 const U8X16: Ty = neon_ty(IntWidth::I8, 16, 4);
 const U64X2: Ty = neon_ty(IntWidth::I64, 2, 4);
 const U32X2: Ty = neon_ty(IntWidth::I32, 2, 3);
+const U32X4: Ty = neon_ty(IntWidth::I32, 4, 4);
 
 /// The element type and length of the array that a modeled NEON load (`Shared`)
 /// or store (`Mut`) of `vector` covers, matching
@@ -176,12 +182,31 @@ fn exec_neon(op: &CoreCallOp, args: &[(Ty, Val)], dst_ty: &Ty) -> Result<Vec<Val
             let acc = bits(acc, &U64X2)?;
             (U64X2, acc.iter().zip(products).map(|(a, p)| a.wrapping_add(p)).collect())
         }
+        (CoreCallOp::NeonReinterpretU32U8, [arg]) => {
+            let bytes: Vec<u8> = bits(arg, &U8X16)?.into_iter().map(|byte| byte as u8).collect();
+            let lane = |chunk: &[u8; 4]| u64::from(u32::from_le_bytes(*chunk));
+            (U32X4, bytes.as_chunks().0.iter().map(lane).collect())
+        }
+        (CoreCallOp::NeonUzp1U32 | CoreCallOp::NeonUzp2U32, [low, high]) => {
+            let mut lanes = bits(low, &U32X4)?;
+            lanes.extend(bits(high, &U32X4)?);
+            let first = usize::from(*op == CoreCallOp::NeonUzp2U32);
+            (U32X4, lanes.into_iter().skip(first).step_by(2).collect())
+        }
+        (CoreCallOp::NeonGetLowU32, [arg]) => (U32X2, bits(arg, &U32X4)?[..2].to_vec()),
+        (CoreCallOp::NeonMlalHighU32, [acc, lhs, rhs]) => {
+            // Lanes of 32 bits, so no product overflows.
+            let (lhs, rhs) = (bits(lhs, &U32X4)?, bits(rhs, &U32X4)?);
+            let acc = bits(acc, &U64X2)?;
+            let sum = |i: usize| acc[i].wrapping_add(lhs[i + 2] * rhs[i + 2]);
+            (U64X2, vec![sum(0), sum(1)])
+        }
         _ => return Err(signature_mismatch()),
     };
     if !dst_ty.structural_eq(&result_ty) {
         return Err(signature_mismatch());
     }
-    let width = if result_ty == U32X2 { IntWidth::I32 } else { IntWidth::I64 };
+    let width = if result_ty == U64X2 { IntWidth::I64 } else { IntWidth::I32 };
     let lane = |bits| Val::Scalar(ScalarVal::new(width, false, u128::from(bits)));
     Ok(lanes.into_iter().map(lane).collect())
 }

@@ -844,9 +844,10 @@ noncomputable def neonMapV2 (w : IntWidth) (f : Nat → Nat) :
 types, lane validity, arity or immediate range. rust-lang/rust
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
 `library/stdarch/crates/core_arch/src/`,
-`arm_shared/neon/mod.rs:70,83,101`:
+`arm_shared/neon/mod.rs:70,83,95,101`:
 > "pub struct uint32x2_t(2 x pub(crate) u32);"
 > "pub struct uint8x16_t(16 x pub(crate) u8);"
+> "pub struct uint32x4_t(4 x pub(crate) u32);"
 > "pub struct uint64x2_t(2 x pub(crate) u64);"
 
 The bodies are in `arm_shared/neon/generated.rs`:
@@ -879,6 +880,32 @@ The bodies are in `arm_shared/neon/generated.rs`:
   > "unsafe { simd_mul(simd_cast(a), simd_cast(b)) }"
 * 29925-29927, `vmlal_u32`. `simd_add` wraps (`core::intrinsics::simd`):
   > "unsafe { simd_add(a, vmull_u32(b, c)) }"
+* 46341-46343, `vreinterpretq_u32_u8`, keeps the 16 bytes, as
+  `vreinterpretq_u64_u8` does:
+  > "unsafe { transmute(a) }"
+* 17172-17174, `vget_low_u32`, the `target_endian = "little"` definition:
+  > "unsafe { simd_shuffle!(a, a, [0, 1]) }"
+* 15611-15613, `vget_high_u32`, the `target_endian = "little"` definition,
+  which `vmlal_high_u32` calls:
+  > "unsafe { simd_shuffle!(a, a, [2, 3]) }"
+
+Three bodies are in `aarch64/neon/generated.rs`:
+
+* 28960-28962, `vuzp1q_u32`, the `target_endian = "little"` definition, keeps
+  the even lanes of the two vectors in a row:
+  > "unsafe { simd_shuffle!(a, b, [0, 2, 4, 6]) }"
+* 29756-29758, `vuzp2q_u32`, the `target_endian = "little"` definition, keeps
+  the odd lanes:
+  > "unsafe { simd_shuffle!(a, b, [1, 3, 5, 7]) }"
+* 13013-13017, `vmlal_high_u32`, is `vmlal_u32` on the upper two lanes of `b`
+  and of `c`:
+  > "let b = vget_high_u32(b);
+  > let c = vget_high_u32(c);
+  > vmlal_u32(a, b, c)"
+
+`simd_shuffle` (`library/core/src/intrinsics/simd/mod.rs:354-355`)
+> "Returns a new vector such that element `i` is selected from `xy[idx[i]]`,
+> where `xy` is the concatenation of `x` and `y`."
 
 `static_assert_uimm_bits!` (`macros.rs:40`) checks:
 > "0 <= $imm && $imm < (1 << $bits),"
@@ -890,6 +917,7 @@ noncomputable def execNeonV2 (op : CoreCallOp)
   let u8x16 := MirTy.simd (.int .i8 false) 16 4
   let u64x2 := MirTy.simd (.int .i64 false) 2 4
   let u32x2 := MirTy.simd (.int .i32 false) 2 3
+  let u32x4 := MirTy.simd (.int .i32 false) 4 4
   let typed := fun dst =>
     MirTy.beq dstTy dst && args.all (fun a => checkValV2 a.2 a.1)
   match op, args with
@@ -934,6 +962,36 @@ noncomputable def execNeonV2 (op : CoreCallOp)
   | .neonMlalU32, [(.simd (.int .i64 false) 2 4, .array [.scalar x, .scalar y]),
       (.simd (.int .i32 false) 2 3, .array [.scalar a, .scalar b]),
       (.simd (.int .i32 false) 2 3, .array [.scalar c, .scalar d])] =>
+    if !typed u64x2 then .error .unsupported
+    else
+      .ok (.array
+        [neonLaneV2 .i64 (x.bits.toNat + a.bits.toNat * c.bits.toNat),
+          neonLaneV2 .i64 (y.bits.toNat + b.bits.toNat * d.bits.toNat)])
+  | .neonReinterpretU32U8, [(.simd (.int .i8 false) 16 4, v)] =>
+    if !typed u32x4 then .error .unsupported
+    else
+      match encodeValV2 profileV2TargetEndian u8x16 v with
+      | .error k => .error k
+      | .ok bytes =>
+        match decodeValV2 profileV2TargetEndian u32x4 bytes with
+        | .ok (some r) => .ok r
+        | .ok none => .error .undefined
+        | .error k => .error k
+  | .neonUzp1U32, [(.simd (.int .i32 false) 4 4, .array [a0, _, a2, _]),
+      (.simd (.int .i32 false) 4 4, .array [b0, _, b2, _])] =>
+    if !typed u32x4 then .error .unsupported
+    else .ok (.array [a0, a2, b0, b2])
+  | .neonUzp2U32, [(.simd (.int .i32 false) 4 4, .array [_, a1, _, a3]),
+      (.simd (.int .i32 false) 4 4, .array [_, b1, _, b3])] =>
+    if !typed u32x4 then .error .unsupported
+    else .ok (.array [a1, a3, b1, b3])
+  | .neonGetLowU32, [(.simd (.int .i32 false) 4 4, .array [a0, a1, _, _])] =>
+    if !typed u32x2 then .error .unsupported
+    else .ok (.array [a0, a1])
+  | .neonMlalHighU32,
+      [(.simd (.int .i64 false) 2 4, .array [.scalar x, .scalar y]),
+      (.simd (.int .i32 false) 4 4, .array [_, _, .scalar a, .scalar b]),
+      (.simd (.int .i32 false) 4 4, .array [_, _, .scalar c, .scalar d])] =>
     if !typed u64x2 then .error .unsupported
     else
       .ok (.array
@@ -1976,7 +2034,9 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
     execX86V2 op args dstTy
   | .neonReinterpretU64U8, _ | .neonMovnU64, _ | .neonShrnU64 _, _
   | .neonExtU64 _, _ | .neonShrU64 _, _ | .neonShlU64 _, _
-  | .neonMullU32, _ | .neonMlalU32, _ =>
+  | .neonMullU32, _ | .neonMlalU32, _
+  | .neonReinterpretU32U8, _ | .neonUzp1U32, _ | .neonUzp2U32, _
+  | .neonGetLowU32, _ | .neonMlalHighU32, _ =>
     execNeonV2 op args dstTy
   -- The lane-wise `core::intrinsics::simd` integer intrinsics `simd_add`
   -- through `simd_ge` (`library/core/src/intrinsics/simd/mod.rs`, same pin):
@@ -2053,6 +2113,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
   | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32 | .neonGetLowU32
+  | .neonMlalHighU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
@@ -2381,6 +2443,8 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
   | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32 | .neonGetLowU32
+  | .neonMlalHighU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _

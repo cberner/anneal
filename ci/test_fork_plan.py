@@ -311,6 +311,11 @@ class GitTests(unittest.TestCase):
 # The job of a check, where its name is not the check's.
 JOB_CHECK = {"ws-bundle": "ws-test"}
 NEEDED = "steps.plan.outputs.run != 'false'"
+# The steps for the trunk's Lean modules add conditions, which only narrow.
+FETCH_OLEANS = NEEDED + " && matrix.olean-cache"
+PACK_OLEANS = FETCH_OLEANS + " && github.event_name == 'push'"
+UPLOAD_OLEANS = PACK_OLEANS + " && steps.pack-oleans.outcome == 'success'"
+OLEAN_CONDITIONS = (FETCH_OLEANS, PACK_OLEANS, UPLOAD_OLEANS)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -356,8 +361,9 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn("if", steps[1])
                 # A missing answer runs the step.
                 for step in steps[2:]:
-                    self.assertIn(step["if"], (
-                        NEEDED, "${{ !cancelled() && " + NEEDED + " }}"))
+                    self.assertIn(" ".join(step["if"].split()), (
+                        NEEDED, "${{ !cancelled() && " + NEEDED + " }}",
+                        *OLEAN_CONDITIONS))
 
     def test_only_a_pull_request_skips_checks(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -453,6 +459,112 @@ class WorkflowTests(unittest.TestCase):
                 if event == "pull_request":
                     expected.append("--incremental")
                 self.assertEqual(args, expected)
+
+    def test_only_a_pull_request_reuses_the_lean_modules_of_the_trunk(
+            self) -> None:
+        import fork_image
+        job = self.jobs["ws-bundle"]
+        steps = {step["name"]: step for step in job["steps"]}
+        cached = {entry["name"]: entry["olean-cache"]
+                  for entry in job["strategy"]["matrix"]["include"]}
+        self.assertEqual(cached, {"rustc-capture": False,
+                                  "nextest-archive": False,
+                                  "bundled-oleans": True})
+        # The trunk has no token, so it compiles every module and uploads
+        # nothing that an earlier run compiled.
+        fetch = steps["Fetch the trunk's Lean modules"]
+        self.assertEqual(
+            fetch["run"], "ci/scripts/fork_container.sh fetch-oleans")
+        self.assertEqual(
+            fetch["env"]["FORK_IMAGE_TOKEN"].split(),
+            "${{ github.event_name == 'pull_request' && github.token || '' }}"
+            .split())
+        self.assertEqual(fetch["if"], FETCH_OLEANS)
+        # Only the trunk uploads, under the name and with the file that a
+        # pull request looks for.
+        upload = steps["Upload the Lean modules for pull requests"]
+        pack = steps["Pack the Lean modules for pull requests"]
+        self.assertEqual(" ".join(pack["if"].split()), PACK_OLEANS)
+        # A cache that was not packed whole is not uploaded.
+        self.assertEqual(" ".join(upload["if"].split()), UPLOAD_OLEANS)
+        self.assertEqual(pack["id"], "pack-oleans")
+        for step in (pack, upload):
+            # `ws-test` gets the modules whether or not they are published.
+            self.assertIs(step["continue-on-error"], True)
+        self.assertNotIn("continue-on-error", fetch)
+        self.assertNotIn("continue-on-error", steps["Build sub-sandbox"])
+        # Neither step that runs a script has the runner's own credentials.
+        for step in (fetch, pack):
+            for variable in ("ACTIONS_CACHE_URL", "ACTIONS_RESULTS_URL",
+                             "ACTIONS_RUNTIME_TOKEN", "ACTIONS_RUNTIME_URL"):
+                self.assertEqual(step["env"][variable], "")
+        self.assertNotIn("FORK_IMAGE_TOKEN", pack["env"])
+        packed = "olean-cache.tar.zst"
+        self.assertEqual(fork_image.OLEAN_MEMBER, packed)
+        self.assertEqual(
+            upload["with"]["path"], "${{ runner.temp }}/" + packed)
+        self.assertEqual(
+            upload["with"]["name"], "${{ steps.pack-oleans.outputs.name }}")
+        # The pack step names the artifact as `fetch-oleans` looks for it.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        scripts = Path(tmp.name) / "ci/scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "fork_container.sh").write_text(
+            '#!/bin/sh\necho "$1" > "$2"\n')
+        (scripts / "fork_container.sh").chmod(0o755)
+        shutil.copy(ROOT / "ci/fork_image.py", Path(tmp.name) / "ci")
+        for rel in fork_image.OLEAN_SCRIPTS:
+            (Path(tmp.name) / rel).parent.mkdir(exist_ok=True)
+            shutil.copy(ROOT / rel, Path(tmp.name) / rel)
+        output = Path(tmp.name) / "output"
+        subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+             pack["run"]],
+            cwd=tmp.name, capture_output=True, check=True,
+            env={"PATH": os.environ["PATH"], "RUNNER_TEMP": tmp.name,
+                 "GITHUB_OUTPUT": str(output)})
+        self.assertEqual((Path(tmp.name) / packed).read_text(), "save-oleans\n")
+        self.assertEqual(
+            output.read_text(), f"name={fork_image.olean_artifact_name()}\n")
+        # A pull request accepts the cache of this workflow's trunk runs.
+        self.assertEqual(
+            fork_image.CI_WORKFLOW, ".github/workflows/fork-ci.yml")
+        self.assertIn(
+            f"  push:\n    # This fork's trunk; `main` mirrors upstream.\n"
+            f"    branches: [{fork_image.TRUNK_BRANCH}]\n",
+            (ROOT / fork_image.CI_WORKFLOW).read_text("utf-8"))
+        # The build is told of the cache for the Lean modules alone.
+        build = steps["Build sub-sandbox"]
+        self.assertEqual(
+            build["env"]["OLEAN_CACHE"], "${{ matrix.olean-cache }}")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        scripts = Path(tmp.name) / "ci/scripts"
+        scripts.mkdir(parents=True)
+        # Stands in for the container: records its arguments.
+        (scripts / "fork_container.sh").write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@" > args\n')
+        (scripts / "fork_container.sh").chmod(0o755)
+        (Path(tmp.name) / "scratch/out/sub").mkdir(parents=True)
+        for cache in ("true", "false"):
+            with self.subTest(cache=cache):
+                subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                     build["run"]],
+                    cwd=tmp.name, capture_output=True, check=True,
+                    env={"PATH": os.environ["PATH"], "RUNNER_TEMP": tmp.name,
+                         "SUB_SANDBOX": "sub", "MASK_LEAN": "false",
+                         "OLEAN_CACHE": cache})
+                expected = [
+                    "run", "anneal-verify", "--", "python3", "-I", "-B",
+                    "/work/ci/checks/ws_build.py", "--sub-sandbox", "sub",
+                    "--no-standalone-binaries"]
+                if cache == "true":
+                    expected += ["--base-cache-dir", "/scratch/olean-cache"]
+                self.assertEqual(
+                    (Path(tmp.name) / "args").read_text().splitlines(),
+                    expected)
 
     def test_shards_of_a_job_are_complete(self) -> None:
         shards = {"audit-pass1": 4, "pinned-redb": 4,

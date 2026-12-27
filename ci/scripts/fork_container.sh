@@ -29,7 +29,18 @@
 #   fork_container.sh blobs [zerocopy]
 #     Vendor the locked crates with the `anneal-verify:fork` image and, when
 #     asked, fetch the pinned zerocopy tree. After the image build, only this
-#     step uses the network.
+#     step and `fetch-oleans` use the network.
+#
+#   fork_container.sh fetch-oleans
+#     Make the directory that `run` shows as `/scratch/olean-cache`. If
+#     `FORK_IMAGE_TOKEN` is set, fill it with the cache of compiled Lean
+#     modules that a trunk run of `fork-ci.yml` saved, for
+#     `ci/checks/ws_build.py --base-cache-dir`; `ci/fork_image.py` explains
+#     which runs it accepts and why a stale cache is safe.
+#
+#   fork_container.sh save-oleans <file>
+#     Pack that directory, which a build has filled, into `<file>` for
+#     `fork-ci.yml` to upload.
 #
 #   fork_container.sh run <env> [option]... -- <command>...
 #     Run a check command in `<env>:fork` with the mounts and isolation flags
@@ -62,6 +73,8 @@ ZEROCOPY_DIR="${RUNNER_TEMP}/zerocopy"
 TREE_DIR="${RUNNER_TEMP}/tree"
 # The image's configuration, in the tree that `save` writes.
 TREE_CONFIG=.fork-image.json
+# The cache of compiled Lean modules; `run` mounts its parent as `/scratch`.
+OLEAN_CACHE_DIR="${RUNNER_TEMP}/scratch/olean-cache"
 FORK_IMAGE_PY="${GITHUB_WORKSPACE}/ci/fork_image.py"
 
 require_env_name() {
@@ -420,8 +433,65 @@ run_check() {
     "$@"
 }
 
+# Make `OLEAN_CACHE_DIR`, with the trunk's cache of compiled Lean modules if
+# there is one. The build takes a module from the cache only after it has
+# checked the digests that the cache records for it, so a cache that is
+# missing, old or damaged costs time and nothing else: the directory is then
+# empty, or holds modules that the build compiles again.
+fetch_olean_cache() {
+  # Not the name that `fork-ci.yml` uploads, so that what is fetched is
+  # never uploaded again as if this run had compiled it.
+  local archive="${RUNNER_TEMP}/olean-cache.fetched.tar.zst"
+  # Outside `/scratch`: the build sees the cache only once it is whole.
+  local unpacked="${RUNNER_TEMP}/olean-cache.unpacked"
+  local status=0
+  if [ "$#" -ne 0 ]; then
+    die "fetch-oleans takes no argument"
+  fi
+  if [ -e "${OLEAN_CACHE_DIR}" ] || [ -e "${unpacked}" ]; then
+    die "fetch-oleans: ${OLEAN_CACHE_DIR} or ${unpacked} exists"
+  fi
+  mkdir -p "${RUNNER_TEMP}/scratch"
+  if [ -n "${FORK_IMAGE_TOKEN:-}" ]; then
+    python3 -I -B "${FORK_IMAGE_PY}" \
+      fetch-oleans --out "${archive}" || status=$?
+    if [ "${status}" -eq 0 ]; then
+      mkdir "${unpacked}"
+      tar --zstd -xf "${archive}" -C "${unpacked}" || status=$?
+      rm -f "${archive}"
+      if [ "${status}" -eq 0 ]; then
+        mv "${unpacked}" "${OLEAN_CACHE_DIR}"
+        echo "fork_container.sh: unpacked the trunk's Lean modules" >&2
+        return 0
+      fi
+      # What a damaged archive left is made writable, then removed.
+      chmod -R u+rwX "${unpacked}"
+      rm -rf "${unpacked}"
+    fi
+    echo "fork_container.sh: no trunk Lean modules; compiling all" >&2
+  fi
+  mkdir "${OLEAN_CACHE_DIR}"
+}
+
+# Pack `OLEAN_CACHE_DIR` into `<file>`. The build fills the directory
+# because it is empty and writable: `ci/prebuild_bundled_oleans.py` then
+# records there every module that it compiled.
+save_olean_cache() {
+  if [ "$#" -ne 1 ]; then
+    die "save-oleans takes: <file>"
+  fi
+  if [ ! -f "${OLEAN_CACHE_DIR}/manifest.json" ]; then
+    die "save-oleans: no build has filled ${OLEAN_CACHE_DIR}"
+  fi
+  # `<file>` exists only if the whole cache is in it.
+  tar --use-compress-program='zstd -T0 -3' -cf "$1.partial" \
+    -C "${OLEAN_CACHE_DIR}" .
+  mv "$1.partial" "$1"
+}
+
 if [ "$#" -eq 0 ]; then
-  die "expected a subcommand: image, save, use, blobs or run"
+  die "expected a subcommand: image, save, use, blobs, fetch-oleans," \
+    "save-oleans or run"
 fi
 subcommand="$1"
 shift
@@ -430,6 +500,8 @@ case "${subcommand}" in
   save) save_image "$@" ;;
   use) use_tree "$@" ;;
   blobs) fetch_blobs "$@" ;;
+  fetch-oleans) fetch_olean_cache "$@" ;;
+  save-oleans) save_olean_cache "$@" ;;
   run) run_check "$@" ;;
   *) die "unknown subcommand: ${subcommand}" ;;
 esac

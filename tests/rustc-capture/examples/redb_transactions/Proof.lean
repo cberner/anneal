@@ -10,12 +10,22 @@ prelude
 import Expected
 import Ids
 import ReadClient
+import WriterCodeProof
+import CommitProof
+import FinishProof
+import PublicationProof
+import WriterClient
+import OutcomeProof
 
 namespace Proof
 open MVCC
 
 theorem reading : Spec.Reading :=
   ⟨selectors, ReadCode.code, Handles.code, Readers.law, Readers.Untyped.law, Readers.atomic⟩
+
+theorem control : Spec.Control :=
+  ⟨WriterCode.law, FinishCode.law, FlushCode.law, CommitCode.law,
+    Publication.law, ReturnCode.law⟩
 
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_, ?_⟩
@@ -30,6 +40,6 @@ theorem verify : Expected.claim := by
         cases i with
         | zero => injection h with he; subst he; exact next_ok.entry.safe
         | succ _ => cases h
-  · exact ⟨ids, reading⟩
+  · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩⟩
 
 end Proof

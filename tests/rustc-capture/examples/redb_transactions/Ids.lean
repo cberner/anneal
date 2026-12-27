@@ -97,4 +97,29 @@ theorem next_ok : VerifiedFn program 2 body_2 Spec.succ := by
 theorem ids : Spec.Ids program :=
   ⟨rfl, as_spec make_ok rfl, as_spec raw_ok rfl, as_spec next_ok rfl⟩
 
+theorem increment (n : Nat) (ok : MVCC.fits (n + 1)) :
+    Spec.Increments program n (n + 1) := by
+  have fits := Nat.lt_of_succ_lt ok
+  let q : Query := ⟨[.tuple [Spec.val n]], ⟨[]⟩⟩
+  have valid : ValidEntryArgsV2 body_2 q := by
+    refine ⟨rfl, ?_, rfl, rfl, rfl⟩
+    change checkArgsMatchV2 [.tuple [Spec.val n]] [ty_0] = true
+    apply checkArgsMatchV2_cons_iff.mpr
+    refine ⟨_, _, rfl, idOk ?_, rfl⟩
+    rw [BitVec.toNat_ofNat]
+    exact Nat.lt_of_le_of_lt (Nat.mod_le n _) fits
+  let ⟨out, eq, beh, _⟩ := (next_ok.entry.2.2 q valid).2
+  have small : n < 2 ^ 128 :=
+    Nat.lt_trans fits (by decide)
+  change (if (BitVec.ofNat 128 n).toNat + 1 < 18446744073709551616 then
+    some (.returned ⟨.tuple [Spec.val ((BitVec.ofNat 128 n).toNat + 1)], ⟨[]⟩⟩)
+    else some (.aborted ⟨[]⟩) : Option TerminalOut) = some out at eq
+  unfold MVCC.fits at ok
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small, ite_eq_left ok] at eq
+  rw [← Option.some.inj eq] at beh
+  exact beh
+
+theorem issues : Spec.Issues program := fun _ _ =>
+  ⟨fun h => increment _ h, fun _ _ h => increment _ h⟩
+
 end Proof

@@ -138,6 +138,19 @@ fn edge(tcx: TyCtxt<'_>, t: &TerminatorKind<'_>) -> String {
     }
 }
 
+// Discriminants drive both the setter and the two dispatch switches.
+// Use the enum of the actual argument, including for derived equality.
+pub fn tags<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>, name: &str) -> String {
+    let ty::Adt(adt, _) = ty.peel_refs().kind() else { panic!("expected enum {ty:?}") };
+    assert!(adt.is_enum());
+    let data = list(adt.discriminants(tcx).map(|(idx, value)| {
+        let variant = adt.variant(idx);
+        assert!(variant.fields.is_empty());
+        format!("({}, {})", quoted(&tcx.def_path_str(variant.def_id)), value.val)
+    }));
+    format!("def {name}Tags : List (String × Nat) := {data}\n\n")
+}
+
 pub fn emit(tcx: TyCtxt<'_>, body: &mir::Body<'_>, name: &str, path: &str) -> String {
     assert_eq!(body.phase, mir::MirPhase::Runtime(mir::RuntimePhase::PostCleanup));
     assert!(name.bytes().all(|b| b.is_ascii_alphanumeric()));

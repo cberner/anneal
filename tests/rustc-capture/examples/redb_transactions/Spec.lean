@@ -8,7 +8,7 @@
 
 prelude
 import Trusted.MirSemantics
-import Readers
+import Outcome
 
 namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
@@ -52,8 +52,30 @@ def Reading :=
     MVCC.Handles.Law ∧ MVCC.Readers.Law ∧ MVCC.Readers.Untyped.Law ∧
     MVCC.Readers.Output.Atomic
 
+def Control :=
+  MVCC.WriterCode.Law ∧ MVCC.FinishCode.Law ∧ MVCC.FlushCode.Law ∧
+    MVCC.CommitCode.Law ∧ MVCC.Publication.Law ∧ MVCC.ReturnCode.Law
+
+-- The input at issue_write_transaction_id is the maximum of the
+-- tracker's counter and the latest local id. The epilogue calls next
+-- on the live writer id. Check both uses against the native entry.
+def Increments (p : Program) (n result : Nat) :=
+  BehaviorV2 (entryProgForBody p 2)
+    ⟨[.tuple [val n]], ⟨[]⟩⟩ (.returned ⟨.tuple [val result], ⟨[]⟩⟩)
+
+def Issues (p : Program) :=
+  ∀ (Map : Type) (db : MVCC.Database Map),
+    (MVCC.fits (MVCC.fresh db) →
+      Increments p (max db.clock (MVCC.latest db.header).user.id)
+        (MVCC.Writers.start db).version.user.id) ∧
+    ∀ (v : MVCC.Version Map) (root : MVCC.Root), MVCC.fits (v.user.id + 1) →
+      Increments p v.user.id (MVCC.Writers.extra v root).user.id
+
+def Writing (p : Program) :=
+  Control ∧ Issues p ∧ MVCC.Writers.Law ∧ MVCC.Cancellation.Law ∧ MVCC.Outcome.Law
+
 def specs : SpecsV2 := {
-  property := fun p => Ids p ∧ Reading
+  property := fun p => Ids p ∧ Reading ∧ Writing p
 }
 
 end Spec

@@ -55,6 +55,28 @@
 //! handle, including on lookup failure. ReadClient.lean uses the typed
 //! map interface and checks that each yielded key and value can outlive
 //! the transaction, table and iterator independently.
+//!
+//! Writers.lean separates the open or staged table from the directory.
+//! StageCode.lean and FlushCode.lean follow close, reopen and finalization.
+//! WriterClient.lean uses the M3 update relation for a fixed table. An
+//! abandoned writer guard can leave the slot busy even after rollback.
+//! Cancellation.lean follows the same I/O latch through Drop and abort,
+//! checking which paths return pages and which leave repair required.
+//! Persistent savepoint changes prevent a durability downgrade. A
+//! refused setter does not consume the writer.
+//!
+//! Outcome.lean combines the durability setter, dispatch, memory protocol,
+//! outer result and invalidation latch. Publication.lean interprets the
+//! header stores under lock. The failure cases use representative paths
+//! to the local error exits. Loop bodies and their exhaustion edges are
+//! checked separately. Quick repair forces the first flush on the paths
+//! reaching the second header write. Assume successful iterator and
+//! service calls follow their specified control flow without panicking.
+//! Errors from the durable-id lookup or registration after a barrier
+//! are conservative service cases. The local lock implementations here
+//! need never produce them. Storage errors can make the disk outcome
+//! uncertain. The model excludes recovery, reopening, deferred database
+//! close and cross-process access.
 
 #![feature(rustc_private)]
 
@@ -85,12 +107,29 @@ const LEAN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/redb_transacti
 const MODULES: &[(&str, &str)] = &[
     ("Controller", "specification"),
     ("ReadMir", "specification"),
+    ("StartMir", "specification"),
+    ("FinishMir", "specification"),
+    ("StageMir", "specification"),
+    ("CommitMir", "specification"),
+    ("PublishMir", "specification"),
     ("SlotMir", "specification"),
     ("Slots", "specification"),
     ("ReadCode", "specification"),
     ("HandleCode", "specification"),
     ("TableHandles", "specification"),
     ("Readers", "specification"),
+    ("Protocol", "specification"),
+    ("Publication", "specification"),
+    ("WriterCode", "specification"),
+    ("FinishCode", "specification"),
+    ("CommitCode", "specification"),
+    ("StageCode", "specification"),
+    ("FlushCode", "specification"),
+    ("ReturnCode", "specification"),
+    ("PostCode", "specification"),
+    ("Writers", "specification"),
+    ("Cancellation", "specification"),
+    ("Outcome", "specification"),
     ("Spec", "specification"),
     ("Ids", "proof"),
     ("SlotProof", "proof"),
@@ -98,6 +137,18 @@ const MODULES: &[(&str, &str)] = &[
     ("HandleProof", "proof"),
     ("ReaderProof", "proof"),
     ("ReadClient", "proof"),
+    ("PublicationProof", "proof"),
+    ("WriterCodeProof", "proof"),
+    ("FinishProof", "proof"),
+    ("CommitProof", "proof"),
+    ("StageCodeProof", "proof"),
+    ("FlushCodeProof", "proof"),
+    ("ReturnProof", "proof"),
+    ("PostProof", "proof"),
+    ("WriterProof", "proof"),
+    ("WriterClient", "proof"),
+    ("CancellationProof", "proof"),
+    ("OutcomeProof", "proof"),
     ("Proof", "proof"),
 ];
 
@@ -144,7 +195,14 @@ fn sources(redb: &Path, unit: &Path) -> Result<Vec<String>> {
 
 type Methods = &'static [(&'static str, &'static str)];
 
-const CONTROLLERS: &[(&str, Methods)] = &[("ReadMir", methods::READERS)];
+const CONTROLLERS: &[(&str, Methods)] = &[
+    ("ReadMir", methods::READERS),
+    ("PublishMir", methods::PUBLISH_PATHS),
+    ("StageMir", methods::STAGE_PATHS),
+    ("CommitMir", methods::COMMIT_PATHS),
+    ("FinishMir", methods::FINISH_PATHS),
+    ("StartMir", methods::START_PATHS),
+];
 
 #[derive(Default)]
 struct Capture {
@@ -175,6 +233,29 @@ impl Callbacks for Capture {
                 let [id] = ids[path].as_slice() else { panic!("ambiguous {path}") };
                 let body = tcx.mir_drops_elaborated_and_const_checked(*id).borrow();
                 text.push_str(&projection::emit(tcx, &body, label, path));
+                let arg = match label {
+                    "setMode" => Some(2),
+                    "equalMode" | "equalPost" => Some(1),
+                    _ => None,
+                };
+                if let Some(i) = arg {
+                    let local = rustc_middle::mir::Local::from_usize(i);
+                    text.push_str(&projection::tags(tcx, body.local_decls[local].ty, label));
+                }
+                // Check each promoted operand of the two mode comparisons.
+                // Its path alone would omit the enum variant being compared.
+                if matches!(label, "helper" | "durableCommit") {
+                    let values = tcx.promoted_mir(id.to_def_id());
+                    let [value] = values.raw.as_slice() else {
+                        panic!("expected one promoted comparison operand in {path}");
+                    };
+                    text.push_str(&projection::emit(
+                        tcx,
+                        value,
+                        &format!("{label}Mode"),
+                        &format!("{path}::promoted[0]"),
+                    ));
+                }
             }
             text.push_str(&format!("end {module}\n"));
             assert!(self.modules.insert(module, text).is_none());

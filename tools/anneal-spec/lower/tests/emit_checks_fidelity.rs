@@ -18,7 +18,7 @@ use std::{
 
 use anneal_spec_lower::{
     emit_checks::{emit_checks, EmitChecksOptions, EmittedChecks, HarnessMode},
-    lower, Source,
+    lower, Format, Source,
 };
 use serde_json::Value;
 
@@ -1705,6 +1705,40 @@ fn main() {{
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
+}
+
+/// In an envelope for a Profile v2 capture, the contract of a function that may
+/// unwind does not claim termination. The report depends on the format, but not
+/// on the profile, so it names this exception.
+#[test]
+fn termination_caveat_names_the_exception_for_functions_that_may_unwind() {
+    let text = "
+#[cfg_attr(anneal, anneal::spec)]
+pub fn total() {}
+
+#[cfg_attr(anneal, anneal::spec(may_unwind))]
+pub fn unwinds() {}
+
+#[cfg_attr(anneal, anneal::spec(may_panic))]
+pub fn panics() {}
+";
+    let sources = vec![Source { label: "caveat.rs".into(), text: text.into(), module: Vec::new() }];
+    for (format, excepted) in [
+        (Format::V2Specs, vec![]),
+        (Format::V2Module, vec!["panics", "unwinds"]),
+        (Format::V1, vec!["panics", "unwinds"]),
+    ] {
+        let emitted = emit_ok(&sources, &EmitChecksOptions { format, ..Default::default() });
+        let caveats: Vec<_> =
+            emitted.unchecked_clauses.iter().filter(|u| u.clause_kind == "terminates").collect();
+        assert_eq!(caveats.len(), 3, "{format:?}");
+        let named: Vec<_> = caveats
+            .iter()
+            .filter(|u| u.reason.contains("for a Profile v2 capture, the contract does not claim"))
+            .map(|u| u.function.as_str())
+            .collect();
+        assert_eq!(named, excepted, "{format:?}");
+    }
 }
 
 #[test]

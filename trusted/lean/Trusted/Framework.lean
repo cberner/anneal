@@ -475,7 +475,8 @@ rather than letting specification or proof modules choose an arbitrary model.
         match hasPanicRuntimeAbstractionGap gaps with
         | true =>
           ClaimShape.termination ∈ claimShapes ∧
-          e.contract.effects.noAbort = true
+          e.contract.effects.noAbort = true ∧
+          e.contract.effects.noUnwind = true
         | false =>
           ClaimShape.termination ∈ claimShapes)) ∧
     NoDupStrings allDeclaredIds ∧

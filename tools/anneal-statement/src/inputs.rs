@@ -2352,6 +2352,11 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
         _ => None,
     };
     let panic_mode = opt_str(rec, "panic").unwrap_or_default();
+    // Whether an entry with these effects cannot panic. A run of the model can
+    // end at a panic, but a real run calls the panic hook there, which may
+    // never return. So only an entry that cannot panic terminates literally.
+    let panic_free =
+        |no_unwind: bool, no_abort: bool| no_abort && (no_unwind || panic_mode == "abort");
     let mut normative_entries_by_id: BTreeMap<String, NormativeEntrySummary> = BTreeMap::new();
     let mut normative_has_step_bounds = false;
     if let Some(spec_env) = rec.get("specification_envelope").and_then(Value::as_object) {
@@ -2522,19 +2527,17 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
                         (Some(false), _) => Some(false),
                         (None, _) => None,
                     };
+                    let resolved_no_unwind = ne.no_unwind && non_norm_no_unwind;
                     let resolved_no_abort = ne.no_abort && non_norm_no_abort;
-                    // Under `--panic abort`, literal termination also requires
-                    // `no_abort` (matching `claim.kinds` below) because aborts
-                    // are terminal in MIR semantics even when runtime hooks may
-                    // diverge.
+                    // Literal termination, matching `claim.kinds` below.
                     let resolved_terminates = ne.terminates
                         && non_norm_term
-                        && (panic_mode != "abort" || resolved_no_abort);
+                        && panic_free(resolved_no_unwind, resolved_no_abort);
                     (
                         Some(true),
                         resolved_unsafe,
                         resolved_terminates,
-                        ne.no_unwind && non_norm_no_unwind,
+                        resolved_no_unwind,
                         resolved_no_abort,
                         ne.require_inhabited && non_norm_req_inhab,
                     )
@@ -2551,10 +2554,9 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
                         non_norm_req_inhab,
                     )
                 };
-                let max_steps = if normative_verified == Some(true)
-                    && normative_has_step_bounds
-                    && terminates
-                {
+                // The bound counts steps of the model, so it does not need an
+                // entry that terminates.
+                let max_steps = if normative_verified == Some(true) && normative_has_step_bounds {
                     opt_str(co, "max_steps")
                 } else {
                     None
@@ -2783,24 +2785,17 @@ pub fn build_statement(inputs: &RenderInputs) -> Result<VerificationStatement, S
     if envelope_present && !envelope_entries.is_empty() {
         let panic_free_count = envelope_entries
             .iter()
-            .filter(|(_, _, no_unwind, no_abort)| match panic_mode.as_str() {
-                "abort" => *no_abort,
-                _ => *no_unwind && *no_abort,
-            })
+            .filter(|(_, _, no_unwind, no_abort)| panic_free(*no_unwind, *no_abort))
             .count();
         if panic_free_count == envelope_entries.len() {
             claim_kinds.push(qualify_kind("panic-freedom", false));
         } else if panic_free_count > 0 {
             claim_kinds.push(qualify_kind("panic-freedom", true));
         }
-        // Under `--panic abort`, literal termination also requires `no_abort`
-        // because aborts are terminal in MIR semantics even when runtime hooks
-        // may diverge.
         let term_count = envelope_entries
             .iter()
-            .filter(|(_, terminates, _, no_abort)| match panic_mode.as_str() {
-                "abort" => *terminates && *no_abort,
-                _ => *terminates,
+            .filter(|(_, terminates, no_unwind, no_abort)| {
+                *terminates && panic_free(*no_unwind, *no_abort)
             })
             .count();
         if term_count == envelope_entries.len() {

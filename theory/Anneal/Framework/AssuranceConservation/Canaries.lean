@@ -993,8 +993,8 @@ canary:
    `trapToOptionTransform` raises `noAbort` to `true` while clearing
    `terminates` to `false` on `mayAbortEff` (and a 2-hop `abortToUnwind` →
    `unwindToResultTransform` chain likewise clears `terminates` to `false`), so
-   no `BoundaryTransform` can manufacture a literal-termination mask
-   (`terminates = true ∧ noAbort = true`) from `eff.noAbort = false`. -/
+   no `BoundaryTransform` can manufacture a mask with
+   `terminates = true ∧ noAbort = true` from `eff.noAbort = false`. -/
 theorem canary_liftEffects_abort_remapping :
     let abortFreeEff : EffectMask :=
       { terminates := true, noUnwind := false, noAbort := true }

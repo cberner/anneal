@@ -117,6 +117,41 @@ theorem Proof.verify : ¬ Expected.claim := fun h => by
 ",
         ),
         (
+            "terminates_but_may_unwind",
+            "Trusted.Framework.CrateMirEnvelopeTheorem",
+            ".crate",
+            "\
+prelude
+import Init.NotationExtra
+import Trusted.Framework.Bridge
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
+def specs : MirEnvelopeSpec := {
+  entries := [{
+    identity := \"demo::zero\"
+    sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
+    contract := {
+      postReturn := fun _ r _ => r = .unit
+      effects := { terminates := true, noUnwind := false, noAbort := true }
+    }
+  }]
+  claimShapes := [.forallSafety, .termination]
+  gaps := .unbridgedSemantics \"mir_profile_v2\" ::
+          .callerMemoryThreadIsolation \"mir_profile_v2\" ::
+          mirProfileV2ModelGaps
+  laws := []
+}
+end Spec
+",
+            "\
+prelude
+import Init.NotationExtra
+import Expected
+theorem Proof.verify : ¬ Expected.claim := fun h =>
+  Bool.noConfusion ((h.2.2.1.2.1 _ (List.Mem.head _)).2 rfl).2.2
+",
+        ),
+        (
             "false_model_law_crate",
             "Trusted.Framework.CrateMirEnvelopeTheorem",
             ".crate",

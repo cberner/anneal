@@ -198,7 +198,7 @@ theorem verify : Expected.claim := by
     cases hMem with
     | head =>
       exact ⟨List.Mem.head _,
-        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩⟩
     | tail _ hNil => cases hNil
   · exact ⟨ne_string_of_len_beq_false rfl, absurd_mem_nil, True.intro⟩
   · intro e hMem

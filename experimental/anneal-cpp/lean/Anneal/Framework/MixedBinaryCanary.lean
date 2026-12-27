@@ -790,7 +790,7 @@ theorem rust_node_backed_by_envelope :
     cases hE with
     | head =>
       exact ⟨List.Mem.head _,
-        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+        fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩⟩
     | tail _ hNil => cases hNil
   · -- NoDupStrings ["mixed_canary::rust_wrapper", "c11_scale_helper"]
     refine ⟨str_nonEmpty_of_beq_false rfl, ?_,

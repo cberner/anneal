@@ -200,7 +200,7 @@ theorem verify : Expected.claim := by
     exact .tail _ (.tail _ (.tail _ (.tail _ (.tail _ (hg)))))
   · intro e h
     cases h with
-    | head => exact ⟨List.Mem.head _, fun _ => ⟨.tail _ (.head _), rfl⟩⟩
+    | head => exact ⟨List.Mem.head _, fun _ => ⟨.tail _ (.head _), rfl, rfl⟩⟩
     | tail _ n => cases n
   · refine ⟨ne_string_of_len_beq_false rfl, ?_, ne_string_of_len_beq_false rfl,
       absurd_mem_nil, True.intro⟩

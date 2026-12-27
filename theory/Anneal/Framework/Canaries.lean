@@ -836,7 +836,7 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
       have hFlag : hasPanicRuntimeAbstractionGap gaps = true :=
         hasPanicRuntimeAbstractionGap_of_mem (hModelGaps _ (List.Mem.head _))
       rw [hFlag]
-      exact ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩
+      exact ⟨List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩
     | tail _ hNil => cases hNil
   · intro e hMem
     cases hMem with
@@ -1268,7 +1268,7 @@ theorem framework_canary : FrameworkCanaryClaim := by
       cases hMem with
       | head =>
         exact ⟨List.Mem.head _,
-          fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl⟩⟩
+          fun _ => ⟨List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩⟩
       | tail _ hNil => cases hNil
     · intro e hMem
       cases hMem with
@@ -2111,10 +2111,10 @@ theorem canary_foreign_abi_metadata :
 /-- Negative-control canary for non-circular panic-runtime accounting:
 1. Omitting `DisclosedGap.panicRuntimeAbstraction "mir_profile_v2"` from
    `MirProfileV2` gaps refutes `EnvelopeTheorem`.
-2. Claiming `terminates := true` with `noAbort := false` whenever
-   `DisclosedGap.panicRuntimeAbstraction` is disclosed (both on an explicit-gap
-   `MirProfileV1` envelope and on `MirProfileV2`) refutes `EnvelopeTheorem`
-   because unmodeled panic hooks can diverge.
+2. Claiming `terminates := true` with `noAbort := false` or `noUnwind := false`
+   whenever `DisclosedGap.panicRuntimeAbstraction` is disclosed (both on an
+   explicit-gap `MirProfileV1` envelope and on `MirProfileV2`) refutes
+   `EnvelopeTheorem` because unmodeled panic hooks can diverge.
 3. Failing `AssertKind.misalignedPtrDeref` and `AssertKind.nullPtrDeref`
    assertions cannot certify `existsWitness` UB under either `MirProfileV1`
    (`BodyRefutesUB MirProfileV1` and `EnvelopeTheorem` with `[.existsWitness]`)
@@ -2138,7 +2138,8 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
       (.unbridgedSemantics "mir_profile_v2" ::
        .callerMemoryThreadIsolation "mir_profile_v2" ::
        defaultMirDownstreamGaps))) ∧
-    (¬ EnvelopeTheorem (mkEnvelope
+    (∀ noUnwind noAbort, (noUnwind && noAbort) = false →
+      ¬ EnvelopeTheorem (mkEnvelope
       MirProfileV1
       { scope := .crate
         pointerWidthBits := 64
@@ -2147,13 +2148,14 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
       [ { identity := "canary::safe_unit"
           sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
           contract := {
-            effects := { terminates := true, noUnwind := true, noAbort := false }
+            effects := { terminates := true, noUnwind, noAbort }
           } } ]
       []
       []
       [.forallSafety, .termination]
       (.panicRuntimeAbstraction "mir_profile_v1" :: defaultMirDownstreamGaps))) ∧
-    (¬ EnvelopeTheorem (mkEnvelope
+    (∀ noUnwind noAbort, (noUnwind && noAbort) = false →
+      ¬ EnvelopeTheorem (mkEnvelope
       MirProfileV2
       { scope := .crate
         pointerWidthBits := 64
@@ -2162,7 +2164,7 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
       [ { identity := "canary::safe_unit"
           sig := { isUnsafe := false, abi := .rust, params := [], ret := .unit }
           contract := {
-            effects := { terminates := true, noUnwind := true, noAbort := false }
+            effects := { terminates := true, noUnwind, noAbort }
           } } ]
       []
       []
@@ -2451,15 +2453,19 @@ theorem canary_panic_abstraction_gap_and_non_ub_assert_negative_controls :
             | tail _ h6 =>
               cases h6 with
               | tail _ h7 => cases h7
-  · intro hEnv
-    exact Bool.noConfusion
-      (noAbort_of_envelopeTheorem_terminates hEnv (List.Mem.head _)
-        (List.Mem.head _) rfl)
-  · intro hEnv
-    exact Bool.noConfusion
-      (noAbort_of_envelopeTheorem_terminates hEnv
+  · intro noUnwind noAbort hPanics hEnv
+    have ⟨(hAbort : noAbort = true), (hUnwind : noUnwind = true)⟩ :=
+      noPanic_of_envelopeTheorem_terminates hEnv (List.Mem.head _)
+        (List.Mem.head _) rfl
+    rw [hAbort, hUnwind] at hPanics
+    cases hPanics
+  · intro noUnwind noAbort hPanics hEnv
+    have ⟨(hAbort : noAbort = true), (hUnwind : noUnwind = true)⟩ :=
+      noPanic_of_envelopeTheorem_terminates hEnv
         (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
-        (List.Mem.head _) rfl)
+        (List.Mem.head _) rfl
+    rw [hAbort, hUnwind] at hPanics
+    cases hPanics
   · intro gaps hEnv
     have ⟨_, defId, body, hGet, hRef⟩ := hEnv.2.2.2.2.2.1 _ (List.Mem.head _)
     cases defId with

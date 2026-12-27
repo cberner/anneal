@@ -396,8 +396,8 @@ without wrapping inner small-step execution rules:
   `panicRuntimeAbstraction`, where `targetProfileScope` is a non-boundary scope
   disclosure preserved across cross-crate linking, and `panicRuntimeAbstraction`
   records unmodeled panic hooks / panic-runtime handlers while gating
-  `ClaimShape.termination` (`terminates = true`) on `noAbort = true` whenever
-  `hasPanicRuntimeAbstractionGap gaps = true`).
+  `ClaimShape.termination` (`terminates = true`) on `noAbort = true` and
+  `noUnwind = true` whenever `hasPanicRuntimeAbstractionGap gaps = true`).
   `MirProfileV1` enforces `defaultMirDownstreamGaps` (`rustc_mir_opt`,
   `llvm_codegen`, `linker`, and `microarch_timing`) because Profile v1 fails
   closed as `.fault .unsupported` on every failing `.assert` and never produces
@@ -607,32 +607,33 @@ result:
   checks that `-Coverflow-checks` controls (for `+`, `-`, `*`, unary negation,
   and shifts): those operations wrap, and shift amounts are masked. With
   `--overflow-checks`, each such operation is guarded by an overflow `Assert`.
-  A failed check faults under `--panic unwind`, so a verified function never
-  reaches one. Under `--panic abort` it aborts like the other safe panics,
-  which a contract with `EffectMaskV2.noAbort` rules out.
-- Under default `--panic unwind` (or in a crate with a crate-local
-  `#[panic_handler]`), capture leaves `core::panicking` calls unlowered and
-  every failing `Assert`, `core::panicking` call, or safe panic of an admitted
-  `core`/`alloc` contract faults `.unsupported` (never `.undefined`), so a
-  verified function never reaches one. In Profile v1 (`evalTerminator`), every
-  failing `Assert` always fails closed as `.fault .unsupported` even under
-  `--panic abort`, matching the unmodeled-panic reference evaluator
-  (`PurePanicHooks`). In unbridged Profile v2 (`evalTerminatorV2`,
-  `WellFormedV2`/`BodyVerifiedV2`), under `--panic abort` (when the crate
-  defines no crate-local `#[panic_handler]`), failing non-optional safe
+  A failed check unwinds or aborts like the other safe panics, which a contract
+  with `EffectMaskV2.noAbort` rules out.
+- In a crate with a crate-local `#[panic_handler]`, capture leaves
+  `core::panicking` calls unlowered and every failing `Assert`,
+  `core::panicking` call, or safe panic of an admitted `core`/`alloc` contract
+  faults `.unsupported` (never `.undefined`), so a verified function never
+  reaches one. In Profile v1 (`evalTerminator`), every failing `Assert` always
+  fails closed as `.fault .unsupported` under either panic strategy, matching
+  the unmodeled-panic reference evaluator (`PurePanicHooks`). In unbridged
+  Profile v2 (`evalTerminatorV2`, `WellFormedV2`/`BodyVerifiedV2`), when the
+  crate defines no crate-local `#[panic_handler]`, failing non-optional safe
   `Assert`s (excluding pointer-dereference asserts, which always fault
   `.unsupported`), admitted `core::panicking` calls, safe panics of admitted
   `core`/`alloc` contracts (out-of-bounds slice and array ranges and `Vec`
   indices, `slice::{split_at, split_at_mut}` past length, `Option::unwrap` on
   `None`, and `Vec` capacity overflow), and failing overflow checks under
-  `--overflow-checks` terminate as `.aborted` carrying post-mutation caller
-  memory; this satisfies `WellFormedV2`/`BodyVerifiedV2` without ruling out
-  panics and leaves panic hooks and handlers (including downstream `#![no_std]`
-  binary `#[panic_handler]`s) unverified. Proving panic-freedom under
-  `--panic abort` requires an explicit `EffectMaskV2.noAbort` `SafeContractV2`
-  obligation in `SpecsV2.property`, and structured `EnvelopeTheorem` claims
-  carry `DisclosedGap.panicRuntimeAbstraction` and enforce `noAbort = true`
-  whenever `terminates = true`.
+  `--overflow-checks` are panics that do not fault. Under `--panic abort` they
+  terminate as `.aborted` carrying post-mutation caller memory. Under default
+  `--panic unwind` they run the cleanup blocks of each frame and terminate as
+  `.unwound`, or as `.aborted` if the panic cannot unwind. This satisfies
+  `WellFormedV2`/`BodyVerifiedV2` without ruling out panics and leaves panic
+  hooks and handlers (including downstream `#![no_std]` binary
+  `#[panic_handler]`s) unverified. Proving panic-freedom requires an explicit
+  `EffectMaskV2.noAbort` `SafeContractV2` obligation in `SpecsV2.property`, and
+  structured `EnvelopeTheorem` claims carry
+  `DisclosedGap.panicRuntimeAbstraction` and enforce `noAbort = true` and
+  `noUnwind = true` whenever `terminates = true`.
 - `cfg(miri)` is refused on every capture (both normal crates and
   `--stdlib-crate core`) so `#[cfg(miri)]` branches cannot substitute Miri-only
   implementations for compiled target code.
@@ -684,8 +685,8 @@ runtime behavior to the same panicking paths—than the one Anneal verified:
   `core::panicking` calls, safe panics of admitted `core`/`alloc` contracts,
   and (under `--overflow-checks`) failing overflow checks that Anneal admitted
   as terminal `.aborted` instead unwind across callers and run `Drop` glue,
-  which Anneal does not model; `cfg(panic = ...)` can also select different
-  code.
+  which the verified result does not describe; `cfg(panic = ...)` can also
+  select different code.
 
 The production binary can therefore contain panic sites, unwinding paths, or
 other code that the verified MIR does not cover, and the proof says nothing

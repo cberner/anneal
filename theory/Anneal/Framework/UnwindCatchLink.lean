@@ -189,7 +189,11 @@ downgrades `oracleGrade` to
 `.unbridgedSemantics (unwindCatchModelProfileId MB0 adapterId)` to `modelGaps`.
 Because `unwindCatchModelProfileId MB0 adapterId ≠ MB0.profileId`
 (`modelWithUnwindCatch_profileId_ne_base`), the adapter gap can never collide
-with `MB0`'s own unbridged gap under `dedupGaps`. -/
+with `MB0`'s own unbridged gap under `dedupGaps`.
+
+The panic hook runs before the callee unwinds, and it may never return. This
+model does not count that as divergence yet (#243), so `terminates = true` over
+it does not say that the panic hook of a callee that may unwind returns. -/
 @[expose] def modelWithUnwindCatch {ProgB BodyB SigB QB RB MB_Mem : Type}
     (MB0 : ExecutionModel ProgB BodyB SigB QB RB MB_Mem)
     (adapterId : String) :
@@ -482,10 +486,13 @@ theorem envelopeTheorem_modelWithUnwindCatch
     have ⟨e, hE, hEq⟩ := mem_caught_entries_inv hMem'
     subst hEq
     have hSh := hEnv.2.1 e hE
-    refine ⟨hSh.1, ?_⟩
+    refine ⟨hSh.1, fun hTerm => ?_⟩
+    have hGuard := hSh.2 hTerm
     rw [hasPanicGap_append_unbridged
       (unwindCatchModelProfileId MB0 adapterId) gaps]
-    exact hSh.2
+    cases hGap : hasPanicRuntimeAbstractionGap gaps with
+    | false => rw [hGap] at hGuard; exact hGuard
+    | true => rw [hGap] at hGuard; exact ⟨hGuard.1, hGuard.2.1, rfl⟩
   · rw [map_caught_identities entries]
     exact hEnv.2.2.1
   · intro e' hMem'

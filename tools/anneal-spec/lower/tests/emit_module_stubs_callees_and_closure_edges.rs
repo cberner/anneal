@@ -252,6 +252,75 @@ fn profile_v2_capture_stubs_unannotated_callees_and_gaps() {
     }
 }
 
+/// `EnvelopeTheorem` admits no entry that terminates but may unwind if the
+/// model leaves the panic hook open. That is Profile v2, but not Profile v1,
+/// where a panic faults. A warning says so unless `may_diverge` does.
+#[test]
+fn a_profile_v2_entry_that_may_unwind_does_not_claim_termination() {
+    for (clauses, version, terminates, no_unwind, advice) in [
+        ("may_unwind", 2, false, false, Some("`may_diverge` states this")),
+        ("max_steps = 3, may_panic", 2, false, false, Some("`max_steps` still bounds")),
+        ("may_unwind, may_diverge", 2, false, false, None),
+        ("max_steps = 3", 2, true, true, None),
+        ("may_diverge", 2, false, true, None),
+        ("may_unwind", 1, true, false, None),
+    ] {
+        for targets in [vec![], vec!["tgt".to_owned()]] {
+            let case = format!("{clauses}, profile v{version}, targets {targets:?}");
+            let s = src(&format!("external_spec! {{ #[spec({clauses})] fn tgt(); }}"));
+            let cap = parse_cap(&format!(
+                r#"{{"program":{{"scope":{{"kind":"selected_unit"}},
+                    "mir_profile_version":{version},
+                    "bodies":[{{"identity":"tgt","is_unsafe":false,"arg_count":0,
+                    "local_tys":[{{"kind":"unit"}}]}}]}}}}"#
+            ));
+            let opts =
+                Options { scope: Scope::Unit, capture: Some(cap), targets, ..Options::default() };
+            let lowered = lower_ok(&s, &opts);
+            let shapes =
+                if terminates { "[.forallSafety, .termination]" } else { "[.forallSafety]" };
+            has_all(
+                &lowered.spec_lean,
+                &[
+                    &format!(
+                        "effects := {{ terminates := {terminates}, noUnwind := {no_unwind}, \
+                         noAbort := true }}"
+                    ),
+                    &format!("claimShapes := {shapes}\n"),
+                ],
+            );
+            assert_eq!(lowered.spec_lean.contains("stepBounds"), clauses.contains("max_steps"));
+            let c: Value = serde_json::from_str(&lowered.spec_closure).expect("valid closure JSON");
+            let entry = &c["envelope_summary"]["entries"][0];
+            assert_eq!(entry["terminates"], terminates, "{case}");
+            assert_eq!(entry["no_unwind"], no_unwind, "{case}");
+
+            let warnings: String = lowered.warnings.iter().map(|w| w.render_warning(&s)).collect();
+            if let Some(advice) = advice {
+                assert_eq!(lowered.warnings.len(), 1, "{case}");
+                // The warning marks the clause that permits unwinding.
+                let clause = clauses.rsplit(", ").next().unwrap();
+                let mark = format!(
+                    "{}{}\n",
+                    " ".repeat(s[0].text.find(clause).unwrap()),
+                    "^".repeat(clause.len())
+                );
+                has_all(
+                    &warnings,
+                    &[
+                        "warning[W_ANNEAL_TERMINATION_NOT_CLAIMED]: the contract does not claim \
+                         that `tgt` terminates\n",
+                        &mark,
+                        advice,
+                    ],
+                );
+            } else {
+                assert_eq!(warnings, "", "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn capture_json_scopes_and_all_supported_types() {
     for (doc, exp_scope, exp_ver) in [

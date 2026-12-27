@@ -34,7 +34,9 @@ Rust, WebAssembly, C/C++, Go, Python, and JVM targets:
    `produces`, `oracleGrade`, `modelGaps`, `claimShapeGaps`, `liftEffects`, and
    `liftContract` from a single canonical hazard-routing specification so
    abort-remapping policies fold guest `.aborted` transitions into wrapped
-   `diverges` and cannot manufacture literal-termination claims.
+   `diverges` and cannot manufacture literal-termination claims. Policies that
+   remap `.unwound` do not do so yet (#243), although the panic hook, which may
+   never return, runs before a guest unwinds, too.
 2. **Monotone `EpochRegionStore` with Pin Locks:** Models `(bytes, byteLen)`
    and `(epoch, pinCount)` with `pinRegion`, `unpinRegion`, and `growRegion`,
    proving `growRegion_blocked_when_pinned` and
@@ -100,7 +102,12 @@ boundary divergence hazard unless the guest already excludes aborts. -/
     (pol : BoundaryOutcomePolicy Ret Ret') : Bool :=
   !pol.onAbort.isAbort
 
-/-- Canonical divergence-hazard routing for each `GuestTransitionKind`. -/
+/-- Canonical divergence-hazard routing for each `GuestTransitionKind`.
+
+`.unwind` does not count yet, even if `pol` remaps `.unwound` (#243). But the
+panic hook, which may never return, runs before a guest unwinds, too. So
+`terminates = true` over `withOutcomeBoundary pol M` does not say that the panic
+hook of a guest that may unwind returns. -/
 @[expose] def BoundaryOutcomePolicy.causesBoundaryDiverge {Ret Ret' : Type}
     (pol : BoundaryOutcomePolicy Ret Ret') : GuestTransitionKind → Bool
   | .diverge      => true
@@ -892,7 +899,11 @@ theorem liftEffects_iff_withOutcomeBoundary {Ret Ret' : Type}
 `BodySatisfiesEntry (withOutcomeBoundary pol M)` forces `terminates = false`
 whenever `pol.remapsAbort = true` and forces `noAbort = false` whenever
 `pol.remapsAbort = false`, so `terminates = true ∧ noAbort = true` is
-unsatisfiable. -/
+unsatisfiable.
+
+There is no counterpart yet for a guest that can produce `.unwound m` (#243): if
+`pol` remaps it to a return, `terminates`, `noUnwind`, and `noAbort` can all be
+`true` (see `BoundaryOutcomePolicy.causesBoundaryDiverge`). -/
 theorem withOutcomeBoundary_no_literal_termination_of_guest_abort
     {Prog Body Sig Query Ret Ret' Mem : Type}
     (pol : BoundaryOutcomePolicy Ret Ret')
@@ -1190,11 +1201,15 @@ theorem modelTotal_withOutcomeBoundary
     outcomeTotal_withOutcomeBoundary pol M (M.execForBody prog defId) q
       (hTot prog defId body q hP hAt hB hExt hDom hWf)
 
-/-- No `BoundaryOutcomePolicy` can manufacture a literal-termination mask
-(`terminates = true` and `noAbort = true`) from a guest mask with
+/-- No `BoundaryOutcomePolicy` can manufacture a mask with `terminates = true`
+and `noAbort = true`, as literal termination requires, from a guest mask with
 `eff.noAbort = false`: whenever `pol.liftEffects eff` claims both
 `terminates = true` and `noAbort = true`, the guest mask `eff` already had
-`eff.terminates = true` and `eff.noAbort = true`. -/
+`eff.terminates = true` and `eff.noAbort = true`.
+
+Literal termination also requires `noUnwind = true`. There is no such theorem
+for that bit: a policy that remaps `.unwound` to a return can set it although
+`eff.noUnwind = false` (see `BoundaryOutcomePolicy.causesBoundaryDiverge`). -/
 theorem liftEffects_literal_termination_requires_guest
     {Ret Ret' : Type} (pol : BoundaryOutcomePolicy Ret Ret')
     (eff : EffectMask)

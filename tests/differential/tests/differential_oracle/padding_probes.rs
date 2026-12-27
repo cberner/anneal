@@ -80,7 +80,7 @@ const CONSTANTS: &str = "
 
 /// The name of a function, its body, and the `u8` that it returns, or `None` if
 /// it has undefined behavior.
-type Program = (&'static str, &'static str, Option<u8>);
+pub(super) type Program = (&'static str, &'static str, Option<u8>);
 
 const PROGRAMS: &[Program] = &[
     ("words", "byte!(WORDS[5])", Some(6)),
@@ -96,16 +96,33 @@ const PROGRAMS: &[Program] = &[
 
 /// The machine of the model that runs a program.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Machine {
+pub(super) enum Machine {
     Default,
+    /// The default machine, for programs that `anneal-mir-eval` refuses.
+    KernelOnly,
+    /// The default machine, for programs that Rust defines, and that the model
+    /// and `anneal-mir-eval` refuse.
+    Refused,
     TreeBorrows,
 }
+
+const IS_UNSUPPORTED: &str = "
+private noncomputable def isUnsupported :
+    Option (StepResult State TerminalOut) → Bool
+  | some (.fault .unsupported) => true
+  | _ => false
+";
 
 /// Run functions of `src` in live Miri, in the kernel on `machine`, and for the
 /// default machine in `anneal-mir-eval` if it is opted in. `programs` has the
 /// name of each function and the `u8` that it returns, or `None` if it has
 /// undefined behavior.
-fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&str, Option<u8>)]) {
+pub(super) fn check_byte_programs(
+    name: &str,
+    machine: Machine,
+    src: &str,
+    programs: &[(&str, Option<u8>)],
+) {
     let env = LiveV2Env::prepare();
     let work = tempfile::Builder::new()
         .prefix(&format!("anneal-diff-{name}-"))
@@ -116,7 +133,7 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
     fs::write(&src_path, src).expect("write programs");
     let ids: Vec<_> = programs.iter().map(|program| program.0).collect();
     let (compiled, preamble, tb) = match machine {
-        Machine::Default => {
+        Machine::Default | Machine::KernelOnly | Machine::Refused => {
             (env.capture_and_compile_v2(&work_dir, name, &src_path, &ids), BATCH_LEAN_PREAMBLE, "")
         }
         Machine::TreeBorrows => (
@@ -129,8 +146,12 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
     let query = LeanQuery { args: Vec::new(), caller_mem: Vec::new() };
     let query_lean = render_lean_query_literal(&query);
     let mut lean = preamble.to_owned();
+    if machine == Machine::Refused {
+        lean.push_str(IS_UNSUPPORTED);
+    }
     for (id, result) in programs {
         let outcome = match result {
+            _ if machine == Machine::Refused => "isUnsupported".to_owned(),
             Some(value) => format!("isScalar{tb} .i8 {value}"),
             None => format!("isUb{tb}"),
         };
@@ -150,14 +171,23 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
         })
         .collect();
     let miri_outcomes = env.miri_session.run_cases(&miri_cases).expect("execute live Miri batch");
-    let evaluated = machine == Machine::Default && env.mir_eval.is_some();
+    let evaluated = machine != Machine::TreeBorrows && env.mir_eval.is_some();
     for (id, result) in programs {
         let miri_leg = observed_to_leg(&miri_outcomes[*id]);
-        // A wrong program can have undefined behavior for another reason.
-        if let LegOutcome::Ub(reason) = &miri_leg {
-            assert!(reason.contains("uninitialized"), "{id}: {reason}");
-        }
+        // The verdict below does not compare Miri with a program's own result.
+        let as_expected = match (&miri_leg, result) {
+            (LegOutcome::Ok(found), Some(result)) => {
+                *found == canonical_mir_value(&value(*result))
+            }
+            // A wrong program can have undefined behavior for another reason.
+            (LegOutcome::Ub(reason), None) => {
+                ["uninitialized", "invalid tag"].iter().any(|part| reason.contains(part))
+            }
+            _ => false,
+        };
+        assert!(as_expected, "{id}: Miri has {miri_leg:?}, but the program says {result:?}");
         let lean_leg = match result {
+            _ if machine == Machine::Refused => LegOutcome::Unsupported("refused".into()),
             Some(result) => LegOutcome::Ok(canonical_mir_value(&value(*result))),
             None => LegOutcome::Ub("undefined behavior".to_owned()),
         };
@@ -168,11 +198,18 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
             })
             .flatten()
             .unwrap_or_else(|| LegOutcome::Unsupported("mir_eval_not_run".into()));
-        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, true, false);
-        let expected =
-            if evaluated { ThreeWayDisposition::Pass3Way } else { ThreeWayDisposition::MirrorLag };
+        let supported = machine != Machine::Refused;
+        let v = classify_three_way(&miri_leg, &lean_leg, &mirror_leg, supported, false);
+        let expected = match machine {
+            Machine::Default if evaluated => ThreeWayDisposition::Pass3Way,
+            Machine::Refused => ThreeWayDisposition::UnbridgedLeanRefusal,
+            _ => ThreeWayDisposition::MirrorLag,
+        };
+        let mirror_refuses = matches!(mirror_leg, LegOutcome::Unsupported(_));
         assert!(
-            !v.blocks_merge && v.disposition == expected,
+            !v.blocks_merge
+                && v.disposition == expected
+                && (machine == Machine::Default || mirror_refuses),
             "{id}: miri={miri_leg:?} lean={lean_leg:?} mirror={mirror_leg:?} verdict={v:?}"
         );
     }
@@ -180,9 +217,14 @@ fn check_byte_programs(name: &str, machine: Machine, src: &str, programs: &[(&st
 
 /// [`check_byte_programs`] for functions that use [`TYPES`], `byte!`, and
 /// `definitions`.
-fn check_programs(name: &str, machine: Machine, definitions: &str, programs: &[Program]) {
+pub(super) fn check_programs(
+    name: &str,
+    machine: Machine,
+    definitions: &str,
+    programs: &[Program],
+) {
     let byte = match machine {
-        Machine::Default => BY_REFERENCE,
+        Machine::Default | Machine::KernelOnly | Machine::Refused => BY_REFERENCE,
         Machine::TreeBorrows => BY_POINTER,
     };
     let mut src = format!("{TYPES}{byte}{definitions}");

@@ -2179,7 +2179,8 @@ fn adt_enum_try_new_admits_uninhabited_and_overaligned_enums_and_rejects_malform
     assert!(validate_constant(&align_empty_ty, &ConstLit::ZeroSized).is_err());
 
     // 1-variant uninhabited payload enum (`enum OnlyEmpty { A(u64, Empty) }`)
-    // with oversized unlaid-out `u64` field at offset 0.
+    // of size 0, which its `u64` does not fit in. Capture emits no such type:
+    // it records the size 8 and the offsets 0 and 8 of `rustc`.
     let v_big_empty = Ty::Struct(
         StructTy::try_new_uninhabited_variant(
             951,

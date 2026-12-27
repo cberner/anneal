@@ -100,6 +100,33 @@
 //! traversal, sizes, update bytes and a link relation covering all edges
 //! the directory and typed tables can follow. Assertions and storage
 //! failures confer no successful continuation past the failed check.
+//!
+//! Horizons.lean, Pins.lean and Reclaim.lean model the reader, savepoint
+//! and durable-ancestor pins, both freed tables, and the pending queues.
+//! Follow the checked calls under lock, assuming ordered key iteration,
+//! correct serialization, unique normalized page identities and faithful
+//! allocation and retirement indexes. Assume checked arithmetic throughout
+//! (including counts, pagination and savepoint IDs). Retirement.lean gives
+//! the journal update, restore and purge laws. M3 supplies release lists
+//! and page lineage within each tree. Different versions may share pages.
+//!
+//! Handoff.lean splits stored records from the immediate system drain,
+//! including allocator snapshot retries. DeferredQueue.lean follows both
+//! filters for unpersisted pages. Only successful registration allows the
+//! deferred writer to drain the resulting vector. Its work flag is the
+//! disjunction of the actual data and system storage replies.
+//!
+//! Buddy.lean proves the interval and freshness laws for free, split,
+//! coalesce and reissue. Assume faithful free bitmap operations and region
+//! layout, growth into unused space, and shrinkage confined to free space.
+//! Work.lean combines the allocator with the writer ledger, including
+//! reset, rollback and adoption of volatile epilogue pages only after
+//! rollback is impossible. AllocatorView.lean relates returned extents to
+//! the bitmap after splits, coalescing or region withdrawal. The empty
+//! abstract filter can represent a drained allocator with stale hits,
+//! including between two publications in one commit. ReclaimClient.lean
+//! checks concrete cutoffs, duplicate guards, savepoint drops, allocator
+//! views and reuse at a different page order.
 
 #![feature(rustc_private)]
 
@@ -142,6 +169,11 @@ const MODULES: &[(&str, &str)] = &[
     ("MoveMir", "specification"),
     ("PackMir", "specification"),
     ("Routing", "specification"),
+    ("HorizonMir", "specification"),
+    ("TableMir", "specification"),
+    ("UnpersistedMir", "specification"),
+    ("SaveMir", "specification"),
+    ("BuddyMir", "specification"),
     ("SlotMir", "specification"),
     ("Slots", "specification"),
     ("ReadCode", "specification"),
@@ -175,6 +207,23 @@ const MODULES: &[(&str, &str)] = &[
     ("PackSites", "specification"),
     ("Packing", "specification"),
     ("Directory", "specification"),
+    ("HorizonCode", "specification"),
+    ("TableCode", "specification"),
+    ("QueueCode", "specification"),
+    ("RepairCode", "specification"),
+    ("TrackingCode", "specification"),
+    ("SaveCode", "specification"),
+    ("RestoreCode", "specification"),
+    ("BuddyCode", "specification"),
+    ("Horizons", "specification"),
+    ("Buddy", "specification"),
+    ("Reclaim", "specification"),
+    ("Retirement", "specification"),
+    ("Handoff", "specification"),
+    ("DeferredQueue", "specification"),
+    ("Work", "specification"),
+    ("AllocatorView", "specification"),
+    ("Pins", "specification"),
     ("Spec", "specification"),
     ("Ids", "proof"),
     ("SlotProof", "proof"),
@@ -211,6 +260,24 @@ const MODULES: &[(&str, &str)] = &[
     ("PackingProof", "proof"),
     ("DirectoryProof", "proof"),
     ("CowClient", "proof"),
+    ("HorizonCodeProof", "proof"),
+    ("TableCodeProof", "proof"),
+    ("QueueCodeProof", "proof"),
+    ("RepairCodeProof", "proof"),
+    ("TrackingCodeProof", "proof"),
+    ("SaveCodeProof", "proof"),
+    ("RestoreCodeProof", "proof"),
+    ("BuddyCodeProof", "proof"),
+    ("HorizonProof", "proof"),
+    ("BuddyProof", "proof"),
+    ("ReclaimProof", "proof"),
+    ("RetirementProof", "proof"),
+    ("HandoffProof", "proof"),
+    ("DeferredQueueProof", "proof"),
+    ("WorkProof", "proof"),
+    ("AllocatorViewProof", "proof"),
+    ("PinProof", "proof"),
+    ("ReclaimClient", "proof"),
     ("Proof", "proof"),
 ];
 
@@ -259,6 +326,11 @@ type Methods = &'static [(&'static str, &'static str)];
 
 const CONTROLLERS: &[(&str, Methods)] = &[
     ("ReadMir", methods::READERS),
+    ("BuddyMir", methods::BUDDY_PATHS),
+    ("SaveMir", methods::SAVE_PATHS),
+    ("UnpersistedMir", methods::UNPERSISTED_PATHS),
+    ("TableMir", methods::TABLE_PATHS),
+    ("HorizonMir", methods::HORIZON_PATHS),
     ("MoveMir", methods::MOVE_PATHS),
     ("PackMir", methods::PACK_PATHS),
     ("PathMir", methods::PATH_PATHS),

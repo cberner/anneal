@@ -11,6 +11,11 @@ import Trusted.MirSemantics
 import Outcome
 import Directory
 import Packing
+import RestoreCode
+import Buddy
+import AllocatorView
+import DeferredQueue
+import Pins
 
 namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
@@ -86,8 +91,20 @@ def Copying :=
   MVCC.Moves.Law ∧ MVCC.Cow.Directory.Law ∧ MVCC.Cow.Snapshots ∧
   MVCC.Packing.Law
 
+def SweepCode :=
+  MVCC.HorizonCode.Law ∧ MVCC.TableCode.Law ∧ MVCC.QueueCode.Law ∧
+    MVCC.TrackingCode.Law ∧ MVCC.SaveCode.Law ∧ MVCC.RestoreCode.Law ∧
+    MVCC.BuddyCode.Law ∧ MVCC.RepairCode.Law
+
+def Reclamation (p : Program) :=
+  (∀ n, MVCC.fits (n + 1) → Increments p n (n + 1)) ∧
+  SweepCode ∧ MVCC.Reclaim.Laws ∧ MVCC.Buddy.Law ∧
+    MVCC.Reclaim.Law ∧ MVCC.Reclaim.PublicationLaw ∧ MVCC.Reclaim.WorkLaw ∧
+    MVCC.Reclaim.HandoffLaw ∧ MVCC.Reclaim.DeferredQueue.Law ∧
+    MVCC.Reclaim.TrackerLaw ∧ MVCC.Reclaim.PinsLaw ∧ MVCC.Reclaim.ViewLaw
+
 def specs : SpecsV2 := {
-  property := fun p => Ids p ∧ Reading ∧ Writing p ∧ Copying
+  property := fun p => Ids p ∧ Reading ∧ Writing p ∧ Copying ∧ Reclamation p
 }
 
 end Spec

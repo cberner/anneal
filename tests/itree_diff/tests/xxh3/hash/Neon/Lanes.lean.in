@@ -23,6 +23,9 @@ abbrev V64 : MirTy := .simd (.int .i64 false) 2 4
 
 /-- uint32x2_t -/
 abbrev V32 : MirTy := .simd (.int .i32 false) 2 3
+
+/-- uint32x4_t -/
+abbrev V32q : MirTy := .simd (.int .i32 false) 4 4
 opaque v8Impl : {f : Nat → Val // ∀ D, f D = bv D 16} := ⟨fun D => bv D 16, fun _ => rfl⟩
 
 /-- The 16 low bytes of D. -/
@@ -40,6 +43,26 @@ opaque v32Impl : {f : (Nat → BitVec 32) → Val // ∀ A, f A = .array [u32 (A
 /-- The lanes A 0 and A 1. -/
 def v32 (A : Nat → BitVec 32) : Val := v32Impl.1 A
 theorem v32_def (A) : v32 A = .array [u32 (A 0), u32 (A 1)] := v32Impl.2 A
+opaque q32Impl : {f : (Nat → BitVec 32) → (Nat → BitVec 32) → Val //
+    ∀ A B, f A B = .array [u32 (A 0), u32 (A 1), u32 (B 0), u32 (B 1)]} :=
+    ⟨fun A B => .array [u32 (A 0), u32 (A 1), u32 (B 0), u32 (B 1)], fun _ _ => rfl⟩
+
+/-- The lanes A 0, A 1, B 0 and B 1. -/
+def q32 (A B : Nat → BitVec 32) : Val := q32Impl.1 A B
+theorem q32_def (A B) : q32 A B = .array [u32 (A 0), u32 (A 1), u32 (B 0), u32 (B 1)] :=
+    q32Impl.2 A B
+
+opaque c32Impl : {f : (Nat → BitVec 64) → Val //
+    ∀ A, f A = .array [u32 ((A 0).setWidth 32), u32 ((A 0 >>> 32).setWidth 32),
+      u32 ((A 1).setWidth 32), u32 ((A 1 >>> 32).setWidth 32)]} :=
+    ⟨fun A => .array [u32 ((A 0).setWidth 32), u32 ((A 0 >>> 32).setWidth 32),
+      u32 ((A 1).setWidth 32), u32 ((A 1 >>> 32).setWidth 32)], fun _ => rfl⟩
+
+/-- The halves of the lanes A 0 and A 1 of 64 bits, low half first. -/
+def c32 (A : Nat → BitVec 64) : Val := c32Impl.1 A
+theorem c32_def (A) : c32 A = .array [u32 ((A 0).setWidth 32), u32 ((A 0 >>> 32).setWidth 32),
+    u32 ((A 1).setWidth 32), u32 ((A 1 >>> 32).setWidth 32)] := c32Impl.2 A
+
 theorem v64_congr {A B} (h0 : A 0 = B 0) (h1 : A 1 = B 1) : v64 A = v64 B := by
   rw [v64_def, v64_def]; unfold arr
   rw [vals_congr fun i hi => by rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl <;> assumption]
@@ -71,6 +94,20 @@ theorem two_v32 (A : Nat → BitVec 32) : checkValV2 (.array [u32 (A 0), u32 (A 
   change (true && (checkSimdLaneVal (.int .i32 false) (u32 (A 0)) &&
       (checkSimdLaneVal (.int .i32 false) (u32 (A 1)) && true))) = true
   rw [u32_sc, u32_sc, lane_check .i32 (A 0).isLt, lane_check .i32 (A 1).isLt]; rfl
+
+theorem four_v32 (a b c d : BitVec 32) :
+    checkValV2 (.array [u32 a, u32 b, u32 c, u32 d]) V32q = true := by
+  change (true && (checkSimdLaneVal (.int .i32 false) (u32 a) &&
+      (checkSimdLaneVal (.int .i32 false) (u32 b) && (checkSimdLaneVal (.int .i32 false) (u32 c) &&
+        (checkSimdLaneVal (.int .i32 false) (u32 d) && true))))) = true
+  rw [u32_sc, u32_sc, u32_sc, u32_sc, lane_check .i32 a.isLt, lane_check .i32 b.isLt,
+    lane_check .i32 c.isLt, lane_check .i32 d.isLt]; rfl
+
+@[mir_rule] theorem q32_check (A B) : checkValV2 (q32 A B) V32q = true := by
+  rw [q32_def]; exact four_v32 ..
+
+@[mir_rule] theorem c32_check (A) : checkValV2 (c32 A) V32q = true := by
+  rw [c32_def]; exact four_v32 ..
 
 @[mir_rule] theorem v8_check (D) : checkValV2 (v8 D) V8 = true := by rw [v8_def]; exact bv_v8 D
 @[mir_rule] theorem v64_check (A) : checkValV2 (v64 A) V64 = true := by
@@ -189,6 +226,52 @@ theorem dec_v64 {l : List AllocByte} {D} (hl : l.length = 16)
   rw [List.drop_zero] at h0
   rw [hl, decodeFixedChunks, h0, decodeFixedChunks, h1, List.drop_drop, List.drop_of_length_le
       (by omega), v64_def]; rfl
+
+/-- The low half of the word at byte j. -/
+theorem w32_low (D j : Nat) : w32 D j = (w64 D j).setWidth 32 := by
+  apply BitVec.eq_of_toNat_eq
+  unfold w32 w64
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+  omega
+
+/-- The high half of the word at byte j. -/
+theorem w32_high (D j : Nat) : w32 D (j + 4) = (w64 D j >>> 32).setWidth 32 := by
+  apply BitVec.eq_of_toNat_eq
+  unfold w32 w64
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, BitVec.toNat_ofNat,
+    show 8 * (j + 4) = 8 * j + 32 by omega, Nat.shiftRight_add, Nat.shiftRight_eq_div_pow _ 32,
+    Nat.shiftRight_eq_div_pow _ 32]
+  omega
+
+theorem dec_c32 {l : List AllocByte} {D} (hl : l.length = 16)
+    (hi : initBytes? l = some (leBytesOfNat 16 D)) :
+    decodeValV2 profileV2TargetEndian V32q l = .ok (some (c32 (wds D 0))) := by
+  have e (j : Nat) (hj : j + 4 ≤ 16) : decodeSimdLaneV2 profileV2TargetEndian (.int .i32 false)
+      ((l.drop j).take 4) = .ok (some (u32 (w32 D j))) := by
+    rw [u32_sc]
+    have hb := initBytes?_take 4 _ _ (initBytes?_drop j _ _ hi)
+    rw [leBytes_drop_take j 4 D 16 hj] at hb
+    have hn : ((l.drop j).take 4).length = 4 := by
+      rw [List.length_take, List.length_drop, hl]; exact Nat.min_eq_left (by omega)
+    refine dec_lane_of (by rw [hn]; rfl) hb ?_ (w32 D j).isLt
+    unfold w32; rw [natLe, BitVec.toNat_ofNat]
+  unfold decodeValV2
+  change (if (!true || !Nat.beq l.length 16) = true then _ else
+    match decodeFixedChunks 4 (decodeSimdLaneV2 profileV2TargetEndian (.int .i32 false)) 4 l with
+      | .error k => .error k
+      | .ok none => .ok none
+      | .ok (some vs) => .ok (some (.array vs)) : Except FaultKind (Option Val)) = _
+  have h0 := e 0 (by omega)
+  have h1 := e 4 (by omega)
+  have h2 := e 8 (by omega)
+  have h3 := e 12 (by omega)
+  rw [List.drop_zero] at h0
+  rw [show l.drop 8 = (l.drop 4).drop 4 by rw [List.drop_drop]] at h2
+  rw [show l.drop 12 = ((l.drop 4).drop 4).drop 4 by rw [List.drop_drop, List.drop_drop]] at h3
+  rw [hl, decodeFixedChunks, h0, decodeFixedChunks, h1, decodeFixedChunks, h2, decodeFixedChunks,
+    h3, List.drop_drop, List.drop_drop, List.drop_drop, List.drop_of_length_le (by omega)]
+  rw [c32_def, show wds D 0 0 = w64 D 0 from rfl, show wds D 0 1 = w64 D 8 from rfl,
+    ← w32_low, ← w32_high, ← w32_low, ← w32_high]; rfl
 end
 
 end Xxh

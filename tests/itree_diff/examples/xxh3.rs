@@ -9,7 +9,7 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
-//! 06c2a718e67fa26e2d33031d4a3834e815eca23e. From the Anneal root, run
+//! 7530c4f95fa2012e895fc57050ef8b84c52f3716. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
 //! with the pinned Rust and Lean toolchains on x86_64 Linux. This replays x86
 //! array loads, array stores and stripes on the whole crate. After the
@@ -207,7 +207,7 @@ fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
             "2027d5987d0172534fbf296c4fc01979140eac23606719ec07ab96bcb0b04afb"
         }
         (Mode::Hash, Build::Std, AARCH64) => {
-            "a13f677d398b862053b3985f1ccc84f1fa70974872a663bfe58b826b87981b0b"
+            "b7cdfe9799e4adab4fedbc77cde61914478ba1e24c2756222ca043531921c920"
         }
         _ => panic!("{target} needs --word, --scalar or --hash"),
     }
@@ -443,7 +443,7 @@ fn main() {
     let dir = tmp.path().canonicalize().unwrap();
     for (name, expected) in [
         ("lib.rs", "cc0f918b26e9a2470edad53c5aa1f033631a54114e2ed6293c9760b4f5d5d461"),
-        ("xxh3.rs", "fee28f308e75d58019645e3daff9a27714a8a7647ab76b911d5bbf9cca52cad0"),
+        ("xxh3.rs", "7e622d3fc3332c67bd4d684733ca00ba567f80cc4099b1582be920e9f38bdd32"),
     ] {
         fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
     }

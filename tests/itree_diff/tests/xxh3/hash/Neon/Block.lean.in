@@ -13,7 +13,8 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! The NEON function that accumulates up to a block of stripes. It keeps the
 products and the words of the stripes in four vectors of two lanes each, takes
-one stripe at a time, and swaps the lanes of the words once at the end. -/
+one stripe at a time and two vectors of it at a time, and swaps the lanes of
+the words once at the end. -/
 namespace Xxh
 set_option maxRecDepth 100000
 set_option maxHeartbeats 8000000
@@ -109,28 +110,28 @@ macro "block_neon " f:ident : command => `(
       cells 44 := enumS p (o + 64 * j) (k - j) j
     · exact four_congr (congrArg v64 (from_zero _).symm) rfl rfl rfl
     · mir_to 27 1
-      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 0)) using
+      mir_slot 86 := .ptr (ptr (some p) (o + 64 * j + 0)) using
         at_index p (o + 64 * j) 0 (by have := h'.fits; omega)
       mir_to 29 1
-      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 0)) using
-        at_index q (off + j * 8) 0 (by have := h''.fits; omega)
-      mir_to 27 1
-      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 16)) using
+      mir_slot 92 := .ptr (ptr (some p) (o + 64 * j + 16)) using
         at_index p (o + 64 * j) 16 (by have := h'.fits; omega)
-      mir_to 29 1
-      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 16)) using
+      mir_to 31 1
+      mir_slot 101 := .ptr (ptr (some q) (off + j * 8 + 0)) using
+        at_index q (off + j * 8) 0 (by have := h''.fits; omega)
+      mir_to 35 1
+      mir_slot 110 := .ptr (ptr (some q) (off + j * 8 + 16)) using
         at_index q (off + j * 8) 16 (by have := h''.fits; omega)
       mir_to 27 1
-      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 32)) using
+      mir_slot 86 := .ptr (ptr (some p) (o + 64 * j + 32)) using
         at_index p (o + 64 * j) 32 (by have := h'.fits; omega)
       mir_to 29 1
-      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 32)) using
-        at_index q (off + j * 8) 32 (by have := h''.fits; omega)
-      mir_to 27 1
-      mir_slot 78 := .ptr (ptr (some p) (o + 64 * j + 48)) using
+      mir_slot 92 := .ptr (ptr (some p) (o + 64 * j + 48)) using
         at_index p (o + 64 * j) 48 (by have := h'.fits; omega)
-      mir_to 29 1
-      mir_slot 87 := .ptr (ptr (some q) (off + j * 8 + 48)) using
+      mir_to 31 1
+      mir_slot 101 := .ptr (ptr (some q) (off + j * 8 + 32)) using
+        at_index q (off + j * 8) 32 (by have := h''.fits; omega)
+      mir_to 35 1
+      mir_slot 110 := .ptr (ptr (some q) (off + j * 8 + 48)) using
         at_index q (off + j * 8) 48 (by have := h''.fits; omega)
       mir_to 14 6
       mir_next ih
@@ -141,17 +142,17 @@ macro "block_neon " f:ident : command => `(
       · exact four_congr (sums_pair D j 0 (from_zero _).symm (by omega))
           (sums_pair D j 2 rfl (by omega)) (sums_pair D j 4 rfl (by omega))
           (sums_pair D j 6 rfl (by omega))
-    mir_to 50 1
-    mir_slot 128 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
+    mir_to 65 1
+    mir_slot 173 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
       Eq.refl (Val.ptr ⟨some c, .ofNat 0, .isize⟩)
-    mir_to 50 1
-    mir_slot 128 := .ptr ⟨some c, .ofNat 16, .isize⟩ using
+    mir_to 65 1
+    mir_slot 173 := .ptr ⟨some c, .ofNat 16, .isize⟩ using
       Eq.refl (Val.ptr ⟨some c, .ofNat 16, .isize⟩)
-    mir_to 50 1
-    mir_slot 128 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
+    mir_to 65 1
+    mir_slot 173 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
       Eq.refl (Val.ptr ⟨some c, .ofNat 32, .isize⟩)
-    mir_to 50 1
-    mir_slot 128 := .ptr ⟨some c, .ofNat 48, .isize⟩ using
+    mir_to 65 1
+    mir_slot 173 := .ptr ⟨some c, .ofNat 48, .isize⟩ using
       Eq.refl (Val.ptr ⟨some c, .ofNat 48, .isize⟩)
     mir_auto
     mir_done

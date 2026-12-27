@@ -130,7 +130,7 @@ def neonRule (t : Expr) : MetaM (Option Res) := do
   | _ => return none
 
 initialize
-  for n in [``v8, ``v64, ``v32, ``nlo, ``nshr, ``nmul, ``nprime] do
+  for n in [``v8, ``v64, ``v32, ``q32, ``c32, ``nlo, ``nshr, ``nmul, ``nprime] do
     blockedRef.modify (·.insert n)
   atomRef.set none
   let old ← memRuleRef.get

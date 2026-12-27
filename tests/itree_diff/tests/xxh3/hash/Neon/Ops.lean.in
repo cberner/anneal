@@ -178,6 +178,90 @@ variable (m : MemoryState) (A B : Nat → BitVec 64) (a b : Nat → BitVec 32)
   dsimp only
   rw [dec_v64 (D := D) (by rw [raw_len, leBytes_length]) (init_raw _)]; rfl
 
+/-- The halves of the words of the bytes. -/
+@[mir_rule] theorem run_cast32 (D : Nat) : execCoreCallOpWithMemOutcome m .neonReinterpretU32U8
+    [(V8, v8 D)] V32q = .ok (c32 (wds D 0)) m := by
+  refine congrArg (keepMem m) (a₁ := execNeonV2 .neonReinterpretU32U8 [(V8, v8 D)] V32q)
+      (a₂ := .ok _) ?_
+  change (if (!(true && (checkValV2 (v8 D) V8 && true))) = true then _ else
+    match encodeValV2 profileV2TargetEndian V8 (v8 D) with
+    | .error k => .error k
+    | .ok bytes => match decodeValV2 profileV2TargetEndian V32q bytes with
+      | .ok (some r) => .ok r
+      | .ok none => .error .undefined
+      | .error k => .error k : Except FaultKind Val) = _
+  rw [v8_check, enc_v8]
+  dsimp only
+  rw [dec_c32 (D := D) (by rw [raw_len, leBytes_length]) (init_raw _)]; rfl
+
+/-- The low halves of the four words of two vectors. -/
+@[mir_rule] theorem run_uzp1 : execCoreCallOpWithMemOutcome m .neonUzp1U32
+    [(V32q, c32 A), (V32q, c32 B)] V32q = .ok (q32 (nlo A) (nlo B)) m := by
+  refine congrArg (keepMem m) (a₁ := execNeonV2 .neonUzp1U32 [(V32q, c32 A), (V32q, c32 B)] V32q)
+      (a₂ := .ok _) ?_
+  have hA := c32_check A
+  have hB := c32_check B
+  rw [q32_def]
+  rw [c32_def] at hA hB ⊢
+  rw [c32_def]
+  change (if (!(true && (checkValV2 _ V32q && (checkValV2 _ V32q && true)))) = true then _ else
+    Except.ok (Val.array [u32 ((A 0).setWidth 32), u32 ((A 1).setWidth 32),
+      u32 ((B 0).setWidth 32), u32 ((B 1).setWidth 32)])) = _
+  rw [hA, hB]; rfl
+
+/-- The high halves of the four words of two vectors. -/
+@[mir_rule] theorem run_uzp2 : execCoreCallOpWithMemOutcome m .neonUzp2U32
+    [(V32q, c32 A), (V32q, c32 B)] V32q = .ok (q32 (nshr A 32) (nshr B 32)) m := by
+  refine congrArg (keepMem m) (a₁ := execNeonV2 .neonUzp2U32 [(V32q, c32 A), (V32q, c32 B)] V32q)
+      (a₂ := .ok _) ?_
+  have hA := c32_check A
+  have hB := c32_check B
+  rw [q32_def]
+  rw [c32_def] at hA hB ⊢
+  rw [c32_def]
+  change (if (!(true && (checkValV2 _ V32q && (checkValV2 _ V32q && true)))) = true then _ else
+    Except.ok (Val.array [u32 ((A 0 >>> 32).setWidth 32), u32 ((A 1 >>> 32).setWidth 32),
+      u32 ((B 0 >>> 32).setWidth 32), u32 ((B 1 >>> 32).setWidth 32)])) = _
+  rw [hA, hB]; rfl
+
+/-- The first two of four lanes. -/
+@[mir_rule] theorem run_low : execCoreCallOpWithMemOutcome m .neonGetLowU32
+    [(V32q, q32 a b)] V32 = .ok (v32 a) m := by
+  refine congrArg (keepMem m) (a₁ := execNeonV2 .neonGetLowU32 [(V32q, q32 a b)] V32)
+      (a₂ := .ok _) ?_
+  have h := q32_check a b
+  rw [v32_def]
+  rw [q32_def] at h ⊢
+  change (if (!(true && (checkValV2 _ V32q && true))) = true then _ else
+    Except.ok (Val.array [u32 (a 0), u32 (a 1)])) = _
+  rw [h]; rfl
+
+/-- The products of the last two of four lanes. -/
+@[mir_rule] theorem run_mlal_high (c d : Nat → BitVec 32) :
+    execCoreCallOpWithMemOutcome m .neonMlalHighU32
+    [(V64, v64 A), (V32q, q32 a b), (V32q, q32 c d)] V64 =
+    .ok (v64 (vadd A (nmul b d))) m := by
+  refine congrArg (keepMem m)
+      (a₁ := execNeonV2 .neonMlalHighU32 [(V64, v64 A), (V32q, q32 a b), (V32q, q32 c d)] V64)
+      (a₂ := .ok _) ?_
+  have hA := v64_check A
+  have hb := q32_check a b
+  have hd := q32_check c d
+  rw [v64_def (vadd _ _)]
+  rw [v64_lanes] at hA ⊢
+  rw [q32_def, u32_sc (b 0), u32_sc (b 1)] at hb ⊢
+  rw [q32_def, u32_sc (d 0), u32_sc (d 1)] at hd ⊢
+  change (if (!(true && (checkValV2 _ V64 && (checkValV2 _ V32q && (checkValV2 _ V32q && true))))) =
+      true then _ else
+    Except.ok (Val.array [neonLaneV2 .i64 ((BitVec.ofNat 128 (A 0).toNat).toNat +
+        (BitVec.ofNat 128 (b 0).toNat).toNat * (BitVec.ofNat 128 (d 0).toNat).toNat),
+      neonLaneV2 .i64 ((BitVec.ofNat 128 (A 1).toNat).toNat + (BitVec.ofNat 128 (b 1).toNat).toNat *
+          (BitVec.ofNat 128 (d 1).toNat).toNat)])) = _
+  rw [hA, hb, hd, half_bits, half_bits, half_bits, half_bits, lane_bits, lane_bits, mul_nat,
+      mul_nat,
+    neon_lane64 (x := A 0 + (b 0).setWidth 64 * (d 0).setWidth 64) (BitVec.toNat_add ..).symm,
+    neon_lane64 (x := A 1 + (b 1).setWidth 64 * (d 1).setWidth 64) (BitVec.toNat_add ..).symm]; rfl
+
 /-- The same number in both lanes. -/
 @[mir_rule] theorem run_dup (x : BitVec 32) : execCoreCallOpWithMemOutcome m (.simdSplat V32)
     [(.int .i32 false, u32 x)] V32 = .ok (v32 fun _ => x) m := by

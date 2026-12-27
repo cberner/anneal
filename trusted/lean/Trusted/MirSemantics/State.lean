@@ -2902,8 +2902,14 @@ noncomputable def refsValidInMemTb (m : MemoryState) (ty : MirTy) (v : Val)
   -- return boundaries before the reference-free fast path. An immediate
   -- Val.slicePtr carries a UInt64 length, so there are no metadata
   -- bytes with provenance here. Loads from memory still check the
-  -- original bytes in tbDecodeOwnedValid.
-  if !tbArcFieldsValid m ty v [] then .error .undefined
+  -- original bytes in tbDecodeOwnedValid. For a type that is no struct
+  -- or enum, tbArcFieldsValid is true. Not evaluating it then keeps
+  -- proofs about raw pointers small. Capture refuses an Arc in any
+  -- other container ("Arc<[u8]> requires a shared reference").
+  let badArc := match ty with
+    | .struct_ _ _ | .adtEnum _ _ => !tbArcFieldsValid m ty v []
+    | _ => false
+  if badArc then .error .undefined
   else if !tyHasRefV2 ty && !tyHasDynV2 ty then .ok ()
   else match ty with
     | .ref reqMut pt => refValidInMemTb m reqMut pt v facts ptSizeOpt vtables

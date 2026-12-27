@@ -764,6 +764,36 @@ fn tb_clones_an_arc_byte_wrapper_only_as_a_standalone_root() {
     }
 }
 
+/// `refsValidInMemTb` in `Trusted.MirSemantics.State` looks for an `Arc` only
+/// in structs and enums. Capture refuses every other type that has one. A Rust
+/// tuple is a struct in the model.
+#[test]
+fn tb_refuses_an_arc_in_other_containers() {
+    let same = |ty: &str| {
+        format!(
+            "use std::sync::Arc;
+             pub struct Page {{ bytes: Arc<[u8]>, number: u64 }}
+             pub fn same(x: {ty}) -> {ty} {{ x }}"
+        )
+    };
+    let args = ["--experimental-tree-borrows", "--panic=abort"];
+    let (manifest, _) = captured(&same("(Page, u8)"), &args);
+    assert_eq!(body(&manifest, "same")["local_tys"][1]["kind"], "struct");
+    for ty in [
+        "(Arc<[u8]>, u8)",
+        "Option<Arc<[u8]>>",
+        "[Arc<[u8]>; 1]",
+        "[Page; 1]",
+        "&[Page]",
+        "&(Arc<[u8]>, u8)",
+        "Vec<Page>",
+        "Box<Page>",
+    ] {
+        let reason = refused(&same(ty), &args);
+        assert!(reason.contains("Arc<[u8]> requires a shared reference"), "{ty}: {reason}");
+    }
+}
+
 #[test]
 fn tb_reads_a_scalar_in_a_shared_arc_record_only_by_copy() {
     let src = br#"

@@ -2719,10 +2719,11 @@ theorem refute_page_arc_option_loan :
      | _ => false) = true :=
   by decide +kernel
 
-/-- An inline page can be moved without borrowing it. On both input
-and return its Arc still needs live, aligned backing with allocation
-provenance, valid counters and initialized data, including at length
-zero where no data bytes need be read. -/
+/-- Guards `page_arc_move_validity` and `page_arc_move_enum`: an inline page can
+be moved without borrowing it. On both input and return its Arc still needs
+live, aligned backing with allocation provenance, valid counters and initialized
+data, including at length zero where no data bytes need be read. This also holds
+for the active variant of an enum. -/
 theorem refute_page_arc_move_validity :
     let check := fun idx p n align backing =>
       entryRefsValidTb { localFacts := [] } (pageState align [] backing []).mem idx
@@ -2730,8 +2731,13 @@ theorem refute_page_arc_move_validity :
     let h := arcHeader 2 1
     let one := h ++ [.init 7 none] ++ List.replicate 7 .uninit
     let p := pagePtr 2
+    let some := fun p =>
+      entryRefsValidTb { localFacts := [] } (pageState 3 [] h []).mem 1
+        [arcOption 8] [.adtVal 1
+          (.tuple [.tuple [.tuple [.slicePtr p 0], usizeScalarVal 41]])]
     check 1 p 0 3 h = true ∧
       check 0 p 1 3 one = true ∧
+      some p = true ∧ some (pagePtr 4) = false ∧
       check 1 ⟨none, 8, .isize⟩ 0 3 h = false ∧
       check 1 (pagePtr 4) 0 3 h = false ∧
       check 1 p 0 2 h = false ∧

@@ -1354,18 +1354,37 @@ def validateVendorAliases (env : Environment)
         fail (s!"disallowed vendor Miri export target {targetName} " ++
           s!"in {m}")
 
-/-- Collect validated `.repo`, correspondence, and `.vendorMiri` inventories
-from the full Pass 2 environment in a dedicated scope so `env` can be released
-before constructing the clean sysroot replay base under `-M8192`. The last
-result maps each constant to replay to its `moduleIndex`. -/
+/-- Import the full Pass 2 environment, validate it, and collect its `.repo`,
+correspondence, and `.vendorMiri` inventories. The first result is the
+environment as `importCorrEnv` returned it, and the last one maps each constant
+to replay to its `moduleIndex`.
+
+`verifyCorrConesAndClaims` reads the claims from this environment instead of
+importing the same modules once more. Lean maps the file of a module only once,
+at the address that the file names. When a process reads the file again, Lean
+copies it to the heap (`CompactedRegion.isMemoryMapped`). For all these modules,
+that is about 2500 of the 8192 MiB that `-M8192` allows.
+
+So the environment stays alive during the replay. Releasing it there does not
+save memory, because the claims would need the second import: the process would
+peak at about 8000 MiB instead of 5800.
+
+This is right as long as two things are true:
+
+- The claims need the same roots, search path, and import options as the checks
+  in this step.
+- No step between the import and the claims changes the environment. The checks
+  here only read it, and none returns another one. `replayCorrAndVendor` does
+  not get it, and starts from an import of the sysroot modules alone. -/
 def collectCorrEnv (j : Json) (sysrootStr : String)
     (foundation allTrusted allTheory vendorMiri : Array Name)
     (corrModSet : NameSet)
     (expectedIsMod : Std.HashMap Name Bool := {}) :
-    IO (Std.HashMap Name CorrOrigin × Std.HashMap Name ConstantInfo ×
+    IO (Environment × Std.HashMap Name CorrOrigin ×
       Std.HashMap Name ConstantInfo × Std.HashMap Name ConstantInfo ×
-      Array ConstantInfo × Array ConstantInfo × Std.HashMap Name Name ×
-      List Name × Array Name × Std.HashMap Name Nat) := do
+      Std.HashMap Name ConstantInfo × Array ConstantInfo ×
+      Array ConstantInfo × Std.HashMap Name Name × List Name × Array Name ×
+      Std.HashMap Name Nat) := do
   validateCorrSearchPathPreImport sysrootStr
     (foundation ++ allTrusted ++ allTheory ++ vendorMiri) expectedIsMod
   let env ← importCorrEnv (foundation ++ allTrusted ++ allTheory ++ vendorMiri)
@@ -1429,7 +1448,7 @@ def collectCorrEnv (j : Json) (sysrootStr : String)
   for replayLocals in [vendorReplayLocals, repoLocals] do
     for (n, _) in replayLocals do
       moduleIndices := moduleIndices.insert n (moduleIndex env n)
-  return (roles, repoLocals, corrLocals, vendorReplayLocals,
+  return (env, roles, repoLocals, corrLocals, vendorReplayLocals,
     repoAlternateProofs, vendorAlternateProofs, pairedUnsafeRecs, repoAltRoots,
     sysrootBaseMods, moduleIndices)
 
@@ -1503,20 +1522,18 @@ def replayCorrAndVendor (sysrootStr : String)
       s!"{corrLocals.size} correspondence declarations")
   return (miriReplayed, corrReplayed)
 
-/-- Verify the 36-root `Miri.Interpreter.ExecutionMachine` cone and—when
-Pass 2 correspondence modules are present—all 25 correspondence, choice-coupled,
-wiring, `AllowedStep` soundness, byte-codec, and `PurePanicHooks` claims,
-reference-evaluator independence, and the correspondence dependency cone in a
-dedicated scope. -/
-def verifyCorrConesAndClaims
-    (foundation allTrusted allTheory vendorMiri : Array Name)
+/-- Verify, in the environment `env` that `collectCorrEnv` imported, the 36-root
+`Miri.Interpreter.ExecutionMachine` cone and—when Pass 2 correspondence modules
+are present—all 25 correspondence, choice-coupled, wiring, `AllowedStep`
+soundness, byte-codec, and `PurePanicHooks` claims, reference-evaluator
+independence, and the correspondence dependency cone. -/
+def verifyCorrConesAndClaims (env : Environment)
     (roles : Std.HashMap Name CorrOrigin)
     (corrLocals : Std.HashMap Name ConstantInfo) (corrModSet : NameSet)
     (repoAltRoots : List Name) (repoAlternateProofs : Array ConstantInfo)
     (vendorAlternateProofs : Array ConstantInfo)
     (axiomPolicy : Array (String × String)) :
     IO (Array Name × Nat × Array Name × Nat) := do
-  let env ← importCorrEnv (foundation ++ allTrusted ++ allTheory ++ vendorMiri)
   let (miriAxioms, miriVisited) ←
     verifyMiriExecutionMachineCone env roles axiomPolicy
   let mut vendorAltRoots : List Name := []
@@ -1563,7 +1580,7 @@ iff the replayed correspondence count is positive) from the counts that
 `replayCorrAndVendor` takes from the replayed kernel environments, so
 `anneal-audit` can fail closed when correspondence replay is skipped. -/
 def auditCorrespondence (j : Json) (sysrootStr : String)
-    (spRaw : Array String) (foundation : Array Name) : IO Json := do
+    (foundation : Array Name) : IO Json := do
   let baseTrusted ← names j "trusted"
   let corrTrusted ← names j "corrTrusted"
   let baseTheory ← names j "theory"
@@ -1575,21 +1592,18 @@ def auditCorrespondence (j : Json) (sysrootStr : String)
   let corrModSet : NameSet := .ofList (corrTrusted.toList ++ corrTheory.toList)
   let expectedIsMod ←
     parseModuleIsModule j (allTrusted ++ allTheory ++ vendorMiri)
-  let (roles, repoLocals, corrLocals, vendorReplayLocals, repoAlternateProofs,
-      vendorAlternateProofs, _pairedUnsafeRecs, repoAltRoots, sysrootBaseMods,
-      moduleIndices) ←
+  let (env, roles, repoLocals, corrLocals, vendorReplayLocals,
+      repoAlternateProofs, vendorAlternateProofs, _pairedUnsafeRecs,
+      repoAltRoots, sysrootBaseMods, moduleIndices) ←
     collectCorrEnv j sysrootStr foundation allTrusted allTheory vendorMiri
       corrModSet expectedIsMod
   let (miriReplayed, corrReplayed) ←
     replayCorrAndVendor sysrootStr roles sysrootBaseMods vendorReplayLocals
       repoLocals corrLocals vendorAlternateProofs repoAlternateProofs
       (!corrModSet.isEmpty) moduleIndices
-  -- Restore the Pass 2 search path dropped during sysroot-only vendor replay.
-  initHermeticSearchPath sysrootStr (spRaw.toList.map System.FilePath.mk)
   let (miriAxioms, miriVisitedSize, corrAxioms, corrVisitedSize) ←
-    verifyCorrConesAndClaims foundation allTrusted allTheory vendorMiri roles
-      corrLocals corrModSet repoAltRoots repoAlternateProofs
-      vendorAlternateProofs axiomPolicy
+    verifyCorrConesAndClaims env roles corrLocals corrModSet repoAltRoots
+      repoAlternateProofs vendorAlternateProofs axiomPolicy
   return Json.mkObj [
     ("miriReplay", toJson true),
     ("miriReplayedDeclarations", toJson miriReplayed),

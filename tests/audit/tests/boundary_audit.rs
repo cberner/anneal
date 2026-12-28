@@ -67,6 +67,8 @@ mod pass1_scope_and_cache;
 mod pass1_tiers_and_theory;
 #[path = "boundary_audit/pass1_universes_and_framework.rs"]
 mod pass1_universes_and_framework;
+#[path = "boundary_audit/pass2_claims_environment.rs"]
+mod pass2_claims_environment;
 #[path = "boundary_audit/pass2_correspondence_audit.rs"]
 mod pass2_correspondence_audit;
 #[path = "boundary_audit/pass2_correspondence_non_backsliding.rs"]

@@ -1,0 +1,49 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.BlockScript
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Each block kernel consumes up to 16 stripes. The last call can consume
+zero stripes, even when the input includes a whole block. The accumulator,
+loop head and chunk iterator move when MIR inlines both paths of the 512-byte
+branch. The seeded paths name the derived secret E after entering the loop.
+The other paths already have E from the default secret. -/
+namespace Xxh
+
+set_option hygiene false in
+macro "mir_blocks_start_at " acc:num blocks:num prep:tactic : tactic => `(tactic| (
+  mir_enter
+  mir_to $blocks 0
+  mir_slot $acc := arr 8 ini using ini_arr
+  $prep))
+
+set_option hygiene false in
+macro "mir_blocks_one_at " acc:num blocks:num prep:tactic : tactic => `(tactic| (
+  mir_blocks_start_at $acc $blocks $prep
+  by_cases hr : (n - 1) / 64 = 0
+  all_goals mir_blocks_end))
+
+set_option hygiene false in
+macro "mir_blocks_loop_at " acc:num blocks:num chunks:num prep:tactic : tactic => `(tactic| (
+  mir_blocks_start_at $acc $blocks $prep
+  mir_to $blocks 6
+  mir_to $blocks 6
+  mir_loop i from 1 to (n - 1) / 1024
+    cells $acc := wv 8 (blks D E i),
+      $chunks := chunkS p (off + 1024 * i) ((n - 1) / 1024 * 16 - 16 * i) 16
+  · mir_to $blocks 6
+    mir_next ih))
+
+set_option hygiene false in
+macro "mir_blocks_many_at " acc:num blocks:num chunks:num prep:tactic : tactic => `(tactic| (
+  mir_blocks_loop_at $acc $blocks $chunks $prep
+  by_cases hr : (n - 1) / 64 = (n - 1) / 1024 * 16
+  all_goals mir_blocks_end))
+
+end Xxh

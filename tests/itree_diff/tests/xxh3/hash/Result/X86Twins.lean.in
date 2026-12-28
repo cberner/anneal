@@ -1,0 +1,44 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.FourX86
+import Result.Twins
+
+open Trusted.MirAst Trusted.MirSemantics
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- `--matrix` checks that each of these four captures for each platform
+differs from the corresponding GNU/Linux one only in the target field. -/
+def X86Results (q : Query) (t : CaptureTarget) : Prop :=
+  everyX86Machine { Captured.program with target := t } (FourHashes q) ∧
+  FourHashes q { NoStdBaseline.program with target := t } ∧
+  FourHashes q { NoStdAvx2.program with target := t } ∧
+  FourHashes q { NoStdAvx512f.program with target := t }
+
+private theorem x86_results (q : Query) (t : CaptureTarget)
+    (layout : t.layoutProfile = Captured.program.target.layoutProfile)
+    (order : targetByteOrder t = targetByteOrder Captured.program.target) :
+    X86Results q t :=
+  ⟨every_machine_retarget (four_x86 q) t layout order,
+    (four_baseline q).retarget t layout order,
+    (four_avx2 q).retarget t layout order,
+    (four_avx512 q).retarget t layout order⟩
+
+theorem four_x86_platforms (q : Query) :
+    X86Results q .x86_64UnknownLinuxMusl ∧
+    X86Results q .x86_64PcWindowsMsvc ∧
+    X86Results q .x86_64AppleDarwin :=
+  ⟨x86_results _ _ rfl rfl, x86_results _ _ rfl rfl, x86_results _ _ rfl rfl⟩
+
+/-- info: 'Xxh.four_x86_platforms' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms four_x86_platforms
+
+end Xxh

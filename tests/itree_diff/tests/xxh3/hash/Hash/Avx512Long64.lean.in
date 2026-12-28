@@ -1,0 +1,67 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.SimdBlockScript
+import Simd.Avx512Blocks64
+import Simd.Secret
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The seeded 64-bit AVX-512 hash visits individual stripes through 512
+bytes. Above that length it passes up to 16 stripes at a time to a kernel. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+private theorem hash64_large_avx512_stripe (w : Build)
+    {m p off D dD} (s) (hf : Fresh m)
+    (h : Buf m p off 64 D) (hD : Dflt dD) :
+    Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off 64, u64 s] m
+        (u64 (hl D 64 (sec dD s))) := by
+  mir_long_stripe_at 14 14 (generalize sec dD s = E)
+
+private theorem hash64_large_avx512_stripes (w : Build)
+    {m p off n D dD} (s) (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 < n) (h512 : n ≤ 512) :
+    Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off n, u64 s] m
+        (u64 (hl D n (sec dD s))) := by
+  have hb : (n - 1) / 1024 = 0 := by omega
+  mir_long_one_at 14 14 34 93 (generalize sec dD s = E)
+
+private theorem hash64_large_avx512_one (w : Build)
+    {m p off n D dD} (s) (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt dD) (h512 : 512 < n)
+    (hb : (n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off n, u64 s] m
+        (u64 (hl D n (sec dD s))) := by
+  mir_blocks_start_at 145 61 (generalize sec dD s = E)
+  have hr : (n - 1) / 64 ≠ 0 := by omega
+  mir_blocks_end
+
+private theorem hash64_large_avx512_many (w : Build)
+    {m p off n D dD} (s) (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt dD) (h512 : 512 < n)
+    (hb : ¬(n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off n, u64 s] m
+        (u64 (hl D n (sec dD s))) := by
+  mir_blocks_many_at 145 61 180 (generalize sec dD s = E)
+
+@[mir_spec] theorem hash64_large_avx512 (w : Build)
+    {m p off n D dD} (s) (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n) :
+    Rtn (P w) (fn% hash64_large_avx512) [slc (some p) off n, u64 s] m
+        (u64 (hl D n (sec dD s))) := by
+  by_cases h512 : n ≤ 512
+  · by_cases h0 : n = 64
+    · subst h0; exact hash64_large_avx512_stripe w s hf h hD
+    · exact hash64_large_avx512_stripes w s hf h hD (by omega) h512
+  have hbig : 512 < n := by omega
+  by_cases hb : (n - 1) / 1024 = 0
+  · exact hash64_large_avx512_one w s hf h hD hbig hb
+  · exact hash64_large_avx512_many w s hf h hD hbig hb
+
+end Xxh

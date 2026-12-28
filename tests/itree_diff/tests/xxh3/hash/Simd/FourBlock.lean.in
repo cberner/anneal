@@ -1,0 +1,37 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.BlockScript
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The Rust macros generate several copies of each block kernel.
+Prove the contract for each captured function so the call rule can look
+it up by its function number. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+set_option hygiene false in
+/-- Both the full blocks and the last block take k stripes. The last
+64-byte secret window starts at byte 8 * (k - 1) when k is positive. -/
+macro "mir_avx_block " fn:ident " by " script:tactic : command =>
+  `(command|
+    @[mir_spec] theorem $fn (w : Build) {m c al A p o n k D q off n' E}
+        (hf : Fresh m) (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+        (h' : Buf m p o n D) (h1 : 64 * k ≤ n) (hp : p ≠ c)
+        (h'' : Buf m q off n' E) (h2 : 8 * k + 56 ≤ n') (hq : q ≠ c) :
+        Wr (P w) (fn% $fn:ident) [.ptr ⟨some c, .ofNat 0, .isize⟩,
+            slc (some p) o k, slc (some q) off n'] m .unit [c]
+          fun m' => Cell m' c al (wv 8 (strs D E 0 A k)) := by
+      $script:tactic)
+
+end
+
+end Xxh

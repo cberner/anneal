@@ -19,6 +19,8 @@ the two possible answers for each. -/
 noncomputable abbrev std (avx2 avx512f : Bool) : Build :=
   let bodies := (onX86Machine Captured.program avx2 avx512f).bodies
   { hash64 := (bodies[fn% hash64_with_seed]?).getD (body% hash64_with_seed)
+    plain64 := (bodies[fn% hash64]?).getD (body% hash64_with_seed)
+    plain128 := (bodies[fn% hash128]?).getD (body% hash128_with_seed)
     hash128 := (bodies[fn% hash128_with_seed]?).getD (body% hash128_with_seed) }
 
 theorem P_std (avx2 avx512f : Bool) :

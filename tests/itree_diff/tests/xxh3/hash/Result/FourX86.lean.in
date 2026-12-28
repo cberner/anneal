@@ -1,0 +1,43 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.FourScalarX86
+import Hash.X86Long
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 16000000
+
+theorem four_avx2 (q : Query) : FourHashes q NoStdAvx2.program := by
+  by_cases hl : (inputOf q).length ≤ 240
+  · exact short_onlyAvx2 q hl
+  have hlong : 240 < (inputOf q).length := by omega
+  mir_long_build onlyAvx2
+
+theorem four_avx512 (q : Query) : FourHashes q NoStdAvx512f.program := by
+  by_cases hl : (inputOf q).length ≤ 240
+  · exact short_onlyAvx512f q hl
+  have hlong : 240 < (inputOf q).length := by omega
+  mir_long_build onlyAvx512f
+
+/-- Exact returns on the standard-library build for both answers to
+each of the two feature queries. -/
+theorem four_x86 (q : Query) : everyX86Machine Captured.program (FourHashes q) := by
+  by_cases hl : (inputOf q).length ≤ 240
+  · exact short_x86 q hl
+  have hlong : 240 < (inputOf q).length := by omega
+  apply every_machine
+  intro a b
+  cases a <;> cases b
+  · exact four_scalar q
+  · mir_long_build (std false true)
+  · mir_long_build (std true false)
+  · mir_long_build (std true true)
+
+end Xxh

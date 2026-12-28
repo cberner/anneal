@@ -38,67 +38,76 @@ theorem unseeded_args {q : Query} (h1 : validCallerMemory q.callerMem = true)
   obtain ⟨p, off, eh, hi⟩ := slice_in h1 hv hr
   exact ⟨p, off, e.trans (congrArg (fun a => [a]) eh), hi⟩
 
-private theorem seeded64_short {m p off n D} (s) (hf : Fresh m) (h1 : n ≤ 240)
-    (h : In m p off n D) :
-    Rtn (P generic) (fn% hash64_with_seed) [slc p off n, u64 s] m
-      (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat))) := by
-  mir_short short64
-
-private theorem seeded128_short {m p off n D} (s) (hf : Fresh m) (h1 : n ≤ 240)
-    (h : In m p off n D) :
-    Rtn (P generic) (fn% hash128_with_seed) [slc p off n, u64 s] m
-      (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
-  mir_short short128
-
-private theorem unseeded64_short {m p off n D} (hf : Fresh m) (h1 : n ≤ 240)
-    (h : In m p off n D) :
-    Rtn (P generic) (fn% hash64) [slc p off n] m
-      (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D 0))) := by
-  let s : BitVec 64 := 0
-  change Rtn (P generic) (fn% hash64) [slc p off n] m
-    (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat)))
-  mir_short short64
-
-private theorem unseeded128_short {m p off n D} (hf : Fresh m) (h1 : n ≤ 240)
-    (h : In m p off n D) :
-    Rtn (P generic) (fn% hash128) [slc p off n] m
-      (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D 0))) := by
-  let s : BitVec 64 := 0
-  change Rtn (P generic) (fn% hash128) [slc p off n] m
-    (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat)))
-  mir_short short128
-
 /-- The four public calls on a query return the reference digest and
 preserve the entire caller memory. Each call takes its own argument types. -/
-def FourHashes (q : Query) : Prop :=
-    (ValidEntryArgsV2 (body% hash64_with_seed) q →
-      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash64_with_seed)) q
+def FourHashes (q : Query) (program : Program) : Prop :=
+    (ValidEntryArgsV2 (bodyAt program (fn% hash64_with_seed)) q →
+      ReturnsExactlyV2 (entryProgForBody program (fn% hash64_with_seed)) q
         ⟨hash64Of q, q.callerMem⟩) ∧
-    (ValidEntryArgsV2 (body% hash128_with_seed) q →
-      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash128_with_seed)) q
+    (ValidEntryArgsV2 (bodyAt program (fn% hash128_with_seed)) q →
+      ReturnsExactlyV2 (entryProgForBody program (fn% hash128_with_seed)) q
         ⟨hash128Of q, q.callerMem⟩) ∧
-    (ValidEntryArgsV2 (body% hash64) q →
-      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash64)) q
+    (ValidEntryArgsV2 (bodyAt program (fn% hash64)) q →
+      ReturnsExactlyV2 (entryProgForBody program (fn% hash64)) q
         ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) 0), q.callerMem⟩) ∧
-    (ValidEntryArgsV2 (body% hash128) q →
-      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash128)) q
+    (ValidEntryArgsV2 (bodyAt program (fn% hash128)) q →
+      ReturnsExactlyV2 (entryProgForBody program (fn% hash128)) q
         ⟨u128 (Anneal.XXH3.XXH3_128bits_withSeed (inputOf q) 0), q.callerMem⟩)
 
-/-- All valid queries of up to 240 bytes return normally with the reference
-digest and unchanged caller memory, at either width and with any seed. -/
-theorem short_public_hashes (q : Query) (hl : (inputOf q).length ≤ 240) :
-    FourHashes q := by
-  refine ⟨fun hq => query64 generic_selects hq (seeded64_short _ (entry_fresh hq.1) hl),
-    fun hq => query128 generic_selects hq (seeded128_short _ (entry_fresh hq.1) hl), ?_, ?_⟩
+set_option hygiene false in
+/-- Discharge the four short paths for one concrete set of selectors. -/
+macro "mir_short_build " w:term:arg : tactic => `(tactic| (
+  have hw : Selects $w :=
+    ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+  have seeded64_short {m p off n D} (s) (hf : Fresh m) (h1 : n ≤ 240)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash64_with_seed) [slc p off n, u64 s] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat))) := by
+    mir_short short64
+
+  have seeded128_short {m p off n D} (s) (hf : Fresh m) (h1 : n ≤ 240)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash128_with_seed) [slc p off n, u64 s] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+    mir_short short128
+
+  have unseeded64_short {m p off n D} (hf : Fresh m) (h1 : n ≤ 240)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash64) [slc p off n] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D 0))) := by
+    let s : BitVec 64 := 0
+    change Rtn (P $w) (fn% hash64) [slc p off n] m
+      (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat)))
+    mir_short short64
+
+  have unseeded128_short {m p off n D} (hf : Fresh m) (h1 : n ≤ 240)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash128) [slc p off n] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D 0))) := by
+    let s : BitVec 64 := 0
+    change Rtn (P $w) (fn% hash128) [slc p off n] m
+      (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat)))
+    mir_short short128
+
+  refine ⟨fun hq => query64 hw hq (seeded64_short _ (entry_fresh hq.1) hl),
+    fun hq => query128 hw hq (seeded128_short _ (entry_fresh hq.1) hl), ?_, ?_⟩
   · intro hq
     obtain ⟨p, off, e, hi⟩ := unseeded_args hq.1 hq.2.1 hq.2.2.1
     have h := unseeded64_short (entry_fresh hq.1) hl hi
     rw [← e] at h
-    exact h.exact (body := body% hash64) rfl (by constructor <;> rfl) hq rfl (plain_u64 _)
+    exact h.exact (body := bodyOf $w (fn% hash64)) rfl
+      (by constructor <;> rfl) hq rfl (plain_u64 _)
   · intro hq
     obtain ⟨p, off, e, hi⟩ := unseeded_args hq.1 hq.2.1 hq.2.2.1
     have h := unseeded128_short (entry_fresh hq.1) hl hi
     rw [← e] at h
-    exact h.exact (body := body% hash128) rfl (by constructor <;> rfl) hq rfl (plain_u128 _)
+    exact h.exact (body := bodyOf $w (fn% hash128)) rfl
+      (by constructor <;> rfl) hq rfl (plain_u128 _)))
+
+/-- All valid queries of up to 240 bytes return normally with the reference
+digest and unchanged caller memory, at either width and with any seed. -/
+theorem short_public_hashes (q : Query) (hl : (inputOf q).length ≤ 240) :
+    FourHashes q Captured.program := by
+  mir_short_build generic
 
 end Xxh

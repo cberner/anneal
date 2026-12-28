@@ -1,0 +1,40 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.BlockScript
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+@[mir_spec] theorem accumulate_block_neon_hash64 (w : Build)
+    {m c al A p o n k D q off n' E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m p o n D) (h1 : 64 * k ≤ n) (hp : p ≠ c) (h'' : Buf m q off n' E)
+    (h2 : 8 * k + 56 ≤ n') (hq : q ≠ c) :
+    Wr (P w) (fn% accumulate_block_neon_hash64)
+      [.ptr ⟨some c, .ofNat 0, .isize⟩, slc (some p) o k, slc (some q) off n'] m .unit [c]
+      fun m' => Cell m' c al (wv 8 (strs D E 0 A k)) := by
+  mir_neon_block
+
+@[mir_spec] theorem accumulate_block_neon_hash64_unseeded (w : Build)
+    {m c al A p o n k D q off n' E} (hf : Fresh m)
+    (h : Cell m c al (wv 8 A)) (hal : 3 ≤ al)
+    (h' : Buf m p o n D) (h1 : 64 * k ≤ n) (hp : p ≠ c) (h'' : Buf m q off n' E)
+    (h2 : 8 * k + 56 ≤ n') (hq : q ≠ c) :
+    Wr (P w) (fn% accumulate_block_neon_hash64_unseeded)
+      [.ptr ⟨some c, .ofNat 0, .isize⟩, slc (some p) o k, slc (some q) off n'] m .unit [c]
+      fun m' => Cell m' c al (wv 8 (strs D E 0 A k)) := by
+  mir_neon_block
+
+end
+
+end Xxh

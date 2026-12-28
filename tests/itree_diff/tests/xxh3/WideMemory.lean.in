@@ -119,8 +119,12 @@ theorem ref_array {m : MemoryState} {req : Mutability}
   rw [hFind]
   dsimp only
   rw [hLive, hBounds, hAlign, hm, hBytes, profileV2TargetEndian, hv]
-  have hs : isSupportedV2PointeeTy (.array (.int w false) k) = true := rfl
-  rw [hs, show tyContainsUnsafeCellOrAtomic (.array (.int w false) k) = false from rfl]
+  rw [show isKeyEnumReceiverV2 (.array (.int w false) k) = false from rfl,
+    show unsupportedSizedRefV2 (.array (.int w false) k) = false from rfl,
+    show tyContainsUnsafeCellOrAtomic (.array (.int w false) k) = false from rfl]
+  dsimp only
+  rw [show isByteViewV2 (.array (.int w false) k) = false from rfl,
+    show keyBufferLoansV2 m (.array (.int w false) k) (.array vs) = .ok [] from rfl]
   dsimp only [recOwnedValidFromV2, recOwnedValidAtV2, recOwnedWalkV2, recResolveV2]
   rw [nvs, nat_beq_refl, recInts]
   rfl

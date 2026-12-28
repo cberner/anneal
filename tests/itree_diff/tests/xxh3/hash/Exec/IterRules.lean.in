@@ -27,24 +27,130 @@ def pollR (m : MemoryState) (c : AllocId) (store : MemPlace → Val → Except F
 
 theorem Codec.poll {m ty v b c al step store} (C : Codec ty v b) (hal : 3 ≤ al)
     (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
-    (hv : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok ()) :
+    (hv : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok ())
+    (hc : isBufferCursorV2 ty = false := by rfl) :
     execIteratorNext m ty ⟨some c, 0, .isize⟩ step store = pollR m c store (step v) := by
   obtain ⟨k, hl, hk⟩ := C.lay
   unfold execIteratorNext
   rw [hv, hl]
   dsimp only
   rw [C.take hal e hl]
-  rfl
+  dsimp only
+  generalize step v = r
+  cases r with
+  | error => rfl
+  | ok r =>
+    obtain ⟨item, updated⟩ := r
+    cases item with
+    | optionVal o =>
+      cases o with
+      | none =>
+        dsimp only [pollR]
+        split
+        · rw [hc]; rfl
+        · rfl
+      | some => rfl
+    | _ => rfl
 
 theorem iter_admitted {l fs} (h : isScalarIteratorState (.struct_ l fs) = true) :
-    (!isSupportedV2PointeeTy (.struct_ l fs) && !(isIteratorReceiverV2
-        (.struct_ l fs) || isOwnedDataTyV2 (.struct_ l fs))) = false := by
+    unsupportedSizedRefV2 (.struct_ l fs) = false := by
   have : isIteratorReceiverV2 (.struct_ l fs) = true := by
     unfold isIteratorReceiverV2; split
     · rfl
     · rfl
     · exact h
-  rw [this, Bool.true_or, Bool.not_true, Bool.and_false]
+  simp only [unsupportedSizedRefV2, this, Bool.or_true, Bool.true_or, Bool.not_true, Bool.and_false]
+
+/-- The layout numbers of iterator states are apart from those of the records
+of a program and of stored pairs. -/
+theorem iter_id {l fs} (h : isScalarIteratorState (.struct_ l fs) = true) :
+    Nat.ble l.id 4294967295 = false ∧ StructIdRangeV2.storedPair.has l.id = false := by
+  have hr : StructIdRangeV2.iteratorState.has l.id = true := by
+    generalize ht : MirTy.struct_ l fs = t at h
+    unfold isScalarIteratorState at h
+    split at h <;> cases ht <;> (try simp only [Bool.and_eq_true] at h) <;>
+      first | exact h | exact h.1 | exact h.1.1 | exact h.1.1.1 | cases h
+  have ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp hr
+  have h1 : 4294967296 ≤ l.id := Nat.le_of_ble_eq_true h1
+  have h2 : l.id + 1 ≤ 8589934592 := Nat.le_of_ble_eq_true h2
+  refine ⟨ble_false (by omega), ?_⟩
+  unfold StructIdRangeV2.has
+  rw [show Nat.ble StructIdRangeV2.storedPair.start l.id = false from
+    ble_false (by change l.id < 30064771072; omega)]
+  rfl
+
+/-- Refute a test for a record with another layout number. -/
+macro "other_number " t:ident : tactic =>
+  `(tactic| (unfold $t; split <;> first
+    | rfl
+    | (rename_i he; cases he; simp only [*, Bool.false_and])))
+
+/-- An iterator over slices is no view of bytes. -/
+theorem iter_view {l fs} (h : isScalarIteratorState (.struct_ l fs) = true) :
+    isByteViewV2 (.struct_ l fs) = false := by
+  have ⟨hid, _⟩ := iter_id h
+  obtain ⟨id, size, al, offs⟩ := l
+  dsimp only at hid
+  other_number isByteViewV2
+
+/-- An iterator over slices lends no buffer. -/
+theorem iter_loans {m : MemoryState} {l fs v} (h : isScalarIteratorState (.struct_ l fs) = true) :
+    keyBufferLoansV2 m (.struct_ l fs) v = .ok [] := by
+  have ⟨hid, hp⟩ := iter_id h
+  have service : ∀ mu e, isServiceFieldV2 (.ref mu (.slice e)) = false :=
+    fun mu _ => by cases mu <;> rfl
+  have shape : isBorrowingBufferV2 (.struct_ l fs) = false ∧
+      isServiceQueryV2 (.struct_ l fs) = false ∧ isPairCursorV2 (.struct_ l fs) = false ∧
+      isTxnRecord (.struct_ l fs) = false ∧ arcServiceLayout (.struct_ l fs) = none := by
+    generalize ht : MirTy.struct_ l fs = t at h
+    unfold isScalarIteratorState at h
+    split at h <;> cases ht <;> first
+      | (cases h; done)
+      | (refine ⟨rfl, ?_, ?_, ?_, ?_⟩
+         · unfold isServiceQueryV2
+           simp only [List.filter, service]
+           rfl
+         · unfold isPairCursorV2; split <;> first | rfl | (rename_i he; cases he)
+         · unfold isTxnRecord; split <;> first | rfl | (rename_i he; cases he)
+         · unfold arcServiceLayout; split <;> first | rfl | (rename_i he; cases he))
+  obtain ⟨id, size, al, offs⟩ := l
+  dsimp only at hid hp
+  unfold keyBufferLoansV2 isBufferViewV2
+  rw [shape.1, shape.2.1, shape.2.2.1, shape.2.2.2.1, shape.2.2.2.2]
+  clear shape service h
+  rw [show isBytePairV2 (.struct_ ⟨id, size, al, offs⟩ fs) = false by other_number isBytePairV2,
+    show isBranchEnvV2 (.struct_ ⟨id, size, al, offs⟩ fs) = false by other_number isBranchEnvV2,
+    show isEntryMapperEnv (.struct_ ⟨id, size, al, offs⟩ fs) = false by
+      other_number isEntryMapperEnv,
+    show isLeafFactory (.struct_ ⟨id, size, al, offs⟩ fs) = false by other_number isLeafFactory,
+    show isSharedQueryEnv (.struct_ ⟨id, size, al, offs⟩ fs) = false by
+      other_number isSharedQueryEnv,
+    show isRemovalPlanV2 (.struct_ ⟨id, size, al, offs⟩ fs) = false by
+      other_number isRemovalPlanV2,
+    show isEntryViewV2 (.struct_ ⟨id, size, al, offs⟩ fs) = false by other_number isEntryViewV2,
+    show isServiceBufferV2 (.struct_ ⟨id, size, al, offs⟩ fs) = false by
+      unfold isServiceBufferV2; simp only [hid, Bool.false_and]]
+  rfl
+
+/-- The items of a scalar iterator are no borrowed byte slices. -/
+theorem iter_items {l fs} (h : isScalarIteratorState (.struct_ l fs) = true) :
+    isBufferCursorV2 (.struct_ l fs) = false := by
+  have plain : ∀ e, isArrayEqElemSupported e = true →
+      isByteCow e = false ∧ isBytePairV2 e = false := by
+    intro e h
+    cases e <;> first | exact ⟨rfl, rfl⟩ | cases h
+  generalize ht : MirTy.struct_ l fs = t at h
+  unfold isScalarIteratorState at h
+  split at h <;> cases ht <;> unfold isBufferCursorV2 isBufferCursorWith <;> split <;> first
+    | rfl
+    | (cases h; done)
+    | (rename_i he; cases he; done)
+    | (rename_i he; cases he
+       first
+         | (have ⟨p1, p2⟩ := plain _ (Bool.and_eq_true_iff.mp h).2
+            simp only [p1, p2, Bool.or_false, Bool.and_false]; done)
+         | exact Bool.and_false _)
+
 section
 variable {m : MemoryState} {c : AllocId} {al i : Nat} {mu mu' mu'' : Mutability} {e e' e'' : MirTy}
     {p p' p'' : AllocId} {o o' o'' n n' n'' k : Nat}
@@ -56,6 +162,7 @@ theorem enum_valid (h1 : o < 18446744073709551616) (h2 : n < 1844674407370955161
         (hp : tyContainsUnsafeCellOrAtomic (EnumT i mu e) = false) :
     refValidInMem m .mut (EnumT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (enum_codec h1 h2 h3).valid hal h rfl (iter_admitted hs) hp rfl (by rw [usz_def]; rfl)
+    (iter_view hs) (iter_loans hs)
 
 theorem enum_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
@@ -64,7 +171,7 @@ theorem enum_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 1844674
         (hp : tyContainsUnsafeCellOrAtomic (EnumT i mu e) = false) :
     execIteratorNext m (EnumT i mu e) ⟨some c, 0, .isize⟩ step store = pollR m c store
         (step (.tuple [sp p o n, usz k])) :=
-  (enum_codec h1 h2 h3).poll hal h (enum_valid h1 h2 h3 hal h hs hp)
+  (enum_codec h1 h2 h3).poll hal h (enum_valid h1 h2 h3 hal h hs hp) (iter_items hs)
 
 theorem zip_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) (hal : 3 ≤ al)
@@ -73,6 +180,7 @@ theorem zip_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616
         (hp : tyContainsUnsafeCellOrAtomic (ZipT i mu e mu' e') = false) :
     refValidInMem m .mut (ZipT i mu e mu' e') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (zip_codec h1 h2 h3 h4).valid hal h rfl (iter_admitted hs) hp rfl rfl
+    (iter_view hs) (iter_loans hs)
 
 theorem zip_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616) (hal : 3 ≤ al)
@@ -81,7 +189,7 @@ theorem zip_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744
         (hp : tyContainsUnsafeCellOrAtomic (ZipT i mu e mu' e') = false) :
     execIteratorNext m (ZipT i mu e mu' e') ⟨some c, 0, .isize⟩ step store = pollR m c store
         (step (.tuple [sp p o n, sp p' o' n'])) :=
-  (zip_codec h1 h2 h3 h4).poll hal h (zip_valid h1 h2 h3 h4 hal h hs hp)
+  (zip_codec h1 h2 h3 h4).poll hal h (zip_valid h1 h2 h3 h4 hal h hs hp) (iter_items hs)
 
 theorem zip3_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616)
@@ -92,6 +200,7 @@ theorem zip3_valid (h1 : o < 18446744073709551616) (h2 : n < 1844674407370955161
         (hp : tyContainsUnsafeCellOrAtomic (Zip3T i mu e mu' e' mu'' e'') = false) :
     refValidInMem m .mut (Zip3T i mu e mu' e' mu'' e'') (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (zip3_codec h1 h2 h3 h4 h5 h6).valid hal h rfl (iter_admitted hs) hp rfl rfl
+    (iter_view hs) (iter_loans hs)
 
 theorem zip3_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : o' < 18446744073709551616) (h4 : n' < 18446744073709551616)
@@ -103,6 +212,7 @@ theorem zip3_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 1844674
     execIteratorNext m (Zip3T i mu e mu' e' mu'' e'') ⟨some c, 0, .isize⟩ step store =
         pollR m c store (step (.tuple [sp p o n, sp p' o' n', sp p'' o'' n''])) :=
   (zip3_codec h1 h2 h3 h4 h5 h6).poll hal h (zip3_valid h1 h2 h3 h4 h5 h6 hal h hs hp)
+    (iter_items hs)
 
 theorem chunk_valid (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
@@ -111,6 +221,7 @@ theorem chunk_valid (h1 : o < 18446744073709551616) (h2 : n < 184467440737095516
         (hp : tyContainsUnsafeCellOrAtomic (ChunkT i mu e) = false) :
     refValidInMem m .mut (ChunkT i mu e) (.ptr ⟨some c, 0, .isize⟩) = .ok () :=
   (chunk_codec h1 h2 h3).valid hal h rfl (iter_admitted hs) hp rfl (by rw [usz_def]; rfl)
+    (iter_view hs) (iter_loans hs)
 
 theorem chunk_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 18446744073709551616)
     (h3 : k < 18446744073709551616) (hal : 3 ≤ al)
@@ -119,7 +230,7 @@ theorem chunk_poll {step store} (h1 : o < 18446744073709551616) (h2 : n < 184467
         (hp : tyContainsUnsafeCellOrAtomic (ChunkT i mu e) = false) :
     execIteratorNext m (ChunkT i mu e) ⟨some c, 0, .isize⟩ step store = pollR m c store
         (step (.tuple [sp p o n, usz k, .unit])) :=
-  (chunk_codec h1 h2 h3).poll hal h (chunk_valid h1 h2 h3 hal h hs hp)
+  (chunk_codec h1 h2 h3).poll hal h (chunk_valid h1 h2 h3 hal h hs hp) (iter_items hs)
 end
 end
 attribute [mir_rule] wv_len

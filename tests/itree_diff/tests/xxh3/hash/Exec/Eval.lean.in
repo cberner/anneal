@@ -852,23 +852,6 @@ elab "mir_step" n:(ppSpace num)? : tactic => do
   for _ in [0:(n.map (·.getNat)).getD 1] do
     replaceMainGoal [← stepGoal (← getMainGoal)]
 
-/-- Run until a call, a return, an undecided branch or a missing rule. -/
-def runTac (verbose : Bool) : TacticM Unit := do
-  let mut go := true
-  while go do
-    let g ← getMainGoal
-    if ← atCall g then go := false
-    else
-      let saved ← saveState
-      try replaceMainGoal [← stepGoal g]
-      catch e =>
-        saved.restore
-        if verbose then logInfo e.toMessageData
-        go := false
-
-elab "mir_run" : tactic => runTac false
-elab "mir_run?" : tactic => runTac true
-
 /-- After a callee returns r in memory m, evaluate the rest of the return
 transition. -/
 noncomputable def resume (p : Program) (f : Nat) (rd : Option Place) (rt : Option BasicBlockId)
@@ -1051,10 +1034,6 @@ theorem Reach.ret {p : Program} {f args rd rt caller rest cm m v Q} (hf : Ret p 
     Reach p ⟨entry p f args rd rt :: caller :: rest, cm, m⟩ Q :=
   Reach.call hf hb fun _ _ ⟨h1, h2⟩ => h1 ▸ h2 ▸ k
 
-/-- Use the contract of a function that leaves memory unchanged, then run on. -/
-macro "mir_ret " h:term : tactic =>
-  `(tactic| (refine Reach.ret $h rfl ?_; mir_after; mir_run))
-
 /-- x abbreviates the word e. -/
 def Named {α : Sort u} (x e : α) : Prop := e = x
 theorem Named.intro {α : Sort u} {P : α → Prop} (e : α) (k : ∀ x, Named x e → P x) : P e := k e rfl
@@ -1079,12 +1058,13 @@ partial def nameWords (g : MVarId) : MetaM MVarId := g.withContext do
   let t ← Core.betaReduce (← g''.getType)
   nameWords (← g''.replaceTargetDefEq t)
 
-/-- Replace the names by what they abbreviate. -/
-def unname (g : MVarId) : MetaM MVarId := do
+/-- Replace the names by what they abbreviate, except for those in old. -/
+def unname (g : MVarId) (old : LocalContext := {}) : MetaM MVarId := do
   let mut g := g
   let hs ← g.withContext do
     let mut out := #[]
-    for d in ← getLCtx do if d.type.isAppOf ``Named then out := out.push d.fvarId
+    for d in ← getLCtx do
+      if d.type.isAppOf ``Named && !old.contains d.fvarId then out := out.push d.fvarId
     return out
   for h in hs.reverse do
     g ← g.withContext do
@@ -1100,6 +1080,41 @@ def unname (g : MVarId) : MetaM MVarId := do
 
 elab "mir_name" : tactic => do replaceMainGoal [← nameWords (← getMainGoal)]
 elab "mir_unname" : tactic => do replaceMainGoal [← unname (← getMainGoal)]
+
+/-- Enter a callee with names for the large words. The kernel may compare two
+arguments of the call here, and it unfolds a product with a large literal one
+unit at a time. -/
+def enterGoal (g : MVarId) : MetaM MVarId := do
+  let old ← g.withContext getLCtx
+  let g ← unname (← stepGoal (← nameWords g)) old
+  let new ← g.withContext do return (← getLCtx).getFVarIds.filter (!old.contains ·)
+  g.tryClearMany new
+
+/-- Run until a call, a return, an undecided branch or a missing rule. -/
+def runTac (verbose : Bool) : TacticM Unit := do
+  let mut go := true
+  while go do
+    let g ← getMainGoal
+    if ← atCall g then go := false
+    else
+      let saved ← saveState
+      try
+        let g' ← stepGoal g
+        if ← atCall g' then
+          saved.restore
+          replaceMainGoal [← enterGoal g]
+        else replaceMainGoal [g']
+      catch e =>
+        saved.restore
+        if verbose then logInfo e.toMessageData
+        go := false
+
+elab "mir_run" : tactic => runTac false
+elab "mir_run?" : tactic => runTac true
+
+/-- Use the contract of a function that leaves memory unchanged, then run on. -/
+macro "mir_ret " h:term : tactic =>
+  `(tactic| (refine Reach.ret $h rfl ?_; mir_after; mir_run))
 
 /-- Finish a function that leaves memory unchanged. -/
 macro "mir_end" : tactic => `(tactic| (mir_done; refine ⟨?_, rfl⟩; mir_unname))

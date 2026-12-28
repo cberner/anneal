@@ -239,21 +239,36 @@ fn onboarding_init_and_diagnostic_hints_e2e() {
     );
 }
 
-#[test]
-fn init_profile_v2_reaches_body_goals_with_and_without_x86_detection() {
-    use crate::helpers::{
-        expect_failed, run_verify_inv, stage_work_files, verify_invocation, with_host_cargo_env,
-    };
+/// Stage `files` for runs whose proofs use an automatic checker. Every run
+/// replays the soundness proof of the checker, which can take longer than the
+/// default limit of the suite on a busy machine.
+fn stage_for_checkers(prefix: &str, files: &[(&str, &[u8])]) -> anneal_testkit::StagedWorkspace {
+    let limit = std::time::Duration::from_secs(900);
+    let mut builder = anneal_testkit::WorkspaceBuilder::new(prefix, limit).unwrap();
+    for (path, contents) in files {
+        builder.write_work_file(path, contents).unwrap();
+    }
+    builder.stage().unwrap()
+}
+
+/// Stage a crate with the untouched `init --profile v2` starter, and the
+/// `verify` invocation for it.
+fn staged_v2_starter() -> (anneal_testkit::StagedWorkspace, anneal_testkit::Invocation) {
+    use crate::helpers::{verify_invocation, with_host_cargo_env};
 
     let manifest = b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
     let source = br#"pub fn load(x: &u64) -> u64 { *x }
+
+pub fn unchecked(xs: &[u64], i: usize) -> u64 {
+    unsafe { *xs.get_unchecked(i) }
+}
 
 pub fn detect() -> bool {
     std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("avx512f")
 }
 "#;
     let staged =
-        stage_work_files("anneal-init-v2-", &[("Cargo.toml", manifest), ("src/lib.rs", source)]);
+        stage_for_checkers("anneal-init-v2-", &[("Cargo.toml", manifest), ("src/lib.rs", source)]);
     let cli = workspace_tools().cli.as_deref().unwrap();
     let init = Command::new(cli)
         .current_dir(staged.work_dir())
@@ -261,14 +276,23 @@ pub fn detect() -> bool {
         .output()
         .unwrap();
     assert!(init.status.success(), "{init:?}");
-
-    // The same starter must fit both captures. Selecting only `load` keeps
-    // Profile v2 but removes the detectors from the program.
     let verify = with_host_cargo_env(
         &staged,
         verify_invocation(&[]).arg("--manifest-path=Cargo.toml").arg("--proof-dir=proof"),
     );
-    for (inv, detects) in [(verify.clone(), true), (verify.arg("--select").arg("load"), false)] {
+    (staged, verify)
+}
+
+#[test]
+fn init_profile_v2_reaches_body_goals_with_and_without_x86_detection() {
+    use crate::helpers::{expect_failed, run_verify_inv};
+
+    // The same starter must fit every capture. Selecting only `unchecked` keeps
+    // Profile v2 but removes the detectors from the program. The starter proves
+    // neither capture by itself.
+    let (staged, verify) = staged_v2_starter();
+    let unchecked = verify.clone().arg("--select").arg("unchecked");
+    for (inv, detects) in [(verify, true), (unchecked, false)] {
         let run = run_verify_inv(&staged, &inv);
         let failure =
             expect_failed(&run, 1, "proof_failed", Some("audit"), "BodyVerifiedWithCallSafetyV2");
@@ -347,4 +371,14 @@ pub fn detect() -> bool { std::is_x86_feature_detected!("avx2") }
             assert_eq!(found, expected, "{goal}, detects {detects}: {goals:#?}");
         }
     }
+}
+
+/// The starter proves safe code that `Anneal.AutoV2` supports as it is.
+#[test]
+fn init_profile_v2_proves_safe_code_without_edits() {
+    use crate::helpers::{expect_verified, run_verify_inv};
+
+    let (staged, verify) = staged_v2_starter();
+    let run = run_verify_inv(&staged, &verify.arg("--select").arg("load"));
+    expect_verified(&run, "selected_unit_verified", true);
 }

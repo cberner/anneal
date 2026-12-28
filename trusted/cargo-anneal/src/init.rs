@@ -161,22 +161,36 @@ fn cargo_proof_lean_v2() -> String {
 module
 prelude
 public import Expected
+import Anneal.AutoV2
 import Anneal.MirWp
 
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
+-- `programVerified_auto` proves that every captured body is safe if
+-- `Anneal.AutoV2` can check all of them. Its last argument proves the property
+-- of `Spec.specs`. If the check fails, the second alternative leaves a hole.
+-- `autoProgram_each` checks each body in a declaration of its own, so that a
+-- program with many bodies needs no more memory than one with few.
+--
 -- For `UnitTheoremV2` and `CrateTheoremV2`, fill each hole with a
 -- `BodyVerifiedWithCallSafetyV2` proof for every body. Prove `BodyVerifiedV2`
 -- (static admission and `WellFormedV2` for every valid `Query`, for example
--- by evaluating `execProgV2`). If the program calls an intra-crate `unsafe fn`,
--- also prove `CallSiteSafetyV2` for every valid `Query`.
+-- with `Anneal.AutoV2.safe_auto rfl (by decide +kernel)` for a body that the
+-- checker supports, or by evaluating `execProgV2`). If the program calls an
+-- intra-crate `unsafe fn`, also prove `CallSiteSafetyV2` for every valid
+-- `Query`.
 public theorem verify : Expected.claim := by
   refine ⟨rfl, ?_⟩
   have captured : ProgramVerifiedV2 Captured.program Spec.specs := by
-    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
-    exact ?_
+    first
+    | refine Anneal.AutoV2.programVerified_auto
+        (Anneal.AutoV2.autoProgram_each (by decide +kernel) ?_) True.intro
+      repeat (first | exact .nil | refine .cons (by decide +kernel) ?_)
+      done
+    | refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
+      exact ?_
 
   -- Two kinds of programs have more to prove. Their goals stay open after this
   -- block, so add the proofs below it.
@@ -422,14 +436,22 @@ pub fn run(args: InitArgs) -> Result<String, String> {
             .map(|parent| parent.join("proof"))
             .unwrap_or_else(|| PathBuf::from("proof"))
     });
-    let (spec, proof, example_cmd, profile_note) = match args.profile {
-        InitProfile::V1 => {
-            (cargo_spec_lean(), cargo_proof_lean(), "cargo anneal skill --example", "")
-        }
+    let (spec, proof, proof_note, profile_note) = match args.profile {
+        InitProfile::V1 => (
+            cargo_spec_lean(),
+            cargo_proof_lean(),
+            "`Proof.lean` starts with an incomplete `exact ?_` starter stub and will fail\n  \
+             verification until you complete the proof (run `cargo anneal init --standalone`\n  \
+             or `cargo anneal skill --example` for a complete passing proof).",
+            "",
+        ),
         InitProfile::V2 => (
             cargo_spec_lean_v2(),
             cargo_proof_lean_v2(),
-            "cargo anneal skill --example --profile v2",
+            "`Proof.lean` proves that every captured body is safe if the automatic checker\n  \
+             supports all of them. Otherwise an incomplete `exact ?_` hole remains, and\n  \
+             verification fails until you complete the proof (run\n  \
+             `cargo anneal skill --example --profile v2` for a complete passing proof).",
             "\nThe v2 starter checks only if capture emits MIR Profile v2\n(`program.mir_profile_version = 2`); scalar-only crates need the default\n`--profile v1` starter.\n",
         ),
     };
@@ -441,11 +463,9 @@ pub fn run(args: InitArgs) -> Result<String, String> {
     let select_flag = args.select.as_deref().map(|s| format!(" --select {s}")).unwrap_or_default();
     let list = created.iter().map(|p| format!("  {}", p.display())).collect::<Vec<_>>().join("\n");
     Ok(format!(
-        "Initialized Anneal proof files:\n{list}\n\nNote:\n  `Proof.lean` starts with an \
-         incomplete `exact ?_` starter stub and will fail\n  verification until you complete the \
-         proof (run `cargo anneal init --standalone`\n  or `{example_cmd}` for a complete passing \
-         proof).\n\nNext step:\n  Edit Spec.lean and Proof.lean, then run:\n  cargo anneal \
-         verify --manifest-path {} --proof-dir {}{select_flag}\n{profile_note}",
+        "Initialized Anneal proof files:\n{list}\n\nNote:\n  {proof_note}\n\nNext step:\n  \
+         Edit Spec.lean and Proof.lean, then run:\n  cargo anneal verify --manifest-path {} \
+         --proof-dir {}{select_flag}\n{profile_note}",
         manifest.display(),
         proof_dir.display()
     ))
@@ -967,6 +987,11 @@ mod tests {
         assert!(proof.starts_with("module\nprelude\npublic import Expected\n"));
         assert!(proof.contains("public theorem verify : Expected.claim := by\n"), "{proof}");
         assert!(proof.contains("UnitTheoremV2") && proof.contains("BodyVerifiedV2"), "{proof}");
+        assert!(
+            proof.contains("    | refine Anneal.AutoV2.programVerified_auto\n")
+                && proof.contains("refine .cons (by decide +kernel) ?_)\n      done\n"),
+            "{proof}"
+        );
         // The scaffold names the complete per-body obligation, which includes
         // call-site safety, not only the `BodyVerifiedV2` building block.
         assert!(

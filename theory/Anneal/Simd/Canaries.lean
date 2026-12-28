@@ -405,6 +405,77 @@ theorem neon_refusals :
     one (.neonShlU64 64) u64x2 a u64x2 = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+open Anneal.Simd.Neon in
+/-- One step of the two-pair block accumulator with a zero secret. The
+second pair needs a product wider than 32 bits and a wrapping sum. The
+input words are swapped only after the products have accumulated. -/
+theorem neon_block_pairs :
+    let run := execCoreCallOp MemoryState.empty
+    let a := u32x4Val 1 2 3 4
+    let b := u32x4Val 0xffffffff 6 7 8
+    let lo := u32x4Val 1 3 0xffffffff 7
+    let hi := u32x4Val 2 4 6 8
+    let x := (0x00000006ffffffff, 0x0000000800000007)
+    let swapped := pair (x.2, x.1)
+    let products := pair (0x60000000a, 55)
+    run (.simdSplat u64x2) [(.int .i64 false, .scalar ⟨.i64, false, 0⟩)]
+      u64x2 = .ok (pair (0, 0)) ∧
+    run .neonReinterpretU32U8 [(u8x16, bytes x)] simdU32x4 = .ok b ∧
+    run .neonUzp1U32 [(simdU32x4, a), (simdU32x4, b)] simdU32x4 = .ok lo ∧
+    run .neonUzp2U32 [(simdU32x4, a), (simdU32x4, b)] simdU32x4 = .ok hi ∧
+    run .neonGetLowU32 [(simdU32x4, lo)] u32x2 = .ok (half (1, 3)) ∧
+    run .neonGetLowU32 [(simdU32x4, hi)] u32x2 = .ok (half (2, 4)) ∧
+    run .neonMlalU32 [(u64x2, pair (11, 13)), (u32x2, half (1, 3)),
+      (u32x2, half (2, 4))] u64x2 = .ok (pair (13, 25)) ∧
+    run .neonMlalHighU32 [(u64x2, pair (16, 0xffffffffffffffff)),
+      (simdU32x4, lo), (simdU32x4, hi)] u64x2 = .ok products ∧
+    run (.neonExtU64 1) [(u64x2, pair x), (u64x2, pair x)] u64x2 =
+      .ok swapped ∧
+    run (.simdAdd u64x2) [(u64x2, products), (u64x2, swapped)] u64x2 =
+      .ok (pair (0xe00000011, 0x700000036)) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+open Anneal.Simd.Neon in
+/-- On big-endian AArch64, unzip starts with the second operand and
+`vmlal_high_u32` multiplies the first two lanes of each operand. -/
+theorem neon_big_endian :
+    let m := MemoryState.empty
+    let target := CaptureTarget.aarch64BeUnknownLinuxGnu
+    let run := @execCoreCallOpWithMemOutcome (targetByteOrder target) target.layoutProfile m
+    let a := (simdU32x4, u32x4Val 1 2 3 4)
+    let b := (simdU32x4, u32x4Val 5 6 7 8)
+    let x := bytes (0x0706050403020100, 0x0f0e0d0c0b0a0908)
+    run .neonReinterpretU32U8 [(u8x16, x)] simdU32x4 =
+      .ok (u32x4Val 0x00010203 0x04050607 0x08090a0b 0x0c0d0e0f) m ∧
+    run .neonUzp1U32 [a, b] simdU32x4 = .ok (u32x4Val 6 8 2 4) m ∧
+    run .neonUzp2U32 [a, b] simdU32x4 = .ok (u32x4Val 5 7 1 3) m ∧
+    run .neonGetLowU32 [a] u32x2 = .ok (half (3, 4)) m ∧
+    run .neonMlalHighU32 [(u64x2, pair (11, 13)), a, b] u64x2 =
+      .ok (pair (16, 25)) m :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+open Anneal.Simd.Neon in
+/-- All five operations require NEON. Check the exact signatures and the
+validity of lanes even when the operation discards them. -/
+theorem neon_block_refusals :
+    let run := execCoreCallOp MemoryState.empty
+    let a := (simdU32x4, u32x4Val 1 2 3 4)
+    let bad := Val.array [i32Val 1, u32Val 2, u32Val 3, u32Val 4]
+    let ops := [CoreCallOp.neonReinterpretU32U8, .neonUzp1U32, .neonUzp2U32,
+      .neonGetLowU32, .neonMlalHighU32]
+    ops.all isNeonCoreCall = true ∧
+    ops.all isPureValueCoreCallOpTb = true ∧
+    run .neonReinterpretU32U8 [(u8x16, bytes (1, 2))] u64x2 =
+      .error .unsupported ∧
+    run .neonUzp1U32 [a, (simdI32x4, i32x4Val 1 2 3 4)] simdU32x4 =
+      .error .unsupported ∧
+    run .neonUzp2U32 [a] simdU32x4 = .error .unsupported ∧
+    run .neonGetLowU32 [a] (.simd (.int .i32 false) 2 2) =
+      .error .unsupported ∧
+    run .neonMlalHighU32 [(u64x2, pair (1, 2)), a, (simdU32x4, bad)] u64x2 =
+      .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Simd.Canaries
 
 end

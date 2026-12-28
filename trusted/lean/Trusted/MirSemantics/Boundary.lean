@@ -772,6 +772,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .x86Detect _ _ | .neonDetect
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
   | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32
+  | .neonGetLowU32 | .neonMlalHighU32
   | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _ | .unitPartialEq _
   | .byteSliceCmp _ _ | .orderingTest _ | .orderingEq _ | .arrayAsSlice
   | .sliceSortByKey _
@@ -1016,6 +1018,8 @@ noncomputable def isNeonCoreCall : CoreCallOp → Bool
   | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
   | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
   | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32
+  | .neonGetLowU32 | .neonMlalHighU32 => true
   | _ => false
 
 /-- Whether a program and one of its bodies ask only for instructions that the

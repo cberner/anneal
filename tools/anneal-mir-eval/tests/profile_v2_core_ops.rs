@@ -468,6 +468,26 @@ fn lanes(bits: &[u64]) -> Val {
     Val::Array(bits.iter().copied().map(lane).collect())
 }
 
+#[test]
+fn mem_zeroed_decodes_every_signed_lane_of_the_accumulator() {
+    let zeroed = |ty: &Ty| json!({ "kind": "mem_zeroed", "ty": ty });
+    let elem = SimdElemTy::Int(IntTy { width: IntWidth::I64, signed: true });
+    for lanes in [4, 8] {
+        let v = vector_ty(lanes as u64);
+        let op = zeroed(&v);
+        for &target in targets::X86_TARGETS.iter().chain([&BIG_ENDIAN]) {
+            let got = call_for(target, &[], &op, &[], &v).0;
+            assert_eq!(got, Returned(Val::Array(vec![Val::i64(0); lanes])), "{target}");
+        }
+        assert_eq!(call(op.clone(), &[(U64, Val::u64(0))], &v), Unsupported);
+        let other = Ty::Simd { elem, lanes, align_log2: 3 };
+        assert_eq!(call(op, &[], &other), Unsupported);
+    }
+    // Three lanes would need tail padding to meet the alignment.
+    let padded = Ty::Simd { elem, lanes: 3, align_log2: 4 };
+    assert_eq!(call(zeroed(&padded), &[], &padded), Unsupported);
+}
+
 /// Lanes that differ in all of their dwords.
 const X: [u64; 8] = [
     0x0000_0001_ffff_ffff,

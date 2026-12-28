@@ -345,8 +345,8 @@ pub enum CoreCallOp {
     FmtWriteStr,
     /// Machine-wide std_detect result. See everyX86Machine in Lean.
     X86Detect { avx512f: bool },
-    /// `core::intrinsics::simd::simd_splat` or
-    /// `core::simd::Simd::<T, N>::splat`.
+    /// `core::intrinsics::simd::simd_splat`, `core::simd::Simd::<T, N>::splat`,
+    /// or the NEON splats `vdup_n_u32` and `vdupq_n_u64`.
     SimdSplat {
         ty: Ty,
     },
@@ -400,6 +400,14 @@ pub enum CoreCallOp {
     /// `vreinterpretq_u64_u8`. This and the variants below have one signature
     /// each, see `neon_signature`.
     NeonReinterpretU64U8,
+    /// `vreinterpretq_u32_u8` preserves the bytes in target byte order.
+    NeonReinterpretU32U8,
+    /// `vuzp1q_u32` selects even NEON lanes from both vectors.
+    NeonUzp1U32,
+    /// `vuzp2q_u32` selects odd NEON lanes from both vectors.
+    NeonUzp2U32,
+    /// `vget_low_u32` returns the low half in NEON lane order.
+    NeonGetLowU32,
     /// `vmovn_u64`: keep the low half of each lane.
     NeonMovnU64,
     /// `vshrn_n_u64`: shift right, then keep the low half of each lane.
@@ -422,6 +430,8 @@ pub enum CoreCallOp {
     NeonMullU32,
     /// `vmlal_u32`: add the product of `vmull_u32` to the first vector.
     NeonMlalU32,
+    /// `vmlal_high_u32` uses the high halves of both multiplicands.
+    NeonMlalHighU32,
     /// `core::intrinsics::simd::simd_add` on two `ty` operands.
     SimdAdd {
         ty: Ty,
@@ -1682,6 +1692,10 @@ impl Terminator {
                     | CoreCallOp::X86Detect { .. }
                     | CoreCallOp::NeonDetect
                     | CoreCallOp::NeonReinterpretU64U8
+                    | CoreCallOp::NeonReinterpretU32U8
+                    | CoreCallOp::NeonUzp1U32
+                    | CoreCallOp::NeonUzp2U32
+                    | CoreCallOp::NeonGetLowU32
                     | CoreCallOp::NeonMovnU64
                     | CoreCallOp::NeonShrnU64 { .. }
                     | CoreCallOp::NeonExtU64 { .. }
@@ -1689,6 +1703,7 @@ impl Terminator {
                     | CoreCallOp::NeonShlU64 { .. }
                     | CoreCallOp::NeonMullU32
                     | CoreCallOp::NeonMlalU32
+                    | CoreCallOp::NeonMlalHighU32
                     | CoreCallOp::FmtWriteStr
                     | CoreCallOp::PtrCast { .. }
                     | CoreCallOp::PanicAbort

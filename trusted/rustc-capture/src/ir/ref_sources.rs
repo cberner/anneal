@@ -242,6 +242,10 @@ impl CoreCallOp {
             | Self::NeonLd1 { .. }
             | Self::NeonSt1 { .. }
             | Self::NeonReinterpretU64U8
+            | Self::NeonReinterpretU32U8
+            | Self::NeonUzp1U32
+            | Self::NeonUzp2U32
+            | Self::NeonGetLowU32
             | Self::NeonMovnU64
             | Self::NeonShrnU64 { .. }
             | Self::NeonExtU64 { .. }
@@ -249,6 +253,7 @@ impl CoreCallOp {
             | Self::NeonShlU64 { .. }
             | Self::NeonMullU32
             | Self::NeonMlalU32
+            | Self::NeonMlalHighU32
             | Self::SimdAdd { .. }
             | Self::SimdSub { .. }
             | Self::SimdMul { .. }

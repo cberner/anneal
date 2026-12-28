@@ -2207,16 +2207,23 @@ pub fn points_narrow(v: u64) -> u64 { let f: unsafe fn(u64) -> u64 = narrow; uns
 pub fn points_wide(v: u64) -> u64 { let f: unsafe fn(u64) -> u64 = wide; unsafe { f(v) } }
 pub fn adds_narrow(a: __m256i, b: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, b) } }
 pub fn adds_wide(a: __m512i, b: __m512i) -> __m512i { unsafe { _mm512_add_epi64(a, b) } }
+#[cfg(target_feature = "avx2")]
+pub fn acc(a: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, a) } }
 "#;
-    for (flag, covered) in [
-        (None, [false, false]),
-        (Some("-Ctarget-feature=+avx2"), [true, false]),
-        (Some("-Ctarget-feature=+avx512f"), [true, true]),
-        // Capture refuses a build with any other text.
-        (Some("-Ctarget-feature=+avx2,+fma"), [false, false]),
+    for (flag, avx2_cfg, covered) in [
+        (None, false, [false, false]),
+        (Some("-Ctarget-feature=+avx2"), true, [true, false]),
+        (Some("-Ctarget-feature=+avx512f"), true, [true, true]),
+        // rustc includes `acc`, but capture refuses this build option.
+        (Some("-Ctarget-feature=+avx2,+fma"), true, [false, false]),
     ] {
         let flags: Vec<&str> = ["-Cpanic=abort"].into_iter().chain(flag).collect();
         let rep = x.lib(source, &flags);
+        let acc = rep.functions.iter().find(|f| f.def_path.ends_with("acc"));
+        assert_eq!(acc.is_some(), avx2_cfg, "{flag:?}");
+        if let Some(acc) = acc {
+            assert_eq!(acc.direct_admissible, covered[0], "{flag:?} {:?}", acc.direct_blockers);
+        }
         let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
         for (callee, covered) in ["narrow", "wide"].into_iter().zip(covered) {
             for (caller, blocker) in [

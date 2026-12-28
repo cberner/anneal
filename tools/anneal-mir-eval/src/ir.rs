@@ -1505,6 +1505,14 @@ pub enum CoreCallOp {
     /// `vreinterpretq_u64_u8`.
     #[serde(rename = "neon_reinterpret_u64_u8")]
     NeonReinterpretU64U8,
+    /// `vreinterpretq_u32_u8` reads the bytes as four words.
+    NeonReinterpretU32U8,
+    /// `vuzp1q_u32` takes even-numbered NEON lanes from both operands.
+    NeonUzp1U32,
+    /// `vuzp2q_u32` takes odd-numbered NEON lanes from both operands.
+    NeonUzp2U32,
+    /// `vget_low_u32` extracts the low pair of lanes.
+    NeonGetLowU32,
     /// `vmovn_u64`: the low half of each lane.
     NeonMovnU64,
     /// `vshrn_n_u64`: the low half of each lane after a right shift.
@@ -1527,6 +1535,8 @@ pub enum CoreCallOp {
     NeonMullU32,
     /// `vmlal_u32`: add the full product of each lane to the first vector.
     NeonMlalU32,
+    /// `vmlal_high_u32` adds the products of the high lanes to the accumulator.
+    NeonMlalHighU32,
     /// `core::intrinsics::simd::simd_add`.
     SimdAdd {
         ty: Ty,

@@ -394,7 +394,12 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `core::simd::Simd::<T, N>::splat` (`library/core/src/intrinsics/simd/mod.rs`
   and `library/portable-simd/crates/core_simd/src/vector.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), `Simd::<T, N>::from_array`, and
-  `Simd::<T, N>::to_array`.
+  `Simd::<T, N>::to_array`. The same splat models `vdup_n_u32` and
+  `vdupq_n_u64` at the same pin in
+  `library/stdarch/crates/core_arch/src/arm_shared/neon/generated.rs`
+  (12463-12465 and 12715-12717).
+  > "uint32x2_t::splat(value)"
+  > "uint64x2_t::splat(value)"
 - `.x86MulEpu32`, `.x86Set1Epi32`, `.x86SetEpi64`, `.x86SrliEpi64`,
   `.x86SlliEpi64`, and `.x86ShuffleEpi32` carry the packed i64 vector type.
   The last three also carry the monomorphized 8-bit immediate, per
@@ -408,7 +413,11 @@ returning call handlers in `trusted/rustc-capture/src/extract/calls/`.
   `vreinterpretq_u64_u8`, `vmovn_u64`, `vshrn_n_u64`, `vextq_u64`,
   `vshrq_n_u64`, `vshlq_n_u64`, `vmull_u32`, and `vmlal_u32`. Each has one
   signature, so no type is carried. `imm` is the monomorphized `const N: i32`.
-  `Trusted.MirSemantics.execNeonV2` quotes their bodies.
+  Five more operations have fixed signatures. `.neonReinterpretU32U8`,
+  `.neonUzp1U32`, `.neonUzp2U32`, `.neonGetLowU32`, and `.neonMlalHighU32`
+  model `vreinterpretq_u32_u8`, `vuzp1q_u32`, `vuzp2q_u32`,
+  `vget_low_u32`, and `vmlal_high_u32`. `Trusted.MirSemantics.execNeonV2`
+  quotes their bodies.
 - `.neonLd1 ty` is `vld1q_u8` or `vld1q_u64` with the vector result `ty`, and
   `.neonSt1 ty` is `vst1q_u64` with the vector argument `ty`. The pointer
   argument points to one element of `ty`. See
@@ -882,6 +891,11 @@ inductive CoreCallOp where
   | neonMovnU64
   | neonMullU32
   | neonMlalU32
+  | neonReinterpretU32U8
+  | neonUzp1U32
+  | neonUzp2U32
+  | neonGetLowU32
+  | neonMlalHighU32
   | atomicFence
   | atomicCompilerFence
   | spinLoop

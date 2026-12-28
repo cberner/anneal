@@ -6818,16 +6818,10 @@ fn exec_core_call_op(
             let args = [simd_v2::neon_ptr_cast(Mutability::Mut, ty, ptr)?, val.clone()];
             exec_core_call_op(mem, moved, body, &write, &args, dst_ty, config)
         }
+        // Keep register dispatch and the target check on the same list.
+        _ if admission_v2::is_neon_core_call(op) => simd_v2::exec_neon(op, args, dst_ty, endian),
         (
             CoreCallOp::SimdSplat { .. }
-            | CoreCallOp::NeonReinterpretU64U8
-            | CoreCallOp::NeonMovnU64
-            | CoreCallOp::NeonShrnU64 { .. }
-            | CoreCallOp::NeonExtU64 { .. }
-            | CoreCallOp::NeonShrU64 { .. }
-            | CoreCallOp::NeonShlU64 { .. }
-            | CoreCallOp::NeonMullU32
-            | CoreCallOp::NeonMlalU32
             | CoreCallOp::SimdAdd { .. }
             | CoreCallOp::SimdSub { .. }
             | CoreCallOp::SimdMul { .. }
@@ -6853,7 +6847,7 @@ fn exec_core_call_op(
             | CoreCallOp::X86SrliEpi64 { .. }
             | CoreCallOp::X86SlliEpi64 { .. },
             _,
-        ) => simd_v2::exec_simd_op_v2(op, args, dst_ty, endian),
+        ) => simd_v2::exec_simd_op_v2(op, args, dst_ty),
         (
             CoreCallOp::SliceLen,
             [(Ty::Ref { mutability, pointee }, val @ Val::SlicePtr { len, .. })],

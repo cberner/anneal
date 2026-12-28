@@ -182,6 +182,11 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .neonShlU64 _ => false
   | .neonMullU32 => false
   | .neonMlalU32 => false
+  | .neonReinterpretU32U8 => false
+  | .neonUzp1U32 => false
+  | .neonUzp2U32 => false
+  | .neonGetLowU32 => false
+  | .neonMlalHighU32 => false
   | .simdAdd _ => false
   | .simdSub _ => false
   | .simdMul _ => false
@@ -935,6 +940,8 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
   | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
   | neonShlU64 _ | neonMullU32 | neonMlalU32
+  | neonReinterpretU32U8 | neonUzp1U32 | neonUzp2U32
+  | neonGetLowU32 | neonMlalHighU32
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _
@@ -1106,6 +1113,11 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .neonShlU64 _ => false
   | .neonMullU32 => false
   | .neonMlalU32 => false
+  | .neonReinterpretU32U8 => false
+  | .neonUzp1U32 => false
+  | .neonUzp2U32 => false
+  | .neonGetLowU32 => false
+  | .neonMlalHighU32 => false
   | .simdAdd _ => false
   | .simdSub _ => false
   | .simdMul _ => false
@@ -2251,6 +2263,8 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | neonDetect | neonLd1 _ | neonSt1 _ | neonReinterpretU64U8
   | neonMovnU64 | neonShrnU64 _ | neonExtU64 _ | neonShrU64 _
   | neonShlU64 _ | neonMullU32 | neonMlalU32
+  | neonReinterpretU32U8 | neonUzp1U32 | neonUzp2U32
+  | neonGetLowU32 | neonMlalHighU32
   | simdAdd _ | simdSub _ | simdMul _ | simdDiv _ | simdRem _
   | simdShl _ | simdShr _ | simdAnd _ | simdOr _ | simdXor _
   | simdEq _ | simdNe _ | simdLt _ | simdLe _ | simdGt _ | simdGe _

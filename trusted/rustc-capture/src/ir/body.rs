@@ -329,6 +329,7 @@ fn neon_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
     let u8x16 = neon_ty(IntWidth::I8, 16, 4);
     let u64x2 = neon_ty(IntWidth::I64, 2, 4);
     let u32x2 = neon_ty(IntWidth::I32, 2, 3);
+    let u32x4 = neon_ty(IntWidth::I32, 4, 4);
     let element_ptr = |m, arg: &Ty, vector: &Ty| {
         matches!(arg, Ty::RawPtr { mutability, pointee } if *mutability == m
             && neon_transfer(m, vector).is_some_and(|(elem, _)| **pointee == elem))
@@ -342,6 +343,11 @@ fn neon_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
                 && matches!(args, [p, v] if element_ptr(Mutability::Mut, p, ty) && v == ty)
         }
         CoreCallOp::NeonReinterpretU64U8 => *dst == u64x2 && args == [u8x16],
+        CoreCallOp::NeonReinterpretU32U8 => *dst == u32x4 && args == [u8x16],
+        CoreCallOp::NeonUzp1U32 | CoreCallOp::NeonUzp2U32 => {
+            *dst == u32x4 && args == [u32x4.clone(), u32x4]
+        }
+        CoreCallOp::NeonGetLowU32 => *dst == u32x2 && args == [u32x4],
         CoreCallOp::NeonMovnU64 => *dst == u32x2 && args == [u64x2],
         CoreCallOp::NeonShrnU64 { imm } => {
             *dst == u32x2 && args == [u64x2] && (1..=32).contains(imm)
@@ -355,6 +361,7 @@ fn neon_signature(op: &CoreCallOp, args: &[Ty], dst: &Ty) -> bool {
         }
         CoreCallOp::NeonMullU32 => *dst == u64x2 && args == [u32x2.clone(), u32x2],
         CoreCallOp::NeonMlalU32 => *dst == u64x2 && args == [u64x2, u32x2.clone(), u32x2],
+        CoreCallOp::NeonMlalHighU32 => *dst == u64x2 && args == [u64x2, u32x4.clone(), u32x4],
         _ => false,
     }
 }
@@ -6457,6 +6464,10 @@ impl Body {
                         | CoreCallOp::X86Detect { .. }
                         | CoreCallOp::NeonDetect
                         | CoreCallOp::NeonReinterpretU64U8
+                        | CoreCallOp::NeonReinterpretU32U8
+                        | CoreCallOp::NeonUzp1U32
+                        | CoreCallOp::NeonUzp2U32
+                        | CoreCallOp::NeonGetLowU32
                         | CoreCallOp::NeonMovnU64
                         | CoreCallOp::NeonShrnU64 { .. }
                         | CoreCallOp::NeonExtU64 { .. }
@@ -6464,6 +6475,7 @@ impl Body {
                         | CoreCallOp::NeonShlU64 { .. }
                         | CoreCallOp::NeonMullU32
                         | CoreCallOp::NeonMlalU32
+                        | CoreCallOp::NeonMlalHighU32
                         | CoreCallOp::FmtWriteStr
                         | CoreCallOp::PtrCast { .. }
                         | CoreCallOp::VecLen

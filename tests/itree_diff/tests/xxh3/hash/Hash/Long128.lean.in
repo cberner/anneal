@@ -19,21 +19,30 @@ theorem hash128_large_generic_stripe (w : Build) {m p off D dD} (s) (hf : Fresh 
     (h : Buf m p off 64 D) (hD : Dflt dD) :
     Rtn (P w) (fn% hash128_large_generic) [slc (some p) off 64, u64 s] m
         (u128 (join128 (pl D 64 (sec dD s)))) := by
-  mir_long_stripe
+  first
+    | have : (body% hash128_large_generic).locals.length = 163 := rfl
+      mir_long_stripe_at 11 12 (generalize sec dD s = E)
+    | mir_long_stripe
 
 theorem hash128_large_generic_one (w : Build) {m p off n D dD} (s) (hf : Fresh m)
     (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 < n)
     (hb : (n - 1) / 1024 = 0) :
     Rtn (P w) (fn% hash128_large_generic) [slc (some p) off n, u64 s] m
         (u128 (join128 (pl D n (sec dD s)))) := by
-  mir_long_one
+  first
+    | have : (body% hash128_large_generic).locals.length = 163 := rfl
+      mir_long_one_at 11 12 32 90 (generalize sec dD s = E)
+    | mir_long_one
 
 theorem hash128_large_generic_many (w : Build) {m p off n D dD} (s) (hf : Fresh m)
     (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 < n)
     (hb : ¬(n - 1) / 1024 = 0) :
     Rtn (P w) (fn% hash128_large_generic) [slc (some p) off n, u64 s] m
         (u128 (join128 (pl D n (sec dD s)))) := by
-  mir_long_many
+  first
+    | have : (body% hash128_large_generic).locals.length = 163 := rfl
+      mir_long_many_at 11 12 20 32 46 60 90 (generalize sec dD s = E)
+    | mir_long_many
 
 @[mir_spec] theorem hash128_large_generic (w : Build) {m p off n D dD} (s) (hf : Fresh m)
     (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n) :

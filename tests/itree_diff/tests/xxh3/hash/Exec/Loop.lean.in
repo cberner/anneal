@@ -279,6 +279,11 @@ def feed (g : MVarId) (h : Expr) : MetaM (List MVarId) := g.withContext do
     unless ← isProp t do throwError "undetermined value of type {t}"
     match t.getAppFnArgs with
     | (``Step, #[T, _, M]) => x.mvarId!.assign (← mkExpectedTypeHint (← proveStep T M) t)
+    | (``RodataCell, #[M, c, _, _]) =>
+      let some (_, e) ← lookup c (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) M))
+          | throwError "constant allocation {c}"
+      unless ← isDefEq (← inferType e) t do throwError "changed constant allocation {c}"
+      x.mvarId!.assign e
     | (``Cell, #[M, c, al, b]) =>
       let some (a, e) ← lookup c (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) M))
           | throwError "cell {c}"
@@ -329,6 +334,25 @@ elab "mir_cell" : tactic => do
     g.assign (← mkAppM ``content #[← mkExpectedTypeHint e ety, y])
     replaceMainGoal [y.mvarId!]
 
+/-- Rodata is prepended to the allocation list. Keep its exact contents
+in the invariant, without adding it to the list of writable cells. Nested
+loops inherit the enclosing loop's facts about the base memory. -/
+partial def loopRodata (l : Expr) : MetaM (List (Expr × Expr × Expr)) := do
+  match ← allocView l with
+  | some (.set _ l) | some (.push l _) => loopRodata l
+  | some (.cons a l) =>
+    let a ← wh a
+    return (a.getArg! 0, a.getArg! 1, a.getArg! 3) :: (← loopRodata l)
+  | some (.base m) =>
+    let mut cells := []
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let (``RodataCell, #[m', c, al, b]) := (← instantiateMVars d.type).getAppFnArgs
+        | continue
+      if ← withReducible (isDefEq m m') then cells := (c, al, b) :: cells
+    return cells
+  | none => throwError "allocations{indentExpr l}"
+
 syntax loopItem := num " := " term
 
 /-- Introduce an invariant at a loop head: k runs from lo to hi, the listed
@@ -363,6 +387,7 @@ elab_rules : tactic
     let ls ← items (fr.getArg! 3)
     let l ← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) M)
     let (m0, T0, _) ← frameOf (← tidyNat (mkApp (mkConst ``MemoryState.nextAllocId) M)) l
+    let constants ← loopRodata l
     -- private cells that are still live
     let mut own : List (Expr × Expr × Expr) := []
     let mut slotOf : List (Nat × Expr) := []
@@ -412,6 +437,8 @@ elab_rules : tactic
         let s' := mkApp3 s.getAppFn (← mkListLit (mkConst ``FrameState) [fr']) cm mv
         let mut concl := mkApp3 (mkConst ``Reach) p s' q
         let mut prem : Array (Name × Expr) := #[(`hm, ← mkAppM ``Step #[T, m0, mv])]
+        for (c, al, b) in constants do
+          prem := prem.push (`hr, ← mkAppM ``RodataCell #[mv, c, al, b])
         for (c, al, b) in own do
           let i ← slotOf.findM? fun (_, c') => sameNat c c'
           let b ← match i.bind fun (i, _) => cellVals.lookup i with
@@ -467,8 +494,9 @@ elab_rules : tactic
           return none
         if let some g' := next then g := g'; go := true
       return g
-    let np := 1 + own.length + slotVals.length + (if ke.isSome then 1 else 0)
-    let hs := [`hm] ++ own.map (fun _ => `hc) ++ slotVals.map (fun _ => `hv) ++ [`hk]
+    let np := 1 + constants.length + own.length + slotVals.length + (if ke.isSome then 1 else 0)
+    let hs := [`hm] ++ constants.map (fun _ => `hr) ++
+        own.map (fun _ => `hc) ++ slotVals.map (fun _ => `hv) ++ [`hk]
     let xsN := binders.toList.map (·.1)
     let g1 ← tidyIntro stepM.mvarId! ([k.getId, `h1, `h2, `ih, `m1] ++ xsN ++ hs) (5 + n + np)
     let g2 ← tidyIntro exitM.mvarId! ([`m1] ++ xsN ++ hs) (1 + n + np)

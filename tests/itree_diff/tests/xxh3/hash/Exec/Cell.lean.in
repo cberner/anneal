@@ -18,6 +18,13 @@ set_option maxRecDepth 4000
 def Cell (m : MemoryState) (c al : Nat) (b : List AllocByte) : Prop :=
   findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩
 
+/-- A constant allocation retained across loop iterations. -/
+def RodataCell (m : MemoryState) (c al : Nat) (b : List AllocByte) : Prop :=
+  findAllocation c m.allocations = some ⟨c, al, .shared, b, true⟩
+
+theorem RodataCell.lt {m c al b} (h : RodataCell m c al b) (hf : Fresh m) :
+    c < nx m := Below.find hf h
+
 theorem Cell.lt {m c al b} (h : Cell m c al b) (hf : Fresh m) : c < nx m := Below.find hf h
 
 theorem nm_nil {p : Nat} : p ∉ ([] : List Nat) := List.not_mem_nil
@@ -254,6 +261,10 @@ where
       let ty ← instantiateMVars d.type
       let h := mkFVar d.fvarId
       match ty.getAppFnArgs with
+      | (``RodataCell, #[m', c, al, b]) =>
+        unless ← withReducible (isDefEq m m' <&&> isDefEq p c) do continue
+        let a := mkApp5 (mkConst ``Allocation.mk) c al (mkConst ``Mutability.shared) b (mkConst ``true)
+        return some (a, ← hint h m a)
       | (``Cell, #[m', c, al, b]) =>
         unless ← withReducible (isDefEq m m' <&&> isDefEq p c) do continue
         let a := mkApp5 (mkConst ``Allocation.mk) c al (mkConst ``Mutability.mut) b (mkConst ``true)
@@ -295,6 +306,9 @@ def heapFacts (h ty : Expr) : MetaM (List Expr) := do
   | (``Buf, #[m, _, _, _, _]) =>
     let some f ← freshOf m | return base
     return (← tidy (← mkAppM ``Buf.id_lt #[h, f])) :: base
+  | (``RodataCell, #[m, _, _, _]) =>
+    let some f ← freshOf m | return base
+    return (← tidy (← mkAppM ``RodataCell.lt #[h, f])) :: base
   | (``Cell, #[m, _, _, _]) =>
     let some f ← freshOf m | return base
     return (← tidy (← mkAppM ``Cell.lt #[h, f])) :: base

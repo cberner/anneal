@@ -31,6 +31,8 @@ use anneal_mir_eval::{
 };
 use serde_json::{Value, json};
 
+#[path = "xxh3_profile_v2/blocks.rs"]
+mod blocks;
 #[path = "xxh3_profile_v2/faults_and_admission.rs"]
 mod faults_and_admission;
 #[path = "xxh3_profile_v2/helper_bodies.rs"]

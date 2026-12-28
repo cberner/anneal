@@ -29,8 +29,8 @@ import anneal_ci_lib  # noqa: E402
 # This profile in `.config/nextest.toml` gives each test one slot.
 NEXTEST_PROFILE = "ws-test"
 
-# The tests of this package share a Lean cache that takes longer to fill than
-# most of them take to run, so one shard runs them all.
+# Keep the tests that share an expensive Lean cache on one shard. The XXH3
+# example builds each machine's theory in a fresh directory.
 ONE_SHARD_PACKAGE = "anneal-itree-diff"
 
 HEAVY_SELECTORS: tuple[str, ...] = (
@@ -137,7 +137,10 @@ def prepare_shard(args: argparse.Namespace) -> list[str]:
     tests = list_tests(args, [*archive_args(args), "--ignore-default-filter"], [exclude_heavy_filter_expr()])
     shard = anneal_ci_lib.partition_ws_tests(
         tests, num_shards=total, threads_fn=lambda _binary, _test: 1, longest_first=True,
-        one_shard_fn=lambda binary, _test: binary.split("::")[0] == ONE_SHARD_PACKAGE,
+        one_shard_fn=lambda binary, _test: (
+            binary.split("::")[0] == ONE_SHARD_PACKAGE
+            and binary != f"{ONE_SHARD_PACKAGE}::example/xxh3"
+        ),
     )[index - 1]
     filters = anneal_ci_lib.format_nextest_filter_chunks(shard)
     if list_tests(args, [*unpacked_archive_args(args), "--profile", NEXTEST_PROFILE], filters) != shard:

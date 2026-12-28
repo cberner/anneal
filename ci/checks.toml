@@ -379,6 +379,7 @@ input_paths = [
   "trusted/cargo-anneal/skills/**",
   "trusted/cargo-anneal/assets/skills/**",
   "trusted/**",
+  "theory/**",
   "tests/**",
   "crates/exocrate/**",
   "crates/**",

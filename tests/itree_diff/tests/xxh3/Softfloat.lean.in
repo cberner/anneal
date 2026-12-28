@@ -1,0 +1,56 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Captured
+import Trusted.MirSemantics
+
+open Trusted.MirAst Trusted.MirSemantics
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+/-- Identify the four-entry, whole-crate capture and its ABI. -/
+theorem softfloat_capture :
+    Captured.program.target = .aarch64UnknownNoneSoftfloat ∧
+    Captured.program.pointerWidthBits = 64 ∧
+    Captured.program.panicStrategy = .abort ∧
+    Captured.program.scope = .crate ∧
+    Captured.program.bodies.length = 38 ∧
+    ((Captured.program.bodies.drop 1).take 4).map Body.identity =
+      ["rust-path-v1::xxh3::hash64", "rust-path-v1::xxh3::hash128",
+       "rust-path-v1::xxh3::hash64_with_seed", "rust-path-v1::xxh3::hash128_with_seed"] :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem lookup_all {bs : List Body} {test : Body → Bool} {id : Nat} {b : Body}
+    (ha : bs.all test = true)
+    (hb : Trusted.MirSemantics.getElem? bs id = some b) : test b = true := by
+  induction bs generalizing id with
+  | nil => cases hb
+  | cons x xs ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at ha
+    cases id with
+    | zero =>
+      change some x = some b at hb
+      cases hb
+      exact ha.1
+    | succ i => exact ih ha.2 (id := i) hb
+
+/-- Every body lookup succeeds only on a real body without NEON instructions.
+This holds for any entry and any callee, so it also covers calls from all
+states reachable on valid queries, independently of the input and seed. -/
+theorem softfloat_no_stubs_or_neon {entry id : DefId} {b : Body}
+    (hb : Trusted.MirSemantics.getElem?
+      (entryProgForBody Captured.program entry).bodies id = some b) :
+    b.isExternal = false ∧ machineAdmittedV2 false false Captured.program b = true := by
+  have all : Captured.program.bodies.all (fun body =>
+      !body.isExternal && machineAdmittedV2 false false Captured.program body) = true := by
+    decide +kernel
+  have ok := lookup_all all hb
+  simpa only [Bool.and_eq_true, Bool.not_eq_true'] using ok
+
+end Xxh

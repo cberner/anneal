@@ -374,15 +374,20 @@ class TestDriverWiring(unittest.TestCase):
     def test_ws_test_shards_run_every_archived_test_once(self) -> None:
         """The shards split what nextest lists, and a filter that selects anything else fails the shard."""
         packages = ("pkg", ws_test.ONE_SHARD_PACKAGE)
-        tests = sorted((f"{packages[i % 2]}::bin_{i % 3}", f"module::case_{i}(odd, name)") for i in range(40))
+        tests = [(f"{packages[i % 2]}::bin_{i % 3}", f"module::case_{i}(odd, name)") for i in range(40)]
+        cached = f"{ws_test.ONE_SHARD_PACKAGE}::bin_"
+        example = f"{ws_test.ONE_SHARD_PACKAGE}::example/xxh3"
+        tests.extend((example, f"layouts::case_{i}") for i in range(7))
+        tests.sort()
         shards = ws_test.anneal_ci_lib.partition_ws_tests(
             tests, num_shards=5, threads_fn=lambda _b, _t: 1, longest_first=True,
-            one_shard_fn=lambda binary, _test: binary.startswith(ws_test.ONE_SHARD_PACKAGE),
+            one_shard_fn=lambda binary, _test: binary.startswith(cached),
         )
         self.assertEqual(sorted(test for shard in shards for test in shard), tests)
-        together = [shard for shard in shards if any(b.startswith(ws_test.ONE_SHARD_PACKAGE) for b, _ in shard)]
+        together = [s for s in shards if any(b.startswith(cached) for b, _ in s)]
         self.assertEqual(len(together), 1)
-        self.assertTrue(all(shard and len(shard) < 40 for shard in shards))
+        self.assertGreater(sum(any(b == example for b, _ in s) for s in shards), 1)
+        self.assertTrue(all(shard and len(shard) < len(tests) for shard in shards))
         calls: list[list[str]] = []
         listed: list[list[tuple[str, str]]] = []
 

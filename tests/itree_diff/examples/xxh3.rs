@@ -8,6 +8,17 @@
 
 //! Replay proofs about captures of XXH3.
 //!
+//! For xxh3 4123acc32593a33559c55ed2018a67277ceb3381 or its soft-float
+//! fix 551522b2da400d7c8a684808c08736d1924ef43e, use `--hash` on a scalar
+//! target such as `--target=aarch64-unknown-none-softfloat`. For that
+//! target only, the replay applies the exact cfg fix to a temporary copy
+//! of the earlier source and checks its digest. Use `--short` to
+//! check all four functions on slices of up to 240 bytes. This checks
+//! the std build or, for targets without std, the baseline build. Use
+//! `--matrix DIR` for concrete comparisons including longer inputs.
+//!
+//! The following modes retain the two-entry API and its exact source pin.
+//!
 //! Use an offline checkout of https://github.com/cberner/xxh3 at
 //! 673e605d8104278e44117598d8754113f8156aa4. From the Anneal root, run
 //! `cargo run --locked -p anneal-itree-diff --example xxh3 -- /path/to/xxh3`
@@ -195,6 +206,10 @@ use anneal_itree_diff::{
 use anneal_testkit::{Invocation, Termination};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+#[path = "xxh3/layouts.rs"]
+mod layouts;
+
 const X86_64: &str = "x86_64-unknown-linux-gnu";
 const AARCH64: &str = "aarch64-unknown-linux-gnu";
 const X86_64_MUSL: &str = "x86_64-unknown-linux-musl";
@@ -349,6 +364,8 @@ enum Mode {
     Word,
     Scalar,
     Hash,
+    FourHash,
+    Short,
     NoStd(Build),
 }
 
@@ -362,8 +379,6 @@ enum Build {
 }
 
 impl Build {
-    const NO_STD: [Self; 3] = [Self::Baseline, Self::Avx2, Self::Avx512f];
-
     fn target_feature(self) -> Option<&'static str> {
         match self {
             Self::Std | Self::Baseline => None,
@@ -386,6 +401,7 @@ impl Build {
 /// The SHA-256 of the whole generated `Captured.lean`.
 fn fingerprint(mode: Mode, build: Build, target: &str) -> &'static str {
     match (mode, build, target) {
+        (Mode::FourHash | Mode::Short, _, _) => matrix::four_entry_fingerprint(target, build),
         (Mode::Word, _, X86_64) => {
             "5b89ab9ab46978795b8cd9dfc931a854087d152fccfaa38a3291850fce89b26f"
         }
@@ -844,7 +860,23 @@ fn target_check(builds: &[Build], target: &str) -> String {
     imports + &checks
 }
 
-/// Capture the crate at `lib` and write the result as a module of `dir`.
+const SEEDED_LIB: &str = "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607";
+const SEEDED_SOURCE: &str = "ce766f2ab57e3dd50b830a7da2863fa20140d3ee1dd230eca5868c43537af55b";
+
+fn configure(mut inv: Invocation, build: Build, target: &str) -> Invocation {
+    if build == Build::Std {
+        inv = inv.arg("--cfg").arg("feature=\"std\"");
+    }
+    if let Some(feature) = build.target_feature() {
+        inv = inv.arg("--target-feature").arg(feature);
+    }
+    if panic_aborts(target) {
+        inv = inv.arg("--panic").arg("abort");
+    }
+    inv
+}
+
+/// Capture the pinned source and write the result as a module of `dir`.
 fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, target: &str) {
     let out = dir.join(format!("capture-{}", build.module()));
     let mut inv = build_capture_invocation_with_env(
@@ -862,25 +894,17 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     )
     .arg("--source-file")
     .arg(dir.join("xxh3.rs"));
-    if build == Build::Std {
-        inv = inv.arg("--cfg").arg("feature=\"std\"");
-    }
-    if let Some(feature) = build.target_feature() {
-        inv = inv.arg("--target-feature").arg(feature);
-    }
-    if panic_aborts(target) {
-        inv = inv.arg("--panic").arg("abort");
-    }
+    inv = configure(inv, build, target);
     let selected = match mode {
         Mode::Word => vec!["mul128_and_xor"],
         Mode::Scalar => SCALAR.to_vec(),
         Mode::Hash if target == AARCH64_SOFTFLOAT => [&SCALAR[..], &PUBLIC].concat(),
-        Mode::Stripes | Mode::Hash | Mode::NoStd(_) => vec![],
+        Mode::Stripes | Mode::Hash | Mode::FourHash | Mode::Short | Mode::NoStd(_) => vec![],
     };
     for name in &selected {
         inv = inv.arg("--select").arg(format!("xxh3::{name}"));
     }
-    if target == AARCH64_SOFTFLOAT {
+    if mode == Mode::Hash && target == AARCH64_SOFTFLOAT {
         for name in PUBLIC_NEON {
             inv = inv.arg("--assume-stub").arg(format!("xxh3::{name}"));
         }
@@ -888,7 +912,8 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
     if selected.is_empty() {
         inv = inv.arg("--scope").arg("crate");
     }
-    run(&inv.arg("--shard-min-bodies").arg("54"), dir);
+    let limit = if matches!(mode, Mode::FourHash | Mode::Short) { "128" } else { "54" };
+    run(&inv.arg("--shard-min-bodies").arg(limit), dir);
 
     let record = fs::read(out.join("capture.json")).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
@@ -901,7 +926,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
         check_only_target_differs(mode, build, target, other, &lean);
     }
     let mut module = "Captured";
-    if mode == Mode::Hash {
+    if matches!(mode, Mode::Hash | Mode::FourHash) {
         // Several captures share one Lean session. Each has its own namespace.
         module = proof_module(build, target);
         lean = lean.replace("Captured", module);
@@ -923,6 +948,7 @@ struct Module {
 /// [`instances`] the theory is copied too, and it and the proofs import
 /// [`TARGET_LAYOUT`].
 fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<Module>) {
+    assert!(!name.contains(['/', '\\']) && !name.starts_with('.'), "invalid module {name}");
     let rel = name.replace('.', "/");
     if modules.iter().any(|m| m.name == name) || dir.join(format!("{rel}.olean")).is_file() {
         return;
@@ -972,6 +998,59 @@ fn collect(root: &Path, dir: &Path, name: &str, target: &str, modules: &mut Vec<
         collect(root, dir, import, target, modules);
     }
     modules.push(Module { name: name.to_owned(), base, imports });
+}
+
+/// Select the same proof roots for replay and for the layout tests.
+fn proof_modules(root: &Path, dir: &Path, mode: Mode, target: &str) -> Vec<Module> {
+    let results = match mode {
+        Mode::Hash if detects_x86_features(target) => HASH_PROOFS,
+        Mode::Hash if target == RISCV64 => GENERIC_PROOFS,
+        Mode::Hash if target == ANDROID => ANDROID_PROOFS,
+        Mode::Hash if target == APPLE_ARM64 => APPLE_ARM64_PROOFS,
+        Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
+        Mode::Hash if target == AARCH64_BE => BIG_ENDIAN_PROOFS,
+        Mode::Hash if target == S390X => BIG_ENDIAN_PROOFS,
+        Mode::Hash if target == POWERPC => BIG_ENDIAN_PTR32_PROOFS,
+        Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
+        Mode::Hash if target == ILP32 => NEON_PROOFS,
+        Mode::Hash if pointer_bits(target) < 64 => PTR32_PROOFS,
+        Mode::Hash => NEON_PROOFS,
+        Mode::Scalar => SCALAR_PROOFS,
+        Mode::Short => &["Result.Short"],
+        Mode::FourHash => &["Result.FourGeneric"],
+        _ => &[],
+    };
+    let mut modules = Vec::new();
+    let own = if mode == Mode::Hash { target_proofs(target) } else { &[] };
+    for name in results.iter().chain(own) {
+        collect(root, dir, name, target, &mut modules);
+        assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
+    }
+    modules
+}
+
+fn lean_compiler<'a>(
+    lean_bin: &'a Path,
+    path: &'a str,
+    dir: &'a Path,
+) -> impl Fn(&Path, &str, &[&str], u64) -> Result<(), String> + 'a {
+    move |base: &Path, name: &str, options: &[&str], seconds: u64| {
+        eprintln!("Checking {name}");
+        let rel = name.replace('.', "/");
+        let obj = dir.join(format!("{rel}.olean"));
+        fs::create_dir_all(obj.parent().unwrap()).map_err(|e| e.to_string())?;
+        let mut args: Vec<_> = options.iter().map(Into::into).collect();
+        args.extend([
+            "-R".into(),
+            base.as_os_str().to_owned(),
+            "-o".into(),
+            obj.into_os_string(),
+            base.join(format!("{rel}.lean")).into_os_string(),
+        ]);
+        let get = |k: &str| env::var_os(k);
+        let inv = build_lean_invocation_with_env(lean_bin, path, &args, Some(dir), get);
+        execute(&inv, dir, seconds)
+    }
 }
 
 /// Compile modules on up to three threads, each after its imports.
@@ -1027,6 +1106,7 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
             Some("--word") => Mode::Word,
             Some("--scalar") => Mode::Scalar,
             Some("--hash") => Mode::Hash,
+            Some("--short") => Mode::Short,
             Some("--no-std") => {
                 Mode::NoStd(match args.next().as_deref().and_then(|b| b.to_str()) {
                     Some("baseline") => Build::Baseline,
@@ -1123,43 +1203,57 @@ fn arguments() -> (PathBuf, Mode, &'static str) {
     (checkout.into(), mode, target)
 }
 
+#[path = "xxh3/matrix.rs"]
+mod matrix;
+
+fn has_scalar_backend_only(target: &str) -> bool {
+    matches!(
+        target,
+        RISCV64
+            | AARCH64_BE
+            | AARCH64_SOFTFLOAT
+            | ARMV7
+            | S390X
+            | POWERPC
+            | THUMBV6M
+            | WASM32
+            | MSP430
+    )
+}
+
 fn main() {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [checkout, flag, output] = args.as_slice()
+        && flag == "--matrix"
+    {
+        return matrix::capture_all(Path::new(checkout), Path::new(output));
+    }
     let (checkout, mode, target) = arguments();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
-    for (name, expected) in [
-        ("lib.rs", "097f81b368a72f5d4f4b30692daa3a3ac7c999b33122f72a8fe9344561735607"),
-        ("xxh3.rs", "ce766f2ab57e3dd50b830a7da2863fa20140d3ee1dd230eca5868c43537af55b"),
-    ] {
-        fs::write(dir.join(name), pinned(&checkout.join("src").join(name), expected)).unwrap();
-    }
+    let mode = if mode == Mode::Hash && matrix::four_entries(&checkout) {
+        assert!(
+            has_scalar_backend_only(target),
+            "no all-length four-entry SIMD proof for {target} yet. Use --short or --matrix DIR"
+        );
+        Mode::FourHash
+    } else {
+        mode
+    };
+    matrix::stage(&checkout, &dir, target, matches!(mode, Mode::FourHash | Mode::Short));
     let root = workspace_anneal_root().unwrap();
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
     let builds = match mode {
         Mode::NoStd(build) => vec![build],
-        Mode::Hash if detects_x86_features(target) => [&[Build::Std][..], &Build::NO_STD].concat(),
-        Mode::Hash if target == RISCV64 => vec![Build::Std, Build::Baseline],
-        // The target enables NEON, so its one build without std selects it too.
-        Mode::Hash if target == AARCH64 => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == ANDROID => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == APPLE_ARM64 => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == WINDOWS_ARM64 => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == AARCH64_BE => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == AARCH64_SOFTFLOAT => vec![Build::Baseline],
-        Mode::Hash if target == ARMV7 => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == S390X => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == POWERPC => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == THUMBV6M => vec![Build::Baseline],
-        Mode::Hash if target == WASM32 => vec![Build::Std, Build::Baseline],
-        Mode::Hash if target == MSP430 => vec![Build::Baseline],
-        Mode::Hash if target == ILP32 => vec![Build::Std, Build::Baseline],
+        Mode::Hash | Mode::FourHash => matrix::builds(target).to_vec(),
+        Mode::Short => vec![matrix::builds(target)[0]],
         _ => vec![Build::Std],
     };
     for &build in &builds {
         capture(&session, &dir, mode, build, target);
     }
-    if mode == Mode::Hash && !builds.contains(&Build::Std) {
+    if matches!(mode, Mode::Hash | Mode::FourHash) && !builds.contains(&Build::Std) {
         // The one build is `Captured`. Proofs that compare it with the build
         // without std need it under that name too.
         let module = builds[0].module();
@@ -1190,51 +1284,22 @@ fn main() {
         }
     }
     let path = session.lean_path_with(Some(&dir)).unwrap();
-    let lean = |base: &Path, name: &str, options: &[&str], seconds: u64| {
-        eprintln!("Checking {name}");
-        let rel = name.replace('.', "/");
-        let obj = dir.join(format!("{rel}.olean"));
-        fs::create_dir_all(obj.parent().unwrap()).map_err(|e| e.to_string())?;
-        let mut args: Vec<_> = options.iter().map(Into::into).collect();
-        args.extend([
-            "-R".into(),
-            base.as_os_str().to_owned(),
-            "-o".into(),
-            obj.into_os_string(),
-            base.join(format!("{rel}.lean")).into_os_string(),
-        ]);
-        let get = |k: &str| env::var_os(k);
-        let inv = build_lean_invocation_with_env(&session.lean_bin, &path, &args, Some(&dir), get);
-        execute(&inv, &dir, seconds)
-    };
-    let results = match mode {
-        Mode::Hash if detects_x86_features(target) => HASH_PROOFS,
-        Mode::Hash if target == RISCV64 => GENERIC_PROOFS,
-        Mode::Hash if target == ANDROID => ANDROID_PROOFS,
-        Mode::Hash if target == APPLE_ARM64 => APPLE_ARM64_PROOFS,
-        Mode::Hash if target == WINDOWS_ARM64 => WINDOWS_ARM64_PROOFS,
-        Mode::Hash if target == AARCH64_BE => BIG_ENDIAN_PROOFS,
-        Mode::Hash if target == S390X => BIG_ENDIAN_PROOFS,
-        Mode::Hash if target == POWERPC => BIG_ENDIAN_PTR32_PROOFS,
-        Mode::Hash if target == AARCH64_SOFTFLOAT => SOFTFLOAT_PROOFS,
-        Mode::Hash if target == ILP32 => NEON_PROOFS,
-        Mode::Hash if pointer_bits(target) < 64 => PTR32_PROOFS,
-        Mode::Hash => NEON_PROOFS,
-        Mode::Scalar => SCALAR_PROOFS,
-        _ => &[],
-    };
-    if !results.is_empty() {
-        let mut modules = Vec::new();
-        let own = if mode == Mode::Hash { target_proofs(target) } else { &[] };
-        for name in results.iter().chain(own) {
-            collect(&root, &dir, name, target, &mut modules);
-            assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
-        }
+    let lean = lean_compiler(&session.lean_bin, &path, &dir);
+    let modules = proof_modules(&root, &dir, mode, target);
+    if !modules.is_empty() {
         // Lean uses the last of several memory limits.
         compile_all(&modules, |m| lean(&m.base, &m.name, &["-M6144"], 900));
         // Name the target that the proofs read from the captures.
         fs::write(dir.join("Target.lean"), target_check(&builds, target)).unwrap();
         lean(&dir, "Target", &[], 300).unwrap_or_else(|e| panic!("{e}"));
+        if matches!(mode, Mode::FourHash | Mode::Short) && target == AARCH64_SOFTFLOAT {
+            fs::copy(
+                root.join("tests/itree_diff/tests/xxh3/Softfloat.lean.in"),
+                dir.join("Softfloat.lean"),
+            )
+            .unwrap();
+            lean(&dir, "Softfloat", &[], 300).unwrap_or_else(|e| panic!("{e}"));
+        }
         return;
     }
 

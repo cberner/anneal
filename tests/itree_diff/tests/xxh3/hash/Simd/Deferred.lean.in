@@ -1,0 +1,40 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.Blocks
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The block kernels add products and input words separately. Swapping
+each pair of input sums at the end gives the same result as doing so on
+every stripe. -/
+namespace Xxh
+
+noncomputable section
+
+/-- The products of j stripes added to A. -/
+def prods (D E : Nat) (A : Nat → BitVec 64) : Nat → Nat → BitVec 64
+  | 0 => A
+  | j + 1 => fun i => prods D E A j i + half (w64 D (64 * j + 8 * i) ^^^ w64 E (8 * j + 8 * i))
+
+/-- The sums of the words of j stripes. -/
+def sums (D : Nat) : Nat → Nat → BitVec 64
+  | 0 => fun _ => 0
+  | j + 1 => fun i => sums D j i + w64 D (64 * j + 8 * i)
+
+/-- Swapping the sums of the words once gives the accumulators. -/
+theorem deferred (D E A) : ∀ j i, prods D E A j i + sums D j (i ^^^ 1) = strs D E 0 A j i
+  | 0, i => BitVec.add_zero _
+  | j + 1, i => by
+    change prods D E A j i + _ + (sums D j (i ^^^ 1) + _) = acc (strs D E 0 A j) _ _ i
+    unfold acc
+    rw [← deferred D E A j i, w64_skip, w64_skip, w64_skip, Nat.zero_add]
+    ac_rfl
+
+end
+
+end Xxh

@@ -1,0 +1,32 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Four
+import Result.ShortBaseline
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+/-- On short inputs the result is independent of the two detector answers. -/
+theorem short_x86 (q : Query) (hl : (inputOf q).length ≤ 240) :
+    everyX86Machine Captured.program (FourHashes q) := by
+  apply every_machine
+  intro a b
+  mir_short_build (std a b)
+
+theorem short_onlyAvx2 (q : Query) (hl : (inputOf q).length ≤ 240) :
+    FourHashes q NoStdAvx2.program := by
+  mir_short_build onlyAvx2
+
+theorem short_onlyAvx512f (q : Query) (hl : (inputOf q).length ≤ 240) :
+    FourHashes q NoStdAvx512f.program := by
+  mir_short_build onlyAvx512f
+
+end Xxh

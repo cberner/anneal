@@ -1,0 +1,26 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import NoStdBaseline
+import Exec.Build
+
+open Trusted.MirAst Trusted.MirSemantics
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+/-- The build without std or any additional target features. -/
+noncomputable abbrev baseline : Build where
+  hash64 := body%[NoStdBaseline] hash64_with_seed
+  hash128 := body%[NoStdBaseline] hash128_with_seed
+  plain64 := body%[NoStdBaseline] hash64
+  plain128 := body%[NoStdBaseline] hash128
+
+theorem P_baseline : P baseline = NoStdBaseline.program := by rfl
+
+end Xxh

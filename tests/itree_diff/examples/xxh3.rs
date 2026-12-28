@@ -9,14 +9,14 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! For xxh3 4123acc32593a33559c55ed2018a67277ceb3381 or its soft-float
-//! fix 0c09e3ec1a6072768dfe9a5f4064024b22ce2ed1, use `--hash` on a scalar
-//! target such as `--target=aarch64-unknown-none-softfloat`. For that
-//! target only, the replay applies the exact cfg fix to a temporary copy
-//! of the earlier source and checks its digest. Use `--short` to
-//! check all four functions on slices of up to 240 bytes. This checks
-//! the std capture with its default detector answers or, for targets
-//! without std, the baseline build. Use
-//! `--matrix DIR` for concrete comparisons including longer inputs.
+//! fix 0c09e3ec1a6072768dfe9a5f4064024b22ce2ed1, use `--hash` to replay
+//! the four public hash proofs for a target. For
+//! `--target=aarch64-unknown-none-softfloat` only, the replay applies
+//! the exact cfg fix to a temporary copy of the earlier source and checks
+//! its digest. Use `--short` to check all four functions on slices
+//! of up to 240 bytes across every
+//! build for the target, including every pair of x86 detector answers.
+//! Use `--matrix DIR` for concrete comparisons including longer inputs.
 //!
 //! The following modes retain the two-entry API and its exact source pin.
 //!
@@ -780,9 +780,9 @@ fn twin(mode: Mode, target: &str) -> Option<&'static str> {
         (_, X86_64_MSVC) => Some(X86_64),
         (Mode::Word | Mode::Scalar, RISCV64) => Some(X86_64),
         (_, X86_64_DARWIN) => Some(X86_64),
-        (Mode::Hash, ANDROID) => Some(AARCH64),
-        (Mode::Hash, APPLE_ARM64) => Some(AARCH64),
-        (Mode::Hash, WINDOWS_ARM64) => Some(AARCH64),
+        (Mode::Hash | Mode::FourHash | Mode::Short, ANDROID | APPLE_ARM64 | WINDOWS_ARM64) => {
+            Some(AARCH64)
+        }
         (_, S390X) => Some(AARCH64_BE),
         (_, THUMBV6M) => Some(ARMV7),
         (_, WASM32) => Some(ARMV7),
@@ -927,7 +927,7 @@ fn capture(session: &LeanTraceSession, dir: &Path, mode: Mode, build: Build, tar
         check_only_target_differs(mode, build, target, other, &lean);
     }
     let mut module = "Captured";
-    if matches!(mode, Mode::Hash | Mode::FourHash) {
+    if matches!(mode, Mode::Hash | Mode::FourHash | Mode::Short) {
         // Several captures share one Lean session. Each has its own namespace.
         module = proof_module(build, target);
         lean = lean.replace("Captured", module);
@@ -1017,12 +1017,20 @@ fn proof_modules(root: &Path, dir: &Path, mode: Mode, target: &str) -> Vec<Modul
         Mode::Hash if pointer_bits(target) < 64 => PTR32_PROOFS,
         Mode::Hash => NEON_PROOFS,
         Mode::Scalar => SCALAR_PROOFS,
-        Mode::Short => &["Result.Short"],
-        Mode::FourHash => &["Result.FourGeneric"],
+        Mode::Short if detects_x86_features(target) => &["Result.ShortX86"],
+        Mode::Short => &["Result.ShortBaseline"],
+        Mode::FourHash if detects_x86_features(target) => &["Result.FourX86"],
+        Mode::FourHash if has_scalar_backend_only(target) => &["Result.FourGeneric"],
+        Mode::FourHash => &["Result.FourArm"],
         _ => &[],
     };
     let mut modules = Vec::new();
-    let own = if mode == Mode::Hash { target_proofs(target) } else { &[] };
+    let own: &[&str] = match mode {
+        Mode::Hash => target_proofs(target),
+        Mode::FourHash if target == X86_64 => &["Result.X86Twins"],
+        Mode::FourHash if target == AARCH64 => &["Result.ArmTwins"],
+        _ => &[],
+    };
     for name in results.iter().chain(own) {
         collect(root, dir, name, target, &mut modules);
         assert!(modules.iter().any(|m| m.name == *name), "no module {name}");
@@ -1232,29 +1240,21 @@ fn main() {
     let (checkout, mode, target) = arguments();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
-    let mode = if mode == Mode::Hash && matrix::four_entries(&checkout) {
-        assert!(
-            has_scalar_backend_only(target),
-            "no all-length four-entry SIMD proof for {target} yet. Use --short or --matrix DIR"
-        );
-        Mode::FourHash
-    } else {
-        mode
-    };
+    let mode =
+        if mode == Mode::Hash && matrix::four_entries(&checkout) { Mode::FourHash } else { mode };
     matrix::stage(&checkout, &dir, target, matches!(mode, Mode::FourHash | Mode::Short));
     let root = workspace_anneal_root().unwrap();
     let cache = resolve_default_cache_root(&root);
     let session = LeanTraceSession::prepare(&root, &cache).unwrap();
     let builds = match mode {
         Mode::NoStd(build) => vec![build],
-        Mode::Hash | Mode::FourHash => matrix::builds(target).to_vec(),
-        Mode::Short => vec![matrix::builds(target)[0]],
+        Mode::Hash | Mode::FourHash | Mode::Short => matrix::builds(target).to_vec(),
         _ => vec![Build::Std],
     };
     for &build in &builds {
         capture(&session, &dir, mode, build, target);
     }
-    if matches!(mode, Mode::Hash | Mode::FourHash) && !builds.contains(&Build::Std) {
+    if matches!(mode, Mode::Hash | Mode::FourHash | Mode::Short) && !builds.contains(&Build::Std) {
         // The one build is `Captured`. Proofs that compare it with the build
         // without std need it under that name too.
         let module = builds[0].module();
@@ -1288,8 +1288,22 @@ fn main() {
     let lean = lean_compiler(&session.lean_bin, &path, &dir);
     let modules = proof_modules(&root, &dir, mode, target);
     if !modules.is_empty() {
-        // Lean uses the last of several memory limits.
-        compile_all(&modules, |m| lean(&m.base, &m.name, &["-M6144"], 900));
+        // The per-width SIMD proofs unroll entire block accumulators.
+        // Run these modules one at a time to bound peak memory. Lean
+        // uses the last of several memory limits.
+        let large = Mutex::new(());
+        compile_all(&modules, |m| {
+            if mode == Mode::FourHash
+                && ["Neon.Block", "Simd.Avx", "Hash.Avx", "Hash.Neon"]
+                    .iter()
+                    .any(|prefix| m.name.starts_with(prefix))
+            {
+                let _guard = large.lock().unwrap();
+                lean(&m.base, &m.name, &["-M8704"], 3600)
+            } else {
+                lean(&m.base, &m.name, &["-M6144"], 900)
+            }
+        });
         // Name the target that the proofs read from the captures.
         fs::write(dir.join("Target.lean"), target_check(&builds, target)).unwrap();
         lean(&dir, "Target", &[], 300).unwrap_or_else(|e| panic!("{e}"));

@@ -1,0 +1,168 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.Kernels
+import Neon.BlockOps
+import Simd.Deferred
+import Hash.Merge
+import Hash.Blocks
+import Exec.Chunk
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! Each stripe updates four pairs of products and four pairs of input sums.
+The final stores swap the neighbours of each input pair exactly once. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+/-- The first pair uses the whole function, as in the load at offset zero. -/
+def neonPart (A : Nat → BitVec 64) : Nat → Nat → BitVec 64
+  | 0 => A
+  | r + 1 => from' A (r + 1)
+
+theorem neonPart_eq (A r) : neonPart A r = from' A r := by
+  cases r
+  · exact (from_zero A).symm
+  · rfl
+
+/-- The low and high multiply-adds each add two products. The two inputs
+start at the same lane r of the stripe and its secret window. -/
+theorem neon_prods_pair (D E A j r) {a b : Nat}
+    (ha : a = 64 * j + 8 * r) (hb : b = 8 * j + 8 * r) :
+    v64 (vadd (neonPart (prods D E A j) r)
+      (nmul (nlo (vxor (wds D a) (wds E b))) (nshr (vxor (wds D a) (wds E b)) 32))) =
+      v64 (neonPart (prods D E A (j + 1)) r) := by
+  rw [neonPart_eq, neonPart_eq]
+  apply congrArg v64
+  funext i
+  unfold vadd from' nmul nlo nshr vxor
+  rw [wide_low, wide_high, wds_at, wds_at,
+      show a + 8 * i = 64 * j + 8 * (r + i) by omega,
+      show b + 8 * i = 8 * j + 8 * (r + i) by omega]; rfl
+
+theorem neon_sums_pair (D j r) {a : Nat} (ha : a = 64 * j + 8 * r) :
+    v64 (vadd (neonPart (sums D j) r) (wds D a)) =
+      v64 (neonPart (sums D (j + 1)) r) := by
+  rw [neonPart_eq, neonPart_eq]
+  apply congrArg v64
+  funext i
+  unfold vadd from'
+  rw [wds_at, show a + 8 * i = 64 * j + 8 * (r + i) by omega]; rfl
+
+/-- Put the four pairs back in the accumulator cell. Each pair starts on an
+even lane, so the one-lane rotation exchanges exactly the neighbours i XOR 1. -/
+theorem neon_pairs_eq (A P S : Nat → BitVec 64) : ∀ i < 8,
+    put (put (put (put A (0 / 8) 2 (vadd P (vsw S)))
+      (16 / 8) 2 (vadd (from' P 2) (vsw (from' S 2))))
+      (32 / 8) 2 (vadd (from' P 4) (vsw (from' S 4))))
+      (48 / 8) 2 (vadd (from' P 6) (vsw (from' S 6))) i =
+      P i + S (i ^^^ 1)
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
+  | i + 8, h => absurd h (by omega)
+
+@[mir_rule] theorem neon_four_len (a b c d : Val) : [a, b, c, d].length = 4 := rfl
+
+theorem neon_four_congr {a a' b b' c c' d d' : Val}
+    (ha : a = a') (hb : b = b') (hc : c = c') (hd : d = d') :
+    Val.array [a, b, c, d] = Val.array [a', b', c', d'] := by
+  subst ha hb hc hd; rfl
+
+theorem neon_at_index (p : AllocId) (X b : Nat) (hX : X < 18446744073709551616) :
+    Val.ptr (ptr (some p) (X + b)) =
+      .ptr ⟨some p, .ofNat ((UInt64.ofNat X).toNat + b + 0), .isize⟩ := by
+  rw [un hX]; rfl
+
+set_option hygiene false in
+/-- All four copies have identical blocks and locals. The only unbounded
+loop enumerates stripes. Unroll the two iterations of the inner loop and
+the four stores to keep each vector index concrete. -/
+macro "mir_neon_block" : tactic => `(tactic| (
+  mir_enter
+  mir_to 2 2
+  mir_slot 10 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 0, .isize⟩)
+  mir_to 4 2
+  mir_slot 17 := .ptr ⟨some c, .ofNat 16, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 16, .isize⟩)
+  mir_to 6 2
+  mir_slot 24 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 32, .isize⟩)
+  mir_to 8 2
+  mir_slot 31 := .ptr ⟨some c, .ofNat 48, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 48, .isize⟩)
+  mir_to 14 6
+  mir_loop j from 0 to k
+    slots 8 := .array [v64 (prods D E A j), v64 (from' (prods D E A j) 2),
+        v64 (from' (prods D E A j) 4), v64 (from' (prods D E A j) 6)],
+      37 := .array [v64 (sums D j), v64 (from' (sums D j) 2),
+        v64 (from' (sums D j) 4), v64 (from' (sums D j) 6)]
+    cells 44 := enumS p (o + 64 * j) (k - j) j
+  · mir_to 27 2
+    mir_slot 85 := .ptr (ptr (some p) (o + 64 * j + 0)) using
+      neon_at_index p (o + 64 * j) 0 (by have := h'.fits; omega)
+    mir_to 29 2
+    mir_slot 91 := .ptr (ptr (some p) (o + 64 * j + 16)) using
+      neon_at_index p (o + 64 * j) 16 (by have := h'.fits; omega)
+    mir_to 31 2
+    mir_slot 100 := .ptr (ptr (some q) (off + j * 8 + 0)) using
+      neon_at_index q (off + j * 8) 0 (by have := h''.fits; omega)
+    mir_to 35 2
+    mir_slot 109 := .ptr (ptr (some q) (off + j * 8 + 16)) using
+      neon_at_index q (off + j * 8) 16 (by have := h''.fits; omega)
+    mir_to 27 2
+    mir_slot 85 := .ptr (ptr (some p) (o + 64 * j + 32)) using
+      neon_at_index p (o + 64 * j) 32 (by have := h'.fits; omega)
+    mir_to 29 2
+    mir_slot 91 := .ptr (ptr (some p) (o + 64 * j + 48)) using
+      neon_at_index p (o + 64 * j) 48 (by have := h'.fits; omega)
+    mir_to 31 2
+    mir_slot 100 := .ptr (ptr (some q) (off + j * 8 + 32)) using
+      neon_at_index q (off + j * 8) 32 (by have := h''.fits; omega)
+    mir_to 35 2
+    mir_slot 109 := .ptr (ptr (some q) (off + j * 8 + 48)) using
+      neon_at_index q (off + j * 8) 48 (by have := h''.fits; omega)
+    mir_to 14 6
+    mir_next ih
+    · exact neon_four_congr
+        (neon_prods_pair D E A j 0 (by omega) (by omega))
+        (neon_prods_pair D E A j 2 (by omega) (by omega))
+        (neon_prods_pair D E A j 4 (by omega) (by omega))
+        (neon_prods_pair D E A j 6 (by omega) (by omega))
+    · exact neon_four_congr
+        (neon_sums_pair D j 0 (by omega))
+        (neon_sums_pair D j 2 (by omega))
+        (neon_sums_pair D j 4 (by omega))
+        (neon_sums_pair D j 6 (by omega))
+  mir_to 67 2
+  mir_slot 172 := .ptr ⟨some c, .ofNat 0, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 0, .isize⟩)
+  mir_to 68 0
+  mir_to 67 2
+  mir_slot 172 := .ptr ⟨some c, .ofNat 16, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 16, .isize⟩)
+  mir_to 68 0
+  mir_to 67 2
+  mir_slot 172 := .ptr ⟨some c, .ofNat 32, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 32, .isize⟩)
+  mir_to 68 0
+  mir_to 67 2
+  mir_slot 172 := .ptr ⟨some c, .ofNat 48, .isize⟩ using
+    Eq.refl (Val.ptr ⟨some c, .ofNat 48, .isize⟩)
+  mir_auto
+  mir_done
+  refine ⟨rfl, by mir_frame, ?_⟩
+  mir_cell
+  refine wv_congr fun i hi => ?_
+  rw [neon_pairs_eq A _ _ i hi]
+  exact deferred D E A k i))
+
+end
+
+end Xxh

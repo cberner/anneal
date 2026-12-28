@@ -1,0 +1,76 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.SimdBlockScript
+import Simd.Avx2PlainBlocks128
+import Simd.Secret
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The unseeded 128-bit AVX2 hash chooses between two functions
+at 512 bytes. Prove each branch over the lengths that reach it. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+private theorem hash128_large_avx2_unseeded_stripes_last (w : Build)
+    {m p off D E} (hf : Fresh m)
+    (h : Buf m p off 64 D) (hD : Dflt E) :
+    Rtn (P w) (fn% hash128_large_avx2_unseeded_stripes) [slc (some p) off 64] m
+        (u128 (join128 (pl D 64 E))) := by
+  mir_long_stripe_at 9 11 skip
+
+@[mir_spec] theorem hash128_large_avx2_unseeded_stripes (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n) (h512 : n ≤ 512) :
+    Rtn (P w) (fn% hash128_large_avx2_unseeded_stripes) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  by_cases h0 : n = 64
+  · subst h0; exact hash128_large_avx2_unseeded_stripes_last w hf h hD
+  have h1 : 64 < n := by omega
+  have hb : (n - 1) / 1024 = 0 := by omega
+  mir_long_one_at 9 11 31 88 skip
+
+private theorem hash128_large_avx2_unseeded_blocks_one (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n)
+    (hb : (n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash128_large_avx2_unseeded_blocks) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  mir_blocks_one_at 9 11 skip
+
+private theorem hash128_large_avx2_unseeded_blocks_many (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n)
+    (hb : ¬(n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash128_large_avx2_unseeded_blocks) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  mir_blocks_many_at 9 11 44 skip
+
+@[mir_spec] theorem hash128_large_avx2_unseeded_blocks (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n) :
+    Rtn (P w) (fn% hash128_large_avx2_unseeded_blocks) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  by_cases hb : (n - 1) / 1024 = 0
+  · exact hash128_large_avx2_unseeded_blocks_one w hf h hD h1 hb
+  · exact hash128_large_avx2_unseeded_blocks_many w hf h hD h1 hb
+
+@[mir_spec] theorem hash128_large_avx2_unseeded (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n) :
+    Rtn (P w) (fn% hash128_large_avx2_unseeded) [slc (some p) off n] m
+        (u128 (join128 (pl D n E))) := by
+  by_cases h512 : n ≤ 512 <;> (
+    mir_enter
+    mir_auto
+    mir_done
+    refine ⟨?_, by mir_frame, trivial⟩
+    mir_unname
+    rfl)
+
+end Xxh

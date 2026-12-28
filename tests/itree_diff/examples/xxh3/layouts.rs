@@ -29,9 +29,7 @@ fn theory_modules(dir: &Path, targets: &[&str]) -> Vec<Module> {
         assert_eq!(instances(target), instances(machine));
         let mut modules = proof_modules(&root, dir, Mode::Hash, target);
         modules.extend(proof_modules(&root, dir, Mode::Short, target));
-        if has_scalar_backend_only(target) {
-            modules.extend(proof_modules(&root, dir, Mode::FourHash, target));
-        }
+        modules.extend(proof_modules(&root, dir, Mode::FourHash, target));
         if target == ARMV7 {
             modules.extend(proof_modules(&root, dir, Mode::Scalar, target));
         }

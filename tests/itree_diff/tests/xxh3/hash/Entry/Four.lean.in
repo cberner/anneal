@@ -1,0 +1,37 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.FourBaseline
+import NoStdAvx2
+import NoStdAvx512f
+import Entry.Machine
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+/-- The builds that choose the x86 backend at compile time. -/
+noncomputable abbrev onlyAvx2 : Build where
+  hash64 := body%[NoStdAvx2] hash64_with_seed
+  hash128 := body%[NoStdAvx2] hash128_with_seed
+  plain64 := body%[NoStdAvx2] hash64
+  plain128 := body%[NoStdAvx2] hash128
+  feature := .avx2
+
+noncomputable abbrev onlyAvx512f : Build where
+  hash64 := body%[NoStdAvx512f] hash64_with_seed
+  hash128 := body%[NoStdAvx512f] hash128_with_seed
+  plain64 := body%[NoStdAvx512f] hash64
+  plain128 := body%[NoStdAvx512f] hash128
+  feature := .avx512f
+
+theorem P_onlyAvx2 : P onlyAvx2 = NoStdAvx2.program := by rfl
+theorem P_onlyAvx512f : P onlyAvx512f = NoStdAvx512f.program := by rfl
+
+end Xxh

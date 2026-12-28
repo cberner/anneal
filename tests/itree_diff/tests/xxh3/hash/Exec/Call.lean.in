@@ -185,7 +185,12 @@ def callGoal (g : MVarId) : MetaM (MVarId × Bool) := g.withContext do
     let wr := !ty.isAppOf ``Ret
     let h ← match ← ruleOnce v with
       | none => pure h
-      | some r => mkAppM (if wr then ``Wr.cast else ``Ret.cast) #[h, r.proof?.get!]
+      | some r =>
+        -- Simp can change the expression by definitional equality alone.
+        let pf ← match r.proof? with
+          | some pf => pure pf
+          | none => mkEqRefl r.expr
+        mkAppM (if wr then ``Wr.cast else ``Ret.cast) #[h, pf]
     let g' ← use g (if wr then ``Reach.wr else ``Reach.ret) h (← rflBody p ty)
     let g' ← if wr then splitPost g' else pure g'
     let g' ← g'.withContext do

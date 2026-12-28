@@ -1,0 +1,25 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Simd.FourBlock
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+noncomputable section
+
+mir_avx_block accumulate_block_avx512_hash64 by mir_block_avx512
+mir_avx_block accumulate_last_block_avx512_hash64 by mir_block_avx512
+mir_avx_block accumulate_block_avx512_hash64_unseeded by mir_block_avx512
+mir_avx_block accumulate_last_block_avx512_hash64_unseeded by mir_block_avx512
+
+end
+
+end Xxh

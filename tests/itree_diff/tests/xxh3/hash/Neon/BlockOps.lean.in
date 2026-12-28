@@ -1,0 +1,216 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Neon.Ops
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The little-endian NEON block kernel splits four words at a time. -/
+namespace Xxh
+set_option maxRecDepth 8000
+
+noncomputable section
+
+/-- uint32x4_t -/
+abbrev V32x4 : MirTy := .simd (.int .i32 false) 4 4
+
+opaque split32Impl : {f : (Nat → BitVec 64) → Val // ∀ A, f A = .array
+    [u32 (nlo A 0), u32 (nshr A 32 0), u32 (nlo A 1), u32 (nshr A 32 1)]} :=
+  ⟨fun A => .array [u32 (nlo A 0), u32 (nshr A 32 0), u32 (nlo A 1),
+      u32 (nshr A 32 1)], fun _ => rfl⟩
+
+/-- Each word contributes its low half followed by its high half. -/
+def split32 (A : Nat → BitVec 64) : Val := split32Impl.1 A
+
+theorem split32_def (A) : split32 A = .array
+    [u32 (nlo A 0), u32 (nshr A 32 0), u32 (nlo A 1), u32 (nshr A 32 1)] :=
+  split32Impl.2 A
+
+opaque v32x4Impl : {f : (Nat → BitVec 32) → (Nat → BitVec 32) → Val //
+    ∀ a b, f a b = .array [u32 (a 0), u32 (a 1), u32 (b 0), u32 (b 1)]} :=
+  ⟨fun a b => .array [u32 (a 0), u32 (a 1), u32 (b 0), u32 (b 1)], fun _ _ => rfl⟩
+
+/-- The two pairs of lanes after unzipping. -/
+def v32x4 (a b : Nat → BitVec 32) : Val := v32x4Impl.1 a b
+
+theorem v32x4_def (a b) :
+    v32x4 a b = .array [u32 (a 0), u32 (a 1), u32 (b 0), u32 (b 1)] :=
+  v32x4Impl.2 a b
+
+theorem four_u32_check (a b c d : BitVec 32) :
+    checkValV2 (.array [u32 a, u32 b, u32 c, u32 d]) V32x4 = true := by
+  change (true && (checkSimdLaneVal (.int .i32 false) (u32 a) &&
+      (checkSimdLaneVal (.int .i32 false) (u32 b) &&
+      (checkSimdLaneVal (.int .i32 false) (u32 c) &&
+      (checkSimdLaneVal (.int .i32 false) (u32 d) && true))))) = true
+  rw [u32_sc, u32_sc, u32_sc, u32_sc, lane_check .i32 a.isLt,
+      lane_check .i32 b.isLt, lane_check .i32 c.isLt, lane_check .i32 d.isLt]; rfl
+
+@[mir_rule] theorem split32_check (A) : checkValV2 (split32 A) V32x4 = true := by
+  rw [split32_def]; exact four_u32_check ..
+
+@[mir_rule] theorem v32x4_check (a b) : checkValV2 (v32x4 a b) V32x4 = true := by
+  rw [v32x4_def]; exact four_u32_check ..
+
+theorem w32_low (D j) : w32 D j = (w64 D j).setWidth 32 := by
+  apply BitVec.eq_of_toNat_eq
+  unfold w32 w64
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+  exact (Nat.mod_mod_of_dvd _ (show 2 ^ 32 ∣ 2 ^ 64 by decide)).symm
+
+theorem w32_high (D j) : w32 D (j + 4) = (w64 D j >>> 32).setWidth 32 := by
+  rw [← w32_shift]
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_setWidth, high_nat]
+  unfold w32 w64
+  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+  generalize D >>> (8 * j) = x
+  rw [Nat.shiftRight_eq_div_pow]
+  change x / 2 ^ 32 % 2 ^ 32 = x % (2 ^ 32 * 2 ^ 32) / 2 ^ 32 % 2 ^ 32
+  rw [Nat.mod_mul_right_div_self, Nat.mod_mod]
+
+/-- Decoding the four consecutive 32-bit lanes of a register gives exactly
+the interleaved halves of its two 64-bit words. -/
+theorem dec_split32 {l : List AllocByte} {D} (hl : l.length = 16)
+    (hi : initBytes? l = some (leBytesOfNat 16 D)) :
+    decodeValV2 profileV2TargetEndian V32x4 l = .ok (some (split32 (wds D 0))) := by
+  have e (j : Nat) (hj : j + 4 ≤ 16) :
+      decodeSimdLaneV2 profileV2TargetEndian (.int .i32 false)
+        ((l.drop j).take 4) = .ok (some (u32 (w32 D j))) := by
+    rw [u32_sc]
+    have hb := initBytes?_take 4 _ _ (initBytes?_drop j _ _ hi)
+    rw [leBytes_drop_take j 4 D 16 hj] at hb
+    have hn : ((l.drop j).take 4).length = 4 := by
+      rw [List.length_take, List.length_drop, hl]; exact Nat.min_eq_left (by omega)
+    refine dec_lane_of (by rw [hn]; rfl) hb ?_ (w32 D j).isLt
+    unfold w32; rw [natLe, BitVec.toNat_ofNat]
+  have h0 := e 0 (by omega)
+  have h1 := e 4 (by omega)
+  have h2 := e 8 (by omega)
+  have h3 := e 12 (by omega)
+  rw [List.drop_zero, w32_low] at h0
+  rw [w32_high D 0] at h1
+  rw [w32_low] at h2
+  rw [w32_high D 8] at h3
+  unfold decodeValV2
+  change (if (!true || !Nat.beq l.length 16) = true then _ else
+    match decodeFixedChunks 4 (decodeSimdLaneV2 profileV2TargetEndian (.int .i32 false)) 4 l with
+      | .error k => .error k
+      | .ok none => .ok none
+      | .ok (some vs) => .ok (some (.array vs)) : Except FaultKind (Option Val)) = _
+  rw [hl, decodeFixedChunks, h0, decodeFixedChunks, h1, List.drop_drop,
+      decodeFixedChunks, h2, List.drop_drop, decodeFixedChunks, h3, List.drop_drop,
+      List.drop_of_length_le (by omega), split32_def]; rfl
+
+section
+variable (m : MemoryState) (A B : Nat → BitVec 64) (a b a' b' : Nat → BitVec 32)
+
+@[mir_rule] theorem run_cast32 (D : Nat) :
+    execCoreCallOpWithMemOutcome m .neonReinterpretU32U8 [(V8, v8 D)] V32x4 =
+      .ok (split32 (wds D 0)) m := by
+  refine congrArg (keepMem m)
+      (a₁ := execNeonV2 .neonReinterpretU32U8 [(V8, v8 D)] V32x4) (a₂ := .ok _) ?_
+  change (if (!(true && (checkValV2 (v8 D) V8 && true))) = true then _ else
+    match encodeValV2 profileV2TargetEndian V8 (v8 D) with
+    | .error k => .error k
+    | .ok bytes => match decodeValV2 profileV2TargetEndian V32x4 bytes with
+      | .ok (some r) => .ok r
+      | .ok none => .error .undefined
+      | .error k => .error k : Except FaultKind Val) = _
+  rw [v8_check, enc_v8]
+  dsimp only
+  rw [dec_split32 (D := D) (by rw [raw_len, leBytes_length]) (init_raw _)]; rfl
+
+@[mir_rule] theorem run_uzp1 :
+    execCoreCallOpWithMemOutcome m .neonUzp1U32
+      [(V32x4, split32 A), (V32x4, split32 B)] V32x4 =
+      .ok (v32x4 (nlo A) (nlo B)) m := by
+  refine congrArg (keepMem m) (a₁ := execNeonV2 .neonUzp1U32
+      [(V32x4, split32 A), (V32x4, split32 B)] V32x4) (a₂ := .ok _) ?_
+  have ha := split32_check A
+  have hb := split32_check B
+  rw [split32_def A, split32_def B, v32x4_def]
+  rw [split32_def] at ha hb
+  change (if (!(true && (checkValV2 _ V32x4 && (checkValV2 _ V32x4 && true)))) =
+      true then _ else _) = _
+  rw [ha, hb]; rfl
+
+@[mir_rule] theorem run_uzp2 :
+    execCoreCallOpWithMemOutcome m .neonUzp2U32
+      [(V32x4, split32 A), (V32x4, split32 B)] V32x4 =
+      .ok (v32x4 (nshr A 32) (nshr B 32)) m := by
+  refine congrArg (keepMem m) (a₁ := execNeonV2 .neonUzp2U32
+      [(V32x4, split32 A), (V32x4, split32 B)] V32x4) (a₂ := .ok _) ?_
+  have ha := split32_check A
+  have hb := split32_check B
+  rw [split32_def A, split32_def B, v32x4_def]
+  rw [split32_def] at ha hb
+  change (if (!(true && (checkValV2 _ V32x4 && (checkValV2 _ V32x4 && true)))) =
+      true then _ else _) = _
+  rw [ha, hb]; rfl
+
+@[mir_rule] theorem run_get_low :
+    execCoreCallOpWithMemOutcome m .neonGetLowU32 [(V32x4, v32x4 a b)] V32 =
+      .ok (v32 a) m := by
+  refine congrArg (keepMem m)
+      (a₁ := execNeonV2 .neonGetLowU32 [(V32x4, v32x4 a b)] V32) (a₂ := .ok _) ?_
+  have h := v32x4_check a b
+  rw [v32x4_def] at h ⊢
+  change (if (!(true && (checkValV2 _ V32x4 && true))) = true then _ else _) = _
+  rw [h, v32_def]; rfl
+
+theorem v32x4_lanes (x y : Nat → BitVec 32) :
+    v32x4 x y = .array [sc .i32 (x 0).toNat, sc .i32 (x 1).toNat,
+      sc .i32 (y 0).toNat, sc .i32 (y 1).toNat] := by
+  rw [v32x4_def, ← u32_sc, ← u32_sc, ← u32_sc, ← u32_sc]
+
+/-- On little-endian targets the high pair performs the same multiply-add
+as vmlal_u32 on lanes 2 and 3. -/
+@[mir_rule] theorem run_mlal_high : execCoreCallOpWithMemOutcome m .neonMlalHighU32
+    [(V64, v64 A), (V32x4, v32x4 a a'), (V32x4, v32x4 b b')] V64 =
+    .ok (v64 (vadd A (nmul a' b'))) m := by
+  refine Eq.trans ?_ (run_mlal m A a' b')
+  refine congrArg (keepMem m)
+    (a₁ := execNeonV2 .neonMlalHighU32
+      [(V64, v64 A), (V32x4, v32x4 a a'), (V32x4, v32x4 b b')] V64)
+    (a₂ := execNeonV2 .neonMlalU32 [(V64, v64 A), (V32, v32 a'), (V32, v32 b')] V64) ?_
+  have hA := v64_check A
+  have ha := v32x4_check a a'
+  have hb := v32x4_check b b'
+  have ha' := v32_check a'
+  have hb' := v32_check b'
+  rw [v64_lanes] at hA ⊢
+  rw [v32x4_lanes] at ha hb
+  rw [v32_lanes] at ha' hb'
+  rw [v32x4_lanes, v32x4_lanes, v32_lanes, v32_lanes]
+  change (if (!(true && (checkValV2 _ V64 && (checkValV2 _ V32x4 &&
+      (checkValV2 _ V32x4 && true))))) = true then _ else _) =
+    (if (!(true && (checkValV2 _ V64 && (checkValV2 _ V32 &&
+      (checkValV2 _ V32 && true))))) = true then _ else _)
+  rw [hA, ha, hb, ha', hb'] <;> rfl
+
+@[mir_rule] theorem run_dup64 (x : BitVec 64) :
+    execCoreCallOpWithMemOutcome m (.simdSplat V64) [(.int .i64 false, u64 x)] V64 =
+      .ok (v64 fun _ => x) m := by
+  refine congrArg (keepMem m)
+      (a₁ := execCoreCallOp m (.simdSplat V64) [(.int .i64 false, u64 x)] V64) (a₂ := .ok _) ?_
+  have h : checkSimdLaneVal (.int .i64 false) (u64 x) = true := by
+    rw [u64_sc]; exact lane_check .i64 x.isLt
+  rw [v64_def]
+  change (if (!true || !true || !true || !checkSimdLaneVal (.int .i64 false) (u64 x)) =
+      true then _ else Except.ok (Val.array (List.replicate 2 (u64 x)))) = _
+  rw [h]; rfl
+end
+end
+
+-- Keep the lane functions intact for the instruction and type rules.
+initialize
+  for n in [``split32, ``v32x4] do
+    blockedRef.modify (·.insert n)
+  atomRef.set none
+
+end Xxh

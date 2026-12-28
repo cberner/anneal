@@ -1,0 +1,85 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.Short
+import Spec.Long
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+theorem zero_secret : sec Anneal.XXH3.secret 0 = Anneal.XXH3.secret := by
+  rw [sec_eq]
+  rfl
+
+set_option hygiene false in
+/-- The long unseeded path reads the default secret directly. -/
+macro "mir_unseeded " value:ident : tactic => `(tactic| (
+  obtain ⟨_, rfl, h⟩ := h.buf (by omega)
+  have hD : Dflt dflt := ⟨rfl⟩
+  generalize hd : dflt = dD at hD
+  have hs := h.toSlc
+  rw [← $value D n s h1 hs.len, zero_secret, ← secret_eq, hd]
+  mir_enter; mir_auto; mir_done; refine ⟨?_, ?_, trivial⟩
+  mir_unname; rfl; mir_frame))
+
+set_option hygiene false in
+/-- Run each long path after resolving the selectors. -/
+macro "mir_long_build " w:term:arg : tactic => `(tactic| (
+  have hw : Selects $w :=
+    ⟨by constructor <;> rfl, by constructor <;> rfl, id, id, rfl, rfl⟩
+  have seeded64 {m p off n D} (s) (hf : Fresh m) (h1 : 240 < n)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash64_with_seed) [slc p off n, u64 s] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat))) := by
+    obtain ⟨_, rfl, h⟩ := h.buf (by omega)
+    mir_long long64
+
+  have seeded128 {m p off n D} (s) (hf : Fresh m) (h1 : 240 < n)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash128_with_seed) [slc p off n, u64 s] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+    obtain ⟨_, rfl, h⟩ := h.buf (by omega)
+    mir_long long128
+
+  have unseeded64_long {m p off n D} (hf : Fresh m) (h1 : 240 < n)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash64) [slc p off n] m
+        (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D 0))) := by
+    let s : BitVec 64 := 0
+    change Rtn (P $w) (fn% hash64) [slc p off n] m
+      (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat)))
+    mir_unseeded long64
+
+  have unseeded128_long {m p off n D} (hf : Fresh m) (h1 : 240 < n)
+      (h : In m p off n D) :
+      Rtn (P $w) (fn% hash128) [slc p off n] m
+        (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D 0))) := by
+    let s : BitVec 64 := 0
+    change Rtn (P $w) (fn% hash128) [slc p off n] m
+      (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat)))
+    mir_unseeded long128
+
+  refine ⟨fun hq => query64 hw hq (seeded64 _ (entry_fresh hq.1) hlong),
+    fun hq => query128 hw hq (seeded128 _ (entry_fresh hq.1) hlong), ?_, ?_⟩
+  · intro hq
+    obtain ⟨p, off, e, hi⟩ := unseeded_args hq.1 hq.2.1 hq.2.2.1
+    have h := unseeded64_long (entry_fresh hq.1) hlong hi
+    rw [← e] at h
+    exact h.exact (body := bodyOf $w (fn% hash64)) rfl
+      (by constructor <;> rfl) hq rfl (plain_u64 _)
+  · intro hq
+    obtain ⟨p, off, e, hi⟩ := unseeded_args hq.1 hq.2.1 hq.2.2.1
+    have h := unseeded128_long (entry_fresh hq.1) hlong hi
+    rw [← e] at h
+    exact h.exact (body := bodyOf $w (fn% hash128)) rfl
+      (by constructor <;> rfl) hq rfl (plain_u128 _)))
+
+end Xxh

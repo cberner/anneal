@@ -67,6 +67,40 @@ pub(super) fn builds(target: &str) -> &'static [Build] {
     }
 }
 
+/// Check the source-independent part of the replay even on workers
+/// without an xxh3 checkout or cross-target standard libraries.
+#[test]
+fn four_entry_proof_roots() {
+    let root = workspace_anneal_root().unwrap();
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    for target in TARGETS {
+        assert!(seen.insert(target), "{target}");
+        let dir = tempfile::tempdir().unwrap();
+        let modules = proof_modules(&root, dir.path(), Mode::FourHash, target);
+        let includes = |name| modules.iter().any(|m| m.name == name);
+        assert!(includes("Result.Short"), "{target}");
+        match target {
+            X86_64 | X86_64_MUSL | X86_64_MSVC | X86_64_DARWIN | I686 | X32 => {
+                assert!(includes("Result.FourX86"), "{target}");
+                assert_eq!(builds(target).len(), 4);
+            }
+            AARCH64 | ANDROID | APPLE_ARM64 | WINDOWS_ARM64 | ILP32 => {
+                assert!(includes("Result.FourArm"), "{target}");
+                assert_eq!(builds(target).len(), 2);
+            }
+            _ => assert!(includes("Result.FourGeneric"), "{target}"),
+        }
+        assert_eq!(includes("Result.X86Twins"), target == X86_64);
+        assert_eq!(includes("Result.ArmTwins"), target == AARCH64);
+        for &build in builds(target) {
+            assert_eq!(four_entry_fingerprint(target, build).len(), 64);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 49);
+}
+
 /// Apply the upstream cfg change to the pinned input in memory.
 /// Preserve the indentation of guards on expressions as well as items.
 fn softfloat_source(source: &str) -> String {
@@ -169,6 +203,15 @@ pub(super) fn capture_all(checkout: &Path, output: &Path) {
                 fingerprint(Mode::Hash, build, target)
             };
             let lean = pinned(&out.join("Captured.lean"), expected);
+            if four && let Some(other) = twin(Mode::FourHash, target) {
+                check_only_target_differs(
+                    Mode::FourHash,
+                    build,
+                    target,
+                    other,
+                    std::str::from_utf8(&lean).unwrap(),
+                );
+            }
             if target == AARCH64_SOFTFLOAT {
                 fs::write(output.join("Captured.lean"), lean).unwrap();
                 fs::write(

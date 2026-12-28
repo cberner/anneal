@@ -1,0 +1,70 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Hash.SimdBlockScript
+import Neon.Block64
+import Neon.Kernels
+import Hash.Secret
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! The 64-bit NEON hash of 64 bytes or more, with either secret. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+private theorem hash64_large_neon_one (w : Build)
+    {m p off n D dD} (s) (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n)
+    (hb : (n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_neon) [slc (some p) off n, u64 s] m
+        (u64 (hl D n (sec dD s))) := by
+  mir_blocks_one_at 11 12 (generalize sec dD s = E)
+
+private theorem hash64_large_neon_many (w : Build)
+    {m p off n D dD} (s) (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n)
+    (hb : ¬(n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_neon) [slc (some p) off n, u64 s] m
+        (u64 (hl D n (sec dD s))) := by
+  mir_blocks_many_at 11 12 46 (generalize sec dD s = E)
+
+@[mir_spec] theorem hash64_large_neon (w : Build)
+    {m p off n D dD} (s) (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt dD) (h1 : 64 ≤ n) :
+    Rtn (P w) (fn% hash64_large_neon) [slc (some p) off n, u64 s] m
+        (u64 (hl D n (sec dD s))) := by
+  by_cases hb : (n - 1) / 1024 = 0
+  · exact hash64_large_neon_one w s hf h hD h1 hb
+  · exact hash64_large_neon_many w s hf h hD h1 hb
+
+private theorem hash64_large_neon_unseeded_one (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n)
+    (hb : (n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_neon_unseeded) [slc (some p) off n] m
+        (u64 (hl D n E)) := by
+  mir_blocks_one_at 9 11 skip
+
+private theorem hash64_large_neon_unseeded_many (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n)
+    (hb : ¬(n - 1) / 1024 = 0) :
+    Rtn (P w) (fn% hash64_large_neon_unseeded) [slc (some p) off n] m
+        (u64 (hl D n E)) := by
+  mir_blocks_many_at 9 11 44 skip
+
+@[mir_spec] theorem hash64_large_neon_unseeded (w : Build)
+    {m p off n D E} (hf : Fresh m)
+    (h : Buf m p off n D) (hD : Dflt E) (h1 : 64 ≤ n) :
+    Rtn (P w) (fn% hash64_large_neon_unseeded) [slc (some p) off n] m
+        (u64 (hl D n E)) := by
+  by_cases hb : (n - 1) / 1024 = 0
+  · exact hash64_large_neon_unseeded_one w hf h hD h1 hb
+  · exact hash64_large_neon_unseeded_many w hf h hD h1 hb
+
+end Xxh

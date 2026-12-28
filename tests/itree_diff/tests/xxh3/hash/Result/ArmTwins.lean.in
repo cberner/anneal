@@ -1,0 +1,40 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Result.FourArm
+import Result.Twins
+
+open Trusted.MirAst Trusted.MirSemantics
+namespace Xxh
+set_option maxRecDepth 100000
+
+/-- `--matrix` checks both captures for each platform against GNU/Linux,
+allowing only the target identifier to differ. -/
+def ArmResults (q : Query) (t : CaptureTarget) : Prop :=
+  FourHashes q { Captured.program with target := t } ∧
+  FourHashes q { NoStdBaseline.program with target := t }
+
+private theorem arm_results (q : Query) (t : CaptureTarget)
+    (layout : t.layoutProfile = Captured.program.target.layoutProfile)
+    (order : targetByteOrder t = targetByteOrder Captured.program.target) :
+    ArmResults q t :=
+  ⟨(four_arm q).retarget t layout order,
+    (four_baseline q).retarget t layout order⟩
+
+theorem four_arm_platforms (q : Query) :
+    ArmResults q .aarch64LinuxAndroid ∧
+    ArmResults q .aarch64AppleDarwin ∧
+    ArmResults q .aarch64PcWindowsMsvc :=
+  ⟨arm_results _ _ rfl rfl, arm_results _ _ rfl rfl, arm_results _ _ rfl rfl⟩
+
+/-- info: 'Xxh.four_arm_platforms' depends on axioms: [propext,
+Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms four_arm_platforms
+
+end Xxh

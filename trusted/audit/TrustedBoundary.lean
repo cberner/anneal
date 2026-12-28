@@ -315,7 +315,7 @@ def run (j : Json) : IO Json := do
     let foundation ← names j "foundation"
     let spRaw ← field (α := Array String) j "searchPath"
     initHermeticSearchPath sysrootStr (spRaw.toList.map System.FilePath.mk)
-    auditCorrespondence j sysrootStr spRaw foundation
+    auditCorrespondence j sysrootStr foundation
   | _ => throw <| IO.userError s!"unknown inspector mode {mode}"
 
 end TrustedBoundary

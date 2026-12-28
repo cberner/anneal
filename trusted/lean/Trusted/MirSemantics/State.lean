@@ -1893,9 +1893,10 @@ noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
       tyListHasStructV2 isLibraryIteratorV2 body.locals) &&
     bodyHasRawPtrLocalV2 body && !singleArrayAccessV2 body
 
-/-- Accept a shared byte slot as the sole input or beside a
-transaction receiver. The latter additionally checks the referent's
-span against every loan, including the transaction's hidden loans.
+/-- Accept a shared byte slot alone or beside a cached reader or
+transaction receiver. The entry checks also cover the referent's
+span, including any hidden transaction loans. All three cases check
+the slot and referent in refValidInMem.
 The one nested result is the shared slot of a borrowed Bound with
 the matching sole receiver. Like borrowBoundV2, check both payloads.
 The slot must belong to caller memory. The key behind it is checked
@@ -1911,7 +1912,7 @@ noncomputable def bodyHasNestedRefSignatureV2 (body : Body) : Bool :=
         | some key, some (.ref .shared inner) => isBorrowedKey key && MirTy.beq key inner
         | _, _ => false)
   | false, n, ret :: recv :: rest =>
-    if isTxnRef recv && Nat.blt 0 n then
+    if (isTxnRef recv && Nat.blt 0 n) || (Nat.beq n 2 && isCachedReaderV2 recv) then
       tyHasNestedRefV2 ret || (rest.take (n - 1)).any (fun t => match t with
         | .ref .shared (.ref .shared (.slice (.int .i8 false))) => false
         | _ => tyHasNestedRefV2 t)
@@ -2021,11 +2022,13 @@ noncomputable def lookupPointeeSize (lid : LocalId) :
   | (i, sz) :: rest =>
     if Nat.beq i lid then some sz else lookupPointeeSize lid rest
 
-/-- State of a suspended iterator contract, private to its caller.
+/-- State of a suspended callback contract, private to its caller.
+A borrowed map callback holds the outer call's shared loans.
 The outer mutable borrow survives each invocation of the predicate
 (`CallVia.windowsAll`). For mapped sums, only the borrowed mapper
 needs storage. Its stack slot lives for the entire fold. -/
 inductive IteratorFoldTb where
+  | optionMap (frameId : Nat)
   | mapNext (fid : Nat)
   | chainNext (fid : Nat) (callee : DefId)
   | collect (cursor : Val) (tags : TbTagVal) (env : MemPlace) (elem : MirTy) (vec : Val)

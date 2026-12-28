@@ -1946,4 +1946,24 @@ theorem refute_page_bound_as_ref :
       .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- The store-specific borrowing cases leave the existing range loan
+in place. Only the present variant yields a pointer into the allocation. -/
+theorem refute_cursor_range_borrow :
+    let range := MirTy.range (.int .isize false)
+    let ty := MirTy.adtEnum
+      ⟨60, 24, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+      [.struct_ ⟨61, 24, 3, []⟩ [], .struct_ ⟨62, 24, 3, [8]⟩ [range]]
+    let dst := MirTy.option (.ref .shared range)
+    let m : MemoryState := {
+      allocations := [
+        dcAlloc 1 3 ty (.adtVal 1 (.tuple [.range 1 2])),
+        dcAlloc 2 3 ty (.adtVal 0 (.tuple []))]
+      nextAllocId := 3 }
+    let call := fun id =>
+      execCoreContractOpOutcome m (.optionBorrow .shared range)
+        [(.ref .shared ty, .ptr ⟨some id, 0, .isize⟩)] dst
+    call 1 = .ok (.optionVal (some (.ptr ⟨some 1, 8, .isize⟩))) m ∧
+    call 2 = .ok (.optionVal none) m ∧ call 3 = .fault .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

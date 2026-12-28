@@ -725,24 +725,30 @@ theorem checkVal_iff_ty? {v : Val} {ty : MirTy} :
 `.tuple [.scalar sv, .bool b]` has a type (`Val.ty?`). -/
 theorem Val.ty?_tuple_some {fs : List Val} {ty : MirTy}
     (h : (Val.tuple fs).ty? = some ty) : ∃ ts, ty = .tuple ts := by
+  -- The matcher tests the leading scalar before inspecting the
+  -- second field. Split on the latter only in that one branch.
   cases fs with
   | nil => cases h
   | cons x xs =>
-    cases xs with
-    | nil => cases x <;> cases h
-    | cons y ys =>
-      cases ys with
-      | cons _ _ => cases x <;> cases y <;> cases h
-      | nil =>
-        cases x <;> cases y <;> first
-          | cases h
-          | (dsimp only [Val.ty?] at h
-             cases hWf : ScalarVal.wf _ with
-             | false => rw [hWf] at h; cases h
-             | true =>
-               rw [hWf] at h
-               injection h with hTy
-               exact ⟨_, hTy.symm⟩)
+    cases x with
+    | scalar sv =>
+      cases xs with
+      | nil => cases h
+      | cons y ys =>
+        cases y with
+        | bool _ =>
+          cases ys with
+          | cons _ _ => cases h
+          | nil =>
+            dsimp only [Val.ty?] at h
+            cases hw : sv.wf with
+            | false => rw [hw] at h; cases h
+            | true =>
+              rw [hw] at h
+              injection h with eq
+              exact ⟨_, eq.symm⟩
+        | _ => cases h
+    | _ => cases h
 
 /-- Width- and signedness-parametric `checkVal` introduction for truncated
 128-bit scalar payloads across all 12 integer types. -/

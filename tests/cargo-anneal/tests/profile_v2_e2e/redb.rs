@@ -325,7 +325,7 @@ fn check_capture_with_query(
     bodies: usize,
     query: Option<(usize, &str)>,
 ) {
-    check_capture_with_services(dir, cmd, roots, bodies, query.as_slice());
+    check_capture_with_services(dir, cmd, roots, bodies, query.as_slice(), &[]);
 }
 
 fn check_capture_with_services(
@@ -334,6 +334,7 @@ fn check_capture_with_services(
     roots: usize,
     bodies: usize,
     services: &[(usize, &str)],
+    types_only: &[&str],
 ) {
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -343,6 +344,14 @@ fn check_capture_with_services(
     let captured: Value =
         serde_json::from_slice(&fs::read(dir.path().join("capture/capture.json")).unwrap())
             .unwrap();
+    let mut declared: Vec<_> =
+        services.iter().map(|&(_, path)| path).chain(types_only.iter().copied()).collect();
+    declared.sort_unstable();
+    if declared.is_empty() {
+        assert!(captured["configuration"].get("assumed_stubs").is_none());
+    } else {
+        assert_eq!(captured["configuration"]["assumed_stubs"], json!(declared));
+    }
     let selected = captured["program"]["bodies"].as_array().unwrap();
     assert_eq!(selected.len(), bodies);
     for (i, body) in selected.iter().enumerate() {
@@ -513,7 +522,33 @@ pub(crate) fn separator_inputs(bytes: &str, mut add: impl FnMut(&str, &str, &str
 // and the byte specialization below come from the same no_std sources.
 // The byte method has a conditional contract on ordered input slices.
 // It needs no page-store assumptions.
-fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
+fn verify_separator(dir: &TempDir, request: Value, bytes: &str) {
+    verify_layout(
+        dir,
+        request,
+        "Separator",
+        ("Separator.specs", "Separator.verify"),
+        &[("ByteMir", "ByteMir.program"), ("ByteMir", "ByteMir.tbProgramMeta")],
+        |add| add_separator(bytes, add),
+    );
+}
+
+fn add_separator(bytes: &str, add: &mut dyn FnMut(&str, &str, &str)) {
+    separator_inputs(bytes, &mut *add);
+    add("proof", "SeparatorVerify", include_str!("separator/SeparatorVerify.lean"));
+}
+
+// All these receipts retain the eight layout roots and their safety
+// obligations. Each adds its own property and pins the supplementary
+// captures and contracts in the audited specification closure.
+fn verify_layout(
+    dir: &TempDir,
+    mut request: Value,
+    unit: &str,
+    (specification, theorem): (&str, &str),
+    required: &[(&str, &str)],
+    supply: impl FnOnce(&mut dyn FnMut(&str, &str, &str)),
+) {
     let roots = [
         "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
         CURSOR_BOUNDS[0],
@@ -528,14 +563,22 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
         json!([{"path": "tree_store::btree_base::branch_separator", "args": ["u64"]}]);
 
     let mut sources = Vec::new();
+    let mut expected = BTreeSet::new();
+    let spec = format!("{unit}Spec");
     let mut add = |role: &str, module: &str, source: &str| {
         let path = format!("{module}.lean");
-        fs::write(dir.path().join(&path), source).unwrap();
+        let root;
+        let body = if module == spec && unit != "Separator" {
+            root = ordered::disclose(module, source, &mut expected);
+            root.as_str()
+        } else {
+            source
+        };
+        fs::write(dir.path().join(&path), body).unwrap();
         sources.push(json!({"module": module, "role": role, "path": path}));
     };
     add("specification", "Spec", include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"));
-    separator_inputs(bytes, &mut add);
-    add("proof", "SeparatorVerify", include_str!("separator/SeparatorVerify.lean"));
+    supply(&mut add);
     for &(module, body) in crate::core_contracts::layout_modules!(
         Tree,
         Occupancy,
@@ -550,16 +593,16 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
     }
     request["proof"] = json!({
         "source_root": ".",
-        "specification_module": "SeparatorSpec",
-        "specification": "Separator.specs",
-        "theorem_module": "SeparatorVerify",
-        "theorem": "Separator.verify",
+        "specification_module": format!("{unit}Spec"),
+        "specification": specification,
+        "theorem_module": format!("{unit}Verify"),
+        "theorem": theorem,
         "sources": sources,
     });
     let args = ["--child-timeout-secs", "2400", "--lean-memory-mb", "4096"];
     let ok = {
         let _permit = PROOFS.read().unwrap();
-        run_request_with_args(dir.path(), "separator", &request, &args)
+        run_request_with_args(dir.path(), unit, &request, &args)
     };
     ok.expect_ok("selected_unit_verified");
     ok.expect_profile_v2_assumptions();
@@ -570,12 +613,23 @@ fn verify_separator(dir: &TempDir, mut request: Value, bytes: &str) {
         "tree_store::btree_base::branch_separator::<u64>",
         "tree_store::btree_base::branch_separator",
     ));
-    checked_selection(dir, "separator", &receipt.selected, &requested);
-    assert_eq!(receipt.audit["theorem"], "Separator.verify");
-    assert_eq!(receipt.audit["specification"], "Separator.specs");
+    checked_selection(dir, unit, &receipt.selected, &requested);
+    assert_eq!(receipt.audit["theorem"], theorem);
+    assert_eq!(receipt.audit["specification"], specification);
+    let notes: Vec<_> = receipt
+        .assumptions
+        .iter()
+        .filter_map(|a| a.strip_prefix("Specification author assumes "))
+        .collect();
+    assert_eq!(notes.len(), expected.len());
+    assert_eq!(notes, expected.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(expected.is_empty(), unit == "Separator");
     let closure = receipt.audit["specificationClosure"].as_array().unwrap();
-    for name in ["ByteMir.program", "ByteMir.tbProgramMeta"] {
-        assert!(closure.iter().any(|d| d["module"] == "ByteMir" && d["name"] == name));
+    for &(module, name) in required {
+        assert!(
+            closure.iter().any(|d| d["module"] == module && d["name"] == name),
+            "missing {module} declaration {name}"
+        );
     }
 }
 
@@ -700,7 +754,7 @@ pub(crate) fn checks_pinned_redb_builder_leases() {
         for builder in ["LeafBuilder", "BranchBuilder"] {
             cmd.arg("--select").arg(format!("tree_store::btree_base::{builder}::<'a, 'b>::build"));
         }
-        check_capture_with_services(dir, cmd, 2, 22, SERVICES);
+        check_capture_with_services(dir, cmd, 2, 22, SERVICES, &[]);
     };
     let (dir, request) = stage_redb();
     check(&dir, page_capture(&dir, &request));
@@ -735,7 +789,7 @@ pub(crate) fn checks_pinned_redb_builder_splits() {
         let leaf = "tree_store::btree_base::LeafBuilder::<'a, 'b>::build_split";
         cmd.arg("--instantiate").arg(json!({"path": leaf, "args": ["u64"]}).to_string());
         cmd.args(["--select", "tree_store::btree_base::BranchBuilder::<'a, 'b>::build_split"]);
-        check_capture_with_services(dir, cmd, 2, 31, SERVICES);
+        check_capture_with_services(dir, cmd, 2, 31, SERVICES, &[]);
     };
     let (dir, request) = stage_redb();
     check(&dir, page_capture(&dir, &request));
@@ -789,6 +843,9 @@ pub(crate) fn checks_pinned_redb_entry_ring() {
         ],
     );
 }
+
+#[path = "ordered.rs"]
+pub(crate) mod ordered;
 
 #[path = "mutator.rs"]
 mod mutator;

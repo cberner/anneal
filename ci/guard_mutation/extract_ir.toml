@@ -2354,10 +2354,10 @@ mode = "unit"
 description = "Option::as_mut requires a mutable receiver and Option::as_ref a shared receiver."
 anchor = """
                             && mutability == m
-                            && (tb_option_data(inner)"""
+                            && ("""
 replacement = """
                             && (mutability == m || *m == Mutability::Shared)
-                            && (tb_option_data(inner)"""
+                            && ("""
 unit_test_name = "ir::tests::core_calls::option_calls_require_matching_mutability_and_payload"
 
 [[guards]]

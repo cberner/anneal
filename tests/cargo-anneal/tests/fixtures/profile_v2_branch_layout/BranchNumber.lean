@@ -90,21 +90,6 @@ private theorem shrConstant {n : Nat} {y : BitVec 128}
   rw [← Nat.shiftRight_eq_div_pow]
   exact step
 
-private theorem rightMask (k : Nat) :
-    Nat.shiftRight 1048575 k = Nat.pow 2 (20 - k) - 1 := by
-  apply eq_of_testBit_eq
-  intro i
-  rw [testBit_shiftRight, testBit_two_pow_sub_one]
-  have h := testBit_two_pow_sub_one 20 (i + k)
-  rw [show Nat.testBit 1048575 (i + k) = decide (i + k < 20) from h]
-  cases Nat.lt_or_ge (i + k) 20 with
-  | inl a =>
-    rw [decide_eq_true a, decide_eq_true (Nat.lt_sub_iff_add_lt.mpr a)]
-  | inr a =>
-    rw [decide_eq_false (Nat.not_lt_of_ge a),
-      decide_eq_false (fun e => Nat.not_lt_of_ge a
-        (Nat.lt_sub_iff_add_lt.mp e))]
-
 private theorem shiftAllowed (ok : p.valid) :
     evalBinOp .lt (uint .i8 p.order) (uint .i8 64) = .ok (.bool true) := by
   have h := orderFits ok
@@ -121,7 +106,7 @@ private theorem shrByte (ok : p.valid) :
     (fits (n := 1048575) (by decide)) (fits h)
   rw [bits (n := 1048575) (by decide), bits (Nat.lt_trans h (by decide)),
     show IntWidth.i64.bitWidth = 64 from rfl,
-    Anneal.InitLemmas.nat_mod_eq_of_lt (order_lt ok), rightMask] at step
+    Anneal.InitLemmas.nat_mod_eq_of_lt (order_lt ok), Decode.rightMask] at step
   exact step
 
 private theorem mask_lt {k : Nat} (width : k ≤ 20) :

@@ -1520,6 +1520,27 @@ noncomputable def selectOptionMapOrV2 (cb : Body) (dstTy : MirTy)
       | _, _, _ => .error .unsupported
   | _, _ => .error .unsupported
 
+/-- For a borrowed mapper, Some supplies an index to the closure
+by value. None consumes the same shared environment with no destructor.
+The result carries a real enum layout, including its niche encoding.
+See CallVia.optionMap for the pinned Option source. -/
+noncomputable def selectLeaseMap (cb : Body) (dstTy : MirTy)
+    (args : List (MirTy × Val)) :
+    Except FaultKind (Val × Option (List (MirTy × Val))) :=
+  match args, cb.locals with
+  | [(ty, opt), (env, v)], ret :: param :: input :: _ =>
+    if cb.isExternal || !Nat.beq cb.argumentCount 2 || !MirTy.beq env param ||
+        !isLeaseMapper env || !MirTy.beq input (.int .isize false) ||
+        !MirTy.beq ty (.option input) || !isLeaseGuardV2 ret ||
+        !tbOptionMatches ret dstTy then .error .unsupported
+    else if !checkValV2 v env then .error .undefined
+    else match readIndexOption ty opt with
+      | .error k => .error k
+      | .ok (_, Option.none) => .ok (.adtVal 0 (.tuple []), Option.none)
+      | .ok (_, Option.some x) =>
+        .ok (.adtVal 0 (.tuple []), Option.some [(param, v), (input, x)])
+  | _, _ => .error .unsupported
+
 /-- See CallVia.optionMap. For an absent index, write None without
 entering the callback. The Some path returns the index from the captured
 callback in a fresh Option. Both the index and the empty environment
@@ -1575,7 +1596,13 @@ noncomputable def prepareOptionMapV2 (via : CallVia) (body cb : Body) (frame : F
       let selected :=
         match via with
         | .optionMapOr => selectOptionMapOrV2 cb dstTy values
-        | .optionMap => selectIndexMapV2 cb dstTy values
+        | .optionMap =>
+          match values with
+          | [_, (env, v)] =>
+            if !isLeaseMapper env then selectIndexMapV2 cb dstTy values
+            else if !refsValidInMem m env v then .error .undefined
+            else selectLeaseMap cb dstTy values
+          | _ => .error .unsupported
         | .boolThen => selectBoolThenV2 cb dstTy values
         | _ => .error .unsupported
       match selected with
@@ -2742,6 +2769,14 @@ noncomputable def resumeIndexSumV2 (checks handler : Bool)
             (i.toNat + 1) next.bits.toNat
   | _, _, _ => .fault .unsupported
 
+/-- The captured record and lease mappers return a layout-bearing
+Option. The index mapper returns a scalar with a dedicated Option
+encoding. See `prepareOptionMapV2` for the checked signatures. -/
+noncomputable def wrapMappedValueV2 (retTy : MirTy) (v : Val) : Val :=
+  match retTy with
+  | .struct_ _ _ => .adtVal 1 (.tuple [v])
+  | _ => .optionVal (Option.some v)
+
 /-- Return from callee frame `frame` to `caller` in Profile v2, matching
 `return_from_current_stack_frame` in
 `compiler/rustc_const_eval/src/interpret/call.rs` and `cleanup_stack_frame`
@@ -2881,7 +2916,7 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                     match callerBb.terminator, retVal with
                     | .call _ _ _ _ _, _ | .callVia .optionMapOr _ _ _ _ _, _ => .ok retVal
                     | .callVia .boolThen _ _ _ _ _, v => .ok (.adtVal 1 (.tuple [v]))
-                    | .callVia .optionMap _ _ _ _ _, v => .ok (.optionVal (Option.some v))
+                    | .callVia .optionMap _ _ _ _ _, v => .ok (wrapMappedValueV2 retTy v)
                     | .vtableCall _ _ _ _ _ _, _ => .ok retVal
                     | .callIndirect _ _ _ _ _ _, _ => .ok retVal
                     | .callNe _ _ _ _ _, .bool b => .ok (.bool !b)
@@ -3306,11 +3341,42 @@ noncomputable def releaseFoldTb (st : StateTb) (pending : Option IteratorFoldTb)
   | Option.some (.borrowedMap _ _ _ slot _ _) =>
     deallocateLocalTb st (.indirect slot)
   | Option.some (.zipPrefix _ _ _ _ mp) => deallocateLocalTb st (.indirect mp)
+  | Option.some (.optionMap fid)
   | Option.some (.chainNext fid _)
   | Option.some (.mapNext fid) | Option.some (.windows fid _ _ _ _) =>
     match miriExitCallFrame st.mem st.tbState fid with
     | .err _ _ => .error .undefined
     | .ok tbEnd => .ok { st with tbState := tbEnd }
+
+/-- Protect both loans at the outer call even on None. On Some,
+the callback has its own FnEntry reborrows beneath those tags. Release
+the outer frame only after the callback finishes. See tbReborrowVal
+for the retag rules and CallVia.optionMap for the pinned contract. -/
+noncomputable def evalLeaseMapTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (args : List (MirTy × Val)) (tag : TbTagVal)
+    (dst : Place) (dstTy : MirTy) (target : BasicBlockId) :
+    StepResult StateTb TerminalOut :=
+  match args, selectLeaseMap cb dstTy args with
+  | _, .error k => .fault k
+  | [_, (env, v)], .ok (absent, payload) =>
+    let callerMeta := lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta
+    let params : TbTypeMeta := { implicitWrites := callerMeta.implicitWrites }
+    if !entryRefsValidTb params st.mem 1 [env] [v] then .fault .undefined
+    else match tbBeginTransientSliceCall params { isFreeze := true } st env v tag with
+      | .error k => .fault k
+      | .ok (fid, s, loan) =>
+        let pending := Option.some (IteratorFoldTb.optionMap fid)
+        match payload with
+        | Option.none =>
+          match releaseFoldTb s pending with
+          | .error k => .fault k
+          | .ok done => finishCallbackTb body f rest done dst dstTy target absent
+              (.some (.seq []))
+        | Option.some typed =>
+          enterCalleeTb progMeta p { f with pending := pending } rest s callee cb
+            typed [loan, .none] dst (Option.some target)
+  | _, _ => .fault .unsupported
 
 /-- Update only the selected position under the transient mutable
 loan. A slice cursor advances its pointer, as in tbNextPairRef.
@@ -4146,8 +4212,14 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
                         typed [envTag] dst target)
                     | _, _ => .fault .unsupported
                   | Option.some .optionMap =>
-                    tbContinueStep (evalOptionMapTb progMeta p callerBody caller rest st1 callee
-                      calleeBody typedArgs dst dstTy exit)
+                    tbContinueStep (match typedArgs, argTags with
+                    | [_, (env, _)], [_, envTag] =>
+                      if isLeaseMapper env then
+                        evalLeaseMapTb progMeta p callerBody caller rest st1 callee
+                          calleeBody typedArgs envTag dst dstTy exit
+                      else evalOptionMapTb progMeta p callerBody caller rest st1 callee
+                        calleeBody typedArgs dst dstTy exit
+                    | _, _ => .fault .unsupported)
                   | _ => .fault .unsupported
       | _, _ => .fault .unsupported
 
@@ -4495,6 +4567,18 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                   match caller.pending with
                   | Option.some pending =>
                     match callerBb.terminator, retVal with
+                    | .callVia .optionMap callee _ _ _ _, v =>
+                      if !Nat.beq callee f.frame.defId || !isLeaseGuardV2 retTy ||
+                          !tbOptionMatches retTy dstTy then .fault .unsupported
+                      else match pending with
+                        | .optionMap _ =>
+                          match releaseFoldTb st2' caller.pending with
+                          | .error k => .fault k
+                          | .ok st3 =>
+                            tbContinueStep (finishCallbackTb callerBody
+                              { caller with pending := Option.none } rest st3 dst dstTy t
+                              (.adtVal 1 (.tuple [v])) (.some (.seq [retTag'])))
+                        | _ => .fault .unsupported
                     | .callVia .prefixCount callee _ _ _ _, .bool keep =>
                       if !Nat.beq callee f.frame.defId then .fault .unsupported
                       else match pending with

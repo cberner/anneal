@@ -219,6 +219,16 @@ pub(in crate::capture) struct StubIndex {
 }
 
 impl StubIndex {
+    /// Include all built-in snapshots and every explicitly requested
+    /// operation on a local owner, frame, index, or release queue.
+    pub(in crate::capture) fn reserved_operations(&self, tcx: TyCtxt<'_>) -> BTreeSet<String> {
+        extract::SnapshotOp::ALL
+            .into_iter()
+            .chain(self.snapshots.iter().copied())
+            .map(|op| op.path(tcx))
+            .collect()
+    }
+
     pub(in crate::capture) fn is_stubbed(&self, def: LocalDefId) -> bool {
         self.reasons.contains_key(&def)
     }
@@ -267,7 +277,7 @@ impl StubIndex {
             .keys()
             .map(|&def| self.emitted_path_with_visible_owners(tcx, def, visible_owners))
             .chain(self.drop_glue.values().cloned())
-            .chain(self.snapshots.iter().map(|op| op.path().to_owned()))
+            .chain(self.snapshots.iter().map(|op| op.path(tcx)))
             .collect();
         paths.into_iter().collect()
     }
@@ -342,9 +352,9 @@ pub(in crate::capture) fn build_stub_index(
     let mut index = StubIndex::default();
     let mut matched_cli = BTreeSet::new();
     for op in extract::SnapshotOp::ALL {
-        if cli_stubs.contains(op.path()) {
+        if cli_stubs.contains(&op.path(tcx)) {
             index.snapshots.insert(op);
-            matched_cli.insert(op.path().to_owned());
+            matched_cli.insert(op.path(tcx));
         }
     }
     let mut cli_ineligible: BTreeMap<String, Vec<(u32, DefKind)>> = BTreeMap::new();
@@ -359,6 +369,28 @@ pub(in crate::capture) fn build_stub_index(
             collisions.record_trait_impl(tcx, def);
         }
         let canon = extract::canonical_def_path(tcx, def);
+        if matches!(kind, DefKind::Struct | DefKind::Enum)
+            && cli_stubs.iter().any(|p| p.starts_with("shared::<"))
+        {
+            let index_id = def.local_def_index.as_u32();
+            for op in [
+                extract::SnapshotOp::CloneOwner(index_id),
+                extract::SnapshotOp::DropOwner(index_id),
+            ] {
+                let path = op.path(tcx);
+                if cli_stubs.contains(&path) {
+                    if !matched_cli.insert(path.clone())
+                        || !tcx.generics_of(def).is_empty()
+                        || extract::shadowed_external_crate_prefix(tcx, &canon).is_some()
+                    {
+                        return Err(Failure::unsupported(format!(
+                            "shared contract `{path}` requires a unique non-generic local owner"
+                        )));
+                    }
+                    index.snapshots.insert(op);
+                }
+            }
+        }
         if kind == DefKind::Struct {
             // The reserved spelling cannot be the path of a Rust function.
             let path = format!("drop-glue::<{canon}>");
@@ -431,14 +463,6 @@ pub(in crate::capture) fn build_stub_index(
             }
             continue;
         }
-        // The synthetic declaration already owns this selector. Never
-        // let a second local callable consume its authorization, even
-        // if only one of the two calls will occur in this unit.
-        if extract::SnapshotOp::ALL.iter().any(|op| op.path() == canon || op.path() == visible) {
-            return Err(Failure::unsupported(format!(
-                "local stub `{canon}` conflicts with a reserved snapshot operation"
-            )));
-        }
         if let Some(matched_path) = cli_matched_path {
             matched_cli.insert(matched_path.to_owned());
             index.matched_paths.insert(def, matched_path.to_owned());
@@ -457,6 +481,18 @@ pub(in crate::capture) fn build_stub_index(
         }
         let reason = attr_reason.unwrap_or_else(|| "--assume-stub".to_owned());
         index.reasons.insert(def, reason);
+    }
+    // A declared owner may occur after a local callable with the same
+    // spelling. Wait for the complete index before checking both names.
+    let reserved = index.reserved_operations(tcx);
+    for def in tcx.iter_local_def_id().filter(|&def| index.is_stubbed(def)) {
+        let canon = extract::canonical_def_path(tcx, def);
+        let visible = extract::untrimmed_visible_def_path(tcx, def);
+        if reserved.contains(&canon) || reserved.contains(&visible) {
+            return Err(Failure::unsupported(format!(
+                "local stub `{canon}` conflicts with a reserved snapshot operation"
+            )));
+        }
     }
     collisions.check()?;
     collisions.check_shadowed_external_crates(tcx)?;

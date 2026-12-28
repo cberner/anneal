@@ -1939,7 +1939,7 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                               | false =>
                                 dsimp only [ite_false_eq_true', ite_true_eq_true']
                                 cases writePlaceV2 callerBody.locals caller.locals mem1 dst dstTy
-                                    (.optionVal (some retVal)) with
+                                    (wrapMappedValueV2 retTy retVal) with
                                 | error _ => intro h; cases h
                                 | ok wr =>
                                   cases wr with
@@ -2185,7 +2185,7 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                                 | false =>
                                   dsimp only [ite_false_eq_true', ite_true_eq_true']
                                   cases writePlaceV2 callerBody.locals caller.locals mem1 dst dstTy
-                                      (.optionVal (some retVal)) with
+                                      (wrapMappedValueV2 retTy retVal) with
                                   | error _ => intro h; cases h
                                   | ok wr =>
                                     cases wr with

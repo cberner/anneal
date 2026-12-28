@@ -78,12 +78,18 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
     else {
         return false;
     };
+    let lease_map = path.ends_with("::map")
+        && src == tcx.types.usize
+        && crate::extract::ty(tcx, callback).is_ok_and(|t| t.is_lease_mapper())
+        && crate::extract::ty(tcx, dst).is_ok_and(|t| t.is_lease_guard());
     let (input, f) = match (path.as_str(), args) {
         ("core::option::Option::<T>::map", [input, f])
             if mode != ir::AliasingMode::ConcurrentV2
-                && ((index_type(tcx, src)
-                    && index_type(tcx, dst)
-                    && (mode == ir::AliasingMode::TreeBorrowsV3 || dst == tcx.types.usize))
+                && (lease_map
+                    || (index_type(tcx, src)
+                        && index_type(tcx, dst)
+                        && (mode == ir::AliasingMode::TreeBorrowsV3
+                            || dst == tcx.types.usize))
                     || (mode == ir::AliasingMode::TreeBorrowsV3
                         && plain_struct(tcx, src)
                         && plain_struct(tcx, dst))) =>
@@ -103,7 +109,7 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
     !mentions_closure(input.node.ty(decls, tcx))
         && callback == f.node.ty(decls, tcx)
         && matches!(*callback.kind(), ty::Closure(_, args)
-            if args.as_closure().upvar_tys().is_empty()
+            if (lease_map || args.as_closure().upvar_tys().is_empty())
             && closure_target(tcx, callback).is_ok())
 }
 

@@ -606,7 +606,7 @@ class PinnedRedbShardTests(unittest.TestCase):
         return done.stdout.split()
 
     def test_parts_hold_every_test_once(self) -> None:
-        self.assertEqual(len(self.tests), 29)
+        self.assertEqual(len(self.tests), 30)
         tests = [*self.tests, "verifies_pinned_redb_unlisted", "other_kind"]
         for total in range(1, 8):
             parts = [self.part(f"{i}/{total}", tests)

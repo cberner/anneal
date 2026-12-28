@@ -2781,3 +2781,17 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_core_slice_to_array_guards"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_range_borrow"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The range borrow case must precede the page lease cases."
+anchor = """  | .optionBorrow .shared (.range (.int .isize false)), _ =>
+    CoreCallOutcome.ofExcept (execCoreContractOpInfallible m op args dstTy)"""
+replacement = """  | .optionBorrow .shared (.range (.int .isize false)), _ =>
+    .fault .unsupported"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_range_borrow"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

@@ -382,6 +382,28 @@ fn transaction_locals(count: usize, locals: &[Ty]) -> bool {
         })
 }
 
+/// A lookup may pass its borrowed view and page to an index mapper.
+/// The environment's two shared loans stay within the call. Both the
+/// lookup and the mapper return an owned result.
+fn lease_lookup_locals(count: usize, locals: &[Ty]) -> bool {
+    let [ret, first, rest @ ..] = locals else { return false };
+    let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+    let ordinary = |t: &Ty| t.is_supported_v2_local() || t.is_shared_view_v2();
+    match (count, rest) {
+        (2, [arg, temps @ ..]) if first.is_lease_mapper() => {
+            *arg == word && ret.is_lease_guard() && temps.iter().all(ordinary)
+        }
+        (3, [Ty::Ref { mutability: Mutability::Shared, pointee }, key, temps @ ..]) => {
+            first.is_cached_reader()
+                && ret.is_owned_data()
+                && matches!(&**pointee, Ty::OpaqueHandle(_))
+                && key.is_shared_bytes()
+                && temps.iter().all(|t| ordinary(t) || t.is_reader_ref() || t.is_lease_mapper())
+        }
+        _ => false,
+    }
+}
+
 /// Mirror serviceLocalsV2. The receiver is always shared. A planner
 /// can also read a byte view and an index slice.
 fn service_locals_v2(count: usize, locals: &[Ty]) -> bool {
@@ -1180,6 +1202,7 @@ pub(crate) fn validate_local_ty_fragment(
                     || lty.is_split_loan()
                     || (lty.is_range_metadata() && has_byte_view)
                     || matches!(lty, Ty::Vec { elem } if elem.is_borrowing_vec_element())
+                    || lty.is_lease_mapper()
                     || lty.is_index_local_v2()
                     || lty.is_owning_cow_iter()
                     || lty.is_byte_view_ref_v2()
@@ -2228,6 +2251,7 @@ impl Body {
             && local_tys.iter().any(|t| {
                 t.is_byte_view_ref_v2()
                     || t.is_txn_local()
+                    || t.is_lease_mapper()
                     || t.is_index_local_v2()
                     || t.is_fresh_buffer()
                     || t.is_borrowing_buffer_v2()
@@ -2487,7 +2511,11 @@ impl Body {
         }
         // Check direct byte views and the active loans of a key vector.
         // Other arguments cannot hide a buffer or an erased receiver.
-        if local_tys.iter().any(Ty::is_txn_local) {
+        if mode == AliasingMode::NoAliasingV2 && local_tys.iter().any(Ty::is_lease_mapper) {
+            if !lease_lookup_locals(arg_count, &local_tys) {
+                return Err("invalid lease mapper signature or environment".into());
+            }
+        } else if local_tys.iter().any(Ty::is_txn_local) {
             // transaction_locals checked the receiver and each argument.
         } else if mode == AliasingMode::NoAliasingV2 && local_tys.iter().any(Ty::is_index_local_v2)
         {
@@ -2609,7 +2637,7 @@ impl Body {
         if mode == AliasingMode::NoAliasingV2
             && idx > 1
             && idx <= arg_count
-            && first.is_some_and(Ty::is_txn_ref)
+            && first.is_some_and(|t| t.is_txn_ref() || (arg_count == 2 && t.is_cached_reader()))
             && matches!(ty, Ty::Ref { mutability: Mutability::Shared, pointee }
                 if pointee.is_shared_bytes())
         {
@@ -5140,16 +5168,17 @@ impl Body {
                         (
                             CoreCallOp::OptionBorrow { mutability, inner },
                             [Ty::Ref { mutability: m, pointee }],
-                        ) if (mode == AliasingMode::TreeBorrowsV3
-                            || (mode == AliasingMode::NoAliasingV2
-                                && *m == Mutability::Shared
-                                && inner.is_half_open_usize_range()))
+                        ) if mode != AliasingMode::ConcurrentV2
                             && mutability == m
-                            && (tb_option_data(inner)
-                                || (*m == Mutability::Shared
-                                    && inner.byte_arc_record_offset().is_some()
-                                    && pointee.byte_arc_option(true)
-                                    && dst_ty.byte_arc_option(false)))
+                            && ((*m == Mutability::Shared
+                                && (inner.is_lease_record()
+                                    || inner.is_half_open_usize_range()))
+                                || mode == AliasingMode::TreeBorrowsV3
+                                    && (tb_option_data(inner)
+                                        || (*m == Mutability::Shared
+                                            && inner.byte_arc_record_offset().is_some()
+                                            && pointee.byte_arc_option(true)
+                                            && dst_ty.byte_arc_option(false))))
                             && tb_option_input(pointee, inner)
                             && pointee.v2_layout().is_some()
                             && tb_option_input(
@@ -5187,9 +5216,11 @@ impl Body {
                         (
                             CoreCallOp::OptionFallback { use_default: false },
                             [opt, fallback @ Ty::Ref { mutability: Mutability::Shared, pointee }],
-                        ) if mode == AliasingMode::TreeBorrowsV3
+                        ) if mode != AliasingMode::ConcurrentV2
                             && &dst_ty == fallback
-                            && (tb_option_data(pointee) || opt.byte_arc_option(false))
+                            && (pointee.is_lease_record()
+                                || mode == AliasingMode::TreeBorrowsV3
+                                    && (tb_option_data(pointee) || opt.byte_arc_option(false)))
                             && tb_option_input(opt, fallback) => {}
                         (CoreCallOp::OptionFallback { use_default }, [opt, rest @ ..])
                             if mode != AliasingMode::ConcurrentV2
@@ -6483,11 +6514,12 @@ impl Body {
                         CallVia::OptionMap => {
                             let word = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
                             if mode == AliasingMode::ConcurrentV2
-                                || (mode == AliasingMode::NoAliasingV2
-                                    && dst_ty.index_option_payload() != Some(&word))
                                 || target.is_none()
                                 || !matches!(arg_tys.as_slice(), [opt, env]
-                                    if opt.option_map_types(dst_ty).is_some() && env.is_empty_env())
+                                    if opt.lease_map_types(dst_ty, env).is_some()
+                                        || (env.is_empty_env() && opt.option_map_types(dst_ty).is_some()
+                                            && (mode != AliasingMode::NoAliasingV2
+                                                || dst_ty.index_option_payload() == Some(&word))))
                             {
                                 return Err("invalid Option::map signature".into());
                             }

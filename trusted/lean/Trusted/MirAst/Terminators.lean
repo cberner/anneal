@@ -1071,6 +1071,8 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
 - `.optionMap` handles inherent `Option::map` on an index or a pair of
   indices with a capture-free callback returning an index. Tree Borrows
   also supports a pair as output or two nonempty, pointer-free structs.
+  For a single index and an owned guard, accept a by-value environment
+  containing only two shared loans. No destructor can run on None.
   rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   library/core/src/option.rs:1157-1165:
   > Some(x) => Some(f(x)),

@@ -108,6 +108,10 @@ def binary (op : BinOp) (x y : Nat) : Option Data :=
     some (.fields [.word (x - y), .test (x < y)])
   | .mulWithOverflow =>
     some (.fields [.word (x * y), .test (2 ^ 64 ≤ x * y)])
+  -- The page decoder checks both shift counts before shifting its
+  -- unsigned words. The corresponding Path.check keeps those guards.
+  | .shr => some (.word (Nat.shiftRight x y))
+  | .bitAnd => some (.word (Nat.land x y))
   | .div => if y = 0 then none else some (.word (Nat.div x y))
   | _ => none
 
@@ -130,6 +134,15 @@ def arithmetic (op : BinOp) (a b : Data) : Option Data :=
 
 def expr (s : Regs) : Rvalue → Option Data
   | .use o | .useRetag o => operand s o
+  | .cast .intToInt o (.int .i8 false) => do
+    let .word n ← operand s o | none
+    some (.word (Nat.mod n (2 ^ 8)))
+  | .cast .intToInt o (.int .i32 false) => do
+    let .word n ← operand s o | none
+    some (.word (Nat.mod n (2 ^ 32)))
+  | .cast .intToInt o (.int .isize false) => do
+    let .word n ← operand s o | none
+    some (.word (Nat.mod n (2 ^ 64)))
   | .cast .intToInt o (.int .i64 false) => do
     let .word n ← operand s o | none
     some (.word n)
@@ -148,7 +161,7 @@ def expr (s : Regs) : Rvalue → Option Data
     let .vector vs ← operand s o | none
     some (.vector vs)
   | .aggregateOption 0 _ none => some (.tagged 0 [])
-  | .aggregateOption 1 _ (some v) => do some (.tagged 1 [← operand s v])
+  | .aggregateOption 1 _ (some v) => do some (.tagged 1 (← operands s [v]))
   | .ref .mut ⟨i, []⟩ => do
     let _ ← s i
     some (.alias i)

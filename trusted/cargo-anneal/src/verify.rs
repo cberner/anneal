@@ -1193,9 +1193,19 @@ fn record_page_contracts(captured_stubs: &BTreeSet<&str>, assumptions: &mut Vec<
                 .into(),
         );
     }
+    if captured_stubs.iter().any(|path| path.starts_with("shared::<")) {
+        assumptions.push(
+            "Each listed shared-owner contract interprets a live Arc of its named \
+             concrete type. Clone retains the same allocation. Drop releases one \
+             owner and includes destruction on the final release. The contract must \
+             account for all hidden effects without reference count overflow, \
+             interference, invalidation of outstanding loans or panic."
+                .into(),
+        );
+    }
     if captured_stubs.iter().any(|path| path.starts_with("drop-glue::<")) {
         assumptions.push(
-            "Each listed drop-glue contract consumes one live byte lease. It assumes \
+            "Each listed drop-glue contract consumes one live byte lease or service. It assumes \
              exclusive ownership at destruction, no observable address or surviving aliases, \
              and successful destruction without panic. It must account for the entire \
              destructor at the original address, including user Drop, field glue, cache \
@@ -12236,6 +12246,26 @@ mod tests {
             !PROFILE_V2_SEMANTICS_ASSUMPTION.contains("not yet excluded from aliasing"),
             "{PROFILE_V2_SEMANTICS_ASSUMPTION}"
         );
+    }
+
+    #[test]
+    fn receipts_distinguish_store_contracts() {
+        let notes = |name: &str| {
+            let mut out = Vec::new();
+            record_page_contracts(&BTreeSet::from([name]), &mut out);
+            out
+        };
+        assert!(notes("unrelated::drop").is_empty());
+        for (path, term) in [
+            ("shared::<Guard>::clone", "final release"),
+            ("shared::<Guard>::drop", "outstanding loans"),
+            ("snapshot::<alloc::sync::Arc<[u8]>>::bytes", "immutable byte image"),
+            ("drop-glue::<Page>", "entire destructor"),
+        ] {
+            let out = notes(path);
+            assert_eq!(out.len(), 1, "{path}");
+            assert!(out[0].contains(term), "{path}: {out:?}");
+        }
     }
 
     #[test]

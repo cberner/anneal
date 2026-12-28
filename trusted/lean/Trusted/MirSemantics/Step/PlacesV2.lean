@@ -1650,7 +1650,7 @@ noncomputable def unsupportedLocalReadV2 (isMove : Bool) (ty : MirTy) : Bool :=
     !isLeafFactory ty &&
     !(isSplitLoanV2 ty && !isBufferCursorV2 ty) &&
     !(isMove && (isRingCursorV2 ty || isEntryMapV2 ty || isEntryMapperEnv ty ||
-      isSharedQueryEnv ty || isGuardEnv ty || isRangeMapV2 ty ||
+      isSharedQueryEnv ty || isGuardEnv ty || isLeaseMapper ty || isRangeMapV2 ty ||
       isChildCursorV2 ty || isBoundCursorV2 ty ||
       isSharedRecordCursor ty || isRecordIntoIter ty || isPathCursor ty ||
       isBorrowingVectorV2 ty || isOwnedKeyCursor ty ||

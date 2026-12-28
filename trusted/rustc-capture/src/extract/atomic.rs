@@ -113,11 +113,24 @@ fn mentions_outside_handle<'tcx>(
     let mut seen = HashSet::new();
     let mut pending = vec![t];
     while let Some(t) = pending.pop() {
-        for inner in t.walk().filter_map(|arg| arg.as_type()) {
+        let mut walk = t.walk();
+        while let Some(arg) = walk.next() {
+            let Some(inner) = arg.as_type() else { continue };
             if is_core_atomic(tcx, inner) || matches!(inner.kind(), ty::Alias(..)) {
                 return true;
             }
             let ty::Adt(adt, args) = *inner.kind() else { continue };
+            // The two fixed arguments of a named Arc<T, Global>
+            // describe its private allocation. An occurrence of T
+            // elsewhere must still be inspected independently.
+            if let Some(payload) = handle
+                && super::types::shared_owner(tcx, inner).is_ok_and(|owner| owner.is_some())
+                && let Ok(token @ ir::Ty::OpaqueHandle(_)) = super::types::ty(tcx, inner)
+                && payload.contains_stub_handle(&token)
+            {
+                walk.skip_current_subtree();
+                continue;
+            }
             if !seen.insert(inner) {
                 continue;
             }
@@ -325,6 +338,23 @@ pub(super) fn check_core_call<'tcx>(
         | ir::CoreCallOp::FromResidualResult { ok, .. }
         | ir::CoreCallOp::OptionIsSome { inner: ok }
         | ir::CoreCallOp::OptionIsNone { inner: ok } => Some(ok),
+        ir::CoreCallOp::OptionBorrow { inner, mutability: ir::Mutability::Shared }
+            if inner.is_lease_record() =>
+        {
+            Some(inner)
+        }
+        ir::CoreCallOp::OptionFallback { use_default: false } => {
+            if let [arg] = fn_args.as_slice()
+                && let Some(ty::Ref(_, t, rustc_ast::Mutability::Not)) =
+                    arg.as_type().map(|t| t.kind())
+                && let Ok(token) = super::types::ty(tcx, *t)
+                && token.is_lease_record()
+                && !mentions_outside_handle(tcx, *t, Some(&token))
+            {
+                return Ok(());
+            }
+            None
+        }
         _ => path_item.as_ref(),
     };
     let mentions = fn_args

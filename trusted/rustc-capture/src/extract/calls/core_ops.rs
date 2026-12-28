@@ -1782,10 +1782,12 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 && (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
                     || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
                         && (path.ends_with("::expect")
-                            || (path.ends_with("::as_ref")
-                                && fn_args[0].as_type().is_some_and(|r| {
-                                    ty(tcx, r).is_ok_and(|t| t.is_half_open_usize_range())
-                                }))))) =>
+                            || fn_args[0].as_type().is_some_and(|t| {
+                                ty(tcx, t).is_ok_and(|t| {
+                                    path.ends_with("::as_ref")
+                                        && (t.is_half_open_usize_range() || t.is_lease_record())
+                                })
+                            })))) =>
         {
             let t = fn_args[0].as_type().ok_or_else(|| format!("missing type in {path}"))?;
             let inner = ty(tcx, t)?;
@@ -1801,9 +1803,11 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             }
         }
         "core::option::Option::<T>::unwrap_or"
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-                && matches!(fn_args.as_slice(), [t] if t.as_type().is_some_and(|t|
-                    matches!(*t.kind(), ty::Ref(_, _, rustc_ast::Mutability::Not)))) =>
+            if matches!(fn_args.as_slice(), [t] if t.as_type().is_some_and(|t|
+                matches!(*t.kind(), ty::Ref(_, inner, rustc_ast::Mutability::Not) if
+                    current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                    || (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                        && ty(tcx, inner).is_ok_and(|t| t.is_lease_record()))))) =>
         {
             Ok(ir::CoreCallOp::OptionFallback { use_default: false })
         }

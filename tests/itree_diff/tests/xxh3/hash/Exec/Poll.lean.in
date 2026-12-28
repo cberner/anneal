@@ -14,14 +14,56 @@ namespace Xxh
 set_option maxRecDepth 8000
 
 noncomputable section
+/-- A record without a vector of borrowed slices is no builder, whatever the
+number of its layout. -/
+theorem no_service {l fs} (h : Nat.beq
+    ((fs.take (fs.length - 2)).filter isBorrowingVectorV2).length 1 = false) :
+    isServiceBufferV2 (.struct_ l fs) = false := by
+  unfold isServiceBufferV2
+  dsimp only
+  rw [show Nat.beq ((fs.take (List.length fs - 2)).filter isBorrowingVectorV2).length 1 = false
+    from h]
+  simp only [Bool.and_false, Bool.false_and]
+
+/-- Show that a pointee lends no buffer. -/
+macro "mir_no_loans" : tactic =>
+  `(tactic| first
+    | rfl
+    | (unfold keyBufferLoansV2 isBufferViewV2; rw [no_service (by rfl)]; rfl))
+
+/-- The check of a decoded pointee that neither views bytes nor borrows a
+buffer. -/
+theorem decoded_ref {m : MemoryState} {ty v bs mu ids}
+    (hd : decodeValV2 profileV2TargetEndian ty bs = .ok (some v))
+    (view : isByteViewV2 ty = false) (loans : keyBufferLoansV2 m ty v = .ok [])
+    (hr : recOwnedValidFromV2 m mu ids ty v = .ok ()) :
+    (match decodeValV2 profileV2TargetEndian ty bs with
+    | .ok (some v) =>
+      if isByteViewV2 ty then
+        match byteViewSliceV2 ty v with
+        | none => .error .unsupported
+        | some (mu, q, n) =>
+          match sliceFromRawPartsCheck m (Mutability.beq mu .mut) 1 0 q n with
+          | .error k => .error k
+          | .ok _ => .ok ()
+      else match keyBufferLoansV2 m ty v with
+        | .error k => .error k
+        | .ok _ => recOwnedValidFromV2 m mu ids ty v
+    | .ok none => .error .undefined
+    | .error k => .error k : Except FaultKind Unit) = .ok () := by
+  rw [hd]
+  dsimp only
+  rw [view, loans]
+  exact hr
+
 theorem Codec.valid {m ty v b c al} (C : Codec ty v b) (hal : 3 ≤ al)
     (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
     (h1 : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = V2Memory.Internal.refPtrBody m .mut
         ty ⟨some c, 0, .isize⟩)
-    (h2 : (!isSupportedV2PointeeTy ty && !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
-    (h3 : tyContainsUnsafeCellOrAtomic ty = false)
-    (h4 : isKeyEnumReceiverV2 ty = false)
-        (hr : recOwnedValidFromV2 m true [c] ty v = .ok ()) :
+    (h2 : unsupportedSizedRefV2 ty = false) (h3 : tyContainsUnsafeCellOrAtomic ty = false)
+    (h4 : isKeyEnumReceiverV2 ty = false) (hr : recOwnedValidFromV2 m true [c] ty v = .ok ())
+    (h5 : isByteViewV2 ty = false := by rfl)
+    (h6 : keyBufferLoansV2 m ty v = .ok [] := by mir_no_loans) :
     refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok () := by
   obtain ⟨k, hl, hk⟩ := C.lay
   rw [h1]
@@ -36,12 +78,9 @@ theorem Codec.valid {m ty v b c al} (C : Codec ty v b) (hal : 3 ≤ al)
       unfold isAligned; rw [show Nat.ble k al = true from Nat.ble_eq_true_of_le (by omega),
           show Nat.mod (0 : UInt64).toNat (Nat.pow 2 k) = 0 from Nat.zero_mod _]; rfl,
     h3, show Nat.blt 0 b.length = true from Nat.ble_eq_true_of_le C.pos]
-  change (match decodeValV2 profileV2TargetEndian ty ((b.drop 0).take b.length) with
-    | .ok (some v) => recOwnedValidFromV2 m true [c] ty v
-    | .ok none => .error .undefined
-    | .error k => .error k) = _
-  rw [List.drop_zero, List.take_length, C.dec]
-  exact hr
+  exact decoded_ref (by
+    change decodeValV2 profileV2TargetEndian ty ((b.drop 0).take b.length) = _
+    rw [List.drop_zero, List.take_length, C.dec]) h5 h6 hr
 
 theorem Codec.take {m ty v b c al} (C : Codec ty v b) (hal : 3 ≤ al)
     (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩) {lay}
@@ -80,7 +119,7 @@ theorem Codec.next {m ty v b c al step store item v' m'} (C : Codec ty v b) (hal
 theorem Codec.stop {m ty v b c al step store v'} (C : Codec ty v b) (hal : 3 ≤ al)
     (e : findAllocation c m.allocations = some ⟨c, al, .mut, b, true⟩)
     (hv : refValidInMem m .mut ty (.ptr ⟨some c, 0, .isize⟩) = .ok ())
-    (hs : step v = .ok (.optionVal none, v')) :
+    (hs : step v = .ok (.optionVal none, v')) (hc : isBufferCursorV2 ty = false := by rfl) :
     execIteratorNext m ty ⟨some c, 0, .isize⟩ step store = .ok (.optionVal none, m) := by
   obtain ⟨k, hl, hk⟩ := C.lay
   unfold execIteratorNext
@@ -89,6 +128,10 @@ theorem Codec.stop {m ty v b c al step store v'} (C : Codec ty v b) (hal : 3 ≤
   rw [C.take hal e hl]
   dsimp only
   rw [hs]
+  dsimp only
+  split
+  · rw [hc]; rfl
+  · rfl
 
 /-- A reversed inclusive range. -/
 abbrev RngI (j : Nat) : MirTy := .struct_ ⟨j, 24, 3, [0, 8, 16]⟩ [Usz, Usz, .bool]

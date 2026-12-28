@@ -131,10 +131,11 @@ theorem ref_at {ty v} {pre b post : List AllocByte} {o k : Nat} (hk : k ≤ 3) (
     (hb : pre.length + b.length < 9223372036854775808) (ha : Nat.mod o (Nat.pow 2 k) = 0)
     (e : findAllocation c m.allocations = some ⟨c, al, mu, pre ++ b ++ post, true⟩)
     (h1 : ∀ p, refValidInMem m mu' ty (.ptr p) = V2Memory.Internal.refPtrBody m mu' ty p)
-    (h2 : (!isSupportedV2PointeeTy ty && !(isIteratorReceiverV2 ty || isOwnedDataTyV2 ty)) = false)
-    (h3 : tyContainsUnsafeCellOrAtomic ty = false)
+    (h2 : unsupportedSizedRefV2 ty = false) (h3 : tyContainsUnsafeCellOrAtomic ty = false)
     (h4 : isKeyEnumReceiverV2 ty = false)
-        (hr : recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v = .ok ()) :
+    (hr : recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v = .ok ())
+    (h5 : isByteViewV2 ty = false := by rfl)
+    (h6 : keyBufferLoansV2 m ty v = .ok [] := by mir_no_loans) :
     refValidInMem m mu' ty (.ptr ⟨some c, .ofNat o, .isize⟩) = .ok () := by
   rw [h1]
   unfold V2Memory.Internal.refPtrBody
@@ -153,13 +154,9 @@ theorem ref_at {ty v} {pre b post : List AllocByte} {o k : Nat} (hk : k ≤ 3) (
       cases mu' with
       | shared => rfl
       | «mut» => rw [mut_of hm rfl]; cases Nat.blt 0 b.length <;> rfl]
-  change (match decodeValV2 profileV2TargetEndian ty (((pre ++ b ++ post).drop o).take b.length)
-      with
-    | .ok (some v) => recOwnedValidFromV2 m (Mutability.beq mu' .mut) [c] ty v
-    | .ok none => .error .undefined
-    | .error k => .error k) = _
-  rw [List.append_assoc, ← ho, List.drop_left, List.take_left, hd]
-  exact hr
+  exact decoded_ref (by
+    change decodeValV2 profileV2TargetEndian ty (((pre ++ b ++ post).drop o).take b.length) = _
+    rw [List.append_assoc, ← ho, List.drop_left, List.take_left, hd]) h5 h6 hr
 
 theorem wv_refArr (e : findAllocation c m.allocations = some ⟨c, al, mu, wv n A, true⟩) (o w : Nat)
     (hal : 3 ≤ al) (hm : (Mutability.beq mu' .shared || Mutability.beq mu .mut) = true)

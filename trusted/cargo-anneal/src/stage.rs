@@ -1630,7 +1630,7 @@ impl Checker {
 
     /// Configure an explicit Lean `-M` memory limit in MiB.
     ///
-    /// Correspondence modes (`correspondence-preflight`,
+    /// Pass 1 `audit` and the correspondence modes (`correspondence-preflight`,
     /// `correspondence-audit`) enforce an 8192 MiB floor, and unpinned
     /// `resolve-imports` enforces a 4096 MiB floor; module compilation and
     /// `target-audit` use the explicit override directly when set.
@@ -1743,11 +1743,10 @@ impl Checker {
     /// Return the effective Lean memory cap in MiB for `mode`, combining the
     /// configured override with mode-specific floors and closure defaults.
     pub fn effective_lean_memory_limit_mb(&self, mode: Option<&str>) -> u32 {
-        if matches!(mode, Some("correspondence-preflight" | "correspondence-audit")) {
+        if matches!(mode, Some("audit" | "correspondence-preflight" | "correspondence-audit")) {
             self.lean_memory_mb.map_or(8192, |mb| mb.max(8192))
-        } else if mode == Some("audit")
-            || (matches!(mode, Some("resolve-imports" | "compile-inspector"))
-                && self.allow_unpinned_lean)
+        } else if matches!(mode, Some("resolve-imports" | "compile-inspector"))
+            && self.allow_unpinned_lean
         {
             self.lean_memory_mb.map_or(4096, |mb| mb.max(4096))
         } else if let Some(mb) = self.lean_memory_mb {
@@ -1760,12 +1759,12 @@ impl Checker {
     /// Return the default Lean memory cap in MiB for the active host policy,
     /// admitted library closure, and optional inspector mode.
     ///
-    /// - Correspondence modes (`correspondence-preflight`,
-    ///   `correspondence-audit`) default to 8192 MiB.
     /// - Full-repository Pass 1 `audit` (which replays all `Trusted.*` and
-    ///   `Anneal.*` modules in one `TrustedBoundary` process), the audit of a
-    ///   target (see below), and unpinned `resolve-imports` default to
-    ///   4096 MiB.
+    ///   `Anneal.*` modules in one `TrustedBoundary` process) and the
+    ///   correspondence modes (`correspondence-preflight`,
+    ///   `correspondence-audit`) default to 8192 MiB.
+    /// - The audit of a target (see below) and unpinned `resolve-imports`
+    ///   default to 4096 MiB.
     /// - Compilation (`None`) and the other modes default to 4096 MiB whenever
     ///   the admitted library closure contains any `Std` module, and 2048 MiB
     ///   for `Init`-only runs.
@@ -1777,12 +1776,10 @@ impl Checker {
     /// proof that imports `Anneal.MirSymExec.V2`, both the export and the audit
     /// reach about 2000 MiB, even if the closure contains no `Std` module.
     pub fn default_lean_memory_limit_mb(&self, mode: Option<&str>) -> u32 {
-        if matches!(mode, Some("correspondence-preflight" | "correspondence-audit")) {
+        if matches!(mode, Some("audit" | "correspondence-preflight" | "correspondence-audit")) {
             8192
-        } else if matches!(
-            mode,
-            Some("audit" | "target-export" | "target-audit" | "target-session")
-        ) || (mode == Some("resolve-imports") && self.allow_unpinned_lean)
+        } else if matches!(mode, Some("target-export" | "target-audit" | "target-session"))
+            || (mode == Some("resolve-imports") && self.allow_unpinned_lean)
             || self.admitted.as_ref().is_some_and(|adm| {
                 adm.library_modules.iter().any(|m| m == "Std" || m.starts_with("Std."))
             })
@@ -6864,9 +6861,10 @@ mod process_tests {
         assert!(!checker.allow_unpinned_lean());
         assert_eq!(checker.default_lean_memory_limit_mb(None), 2048);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("spec-preflight")), 2048);
-        for mode in ["audit", "target-export", "target-audit", "target-session"] {
+        for mode in ["target-export", "target-audit", "target-session"] {
             assert_eq!(checker.default_lean_memory_limit_mb(Some(mode)), 4096, "{mode}");
         }
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("audit")), 8192);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-preflight")), 8192);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-audit")), 8192);
 
@@ -7014,17 +7012,17 @@ mod process_tests {
         let checkout = tempfile::tempdir().unwrap();
         let mut checker = shell_checker(checkout.path());
         checker.set_lean_memory_limit_mb(Some(1024));
-        // In pinned mode, `audit` enforces the 4096 MiB floor while
+        // In pinned mode, `audit` enforces the 8192 MiB floor while
         // `resolve-imports` honors the explicit override.
-        assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 4096);
+        assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 8192);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("resolve-imports")), 1024);
 
         checker.set_allow_unpinned_lean(true);
         assert_eq!(checker.effective_lean_memory_limit_mb(None), 1024);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("target-audit")), 1024);
-        // Floors hold for audit (4096), resolve-imports (4096), and
+        // Floors hold for audit (8192), resolve-imports (4096), and
         // correspondence (8192).
-        assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 4096);
+        assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 8192);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("resolve-imports")), 4096);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("correspondence-preflight")), 8192);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("correspondence-audit")), 8192);

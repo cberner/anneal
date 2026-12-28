@@ -217,7 +217,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   Generic.MemFrameExt, which is now bundled. Its `SizedRefValidInMem` and
 ///   `clearPaddingByMask` match with wildcards. So does `joinRoots` in
 ///   MiriTreeBorrows.Entry, which restates a match of a trusted function.
-const MAX_SPARSE_CASES_ON: usize = 962;
+/// - `962 -> 1346`: bundling the automatic safety proofs (`Anneal.AutoV2` and
+///   its 66 submodules) adds 384 splitters, for matches with a default case.
+///   No module has more than 32 (`Entry`).
+const MAX_SPARSE_CASES_ON: usize = 1346;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

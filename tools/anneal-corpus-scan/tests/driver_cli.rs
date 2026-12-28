@@ -2251,6 +2251,15 @@ pub unsafe fn all(p: *const u8, s: *const u64, q: *mut u64) {
     unsafe { vst1q_u64(q, vaddq_u64(vmlal_u32(c, vmovn_u64(a), vdup_n_u32(7)), b)) }
 }
 #[target_feature(enable = "neon")]
+pub fn pairs(a: uint8x16_t, b: uint8x16_t) -> uint64x2_t {
+    let x = vreinterpretq_u32_u8(a);
+    let y = vreinterpretq_u32_u8(b);
+    let lo = vuzp1q_u32(x, y);
+    let hi = vuzp2q_u32(x, y);
+    let first = vmlal_u32(vdupq_n_u64(0), vget_low_u32(lo), vget_low_u32(hi));
+    vmlal_high_u32(first, lo, hi)
+}
+#[target_feature(enable = "neon")]
 fn backend(v: u64) -> u64 { v }
 pub fn direct(v: u64) -> u64 { unsafe { backend(v) } }
 pub fn dispatch(v: u64) -> u64 {
@@ -2268,7 +2277,7 @@ pub fn other_detector() -> bool { std::arch::is_aarch64_feature_detected!("sve")
 "#;
     let rep = x.lib(source, &["-Cpanic=abort", "--target=aarch64-unknown-linux-gnu"]);
     let get = |n: &str| rep.functions.iter().find(|f| f.def_path.ends_with(n)).unwrap();
-    for n in ["all", "backend", "direct", "dispatch"] {
+    for n in ["all", "pairs", "backend", "direct", "dispatch"] {
         assert!(get(n).direct_blockers.is_empty(), "{n}: {:?}", get(n).direct_blockers);
     }
     let sites = |n: &str| &get(n).unsafe_ops;

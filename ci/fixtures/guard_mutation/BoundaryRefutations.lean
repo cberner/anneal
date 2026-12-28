@@ -1376,7 +1376,8 @@ theorem refute_boundary_v2_target_machine_ilp32 :
   ⟨rfl, rfl, rfl⟩
 
 /-- Guards `boundary_v2_neon_detector_listed`,
-`boundary_v2_neon_memory_listed`, and `boundary_v2_neon_registers_listed`:
+`boundary_v2_neon_memory_listed`, `boundary_v2_neon_registers_listed`, and
+`boundary_v2_neon_block_registers_listed`:
 `isNeonCoreCall` lists every NEON operation. -/
 theorem refute_boundary_v2_neon_core_calls_listed :
     let vec := MirTy.simd (.int .i64 false) 2 4

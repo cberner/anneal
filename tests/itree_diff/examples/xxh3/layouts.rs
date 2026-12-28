@@ -78,6 +78,18 @@ fn check(targets: &[&str]) {
         compile(&m.base, &m.name, &["-M6144"], 900)
             .unwrap_or_else(|e| panic!("{targets:?}, {}: {e}", m.name));
     }
+    // Check the selected instances in a client of the layout module. A
+    // missing registration could otherwise leave the defaults in force.
+    let mut checks = format!("import {TARGET_LAYOUT}\nopen Trusted.MirAst Trusted.MirSemantics\n");
+    for &target in targets {
+        let t = constructor(target);
+        checks.push_str(&format!(
+            "example : (inferInstance : ByteOrder) = targetByteOrder .{t} := rfl\n\
+             example : (inferInstance : TargetLayoutProfile) = CaptureTarget.{t}.layoutProfile := rfl\n"
+        ));
+    }
+    fs::write(dir.join("CheckInstances.lean"), checks).unwrap();
+    compile(&dir, "CheckInstances", &[], 300).unwrap_or_else(|e| panic!("{targets:?}: {e}"));
 }
 
 #[test]

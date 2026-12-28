@@ -9,12 +9,13 @@
 //! Replay proofs about captures of XXH3.
 //!
 //! For xxh3 4123acc32593a33559c55ed2018a67277ceb3381 or its soft-float
-//! fix 551522b2da400d7c8a684808c08736d1924ef43e, use `--hash` on a scalar
+//! fix 0c09e3ec1a6072768dfe9a5f4064024b22ce2ed1, use `--hash` on a scalar
 //! target such as `--target=aarch64-unknown-none-softfloat`. For that
 //! target only, the replay applies the exact cfg fix to a temporary copy
 //! of the earlier source and checks its digest. Use `--short` to
 //! check all four functions on slices of up to 240 bytes. This checks
-//! the std build or, for targets without std, the baseline build. Use
+//! the std capture with its default detector answers or, for targets
+//! without std, the baseline build. Use
 //! `--matrix DIR` for concrete comparisons including longer inputs.
 //!
 //! The following modes retain the two-entry API and its exact source pin.

@@ -24,7 +24,7 @@ The generic proofs require a total order with byte equality.
 namespace MapProof
 open Spec Trusted.MirAst Trusted.MirSemantics
 
-private theorem irrefl {c : Config} {cmp : Compare} (ord : KeyOrder c cmp)
+theorem irrefl {c : Config} {cmp : Compare} (ord : KeyOrder c cmp)
     (x : Bytes) : ¬ c.lt x x := by
   intro h
   have bad := (ord.less x x).mpr h
@@ -62,7 +62,7 @@ private theorem of_map {α β : Type} {f : α → β} {xs : List α} {y : β}
     cases atI
     exact ⟨x, row_at h, rfl⟩
 
-private theorem sorted_keys {c : Config} {xs : List Entry}
+theorem sorted_keys {c : Config} {xs : List Entry}
     (sorted : ordered c xs) : (xs.map Prod.fst).Pairwise c.lt := by
   induction xs with
   | nil => exact .nil
@@ -252,7 +252,7 @@ private theorem lookup_miss {xs : List Entry} {q : Bytes}
   | none => rfl
   | some v => exact False.elim (noneHere v (row_of_lookup h))
 
-private theorem find {c : Config} {cmp : Compare} (ord : KeyOrder c cmp)
+theorem find {c : Config} {cmp : Compare} (ord : KeyOrder c cmp)
     {t : View} (sorted : ordered c t.rows) : FindLaw c cmp t := by
   intro q
   refine ⟨fun v => ⟨row_of_lookup, lookup_of_row ord sorted⟩, ?_⟩
@@ -309,7 +309,7 @@ private theorem lower_witness {c : Config} {vs : List View} {ks : List Bytes}
       let ⟨e, he, bound⟩ := ih (fun w h => nonempty w (.tail _ h)) k tail
       exact ⟨e, List.mem_append.mpr (.inr he), bound⟩
 
-private theorem sorted_separators {c : Config} {vs : List View}
+theorem sorted_separators {c : Config} {vs : List View}
     {ks : List Bytes}
     (tr : Spec.Transitive c) (part : Partition c vs ks) (ne : live vs) :
     ks.Pairwise c.lt := by

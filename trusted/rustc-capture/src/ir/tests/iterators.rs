@@ -259,6 +259,55 @@ fn a_body_keeps_iterator_state_opaque() {
     single_block_body(1, locals, vec![], Terminator::Ret, "whole").unwrap();
 }
 
+/// Only the mapper returns a guard. The reader can consume it before
+/// returning any owned result. Neither may export references.
+#[test]
+fn cached_reader_can_return_a_scalar_after_using_the_lease() {
+    let shared = |ty| reference(Mutability::Shared, ty);
+    let bytes = slice(Mutability::Shared);
+    let handle = Ty::opaque_handle(81, 8, 3).unwrap();
+    let none = raw_struct(82, 16, vec![], vec![]);
+    let some = raw_struct(83, 16, vec![8], vec![handle.clone()]);
+    let slot = AdtEnumTy::try_new(
+        84,
+        true,
+        16,
+        3,
+        IntTy { width: IntWidth::Isize, signed: true },
+        vec![0, 1],
+        0,
+        IntTy { width: IntWidth::I64, signed: false },
+        (0, 1),
+        AdtTagEncoding::Direct,
+        vec![none, some],
+    )
+    .unwrap();
+    let fields = vec![handle.clone(), handle.clone(), Ty::AdtEnum(Box::new(slot))];
+    let reader = shared(raw_struct(85, 32, vec![0, 8, 16], fields));
+    let lease = shared(handle);
+    let view = shared(raw_struct(86, 16, vec![0], vec![bytes.clone()]));
+    let mapper = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref(
+            "lease".into(),
+            16,
+            3,
+            vec![0, 8],
+            vec![view, lease.clone()],
+        )
+        .unwrap(),
+    );
+    assert!(mapper.is_lease_mapper());
+    let lookup = |ret| {
+        let locals = vec![ret, reader.clone(), lease.clone(), bytes.clone(), mapper.clone()];
+        single_block_body(3, locals, vec![], Terminator::Unreachable, "lookup")
+    };
+    lookup(Ty::Bool).unwrap();
+    assert!(lookup(lease.clone()).is_err());
+    let bad = vec![Ty::Bool, mapper, usize_ty()];
+    let err = single_block_body(2, bad, vec![], Terminator::Unreachable, "map").unwrap_err();
+    assert!(err.contains("invalid lease mapper"), "{err}");
+}
+
 /// The checks of arguments and results do not cover just the items that are
 /// left in an iterator that owns them.
 #[test]

@@ -36,8 +36,8 @@ suite=("${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features
        --test profile_v2_e2e -- --ignored pinned_redb_)
 "${suite[@]}" --list > /scratch/pinned-redb-tests
 cat /scratch/pinned-redb-tests
-if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 29 ]]; then
-  echo "Expected 29 pinned redb tests" >&2
+if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 30 ]]; then
+  echo "Expected 30 pinned redb tests" >&2
   exit 1
 fi
 if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
@@ -50,7 +50,8 @@ fi
 # two minutes longer than the next ones, so a part holds whole kinds where it
 # can. The durations are in seconds on a 4-vCPU GitHub runner with two tests
 # at a time, all in one process. The initial estimates for the lease,
-# split, transaction, separator and mutator tests come from local runs.
+# split, transaction, separator, mutator and ordered API tests come from
+# local runs.
 # Unlisted tests count as 100.
 python3 -I -B - "${ANNEAL_CI_SHARD}" /scratch/pinned-redb-tests \
   > /scratch/pinned-redb-shard <<'PY'
@@ -86,6 +87,7 @@ SECONDS = {
     "verifies_pinned_redb_leaf_occupancy": 127,
     "verifies_pinned_redb_mutator": 1120,
     "verifies_pinned_redb_page_number": 133,
+    "verifies_pinned_redb_point": 480,
     "verifies_pinned_redb_slice": 88,
 }
 

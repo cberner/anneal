@@ -60,11 +60,13 @@ struct StubUses {
     drop_glue: bool,
     snapshot: bool,
     shared_arg: bool,
+    resolver: bool,
 }
 
 thread_local! {
     // A borrowed occurrence requires one representation that is valid
     // in memory and when moved. A value-only signature can stay immediate.
+    static SHARED_OWNERS: RefCell<HashSet<DefId>> = RefCell::new(HashSet::new());
     static STUB_HANDLES: RefCell<HashMap<DefId, StubUses>> = RefCell::new(HashMap::new());
     static STUB_GIVES_REFS: Cell<bool> = const { Cell::new(false) };
 }
@@ -77,13 +79,15 @@ pub(crate) fn enter_stub_scope(
     stubs: impl Iterator<Item = DefId>,
     drop_glue: impl Iterator<Item = DefId>,
     snapshots: bool,
+    owners: impl Iterator<Item = DefId>,
     mode: ir::AliasingMode,
 ) -> impl Drop {
-    struct Restore(HashMap<DefId, StubUses>, bool);
+    struct Restore(HashMap<DefId, StubUses>, HashSet<DefId>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             STUB_HANDLES.replace(std::mem::take(&mut self.0));
-            STUB_GIVES_REFS.set(self.1);
+            SHARED_OWNERS.replace(std::mem::take(&mut self.1));
+            STUB_GIVES_REFS.set(self.2);
         }
     }
 
@@ -93,10 +97,33 @@ pub(crate) fn enter_stub_scope(
     // make an otherwise unsupported struct opaque in that profile.
     if !matches!(mode, ir::AliasingMode::NoAliasingV2 | ir::AliasingMode::TreeBorrowsV3) {
         // No library body runs there, which is all that the flag is for.
-        return Restore(STUB_HANDLES.replace(handles), STUB_GIVES_REFS.replace(true));
+        return Restore(
+            STUB_HANDLES.replace(handles),
+            SHARED_OWNERS.replace(HashSet::new()),
+            STUB_GIVES_REFS.replace(true),
+        );
     }
+    let mut resolvers = Vec::new();
     for &def in &stubs {
         let sig = tcx.fn_sig(def).instantiate_identity().skip_binder();
+        // A resolver is named by a shared service call returning a
+        // checked lease through Result. Resolve the connection only
+        // after indexing all byte readers and explicit drop selectors.
+        if !sig.safety().is_unsafe()
+            && sig.abi() == rustc_abi::ExternAbi::Rust
+            && !sig.c_variadic()
+            && let [arg, _, _] = sig.inputs()
+            && let ty::Ref(_, receiver, Mutability::Not) = *arg.kind()
+            && let ty::Adt(adt, args) = *receiver.kind()
+            && adt.did().is_local()
+            && adt.is_struct()
+            && args.is_empty()
+            && let ty::Adt(res, result) = *sig.output().kind()
+            && core_def_path(tcx, res.did()).as_deref() == Some("core::result::Result")
+            && let Some(ty::Adt(lease, _)) = result.types().next().map(|t| t.kind())
+        {
+            resolvers.push((adt.did(), lease.did()));
+        }
         // A shared byte reader or size query can name a service stored
         // behind another shared reference. No other signature can
         // introduce a service field.
@@ -187,14 +214,23 @@ pub(crate) fn enter_stub_scope(
             }
         }
     }
-    for def in drop_glue {
-        if let Some(uses) = handles.get_mut(&def) {
+    let drops: HashSet<_> = drop_glue.collect();
+    for def in &drops {
+        if let Some(uses) = handles.get_mut(def) {
             uses.drop_glue = uses.byte_reader || uses.byte_writer;
+        }
+    }
+    for (resolver, lease) in resolvers {
+        if handles.get(&lease).is_some_and(|u| u.drop_glue && u.byte_reader) {
+            let entry = handles.entry(resolver).or_default();
+            entry.resolver = true;
+            entry.drop_glue |= drops.contains(&resolver);
+            entry.borrowed = true;
         }
     }
     let handles = STUB_HANDLES.replace(handles);
     let gives_refs = with_aliasing_mode(mode, || stubs.iter().any(|&def| gives_refs(tcx, def)));
-    Restore(handles, STUB_GIVES_REFS.replace(gives_refs))
+    Restore(handles, SHARED_OWNERS.replace(owners.collect()), STUB_GIVES_REFS.replace(gives_refs))
 }
 
 /// Whether the result of the function `def` may hold a reference or own a
@@ -1096,11 +1132,19 @@ fn ty_in_position<'tcx>(
             Ok(ir::Ty::Box { pointee: Box::new(handle_pointee_ty(tcx, pointee_ty, visiting)?) })
         }
         ty::Adt(adt, _)
-            if (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
-                || has_snapshot_contract())
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
                 && core_or_alloc_def_path(tcx, adt.did()).as_deref()
                     == Some("alloc::sync::Arc") =>
         {
+            if let Some(def) = shared_owner(tcx, t)? {
+                let id = super::SnapshotOp::owner_id(tcx, def);
+                return ir::Ty::opaque_handle(id, 8, 3);
+            }
+            if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3
+                && !has_snapshot_contract()
+            {
+                return Err(format!("unsupported type: {t:?}"));
+            }
             let arc = arc_ty(tcx, t, None)?;
             if has_snapshot_contract() { super::SnapshotOp::token() } else { Ok(arc) }
         }
@@ -3413,9 +3457,35 @@ fn shared_txn_handle<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<Option<
         && let Some(inner) = args.types().next()
         && let Some(ir::Ty::OpaqueHandle(l)) = service_token(tcx, inner)
     {
+        // A service loan and a shared owner have distinct nominal
+        // tokens. A reference to Arc<T> cannot pick one representation
+        // while clone or consuming glue uses the other.
+        if shared_owner(tcx, t)?.is_some() {
+            return Err("Arc service conflicts with a shared owner contract".into());
+        }
         return arc_ty(tcx, t, Some(l.id())).map(Some);
     }
     Ok(service_token(tcx, t))
+}
+
+/// Only an explicitly named, concrete local owner can cross this
+/// boundary. The token is distinct from both the owner and the byte
+/// snapshot. Its contract exposes no pointer, counter or data access.
+pub(super) fn shared_owner<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> Result<Option<rustc_span::def_id::LocalDefId>> {
+    let ty::Adt(arc, args) = *t.kind() else { return Ok(None) };
+    if core_or_alloc_def_path(tcx, arc.did()).as_deref() == Some("alloc::sync::Arc")
+        && let Some(ty::Adt(inner, params)) = args.types().next().map(|t| t.kind())
+        && params.is_empty()
+        && let Some(def) = inner.did().as_local()
+        && SHARED_OWNERS.with_borrow(|owners| owners.contains(&inner.did()))
+    {
+        arc_ty(tcx, t, Some(super::SnapshotOp::owner_id(tcx, def)))?;
+        return Ok(Some(def));
+    }
+    Ok(None)
 }
 
 /// Verify both sides of Arc's indirection. The pointer addresses
@@ -3792,8 +3862,9 @@ fn struct_ty<'tcx>(
     visiting: &mut Vec<RecVisit>,
     allow_handle: bool,
 ) -> Result<ir::Ty> {
-    let lease = STUB_HANDLES
-        .with_borrow(|h| h.get(&adt.did()).is_some_and(|u| u.byte_writer || u.drop_glue));
+    let lease = STUB_HANDLES.with_borrow(|h| {
+        h.get(&adt.did()).is_some_and(|u| u.byte_writer || u.drop_glue || u.resolver)
+    });
     let stub = if (allow_handle || lease)
         && (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
             || (t.is_freeze(tcx, TypingEnv::fully_monomorphized()) && !adt.repr().packed()))

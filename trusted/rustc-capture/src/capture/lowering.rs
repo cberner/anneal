@@ -480,14 +480,22 @@ fn collect_crate<'tcx>(
             "drop contracts require selected-unit sequential capture with panic=abort",
         ));
     }
+    let owners: BTreeSet<_> = stub_index
+        .snapshots
+        .iter()
+        .filter_map(|op| op.owner())
+        .map(|d| d.local_def_index.as_u32())
+        .collect();
+    let byte_snapshot = stub_index.snapshots.iter().any(|op| op.owner().is_none());
     let _stub_scope = extract::enter_stub_scope(
         tcx,
         stub_index.reasons.keys().map(|def| def.to_def_id()),
         stub_index.drop_glue.keys().map(|def| def.to_def_id()),
-        !stub_index.snapshots.is_empty(),
+        byte_snapshot,
+        owners.iter().map(|&def| extract::SnapshotOp::local(def).to_def_id()),
         aliasing_mode,
     );
-    if !stub_index.snapshots.is_empty() && !extract::has_snapshot_contract() {
+    if byte_snapshot && !extract::has_snapshot_contract() {
         return Err(Failure::unsupported(
             "snapshot contracts require an explicit byte reader, Arc<[u8]> getter and drop contract on the same lease",
         ));
@@ -497,7 +505,7 @@ fn collect_crate<'tcx>(
     for (def, path) in leases {
         if !extract::has_lease_drop_contract(def.to_def_id()) {
             return Err(Failure::unsupported(format!(
-                "drop contract `{path}` requires an explicit byte access stub"
+                "drop contract `{path}` requires an explicit byte access stub or a lease resolver"
             )));
         }
     }
@@ -2149,12 +2157,13 @@ fn collect_crate<'tcx>(
     let mut extracted_ffi_exports = Vec::new();
     let snapshots: BTreeSet<_> =
         state.raw_bodies.iter().flat_map(|(_, _, extracted)| extracted.snapshot_ops()).collect();
+    let reserved = stub_index.reserved_operations(tcx);
     let mut snapshot_indices = BTreeMap::new();
     for (i, &op) in snapshots.iter().enumerate() {
         if !stub_index.snapshots.contains(&op) {
             return Err(Failure::unsupported(format!(
                 "snapshot operation requires --assume-stub {}",
-                op.path()
+                op.path(tcx)
             )));
         }
         snapshot_indices.insert(op, state.raw_bodies.len() + i);
@@ -2191,9 +2200,10 @@ fn collect_crate<'tcx>(
         // Check the final monomorphized identity as well as the two
         // selector spellings checked by build_stub_index.
         if body.is_external()
-            && extract::SnapshotOp::ALL
-                .iter()
-                .any(|op| body.identity().strip_prefix("rust-path-v1::") == Some(op.path()))
+            && body
+                .identity()
+                .strip_prefix("rust-path-v1::")
+                .is_some_and(|name| reserved.contains(name))
         {
             return Err(Failure::unsupported(
                 "local stub identity conflicts with a reserved snapshot operation",
@@ -2214,7 +2224,8 @@ fn collect_crate<'tcx>(
         }
     }
     for op in snapshots {
-        bodies.push(op.external(aliasing_mode, vtables.clone()).map_err(Failure::unsupported)?);
+        bodies
+            .push(op.external(tcx, aliasing_mode, vtables.clone()).map_err(Failure::unsupported)?);
     }
     if !feature_stubs.is_empty()
         && bodies.iter().any(|body| body.calls_feature_stub(&feature_stubs))
@@ -2245,7 +2256,14 @@ fn collect_crate<'tcx>(
     // local and synthetic types even if its consumer is in another
     // body. All other handles must name real local definitions.
     let mut reserved_structs: BTreeSet<_> = struct_ids.keys().copied().collect();
-    if !stub_index.snapshots.is_empty() {
+    for &def in &owners {
+        let id = extract::SnapshotOp::owner_id(tcx, extract::SnapshotOp::local(def));
+        if !reserved_structs.insert(id) || enum_ids.contains_key(&id) {
+            return Err(Failure::unsupported("nominal id collides with shared token"));
+        }
+        admitted_struct_ids.remove(&id);
+    }
+    if byte_snapshot {
         let id = extract::SnapshotOp::ID;
         if !reserved_structs.insert(id) || enum_ids.contains_key(&id) {
             return Err(Failure::unsupported("local nominal id collides with byte snapshot"));

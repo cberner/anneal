@@ -12,6 +12,7 @@ import Init.Data.List.Lemmas
 import Init.Data.List.Nat.TakeDrop
 import Init.Data.List.TakeDrop
 import Tree
+import Anneal.NatBitwise
 
 namespace Decode
 open Spec
@@ -45,6 +46,24 @@ private theorem bounded {x y k m : Nat} (h : x < k) (l : y < m) :
   have a := Nat.add_lt_add_left h (k * y)
   rw [Nat.add_comm (k * y) x, ← Nat.mul_succ] at a
   exact Nat.lt_of_lt_of_le a (Nat.mul_le_mul_left k l)
+
+-- The page order shifts the twenty-bit index mask. The byte decoder
+-- and both MIR profiles use the resulting low bits.
+open Anneal.NatBitwise in
+theorem rightMask (k : Nat) :
+    Nat.shiftRight 1048575 k = Nat.pow 2 (20 - k) - 1 := by
+  apply eq_of_testBit_eq
+  intro i
+  rw [testBit_shiftRight, testBit_two_pow_sub_one]
+  have h := testBit_two_pow_sub_one 20 (i + k)
+  rw [show Nat.testBit 1048575 (i + k) = decide (i + k < 20) from h]
+  cases Nat.lt_or_ge (i + k) 20 with
+  | inl a =>
+    rw [decide_eq_true a, decide_eq_true (Nat.lt_sub_iff_add_lt.mpr a)]
+  | inr a =>
+    rw [decide_eq_false (Nat.not_lt_of_ge a),
+      decide_eq_false (fun e => Nat.not_lt_of_ge a
+        (Nat.lt_sub_iff_add_lt.mp e))]
 
 theorem page {p : Page} (h : p.valid) (tail : Bytes) :
     readNumber (p.encode ++ tail) = p := by

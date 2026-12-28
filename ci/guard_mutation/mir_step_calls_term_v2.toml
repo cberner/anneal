@@ -2216,3 +2216,18 @@ replacement = "else if !(isByteCow elem || isSplicedChild elem) then .error .uns
 fixture_module = "TreeBorrowsExecRefutations"
 theorem_name = "refute_m2_replacement_keys"
 needs_wf_helper = false
+
+
+
+
+[[guards]]
+guard_id = "ordered_cursor_lease_tag"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "The Some arm of a guard mapper keeps its callback's buffer tag."
+anchor = "(.adtVal 1 (.tuple [v])) (.some (.seq [retTag'])))"
+replacement = "(.adtVal 1 (.tuple [v])) .none)"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_ordered_cursor_lease_tag"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false

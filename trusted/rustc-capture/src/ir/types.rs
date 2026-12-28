@@ -4097,6 +4097,62 @@ impl Ty {
             if lease(a) && b.is_half_open_usize_range() || lease(b) && a.is_half_open_usize_range()))
     }
 
+    /// A frozen tree handle contains two service handles, an optional
+    /// cached page and only plain data beyond those three fields.
+    pub(crate) fn is_cached_reader(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if matches!(&**pointee, Self::Struct(s) if matches!(s.fields(),
+                [Self::OpaqueHandle(_), Self::OpaqueHandle(_), slot, data @ ..]
+                if matches!(slot.adt_option_payload(), Some(Self::OpaqueHandle(_)))
+                    && data.iter().all(Self::is_supported_v2_data))))
+    }
+
+    /// A shared closure borrowing an immutable byte view and a
+    /// lease. The callback receives one index and returns owned data.
+    pub(crate) fn is_lease_mapper(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.is_synthetic()
+            && s.layout().size() == 16 && s.layout().align_log2() == 3
+            && s.layout().field_offsets() == [0, 8]
+            && matches!(s.fields(), [view, Self::Ref { mutability: Mutability::Shared, pointee }]
+                if view.is_shared_view_v2() && matches!(&**pointee, Self::OpaqueHandle(_))))
+    }
+
+    /// Mirror isLeaseGuardV2. A page lease or an owned byte buffer
+    /// supplies the backing. No borrowed payload escapes the mapper.
+    pub(crate) fn is_lease_guard(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        let word = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let [Self::AdtEnum(pages), start, size, Self::AdtEnum(_), Self::Unit] = s.fields() else {
+            return false;
+        };
+        let lease = |ty: &Self| {
+            matches!(ty, Self::Struct(s)
+            if matches!(s.fields(), [Self::OpaqueHandle(_)]))
+        };
+        *start == word
+            && *size == word
+            && self.owned_lease_payload()
+            && matches!(pages.variants(), [a, b, Self::Struct(bytes), d]
+                if lease(a) && lease(b) && lease(d)
+                    && matches!(bytes.fields(), [v] if v.is_byte_vec()))
+    }
+
+    pub(crate) fn is_lease_record(&self) -> bool {
+        matches!(self, Self::OpaqueHandle(_))
+    }
+
+    pub(crate) fn lease_map_types<'a>(&'a self, dst: &'a Ty, env: &Ty) -> Option<(&'a Ty, &'a Ty)> {
+        if !env.is_lease_mapper() {
+            return None;
+        }
+        let inner = self.index_option_payload()?;
+        let out = dst.adt_option_payload()?;
+        (*inner == Self::Int(IntTy { width: IntWidth::Isize, signed: false })
+            && out.is_lease_guard()
+            && super::body::tb_option_input(dst, out))
+        .then_some((inner, out))
+    }
+
     pub(super) fn is_pair_cursor(&self) -> bool {
         matches!(self.slice_iterator_fields(), Some([Ty::Vec { elem }, Ty::Int(IntTy {
             width: IntWidth::Isize, signed: false,

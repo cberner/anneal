@@ -105,6 +105,7 @@ fn an_assumed_function_that_returns_a_reference_keeps_every_call() {
                 stubs,
                 std::iter::empty(),
                 false,
+                std::iter::empty(),
                 ir::AliasingMode::NoAliasingV2,
             );
             let expansion = expand_library_calls(tcx, TypingEnv::fully_monomorphized(), &body);

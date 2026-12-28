@@ -112,13 +112,15 @@ impl<'a, 'tcx> FnPtrCollector<'a, 'tcx> {
     }
 }
 
-/// Selected-unit contracts on a byte snapshot. These are separate
-/// external declarations. A page reader alone never installs them.
+/// Synthetic external operations. Each requires its own explicit
+/// selection. Access to a page alone never grants an ownership contract.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum SnapshotOp {
     Clone,
     Bytes,
     Drop,
+    CloneOwner(u32),
+    DropOwner(u32),
 }
 
 impl SnapshotOp {
@@ -128,16 +130,36 @@ impl SnapshotOp {
     // conflicting local struct id in the census.
     pub(crate) const ID: u32 = 0xe044_f5b7;
 
-    pub(crate) fn path(self) -> &'static str {
+    pub(crate) fn owner(self) -> Option<LocalDefId> {
         match self {
-            Self::Clone => "snapshot::<alloc::sync::Arc<[u8]>>::clone",
-            Self::Bytes => "snapshot::<alloc::sync::Arc<[u8]>>::bytes",
-            Self::Drop => "snapshot::<alloc::sync::Arc<[u8]>>::drop",
+            Self::CloneOwner(id) | Self::DropOwner(id) => Some(Self::local(id)),
+            Self::Clone | Self::Bytes | Self::Drop => None,
         }
     }
 
-    fn identity(self) -> String {
-        format!("rust-path-v1::{}", self.path())
+    pub(crate) fn local(i: u32) -> LocalDefId {
+        LocalDefId { local_def_index: rustc_span::def_id::DefIndex::from_u32(i) }
+    }
+
+    pub(crate) fn path(self, tcx: TyCtxt<'_>) -> String {
+        match self {
+            Self::Clone => "snapshot::<alloc::sync::Arc<[u8]>>::clone".into(),
+            Self::Bytes => "snapshot::<alloc::sync::Arc<[u8]>>::bytes".into(),
+            Self::Drop => "snapshot::<alloc::sync::Arc<[u8]>>::drop".into(),
+            Self::CloneOwner(id) => {
+                format!("shared::<{}>::clone", canonical_def_path(tcx, Self::local(id)))
+            }
+            Self::DropOwner(id) => {
+                format!("shared::<{}>::drop", canonical_def_path(tcx, Self::local(id)))
+            }
+        }
+    }
+
+    pub(crate) fn owner_id(tcx: TyCtxt<'_>, def: LocalDefId) -> u32 {
+        ir::synthetic_struct_id(&format!(
+            "anneal:shared:v1:alloc::sync::Arc<{},Global>",
+            canonical_def_path(tcx, def)
+        ))
     }
 
     /// arc_ty checks this exact layout at every use.
@@ -147,13 +169,17 @@ impl SnapshotOp {
 
     pub(crate) fn external(
         self,
+        tcx: TyCtxt<'_>,
         mode: ir::AliasingMode,
         vtables: Vec<ir::VTableDesc>,
     ) -> Result<ir::Body> {
-        let token = Self::token()?;
+        let token = match self.owner() {
+            Some(def) => ir::Ty::opaque_handle(Self::owner_id(tcx, def), 8, 3)?,
+            None => Self::token()?,
+        };
         let shared = |ty| ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(ty) };
         let tys = match self {
-            Self::Clone => vec![token.clone(), shared(token)],
+            Self::Clone | Self::CloneOwner(_) => vec![token.clone(), shared(token)],
             Self::Bytes => vec![
                 shared(ir::Ty::Slice {
                     elem: Box::new(ir::Ty::Int(ir::IntTy {
@@ -163,13 +189,13 @@ impl SnapshotOp {
                 }),
                 shared(token),
             ],
-            Self::Drop => vec![ir::Ty::Unit, token],
+            Self::Drop | Self::DropOwner(_) => vec![ir::Ty::Unit, token],
         };
         ir::Body::try_new_external_stub_with_abi_mode_and_vtables(
             1,
             false,
             tys,
-            self.identity(),
+            format!("rust-path-v1::{}", self.path(tcx)),
             ir::AbiKind::Rust,
             mode,
             vtables,
@@ -388,7 +414,7 @@ impl<'tcx> ExtractedBody<'tcx> {
                     RawTerminator::SnapshotCall { op, args, dst, target, unwind } => {
                         let callee = *snapshots
                             .get(&op)
-                            .ok_or_else(|| format!("missing snapshot contract {}", op.path()))?;
+                            .ok_or_else(|| format!("missing snapshot contract {op:?}"))?;
                         ir::Terminator::Call { callee, args, dst, target, unwind }
                     }
                     RawTerminator::InstanceCall { slot, args, dst, target, unwind } => {
@@ -1283,7 +1309,7 @@ fn body_inner_in_mode<'tcx>(
     blocks.extend(extra_blocks);
     for (_, term, _) in &blocks {
         if let RawTerminator::SnapshotCall { op, .. } = term {
-            callees.insert(op.identity());
+            callees.insert(format!("rust-path-v1::{}", op.path(tcx)));
         }
         let targets: &[CalleeRef] = match term {
             RawTerminator::LocalCall { callee, .. } => &[CalleeRef::Local(*callee)],

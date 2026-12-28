@@ -3696,4 +3696,77 @@ theorem refute_m2_guard_loan :
      | _ => false) = true :=
   by decide +kernel
 
+
+/-- Supply an owned guard at the return from the lookup closure. The
+Option tag must wrap the tag of the whole guard, including the active
+Vec buffer. Both the closure frame and the mapper loan must end. -/
+theorem refute_ordered_cursor_lease_tag :
+    let word := MirTy.int .isize false
+    let handle := MirTy.opaqueHandle ⟨801, 8, 3, []⟩
+    let page := MirTy.adtEnum
+      ⟨802, 32, 3, .isize, true, [0, 1, 2, 3], 0, .i64, false, 0, 3, .direct⟩
+      [.struct_ ⟨803, 32, 3, [8]⟩ [handle],
+       .struct_ ⟨804, 32, 3, [8]⟩ [handle],
+       .struct_ ⟨805, 32, 3, [8]⟩ [.vec (.int .i8 false)],
+       .struct_ ⟨806, 32, 3, [8]⟩ [handle]]
+    let mode := MirTy.adtEnum
+      ⟨807, 1, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+      [.struct_ ⟨808, 1, 0, []⟩ [], .struct_ ⟨809, 1, 0, []⟩ []]
+    let ret := MirTy.struct_ ⟨810, 56, 3, [0, 32, 40, 48, 49]⟩
+      [page, word, word, mode, .unit]
+    let dst := MirTy.adtEnum
+      ⟨811, 64, 3, .isize, true, [0, 1], 0, .i64, false, 0, 1, .direct⟩
+      [.struct_ ⟨812, 64, 3, []⟩ [], .struct_ ⟨813, 64, 3, [8]⟩ [ret]]
+    let view := MirTy.struct_ ⟨814, 16, 3, [0]⟩
+      [.ref .shared (.slice (.int .i8 false))]
+    let env := MirTy.struct_ ⟨815, 16, 3, [0, 8]⟩
+      [.ref .shared view, .ref .shared handle]
+    let bb : BasicBlock := { statements := [], terminator := .return_ }
+    let caller : Body :=
+      { argumentCount := 2, locals := [dst, .option word, env]
+        basicBlocks := [
+          { statements := [], terminator := .callVia .optionMap 1
+              [.move ⟨1, []⟩, .move ⟨2, []⟩] ⟨0, []⟩ (some 1) .unreachable }, bb] }
+    let cb : Body :=
+      { argumentCount := 2, locals := [ret, env, word], basicBlocks := [bb] }
+    let p : Program :=
+      { scope := .unit, pointerWidthBits := 64, mirProfileVersion := 3
+        panicStrategy := .abort, hasLocalPanicHandler := false
+        bodies := [caller, cb] }
+    let saved : FrameTb :=
+      { frameId := 1, pending := some (.optionMap 2)
+        frame := { defId := 0, blockIdx := 0, stmtIdx := 0
+                   locals := List.replicate 3 (.immediate none) }
+        localTags := [.none, .none, .none] }
+    let result := Val.tuple [
+      .adtVal 2 (.tuple [.vec ⟨some 1, 0, .isize⟩ 1 1]),
+      .scalar ⟨.isize, false, 0⟩, .scalar ⟨.isize, false, 1⟩,
+      .adtVal 0 (.tuple []), .unit]
+    let tag := TbTagVal.seq [.some (.seq [.ptrTag (some 7)]),
+      .none, .none, .some (.seq []), .none]
+    let f : FrameTb :=
+      { frameId := 3
+        frame := { defId := 1, blockIdx := 0, stmtIdx := 0
+                   retDst? := some ⟨0, []⟩, retTarget? := some 1
+                   locals := [.immediate (some result),
+                              .immediate none, .immediate none] }
+        localTags := [tag, .none, .none] }
+    let s : StateTb :=
+      { frames := [f, saved], nextFrameId := 4, nextTag := 8
+        allocRootTags := [(1, 7)], memTags := []
+        mem := { nextAllocId := 2
+                 allocations := [⟨1, 0, .mut, [.init 42 none], true⟩] }
+        tbState := {
+          frames := [⟨3, []⟩, ⟨2, []⟩, ⟨1, []⟩]
+          allocTrees := [{
+            allocId := 1, tree := [⟨7, none, []⟩]
+            segments := [⟨0, 1, [⟨7, miriNewAccessed .unique .none⟩]⟩] }] } }
+    match evalReturnToCallerTb ⟨[]⟩ p cb bb f saved [] s with
+    | .step st =>
+      st.frames.map (fun x => (x.pending, x.localTags)) =
+        [(none, [.some (.seq [tag]), .none, .none])] ∧
+      st.tbState.frames = [⟨1, []⟩]
+    | _ => False :=
+  ⟨rfl, rfl⟩
+
 end GuardMutation

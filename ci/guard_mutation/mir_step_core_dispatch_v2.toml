@@ -3389,10 +3389,12 @@ target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
 description = "A borrowed page fallback uses the authenticated pointer niche."
 anchor = """else MirTy.beq other.1 inner &&
       match inner with
-      | .ref .shared t => tbOptionData t || tbByteArcOption inner arg.1"""
+      | .ref .shared t =>
+        tbOptionData t || isServiceFieldV2 inner || tbByteArcOption inner arg.1"""
 replacement = """else MirTy.beq other.1 inner &&
       match inner with
-      | .ref .shared t => tbOptionData t || tbOptionMatches inner arg.1"""
+      | .ref .shared t =>
+        tbOptionData t || isServiceFieldV2 inner || tbOptionMatches inner arg.1"""
 fixture_module = "StepCoreDispatchRefutations"
 theorem_name = "refute_page_arc_fallback"
 sanity_module = "StepCoreDispatchSanity"

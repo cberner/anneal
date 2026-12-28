@@ -1548,10 +1548,12 @@ pub(super) fn check_call_via_callee(
                 return Err("Option::map expects an Option and a closure".into());
             };
             let src = arg_ty(opt);
+            let env = arg_ty(closure).ok_or("missing Option::map environment")?;
             let types = src.as_ref().and_then(|ty| {
-                ty.option_map_types(local_tys.get(dst as usize)?)
+                let output = local_tys.get(dst as usize)?;
+                ty.lease_map_types(output, &env).or_else(|| ty.option_map_types(output))
             });
-            let (Some((input, output)), Some(env)) = (types, arg_ty(closure)) else {
+            let Some((input, output)) = types else {
                 return Err("invalid Option::map operands".into());
             };
             let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
@@ -1560,7 +1562,7 @@ pub(super) fn check_call_via_callee(
             if callee_body.arg_count != 2
                 || ret != output
                 || param != input
-                || !env.is_empty_env()
+                || !(env.is_lease_mapper() && receiver == &env || env.is_empty_env())
                 || !(receiver == &env
                     || matches!(receiver, Ty::Ref { pointee, .. } if **pointee == env))
             {

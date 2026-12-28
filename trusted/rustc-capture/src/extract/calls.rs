@@ -900,6 +900,35 @@ pub(super) fn terminator<'tcx>(
                         return Err(format!("intrinsic {path} requires target-feature {feature}"));
                     }
                 }
+                // The service assumption must cover the increment and
+                // any abort on reference-count overflow. The sysroot
+                // clone is the only operation that duplicates the token.
+                // "let old_size = self.inner().strong.fetch_add(1, Relaxed);"
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L2401-L2436
+                if (path == "core::clone::Clone::clone"
+                    || path == "<alloc::sync::Arc<T, A> as core::clone::Clone>::clone")
+                    && !in_cleanup
+                    && matches!(unwind, mir::UnwindAction::Unreachable)
+                    && let Some(dst) = destination.as_local()
+                    && let arc = body.local_decls[dst].ty
+                    && let ty::Adt(_, ga) = *arc.kind()
+                    && let Some(def) = super::types::shared_owner(tcx, arc)?
+                    && let Ok(Some(instance)) =
+                        ty::Instance::try_resolve(tcx, typing_env, callee_did, generic_args)
+                    && let ty::InstanceKind::Item(did) = instance.def
+                    && instance.args == ga
+                    && core_or_alloc_def_path(tcx, did).as_deref()
+                        == Some("<alloc::sync::Arc<T, A> as core::clone::Clone>::clone")
+                {
+                    crate::extract::codegen_attrs_for_def(tcx, did, false)?;
+                    return Ok(RawTerminator::SnapshotCall {
+                        op: super::SnapshotOp::CloneOwner(def.local_def_index.as_u32()),
+                        args,
+                        dst: dst.as_u32(),
+                        target: Some(target_bb.as_u32()),
+                        unwind: ir::UnwindAction::Unreachable,
+                    });
+                }
                 match core_call_op(tcx, typing_env, callee_did, generic_args).and_then(|op| {
                     if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 {
                         check_core_call(tcx, callee_did, generic_args, &op)?;

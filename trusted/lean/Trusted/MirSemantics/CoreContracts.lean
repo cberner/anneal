@@ -3138,6 +3138,39 @@ noncomputable def readIndexOption (ty : MirTy) (v : Val) :
       | .adtEnum _ _, .adtVal 1 (.tuple [x]) => .ok (inner, some x)
       | _, _ => .error .undefined
 
+/-- "Some(ref x) => Some(x)," and "None => None,"
+in library/core/src/option.rs:741-746, rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. The input has rustc's
+addressable enum layout. The result is an immediate Option. Check
+the actual variant before projecting the payload. Only a present
+lease yields a reference, to that field in the original allocation. -/
+noncomputable def borrowLeaseV2 (m : MemoryState) (inner ty dstTy : MirTy)
+    (p : PtrVal) : CoreCallOutcome :=
+  match ty, inner, p.allocId with
+  | .adtEnum l [.struct_ _ [], .struct_ variant [t]], .opaqueHandle h, some aid =>
+    if !opaqueHandleAdmitted h || !MirTy.beq t inner ||
+        !MirTy.beq dstTy (.option (.ref .shared inner)) ||
+        !natListBeq l.discriminants [0, 1] || Nat.beq (adtTagSpanV2 l).2 0 ||
+        (layoutOfTyV2 ty).isNone then .fault .unsupported
+    else
+      match refValidInMem m .shared ty (.ptr p) with
+      | .error k => .fault k
+      | .ok () =>
+        match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩, variant.fieldOffsets with
+        | .error k, _ => .fault k
+        | .ok (some (.adtVal 0 (.tuple []))), [_] => .ok (.optionVal none) m
+        | .ok (some (.adtVal 1 (.tuple [_]))), [off] =>
+          if !Nat.ble (off + h.size) l.size then .fault .unsupported
+          else match ptrAddInMem m 1 p off with
+            | .error k => .fault k
+            | .ok q =>
+              match refValidInMem m .shared inner (.ptr q) with
+              | .error k => .fault k
+              | .ok () => .ok (.optionVal (some (.ptr q))) m
+        | _, _ => .fault .undefined
+  | .adtEnum _ _, .opaqueHandle _, none => .fault .undefined
+  | _, _, _ => .fault .unsupported
+
 /-- `unwrap_or` and `unwrap_or_default`, rust-lang/rust
 f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/core/src/option.rs:
 1035-1043 and 1090-1098, default.rs:169 and tuple.rs:124-128:
@@ -3375,6 +3408,21 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
   | .sliceAsChunksMut elem n, args => execSliceAsChunksMutCall m elem n args dstTy
   | .sliceSplitAt reqMut elem, args =>
     execSliceSplitAtCall m reqMut elem args dstTy
+  -- A borrowed range uses its own field and validity checks.
+  | .optionBorrow .shared (.range (.int .isize false)), _ =>
+    CoreCallOutcome.ofExcept (execCoreContractOpInfallible m op args dstTy)
+  | .optionBorrow .shared inner, [(.ref .shared ty, .ptr p)] =>
+    borrowLeaseV2 m inner ty dstTy p
+  -- "Some(x) => x," and "None => default,". Check even the unused
+  -- fallback. library/core/src/option.rs:1035-1043 at rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .optionFallback false, [(.option t, .optionVal v), (ty, other)] =>
+    if isServiceFieldV2 ty then
+      if !MirTy.beq ty t || !MirTy.beq ty dstTy then .fault .unsupported
+      else if !refsValidInMem m t other || !refsValidInMem m (.option t) (.optionVal v) then
+        .fault .undefined
+      else .ok (v.getD other) m
+    else execOptionFallback m false args dstTy
   | .optionFallback useDefault, args => execOptionFallback m useDefault args dstTy
   | .optionUnwrap inner, [(.option inInner, .optionVal optV)] =>
     if !MirTy.beq inner inInner || !MirTy.beq inner dstTy then

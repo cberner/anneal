@@ -410,21 +410,6 @@ private theorem orderFits {n : Nat} (h : n < intWidthModulus .i64) :
       (Nat.lt_trans small (by decide))]
   exact ⟨rfl, rfl, small⟩
 
-private theorem rightMask (k : Nat) :
-    Nat.shiftRight 1048575 k = Nat.pow 2 (20 - k) - 1 := by
-  apply eq_of_testBit_eq
-  intro i
-  rw [testBit_shiftRight, testBit_two_pow_sub_one]
-  have h := testBit_two_pow_sub_one 20 (i + k)
-  rw [show Nat.testBit 1048575 (i + k) = decide (i + k < 20) from h]
-  cases Nat.lt_or_ge (i + k) 20 with
-  | inl a =>
-    rw [decide_eq_true a, decide_eq_true (Nat.lt_sub_iff_add_lt.mpr a)]
-  | inr a =>
-    rw [decide_eq_false (Nat.not_lt_of_ge a),
-      decide_eq_false (fun e => Nat.not_lt_of_ge a
-        (Nat.lt_sub_iff_add_lt.mp e))]
-
 private theorem indexFits {n : Nat} (h : n < intWidthModulus .i64) :
     indexField n = n % (2 ^ (20 - n / 576460752303423488)) ∧
     indexField n < intWidthModulus .i32 := by
@@ -440,7 +425,7 @@ private theorem indexFits {n : Nat} (h : n < intWidthModulus .i64) :
   unfold indexField
   dsimp only
   rw [pack_small h, Nat.mod_eq_of_lt (Nat.lt_trans a.2 (by decide)), a.1,
-    pack_small cut, rightMask, land_two_pow_sub_one_eq_mod,
+    pack_small cut, Decode.rightMask, land_two_pow_sub_one_eq_mod,
     pack_small (Nat.lt_trans small (by decide))]
   exact ⟨rfl, small⟩
 

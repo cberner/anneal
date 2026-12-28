@@ -2249,6 +2249,37 @@ noncomputable def indexLocalsV2 (count : Nat) : List MirTy → Bool
       rest.all isMapLocalV2
   | _ => false
 
+/-- Two owners, an optional cached lease and plain metadata. Nested
+key arguments remain shared throughout the lookup. The entry checks
+validate both the key slot and its referent. -/
+noncomputable def isCachedReaderV2 : MirTy → Bool
+  | .ref .shared (.struct_ _ (.opaqueHandle a :: .opaqueHandle b ::
+      .adtEnum _ [.struct_ _ [], .struct_ _ [.opaqueHandle page]] :: rest)) =>
+    opaqueHandleAdmitted a && opaqueHandleAdmitted b && opaqueHandleAdmitted page &&
+      rest.all isSupportedV2DataTy
+  | _ => false
+
+/-- The callback takes its immutable environment by value. Its first
+borrow names a read-only byte view and its second names a lease. -/
+noncomputable def isLeaseMapper : MirTy → Bool
+  | .struct_ ⟨id, 16, 3, [0, 8]⟩ [.ref .shared view, lease] =>
+    Nat.ble id 4294967295 && isReadViewV2 view && isServiceFieldV2 lease
+  | _ => false
+
+/-- A lookup lends its two references only to the index callback.
+Neither call can export borrows. The callback moves an owned guard
+into Some. See selectLeaseMap and CallVia.optionMap. -/
+noncomputable def leaseLookupLocals (count : Nat) : List MirTy → Bool
+  | ret :: first :: rest =>
+    match count, rest with
+    | 2, .int .isize false :: temps =>
+      isLeaseMapper first && isLeaseGuardV2 ret && temps.all isMapLocalV2
+    | 3, lease :: .ref .shared (.slice (.int .i8 false)) :: temps =>
+      isCachedReaderV2 first && isServiceFieldV2 lease && isOwnedDataTyV2 ret &&
+        temps.all (fun t => isMapLocalV2 t || isReaderRefV2 t || isLeaseMapper t)
+    | _, _ => false
+  | _ => false
+
 /-- Queries may also receive a position. Forwarding both child and
 key writes borrows one mutable key builder and the shared accessor.
 Only the service contract can supply a byte slice for a handle. -/
@@ -2501,7 +2532,8 @@ Other arguments cannot hide a further reference to the backing storage
 behind a dynamic receiver. -/
 noncomputable def byteViewLocalsV2 (count : Nat) : List MirTy → Bool
   | ret :: rest =>
-    if (ret :: rest).any isTxnLocal then transactionLocals count (ret :: rest)
+    if rest.any isLeaseMapper then leaseLookupLocals count (ret :: rest)
+    else if (ret :: rest).any isTxnLocal then transactionLocals count (ret :: rest)
     else if rest.any isServiceRefV2 then
       serviceLocalsV2 count (ret :: rest) || readerLocalsV2 count (ret :: rest)
     else isPlannerBody count (ret :: rest) || freshBufferLocalsV2 count (ret :: rest) ||

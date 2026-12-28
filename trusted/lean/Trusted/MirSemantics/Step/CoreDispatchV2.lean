@@ -4210,7 +4210,8 @@ noncomputable def tbChooseOption (tmeta : TbTypeMeta) (st : StateTb)
       | t => tbOptionData t || isLeaseGuardV2 t
     else MirTy.beq other.1 inner &&
       match inner with
-      | .ref .shared t => tbOptionData t || tbByteArcOption inner arg.1
+      | .ref .shared t =>
+        tbOptionData t || isServiceFieldV2 inner || tbByteArcOption inner arg.1
       | _ => false
   let tys := [arg.1, other.1]
   let vs := [arg.2, other.2]
@@ -5198,7 +5199,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .ok Option.none => reborrowRes s b.2 s.mem r
       | .ok (Option.some _) => reborrowRes s a.2 s.mem l
   | .optionBorrow m inner, [(.ref inMut ty, .ptr p)], [t0] =>
-    let ordinary := tbOptionData inner
+    let ordinary := tbOptionData inner ||
+      (Mutability.beq m .shared && isServiceFieldV2 (.ref .shared inner))
     let borrowedArc := Mutability.beq m .shared && (tbByteArcRecordOffset inner).isSome &&
       tbByteArcOption inner ty && tbByteArcOption (.ref .shared inner) dstTy
     if !Mutability.beq m inMut || !(ordinary || borrowedArc) || !tbOptionMatches inner ty ||

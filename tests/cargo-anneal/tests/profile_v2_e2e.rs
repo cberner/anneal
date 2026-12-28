@@ -1053,3 +1053,9 @@ fn verifies_verbatim_zerocopy_into_byte_slice_via_v2_symexec() {
 fn rejects_verbatim_zerocopy_into_byte_slice_wrong_return_via_v2_symexec() {
     zerocopy::rejects_verbatim_zerocopy_into_byte_slice_wrong_return_via_v2_symexec();
 }
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_point() {
+    redb::ordered::point();
+}

@@ -1596,6 +1596,11 @@ fn dispatch_requires_the_correct_detector_on_every_path() {
 
 /// The calls that a build with avx2 or avx512f makes without any detection.
 const COMPILE_TIME_DISPATCH: &str = r#"
+    #[cfg(target_feature = "avx2")]
+    use core::arch::x86_64::*;
+    #[cfg(target_feature = "avx2")]
+    pub fn acc(a: __m256i) -> __m256i { unsafe { _mm256_add_epi64(a, a) } }
+
     #[target_feature(enable = "avx2")]
     fn narrow(x: u64) -> u64 { x }
     #[target_feature(enable = "avx512f")]
@@ -1632,6 +1637,20 @@ fn build_target_feature_is_recorded_and_selects_cfg() {
             assert_eq!(recorded, feature.map(serde_json::Value::from).as_ref(), "{part}");
         }
         assert_eq!(manifest["program"]["mir_profile_version"], 2);
+        // Both builds enable the AVX2 cfg. Check the actual intrinsic so
+        // dropping the function cannot count as successful capture.
+        let acc = manifest["program"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["identity"] == "rust-path-v1::acc");
+        assert_eq!(acc.is_some(), feature.is_some(), "{feature:?}");
+        if let Some(body) = acc {
+            assert!(body.get("target_feature").is_none(), "{body}");
+            let op = &body["blocks"][0]["terminator"]["op"];
+            assert_eq!(op["kind"], "simd_add", "{body}");
+            assert_eq!(op["ty"]["lanes"], 4, "{body}");
+        }
         let lean = fixture.lean_source();
         let program = lean.split("def program :").nth(1).unwrap();
         match feature {

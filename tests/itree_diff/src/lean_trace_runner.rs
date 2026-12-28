@@ -2574,8 +2574,9 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .intToNeBytes _ _ | .intFromNeBytes _ _ | .intFrom _ _ _ _
               | .x86Detect _ _ | .neonDetect
               | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _
+              | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32 | .neonGetLowU32
               | .neonExtU64 _ | .neonShrU64 _ | .neonShlU64 _
-              | .neonMullU32 | .neonMlalU32
+              | .neonMullU32 | .neonMlalU32 | .neonMlalHighU32
               | .rangeInclusiveNew
               | .rangeRev
               | .rangeIntoIter

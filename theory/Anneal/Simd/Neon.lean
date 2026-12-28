@@ -396,6 +396,40 @@ theorem mlal_eq (m : MemoryState) (a : Pair) (x y : BitVec 32 × BitVec 32) :
     (congr (congrArg List.cons (mla_lane a.1 x.1 y.1))
       (congrArg (fun v => [v]) (mla_lane a.2 x.2 y.2)))
 
+/-- A block handles two pairs at once. Unzip groups the two even lanes of
+each input in one vector and the two odd lanes in another. Multiply-add on
+their low and high halves therefore updates the two independent accumulators
+in the same order as four scalar products. -/
+theorem block_lanes_eq (m : MemoryState) (x y : Pair)
+    (a b c d e f g h : BitVec 32) :
+    let run := execCoreCallOp m
+    let v := MirTy.simd (.int .i32 false) 4 4
+    let args := [(v, lanes .i32 [a, b, c, d]), (v, lanes .i32 [e, f, g, h])]
+    let lo := (v, lanes .i32 [a, c, e, g])
+    let hi := (v, lanes .i32 [b, d, f, h])
+    run .neonUzp1U32 args v = .ok lo.2 ∧
+    run .neonUzp2U32 args v = .ok hi.2 ∧
+    run .neonGetLowU32 [lo] u32x2 = .ok (half (a, c)) ∧
+    run .neonGetLowU32 [hi] u32x2 = .ok (half (b, d)) ∧
+    run .neonMlalU32 [(u64x2, pair x), (u32x2, half (a, c)),
+        (u32x2, half (b, d))] u64x2 =
+      .ok (pair (mulAddLong x.1 a b, mulAddLong x.2 c d)) ∧
+    run .neonMlalHighU32 [(u64x2, pair y), lo, hi] u64x2 =
+      .ok (pair (mulAddLong y.1 e f, mulAddLong y.2 g h)) := by
+  have valid (i j k l : BitVec 32) :
+      checkValV2 (lanes .i32 [i, j, k, l]) (.simd (.int .i32 false) 4 4) = true :=
+    lanes_valid (w := .i32) (n := 4) rfl rfl
+  have both := checked_two (valid a b c d) (checked (valid e f g h))
+  have low := valid a c e g
+  have high := valid b d f h
+  refine ⟨guarded both, guarded both, guarded (checked low), guarded (checked high),
+    mlal_eq m x (a, c) (b, d), ?_⟩
+  refine (guarded (checked_two (pair_valid y)
+    (checked_two low (checked high)))).trans ?_
+  exact congrArg (fun vs => Except.ok (Val.array vs))
+    (congr (congrArg List.cons (mla_lane y.1 e f))
+      (congrArg (fun v => [v]) (mla_lane y.2 g h)))
+
 /-! ## Bytes in memory
 
 `vreinterpretq_u64_u8` reads the 16 bytes of a register as two little-endian

@@ -857,17 +857,18 @@ noncomputable def neonMapV2 (w : IntWidth) (f : Nat → Nat) :
 types, lane validity, arity or immediate range. rust-lang/rust
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`, under
 `library/stdarch/crates/core_arch/src/`,
-`arm_shared/neon/mod.rs:70,83,101`:
+`arm_shared/neon/mod.rs:70,83,95,101`:
 > "pub struct uint32x2_t(2 x pub(crate) u32);"
 > "pub struct uint8x16_t(16 x pub(crate) u8);"
+> "pub struct uint32x4_t(4 x pub(crate) u32);"
 > "pub struct uint64x2_t(2 x pub(crate) u64);"
 
-The bodies are in `arm_shared/neon/generated.rs`:
+In `arm_shared/neon/generated.rs`:
 
-* 46362-46364, `vreinterpretq_u64_u8`, keeps the 16 bytes. This goes through
-  the modeled encoding, as `transmute` does for other types. The first byte is
-  therefore the lowest one of a lane on a little-endian machine and the highest
-  one on a big-endian machine:
+* 46341-46343 and 46362-46364, `vreinterpretq_u32_u8` and
+  `vreinterpretq_u64_u8`, keep the 16 bytes. The target's byte order makes
+  the first byte of each lane its least significant byte on little-endian
+  machines and its most significant byte on big-endian machines.
   > "unsafe { transmute(a) }"
 * 32103-32105, `vmovn_u64`, keeps the low half of each lane:
   > "unsafe { simd_cast(a) }"
@@ -900,30 +901,85 @@ The bodies are in `arm_shared/neon/generated.rs`:
   > "unsafe { simd_mul(simd_cast(a), simd_cast(b)) }"
 * 29925-29927, `vmlal_u32`. `simd_add` wraps (`core::intrinsics::simd`):
   > "unsafe { simd_add(a, vmull_u32(b, c)) }"
+* 17172-17174 and 15611-15613, `vget_low_u32` and `vget_high_u32`, select
+  opposite halves.
+  > "unsafe { simd_shuffle!(a, a, [0, 1]) }"
+  > "unsafe { simd_shuffle!(a, a, [2, 3]) }"
+  On big-endian targets both functions reverse the input and the result
+  (17190-17196 and 15633-15639). This exchanges the halves and preserves
+  the order within each half.
+  > "let a: uint32x4_t = simd_shuffle!(a, a, [3, 2, 1, 0]);"
+  > "simd_shuffle!(ret_val, ret_val, [1, 0])"
+
+In `aarch64/neon/generated.rs`:
+
+* 28960-28962 and 29756-29758, `vuzp1q_u32` and `vuzp2q_u32`, take alternate
+  lanes of the concatenated inputs.
+  > "unsafe { simd_shuffle!(a, b, [0, 2, 4, 6]) }"
+  > "unsafe { simd_shuffle!(a, b, [1, 3, 5, 7]) }"
+  On big-endian targets both reverse each input and the result (28973-28980
+  and 29769-29776). The selected parity flips and the lanes from `b` come
+  first.
+  > "let a: uint32x4_t = simd_shuffle!(a, a, [3, 2, 1, 0]);"
+  > "let b: uint32x4_t = simd_shuffle!(b, b, [3, 2, 1, 0]);"
+  > "simd_shuffle!(ret_val, ret_val, [3, 2, 1, 0])"
+* 13013-13017, `vmlal_high_u32`, takes the high half of each multiplicand
+  before the same widening multiply and wrapping addition as `vmlal_u32`.
+  > "let b = vget_high_u32(b);
+  > let c = vget_high_u32(c);
+  > vmlal_u32(a, b, c)"
 
 `static_assert_uimm_bits!` (`macros.rs:40`) checks:
 > "0 <= $imm && $imm < (1 << $bits),"
 
-An integer `simd_cast` (`library/core/src/intrinsics/simd/mod.rs:209`)
+In `library/core/src/intrinsics/simd/mod.rs`, `simd_add` (64-70) specifies
+> "For integers, wrapping arithmetic is used."
+
+An integer `simd_cast` (209)
 > "truncates or extends the value, maintaining the sign for signed integers." -/
 noncomputable def execNeonV2 (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
   let u8x16 := MirTy.simd (.int .i8 false) 16 4
   let u64x2 := MirTy.simd (.int .i64 false) 2 4
   let u32x2 := MirTy.simd (.int .i32 false) 2 3
+  let u32x4 := MirTy.simd (.int .i32 false) 4 4
   let typed := fun dst =>
     MirTy.beq dstTy dst && args.all (fun a => checkValV2 a.2 a.1)
-  match op, args with
-  | .neonReinterpretU64U8, [(.simd (.int .i8 false) 16 4, v)] =>
-    if !typed u64x2 then .error .unsupported
+  let reinterpret : MirTy → Val → Except FaultKind Val := fun dst v =>
+    if !typed dst then .error .unsupported
     else
       match encodeValV2 profileV2TargetEndian u8x16 v with
       | .error k => .error k
       | .ok bytes =>
-        match decodeValV2 profileV2TargetEndian u64x2 bytes with
+        match decodeValV2 profileV2TargetEndian dst bytes with
         | .ok (some r) => .ok r
         | .ok none => .error .undefined
         | .error k => .error k
+  match op, args with
+  | .neonReinterpretU64U8, [(.simd (.int .i8 false) 16 4, v)] =>
+    reinterpret u64x2 v
+  | .neonReinterpretU32U8, [(.simd (.int .i8 false) 16 4, v)] =>
+    reinterpret u32x4 v
+  | .neonUzp1U32, [(.simd (.int .i32 false) 4 4, .array [a0, a1, a2, a3]),
+      (.simd (.int .i32 false) 4 4, .array [b0, b1, b2, b3])] =>
+    if !typed u32x4 then .error .unsupported
+    else
+      match profileV2TargetEndian with
+      | .little => .ok (.array [a0, a2, b0, b2])
+      | .big => .ok (.array [b1, b3, a1, a3])
+  | .neonUzp2U32, [(.simd (.int .i32 false) 4 4, .array [a0, a1, a2, a3]),
+      (.simd (.int .i32 false) 4 4, .array [b0, b1, b2, b3])] =>
+    if !typed u32x4 then .error .unsupported
+    else
+      match profileV2TargetEndian with
+      | .little => .ok (.array [a1, a3, b1, b3])
+      | .big => .ok (.array [b0, b2, a0, a2])
+  | .neonGetLowU32, [(.simd (.int .i32 false) 4 4, .array [a0, a1, a2, a3])] =>
+    if !typed u32x2 then .error .unsupported
+    else
+      match profileV2TargetEndian with
+      | .little => .ok (.array [a0, a1])
+      | .big => .ok (.array [a2, a3])
   | .neonMovnU64, [(.simd (.int .i64 false) 2 4, .array vs)] =>
     if !typed u32x2 then .error .unsupported
     else neonMapV2 .i32 (fun n => n) vs
@@ -955,6 +1011,19 @@ noncomputable def execNeonV2 (op : CoreCallOp)
     else
       .ok (.array [neonLaneV2 .i64 (a.bits.toNat * c.bits.toNat),
         neonLaneV2 .i64 (b.bits.toNat * d.bits.toNat)])
+  | .neonMlalHighU32,
+      [(.simd (.int .i64 false) 2 4, .array [.scalar x, .scalar y]),
+       (.simd (.int .i32 false) 4 4,
+         .array [.scalar a0, .scalar a1, .scalar a2, .scalar a3]),
+       (.simd (.int .i32 false) 4 4,
+         .array [.scalar b0, .scalar b1, .scalar b2, .scalar b3])] =>
+    if !typed u64x2 then .error .unsupported
+    else
+      let mlal := fun (acc a b : ScalarVal) =>
+        neonLaneV2 .i64 (acc.bits.toNat + a.bits.toNat * b.bits.toNat)
+      match profileV2TargetEndian with
+      | .little => .ok (.array [mlal x a2 b2, mlal y a3 b3])
+      | .big => .ok (.array [mlal x a0 b0, mlal y a1 b1])
   | .neonMlalU32, [(.simd (.int .i64 false) 2 4, .array [.scalar x, .scalar y]),
       (.simd (.int .i32 false) 2 3, .array [.scalar a, .scalar b]),
       (.simd (.int .i32 false) 2 3, .array [.scalar c, .scalar d])] =>
@@ -2010,7 +2079,9 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
     execX86V2 op args dstTy
   | .neonReinterpretU64U8, _ | .neonMovnU64, _ | .neonShrnU64 _, _
   | .neonExtU64 _, _ | .neonShrU64 _, _ | .neonShlU64 _, _
-  | .neonMullU32, _ | .neonMlalU32, _ =>
+  | .neonMullU32, _ | .neonMlalU32, _
+  | .neonReinterpretU32U8, _ | .neonUzp1U32, _ | .neonUzp2U32, _
+  | .neonGetLowU32, _ | .neonMlalHighU32, _ =>
     execNeonV2 op args dstTy
   -- The lane-wise `core::intrinsics::simd` integer intrinsics `simd_add`
   -- through `simd_ge` (`library/core/src/intrinsics/simd/mod.rs`, same pin):
@@ -2087,6 +2158,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
   | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32
+  | .neonGetLowU32 | .neonMlalHighU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _
@@ -2450,6 +2523,8 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .x86SrliEpi64 _ _ | .x86SlliEpi64 _ _ | .x86ShuffleEpi32 _ _
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _
   | .neonShrU64 _ | .neonShlU64 _ | .neonMullU32 | .neonMlalU32
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32
+  | .neonGetLowU32 | .neonMlalHighU32
   | .simdAdd _ | .simdSub _ | .simdMul _ | .simdDiv _ | .simdRem _
   | .simdShl _ | .simdShr _ | .simdAnd _ | .simdOr _ | .simdXor _
   | .simdEq _ | .simdNe _ | .simdLt _ | .simdLe _ | .simdGt _ | .simdGe _

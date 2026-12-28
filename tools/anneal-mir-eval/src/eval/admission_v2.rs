@@ -386,13 +386,17 @@ fn is_x86_core_call(op: &CoreCallOp) -> bool {
 }
 
 /// `Trusted.MirSemantics.isNeonCoreCall`, the same list for aarch64.
-fn is_neon_core_call(op: &CoreCallOp) -> bool {
+pub(super) fn is_neon_core_call(op: &CoreCallOp) -> bool {
     matches!(
         op,
         CoreCallOp::NeonDetect
             | CoreCallOp::NeonLd1 { .. }
             | CoreCallOp::NeonSt1 { .. }
             | CoreCallOp::NeonReinterpretU64U8
+            | CoreCallOp::NeonReinterpretU32U8
+            | CoreCallOp::NeonUzp1U32
+            | CoreCallOp::NeonUzp2U32
+            | CoreCallOp::NeonGetLowU32
             | CoreCallOp::NeonMovnU64
             | CoreCallOp::NeonShrnU64 { .. }
             | CoreCallOp::NeonExtU64 { .. }
@@ -400,6 +404,7 @@ fn is_neon_core_call(op: &CoreCallOp) -> bool {
             | CoreCallOp::NeonShlU64 { .. }
             | CoreCallOp::NeonMullU32
             | CoreCallOp::NeonMlalU32
+            | CoreCallOp::NeonMlalHighU32
     )
 }
 

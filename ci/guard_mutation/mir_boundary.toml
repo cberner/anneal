@@ -1384,7 +1384,9 @@ description = "isNeonCoreCall lists the NEON register operations"
 anchor = '''
   | .neonDetect | .neonLd1 _ | .neonSt1 _ | .neonReinterpretU64U8
   | .neonMovnU64 | .neonShrnU64 _ | .neonExtU64 _ | .neonShrU64 _
-  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true'''
+  | .neonShlU64 _ | .neonMullU32 | .neonMlalU32 => true
+  | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32
+  | .neonGetLowU32 | .neonMlalHighU32 => true'''
 replacement = '''
   | .neonDetect | .neonLd1 _ | .neonSt1 _ => true'''
 fixture_module = "BoundaryRefutations"

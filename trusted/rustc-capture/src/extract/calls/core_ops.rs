@@ -120,14 +120,31 @@ fn x86_call<'tcx>(
 
 /// Map the closed set of authenticated NEON stdarch paths to their contracts.
 /// Every caller may use them, because the session enables NEON everywhere.
-/// Of these functions only `vextq_u64` has another body on big-endian targets,
-/// which `execNeonV2` states. MIR validation checks the operands and the
-/// result.
+/// Preserve operand order on both byte orders. `execNeonV2` accounts for
+/// stdarch's big-endian shuffles in `vextq_u64`, both unzips, `vget_low_u32`
+/// and the high halves in `vmlal_high_u32`. MIR validation checks the operands
+/// and the result against the concrete layouts captured by `simd_ty`.
 ///
 /// rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, under
 /// library/stdarch/crates/core_arch/src/:
 /// - arm_shared/neon/generated.rs:12463-12465: `vdup_n_u32` is
 ///   "uint32x2_t::splat(value)".
+/// - arm_shared/neon/generated.rs:12715-12717: `vdupq_n_u64` is
+///   "uint64x2_t::splat(value)".
+/// - arm_shared/neon/mod.rs:95 declares the four-lane type as
+///   "pub struct uint32x4_t(4 x pub(crate) u32);".
+/// - arm_shared/neon/generated.rs:46341-46343: `vreinterpretq_u32_u8` is
+///   "unsafe { transmute(a) }".
+/// - aarch64/neon/generated.rs:28960-28980,29756-29776: `vuzp1q_u32` and
+///   `vuzp2q_u32` use "simd_shuffle!(a, b, [0, 2, 4, 6])" and
+///   "simd_shuffle!(a, b, [1, 3, 5, 7])". On big-endian targets both
+///   reverse each input and the result.
+/// - arm_shared/neon/generated.rs:17172-17196,15611-15639: `vget_low_u32`
+///   and `vget_high_u32` use "simd_shuffle!(a, a, [0, 1])" and
+///   "simd_shuffle!(a, a, [2, 3])" with the same big-endian reversals.
+/// - aarch64/neon/generated.rs:13013-13017: `vmlal_high_u32` calls
+///   "vmlal_u32(a, b, c)" after "let b = vget_high_u32(b);" and
+///   "let c = vget_high_u32(c);".
 /// - arm_shared/neon/generated.rs:13194-13196,13320-13322: `veorq_u8` and
 ///   `veorq_u64` are "unsafe { simd_xor(a, b) }".
 /// - arm_shared/neon/generated.rs:2020-2022: `vaddq_u64` is
@@ -178,9 +195,15 @@ fn neon_call<'tcx>(
         "aarch64::neon::generated::vld1q_u64" => ir::CoreCallOp::NeonLd1 { ty: u64x2 },
         "aarch64::neon::generated::vst1q_u64" => ir::CoreCallOp::NeonSt1 { ty: u64x2 },
         "arm_shared::neon::generated::vreinterpretq_u64_u8" => ir::CoreCallOp::NeonReinterpretU64U8,
+        "arm_shared::neon::generated::vreinterpretq_u32_u8" => ir::CoreCallOp::NeonReinterpretU32U8,
+        "aarch64::neon::generated::vuzp1q_u32" => ir::CoreCallOp::NeonUzp1U32,
+        "aarch64::neon::generated::vuzp2q_u32" => ir::CoreCallOp::NeonUzp2U32,
+        "arm_shared::neon::generated::vget_low_u32" => ir::CoreCallOp::NeonGetLowU32,
         "arm_shared::neon::generated::vmovn_u64" => ir::CoreCallOp::NeonMovnU64,
         "arm_shared::neon::generated::vmull_u32" => ir::CoreCallOp::NeonMullU32,
         "arm_shared::neon::generated::vmlal_u32" => ir::CoreCallOp::NeonMlalU32,
+        "aarch64::neon::generated::vmlal_high_u32" => ir::CoreCallOp::NeonMlalHighU32,
+        "arm_shared::neon::generated::vdupq_n_u64" => ir::CoreCallOp::SimdSplat { ty: u64x2 },
         "arm_shared::neon::generated::vdup_n_u32" => {
             ir::CoreCallOp::SimdSplat { ty: vector(IntWidth::I32, 2, 3) }
         }

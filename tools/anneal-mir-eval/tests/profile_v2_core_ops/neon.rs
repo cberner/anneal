@@ -18,6 +18,7 @@ const fn vector(width: IntWidth, lanes: usize, align_log2: u32) -> Ty {
 const U8X16: Ty = vector(IntWidth::I8, 16, 4);
 const U64X2: Ty = vector(IntWidth::I64, 2, 4);
 const U32X2: Ty = vector(IntWidth::I32, 2, 3);
+const U32X4: Ty = vector(IntWidth::I32, 4, 4);
 
 fn u64x2(lanes: [u64; 2]) -> (Ty, Val) {
     (U64X2, Val::Array(lanes.map(Val::u64).to_vec()))
@@ -25,6 +26,10 @@ fn u64x2(lanes: [u64; 2]) -> (Ty, Val) {
 
 fn u32x2(lanes: [u32; 2]) -> (Ty, Val) {
     (U32X2, Val::Array(lanes.map(Val::u32).to_vec()))
+}
+
+fn u32x4(lanes: [u32; 4]) -> (Ty, Val) {
+    (U32X4, Val::Array(lanes.map(Val::u32).to_vec()))
 }
 
 pub(super) fn neon_in(
@@ -52,6 +57,8 @@ pub(super) fn cases() -> Vec<Case> {
     let imm = |kind: &str, imm: u64| json!({ "kind": kind, "imm": imm });
     let plain = |kind: &str| json!({ "kind": kind });
     let (a, b, c, d) = (u64x2(A), u64x2(B), u32x2(C), u32x2(D));
+    let e = u32x4([2, 3, u32::MAX, 5]);
+    let f = u32x4([7, 11, u32::MAX - 1, 13]);
     let bytes: Vec<u8> = (1..=16).collect();
     let product = |i: usize| u64::from(C[i]) * u64::from(D[i]);
     vec![
@@ -60,6 +67,14 @@ pub(super) fn cases() -> Vec<Case> {
             vec![(U8X16, u8s(&bytes))],
             u64x2([0x0807_0605_0403_0201, 0x100f_0e0d_0c0b_0a09]),
         ),
+        (
+            plain("neon_reinterpret_u32_u8"),
+            vec![(U8X16, u8s(&bytes))],
+            u32x4([0x0403_0201, 0x0807_0605, 0x0c0b_0a09, 0x100f_0e0d]),
+        ),
+        (plain("neon_uzp1_u32"), vec![e.clone(), f.clone()], u32x4([2, u32::MAX, 7, u32::MAX - 1])),
+        (plain("neon_uzp2_u32"), vec![e.clone(), f.clone()], u32x4([3, 5, 11, 13])),
+        (plain("neon_get_low_u32"), vec![e.clone()], u32x2([2, 3])),
         (plain("neon_movn_u64"), vec![a.clone()], u32x2([0x89ab_cdef, 0xffff_ffff])),
         (imm("neon_shrn_u64", 1), vec![a.clone()], u32x2([0xc4d5_e6f7, 0x7fff_ffff])),
         (imm("neon_shrn_u64", 32), vec![a.clone()], u32x2([0x0123_4567, 0xfedc_ba98])),
@@ -70,31 +85,40 @@ pub(super) fn cases() -> Vec<Case> {
         (imm("neon_shl_u64", 63), vec![b.clone()], u64x2([1 << 63, 1 << 63])),
         (imm("neon_ext_u64", 0), vec![a.clone(), b.clone()], a.clone()),
         (imm("neon_ext_u64", 1), vec![a.clone(), b.clone()], u64x2([A[1], B[0]])),
+        (imm("neon_ext_u64", 1), vec![a.clone(), a.clone()], u64x2([A[1], A[0]])),
         (plain("neon_mull_u32"), vec![c.clone(), d.clone()], u64x2([product(0), product(1)])),
         (
             plain("neon_mlal_u32"),
-            vec![b, c, d],
+            vec![b.clone(), c, d],
             u64x2([product(0) - 1, B[1].wrapping_add(product(1))]),
         ),
+        (plain("neon_mlal_high_u32"), vec![b, e, f], u64x2([0xffff_fffd_0000_0001, B[1] + 65])),
         (json!({ "kind": "simd_add", "ty": U64X2 }), vec![a.clone(), a], {
             u64x2(A.map(|x| x.wrapping_add(x)))
         }),
         (json!({ "kind": "simd_splat", "ty": U32X2 }), vec![(U32, Val::u32(7))], u32x2([7, 7])),
+        (
+            json!({ "kind": "simd_splat", "ty": U64X2 }),
+            vec![(U64, Val::u64(A[0]))],
+            u64x2([A[0]; 2]),
+        ),
     ]
 }
 
 #[test]
 fn register_operations_compute_the_named_lanes() {
     for (op, args, (ret_ty, ret)) in cases() {
-        assert_eq!(neon(&op, &args, &ret_ty), Returned(ret), "{op}");
+        for &target in targets::NEON_TARGETS {
+            let got = call_for(target, &[], &op, &args, &ret_ty).0;
+            assert_eq!(got, Returned(ret.clone()), "{op} on {target}");
+        }
     }
 }
 
-/// On a big-endian machine a reinterpretation reads the first byte of a lane
-/// as its highest one, and the big-endian `vextq_u64` reverses the lanes. The
-/// other operations do not depend on the byte order.
+/// Big-endian stdarch reverses input and output lanes around a shuffle.
+/// Reinterpretation reads each word in the target's byte order.
 #[test]
-fn big_endian_registers_differ_only_in_reinterpretation_and_extraction() {
+fn big_endian_registers_follow_stdarch_lane_order() {
     let mut differences = Vec::new();
     for (op, args, (ret_ty, little)) in cases() {
         let (got, _) = call_for(BIG_ENDIAN, &[], &op, &args, &ret_ty);
@@ -103,12 +127,18 @@ fn big_endian_registers_differ_only_in_reinterpretation_and_extraction() {
         }
     }
     let reinterpreted = u64x2([0x0102_0304_0506_0708, 0x090a_0b0c_0d0e_0f10]).1;
+    let words = u32x4([0x0102_0304, 0x0506_0708, 0x090a_0b0c, 0x0d0e_0f10]).1;
     let extracted = u64x2([B[1], A[0]]).1;
     assert_eq!(
         differences,
         [
             (json!({ "kind": "neon_reinterpret_u64_u8" }), Returned(reinterpreted)),
+            (json!({ "kind": "neon_reinterpret_u32_u8" }), Returned(words)),
+            (json!({ "kind": "neon_uzp1_u32" }), Returned(u32x4([11, 13, 3, 5]).1)),
+            (json!({ "kind": "neon_uzp2_u32" }), Returned(u32x4([7, u32::MAX - 1, 2, u32::MAX]).1)),
+            (json!({ "kind": "neon_get_low_u32" }), Returned(u32x2([u32::MAX, 5]).1)),
             (json!({ "kind": "neon_ext_u64", "imm": 1 }), Returned(extracted)),
+            (json!({ "kind": "neon_mlal_high_u32" }), Returned(u64x2([13, B[1] + 33]).1)),
         ]
     );
 }
@@ -135,7 +165,15 @@ fn big_endian_transfers_use_the_byte_order_of_the_machine() {
 
 #[test]
 fn register_operations_have_one_signature() {
-    let vectors = [(U8X16, u8s(&[1; 16])), u64x2(A), u32x2(C)];
+    let signed = SimdElemTy::Int(IntTy { width: IntWidth::I32, signed: true });
+    let vectors = [
+        (U8X16, u8s(&[1; 16])),
+        u64x2(A),
+        u32x2(C),
+        u32x4([1; 4]),
+        (vector(IntWidth::I32, 4, 3), u32x4([1; 4]).1),
+        (Ty::Simd { elem: signed, lanes: 4, align_log2: 4 }, Val::Array(vec![Val::i32(1); 4])),
+    ];
     for (op, args, (ret_ty, _)) in cases() {
         for other in vectors.iter().filter(|(ty, _)| *ty != ret_ty) {
             assert_eq!(neon(&op, &args, &other.0), Unsupported, "{op} -> {:?}", other.0);
@@ -222,7 +260,7 @@ fn loads_and_stores_go_through_an_unaligned_lane_pointer() {
 
 /// `Trusted.MirSemantics.targetMachineAdmittedV2` and `neonDetect`.
 #[test]
-fn neon_needs_an_aarch64_program_and_the_detector_has_no_answer() {
+fn neon_needs_a_neon_target_and_the_detector_has_no_answer() {
     let detect = json!({ "kind": "neon_detect" });
     assert_eq!(neon(&detect, &[], &Ty::Bool), Unsupported);
     let x86 = json!({ "kind": "x86_detect", "avx512f": true });
@@ -238,6 +276,9 @@ fn neon_needs_an_aarch64_program_and_the_detector_has_no_answer() {
         assert_eq!(neon_in(&mem, &op, &args, &ret_ty).0, Returned(ret.clone()), "{op}");
         let portable = op["kind"].as_str().unwrap().starts_with("simd_");
         let want = if portable { Returned(ret) } else { Unsupported };
-        assert_eq!(call_for("x86_64-unknown-linux-gnu", &mem, &op, &args, &ret_ty).0, want, "{op}");
+        for target in [X86_64, "aarch64-unknown-none-softfloat"] {
+            let got = call_for(target, &mem, &op, &args, &ret_ty).0;
+            assert_eq!(got, want, "{op} on {target}");
+        }
     }
 }

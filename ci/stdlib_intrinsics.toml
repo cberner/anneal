@@ -708,6 +708,7 @@ rust_paths = [
   "core::core_simd::vector::Simd::<T, N>::splat",
   "core::simd::Simd::<T, N>::splat",
   "core::core_arch::arm_shared::neon::generated::vdup_n_u32",
+  "core::core_arch::arm_shared::neon::generated::vdupq_n_u64",
 ]
 can_panic = false
 diverges = false
@@ -1061,6 +1062,86 @@ can_panic = false
 diverges = false
 requires_unsafe = false
 tier1_ineligible_reason = "NEON operation. Widening multiplication of unsigned 32-bit lanes and wrapping addition."
+params = []
+
+[[intrinsics]]
+id = "neon_reinterpret_u32_u8"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "neonReinterpretU32U8"
+rust_variant = "NeonReinterpretU32U8"
+rust_style = "unit"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::core_arch::arm_shared::neon::generated::vreinterpretq_u32_u8"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "NEON operation. View the 16 bytes as four 32-bit lanes."
+params = []
+
+[[intrinsics]]
+id = "neon_uzp1_u32"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "neonUzp1U32"
+rust_variant = "NeonUzp1U32"
+rust_style = "unit"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::core_arch::aarch64::neon::generated::vuzp1q_u32"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "NEON operation. Unzip the even lanes of two four-lane vectors."
+params = []
+
+[[intrinsics]]
+id = "neon_uzp2_u32"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "neonUzp2U32"
+rust_variant = "NeonUzp2U32"
+rust_style = "unit"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::core_arch::aarch64::neon::generated::vuzp2q_u32"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "NEON operation. Unzip the odd lanes of two four-lane vectors."
+params = []
+
+[[intrinsics]]
+id = "neon_get_low_u32"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "neonGetLowU32"
+rust_variant = "NeonGetLowU32"
+rust_style = "unit"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::core_arch::arm_shared::neon::generated::vget_low_u32"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "NEON operation. Extract the low pair of 32-bit lanes."
+params = []
+
+[[intrinsics]]
+id = "neon_mlal_high_u32"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "bit_intrinsic"
+lean_ctor = "neonMlalHighU32"
+rust_variant = "NeonMlalHighU32"
+rust_style = "unit"
+taxonomy_construct = "ty_simd_packed_v2"
+rust_paths = ["core::core_arch::aarch64::neon::generated::vmlal_high_u32"]
+can_panic = false
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "NEON operation. Multiply the high pairs of unsigned 32-bit lanes and add the widened products with wrapping."
 params = []
 
 [[intrinsics]]

@@ -9,10 +9,10 @@
 //! Pin the inputs of the concrete xxh3 regression tests.
 //!
 //! Use https://github.com/cberner/xxh3 at
-//! 4123acc32593a33559c55ed2018a67277ceb3381. Only the soft-float target
-//! needs a source change. For that target we test a temporary copy with
-//! NEON excluded under the soft-float ABI. Check the digest of that copy
-//! too. A checkout with that exact fix also works for the whole matrix.
+//! 0c09e3ec1a6072768dfe9a5f4064024b22ce2ed1. Its parent
+//! 4123acc32593a33559c55ed2018a67277ceb3381 also works. For soft-float
+//! only, apply the fix to a temporary copy of the parent and check the
+//! resulting digest before capture.
 //!
 //! Set `ANNEAL_CAPTURE` to the built capture binary and `ANNEAL_SYSROOT` to
 //! the pinned sysroot with the target libraries listed in the parent module.
@@ -67,7 +67,7 @@ pub(super) fn builds(target: &str) -> &'static [Build] {
     }
 }
 
-/// Apply the proposed upstream cfg change to the pinned input in memory.
+/// Apply the upstream cfg change to the pinned input in memory.
 /// Preserve the indentation of guards on expressions as well as items.
 fn softfloat_source(source: &str) -> String {
     let guard = r#"#[cfg(all(target_arch = "aarch64", target_endian = "little"))]"#;

@@ -643,6 +643,18 @@
 -    ValidEntryArgsV2 (bodyOf w (fn% hash128_large_generic)) longSample := ⟨rfl, rfl, rfl, rfl, rfl⟩
 +    ValidEntryArgsV2 (bodyOf w (fn% hash128_large_generic)) longSample :=
 +  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+--- a/Result/Short.lean.in
++++ b/Result/Short.lean.in
+@@ -23,1 +23,2 @@
+-    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [bytesTy] q.args = true) :
++    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [bytesTy] q.args = true)
++    (hf : valListWordsBelowV2 32 q.args = true := by exact (‹ValidEntryArgsV2 _ q›).2.2.2.2.1) :
+@@ -28,1 +29,1 @@
+-  rw [e] at h3
++  rw [e] at h3 hf
+@@ -38,1 +39,1 @@
+-  obtain ⟨p, off, eh, hi⟩ := slice_in h1 hv hr
++  obtain ⟨p, off, eh, hi⟩ := slice_in (fits_cons hf).1 h1 hv hr
 --- a/Result/Windows.lean.in
 +++ b/Result/Windows.lean.in
 @@ -99,1 +99,2 @@

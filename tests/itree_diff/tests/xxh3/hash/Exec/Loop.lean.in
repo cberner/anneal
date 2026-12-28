@@ -350,6 +350,12 @@ partial def loopRodata (l : Expr) : MetaM (List (Expr × Expr × Expr)) := do
       let (``RodataCell, #[m', c, al, b]) := (← instantiateMVars d.type).getAppFnArgs
         | continue
       if ← withReducible (isDefEq m m') then cells := (c, al, b) :: cells
+    -- Calls can hide the original allocation list behind a frame. Follow
+    -- that frame back to the literal or the enclosing loop's invariant.
+    -- feed still checks every lookup in the current memory.
+    if cells.isEmpty then
+      if let some (_, m0, _) ← stepTo m then
+        return ← loopRodata (← tidyAllocs (mkApp (mkConst ``MemoryState.allocations) m0))
     return cells
   | none => throwError "allocations{indentExpr l}"
 

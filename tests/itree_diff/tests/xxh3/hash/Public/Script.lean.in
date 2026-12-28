@@ -29,7 +29,9 @@ macro "mir_short " value:ident : tactic => `(tactic| (
   have h' := h.old dD hf
   have hs' := h'.toSlc
   have hb' := secret_buf m dD
-  cases p <;> (mir_enter; mir_auto; mir_done; refine ⟨rfl, ?_, trivial⟩; mir_frame)))
+  cases p <;> (
+    mir_enter; mir_auto; mir_done; refine ⟨?_, ?_, trivial⟩
+    mir_unname; rfl; mir_frame)))
 
 set_option hygiene false in
 

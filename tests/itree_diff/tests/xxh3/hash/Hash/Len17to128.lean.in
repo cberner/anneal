@@ -27,19 +27,39 @@ def h17to128 (D n E : Nat) (s : BitVec 64) : BitVec 64 := av (r3 D n E s ((n - 1
     (h' : Buf m q off' n' E) (h1 : 17 ≤ n) (h2 : n ≤ 128) (h3 : 192 ≤ n') :
     Rtn (P w) (fn% hash64_17to128) [slc (some p) off n, slc (some q) off' n', u64 s] m
         (u64 (h17to128 D n E s)) := by
-  mir_enter
-  mir_to 9 6
-  mir_loop k from 0 to (n - 1) / 32 + 1
-    slots 4 := u64 (r3 D n E s k)
-    cells 22 := down ((n - 1) / 32) k
-  · mir_to 9 6
-    mir_next ih
-  mir_auto
-  mir_done
-  refine ⟨?_, ?_, ?_⟩
-  · mir_unname; rfl
-  mir_frame
-  trivial
+  -- The four-entry implementation has unrolled the four rounds.
+  -- Select the proof by the captured control flow. Both prove the same result.
+  first
+    | have : (body% hash64_17to128).basicBlocks.length = 44 := rfl
+      unfold h17to128 r3
+      by_cases h32 : n ≤ 32
+      · rw [show (n - 1) / 32 = 0 by omega]
+        mir_enter; mir_auto; mir_done
+        refine ⟨?_, ?_, trivial⟩; mir_unname; rfl; mir_frame
+      by_cases h64 : n ≤ 64
+      · rw [show (n - 1) / 32 = 1 by omega]
+        mir_enter; mir_auto; mir_done
+        refine ⟨?_, ?_, trivial⟩; mir_unname; rfl; mir_frame
+      by_cases h96 : n ≤ 96
+      · rw [show (n - 1) / 32 = 2 by omega]
+        mir_enter; mir_auto; mir_done
+        refine ⟨?_, ?_, trivial⟩; mir_unname; rfl; mir_frame
+      rw [show (n - 1) / 32 = 3 by omega]
+      mir_enter; mir_auto; mir_done
+      refine ⟨?_, ?_, trivial⟩; mir_unname; rfl; mir_frame
+    | mir_enter
+      mir_to 9 6
+      mir_loop k from 0 to (n - 1) / 32 + 1
+        slots 4 := u64 (r3 D n E s k)
+        cells 22 := down ((n - 1) / 32) k
+      · mir_to 9 6
+        mir_next ih
+      mir_auto
+      mir_done
+      refine ⟨?_, ?_, ?_⟩
+      · mir_unname; rfl
+      mir_frame
+      trivial
 end
 
 end Xxh

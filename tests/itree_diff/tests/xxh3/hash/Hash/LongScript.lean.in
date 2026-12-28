@@ -27,11 +27,11 @@ theorem ini_arr : arr 8 ini = .array [u64 3266489917#64, u64 1140071478507469479
 set_option hygiene false in
 
 /-- Run a long hash on 64 bytes, which are the last stripe. -/
-macro "mir_long_stripe" : tactic => `(tactic| (
+macro "mir_long_stripe_at " acc:num blocks:num prep:tactic : tactic => `(tactic| (
   mir_enter
-  mir_to 12 0
-  mir_slot 10 := arr 8 ini using ini_arr
-  generalize sec dD s = E
+  mir_to $blocks 0
+  mir_slot $acc := arr 8 ini using ini_arr
+  $prep
   mir_auto
   mir_done
   refine ⟨?_, by mir_frame, trivial⟩
@@ -42,16 +42,16 @@ macro "mir_long_stripe" : tactic => `(tactic| (
 set_option hygiene false in
 
 /-- Run a long hash with no full block before the last one. -/
-macro "mir_long_one" : tactic => `(tactic| (
+macro "mir_long_one_at " acc:num blocks:num tail:num last:num prep:tactic : tactic => `(tactic| (
   mir_enter
-  mir_to 12 0
-  mir_slot 10 := arr 8 ini using ini_arr
-  generalize sec dD s = E
-  mir_to 32 6
-  mir_to 32 6
+  mir_to $blocks 0
+  mir_slot $acc := arr 8 ini using ini_arr
+  $prep
+  mir_to $tail 6
+  mir_to $tail 6
   mir_loop k from 1 to (n - 1) / 64
-    cells 10 := wv 8 (strs D E 0 ini k), 89 := enumS p (off + 64 * k) ((n - 1) / 64 - k) k
-  · mir_to 32 6
+    cells $acc := wv 8 (strs D E 0 ini k), $last := enumS p (off + 64 * k) ((n - 1) / 64 - k) k
+  · mir_to $tail 6
     mir_next ih
     rw [strs, Nat.zero_add, Nat.sub_zero, Nat.mul_comm k 8]
   generalize hA : strs D E 0 ini ((n - 1) / 64) = A at *
@@ -67,36 +67,36 @@ macro "mir_long_one" : tactic => `(tactic| (
 set_option hygiene false in
 
 /-- Run a long hash with full blocks before the last one. -/
-macro "mir_long_many" : tactic => `(tactic| (
+macro "mir_long_many_at " acc:num blocks:num inner:num tail:num chunks:num stripes:num last:num prep:tactic : tactic => `(tactic| (
   mir_enter
-  mir_to 12 0
-  mir_slot 10 := arr 8 ini using ini_arr
-  generalize sec dD s = E
-  mir_to 20 6
-  mir_to 20 6
+  mir_to $blocks 0
+  mir_slot $acc := arr 8 ini using ini_arr
+  $prep
+  mir_to $inner 6
+  mir_to $inner 6
   mir_loop k from 1 to 16
-    cells 10 := wv 8 (strs D E 0 ini k), 59 := enumS p (off + 64 * k) (16 - k) k
-  · mir_to 20 6
+    cells $acc := wv 8 (strs D E 0 ini k), $stripes := enumS p (off + 64 * k) (16 - k) k
+  · mir_to $inner 6
     mir_next ih
     rw [strs, Nat.zero_add, Nat.sub_zero, Nat.mul_comm k 8]
-  mir_to 12 6
+  mir_to $blocks 6
   mir_loop i from 1 to (n - 1) / 1024
-    cells 10 := wv 8 (blks D E i), 45 := chunkS p (off + 1024 * i) ((n - 1) / 1024 * 16 - 16 * i) 16
-  · mir_to 20 6
+    cells $acc := wv 8 (blks D E i), $chunks := chunkS p (off + 1024 * i) ((n - 1) / 1024 * 16 - 16 * i) 16
+  · mir_to $inner 6
     mir_loop k from 0 to 16
-      cells 10 := wv 8 (strs D E (1024 * i) (blks D E i) k), 59 :=
+      cells $acc := wv 8 (strs D E (1024 * i) (blks D E i) k), $stripes :=
           enumS p (off + 1024 * i + 64 * k) (16 - k) k
-    · mir_to 20 6
+    · mir_to $inner 6
       mir_next ih
       rw [strs, Nat.sub_zero, Nat.mul_comm k 8]
-    mir_to 12 6
+    mir_to $blocks 6
     mir_next ih
-  mir_to 32 6
+  mir_to $tail 6
   mir_loop k from 0 to (n - 1) / 64 - (n - 1) / 1024 * 16
-    cells 10 := wv 8 (strs D E (1024 * ((n - 1) / 1024)) (blks D E ((n - 1) / 1024)) k),
-      89 := enumS p (off + (n - 1) / 1024 * 16 * 64 + 64 * k)
+    cells $acc := wv 8 (strs D E (1024 * ((n - 1) / 1024)) (blks D E ((n - 1) / 1024)) k),
+      $last := enumS p (off + (n - 1) / 1024 * 16 * 64 + 64 * k)
           ((n - 1) / 64 - (n - 1) / 1024 * 16 - k) k
-  · mir_to 32 6
+  · mir_to $tail 6
     mir_next ih
     rw [strs, Nat.sub_zero, Nat.mul_comm k 8, show (n - 1) / 1024 * 16 * 64 = 1024 *
         ((n - 1) / 1024) by omega]
@@ -110,6 +110,22 @@ macro "mir_long_many" : tactic => `(tactic| (
   first | unfold hl fin | unfold join128 pl hl fin
   rw [show (n - 1 - 1024 * ((n - 1) / 1024)) / 64 = (n - 1) / 64 - (n - 1) / 1024 * 16 by omega]
   rfl))
+
+-- MIR records a different local for the accumulator when the secret is
+-- a constant. The seeded implementation also gained one temporary. Use
+-- the same loop invariants for all three layouts.
+set_option hygiene false in
+macro "mir_long_stripe" : tactic =>
+  `(tactic| mir_long_stripe_at 10 12 (generalize sec dD s = E))
+
+set_option hygiene false in
+macro "mir_long_one" : tactic =>
+  `(tactic| mir_long_one_at 10 12 32 89 (generalize sec dD s = E))
+
+set_option hygiene false in
+macro "mir_long_many" : tactic =>
+  `(tactic| mir_long_many_at 10 12 20 32 45 59 89 (generalize sec dD s = E))
+
 end
 
 end Xxh

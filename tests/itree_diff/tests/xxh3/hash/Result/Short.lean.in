@@ -1,0 +1,104 @@
+-- Copyright 2026 The Fuchsia Authors
+--
+-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+-- This file may not be copied, modified, or distributed except according to
+-- those terms.
+
+import Entry.Long
+import Generic.Selection
+import Public.Script
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+/-! All four public functions take the short path before feature detection.
+The unseeded functions call the short helper directly with seed zero. -/
+namespace Xxh
+set_option maxRecDepth 100000
+set_option maxHeartbeats 8000000
+
+theorem unseeded_args {q : Query} (h1 : validCallerMemory q.callerMem = true)
+    (h2 : checkArgsMatchV2 q.args [bytesTy] = true)
+    (h3 : refsValidInMemList (entryMemoryWithCaller q.callerMem) [bytesTy] q.args = true) :
+    ∃ p off, q.args = [slc p off (inputOf q).length] ∧
+      In (entryMemoryWithCaller q.callerMem) p off (inputOf q).length
+        (Anneal.XXH3.littleEndian (inputOf q)) := by
+  obtain ⟨e, hv⟩ := one_arg h2
+  rw [e] at h3
+  have hr : refValidInMem (entryMemoryWithCaller q.callerMem) .shared
+      (.slice B8) (arg q 0) = .ok () := by
+    unfold refsValidInMemList at h3
+    rw [Bool.and_eq_true] at h3
+    have h := h3.1
+    unfold refsValidInMem at h
+    split at h
+    · rename_i he; exact he
+    · cases h
+  obtain ⟨p, off, eh, hi⟩ := slice_in h1 hv hr
+  exact ⟨p, off, e.trans (congrArg (fun a => [a]) eh), hi⟩
+
+private theorem seeded64_short {m p off n D} (s) (hf : Fresh m) (h1 : n ≤ 240)
+    (h : In m p off n D) :
+    Rtn (P generic) (fn% hash64_with_seed) [slc p off n, u64 s] m
+      (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat))) := by
+  mir_short short64
+
+private theorem seeded128_short {m p off n D} (s) (hf : Fresh m) (h1 : n ≤ 240)
+    (h : In m p off n D) :
+    Rtn (P generic) (fn% hash128_with_seed) [slc p off n, u64 s] m
+      (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat))) := by
+  mir_short short128
+
+private theorem unseeded64_short {m p off n D} (hf : Fresh m) (h1 : n ≤ 240)
+    (h : In m p off n D) :
+    Rtn (P generic) (fn% hash64) [slc p off n] m
+      (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D 0))) := by
+  let s : BitVec 64 := 0
+  change Rtn (P generic) (fn% hash64) [slc p off n] m
+    (u64 (.ofNat 64 (Anneal.XXH3.digest64 n D s.toNat)))
+  mir_short short64
+
+private theorem unseeded128_short {m p off n D} (hf : Fresh m) (h1 : n ≤ 240)
+    (h : In m p off n D) :
+    Rtn (P generic) (fn% hash128) [slc p off n] m
+      (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D 0))) := by
+  let s : BitVec 64 := 0
+  change Rtn (P generic) (fn% hash128) [slc p off n] m
+    (u128 (.ofNat 128 (Anneal.XXH3.digest128 n D s.toNat)))
+  mir_short short128
+
+/-- The four public calls on a query return the reference digest and
+preserve the entire caller memory. Each call takes its own argument types. -/
+def FourHashes (q : Query) : Prop :=
+    (ValidEntryArgsV2 (body% hash64_with_seed) q →
+      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash64_with_seed)) q
+        ⟨hash64Of q, q.callerMem⟩) ∧
+    (ValidEntryArgsV2 (body% hash128_with_seed) q →
+      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash128_with_seed)) q
+        ⟨hash128Of q, q.callerMem⟩) ∧
+    (ValidEntryArgsV2 (body% hash64) q →
+      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash64)) q
+        ⟨u64 (Anneal.XXH3.XXH3_64bits_withSeed (inputOf q) 0), q.callerMem⟩) ∧
+    (ValidEntryArgsV2 (body% hash128) q →
+      ReturnsExactlyV2 (entryProgForBody Captured.program (fn% hash128)) q
+        ⟨u128 (Anneal.XXH3.XXH3_128bits_withSeed (inputOf q) 0), q.callerMem⟩)
+
+/-- All valid queries of up to 240 bytes return normally with the reference
+digest and unchanged caller memory, at either width and with any seed. -/
+theorem short_public_hashes (q : Query) (hl : (inputOf q).length ≤ 240) :
+    FourHashes q := by
+  refine ⟨fun hq => query64 generic_selects hq (seeded64_short _ (entry_fresh hq.1) hl),
+    fun hq => query128 generic_selects hq (seeded128_short _ (entry_fresh hq.1) hl), ?_, ?_⟩
+  · intro hq
+    obtain ⟨p, off, e, hi⟩ := unseeded_args hq.1 hq.2.1 hq.2.2.1
+    have h := unseeded64_short (entry_fresh hq.1) hl hi
+    rw [← e] at h
+    exact h.exact (body := body% hash64) rfl (by constructor <;> rfl) hq rfl (plain_u64 _)
+  · intro hq
+    obtain ⟨p, off, e, hi⟩ := unseeded_args hq.1 hq.2.1 hq.2.2.1
+    have h := unseeded128_short (entry_fresh hq.1) hl hi
+    rw [← e] at h
+    exact h.exact (body := body% hash128) rfl (by constructor <;> rfl) hq rfl (plain_u128 _)
+
+end Xxh

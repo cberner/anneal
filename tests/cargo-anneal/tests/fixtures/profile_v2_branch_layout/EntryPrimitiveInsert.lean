@@ -211,23 +211,29 @@ private theorem raised (f : Feed) (c : Config) (d : Directory)
     cases eq
     exact room
 
-theorem ofInsert : InsertLaw := by
-  intro f pick d s c h p sum k v success
-  have run : Ensures (insert f pick d s c h p sum k v) (fun z =>
+-- Expose the continuation rule as well as bare success so a
+-- client can check the actual invocation in that continuation.
+theorem insertEnsures (f : Feed) (pick : Separator) (d : Directory) (s : Store)
+    (c : Config) (h : Nat) (p : Page) (sum : BitVec 128) (k v : Bytes) :
+    Ensures (insert f pick d s c h p sum k v) (fun z =>
       let w := z.1
       w.Allowed pick d s ∧ w.up.Space c z.2 d ∧ w.up.a.c = c ∧ w.up.a.p = p ∧
       w.up.right = true ∧ w.up.a.k = k ∧ w.up.a.v = v ∧ w.up.a.sum = sum ∧
       Inspected f w) := by
-    apply fetches
-    intro page saved
-    apply thenGives (grows f pick d s h ⟨c, p, page, sum, 0, k, v⟩ true saved rfl)
-    intro z path
-    apply thenGives (raised f c d z.1.up z.2)
-    intro g room
-    apply gives
-    obtain ⟨allowed, src, right, reads⟩ := path
-    exact ⟨allowed, room, congrArg Source.c src, congrArg Source.p src, right,
-      congrArg Source.k src, congrArg Source.v src, congrArg Source.sum src, reads⟩
+  apply fetches
+  intro page saved
+  apply thenGives (grows f pick d s h ⟨c, p, page, sum, 0, k, v⟩ true saved rfl)
+  intro z path
+  apply thenGives (raised f c d z.1.up z.2)
+  intro g room
+  apply gives
+  obtain ⟨allowed, src, right, reads⟩ := path
+  exact ⟨allowed, room, congrArg Source.c src, congrArg Source.p src, right,
+    congrArg Source.k src, congrArg Source.v src, congrArg Source.sum src, reads⟩
+
+theorem ofInsert : InsertLaw := by
+  intro f pick d s c h p sum k v success
+  have run := insertEnsures f pick d s c h p sum k v
   obtain ⟨⟨w, g⟩, returned, valid⟩ := run.result success
   exact ⟨w, g, returned, valid⟩
 

@@ -2899,8 +2899,40 @@ impl Ty {
             && marker.layout().align_log2() == 0
     }
 
+    /// A mutable table lends its root, allocator, local list and
+    /// tracker to a transaction. Both shared service targets and
+    /// the local vector's capacity also belong to its entry checks.
+    pub(crate) fn is_table(&self) -> bool {
+        let Self::Struct(s) = self else { return false };
+        let [
+            Self::OpaqueHandle(_),
+            Self::OpaqueHandle(_),
+            root,
+            queue,
+            Self::Vec { elem },
+            tracker,
+            Self::Unit,
+            Self::Unit,
+        ] = s.fields()
+        else {
+            return false;
+        };
+        root.is_supported_v2_data()
+            && !root.has_heap_handle_v2()
+            && !root.contains_unsafe_cell_or_atomic()
+            && !elem.contains_unsafe_cell_or_atomic()
+            && queue.service_arc_layout().is_some()
+            && elem.is_supported_v2_data()
+            && !elem.has_heap_handle_v2()
+            && tracker.service_arc_layout().is_some()
+    }
+
+    pub(crate) fn is_table_ref(&self) -> bool {
+        matches!(self, Self::Ref { pointee, .. } if pointee.is_table())
+    }
+
     pub(crate) fn is_txn_ref(&self) -> bool {
-        matches!(self, Self::Ref { pointee, .. } if pointee.is_txn_record())
+        matches!(self, Self::Ref { pointee, .. } if pointee.is_txn_record() || pointee.is_table())
     }
 
     pub(crate) fn is_service_arc_ref(&self) -> bool {

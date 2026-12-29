@@ -61,6 +61,7 @@ struct StubUses {
     snapshot: bool,
     shared_arg: bool,
     resolver: bool,
+    release_queue: Option<DefId>,
 }
 
 thread_local! {
@@ -173,6 +174,29 @@ pub(crate) fn enter_stub_scope(
             let usage = handles.entry(adt.did()).or_default();
             usage.borrowed = true;
             usage.byte_writer = true;
+        }
+        // A release queue receives exactly the transaction's local
+        // buffer type by mutable reference. Record its element identity
+        // and reject a second instantiation of the same queue type.
+        if !sig.safety().is_unsafe()
+            && sig.abi() == rustc_abi::ExternAbi::Rust
+            && !sig.c_variadic()
+            && sig.output().is_unit()
+            && let [queue, buffer] = sig.inputs()
+            && let ty::Ref(_, queue, Mutability::Not) = *queue.kind()
+            && let ty::Ref(_, buffer, Mutability::Mut) = *buffer.kind()
+            && let ty::Adt(adt, args) = *queue.kind()
+            && adt.did().is_local()
+            && adt.is_struct()
+            && args.types().eq([buffer])
+            && let Some(elem) = queue_element(tcx, args)
+        {
+            let uses = handles.entry(adt.did()).or_default();
+            uses.borrowed = true;
+            uses.release_queue = Some(match uses.release_queue {
+                Some(old) if old != elem => adt.did(),
+                _ => elem,
+            });
         }
         // A service can receive a reference to a private transaction
         // handle. The handle stays behind that shared reference and
@@ -877,7 +901,8 @@ pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     // In Tree Borrows only a shared reference may carry a service.
     let direct = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
         || matches!(*t.kind(), ty::Ref(_, _, rustc_ast::Mutability::Not));
-    ty_in_position(tcx, t, &mut Vec::new(), direct)
+    let position = if direct { Position::Direct } else { Position::Nested };
+    ty_in_position(tcx, t, &mut Vec::new(), position)
 }
 
 /// Translate `t` in a nested type position (inside tuples, arrays, slices,
@@ -955,7 +980,24 @@ pub(super) fn ty_in<'tcx>(
     t: ty::Ty<'tcx>,
     visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
-    ty_in_position(tcx, t, visiting, false)
+    ty_in_position(tcx, t, visiting, Position::Nested)
+}
+
+enum Position {
+    Nested,
+    Direct,
+    Field(usize),
+}
+
+/// Use the same type for a field in the record and in its MIR projection.
+/// Its position does not propagate into pointer targets or other components.
+pub(super) fn ty_field<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+    index: usize,
+) -> Result<ir::Ty> {
+    ty_in_position(tcx, t, visiting, Position::Field(index))
 }
 
 /// Only a direct local or its immediate reference pointee may fall back to
@@ -965,8 +1007,9 @@ fn ty_in_position<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
     visiting: &mut Vec<RecVisit>,
-    allow_handle: bool,
+    position: Position,
 ) -> Result<ir::Ty> {
+    let allow_handle = matches!(position, Position::Direct);
     // Every admitted value must fit the owned scalar representation. Rejecting
     // a type is deliberate: replacing a pointer, payload, or unmodeled
     // aggregate with a machine word would assign semantics the proof model does
@@ -1041,8 +1084,11 @@ fn ty_in_position<'tcx>(
                     return Ok(ir::Ty::Ref { mutability, pointee: Box::new(borrow) });
                 }
             }
-            let direct = allow_handle && matches!(pointee.kind(), ty::Adt(..));
-            let ty = ty_in_position(tcx, pointee, visiting, direct)?;
+            let ty = if allow_handle && matches!(pointee.kind(), ty::Adt(..)) {
+                ty_in_position(tcx, pointee, visiting, Position::Direct)?
+            } else {
+                ty_in(tcx, pointee, visiting)?
+            };
             let pointee = Box::new(if mutability == ir::Mutability::Shared {
                 vec_element(tcx, pointee, ty)?
             } else {
@@ -1136,6 +1182,16 @@ fn ty_in_position<'tcx>(
                 && core_or_alloc_def_path(tcx, adt.did()).as_deref()
                     == Some("alloc::sync::Arc") =>
         {
+            // The table owns a release queue and a tracker in slots 3
+            // and 5. Ty::is_table checks the complete receiver. Keep
+            // their shared loans above separate from these fields.
+            // Recognizing a service must never give a raw pointer or
+            // cast target the representation of a table field.
+            if let Some(arc) = shared_txn_handle(tcx, t)?
+                && matches!(position, Position::Field(3 | 5))
+            {
+                return Ok(arc);
+            }
             if let Some(def) = shared_owner(tcx, t)? {
                 let id = super::SnapshotOp::owner_id(tcx, def);
                 return ir::Ty::opaque_handle(id, 8, 3);
@@ -3416,6 +3472,19 @@ pub(super) fn struct_field_path_offset<'tcx>(
     Ok((offset, size))
 }
 
+fn queue_element<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>) -> Option<DefId> {
+    let [buffer] = args.as_slice() else { return None };
+    let ty::Adt(vec, params) = *buffer.as_type()?.kind() else { return None };
+    let [elem, alloc] = params.as_slice() else { return None };
+    let ty::Adt(record, fields) = *elem.as_type()?.kind() else { return None };
+    (core_or_alloc_def_path(tcx, vec.did()).as_deref() == Some("alloc::vec::Vec")
+        && is_global_allocator(tcx, alloc.as_type()?)
+        && record.did().is_local()
+        && record.is_struct()
+        && fields.is_empty())
+    .then_some(record.did())
+}
+
 /// A non-Freeze service handle may occur only behind a shared
 /// reference. The caller can pass the loan but cannot move, project
 /// or deallocate the service state. The compiler's size, alignment
@@ -3426,8 +3495,10 @@ pub(in crate::extract) fn service_token<'tcx>(
 ) -> Option<ir::Ty> {
     let env = TypingEnv::fully_monomorphized();
     let ty::Adt(adt, args) = *t.kind() else { return None };
-    if !STUB_HANDLES.with_borrow(|h| h.get(&adt.did()).is_some_and(|u| u.shared_arg))
-        || !args.is_empty()
+    let uses = STUB_HANDLES.with_borrow(|h| h.get(&adt.did()).copied())?;
+    let service = (args.is_empty() && uses.shared_arg)
+        || (uses.release_queue.is_some() && queue_element(tcx, args) == uses.release_queue);
+    if !service
         || t.is_freeze(tcx, env)
         || !t.is_unpin(tcx, env)
         || t.has_unsafe_fields()
@@ -3863,7 +3934,8 @@ fn struct_ty<'tcx>(
     allow_handle: bool,
 ) -> Result<ir::Ty> {
     let lease = STUB_HANDLES.with_borrow(|h| {
-        h.get(&adt.did()).is_some_and(|u| u.byte_writer || u.drop_glue || u.resolver)
+        h.get(&adt.did())
+            .is_some_and(|u| u.byte_writer || u.drop_glue || u.resolver || u.size_query)
     });
     let stub = if (allow_handle || lease)
         && (current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
@@ -4073,7 +4145,7 @@ pub(super) fn struct_ty_with_args<'tcx>(
             {
                 Ok(service)
             } else {
-                ty_in(tcx, field_raw, visiting)
+                ty_field(tcx, field_raw, visiting, index.as_usize())
             };
             if let StructIdentity::FieldView(ref owner) = identity
                 && !field_ty.as_ref().is_ok_and(|t| field_view::visible(t, owner))

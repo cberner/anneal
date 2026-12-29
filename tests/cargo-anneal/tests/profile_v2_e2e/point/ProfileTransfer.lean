@@ -39,7 +39,8 @@ private theorem follow {b d : Body} (eq : ∀ pc s, step b pc s = step d pc s)
   | trim live _ ih => exact .trim live ih
   | done atPc h => exact .done ((eq _ _).symm.trans atPc) h
   | cut h => exact .cut h
-  | resolve i v hit h _ ih => exact .resolve i v hit h ih
+  | compared xs v atPc h _ ih =>
+    exact .compared xs v ((eq _ _).symm.trans atPc) h ih
 
 theorem agree {xs ys : List Body} (same : xs.map observe = ys.map observe) :
     Agree xs ys := by

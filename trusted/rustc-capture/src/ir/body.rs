@@ -349,6 +349,7 @@ fn transaction_locals(count: usize, locals: &[Ty]) -> bool {
         && rest[count - 1..].iter().all(|t| {
             ordinary(t)
                 || t.is_service_arc_ref()
+                || (first.is_table_ref() && (t.is_txn_record() || t.is_txn_ref()))
                 || t.adt_option_payload()
                     .is_some_and(|item| item.is_entry_v2() || item.is_shared_bytes())
                 || t == first

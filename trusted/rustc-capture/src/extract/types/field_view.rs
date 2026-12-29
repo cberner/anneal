@@ -386,7 +386,7 @@ fn shared_service<'tcx>(
     {
         return None;
     }
-    super::ty_in_position(tcx, t, visiting, true).ok().filter(is_service)
+    super::ty_in_position(tcx, t, visiting, super::Position::Direct).ok().filter(is_service)
 }
 
 pub(in crate::extract) fn shared_service_field<'tcx>(

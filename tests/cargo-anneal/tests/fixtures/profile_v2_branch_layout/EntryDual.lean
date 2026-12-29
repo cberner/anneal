@@ -15,9 +15,9 @@ open Spec Dispatch TreeFlow TreeFlow.Grow TreeFlow.LeafCall PlanDelete
 
 -- Re-read the left count, then guard exactly one output page.
 -- Only the other page still needs a drop at the common return.
-theorem both (b : Bool) (a : Source) (x : Slot) (p q : Page) (k l r : Bytes) :
-    Double b a x p q k l r := by
-  refine ⟨(disposed b a x p q k).2, ?_⟩
+theorem both (prior : Data) (b : Bool) (a : Source) (x : Slot) (p q : Page) (k l r : Bytes) :
+    Double prior b a x p q k l r := by
+  refine ⟨(disposed prior b a x p q k).2, ?_⟩
   unfold guarded
   dsimp only
   cases b <;> refine .call rfl (.call rfl (.call rfl (.call rfl (.call rfl (
@@ -26,7 +26,7 @@ theorem both (b : Bool) (a : Source) (x : Slot) (p q : Page) (k l r : Bytes) :
   all_goals change Run _ _ 268 (Dispatch.pack
     [(5, .bytes a.v), (19, .word x.i), (479, writable p),
      (480, .bytes k), (481, writable q), (491, .bytes k),
-     (497, (Rebuild.result x p none).saved), (536, num p), (538, num q),
+     (497, (withPrior prior x p none).saved), (536, num p), (538, num q),
      (546, .word (LeafEdit.count l)), (904, boolean true), (905, boolean true)]) _
   all_goals
     by_cases left : x.i < LeafEdit.count l

@@ -97,9 +97,11 @@ private theorem lowered (f : Feed) (c : Config) (e : Directory)
     exact fun room => gives room
   | empty | tree | child => exact gives trivial
 
-theorem ofDelete : DeleteLaw := by
-  intro f pick d s c h p k allow success
-  have run : Ensures (delete f pick d s c h p k allow) (fun z =>
+-- Expose the continuation rule as well as bare success so a
+-- client can check the actual invocation in that continuation.
+theorem deleteEnsures (f : Feed) (pick : Separator) (d : Directory) (s : Store)
+    (c : Config) (h : Nat) (p : Page) (k : Bytes) (allow : Bool) :
+    Ensures (delete f pick d s c h p k allow) (fun z =>
       let j := z.1
       let w := z.2.1
       w.Allowed pick j d s ∧ Cuts.Space c (final d (w.up j).rs) z.2.2 (w.up j).r ∧
@@ -107,12 +109,16 @@ theorem ofDelete : DeleteLaw := by
       j.own = f.owns j.a.p ∧
       (∃ i value, j.a.ids = [i] ∧ j.xs[i]? = some (k, value)) ∧
       Sought f k true (w.up j).t) := by
-    apply thenGives (removed f pick d s c k allow h p)
-    intro z valid
-    let u := z.2.1.up z.1
-    apply thenGives (lowered f c (final d u.rs) p z.2.2 u.r)
-    intro g room
-    exact gives ⟨valid.1, room, valid.2⟩
+  apply thenGives (removed f pick d s c k allow h p)
+  intro z valid
+  let u := z.2.1.up z.1
+  apply thenGives (lowered f c (final d u.rs) p z.2.2 u.r)
+  intro g room
+  exact gives ⟨valid.1, room, valid.2⟩
+
+theorem ofDelete : DeleteLaw := by
+  intro f pick d s c h p k allow success
+  have run := deleteEnsures f pick d s c h p k allow
   obtain ⟨⟨j, w, g⟩, returned, valid⟩ := run.result success
   exact ⟨j, w, g, returned, valid⟩
 

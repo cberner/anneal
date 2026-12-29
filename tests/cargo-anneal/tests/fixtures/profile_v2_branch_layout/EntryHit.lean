@@ -14,28 +14,28 @@ import LeafEditProofs
 namespace Direct.CutPath
 open Spec Dispatch TreeFlow PlanDelete PageLog
 
-private def Choice (b : Bool) (s : Single) (allow own : Bool) (d : Disposition) :=
+private def Choice (prior : Data) (b : Bool) (s : Single) (allow own : Bool) (d : Disposition) :=
   let start := pack [(1, helper s.c), (2, s.a.old), (3, .word s.i),
     (4, boolean false), (5, boolean allow), (6, s.a.rd), (18, s.a.result d),
     (27, boolean own)]
-  Route b s allow own d 10 start (decision b s allow own d)
+  Route prior b s allow own d 10 start (decision prior b s allow own d)
 
-private theorem slow (b : Bool) (s : Single) (allow own : Bool) (d : Disposition)
-    (off : Cut.fast allow own d = false) : Choice b s allow own d := by
-  unfold Choice Route decision Single.output Cut.completed
+private theorem slow (prior : Data) (b : Bool) (s : Single) (allow own : Bool) (d : Disposition)
+    (off : Cut.fast allow own d = false) : Choice prior b s allow own d := by
+  unfold Choice Route decision Cut.completed
   rw [off]
   cases allow with
   | false =>
     cases b <;> refine .jump rfl (.trim [1, 2, 3, 4, 6, 18, 27] ?_)
-    · exact moved false s own d
-    · exact moved true s own d
+    · exact moved prior false s own d
+    · exact moved prior true s own d
   | true =>
     cases own with
     | false =>
       cases b <;> refine .jump rfl (.jump rfl
         (.trim [1, 2, 3, 4, 6, 18, 27] ?_))
-      · exact moved false s false d
-      · exact moved true s false d
+      · exact moved prior false s false d
+      · exact moved prior true s false d
     | true =>
       have skip : tag d ≠ 2 := by
         cases d
@@ -44,13 +44,13 @@ private theorem slow (b : Bool) (s : Single) (allow own : Bool) (d : Disposition
         · contradiction
       cases b <;> refine .jump rfl (.jump rfl (.call rfl (.no rfl skip
         (.jump rfl (.trim [1, 2, 3, 4, 6, 18, 27] ?_)))))
-      · exact moved false s true d
-      · exact moved true s true d
+      · exact moved prior false s true d
+      · exact moved prior true s true d
 
 -- Only an uncommitted page with an explicit in-place grant can
 -- become mutable. The previous shared handle is dropped first.
-private theorem fast (b : Bool) (s : Single) (bounds : s.start ≤ s.stop) :
-    Choice b s true true .rebuild := by
+private theorem fast (prior : Data) (b : Bool) (s : Single) (bounds : s.start ≤ s.stop) :
+    Choice prior b s true true .rebuild := by
   have pos := Nat.not_lt_of_ge bounds
   cases b <;> refine .jump rfl (.jump rfl (.call rfl (.yes rfl rfl
     (.call rfl (.jump rfl (.jump rfl (.jump rfl
@@ -60,31 +60,35 @@ private theorem fast (b : Bool) (s : Single) (bounds : s.start ≤ s.stop) :
       .jump rfl (.check rfl pos (.call rfl (.call rfl (.jump rfl (
       .jump rfl (.jump rfl (.jump rfl (.done rfl rfl)))))))))))))
 
-private theorem choose (b : Bool) (s : Single) (allow own : Bool)
+private theorem choose (prior : Data) (b : Bool) (s : Single) (allow own : Bool)
     (d : Disposition) (bounds : s.start ≤ s.stop) :
-    Choice b s allow own d := by
+    Choice prior b s allow own d := by
   cases off : Cut.fast allow own d with
-  | false => exact slow _ _ _ _ _ off
+  | false => exact slow prior _ _ _ _ _ off
   | true =>
     cases d
     · contradiction
     · contradiction
     · let ⟨left, right⟩ := (Bool.and_eq_true _ _).mp off
       rw [left, right]
-      exact fast b s bounds
+      exact fast prior b s bounds
 
-theorem hit (b : Bool) (s : Single) (allow own : Bool)
-    (hi : s.i < s.a.n) (bounds : s.start ≤ s.stop) : Hit b s allow own := by
+theorem hitWith (prior : Data) (b : Bool) (s : Single) (allow own : Bool)
+    (hi : s.i < s.a.n) (bounds : s.start ≤ s.stop) : HitWith prior b s allow own := by
   refine ⟨planned b s.a, fun _ _ => built b s.a, ?_⟩
   cases b <;> refine .call rfl (.call rfl (.call rfl (.call rfl (.call rfl
     (.yes rfl hi (.call rfl (.call rfl (.call rfl
     (.trim [1, 2, 3, 4, 5, 6, 18, 27] ?_)))))))))
-  · exact choose false s allow own _ bounds
-  · exact choose true s allow own _ bounds
+  · exact choose prior false s allow own _ bounds
+  · exact choose prior true s allow own _ bounds
 
-theorem found {c : Config} {db : Directory} {s : Store}
+theorem hit (b : Bool) (s : Single) (allow own : Bool)
+    (hi : s.i < s.a.n) (bounds : s.start ≤ s.stop) : Hit b s allow own :=
+  hitWith (guard 11) b s allow own hi bounds
+
+theorem foundFor (byte : Bool) {c : Config} {db : Directory} {s : Store}
     (base : Present c s db) (allow : Bool) (t : Driver.Search)
-    (op : t.Open db s true) : FoundOn c allow t := by
+    (op : t.Open db s true) : FoundFor byte c allow t := by
   induction t with
   | stop p bs xs i q own =>
     obtain ⟨atPage, saved, _, slot⟩ := op
@@ -95,5 +99,10 @@ theorem found {c : Config} {db : Directory} {s : Store}
     let ⟨_, _, span, _⟩ := LeafEdit.cuts_le valid saved (Nat.le_succ i) index
     exact hit _ _ _ _ index span
   | frame p bs ps ks i child after ih => exact ih op.2.2.2.1
+
+theorem found {c : Config} {db : Directory} {s : Store}
+    (base : Present c s db) (allow : Bool) (t : Driver.Search)
+    (op : t.Open db s true) : FoundOn c allow t :=
+  foundFor _ base allow t op
 
 end Direct.CutPath

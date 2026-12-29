@@ -606,7 +606,7 @@ class PinnedRedbShardTests(unittest.TestCase):
         return done.stdout.split()
 
     def test_parts_hold_every_test_once(self) -> None:
-        self.assertEqual(len(self.tests), 30)
+        self.assertEqual(len(self.tests), 31)
         tests = [*self.tests, "verifies_pinned_redb_unlisted", "other_kind"]
         for total in range(1, 8):
             parts = [self.part(f"{i}/{total}", tests)
@@ -616,6 +616,11 @@ class PinnedRedbShardTests(unittest.TestCase):
                     sorted(test for part in parts for test in part),
                     sorted(tests))
                 self.assertNotIn([], parts)
+
+    def test_single_long_proof_does_not_block_other_splits(self) -> None:
+        tests = ["verifies_pinned_redb_update", "verifies_a", "verifies_b"]
+        parts = [self.part(f"{i}/3", tests) for i in range(1, 4)]
+        self.assertCountEqual(parts, [[test] for test in tests])
 
     def test_part_holds_whole_kinds_where_it_can(self) -> None:
         kinds = [sorted({test.split("_")[0] for test in part})

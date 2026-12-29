@@ -31,7 +31,7 @@ use serde_json::json;
 
 use crate::core::validate_olean_v2_header;
 use crate::ndjson_comparator::{
-    ExportPlan, MAX_NDJSON_BYTES, PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS,
+    ExportPlan, PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS, ProofExportLimit,
     STANDARD_PERMITTED_AXIOMS, build_nanoda_config_json,
 };
 use crate::olean_cache::{
@@ -1408,6 +1408,7 @@ pub struct Checker {
     probed_backend: Option<ActiveSandbox>,
     child_timeout: Duration,
     max_inspector_result_bytes: u64,
+    pub(crate) proof_export_limit: ProofExportLimit,
     olean_cache: OleanCache,
     prebuilt_olean_dir: Option<PathBuf>,
     #[cfg(test)]
@@ -1512,6 +1513,7 @@ impl Checker {
             probed_backend: None,
             child_timeout: DEFAULT_CHILD_TIMEOUT,
             max_inspector_result_bytes: DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
+            proof_export_limit: ProofExportLimit::default(),
             olean_cache,
             prebuilt_olean_dir: None,
             #[cfg(test)]
@@ -5250,6 +5252,7 @@ impl Checker {
         extra_olean_root: Option<&Path>,
         args: &[String],
         dest_ndjson: &Path,
+        limit: ProofExportLimit,
     ) -> Result<String, Failure> {
         let arg_bytes: usize = args.iter().map(|a| a.len() + 1).sum();
         if arg_bytes > MAX_LEANEXPORT_ARG_BYTES {
@@ -5350,7 +5353,7 @@ impl Checker {
         let output = runtime.execute_stdout_to_file_with_profile(
             &policy,
             dest_ndjson,
-            MAX_NDJSON_BYTES,
+            limit.bytes(),
             SeccompProfile::ReadOnlyStream,
         );
         let out_nonempty = fs::read_dir(&out_dir)
@@ -5430,7 +5433,13 @@ impl Checker {
         args.extend(PINNED_SYSTEM_PLATFORM_DECLS.iter().map(|s| (*s).to_owned()));
         let sha256_res = (|| -> Result<String, Failure> {
             self.ensure_sandbox_ready()?;
-            self.run_sandboxed_leanexport("ndjson-init-primitives", None, &args, &dest)
+            self.run_sandboxed_leanexport(
+                "ndjson-init-primitives",
+                None,
+                &args,
+                &dest,
+                ProofExportLimit::default(),
+            )
         })();
         self.telemetry.init_primitives_cache_hit = false;
         self.telemetry.init_primitives_ms = t_init.elapsed().as_millis() as u64;
@@ -5602,7 +5611,13 @@ impl Checker {
         let mut args = plan.modules.clone();
         args.push("--".to_string());
         args.extend(plan.roots.iter().cloned());
-        let sha = self.run_sandboxed_leanexport(phase, Some(&expected_lib), &args, &dest)?;
+        let sha = self.run_sandboxed_leanexport(
+            phase,
+            Some(&expected_lib),
+            &args,
+            &dest,
+            ProofExportLimit::default(),
+        )?;
         Ok((dest, sha))
     }
 
@@ -5622,7 +5637,8 @@ impl Checker {
         let mut args = plan.modules.clone();
         args.push("--".to_string());
         args.extend(plan.roots.iter().cloned());
-        let sha = self.run_sandboxed_leanexport(phase, None, &args, &dest)?;
+        let sha =
+            self.run_sandboxed_leanexport(phase, None, &args, &dest, ProofExportLimit::default())?;
         Ok((dest, sha))
     }
 
@@ -5652,7 +5668,13 @@ impl Checker {
         args.push(expected_declaration.to_string());
         args.push(theorem_name.to_string());
         self.ensure_sandbox_ready()?;
-        let sha = self.run_sandboxed_leanexport(phase, Some(&lib_dir), &args, &dest)?;
+        let sha = self.run_sandboxed_leanexport(
+            phase,
+            Some(&lib_dir),
+            &args,
+            &dest,
+            self.proof_export_limit,
+        )?;
         Ok((dest, sha))
     }
 

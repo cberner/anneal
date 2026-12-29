@@ -69,7 +69,10 @@ theorem choose (c : Config) (ys : List Entry) :
       exact ⟨⟨(fun h => nomatch h), fun h => False.elim (nonzero h)⟩,
         ⟨(fun h => nomatch h), fun h => False.elim (Nat.not_lt_of_ge full h.2)⟩⟩
 
-theorem deleteLaw : DeleteLaw := by
+-- A controller proof can use the same page log it has already
+-- validated. Avoid pulling a second copy of the log proof into
+-- an export that takes the checked page semantics as a premise.
+theorem deleteWith (pages : Law) : DeleteLaw := by
   intro c d s p xs page ids one support free base entry saved ne legal single
   have valid : leaf c s p xs := base _ _ entry
   let ⟨count, _, size, _⟩ := LeafEdit.positions valid saved
@@ -95,10 +98,12 @@ theorem deleteLaw : DeleteLaw := by
     ⟨entry, ne, legal, fewer, single⟩
   let r : Request := ⟨p, .erase xs ids one⟩
   let ⟨checked, db, run, present, _, reader, _⟩ :=
-    law c d s [r] support free base ⟨ready, trivial⟩
+    pages c d s [r] support free base ⟨ready, trivial⟩
   have stored : final d [r] p = some (.leaf ys) := here _ _ _
   exact ⟨ready, ⟨db, run, checked.1, reader _ _ stored,
     fun singleLaw bulkLaw => linkRemoval singleLaw bulkLaw checked.1⟩,
     fun _ _ => copyLeaf (present _ _ stored)⟩
+
+theorem deleteLaw : DeleteLaw := deleteWith law
 
 end PageLog

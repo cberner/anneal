@@ -42,17 +42,24 @@ def acquire (b : Bool) (a : Source) (x : Slot) :=
     .call 130 [writable a.p] (.page a.page)] ++ widths b a ++
     [.call 79 [.page a.page, width a.c.keyWidth, width a.c.valueWidth] m, op]
 
+-- The same constructor reply flows into the old-value field on
+-- all four successful replacement paths. A miss carries no guard.
+def withPrior (prior : Data) (x : Slot) (p : Page)
+    (extra : Option (Bytes × Child)) : Result :=
+  ⟨(p, stale), extra, guard 0, if x.found then some prior else none⟩
+
 -- A hit copies the previous value before releasing the immutable
 -- page. The value offset is read again from the post-write image.
-def Fast (b : Bool) (a : Source) (x : Slot) (kv : Entry) (out : Bytes) :=
-  let r : Result := ⟨(a.p, stale), none, guard 0, x.prev⟩
+def Fast (prior : Data) (b : Bool) (a : Source) (x : Slot) (kv : Entry) (out : Bytes) :=
+  let r := withPrior prior x a.p none
   let body := Path.insert b
   let done := acquire b a x ++ current b a x.i out
   if x.found then
     let v := Data.bytes kv.2
+    let copy := Data.page kv.2
     Resume.untilCall body (number b a :: value a x.i kv)
-      (Resume.copyBytes body kv.2
-        (Resume.returned body (.call 23 [v] (guard 11) :: done) (success r.arg)))
+      (Resume.core body (.vec (.fromSlice (.int .i8 false) true)) [v] copy
+        (Resume.returned body (.call 23 [copy] prior :: done) (success r.arg)))
       54 (init a x)
   else Run body (success r.arg) 54 (init a x) (number b a :: done)
 

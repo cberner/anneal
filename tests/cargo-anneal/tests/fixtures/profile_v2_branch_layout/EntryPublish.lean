@@ -14,13 +14,13 @@ import TreeCount
 namespace Direct.Publish
 open Spec TreeFlow PageLog PlanDelete TreeFlow.RemovePath TreeEdit
 
-private theorem select (j : Job) (old : Dispatch.Data)
+private theorem select (byte : Bool) (j : Job) (old : Dispatch.Data)
     (small : j.a.choice = Disposition.merge) :
     let a := j.a
-    Rebuild a.c.keyWidth.isNone (present (header a.q 999 a.kept))
-      (leaf a.c.keyWidth.isNone a j.sel) 0
+    Rebuild byte (present (header a.q 999 a.kept))
+      (leaf byte a j.sel) 0
       (Finish.initial a.c old (pendingLeaf a.page j.sel) a.kept)
-      (read a.c.keyWidth.isNone a) := by
+      (read byte a) := by
   have fit : j.a.ids.length ≤ j.a.n := by
     apply Nat.le_of_not_lt
     intro lt
@@ -43,11 +43,11 @@ private theorem select (j : Job) (old : Dispatch.Data)
 
 -- Read the original leaf count from the input tree. On a leaf merge,
 -- the retained count therefore equals the caller's decremented length.
-theorem write {c : Config} {d s h v p e m r root ts}
+theorem writeFor (byte : Bool) {c : Config} {d s h v p e m r root ts}
     (base : Starts c d s h v) (atRoot : p = v.root)
     (sound : Sound c d s m p e r)
     (grant : Install c e r root ts) :
-    Writes c.keyWidth.isNone c (v.rows.length - m) r root := by
+    Writes byte c (v.rows.length - m) r root := by
   cases grant with
   | empty => exact empty _ _ _
   | tree q => exact keep _ _ _ _
@@ -61,6 +61,13 @@ theorem write {c : Config} {d s h v p e m r root ts}
     rw [(base.image.ofLeaf loc).2]
     rw [← kept]
     intro old
-    exact select j old merge
+    exact select byte j old merge
+
+theorem write {c : Config} {d s h v p e m r root ts}
+    (base : Starts c d s h v) (atRoot : p = v.root)
+    (sound : Sound c d s m p e r)
+    (grant : Install c e r root ts) :
+    Writes c.keyWidth.isNone c (v.rows.length - m) r root :=
+  writeFor _ base atRoot sound grant
 
 end Direct.Publish

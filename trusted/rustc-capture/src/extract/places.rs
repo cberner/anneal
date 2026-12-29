@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use rustc_middle::{mir, ty::TyCtxt};
 
-use super::{RawTerminator, Result, calls::PanicFormatErasure, types::ty_nested};
+use super::{RawTerminator, Result, calls::PanicFormatErasure, types::ty_field};
 use crate::ir;
 
 /// `Place` has a local plus projections. This adapter preserves the compiler
@@ -33,7 +33,7 @@ pub(super) fn place<'tcx>(tcx: TyCtxt<'tcx>, place: &mir::Place<'tcx>) -> Result
                     Some(borrow) => borrow,
                     // A read-only size query can have its own stub even
                     // when the handle supplies no byte lease.
-                    None => ty_nested(tcx, field_ty)
+                    None => ty_field(tcx, field_ty, &mut Vec::new(), idx.as_usize())
                         .or_else(|err| super::types::service(tcx, field_ty).ok_or(err))?,
                 },
             }),

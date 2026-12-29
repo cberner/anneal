@@ -107,7 +107,11 @@ pub(crate) fn verifies_pinned_redb_leaf_occupancy() {
         include_str!("../fixtures/profile_v2_occupancy/Proof.lean"),
         4,
     );
-    crate::core_contracts::check_pinned_packing(&dir, request, None);
+    crate::core_contracts::check_pinned_packing(
+        &dir,
+        request,
+        crate::core_contracts::PackingUnit::Packing,
+    );
 }
 
 fn tree_borrows_capture(dir: &TempDir, request: &Value) -> Command {
@@ -701,7 +705,11 @@ pub(crate) fn checks_pinned_redb_byte_separator() {
 pub(crate) fn verifies_pinned_redb_mutator() {
     let (_, _, bytes) = byte_separator_mir();
     let (dir, request) = stage_redb();
-    crate::core_contracts::check_pinned_packing(&dir, request, Some(&bytes));
+    crate::core_contracts::check_pinned_packing(
+        &dir,
+        request,
+        crate::core_contracts::PackingUnit::Mutator(&bytes),
+    );
 }
 
 /// Only the shared page read is external. Both loops, both pushes,
@@ -2114,14 +2122,16 @@ fn check_mir_lemmas(capture: &Path, imports: &[&str], modules: &[(&str, &str)]) 
 }
 
 // The separator verification subprocess and standalone checks share
-// the memory budget with the split comparison in this test binary.
+// the memory budget with the kernel comparisons in this test binary.
 static PROOFS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+const EDIT_RUN_LIMIT: &str = "-M7168";
 
 fn compile_mir(proof: &Path, lib: &Path, module: &str, limit: &str) {
     let lean = &tools().lean;
-    // One split runs two writers and retains both intermediate
-    // heaps in a single kernel comparison. Keep the other pinned
-    // tests parallel except during that comparison.
+    // A split retains both writer heaps. The public edit examples
+    // compare complete executions, including nested frames. Serialize
+    // these kernel comparisons against the other pinned checks.
     let run = || {
         Command::new(lean)
             .current_dir(proof)
@@ -2132,7 +2142,7 @@ fn compile_mir(proof: &Path, lib: &Path, module: &str, limit: &str) {
             .arg(format!("{module}.lean"))
             .output()
     };
-    let out = if module == "SplitCases" {
+    let out = if module == "SplitCases" || limit == EDIT_RUN_LIMIT {
         let _permit = PROOFS.write().unwrap();
         run()
     } else {

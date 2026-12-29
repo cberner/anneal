@@ -2293,27 +2293,6 @@ noncomputable def ownedHandleAccessSpans :
   | .recAdt j defn, v => ownedHandleRecAccessSpans j defn defn v
   | _, _ => []
 
-mutual
-  /-- Return `true` when `ty` is `.unsafeCell`, `.atomic`, or contains one
-  anywhere in its sub-structure. Reference validation skips decoding and
-  initialization checks inside `.unsafeCell`/`.atomic` subtrees so shared
-  interior-mutable memory stays opaque behind `&T`/`&[T]`. -/
-  noncomputable def tyContainsUnsafeCellOrAtomic : MirTy → Bool
-    | .unsafeCell _ | .atomic _ => true
-    | .tuple fs | .struct_ _ fs | .union_ _ fs =>
-      tyListContainsUnsafeCellOrAtomic fs
-    | .adtEnum _ vs => tyListContainsUnsafeCellOrAtomic vs
-    | .array elem _ | .slice elem | .option elem | .box elem | .vec elem =>
-      tyContainsUnsafeCellOrAtomic elem
-    | .recAdt _ defn => tyContainsUnsafeCellOrAtomic defn
-    | _ => false
-
-  noncomputable def tyListContainsUnsafeCellOrAtomic : List MirTy → Bool
-    | [] => false
-    | t :: ts =>
-      tyContainsUnsafeCellOrAtomic t || tyListContainsUnsafeCellOrAtomic ts
-end
-
 /-- Iterate `check` across `count` contiguous `chunkSize`-byte elements. -/
 noncomputable def refChunksValidWith
     (check : List AllocByte → Except FaultKind Unit)
@@ -2783,6 +2762,21 @@ noncomputable def serviceArcLoan (m : MemoryState) (l : StructLayout) (v : Val) 
     | none => .error .undefined
     | some aid => .ok [(false, aid, 0, 16 + l.size)]
 
+/-- The ordinary ownership walk follows the embedded vector. Add the
+two private ArcInner allocations in full, even if only one is lent to
+a service during the call. The service contract owns the counters. -/
+noncomputable def tableLoansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match ty, v with
+  | .struct_ _ [_, _, _, qa, _, ta, _, _], .tuple [_, _, _, q, _, t, _, _] =>
+    match arcServiceLayout qa, arcServiceLayout ta with
+    | some l, some r =>
+      match serviceArcLoan m l q, serviceArcLoan m r t with
+      | .ok a, .ok b => .ok (a ++ b)
+      | .error k, _ | _, .error k => .error k
+    | _, _ => .error .unsupported
+  | _, _ => .error .unsupported
+
 /-- Validate one ordinary nonempty transaction slot. Include its
 entire extent even if only one field is ever read. -/
 noncomputable def transactionSlot (m : MemoryState) (isMut : Bool)
@@ -2947,6 +2941,8 @@ noncomputable def keyBufferLoansV2 (m : MemoryState) (t : MirTy) (v : Val) :
         (addPlanLoanV2 snapshot true k nk (addPlanLoanV2 snapshot true x nx (.ok [])))
     | _ => .error .unsupported
   else if !isBufferViewV2 t then .ok []
+  else if isTableOwner t then
+    tableLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
   else if isTxnRecord t then
     -- Loan checks consult only the allocations, independently of
     -- the caller's fresh-id counter and exposed address list.
@@ -4487,6 +4483,19 @@ noncomputable def arcSlotRootsV2 (m : MemoryState) (pt : MirTy)
     | .error _ => none
   | none => none
 
+/-- Include the vector's ownership footprint even at zero capacity.
+Neither private service can borrow its allocation. -/
+noncomputable def tableRootsV2 (m : MemoryState) (isMut : Bool) (pt : MirTy)
+    (aid off : Nat) : Option (List OwnedRootV2) :=
+  match pt, loadNonemptySlotV2 m pt ⟨aid, off⟩ with
+  | .struct_ _ [_, _, _, _, queue, _, _, _],
+    .ok (some (.tuple [_, _, _, .tuple [.ptr q], v, .tuple [.ptr t], _, _])) =>
+    match ownedFootprintV2 m isMut [] queue v with
+    | some fp =>
+      some [(isMut, some aid, fp), (false, q.allocId, []), (false, t.allocId, [])]
+    | none => none
+  | _, _ => none
+
 /-- Reconstruct the four ownership roots in a borrowed transaction.
 Only the queue owns an allocation. Compare it to the receiver too. -/
 noncomputable def transactionRootsV2 (m : MemoryState) (pt : MirTy)
@@ -4585,6 +4594,7 @@ mutual
           -- capacity. Its root must be disjoint from the transaction,
           -- the four slots and ArcInner at allocation granularity.
           if isTxnRecord pt then transactionRootsV2 m pt aid p.offsetBytes.toNat
+          else if isTableOwner pt then tableRootsV2 m isMut pt aid p.offsetBytes.toNat
           else if (arcServiceLayout pt).isSome then arcSlotRootsV2 m pt p
           else if isBorrowedKey pt || isKeyEnumReceiverV2 pt then
             keySlotRootsV2 m isMut pt aid p.offsetBytes.toNat

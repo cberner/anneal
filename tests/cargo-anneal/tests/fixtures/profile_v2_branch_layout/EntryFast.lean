@@ -24,8 +24,8 @@ private theorem done (b : Bool) (a : Source) (i : Nat) (out : Bytes)
       .jump rfl (.jump rfl (.call rfl (.jump rfl (.jump rfl (
       .jump rfl (.jump rfl (.jump rfl (.jump rfl (.done rfl rfl))))))))))))))
 
-theorem edited (b : Bool) (a : Source) (x : Slot) (kv : Entry) (out : Bytes) :
-    Fast b a x kv out := by
+theorem edited (prior : Data) (b : Bool) (a : Source) (x : Slot) (kv : Entry) (out : Bytes) :
+    Fast prior b a x kv out := by
   cases x with
   | mk i found right own =>
     cases found with
@@ -43,7 +43,7 @@ theorem edited (b : Bool) (a : Source) (x : Slot) (kv : Entry) (out : Bytes) :
           .jump rfl (.jump rfl (.call rfl (.call rfl (.call rfl (
           .call rfl (.jump rfl (.call rfl (.jump rfl
           (.trim [5, 19, 121, 123, 137, 912] ?_))))))))))))))
-      · exact done false a i out (some (guard 11))
-      · exact done true a i out (some (guard 11))
+      · exact done false a i out (some prior)
+      · exact done true a i out (some prior)
 
 end Direct.AtLeaf

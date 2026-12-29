@@ -4205,3 +4205,21 @@ fn only_the_glue_of_an_array_iterator_does_nothing() {
         }
     });
 }
+
+#[test]
+fn borrowed_lease_drop_requires_the_same_slot() {
+    use ir::PlaceElem::{Deref, Field};
+
+    use super::drops::same_borrowed_slot;
+
+    let slot = |local, index| ir::Place {
+        local,
+        projection: vec![Deref, Field { index, ty: ir::Ty::Unit }],
+    };
+    let old = slot(1, 0);
+    assert!(same_borrowed_slot(&old, &slot(1, 0)));
+    assert!(!same_borrowed_slot(&old, &slot(1, 1)));
+    assert!(!same_borrowed_slot(&old, &slot(2, 0)));
+    let plain = ir::Place { local: 1, projection: Vec::new() };
+    assert!(!same_borrowed_slot(&plain, &plain));
+}

@@ -324,6 +324,58 @@ fn an_owning_iterator_stays_out_of_signatures() {
     assert_eq!(Body::check_signature_local(1, 1, &iter, AliasingMode::NoAliasingV2), Ok(()));
 }
 
+/// A receiver temporary with this layout belongs to the ordinary table
+/// rule. Only a shared status reference can enter the cursor-specific case.
+#[test]
+fn a_six_local_table_method_can_reborrow_its_receiver() {
+    let handle = Ty::opaque_handle(91, 8, 3).unwrap();
+    let ptr =
+        Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(array_of(u8_ty(), 24)) };
+    let arc = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref(
+            format!("{}91", Ty::SERVICE_ARC_KEY),
+            8,
+            3,
+            vec![0],
+            vec![ptr],
+        )
+        .unwrap(),
+    );
+    let table = raw_struct(
+        92,
+        64,
+        vec![0, 8, 16, 24, 32, 56, 64, 64],
+        vec![
+            handle.clone(),
+            handle,
+            usize_ty(),
+            arc.clone(),
+            vec_of(u8_ty()),
+            arc,
+            Ty::Unit,
+            Ty::Unit,
+        ],
+    );
+    for i in [2, 4] {
+        for atomic in [false, true] {
+            let Ty::Struct(mut altered) = table.clone() else { unreachable!() };
+            let inner = Box::new(if i == 2 { usize_ty() } else { u8_ty() });
+            let bad = if atomic { Ty::Atomic { inner } } else { Ty::UnsafeCell { inner } };
+            assert!(bad.is_supported_v2_data());
+            altered.fields[i] = if i == 2 { bad } else { vec_of(bad) };
+            assert!(!Ty::Struct(altered).is_table());
+        }
+    }
+    let first = mutable(table);
+    assert!(first.is_table_ref());
+    let method = |temp| {
+        let locals = vec![Ty::Unit, first.clone(), usize_ty(), Ty::Unit, Ty::Bool, temp];
+        single_block_body(2, locals, vec![], Terminator::Ret, "table")
+    };
+    method(first.clone()).unwrap();
+    method(reference(Mutability::Shared, usize_ty())).unwrap();
+}
+
 /// An argument could have any count or width, also one that the library never
 /// makes. A result has one that it did make.
 #[test]

@@ -41,147 +41,176 @@ inductive Exit where
 
 abbrev Block := Option (Regs × Exit)
 
-def result (s : Regs) (dst pc : Nat) (v : Data) : Block :=
-  some (put s dst (some v), .jump pc)
-
 def actuals (s : Regs) : List Data → Option (List Data)
   | [] => some []
   | v :: rest => do some ((← read s v) :: (← actuals s rest))
 
-def core (s : Regs) (dst pc : Nat) : CoreCallOp → List Data → Block
+-- A primitive may read an alias, update its target and store a
+-- result. Keep those accesses explicit so that retaining additional
+-- dead registers cannot affect a successful step. A missing read
+-- has no successor.
+inductive Transfer where
+  | unhandled
+  | stop (e : Exit)
+  | need (i : Nat) (next : Data → Transfer)
+  | value (x : Operand) (next : Data → Transfer)
+  | args (xs : List Operand) (next : List Data → Transfer)
+  | resolve (xs : List Data) (next : List Data → Transfer)
+  | clear (i : Nat) (next : Transfer)
+  | write (i : Nat) (v : Data) (next : Transfer)
+
+def Transfer.run (s : Regs) : Transfer → Block
+  | .unhandled => none
+  | .stop e => some (s, e)
+  | .need i next => do Transfer.run s (next (← s i))
+  | .value o next => do Transfer.run s (next (← operand s o))
+  | .args os next => do Transfer.run s (next (← operands s os))
+  | .resolve xs next => do Transfer.run s (next (← actuals s xs))
+  | .clear i more => Transfer.run (put s i none) more
+  | .write i v more => Transfer.run (put s i (some v)) more
+
+def storeResult (dst pc : Nat) (v : Data) : Transfer :=
+  .write dst v (.stop (.jump pc))
+
+-- Integer records use general Vec iteration in V2. Borrowed pairs
+-- keep the private cursor. Both yield the vector in forward order.
+def forwardOp : CoreCallOp → CoreCallOp
+  | .iterator .vecIntoIter => .vecIntoIter
+  | .iterator .vecNext => .vecIntoIterNext
+  | op => op
+
+def core (dst pc : Nat) : CoreCallOp → List Data → Transfer
+  | .defaultVal .unit, [] => storeResult dst pc (.fields [])
+  -- Only the service at ArcInner.data can be borrowed. The table
+  -- projection keeps the service identity in this private slot.
+  | .arcServiceRef, [.fields [handle]] => storeResult dst pc handle
   | .intFrom .i32 false .i64 false, [.word n]
-  | .intFrom .i16 false .isize false, [.word n] => result s dst pc (.word n)
+  | .intFrom .i16 false .isize false, [.word n] => storeResult dst pc (.word n)
   | .numMidpoint .isize false, [.word a, .word b] =>
-    result s dst pc (.word (Nat.div (a + b) 2))
+    storeResult dst pc (.word (Nat.div (a + b) 2))
   | .numSaturatingSub .isize false, [.word a, .word b] =>
-    result s dst pc (.word (a - b))
-  | .memSizeOf (.int .i128 false), [] => result s dst pc (.word 16)
-  | .memSizeOf (.int .i64 false), [] => result s dst pc (.word 8)
-  | .memSizeOf (.int .i32 false), [] => result s dst pc (.word 4)
+    storeResult dst pc (.word (a - b))
+  | .memSizeOf (.int .i128 false), [] => storeResult dst pc (.word 16)
+  | .memSizeOf (.int .i64 false), [] => storeResult dst pc (.word 8)
+  | .memSizeOf (.int .i32 false), [] => storeResult dst pc (.word 4)
   | .optionIsNone _, [.column none]
   | .optionIsNone _, [.tagged 0 []]
-  | .optionIsSome _, [.tagged 1 [_]] => result s dst pc (.word 1)
+  | .optionIsSome _, [.tagged 1 [_]] => storeResult dst pc (.word 1)
   | .optionIsNone _, [.tagged 1 [_]]
-  | .optionIsSome _, [.tagged 0 []] => result s dst pc (.word 0)
-  | .optionIsNone _, [.column (some _)] => result s dst pc (.word 0)
+  | .optionIsSome _, [.tagged 0 []] => storeResult dst pc (.word 0)
+  | .optionIsNone _, [.column (some _)] => storeResult dst pc (.word 0)
   | .optionBorrow .shared _, [.tagged 0 []] =>
-    result s dst pc (.tagged 0 [])
+    storeResult dst pc (.tagged 0 [])
   | .optionBorrow .shared _, [.tagged 1 [v]] =>
-    result s dst pc (.tagged 1 [v])
+    storeResult dst pc (.tagged 1 [v])
   | .optionUnwrap _, [.tagged 1 [v]]
   | .optionFallback false, [.tagged 1 [v], _]
-  | .optionFallback true, [.tagged 1 [v]] => result s dst pc v
-  | .optionFallback false, [.tagged 0 [], v] => result s dst pc v
+  | .optionFallback true, [.tagged 1 [v]] => storeResult dst pc v
+  | .optionFallback false, [.tagged 0 [], v] => storeResult dst pc v
   | .intTryFrom .i64 false .i32 false, [.word n] =>
-    let t := put s dst (some (.tagged 0 [.word n]))
-    some (t, .assert_ (n < 2 ^ 32) pc)
+    .write dst (.tagged 0 [.word n]) (.stop (.assert_ (n < 2 ^ 32) pc))
   | .intTryFrom .isize false .i16 false, [.word n] =>
     let v := if n ≤ 65535 then Data.tagged 0 [.word n] else .tagged 1 [.fields []]
-    result s dst pc v
-  | .resultIsOk (.int .i16 false) _, [.tagged 0 [_]] => result s dst pc (.word 1)
-  | .resultIsOk (.int .i16 false) _, [.tagged 1 [_]] => result s dst pc (.word 0)
+    storeResult dst pc v
+  | .resultIsOk (.int .i16 false) _, [.tagged 0 [_]] => storeResult dst pc (.word 1)
+  | .resultIsOk (.int .i16 false) _, [.tagged 1 [_]] => storeResult dst pc (.word 0)
   | .intTryFrom .isize false .isize true, [.word n] =>
-    let t := put s dst (some (.tagged 0 [.signed (Int.ofNat n)]))
-    some (t, .assert_ (n < 2 ^ 63) pc)
-  | .resultUnwrap _ _, [.tagged 0 [v]] => result s dst pc v
-  | .sliceIsEmpty _, [.vector vs] => result s dst pc (.test (vs.length = 0))
-  | .sliceWindows, [.vector vs, .word 2] => result s dst pc (.windows vs)
-  | .sliceLast _, [.vector vs] => some (s, .last vs dst pc)
-  | .rangeLen, [.range lo hi] => result s dst pc (.word (hi - lo))
-  | .rangeClone, [.range lo hi] => result s dst pc (.range lo hi)
+    .write dst (.tagged 0 [.signed (Int.ofNat n)]) (.stop (.assert_ (n < 2 ^ 63) pc))
+  | .resultUnwrap _ _, [.tagged 0 [v]] => storeResult dst pc v
+  | .sliceIsEmpty _, [.vector vs] => storeResult dst pc (.test (vs.length = 0))
+  | .sliceWindows, [.vector vs, .word 2] => storeResult dst pc (.windows vs)
+  | .sliceLast _, [.vector vs] => .stop (.last vs dst pc)
+  | .rangeLen, [.range lo hi] => storeResult dst pc (.word (hi - lo))
+  | .rangeClone, [.range lo hi] => storeResult dst pc (.range lo hi)
   | .numCheckedSub .isize false, [.word n, .word k]
   | .numCheckedSub .i64 false, [.word n, .word k] =>
-    let t := put s dst (some (.tagged 1 [.word (n - k)]))
-    some (t, .assert_ (k ≤ n) pc)
+    .write dst (.tagged 1 [.word (n - k)]) (.stop (.assert_ (k ≤ n) pc))
   | .vecNew (.range (.int .isize false)), []
-  | .vecNew (.struct_ ..), [] => result s dst pc (.vector [])
-  | .vecPush, [.alias i, v] => do
-    let (after, room) ← match ← s i with
-      | .buffer cap xs => some (.buffer cap (xs ++ [v]), xs.length < cap)
-      | .vector xs => some (.vector (xs ++ [v]), xs.length < 2 ^ 63)
-      | _ => none
-    let t := put s i (some after)
-    some (put t dst (some (.fields [])), .assert_ room pc)
-  | .vecLen, [.buffer _ xs] => result s dst pc (.word xs.length)
-  | .vecIndex, [.buffer _ xs, .word i] => some (s, .index xs i dst pc)
-  | .vecDeref, [.buffer _ xs] => result s dst pc (.vector xs)
+  | .vecNew (.struct_ ..), [] => storeResult dst pc (.vector [])
+  | .vecPush, [.alias i, v] => .need i fun
+    | .buffer cap xs =>
+      .write i (.buffer cap (xs ++ [v])) (.write dst (.fields [])
+        (.stop (.assert_ (xs.length < cap) pc)))
+    | .vector xs =>
+      .write i (.vector (xs ++ [v])) (.write dst (.fields [])
+        (.stop (.assert_ (xs.length < 2 ^ 63) pc)))
+    | _ => .unhandled
+  | .vecLen, [.buffer _ xs] => storeResult dst pc (.word xs.length)
+  | .vecIndex, [.buffer _ xs, .word i] => .stop (.index xs i dst pc)
+  | .vecDeref, [.buffer _ xs] => storeResult dst pc (.vector xs)
   | .vecWithCapacity (.int .i8 false), [.word n] =>
-    result s dst pc (.emptyVec n)
-  | .vecResize, [.alias i, .word n, .word fill] => do
-    let .emptyVec cap ← s i | none
-    let t := put s i (some (.filled n fill))
-    some (put t dst (some (.fields [])), .assert_ (n ≤ cap) pc)
-  | .vecDerefMut, [.page xs] => result s dst pc (.page xs)
-  | .vecDerefMut, [.filled n fill] => result s dst pc (.filled n fill)
+    storeResult dst pc (.emptyVec n)
+  | .vecResize, [.alias i, .word n, .word fill] => .need i fun
+    | .emptyVec cap => .write i (.filled n fill) (.write dst (.fields [])
+        (.stop (.assert_ (n ≤ cap) pc)))
+    | _ => .unhandled
+  -- The old-value guard owns its byte vector. Its view borrows the same
+  -- image used by EitherPage::memory, including for an empty value.
+  | .vecLen, [.page xs] => storeResult dst pc (.word xs.length)
+  | .vecDeref, [.page xs]
+  | .vecDerefMut, [.page xs] => storeResult dst pc (.page xs)
+  | .vecDerefMut, [.filled n fill] => storeResult dst pc (.filled n fill)
   | .sliceLen, [.vector vs]
-  | .vecLen, [.vector vs] => result s dst pc (.word vs.length)
-  | .vecIndex, [.vector vs, .word i] => some (s, .index vs i dst pc)
-  -- Integer records use the general Vec iterator. Borrowed pairs
-  -- keep the private cursor. Both yield the vector in forward order.
-  | .iterator .vecIntoIter, [.vector vs]
+  | .vecLen, [.vector vs] => storeResult dst pc (.word vs.length)
+  | .vecIndex, [.vector vs, .word i] => .stop (.index vs i dst pc)
   | .vecIntoIter, [.vector vs] | .vecDeref, [.vector vs]
-  | .sliceIter, [.vector vs] => result s dst pc (.vector vs)
+  | .sliceIter, [.vector vs] => storeResult dst pc (.vector vs)
   | .vecDeref, [.bytes bs]
   | .cowIntoOwned, [.tagged 0 [.bytes bs]]
-  | .cowIntoOwned, [.bytes bs] => result s dst pc (.bytes bs)
-  | .cmpMin .isize false, [.word i, .word j] => result s dst pc (.word (min i j))
-  | .cmpMax .isize false, [.word i, .word j] => result s dst pc (.word (max i j))
+  | .cowIntoOwned, [.bytes bs] => storeResult dst pc (.bytes bs)
+  | .cmpMin .isize false, [.word i, .word j] => storeResult dst pc (.word (min i j))
+  | .cmpMax .isize false, [.word i, .word j] => storeResult dst pc (.word (max i j))
   | .sliceAsRefBytes, [.bytes bs]
-  | .arrayAsSlice, [.bytes bs] => result s dst pc (.bytes bs)
+  | .arrayAsSlice, [.bytes bs] => storeResult dst pc (.bytes bs)
   | .intToLeBytes .i64 false, [.word n] =>
-    result s dst pc (.bytes (Spec.little 8 n))
+    storeResult dst pc (.bytes (Spec.little 8 n))
   | .arrayTryFromSlice (.int .i8 false) n, [.bytes bs] =>
-    let t := put s dst (some (.tagged 0 [.bytes bs]))
-    some (t, .assert_ (bs.length = n) pc)
+    .write dst (.tagged 0 [.bytes bs]) (.stop (.assert_ (bs.length = n) pc))
   | .intFromLeBytes .i16 false, [.bytes bs] =>
-    result s dst pc (.word (Spec.readNat 2 bs))
+    storeResult dst pc (.word (Spec.readNat 2 bs))
   | .intFromLeBytes .i32 false, [.bytes bs] =>
-    result s dst pc (.word (Spec.readNat 4 bs))
+    storeResult dst pc (.word (Spec.readNat 4 bs))
   | .intFromLeBytes .i64 false, [.bytes bs] =>
-    result s dst pc (.word (Spec.readNat 8 bs))
+    storeResult dst pc (.word (Spec.readNat 8 bs))
   -- Follow only the successful get. The caller must prove both bounds
   -- before using the selected offset bytes.
   | .sliceGetRange (.int .i8 false), [.page bs, .range i j] =>
     let bytes := Data.bytes ((bs.drop i).take (j - i))
-    let t := put s dst (some (.tagged 1 [bytes]))
-    some (t, .assert_ (i ≤ j ∧ j ≤ bs.length) pc)
+    .write dst (.tagged 1 [bytes]) (.stop (.assert_ (i ≤ j ∧ j ≤ bs.length) pc))
   | .sliceIndexRange .shared (.int .i8 false), [.page bs, .range i j] =>
-    let t := put s dst (some (.bytes ((bs.drop i).take (j - i))))
-    some (t, .assert_ (i ≤ j ∧ j ≤ bs.length) pc)
+    .write dst (.bytes ((bs.drop i).take (j - i))) (.stop (.assert_ (i ≤ j ∧ j ≤ bs.length) pc))
   | .sliceIndexRange .mut (.int .i8 false), [.page bs, .range i j] =>
-    let t := put s dst (some (.fields [.page bs, .range i j]))
-    some (t, .assert_ (i ≤ j ∧ j ≤ bs.length) pc)
+    .write dst (.fields [.page bs, .range i j]) (.stop (.assert_ (i ≤ j ∧ j ≤ bs.length) pc))
   | .sliceCopyFromSlice (.int .i8 false), [.page bs, .page old] =>
-    some (s, .copy bs 0 bs.length old dst pc)
+    .stop (.copy bs 0 bs.length old dst pc)
   | .sliceCopyFromSlice (.int .i8 false), [.fields [.page bs, .range i j], .bytes v] =>
-    some (s, .copy bs i j v dst pc)
+    .stop (.copy bs i j v dst pc)
   | .sliceTake, [.vector vs, .word n] =>
-    result s dst pc (.vector (vs.take n))
-  | .sliceMap, [.vector vs, .fields []] => result s dst pc (.vector vs)
+    storeResult dst pc (.vector (vs.take n))
+  | .sliceMap, [.vector vs, .fields []] => storeResult dst pc (.vector vs)
   | .sliceLen, [.page xs]
-  | .sliceLen, [.bytes xs] => result s dst pc (.word xs.length)
+  | .sliceLen, [.bytes xs] => storeResult dst pc (.word xs.length)
   | .cowFromSlice, [.bytes xs]
   | .cowAsBytes, [.bytes xs] | .cowClone, [.bytes xs] =>
-    result s dst pc (.bytes xs)
+    storeResult dst pc (.bytes xs)
   | .sliceNext, [.alias i]
-  | .iterator .vecNext, [.alias i]
-  | .vecIntoIterNext, [.alias i] => do
-    let .vector vs ← s i | none
-    match vs with
-    | [] => result s dst pc (.tagged 0 [])
-    | v :: vs => result (put s i (some (.vector vs))) dst pc (.tagged 1 [v])
-  | .rangeIntoIter, [.range lo hi] => result s dst pc (.range lo hi)
-  | .rangeNext, [.alias i] => do
-    let .range lo hi ← s i | none
-    some (s, .range lo hi i dst pc)
+  | .vecIntoIterNext, [.alias i] => .need i fun
+    | .vector [] => storeResult dst pc (.tagged 0 [])
+    | .vector (v :: vs) =>
+      .write i (.vector vs) (storeResult dst pc (.tagged 1 [v]))
+    | _ => .unhandled
+  | .rangeIntoIter, [.range lo hi] => storeResult dst pc (.range lo hi)
+  | .rangeNext, [.alias i] => .need i fun
+    | .range lo hi => .stop (.range lo hi i dst pc)
+    | _ => .unhandled
   | .tryBranchOption _, [.tagged 1 [v]]
   | .tryBranchResult _ _, [.tagged 0 [v]] =>
-    result s dst pc (.tagged 0 [v])
+    storeResult dst pc (.tagged 0 [v])
   | .tryBranchResult _ _, [.tagged 1 [e]] =>
-    result s dst pc (.tagged 1 [.tagged 1 [e]])
+    storeResult dst pc (.tagged 1 [.tagged 1 [e]])
   | .fromResidualResult _ _, [.tagged 1 [e]] =>
-    result s dst pc (.tagged 1 [e])
-  | _, _ => none
+    storeResult dst pc (.tagged 1 [e])
+  | _, _ => .unhandled
 
 def findTarget (n fallback : Nat) : List (BitVec 128 × Nat) → Nat
   | [] => fallback
@@ -190,48 +219,54 @@ def findTarget (n fallback : Nat) : List (BitVec 128 × Nat) → Nat
 def target (table : SwitchTargets) (n : Nat) :=
   findTarget n table.otherwise table.branches
 
-def finish (s : Regs) : TerminatorKind → Block
-  | .goto pc => some (s, .jump pc)
-  | .return_ => do some (s, .done (← s 0))
-  | .switchInt o table => do
-    match ← operand s o with
-    | .word i => some (s, .jump (target table i))
-    | .test p => some (s, .choice p (target table 1) (target table 0))
-    | _ => none
-  | .assert o wanted _ pc .unreachable => do
-    let .test p ← operand s o | none
-    some (s, .assert_ (if wanted then p else ¬p) pc)
-  | .call id ops ⟨dst, []⟩ (some pc) .unreachable => do
-    let args ← operands s ops
-    match args with
-    | [.page page, .alias x, .alias y, span] =>
-      let .word src ← s x | none
-      let .word dest ← s y | none
-      if x = y then none else
-        some (s, .cursors id page x y src dest span dst pc)
-    | _ => some (s, .invoke id (← actuals s args) dst pc)
+def transfer : TerminatorKind → Transfer
+  | .goto pc => .stop (.jump pc)
+  | .return_ => .need 0 fun v => .stop (.done v)
+  | .switchInt o table => .value o fun
+    | .word i => .stop (.jump (target table i))
+    | .test p => .stop (.choice p (target table 1) (target table 0))
+    | _ => .unhandled
+  | .assert o wanted _ pc .unreachable => .value o fun
+    | .test p => .stop (.assert_ (if wanted then p else ¬p) pc)
+    | _ => .unhandled
+  | .call id ops ⟨dst, []⟩ (some pc) .unreachable => .args ops fun
+    | [.page page, .alias x, .alias y, span] => .need x fun
+      | .word src => .need y fun
+        | .word dest =>
+          if x = y then .unhandled
+          else .stop (.cursors id page x y src dest span dst pc)
+        | _ => .unhandled
+      | _ => .unhandled
+    | vs => .resolve vs fun vs => .stop (.invoke id vs dst pc)
   -- Project the element kind before reading the requested capacity.
   -- The two profiles use different layout IDs for a pair of slices.
   | .coreCall (.vecWithCapacity (.struct_ ..)) ops ⟨dst, []⟩ (some pc) .unreachable
   | .coreCall (.vecWithCapacity (.range (.int .isize false))) ops
-      ⟨dst, []⟩ (some pc) .unreachable => do
-    let [.word n] ← operands s ops | none
-    result s dst pc (.buffer n [])
-  | .coreCall op ops ⟨dst, []⟩ (some pc) .unreachable => do
-    core s dst pc op (← operands s ops)
-  | .callVia .optionMap id ops ⟨dst, []⟩ (some pc) .unreachable => do
-    match ← operands s ops with
-    | [.tagged 0 [], _] => result s dst pc (.tagged 0 [])
-    | [.tagged 1 [v], f] => some (s, .map id f v dst pc)
-    | _ => none
-  | .callVia .windowsAll id ops ⟨dst, []⟩ (some pc) .unreachable => do
-    let [.windows vs, .fields []] ← actuals s (← operands s ops) | none
-    some (s, .windowsAll id vs dst pc)
-  | .callVia .mappedSum id ops ⟨dst, []⟩ (some pc) .unreachable => do
-    let [.vector items] ← operands s ops | none
-    some (s, .sum id items dst pc)
-  | .drop ⟨i, []⟩ pc .unreachable => some (put s i none, .jump pc)
-  | _ => none
+      ⟨dst, []⟩ (some pc) .unreachable => .args ops fun
+    | [.word n] => storeResult dst pc (.buffer n [])
+    | _ => .unhandled
+  | .coreCall op ops ⟨dst, []⟩ (some pc) .unreachable =>
+    .args ops (core dst pc (forwardOp op))
+  | .callVia .optionMapOr id ops ⟨dst, []⟩ (some pc) .unreachable => .args ops fun
+    | [.tagged 0 [], d, _] => storeResult dst pc d
+    | [.tagged 1 [v], _, f] => .stop (.invoke id [f, v] dst pc)
+    | _ => .unhandled
+  | .callVia .optionMap id ops ⟨dst, []⟩ (some pc) .unreachable => .args ops fun
+    | [.tagged 0 [], _] => storeResult dst pc (.tagged 0 [])
+    | [.tagged 1 [v], f] => .stop (.map id f v dst pc)
+    | _ => .unhandled
+  | .callVia .windowsAll id ops ⟨dst, []⟩ (some pc) .unreachable =>
+    .args ops fun vs => .resolve vs fun
+      | [.windows xs, .fields []] => .stop (.windowsAll id xs dst pc)
+      | _ => .unhandled
+  | .callVia .mappedSum id ops ⟨dst, []⟩ (some pc) .unreachable => .args ops fun
+    | [.vector items] => .stop (.sum id items dst pc)
+    | _ => .unhandled
+  | .drop ⟨i, []⟩ pc .unreachable => .clear i (.stop (.jump pc))
+  | _ => .unhandled
+
+def finish (s : Regs) (op : TerminatorKind) : Block :=
+  (transfer op).run s
 
 def step (b : Body) (pc : Nat) (s : Regs) : Block := do
   let block ← b.basicBlocks[pc]?

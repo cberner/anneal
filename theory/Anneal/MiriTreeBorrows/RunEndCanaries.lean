@@ -609,161 +609,174 @@ theorem canary_run_end_operations (op : CoreCallOp) :
         makesUnchecked op := by
   cases op <;> rfl
 
-/-- Whether `ty` is a struct that begins with a reference and has the handle of
-a store in it, such as a transaction. -/
+/-- Whether `ty` is a struct that begins with a reference or an opaque
+handle and contains a store handle, as in a transaction or a table. -/
 private def HasStore (ty : MirTy) : Prop :=
   tyHasHeapHandleTb ty = true ∧
-    ∃ l m pt fields, ty = .struct_ l (.ref m pt :: fields)
+    ∃ l field fields, ty = .struct_ l (field :: fields) ∧
+      ((∃ m pt, field = .ref m pt) ∨ ∃ a, field = .opaqueHandle a)
 
 private theorem store_field {ty : MirTy} (h : isServiceFieldV2 ty = true) :
     ∃ l, ty = .ref .shared (.opaqueHandle l) := by
-  cases ClassicalEm.prop_em (∃ l, ty = .ref .shared (.opaqueHandle l)) with
-  | inl hty => exact hty
-  | inr hty =>
-    rw [isServiceFieldV2.eq_2 ty (fun l e => hty ⟨l, e⟩)] at h
-    cases h
+  induction ty using isServiceFieldV2.fun_cases with
+  | case1 => exact ⟨_, rfl⟩
+  | case2 t other => rw [isServiceFieldV2.eq_2 t other] at h; cases h
 
 private theorem record_store {ty : MirTy} (h : isTxnRecord ty = true) :
     HasStore ty := by
-  cases ClassicalEm.prop_em (∃ l root store elem arc i, ty = .struct_ l
-    [.ref .mut root, store, .ref .mut (.vec elem), arc, .unit, .unit,
-      .struct_ ⟨i, 0, 0, [0]⟩ [.unit]]) with
-  | inl hty =>
-    exact match hty with
-    | ⟨l, root, store, elem, arc, i, e⟩ => by
+  induction ty using isTxnRecord.fun_cases with
+  | case1 l root store elem tracker i =>
+    unfold isTxnRecord at h
+    cases store_field (bool_and_right (bool_and_left (bool_and_left
+      (bool_and_left h)))) with
+    | intro l' e =>
       subst e
-      rw [isTxnRecord.eq_1] at h
-      cases store_field (bool_and_right (bool_and_left (bool_and_left
-        (bool_and_left h)))) with
-      | intro l' e =>
-        subst e
-        exact ⟨Bool.or_true (tyHasHeapHandleTb root), l, .mut, root, _, rfl⟩
-  | inr hty =>
-    rw [isTxnRecord.eq_2 ty (fun l root store elem arc i e =>
-      hty ⟨l, root, store, elem, arc, i, e⟩)] at h
-    cases h
+      exact ⟨Bool.or_true (tyHasHeapHandleTb root), l, _, _, rfl,
+        .inl ⟨_, _, rfl⟩⟩
+  | case2 t other => rw [isTxnRecord.eq_2 t other] at h; cases h
 
 private theorem factory_store {ty : MirTy} (h : isLeafFactory ty = true) :
     HasStore ty := by
-  cases ClassicalEm.prop_em (∃ i store arc entries, ty = .struct_
-    ⟨i, 40, 3, [0, 8, 16, 24, 32]⟩ [store, arc,
-      .ref .shared (.option (.int .isize false)),
-      .ref .shared (.option (.int .isize false)), entries]) with
-  | inl hty =>
-    exact match hty with
-    | ⟨i, store, arc, entries, e⟩ => by
+  induction ty using isLeafFactory.fun_cases with
+  | case1 =>
+    cases store_field (bool_and_right (bool_and_left (bool_and_left h))) with
+    | intro l e =>
       subst e
-      rw [isLeafFactory.eq_1] at h
-      cases store_field (bool_and_right (bool_and_left (bool_and_left h)))
-        with
-      | intro l e =>
-        subst e
-        exact ⟨rfl, _, .shared, _, _, rfl⟩
-  | inr hty =>
-    rw [isLeafFactory.eq_2 ty (fun i store arc entries e =>
-      hty ⟨i, store, arc, entries, e⟩)] at h
-    cases h
+      exact ⟨rfl, _, _, _, rfl, .inl ⟨_, _, rfl⟩⟩
+  | case2 t other => rw [isLeafFactory.eq_2 t other] at h; cases h
 
-/-- Where a body has its transaction: in the result if it makes one, or else
-behind the first argument. -/
+private theorem table_store {ty : MirTy} (h : isTableOwner ty = true) :
+    HasStore ty := by
+  induction ty using isTableOwner.fun_cases with
+  | case1 => exact ⟨rfl, _, _, _, rfl, .inr ⟨_, rfl⟩⟩
+  | case2 t other => rw [isTableOwner.eq_2 t other] at h; cases h
+
+/-- Neither of the raw-pointer exceptions allows a receiver that begins with a
+reference or an opaque handle. Arc copying needs a page record. Bound queries
+need an owner or an inert value. -/
+private theorem no_exception {ret field : MirTy} {m : Mutability}
+    {l : StructLayout} {fs rest : List MirTy}
+    (shape : (∃ m pt, field = .ref m pt) ∨ ∃ a, field = .opaqueHandle a) :
+    tbArcCopyLocals (ret :: .ref m (.struct_ l (field :: fs)) :: rest) =
+        false ∧
+      tbBoundQueryTypes
+        (ret :: .ref m (.struct_ l (field :: fs)) :: rest) = false := by
+  have hfield : (tbBoundOwner field ||
+      (!tyHasRawPtrTb field && !tyHasHeapHandleTb field &&
+        !tyHasRefV2 field && !tyContainsUnsafeCellOrAtomic field)) =
+        false := by
+    cases shape with
+    | inr opaqueHead =>
+      exact match opaqueHead with
+      | ⟨_, e⟩ => by subst e; rfl
+    | inl refHead =>
+      exact match refHead with
+      | ⟨_, _, e⟩ => by
+        subst e
+        change (false || (_ && false && _)) = false
+        rw [Bool.false_or, Bool.and_false, Bool.false_and]
+  constructor
+  · refine tbArcCopyLocals.fun_cases (fun ts =>
+      ts = ret :: .ref m (.struct_ l (field :: fs)) :: rest →
+        tbArcCopyLocals ts = false) ?_ ?_ ?_ _ rfl
+    · intro _ _ _ _ _ _ _ _ _ _ eq
+      cases eq
+      cases shape with
+      | inl h => exact match h with | ⟨_, _, e⟩ => by cases e
+      | inr h => exact match h with | ⟨_, e⟩ => by cases e
+    · exact fun _ _ _ _ _ _ _ _ h _ => tbArcCopyLocals.eq_2 _ _ _ _ _ _ _ _ h
+    · exact fun _ h _ => tbArcCopyLocals.eq_3 _ h
+  · refine tbBoundQueryTypes.fun_cases (fun ts =>
+      ts = ret :: .ref m (.struct_ l (field :: fs)) :: rest →
+        tbBoundQueryTypes ts = false) ?_ ?_ ?_ _ rfl
+    · intro _ _ _ _ _ _ _ _ _ eq
+      cases eq
+      rw [tbBoundQueryTypes.eq_1]
+      dsimp only
+      rw [List.all_cons, hfield, Bool.false_and, Bool.and_false,
+        Bool.false_and]
+    · exact fun _ _ _ _ _ h _ => tbBoundQueryTypes.eq_2 _ _ _ _ _ h
+    · exact fun _ h _ => tbBoundQueryTypes.eq_3 _ h
+
+/-- A local contains a heap handle and neither raw-pointer exception applies. -/
+private def StoreLocals (tys : List MirTy) : Prop :=
+  tys.any tyHasHeapHandleTb = true ∧ tbArcCopyLocals tys = false ∧
+    tbBoundQueryTypes tys = false
+
+private theorem receiver_store {ret ty : MirTy} {m : Mutability}
+    {rest : List MirTy} (h : HasStore ty) :
+    StoreLocals (ret :: .ref m ty :: rest) := by
+  exact match h with
+  | ⟨hhandle, _, _, _, e, shape⟩ => by
+    refine ⟨?_, ?_⟩
+    · rw [List.any_cons, List.any_cons]
+      change (_ || (tyHasHeapHandleTb ty || _)) = true
+      rw [hhandle, Bool.true_or, Bool.or_true]
+    · subst e
+      exact no_exception shape
+
+private theorem transaction_receiver {m : Mutability} {ty : MirTy}
+    (h : isTxnRef (.ref m ty) = true) : HasStore ty := by
+  cases (bool_or_eq_true_iff (isTxnRecord ty) (isTableOwner ty)).mp h with
+  | inl h => exact record_store h
+  | inr h => exact table_store h
+
+private theorem transaction_store {ret first : MirTy} {rest : List MirTy}
+    (h : isTxnRef first = true) : StoreLocals (ret :: first :: rest) := by
+  cases first with
+  | ref m ty => exact receiver_store (transaction_receiver h)
+  | _ => cases h
+
+private theorem check_or_run {check yes run : Bool} {P : Prop}
+    (h : (if check then yes else run) = true)
+    (hit : check = true → P) (next : run = true → P) : P := by
+  cases check with
+  | false => exact next h
+  | true => exact hit rfl
+
+/-- Transaction constructors return a store. Readers and writers borrow it
+through the first argument. -/
 private theorem locals_store {buffer : MirTy → Bool} {count : Nat}
     {tys : List MirTy} (h : transactionLocalsWith buffer count tys = true) :
-    ∃ ret first rest, tys = ret :: first :: rest ∧
-      (HasStore ret ∨ ∃ m ty, first = .ref m ty ∧ HasStore ty) := by
+    StoreLocals tys := by
   cases tys with
   | nil => cases h
   | cons ret tys =>
     cases tys with
     | nil => cases h
     | cons first rest =>
-      refine ⟨ret, first, rest, rfl, ?_⟩
-      cases hret : isTxnRecord ret with
-      | true => exact .inl (record_store hret)
-      | false =>
-        refine .inr ?_
-        cases hfactory : isLeafFactoryRef first with
-        | true =>
-          cases first with
-          | ref m ty =>
-            cases m with
-            | shared => exact ⟨_, ty, rfl, factory_store hfactory⟩
-            | _ => cases hfactory
-          | _ => cases hfactory
-        | false =>
-          cases hfirst : isTxnRef first with
-          | true =>
-            cases first with
-            | ref m ty => exact ⟨m, ty, rfl, record_store hfirst⟩
-            | _ => cases hfirst
-          | false =>
-            have hquery : isTxnQuery first = false := by
-              cases first with
-              | ref m ty =>
-                cases m with
-                | shared => exact hfirst
-                | _ => rfl
-              | _ => rfl
-            unfold transactionLocalsWith at h
-            dsimp only at h
-            rw [hret, ite_false_of (fun h => nomatch h), hfactory,
-              ite_false_of (fun h => nomatch h), hquery, Bool.false_and,
-              ite_false_of (fun h => nomatch h), hfirst, Bool.and_false,
-              Bool.false_and, Bool.false_and, Bool.false_and] at h
-            cases h
-
-/-- The two bodies that may have a raw pointer next to a `Vec` or a handle are
-no body with a transaction (`tbArcCopyResult` and `tbBoundQuery`). -/
-private theorem no_exception {ret pt : MirTy} {m m' : Mutability}
-    {l : StructLayout} {fs rest : List MirTy} :
-    tbArcCopyLocals (ret :: .ref m (.struct_ l (.ref m' pt :: fs)) :: rest) =
-        false ∧
-      tbBoundQueryTypes
-        (ret :: .ref m (.struct_ l (.ref m' pt :: fs)) :: rest) = false := by
-  constructor
-  · cases ClassicalEm.prop_em (∃ l' page parts a b c d recv,
-      ret :: .ref m (.struct_ l (.ref m' pt :: fs)) :: rest =
-        [.vec (.int .i8 false), .ref .shared (.struct_ l' (page :: parts)), a,
-          b, c, d, .ref .shared recv, .range (.int .isize false),
-          .ref .shared (.range (.int .isize false))]) with
-    | inl hx =>
-      exact match hx with
-      | ⟨_, _, _, _, _, _, _, _, e⟩ => by
-        cases e
-        rfl
-    | inr hx =>
-      exact tbArcCopyLocals.eq_3 _ fun l' page parts a b c d recv e =>
-        hx ⟨l', page, parts, a, b, c, d, recv, e⟩
-  · cases ClassicalEm.prop_em (∃ l' fields' entry i rest',
-      ret :: .ref m (.struct_ l (.ref m' pt :: fs)) :: rest =
-        .bool :: .ref .shared (.struct_ l' fields') :: entry :: .enum i ::
-          rest') with
-    | inr hx =>
-      exact tbBoundQueryTypes.eq_3 _ fun l' fields' entry i rest' e =>
-        hx ⟨l', fields', entry, i, rest', e⟩
-    | inl hx =>
-      exact match hx with
-      | ⟨_, _, entry, i, rest', e⟩ => by
-        cases e
-        cases ClassicalEm.prop_em (∃ l1 l2 slot siblings parts, entry =
-          .ref .shared (.struct_ l1 (.struct_ l2 (slot :: siblings) ::
-            parts))) with
-        | inr hentry =>
-          exact tbBoundQueryTypes.eq_2 _ _ _ _ _
-            fun l1 l2 slot siblings parts e =>
-              hentry ⟨l1, l2, slot, siblings, parts, e⟩
-        | inl hentry =>
-          exact match hentry with
-          | ⟨_, _, _, _, _, e⟩ => by
-            cases e
-            have hfield : (tbBoundOwner (.ref m' pt) ||
-                (!tyHasRawPtrTb (.ref m' pt) &&
-                  !tyHasHeapHandleTb (.ref m' pt) && !tyHasRefV2 (.ref m' pt) &&
-                  !tyContainsUnsafeCellOrAtomic (.ref m' pt))) = false := by
-              change (false || (_ && false && _)) = false
-              rw [Bool.false_or, Bool.and_false, Bool.false_and]
-            rw [tbBoundQueryTypes.eq_1, List.all_cons]
-            dsimp only
-            rw [hfield, Bool.false_and, Bool.and_false, Bool.false_and]
+      unfold transactionLocalsWith at h
+      dsimp only at h
+      refine check_or_run h ?_ ?_
+      · intro record
+        exact match record_store record with
+        | ⟨hhandle, _, _, _, e, _⟩ => by
+          refine ⟨?_, ?_⟩
+          · rw [List.any_cons, hhandle, Bool.true_or]
+          · subst e
+            exact ⟨rfl, rfl⟩
+      intro h
+      refine check_or_run h ?_ ?_
+      · intro factory
+        cases first with
+        | ref m ty =>
+          cases m with
+          | shared => exact receiver_store (factory_store factory)
+          | _ => cases factory
+        | _ => cases factory
+      intro h
+      refine check_or_run h ?_ ?_
+      · intro test
+        have query := bool_and_left test
+        cases first with
+        | ref m ty =>
+          cases m with
+          | shared => exact receiver_store (record_store query)
+          | _ => cases query
+        | _ => cases query
+      intro h
+      exact transaction_store (bool_and_right (bool_and_left
+        (bool_and_left (bool_and_left h))))
 
 /-- A body with a transaction (`isTxnLocal`) has the handle of a store. So the
 model does not run it if it has a raw pointer besides the one in the `Arc` of
@@ -775,29 +788,7 @@ theorem canary_run_end_transaction {buffer : MirTy → Bool} {body : Body}
     body.locals.any tyHasHeapHandleTb = true ∧
       bodyMixesHeapHandleAndRawPtrTb body = bodyHasRawPtrLocalTb body ∧
       ∀ callee direct, tbArcViewConflict body callee direct = true := by
-  have hlocals : body.locals.any tyHasHeapHandleTb = true ∧
-      tbArcCopyLocals body.locals = false ∧
-      tbBoundQueryTypes body.locals = false :=
-    match locals_store h with
-    | ⟨ret, first, rest, htys, hstore⟩ => by
-      rw [htys]
-      cases hstore with
-      | inl hret =>
-        exact match hret with
-        | ⟨hhandle, _, _, _, _, e⟩ => by
-          rw [List.any_cons, hhandle, Bool.true_or]
-          subst e
-          exact ⟨rfl, rfl, rfl⟩
-      | inr hfirst =>
-        exact match hfirst with
-        | ⟨m, ty, e, hhandle, _, _, _, _, e'⟩ => by
-          subst e
-          refine ⟨?_, ?_⟩
-          · rw [List.any_cons, List.any_cons]
-            change (_ || (tyHasHeapHandleTb ty || _)) = true
-            rw [hhandle, Bool.true_or, Bool.or_true]
-          · subst e'
-            exact no_exception
+  have hlocals := locals_store h
   have hcopy : tbArcCopyResult body = false := by
     unfold tbArcCopyResult
     rw [hlocals.2.1, Bool.and_false, Bool.false_and]

@@ -33,6 +33,18 @@ import RestoreCodeProof
 import BuddyCodeProof
 import HorizonProof
 import BuddyProof
+import AllocatorCallsProof
+import MemoryOpsProof
+import CutoffProof
+import PageListProof
+import QueueIndexProof
+import CallbackProof
+import ServiceReuse
+import GuardDropProof
+import NativePostProof
+import RollbackOpsProof
+import PhysicalDriverProof
+import HeldGuardProof
 import ReclaimClient
 import QueryProof
 import DelayedProof
@@ -61,6 +73,16 @@ theorem sweeps : Spec.SweepCode :=
   ⟨HorizonCode.law, TableCode.law, QueueCode.law, TrackingCode.law, SaveCode.law,
     RestoreCode.law, BuddyCode.law, RepairCode.law⟩
 
+theorem allocator : Spec.Allocator :=
+  ⟨AllocatorCalls.law, BitmapOps.law, BitmapPool.law, Shards.law,
+    PageTracking.law, MemoryOps.law, LivePins.law, Cutoff.law,
+    PageListCodec.law, QueueIndex.law, Unpersisted.law, Callbacks.law,
+    SweepPlan.law, NativeSweep.law, ServiceOps.law, GuardDrop.law,
+    QueueStore.law, QueueJournal.law, NativePrepare.law, DirectDrain.law,
+    NativePost.law, RollbackOps.law,
+    NativeDispatch.law, RestoreRows.law, PhysicalDriver.law,
+    HeldGuard.law⟩
+
 open Isolation in
 theorem histories : Spec.Histories Captured.program :=
   ⟨readLaw, invariant, operations, cleanupLaw, installLaw, exitLaw,
@@ -84,7 +106,7 @@ theorem verify : Expected.claim := by
         Outcome.law, WriterNative.law⟩, copying,
       ⟨increment, sweeps, Reclaim.horizons, Buddy.law, Reclaim.law,
         Reclaim.publication, Reclaim.workLaw, Reclaim.handoff, Reclaim.DeferredQueue.law,
-        Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw⟩, histories, Links.law,
+        Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw, allocator⟩, histories, Links.law,
       ControllerPath.law⟩
 
 end Proof

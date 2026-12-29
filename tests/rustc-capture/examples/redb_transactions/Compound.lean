@@ -249,13 +249,7 @@ theorem removeOnDrop :
   have eq : Post.toClose = v := Option.some.inj live
   subst v
   have step := drop raw rfl [3] [44] (root 0) shrunk none single rfl
-  have leafOk : db.tableTree released.disk.arena.store shrunk single := by
-    refine ⟨0, [1], .cons List.not_mem_nil .nil, .leaf (raw := raw) rfl rfl ?_
-      single.sorted⟩
-    refine ⟨by simp [single], by decide, ?_, by decide⟩
-    intro e mem
-    rw [(List.mem_cons.mp mem).resolve_right List.not_mem_nil]
-    exact ⟨rfl, rfl⟩
+  have leafOk := singleLeaf (s := released.disk.arena.store) (p := 1) rfl
   have done := step ⟨update_at_gap [3] [] single.entries (some [44]) none gap
     (pair 44).sorted single.sorted, leafOk⟩
   exact ⟨openingOk.append done.1, rfl, rfl,

@@ -109,12 +109,12 @@
 //!
 //! Pages.lean and Ownership.lean track the global set of live extents
 //! and the current writer's private subset. Reuse the M1 permission and
-//! disjointness predicates via routing(). Assume faithful finite sets,
-//! coherent cache reads of live pages, whole-extent storage operations,
-//! and page numbers normalized by the decoder. Each allocation must come
-//! from free space. Reclaiming old pages and irrevocably claiming private
-//! system metadata require separate evidence from the free-page protocol.
-//! The filter may have arbitrary collisions. A buffer can outlive a page.
+//! disjointness predicates via routing(). Shards.lean interprets the
+//! private hash sets and sticky filter, including collisions. PageTracking
+//! checks the separate data tracker and its reset and close results.
+//! MemoryOps derives permissions and conditional retirement from these
+//! structures. Assume coherent cache reads, whole-extent I/O and normalized
+//! page identities. A buffer can outlive a page.
 //!
 //! Gates.lean follows the ownership branches. Path.lean and Moves.lean
 //! derive the permissions used by the M1/M3 edits. Directory.lean covers
@@ -132,12 +132,17 @@
 //!
 //! Horizons.lean, Pins.lean and Reclaim.lean model the reader, savepoint
 //! and durable-ancestor pins, both freed tables, and the pending queues.
-//! Follow the checked calls under lock, assuming ordered key iteration,
-//! correct serialization, unique normalized page identities and faithful
-//! allocation and retirement indexes. Assume checked arithmetic throughout
-//! (including counts, pagination and savepoint IDs). Retirement.lean gives
-//! the journal update, restore and purge laws. M3 supplies release lists
-//! and page lineage within each tree. Different versions may share pages.
+//! LivePins counts references and Cutoff computes the sorted-key queries
+//! and savepoint horizon. QueueIndex decodes the input rows. RestoreRows
+//! combines paginated data allocations with the pending allocation map.
+//! Assume ordered collection iteration, checked arithmetic (including
+//! counts, pagination and savepoint IDs), and M3 services for the tree
+//! frames, allocation and retirement indexes, and page lineage.
+//! Callbacks.lean follows process_unpersisted_data_freed instantiated
+//! at process_freed_pages_nondurable, including the nested retain
+//! closure and the volatile page release. NativeSweep computes processed
+//! ids and the callback prefix. ServiceOps checks individual claims,
+//! adoption, frees and edits against the same allocator state.
 //!
 //! Handoff.lean splits stored records from the immediate system drain,
 //! including allocator snapshot retries. DeferredQueue.lean follows both
@@ -145,9 +150,19 @@
 //! deferred writer to drain the resulting vector. Its work flag is the
 //! disjunction of the actual data and system storage replies.
 //!
-//! Buddy.lean proves the interval and freshness laws for free, split,
-//! coalesce and reissue. Assume faithful free bitmap operations and region
-//! layout, growth into unused space, and shrinkage confined to free space.
+//! BitmapOps follows the u64 search and word updates. BitmapPool derives
+//! Buddy grants from the unset leaf bits, even with inaccurate hints.
+//! The file supplies the initial region geometry and free bit layout.
+//! Growth has to extend beyond the old extents. Withdrawal requires a
+//! free extent. Buddy.lean proves the interval and freshness laws for
+//! free, split, coalesce and reissue, including different page orders.
+//! RollbackOps accounts for each free position across buddy merges.
+//! On rollback_growth a failed storage resize leaves the allocator
+//! as it was after the drain.
+//! On success the layout service supplies the saved bounds. Discard
+//! drops the higher region bitmaps. Reserve follows the splits in the
+//! last retained region. These operations determine exactly which
+//! positions are still free.
 //! Work.lean combines the allocator with the writer ledger, including
 //! reset, rollback and adoption of volatile epilogue pages only after
 //! rollback is impossible. AllocatorView.lean relates returned extents to
@@ -192,10 +207,15 @@
 //! service inputs and derives outcomes. M3 supplies ordered rows and
 //! in-memory vectors matching the journal after any restore, including
 //! empty system keys and the pagination of data when persisted.
-//! SweepTrace.lean follows the projected loops on those inputs. To use
-//! Driver.Run, match each physical call and its frame to the projection.
-//! This remains a production obligation. The loop interpreter assumes
-//! faithful service order, membership tests and branch replies.
+//! NativeDispatch.lean derives the SweepTrace and publication outcomes
+//! from the service inputs. QueueJournal checks both vectors against
+//! the allocator's actual deferred pages. DirectDrain checks the calls
+//! permitted after publication. PhysicalDriver derives Driver.Run from
+//! these operations, without assuming the allocator decisions, grants,
+//! extracted pages, processed ids or history. The service boundary still
+//! requires actual tree calls, primitive frames and their order. HeldGuard
+//! uses this driver across a delayed deletion. PhysicalSequence starts
+//! with an empty file, tests the final pin and reissues the old page.
 //! PreSweep.lean specifies the processed ids and eligible releases,
 //! including failed claims and pagination gaps. A preparation error
 //! before the sweep cannot free an old retirement. During a scan only
@@ -280,6 +300,7 @@ const MODULES: &[(&str, &str)] = &[
     ("UnpersistedMir", "specification"),
     ("SaveMir", "specification"),
     ("BuddyMir", "specification"),
+    ("BitmapMir", "specification"),
     ("SlotMir", "specification"),
     ("Slots", "specification"),
     ("ReadCode", "specification"),
@@ -360,6 +381,33 @@ const MODULES: &[(&str, &str)] = &[
     ("WriterAbort", "specification"),
     ("WriterClose", "specification"),
     ("WriterNative", "specification"),
+    ("AllocatorCalls", "specification"),
+    ("BitmapOps", "specification"),
+    ("BitmapPool", "specification"),
+    ("Shards", "specification"),
+    ("PageTracking", "specification"),
+    ("MemoryOps", "specification"),
+    ("FileSpace", "specification"),
+    ("LivePins", "specification"),
+    ("Cutoff", "specification"),
+    ("PageListCodec", "specification"),
+    ("QueueIndex", "specification"),
+    ("Unpersisted", "specification"),
+    ("Callbacks", "specification"),
+    ("SweepPlan", "specification"),
+    ("NativeSweep", "specification"),
+    ("ServiceOps", "specification"),
+    ("GuardDrop", "specification"),
+    ("QueueStore", "specification"),
+    ("QueueJournal", "specification"),
+    ("NativePrepare", "specification"),
+    ("DirectDrain", "specification"),
+    ("NativePost", "specification"),
+    ("RollbackOps", "specification"),
+    ("NativeDispatch", "specification"),
+    ("RestoreRows", "specification"),
+    ("PhysicalDriver", "specification"),
+    ("HeldGuard", "specification"),
     ("Spec", "specification"),
     ("NativeClient", "proof"),
     ("NativeProof", "proof"),
@@ -469,6 +517,60 @@ const MODULES: &[(&str, &str)] = &[
     ("WriterCloseProof", "proof"),
     ("WriterNativeClient", "proof"),
     ("WriterNativeProof", "proof"),
+    ("AllocatorCallsProof", "proof"),
+    ("BitmapClient", "proof"),
+    ("BitmapProof", "proof"),
+    ("BitmapPoolClient", "proof"),
+    ("Enumeration", "proof"),
+    ("BitmapPoolProof", "proof"),
+    ("ShardsClient", "proof"),
+    ("ShardsProof", "proof"),
+    ("PageTrackingProof", "proof"),
+    ("MemoryOpsClient", "proof"),
+    ("MemoryOpsProof", "proof"),
+    ("FileSpaceProof", "proof"),
+    ("LivePinsClient", "proof"),
+    ("LivePinsProof", "proof"),
+    ("CutoffClient", "proof"),
+    ("CutoffProof", "proof"),
+    ("PageListClient", "proof"),
+    ("PageListProof", "proof"),
+    ("QueueIndexClient", "proof"),
+    ("QueueIndexProof", "proof"),
+    ("UnpersistedClient", "proof"),
+    ("UnpersistedProof", "proof"),
+    ("CallbackClient", "proof"),
+    ("CallbackProof", "proof"),
+    ("SweepPlanClient", "proof"),
+    ("SweepPlanProof", "proof"),
+    ("NativeSweepClient", "proof"),
+    ("NativeSweepProof", "proof"),
+    ("ServiceOpsClient", "proof"),
+    ("ServiceOpsProof", "proof"),
+    ("ServiceReuse", "proof"),
+    ("GuardDropClient", "proof"),
+    ("GuardDropProof", "proof"),
+    ("QueueStoreClient", "proof"),
+    ("QueueStoreProof", "proof"),
+    ("QueueJournalClient", "proof"),
+    ("QueueJournalProof", "proof"),
+    ("NativePrepareClient", "proof"),
+    ("NativePrepareProof", "proof"),
+    ("DirectDrainClient", "proof"),
+    ("DirectDrainProof", "proof"),
+    ("NativePostClient", "proof"),
+    ("NativePostProof", "proof"),
+    ("RollbackOpsClient", "proof"),
+    ("RollbackOpsProof", "proof"),
+    ("NativeDispatchClient", "proof"),
+    ("NativeDispatchProof", "proof"),
+    ("RestoreRowsClient", "proof"),
+    ("RestoreRowsProof", "proof"),
+    ("PhysicalDriverClient", "proof"),
+    ("PhysicalDriverProof", "proof"),
+    ("PhysicalSequence", "proof"),
+    ("HeldGuardClient", "proof"),
+    ("HeldGuardProof", "proof"),
     ("Proof", "proof"),
 ];
 
@@ -520,6 +622,7 @@ const CONTROLLERS: &[(&str, Methods)] = &[
     ("GapMir", methods::GAP_PATHS),
     ("DraftMir", methods::DRAFT_PATHS),
     ("BuddyMir", methods::BUDDY_PATHS),
+    ("BitmapMir", methods::BITMAP_PATHS),
     ("SaveMir", methods::SAVE_PATHS),
     ("UnpersistedMir", methods::UNPERSISTED_PATHS),
     ("TableMir", methods::TABLE_PATHS),

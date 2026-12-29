@@ -43,9 +43,42 @@ type Result<T> = std::result::Result<T, String>;
 pub struct Item {
     pub label: String,
     pub path: String,
-    /// Instantiate with the unique direct call from this caller.
+    /// Instantiate at a direct call from this caller. For a closure,
+    /// use the call to its enclosing method and the closure aggregate
+    /// in that instantiated method.
     pub caller: Option<String>,
+    /// Optional generic wrapper on the path from caller to target.
+    /// Instantiate its unique direct call first, then follow its MIR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// An explicit basic block disambiguates repeated direct calls.
+    /// Without a block exactly one call must match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_block: Option<u32>,
     pub promoted: Option<u32>,
+}
+
+// A label names the result in Lean. Identify the observed site by its
+// path, caller, optional wrapper, promotion and choice of call block.
+type Route = (String, Option<String>, Option<String>, Option<u32>);
+
+#[derive(Default)]
+struct Bindings {
+    blocks: BTreeMap<Route, BTreeSet<Option<u32>>>,
+}
+
+impl Bindings {
+    fn insert(&mut self, item: &Item) -> bool {
+        let route = (item.path.clone(), item.caller.clone(), item.via.clone(), item.promoted);
+        let blocks = self.blocks.entry(route).or_default();
+        // Omitting a block requires a unique call. Any explicit selection
+        // on that route would have to name the same site. Multiple sites
+        // must all name distinct blocks, in either insertion order.
+        if !blocks.is_empty() && (item.call_block.is_none() || blocks.contains(&None)) {
+            return false;
+        }
+        blocks.insert(item.call_block)
+    }
 }
 
 #[derive(Deserialize)]
@@ -307,6 +340,41 @@ impl<'tcx> Encoder<'tcx> {
         Ok(())
     }
 
+    // Use the whole substitution, including the enclosing method's
+    // parameters, from the emitted "Closure(DefId, GenericArgsRef<'tcx>)".
+    // Check the instance with the same helper as executable capture.
+    // "Instance::new_raw(def_id, args)"
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1554-L1563
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/instance.rs#L704-L716
+    fn nested(
+        &self,
+        out: &mut String,
+        item: &Item,
+        id: LocalDefId,
+        parent: &mir::Body<'tcx>,
+    ) -> Result<()> {
+        let tcx = self.0;
+        let mut found = None;
+        for block in parent.basic_blocks.iter() {
+            for statement in &block.statements {
+                if let StatementKind::Assign(assign) = &statement.kind
+                    && let Rvalue::Aggregate(kind, _) = &assign.1
+                    && let AggregateKind::Closure(def, args) = **kind
+                    && def == id.to_def_id()
+                {
+                    let ty = ty::Ty::new_closure(tcx, def, args);
+                    let instance = crate::extract::observed_closure(tcx, ty)?;
+                    if found.replace((instance, ty)).is_some() {
+                        return Err("ambiguous MIR observation closure aggregate".into());
+                    }
+                }
+            }
+        }
+        let (instance, ty) = found.ok_or("missing MIR observation closure aggregate")?;
+        let resolved = crate::mono::instantiate_resolved(tcx, instance)?;
+        self.body(out, &item.label, &item.path, ty, &resolved.body)
+    }
+
     // Use only the arguments rustc inferred at a direct call. In particular
     // do not invent a nameable replacement for an anonymous closure type.
     // "query mir_drops_elaborated_and_const_checked(key: LocalDefId)"
@@ -358,27 +426,51 @@ impl<'tcx> Encoder<'tcx> {
             }
             (Some(caller), None) => {
                 let from = raw(resolve(caller)?)?;
-                let mut calls = from.basic_blocks.iter().filter_map(|bb| {
-                    if let TerminatorKind::Call { func: Operand::Constant(c), .. } =
-                        &bb.terminator().kind
-                        && let ty::FnDef(def, args) = *c.const_.ty().kind()
-                        && def == id.to_def_id()
-                    {
-                        return Some((c.const_.ty(), args));
+                let target = if tcx.def_kind(id) == DefKind::Closure {
+                    crate::extract::closure_definition(tcx, id.to_def_id())?.1
+                } else {
+                    id
+                };
+                let call = |body: &mir::Body<'tcx>, target: LocalDefId, block: Option<u32>| {
+                    let mut calls = body.basic_blocks.iter_enumerated().filter_map(|(pc, bb)| {
+                        if block.is_some_and(|n| n != pc.as_u32()) {
+                            return None;
+                        }
+                        if let TerminatorKind::Call { func: Operand::Constant(c), .. } =
+                            &bb.terminator().kind
+                            && let ty::FnDef(def, args) = *c.const_.ty().kind()
+                            && def == target.to_def_id()
+                        {
+                            return Some((c.const_.ty(), args));
+                        }
+                        None
+                    });
+                    let (ty, args) = calls.next().ok_or("missing MIR observation call site")?;
+                    if calls.next().is_some() {
+                        return Err("ambiguous MIR observation call site".to_owned());
                     }
-                    None
-                });
-                let (ty, args) = calls.next().ok_or("missing MIR observation call site")?;
-                if calls.next().is_some() {
-                    return Err("ambiguous MIR observation call site".into());
+                    let instance = crate::mono::resolve_concrete_instance(
+                        tcx,
+                        target.to_def_id(),
+                        args,
+                        path,
+                    )?;
+                    if instance.def_id() != target.to_def_id() {
+                        return Err("MIR observation dispatch changed target".to_owned());
+                    }
+                    Ok((ty, crate::mono::instantiate_resolved(tcx, instance)?))
+                };
+                let (ty, resolved) = if let Some(via) = &item.via {
+                    let (_, wrapper) = call(&from, resolve(via)?, None)?;
+                    call(&wrapper.body, target, item.call_block)?
+                } else {
+                    call(&from, target, item.call_block)?
+                };
+                if id == target {
+                    self.body(out, label, path, ty, &resolved.body)
+                } else {
+                    self.nested(out, item, id, &resolved.body)
                 }
-                let instance =
-                    crate::mono::resolve_concrete_instance(tcx, id.to_def_id(), args, path)?;
-                if instance.def_id() != id.to_def_id() {
-                    return Err("MIR observation dispatch changed target".into());
-                }
-                let resolved = crate::mono::instantiate_resolved(tcx, instance)?;
-                self.body(out, label, path, ty, &resolved.body)
             }
             (Some(_), Some(_)) => Err("cannot observe a promotion as a direct call".into()),
         }
@@ -394,12 +486,15 @@ fn validate(module: &str, items: &[Item]) -> Result<()> {
         return Err("expected MirEvidence module and nonempty item list".into());
     }
     let mut labels = BTreeSet::new();
-    let mut keys = BTreeSet::new();
+    let mut bindings = Bindings::default();
     for item in items {
-        if !word(&item.label)
-            || !labels.insert(&item.label)
-            || !keys.insert((&item.path, &item.caller, item.promoted))
-        {
+        if item.via.is_some() && item.caller.is_none() {
+            return Err("MIR observation wrapper requires a direct caller".into());
+        }
+        if item.call_block.is_some() && item.caller.is_none() {
+            return Err("MIR observation block requires a direct caller".into());
+        }
+        if !word(&item.label) || !labels.insert(&item.label) || !bindings.insert(item) {
             return Err(format!("duplicate or malformed MIR observation in {module}"));
         }
     }
@@ -456,7 +551,7 @@ pub(crate) fn check(tcx: TyCtxt<'_>, requests: &[String]) -> Result<()> {
     }
     let catalog = Catalog::new(tcx)?;
     let mut modules = BTreeSet::new();
-    let mut paths = BTreeSet::new();
+    let mut bindings = Bindings::default();
     for request in requests {
         let check: Check =
             serde_json::from_str(request).map_err(|e| format!("invalid MIR observation: {e}"))?;
@@ -468,10 +563,7 @@ pub(crate) fn check(tcx: TyCtxt<'_>, requests: &[String]) -> Result<()> {
             return Err("invalid MIR observation digest".into());
         }
         if !modules.insert(check.module.clone())
-            || check
-                .items
-                .iter()
-                .any(|i| !paths.insert((i.path.clone(), i.caller.clone(), i.promoted)))
+            || check.items.iter().any(|item| !bindings.insert(item))
         {
             return Err("duplicate MIR observation binding".into());
         }

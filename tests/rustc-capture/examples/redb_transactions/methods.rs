@@ -600,6 +600,36 @@ pub const SAVE_PATHS: &[(&str, &str)] = &[
     ("saveDrop", "<tree_store::page_store::savepoint::Savepoint as core::ops::Drop>::drop"),
 ];
 
+pub const BITMAP_PATHS: &[(&str, &str)] = &[
+    ("findBit", "tree_store::page_store::bitmap::BtreeBitmap::find_first_unset"),
+    ("setBit", "tree_store::page_store::bitmap::BtreeBitmap::set"),
+    ("clearBit", "tree_store::page_store::bitmap::BtreeBitmap::clear"),
+    ("readBit", "tree_store::page_store::bitmap::BtreeBitmap::get"),
+    ("length", "tree_store::page_store::bitmap::BtreeBitmap::len"),
+    ("height", "tree_store::page_store::bitmap::BtreeBitmap::get_height"),
+    ("level", "tree_store::page_store::bitmap::BtreeBitmap::get_level"),
+    ("levelMut", "tree_store::page_store::bitmap::BtreeBitmap::get_level_mut"),
+    ("propagate", "tree_store::page_store::bitmap::BtreeBitmap::update_to_root"),
+    ("firstBit", "tree_store::page_store::bitmap::U64GroupedBitmap::first_unset"),
+    ("bitIndex", "tree_store::page_store::bitmap::U64GroupedBitmap::data_index_of"),
+    ("maskBit", "tree_store::page_store::bitmap::U64GroupedBitmap::select_mask"),
+    ("putWord", "tree_store::page_store::bitmap::U64GroupedBitmap::set"),
+    ("clearWord", "tree_store::page_store::bitmap::U64GroupedBitmap::clear"),
+    ("readWord", "tree_store::page_store::bitmap::U64GroupedBitmap::get"),
+    ("orderBits", "tree_store::page_store::buddy_allocator::BuddyAllocator::get_order_free_mut"),
+    ("trackPagesNew", "tree_store::page_store::base::PageTracker::new_tracking"),
+    ("closePages", "tree_store::page_store::base::PageTracker::close"),
+    ("trackingNew", "tree_store::page_store::base::PageTrackerPolicy::new_tracking"),
+    ("closeSet", "tree_store::page_store::base::PageTrackerPolicy::close"),
+    ("pageId", "tree_store::page_store::base::PageNumber::from_le_bytes"),
+    ("width", "tree_store::page_store::base::PageNumber::serialized_size"),
+    ("bytesNeeded", "transactions::PageList::<'a>::required_bytes"),
+    ("pageList", "transactions::PageList::<'a>::pages"),
+    ("listCount", "transactions::PageList::<'a>::pages::{closure#0}"),
+    ("listRange", "transactions::PageList::<'a>::pages::{closure#1}"),
+    ("listEntry", "transactions::PageList::<'a>::pages::{closure#2}"),
+];
+
 pub const BUDDY_PATHS: &[(&str, &str)] = &[
     ("ignored", "tree_store::page_store::base::PageTracker::ignore"),
     ("enabled", "tree_store::page_store::base::PageTracker::tracking"),

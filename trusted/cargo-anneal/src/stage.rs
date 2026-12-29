@@ -35,10 +35,9 @@ use crate::ndjson_comparator::{
     STANDARD_PERMITTED_AXIOMS, build_nanoda_config_json,
 };
 use crate::olean_cache::{
-    CacheImportBinding, CacheKind, OleanCache, OleanCacheKeyInput, build_import_bindings,
-    canonical_compile_flags_with_skip_kernel_tc, canonical_inspector_flags,
-    compute_direct_transitive_sha256, is_cacheable_bundled_module,
-    is_cacheable_target_shard_module,
+    CacheImportBinding, CacheKind, OleanCache, OleanCacheKeyInput, PendingCacheHit,
+    build_import_bindings, canonical_compile_flags_with_skip_kernel_tc, canonical_inspector_flags,
+    compute_direct_transitive_sha256, is_cacheable_bundled_module, is_cacheable_target_shard_module,
 };
 use crate::trusted_bundle::TRUSTED_BOUNDARY_SUBMODULES;
 use crate::sandbox::{
@@ -689,12 +688,12 @@ fn collect_compiled_artifacts(module: &str, output: &Path) -> Result<ModuleArtif
 }
 
 enum ModuleCachePrep {
-    Cached(Vec<(String, PathBuf, String)>),
+    Cached(PendingCacheHit),
     CompileNeeded(Option<OleanCacheKeyInput>),
 }
 
 enum PreparedModuleCompile<W> {
-    Cached(Vec<(String, PathBuf, String)>),
+    Cached(PendingCacheHit),
     Compile {
         work: W,
         cache_key: Option<OleanCacheKeyInput>,
@@ -702,7 +701,7 @@ enum PreparedModuleCompile<W> {
 }
 
 enum ExecutedModuleCompile<D> {
-    Cached(Vec<(String, PathBuf, String)>),
+    Cached(PendingCacheHit),
     Compiled {
         done: D,
         cache_key: Option<OleanCacheKeyInput>,
@@ -821,10 +820,11 @@ fn prepare_module_cache(
             transitive_memo,
         )?,
     };
-    if let Some(hit) =
-        olean_cache.lookup_and_materialize(&key_input, lib_dir, &module.replace('.', "/"))?
-    {
-        return Ok(ModuleCachePrep::Cached(hit.materialized_parts));
+    // A sibling failure can make run_parallel_dag discard a successful
+    // result. Only the commit callback may write cached parts to lib, where
+    // export checks every .olean part against the ledger even on failure.
+    if let Some(hit) = olean_cache.prepare_hit(&key_input, lib_dir, &module.replace('.', "/"))? {
+        return Ok(ModuleCachePrep::Cached(hit));
     }
     Ok(ModuleCachePrep::CompileNeeded(Some(key_input)))
 }
@@ -3491,7 +3491,7 @@ impl Checker {
                         path_sha_cache,
                         transitive_memo,
                     )? {
-                        ModuleCachePrep::Cached(parts) => Ok(PreparedModuleCompile::Cached(parts)),
+                        ModuleCachePrep::Cached(hit) => Ok(PreparedModuleCompile::Cached(hit)),
                         ModuleCachePrep::CompileNeeded(cache_key) => {
                             let setup_path = stage.join(format!("{module}.setup.json"));
                             write_setup_json_to_path(
@@ -3526,8 +3526,8 @@ impl Checker {
                     }
                 },
                 |idx, prep| match prep {
-                    PreparedModuleCompile::Cached(parts) => {
-                        Ok(ExecutedModuleCompile::Cached(parts))
+                    PreparedModuleCompile::Cached(hit) => {
+                        Ok(ExecutedModuleCompile::Cached(hit))
                     }
                     PreparedModuleCompile::Compile {
                         work: (output_path, compile_args),
@@ -3573,7 +3573,8 @@ impl Checker {
                     let module = &order[idx];
                     let is_cached = matches!(exec_res, ExecutedModuleCompile::Cached(_));
                     let res = match exec_res {
-                        ExecutedModuleCompile::Cached(parts_with_sha) => {
+                        ExecutedModuleCompile::Cached(hit) => {
+                            let parts_with_sha = hit.materialize()?.materialized_parts;
                             finish_module_artifacts(
                                 adm,
                                 olean_cache,
@@ -3711,7 +3712,7 @@ impl Checker {
                     path_sha_cache,
                     transitive_memo,
                 )? {
-                    ModuleCachePrep::Cached(parts) => Ok(PreparedModuleCompile::Cached(parts)),
+                    ModuleCachePrep::Cached(hit) => Ok(PreparedModuleCompile::Cached(hit)),
                     ModuleCachePrep::CompileNeeded(cache_key) => {
                         let run_id = counter.fetch_add(1, Ordering::Relaxed) + 1;
                         let (_run_dir, in_dir, out_dir, tmp_dir) =
@@ -3784,7 +3785,7 @@ impl Checker {
                 }
             },
             |idx, prep| match prep {
-                PreparedModuleCompile::Cached(parts) => Ok(ExecutedModuleCompile::Cached(parts)),
+                PreparedModuleCompile::Cached(hit) => Ok(ExecutedModuleCompile::Cached(hit)),
                 PreparedModuleCompile::Compile {
                     work: (policy, out_dir, tmp_dir, leaf, mod_is_module),
                     cache_key,
@@ -3815,7 +3816,8 @@ impl Checker {
                 let module = &order[idx];
                 let is_cached = matches!(exec_res, ExecutedModuleCompile::Cached(_));
                 let res = match exec_res {
-                    ExecutedModuleCompile::Cached(parts_with_sha) => {
+                    ExecutedModuleCompile::Cached(hit) => {
+                        let parts_with_sha = hit.materialize()?.materialized_parts;
                         finish_module_artifacts(
                             adm,
                             olean_cache,
@@ -9018,7 +9020,8 @@ exit 1
     fn target_cache_isolates_specification_flags_and_proof_edits() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("Helper.lean");
-        let lib = dir.path().join("lib");
+        let checker = shell_checker(dir.path());
+        let lib = checker.stage.join("lib");
         let artifact = dir.path().join("Helper.olean");
         fs::create_dir(&lib).unwrap();
         fs::write(&src, "prelude\n").unwrap();
@@ -9058,6 +9061,9 @@ exit 1
             prepare(&mut cache, TargetRole::Proof, false),
             ModuleCachePrep::Cached(_)
         ));
+        // A sibling proof can fail after preparation. The scheduler then
+        // drops this hit without committing it, and export must still work.
+        assert!(!checker.export_target_oleans(&dir.path().join("export")).unwrap());
         // Reclassifying a file as a specification must never reuse a proof
         // compiled with auto-implicit binders, even on a kernel-checked run.
         let spec = miss(prepare(&mut cache, TargetRole::Specification, false));
@@ -9212,6 +9218,9 @@ exit 1
                 "run {run} compile count mismatch: {compiled}"
             );
             if run == 1 {
+                let export = base.join("export");
+                assert!(c.export_target_oleans(&export).unwrap());
+                assert!(export.join("Anneal/SccSharding/BinChunkTree.olean").is_file());
                 assert!(
                     !compiled.lines().any(|l| l.ends_with("BinChunkTree.olean")),
                     "run 1 should reuse bundled BinChunkTree from disk cache: {compiled}"

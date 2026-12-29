@@ -22,8 +22,13 @@ use super::{CONTROLLERS, Methods, Result};
 pub fn items(names: Methods) -> Vec<Item> {
     let mut items = Vec::new();
     for &(label, path) in names {
-        let item =
-            Item { path: path.to_owned(), label: label.to_owned(), caller: None, promoted: None };
+        // The directory open specializes Btree::new at the directory's
+        // key and value types. Resolve them at the direct call site.
+        let caller = match label {
+            "btree" => Some("tree_store::table_tree::TableTree::new".to_owned()),
+            _ => None,
+        };
+        let item = Item { path: path.to_owned(), label: label.to_owned(), caller, promoted: None };
         items.push(item.clone());
         if matches!(label, "helper" | "durableCommit") {
             items.push(Item { label: format!("{label}Mode"), promoted: Some(0), ..item });

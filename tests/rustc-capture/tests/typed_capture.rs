@@ -65,6 +65,8 @@ mod iterators;
 mod library_bodies;
 #[path = "ops/library_closures.rs"]
 mod library_closures;
+#[path = "ops/mir_observations.rs"]
+mod mir_observations;
 #[path = "ops/neon_targets.rs"]
 mod neon_targets;
 #[path = "ops/panic_args.rs"]

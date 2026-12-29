@@ -14,10 +14,9 @@ import Init.Data.String.Basic
 namespace Flow
 
 -- Observe the calls, branches, field writes and drops of a controller
--- in Runtime(PostCleanup) order. No Rust source rewriting or assumed
--- stubs. The generated bodies are untrusted specification inputs. The
--- correspondence of this projection to rustc is a separate obligation
--- checked by rerunning the pinned observer in main.rs.
+-- in Runtime(PostCleanup) order. The generated bodies are untrusted
+-- specification inputs. Native.Matches checks each against an independently
+-- encoded typed body bound by capture. Both use the unchanged Rust source.
 --
 -- Values identify origins. An address names a path through the handle.
 -- Heap contents stay abstract. A store remains an observable event,

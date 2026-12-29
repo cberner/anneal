@@ -20,9 +20,9 @@ publish = false
 
 [dependencies]
 anneal-audit = { path = "../../trusted/audit" }
+cargo-anneal = { path = "../../trusted/cargo-anneal", default-features = false }
 
 [dev-dependencies]
-cargo-anneal = { path = "../../trusted/cargo-anneal", default-features = false }
 anneal-testkit = { path = "../testkit" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

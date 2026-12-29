@@ -443,6 +443,10 @@ fn collect_crate<'tcx>(
         ctfe::check_current_violations(None)?;
     }
 
+    // No observation can stand in for a selected body. Recompute only
+    // the requested auxiliary inputs, before any MIR can be stolen.
+    crate::observations::check(tcx, &args.check_mir).map_err(Failure::unsupported)?;
+
     // `iter_local_def_id` finishes analysis and visits all definitions,
     // including definitions created during enumeration: "Recompute the number
     // of definitions each time, because our caller may be creating new ones."

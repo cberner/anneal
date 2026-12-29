@@ -33,21 +33,33 @@
 //! cargo anneal inspect "$out/receipt.json" --verify-artifacts "$out/art" \
 //!   --require-exact-artifacts --allow-anneal-unstable=capture_alpha \
 //!   --allow-anneal-unstable=mir_ast --allow-anneal-unstable=mir_semantics
+//! ANNEAL_TEST_REDB="$REDB_ROOT" cargo --config ci/test-profile.toml test \
+//!   --locked --offline -p anneal-rustc-capture-tests \
+//!   --example redb_transactions rejects_stale_projection -- --ignored
 //! ```
 //!
 //! Proof.verify proves Spec.specs for a selected unit of three transaction
-//! ID operations. The receipt binds all the Lean inputs, including the
-//! controller projections. Their correspondence to rustc requires rerunning
-//! this generator at the pin. The generator is outside trusted capture and
-//! neither extends native admission nor substitutes stubs for refused calls.
+//! ID operations. The auxiliary proof.mir_observations in the retained
+//! request bind each MirEvidence module to the same compiler session.
+//! The host checks the digest of every declared Rust source, including
+//! inactive files. Capture checks each body against Runtime(PostCleanup).
+//! NativeWitness proves Links.Law for every controller in methods.rs and
+//! both promotions. A missing or ambiguous mapping fails verification.
 //!
-//! Slots.lean executes a projection of native MIR for the header selectors.
-//! Native capture refuses shared handles. Controller.lean follows the value
-//! origins, branches, calls and drops of projected MIR on the paths named
-//! in the specification. Assume Rust safety, faithful services, valid
-//! discriminants and frames outside the specified effects. Projecting a
-//! method checks these paths under contract. It cannot certify the safety
-//! of the method or exhaust arbitrary Rust executions.
+//! NativeRun.lean follows the typed operands, retags, storage lifetimes,
+//! call instantiations and edges. NativeProof.lean shows how to project
+//! a normal execution onto Controller.lean, including the residual locals
+//! at each loop cut. ControllerPath.lean starts with a concrete machine
+//! and an admitted sequence of typed blocks. The machine supplies
+//! single-instruction effects and scalar values. The proof derives the
+//! branch list and full sequence of frame effects through return, with
+//! no bound on loop turns. Models relates local values to their origins.
+//! Frame requires each primitive to respect its service contract,
+//! including stuttering on hidden steps. Assume Rust safety,
+//! non-panicking assertions, valid discriminants, faithful dynamic dispatch
+//! and no reentry. Type fingerprints erase regions. They confer no type
+//! equality or access rights. Only the selected bodies have a UB proof.
+//! Slots.lean separately interprets native MIR for the header selectors.
 //!
 //! Readers.lean tracks registrations in one local ExclusiveWriter database.
 //! Rust lifetimes protect borrowed views. TableHandles.lean includes untyped
@@ -205,6 +217,7 @@ extern crate rustc_hir;
 extern crate rustc_interface;
 extern crate rustc_middle;
 
+mod bridge;
 mod methods;
 mod projection;
 
@@ -226,6 +239,10 @@ const SOURCES: &str = "cb9e073c6752210070f8efa984bc4fe77b101227f90c535981e755e14
 const LEAN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/redb_transactions");
 const MODULES: &[(&str, &str)] = &[
     ("Controller", "specification"),
+    ("Native", "specification"),
+    ("NativeRun", "specification"),
+    ("ControllerPath", "specification"),
+    ("NativeLinks", "specification"),
     ("ReadMir", "specification"),
     ("GapMir", "specification"),
     ("DraftMir", "specification"),
@@ -316,6 +333,13 @@ const MODULES: &[(&str, &str)] = &[
     ("Dispatch", "specification"),
     ("Driver", "specification"),
     ("Spec", "specification"),
+    ("NativeClient", "proof"),
+    ("NativeProof", "proof"),
+    ("ControllerPathClient", "proof"),
+    ("ControllerEdges", "proof"),
+    ("ControllerSteps", "proof"),
+    ("ControllerPathProof", "proof"),
+    ("NativeWitness", "proof"),
     ("Ids", "proof"),
     ("SlotProof", "proof"),
     ("ReadProof", "proof"),
@@ -471,6 +495,7 @@ const CONTROLLERS: &[(&str, Methods)] = &[
 
 #[derive(Default)]
 struct Capture {
+    bridge: bridge::Inputs,
     modules: BTreeMap<&'static str, String>,
 }
 
@@ -525,12 +550,15 @@ impl Callbacks for Capture {
             text.push_str(&format!("end {module}\n"));
             assert!(self.modules.insert(module, text).is_none());
         }
+        let (spec, proof) = self.bridge.capture(tcx).expect("native MIR observations");
+        self.modules.insert("NativeLinks", spec);
+        self.modules.insert("NativeWitness", proof);
         assert!(tcx.dcx().has_errors().is_none());
         Compilation::Stop
     }
 }
 
-fn generate(unit: &Path, sysroot: &Path) -> Result<Capture> {
+fn generate(unit: &Path, sysroot: &Path, files: &[String]) -> Result<Capture> {
     assert_eq!(
         rustc_interface::util::rustc_version_str(),
         Some("1.98.0-nightly (f8a08b688 2026-05-30)")
@@ -544,7 +572,8 @@ fn generate(unit: &Path, sysroot: &Path) -> Result<Capture> {
         "--edition=2024",
         "--target",
         TARGET,
-        "--emit=metadata",
+        "--emit=metadata,obj",
+        "-Zextra-const-ub-checks",
         "-Copt-level=0",
         "-Cpanic=abort",
         "-Cdebug-assertions=no",
@@ -557,6 +586,7 @@ fn generate(unit: &Path, sysroot: &Path) -> Result<Capture> {
         sysroot.to_str().ok_or("non-UTF8 sysroot")?,
     ];
     let mut capture = Capture::default();
+    capture.bridge.sources = bridge::Inputs::inventory(unit, files)?;
     rustc_driver::run_compiler(&args.map(String::from), &mut capture);
     assert!(!capture.modules.is_empty());
     Ok(capture)
@@ -650,10 +680,15 @@ fn main() -> Result<()> {
         return Err("expected a redb checkout, new directory and sysroot".into());
     };
     let files = sources(redb, unit)?;
-    let mut capture = generate(unit, sysroot)?;
+    let mut capture = generate(unit, sysroot, &files)?;
     capture.modules.insert("SlotMir", selectors(unit, sysroot, &files)?);
     capture.modules.insert("Routing", routing()?);
     let mut inputs = Vec::new();
+    for (module, text) in capture.bridge.modules {
+        let path = format!("{module}.lean");
+        fs::write(unit.join(&path), text)?;
+        inputs.push(json!({"module": module, "path": path, "role": "specification"}));
+    }
     for &(module, role) in MODULES {
         let path = format!("{module}.lean");
         if let Some(text) = capture.modules.remove(module) {
@@ -681,7 +716,7 @@ fn main() -> Result<()> {
         },
         "proof": {
             "source_root": ".", "specification": "Spec.specs", "theorem": "Proof.verify",
-            "sources": inputs
+            "sources": inputs, "mir_observations": capture.bridge.checks
         }
     });
     fs::write(unit.join("request.json"), serde_json::to_vec_pretty(&request)?)?;
@@ -742,6 +777,20 @@ mod tests {
                 continue;
             }
             let role = roles[module];
+            match module {
+                "NativeLinks" => {
+                    assert_eq!(role, "specification");
+                    pending.push("NativeRun");
+                    pending.extend(CONTROLLERS.iter().map(|(controller, _)| *controller));
+                    continue;
+                }
+                "NativeWitness" => {
+                    assert_eq!(role, "proof");
+                    pending.extend(["NativeLinks", "NativeProof"]);
+                    continue;
+                }
+                _ => {}
+            }
             if let Some(controller) = generated.remove(module) {
                 assert_eq!(role, "specification");
                 if controller {

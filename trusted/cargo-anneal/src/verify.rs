@@ -2751,6 +2751,10 @@ struct ObservedItem {
     label: String,
     path: String,
     caller: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_block: Option<u32>,
     promoted: Option<u32>,
 }
 
@@ -12852,6 +12856,8 @@ mod tests {
                 label: "body".into(),
                 path: "example".into(),
                 caller: None,
+                via: None,
+                call_block: None,
                 promoted: None,
             }],
             sources: sha256_bytes(format!("src/cfg.rs\0{digest}src/lib.rs\0{digest}").as_bytes()),

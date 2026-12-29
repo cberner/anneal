@@ -76,6 +76,19 @@ use rvalues::{eval_required_consts, statement_with_fn_ptrs};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// Resolve the item type in an observation without admitting it as an
+/// executable call. This runs before an aliasing profile is entered.
+/// Executable capture separately checks the profile and receiver.
+pub(crate) fn observed_closure<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ty: ty::Ty<'tcx>,
+) -> Result<ty::Instance<'tcx>> {
+    match closures::closure_target(tcx, ty)? {
+        LocalCallTarget::Instance(instance) => Ok(instance),
+        _ => Err("expected a closure with an instantiated parent".into()),
+    }
+}
+
 /// Target of a [`RawTerminator::LocalCallNe`] or
 /// [`RawTerminator::LocalCallVia`]: either a non-generic crate-local
 /// definition keyed in `body_indices` or a monomorphic instance slot in

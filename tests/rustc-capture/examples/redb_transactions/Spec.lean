@@ -26,6 +26,24 @@ import Directory
 import Packing
 import RestoreCode
 import Buddy
+import MemoryOps
+import Cutoff
+import QueueIndex
+import Callbacks
+import SweepPlan
+import NativeSweep
+import ServiceOps
+import GuardDrop
+import QueueStore
+import QueueJournal
+import NativePrepare
+import DirectDrain
+import NativePost
+import RollbackOps
+import NativeDispatch
+import RestoreRows
+import PhysicalDriver
+import HeldGuard
 import AllocatorView
 import DeferredQueue
 import Delayed
@@ -112,12 +130,26 @@ def SweepCode :=
     MVCC.TrackingCode.Law ∧ MVCC.SaveCode.Law ∧ MVCC.RestoreCode.Law ∧
     MVCC.BuddyCode.Law ∧ MVCC.RepairCode.Law
 
+def Allocator :=
+  MVCC.AllocatorCalls.Law ∧ MVCC.BitmapOps.Law ∧ MVCC.BitmapPool.Law ∧
+    MVCC.Shards.Law ∧ MVCC.PageTracking.Law ∧ MVCC.MemoryOps.Law ∧
+    MVCC.LivePins.Law ∧ MVCC.Cutoff.Law ∧ MVCC.PageListCodec.Law ∧
+    MVCC.QueueIndex.Law ∧ MVCC.Unpersisted.Law ∧ MVCC.Callbacks.Law ∧
+    MVCC.SweepPlan.Law ∧ MVCC.NativeSweep.Law ∧ MVCC.ServiceOps.Law ∧
+    MVCC.GuardDrop.Law ∧
+    MVCC.QueueStore.Law ∧ MVCC.QueueJournal.Law ∧ MVCC.NativePrepare.Law ∧
+    MVCC.DirectDrain.Law ∧ MVCC.NativePost.Law ∧ MVCC.RollbackOps.Law ∧
+    MVCC.NativeDispatch.Law ∧ MVCC.RestoreRows.Law ∧
+    MVCC.PhysicalDriver.Law ∧
+    MVCC.HeldGuard.Law
+
 def Reclamation (p : Program) :=
   (∀ n, MVCC.fits (n + 1) → Increments p n (n + 1)) ∧
   SweepCode ∧ MVCC.Reclaim.Laws ∧ MVCC.Buddy.Law ∧
     MVCC.Reclaim.Law ∧ MVCC.Reclaim.PublicationLaw ∧ MVCC.Reclaim.WorkLaw ∧
     MVCC.Reclaim.HandoffLaw ∧ MVCC.Reclaim.DeferredQueue.Law ∧
-    MVCC.Reclaim.TrackerLaw ∧ MVCC.Reclaim.PinsLaw ∧ MVCC.Reclaim.ViewLaw
+    MVCC.Reclaim.TrackerLaw ∧ MVCC.Reclaim.PinsLaw ∧ MVCC.Reclaim.ViewLaw ∧
+    Allocator
 
 def Histories (p : Program) :=
   MVCC.Isolation.ReadLaw ∧ MVCC.Isolation.Invariant ∧

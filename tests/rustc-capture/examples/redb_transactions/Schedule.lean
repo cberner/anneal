@@ -8,6 +8,7 @@
 
 prelude
 import HistoryClient
+import Shards
 
 namespace MVCC.Isolation.Schedule
 open Reclaim Anneal.Redb
@@ -17,7 +18,7 @@ open Reclaim Anneal.Redb
 -- Larger layouts, directories and comparators are parameters of
 -- Maps.snapshot. The bytes here must actually decode as ordered leaves.
 def fmt : Layout := ⟨8, by decide, some 1, some 1⟩
-def cfg : Config := ⟨8, fun _ => 0, Maps.link fmt⟩
+def cfg : Config := ⟨8, Shards.hash, Maps.link fmt⟩
 def dir : Maps.Directory cfg fmt :=
   ⟨0, fun _ r => r.map some, fun _ _ _ => False, fun _ => rfl,
     fun _ _ _ _ => rfl, fun _ r _ h => .root (by cases r <;> exact h),
@@ -165,17 +166,24 @@ theorem foundEmpty (s : MVCC.Store) :
     (m := Readers.emptyMap ord) rfl rfl
   exact ⟨rfl, seen (.point [4]), seen (.scan .unbounded .unbounded false)⟩
 
-theorem inserted : Mutation db first.start insertSeven middle := by
-  refine .update [7] (some [70]) none (some ⟨0, 0, 1⟩) (some ⟨0, 0, 1⟩) single none
-    (w := w) (j := firstPage) rfl (.snoc .nil (.issue 0 raw [Pages.page 1]
-      (Buddy.Prepare.split (r := 0) (i := 0) (d := 0))
-      ⟨rfl, ⟨by decide, by decide, by decide⟩, rfl⟩)) rfl ?_
-  refine ⟨⟨rfl, fun _ => rfl⟩, 0, [0], .cons List.not_mem_nil .nil,
-    .leaf (raw := raw) rfl rfl ?_ single.sorted⟩
+theorem singleLeaf {s : MVCC.Store} {p : Nat} (bytes : s p = some raw) :
+    db.tableTree s (some ⟨p, 0, 1⟩) single := by
+  refine ⟨0, [p], .cons List.not_mem_nil .nil,
+    .leaf (raw := raw) bytes rfl ?_ single.sorted⟩
   refine ⟨by simp [single], by decide, ?_, by decide⟩
   intro e mem
   rw [(List.mem_cons.mp mem).resolve_right List.not_mem_nil]
   exact ⟨rfl, rfl⟩
+
+theorem sevenBytes : db.update first.store none (Readers.emptyMap ord) [7]
+    (some [70]) none firstPage.disk.arena.store (some ⟨0, 0, 1⟩) single :=
+  ⟨⟨rfl, fun _ => rfl⟩, singleLeaf (p := 0) rfl⟩
+
+theorem inserted : Mutation db first.start insertSeven middle :=
+  .update [7] (some [70]) none (some ⟨0, 0, 1⟩) (some ⟨0, 0, 1⟩) single none
+    (w := w) (j := firstPage) rfl (.snoc .nil (.issue 0 raw [Pages.page 1]
+      (Buddy.Prepare.split (r := 0) (i := 0) (d := 0))
+      ⟨rfl, ⟨by decide, by decide, by decide⟩, rfl⟩)) rfl sevenBytes
 
 theorem edited : Mutation db middle insertThree filled :=
   .update [3] (some [40]) none (some ⟨0, 0, 1⟩) (root 0) (pair 40) none

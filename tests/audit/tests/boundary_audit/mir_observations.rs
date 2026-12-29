@@ -15,11 +15,17 @@ const MODULE: &str = "MirEvidenceZero";
 const EVIDENCE: &str = "module\nprelude\n";
 
 fn fixture() -> (tempfile::TempDir, Value) {
+    fixture_with_caller("")
+}
+
+fn fixture_with_caller(caller: &str) -> (tempfile::TempDir, Value) {
     let tmp = tempfile::tempdir().unwrap();
     let assets = repo_root().join("trusted/cargo-anneal/assets/scalar");
-    for name in ["lib.rs", "Spec.lean", "Proof.lean"] {
+    for name in ["Spec.lean", "Proof.lean"] {
         fs::copy(assets.join(name), tmp.path().join(name)).unwrap();
     }
+    let source = fs::read_to_string(assets.join("lib.rs")).unwrap() + caller;
+    fs::write(tmp.path().join("lib.rs"), &source).unwrap();
     let mut request: Value =
         serde_json::from_slice(&fs::read(assets.join("request.json")).unwrap()).unwrap();
     let proof = &mut request["proof"];
@@ -28,7 +34,7 @@ fn fixture() -> (tempfile::TempDir, Value) {
     proof["sources"].as_array_mut().unwrap().push(json!({
         "module": MODULE, "path": path, "role": "specification"
     }));
-    let digest = sha256_bytes(&fs::read(tmp.path().join("lib.rs")).unwrap());
+    let digest = sha256_bytes(source.as_bytes());
     proof["mir_observations"] = json!([{
         "module": MODULE,
         "items": [{"label": "zero", "path": "zero"}],
@@ -101,4 +107,29 @@ fn binds_the_staged_source_inventory() {
     let text = fs::read_to_string(&source).unwrap();
     fs::write(source, format!("{text}\n")).unwrap();
     rejected(tmp.path(), &request, "request", "MIR observation source mismatch");
+}
+
+#[test]
+fn rejects_a_repeated_call_block_even_under_a_new_label() {
+    let (tmp, mut request) =
+        fixture_with_caller("\npub fn pair() -> (u64, u64) { (zero(), zero()) }\n");
+    request["proof"]["mir_observations"][0]["items"] = json!([
+        {"label": "a", "path": "zero", "caller": "pair", "call_block": 0},
+        {"label": "b", "path": "zero", "caller": "pair", "call_block": 0}
+    ]);
+    rejected(tmp.path(), &request, "capture", "duplicate MIR observation binding");
+    // Different blocks reach the digest check even for the same callee.
+    request["proof"]["mir_observations"][0]["items"][1]["call_block"] = json!(1);
+    rejected(tmp.path(), &request, "capture", "MIR observation mismatch in MirEvidenceZero");
+}
+
+#[test]
+fn an_unqualified_call_already_binds_its_only_block() {
+    let (tmp, mut request) = fixture_with_caller("\npub fn single() -> u64 { zero() }\n");
+    let implicit = json!({"label": "a", "path": "zero", "caller": "single"});
+    let explicit = json!({"label": "b", "path": "zero", "caller": "single", "call_block": 0});
+    for items in [json!([implicit, explicit]), json!([explicit, implicit])] {
+        request["proof"]["mir_observations"][0]["items"] = items;
+        rejected(tmp.path(), &request, "capture", "duplicate MIR observation binding");
+    }
 }

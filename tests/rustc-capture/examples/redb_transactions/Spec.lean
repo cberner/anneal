@@ -6,8 +6,19 @@
 -- This file may not be copied, modified, or distributed except according to
 -- those terms.
 
+-- anneal-assumes a single ExclusiveWriter database without reentry or recovery.
+-- anneal-assumes valid Rust moves, retags and lifetimes on observed paths.
+-- anneal-assumes normal primitive calls, no overflow and no failed assertions.
+-- anneal-assumes coherent whole-page I/O and the supplied storage replies.
+-- anneal-assumes faithful Arc, Mutex, collection and dynamic dispatch effects.
+-- anneal-assumes the caller's primitive frames on each executed MIR step.
+-- anneal-assumes normalized page numbers and the initial free bitmap geometry.
+-- anneal-assumes tree calls report the actual bytes and page lineage.
+
 prelude
 import Trusted.MirSemantics
+import NativeLinks
+import ControllerPath
 import Outcome
 import Directory
 import Packing
@@ -116,7 +127,8 @@ def Histories (p : Program) :=
     MVCC.Isolation.BoundaryLaw (Increments p)
 
 def specs : SpecsV2 := {
-  property := fun p => Ids p ∧ Reading ∧ Writing p ∧ Copying ∧ Reclamation p ∧ Histories p
+  property := fun p => Ids p ∧ Reading ∧ Writing p ∧ Copying ∧ Reclamation p ∧ Histories p ∧
+    Links.Law ∧ ControllerPath.Law
 }
 
 end Spec

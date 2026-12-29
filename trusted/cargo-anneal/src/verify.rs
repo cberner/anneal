@@ -2730,6 +2730,62 @@ struct Proof {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spec_closure: Option<PathBuf>,
     sources: Vec<ProofSource>,
+    /// Byte commitments to auxiliary specification inputs, recomputed by
+    /// capture in the same session. Retained in the receipt-bound request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mir_observations: Vec<MirObservation>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MirObservation {
+    module: String,
+    sources: String,
+    items: Vec<ObservedItem>,
+    sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservedItem {
+    label: String,
+    path: String,
+    caller: Option<String>,
+    promoted: Option<u32>,
+}
+
+// Both halves must agree. Capture checks the digest against rustc. Check
+// the same digest against the staged, audited specification bytes (both
+// input paths) and reject a missing or duplicate observation. A module
+// cannot keep its evidence name after its check is removed from a request.
+fn bind_mir_observations(
+    checks: &[MirObservation],
+    specifications: &BTreeMap<String, String>,
+) -> Result<()> {
+    let mut pending = BTreeSet::new();
+    for name in specifications.keys() {
+        if name.starts_with("MirEvidence") {
+            pending.insert(name);
+        }
+    }
+    for check in checks {
+        if !pending.remove(&check.module)
+            || specifications.get(&check.module) != Some(&check.sha256)
+        {
+            return Err(error(
+                "unsupported",
+                "proof",
+                format!(
+                    "MIR observation must bind one exact specification module: {}",
+                    check.module
+                ),
+            ));
+        }
+    }
+    if let Some(name) = pending.first() {
+        return Err(error("unsupported", "proof", format!("missing MIR observation for {name}")));
+    }
+    Ok(())
 }
 
 fn spec_name() -> String {
@@ -2756,6 +2812,34 @@ struct ProofSource {
 enum AuthoredRole {
     Specification,
     Proof,
+}
+
+// Hash sorted paths, NUL separators and SHA-256 hex digests. rustc reads
+// only active files, so its read log alone cannot bind a revision here.
+fn check_observed_sources(
+    observations: &[MirObservation],
+    sources: &[SourceIdentity],
+) -> Result<()> {
+    let mut inventory = Vec::new();
+    for source in sources {
+        let path = source
+            .relative_path
+            .to_str()
+            .ok_or_else(|| error("unsupported", "request", "MIR observation needs UTF-8 paths"))?;
+        inventory.push((path, &source.sha256));
+    }
+    inventory.sort_unstable();
+    let mut bytes = Vec::new();
+    for (path, digest) in inventory {
+        bytes.extend_from_slice(path.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(digest.as_bytes());
+    }
+    let id = sha256_bytes(&bytes);
+    if observations.iter().any(|o| o.sources != id) {
+        return Err(error("unsupported", "request", "MIR observation source mismatch"));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Serialize)]
@@ -3953,6 +4037,7 @@ fn cargo_request(args: &VerifyArgs, manifest: &Path) -> Result<(Request, PathBuf
                 specification_module: None,
                 theorem_module: None,
                 spec_closure: None,
+                mir_observations: Vec::new(),
                 sources,
             },
         },
@@ -4292,6 +4377,7 @@ fn prepare_rustc_request(
             theorem_module: rustc.theorem.module.clone(),
             spec_closure: spec_closure_rel,
             sources: proof_sources,
+            mir_observations: Vec::new(),
         },
     };
     Ok(PreparedRustcRequest {
@@ -5810,6 +5896,7 @@ fn remap_staged_rust_paths(
 #[allow(clippy::too_many_arguments)]
 fn run_capture_process(
     tools: &SelectedTools,
+    observations: &[MirObservation],
     compilation: &Compilation,
     scope: &Scope,
     extern_inputs: &[(String, PathBuf)],
@@ -5902,6 +5989,14 @@ fn run_capture_process(
                 command.arg(format!("--assume-stub={stub}"));
             }
         }
+    }
+    if !observations.is_empty() {
+        check_observed_sources(observations, sources)?;
+    }
+    for observation in observations {
+        let json =
+            serde_json::to_string(observation).map_err(|e| error("unsupported", "request", e))?;
+        command.arg(format!("--check-mir={json}"));
     }
     // Preserve each cfg as option data through capture's parser. Capture must
     // use the joined form again when rebuilding compiler argv: the pinned
@@ -7283,6 +7378,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     let capture_wall_start = Instant::now();
     let capture_res = run_capture_process(
         &tools,
+        &request.proof.mir_observations,
         &request.compilation,
         &request.scope,
         &extern_inputs,
@@ -7518,6 +7614,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         overwrite_inputs,
         originals.iter().map(|(path, _)| path.clone()),
     )?;
+    bind_mir_observations(&request.proof.mir_observations, &spec_identity)?;
     let spec_entry = modules
         .iter()
         .find(|m| m.module == spec_module && matches!(m.role, TargetRole::Specification))
@@ -10131,6 +10228,7 @@ fn run_shard_plan(args: &ShardPlanArgs, work: &Path) -> Result<ShardPlan> {
     let capture_dir = work.join("capture");
     let outcome = run_capture_process(
         &tools,
+        &[],
         &compilation,
         &scope,
         &extern_inputs,
@@ -12738,6 +12836,56 @@ mod tests {
         bad_mixed.crate_root = PathBuf::from("/foo/lib.rs");
         bad_mixed.source_file = vec![PathBuf::from("/bar/helper.rs")];
         assert!(stage_rustc_rust_inputs(&bad_mixed, &rel_stage, &mut orig2).is_err());
+    }
+
+    #[test]
+    fn observations_bind_staged_source_and_specification_bytes() {
+        let digest = sha256_bytes(b"fn example() {}");
+        let module = "MirEvidenceTest".to_owned();
+        let mut sources = vec![
+            SourceIdentity { relative_path: "src/lib.rs".into(), sha256: digest.clone() },
+            SourceIdentity { relative_path: "src/cfg.rs".into(), sha256: digest.clone() },
+        ];
+        let binding = MirObservation {
+            module: module.clone(),
+            items: vec![ObservedItem {
+                label: "body".into(),
+                path: "example".into(),
+                caller: None,
+                promoted: None,
+            }],
+            sources: sha256_bytes(format!("src/cfg.rs\0{digest}src/lib.rs\0{digest}").as_bytes()),
+            sha256: sha256_bytes(b"observed"),
+        };
+        let specs = BTreeMap::from([(module.clone(), binding.sha256.clone())]);
+        let checks = std::slice::from_ref(&binding);
+        check_observed_sources(checks, &sources).unwrap();
+        sources.reverse();
+        check_observed_sources(checks, &sources).unwrap();
+        sources[0].sha256 = sha256_bytes(b"inactive but changed");
+        assert!(
+            check_observed_sources(checks, &sources)
+                .unwrap_err()
+                .detail
+                .contains("source mismatch")
+        );
+
+        bind_mir_observations(checks, &specs).unwrap();
+        assert!(
+            bind_mir_observations(&[], &specs)
+                .unwrap_err()
+                .detail
+                .contains("missing MIR observation")
+        );
+        for wrong in [BTreeMap::new(), BTreeMap::from([(module, sha256_bytes(b"stale"))])] {
+            assert!(
+                bind_mir_observations(checks, &wrong)
+                    .unwrap_err()
+                    .detail
+                    .contains("one exact specification")
+            );
+        }
+        assert!(bind_mir_observations(&[binding.clone(), binding], &specs).is_err());
     }
 
     #[test]

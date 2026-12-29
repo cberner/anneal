@@ -10,8 +10,9 @@
 //! Retain every block, call, normal edge, assertion and destructor. Follow
 //! assignments and fields, identifying references with their referents. This
 //! loses aliasing, moves, storage liveness, retags, types and borrow effects.
-//! It checks a protocol under the contracts in Controller.lean. It cannot
-//! establish Rust safety or admit a new body into a trusted Program.
+//! Native.Matches checks this erasure on every controller. Native.Frame
+//! states the remaining local service and frame conditions. Neither proof
+//! establishes Rust safety or admits a new body into a trusted Program.
 
 use std::fmt::Write;
 

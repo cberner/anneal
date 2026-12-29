@@ -1,0 +1,182 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Generate one correspondence obligation per controller, including both
+//! promotions. Only the typed inputs come from capture. The projections
+//! and all proof terms are untrusted and checked separately in Lean.
+
+use std::{fmt::Write, fs, path::Path};
+
+use anneal_rustc_capture::observations::{self, Item};
+use rustc_middle::ty::TyCtxt;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::{CONTROLLERS, Methods, Result};
+
+pub fn items(names: Methods) -> Vec<Item> {
+    let mut items = Vec::new();
+    for &(label, path) in names {
+        let item =
+            Item { path: path.to_owned(), label: label.to_owned(), caller: None, promoted: None };
+        items.push(item.clone());
+        if matches!(label, "helper" | "durableCommit") {
+            items.push(Item { label: format!("{label}Mode"), promoted: Some(0), ..item });
+        }
+    }
+    items
+}
+
+#[derive(Default)]
+pub struct Inputs {
+    pub sources: String,
+    pub checks: Vec<Value>,
+    pub modules: Vec<(String, String)>,
+}
+
+impl Inputs {
+    pub fn inventory(unit: &Path, files: &[String]) -> Result<String> {
+        let mut entries = Vec::new();
+        for file in files {
+            let hash = format!("{:x}", Sha256::digest(fs::read(unit.join(file))?));
+            entries.push((file.as_str(), hash));
+        }
+        entries.sort_unstable();
+        let mut h = Sha256::new();
+        for (path, digest) in entries {
+            h.update(path.as_bytes());
+            h.update([0]);
+            h.update(digest.as_bytes());
+        }
+        Ok(format!("{:x}", h.finalize()))
+    }
+
+    pub fn capture(&mut self, tcx: TyCtxt<'_>) -> Result<(String, String)> {
+        let mut spec = String::from("prelude\nimport NativeRun\n");
+        for &(controller, _) in CONTROLLERS {
+            writeln!(spec, "import {controller}\nimport MirEvidence{controller}")?;
+        }
+        spec.push_str("\nnamespace Links\n\n");
+        let mut proof =
+            String::from("prelude\nimport NativeLinks\nimport NativeProof\n\nnamespace Links\n\n");
+        let mut law = String::from("structure Law : Prop where\n");
+        let mut joined = Vec::new();
+        let catalog = observations::Catalog::new(tcx)?;
+        for &(controller, names) in CONTROLLERS {
+            let module = format!("MirEvidence{controller}");
+            let items = items(names);
+            let text = catalog.render(&self.sources, &module, &items)?;
+            let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+            self.checks.push(json!({"module": module, "items": items, "sources": self.sources, "sha256": sha256}));
+            self.modules.push((module.clone(), text));
+
+            writeln!(spec, "structure {controller}Bound : Prop where")?;
+            writeln!(spec, "  pin : {module}.sources = Native.sources")?;
+            let mut witnesses = vec!["rfl".to_owned()];
+            for item in items {
+                let label = &item.label;
+                let path = match item.promoted {
+                    None => item.path,
+                    Some(i) => format!("{}::promoted[{i}]", item.path),
+                };
+                let relation =
+                    format!("Native.Matches {module}.body_{label} {path:?} {controller}.{label}");
+                writeln!(spec, "  link_{label} : {relation}")?;
+                let name = format!("check_{controller}_{label}");
+                writeln!(proof, "theorem {name} : {relation} :=\n  Native.matchBody rfl rfl\n")?;
+                witnesses.push(name);
+            }
+            writeln!(spec)?;
+            writeln!(law, "  all{controller} : {controller}Bound")?;
+            writeln!(
+                proof,
+                "theorem bind{controller} : {controller}Bound :=\n  ⟨{}⟩\n",
+                witnesses.join(",\n   ")
+            )?;
+            joined.push(format!("bind{controller}"));
+        }
+        writeln!(spec, "{law}\nend Links")?;
+        writeln!(proof, "theorem law : Law :=\n  ⟨{}⟩\n\nend Links", joined.join(",\n   "))?;
+        Ok((spec, proof))
+    }
+}
+
+// Keep the native side fixed. Each variant of the projected module
+// must elaborate before the *same* witness fails on its body equation.
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    #[ignore = "requires ANNEAL_TEST_REDB at the transaction pin and pinned Lean and rustc"]
+    fn rejects_stale_projection_and_changed_control_flow() -> Result<()> {
+        let redb = std::env::var_os("ANNEAL_TEST_REDB").ok_or("set ANNEAL_TEST_REDB")?;
+        let sysroot = anneal_testkit::default_rust_sysroot().unwrap();
+        let lean = anneal_testkit::default_lean_path().unwrap();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("unit");
+        let files = crate::sources(Path::new(&redb), &dir)?;
+        let capture = crate::generate(&dir, &sysroot, &files)?;
+        let compile = |name: &str, source: &str, expect_error: bool| -> Result<()> {
+            let file = format!("{name}.lean");
+            fs::write(dir.join(&file), source)?;
+            let output = Command::new(&lean)
+                .current_dir(&dir)
+                .env("LEAN_PATH", &dir)
+                .args(["-DElab.async=false", "-o", &format!("{name}.olean"), &file])
+                .output()?;
+            let diagnostic = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if expect_error {
+                assert_eq!(output.status.code(), Some(1), "{name}: {diagnostic}");
+                assert!(
+                    diagnostic.contains("rfl") && diagnostic.contains("type mismatch"),
+                    "{name}: {diagnostic}"
+                );
+            } else {
+                assert!(output.status.success(), "{name}: {diagnostic}");
+            }
+            Ok(())
+        };
+        for module in ["Controller", "Native", "NativeRun", "NativeClient", "NativeProof"] {
+            let path = Path::new(crate::LEAN).join(format!("{module}.lean"));
+            compile(module, &fs::read_to_string(path)?, false)?;
+        }
+        let (module, text) =
+            capture.bridge.modules.iter().find(|(name, _)| name == "MirEvidenceReadMir").unwrap();
+        compile(module, text, false)?;
+        let original = &capture.modules["ReadMir"];
+        let witness = capture.modules["NativeWitness"]
+            .split("\n\n")
+            .find(|part| part.starts_with("theorem check_ReadMir_registerRead "))
+            .unwrap();
+        let goal =
+            format!("prelude\nimport NativeProof\nimport ReadMir\nimport {module}\n\n{witness}\n");
+        compile("ReadMir", original, false)?;
+        compile("Check", &goal, false)?;
+        let start = original.find("def registerRead : Body").unwrap();
+        let (before, after) = original.split_at(start);
+        for (was, now) in [
+            ("::register_read_transaction\"", "::old_register_read_transaction\""),
+            ("[(0, 4), (1, 5)]", "[(0, 5), (1, 4)]"),
+            (".read ⟨42, []⟩, .read ⟨43, []⟩", ".read ⟨43, []⟩, .read ⟨42, []⟩"),
+            (".drop ⟨12, []⟩ 24", ".drop ⟨3, []⟩ 24"),
+        ] {
+            let mutant = format!("{before}{}", after.replacen(was, now, 1));
+            assert_ne!(original, &mutant, "mutation missed {was}");
+            compile("ReadMir", &mutant, false)?;
+            compile("Check", &goal, true)?;
+        }
+        Ok(())
+    }
+}

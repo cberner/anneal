@@ -42,6 +42,7 @@ mod ir;
 mod lean;
 mod mir_shared;
 mod mono;
+pub mod observations;
 mod publication;
 mod shard;
 mod tripwires;
@@ -169,6 +170,11 @@ pub struct Args {
     // local callables.
     #[arg(long, action = clap::ArgAction::Append, conflicts_with = "scope")]
     select: Vec<String>,
+    /// Check a JSON {module,items,sources,sha256} against a typed MIR
+    /// observation. The host supplies and verifies the source commitment.
+    /// Adds no selected bodies or exemptions.
+    #[arg(long, action = clap::ArgAction::Append, conflicts_with_all = ["scope", "stdlib_crate", "report_unsupported"])]
+    check_mir: Vec<String>,
     /// Capture concrete generic instantiations as JSON
     /// (`{"path":...,"args":[...]}`), naming the target callable by its
     /// canonical defining path (or an unambiguous untrimmed visible re-export

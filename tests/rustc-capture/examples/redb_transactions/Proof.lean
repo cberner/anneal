@@ -8,6 +8,8 @@
 
 prelude
 import Expected
+import NativeWitness
+import ControllerPathProof
 import Ids
 import ReadClient
 import WriterCodeProof
@@ -78,6 +80,7 @@ theorem verify : Expected.claim := by
   · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩, copying,
       ⟨increment, sweeps, Reclaim.horizons, Buddy.law, Reclaim.law,
         Reclaim.publication, Reclaim.workLaw, Reclaim.handoff, Reclaim.DeferredQueue.law,
-        Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw⟩, histories⟩
+        Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw⟩, histories, Links.law,
+      ControllerPath.law⟩
 
 end Proof

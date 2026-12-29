@@ -278,6 +278,19 @@ pub(crate) fn default_olean_cache_dir() -> Option<PathBuf> {
 type PrebuiltEntryMap = BTreeMap<(CacheKind, String), PrebuiltManifestEntry>;
 type LoadedCacheParts = Vec<(String, Vec<u8>, String)>;
 
+/// A validated hit whose files have yet to enter the staging tree.
+pub(crate) struct PendingCacheHit {
+    parts: LoadedCacheParts,
+    dest_dir: PathBuf,
+    dest_leaf: String,
+}
+
+impl PendingCacheHit {
+    pub(crate) fn materialize(self) -> Result<CachedHitArtifact, Failure> {
+        materialize_loaded_parts(&self.parts, &self.dest_dir, &self.dest_leaf)
+    }
+}
+
 /// Materialized `.olean*` artifacts promoted from cache into a staging tree.
 #[derive(Debug)]
 pub(crate) struct CachedHitArtifact {
@@ -1029,18 +1042,29 @@ impl OleanCache {
         Ok(None)
     }
 
-    /// Look up `input` and materialize validated parts into `dest_dir` with
-    /// `0o444` permissions (`dest_leaf.<suffix>`).
+    /// Validate the parts now and defer writing them until the caller commits
+    /// the module. Dropping the hit leaves the destination untouched.
+    pub(crate) fn prepare_hit(
+        &mut self,
+        input: &OleanCacheKeyInput,
+        dest_dir: &Path,
+        dest_leaf: &str,
+    ) -> Result<Option<PendingCacheHit>, Failure> {
+        Ok(self.lookup_bytes(input)?.map(|parts| PendingCacheHit {
+            parts,
+            dest_dir: dest_dir.to_owned(),
+            dest_leaf: dest_leaf.to_owned(),
+        }))
+    }
+
+    #[cfg(test)]
     pub(crate) fn lookup_and_materialize(
         &mut self,
         input: &OleanCacheKeyInput,
         dest_dir: &Path,
         dest_leaf: &str,
     ) -> Result<Option<CachedHitArtifact>, Failure> {
-        let Some(parts) = self.lookup_bytes(input)? else {
-            return Ok(None);
-        };
-        materialize_loaded_parts(&parts, dest_dir, dest_leaf).map(Some)
+        self.prepare_hit(input, dest_dir, dest_leaf)?.map(PendingCacheHit::materialize).transpose()
     }
 
     /// Atomically persist compiled `.olean` artifacts into the user-local disk

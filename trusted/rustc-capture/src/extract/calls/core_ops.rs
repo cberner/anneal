@@ -1108,7 +1108,7 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             if path.ends_with("::last")
                 && current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
                 && let Ok(elem) = ty(tcx, elem_ty)
-                && elem.is_shared_record()
+                && (elem.is_shared_record() || elem.is_path_element())
             {
                 return Ok(ir::CoreCallOp::SliceLast { elem });
             }
@@ -1796,6 +1796,8 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                                     (path.ends_with("::as_ref")
                                         && (t.is_half_open_usize_range() || t.is_lease_record()))
                                         || t.is_leaf_cursor()
+                                        || t.is_path_position()
+                                        || (path.ends_with("::as_ref") && t.is_leaf_run())
                                 })
                             })))) =>
         {
@@ -2139,6 +2141,40 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 elem: ty(tcx, elem_ty)?,
             })
         }
+        // "Included(&self.start)" and "Excluded(&self.end)".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L1105-L1112
+        "<core::ops::range::Range<T> as core::ops::range::RangeBounds<T>>::start_bound"
+        | "<core::ops::range::Range<T> as core::ops::range::RangeBounds<T>>::end_bound"
+        // Both RangeFull methods return "Unbounded".
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L1048-L1055
+        | "<core::ops::range::RangeFull as core::ops::range::RangeBounds<T>>::start_bound"
+        | "<core::ops::range::RangeFull as core::ops::range::RangeBounds<T>>::end_bound"
+        // The reflexive implementation returns "self" without a conversion.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/borrow.rs#L212-L217
+        | "<T as core::borrow::Borrow<T>>::borrow"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2 =>
+        {
+            let instance = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+                .map_err(|e| format!("resolving {path}: {e:?}"))?
+                .ok_or_else(|| format!("unresolved {path}"))?;
+            if !matches!(instance.def, ty::InstanceKind::Item(id) if id == def_id)
+                || instance.args != fn_args || !tcx.is_mir_available(def_id)
+            {
+                return Err(format!("unexpected sysroot instance for {path}"));
+            }
+            let mut types = fn_args.types();
+            let key = types.next().ok_or("missing key type")?;
+            if types.next().is_some() || !(key == tcx.types.u64 || ty(tcx, key)?.is_shared_bytes()) {
+                return Err(format!("unsupported {path} instance {fn_args:?}"));
+            }
+            Ok(if path.ends_with("::borrow") {
+                ir::CoreCallOp::BorrowKey
+            } else if path.starts_with("<core::ops::range::Range<T>") {
+                ir::CoreCallOp::RangeKeyBound { end: path.ends_with("::end_bound") }
+            } else {
+                ir::CoreCallOp::RangeFullBound
+            })
+        }
         // "Included(ref x) => Included(x)," and "Excluded(ref x) =>
         // Excluded(x)," borrow the payload in place. The third arm is
         // "Unbounded => Unbounded,". See library/core/src/ops/range.rs:
@@ -2269,6 +2305,71 @@ pub(in crate::extract) fn core_call_op<'tcx>(
             } else {
                 Ok(ir::CoreCallOp::DequePushFront)
             }
+        }
+        // The only new element type here is usize. It has no custom
+        // comparison, validity niche, or destructor. Pinned definitions
+        // at rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/:
+        // alloc/src/vec/mod.rs:3085 "self.len() == 0", :3042 "self.len = 0;"
+        // core/src/mem/mod.rs:850 "replace(dest, T::default())"
+        // core/src/slice/mod.rs:156
+        // "if let [first, ..] = self { Some(first) } else { None }"
+        // core/src/slice/mod.rs:999 "revswap(front_half, back_half, half_len);"
+        "alloc::vec::Vec::<T, A>::is_empty" | "alloc::vec::Vec::<T, A>::clear"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.len() == 2
+                && (fn_args[0].as_type() == Some(tcx.types.usize)
+                    || path.ends_with("::is_empty")
+                        && ty(tcx, fn_args.type_at(0))?.is_path_element()) =>
+        {
+            check_alloc_global_arg(tcx, fn_args, 1, &path)?;
+            Ok(if path.ends_with("::clear") {
+                ir::CoreCallOp::VecClearWord
+            } else {
+                ir::CoreCallOp::VecIsEmpty
+            })
+        }
+        "core::mem::take"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.len() == 1
+                && ty(tcx, fn_args.type_at(0))?.is_word_vec() =>
+        {
+            Ok(ir::CoreCallOp::VecTakeWord)
+        }
+        // Profile v2 uses SliceOp::Reverse at the target word size.
+        // The Tree Borrows path below interleaves eight-byte accesses.
+        "core::slice::<impl [T]>::first" | "core::slice::<impl [T]>::reverse"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && (!path.ends_with("::reverse")
+                    || ir::TargetLayout::current().pointer_bytes() == 8)
+                && fn_args.len() == 1
+                && fn_args[0].as_type() == Some(tcx.types.usize) =>
+        {
+            Ok(if path.ends_with("::reverse") {
+                ir::CoreCallOp::SliceReverseWord
+            } else {
+                ir::CoreCallOp::SliceFirstWord
+            })
+        }
+        // The authenticated core Option<&usize> receiver fixes both
+        // levels of comparison.
+        // "self.partial_cmp(other).is_some_and(Ordering::is_gt)"
+        // "PartialOrd::partial_cmp(*self, *other)"
+        // "(Some(l), Some(r)) => l.partial_cmp(r),"
+        // rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+        // library/core/src/cmp.rs:1446-1448,2137-2139; option.rs:2457-2466.
+        "core::cmp::PartialOrd::gt"
+            if current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+                && fn_args.len() == 2
+                && fn_args[0].as_type() == fn_args[1].as_type()
+                && let ty::Adt(a, g) = *fn_args.type_at(0).kind()
+                && super::is_core_option(tcx, a.did())
+                && g.len() == 1
+                && matches!(*g.type_at(0).kind(), ty::Ref(_, t, rustc_ast::Mutability::Not)
+                    if t == tcx.types.usize)
+                && ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+                    .is_ok_and(|i| i.is_some_and(|i| i.def_id() == def_id)) =>
+        {
+            Ok(ir::CoreCallOp::OptionGtWordRef)
         }
         "alloc::vec::Vec::<T, A>::len" | "alloc::vec::Vec::<T>::len" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;

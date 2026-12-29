@@ -456,11 +456,7 @@ fn adt_decode_var(
         };
     }
     let tag = decode_uint(e, &raw);
-    let in_r = if l.tag_valid_start <= l.tag_valid_end {
-        l.tag_valid_start <= tag && tag <= l.tag_valid_end
-    } else {
-        l.tag_valid_start <= tag || tag <= l.tag_valid_end
-    };
+    let in_r = l.tag_in_range(tag);
     match l.encoding {
         AdtTagEncoding::Niche { untagged, first, last, start } => {
             let rel = tag.wrapping_sub(start) & l.tag.width.mask();

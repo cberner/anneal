@@ -2274,9 +2274,20 @@ guard_id = "extract_ir_avx512f_repeated_callback"
 target_file = "trusted/rustc-capture/src/ir/detection.rs"
 mode = "unit"
 description = "A single iterator consumer can call a detecting predicate repeatedly"
-anchor = "WindowsAll | MappedSum | PrefixCount | CollectMap | ExtendMap => return true,"
-replacement = "WindowsAll | MappedSum | PrefixCount | CollectMap | ExtendMap => {},"
+anchor = """| PathCollect { .. } => {
+                        return true;
+                    }"""
+replacement = "| PathCollect { .. } => {}"
 unit_test_name = "ir::tests::detection::iterator_callbacks_can_detect_avx512f_twice_in_one_block"
+
+[[guards]]
+guard_id = "extract_ir_edit_result"
+target_file = "trusted/rustc-capture/src/ir/types.rs"
+mode = "unit"
+description = "An owned value alone cannot serve as the edit result."
+anchor = "(*arg == Self::Unit && self.is_edit_result())"
+replacement = "(*arg == Self::Unit && self.is_owned_data())"
+unit_test_name = "ir::tests::profile_v2::edit_callbacks_separate_error_observers_from_successful_edits"
 
 [[guards]]
 guard_id = "extract_ir_avx512f_twice_path"

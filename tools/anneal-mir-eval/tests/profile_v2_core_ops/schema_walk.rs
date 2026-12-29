@@ -406,6 +406,23 @@ pub(super) fn bound(id: u32, size: u64, limit: Ty) -> Ty {
     ty(wire)
 }
 
+/// Displace the payload of the inactive Included variant without
+/// changing the result type or the other two variants.
+pub(super) fn invalid_included(mut ty: Ty) -> Ty {
+    let Ty::AdtEnum(e) = &mut ty else { unreachable!() };
+    let Ty::Struct(included) = &mut e.variants[0] else { unreachable!() };
+    included.layout.field_offsets[0] = e.layout.size;
+    ty
+}
+
+/// Constrain the valid tags without changing either payload layout.
+pub(super) fn tag_interval(mut ty: Ty, start: u128, end: u128) -> Ty {
+    let Ty::AdtEnum(e) = &mut ty else { unreachable!() };
+    e.layout.tag_valid_start = start;
+    e.layout.tag_valid_end = end;
+    ty
+}
+
 /// `String`, to which capture gives the id that says so.
 pub(super) fn string() -> Ty {
     let Ty::Struct(mut text) = word_struct(203, 3, &[(0, vec_of(U8))]) else { unreachable!() };
@@ -1685,6 +1702,25 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             let borrowed = (byte_cow(), variant(0, &[slice_at(1, 0, 5)]));
             returned(no_fields(), &[borrowed], vec_of(U8), copied(5))
         }
+        "BorrowKey" => {
+            let key = reference(SHARED, U64);
+            returned(no_fields(), &[(key.clone(), ptr(1, 0))], key, ptr(1, 0))
+        }
+        "RangeFullBound" => {
+            let arg = (reference(SHARED, strukt(224, 0, 0, &[])), ptr(1, 0));
+            returned(no_fields(), &[arg], bound(214, 1, reference(SHARED, U64)), variant(2, &[]))
+        }
+        "RangeKeyBound" => {
+            // Allocation 8 contains two initialized, aligned words.
+            let range = word_struct(224, 2, &[(0, U64), (1, U64)]);
+            let arg = (reference(SHARED, range), ptr(8, 0));
+            returned(
+                json!({"end": true}),
+                &[arg],
+                bound(214, 1, reference(SHARED, U64)),
+                variant(1, &[ptr(8, words(1))]),
+            )
+        }
         "BoundAsRef" => {
             let arg = (reference(SHARED, bound(210, 1, USIZE)), ptr(8, 0));
             let limit = variant(0, &[ptr(8, words(1))]);
@@ -1728,6 +1764,9 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             option(USIZE),
             some(Val::usize_val(7)),
         ),
+        "VecIsEmpty" | "VecClearWord" | "VecTakeWord" | "SliceFirstWord" | "SliceReverseWord" => {
+            Some(cursors::word_op(on, name, &op_json(name, no_fields())))
+        }
         "VecPushPath" => Some(cursors::push_path(on, &op_json(name, no_fields()))),
         "ResultMapSome" => Some(cursors::map_some(on, &op_json(name, no_fields()))),
         "BoundMapBytes" => {
@@ -1742,7 +1781,7 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
             }
             returned(no_fields(), &[(input, variant(2, &[]))], output, variant(2, &[]))
         }
-        "OptionEqWordRef" => {
+        "OptionEqWordRef" | "OptionGtWordRef" => {
             let item = option(reference(SHARED, USIZE));
             let mut mem = on.memory();
             for (i, value) in [4, 4, 5].into_iter().enumerate() {
@@ -1762,11 +1801,16 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
                 block(&[], json!({ "kind": "ret" })),
             ];
             let prog = program(&[body(2, &locals, &blocks)]);
-            let eq = |a, b| on.run(prog.clone(), &[a, b], &mem).0;
-            assert_eq!(eq(some(ptr(7, 0)), some(ptr(9, 0))), Returned(Val::Bool(false)));
-            assert_eq!(eq(some(ptr(7, 0)), none()), Returned(Val::Bool(false)));
-            assert_eq!(eq(none(), none()), Returned(Val::Bool(true)));
-            Some((eq(some(ptr(7, 0)), some(ptr(8, 0))), Returned(Val::Bool(true))))
+            let cmp = |a, b| on.run(prog.clone(), &[a, b], &mem).0;
+            let a = || some(ptr(7, 0));
+            let b = || some(ptr(9, 0));
+            let gt = name == "OptionGtWordRef";
+            assert_eq!(cmp(a(), b()), Returned(Val::Bool(false)));
+            assert_eq!(cmp(b(), a()), Returned(Val::Bool(gt)));
+            assert_eq!(cmp(a(), none()), Returned(Val::Bool(gt)));
+            assert_eq!(cmp(none(), a()), Returned(Val::Bool(false)));
+            assert_eq!(cmp(none(), none()), Returned(Val::Bool(!gt)));
+            Some((cmp(a(), some(ptr(8, 0))), Returned(Val::Bool(!gt))))
         }
         "VecExtendMove" => Some(transfer_child(on)),
         "VecIntoIterNext" => Some(next_pair(on)),
@@ -2537,6 +2581,7 @@ fn refusal(on: Target, name: &str) -> String {
 fn targets_of(name: &str) -> &'static [&'static str] {
     match name {
         "IterChain"
+        | "RangeKeyBound"
         | "ArcServiceRef"
         | "VecIntoIter"
         | "VecIntoIterNext"
@@ -2557,6 +2602,7 @@ fn targets_of(name: &str) -> &'static [&'static str] {
         | "RangeLen"
         | "RangeClone"
         | "SliceLastMut"
+        | "SliceReverseWord"
         | "VecPop"
         | "OptionOrRange"
         | "OptionCloneVec"

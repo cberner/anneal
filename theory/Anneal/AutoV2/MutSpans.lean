@@ -412,6 +412,30 @@ theorem bufSpans_disjoint {m : MemoryState} {mu : Bool} {bs : List AllocByte}
     ((isMutRef ty || isMutSlice ty) && isNoRefTys tys) ||
       (isNoRefTy ty && oneMut tys)
 
+/-- An edit cursor carries at least the loan of the transaction root. -/
+private theorem noEditReceiver {pt : MirTy} (h : tyHasRefLeafV2 pt = false) :
+    isEditReceiver (.ref .mut pt) = false := by
+  have plain : isTxnRecord pt = false := by
+    induction pt using isTxnRecord.fun_cases with
+    | case1 => cases h
+    | case2 t other => exact isTxnRecord.eq_4 t other
+  have receiver : ∀ ty : MirTy, isEditReceiver ty = true →
+      ∃ mu t, ty = .ref mu t ∧ isTxnRecord t = true := by
+    intro ty
+    induction ty using isEditReceiver.fun_cases with
+    | case1 => exact fun h => ⟨_, _, rfl, h⟩
+    | case2 mu t other =>
+      rw [isEditReceiver.eq_2 _ _ other]
+      exact fun h => nomatch h
+    | case3 t other =>
+      rw [isEditReceiver.eq_3 _ other]
+      exact fun h => nomatch h
+  cases e : isEditReceiver (.ref .mut pt) with
+  | false => rfl
+  | true =>
+    exact match receiver _ e with
+    | ⟨_, _, rfl, record⟩ => by rw [plain] at record; cases record
+
 /-- Spans of a `&mut` to a pointee with leaves `ls`. -/
 theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
     (ht : isMutRef ty = true) (h : ValOk m W ty v) :
@@ -518,6 +542,12 @@ theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
                                 m.allocations.length true) true true none pt d
                             | _ => []
                         | _, _ => [] := by
+                    have he : editSpansV2 (entryMemoryWithCaller ⟨m.allocations⟩)
+                        (.ref .mut pt) (.ptr ⟨some aid, o, w⟩) = none := by
+                      rw [editSpansV2.eq_1, noEditReceiver hNo.2.1]
+                      rfl
+                    unfold nestedOwnedAccessSpans
+                    rw [he]
                     have hs := pointeeLeaves_shape hpl
                     cases pt with
                     | int w s => rfl

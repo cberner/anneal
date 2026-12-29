@@ -2103,6 +2103,12 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::OptionOrRange
         | CoreCallOp::SliceCopyWithin { .. }
         | CoreCallOp::SliceWindows
+        | CoreCallOp::OptionGtWordRef
+        | CoreCallOp::VecIsEmpty
+        | CoreCallOp::VecClearWord
+        | CoreCallOp::VecTakeWord
+        | CoreCallOp::SliceFirstWord
+        | CoreCallOp::SliceReverseWord
         | CoreCallOp::OptionEqWordRef
         | CoreCallOp::DequeLen
         | CoreCallOp::DequeReserve
@@ -2111,6 +2117,9 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::MemSwap { .. }
         | CoreCallOp::MaybeUninitWrite { .. }
         | CoreCallOp::OptionTake { .. }
+        | CoreCallOp::BorrowKey
+        | CoreCallOp::RangeKeyBound { .. }
+        | CoreCallOp::RangeFullBound
         | CoreCallOp::BoundAsRef
         | CoreCallOp::BoundMapBytes
         | CoreCallOp::VecIndexFull
@@ -6711,6 +6720,8 @@ fn exec_core_call_op(
             | CoreCallOp::SliceGetUncheckedRange
             | CoreCallOp::SliceIsEmpty { .. }
             | CoreCallOp::SliceLastMut
+            | CoreCallOp::SliceFirstWord
+            | CoreCallOp::SliceReverseWord
             | CoreCallOp::RangeIsEmpty
             | CoreCallOp::RangeLen
             | CoreCallOp::RangeClone
@@ -6819,6 +6830,9 @@ fn exec_core_call_op(
             | CoreCallOp::OrderingEq { .. }
             | CoreCallOp::SliceAsRefBytes
             | CoreCallOp::ArrayAsSlice
+            | CoreCallOp::BorrowKey
+            | CoreCallOp::RangeKeyBound { .. }
+            | CoreCallOp::RangeFullBound
             | CoreCallOp::BoundAsRef
             | CoreCallOp::BoundMapBytes
             | CoreCallOp::VecIndexFull
@@ -6851,6 +6865,7 @@ fn exec_core_call_op(
             | CoreCallOp::OptionOrRange
             | CoreCallOp::OptionBorrow { .. }
             | CoreCallOp::OptionEqWordRef
+            | CoreCallOp::OptionGtWordRef
             | CoreCallOp::ResultMapSome
             | CoreCallOp::BoolThenSome
             | CoreCallOp::OptionIsSome { .. }
@@ -6925,6 +6940,9 @@ fn exec_core_call_op(
             CoreCallOp::VecNew { .. }
             | CoreCallOp::VecWithCapacity { .. }
             | CoreCallOp::VecLen
+            | CoreCallOp::VecIsEmpty
+            | CoreCallOp::VecClearWord
+            | CoreCallOp::VecTakeWord
             | CoreCallOp::VecPop
             | CoreCallOp::VecPush
             | CoreCallOp::VecPushPath

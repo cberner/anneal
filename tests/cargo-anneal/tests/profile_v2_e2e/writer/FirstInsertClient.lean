@@ -9,7 +9,7 @@
 prelude
 import FirstInsertCheck
 import SliceInsertCheck
-import UpdateVerify
+import OrderedVerify
 
 namespace FirstInsert
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework Update Update.Machine
@@ -112,7 +112,8 @@ private theorem applyLaw
     posted fixed count, issued, Direct.Example.Pages.contains (w := fixed) map rfl⟩
 
 theorem exercise : ExampleRun true ∧ ExampleRun false := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, words, slices⟩ := Update.verify
+  obtain ⟨_, _, _, _, _, _, _, updates, _⟩ := Ordered.verify
+  obtain ⟨_, _, _, _, _, words, slices⟩ := updates
   exact ⟨applyLaw true (words Direct.Example.cfg).2.1 checkedWord sequenceWord,
     applyLaw false (slices Direct.Example.cfg).2.1 checkedSlices sequenceSlices⟩
 

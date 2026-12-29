@@ -9,6 +9,90 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/CoreContracts.lean`.
 
 [[guards]]
+guard_id = "cursor_endpoint_borrow_key"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "borrowKey must preserve both the key type and its shared loan."
+anchor = "if !isBoundKeyRef dstTy || !MirTy.beq dstTy (.ref .shared k) then"
+replacement = "if !isBoundKeyRef dstTy then"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_borrow_key"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_endpoint_range_full_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeFullBound rejects an unbounded result with a mutable payload."
+anchor = "!isBoundKeyRef k then .error .unsupported"
+replacement = "false then .error .unsupported"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_range_full_bound"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_endpoint_layout"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Even an unbounded result needs valid offsets in both bounded arms."
+anchor = "if direct && (layoutOfTyV2 ty).isSome && l.discriminants.all valid then"
+replacement = "if direct && l.discriminants.all valid then"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_endpoint_layout"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_endpoint_valid"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "All three endpoint tags must decode in the valid range."
+anchor = "let valid := inWrappingRangeV2 l.tagValidStart l.tagValidEnd"
+replacement = "let valid := fun (_ : Nat) => true"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_endpoint_valid"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_endpoint_direct"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Only direct endpoint tags can use the discriminants as tag bits."
+anchor = "let direct := match l.encoding with | .direct => true | _ => false"
+replacement = "let direct := true"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_endpoint_valid"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_endpoint_borrowed"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The output of Bound::as_ref must admit all three endpoint tags."
+anchor = "match boundPayload ty, endpointPayloadV2 dstTy with"
+replacement = "match boundPayload ty, boundPayload dstTy with"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_endpoint_valid"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "cursor_endpoint_range_key_bound"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "rangeKeyBound must use the correct endpoint slot for both bounds."
+anchor = "ptrAddInMem m 1 p (if upper then stop else start)"
+replacement = "ptrAddInMem m 1 p (if upper then start else stop)"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_range_key_bound"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_bound_as_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
 target_module = "Trusted/MirSemantics/CoreContracts"
@@ -2818,6 +2902,44 @@ anchor = """      if !isOwnedDataTyV2 src || !isLeafCursor leaf || !MirTy.beq e 
 replacement = """      if !isOwnedDataTyV2 src || !isLeafCursor leaf ||"""
 fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_cursor_result_map_some"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_slice_first_word"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "A shared slice cannot yield a mutable element."
+anchor = """    | _ => execSliceElement m word word p len 0 dstTy"""
+replacement = """    | _ => execSliceElement m word word p len 0 (.option item)"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_slice_first_word"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_slice_reverse_word"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Reversing the indices returns unit."
+anchor = """    if !MirTy.beq dstTy .unit || !Nat.beq tp.ptrBytes 8 then .fault .unsupported
+    else match refValidInMem m .mut (.slice (.int .isize false))"""
+replacement = """    if !Nat.beq tp.ptrBytes 8 then .fault .unsupported
+    else match refValidInMem m .mut (.slice (.int .isize false))"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_slice_reverse_word"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_option_gt_word_ref"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Compare the values behind shared references to indices."
+anchor = """if gt then Nat.blt r.bits.toNat l.bits.toNat"""
+replacement = """if gt then Nat.blt l.bits.toNat r.bits.toNat"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_option_gt_word_ref"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
 

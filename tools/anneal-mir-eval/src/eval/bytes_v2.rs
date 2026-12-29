@@ -28,9 +28,9 @@ use crate::{
     },
     target::TargetLayout,
     value::{
-        AllocByte, FaultDetail, PtrVal, UbClass, Val, bound_payload, check_val, has_provenance,
-        is_bound_input, is_byte_cow, is_byte_vec, is_frame_cursor, is_owned_key_cursor,
-        is_shared_bytes, is_string,
+        AllocByte, FaultDetail, PtrVal, UbClass, Val, bound_payload, check_val, endpoint_payload,
+        has_provenance, is_bound_input, is_bound_key_ref, is_byte_cow, is_byte_vec,
+        is_frame_cursor, is_owned_key_cursor, is_shared_bytes, is_string,
     },
 };
 
@@ -166,7 +166,7 @@ fn borrow_bound(
     dst_ty: &Ty,
 ) -> OpResult {
     let (Some(input), Some(Ty::Ref { mutability: Mutability::Shared, pointee: output })) =
-        (bound_payload(ty), bound_payload(dst_ty))
+        (bound_payload(ty), endpoint_payload(dst_ty))
     else {
         return Err(signature_mismatch());
     };
@@ -286,19 +286,53 @@ pub(super) fn exec_byte_op_v2(
             ref_valid_in_mem(mem, endian, Mutability::Shared, &slice, &view)?;
             returned(view)
         }
+        (
+            CoreCallOp::BorrowKey,
+            [(src @ Ty::Ref { mutability: Mutability::Shared, pointee }, val @ Val::Ptr(_))],
+        ) => {
+            ok_if(is_bound_key_ref(dst_ty) && dst_ty.structural_eq(src))?;
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, val)?;
+            returned(val.clone())
+        }
+        (
+            CoreCallOp::RangeFullBound,
+            [(Ty::Ref { mutability: Mutability::Shared, pointee }, val @ Val::Ptr(_))],
+        ) => {
+            ok_if(
+                crate::value::empty_env(pointee)
+                    && endpoint_payload(dst_ty).is_some_and(is_bound_key_ref),
+            )?;
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, val)?;
+            returned(Val::AdtVal { variant: 2, payload: Box::new(Val::Tuple(vec![])) })
+        }
+        (
+            CoreCallOp::RangeKeyBound { end },
+            [(Ty::Ref { mutability: Mutability::Shared, pointee }, val @ Val::Ptr(p))],
+        ) => {
+            let (Ty::Struct(s), Some(loan)) = (&**pointee, endpoint_payload(dst_ty)) else {
+                return Err(signature_mismatch());
+            };
+            let key = crate::value::shared_pointee(loan).ok_or_else(signature_mismatch)?;
+            ok_if(
+                is_bound_key_ref(loan)
+                    && s.fields.len() == 2
+                    && s.fields.iter().all(|t| t.structural_eq(key))
+                    && s.layout.field_offsets.len() == 2,
+            )?;
+            ref_valid_in_mem(mem, endian, Mutability::Shared, pointee, val)?;
+            let i = usize::from(*end);
+            let slot = Val::Ptr(ptr_add_in_mem(mem, 1, *p, s.layout.field_offsets[i] as u64)?);
+            ref_valid_in_mem(mem, endian, Mutability::Shared, key, &slot)?;
+            returned(enum_val(i, slot))
+        }
         (CoreCallOp::BoundAsRef, [(Ty::Ref { mutability: Mutability::Shared, pointee }, val)]) => {
             borrow_bound(mem, endian, pointee, val, dst_ty)
         }
         (CoreCallOp::BoundMapBytes, [(src, v)]) => {
-            let Some(buf) = bound_payload(src).and_then(crate::value::shared_pointee) else {
+            let Some(buf) = endpoint_payload(src).and_then(crate::value::shared_pointee) else {
                 return Err(signature_mismatch());
             };
-            ok_if(
-                is_byte_vec(buf)
-                    && bound_payload(dst_ty).is_some_and(is_shared_bytes)
-                    && layout_of_ty(src, true).is_some()
-                    && layout_of_ty(dst_ty, true).is_some(),
-            )?;
+            ok_if(is_byte_vec(buf) && endpoint_payload(dst_ty).is_some_and(is_shared_bytes))?;
             if !check_val(v, src, true) {
                 return Err(FaultDetail::undefined("invalid Bound::map operand"));
             }

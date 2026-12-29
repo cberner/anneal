@@ -85,8 +85,19 @@ fn asks_for_twice(bodies: &[Body], feature: X86Feature) -> Option<&Body> {
             if let Terminator::CallVia { via, .. } = &body.blocks[first].terminator {
                 use super::CallVia::*;
                 match via {
-                    WindowsAll | MappedSum | PrefixCount | CollectMap | ExtendMap => return true,
+                    WindowsAll
+                    | MappedSum
+                    | PrefixCount
+                    | CollectMap
+                    | ExtendMap
+                    | PathCollect { .. } => {
+                        return true;
+                    }
                     BoolThen
+                    | BoundMap
+                    | ResultAndThen
+                    | ResultInspectErr
+                    | OptionInsertWith
                     | OptionMap
                     | OptionMapOr
                     | OptionNoneOr

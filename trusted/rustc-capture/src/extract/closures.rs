@@ -340,6 +340,7 @@ pub(super) fn closure_ty<'tcx>(
                 && index == 5
                 && matches!(&field_ty, ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }
                     if pointee.is_position()))
+            && !(closure_kind == ty::ClosureKind::FnOnce && field_ty.is_edit_loan())
             && !(matches!(closure_kind, ty::ClosureKind::Fn | ty::ClosureKind::FnMut)
                 && (field_ty.is_entry_buffer_ref()
                     || field_ty.is_leaf_factory_loan()
@@ -384,9 +385,12 @@ pub(super) fn closure_ty<'tcx>(
     let lease_mapper = matches!(fields.as_slice(), [view,
         ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }]
         if view.is_shared_view_v2() && matches!(&**pointee, ir::Ty::OpaqueHandle(_)));
+    let edit = matches!(fields.as_slice(), [t] if t.is_edit_loan())
+        && closure_kind == ty::ClosureKind::FnOnce
+        && super::types::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2;
     let sty = if all_owned {
         ir::StructTy::try_new_synthetic(key, size, align_log2, field_offsets, fields)
-    } else if index_mapper || entry || lease_mapper {
+    } else if index_mapper || entry || lease_mapper || edit {
         ir::StructTy::try_new_synthetic_ptr_or_ref_tb(key, size, align_log2, field_offsets, fields)
     } else {
         ir::StructTy::try_new_synthetic_ptr_or_ref(key, size, align_log2, field_offsets, fields)
@@ -404,6 +408,17 @@ pub(super) fn closure_ty<'tcx>(
         {
             return Ok(struct_ty);
         }
+    }
+    if edit && struct_ty.is_edit_env() {
+        let sig = tcx.instantiate_bound_regions_with_erased(closure_args.sig());
+        if let [tuple] = sig.inputs()
+            && let ty::Tuple(args) = *tuple.kind()
+            && args.len() == 1
+            && super::types::ty(tcx, sig.output())?.edit_signature(&super::types::ty(tcx, args[0])?)
+        {
+            return Ok(struct_ty);
+        }
+        return Err(format!("unsupported edit callback signature: {t:?}"));
     }
     if entry || index_mapper && struct_ty.is_supported_tb_struct() {
         return Ok(struct_ty);
@@ -817,7 +832,11 @@ pub(super) fn static_callback<'tcx>(
     let lease_mapper = kind == ty::ClosureKind::FnOnce
         && input == tcx.types.usize
         && super::types::ty(tcx, callback).is_ok_and(|t| t.is_lease_mapper());
-    if (!params.as_closure().upvar_tys().is_empty() && !mapper && !lease_mapper)
+    let gap = kind == ty::ClosureKind::FnOnce
+        && output == tcx.types.bool
+        && input == ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, tcx.types.usize)
+        && super::types::ty(tcx, callback).is_ok_and(|t| t.is_gap_env());
+    if (!params.as_closure().upvar_tys().is_empty() && !mapper && !lease_mapper && !gap)
         || callback.needs_drop(tcx, env)
         || sig.inputs() != [tuple]
         || sig.output() != output

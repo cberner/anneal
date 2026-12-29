@@ -60,6 +60,54 @@ fn plain_struct<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
         && !t.needs_drop(tcx, env)
 }
 
+/// Capture the concrete FnOnce instance. Receivers remain subject to
+/// edit_callback, including exact error, result, and environment types.
+/// "Ok(t) => op(t)," and "if let Err(ref e) = self"
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L1488-L1497
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L1016-L1025
+/// "mem::forget(mem::replace(self, Some(f())));"
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L1806-L1833
+fn edit_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    decls: &mir::LocalDecls<'tcx>,
+    func: &mir::Operand<'tcx>,
+    args: &[Spanned<mir::Operand<'tcx>>],
+) -> Option<(ir::CallVia, ty::Ty<'tcx>, ty::Ty<'tcx>)> {
+    let [input, f] = args else { return None };
+    let (_, ga, path) = direct_core_call_callee(tcx, func)?;
+    let cb = f.node.ty(decls, tcx);
+    let ty::Closure(_, params) = *cb.kind() else { return None };
+    if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2
+        || mentions_closure(input.node.ty(decls, tcx))
+        || ga.last()?.as_type()? != cb
+        || params.as_closure().kind_ty().to_opt_closure_kind() != Some(ty::ClosureKind::FnOnce)
+        || cb.needs_drop(tcx, TypingEnv::fully_monomorphized())
+        || closure_target(tcx, cb).is_err()
+    {
+        return None;
+    }
+    let env = super::ty(tcx, cb).ok()?;
+    let (via, tuple) = match path.as_str() {
+        "core::result::Result::<T, E>::and_then"
+            if ga.len() == 4 && ga[0].as_type()? == tcx.types.unit && env.is_edit_env() =>
+        {
+            (ir::CallVia::ResultAndThen, ty::Ty::new_tup(tcx, &[tcx.types.unit]))
+        }
+        "core::result::Result::<T, E>::inspect_err"
+            if ga.len() == 3 && ga[0].as_type()? == tcx.types.bool && env.is_edit_env() =>
+        {
+            let r = ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, ga[1].as_type()?);
+            (ir::CallVia::ResultInspectErr, ty::Ty::new_tup(tcx, &[r]))
+        }
+        "core::option::Option::<T>::get_or_insert_with" if ga.len() == 2 && env.is_run_env() => {
+            (ir::CallVia::OptionInsertWith, tcx.types.unit)
+        }
+        _ => return None,
+    };
+    let sig = tcx.instantiate_bound_regions_with_erased(params.as_closure().sig());
+    (sig.inputs() == [tuple]).then_some((via, cb, tuple))
+}
+
 /// Check the same closed signature at the escape check and the call site.
 /// The call site also checks the FnOnce adapter and captures its body.
 pub(in crate::extract) fn is_static_option_map<'tcx>(
@@ -68,6 +116,9 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
     func: &mir::Operand<'tcx>,
     args: &[Spanned<mir::Operand<'tcx>>],
 ) -> bool {
+    if edit_call(tcx, decls, func, args).is_some() {
+        return true;
+    }
     let mode = current_aliasing_mode();
     let Some((_, ga, path)) = direct_core_call_callee(tcx, func) else { return false };
     if path == "core::option::Option::<T>::is_none_or"
@@ -83,10 +134,12 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
             && ga[0].as_type().is_some_and(|t| {
                 matches!(*t.kind(),
                 ty::Ref(_, pt, rustc_ast::Mutability::Not) if
-                    super::ty(tcx, pt).is_ok_and(|p| p.is_leaf_cursor()))
+                    (super::ty(tcx, pt).is_ok_and(|p| p.is_leaf_cursor())
+                        && params.as_closure().upvar_tys().is_empty())
+                    || (pt == tcx.types.usize && super::ty(tcx, callback).is_ok_and(|t| t.is_gap_env())
+                        && params.as_closure().kind_ty().to_opt_closure_kind() == Some(ty::ClosureKind::FnOnce)))
             })
             && sig.output() == tcx.types.bool
-            && params.as_closure().upvar_tys().is_empty()
             && closure_target(tcx, callback).is_ok();
     }
     if ga.len() != 3 {
@@ -97,11 +150,25 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
     else {
         return false;
     };
-    let lease_map = path.ends_with("::map")
+    let lease_map = path == "core::option::Option::<T>::map"
         && src == tcx.types.usize
         && crate::extract::ty(tcx, callback).is_ok_and(|t| t.is_lease_mapper())
         && crate::extract::ty(tcx, dst).is_ok_and(|t| t.is_lease_guard());
     let (input, f) = match (path.as_str(), args) {
+        // "Included(x) => Included(f(x))" and "Excluded(x) => Excluded(f(x))".
+        // "Unbounded => Unbounded" drops only a captureless closure.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L751-L757
+        ("core::ops::range::Bound::<T>::map", [input, f])
+            if mode != ir::AliasingMode::ConcurrentV2
+                && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
+                && super::ty(tcx, src).is_ok_and(|t| t.is_bound_key_ref())
+                && super::ty(tcx, dst).is_ok_and(|t| t.is_byte_vec())
+                && matches!(*callback.kind(), ty::Closure(_, p)
+                    if p.as_closure().kind_ty().to_opt_closure_kind()
+                        == Some(ty::ClosureKind::Fn)) =>
+        {
+            (input, f)
+        }
         ("core::option::Option::<T>::map", [input, f])
             if mode != ir::AliasingMode::ConcurrentV2
                 && (lease_map
@@ -202,14 +269,16 @@ pub(super) fn option_call<'tcx>(
         return Ok(None);
     };
     let Some((did, ga, path)) = direct_core_call_callee(tcx, func) else { return Ok(None) };
+    let edit = edit_call(tcx, &caller.local_decls, func, args);
     let then = is_guard_then(tcx, &caller.local_decls, func, args);
     let some = path == "core::result::Result::<T, E>::map";
     match path.as_str() {
         _ if some && ga.len() == 4 => {}
-        _ if then => {}
+        _ if then || edit.is_some() => {}
         "core::option::Option::<T>::is_none_or"
         | "core::option::Option::<T>::map"
         | "core::option::Option::<T>::map_or"
+        | "core::ops::range::Bound::<T>::map"
             if is_static_option_map(tcx, &caller.local_decls, func, args) => {}
         "core::option::Option::<T>::unwrap_or" | "core::option::Option::<T>::unwrap_or_default"
             if ga.len() == 1 && ga[0].as_type().is_some_and(|t| index_type(tcx, t)) => {}
@@ -257,6 +326,23 @@ pub(super) fn option_call<'tcx>(
     }
     let args = args.iter().map(|a| operand(tcx, env, &a.node)).collect::<Result<_>>()?;
     let target = Some(exit.as_u32());
+    if let Some((via, cb, tuple)) = edit {
+        let callee = crate::extract::closures::resolve_callback(
+            tcx,
+            env,
+            cb,
+            tuple,
+            ty::ClosureKind::FnOnce,
+        )?;
+        return Ok(Some(RawTerminator::LocalCallVia {
+            via,
+            callee: super::callee_ref(instances, callee),
+            args,
+            dst,
+            target,
+            unwind,
+        }));
+    }
     if then {
         let callee = crate::extract::closures::resolve_callback(
             tcx,
@@ -276,7 +362,8 @@ pub(super) fn option_call<'tcx>(
     }
     if path.ends_with("::is_none_or") {
         // "None => true," and "Some(x) => f(x),". Resolve the real
-        // capture-free callback. Only the shared leaf can reach it.
+        // callback for a shared leaf or for a borrowed removal index
+        // with the checked gap environment.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L707-L712
         let callee = static_callback(
             tcx,
@@ -306,7 +393,13 @@ pub(super) fn option_call<'tcx>(
             ty::ClosureKind::FnOnce,
         )?;
         return Ok(Some(RawTerminator::LocalCallVia {
-            via: if map_or { ir::CallVia::OptionMapOr } else { ir::CallVia::OptionMap },
+            via: if map_or {
+                ir::CallVia::OptionMapOr
+            } else if path == "core::ops::range::Bound::<T>::map" {
+                ir::CallVia::BoundMap
+            } else {
+                ir::CallVia::OptionMap
+            },
             callee: super::callee_ref(instances, callee),
             args,
             dst,

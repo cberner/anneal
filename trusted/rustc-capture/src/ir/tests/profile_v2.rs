@@ -11,6 +11,40 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
+fn edit_callbacks_separate_error_observers_from_successful_edits() {
+    let error = Ty::AdtEnum(
+        AdtEnumTy::try_new(
+            1,
+            true,
+            24,
+            3,
+            IntTy { width: IntWidth::Isize, signed: true },
+            vec![0, 1],
+            0,
+            IntTy { width: IntWidth::I8, signed: false },
+            (0, 1),
+            AdtTagEncoding::Direct,
+            vec![
+                raw_struct(2, 24, vec![8], vec![Ty::OpaqueBoxedError]),
+                raw_struct(3, 24, vec![8], vec![Ty::OpaquePanicLocation]),
+            ],
+        )
+        .unwrap()
+        .into(),
+    );
+    let borrow = |mutability| Ty::Ref { mutability, pointee: Box::new(error.clone()) };
+    let shared = borrow(Mutability::Shared);
+    assert!(Ty::Unit.edit_signature(&shared));
+    assert!(!Ty::Bool.edit_signature(&shared));
+    assert!(!Ty::Unit.edit_signature(&borrow(Mutability::Mut)));
+    assert!(!Ty::Unit.edit_signature(&error));
+    // An edit taking () must produce the optional pair of guards.
+    assert!(!error.edit_signature(&Ty::Unit));
+    assert!(!Ty::Unit.edit_signature(&Ty::Unit));
+    assert!(!Ty::Bool.edit_signature(&Ty::Unit));
+}
+
+#[test]
 fn profile_v2_option_range_and_core_call_type_guards() {
     let usize_ty = Ty::Int(IntTy {
         width: IntWidth::Isize,

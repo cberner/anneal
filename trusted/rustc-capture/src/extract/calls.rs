@@ -36,61 +36,65 @@ mod zip_prefix;
 
 use rustc_abi::ExternAbi;
 use rustc_hir::def::DefKind;
-use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
-use rustc_middle::mir;
-use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
+use rustc_middle::{
+    middle::codegen_fn_attrs::CodegenFnAttrFlags,
+    mir,
+    ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
+};
 use rustc_span::def_id::DefId;
 
-use crate::ctfe;
-use crate::ir;
-use crate::mir_shared::is_x86;
-
-use super::atomic::check_core_call;
-use super::closures::{ClosureTemps, closure_call};
-use super::drops::{
-    UnwindMode, check_drop_glue_tree, elaborate_drop, has_idle_glue,
-    lower_validated_drop_terminator, map_unwind_terminate_reason,
-    model_needs_drop_ignoring_manually_drop, unwind_action, unwind_terminate_terminator,
-    verify_sysroot_mem_drop_mir,
+pub(super) use self::{
+    box_clone::*,
+    callees::*,
+    cell_map_split::*,
+    chain::is_chain_local,
+    core_ops::*,
+    folds::{is_mapped_sum, is_slice_map_call, slice_map},
+    int_from::*,
+    int_try_from::*,
+    iterators::*,
+    non_null::*,
+    option::{is_guard_then, is_static_option_map},
+    partial_eq_ord::*,
+    records::{
+        bound_iter, bound_map, branch_mapper, entry_factory_call, entry_map, frame_map,
+        frame_source, pair_map, plan_call, range_map, record_call, ring_iter,
+    },
+    slice_ops::*,
+    slice_sort::*,
+    slice_to_array::*,
+    structural::*,
+    sysroot_num::*,
+    sysroot_traits::*,
+    vec_ops::*,
+    windows::is_windows_all,
+    zip_prefix::{is_prefix_count, is_take_while, prefix_predicate},
 };
-use super::generics::{
-    LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
-    is_uninstantiated_callable, item_identity,
+pub(crate) use self::{
+    core_paths::*,
+    non_null::check_non_null_rvalue,
+    panic_args::{PanicSequence, PanicStep},
+    panic_format::{PanicFormatErasure, compute_panic_format_erasure},
 };
-use super::places::{local, place};
-use super::rvalues::{bin_op, operand, operand_with_fn_ptrs};
-use super::types::{current_aliasing_mode, ty};
-use super::{CalleeRef, FnPtrCollector, RawTerminator, Result};
-
-pub(super) use self::box_clone::*;
-pub(super) use self::callees::*;
-pub(super) use self::cell_map_split::*;
-pub(super) use self::chain::is_chain_local;
-pub(super) use self::core_ops::*;
-pub(crate) use self::core_paths::*;
-pub(super) use self::folds::{is_mapped_sum, is_slice_map_call, slice_map};
-pub(super) use self::int_from::*;
-pub(super) use self::int_try_from::*;
-pub(super) use self::iterators::*;
-pub(crate) use self::non_null::check_non_null_rvalue;
-pub(super) use self::non_null::*;
-pub(super) use self::option::{is_guard_then, is_static_option_map};
-pub(crate) use self::panic_args::{PanicSequence, PanicStep};
-pub(crate) use self::panic_format::{PanicFormatErasure, compute_panic_format_erasure};
-pub(super) use self::partial_eq_ord::*;
-pub(super) use self::records::{
-    bound_iter, bound_map, branch_mapper, entry_factory_call, entry_map, pair_map, plan_call,
-    range_map, record_call, ring_iter,
+use super::{
+    CalleeRef, FnPtrCollector, RawTerminator, Result,
+    atomic::check_core_call,
+    closures::{ClosureTemps, closure_call},
+    drops::{
+        UnwindMode, check_drop_glue_tree, elaborate_drop, has_idle_glue,
+        lower_validated_drop_terminator, map_unwind_terminate_reason,
+        model_needs_drop_ignoring_manually_drop, unwind_action, unwind_terminate_terminator,
+        verify_sysroot_mem_drop_mir,
+    },
+    generics::{
+        LocalCallTarget, canonical_def_path, generic_call_instance, instance_slot,
+        is_uninstantiated_callable, item_identity,
+    },
+    places::{local, place},
+    rvalues::{bin_op, operand, operand_with_fn_ptrs},
+    types::{current_aliasing_mode, ty},
 };
-pub(super) use self::slice_ops::*;
-pub(super) use self::slice_sort::*;
-pub(super) use self::slice_to_array::*;
-pub(super) use self::structural::*;
-pub(super) use self::sysroot_num::*;
-pub(super) use self::sysroot_traits::*;
-pub(super) use self::vec_ops::*;
-pub(super) use self::windows::is_windows_all;
-pub(super) use self::zip_prefix::{is_prefix_count, is_take_while, prefix_predicate};
+use crate::{ctfe, ir, mir_shared::is_x86};
 
 // RUSTC-WORKAROUND(#4364): codegen rewrites `Use` calls after capture.
 /// Fail closed on `TerminatorKind::Call` with `CallSource::Use` before any

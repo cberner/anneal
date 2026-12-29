@@ -3306,7 +3306,8 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
                 rw [ite_bool_false
                   (b := !(isSizedNoRefV2Ty (.int .i64 false) &&
                     isOptionPayloadSupportedV2 (.int .i64 false)) &&
-                    !MirTy.beq (.int .i64 false) (.vec (.int .i8 false))) rfl]
+                    !MirTy.beq (.int .i64 false) (.vec (.int .i8 false)) &&
+                    !isPendingInsert (.int .i64 false)) rfl]
                 rw [hSharedValid]
                 dsimp only; rw [hAid]; dsimp only; rw [hLoad]
               have hLive : a.live = true := by

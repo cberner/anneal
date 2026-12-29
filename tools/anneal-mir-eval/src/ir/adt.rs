@@ -113,6 +113,17 @@ pub struct AdtEnumLayout {
     pub encoding: AdtTagEncoding,
 }
 
+impl AdtEnumLayout {
+    /// The valid tag interval may wrap around the end of the tag width.
+    pub(crate) fn tag_in_range(&self, tag: u128) -> bool {
+        if self.tag_valid_start <= self.tag_valid_end {
+            self.tag_valid_start <= tag && tag <= self.tag_valid_end
+        } else {
+            self.tag_valid_start <= tag || tag <= self.tag_valid_end
+        }
+    }
+}
+
 /// Payload enum type descriptor matching `Trusted.MirAst.MirTy.adtEnum`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AdtEnumTy {

@@ -13,8 +13,11 @@
 use anneal_mir_eval::OrderingVal::{self, Equal, Greater, Less};
 
 use super::{
-    schema_walk::{BOX, VEC, bound, boxed, byte_cow, opaque_handle, string, variant, vec_of},
-    targets::{Target, on_each_target, words},
+    schema_walk::{
+        BOX, VEC, bound, boxed, byte_cow, invalid_included, opaque_handle, string, tag_interval,
+        variant, vec_of,
+    },
+    targets::{PTR64_TARGETS, Target, on_each_target, on_targets, word_struct, words},
     *,
 };
 
@@ -315,6 +318,75 @@ fn a_borrowed_bound_points_to_the_limit() {
         }
         assert_eq!(as_ref(1, &USIZE, variant(2, &[]), &USIZE), Returned(variant(2, &[])));
         assert_eq!(as_ref(1, &USIZE, variant(0, &[Val::usize_val(5)]), &bytes()), Unsupported);
+        let input = bound(310, 1, USIZE);
+        let arg = (reference(SHARED, input.clone()), ptr(7, 0));
+        let dst = bound(320, 1, reference(SHARED, USIZE));
+        let mem = [(input, variant(2, &[]))];
+        for bad in [invalid_included(dst.clone()), tag_interval(dst, 0, 1)] {
+            assert_eq!(
+                on.op("bound_as_ref", std::slice::from_ref(&arg), &bad, &mem).0,
+                Unsupported
+            );
+        }
+    });
+}
+
+#[test]
+fn bound_map_bytes_checks_both_tag_intervals() {
+    on_each_target(|on| {
+        let src = bound(337, 1, reference(SHARED, vec_of(U8)));
+        let dst = bound(341, 2, bytes());
+        let call = |ty, out: &Ty| on.op("bound_map_bytes", &[(ty, variant(2, &[]))], out, &[]).0;
+        assert_eq!(call(src.clone(), &dst), Returned(variant(2, &[])));
+        assert_eq!(call(tag_interval(src.clone(), 2, 0), &dst), Unsupported);
+        assert_eq!(call(src, &tag_interval(dst, 0, 1)), Unsupported);
+    });
+}
+
+#[test]
+fn range_bounds_borrow_the_declared_fields_and_preserve_key_identity() {
+    on_targets(PTR64_TARGETS, |on| {
+        let key = reference(SHARED, U64);
+        let dst = bound(310, 1, key.clone());
+        let full = reference(SHARED, strukt(313, 0, 0, &[]));
+        let dangling = Val::Ptr(PtrVal { alloc_id: None, offset_bytes: 1, width: IntWidth::Isize });
+        let all = [(full, dangling)];
+        let malformed = invalid_included(dst.clone());
+        assert_eq!(on.op("range_full_bound", &all, &dst, &[]).0, Returned(variant(2, &[])));
+        assert_eq!(on.op("range_full_bound", &all, &malformed, &[]).0, Unsupported);
+        let full_bound = |out| on.op("range_full_bound", &all, &out, &[]).0;
+        assert_eq!(full_bound(tag_interval(dst.clone(), 3, 2)), Returned(variant(2, &[])));
+        // Exclude Unbounded, Included or just the middle discriminant.
+        for (lo, hi) in [(0, 1), (1, 2), (2, 0)] {
+            assert_eq!(full_bound(tag_interval(dst.clone(), lo, hi)), Unsupported);
+        }
+
+        let mut niche = dst.clone();
+        let Ty::AdtEnum(e) = &mut niche else { unreachable!() };
+        e.layout.encoding =
+            anneal_mir_eval::AdtTagEncoding::Niche { untagged: 1, first: 0, last: 2, start: 0 };
+        assert_eq!(full_bound(niche), Unsupported);
+
+        // Offset the receiver in its allocation and reverse its fields.
+        let range = word_struct(330, 2, &[(1, U64), (0, U64)]);
+        let ty = word_struct(331, 3, &[(0, USIZE), (1, range.clone())]);
+        let value = Val::Tuple(vec![Val::usize_val(5), Val::Tuple(vec![Val::u64(8), Val::u64(9)])]);
+        let mem = [on.holding(7, &ty, &value)];
+        let arg = (reference(SHARED, range), ptr(7, words(1)));
+        for end in [false, true] {
+            let op = json!({"kind":"range_key_bound","end":end});
+            let get = |out: &Ty| call_for(on.name, &mem, &op, std::slice::from_ref(&arg), out).0;
+            let slot = ptr(7, words(if end { 1 } else { 2 }));
+            assert_eq!(get(&dst), Returned(variant(usize::from(end), std::slice::from_ref(&slot))));
+            assert_eq!(get(&malformed), Unsupported);
+            assert_eq!(get(&bound(310, 1, reference(MUT, U64))), Unsupported);
+            assert_eq!(get(&bound(310, 1, reference(SHARED, bytes()))), Unsupported);
+            let loan = [(key.clone(), slot.clone())];
+            let borrow =
+                |out: &Ty| call_for(on.name, &mem, &json!({"kind":"borrow_key"}), &loan, out).0;
+            assert_eq!(borrow(&key), Returned(slot));
+            assert_eq!(borrow(&reference(MUT, U64)), Unsupported);
+        }
     });
 }
 

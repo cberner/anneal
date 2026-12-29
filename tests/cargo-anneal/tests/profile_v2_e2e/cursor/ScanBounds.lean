@@ -69,7 +69,7 @@ theorem pick_root (p : Page) :
     Trace w .pickRoot [.closure .pickRoot [], header p] log log (.number p) [] :=
   .done rfl
 
-private theorem from_absent (a b : Endpoint Bytes) :
+theorem from_absent (a b : Endpoint Bytes) :
     Trace w .fromBounds [bound a, bound b, absent, .resolver, .hint]
       log log (ok empty) [] :=
   .call empty_range rfl (.done rfl)
@@ -79,7 +79,7 @@ theorem absent_root (a b : Endpoint Bytes) :
       log log (ok empty) [] := by
   exact .call (from_absent a b) rfl (.done rfl)
 
-private theorem from_present (p : Page) (a b : Endpoint Bytes) :
+theorem from_present (p : Page) (a b : Endpoint Bytes) :
     Trace w .fromBounds [bound a, bound b, present (.number p), .resolver, .hint]
       log log (ok (if inverted w.cmp a b then empty else opened p a b .pending .pending))
       [] := by

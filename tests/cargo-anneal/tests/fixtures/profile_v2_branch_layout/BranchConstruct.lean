@@ -134,6 +134,7 @@ theorem run (h : Backing d s 2) (hw : PageInput.fits d.c.keyWidth)
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchBorrow.wrapRef h valid wrapper rfl rfl rfl) rfl rfl rfl ?_
   intro y vy xy fresh
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine BranchMemory.invoke h vy (xy.keep _ _ page) fresh
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro z a vz yz whole
@@ -142,6 +143,7 @@ theorem run (h : Backing d s 2) (hw : PageInput.fits d.c.keyWidth)
     rfl rfl (SharedTry.refDeref shared vz h.find whole h.small
       (Nat.le_of_eq (Nat.zero_add _)) rfl rfl rfl) rfl rfl rfl ?_
   intro w vw zw full
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine ReaderSlices.call (x := w) (m := s.mem) rfl rfl rfl rfl rfl
@@ -153,6 +155,7 @@ theorem run (h : Backing d s 2) (hw : PageInput.fits d.c.keyWidth)
     rfl rfl (SharedTry.refDeref shared vu h.find part h.small
       count.bound rfl rfl rfl) rfl rfl rfl ?_
   intro v vv uv bytes
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 2 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.call (x := v) (m := s.mem) rfl rfl rfl rfl rfl rfl
@@ -160,17 +163,20 @@ theorem run (h : Backing d s 2) (hw : PageInput.fits d.c.keyWidth)
     (SharedArray.copyWord vv h.found bytes h.find h.small count (by decide) _)
     (SharedArray.result_ok 2 d.keys.length) rfl ?_
   intro q vq extend
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have more := ((xy.trans yz).trans (zw.trans wu)).trans (uv.trans extend)
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (SharedArray.unwrapWord _ _ 2 d.keys.length) rfl
     (SharedArray.array_ok 2 d.keys.length) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (SharedArray.intFromLeBytes _ _ .i16 count.fits) rfl
     (SharedArray.int_ok .i16 count.fits) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have ok := word_ok (bound h)
@@ -187,9 +193,11 @@ theorem run (h : Backing d s 2) (hw : PageInput.fits d.c.keyWidth)
     rfl rfl (BranchBorrow.wrapRef h vq (more.keep _ _ wrapper) rfl rfl rfl)
     rfl rfl rfl ?_
   intro r vr qr pageRef
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl rfl ok rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl rfl (width_ok hw) rfl rfl ?_
@@ -212,6 +220,7 @@ theorem run (h : Backing d s 2) (hw : PageInput.fits d.c.keyWidth)
   have typed := recordTyped h hw
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (pack typed (recordValid (s := s) h) retag rfl) typed rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_

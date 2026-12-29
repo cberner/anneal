@@ -2318,6 +2318,34 @@ theorem refute_page_bound_as_ref_tag :
      | _ => false) = true :=
   by decide +kernel
 
+/-- Map the slot at the high end to a fresh shared reference and
+borrow it again through the reflexive Borrow implementation. Both
+loans survive their call, without a live protector from either call. -/
+theorem refute_cursor_endpoint_tags :
+    let word := MirTy.int .i64 false
+    let ty := MirTy.struct_ ⟨16, 16, 3, [0, 8]⟩ [word, word]
+    let data := Val.tuple [.scalar ⟨.i64, false, 3⟩, .scalar ⟨.i64, false, 7⟩]
+    let st := pageState 0 (bufferBytes ty data) [] []
+    let input := MirTy.ref .shared word
+    let run := execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+      st (.rangeKeyBound true) [(.ref .shared ty, .ptr (pagePtr 1))]
+      [.ptrTag (some 1)] (keyBound input 16)
+    (match run with
+     | (.ok (.adtVal 1 (.tuple [.ptr p])) _, .some (.seq [.ptrTag (some t)]), s) =>
+       Nat.beq (p.allocId.getD 0) 1 && Nat.beq p.offsetBytes.toNat 8 &&
+         Nat.blt 4 t && s.tbState.frames.isEmpty &&
+         match execCoreCallTb { implicitWrites := true } 0 { isFreeze := true }
+             s .borrowKey [(input, .ptr p)] [.ptrTag (some t)] input with
+         | (.ok (.ptr q) _, .ptrTag (some u), z) =>
+           Nat.beq (q.allocId.getD 0) 1 && Nat.beq q.offsetBytes.toNat 8 &&
+             Nat.blt t u && z.tbState.frames.isEmpty &&
+             match tbAccessMem z (some 1) (some u) 8 8 .read with
+             | .ok _ => true
+             | .error _ => false
+         | _ => false
+     | _ => false) = true :=
+  by decide +kernel
+
 /-- The full-range view uses the buffer's tag and initialized length. -/
 theorem refute_page_vec_index_full_tag :
     let v := Val.vec (pagePtr 2) 2 1
@@ -3029,9 +3057,14 @@ private noncomputable def lastSlot (e : MirTy) (v : Val) (size align : Nat) : Li
         (pageSome (.ref .mut e) 8) with
     | (.ok (.adtVal 1 (.tuple [.ptr p])) _, .some (.seq [.ptrTag (some _)]), st2) =>
       [p.allocId.getD 0, p.offsetBytes.toNat, st2.tbState.frames.length]
-    | _ => [1]
-  | _ => []
+    | (.fault .unsupported, _, _) => [1]
+    | _ => [0]
+  | (.fault .unsupported, _, _) => []
+  | _ => [0]
 
+-- The pop path can dereference a Vec<usize> to reverse its indices.
+-- Its element still cannot use last_mut, and Vec<u64> cannot take
+-- either path even though the two integer types share a layout.
 theorem refute_m2_last_slot :
     let w := MirTy.int .isize false
     let page := MirTy.struct_ ⟨8042, 8, 3, [0]⟩ [.int .i64 false]
@@ -3040,7 +3073,9 @@ theorem refute_m2_last_slot :
     let value := Val.tuple [.tuple [.scalar ⟨.i64, false, 7⟩],
       .scalar ⟨.i128, false, 20⟩, .optionVal none]
     lastSlot (.range w) (.range 3 7) 16 3 = [2, 16, 0] ∧
-    lastSlot child value 64 4 = [2, 64, 0] ∧ lastSlot w (usizeScalarVal 4) 8 3 = [] :=
+    lastSlot child value 64 4 = [2, 64, 0] ∧
+    lastSlot w (usizeScalarVal 4) 8 3 = [1] ∧
+    lastSlot (.int .i64 false) (.scalar ⟨.i64, false, 4⟩) 8 3 = [] :=
   by decide +kernel
 
 private noncomputable def pairPush (source : Nat) :=
@@ -3316,6 +3351,49 @@ theorem refute_m2_deque_header :
       guardedDeque 16 true = some true ∧ guardedDeque 16 false = some true ∧
       guardedDeque 16 false 3 = some false ∧
       guardedDeque 0 false = some false ∧ guardedDeque 8 false = some false :=
+  by decide +kernel
+
+-- The expect message can point into a shared frame. A mutable frame
+-- requires a disjoint message, even when the option contains a value.
+private noncomputable def frameWithMessage (mode : Mutability) (msg : Nat) :
+    Option Bool :=
+  let frame := MirTy.struct_ ⟨9, 16, 3, [0, 8]⟩
+    [.opaqueHandle ⟨8, 8, 3, []⟩, .int .isize false]
+  let item := MirTy.ref mode frame
+  let st := pageState 0 (List.replicate 16 (.init 65 none)) [] []
+  match execCoreCallOpWithMemOutcome st.mem (.optionExpect item)
+      [(.option item, .optionVal (some (.ptr (pagePtr 1)))),
+       (.ref .shared .str, .slicePtr (pagePtr msg) 1)] item with
+  | .fault .undefined => some false
+  | .ok (.ptr p) _ => some (Nat.beq (p.allocId.getD 0) 1)
+  | _ => none
+
+theorem refute_ordered_cursor_expect_message :
+    frameWithMessage .shared 1 = some true ∧
+    frameWithMessage .mut 1 = some false ∧
+    frameWithMessage .mut 3 = some true :=
+  by decide +kernel
+
+-- Lengths zero and one both skip the pair loop. Only the empty slice
+-- can use a dangling aligned address.
+private noncomputable def reverseReceiver (p : PtrVal) (n : UInt64)
+    (bs : List AllocByte) : Option Bool :=
+  let st := pageState 3 bs [] []
+  match (execCoreCallTb { implicitWrites := true } 0 { isFreeze := true } st
+      .sliceReverseWord [(.ref .mut (.slice (.int .isize false)), .slicePtr p n)]
+      [.ptrTag p.allocId] .unit).1 with
+  | .fault .undefined => some false
+  | .ok .unit _ => some true
+  | _ => none
+
+theorem refute_ordered_cursor_reverse_receiver :
+    let bs := List.replicate 8 (AllocByte.init 1 none)
+    let p := pagePtr 1
+    reverseReceiver (danglingAligned 3) 0 [] = some true ∧
+    reverseReceiver (danglingAligned 3) 1 [] = some false ∧
+    reverseReceiver p 1 bs = some true ∧
+    reverseReceiver { p with offsetBytes := 1 } 1 (bs ++ bs) = some false ∧
+    reverseReceiver p 1 (List.replicate 8 .uninit) = some false :=
   by decide +kernel
 
 end GuardMutation

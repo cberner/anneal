@@ -1493,6 +1493,11 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::CowFromVec => "Trusted.MirAst.CoreCallOp.cowFromVec".into(),
         CoreCallOp::CowIdentity => "Trusted.MirAst.CoreCallOp.cowIdentity".into(),
         CoreCallOp::CowIntoOwned => "Trusted.MirAst.CoreCallOp.cowIntoOwned".into(),
+        CoreCallOp::BorrowKey => "Trusted.MirAst.CoreCallOp.borrowKey".into(),
+        CoreCallOp::RangeKeyBound { end } => {
+            format!("(Trusted.MirAst.CoreCallOp.rangeKeyBound {end})")
+        }
+        CoreCallOp::RangeFullBound => "Trusted.MirAst.CoreCallOp.rangeFullBound".into(),
         CoreCallOp::BoundAsRef => "Trusted.MirAst.CoreCallOp.boundAsRef".into(),
         CoreCallOp::BoundMapBytes => "Trusted.MirAst.CoreCallOp.boundMapBytes".into(),
         CoreCallOp::VecIndexFull => "Trusted.MirAst.CoreCallOp.vecIndexFull".into(),
@@ -1501,6 +1506,12 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::RangeIsEmpty => "Trusted.MirAst.CoreCallOp.rangeIsEmpty".into(),
         CoreCallOp::OptionOrRange => "Trusted.MirAst.CoreCallOp.optionOrRange".into(),
         CoreCallOp::OptionEqWordRef => "Trusted.MirAst.CoreCallOp.optionEqWordRef".into(),
+        CoreCallOp::VecIsEmpty => "Trusted.MirAst.CoreCallOp.vecIsEmpty".into(),
+        CoreCallOp::VecClearWord => "Trusted.MirAst.CoreCallOp.vecClearWord".into(),
+        CoreCallOp::VecTakeWord => "Trusted.MirAst.CoreCallOp.vecTakeWord".into(),
+        CoreCallOp::SliceFirstWord => "Trusted.MirAst.CoreCallOp.sliceFirstWord".into(),
+        CoreCallOp::SliceReverseWord => "Trusted.MirAst.CoreCallOp.sliceReverseWord".into(),
+        CoreCallOp::OptionGtWordRef => "Trusted.MirAst.CoreCallOp.optionGtWordRef".into(),
         CoreCallOp::DequeExtend => "Trusted.MirAst.CoreCallOp.dequeExtend".into(),
         CoreCallOp::DequePushFront => "Trusted.MirAst.CoreCallOp.dequePushFront".into(),
         CoreCallOp::DequeReserve => "Trusted.MirAst.CoreCallOp.dequeReserve".into(),
@@ -1742,9 +1753,21 @@ fn terminator_at(tys: &TyDefs, term: &Terminator, indent: usize) -> String {
                 }
                 crate::ir::CallVia::MapNext => "Trusted.MirAst.CallVia.mapNext".into(),
                 crate::ir::CallVia::CollectMap => "Trusted.MirAst.CallVia.collectMap".into(),
+                crate::ir::CallVia::PathCollect { mapper, identity } => format!(
+                    "(Trusted.MirAst.CallVia.pathCollect {mapper} {})",
+                    identity_at(identity, indent + 2),
+                ),
                 crate::ir::CallVia::MappedSum => "Trusted.MirAst.CallVia.mappedSum".into(),
+                crate::ir::CallVia::ResultAndThen => "Trusted.MirAst.CallVia.resultAndThen".into(),
+                crate::ir::CallVia::ResultInspectErr => {
+                    "Trusted.MirAst.CallVia.resultInspectErr".into()
+                }
+                crate::ir::CallVia::OptionInsertWith => {
+                    "Trusted.MirAst.CallVia.optionInsertWith".into()
+                }
                 crate::ir::CallVia::OptionNoneOr => "Trusted.MirAst.CallVia.optionNoneOr".into(),
                 crate::ir::CallVia::OptionMapOr => "Trusted.MirAst.CallVia.optionMapOr".into(),
+                crate::ir::CallVia::BoundMap => "Trusted.MirAst.CallVia.boundMap".into(),
                 crate::ir::CallVia::BoolThen => "Trusted.MirAst.CallVia.boolThen".into(),
                 crate::ir::CallVia::OptionMap => "Trusted.MirAst.CallVia.optionMap".into(),
                 crate::ir::CallVia::RefPartialEq { negate } => {

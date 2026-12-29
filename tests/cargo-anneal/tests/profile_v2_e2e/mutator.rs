@@ -192,21 +192,21 @@ fn expected_roots(key: &str) -> BTreeMap<String, String> {
     expected
 }
 
-fn boundary(cmd: &mut Command) {
-    for path in SERVICES {
+fn boundary(cmd: &mut Command, services: &[&str]) {
+    for &path in services {
         cmd.args(["--assume-stub", path]);
     }
 }
 
 // Keep the original scan visible. It also reaches implementations
 // behind the page-store interface. The second run must be clean.
-fn scan(mut cmd: Command, contracted: bool) {
-    if contracted {
-        boundary(&mut cmd);
-    }
+// None is diagnostic only. Even an empty explicit list requires
+// success and an empty report.
+pub(super) fn scan(mut cmd: Command, services: Option<&[&str]>) -> Value {
+    boundary(&mut cmd, services.unwrap_or_default());
     let out = cmd.arg("--report-unsupported").output().unwrap();
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-    if !contracted && result["status"] == "unsupported" {
+    if services.is_none() && result["status"] == "unsupported" {
         assert_eq!(out.status.code(), Some(1));
         let items = result["report"]["by_item"].as_object().unwrap();
         let mut reasons = BTreeMap::new();
@@ -223,24 +223,16 @@ fn scan(mut cmd: Command, contracted: bool) {
         let count: usize = reasons.values().sum();
         assert!(count > 0);
         eprintln!("Including the page store: {count} sites in {} items", items.len());
-        return;
+        return result;
     }
     assert!(out.status.success(), "{out:?}");
     assert_eq!(result, json!({"status":"reported","report":{"by_item":{},"by_reason":{}}}));
+    result
 }
 
-fn capture(dir: &TempDir, mut cmd: Command, key: &str) {
-    boundary(&mut cmd);
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(result["status"], "captured");
-    assert_eq!(result["selected_count"], ROOTS);
-    let capture = dir.path().join("capture");
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
+fn capture(dir: &TempDir, cmd: Command, key: &str) {
+    let manifest = checked_capture(dir, cmd, ROOTS, BODIES, &SERVICES);
     let bodies = manifest["program"]["bodies"].as_array().unwrap();
-    assert_eq!(bodies.len(), BODIES);
     assert!(super::matches_selection(&manifest, &expected_roots(key)), "{key}");
 
     // AdapterCases addresses these bodies by their captured indices.
@@ -281,21 +273,42 @@ fn capture(dir: &TempDir, mut cmd: Command, key: &str) {
             .collect();
         assert_eq!(drops, expected, "body {i}, local {slot}");
     }
-    assert_eq!(manifest["configuration"]["assumed_stubs"], json!(SERVICES));
+}
+
+pub(super) fn checked_capture(
+    dir: &TempDir,
+    mut cmd: Command,
+    roots: usize,
+    total: usize,
+    services: &[&str],
+) -> Value {
+    boundary(&mut cmd, services);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["status"], "captured");
+    assert_eq!(result["selected_count"], roots);
+    let capture = dir.path().join("capture");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), total);
+    assert_eq!(manifest["configuration"]["assumed_stubs"], json!(services));
     let external: Vec<_> = bodies
         .iter()
         .filter(|b| super::external_flag(b).expect("capture body with Boolean external flag"))
         .map(|b| b["identity"].as_str().unwrap().strip_prefix("rust-path-v1::").unwrap())
         .collect();
-    assert_eq!(external, SERVICES);
+    assert_eq!(external, services);
+    manifest
 }
 
-fn shard_count(capture: &Path) -> usize {
+fn shard_count(capture: &Path, total: usize) -> usize {
     let shards: Value =
         serde_json::from_slice(&fs::read(capture.join("capture_shards.json")).unwrap()).unwrap();
-    assert_eq!(shards["total_bodies"], BODIES);
+    assert_eq!(shards["total_bodies"], total);
     let count = shards["shards"].as_array().unwrap().len();
-    assert!((1..=BODIES).contains(&count));
+    assert!((1..=total).contains(&count));
     count
 }
 
@@ -316,7 +329,7 @@ fn supplemental(capture: &Path, name: &str, mut add: impl FnMut(&str, String)) {
             .replace("_root_.Char.ofNat", "Char.ofNat")
             .replace("_root_.String.ofList", "String.ofList")
     };
-    for i in 0..shard_count(capture) {
+    for i in 0..shard_count(capture, BODIES) {
         add(&format!("{part}{i:03}"), read(&format!("Captured/Shard_{i:03}")));
     }
     add(&unit, read("Captured"));
@@ -324,11 +337,16 @@ fn supplemental(capture: &Path, name: &str, mut add: impl FnMut(&str, String)) {
 
 const FORMATS: [(&str, &str); 2] = [("u64", "Word"), ("&[u8]", "Byte")];
 
-pub(super) fn programs(mut add: impl FnMut(&str, &str, String)) {
+pub(super) fn programs(
+    inventory: &mut super::ordered::Inventory,
+    mut add: impl FnMut(&str, &str, String),
+) {
     for (key, name) in FORMATS {
         let (dir, request) = stage_redb();
         capture(&dir, selection(&dir, &request, key, false), key);
+        inventory.capture(&format!("{name}Program"), &dir.path().join("capture"));
         supplemental(&dir.path().join("capture"), name, |module, text| {
+            inventory.source(module, &text);
             add(module, "specification", text)
         });
     }
@@ -369,12 +387,18 @@ pub(super) fn admission_case(cases: &mut String, model: &str, i: usize, blocks: 
 // then check local admission in batches. The concluding kernel check
 // compares their concatenation with the driver's actual list, including
 // all call ids after shard planning.
-fn admission(capture: &Path, model: &str, name: &str) {
+pub(super) fn admission(
+    capture: &Path,
+    model: &str,
+    total: usize,
+    supplemental_name: Option<&str>,
+    examples: &[(&str, &str)],
+) {
     let lib = anneal_testkit::captured_lean::workspace_lean_lib(
         &tools().lean,
         &["Trusted/Framework/Instances"],
     );
-    let count = shard_count(capture);
+    let count = shard_count(capture, total);
     for shard in 0..count {
         compile_mir(capture, &lib, &format!("Captured/Shard_{shard:03}"), "-M4096");
     }
@@ -401,8 +425,11 @@ theorem localsOk : programRecTysAdmittedV2 Captured.program = true := by
         ),
     );
     prove("RedbKernel", include_str!("writer/RedbKernel.lean"));
-    prove("AdapterCases", include_str!("writer/AdapterCases.lean"));
-    if model == "V2" {
+    prove("AdapterRun", include_str!("writer/AdapterRun.lean"));
+    for &(module, source) in examples {
+        prove(module, source);
+    }
+    if let Some(name) = supplemental_name {
         supplemental(capture, name, |module, text| prove(module, &text));
         prove(
             "SameProgram",
@@ -419,34 +446,53 @@ example : {name}Program.program = Captured.program := by redb_kernel_refl
     let manifest: Value =
         serde_json::from_slice(&fs::read(capture.join("capture.json")).unwrap()).unwrap();
     let program = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(program.len(), total);
     let pred = format!("MirBodyAdmitted{model} Captured.program");
-    let mut imports = String::from("prelude\nimport Init.Data.List.Lemmas\n");
-    let mut bodies = Vec::new();
-    let mut chain = String::new();
-    for start in (0..BODIES).step_by(20) {
+    // Prove admission in short groups. A single cons chain for
+    // the whole API exceeds Lean's elaborator recursion bound.
+    let mut imports = String::from("prelude\nimport RedbKernel\nimport Init.Data.List.Lemmas\n");
+    let mut groups = Vec::new();
+    let mut proofs = Vec::new();
+    for start in (0..total).step_by(20) {
         let module = format!("Admission{start}");
-        let mut cases = String::from(ADMISSION_PRELUDE);
+        let mut cases = format!(
+            "{ADMISSION_PRELUDE}\nprivate theorem cons {{bs : List Body}} {{b : Body}} (h : {pred} b = true)
+    (t : bs.all ({pred}) = true) : (b :: bs).all ({pred}) = true := by
+  rw [List.all_cons, h, t, Bool.and_self]
+"
+        );
+        let mut bodies = Vec::new();
+        let mut chain = String::new();
         for (i, body) in program.iter().enumerate().skip(start).take(20) {
             bodies.push(format!("Captured.body_{i}"));
             write!(chain, "cons ok{i} (").unwrap();
             admission_case(&mut cases, model, i, body["blocks"].as_array().unwrap().len());
         }
+        writeln!(
+            cases,
+            "def group{start} : List Body := [{}]
+theorem part{start} : group{start}.all ({pred}) = true :=
+  {chain}rfl{}",
+            bodies.join(", "),
+            ")".repeat(bodies.len())
+        )
+        .unwrap();
         prove(&module, &cases);
+        groups.push(format!("group{start}"));
+        proofs.push(format!("part{start}"));
         writeln!(imports, "import {module}").unwrap();
     }
     prove(
         "Mutator",
         &format!(
             "{imports}open Trusted.MirAst Trusted.MirSemantics
-private theorem cons {{bs : List Body}} {{b : Body}} (h : {pred} b = true)
-    (t : bs.all ({pred}) = true) : (b :: bs).all ({pred}) = true := by
-  rw [List.all_cons, h, t, Bool.and_self]
+private theorem groups : Captured.program.bodies = {} := by redb_kernel_refl
 theorem admitted : Captured.program.bodies.all ({pred}) = true := by
-  change [{}].all ({pred}) = true
-  exact {chain}rfl{}
+  rw [groups]
+  simp only [List.all_append, Bool.and_self, {}]
 ",
-            bodies.join(", "),
-            ")".repeat(BODIES)
+            groups.join(" ++ "),
+            proofs.join(", ")
         ),
     );
 }
@@ -463,8 +509,8 @@ pub(super) fn check() {
             cmd
         };
         eprintln!("Checking insert_helper::<u64, u64> alone in V2");
-        scan(insert(), false);
-        scan(insert(), true);
+        scan(insert(), None);
+        scan(insert(), Some(&SERVICES));
     }
     for (key, name) in FORMATS {
         for tb in [false, true] {
@@ -472,10 +518,16 @@ pub(super) fn check() {
             eprintln!("Checking {key} in {model}");
             let (dir, request) = stage_redb();
             let command = || selection(&dir, &request, key, tb);
-            scan(command(), false);
-            scan(command(), true);
+            scan(command(), None);
+            scan(command(), Some(&SERVICES));
             capture(&dir, command(), key);
-            admission(&dir.path().join("capture"), model, name);
+            admission(
+                &dir.path().join("capture"),
+                model,
+                BODIES,
+                (!tb).then_some(name),
+                &[("AdapterCases", include_str!("writer/AdapterCases.lean"))],
+            );
         }
     }
 }

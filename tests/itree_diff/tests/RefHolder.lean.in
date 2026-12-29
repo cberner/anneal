@@ -150,6 +150,7 @@ structure Self (T : MirTy) (v : Val) (ws bs : List AllocByte) (i : UInt64) : Pro
   lay : layoutOfTyV2 T = some ⟨24, 3⟩
   holds : isRefHolderTyV2 T = true
   noKey : isBorrowedKey T = false
+  ordinary : ∀ mu, isEditReceiver (.ref mu T) = false
   toHolder : ∀ mu, tyHasRefToHolderV2 (.ref mu T) = true
   here : decodeValV2 profileV2TargetEndian T (ws ++ word8 i) = .ok (some v)
   stored : refDataValidV2 (mem ws bs i) [1] T v = .ok ()
@@ -178,6 +179,7 @@ theorem cursorSelf (span : Span bs 0 n) (i : UInt64) :
   lay := rfl
   holds := rfl
   noKey := rfl
+  ordinary := fun _ => rfl
   toHolder := fun mu => by cases mu <;> rfl
   here := decodeCursor n i
   stored := by
@@ -192,6 +194,7 @@ theorem someSelf (span : Span bs 0 n) (i : UInt64) :
   lay := rfl
   holds := rfl
   noKey := rfl
+  ordinary := fun _ => rfl
   toHolder := fun mu => by cases mu <;> rfl
   here := decodeSome n i
   stored := by
@@ -206,6 +209,7 @@ theorem noneSelf (bs : List AllocByte) (i : UInt64) :
   lay := rfl
   holds := rfl
   noKey := rfl
+  ordinary := fun _ => rfl
   toHolder := fun mu => by cases mu <;> rfl
   here := decodeNone i
   stored := rfl
@@ -256,7 +260,7 @@ theorem Self.spans {T : MirTy} {v : Val} {ws : List AllocByte} (s : Self T v ws 
         ((Mutability.beq mu .mut, 1, 0, 24) :: refAccessSpansList tys vs) := by
   have walk : nestedOwnedAccessSpans (mem ws bs i) (.ref mu T) me =
       reached (mem ws bs i) (nestedOwnedSpansAtV2 (mem ws bs i) 3 true) mu T v := by
-    rw [← walkSelf s, nestedOwnedAccessSpans, nested]
+    rw [← walkSelf s, nestedOwnedAccessSpans, nested, editSpansV2, s.ordinary]
     rfl
   simp only [valueAccessSpansList, noViews, List.nil_append, tyListHasNestedHeapHandleV2,
     nested, Bool.true_or, Bool.not_true, Bool.false_eq_true, ↓reduceIte,

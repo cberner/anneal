@@ -167,11 +167,13 @@ private theorem readPage (h : Ready d s) (hi : i < d.keys.length)
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok start) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok stop) rfl rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateRange start stop rfl rfl) rfl rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
 
   have take : ReaderSlices.Tagged y s.mem 24 (.sliceIndexRange .shared byte)
       [(refBytes, PageInput.view d.page), (.range usize,
@@ -190,6 +192,7 @@ private theorem readPage (h : Ready d s) (hi : i < d.keys.length)
   -- Locals 23 and 22 reborrow the slice from 24 in sequence. Each
   -- reference needs the tag from the preceding step.
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := z) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (SharedTry.refDeref shared vz h.find tagged h.small (room h hi)
       rfl rfl rfl) rfl rfl rfl ?_
@@ -223,6 +226,7 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
   intro y ok more fresh
@@ -230,6 +234,7 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro z valid counted
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have cmp := ge small h.bound
   rw [decide_eq_false (Nat.not_le_of_gt hi)] at cmp
   refine TbTrace.assign rfl rfl rfl rfl rfl
@@ -261,6 +266,7 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
     rfl rfl (BranchCount.reborrow h afterStart rfl rfl rfl) rfl rfl rfl ?_
   intro r vr endRef endTag
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
   refine BranchCall.invoke h (afterStart.extend vr endRef) endTag endAt

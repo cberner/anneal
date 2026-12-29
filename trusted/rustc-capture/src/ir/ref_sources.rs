@@ -53,13 +53,16 @@ pub(crate) enum RefSource {
     Copied,
     /// The operation allocates the buffer.
     New,
+    /// The result is an empty variant of an enum whose other
+    /// variants can hold references. It supplies no loan.
+    EmptyVariant,
     /// The bytes are zero, and no pointer is among them.
     Zero,
 }
 
 impl CoreCallOp {
     /// Where the references and buffers in the result come from. `None` for an
-    /// operation without any in its result, and for one that makes a reference
+    /// operation without any in its result type, or one that makes a reference
     /// from a raw pointer or a copy of an owner. The match lists every
     /// operation, so that a new one has to be put in its place.
     pub(crate) fn ref_source(&self) -> Option<RefSource> {
@@ -71,6 +74,7 @@ impl CoreCallOp {
             | Self::OptionUnwrap { .. }
             | Self::OptionExpect { .. }
             | Self::ResultMapSome
+            | Self::VecTakeWord
             | Self::OptionFallback { .. }
             | Self::TryBranchResult { .. }
             | Self::TryBranchOption { .. }
@@ -145,6 +149,7 @@ impl CoreCallOp {
             | Self::SliceIndexRange { .. }
             | Self::SliceIndexRangeFrom { .. }
             | Self::SliceIndexRangeTo { .. }
+            | Self::SliceFirstWord
             | Self::SliceLast { .. }
             | Self::SliceGet { .. }
             | Self::SliceGetRange { .. }
@@ -159,6 +164,8 @@ impl CoreCallOp {
             | Self::StrAsBytes
             | Self::StringAsStr
             | Self::CowAsBytes
+            | Self::RangeKeyBound { .. }
+            | Self::BorrowKey
             | Self::BoundAsRef
             | Self::BoundMapBytes
             | Self::ArcAsBytes
@@ -179,6 +186,9 @@ impl CoreCallOp {
             | Self::MaybeUninitWrite { .. }
             | Self::MaybeUninitAssumeInitRef { .. }
             | Self::MaybeUninitAssumeInitMut { .. } => RefSource::Reborrowed,
+            // Both RangeBounds methods on RangeFull always return
+            // Bound::Unbounded. See CoreCallOp::RangeFullBound.
+            Self::RangeFullBound => RefSource::EmptyVariant,
             Self::MemZeroed { .. } => RefSource::Zero,
             Self::CowClone | Self::OptionOrRange => RefSource::Copied,
             Self::CowIntoOwned
@@ -353,6 +363,10 @@ impl CoreCallOp {
             | Self::ArrayTryFromSlice { .. }
             | Self::VecLen
             | Self::BoolThenSome
+            | Self::OptionGtWordRef
+            | Self::VecIsEmpty
+            | Self::VecClearWord
+            | Self::SliceReverseWord
             | Self::VecPushPath
             | Self::VecPush
             | Self::VecResize

@@ -41,6 +41,7 @@ theorem children (h : Ready d s) :
     (fun _ e => nomatch e), Plain.word h.children, ?_⟩
   intro root x t live stack post next
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
   intro y ok grows fresh
@@ -70,9 +71,11 @@ theorem lastKey (h : Ready d (state d (some d.keys.length))) :
     rfl rfl BranchTypes.key rfl rfl rfl rfl ?_
   intro x prior active live
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok h.bound) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := (state d (some d.keys.length)).mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
   intro y ok more fresh
@@ -87,6 +90,7 @@ theorem lastKey (h : Ready d (state d (some d.keys.length))) :
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 4 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedFinish.deliver (s := state d (some d.keys.length))
     (fn := 3) (b := body_3) (ty := ty_15) (tv := .some (.seq []))
     prior h.receiver (active.extend (more.trans counted)) rfl rfl rfl rfl
@@ -243,6 +247,7 @@ private theorem afterWidth (h : Ready d s) (live : Live s x t)
      refine steps 3 rfl ?_
      dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine steps 3 rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine SharedSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
        rfl rfl (BranchCount.reborrow h (live.extend ok size) rfl rfl rfl)
        rfl rfl rfl ?_
@@ -255,17 +260,21 @@ private theorem afterWidth (h : Ready d s) (live : Live s x t)
        (binary rfl rfl (mul (by decide) h.children childBytes))
        (pair_ok childBytes) rfl rfl ?_
      refine steps 1 rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
        (word_ok childBytes) rfl rfl ?_
      refine steps 2 rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine TbTrace.assign rfl rfl rfl rfl rfl
        (binary rfl rfl (add (by decide) childBytes table))
        (pair_ok table) rfl rfl ?_
      refine steps 1 rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
        (word_ok table) rfl rfl ?_
      have prior := (size.trans grows).trans more)
   · refine steps 6 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine SharedSteps.read (x := u) (m := s.mem) rfl rfl rfl rfl rfl rfl
       rfl rfl (BranchCount.reborrow h (live.extend good prior) rfl rfl rfl)
       rfl rfl rfl ?_
@@ -278,13 +287,16 @@ private theorem afterWidth (h : Ready d s) (live : Live s x t)
       (binary rfl rfl (mul (by decide) h.bound offsets))
       (pair_ok offsets) rfl rfl ?_
     refine steps 1 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok offsets) rfl rfl ?_
     refine steps 2 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl
       (binary rfl rfl (add table offsets total))
       (pair_ok total) rfl rfl ?_
     refine steps 1 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok total) rfl rfl ?_
     refine steps 3 rfl ?_
@@ -309,6 +321,7 @@ theorem run (h : Ready d s)
     · exact table
   intro root x t live stack post next
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchWidth.project h live rfl rfl rfl) rfl rfl rfl ?_
   intro y ok grows fresh

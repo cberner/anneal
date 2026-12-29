@@ -2137,12 +2137,13 @@ noncomputable def makeKeyCursor (m : MemoryState) (op : CoreCallOp)
     else if !checkValV2 v src then .fault .undefined
     else .ok (.tuple [v, usizeScalarVal 0]) m
   | .vecIntoIter, [(src, v)], .struct_ _ [buf] =>
-    if !(isOwnedKeyCursor dst || isBoundCursorV2 dst) || !MirTy.beq src buf then .fault .unsupported
+    if !(isOwnedKeyCursor dst || isBoundCursorV2 dst || isFrameCursor dst) || !MirTy.beq src buf then .fault .unsupported
     else if !checkValV2 v src then .fault .undefined
     else .ok (.tuple [v]) m
   | .sliceMap, [(.struct_ l [src], .tuple [v]), (f, .unit)],
       .struct_ _ [buf, g] =>
-    if !isOwnedKeyCursor (.struct_ l [src]) || !isOwnedKeyCursor dst ||
+    if !((isOwnedKeyCursor (.struct_ l [src]) && isOwnedKeyCursor dst) ||
+        (isFrameCursor (.struct_ l [src]) && isFrameCursor dst)) ||
         !MirTy.beq src buf || !MirTy.beq f g then .fault .unsupported
     else if !checkValV2 v src then .fault .undefined
     else .ok (.tuple [v, .unit]) m
@@ -2235,6 +2236,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .cowFromVec
   | .cowIdentity
   | .cowIntoOwned
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _
   | .boundAsRef
   | .vecIndexFull
   | .vecIndexRange
@@ -2246,6 +2248,8 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .rangeIsEmpty
   | .optionOrRange
   | .optionEqWordRef
+  | .vecIsEmpty | .vecClearWord | .vecTakeWord
+  | .sliceFirstWord | .sliceReverseWord | .optionGtWordRef
   | .dequeExtend
   | .dequePushFront
   | .dequeReserve
@@ -2307,11 +2311,12 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
     match args with
     | [arg, (.ref .shared .str, .slicePtr p n)] =>
       let frame := match inner with
-        | .ref _ t => isLeafCursor t || isReadCursor t
+        | .ref _ t => isLeafCursor t || isReadCursor t || isPathPosition t || isPathElement t
         | .struct_ _ [.range (.int .isize false), .range (.int .isize false)] => true
         | _ => false
       if !IntWidth.beq p.width .isize ||
           !(frame || isSupportedV2DataTy inner || isLeaseGuardV2 inner ||
+            isPathPosition inner || isPathElement inner || isEntryViewV2 inner ||
             MirTy.beq inner (.ref .shared (.slice (.int .i8 false))))
         then .fault .unsupported
       else
@@ -2319,6 +2324,10 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
         | .error k => .fault k
         | .ok () =>
           if !strSliceUtf8InMem m p n then .fault .unsupported
+          -- Distinct operand locals can still borrow the same bytes.
+          -- Both arguments must coexist until expect consumes the option.
+          else if !spansPairwiseDisjoint (valueAccessSpansList m
+              [arg.1, .ref .shared .str] [arg.2, .slicePtr p n]) then .fault .undefined
           else execCoreContractOpOutcome m (.optionUnwrap inner) [arg] dstTy
     | _ => .fault .unsupported
   | .vecIntoIter => makeKeyCursor m op args dstTy
@@ -4301,10 +4310,11 @@ noncomputable def tbChooseOption (tmeta : TbTypeMeta) (st : StateTb)
     if expect then MirTy.beq other.1 (.ref .shared .str) &&
       match inner with
       | .ref .shared t =>
-        tbOptionData t || isLeafCursor t || isReadCursor t || tbByteArcOption inner arg.1 ||
+        tbOptionData t || isLeafCursor t || isReadCursor t || isPathPosition t || isPathElement t || tbByteArcOption inner arg.1 ||
           tbByteViewOption inner arg.1
-      | .ref .mut t => tbOptionData t || isLeafCursor t || isReadCursor t
-      | t => tbOptionData t || isLeaseGuardV2 t
+      | .ref .mut t => tbOptionData t || isLeafCursor t || isReadCursor t || isPathPosition t || isPathElement t
+      | t => tbOptionData t || isLeaseGuardV2 t || isPathPosition t ||
+        isPathElement t || isEntryViewV2 t
     else MirTy.beq other.1 inner &&
       match inner with
       | .ref .shared t =>
@@ -4391,10 +4401,9 @@ noncomputable def tbBoundBytes (tmeta : TbTypeMeta) (st : StateTb)
             | .ok (c, outTag) => (.ok output c.mem, outTag, c)
           | failure => failure
     | _, _ => (.fault .unsupported, .none, s)
-  match boundPayload src, boundPayload dst with
+  match endpointPayloadV2 src, endpointPayloadV2 dst with
   | Option.some x, Option.some y =>
-    if !MirTy.beq x vec || !MirTy.beq y bytes ||
-        (layoutOfTyV2 src).isNone || (layoutOfTyV2 dst).isNone then
+    if !MirTy.beq x vec || !MirTy.beq y bytes then
       (.fault .unsupported, .none, st)
     else if !checkArgsMatchV2 [v] [src] || !entryRefsValidTb params st.mem 1 [src] [v] then
       (.fault .undefined, .none, st)
@@ -4460,6 +4469,54 @@ noncomputable def tbCollectKey (tmeta : TbTypeMeta) (buf : TbTagVal)
       | .ok s2 => (.ok .unit s2.mem, s2)
     | (other, _, s1) => (other, s1)
 
+/-- Charge each read and write through the protected slice. Check
+both words for pointer provenance before the integer codec runs. -/
+noncomputable def tbReversePair (tag : TbTagVal) (st : StateTb) (a b : PtrVal) :
+    Except FaultKind StateTb :=
+  match tbReadIntegerBytes st a tag 8 with
+  | .error k => .error k
+  | .ok s =>
+    match tbReadIntegerBytes s b tag 8 with
+    | .error k => .error k
+    | .ok s1 =>
+      let t := tbExtractPtrTag? tag
+      match tbAccessMem s1 a.allocId t a.offsetBytes.toNat 8 .write with
+      | .error k => .error k
+      | .ok s2 =>
+        match tbAccessMem s2 b.allocId t b.offsetBytes.toNat 8 .write with
+        | .error k => .error k
+        | .ok s3 =>
+          match reverseWordPairV2 s3.mem a b, a.allocId, b.allocId with
+          | .error k, _, _ => .error k
+          | .ok next, Option.some x, Option.some y =>
+            let tags := tbClearMemTagsRange x a.offsetBytes.toNat 8 s3.memTags
+            let clean := tbClearMemTagsRange y b.offsetBytes.toNat 8 tags
+            .ok { s3 with mem := next, memTags := clean }
+          | _, _, _ => .error .undefined
+
+/-- Take reads and replaces the whole header and moves the buffer
+tag. Clear reads the buffer pointer and length to form the slice and
+overwrites just len. Neither one writes to the backing allocation.
+See execIndexVectorV2 for the source. -/
+noncomputable def tbEditWords (st : StateTb) (op : CoreCallOp)
+    (p : PtrVal) (tag : TbTagVal) (dst : MirTy) : CoreCallOutcome × TbTagVal × StateTb :=
+  let take := match op with | .vecTakeWord => true | _ => false
+  let word := MirTy.int .isize false
+  match tbReadVector st word p tag (if take then 0 else vecPtrOffsetV2), p.allocId with
+  | .error k, _ => (.fault k, .none, st)
+  | _, Option.none => (.fault .undefined, .none, st)
+  | .ok (s, _, buf), Option.some aid =>
+    let off := p.offsetBytes.toNat + (if take then 0 else vecLenOffsetV2)
+    let size := if take then 24 else 8
+    match tbAccessMem s p.allocId (tbExtractPtrTag? tag) off size .write with
+    | .error k => (.fault k, .none, s)
+    | .ok s1 =>
+      match execIndexVectorV2 s1.mem op word p dst with
+      | .error k => (.fault k, .none, s1)
+      | .ok (v, m) =>
+        let clean := tbClearMemTagsRange aid off size s1.memTags
+        (.ok v m, if take then buf else .none, { s1 with mem := m, memTags := clean })
+
 /-- Execute `CoreCallOp` with Tree Borrows tag propagation and reborrowing,
 running a transient `FnEntry` retag over the full input slice for slice core
 calls, delegating core value/memory semantics to `execCoreCallOpWithMemOutcome`,
@@ -4495,12 +4552,41 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
         dstTy resV selfTag dstFacts Option.none vtables with
     | .error k => (.fault k, .none, st1)
     | .ok (st2, tv') => (.ok resV st2.mem, tv', st2)
+  -- The compact option carries the reference directly. The ADT carries
+  -- a one-field tuple. In either case derive the returned loan from the
+  -- transient receiver before its call protector is released.
+  let sliceItem (st1 : StateTb) (selfTag : TbTagVal) :=
+    match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
+    | .ok (.optionVal Option.none) mem2 =>
+      (.ok (.optionVal Option.none) mem2, .none, st1)
+    | .ok (.optionVal (Option.some v)) mem2 =>
+      reborrowRes st1 (.optionVal (Option.some v)) mem2 (.some selfTag)
+    | .ok (.adtVal 0 (.tuple [])) mem2 =>
+      (.ok (.adtVal 0 (.tuple [])) mem2, .none, st1)
+    | .ok (.adtVal 1 fields) mem2 =>
+      reborrowRes st1 (.adtVal 1 fields) mem2 (.some (.seq [selfTag]))
+    | .fault k => (.fault k, .none, st1)
+    | _ => (.fault .unsupported, .none, st1)
   match op, args, argTags with
   | .orderingTest _, [(.ordering, .ordering _)], [_] => execPure .none
   | .boundMapBytes, [(src, v)], [t0] =>
     if !tbFactsIsDefault recvFacts || !tbFactsIsDefault dstFacts ||
         (lookupPointeeSize dstId tmeta.pointeeSizes).isSome then (.fault .unsupported, .none, st)
     else tbBoundBytes tmeta st src v t0 dstTy
+  -- All three take one shared loan. For the borrowed range endpoint,
+  -- wrap the receiver tag in the active variant before reborrowing.
+  -- The full range has no payload. See rangeKeyBoundV2.
+  | .rangeKeyBound _, [(.ref .shared pt, .ptr p)], [t0]
+  | .rangeFullBound, [(.ref .shared pt, .ptr p)], [t0]
+  | .borrowKey, [(.ref .shared pt, .ptr p)], [t0] =>
+    runSlice .shared .shared pt (.ptr p) t0 fun s tag =>
+      match execCoreContractOpInfallible s.mem op args dstTy with
+      | .error e => (.fault e, .none, s)
+      | .ok (.adtVal 2 (.tuple []), _) =>
+        (.ok (.adtVal 2 (.tuple [])) s.mem, .some (.seq []), s)
+      | .ok (.adtVal i v, _) =>
+        reborrowRes s (.adtVal i v) s.mem (.some (.seq [tag]))
+      | .ok (v, _) => reborrowRes s v s.mem tag
   -- See borrowBoundV2. Read the discriminant through the shared
   -- receiver and derive the field loan from that same receiver.
   | .boundAsRef, [(.ref .shared ty, .ptr p)], [t0] =>
@@ -4548,7 +4634,9 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           match tbCmpReads st1 p q lt rt size with
           | .error k => (.fault k, .none, st1)
           | .ok st2 => (.ok v mem2, .none, st2)
+  | .optionGtWordRef, [(.ref .shared x, a), (.ref .shared y, b)], [lt, rt]
   | .optionEqWordRef, [(.ref .shared x, a), (.ref .shared y, b)], [lt, rt] =>
+    let gt := match op with | .optionGtWordRef => true | _ => false
     let item := MirTy.ref .shared (.int .isize false)
     if !MirTy.beq dstTy .bool || !MirTy.beq x y || !tbOptionMatches item x then
       (.fault .unsupported, .none, st)
@@ -4558,12 +4646,13 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
         | .adtVal 1 (.tuple [p]), .adtVal 1 (.tuple [q]),
             .some (.seq [tp]), .some (.seq [tq]) =>
           tbWithCmpValues tmeta s (item, p) (item, q) tp tq fun s1 m n _ _ =>
-            match evalBinOp .eq m.2 n.2 with
+            match evalBinOp (if gt then .gt else .eq) m.2 n.2 with
             | .error k => (.fault k, .none, s1)
             | .ok v => (.ok v s1.mem, .none, s1)
         | .adtVal 0 (.tuple []), .adtVal 0 (.tuple []), _, _ =>
-          (.ok (.bool true) s.mem, .none, s)
-        | .adtVal 1 _, .adtVal 0 _, _, _ | .adtVal 0 _, .adtVal 1 _, _, _ =>
+          (.ok (.bool (!gt)) s.mem, .none, s)
+        | .adtVal 1 _, .adtVal 0 _, _, _ => (.ok (.bool gt) s.mem, .none, s)
+        | .adtVal 0 _, .adtVal 1 _, _, _ =>
           (.ok (.bool false) s.mem, .none, s)
         | _, _, _, _ => (.fault .unsupported, .none, s)
   | .refIntPartialEq .i8 false isNe, [lhs, rhs], [lt, rt] =>
@@ -5078,6 +5167,17 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     if !MirTy.beq dstTy .unit || !n.wf then (.fault .unsupported, .none, st)
     else runSlice .mut .mut (.vec (.int .i8 false)) (.ptr p) t0 fun st1 tag =>
       tbResizeBytes st1 p tag (UInt64.ofNat n.bits.toNat) fill
+  | .vecTakeWord, [(.ref .mut (.vec (.int .isize false)), .ptr p)], [t0]
+  | .vecClearWord, [(.ref .mut (.vec (.int .isize false)), .ptr p)], [t0] =>
+    runSlice .mut .mut (.vec (.int .isize false)) (.ptr p) t0 fun s tag =>
+      tbEditWords s op p tag dstTy
+  | .vecIsEmpty, [(.ref .shared (.vec e), .ptr p)], [t0] =>
+    if !(isPathElement e || MirTy.beq e (.int .isize false)) || !MirTy.beq dstTy .bool then
+      (.fault .unsupported, .none, st)
+    else runSlice .shared .shared (.vec e) (.ptr p) t0 fun s tag =>
+      match tbReadVector s e p tag vecLenOffsetV2 with
+      | .error k => (.fault k, .none, s)
+      | .ok (s1, v, _) => (.ok (.bool (Nat.beq v.len.toNat 0)) s1.mem, .none, s1)
   | .vecLen, [(.ref .shared (.vec e), .ptr p)], [t0] =>
     if !(isPathElement e || isBufferOwnerTb (.vec e)) ||
         !MirTy.beq dstTy (.int .isize false) then
@@ -5164,7 +5264,8 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
     let full := match op with | .vecIndexFull => true | _ => false
     if (full && !isFullByteIndex args) ||
         !(isPathElement e || isBufferOwnerTb (.vec e)) ||
-        (Mutability.beq req .mut && !MirTy.beq e (.int .i8 false) && !isPlanOrChild e) ||
+        (Mutability.beq req .mut && !MirTy.beq e (.int .i8 false) && !isPlanOrChild e &&
+          !MirTy.beq e (.int .isize false)) ||
         !MirTy.beq dstTy (.ref req (.slice e)) then
       (.fault .unsupported, .none, st)
     else runSlice req req (.vec e) (.ptr p) t0 fun st1 tag =>
@@ -5278,30 +5379,28 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
           | .ok (.adtVal 1 fields) mem2 =>
             (.ok (.adtVal 1 fields) mem2, .some (.seq [itemTag]), st2)
           | other => (other, .none, st2)
-  -- "if let [.., last] = self { Some(last) } else { None }"
-  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
-  -- library/core/src/slice/mod.rs:281-283.
+  -- Validate the entire mutable slice before splitting it in half.
+  -- This includes the unpaired middle element and singleton inputs.
+  -- See reverseWordPairs and the corresponding Profile v2 check.
+  | .sliceReverseWord, [(.ref .mut (.slice (.int .isize false)), .slicePtr p len)], [t0] =>
+    if !MirTy.beq dstTy .unit || !Nat.beq tp.ptrBytes 8 then (.fault .unsupported, .none, st)
+    else match refValidInMemTb st.mem .mut (.slice (.int .isize false))
+        (.slicePtr p len) recvFacts Option.none vtables with
+      | .error k => (.fault k, .none, st)
+      | .ok () =>
+        runSlice .mut .mut (.slice (.int .isize false)) (.slicePtr p len) t0 fun s tag =>
+          match reverseWordPairs (tbReversePair tag) s.mem p len.toNat (Nat.div len.toNat 2) 0 s with
+          | .error k => (.fault k, .none, s)
+          | .ok s1 => (.ok .unit s1.mem, .none, s1)
+  | .sliceFirstWord, [(.ref .shared (.slice (.int .isize false)), s)], [t0] =>
+    runSlice .shared .shared (.slice (.int .isize false)) s t0 sliceItem
   | .sliceLastMut, [(.ref .mut (.slice elem), s)], [t0] =>
-    runSlice .mut .mut (.slice elem) s t0 fun st1 selfTag =>
-      match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
-      | .ok (.adtVal 0 (.tuple [])) mem2 =>
-        (.ok (.adtVal 0 (.tuple [])) mem2, .none, st1)
-      | .ok (.adtVal 1 fields) mem2 =>
-        reborrowRes st1 (.adtVal 1 fields) mem2 (.some (.seq [selfTag]))
-      | .fault k => (.fault k, .none, st1)
-      | _ => (.fault .unsupported, .none, st1)
+    runSlice .mut .mut (.slice elem) s t0 sliceItem
   | .sliceGet e, [(.ref .shared (.slice elem), s), _], [t0, _]
   | .sliceLast e, [(.ref .shared (.slice elem), s)], [t0] =>
-    if !MirTy.beq e elem || !(MirTy.beq e (.int .isize false) || isSharedRecord e) then
+    if !MirTy.beq e elem || !(MirTy.beq e (.int .isize false) || isSharedRecord e || isPathElement e) then
       (.fault .unsupported, .none, st)
-    else runSlice .shared .shared (.slice elem) s t0 fun st1 selfTag =>
-      match execCoreCallOpWithMemOutcome st1.mem op args dstTy with
-      | .ok (.adtVal 0 (.tuple [])) mem2 =>
-        (.ok (.adtVal 0 (.tuple [])) mem2, .none, st1)
-      | .ok (.adtVal 1 fields) mem2 =>
-        reborrowRes st1 (.adtVal 1 fields) mem2 (.some (.seq [selfTag]))
-      | .fault k => (.fault k, .none, st1)
-      | _ => (.fault .unsupported, .none, st1)
+    else runSlice .shared .shared (.slice elem) s t0 sliceItem
   -- Mirror aggregateOption. On the false arm there is no payload
   -- and the eager argument's tag does not survive.
   | .boolThenSome, [(.bool, .bool b), (.int .isize false, .scalar _)], [_, t] =>
@@ -5340,6 +5439,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .ok (Option.some _) => reborrowRes s a.2 s.mem l
   | .optionBorrow m inner, [(.ref inMut ty, .ptr p)], [t0] =>
     let ordinary := tbOptionData inner || isLeafCursor inner ||
+      isLeafRun inner || isPathPosition inner ||
       (Mutability.beq m .shared && isServiceFieldV2 (.ref .shared inner))
     let borrowedArc := Mutability.beq m .shared && (tbByteArcRecordOffset inner).isSome &&
       tbByteArcOption inner ty && tbByteArcOption (.ref .shared inner) dstTy
@@ -5575,6 +5675,7 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
       | .adtEnum _ vs => adtOptionShapeV2 inner vs
       | .option (.int .isize false) => MirTy.beq inner (.int .isize false)
       | .option (.vec (.int .i8 false)) => MirTy.beq inner (.vec (.int .i8 false))
+      | .option ty => isPendingInsert ty && MirTy.beq ty inner
       | _ => false
     if !valid || !MirTy.beq dstTy .bool then
       (.fault .unsupported, .none, st)
@@ -5603,12 +5704,13 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
             | .ok resVal mem2 => (.ok resVal mem2, .none, { st2 with mem := mem2 })
   | .optionTake inner, [(.ref .mut optTy, .ptr p)], [t0] =>
     let empty : Option Val := match optTy with
-      | .option (.vec (.int .i8 false)) =>
-        if MirTy.beq optTy (.option inner) then Option.some (.optionVal Option.none)
+      | .option ty =>
+        if MirTy.beq ty (.vec (.int .i8 false)) &&
+            MirTy.beq optTy (.option inner) then Option.some (.optionVal Option.none)
         else Option.none
       | .adtEnum _ vs =>
         if !adtOptionShapeV2 inner vs || (layoutOfTyV2 (.option inner)).isSome ||
-            tyHasRefV2 optTy then Option.none
+            (tyHasRefV2 optTy && !(isPathPosition inner || isLeafRun inner)) then Option.none
         else Option.some (.adtVal 0 (.tuple []))
       | _ => Option.none
     if !MirTy.beq dstTy optTy then (.fault .unsupported, .none, st)
@@ -5842,6 +5944,13 @@ noncomputable def execCoreCallTb (tmeta : TbTypeMeta) (dstId : LocalId)
   | .ptrNull _ _, _, _ => execPure (.ptrTag Option.none)
   | .ptrIsNull _ _, _, _
   | .ptrIsAligned _ _, _, _ => execPure .none
+  | .defaultVal (.vec _), [], [] => execPure (.ptrTag Option.none)
+  | .defaultVal (.struct_ _ _), [], [] => execPure (.seq [.ptrTag Option.none, .none])
+  -- batchDefaultV2 admits only None here. Its inactive payload
+  -- can own buffers, but no pointer or tag is live in that variant.
+  -- Use the same tag tree as an empty aggregateAdtEnum or Option.
+  | .defaultVal (.adtEnum _ _), [], [] => execPure (.some (.seq []))
+  | .defaultVal (.option _), [], [] => execPure .none
   | .defaultVal _, _, _ =>
     if !tyHasRefV2 dstTy && !tyHasRawPtrTb dstTy then execPure .none
     else (.fault .unsupported, .none, st)

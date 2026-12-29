@@ -58,6 +58,7 @@ theorem initial (a : Args) (h : Running d (some a.key) page s x ls)
     exact RawSection.call h.ready eq
   have access : RawCall.Accessible d s := ⟨h.ready, page, h.length, h.backing⟩
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.reborrow (mode := .mut) h.ready live eq rfl rfl rfl)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
@@ -100,11 +101,13 @@ theorem later (a : Args) (h : Running d (some a.key) page s x ls)
   have live := h.live tip
   have prev := Nat.lt_trans (Nat.sub_lt pos (by decide : 0 < 1)) fit
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.reborrow (mode := .mut) h.ready live eq rfl rfl rfl)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
   intro y vy xy fresh
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine RawIndex.read ((k.extend xy).active a.row rfl).2 vy fit
     ((k.extend xy).readable a.row rfl)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (LeafSlice.putLive rfl rfl) ?_
@@ -142,6 +145,7 @@ theorem place (a : Args) (h : Running d (some a.key) page s x ls)
   have fit : a.i < 2 ^ 64 :=
     Nat.lt_trans fields.2.2.1 (Nat.lt_trans fields.2.1 (by decide))
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine RawIndex.read (k.active a.row rfl).2 h.valid fit (k.readable a.row rfl)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (LeafSlice.putLive rfl rfl) ?_
   intro y vy xy
@@ -249,10 +253,12 @@ theorem measure (a : Args)
       (both .offset t u) := by
   have start := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) fit
   refine steps 8 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok start)
     (LeafSlice.putLive rfl rfl) rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawPayload.keyBorrow h small rfl rfl rfl)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
@@ -311,6 +317,7 @@ theorem checkWidth (a : Args) (h : Running d (some a.key) page s x ls)
       run .offset post s y 34 0 (tested a d a.width.isNone) RawCursor.tableTags) :
     run .offset post s x 33 1 (RawCursor.placed d a) RawCursor.tableTags := by
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl rfl rfl
     (RawScalar.borrowKeyWidth (mode := .mut) h.ready (h.live tip) eq rfl rfl rfl)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_

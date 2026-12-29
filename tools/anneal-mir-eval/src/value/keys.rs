@@ -16,7 +16,7 @@
 use alloc::vec::Vec;
 
 use crate::{
-    ir::{IntTy, IntWidth, Mutability, StructTy, Ty},
+    ir::{AdtTagEncoding, IntTy, IntWidth, Mutability, StructTy, Ty},
     target::TargetLayout,
 };
 
@@ -469,6 +469,28 @@ pub fn bound_payload(ty: &Ty) -> Option<&Ty> {
         }
         _ => None,
     }
+}
+
+/// Check all three physical variants of an endpoint, including
+/// inactive payloads (`Trusted.MirSemantics.endpointPayloadV2`).
+pub(crate) fn endpoint_payload(ty: &Ty) -> Option<&Ty> {
+    let Ty::AdtEnum(e) = ty else { return None };
+    crate::memory::layout_of_ty(ty, true)?;
+    // The supported endpoints use direct tags. All three discriminants
+    // must decode, even when the current arm has no payload.
+    if e.layout.encoding != AdtTagEncoding::Direct
+        || !e.layout.discriminants.iter().all(|&tag| e.layout.tag_in_range(tag))
+    {
+        return None;
+    }
+    bound_payload(ty)
+}
+
+/// Keys used by the RangeBounds and Borrow contracts.
+pub(crate) fn is_bound_key_ref(ty: &Ty) -> bool {
+    shared_pointee(ty).is_some_and(|k| {
+        matches!(k, Ty::Int(IntTy { width: IntWidth::I64, signed: false })) || is_shared_bytes(k)
+    })
 }
 
 /// Whether `ty` borrows a byte string: `&[u8]` or `&Vec<u8>`

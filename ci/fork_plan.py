@@ -86,10 +86,11 @@ CHECKS: dict[str, dict[str, Any]] = {
     "ws-test": {"manifest": ["ws-test"], "bundle": True},
     # `ci/scripts/run_pinned_redb.sh` builds the capture driver and runs a
     # test binary of the workspace, which verifies Lean proofs from `theory/`.
+    # The shard that captures the ordered API also checks the MIR evaluator.
     "pinned-redb": {
         "manifest": ["ws-test"],
         "bundle": True,
-        "extra": ["ci/scripts/run_pinned_redb.sh"],
+        "extra": ["ci/scripts/run_pinned_redb.sh", "tools/anneal-mir-eval/**"],
     },
 }
 

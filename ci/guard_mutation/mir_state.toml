@@ -888,6 +888,16 @@ theorem_name = "refute_boundary_v2_transmute_to_fn_ptr_is_prov_source"
 needs_wf_helper = false
 
 [[guards]]
+guard_id = "ordered_cursor_zip_local"
+target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
+target_module = "Trusted/MirSemantics/State"
+description = "Path zip cursors and their borrows have no projected uses"
+anchor = "    isPathZip ty || isRangeMapV2 ty ||"
+replacement = "    isRangeMapV2 ty ||"
+fixture_module = "StateRefutations"
+theorem_name = "refute_ordered_cursor_zip_local"
+
+[[guards]]
 guard_id = "cursor_local_confinement"
 target_file = "trusted/lean/Trusted/MirSemantics/State.lean"
 target_module = "Trusted/MirSemantics/State"

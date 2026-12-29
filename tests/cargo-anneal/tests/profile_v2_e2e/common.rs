@@ -17,8 +17,8 @@ use std::{
 };
 
 use anneal_testkit::{
-    SharedOleanCache, ToolchainEnv, ToolchainMode, VerifyReceipt, assert_rejected,
-    assert_verified_untainted, no_std_sysroot,
+    SharedOleanCache, ToolchainEnv, ToolchainMode, VerifyReceipt, VerifySuccessReceipt,
+    assert_rejected, assert_verified_untainted, no_std_sysroot,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -51,6 +51,49 @@ pub(crate) struct VerifyOutcome {
     pub(crate) output: Output,
 }
 
+// The redb pair may be assembled across processes. Apply these same
+// checks to a saved receipt after parsing it through VerifyReceipt.
+pub(crate) fn check_claim(
+    name: &str,
+    verified: &VerifySuccessReceipt,
+    expected_status: &str,
+    warnings: &[&str],
+) {
+    assert_eq!(verified.status, expected_status, "{}: {:?}", name, verified);
+    assert_eq!(verified.audit["exactType"], true, "{}: {}", name, verified.audit);
+    assert_eq!(verified.audit["replay"], true, "{}: {}", name, verified.audit);
+    let codes: Vec<_> = verified.spec_warnings.iter().map(|w| &w["code"]).collect();
+    assert_eq!(codes, warnings, "{}: {:?}", name, verified.spec_warnings);
+    assert_eq!(verified.audit["axioms"], json!(["propext"]), "{}: {}", name, verified.audit);
+}
+
+pub(crate) const PROFILE_V2_LABEL: &str = "experimental Profile v2 MIR semantics";
+pub(crate) const PROFILE_V2_MARKERS: &[&str] = &[
+    "no aliasing model",
+    "raw-pointer arguments are assumed to carry provenance",
+    "including those of unsafe functions",
+    "if it is a non-zero-sized mutable reference with provenance",
+    "decode to a valid value of the pointee type",
+    "Vec/Box heap buffers owned by the arguments are assumed to form a tree",
+    "Rust's unique-ownership invariant",
+    "zero-capacity and zero-sized handles that carry provenance",
+];
+
+pub(crate) fn check_profile_v2(name: &str, verified: &VerifySuccessReceipt) {
+    let semantics =
+        verified.assumptions.iter().find(|a| a.starts_with(PROFILE_V2_LABEL)).unwrap_or_else(
+            || panic!("{}: missing Profile v2 assumption: {:?}", name, verified.assumptions),
+        );
+    for &needle in PROFILE_V2_MARKERS {
+        assert!(semantics.contains(needle), "{}: {needle:?} not in {semantics:?}", name);
+    }
+    assert_eq!(
+        verified.correspondence_provenance["applicable"], false,
+        "{}: {}",
+        name, verified.correspondence_provenance
+    );
+}
+
 impl VerifyOutcome {
     pub(crate) fn expect_ok(&self, expected_status: &str) {
         self.expect_ok_with_warnings(expected_status, &[]);
@@ -74,18 +117,7 @@ impl VerifyOutcome {
                 String::from_utf8_lossy(&self.output.stdout)
             )
         });
-        assert_eq!(verified.status, expected_status, "{}: {:?}", self.name, verified);
-        assert_eq!(verified.audit["exactType"], true, "{}: {}", self.name, verified.audit);
-        assert_eq!(verified.audit["replay"], true, "{}: {}", self.name, verified.audit);
-        let codes: Vec<_> = verified.spec_warnings.iter().map(|w| &w["code"]).collect();
-        assert_eq!(codes, warnings, "{}: {:?}", self.name, verified.spec_warnings);
-        assert_eq!(
-            verified.audit["axioms"],
-            json!(["propext"]),
-            "{}: {}",
-            self.name,
-            verified.audit
-        );
+        check_claim(&self.name, verified, expected_status, warnings);
     }
 
     /// Profile v2 receipts must disclose the assumptions `ValidEntryArgsV2`
@@ -95,30 +127,7 @@ impl VerifyOutcome {
         let VerifyReceipt::Verified(verified) = &self.receipt else {
             panic!("{}: expected verified receipt, got {:?}", self.name, self.receipt);
         };
-        let semantics = verified
-            .assumptions
-            .iter()
-            .find(|a| a.starts_with("experimental Profile v2 MIR semantics"))
-            .unwrap_or_else(|| {
-                panic!("{}: missing Profile v2 assumption: {:?}", self.name, verified.assumptions)
-            });
-        for needle in [
-            "no aliasing model",
-            "raw-pointer arguments are assumed to carry provenance",
-            "including those of unsafe functions",
-            "if it is a non-zero-sized mutable reference with provenance",
-            "decode to a valid value of the pointee type",
-            "Vec/Box heap buffers owned by the arguments are assumed to form a tree",
-            "Rust's unique-ownership invariant",
-            "zero-capacity and zero-sized handles that carry provenance",
-        ] {
-            assert!(semantics.contains(needle), "{}: {needle:?} not in {semantics:?}", self.name);
-        }
-        assert_eq!(
-            verified.correspondence_provenance["applicable"], false,
-            "{}: {}",
-            self.name, verified.correspondence_provenance
-        );
+        check_profile_v2(&self.name, verified);
     }
 
     pub(crate) fn expect_proof_failed(&self) {

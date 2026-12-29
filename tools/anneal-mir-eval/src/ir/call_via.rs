@@ -9,6 +9,8 @@
 //! Wrapper-dispatch descriptors for `Terminator::CallVia` mirroring
 //! `Trusted.MirAst.CallVia`.
 
+use alloc::string::String;
+
 use serde::{Deserialize, Serialize};
 
 use super::Ty;
@@ -26,12 +28,20 @@ pub enum CallVia {
     PartialOrd { greater: bool, or_equal: bool },
     /// `bool::then` calls the captured closure only on true.
     BoolThen,
+    /// Map each bounded key through a captureless encoder.
+    BoundMap,
     /// `Option::map`, which calls the closure on `Some`.
     OptionMap,
     /// `Option::map_or` forwarding to the captured closure on `Some`.
     OptionMapOr,
     /// `Option::is_none_or` tests the borrowed item only on `Some`.
     OptionNoneOr,
+    /// `Result::and_then` forwards a successful seek to the edit callback.
+    ResultAndThen,
+    /// `Result::inspect_err` lends the original error to the observer.
+    ResultInspectErr,
+    /// `Option::get_or_insert_with` initializes a vacant leaf run.
+    OptionInsertWith,
     /// `Iterator::all` over `core::slice::Windows`.
     WindowsAll,
     /// `Iterator::sum` over mapped slice elements.
@@ -44,6 +54,8 @@ pub enum CallVia {
     MapNext,
     /// Collect a mapped ring or range with a static callback.
     CollectMap,
+    /// Convert a vector of path frames in place using the captured mapper.
+    PathCollect { mapper: u32, identity: String },
     /// Count a prefix of a zipped byte iterator under a captured predicate.
     PrefixCount,
 }

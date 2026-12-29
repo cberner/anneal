@@ -68,27 +68,27 @@ def below (p : Native.Address) (path : List Native.Part) : Native.Source :=
 def cursorDrop (field : List Native.Part → Native.Source)
     (first pc : Nat) : Native.Glue :=
   let resolver (i : Nat) :=
-    Native.Glue.move (field [.field 3]) (.send 99 (.saved i []) (.done pc))
+    Native.Glue.move (field [.field 3]) (.send 107 (.saved i []) (.done pc))
   let leaf := Native.Glue.move (field [.field 2, .variant 1, .field 0])
-    (.move (.saved (first+1) [.field 0]) (.send 97 (.saved (first+2) [])
+    (.move (.saved (first+1) [.field 0]) (.send 105 (.saved (first+2) [])
       (resolver (first+3))))
-  .move (field [.field 1]) (.send 180 (.saved first [])
+  .move (field [.field 1]) (.send 192 (.saved first [])
     (.someCase (field [.field 2]) leaf (resolver (first+1))))
 
 def releases (m : Method) (p : Native.Address) (replace : Bool)
     (pc : Nat) : Native.Glue :=
   match m, replace with
   | .fromBounds, false => .raw p pc
-  | .descend, false => .send 97 (.original p) (.done pc)
+  | .descend, false => .send 105 (.original p) (.done pc)
   | .inner, false =>
-    .move (below p [.field 0]) (.send 97 (.saved 0 []) (.done pc))
+    .move (below p [.field 0]) (.send 105 (.saved 0 []) (.done pc))
   | .initSide, false => cursorDrop (below p) 0 pc
   | .initSide, true | .close, true =>
     .someCase (.original p) (.copy (below p [.variant 1, .field 0])
       (cursorDrop (.saved 0) 1 pc)) (.done pc)
   | .normalize, true | .prepareLeaf, true | .seekBody, true =>
     .someCase (.original p) (.copy (below p [.variant 1, .field 0])
-      (.move (.saved 0 [.field 0]) (.send 97 (.saved 1 []) (.done pc)))) (.done pc)
+      (.move (.saved 0 [.field 0]) (.send 105 (.saved 1 []) (.done pc)))) (.done pc)
   | _, _ => .unknown
 
 -- A zero-argument callback has no native tuple operand. Check that

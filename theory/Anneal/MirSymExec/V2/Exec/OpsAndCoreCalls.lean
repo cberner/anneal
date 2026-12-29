@@ -430,6 +430,7 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .cowFromVec
   | .cowIdentity
   | .cowIntoOwned
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _
   | .boundAsRef
   | .vecIndexFull
   | .vecIndexRange
@@ -444,6 +445,12 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .resultMapSome
   | .boolThenSome
   | .optionEqWordRef
+  | .vecIsEmpty
+  | .vecClearWord
+  | .vecTakeWord
+  | .sliceFirstWord
+  | .sliceReverseWord
+  | .optionGtWordRef
   | .dequeExtend
   | .dequePushFront
   | .dequeReserve
@@ -768,6 +775,7 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .cowFromVec
   | .cowIdentity
   | .cowIntoOwned
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _
   | .boundAsRef
   | .vecIndexFull
   | .vecIndexRange
@@ -782,6 +790,12 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .resultMapSome
   | .boolThenSome
   | .optionEqWordRef
+  | .vecIsEmpty
+  | .vecClearWord
+  | .vecTakeWord
+  | .sliceFirstWord
+  | .sliceReverseWord
+  | .optionGtWordRef
   | .dequeExtend
   | .dequePushFront
   | .dequeReserve

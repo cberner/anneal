@@ -9,6 +9,18 @@
 # Guard-mutation catalog for `Trusted/MirSemantics/Step/CoreDispatchV2.lean`.
 
 [[guards]]
+guard_id = "cursor_endpoint_tags"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "rangeKeyBound reborrows from the transient range receiver."
+anchor = "reborrowRes s (.adtVal i v) s.mem (.some (.seq [tag]))"
+replacement = "(.ok (.adtVal i v) s.mem, .some (.seq [tag]), s)"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_cursor_endpoint_tags"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
 guard_id = "page_arc_loan"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
@@ -1511,10 +1523,10 @@ needs_wf_helper = false
 guard_id = "step_v2_tb_adt_option_take_no_ref"
 target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
 target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
-description = "execCoreCallTb fails closed on payload-enum Option::take over reference/heap-handle payloads"
+description = "Option::take refuses reference-bearing enums outside the owned cursor shapes."
 anchor = """
 if !adtOptionShapeV2 inner vs || (layoutOfTyV2 (.option inner)).isSome ||
-            tyHasRefV2 optTy then Option.none"""
+            (tyHasRefV2 optTy && !(isPathPosition inner || isLeafRun inner)) then Option.none"""
 replacement = """
 if !adtOptionShapeV2 inner vs || (layoutOfTyV2 (.option inner)).isSome ||
             false then Option.none"""
@@ -3676,4 +3688,29 @@ replacement = "else match (Except.ok () : Except FaultKind Unit) with"
 fixture_module = "StepCoreDispatchRefutations"
 sanity_module = "StepCoreDispatchSanity"
 theorem_name = "refute_m2_result_query"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_expect_message"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "A shared expect message must be disjoint from a mutable frame."
+anchor = """else if !spansPairwiseDisjoint (valueAccessSpansList m
+              [arg.1, .ref .shared .str] [arg.2, .slicePtr p n]) then .fault .undefined"""
+replacement = "else if false then .fault .undefined"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_ordered_cursor_expect_message"
+sanity_module = "StepCoreDispatchSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_reverse_receiver"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CoreDispatchV2.lean"
+target_module = "Trusted/MirSemantics/Step/CoreDispatchV2"
+description = "Validate the receiver even when reversal performs no swaps."
+anchor = "else match refValidInMemTb st.mem .mut (.slice (.int .isize false))\n        (.slicePtr p len) recvFacts Option.none vtables with"
+replacement = "else match (Except.ok () : Except FaultKind Unit) with"
+fixture_module = "StepCoreDispatchRefutations"
+theorem_name = "refute_ordered_cursor_reverse_receiver"
+sanity_module = "StepCoreDispatchSanity"
 needs_wf_helper = false

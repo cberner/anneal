@@ -61,6 +61,22 @@ fn captures_slice_element_operations() {
     }
 }
 
+/// The private word reversal requires eight-byte pointers. Profile v2
+/// captures this call with the target-sized slice operation on both ABIs.
+#[test]
+fn reverses_words_at_the_target_pointer_width() {
+    for target in ["i686-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+        let input = captured_for(target, "pub fn edit(v: &mut [usize]) { v.reverse() }");
+        let ops = core_calls(&input.manifest());
+        assert_eq!(
+            ops,
+            [json!({"kind": "slice", "op": {
+                "kind": "reverse", "elem": int("isize")
+            }})]
+        );
+    }
+}
+
 /// With 32-bit pointers the same functions make the same calls, and capture
 /// compares the layout of `Result<usize, usize>` with rustc's.
 #[test]

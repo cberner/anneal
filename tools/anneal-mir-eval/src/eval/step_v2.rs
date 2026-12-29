@@ -91,7 +91,7 @@ impl MachineState {
         )
     }
 
-    fn active_frame(&mut self) -> &mut FrameState {
+    pub(super) fn active_frame(&mut self) -> &mut FrameState {
         let idx = self.frames.len() - 1;
         &mut self.frames[idx]
     }
@@ -712,15 +712,27 @@ impl MachineState {
         let callee = (self.frames.pop(), self.moved_locals_per_frame.pop());
         let old_caller = self.frames[frame_idx - 1].locals.clone();
         let old_caller_moved = self.moved_locals_per_frame[frame_idx - 1].clone();
-        let resumed = if let CallResult::Fold(term) = result {
-            self.resume_iterator_v2(program, caller_body, term, ret_val, config)
-        } else {
-            self.write_call_result_v2(caller_body, dst_local, &result, ret_val, config).map(|()| {
-                let frame = self.active_frame();
-                frame.block_idx = target;
-                frame.stmt_idx = 0;
-                StepOutcome::Stepped { summary: format!("return(->bb{target})") }
-            })
+        let resumed = match &result {
+            CallResult::Fold(term) => {
+                self.resume_iterator_v2(program, caller_body, term, ret_val, config)
+            }
+            CallResult::Cursor(call)
+                if call.site.dst_local == dst_local
+                    && call.site.dst_projection.is_empty()
+                    && call.site.target.map(|b| b as usize) == Some(target)
+                    && callee.0.as_ref().is_some_and(|frame| frame.def_id == call.callee) =>
+            {
+                call.resume(self, program, caller_body, ret_val, config)
+            }
+            CallResult::Cursor(_) => Err(FaultDetail::unsupported("invalid cursor continuation")),
+            _ => self.write_call_result_v2(caller_body, dst_local, &result, ret_val, config).map(
+                |()| {
+                    let frame = self.active_frame();
+                    frame.block_idx = target;
+                    frame.stmt_idx = 0;
+                    StepOutcome::Stepped { summary: format!("return(->bb{target})") }
+                },
+            ),
         };
         // A checked sum can abort on return from its mapper. Terminal
         // steps roll back too, so put back both frames before returning.

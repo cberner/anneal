@@ -391,7 +391,7 @@ subtraction `len - 1`, so the empty case also fails the bounds test.
 > } -/
 noncomputable def execSliceElement (m : MemoryState) (elem inElem : MirTy)
     (p : PtrVal) (len : UInt64) (idx : Nat) (dstTy : MirTy) : CoreCallOutcome :=
-  if !(isSizedNoRefV2Ty elem || isSharedRecord elem) || !MirTy.beq elem inElem ||
+  if !(isSizedNoRefV2Ty elem || isSharedRecord elem || isPathElement elem) || !MirTy.beq elem inElem ||
       !MirTy.beq dstTy (.option (.ref .shared elem)) then
     .fault .unsupported
   else
@@ -940,13 +940,14 @@ noncomputable def loadOptionOfRefV2 (m : MemoryState) (reqMut : Mutability)
 /-- Validate and read `&Option<inner>` from memory via pointer `p`
 (`library/core/src/option.rs:597-606`, `rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Fails closed unless `inner` has a
-fixed ref-free representation and a verified `Option<inner>` layout, or is a
-reference (`loadOptionOfRefV2`). -/
+checked layout for reference-free data, a byte vector, a supported
+reference holder or a pending insertion box. Validate
+the option in memory before loading the active payload. -/
 noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
     (inner : MirTy) (p : PtrVal) : Except FaultKind (Option Val) :=
   let optTy := MirTy.option inner
   if !(isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner) &&
-      !MirTy.beq inner (.vec (.int .i8 false)) then
+      !MirTy.beq inner (.vec (.int .i8 false)) && !isPendingInsert inner then
     loadOptionOfRefV2 m reqMut inner p
   else
     match refValidInMem m reqMut optTy (.ptr p) with
@@ -1162,17 +1163,24 @@ pointers. "(Some(l), Some(r)) => *l == *r," and "(None, None) => true,"
 are the only arms that can succeed. The forwarding impl calls
 "PartialEq::eq(*self, *other)". Capture checks the forwarding and
 integer impls. rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
-library/core/src/option.rs:2438-2450 and library/core/src/cmp.rs:2117-2129. -/
-noncomputable def optionEqWordRefV2 (m : MemoryState) (p q : PtrVal) :
+library/core/src/option.rs:2438-2466 and library/core/src/cmp.rs:1446-1448,
+2117-2129. For strict comparison,
+"self.partial_cmp(other).is_some_and(Ordering::is_gt)" uses
+"(Some(l), Some(r)) => l.partial_cmp(r)," with Some greater
+than None and None equal to None. -/
+noncomputable def compareWordOptionsV2 (gt : Bool) (m : MemoryState) (p q : PtrVal) :
     Except FaultKind (Val × MemoryState) :=
   let item := MirTy.ref .shared (.int .isize false)
   match loadOptionRefV2 m .shared item p, loadOptionRefV2 m .shared item q with
   | .error k, _ | _, .error k => .error k
-  | .ok none, .ok none => .ok (.bool true, m)
+  | .ok none, .ok none => .ok (.bool (!gt), m)
+  | .ok (some _), .ok none => .ok (.bool gt, m)
   | .ok (some (.ptr a)), .ok (some (.ptr b)) =>
     match loadIntRefV2 m .isize false a, loadIntRefV2 m .isize false b with
     | .error k, _ | _, .error k => .error k
-    | .ok (.scalar l), .ok (.scalar r) => .ok (.bool (Nat.beq l.bits.toNat r.bits.toNat), m)
+    | .ok (.scalar l), .ok (.scalar r) =>
+      .ok (.bool (if gt then Nat.blt r.bits.toNat l.bits.toNat
+        else Nat.beq l.bits.toNat r.bits.toNat), m)
     | _, _ => .error .unsupported
   | .ok _, .ok _ => .ok (.bool false, m)
 
@@ -2124,6 +2132,43 @@ noncomputable def borrowRangeV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok _ => .error .undefined
   | _ => .error .unsupported
 
+/-- The endpoint operations support direct tags on Bound. Check both
+payloads and every tag even for Unbounded. With the logical discriminants
+0, 1, 2, `adtEnumHeadWfV2` ensures the tag bits survive conversion.
+Apply the same wrapping range check as `adtDecodeVariantV2`.
+See CoreCallOp.rangeFullBound, rangeKeyBound and CallVia.boundMap. -/
+noncomputable def endpointPayloadV2 (ty : MirTy) : Option MirTy :=
+  match ty with
+  | .adtEnum l _ =>
+    let direct := match l.encoding with | .direct => true | _ => false
+    let valid := inWrappingRangeV2 l.tagValidStart l.tagValidEnd
+    if direct && (layoutOfTyV2 ty).isSome && l.discriminants.all valid then
+      boundPayload ty
+    else none
+  | _ => none
+
+/-- Half-open ranges borrow the field slot, even for a slice key.
+Use rustc's offset for that field. See CoreCallOp.rangeKeyBound. -/
+noncomputable def rangeKeyBoundV2 (m : MemoryState) (ty : MirTy)
+    (p : PtrVal) (upper : Bool) (dstTy : MirTy) : Except FaultKind Val :=
+  match ty, endpointPayloadV2 dstTy with
+  | .struct_ l [a, b], some (.ref .shared k) =>
+    if !MirTy.beq a k || !MirTy.beq b k || !isBoundKeyRef (.ref .shared k) then
+      .error .unsupported
+    else match l.fieldOffsets with
+      | [start, stop] =>
+        match refValidInMem m .shared ty (.ptr p) with
+        | .error e => .error e
+        | .ok () =>
+          match ptrAddInMem m 1 p (if upper then stop else start) with
+          | .error e => .error e
+          | .ok q =>
+            match refValidInMem m .shared k (.ptr q) with
+            | .error e => .error e
+            | .ok () => .ok (.adtVal (if upper then 1 else 0) (.tuple [.ptr q]))
+      | _ => .error .unsupported
+  | _, _ => .error .unsupported
+
 /-- Bound::as_ref maps "Included(ref x) => Included(x)," and
 "Excluded(ref x) => Excluded(x),". Both borrow the field within self,
 even when the field is itself a reference. "Unbounded => Unbounded,"
@@ -2133,7 +2178,7 @@ library/core/src/ops/range.rs:704-715, rust-lang/rust
 f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. -/
 noncomputable def borrowBoundV2 (m : MemoryState) (ty : MirTy) (p : PtrVal)
     (dstTy : MirTy) : Except FaultKind Val :=
-  match boundPayload ty, boundPayload dstTy with
+  match boundPayload ty, endpointPayloadV2 dstTy with
   | some x, some (.ref .shared y) =>
     if !isBoundInput x || !MirTy.beq x y then .error .unsupported
     else match loadAdtRefVariantV2 m .shared ty p with
@@ -2242,6 +2287,24 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     Except FaultKind (Val × MemoryState) :=
   match op, args with
+  | .borrowKey, [(.ref .shared k, .ptr p)] =>
+    if !isBoundKeyRef dstTy || !MirTy.beq dstTy (.ref .shared k) then .error .unsupported
+    else match refValidInMem m .shared k (.ptr p) with
+      | .error e => .error e
+      | .ok () => .ok (.ptr p, m)
+  | .rangeFullBound, [(.ref .shared (.struct_ l []), .ptr p)] =>
+    match endpointPayloadV2 dstTy with
+    | some k =>
+      if !Nat.beq l.size 0 || !Nat.beq l.alignLog2 0 || !l.fieldOffsets.isEmpty ||
+          !isBoundKeyRef k then .error .unsupported
+      else match refValidInMem m .shared (.struct_ l []) (.ptr p) with
+        | .error e => .error e
+        | .ok () => .ok (.adtVal 2 (.tuple []), m)
+    | none => .error .unsupported
+  | .rangeKeyBound upper, [(.ref .shared ty, .ptr p)] =>
+    match rangeKeyBoundV2 m ty p upper dstTy with
+    | .error e => .error e
+    | .ok v => .ok (v, m)
   | .boundAsRef, [(.ref .shared ty, .ptr p)] =>
     match borrowBoundV2 m ty p dstTy with
     | .error k => .error k
@@ -2690,10 +2753,11 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
     else if !tryPayloadValidV2 m ty (.optionVal a) ||
         !tryPayloadValidV2 m ty (.optionVal b) then .error .undefined
     else .ok (.optionVal (if a.isSome then a else b), m)
+  | .optionGtWordRef, [(.ref .shared a, .ptr p), (.ref .shared b, .ptr q)]
   | .optionEqWordRef, [(.ref .shared a, .ptr p), (.ref .shared b, .ptr q)] =>
     if MirTy.beq dstTy .bool && MirTy.beq a b &&
         MirTy.beq a (.option (.ref .shared (.int .isize false))) then
-      optionEqWordRefV2 m p q
+      compareWordOptionsV2 (match op with | .optionGtWordRef => true | _ => false) m p q
     else .error .unsupported
   | .optionIsSome inner, [(.ref reqMut (.option inInner), .ptr p)] =>
     if !MirTy.beq inner inInner || !MirTy.beq dstTy .bool then
@@ -3221,7 +3285,7 @@ noncomputable def borrowLeaseV2 (m : MemoryState) (access : Mutability)
     (p : PtrVal) : CoreCallOutcome :=
   let lease := match inner with
     | .opaqueHandle h => Mutability.beq access .shared && opaqueHandleAdmitted h
-    | _ => isLeafCursor inner
+    | _ => isLeafCursor inner || isLeafRun inner || isPathPosition inner
   match ty, layoutOfTyV2 inner, p.allocId with
   | .adtEnum l [.struct_ _ [], .struct_ variant [t]], some h, some aid =>
     if !lease || !MirTy.beq t inner ||
@@ -3281,6 +3345,31 @@ noncomputable def execOptionFallback (m : MemoryState) (useDefault : Bool)
           | none, .struct_ _ _ => .ok (.tuple [iteratorUsize 0, iteratorUsize 0]) m
           | _, _ => .fault .unsupported
         | _, _ => .fault .unsupported
+
+/-- The disjoint halves skip the middle word for an odd length.
+Perform each swap in order. The borrow model also records the accesses
+through the protected slice. rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/core/src/slice/mod.rs:979-1020
+"let half_len = self.len() / 2;" and
+"mem::swap(&mut a[i], &mut b[n - 1 - i]);" -/
+noncomputable def reverseWordPairs {α : Type}
+    (swap : α → PtrVal → PtrVal → Except FaultKind α)
+    (m : MemoryState) (p : PtrVal) (n : Nat) :
+    Nat → Nat → α → Except FaultKind α
+  | 0, _, s => .ok s
+  | k + 1, i, s =>
+    match ptrAddInMem m 8 p i, ptrAddInMem m 8 p (n - 1 - i) with
+    | .error e, _ | _, .error e => .error e
+    | .ok a, .ok b =>
+      match swap s a b with
+      | .error e => .error e
+      | .ok next => reverseWordPairs swap m p n k (i + 1) next
+
+noncomputable def reverseWordPairV2 (m : MemoryState) (a b : PtrVal) :
+    Except FaultKind MemoryState :=
+  match execMemSwap m (.int .isize false) a b with
+  | .error k => .error k
+  | .ok (_, next) => .ok next
 
 /-- Execute a `CoreContracts` operation returning `CoreCallOutcome`, so the
 safe unconditional panics of `sliceIndexRange`, `sliceIndexRangeFrom`,
@@ -3456,6 +3545,24 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
             | .ok q => wrap (.ok (.optionVal (some (.ptr q))) m)
     | _, _ => .fault .unsupported
   | .sliceLastMut, _ => .fault .unsupported
+  -- "if let [first, ..] = self { Some(first) } else { None }"
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/slice/mod.rs:155-157.
+  | .sliceFirstWord, [(.ref .shared (.slice (.int .isize false)), .slicePtr p len)] =>
+    let word := MirTy.int .isize false
+    let item := MirTy.ref .shared word
+    match dstTy with
+    | .adtEnum _ _ => sharedItemOption item dstTy
+        (execSliceElement m word word p len 0 (.option item))
+    | _ => execSliceElement m word word p len 0 dstTy
+  | .sliceReverseWord, [(.ref .mut (.slice (.int .isize false)), .slicePtr p len)] =>
+    if !MirTy.beq dstTy .unit || !Nat.beq tp.ptrBytes 8 then .fault .unsupported
+    else match refValidInMem m .mut (.slice (.int .isize false)) (.slicePtr p len) with
+    | .error k => .fault k
+    | .ok () =>
+      match reverseWordPairs reverseWordPairV2 m p len.toNat (Nat.div len.toNat 2) 0 m with
+      | .error k => .fault k
+      | .ok next => .ok .unit next
   | .sliceLast elem, [(.ref .shared (.slice inElem), .slicePtr p len)] =>
     let last := len.toNat - 1
     match elem, dstTy with

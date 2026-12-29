@@ -10,7 +10,11 @@
 //! comparison or clone wrapper, a function pointer, or a vtable. Matches
 //! `Trusted.MirSemantics.Step.CallsTermV2`.
 
+mod cursor;
+
 use alloc::{collections::BTreeSet, format, vec, vec::Vec};
+
+use cursor::CursorCall;
 
 use super::{
     CallReturnTarget, EvalConfig, FrameState, LocalSlot, MachineState, ReadSlotVal, StepOutcome,
@@ -62,6 +66,7 @@ pub(super) enum CallResult<'a> {
     Fold(&'a Terminator),
     IndexSome,
     MappedSome,
+    Cursor(CursorCall<'a>),
     GuardSome,
     /// `!=` calls `eq`.
     Negated,
@@ -84,11 +89,26 @@ pub(super) fn call_result(bb: &Block) -> Option<(CallResult<'_>, UnwindAction)> 
         | Terminator::CallIndirect { unwind, .. }
         | Terminator::VtableCall { unwind, .. } => (CallResult::Same, *unwind),
         Terminator::CallNe { unwind, .. } => (CallResult::Negated, *unwind),
-        Terminator::CallVia { via, unwind, .. } => {
+        Terminator::CallVia { via, callee, args, dst_local, dst_projection, target, unwind } => {
             let result = match via {
                 CallVia::RefPartialEq { negate: false }
                 | CallVia::OptionMapOr
                 | CallVia::OptionNoneOr => CallResult::Same,
+                CallVia::PathCollect { .. }
+                | CallVia::OptionInsertWith
+                | CallVia::ResultInspectErr
+                | CallVia::BoundMap
+                | CallVia::ResultAndThen => CallResult::Cursor(CursorCall {
+                    via,
+                    callee: *callee as usize,
+                    site: CallSite {
+                        args,
+                        dst_local: *dst_local,
+                        dst_projection,
+                        target: *target,
+                        unwind: *unwind,
+                    },
+                }),
                 CallVia::RefPartialEq { negate: true } => CallResult::Negated,
                 CallVia::PartialOrd { greater, or_equal } => {
                     CallResult::Ordering { greater: *greater, or_equal: *or_equal }
@@ -252,17 +272,21 @@ impl MachineState {
         site: CallSite<'_>,
         config: &EvalConfig,
     ) -> Checked<Vec<(Ty, Val)>> {
-        let (locals, mut moved, mem) = self.active_parts();
-        let args = eval_arg_operands_v2(
-            &body.local_tys,
-            locals,
-            &mut moved,
-            mem,
-            site.args,
-            config.endian,
-        )?;
-        check_live_destination(locals, site.dst_local)?;
+        let args = self.take_operands_v2(body, site, config)?;
+        check_live_destination(&self.active_frame().locals, site.dst_local)?;
         Ok(args)
+    }
+
+    // Some adapters validate the moved arguments before checking
+    // destination liveness. Keep the order of faults in CallsTermV2.
+    fn take_operands_v2(
+        &mut self,
+        body: &Body,
+        site: CallSite<'_>,
+        config: &EvalConfig,
+    ) -> Checked<Vec<(Ty, Val)>> {
+        let (locals, mut moved, mem) = self.active_parts();
+        eval_arg_operands_v2(&body.local_tys, locals, &mut moved, mem, site.args, config.endian)
     }
 
     /// Check `args` against the parameters of body `callee` and push a frame
@@ -342,6 +366,14 @@ impl MachineState {
                     && matches!(dst_ty, Ty::Box { pointee: p } if p.structural_eq(pointee))
                     && !pointee.is_unsized()
                     && is_owned_data_ty_v2(pointee)
+            }
+            CallVia::PathCollect { .. }
+            | CallVia::OptionInsertWith
+            | CallVia::ResultInspectErr
+            | CallVia::BoundMap
+            | CallVia::ResultAndThen => {
+                let call = CursorCall { via, callee, site };
+                return call.start(self, program.panic, body, callee_body, dst_ty, config);
             }
             CallVia::OptionMapOr
             | CallVia::OptionMap

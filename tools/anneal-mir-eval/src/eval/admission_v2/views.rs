@@ -121,6 +121,9 @@ fn forwarding(args: &[Ty]) -> bool {
         builder(pointee) && s.fields.iter().any(|t| matches!(t, Ty::Vec { elem } if pred(elem)))
     };
     match args {
+        [lease, index, slots] if crate::value::is_leaf_run(pointee) => {
+            crate::value::is_handle(lease) && index.is_usize() && word_slice(slots)
+        }
         [k] if is_byte_cow(k) => {
             contains(is_byte_cow)
                 && s.fields.iter().any(|t| matches!(t, Ty::Vec { elem } if elem.structural_eq(k)))
@@ -224,6 +227,14 @@ fn ordinary_view(b: &Body) -> bool {
         || (!rest.iter().any(view_ref) && rest.iter().any(metadata))
     {
         return false;
+    }
+    if let [keys, root, Ty::OpaqueHandle(handle), Ty::Enum(_)] = args
+        && shared_pointee(keys).is_some_and(crate::value::is_entry_view)
+        && is_data_ty_v2(root)
+        && crate::value::is_opaque_handle_admitted(handle)
+        && is_owned_data_ty_v2(ret)
+    {
+        return true;
     }
     if *ret == Ty::Bool && page_space(args) {
         return true;
@@ -350,6 +361,7 @@ pub(in crate::eval) fn readable(t: &Ty, is_move: bool) -> bool {
                 && (is_child_iter(t)
                     || crate::value::is_frame_cursor(t)
                     || crate::value::is_lease_mapper(t)
+                    || crate::value::is_edit_env(t)
                     || is_entry_env(t)
                     || query(t)
                     || is_guard_env(t)
@@ -372,7 +384,8 @@ fn txn_temp(t: &Ty, first: &Ty, table: bool) -> bool {
     let record_cursor = |ty| is_record_cursor(ty) || is_record_into_iter(ty) || is_path_cursor(ty);
     if local(t)
         || first.structural_eq(t)
-        || table && (is_txn_record(t) || crate::value::is_txn_ref(t))
+        || table
+            && (is_txn_record(t) || crate::value::is_txn_ref(t) || crate::value::is_edit_env(t))
         || view_ref(t)
         || is_service_buffer(t)
         || split_tuple(t)

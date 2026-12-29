@@ -17,8 +17,9 @@ section
 -- frame. The enclosing transition restores the rest using attach.
 variable {body cb a : Body} {frame : FrameState} {m : MemoryState}
     {cm : CallerMemory} {dst : Place} {exit : BasicBlockId}
-    {ty dstTy : MirTy} {v : Val}
+    {ty dstTy ret elem : MirTy} {v vec value : Val}
     {callee kept inserted : DefId} {args : List Operand} {p : Program}
+    {ps : PanicStrategy} {via : CallVia} {i mapper : Nat} {name : String}
 
 theorem keepPutAdapterResultV2 :
     Plain 1 (putAdapterResultV2 body frame m cm dst exit ty v) := by
@@ -66,6 +67,137 @@ theorem keepStartChildChainV2 :
     | exact .fault
     | exact keepEnterCalleeV2 (callers := [])
     | exact keepPutAdapterResultV2
+    | apply branch
+    | dsimp only
+    | split
+
+theorem keepStartEditV2 :
+    Plain 1 (startEditV2 ps via body frame m cm callee cb args dst dstTy exit) := by
+  -- The adapter accepts exactly two moves from whole locals.
+  unfold startEditV2
+  cases ps <;> try exact .fault
+  rcases args with _ | ⟨a, tail⟩ <;> try exact .fault
+  cases a <;> try exact .fault
+  rename_i pos
+  rcases pos with ⟨_, _ | ⟨_, _⟩⟩ <;> try exact .fault
+  rcases tail with _ | ⟨b, tail⟩ <;> try exact .fault
+  cases b <;> try exact .fault
+  rename_i pos
+  rcases pos with ⟨_, _ | ⟨_, _⟩⟩ <;> try exact .fault
+  cases tail <;> try exact .fault
+  -- Separate the callbacks before inspecting their payloads.
+  -- This avoids splitting the product of every type and value form.
+  dsimp only
+  split
+  · exact .fault
+  · rename_i src v env f ls mem inputs
+    clear inputs
+    apply branch
+    · exact .fault
+    apply branch
+    · exact .fault
+    split
+    · exact .fault
+    · exact .fault
+    · cases via <;> try exact .fault
+      case boundMap =>
+        cases v <;> try exact .fault
+        rename_i i payload
+        rcases i with _ | _ | _ | _ <;>
+          cases payload <;> try exact .fault
+        all_goals
+          rename_i fields
+          rcases fields with _ | ⟨_, _ | _⟩ <;> try exact .fault
+          all_goals try exact keepPutAdapterResultV2
+          all_goals rcases boundEncoderV2 cb src env dstTy with _ | ⟨_, _⟩ <;>
+            try exact .fault
+          all_goals exact keepEnterCalleeV2 (callers := [])
+      · cases v <;> try exact .fault
+        rename_i tag val
+        rcases tag with _ | _ | _ <;> try exact .fault
+        · cases val <;> try exact .fault
+          rename_i fields
+          rcases fields with _ | ⟨u, _ | _⟩ <;> try exact .fault
+          all_goals cases u <;> first
+            | exact .fault
+            | exact keepEnterCalleeV2 (callers := [])
+        · cases val <;> try exact .fault
+          rename_i fields
+          rcases fields with _ | ⟨_, _ | _⟩ <;>
+            first | exact .fault | exact keepPutAdapterResultV2
+      · cases v <;> try exact .fault
+        rename_i tag val
+        rcases tag with _ | _ | _ <;> try exact .fault
+        · cases val <;> try exact .fault
+          rename_i fields
+          rcases fields with _ | ⟨_, _ | _⟩ <;>
+            first | exact .fault | exact keepPutAdapterResultV2
+        · cases src <;> try exact .fault
+          rename_i _ variants
+          rcases variants with _ | ⟨_, _ | ⟨err, rest⟩⟩ <;> try exact .fault
+          cases err <;> try exact .fault
+          rename_i _ fields
+          rcases fields with _ | ⟨_, _ | _⟩ <;> try exact .fault
+          cases rest <;> try exact .fault
+          change Plain 1 (match (_ : Except FaultKind (Val × List LocalSlot × MemoryState)) with
+            | .error fault => .fault fault
+            | .ok (arg, [.indirect slot], m1) =>
+              enterCalleeV2 frame [] cm callee cb [(env, f), (_, arg)]
+                (ls ++ [.indirect slot]) m1 dst (some exit)
+            | .ok _ => .fault .unsupported)
+          split <;> first | exact .fault | exact keepEnterCalleeV2 (callers := [])
+      · cases src <;> try exact .fault
+        rename_i mu _
+        cases mu <;> try exact .fault
+        cases v <;> try exact .fault
+        cases dstTy <;> try exact .fault
+        rename_i mu _
+        cases mu <;> try exact .fault
+        dsimp only
+        split <;> first
+          | exact .fault
+          | exact keepEnterCalleeV2 (callers := [])
+          | exact keepPutAdapterResultV2
+  · exact .fault
+
+theorem keepResumeEditV2 :
+    Plain 1 (resumeEditV2 body frame m cm via args dst exit ret v) := by
+  unfold resumeEditV2
+  repeat' first
+    | exact .fault
+    | exact keepPutAdapterResultV2
+    | apply branch
+    | dsimp only
+    | split
+
+theorem keepAdvancePathV2 :
+    Plain 1 (advancePathV2 body frame m cm callee cb dst exit vec i) := by
+  unfold advancePathV2
+  repeat' first
+    | exact .fault
+    | exact keepEnterCalleeV2 (callers := [])
+    | exact keepPutAdapterResultV2
+    | apply branch
+    | dsimp only
+    | split
+
+theorem keepStartPathV2 :
+    Plain 1 (startPathV2 mapper name body frame m cm callee cb args dst elem
+      exit) := by
+  unfold startPathV2
+  repeat' first
+    | exact .fault
+    | exact keepAdvancePathV2
+    | apply branch
+    | dsimp only
+    | split
+
+theorem keepResumePathV2 :
+    Plain 1 (resumePathV2 body frame m cm callee cb dst exit value) := by
+  unfold resumePathV2
+  repeat' first
+    | exact .fault
+    | exact keepAdvancePathV2
     | apply branch
     | dsimp only
     | split

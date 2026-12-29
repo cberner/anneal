@@ -726,6 +726,14 @@ pub enum CoreCallOp {
     CowIdentity,
     CowIntoOwned,
     BoundAsRef,
+    /// Both endpoints on core::ops::RangeFull are unbounded.
+    RangeFullBound,
+    /// start_bound or end_bound on a half-open word or byte-key range.
+    RangeKeyBound {
+        end: bool,
+    },
+    /// The reflexive Borrow impl on a word or shared byte slice.
+    BorrowKey,
     /// Bound<&Vec<u8>>::map(Vec::as_slice), with a checked function item.
     BoundMapBytes,
     VecIndexFull,
@@ -740,6 +748,12 @@ pub enum CoreCallOp {
     RangeIsEmpty,
     OptionOrRange,
     OptionEqWordRef,
+    VecIsEmpty,
+    VecClearWord,
+    VecTakeWord,
+    SliceFirstWord,
+    SliceReverseWord,
+    OptionGtWordRef,
     DequeExtend,
     DequePushFront,
     DequeReserve,
@@ -1080,6 +1094,40 @@ pub struct SysrootNumOp {
     pub ty: IntTy,
 }
 
+/// Return slot followed by the callback's complete formal parameter list.
+/// Each call takes the captured environment by value, even on the branch
+/// where the closure is discarded. No admitted environment needs drop.
+pub(super) fn edit_callback(via: &CallVia, args: &[Ty], dst: &Ty) -> Option<Vec<Ty>> {
+    let [src, env] = args else { return None };
+    match via {
+        CallVia::ResultAndThen if env.is_edit_env() => {
+            let (Ty::Unit, err) = src.adt_result_payloads()? else { return None };
+            let (_, out_err) = dst.adt_result_payloads()?;
+            (err == out_err && dst.is_edit_result())
+                .then(|| vec![dst.clone(), env.clone(), Ty::Unit])
+        }
+        CallVia::ResultInspectErr if env.is_edit_env() && src == dst => {
+            let (Ty::Bool, err) = src.adt_result_payloads()? else { return None };
+            err.is_storage_error().then(|| {
+                vec![
+                    Ty::Unit,
+                    env.clone(),
+                    Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(err.clone()) },
+                ]
+            })
+        }
+        CallVia::OptionInsertWith if env.is_run_env() => {
+            let Ty::Ref { mutability: Mutability::Mut, pointee } = src else { return None };
+            let inner = pointee.adt_option_payload()?;
+            (inner.is_leaf_run()
+                && matches!(dst, Ty::Ref { mutability: Mutability::Mut, pointee }
+                if &**pointee == inner))
+            .then(|| vec![inner.clone(), env.clone()])
+        }
+        _ => None,
+    }
+}
+
 /// How a [`Terminator::CallVia`] reaches its captured callee
 /// (`Trusted.MirAst.CallVia`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1087,11 +1135,20 @@ pub struct SysrootNumOp {
 pub enum CallVia {
     /// bool::then on an owned, drop-free FnOnce environment.
     BoolThen,
+    /// Bound::map keeps the tag and skips the callback on Unbounded.
+    BoundMap,
     /// Option::map calls the static FnOnce body only on Some.
     OptionMap,
     /// Option::map_or uses the default on None and calls the mapper on Some.
     OptionMapOr,
+    /// Option::is_none_or calls a predicate only on the active payload.
     OptionNoneOr,
+    /// Call the captured consuming closure only on Ok(()).
+    ResultAndThen,
+    /// Retain the error while calling the observer on a shared loan.
+    ResultInspectErr,
+    /// Evaluate a deferred initializer only for the vacant variant.
+    OptionInsertWith,
     /// Iterator::all on a borrowed Windows<usize>, calling FnMut per item.
     WindowsAll,
     /// Default Iterator::sum over a private Map cursor on a shared
@@ -1100,36 +1157,31 @@ pub enum CallVia {
     /// Extend the destination with a statically mapped range of children.
     ExtendMap,
     /// Choose the preserved or inserted mapper on a private Chain.
-    ChainNext {
-        inserted: usize,
-    },
+    ChainNext { inserted: usize },
     /// Advance a borrowed map and invoke its callback once on Some.
     MapNext,
     /// Collect a mapped ring or range with a static callback.
     CollectMap,
+    /// Apply the captured frame converter in place. Keep the nominal
+    /// FnDef on the map and the selected local body's canonical name
+    /// together, even when two items have the same signature.
+    PathCollect { mapper: u32, identity: String },
     /// Invoke a static predicate until it fails or one input is exhausted.
     PrefixCount,
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
     /// `A::ne`) with the two dereferenced arguments; `negate` negates the
     /// result for the provided `ne`.
-    RefPartialEq {
-        negate: bool,
-    },
+    RefPartialEq { negate: bool },
     /// `<Box<T> as Clone>::clone` for a crate-local `T = pointee` that is not
     /// `TrivialClone`, calling `T::clone` with `&**self` between allocating
     /// the box and writing the result into it.
-    BoxClone {
-        pointee: Ty,
-    },
+    BoxClone { pointee: Ty },
     /// `PartialOrd`'s provided `lt` (`greater = false`, `or_equal = false`),
     /// `le` (`false`, `true`), `gt` (`true`, `false`), or `ge` (`true`, `true`)
     /// for `Self = Rhs = A` with a crate-local `A`, calling `A::partial_cmp`
     /// with the two arguments unchanged and mapping its `Option<Ordering>` to
     /// a `bool`.
-    PartialOrd {
-        greater: bool,
-        or_equal: bool,
-    },
+    PartialOrd { greater: bool, or_equal: bool },
 }
 
 /// A single virtual method slot inside [`VTableDesc`]
@@ -1388,6 +1440,26 @@ pub(super) fn check_call_via_callee(
                 return Err("prefix count predicate signature mismatch".into());
             }
         }
+        CallVia::PathCollect { mapper, identity } => {
+            let [it @ Operand::Move { .. }] = args else {
+                return Err("expected one moved path argument".into());
+            };
+            let map = arg_ty(it).ok_or("indirect path map")?;
+            let input =
+                map.path_input(*mapper, identity).ok_or("missing path frame or wrong mapper")?;
+            if identity.is_empty() || callee_body.identity() != identity {
+                return Err("path mapper body mismatch".into());
+            }
+            let Some(Ty::Vec { elem }) = local_tys.get(dst as usize) else {
+                return Err("expected an owned path destination".into());
+            };
+            if callee_body.arg_count != 1
+                || callee_body.local_tys.first() != Some(&**elem)
+                || callee_body.local_tys.get(1) != Some(input)
+            {
+                return Err("path mapper signature mismatch".into());
+            }
+        }
         CallVia::CollectMap | CallVia::MapNext => {
             let [Operand::Move { local }] = args else {
                 return Err("mapped iterator needs a single move".into());
@@ -1517,6 +1589,19 @@ pub(super) fn check_call_via_callee(
                 return Err("Windows predicate signature mismatch".into());
             }
         }
+        CallVia::ResultAndThen | CallVia::ResultInspectErr | CallVia::OptionInsertWith => {
+            let tys = args
+                .iter()
+                .map(arg_ty)
+                .collect::<Option<Vec<_>>>()
+                .ok_or("indirect edit callback operand")?;
+            let out = local_tys.get(dst as usize).ok_or("missing callback destination")?;
+            let want = edit_callback(via, &tys, out).ok_or("invalid edit callback operands")?;
+            if callee_body.arg_count + 1 != want.len() || !callee_body.local_tys.starts_with(&want)
+            {
+                return Err("edit callback signature mismatch".into());
+            }
+        }
         CallVia::OptionNoneOr => {
             let [opt, pred] = args else { return Err("is_none_or expects two arguments".into()) };
             let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
@@ -1526,10 +1611,10 @@ pub(super) fn check_call_via_callee(
             if callee_body.arg_count != 2
                 || *ret != Ty::Bool
                 || local_tys.get(dst as usize) != Some(ret)
-                || !matches!(param, Ty::Ref { mutability: Mutability::Shared, pointee }
-                    if pointee.is_leaf_cursor())
+                || !(matches!(param, Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if pointee.is_leaf_cursor() && env.is_empty_env())
+                    || param.shared_word() && env.is_gap_env() && receiver == &env)
                 || !arg_ty(opt).is_some_and(|t| super::body::tb_option_input(&t, param))
-                || !env.is_empty_env()
                 || !(receiver == &env
                     || matches!(receiver, Ty::Ref { pointee, .. } if **pointee == env))
             {
@@ -1573,6 +1658,27 @@ pub(super) fn check_call_via_callee(
                     != callee_body.local_tys.first()
             {
                 return Err("bool::then callback signature mismatch".into());
+            }
+        }
+        CallVia::BoundMap => {
+            let [bound, closure] = args else {
+                return Err("Bound::map expects a bound and a closure".into());
+            };
+            let env = arg_ty(closure).ok_or("missing Bound::map environment")?;
+            let src = arg_ty(bound);
+            let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
+                return Err("missing Bound::map callback parameters".into());
+            };
+            if callee_body.arg_count != 2
+                || !env.is_empty_env()
+                || !matches!(receiver, Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if **pointee == env)
+                || !param.is_bound_key_ref()
+                || src.as_ref().and_then(Ty::bound_payload) != Some(param)
+                || !ret.is_byte_vec()
+                || local_tys.get(dst as usize).and_then(Ty::bound_payload) != Some(ret)
+            {
+                return Err("Bound::map callback signature mismatch".into());
             }
         }
         CallVia::OptionMap => {
@@ -1866,12 +1972,21 @@ impl Terminator {
                     | CoreCallOp::CowIntoOwned
                     | CoreCallOp::BoundAsRef
                     | CoreCallOp::BoundMapBytes
+                    | CoreCallOp::RangeFullBound
+                    | CoreCallOp::RangeKeyBound { .. }
+                    | CoreCallOp::BorrowKey
                     | CoreCallOp::VecIndexFull
                     | CoreCallOp::VecIndexRange
                     | CoreCallOp::SliceToVecBytes
                     | CoreCallOp::IterChain
                     | CoreCallOp::RangeIsEmpty
                     | CoreCallOp::OptionOrRange
+                    | CoreCallOp::VecIsEmpty
+                    | CoreCallOp::VecClearWord
+                    | CoreCallOp::VecTakeWord
+                    | CoreCallOp::SliceFirstWord
+                    | CoreCallOp::SliceReverseWord
+                    | CoreCallOp::OptionGtWordRef
                     | CoreCallOp::OptionEqWordRef
                     | CoreCallOp::DequeExtend
                     | CoreCallOp::DequePushFront

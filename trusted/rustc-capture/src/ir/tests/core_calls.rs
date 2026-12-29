@@ -4218,10 +4218,9 @@ fn enumerated_chunks_exact_core_calls_validate() {
     assert!(!next(item(reference(Mutability::Shared, u8_ty.clone()), reference(Mutability::Shared, u8_ty))));
 }
 
-/// A range operation takes a range of `core`, which capture identifies by its
-/// path, and outside the default profile only one over `usize`. The rule in
-/// Lean sees the fields alone and would also step a struct of the crate or a
-/// tuple with the same fields.
+/// Range operations need a range of `core` with an admitted index type.
+/// Lean sees the field layout. Capture also checks the nominal identity,
+/// including the key bounds supported by both sequential profiles.
 #[test]
 fn range_core_calls_need_a_range_of_core_and_its_profile() {
     let accepts = |mode, op: CoreCallOp, args: Vec<Ty>, dst: Ty| {
@@ -4298,6 +4297,56 @@ fn range_core_calls_need_a_range_of_core_and_its_profile() {
         [AliasingMode::NoAliasingV2, AliasingMode::TreeBorrowsV3, AliasingMode::ConcurrentV2]
     {
         assert_eq!(ops(mode, 16, &usize_range, &usize_ty())[..2], [true, true]);
+    }
+
+    // A ZST alone cannot identify RangeFull. The two fields of a
+    // Range<u64> also have the layout of an ordinary pair.
+    let reference = |t| Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(t) };
+    let word = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+    let bound = {
+        let arm = |id, fields: Vec<Ty>| {
+            let offsets = if fields.is_empty() { vec![] } else { vec![8] };
+            Ty::Struct(StructTy::try_new_bound_variant(id, 16, 3, offsets, fields).unwrap())
+        };
+        let fields = vec![reference(word.clone())];
+        let variants = vec![arm(84, fields.clone()), arm(85, fields), arm(86, vec![])];
+        let discr = IntTy { width: IntWidth::Isize, signed: true };
+        let tag = IntTy { width: IntWidth::I64, signed: false };
+        let bound = AdtEnumTy::try_new(
+            83,
+            false,
+            16,
+            3,
+            discr,
+            vec![0, 1, 2],
+            0,
+            tag,
+            (0, 2),
+            AdtTagEncoding::Direct,
+            variants,
+        );
+        Ty::AdtEnum(Box::new(bound.unwrap()))
+    };
+    for mode in [AliasingMode::NoAliasingV2, AliasingMode::TreeBorrowsV3] {
+        for (name, op, size, align, offsets, fields) in [
+            ("RangeFull", CoreCallOp::RangeFullBound, 0, 0, vec![], vec![]),
+            (
+                "Range<u64>",
+                CoreCallOp::RangeKeyBound { end: true },
+                16,
+                3,
+                vec![0, 8],
+                vec![word.clone(), word.clone()],
+            ),
+        ] {
+            let key = format!("anneal:adt:v1:core::ops::range::{name}");
+            let range =
+                StructTy::try_new_synthetic(key, size, align, offsets.clone(), fields.clone());
+            let pair = StructTy::try_new_tuple(size, align, offsets, fields);
+            let arg = |s| vec![reference(Ty::Struct(s))];
+            assert!(accepts(mode, op.clone(), arg(range.unwrap()), bound.clone()));
+            assert!(!accepts(mode, op, arg(pair.unwrap()), bound.clone()));
+        }
     }
 }
 

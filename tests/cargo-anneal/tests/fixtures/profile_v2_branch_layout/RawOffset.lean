@@ -65,13 +65,16 @@ private theorem readCount (a : Args) (h : Running d (some a.key) page s x ls)
       RawPlace.run .offset post s y 38 6 (counted a d) (tags .offset .none)) :
     RawPlace.run .offset post s x 35 0 (start a d) (tags .offset .none) := by
   refine steps 6 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine RawPure.size (s := s) (c := {id := 1}) h.valid
     rfl rfl rfl rfl rfl rfl (LeafSlice.putLive rfl rfl) ?_
   intro y vy size
   refine steps 4 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok (n := 24) (by decide)) (LeafSlice.putLive rfl rfl) rfl ?_
   refine steps 4 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.readCount (mode := .mut) h.ready
       ((h.live tip).extend vy size) kind rfl rfl rfl)

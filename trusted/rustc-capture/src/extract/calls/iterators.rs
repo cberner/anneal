@@ -444,15 +444,18 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L15-L23
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/rev.rs#L45-L54
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/collect.rs#L316-L325
-        let direction = lease_path(tcx, t).map(|(k, _, _)| k).or_else(|| {
-            let ty::Adt(a, _) = *t.kind() else { return None };
-            pair_cursor(tcx, t).filter(Ty::is_range_pair)?;
-            Some(if core_or_alloc_def_path(tcx, a.did())? == "core::iter::adapters::rev::Rev" {
-                PathKind::Reverse
-            } else {
-                PathKind::Forward
-            })
-        });
+        let direction = lease_path(tcx, t)
+            .map(|(k, _, _)| k)
+            .or_else(|| super::frame_source(tcx, t, true).map(|_| PathKind::Vector))
+            .or_else(|| {
+                let ty::Adt(a, _) = *t.kind() else { return None };
+                pair_cursor(tcx, t).filter(Ty::is_range_pair)?;
+                Some(if core_or_alloc_def_path(tcx, a.did())? == "core::iter::adapters::rev::Rev" {
+                    PathKind::Reverse
+                } else {
+                    PathKind::Forward
+                })
+            });
         if args.len() == 1
             && let Some(kind) = direction
         {
@@ -1108,6 +1111,13 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
             }
             fields
         }
+        _ if !borrow && let Some(src) = super::frame_source(tcx, inner, false) => {
+            vec![Ty::Vec { elem: Box::new(lower_ty(tcx, src)?) }]
+        }
+        _ if !borrow && let Some((it, f, _)) = super::frame_map(tcx, inner) => {
+            let elem = super::frame_source(tcx, it, false).ok_or("missing frame source")?;
+            vec![Ty::Vec { elem: Box::new(lower_ty(tcx, elem)?) }, lower_ty(tcx, f)?]
+        }
         _ if !borrow && let Some(src) = cow_source(tcx, inner) => vec![src],
         _ if !borrow && let Some(map) = cow_map(tcx, inner) => map,
         _ if let Some((PathKind::Forward | PathKind::Reverse, pair, _)) =
@@ -1191,6 +1201,12 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     } else if let Some((_, f)) = super::range_map(tcx, inner) {
         let id = super::super::closures::closure_identity(tcx, f)?;
         format!("anneal:iterator:range-map:v1:{id}")
+    } else if let Some((_, f, _)) = super::frame_map(tcx, inner) {
+        let ty::FnDef(did, _) = *f.kind() else { return Err("missing frame mapper".into()) };
+        let [_, Ty::FnDef { id }] = fields.as_slice() else {
+            return Err("missing frame function item".into());
+        };
+        Ty::frame_map_key(*id, &crate::extract::item_identity(tcx, did))
     } else if let Some(f) = super::prefix_predicate(tcx, inner) {
         let identity = super::super::closures::closure_identity(tcx, f)?;
         format!("anneal:iterator:zip-prefix:v1:{identity}")

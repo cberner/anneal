@@ -164,6 +164,9 @@ fn each_source_of_references_is_known() {
     for (op, source) in [
         (CoreCallOp::OptionTake { inner: boxed.clone() }, Some(RefSource::Moved)),
         (CoreCallOp::SliceSplitAt { mutability: shared, elem }, Some(RefSource::Reborrowed)),
+        (CoreCallOp::RangeFullBound, Some(RefSource::EmptyVariant)),
+        (CoreCallOp::RangeKeyBound { end: true }, Some(RefSource::Reborrowed)),
+        (CoreCallOp::BorrowKey, Some(RefSource::Reborrowed)),
         (CoreCallOp::CowClone, Some(RefSource::Copied)),
         (CoreCallOp::BoxNew { pointee: u8_ty() }, Some(RefSource::New)),
         (CoreCallOp::MemZeroed { ty: u8_ty() }, Some(RefSource::Zero)),

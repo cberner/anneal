@@ -26,9 +26,9 @@ use crate::{
         values_disjoint,
     },
     value::{
-        FaultDetail, PtrVal, Val, check_val, is_leaf_cursor, is_option_payload_supported_v2,
-        is_ref_holder_ty_v2, is_sized_no_ref_v2, option_field, result_fields, stored_refs_as_raw,
-        variant_fields,
+        FaultDetail, PtrVal, Val, check_val, is_leaf_cursor, is_leaf_run,
+        is_option_payload_supported_v2, is_path_position, is_ref_holder_ty_v2, is_sized_no_ref_v2,
+        option_field, result_fields, stored_refs_as_raw, variant_fields,
     },
 };
 
@@ -218,11 +218,11 @@ pub(super) fn select_option_callback(
         if *ret != Ty::Bool
             || *dst != Ty::Bool
             || !callback_option(ty, input)
-            || !is_leaf_cursor(item)
+            || !(is_leaf_cursor(item) || item.is_usize() && crate::value::is_gap_env(env))
         {
             return Err(signature_mismatch());
         }
-        (false, Val::Bool(true))
+        (item.is_usize(), Val::Bool(true))
     } else if crate::value::is_lease_mapper(env) {
         if !input.is_usize()
             || !matches!(ty, Ty::Option { elem } if elem.is_usize())
@@ -324,7 +324,7 @@ pub(super) fn check_payload(
 
 /// A present loan must name the payload in the original allocation. Check
 /// the captured tag and the active variant before computing the offset.
-/// Borrow the active payload for as_ref and as_mut.
+/// Both as_ref/as_mut and get_or_insert_with use this projection.
 pub(super) fn borrow_payload(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -336,8 +336,10 @@ pub(super) fn borrow_payload(
     let (Ty::AdtEnum(adt), Val::Ptr(base)) = (ty, ptr) else { return Err(signature_mismatch()) };
     let range =
         access == Mutability::Shared && matches!(inner, Ty::Range { elem } if elem.is_usize());
-    let lease =
-        is_leaf_cursor(inner) || access == Mutability::Shared && crate::value::is_handle(inner);
+    let lease = is_leaf_cursor(inner)
+        || is_path_position(inner)
+        || is_leaf_run(inner)
+        || access == Mutability::Shared && crate::value::is_handle(inner);
     if !(range || lease) || !is_option_enum(ty, inner) || lease && !tagged_option(ty) {
         return Err(signature_mismatch());
     }
@@ -366,9 +368,14 @@ fn tagged_option(ty: &Ty) -> bool {
 }
 
 fn expect_inner(ty: &Ty) -> bool {
-    use crate::value::{is_lease_guard, is_read_cursor};
+    use crate::value::{is_entry_view, is_lease_guard, is_path_element, is_read_cursor};
     let frame = match ty {
-        Ty::Ref { pointee, .. } => is_leaf_cursor(pointee) || is_read_cursor(pointee),
+        Ty::Ref { pointee, .. } => {
+            is_leaf_cursor(pointee)
+                || is_read_cursor(pointee)
+                || is_path_position(pointee)
+                || is_path_element(pointee)
+        }
         Ty::Struct(s) => {
             s.fields.len() == 2
                 && s.fields.iter().all(|f| matches!(f, Ty::Range { elem } if elem.is_usize()))
@@ -379,6 +386,9 @@ fn expect_inner(ty: &Ty) -> bool {
         || crate::value::is_data_ty_v2(ty)
         || crate::value::is_shared_bytes(ty)
         || is_lease_guard(ty)
+        || is_path_position(ty)
+        || is_path_element(ty)
+        || is_entry_view(ty)
 }
 
 /// Evaluate one of the operations of this module.
@@ -397,6 +407,14 @@ pub(super) fn exec_option_op_v2(
                 return Err(signature_mismatch());
             }
             super::validate_panic_abort_args(mem, core::slice::from_ref(msg), endian)?;
+            if !values_disjoint(
+                mem,
+                endian,
+                &[arg.0.clone(), msg.0.clone()],
+                &[arg.1.clone(), msg.1.clone()],
+            ) {
+                return Err(FaultDetail::undefined("expect message overlaps an exclusive borrow"));
+            }
             super::values_v2::exec_option_unwrap(
                 mem,
                 endian,
@@ -507,7 +525,7 @@ pub(super) fn exec_option_op_v2(
             check_payload(mem, endian, b, y)?;
             returned(if first.is_some() { x } else { y }.clone())
         }
-        CoreCallOp::OptionEqWordRef => {
+        CoreCallOp::OptionEqWordRef | CoreCallOp::OptionGtWordRef => {
             let read = |(ty, p): &(Ty, Val)| {
                 let Ty::Ref { mutability: Mutability::Shared, pointee } = ty else {
                     return Err(signature_mismatch());
@@ -523,14 +541,28 @@ pub(super) fn exec_option_op_v2(
             if *dst_ty != Ty::Bool {
                 return Err(signature_mismatch());
             }
-            let value =
-                |p: &Val| load_pointee(mem, endian, Mutability::Shared, &Ty::Int(IntTy::USIZE), p);
-            let equal = match (read(x)?, read(y)?) {
-                (Val::OptionVal(Some(a)), Val::OptionVal(Some(b))) => value(&a)? == value(&b)?,
-                (Val::OptionVal(a), Val::OptionVal(b)) => a.is_none() && b.is_none(),
+            let value = |p: &Val| match load_pointee(
+                mem,
+                endian,
+                Mutability::Shared,
+                &Ty::Int(IntTy::USIZE),
+                p,
+            )? {
+                Val::Scalar(word) => Ok(word.bits),
+                _ => Err(signature_mismatch()),
+            };
+            let gt = matches!(op, CoreCallOp::OptionGtWordRef);
+            let result = match (read(x)?, read(y)?) {
+                (Val::OptionVal(Some(a)), Val::OptionVal(Some(b))) => {
+                    let (a, b) = (value(&a)?, value(&b)?);
+                    if gt { a > b } else { a == b }
+                }
+                (Val::OptionVal(None), Val::OptionVal(None)) => !gt,
+                (Val::OptionVal(Some(_)), Val::OptionVal(None)) => gt,
+                (Val::OptionVal(None), Val::OptionVal(Some(_))) => false,
                 _ => return Err(signature_mismatch()),
             };
-            returned(Val::Bool(equal))
+            returned(Val::Bool(result))
         }
         CoreCallOp::OptionIsSome { inner } | CoreCallOp::OptionIsNone { inner } => {
             let [(Ty::Ref { mutability, pointee }, ptr)] = args else {
@@ -542,7 +574,7 @@ pub(super) fn exec_option_op_v2(
                     is_sized_no_ref_v2(inner) && is_option_payload_supported_v2(inner)
                         || is_ref_holder_ty_v2(pointee)
                         || crate::value::is_byte_vec(inner)
-                        || crate::value::shared_niche(inner)
+                        || crate::value::is_pending_insert(inner)
                 }
                 _ => true,
             };
@@ -642,6 +674,24 @@ pub(super) fn exec_option_op_v2(
                 Ty::Int(ity) => returned(super::values_v2::scalar(*ity, 0)),
                 Ty::Bool => returned(Val::Bool(false)),
                 Ty::Unit => returned(Val::Unit),
+                Ty::Vec { elem } if elem.is_usize() || **elem == Ty::Int(IntTy::U8) => {
+                    returned(super::heap_v2::empty_vec(elem)?)
+                }
+                Ty::Option { elem } if crate::value::is_pending_insert(elem) => {
+                    returned(Val::OptionVal(None))
+                }
+                Ty::AdtEnum(a)
+                    if a.layout.discriminants == [0, 1]
+                        && option_field(ty)
+                            .is_some_and(|t| is_path_position(t) || is_leaf_run(t))
+                        && layout_of_ty(ty, true).is_some() =>
+                {
+                    returned(enum_val(0, vec![]))
+                }
+                _ if crate::value::ring_storage(ty).is_some() => {
+                    let empty = Val::Vec { ptr: crate::memory::dangling_ptr(3), cap: 0, len: 0 };
+                    returned(Val::Tuple(vec![empty, Val::usize_val(0)]))
+                }
                 _ => Err(signature_mismatch()),
             }
         }
@@ -666,6 +716,50 @@ mod tests {
 
     fn reference(mutability: Mutability, pointee: Ty) -> Ty {
         Ty::Ref { mutability, pointee: Box::new(pointee) }
+    }
+
+    #[test]
+    fn expect_checks_the_message_against_the_active_borrow() {
+        use crate::ir::{StructLayout, StructTy};
+
+        let page =
+            Ty::OpaqueHandle(StructLayout { id: 7, size: 8, align_log2: 3, field_offsets: vec![] });
+        let frame = Ty::Struct(StructTy {
+            layout: StructLayout { id: 8, size: 16, align_log2: 3, field_offsets: vec![0, 8] },
+            lean_id: None,
+            fields: vec![page, Ty::Int(IntTy::USIZE)],
+        });
+        let slot = Allocation {
+            alloc_id: 1,
+            align_log2: 3,
+            mutability: Mutability::Mut,
+            bytes: vec![AllocByte::Init { byte: b'a', prov: None }; 17],
+            live: true,
+        };
+        let ptr = |offset_bytes| PtrVal { alloc_id: Some(1), offset_bytes, width: IntWidth::Isize };
+        let run = |mode, offset| {
+            let inner = reference(mode, frame.clone());
+            let opt = Ty::Option { elem: Box::new(inner.clone()) };
+            let val = Val::OptionVal(Some(Box::new(Val::Ptr(ptr(0)))));
+            let msg = Val::SlicePtr { ptr: ptr(offset), len: 1 };
+            let args = [(opt, val), (reference(Mutability::Shared, Ty::Str), msg)];
+            let mut moved =
+                MoveTracker { locals: &mut Default::default(), bytes: &mut Default::default() };
+            exec_option_op_v2(
+                &mut MemoryState::new(2, vec![slot.clone()]),
+                &mut moved,
+                &CoreCallOp::OptionExpect { inner: inner.clone() },
+                &args,
+                &inner,
+                TargetEndian::Little,
+            )
+        };
+        for (mode, offset) in [(Mutability::Mut, 16), (Mutability::Shared, 15)] {
+            assert!(
+                matches!(run(mode, offset), Ok(CoreCallValue::Returned(Val::Ptr(p))) if p == ptr(0))
+            );
+        }
+        assert_eq!(run(Mutability::Mut, 15).err().unwrap().kind, FaultKind::Undefined);
     }
 
     /// The rows of `refute_payload_fault`, a theorem of the Lean guards: slot 3

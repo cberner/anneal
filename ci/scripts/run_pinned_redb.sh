@@ -36,12 +36,40 @@ suite=("${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features
        --test profile_v2_e2e -- --ignored pinned_redb_)
 "${suite[@]}" --list > /scratch/pinned-redb-tests
 cat /scratch/pinned-redb-tests
-if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 33 ]]; then
-  echo "Expected 33 pinned redb tests" >&2
-  exit 1
-fi
+check_pinned_listing() {
+  local listing=$1 proof
+  if [[ "$(grep -c ': test$' "$listing")" != 34 ]]; then
+    echo "Expected 34 pinned redb tests" >&2
+    exit 1
+  fi
+  # Check each ordered-map proof by name. A replacement test with a
+  # different name must not satisfy the count. Both controller proofs
+  # compare their inputs in the same test process.
+  for proof in verifies_pinned_redb_{mutator,update,point,range,relocate} \
+               captures_pinned_redb_ordered; do
+    grep -Fxq "$proof: test" "$listing"
+  done
+}
+check_pinned_listing /scratch/pinned-redb-tests
+
+# Compare evaluator admission against this run's actual capture. Cargo
+# returns success for an empty filter, so check the selected test by name.
+check_ordered_evaluator() {
+  local test_name=cursors::pinned_redb_ordered_admission
+  local -a check=("${cargo_cmd[@]}" test
+      --manifest-path tools/anneal-mir-eval/Cargo.toml
+      --test profile_v2_core_ops -- --ignored --exact "$test_name")
+  test -s "$ANNEAL_TEST_REDB_RECEIPTS/V2.program.json"
+  "${check[@]}" --list > /scratch/pinned-redb-evaluator
+  grep -Fxq "$test_name: test" /scratch/pinned-redb-evaluator
+  "${check[@]}"
+}
+
+ANNEAL_TEST_REDB_RECEIPTS=$(mktemp -d /scratch/redb-receipts.XXXXXXXX)
+export ANNEAL_TEST_REDB_RECEIPTS
 if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
   "${suite[@]}" --show-output --test-threads=2
+  check_ordered_evaluator
   exit
 fi
 
@@ -62,6 +90,7 @@ SECONDS = {
     "captures_pinned_redb_branch_accessors": 155,
     "captures_pinned_redb_leaf_accessors": 5,
     "captures_pinned_redb_mutator": 556,
+    "captures_pinned_redb_ordered": 1200,
     "captures_pinned_redb_page_builders": 251,
     "captures_pinned_redb_retained_bytes": 101,
     "checks_pinned_redb_builder_leases": 120,
@@ -91,7 +120,7 @@ SECONDS = {
     "verifies_pinned_redb_range": 1220,
     "verifies_pinned_redb_relocate": 800,
     "verifies_pinned_redb_slice": 88,
-    "verifies_pinned_redb_update": 1700,
+    "verifies_pinned_redb_update": 3300,
 }
 
 match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", sys.argv[1])
@@ -101,6 +130,17 @@ index, total = int(match[1]), int(match[2])
 with open(sys.argv[2], encoding="utf-8") as listing:
     tests = sorted(line.removesuffix(": test\n") for line in listing
                    if line.endswith(": test\n"))
+
+
+# Schedule the two receipts as one job. The sharder can then split
+# the remaining tests freely, even if the pair is the heaviest job.
+mutator = "verifies_pinned_redb_mutator"
+update = "verifies_pinned_redb_update"
+if mutator in tests or update in tests:
+    if tests.count(mutator) != 1 or tests.count(update) != 1:
+        sys.exit("expected both controller receipts exactly once")
+    tests.remove(mutator)
+    SECONDS[update] += SECONDS[mutator]
 
 
 def seconds(group: list[str]) -> int:
@@ -133,7 +173,10 @@ while len(groups) < total:
     groups.remove(heaviest)
     groups = sorted([*groups, *halves(heaviest)], key=lambda g: (seconds(g), g))
 if index <= len(groups):
-    print("\n".join(sorted(groups[index - 1])))
+    selected = groups[index - 1]
+    if update in selected:
+        selected.append(mutator)
+    print("\n".join(sorted(selected)))
 PY
 mapfile -t shard < /scratch/pinned-redb-shard
 echo "Shard ${ANNEAL_CI_SHARD} runs ${#shard[@]} of the tests:"
@@ -144,3 +187,8 @@ if [[ "${#shard[@]}" -eq 0 || -z "${shard[0]}" ]]; then
 fi
 "${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features \
   --test profile_v2_e2e -- --ignored --exact "${shard[@]}" --show-output --test-threads=2
+for name in "${shard[@]}"; do
+  if [[ "$name" == captures_pinned_redb_ordered ]]; then
+    check_ordered_evaluator
+  fi
+done

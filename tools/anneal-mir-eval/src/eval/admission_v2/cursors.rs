@@ -13,11 +13,13 @@
 use crate::{
     ir::{Body, Mutability, Ty},
     value::{
-        is_cached_reader, is_cursor_position, is_data_ty_v2, is_fetch_env, is_handle, is_hint,
-        is_leaf_cursor, is_lease_guard, is_lease_mapper, is_owned_data_ty_v2, is_path_element,
-        is_read_view, is_reader, is_service_arc_ref, is_service_field, is_shared_bytes,
-        is_storage_record, is_supported_v2_local_ty, is_txn_record, is_txn_ref, mut_pointee,
-        shared_pointee,
+        is_cached_reader, is_cursor_position, is_data_ty_v2, is_edit_env, is_edit_loan,
+        is_edit_receiver, is_edit_result, is_failure_ref, is_fetch_env, is_frame_cursor, is_handle,
+        is_hint, is_leaf_cursor, is_lease_guard, is_lease_mapper, is_owned_data_ty_v2,
+        is_path_element, is_read_view, is_reader, is_record_cursor, is_seek_env,
+        is_service_arc_ref, is_service_buffer, is_service_field, is_shared_bytes,
+        is_storage_record, is_supported_v2_local_ty, is_txn_record, is_txn_ref, is_vec_cursor,
+        mut_pointee, shared_pointee,
     },
 };
 
@@ -39,12 +41,32 @@ fn word_option(t: &Ty) -> bool {
     matches!(t, Ty::Option { elem } if elem.is_usize())
 }
 
+fn word_slice(t: &Ty) -> bool {
+    matches!(shared_pointee(t), Some(Ty::Slice { elem }) if elem.is_usize())
+}
+
 fn transaction_local(t: &Ty) -> bool {
     is_txn_ref(t)
         || is_txn_record(t)
+        || is_edit_env(t)
         || is_service_arc_ref(t)
         || crate::value::is_status_ref(t)
+        || is_failure_ref(t)
         || super::views::factory_local(t)
+}
+
+fn edit_local(t: &Ty) -> bool {
+    is_supported_v2_local_ty(t)
+        || (transaction_local(t) && !is_failure_ref(t))
+        || super::views::view_ref(t)
+        || reader_ref(t)
+        || is_service_buffer(t)
+        || is_fetch_env(t)
+        || is_seek_env(t)
+        || is_record_cursor(t)
+        || is_vec_cursor(t)
+        || is_frame_cursor(t)
+        || mut_pointee(t).is_some_and(|c| is_vec_cursor(c) || is_record_cursor(c))
 }
 
 fn transaction_locals(body: &Body, ret: &Ty, first: &Ty, rest: &[Ty]) -> bool {
@@ -60,11 +82,32 @@ fn transaction_locals(body: &Body, ret: &Ty, first: &Ty, rest: &[Ty]) -> bool {
     {
         return count == 2 && pointee.structural_eq(arg) && arg.structural_eq(ret);
     }
-    let (_, temps) = rest.split_at(count - 1);
+    let (args, temps) = rest.split_at(count - 1);
+    if is_edit_env(first) {
+        return matches!(args, [arg] if *arg == Ty::Unit && is_edit_result(ret)
+                || *ret == Ty::Unit && is_failure_ref(arg))
+            && temps.iter().all(|t| is_supported_v2_local_ty(t) || is_edit_loan(t));
+    }
+    if is_edit_receiver(first) {
+        let output = is_owned_data_ty_v2(ret)
+            || shared_pointee(ret).is_some_and(is_path_element)
+            || count == 1
+                && is_txn_record(ret)
+                && matches!(ret, Ty::Struct(s) if s.fields.len() == 7);
+        return output
+            && args.iter().all(|t| {
+                is_supported_v2_local_ty(t)
+                    && (is_owned_data_ty_v2(t)
+                        || is_cursor_position(t)
+                        || word_slice(t)
+                        || is_shared_bytes(t))
+            })
+            && temps.iter().all(edit_local);
+    }
     if is_txn_record(ret)
         && let Ty::Struct(record) = ret
     {
-        return count == 4
+        return (count == 4 || count == 5 && record.fields.len() == 8)
             && record.fields[..count]
                 .iter()
                 .zip(&body.local_tys[1..])

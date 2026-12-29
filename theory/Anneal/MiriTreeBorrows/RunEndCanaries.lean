@@ -591,6 +591,7 @@ def makesUnchecked : CoreCallOp → Bool
   | .neonReinterpretU64U8 | .neonMovnU64 | .neonMullU32 | .neonMlalU32
   | .neonReinterpretU32U8 | .neonUzp1U32 | .neonUzp2U32 | .neonGetLowU32
   | .neonMlalHighU32 | .atomicFence | .atomicCompilerFence | .spinLoop
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _
   | .arrayAsSlice | .cowFromSlice | .cowFromVec | .cowIntoOwned | .boundAsRef
   | .vecIndexFull | .strToString | .stringAsStr | .sliceTakeWhile | .arcAsBytes
   | .arcCloneBytes | .boundMapBytes | .sliceToVecBytes | .vecCollectOwned
@@ -599,7 +600,9 @@ def makesUnchecked : CoreCallOp → Bool
   | .dequeExtend | .dequePushFront | .dequeReserve | .dequeLen | .vecExtendMove
   | .optionMapToVec | .vecIntoIterNextBack | .vecIntoIterRev | .optionVecAsDeref
   | .optionCloneVec | .sliceLastMut | .vecPop | .sliceToVecUsize
-  | .resultMapSome | .boolThenSome | .vecPushPath => false
+  | .resultMapSome | .boolThenSome | .vecPushPath
+  | .vecIsEmpty | .vecClearWord | .vecTakeWord | .sliceFirstWord
+  | .sliceReverseWord | .optionGtWordRef => false
 
 /-- The end of a run takes into account every operation of the library that can
 make an unchecked reference, and no other one (`bodyMayBreakRefsTb`). -/
@@ -626,15 +629,15 @@ private theorem store_field {ty : MirTy} (h : isServiceFieldV2 ty = true) :
 private theorem record_store {ty : MirTy} (h : isTxnRecord ty = true) :
     HasStore ty := by
   induction ty using isTxnRecord.fun_cases with
-  | case1 l root store elem tracker i =>
+  | case1 l root store elem tracker rest =>
     unfold isTxnRecord at h
     cases store_field (bool_and_right (bool_and_left (bool_and_left
-      (bool_and_left h)))) with
+      (bool_and_left (bool_and_left h))))) with
     | intro l' e =>
       subst e
       exact ⟨Bool.or_true (tyHasHeapHandleTb root), l, _, _, rfl,
         .inl ⟨_, _, rfl⟩⟩
-  | case2 t other => rw [isTxnRecord.eq_2 t other] at h; cases h
+  | case2 t other => rw [isTxnRecord.eq_4 t other] at h; cases h
 
 private theorem factory_store {ty : MirTy} (h : isLeafFactory ty = true) :
     HasStore ty := by
@@ -728,6 +731,30 @@ private theorem transaction_store {ret first : MirTy} {rest : List MirTy}
   | ref m ty => exact receiver_store (transaction_receiver h)
   | _ => cases h
 
+private theorem edit_store {first : MirTy} (h : isEditReceiver first = true) :
+    isTxnRef first = true := by
+  induction first using isEditReceiver.fun_cases with
+  | case1 => exact (bool_or_eq_true_iff _ _).mpr (.inl h)
+  | case2 m t other => rw [isEditReceiver.eq_2 m t other] at h; cases h
+  | case3 t other => rw [isEditReceiver.eq_3 t other] at h; cases h
+
+/-- A callback takes the transaction loan by value inside its environment. -/
+private theorem callback_store {ret first : MirTy} {rest : List MirTy}
+    (h : isEditEnv first = true) : StoreLocals (ret :: first :: rest) := by
+  induction first using isEditEnv.fun_cases with
+  | case1 id t =>
+    have loan := bool_and_right h
+    induction t using isEditLoan.fun_cases with
+    | case1 ty =>
+      have handle := (transaction_receiver (m := .mut) (edit_store loan)).1
+      refine ⟨?_, tbArcCopyLocals.eq_3 _ (fun _ _ _ _ _ _ _ _ e => nomatch e),
+        tbBoundQueryTypes.eq_3 _ (fun _ _ _ _ _ e => nomatch e)⟩
+      rw [List.any_cons, List.any_cons]
+      change (_ || ((tyHasHeapHandleTb ty || false) || _)) = true
+      rw [handle, Bool.true_or, Bool.true_or, Bool.or_true]
+    | case2 t other => rw [isEditLoan.eq_2 t other] at loan; cases loan
+  | case2 t other => rw [isEditEnv.eq_2 t other] at h; cases h
+
 private theorem check_or_run {check yes run : Bool} {P : Prop}
     (h : (if check then yes else run) = true)
     (hit : check = true → P) (next : run = true → P) : P := by
@@ -800,6 +827,10 @@ private theorem locals_store {buffer : MirTy → Bool} {count : Nat}
                     | _ => cases inspection
                 | _ => cases inspection
         | _ => cases inspection
+      intro h
+      refine check_or_run h callback_store ?_
+      intro h
+      refine check_or_run h (fun edit => transaction_store (edit_store edit)) ?_
       intro h
       refine check_or_run h ?_ ?_
       · intro record

@@ -8,7 +8,7 @@
 
 prelude
 import EmptyStart
-import UpdateVerify
+import OrderedVerify
 
 namespace EmptyEdit
 open EditCheck (Case)
@@ -100,7 +100,8 @@ theorem exercise :
      ExampleRun wordTb Direct.Calls.deleteWord u) ∧
     (ExampleRun slice Direct.Calls.deleteBytes v ∧
      ExampleRun sliceTb Direct.Calls.deleteBytes v) := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, words, slices⟩ := Update.verify
+  obtain ⟨_, _, _, _, _, _, _, updates, _⟩ := Ordered.verify
+  obtain ⟨_, _, _, _, _, words, slices⟩ := updates
   obtain ⟨_, rs, idle, ⟨⟨_, _, s, t⟩, seq, tb⟩, _⟩ :=
     (words base).1 Unit emptyStore () bytes (fun _ => rfl)
   obtain ⟨_, rs', idle', ⟨⟨_, _, u, v⟩, seq', tb'⟩, _⟩ :=

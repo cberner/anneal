@@ -16,10 +16,10 @@ open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
 -- including iterations that test the last item.
 variable {progMeta : TbProgramMeta} {p : Program} {body cb : Body}
     {f : FrameTb} {rest : List FrameTb} {st : StateTb} {callee : DefId}
-    {dst : Place} {dstTy ty : MirTy} {target : BasicBlockId}
+    {dst : Place} {dstTy ty : MirTy} {target exit : BasicBlockId}
     {pending : IteratorFoldTb} {keepGoing : Bool} {args : List Operand}
-    {typedArgs : List (MirTy × Val)} {v cursor : Val}
-    {tag : TbTagVal} {i index total : Nat}
+    {typedArgs typed : List (MirTy × Val)} {vec v cursor : Val}
+    {tag : TbTagVal} {i mapper index total : Nat} {name : String}
     {slot : MemPlace}
 
 theorem keepAdvanceWindowsTb :
@@ -58,6 +58,42 @@ theorem keepEvalWindowsAllTb {tags : List TbTagVal} :
   repeat' first
     | exact .fault
     | exact keepAdvanceWindowsTb
+    | apply branch
+    | dsimp only
+    | split
+
+theorem keepAdvancePathTb :
+    Tagged (rest.length + 1) (advancePathTb progMeta p body f rest st callee
+      cb dst exit vec tag i) := by
+  unfold advancePathTb
+  repeat' first
+    | exact .fault
+    | exact keepEnterCalleeTb
+    | exact keepFinishCallbackTb
+    | apply branch
+    | dsimp only
+    | split
+
+theorem keepStartPathTb {tags : List TbTagVal} :
+    Tagged (rest.length + 1) (startPathTb mapper name progMeta p body f rest
+      st callee cb args typed tags dst dstTy exit) := by
+  unfold startPathTb
+  cases p.panicStrategy <;> try exact .fault
+  rcases args with _ | ⟨op, tail⟩ <;> try exact .fault
+  cases op <;> try exact .fault
+  rename_i place
+  rcases place with ⟨_, _ | _⟩ <;> try exact .fault
+  cases tail <;> try exact .fault
+  rcases typed with _ | ⟨⟨_, _⟩, _ | _⟩ <;> try exact .fault
+  rcases tags with _ | ⟨tag, rest⟩ <;> try exact .fault
+  cases tag <;> try exact .fault
+  rename_i parts
+  rcases parts with _ | ⟨_, _ | ⟨_, _ | _⟩⟩ <;> try exact .fault
+  cases rest <;> try exact .fault
+  dsimp only
+  repeat' first
+    | exact .fault
+    | exact keepAdvancePathTb
     | apply branch
     | dsimp only
     | split

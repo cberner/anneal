@@ -2027,4 +2027,143 @@ theorem refute_cursor_owned_error :
     call bad = .error .undefined :=
   ⟨rfl, rfl, rfl⟩
 
+private noncomputable def indexStorage (xs : List Nat) : MemoryState :=
+  let bytes := xs.flatMap fun i =>
+    match encodeValV2 profileV2TargetEndian (.int .isize false)
+        (.scalar ⟨.isize, false, BitVec.ofNat 128 i⟩) with
+    | .ok bs => bs
+    | .error _ => []
+  { allocations := [⟨1, 3, .mut, bytes, true⟩], nextAllocId := 2 }
+
+/-- A reflexive borrow preserves the exact slot and type. A valid
+word reference cannot be returned as a reference to a slice slot. -/
+theorem refute_cursor_borrow_key :
+    let m := indexStorage [3, 5]
+    let w := MirTy.ref .shared (.int .i64 false)
+    let p := Val.ptr ⟨some 1, 8, .isize⟩
+    let call := fun v dst => execCoreContractOpInfallible m .borrowKey [(w, v)] dst
+    call p w = .ok (p, m) ∧
+    call p (.ref .shared (.ref .shared (.slice (.int .i8 false)))) =
+      .error .unsupported ∧
+    call (.ptr ⟨some 1, 16, .isize⟩) w = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- A unit-aligned, zero-sized receiver needs no backing allocation.
+The empty result still has the exact type of a borrowed key bound. -/
+theorem refute_cursor_range_full_bound :
+    let m := MemoryState.empty
+    let call := fun k => execCoreContractOpInfallible m .rangeFullBound
+      [(.ref .shared (.struct_ ⟨15, 0, 0, []⟩ []), .ptr ⟨none, 1, .isize⟩)]
+      (keyBound k 16)
+    call (.ref .shared (.int .i64 false)) = .ok (.adtVal 2 (.tuple []), m) ∧
+    call (.ref .shared (.ref .shared (.slice (.int .i8 false)))) =
+      .ok (.adtVal 2 (.tuple []), m) ∧
+    call (.ref .mut (.int .i64 false)) = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Keep the payload type, discriminants and receiver. Move just the
+inactive Included slot beyond the end of the enum. No variant may
+be written through that descriptor, including Unbounded. -/
+theorem refute_cursor_endpoint_layout :
+    let m := MemoryState.empty
+    let k := MirTy.ref .shared (.int .i64 false)
+    let call := fun pos => execCoreContractOpInfallible m .rangeFullBound
+      [(.ref .shared (.struct_ ⟨15, 0, 0, []⟩ []), .ptr ⟨none, 1, .isize⟩)]
+      (.adtEnum ⟨11, 16, 3, .isize, true, [0, 1, 2], 0, .i64, false, 0, 2, .direct⟩
+        [.struct_ ⟨12, 16, 3, [pos]⟩ [k], .struct_ ⟨13, 16, 3, [8]⟩ [k],
+         .struct_ ⟨14, 16, 3, []⟩ []])
+    call 8 = .ok (.adtVal 2 (.tuple []), m) ∧ call 16 = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+private def endpointTags (t : MirTy) (lo hi : Nat) (enc : AdtTagEncoding) : MirTy :=
+  .adtEnum ⟨11, 16, 3, .isize, true, [0, 1, 2], 0, .i64, false, lo, hi, enc⟩
+    [.struct_ ⟨12, 16, 3, [8]⟩ [t], .struct_ ⟨13, 16, 3, [8]⟩ [t],
+     .struct_ ⟨14, 16, 3, []⟩ []]
+
+/-- Check all three tags, including the unused ones. The valid interval
+can wrap. A wrapping interval from 2 through 0 misses just Excluded. -/
+theorem refute_cursor_endpoint_valid :
+    let m := MemoryState.empty
+    let k := MirTy.ref .shared (.int .i64 false)
+    let call := fun lo hi enc => execCoreContractOpInfallible m .rangeFullBound
+      [(.ref .shared (.struct_ ⟨15, 0, 0, []⟩ []), .ptr ⟨none, 1, .isize⟩)]
+      (endpointTags k lo hi enc)
+    call 3 2 .direct = .ok (.adtVal 2 (.tuple []), m) ∧
+    call 0 1 .direct = .error .unsupported ∧
+    call 1 2 .direct = .error .unsupported ∧
+    call 2 0 .direct = .error .unsupported ∧
+    call 0 2 (.niche 1 0 2 0) = .error .unsupported ∧
+    callBound (.adtVal 2 (.tuple []))
+      (endpointTags (.ref .shared (.int .isize false)) 0 1 .direct) =
+        .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Put the start after the end in memory. A half-open interval uses
+the recorded offset of each key, even at a nonzero base. -/
+theorem refute_cursor_range_key_bound :
+    let m := indexStorage [0, 7, 2]
+    let word := MirTy.int .i64 false
+    let pair := MirTy.struct_ ⟨16, 16, 3, [8, 0]⟩ [word, word]
+    let call := fun endKey off => execCoreContractOpInfallible m
+      (.rangeKeyBound endKey) [(.ref .shared pair, .ptr ⟨some 1, off, .isize⟩)]
+      (keyBound (.ref .shared word) 16)
+    call false 8 = .ok (.adtVal 0 (.tuple [.ptr ⟨some 1, 16, .isize⟩]), m) ∧
+    call true 8 = .ok (.adtVal 1 (.tuple [.ptr ⟨some 1, 8, .isize⟩]), m) ∧
+    call true 16 = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Empty and single-element slices leave memory unchanged. Swaps do
+not touch the odd middle element or the unused tail of the buffer. -/
+theorem refute_cursor_slice_reverse_word :
+    let m := indexStorage [9, 2, 4, 7]
+    let call := fun n dst =>
+      execCoreContractOpOutcome m .sliceReverseWord
+        [(.ref .mut (.slice (.int .isize false)), .slicePtr ⟨some 1, 0, .isize⟩ n)] dst
+    call 0 .unit = .ok .unit m ∧ call 1 .unit = .ok .unit m ∧
+    call 3 .unit = .ok .unit (indexStorage [4, 2, 9, 7]) ∧
+    call 4 .unit = .ok .unit (indexStorage [7, 4, 2, 9]) ∧
+    call 5 .unit = .fault .undefined ∧ call 0 .bool = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- A zero-length slice returns None. Check the loan over the entire
+slice even though the result can only point at its first element. -/
+theorem refute_cursor_slice_first_word :
+    let word := MirTy.int .isize false
+    let p := PtrVal.mk (some 1) 0 .isize
+    let m := indexStorage [7, 3]
+    let dst := MirTy.option (.ref .shared word)
+    let call := fun n ty =>
+      execCoreContractOpOutcome m .sliceFirstWord
+        [(.ref .shared (.slice word), .slicePtr p n)] ty
+    call 0 dst = .ok (.optionVal none) m ∧
+    call 2 dst = .ok (.optionVal (some (.ptr p))) m ∧
+    call 3 dst = .fault .undefined ∧
+    call 1 (.option (.ref .mut word)) = .fault .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private noncomputable def indexSlot (id : Nat) (v : Option Val) : Allocation :=
+  let ty := MirTy.option (.ref .shared (.int .isize false))
+  let bytes := match encodeValV2 profileV2TargetEndian ty (.optionVal v) with
+    | .ok bs => bs
+    | .error _ => []
+  ⟨id, 3, .shared, bytes, true⟩
+
+/-- The first index has the lower address but the greater value.
+None sorts below both indices and is never greater than itself. -/
+theorem refute_cursor_option_gt_word_ref :
+    let mem := indexStorage [8, 3]
+    let a := indexSlot 2 (some (.ptr ⟨some 1, 0, .isize⟩))
+    let b := indexSlot 3 (some (.ptr ⟨some 1, 8, .isize⟩))
+    let m := { mem with allocations := mem.allocations ++
+      [a, b, indexSlot 4 none], nextAllocId := 5 }
+    let arg := fun id =>
+      (MirTy.ref .shared (.option (.ref .shared (.int .isize false))),
+       Val.ptr ⟨some id, 0, .isize⟩)
+    let gt := fun l r => execCoreContractOp m .optionGtWordRef [arg l, arg r] .bool
+    gt 2 3 = .ok (.bool true, m) ∧ gt 3 2 = .ok (.bool false, m) ∧
+    gt 2 2 = .ok (.bool false, m) ∧ gt 3 4 = .ok (.bool true, m) ∧
+    gt 4 2 = .ok (.bool false, m) ∧ gt 4 4 = .ok (.bool false, m) ∧
+    gt 4 5 = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

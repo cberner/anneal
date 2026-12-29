@@ -351,6 +351,10 @@ pub(in crate::capture) fn build_stub_index(
     }
     let mut index = StubIndex::default();
     let mut matched_cli = BTreeSet::new();
+    for s in extract::services::select(tcx, cli_stubs).map_err(Failure::unsupported)? {
+        index.snapshots.insert(extract::SnapshotOp::Service(s));
+        matched_cli.insert(s.path(tcx));
+    }
     for op in extract::SnapshotOp::ALL {
         if cli_stubs.contains(&op.path(tcx)) {
             index.snapshots.insert(op);

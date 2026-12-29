@@ -36,8 +36,8 @@ suite=("${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features
        --test profile_v2_e2e -- --ignored pinned_redb_)
 "${suite[@]}" --list > /scratch/pinned-redb-tests
 cat /scratch/pinned-redb-tests
-if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 32 ]]; then
-  echo "Expected 32 pinned redb tests" >&2
+if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 33 ]]; then
+  echo "Expected 33 pinned redb tests" >&2
   exit 1
 fi
 if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
@@ -89,6 +89,7 @@ SECONDS = {
     "verifies_pinned_redb_page_number": 133,
     "verifies_pinned_redb_point": 480,
     "verifies_pinned_redb_range": 1220,
+    "verifies_pinned_redb_relocate": 800,
     "verifies_pinned_redb_slice": 88,
     "verifies_pinned_redb_update": 1700,
 }

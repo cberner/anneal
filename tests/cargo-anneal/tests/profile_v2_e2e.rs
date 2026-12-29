@@ -1071,3 +1071,9 @@ fn verifies_pinned_redb_update() {
 fn verifies_pinned_redb_range() {
     redb::ordered::range();
 }
+
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB to a checkout of cberner/redb at c64caaa"]
+fn verifies_pinned_redb_relocate() {
+    redb::ordered::relocate();
+}

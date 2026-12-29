@@ -1048,9 +1048,10 @@ impl Program {
             return Err("stub handle also has a concrete representation in this unit".into());
         }
         if !used_handles.is_subset(&declared_handles) {
-            return Err(
-                "opaque handle requires a matching external declaration in this unit".into()
-            );
+            return Err(format!(
+                "opaque handle requires a matching external declaration in this unit: {:?}",
+                used_handles.difference(&declared_handles).collect::<Vec<_>>()
+            ));
         }
         let vtable_trait_ids: BTreeSet<u32> = vtables
             .iter()

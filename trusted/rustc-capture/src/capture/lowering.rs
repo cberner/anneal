@@ -480,6 +480,7 @@ fn collect_crate<'tcx>(
             "drop contracts require selected-unit sequential capture with panic=abort",
         ));
     }
+    let _services = extract::services::scope(&stub_index.snapshots);
     let owners: BTreeSet<_> = stub_index
         .snapshots
         .iter()
@@ -505,7 +506,7 @@ fn collect_crate<'tcx>(
     for (def, path) in leases {
         if !extract::has_lease_drop_contract(def.to_def_id()) {
             return Err(Failure::unsupported(format!(
-                "drop contract `{path}` requires an explicit byte access stub or a lease resolver"
+                "drop contract `{path}` requires an explicit byte access stub, lease resolver or service contract"
             )));
         }
     }
@@ -2256,6 +2257,12 @@ fn collect_crate<'tcx>(
     // local and synthetic types even if its consumer is in another
     // body. All other handles must name real local definitions.
     let mut reserved_structs: BTreeSet<_> = struct_ids.keys().copied().collect();
+    for id in extract::services::ids(tcx, &stub_index.snapshots).map_err(Failure::unsupported)? {
+        if !reserved_structs.insert(id) || enum_ids.contains_key(&id) {
+            return Err(Failure::unsupported("nominal id collides with service token"));
+        }
+        admitted_struct_ids.remove(&id);
+    }
     for &def in &owners {
         let id = extract::SnapshotOp::owner_id(tcx, extract::SnapshotOp::local(def));
         if !reserved_structs.insert(id) || enum_ids.contains_key(&id) {

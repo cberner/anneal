@@ -1964,8 +1964,9 @@ end
 /-- The allocator and owner are opaque services. The root and the
 release list's elements exclude interior mutability. Such fields would
 select opaque reference validation before checking the Arc counters.
-Both Arc fields
-use arcServiceLayout and the same slot checks as transaction loans.
+A queue managed by external
+contracts moves as a token. For concrete Arc fields use the same
+layout and slot checks as transaction loans.
 Only a reference to the whole record can cross the boundary. -/
 noncomputable def isTableOwner : MirTy → Bool
   | .struct_ _ [.opaqueHandle a, .opaqueHandle b, root, queue,
@@ -1973,7 +1974,9 @@ noncomputable def isTableOwner : MirTy → Bool
     opaqueHandleAdmitted a && opaqueHandleAdmitted b &&
       isSupportedV2DataTy root && !tyHasHeapHandleV2 root &&
       !tyContainsUnsafeCellOrAtomic root && !tyContainsUnsafeCellOrAtomic elem &&
-      (arcServiceLayout queue).isSome && isSupportedV2DataTy elem &&
+      ((arcServiceLayout queue).isSome || match queue with
+        | .opaqueHandle ⟨_, 8, 3, []⟩ => true
+        | _ => false) && isSupportedV2DataTy elem &&
       !tyHasHeapHandleV2 elem && (arcServiceLayout tracker).isSome
   | _ => false
 
@@ -2427,13 +2430,23 @@ noncomputable def readerLocalsV2 (count : Nat) : List MirTy → Bool
       | 1, .ref .mut (.struct_ _ [.vec e, .option (.int .isize false),
           .opaqueHandle h, .enum hint]), _ =>
         isStorageRecord e && opaqueHandleAdmitted h && enumAdmitted hint
+      | 3, .ref .mut (.struct_ _ [.opaqueHandle a, root, .opaqueHandle q,
+          .option (.int .isize false), .option (.int .isize false)]),
+          key :: .ref .shared (.opaqueHandle idx) :: _ =>
+        opaqueHandleAdmitted a && opaqueHandleAdmitted q && opaqueHandleAdmitted idx &&
+          isSupportedV2DataTy root && isStorageRecord key
       | 3, .ref .shared frame, d :: .option (.int .isize false) :: _ =>
         isPathElement frame && isSupportedV2DataTy d
       | 4, .opaqueHandle h, pos :: .ref .mut (.vec e) :: .ref .mut fetch :: _ =>
         opaqueHandleAdmitted h && isCursorPosition pos && isPathElement e && isFetchEnv fetch
       | _, _, _ => false
     if scan then isOwnedDataTyV2 ret && rest.all (fun t =>
-      ordinary t || isCursorPosition t || isMapLocalV2 t)
+      ordinary t || isCursorPosition t || isMapLocalV2 t ||
+      match first, t with
+      | .ref .mut (.struct_ _ [.opaqueHandle _, _, .opaqueHandle _, _, _]),
+        .ref .mut (.struct_ l [.ref .mut (.slice (.int .i8 false))]) =>
+        Nat.ble l.id 4294967295
+      | _, _ => false)
     -- Endpoint lookups pass an owned lease and the current depth.
     else if Nat.beq count 3 && isCachedReaderV2 first then
       match rest with

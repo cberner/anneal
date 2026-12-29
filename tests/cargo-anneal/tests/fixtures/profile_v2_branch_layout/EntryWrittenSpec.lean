@@ -20,37 +20,42 @@ def Refilled (b : Bool) (t : Tip) :=
 
 -- Index every case by the exact page requests and return tuple.
 -- The cases start at the two possible leaf cursors in Path.Leaf.
-inductive Edits (b : Bool) (t : Tip) (s : Store) :
+inductive EditsWith (prior : Data) (b : Bool) (t : Tip) (s : Store) :
     Result → List Request → Prop where
   | fast (ordinary : t.ordinary) (permit : Allowed b t.a t.x 54)
       (out : Bytes) (written : effect t.a.c s t.a.p t.edit = some (some out))
-      (ran : Fast b t.a t.x t.kv out) :
-    Edits b t s (Rebuild.result t.x t.a.p none) [⟨t.a.p, t.edit⟩]
+      (ran : Fast prior b t.a t.x t.kv out) :
+    EditsWith prior b t s (Rebuild.result t.x t.a.p none) [⟨t.a.p, t.edit⟩]
   | copy (hit : t.found = true) (permit : Allowed b t.a t.x 89) (g : Grant)
-      (ran : Copy b t.a t.x t.kv g.p g.buf) :
-    Edits b t s (Rebuild.result t.x g.p none) [t.patch g.p, t.oldRetired]
+      (ran : Copy prior b t.a t.x t.kv g.p g.buf) :
+    EditsWith prior b t s (Rebuild.result t.x g.p none) [t.patch g.p, t.oldRetired]
   | large (miss : t.found = false) (early : LeafCall.large t.a)
       (g : Grant) (k : Bytes) (kv : Entry) (only : t.old = [kv])
       (ran : Large b t.a t.x kv g.p (written t.a.c g.buf t.a.k t.a.v) k) :
-    Edits b t s (LeafCall.double t.a g.p k (decide (t.l.length = 0)))
+    EditsWith prior b t s (LeafCall.double t.a g.p k (decide (t.l.length = 0)))
       [singleton g.p g.buf t.a.k t.a.v]
   | append (miss : t.found = false) (ordinary : t.ordinary)
       (permit : Allowed b t.a t.x 89) (next : Proceed b t.a t.x t.kv)
       (edge : Edge b t.a t.x 142)
       (g : Grant) (k : Bytes) (kv : Entry) (last : t.old.getLast? = some kv)
       (ran : Append b t.a t.x kv g.p (written t.a.c g.buf t.a.k t.a.v) k) :
-    Edits b t s (LeafCall.double t.a g.p k false)
+    EditsWith prior b t s (LeafCall.double t.a g.p k false)
       [singleton g.p g.buf t.a.k t.a.v]
   | single (ordinary : t.ordinary) (filled : Refilled b t) (g : Grant)
       (build : Whole b t.a t.x t.rows g.p)
-      (ran : Single b t.a t.x g.p (g.image t.a.c t.rows)) :
-    Edits b t s (Rebuild.result t.x g.p none) [g.make t.rows, t.oldRetired]
+      (ran : Single prior b t.a t.x g.p (g.image t.a.c t.rows)) :
+    EditsWith prior b t s (Rebuild.result t.x g.p none) [g.make t.rows, t.oldRetired]
   | both (ordinary : t.ordinary) (filled : Refilled b t) (g h : Grant) (k : Bytes)
       (build : Halves b t.a t.x t.rows g.p h.p k)
-      (ran : Double b t.a t.x g.p h.p k (g.image t.a.c t.left)
+      (ran : Double prior b t.a t.x g.p h.p k (g.image t.a.c t.left)
         (h.image t.a.c t.rightRows)) :
-    Edits b t s (Rebuild.result t.x g.p (some (k, h.p, stale)))
+    EditsWith prior b t s (Rebuild.result t.x g.p (some (k, h.p, stale)))
       [g.make t.left, h.make t.rightRows, t.oldRetired]
+
+-- The physical plan indexes the previous value with a marker.
+-- At the public boundary EditsWith instantiates the same controller
+-- with the actual five-field constructor reply instead.
+def Edits := EditsWith (guard 11)
 
 end Direct.AtLeaf
 

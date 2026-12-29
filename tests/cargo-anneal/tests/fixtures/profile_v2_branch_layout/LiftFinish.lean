@@ -31,6 +31,7 @@ private theorem recurse (pos : 0 < l.a.ps.length) (rest : l.back r out 444 es) :
     Run body_102 (success out.arg) 299 (saved l)
       ((if l.right then [l.a.count] else []) ++
         Event.call Site.descendInsert (l.childSource.call l.rightmost) (success r.arg) :: es) := by
+  let prefixArgs := (l.childSource.call false).take 5
   have last : l.i = l.a.ps.length - 1 ↔ l.last = true :=
     ⟨fun h => decide_eq_true h, of_decide_eq_true⟩
   have nonempty := Nat.not_lt_of_ge pos
@@ -42,9 +43,9 @@ private theorem recurse (pos : 0 < l.a.ps.length) (rest : l.back r out 444 es) :
         (.trim [1, 2, 3, 584, 588, 589, 593, 597] (rest)))))))
     | true =>
       refine .jump rfl (.call rfl (.check rfl nonempty (.jump rfl
-        (.resolve 615 _ rfl last ?_))))
-      exact .call rfl (.jump rfl (.jump rfl (.jump rfl
-        (.trim [1, 2, 3, 584, 588, 589, 593, 597] (rest)))))
+        (.compared prefixArgs _ rfl last ?_))))
+      exact .jump rfl (.jump rfl (.jump rfl
+        (.trim [1, 2, 3, 584, 588, 589, 593, 597] rest)))
 
 theorem descend (kind : l.a.page.head? = some 2) (pos : 0 < l.a.ps.length)
     (rest : l.back r out 444 es) : l.called r es out := by

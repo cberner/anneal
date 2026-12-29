@@ -12,11 +12,11 @@ import EntryCopySpec
 namespace Direct.AtLeaf
 open Spec Dispatch TreeFlow TreeFlow.Grow TreeFlow.LeafCall PlanDelete
 
-theorem copied (b : Bool) (a : Source) (x : Slot) (kv : Entry) (q : Page)
+theorem copied (prior : Data) (b : Bool) (a : Source) (x : Slot) (kv : Entry) (q : Page)
     (buf : Bytes) (hit : x.found = true) (same : kv.2.length = a.v.length)
     (size : buf.length = a.page.length)
     (span : lo a x.i ≤ hi a x.i ∧ hi a x.i ≤ a.page.length ∧
-      a.v.length = hi a x.i - lo a x.i) : Copy b a x kv q buf := by
+      a.v.length = hi a x.i - lo a x.i) : Copy prior b a x kv q buf := by
   have full : 0 ≤ buf.length ∧ buf.length ≤ buf.length ∧
       a.page.length = buf.length - 0 :=
     ⟨Nat.zero_le _, Nat.le_refl _, size.symm⟩

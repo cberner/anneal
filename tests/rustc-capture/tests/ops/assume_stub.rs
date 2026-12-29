@@ -1247,6 +1247,21 @@ fn unsafe_code_cannot_reach_into_the_arc_of_a_transaction() {
     for (name, source, reasons) in [
         ("borrow", "(t: &mut Updates<u64>) -> usize { (&raw const *t.live).addr() }", pointee),
         ("point", "(p: *const Arc<Tracker>) -> usize { p.addr() }", pointee),
+        // A raw pointer in a queue or tracker slot is still a raw
+        // pointer. Use an empty body to isolate the type check.
+        (
+            "queue_slot",
+            "(_: QueueSlot) {}
+            pub struct QueueSlot(u64, u64, u64, *const Arc<Tracker>);",
+            pointee,
+        ),
+        (
+            "tracker_slot",
+            "(_: TrackerSlot) {}
+            pub struct TrackerSlot(u64, u64, u64, u64, u64, *mut Arc<Tracker>);",
+            pointee,
+        ),
+        ("owned", "(p: Arc<Tracker>) -> Arc<Tracker> { p }", pointee),
         ("peek", "(t: &mut Updates<u64>, p: *const u64) -> bool { p.is_null() }", next_to),
         (
             "call",

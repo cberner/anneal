@@ -83,6 +83,7 @@ private theorem recurse {l : Lift.Layer} {r : Result} {pc : Nat} (b : Bool)
         else []) ++
         Event.call 183 (l.childSource.call l.rightmost) (success r.arg) ::
           compare b l r) := by
+  let prefixArgs := (l.childSource.call false).take 5
   have last : l.i = l.a.ps.length - 1 ↔ l.last = true :=
     ⟨fun h => decide_eq_true h, of_decide_eq_true⟩
   have nonempty := Nat.not_lt_of_ge pos
@@ -95,8 +96,9 @@ private theorem recurse {l : Lift.Layer} {r : Result} {pc : Nat} (b : Bool)
         (.trim [1, 2, 3, 590, 594, 595, 599, 603, 912] rest)))))))
     | true =>
       cases b <;> exact .jump rfl (.call rfl (.check rfl nonempty (.jump rfl
-        (.resolve 621 _ rfl last (.call rfl (.jump rfl (.jump rfl (.jump rfl
-        (.jump rfl (.trim [1, 2, 3, 590, 594, 595, 599, 603, 912] rest))))))))))
+        (.compared prefixArgs _ rfl last
+          (.jump rfl (.jump rfl (.jump rfl (.jump rfl
+            (.trim [1, 2, 3, 590, 594, 595, 599, 603, 912] rest)))))))))
 
 theorem follow (b : Bool) (l : Lift.Layer) (r : Result)
     (seen : Lift.Visited l) : BranchPath b l r := by

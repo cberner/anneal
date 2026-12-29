@@ -66,7 +66,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::Path,
 };
 
@@ -78,12 +78,43 @@ use crate::core::{Failure, ImportEdge, sha256_bytes};
 /// Supported Lean 4 NDJSON export format version emitted by `leanexport`.
 pub const SUPPORTED_EXPORT_FORMAT_VERSION: &str = "3.1.0";
 
-/// Maximum size in bytes accepted for a single NDJSON export stream (256 MiB).
+/// Default per-stream limit. Only the proof can use an operator override.
 pub const MAX_NDJSON_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The full proof contains the expected cone plus the proof dependencies.
+/// Bound the host's stream and comparator input together. Neither the target
+/// nor a verification request can opt in to a larger proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProofExportLimit(u64);
+
+impl ProofExportLimit {
+    const CEILING: u64 = 384 * 1024 * 1024;
+
+    pub(crate) fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for ProofExportLimit {
+    fn default() -> Self {
+        Self(MAX_NDJSON_BYTES)
+    }
+}
+
+impl std::str::FromStr for ProofExportLimit {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.parse::<u64>() {
+            Ok(n @ 1..=Self::CEILING) => Ok(Self(n)),
+            _ => Err(format!("expected a byte count from 1 through {}", Self::CEILING)),
+        }
+    }
+}
 
 /// Maximum number of lines accepted in a single NDJSON export stream.
 ///
-/// Together with [`MAX_NDJSON_BYTES`], this bounds the number of records a
+/// Together with the per-stream byte limit, this bounds the number of records a
 /// hostile `5b` export can make the parser intern.
 pub const MAX_NDJSON_LINES: usize = 20_000_000;
 
@@ -1250,6 +1281,16 @@ pub fn parse_ndjson_file(
     arena: &mut CanonicalArena,
     label: &str,
 ) -> Result<(ExportedEnv, String), Failure> {
+    parse_bounded_export(path, arena, label, ProofExportLimit::default())
+}
+
+pub(crate) fn parse_bounded_export(
+    path: &Path,
+    arena: &mut CanonicalArena,
+    label: &str,
+    limit: ProofExportLimit,
+) -> Result<(ExportedEnv, String), Failure> {
+    let max_bytes = limit.bytes();
     let meta = fs::metadata(path).map_err(|e| {
         Failure::operational(label, format!("{label}: cannot stat {}: {e}", path.display()))
     })?;
@@ -1259,20 +1300,24 @@ pub fn parse_ndjson_file(
             format!("{label}: {} is not a regular file", path.display()),
         ));
     }
-    if meta.len() > MAX_NDJSON_BYTES {
+    if meta.len() > max_bytes {
         return Err(Failure::policy(
             label,
             format!(
-                "{label}: {} exceeds maximum NDJSON size ({} > {MAX_NDJSON_BYTES} bytes)",
+                "{label}: {} exceeds maximum NDJSON size ({} > {max_bytes} bytes)",
                 path.display(),
                 meta.len()
             ),
         ));
     }
-    let bytes = fs::read(path).map_err(|e| {
-        Failure::operational(label, format!("{label}: cannot read {}: {e}", path.display()))
-    })?;
-    if (bytes.len() as u64) > MAX_NDJSON_BYTES {
+    // Detect growth without reading an unbounded file after the metadata check.
+    let mut bytes = Vec::with_capacity((meta.len() + 1) as usize);
+    fs::File::open(path)
+        .and_then(|file| file.take(max_bytes + 1).read_to_end(&mut bytes))
+        .map_err(|e| {
+            Failure::operational(label, format!("{label}: cannot read {}: {e}", path.display()))
+        })?;
+    if (bytes.len() as u64) > max_bytes {
         return Err(Failure::policy(
             label,
             format!("{label}: {} grew past maximum NDJSON size", path.display()),
@@ -2818,47 +2863,36 @@ pub fn render_leanexport_name(arena: &CanonicalArena, id: CanonNameId) -> Option
     Some(out)
 }
 
-/// Return root constants for re-exporting every member of `subset` within
-/// `env`: members referenced by a constant outside `subset`, plus, in export
-/// order, any member not reachable from earlier roots through `subset`
-/// edges. In an honest export each member's clean re-export then includes
-/// it; anything the clean re-export lacks is later reported as absent.
+/// Select roots whose re-export must include the whole subset. The
+/// exporter emits dependencies before their users, so walk backwards
+/// and let each user cover its required dependencies. In particular,
+/// a proof may also mention thousands of helpers reached by the claim.
+/// Passing all of them as roots can exceed Bubblewrap's argument limit.
+///
+/// Only follow edges that require a declaration in the export. A name
+/// in a definition's mutual block metadata alone does not suffice.
+/// This is a scheduling hint. The comparator independently checks that
+/// the clean export includes each required constant and its definition.
 fn subset_roots<F>(arena: &CanonicalArena, env: &ExportedEnv, in_subset: F) -> BTreeSet<CanonNameId>
 where
     F: Fn(CanonNameId) -> bool,
 {
+    let mut remaining: BTreeSet<_> =
+        env.const_order.iter().copied().filter(|&cid| in_subset(cid)).collect();
     let mut roots = BTreeSet::new();
-    for &cid in &env.const_order {
-        if in_subset(cid) {
+    let mut stack = Vec::new();
+    for &cid in env.const_order.iter().rev() {
+        if !remaining.remove(&cid) {
             continue;
         }
-        for dep in arena.collect_const_deps(&env.constants[&cid], false) {
-            if in_subset(dep) && env.constants.contains_key(&dep) {
-                roots.insert(dep);
-            }
-        }
-    }
-    let mut covered = BTreeSet::new();
-    let cover_from = |start: CanonNameId, covered: &mut BTreeSet<CanonNameId>| {
-        let mut stack = vec![start];
+        roots.insert(cid);
+        stack.push(cid);
         while let Some(cur) = stack.pop() {
-            if !covered.insert(cur) {
-                continue;
-            }
-            for dep in arena.collect_const_deps(&env.constants[&cur], false) {
-                if in_subset(dep) && env.constants.contains_key(&dep) && !covered.contains(&dep) {
+            for dep in arena.collect_required_deps(&env.constants[&cur]) {
+                if remaining.remove(&dep) {
                     stack.push(dep);
                 }
             }
-        }
-    };
-    for &root in &roots {
-        cover_from(root, &mut covered);
-    }
-    for &cid in &env.const_order {
-        if in_subset(cid) && !covered.contains(&cid) {
-            roots.insert(cid);
-            cover_from(cid, &mut covered);
         }
     }
     roots
@@ -4354,6 +4388,39 @@ mod tests {
         let proof_env =
             parse_ndjson_reader(BufReader::new(proof_s.as_bytes()), &mut arena, "proof")?;
         verify_ndjson_structure(&mut arena, &init_env, &pins_env, &expected_env, &proof_env, req)
+    }
+
+    #[test]
+    fn proof_export_limit_is_bounded_and_checks_the_whole_file() {
+        let default = ProofExportLimit::default();
+        assert_eq!(default.bytes(), 256 * 1024 * 1024);
+        let largest = "402653184".parse::<ProofExportLimit>().unwrap();
+        assert_eq!(largest.bytes(), 384 * 1024 * 1024);
+        for bad in ["0", "-1", "NaN", "402653185", "18446744073709551616"] {
+            assert!(bad.parse::<ProofExportLimit>().is_err(), "{bad}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proof.ndjson");
+        let parse = |limit| parse_bounded_export(&path, &mut CanonicalArena::new(), "proof", limit);
+        for limit in [default, largest] {
+            // Test the size limit before allocating or parsing a sparse file.
+            fs::File::create(&path).unwrap().set_len(limit.bytes() + 1).unwrap();
+            let error = parse(limit).err().unwrap();
+            assert!(error.message.contains("exceeds maximum NDJSON size"), "{error:?}");
+            let error = parse_ndjson_file(&path, &mut CanonicalArena::new(), "aux").err().unwrap();
+            assert!(error.message.contains("268435456 bytes"), "{error:?}");
+        }
+
+        let (_, _, proof) = synthetic_ndjson_fixture();
+        fs::write(&path, &proof).unwrap();
+        let exact = ProofExportLimit(proof.len() as u64);
+        let (_, sha) = parse(exact).unwrap();
+        assert_eq!(sha, sha256_bytes(proof.as_bytes()));
+        assert_eq!(parse(largest).unwrap().1, sha);
+        fs::write(&path, format!("{proof}\ninvalid")).unwrap();
+        assert!(parse(exact).err().unwrap().message.contains("exceeds maximum NDJSON size"));
+        assert!(parse(largest).is_err());
     }
 
     #[test]
@@ -6149,6 +6216,76 @@ mod tests {
         let req = default_req(false, &sysroot, &origins);
         let err = run_compare_with(&init_s, &expected_s, &proof_s, &req).unwrap_err();
         assert!(err.message.contains("specification constant `Contract.extra` is absent"), "{err}");
+    }
+
+    #[test]
+    fn reexport_collapses_helpers_also_named_by_proofs() {
+        let (_, _, proof) = synthetic_ndjson_fixture();
+        let mut arena = CanonicalArena::new();
+        let mut env =
+            parse_ndjson_reader(BufReader::new(proof.as_bytes()), &mut arena, "proof").unwrap();
+        let mut origins = default_origins();
+        let mut value = arena.intern_expr(CanonExpr::Sort(arena.zero_level));
+
+        // Each helper uses the previous helper. A proof also names every
+        // one directly. Treating all those edges as roots would exceed the
+        // 9,000-argument limit even before the module and sandbox options.
+        for i in 0..9_001 {
+            let dotted = format!("Spec.helper{i}");
+            let name = arena.intern_dotted_name(&dotted);
+            origins.insert(dotted, origin("Spec", TargetOriginRole::Specification));
+            env.const_order.push(name);
+            env.constants.insert(
+                name,
+                CanonConstInfo::Thm {
+                    name,
+                    level_params: vec![],
+                    ty: value,
+                    value,
+                    all: vec![name],
+                },
+            );
+            value = arena.intern_expr(CanonExpr::Const(name, vec![]));
+            let user = arena.intern_dotted_name(&format!("Proof.user{i}"));
+            env.const_order.push(user);
+            env.constants.insert(
+                user,
+                CanonConstInfo::Thm {
+                    name: user,
+                    level_params: vec![],
+                    ty: value,
+                    value,
+                    all: vec![user],
+                },
+            );
+        }
+        let plan = plan_expected_export(
+            &mut arena,
+            &env,
+            &origins,
+            &["Spec".to_owned(), "Expected".to_owned()],
+            "Expected.claim",
+        )
+        .unwrap();
+        assert_eq!(plan.roots, ["Expected.claim", "Spec.helper9000"]);
+    }
+
+    #[test]
+    fn reexport_keeps_peers_listed_only_in_metadata() {
+        let (_, _, proof) = synthetic_ndjson_fixture();
+        let mut arena = CanonicalArena::new();
+        let mut env =
+            parse_ndjson_reader(BufReader::new(proof.as_bytes()), &mut arena, "proof").unwrap();
+        let left = arena.intern_dotted_name("Captured.program");
+        let right = arena.intern_dotted_name("Spec.specs");
+        for id in [left, right] {
+            let Some(CanonConstInfo::Defn { all, .. }) = env.constants.get_mut(&id) else {
+                panic!("expected a definition")
+            };
+            *all = vec![left, right];
+        }
+        let both = BTreeSet::from([left, right]);
+        assert_eq!(subset_roots(&arena, &env, |id| both.contains(&id)), both);
     }
 
     #[test]

@@ -175,6 +175,7 @@ fn build_batch_unit_args(
         allow_unstable_feature: parent.allow_unstable_feature.clone(),
         lean_memory_mb: parent.lean_memory_mb,
         max_inspector_output_bytes: parent.max_inspector_output_bytes,
+        max_proof_export_bytes: parent.max_proof_export_bytes,
         child_timeout_secs: parent.child_timeout_secs,
         no_cache: parent.no_cache,
         no_rebuild_bundled: parent.no_rebuild_bundled,
@@ -1764,6 +1765,11 @@ pub struct VerifyArgs {
         value_parser = parse_max_inspector_output_bytes_arg
     )]
     max_inspector_output_bytes: u64,
+    /// Limit the host-owned NDJSON proof stream in bytes (256 MiB by default,
+    /// up to 384 MiB). Larger proofs can require more memory and disk space.
+    /// All other stream limits and child file limits remain unchanged.
+    #[arg(long, global = true, value_name = "BYTES")]
+    max_proof_export_bytes: Option<crate::ndjson_comparator::ProofExportLimit>,
     /// Wall-clock limit in seconds for each Lean child process
     /// (`600` by default, up to `86400`). It only bounds run time and is not
     /// recorded in the receipt.
@@ -7793,6 +7799,7 @@ fn run_inner<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     checker
         .set_max_inspector_result_bytes(Some(args.max_inspector_output_bytes))
         .map_err(|e| error("tool_failed", "audit", e.message))?;
+    checker.proof_export_limit = args.max_proof_export_bytes.unwrap_or_default();
     checker.set_child_timeout(Duration::from_secs(args.child_timeout_secs));
     checker.set_use_olean_cache(!args.no_cache);
     checker.set_no_rebuild_bundled(args.no_rebuild_bundled);
@@ -12028,6 +12035,7 @@ mod tests {
             allow_unstable_feature: Vec::new(),
             allow_stdlib_crate: false,
             lean_memory_mb: None,
+            max_proof_export_bytes: None,
             max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
             child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
             no_cache: false,
@@ -12090,6 +12098,7 @@ mod tests {
                             paranoid_quorum: false,
                             overwrite_artifacts: false,
                             lean_memory_mb: None,
+                            max_proof_export_bytes: None,
                             max_inspector_output_bytes:
                                 crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
                             child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
@@ -13101,6 +13110,7 @@ mod tests {
             allow_unstable_feature: Vec::new(),
             allow_stdlib_crate: false,
             lean_memory_mb: None,
+            max_proof_export_bytes: None,
             max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
             child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
             no_cache: false,
@@ -13166,6 +13176,7 @@ mod tests {
                 allow_unstable_feature: Vec::new(),
                 allow_stdlib_crate: false,
                 lean_memory_mb: None,
+                max_proof_export_bytes: None,
                 max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
                 child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
                 no_cache: false,
@@ -15137,6 +15148,7 @@ mod tests {
             export_lean_lib: false,
             overwrite_artifacts: false,
             lean_memory_mb: None,
+            max_proof_export_bytes: None,
             max_inspector_output_bytes: crate::sandbox::DEFAULT_MAX_INSPECTOR_RESULT_BYTES,
             child_timeout_secs: crate::sandbox::DEFAULT_CHILD_TIMEOUT.as_secs(),
             allow_unsandboxed_elaboration: false,

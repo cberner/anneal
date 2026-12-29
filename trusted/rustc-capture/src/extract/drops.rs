@@ -743,6 +743,53 @@ pub(super) fn is_local_address_taken(body: &mir::Body<'_>, local: u32) -> bool {
     false
 }
 
+/// Check the actual write. For `replace`, rustc says "This should only
+/// be used for diagnostic purposes, and does not have any operational
+/// meaning." The active lease is consumed in place. No cleanup or
+/// further access to that field may intervene.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L742-L760
+fn replaces_field<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    place: &ir::Place,
+    target: u32,
+) -> bool {
+    let Some(bb) = body.basic_blocks.get(mir::BasicBlock::from_u32(target)) else {
+        return false;
+    };
+    // A drop-flag assignment can precede the write. It can neither
+    // read nor alias the overwritten field. Retain the assignment.
+    let Some(mir::StatementKind::Assign(assign)) =
+        bb.statements.iter().map(|s| &s.kind).find(|s| {
+            !matches!(s, mir::StatementKind::Assign(a)
+            if a.0.as_local().is_some_and(|id| body.local_decls[id].ty == tcx.types.bool
+                && !is_local_address_taken(body, id.as_u32()))
+                && matches!(a.1, mir::Rvalue::Use(mir::Operand::Constant(_), _)))
+        })
+    else {
+        return false;
+    };
+    let (dst, mir::Rvalue::Use(mir::Operand::Move(src), _)) = &**assign else {
+        return false;
+    };
+    !bb.is_cleanup
+        && src.projection.is_empty()
+        && src.local != dst.local
+        && super::places::place(tcx, dst).is_ok_and(|p| same_borrowed_slot(place, &p))
+}
+
+// A sibling can have the same type. Only a write to this very slot
+// retires the copy of the token still in the borrowed variant.
+pub(super) fn same_borrowed_slot(place: &ir::Place, dst: &ir::Place) -> bool {
+    dst == place
+        && matches!(
+            place.projection.as_slice(),
+            [ir::PlaceElem::Deref]
+                | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }]
+                | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }, ir::PlaceElem::Field { .. }]
+        )
+}
+
 /// Append a field projection onto `place`.
 fn place_with_field(place: &ir::Place, index: usize, field_ty: ir::Ty) -> ir::Place {
     let mut projection = place.projection.clone();
@@ -1617,7 +1664,20 @@ pub(super) fn elaborate_drop<'tcx>(
             let mut after_self_target = target;
             let mut dtor_unwind = unwind;
             if !variant_drops.is_empty() {
-                if matches!(place.projection.first(), Some(ir::PlaceElem::Deref)) {
+                let overwrite = matches!(place.projection.first(), Some(ir::PlaceElem::Deref));
+                if overwrite
+                    && (depth != 0
+                        || in_cleanup
+                        || has_own_dtor
+                        || is_unwind
+                        || !replaces_field(tcx, body, &place, target)
+                        || variant_drops.iter().any(|(_, _, fields)| {
+                            !matches!(fields.as_slice(), [(_, t, m)]
+                                if matches!(m, ir::Ty::OpaqueHandle(_))
+                                    && matches!(*t.kind(), ty::Adt(adt, _)
+                                        if super::has_lease_drop_contract(adt.did())))
+                        }))
+                {
                     return Err(format!(
                         "Drop of enum with elaborated variant glue behind `&mut` dereference \
                          ({t:?}) is unsupported"
@@ -1688,14 +1748,20 @@ pub(super) fn elaborate_drop<'tcx>(
                                         && total_variant_fields == 1
                                         && f_idx == 0)
                                         || can_move_nested_field_chain);
-                                if move_out {
+                                if move_out || overwrite {
+                                    // Only this synthetic glue may read a lease
+                                    // out of a borrowed variant. Its destructor
+                                    // consumes the detached token. The next
+                                    // statement overwrites the variant.
+                                    let operand = if overwrite {
+                                        ir::Operand::CopyPlace { place: vfp }
+                                    } else {
+                                        ir::Operand::MovePlace { place: vfp }
+                                    };
                                     let tmp = temps.push_uninit_with_raw(f_model, Some(fty))?;
                                     let mut stmts = vec![ir::Statement::Assign {
                                         local: tmp,
-                                        value: ir::Rvalue::Use {
-                                            operand: ir::Operand::MovePlace { place: vfp },
-                                            with_retag: false,
-                                        },
+                                        value: ir::Rvalue::Use { operand, with_retag: false },
                                     }];
                                     let (inner_stmts, inner_term) = elaborate_drop(
                                         tcx,

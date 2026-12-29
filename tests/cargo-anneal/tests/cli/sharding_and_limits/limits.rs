@@ -118,6 +118,27 @@ fn write_fake_unpinned_toolchain(
 }
 
 #[test]
+fn proof_export_limit_is_an_explicit_operator_choice() {
+    let project = tempfile::tempdir().unwrap();
+    for route in [Route::Direct, Route::Cargo] {
+        for verb in [&["verify"][..], &["verify", "rustc"][..]] {
+            let output = command(route, project.path()).args(verb).arg("--help").output().unwrap();
+            assert_eq!(output.status.code(), Some(0), "{route:?} {verb:?}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("--max-proof-export-bytes"));
+            for bad in ["0", "-1", "402653185", "not-a-number"] {
+                let flag = format!("--max-proof-export-bytes={bad}");
+                let mut cmd = command(route, project.path());
+                cmd.args(verb).args([&flag, "--request", "request.json"]);
+                let output = cmd.output().unwrap();
+                assert_result(&output, 2, "", "");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(stderr.contains("max-proof-export-bytes"), "{route:?} {bad}: {stderr}");
+            }
+        }
+    }
+}
+
+#[test]
 fn max_inspector_output_bytes_validates_bounds_and_propagates_to_verify() {
     let project = tempfile::tempdir().unwrap();
     for route in [Route::Direct, Route::Cargo] {

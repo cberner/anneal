@@ -27,21 +27,21 @@ def patch (b : Bool) (a : Source) (i : Nat) (q : Page) (buf : Bytes) :=
     .copy a.page (lo a i) (hi a i) a.v, Repair.numberOf b q,
     protect q (lo a i) a.v.length]
 
-def previous (a : Source) (i : Nat) :=
-  Event.call 24 [old a, .range (lo a i) (hi a i)] (guard 11)
+def previous (prior : Data) (a : Source) (i : Nat) :=
+  Event.call 24 [old a, .range (lo a i) (hi a i)] prior
 
 -- An equal-length replacement without permission to edit allocates
 -- the original capacity, copies the whole page and patches one range.
 -- The old page stays live for the returned guard.
-def Copy (b : Bool) (a : Source) (x : Slot) (kv : Entry)
+def Copy (prior : Data) (b : Bool) (a : Source) (x : Slot) (kv : Entry)
     (q : Page) (buf : Bytes) :=
   let body := Path.insert b
-  let r : Result := ⟨(q, stale), none, guard 0, some (guard 11)⟩
+  let r : Result := ⟨(q, stale), none, guard 0, some prior⟩
   let before := value a x.i kv ++ [number b a, rangeAt a x.i, memory b a]
   Resume.untilCall body before (Resume.borrow body
     (Resume.untilCall body (patch b a x.i q buf)
       (Resume.queue body a.p
-        (Resume.returned body [previous a x.i] (success r.arg))))) 89 (init a x)
+        (Resume.returned body [previous prior a x.i] (success r.arg))))) 89 (init a x)
 
 def Proceed (b : Bool) (a : Source) (x : Slot) (kv : Entry) :=
   let es := if x.found then value a x.i kv else []

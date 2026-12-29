@@ -36,8 +36,8 @@ suite=("${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features
        --test profile_v2_e2e -- --ignored pinned_redb_)
 "${suite[@]}" --list > /scratch/pinned-redb-tests
 cat /scratch/pinned-redb-tests
-if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 30 ]]; then
-  echo "Expected 30 pinned redb tests" >&2
+if [[ "$(grep -c ': test$' /scratch/pinned-redb-tests)" != 31 ]]; then
+  echo "Expected 31 pinned redb tests" >&2
   exit 1
 fi
 if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
@@ -89,6 +89,7 @@ SECONDS = {
     "verifies_pinned_redb_page_number": 133,
     "verifies_pinned_redb_point": 480,
     "verifies_pinned_redb_slice": 88,
+    "verifies_pinned_redb_update": 1700,
 }
 
 match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", sys.argv[1])
@@ -122,9 +123,13 @@ while len(groups) > 1 and (
         len(groups) > total or 4 * total * seconds(groups[0]) < seconds(tests)):
     groups = sorted([groups[0] + groups[1], *groups[2:]],
                     key=lambda g: (seconds(g), g))
-while len(groups) < total and len(groups[-1]) > 1:
-    groups = sorted([*groups[:-1], *halves(groups[-1])],
-                    key=lambda g: (seconds(g), g))
+while len(groups) < total:
+    # A single long proof can outweigh every group that can still split.
+    heaviest = next((g for g in reversed(groups) if len(g) > 1), None)
+    if heaviest is None:
+        break
+    groups.remove(heaviest)
+    groups = sorted([*groups, *halves(heaviest)], key=lambda g: (seconds(g), g))
 if index <= len(groups):
     print("\n".join(sorted(groups[index - 1])))
 PY

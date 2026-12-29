@@ -2527,9 +2527,10 @@ noncomputable def isServiceBufferTb : MirTy → Bool
 noncomputable def isBufferRefTb : Mutability → MirTy → Bool
   | .mut, .vec e => isBytePairTb e || isByteCow e || isSplicedChild e || isPageBoundV2 e
   | .mut, pt => isPairCursorTb pt || isBufferCursorTb pt || isVectorViewTb pt ||
-    isServiceBufferTb pt || isTxnRecord pt || isEntryMapperEnv pt
+    isServiceBufferTb pt || isTxnRecord pt || isTableOwner pt || isEntryMapperEnv pt
   | .shared, .slice e => isByteCow e || isBytePairTb e
-  | .shared, pt => isBufferOwnerTb pt || isTxnRecord pt || (arcServiceLayout pt).isSome
+  | .shared, pt => isBufferOwnerTb pt || isTxnRecord pt || isTableOwner pt ||
+    (arcServiceLayout pt).isSome
 
 /-- A borrowed pair of byte references yields &&u8 for each bound
 field. The two forwarding impls take one more reference. Admit this

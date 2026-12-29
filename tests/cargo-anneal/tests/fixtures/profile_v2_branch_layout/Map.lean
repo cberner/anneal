@@ -246,7 +246,7 @@ private theorem lookup_of_row {c : Config} {cmp : Compare}
         rw [ite_eq_right ne]
         exact ih rest tail
 
-private theorem lookup_miss {xs : List Entry} {q : Bytes}
+theorem lookup_miss {xs : List Entry} {q : Bytes}
     (noneHere : ∀ v, (q, v) ∈ xs → False) : lookup q xs = none := by
   cases h : lookup q xs with
   | none => rfl
@@ -842,7 +842,7 @@ private theorem change_append (q : Bytes) (value : Option Bytes)
 
 -- When all entries on one side of a split are beyond the key, editing
 -- can stop in the other side, even on a miss at its last gap.
-private theorem edit_before {c : Config} {cmp : Compare}
+theorem edit_before {c : Config} {cmp : Compare}
     (ord : KeyOrder c cmp) {q : Bytes} {ys : List Entry}
     (before : ∀ e, e ∈ ys → c.lt q e.1) (value : Option Bytes)
     (xs : List Entry) :
@@ -861,7 +861,7 @@ private theorem edit_before {c : Config} {cmp : Compare}
     | equal => exact change_append q value xs ys
     | greater => exact congrArg (List.cons x) ih
 
-private theorem edit_after {c : Config} {cmp : Compare}
+theorem edit_after {c : Config} {cmp : Compare}
     (ord : KeyOrder c cmp) {q : Bytes} {xs : List Entry}
     (after : ∀ e, e ∈ xs → c.lt e.1 q) (value : Option Bytes)
     (ys : List Entry) :
@@ -929,7 +929,7 @@ private theorem reaches {c : Config} {cmp : Compare} (ord : KeyOrder c cmp)
     let ⟨path, prior, ys, down⟩ := ih (kids child (row_at slot))
     exact ⟨_, _, _, .descend data part rows below kids found slot down⟩
 
-private theorem walked {c : Config} {cmp : Compare} (ord : KeyOrder c cmp)
+theorem walked {c : Config} {cmp : Compare} (ord : KeyOrder c cmp)
     {s : Store} {h : Nat} {v : View} {q : Bytes} {value : Option Bytes}
     {path : List Page} {prior : Option Bytes} {ys : List Entry}
     (w : Walk c s cmp q value h v path prior ys) :

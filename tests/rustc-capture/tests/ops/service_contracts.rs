@@ -110,3 +110,86 @@ pub fn peek(owner: Arc<Owner>) -> u64 { owner.0 }
         }
     }
 }
+
+#[test]
+fn release_buffer_is_bound_to_the_queue_element() {
+    const SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+pub struct Queue<T>(UnsafeCell<T>);
+pub struct Page(u64);
+pub struct Other(u64);
+pub fn release(_: &Queue<Vec<Page>>, _: &mut Vec<Page>) {}
+pub fn selected(q: &Queue<Vec<Page>>, v: &mut Vec<Page>) { release(q, v) }
+pub fn wrong(_: &Queue<Vec<Other>>) {}
+pub fn peek(q: &Queue<Vec<Page>>) -> &UnsafeCell<Vec<Page>> { &q.0 }
+"#;
+    for flags in MODES {
+        check_calls(capture(SOURCE, "selected", flags, &["release"]), &["release"]);
+        let (fix, out) = capture(SOURCE, "wrong", flags, &["release"]);
+        if flags.is_empty() {
+            assert_refused("wrong", &fix, &out, "interior-mutable");
+        } else {
+            // Tree Borrows supports the plain UnsafeCell directly. The
+            // declaration for Page must never turn Other into a handle.
+            assert!(out.status.success(), "{}", stdout(&out));
+            let src = fix.lean_source();
+            assert!(src.contains("MirTy.struct_") && src.contains("MirTy.vec"));
+            assert!(!src.contains("MirTy.opaqueHandle"));
+        }
+        let (fix, out) = capture(SOURCE, "peek", flags, &["release"]);
+        assert_refused(
+            "peek",
+            &fix,
+            &out,
+            if flags.is_empty() { "UnsafeCell" } else { "OpaqueHandle" },
+        );
+    }
+}
+
+fn check_page_replacement((fix, out): (Capture, Output), field: Option<usize>) {
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fix.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[1]["identity"], "rust-path-v1::drop-glue::<Page>");
+    let blocks = bodies[0]["blocks"].as_array().unwrap();
+    let calls: Vec<_> =
+        blocks.iter().map(|b| &b["terminator"]).filter(|t| t["kind"] == "call").collect();
+    let [call] = calls.as_slice() else { panic!("expected one drop, got {calls:?}") };
+    assert_eq!(call["callee"], 1);
+    assert_eq!(call["args"][0]["kind"], "move");
+    let next = usize::try_from(call["target"].as_u64().unwrap()).unwrap();
+    let write = &blocks[next]["statements"][0];
+    assert_eq!(write["kind"], "assign_place");
+    assert_eq!(write["place"]["local"], 1);
+    let slot = write["place"]["projection"].as_array().unwrap();
+    assert_eq!(slot[0]["kind"], "deref");
+    if let Some(i) = field {
+        assert_eq!(slot.len(), 2);
+        assert_eq!(slot[1]["kind"], "field");
+        assert_eq!(slot[1]["index"], i);
+    } else {
+        assert_eq!(slot.len(), 1);
+    }
+    assert_eq!(write["value"]["operand"]["kind"], "move");
+}
+
+#[test]
+fn replacing_a_cached_page_keeps_the_exact_field() {
+    const SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+pub struct Page(Arc<[u8]>, u64);
+pub struct Cache(Option<Page>, Option<Page>);
+pub fn memory(p: &Page) -> &[u8] { &p.0 }
+pub fn selected(dst: &mut Cache, new: Option<Page>) { dst.0 = new; }
+"#;
+    let stubs = ["memory", "drop-glue::<Page>"];
+    for flags in MODES {
+        check_page_replacement(capture(SOURCE, "selected", flags, &stubs), Some(0));
+        let sibling = SOURCE.replace("dst.0", "dst.1");
+        check_page_replacement(capture(&sibling, "selected", flags, &stubs), Some(1));
+    }
+}

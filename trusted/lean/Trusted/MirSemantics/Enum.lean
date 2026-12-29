@@ -1808,8 +1808,49 @@ noncomputable def isTxnRecord : MirTy → Bool
       !tyHasHeapHandleV2 elem && isServiceArcRef tracker
   | _ => false
 
+mutual
+  /-- Return `true` when `ty` is `.unsafeCell`, `.atomic`, or contains one
+  anywhere in its sub-structure. Reference validation skips decoding and
+  initialization checks inside `.unsafeCell`/`.atomic` subtrees so shared
+  interior-mutable memory stays opaque behind `&T`/`&[T]`. -/
+  noncomputable def tyContainsUnsafeCellOrAtomic : MirTy → Bool
+    | .unsafeCell _ | .atomic _ => true
+    | .tuple fs | .struct_ _ fs | .union_ _ fs =>
+      tyListContainsUnsafeCellOrAtomic fs
+    | .adtEnum _ vs => tyListContainsUnsafeCellOrAtomic vs
+    | .array elem _ | .slice elem | .option elem | .box elem | .vec elem =>
+      tyContainsUnsafeCellOrAtomic elem
+    | .recAdt _ defn => tyContainsUnsafeCellOrAtomic defn
+    | _ => false
+
+  noncomputable def tyListContainsUnsafeCellOrAtomic : List MirTy → Bool
+    | [] => false
+    | t :: ts =>
+      tyContainsUnsafeCellOrAtomic t || tyListContainsUnsafeCellOrAtomic ts
+end
+
+/-- The allocator and owner are opaque services. The root and the
+release list's elements exclude interior mutability. Such fields would
+select opaque reference validation before checking the Arc counters.
+Both Arc fields
+use arcServiceLayout and the same slot checks as transaction loans.
+Only a reference to the whole record can cross the boundary. -/
+noncomputable def isTableOwner : MirTy → Bool
+  | .struct_ _ [.opaqueHandle a, .opaqueHandle b, root, queue,
+      .vec elem, tracker, .unit, .unit] =>
+    opaqueHandleAdmitted a && opaqueHandleAdmitted b &&
+      isSupportedV2DataTy root && !tyHasHeapHandleV2 root &&
+      !tyContainsUnsafeCellOrAtomic root && !tyContainsUnsafeCellOrAtomic elem &&
+      (arcServiceLayout queue).isSome && isSupportedV2DataTy elem &&
+      !tyHasHeapHandleV2 elem && (arcServiceLayout tracker).isSome
+  | _ => false
+
+noncomputable def isTableRef : MirTy → Bool
+  | .ref _ pt => isTableOwner pt
+  | _ => false
+
 noncomputable def isTxnRef : MirTy → Bool
-  | .ref _ pt => isTxnRecord pt
+  | .ref _ pt => isTxnRecord pt || isTableOwner pt
   | _ => false
 
 noncomputable def isTxnQuery : MirTy → Bool
@@ -2194,7 +2235,7 @@ noncomputable def isBufferViewV2 (pt : MirTy) : Bool :=
   isLeafFactory pt || isEntryMapperEnv pt ||
   isBorrowingBufferV2 pt || isServiceQueryV2 pt || isEntryViewV2 pt ||
     isServiceBufferV2 pt || isPairCursorV2 pt ||
-    isTxnRecord pt || (arcServiceLayout pt).isSome
+    isTxnRecord pt || isTableOwner pt || (arcServiceLayout pt).isSome
 
 /-- A reader with a shared byte slice is a shared view only. In
 particular a user record with a single such field cannot stand in
@@ -2358,6 +2399,7 @@ noncomputable def transactionLocalsWith (buffer : MirTy → Bool) (count : Nat) 
         | _ => isOwnedDataTyV2 t) &&
       (rest.drop (count - 1)).all (fun t =>
         isSupportedV2LocalTy t || isServiceArcRef t || MirTy.beq t first ||
+        (isTableRef first && (isTxnRecord t || isTxnRef t)) ||
         isByteViewRefV2 t || buffer t || isSplitTupleV2 t || isSplitResultV2 t ||
         isLeafFactory t || isLeafFactoryRef t || isEntryVectorLoan t || isEntryMapV2 t ||
         isSplitLoanV2 t || isBufferCursorWith isBytePairTb t ||

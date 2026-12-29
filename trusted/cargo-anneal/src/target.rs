@@ -36,9 +36,9 @@ use crate::{
     ndjson_comparator::{
         CanonicalArena, CanonicalClosureParity, NdjsonAuditVerdict, NdjsonTimingMs,
         PINNED_INIT_PRIMITIVES, SkippedKernel, StructuralCompareRequest, TargetConstIndex,
-        TargetConstOrigin, TargetOriginRole, parse_ndjson_file, parse_ndjson_reader,
-        plan_expected_export, plan_sysroot_pin_export, validate_ndjson_verdict,
-        verify_ndjson_structure,
+        TargetConstOrigin, TargetOriginRole, parse_bounded_export, parse_ndjson_file,
+        parse_ndjson_reader, plan_expected_export, plan_sysroot_pin_export,
+        validate_ndjson_verdict, verify_ndjson_structure,
     },
     sandbox::{create_dir_mode, set_mode},
     stage::{
@@ -3160,8 +3160,12 @@ impl Checker {
                     "init_primitives_cone",
                 )?;
                 verify_export_meta_matches_toolchain(&init_env.meta, &self.admitted()?.version)?;
-                let (proof_env, parsed_proof_sha) =
-                    parse_ndjson_file(&proof_path, &mut arena, "proof_full")?;
+                let (proof_env, parsed_proof_sha) = parse_bounded_export(
+                    &proof_path,
+                    &mut arena,
+                    "proof_full",
+                    self.proof_export_limit,
+                )?;
                 if parsed_proof_sha != proof_ndjson_sha256 {
                     return Err(Failure::operational(
                         "ndjson-comparator",

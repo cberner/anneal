@@ -55,18 +55,18 @@ private theorem refilled (b : Bool) (facts : Safe t.a t.old)
   exact ⟨AtLeaf.slow b why.2.1, proceed b t.a t.x t.kv why.2.2.1,
     AtLeaf.build b facts.1 no, filled b t.l t.r facts.1 rfl len⟩
 
-theorem edits (b : Bool) (law : LeafCall.Law) {r rs}
+theorem editsWith (prior : Data) (b : Bool) (law : LeafCall.Law) {r rs}
     (base : t.Start d s) (op : t.Open d s) (choice : t.Choice d r rs) :
-    Path.Leaf b t.a t.x.i t.found t.right ∧ Edits b t s r rs := by
+    Path.Leaf b t.a t.x.i t.found t.right ∧ EditsWith prior b t s r rs := by
   obtain ⟨facts, _, strict, _, permitted⟩ := Tip.checks law base op
   refine ⟨Path.leaf b _ _ _ _ facts.2.1.header.kind, ?_⟩
   cases choice with
   | fast ordinary ok =>
     obtain ⟨_, out, effect, _⟩ := permitted ordinary ok
-    exact .fast ordinary (AtLeaf.fast b ok) out effect (edited b _ _ _ _)
+    exact .fast ordinary (AtLeaf.fast b ok) out effect (edited prior b _ _ _ _)
   | copy hit no same g space =>
     exact .copy hit (AtLeaf.slow b no) g
-      (AtLeaf.copied b _ _ _ _ _ hit same space.2 (span facts hit same))
+      (AtLeaf.copied prior b _ _ _ _ _ hit same space.2 (span facts hit same))
   | large miss early g _ k _ =>
     unfold Tip.Start at base
     rw [Tip.absent miss] at base
@@ -96,9 +96,14 @@ theorem edits (b : Bool) (law : LeafCall.Law) {r rs}
       g k kv last (appended b _ _ _ _ _ _)
   | single why fit g _ =>
     exact .single why.1 (refilled b facts strict why) g
-      (whole b _ _ _ _ fit) (AtLeaf.single b _ _ _ _)
+      (whole b _ _ _ _ fit) (AtLeaf.single prior b _ _ _ _)
   | both why big g h _ _ k _ =>
     exact .both why.1 (refilled b facts strict why) g h k
-      (halves b _ _ _ _ _ _ big) (both b _ _ _ _ _ _ _)
+      (halves b _ _ _ _ _ _ big) (both prior b _ _ _ _ _ _ _)
+
+theorem edits (b : Bool) (law : LeafCall.Law) {r rs}
+    (base : t.Start d s) (op : t.Open d s) (choice : t.Choice d r rs) :
+    Path.Leaf b t.a t.x.i t.found t.right ∧ Edits b t s r rs :=
+  editsWith (guard 11) b law base op choice
 
 end Direct.AtLeaf

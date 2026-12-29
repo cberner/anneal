@@ -187,3 +187,21 @@ pub fn selected(v: &mut Vec<Vec<D>>) { v.clear() }
 """
 expected_baseline_diagnostic = "may drop a value of type"
 panic_strategy = "abort"
+
+[[guards]]
+guard_id = "extract_drop_borrowed_field"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "Writing a sibling field cannot replace the dropped page lease."
+anchor = "    dst == place"
+replacement = "    dst.local == place.local"
+unit_test_name = "extract::tests::borrowed_lease_drop_requires_the_same_slot"
+
+[[guards]]
+guard_id = "extract_drop_borrowed_receiver"
+target_file = "trusted/rustc-capture/src/extract/drops.rs"
+mode = "unit"
+description = "Writing the same field on a different receiver leaves the old slot live."
+anchor = "    dst == place"
+replacement = "    dst.projection == place.projection"
+unit_test_name = "extract::tests::borrowed_lease_drop_requires_the_same_slot"

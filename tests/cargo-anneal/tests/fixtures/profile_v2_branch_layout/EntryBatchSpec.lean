@@ -44,29 +44,29 @@ def Halves (b : Bool) (a : Source) (x : Slot) (xs : List Entry)
 
 -- On a miss the original page is released. For a hit the old
 -- value is returned with either a snapshot or a page guard.
-def release (b : Bool) (a : Source) (x : Slot) (next : Resume.Next) :=
+def release (prior : Data) (b : Bool) (a : Source) (x : Slot) (next : Resume.Next) :=
   let body := Path.insert b
   let drop := Path.release a.p a.page
   let own := Event.call 179 [allocator a.c, num a.p] (boolean x.own)
   let check := [rangeAt a x.i, own]
   let span := Data.range (lo a x.i) (hi a x.i)
-  let share := Event.call 129 [old a] (.bytes a.page)
+  let share := Event.call 129 [old a] (.page a.page)
   let free := Event.call 166 [allocator a.c, num a.p, tracking] unit
-  let saved := Event.call 22 [.bytes a.page, span] (guard 11)
+  let saved := Event.call 22 [.page a.page, span] prior
   if x.found then
     if x.own then Resume.untilCall body (check ++ [share, drop])
       (Resume.borrow body (Resume.untilCall body [free, saved] next))
     else Resume.untilCall body check
-      (Resume.queue body a.p (Resume.untilCall body [previous a x.i] next))
+      (Resume.queue body a.p (Resume.untilCall body [previous prior a x.i] next))
   else Resume.untilCall body [drop, Repair.close a.c a.p] next
 
-def wholeEnd (a : Source) (x : Slot) (p : Page) :=
+def wholeEnd (prior : Data) (a : Source) (x : Slot) (p : Page) :=
   [(5, Data.bytes a.v), (19, .word x.i), (408, writable p),
-    (419, (Rebuild.result x p none).saved)]
+    (419, (withPrior prior x p none).saved)]
 
-def splitEnd (a : Source) (x : Slot) (p q : Page) (k : Bytes) :=
+def splitEnd (prior : Data) (a : Source) (x : Slot) (p q : Page) (k : Bytes) :=
   [(5, Data.bytes a.v), (19, .word x.i), (479, writable p), (480, .bytes k),
-    (481, writable q), (491, .bytes k), (497, (Rebuild.result x p none).saved),
+    (481, writable q), (491, .bytes k), (497, (withPrior prior x p none).saved),
     (904, boolean true), (905, boolean true)]
 
 def readValue (b : Bool) (a : Source) (p : Page) (page : Bytes) (i : Nat) :=
@@ -75,11 +75,11 @@ def readValue (b : Bool) (a : Source) (p : Page) (page : Bytes) (i : Nat) :=
     [.call 64 [view a.c page, .word i] (present (.word off)),
      protect p off a.v.length]
 
-def Single (b : Bool) (a : Source) (x : Slot) (p : Page) (page : Bytes) :=
+def Single (prior : Data) (b : Bool) (a : Source) (x : Slot) (p : Page) (page : Bytes) :=
   let body := Path.insert b
-  let saved := wholeEnd a x p
-  release b a x (Saved body 226 0 saved) 208 (Dispatch.pack (onePage a x p)) ∧
-    Run body (success (Rebuild.result x p none).arg) 226 (Dispatch.pack saved)
+  let saved := wholeEnd prior a x p
+  release prior b a x (Saved body 226 0 saved) 208 (Dispatch.pack (onePage a x p)) ∧
+    Run body (success (withPrior prior x p none).arg) 226 (Dispatch.pack saved)
       (Repair.numberOf b p :: readValue b a p page x.i)
 
 def guarded (b : Bool) (a : Source) (x : Slot) (p q : Page) (l r : Bytes) :=
@@ -89,11 +89,11 @@ def guarded (b : Bool) (a : Source) (x : Slot) (p q : Page) (l r : Bytes) :=
     if x.i < j then readValue b a p l x.i ++ [Repair.drop q]
     else readValue b a q r (x.i - j) ++ [Repair.drop p]
 
-def Double (b : Bool) (a : Source) (x : Slot) (p q : Page) (k l r : Bytes) :=
+def Double (prior : Data) (b : Bool) (a : Source) (x : Slot) (p q : Page) (k l r : Bytes) :=
   let body := Path.insert b
-  let saved := splitEnd a x p q k
-  let out := Rebuild.result x p (some (k, q, stale))
-  release b a x (Saved body 261 0 saved) 243
+  let saved := splitEnd prior a x p q k
+  let out := withPrior prior x p (some (k, q, stale))
+  release prior b a x (Saved body 261 0 saved) 243
     (Dispatch.pack (twoPages a x p q k)) ∧
     Run body (success out.arg) 261 (Dispatch.pack saved)
       (guarded b a x p q l r)

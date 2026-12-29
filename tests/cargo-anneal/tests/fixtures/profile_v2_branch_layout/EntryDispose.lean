@@ -14,11 +14,11 @@ open Spec Dispatch TreeFlow TreeFlow.Grow TreeFlow.LeafCall PlanDelete
 
 -- Both builder outcomes consume the old page in the same order.
 -- Keep the two drop flags and the promoted key for the split return.
-theorem disposed (b : Bool) (a : Source) (x : Slot) (p q : Page) (k : Bytes) :
+theorem disposed (prior : Data) (b : Bool) (a : Source) (x : Slot) (p q : Page) (k : Bytes) :
     let body := Path.insert b
-    release b a x (Saved body 226 0 (wholeEnd a x p)) 208
+    release prior b a x (Saved body 226 0 (wholeEnd prior a x p)) 208
       (Dispatch.pack (onePage a x p)) ∧
-    release b a x (Saved body 261 0 (splitEnd a x p q k)) 243
+    release prior b a x (Saved body 261 0 (splitEnd prior a x p q k)) 243
       (Dispatch.pack (twoPages a x p q k)) := by
   cases x with
   | mk i found right own =>
@@ -44,9 +44,9 @@ theorem disposed (b : Bool) (a : Source) (x : Slot) (p q : Page) (k : Bytes) :
         all_goals exact .call rfl (.call rfl (.jump rfl (.jump rfl
           (.cut ⟨rfl, _, _, rfl, rfl, rfl⟩))))
 
-theorem single (b : Bool) (a : Source) (x : Slot) (p : Page) (page : Bytes) :
-    Single b a x p page := by
-  refine ⟨(disposed b a x p p []).1, ?_⟩
+theorem single (prior : Data) (b : Bool) (a : Source) (x : Slot) (p : Page) (page : Bytes) :
+    Single prior b a x p page := by
+  refine ⟨(disposed prior b a x p p []).1, ?_⟩
   cases b <;> exact .call rfl (.call rfl (.call rfl (.call rfl (.call rfl (
       .call rfl (.jump rfl (.jump rfl (.call rfl (.jump rfl (
       .jump rfl (.jump rfl (.done rfl rfl))))))))))))

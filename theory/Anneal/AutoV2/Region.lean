@@ -221,19 +221,20 @@ theorem lendsNothing {ty : MirTy} (h : lendsMore ty = false) :
     | «mut» => exact h3.2
   have b := h1.2
   unfold isBufferViewV2 at b
-  have b1 := bool_or_eq_false b
-  have b2 := bool_or_eq_false b1.1
-  have b3 := bool_or_eq_false b2.1
-  have b4 := bool_or_eq_false b3.1
-  have b5 := bool_or_eq_false b4.1
-  have b6 := bool_or_eq_false b5.1
-  have b7 := bool_or_eq_false b6.1
-  have b8 := bool_or_eq_false b7.1
-  have b9 := bool_or_eq_false b8.1
-  have b10 := bool_or_eq_false b9.1
-  have b11 := bool_or_eq_false b10.1
-  have b12 := bool_or_eq_false b11.1
-  exact ⟨h5.1, h5.2, h4.2, hRef, h1.2, b12.1, b12.2, b11.2, b10.2, b9.2, b8.2⟩
+  -- The first six cases have their own branches in keyBufferLoansV2.
+  -- The remaining cases all use the full buffer test.
+  cases early : (isSharedOptionV2 ty || isRemovalPlanV2 ty ||
+    isSharedQueryEnv ty || isBranchEnvV2 ty || isLeafFactory ty ||
+    isEntryMapperEnv ty) with
+  | true => rw [early] at b; cases b
+  | false =>
+    have mapper := bool_or_eq_false early
+    have factory := bool_or_eq_false mapper.1
+    have branch := bool_or_eq_false factory.1
+    have query := bool_or_eq_false branch.1
+    have plan := bool_or_eq_false query.1
+    exact ⟨h5.1, h5.2, h4.2, hRef, h1.2, plan.1, plan.2, query.2, branch.2,
+      factory.2, mapper.2⟩
 
 theorem keyBufferLoans_none {ty : MirTy} (h : lendsMore ty = false)
     (m : MemoryState) (v : Val) : keyBufferLoansV2 m ty v = .ok [] := by

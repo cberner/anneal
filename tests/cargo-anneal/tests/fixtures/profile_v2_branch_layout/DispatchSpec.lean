@@ -95,12 +95,16 @@ inductive Path (b : Body) (post : Data → Prop)
     step b pc s = some (t, .done v) → post v → Path b post stopAt pc s []
   | cut {pc s} : stopAt pc s → Path b post stopAt pc s []
 
-  -- Resolve a computed comparison before passing it to a callee.
-  -- The numeric flag has the same truth value as the original test.
-  | resolve {pc s p es} (i : Nat) (v : Bool) :
-    s i = some (.test p) → (p ↔ v = true) →
-    Path b post stopAt pc (put s i (some (.word (if v then 1 else 0)))) es →
-    Path b post stopAt pc s es
+  -- Check the comparison at the call that consumes it. The projected
+  -- call supplies the same prefix and the numeric encoding of the
+  -- final argument. No register can be overwritten by a choice of
+  -- when to convert the test.
+  | compared {pc s t id dst next w es p} (leading : List Data) (v : Bool) :
+    step b pc s = some (t, .invoke id (leading ++ [.test p]) dst next) →
+    (p ↔ v = true) →
+    Path b post stopAt next (put t dst (some w)) es →
+    Path b post stopAt pc s
+      (.call id (leading ++ [.word (if v then 1 else 0)]) w :: es)
 
 abbrev Run (b : Body) (out : Data) :=
   Path b (fun v => v = out) (fun _ _ => False)

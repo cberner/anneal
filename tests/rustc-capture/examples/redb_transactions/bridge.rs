@@ -22,12 +22,21 @@ use super::{CONTROLLERS, Methods, Result};
 pub fn items(names: Methods) -> Vec<Item> {
     let mut items = Vec::new();
     for &(label, path) in names {
-        // The directory open specializes Btree::new at the directory's
-        // key and value types. Resolve them at the direct call site.
+        // Bind each specialization to its unique direct call. In
+        // particular createFlush takes the allocator repair closure as
+        // its third argument. Checking only the generic body would leave
+        // the callback type unconstrained.
         let caller = match label {
-            "btree" => Some("tree_store::table_tree::TableTree::new".to_owned()),
+            "btree" => Some("tree_store::table_tree::TableTree::new"),
+            "createFlush" => Some("transactions::WriteTransaction::durable_commit"),
+            "adopt" => Some("transactions::WriteTransaction::commit_inner_helper"),
+            "trackPages" => Some("transactions::WriteTransaction::non_durable_commit"),
+            "post" | "markWork" | "extract" => {
+                Some("transactions::WriteTransaction::process_data_freed_pages_after_commit")
+            }
             _ => None,
-        };
+        }
+        .map(str::to_owned);
         let item = Item { path: path.to_owned(), label: label.to_owned(), caller, promoted: None };
         items.push(item.clone());
         if matches!(label, "helper" | "durableCommit") {

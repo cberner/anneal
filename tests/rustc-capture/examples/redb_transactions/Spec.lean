@@ -19,6 +19,7 @@ prelude
 import Trusted.MirSemantics
 import NativeLinks
 import ControllerPath
+import ReaderOpen
 import Outcome
 import Directory
 import Packing
@@ -70,7 +71,7 @@ def Ids (p : Program) : Prop :=
 def Reading :=
   MVCC.Slots.Law SlotMir.program ∧ MVCC.ReadCode.Law ∧
     MVCC.Handles.Law ∧ MVCC.Readers.Law ∧ MVCC.Readers.Untyped.Law ∧
-    MVCC.Readers.Output.Atomic
+    MVCC.Readers.Output.Atomic ∧ MVCC.ReaderOpen.Law
 
 def Control :=
   MVCC.WriterCode.Law ∧ MVCC.FinishCode.Law ∧ MVCC.FlushCode.Law ∧

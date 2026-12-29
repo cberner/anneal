@@ -7,6 +7,30 @@
 // those terms.
 
 pub const READERS: &[(&str, &str)] = &[
+    ("multiple", "db::ConcurrencyMode::is_multi_process_writable"),
+    ("external", "tree_store::page_store::page_manager::TransactionalMemory::externally_writable"),
+    (
+        "sharedHeader",
+        "tree_store::page_store::page_manager::TransactionalMemory::lock_header_shared",
+    ),
+    ("headerLock", "tree_store::page_store::page_manager::TransactionalMemory::lock_header"),
+    (
+        "headerDrop",
+        "<tree_store::page_store::page_manager::HeaderGuard<'_> as core::ops::Drop>::drop",
+    ),
+    (
+        "lockActive",
+        "tree_store::page_store::page_manager::TransactionalMemory::lock_mp_transaction",
+    ),
+    (
+        "unlockActive",
+        "tree_store::page_store::page_manager::TransactionalMemory::unlock_mp_transaction",
+    ),
+    ("releaseActive", "transaction_tracker::State::release_active_transaction_lock"),
+    ("latestSlot", "tree_store::page_store::page_manager::InMemoryState::latest_slot"),
+    ("publishedSlot", "tree_store::page_store::header::DatabaseHeader::published_slot"),
+    ("primarySlot", "tree_store::page_store::header::DatabaseHeader::primary_slot"),
+    ("secondarySlot", "tree_store::page_store::header::DatabaseHeader::secondary_slot"),
     ("beginRead", "<db::Database as db::ReadableDatabase>::begin_read"),
     ("getMemory", "db::Database::get_memory"),
     ("allocateRead", "db::TransactionGuard::allocate_read"),

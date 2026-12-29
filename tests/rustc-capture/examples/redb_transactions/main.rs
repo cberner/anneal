@@ -61,7 +61,14 @@
 //! equality or access rights. Only the selected bodies have a UB proof.
 //! Slots.lean separately interprets native MIR for the header selectors.
 //!
-//! Readers.lean tracks registrations in one local ExclusiveWriter database.
+//! ReaderOpen.lean decodes begin_read in one local ExclusiveWriter
+//! database. ReaderCalls checks direct edges, critical sections and the
+//! id and root returned together. ReaderCounts interprets changes to
+//! live_read_transactions, including compensation and guard destruction.
+//! Assume Arc implements strong ownership, Mutex serializes its state
+//! and BTreeMap operations have their usual extensional effects.
+//! ReaderOwners counts guard clones by their instantiated FnDef. Readers
+//! models dependency on a particular guard, independently of its id.
 //! Rust lifetimes protect borrowed views. TableHandles.lean includes untyped
 //! tables and multimap owners. Untyped opens can consume another read
 //! handle, including on lookup failure. ReadClient.lean uses the typed
@@ -269,6 +276,10 @@ const MODULES: &[(&str, &str)] = &[
     ("HandleCode", "specification"),
     ("TableHandles", "specification"),
     ("Readers", "specification"),
+    ("ReaderCalls", "specification"),
+    ("ReaderCounts", "specification"),
+    ("ReaderOwners", "specification"),
+    ("ReaderOpen", "specification"),
     ("Protocol", "specification"),
     ("Publication", "specification"),
     ("WriterCode", "specification"),
@@ -345,6 +356,12 @@ const MODULES: &[(&str, &str)] = &[
     ("ReadProof", "proof"),
     ("HandleProof", "proof"),
     ("ReaderProof", "proof"),
+    ("ReaderCallsProof", "proof"),
+    ("ReaderCountsClient", "proof"),
+    ("ReaderCountsProof", "proof"),
+    ("ReaderOwnersProof", "proof"),
+    ("ReaderOpenClient", "proof"),
+    ("ReaderOpenProof", "proof"),
     ("ReadClient", "proof"),
     ("PublicationProof", "proof"),
     ("WriterCodeProof", "proof"),
@@ -525,7 +542,7 @@ impl Callbacks for Capture {
                 text.push_str(&projection::emit(tcx, &body, label, path));
                 let arg = match label {
                     "setMode" => Some(2),
-                    "equalMode" | "equalPost" => Some(1),
+                    "equalMode" | "equalPost" | "multiple" => Some(1),
                     _ => None,
                 };
                 if let Some(i) = arg {

@@ -12,6 +12,7 @@ import NativeWitness
 import ControllerPathProof
 import Ids
 import ReadClient
+import ReaderOpenProof
 import WriterCodeProof
 import CommitProof
 import FinishProof
@@ -42,7 +43,8 @@ namespace Proof
 open MVCC
 
 theorem reading : Spec.Reading :=
-  ⟨selectors, ReadCode.code, Handles.code, Readers.law, Readers.Untyped.law, Readers.atomic⟩
+  ⟨selectors, ReadCode.code, Handles.code, Readers.law, Readers.Untyped.law,
+   Readers.atomic, ReaderOpen.law⟩
 
 theorem control : Spec.Control :=
   ⟨WriterCode.law, FinishCode.law, FlushCode.law, CommitCode.law,

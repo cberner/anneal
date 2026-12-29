@@ -1223,6 +1223,28 @@ fn record_page_contracts(captured_stubs: &BTreeSet<&str>, assumptions: &mut Vec<
                 .into(),
         );
     }
+    if captured_stubs.iter().any(|path| path.starts_with("index::<")) {
+        assumptions.push(
+            "A listed index lookup assumes lawful order and borrowing. The index stays \
+             live and immutable. A hit lends the stored value until the borrow ends. \
+             The contract covers every comparison and its effects, including panics."
+                .into(),
+        );
+    }
+    if captured_stubs
+        .iter()
+        .any(|path| path.starts_with("queue::<") || path.starts_with("guard::<"))
+    {
+        assumptions.push(
+            "Listed queue and guard operations are sequential services. The contract \
+             covers reference counts, lock state, poisoning, unwind or abort on failure \
+             and destruction. Lock acquisition alone grants exclusive access to the \
+             same live vector. Cloning and borrowing the queue do not acquire the \
+             lock. Dropping its guard releases the lock. Assume no concurrent access or \
+             interference and no surviving alias to a released loan."
+                .into(),
+        );
+    }
 }
 
 /// What Profile v2 and v3 receipts say about panics under `--panic unwind`.
@@ -12280,6 +12302,9 @@ mod tests {
             ("snapshot::<alloc::sync::Arc<[u8]>>::bytes", "immutable byte image"),
             ("drop-glue::<Page>", "entire destructor"),
             ("path::<Frame>::truncate", "retained prefix"),
+            ("index::<Page>::get", "order and borrowing"),
+            ("queue::<Lock, Page>::lock", "exclusive access"),
+            ("guard::<Loan, Page>::drop", "releases the lock"),
         ] {
             let out = notes(path);
             assert_eq!(out.len(), 1, "{path}");

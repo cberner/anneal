@@ -446,109 +446,122 @@ fn table_validates_each_service_and_keeps_the_release_queue_separate() {
             unreachable!()
         };
         let tracker = Val::Tuple(vec![ptr(6, 0)]);
-        let queue = (*arc).clone();
-        let value = Val::Tuple(vec![ptr(8, 0)]);
-        let table = word_struct(
-            365,
-            8,
-            &[
-                (0, opaque_handle()),
-                (1, opaque_handle()),
-                (2, USIZE),
-                (3, queue),
-                (4, vec_of(U8)),
-                (7, (*arc).clone()),
-                (8, Ty::Unit),
-                (8, Ty::Unit),
-            ],
-        );
-        for i in [2, 4] {
-            let Ty::Struct(mut t) = table.clone() else { unreachable!() };
-            let cell = |ty: Ty| Ty::UnsafeCell { inner: Box::new(ty) };
-            t.fields[i] = if i == 2 { cell(USIZE) } else { vec_of(cell(U8)) };
-            assert!(!admits(1, &[Ty::Unit, reference(MUT, Ty::Struct(t))]));
-        }
-        let locals = [Ty::Unit, reference(MUT, table.clone())];
-        assert!(admits(1, &locals));
-        let status = |temp| [Ty::Unit, locals[1].clone(), USIZE, Ty::Unit, Ty::Bool, temp];
-        // Table methods use the ordinary receiver rule even with the
-        // same number of temporaries as cursor status inspection.
-        assert!(admits(2, &status(locals[1].clone())));
-        assert!(admits(1, &status(reference(MUT, USIZE))));
-        assert!(admits(2, &status(reference(SHARED, USIZE))));
-        let split = |kind| reference(kind, slice(schema_walk::byte_cow()));
-        assert!(admits(1, &[Ty::Unit, locals[1].clone(), split(SHARED)]));
-        assert!(!admits(1, &[Ty::Unit, locals[1].clone(), split(MUT)]));
-        assert!(!admits(1, &[reference(SHARED, USIZE), locals[1].clone()]));
-        let bytes = reference(SHARED, slice(U8));
-        let Ty::Struct(mut pair) = word_struct(393, 4, &[(0, bytes.clone()), (2, bytes)]) else {
-            unreachable!()
-        };
-        pair.lean_id = Some((7 << 32) + 393);
-        let width = reference(SHARED, option(USIZE));
-        let factory = word_struct(
-            394,
-            5,
-            &[
-                (0, reference(SHARED, opaque_handle())),
-                (1, reference(SHARED, (*arc).clone())),
-                (2, width.clone()),
-                (3, width),
-                (4, reference(SHARED, vec_of(Ty::Struct(pair)))),
-            ],
-        );
-        let accepts = |temp| admits(1, &[Ty::Unit, locals[1].clone(), temp]);
-        // A split can be held locally, including in Result. The two page
-        // handles must agree and the separator may borrow its bytes.
-        let record = |right| {
-            word_struct(395, 5, &[(0, opaque_handle()), (1, schema_walk::byte_cow()), (4, right)])
-        };
-        let children = record(opaque_handle());
-        let wrapped = |ok| choice(396, 6, &[Some(ok), Some(USIZE)]);
-        assert!(accepts(children.clone()));
-        assert!(accepts(wrapped(children.clone())));
-        assert!(!admits(2, &[Ty::Unit, locals[1].clone(), children.clone()]));
-        assert!(!admits(1, &[children, locals[1].clone()]));
-        let Ty::OpaqueHandle(mut other) = opaque_handle() else { unreachable!() };
-        other.id += 1;
-        assert!(!accepts(record(Ty::OpaqueHandle(other))));
-        assert!(!accepts(record(USIZE)));
-        assert!(!accepts(wrapped(record(USIZE))));
-        assert!(accepts(factory.clone()));
-        assert!(accepts(reference(SHARED, factory.clone())));
-        assert!(!accepts(reference(MUT, factory)));
-        let failure = storage_failure();
-        let status = choice(372, 4, &[Some(Ty::Bool), Some(failure.clone())]);
-        for temp in [failure, status] {
-            assert!(!admits(1, &[Ty::Unit, locals[1].clone(), reference(SHARED, temp)]));
-        }
-        let p = program(&[body(1, &locals, &[block(&[], ret())])]);
-        let run = |buffer, bad| {
-            let owner = Val::Tuple(vec![
-                token(1),
-                token(2),
-                Val::usize_val(2),
-                value.clone(),
-                buffer,
-                tracker.clone(),
-                Val::Unit,
-                Val::Unit,
-            ]);
-            let mut memory = vec![
-                mem[5].clone(),
-                on.holding(7, &table, &owner),
-                Allocation { alloc_id: 8, ..mem[5].clone() },
-            ];
-            if let Some(i) = bad {
-                memory[i as usize].bytes[8] = AllocByte::Init { byte: 0, prov: None };
+        let opaque = ty(json!({
+            "kind":"opaque_handle", "id":364, "size":8, "align_log2":3, "field_offsets":[],
+        }));
+        let bytes = Val::Bytes(vec![AllocByte::Init { byte: 0, prov: None }; 8]);
+        for (queue, value) in [(opaque, bytes), ((*arc).clone(), Val::Tuple(vec![ptr(8, 0)]))] {
+            let table = word_struct(
+                365,
+                8,
+                &[
+                    (0, opaque_handle()),
+                    (1, opaque_handle()),
+                    (2, USIZE),
+                    (3, queue.clone()),
+                    (4, vec_of(U8)),
+                    (7, (*arc).clone()),
+                    (8, Ty::Unit),
+                    (8, Ty::Unit),
+                ],
+            );
+            for i in [2, 4] {
+                let Ty::Struct(mut t) = table.clone() else { unreachable!() };
+                let cell = |ty: Ty| Ty::UnsafeCell { inner: Box::new(ty) };
+                t.fields[i] = if i == 2 { cell(USIZE) } else { vec_of(cell(U8)) };
+                assert!(!admits(1, &[Ty::Unit, reference(MUT, Ty::Struct(t))]));
             }
-            on.run(p.clone(), &[ptr(7, 0)], &memory).0
-        };
-        assert_eq!(run(empty_vec(1), None), Returned(Val::Unit));
-        for (index, id) in [(0, 6), (2, 8)] {
-            assert!(matches!(run(empty_vec(1), Some(index)), Undefined(_)));
-            let alias = Val::Vec { ptr: at(id, 0), cap: 0, len: 0 };
-            assert!(matches!(run(alias, None), Undefined(_)));
+            let locals = [Ty::Unit, reference(MUT, table.clone())];
+            assert!(admits(1, &locals));
+            let status = |temp| [Ty::Unit, locals[1].clone(), USIZE, Ty::Unit, Ty::Bool, temp];
+            // Table methods use the ordinary receiver rule even with the
+            // same number of temporaries as cursor status inspection.
+            assert!(admits(2, &status(locals[1].clone())));
+            assert!(admits(1, &status(reference(MUT, USIZE))));
+            assert!(admits(2, &status(reference(SHARED, USIZE))));
+            let split = |kind| reference(kind, slice(schema_walk::byte_cow()));
+            assert!(admits(1, &[Ty::Unit, locals[1].clone(), split(SHARED)]));
+            assert!(!admits(1, &[Ty::Unit, locals[1].clone(), split(MUT)]));
+            assert!(!admits(1, &[reference(SHARED, USIZE), locals[1].clone()]));
+            let bytes = reference(SHARED, slice(U8));
+            let Ty::Struct(mut pair) = word_struct(393, 4, &[(0, bytes.clone()), (2, bytes)])
+            else {
+                unreachable!()
+            };
+            pair.lean_id = Some((7 << 32) + 393);
+            let width = reference(SHARED, option(USIZE));
+            let factory = word_struct(
+                394,
+                5,
+                &[
+                    (0, reference(SHARED, opaque_handle())),
+                    (1, reference(SHARED, (*arc).clone())),
+                    (2, width.clone()),
+                    (3, width),
+                    (4, reference(SHARED, vec_of(Ty::Struct(pair)))),
+                ],
+            );
+            let accepts = |temp| admits(1, &[Ty::Unit, locals[1].clone(), temp]);
+            // A split can be held locally, including in Result. The two page
+            // handles must agree and the separator may borrow its bytes.
+            let record = |right| {
+                word_struct(
+                    395,
+                    5,
+                    &[(0, opaque_handle()), (1, schema_walk::byte_cow()), (4, right)],
+                )
+            };
+            let children = record(opaque_handle());
+            let wrapped = |ok| choice(396, 6, &[Some(ok), Some(USIZE)]);
+            assert!(accepts(children.clone()));
+            assert!(accepts(wrapped(children.clone())));
+            assert!(!admits(2, &[Ty::Unit, locals[1].clone(), children.clone()]));
+            assert!(!admits(1, &[children, locals[1].clone()]));
+            let Ty::OpaqueHandle(mut other) = opaque_handle() else { unreachable!() };
+            other.id += 1;
+            assert!(!accepts(record(Ty::OpaqueHandle(other))));
+            assert!(!accepts(record(USIZE)));
+            assert!(!accepts(wrapped(record(USIZE))));
+            assert!(accepts(factory.clone()));
+            assert!(accepts(reference(SHARED, factory.clone())));
+            assert!(!accepts(reference(MUT, factory)));
+            let failure = storage_failure();
+            let status = choice(372, 4, &[Some(Ty::Bool), Some(failure.clone())]);
+            for temp in [failure, status] {
+                assert!(!admits(1, &[Ty::Unit, locals[1].clone(), reference(SHARED, temp)]));
+            }
+            let p = program(&[body(1, &locals, &[block(&[], ret())])]);
+            let run = |buffer, bad| {
+                let owner = Val::Tuple(vec![
+                    token(1),
+                    token(2),
+                    Val::usize_val(2),
+                    value.clone(),
+                    buffer,
+                    tracker.clone(),
+                    Val::Unit,
+                    Val::Unit,
+                ]);
+                let mut memory = vec![
+                    mem[5].clone(),
+                    on.holding(7, &table, &owner),
+                    Allocation { alloc_id: 8, ..mem[5].clone() },
+                ];
+                if let Some(i) = bad {
+                    memory[i as usize].bytes[8] = AllocByte::Init { byte: 0, prov: None };
+                }
+                on.run(p.clone(), &[ptr(7, 0)], &memory).0
+            };
+            assert_eq!(run(empty_vec(1), None), Returned(Val::Unit));
+            for (index, id) in [(0, 6), (2, 8)] {
+                if index == 2 && queue != *arc {
+                    assert_eq!(run(empty_vec(1), Some(index)), Returned(Val::Unit));
+                    continue;
+                }
+                assert!(matches!(run(empty_vec(1), Some(index)), Undefined(_)));
+                let alias = Val::Vec { ptr: at(id, 0), cap: 0, len: 0 };
+                assert!(matches!(run(alias, None), Undefined(_)));
+            }
         }
     });
 }

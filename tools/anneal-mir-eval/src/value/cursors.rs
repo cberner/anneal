@@ -126,7 +126,9 @@ pub(crate) fn is_table_owner(ty: &Ty) -> bool {
         && is_handle(b)
         && plain(root)
         && plain(elem)
-        && arc_service_layout(queue).is_some()
+        && (arc_service_layout(queue).is_some()
+            || matches!(queue, Ty::OpaqueHandle(h) if h.size == 8 && h.align_log2 == 3
+                && h.field_offsets.is_empty()))
         && arc_service_layout(tracker).is_some()
 }
 

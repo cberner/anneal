@@ -83,6 +83,9 @@ fn reader_locals(count: usize, ret: &Ty, first: &Ty, rest: &[Ty]) -> bool {
         (1, Some(Ty::Struct(s)), _) => matches!(s.fields.as_slice(),
             [Ty::Vec { elem }, pos, resolver, hint] if is_storage_record(elem) &&
                 word_option(pos) && is_handle(resolver) && is_hint(hint)),
+        (3, Some(Ty::Struct(s)), [key, index, ..]) => matches!(s.fields.as_slice(),
+            [a, root, q, i, j] if is_handle(a) && is_data_ty_v2(root) && is_handle(q)
+                && word_option(i) && word_option(j) && is_storage_record(key) && is_service_field(index)),
         (3, None, [data, pos, ..]) => {
             shared_pointee(first).is_some_and(is_path_element)
                 && is_data_ty_v2(data)
@@ -97,8 +100,17 @@ fn reader_locals(count: usize, ret: &Ty, first: &Ty, rest: &[Ty]) -> bool {
         _ => false,
     };
     if scan {
+        let writer = count == 3 && mut_pointee(first).is_some();
         return is_owned_data_ty_v2(ret)
-            && rest.iter().all(|t| map_local(t) || reader_ref(t) || is_cursor_position(t));
+            && rest.iter().all(|t| {
+                map_local(t)
+                    || reader_ref(t)
+                    || is_cursor_position(t)
+                    || writer
+                        && matches!(mut_pointee(t), Some(view @ Ty::Struct(s))
+                    if crate::value::is_byte_view(view) && matches!(s.fields.as_slice(),
+                        [bytes] if mut_pointee(bytes).is_some()))
+            });
     }
     if count == 3 && is_cached_reader(first) {
         return matches!(rest, [lease, depth, temps @ ..] if is_handle(lease) && depth.is_usize()

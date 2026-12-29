@@ -1192,6 +1192,7 @@ pub(super) fn elaborate_drop<'tcx>(
     }
     if matches!(model, ir::Ty::OpaqueHandle(_)) {
         let owner = super::types::shared_owner(tcx, t)?;
+        let service = super::services::drop_op(tcx, t, &model)?;
         // The Reference includes "Recursively running the destructor of
         // all of its fields." after any user Drop implementation.
         // The opt-in contract consumes the *whole* lease. It must
@@ -1199,7 +1200,8 @@ pub(super) fn elaborate_drop<'tcx>(
         // address. No caller may observe that address through an alias.
         // https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/destructors.md?plain=1#L7-L15
         if let ty::Adt(adt, _) = *t.kind()
-            && (owner.is_some()
+            && (service.is_some()
+                || owner.is_some()
                 || super::has_lease_drop_contract(adt.did())
                 || (!adt.did().is_local()
                     && super::has_snapshot_contract()
@@ -1223,14 +1225,14 @@ pub(super) fn elaborate_drop<'tcx>(
             };
             let arg = ir::Operand::Move { local };
             let dst = temps.push_uninit(ir::Ty::Unit)?;
-            if !adt.did().is_local() {
+            if service.is_some() || !adt.did().is_local() {
                 return Ok((
                     statements,
                     RawTerminator::SnapshotCall {
-                        op: match owner {
+                        op: service.unwrap_or_else(|| match owner {
                             Some(def) => super::SnapshotOp::DropOwner(def.local_def_index.as_u32()),
                             None => super::SnapshotOp::Drop,
-                        },
+                        }),
                         args: vec![arg],
                         dst,
                         target: Some(target),

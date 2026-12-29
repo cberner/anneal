@@ -749,6 +749,18 @@ pub(super) fn terminator<'tcx>(
                     })
                     .collect::<Result<Vec<_>>>()?
             };
+            if !in_cleanup
+                && matches!(unwind, mir::UnwindAction::Unreachable)
+                && let Some(op) = super::services::call(tcx, typing_env, callee_did, generic_args)?
+            {
+                return Ok(RawTerminator::SnapshotCall {
+                    op,
+                    args,
+                    dst: local(destination)?,
+                    target: Some(target_bb.as_u32()),
+                    unwind: ir::UnwindAction::Unreachable,
+                });
+            }
             if let Some(eff) = os_sync_futex_eff(tcx, typing_env, callee_did)? {
                 return Ok(RawTerminator::Resolved(ir::Terminator::OsSync {
                     eff,

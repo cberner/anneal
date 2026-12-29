@@ -363,6 +363,12 @@ fn contains_ref_or_box_to_non_freeze<'tcx>(
         return Err(format!("nested !Freeze ref scan depth exhausted on {raw_ty:?}"));
     }
     let t = tcx.erase_and_anonymize_regions(raw_ty);
+    // The only consumer of a guard's inner loan is the
+    // explicit external operation. Record the receiver facts
+    // normally. No captured field projection may enter the token.
+    if super::services::is_guard_token(tcx, t)? {
+        return Ok(false);
+    }
     if let Some(pt) = owned_box_pointee(tcx, t) {
         // This exact sysroot Box becomes Ty::OpaqueBoxedError. The
         // interpreter can move the handle but cannot inspect, borrow

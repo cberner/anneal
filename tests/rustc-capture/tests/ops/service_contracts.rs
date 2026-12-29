@@ -265,3 +265,146 @@ pub fn selected(mut path: Vec<Frame>, n: usize, _page: Page) {
         assert_refused("no lease drop", &fix, &out, "Arc<[u8]");
     }
 }
+
+#[test]
+fn borrowed_index_contract_requires_the_same_key_and_value() {
+    const SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::collections::BTreeMap;
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+pub struct Page(u64);
+pub struct Other(u64);
+pub fn selected<'a>(m: &'a BTreeMap<Page, Page>, k: &Page) -> Option<&'a Page> {
+    m.get(k)
+}
+pub fn wrong<'a>(m: &'a BTreeMap<Page, Other>, k: &Page) -> Option<&'a Other> {
+    m.get(k)
+}
+pub fn destroy(_: BTreeMap<Page, Page>) {}
+pub fn raw(_: *const BTreeMap<Page, Page>) {}
+pub struct Recursive(&'static BTreeMap<Recursive, Recursive>);
+pub fn other_map(_: &BTreeMap<Recursive, Recursive>) {}
+"#;
+    let calls = ["index::<Page>::get"];
+    for flags in MODES {
+        check_calls(capture(SOURCE, "selected", flags, &calls), &calls);
+        let (fix, out) = capture(SOURCE, "selected", flags, &[]);
+        assert_refused("no index contract", &fix, &out, "BTreeMap");
+        for (name, reason) in [
+            ("wrong", "BTreeMap"),
+            ("destroy", "ordered index only supports shared access"),
+            ("raw", "OpaqueHandle"),
+            ("other_map", "BTreeMap"),
+        ] {
+            let (fix, out) = capture(SOURCE, name, flags, &calls);
+            assert_refused(name, &fix, &out, reason);
+        }
+    }
+}
+
+const QUEUE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::{sync::Arc, vec::Vec};
+use core::{cell::UnsafeCell, fmt, marker::PhantomData, ops::{Deref, DerefMut},
+    sync::atomic::AtomicBool};
+pub struct Queue<T>(AtomicBool, UnsafeCell<T>);
+pub struct Guard<'a, T>(&'a Queue<T>, PhantomData<*const ()>);
+pub struct Poison<G>(G);
+impl<G> fmt::Debug for Poison<G> {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { loop {} }
+}
+impl<T> Queue<T> {
+    fn lock(&self) -> Result<Guard<'_, T>, Poison<Guard<'_, T>>> { loop {} }
+}
+impl<T> Deref for Guard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target { loop {} }
+}
+impl<T> DerefMut for Guard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target { loop {} }
+}
+impl<T> Drop for Guard<'_, T> { fn drop(&mut self) {} }
+pub struct Page(u64);
+pub fn release(_: &Queue<Vec<Page>>, _: &mut Vec<Page>) {}
+pub fn raw_queue(_: *const Arc<Queue<Vec<Page>>>) {}
+pub fn raw_guard(_: *mut Guard<'_, Vec<Page>>) {}
+pub fn selected(q: &Arc<Queue<Vec<Page>>>) {
+    let owned = q.clone();
+    let _v = &mut *owned.lock().unwrap();
+}
+"#;
+
+// Follow the normal edges. A declared but unused destructor must not
+// count as releasing the guard before the queue.
+fn queue_calls(fix: &Capture, calls: &[&str]) {
+    let manifest = fix.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    let blocks = bodies[0]["blocks"].as_array().unwrap();
+    let mut pc = 0;
+    let mut observed = Vec::new();
+    for _ in 0..blocks.len() {
+        let term = &blocks[pc]["terminator"];
+        match term["kind"].as_str().unwrap() {
+            "call" => {
+                let id = usize::try_from(term["callee"].as_u64().unwrap()).unwrap();
+                assert_eq!(bodies[id]["is_external"], true);
+                let name = bodies[id]["identity"].as_str().unwrap();
+                observed.push(name.strip_prefix("rust-path-v1::").unwrap());
+            }
+            "goto" => {}
+            "ret" => {
+                assert_eq!(observed, calls);
+                return;
+            }
+            _ => panic!("unexpected queue terminator {term}"),
+        }
+        pc = usize::try_from(term["target"].as_u64().unwrap()).unwrap();
+    }
+    panic!("queue did not return");
+}
+
+#[test]
+fn queue_contracts_do_not_authorize_one_another() {
+    let calls = [
+        "queue::<Queue, Page>::clone",
+        "queue::<Queue, Page>::deref",
+        "queue::<Queue, Page>::lock",
+        "guard::<Guard, Page>::unwrap",
+        "guard::<Guard, Page>::deref_mut",
+        "guard::<Guard, Page>::drop",
+        "queue::<Queue, Page>::drop",
+    ];
+    let stubs = [&calls[..], &["release"]].concat();
+    for flags in MODES {
+        let (fix, out) = capture(QUEUE, "selected", flags, &stubs);
+        assert!(out.status.success(), "{}", stderr(&out));
+        queue_calls(&fix, &calls);
+        check_calls((fix, out), &calls);
+        for name in ["raw_queue", "raw_guard"] {
+            let (fix, out) = capture(QUEUE, name, flags, &stubs);
+            assert_refused(name, &fix, &out, "OpaqueHandle");
+        }
+        missing_calls(QUEUE, "selected", flags, &stubs, &calls);
+        let associated = QUEUE
+            .replace("fn lock(&self)", "fn lock(_q: &Self)")
+            .replace("owned.lock()", "Queue::lock(&owned)");
+        let (fix, out) = capture(&associated, "selected", flags, &stubs);
+        assert_refused("associated function", &fix, &out, "expected a lock method");
+        let generic = QUEUE
+            .replace("fn lock(", "fn lock<const N: usize>(")
+            .replace("owned.lock()", "owned.lock::<0>()");
+        let (fix, out) = capture(&generic, "selected", flags, &stubs);
+        assert_refused("unbound method arguments", &fix, &out, "generic lock method");
+        for (from, to, reason) in [
+            ("PhantomData<*const ()>", "PhantomData<&'a T>", "service representation"),
+            ("AtomicBool, UnsafeCell<T>", "u8, UnsafeCell<T>", "service representation"),
+            ("Poison<G>(G)", "Poison<G>(G, u8)", "unexpected lock result"),
+            ("type Target = T", "type Target = Vec<u8>", "unexpected vector"),
+        ] {
+            assert!(QUEUE.contains(from));
+            let source = QUEUE.replace(from, to);
+            let (fix, out) = capture(&source, "selected", flags, &stubs);
+            assert_refused(from, &fix, &out, reason);
+        }
+    }
+}

@@ -2772,6 +2772,12 @@ noncomputable def tableLoansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
   match ty, v with
   | .struct_ _ [_, _, _, qa, _, ta, _, _], .tuple [_, _, _, q, _, t, _, _] =>
     match arcServiceLayout qa, arcServiceLayout ta with
+    | none, some r =>
+      match qa with
+      | .opaqueHandle ⟨_, 8, 3, []⟩ =>
+        if !checkValV2 q qa then .error .undefined
+        else serviceArcLoan m r t
+      | _ => .error .unsupported
     | some l, some r =>
       match serviceArcLoan m l q, serviceArcLoan m r t with
       | .ok a, .ok b => .ok (a ++ b)
@@ -4602,6 +4608,11 @@ Neither private service can borrow its allocation. -/
 noncomputable def tableRootsV2 (m : MemoryState) (isMut : Bool) (pt : MirTy)
     (aid off : Nat) : Option (List OwnedRootV2) :=
   match pt, loadNonemptySlotV2 m pt ⟨aid, off⟩ with
+  | .struct_ _ [_, _, _, .opaqueHandle ⟨_, 8, 3, []⟩, queue, _, _, _],
+    .ok (some (.tuple [_, _, _, .bytes _, v, .tuple [.ptr t], _, _])) =>
+    match ownedFootprintV2 m isMut [] queue v with
+    | some fp => some [(isMut, some aid, fp), (false, t.allocId, [])]
+    | none => none
   | .struct_ _ [_, _, _, _, queue, _, _, _],
     .ok (some (.tuple [_, _, _, .tuple [.ptr q], v, .tuple [.ptr t], _, _])) =>
     match ownedFootprintV2 m isMut [] queue v with

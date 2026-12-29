@@ -441,6 +441,23 @@ fn service_locals_v2(count: usize, locals: &[Ty]) -> bool {
             if index == &word && ret.owned_lease_payload()
                 && temps.iter().all(|t| reader(t) || t.is_shared_view_v2()));
     }
+    // Relocation combines a branch accessor over the old lease
+    // with a byte writer over the new one. Neither borrow escapes.
+    if count == 3
+        && let Ty::Ref { mutability: Mutability::Mut, pointee } = first
+        && let [key, Ty::Ref { mutability: Mutability::Shared, pointee: map }, temps @ ..] = rest
+        && key.is_storage_record()
+        && map.is_lease_record()
+        && matches!(&**pointee, Ty::Struct(s) if matches!(s.fields(),
+            [Ty::OpaqueHandle(_), root, Ty::OpaqueHandle(_),
+              Ty::Option { elem: k }, Ty::Option { elem: v }]
+            if root.is_supported_v2_data() && **k == word && **v == word))
+    {
+        return ret.is_owned_data() && temps.iter().all(|t| reader(t)
+            || (t.is_byte_view_ref_v2() && matches!(t, Ty::Ref { mutability: Mutability::Mut,
+                pointee } if matches!(&**pointee, Ty::Struct(s) if matches!(s.fields(),
+                    [Ty::Ref { mutability: Mutability::Mut, pointee }] if matches!(&**pointee, Ty::Slice { elem } if elem.is_byte()))))));
+    }
     // Cursor and page-number traversal use one BranchAccessor over
     // a leased page, and return no references to the traversal.
     if ret.is_owned_data()

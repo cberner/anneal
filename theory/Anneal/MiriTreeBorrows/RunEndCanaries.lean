@@ -650,7 +650,7 @@ private theorem table_store {ty : MirTy} (h : isTableOwner ty = true) :
     HasStore ty := by
   induction ty using isTableOwner.fun_cases with
   | case1 => exact ⟨rfl, _, _, _, rfl, .inr ⟨_, rfl⟩⟩
-  | case2 t other => rw [isTableOwner.eq_2 t other] at h; cases h
+  | case2 t other => rw [isTableOwner.eq_3 t other] at h; cases h
 
 /-- Neither of the raw-pointer exceptions allows a receiver that begins with a
 reference or an opaque handle. Arc copying needs a page record. Bound queries

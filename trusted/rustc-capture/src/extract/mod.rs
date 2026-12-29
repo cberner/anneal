@@ -27,6 +27,7 @@ mod generics;
 mod places;
 mod report;
 mod rvalues;
+pub(crate) mod services;
 mod tb_meta;
 mod types;
 
@@ -124,6 +125,7 @@ pub(crate) enum SnapshotOp {
     ClearPath(u32),
     TruncatePath(u32),
     DropPath(u32),
+    Service(services::Service),
 }
 
 impl SnapshotOp {
@@ -141,7 +143,8 @@ impl SnapshotOp {
             | Self::Drop
             | Self::ClearPath(_)
             | Self::TruncatePath(_)
-            | Self::DropPath(_) => None,
+            | Self::DropPath(_)
+            | Self::Service(_) => None,
         }
     }
 
@@ -151,6 +154,7 @@ impl SnapshotOp {
 
     pub(crate) fn path(self, tcx: TyCtxt<'_>) -> String {
         match self {
+            Self::Service(s) => s.path(tcx),
             Self::Clone => "snapshot::<alloc::sync::Arc<[u8]>>::clone".into(),
             Self::Bytes => "snapshot::<alloc::sync::Arc<[u8]>>::bytes".into(),
             Self::Drop => "snapshot::<alloc::sync::Arc<[u8]>>::drop".into(),
@@ -228,6 +232,7 @@ impl SnapshotOp {
         };
         let shared = |ty| ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(ty) };
         let tys = match self {
+            Self::Service(s) => s.signature()?,
             Self::Clone | Self::CloneOwner(_) => vec![token.clone(), shared(token)],
             Self::Bytes => vec![
                 shared(ir::Ty::Slice {
@@ -801,7 +806,9 @@ pub(crate) fn extract_drop_stub(
     if !has_lease_drop_contract(def.to_def_id())
         || !matches!(&handle, ir::Ty::OpaqueHandle(layout) if layout.size() > 0)
         || !t.needs_drop(tcx, env)
-        || !t.is_freeze(tcx, env)
+        || (!t.is_freeze(tcx, env)
+            && !(types::owned_service(def.to_def_id())
+                && types::service_token(tcx, t).as_ref() == Some(&handle)))
         || !t.is_unpin(tcx, env)
         || !matches!(*t.kind(), ty::Adt(adt, _) if !adt.repr().packed() && adt.did() == def.to_def_id())
     {

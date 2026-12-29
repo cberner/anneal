@@ -145,6 +145,9 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("point/PointSpec.lean"), 12, Some(&LOOKUP));
             include(source, 13, Some(&RANGE));
         }
+        "RelocSpec" => {
+            include(source, 22, Some(&RELOCATE));
+        }
         _ => panic!("unexpected ordered specification {root}"),
     }
     let (head, rest) = source.split_once("\nprelude\n").unwrap();
@@ -1129,6 +1132,153 @@ pub(crate) fn range() {
                 ScanVerify,
                 ScanWordsMir,
                 ScanWordsSeq,
+            );
+        },
+    );
+}
+
+const CLONE_ALLOCATOR: &str =
+    "<tree_store::page_store::page_manager::PageAllocator as core::clone::Clone>::clone";
+const DROP_TRACKER: &str = "drop-glue::<tree_store::page_store::base::PageTracker>";
+const DROP_ALLOCATOR: &str = "drop-glue::<tree_store::page_store::page_manager::PageAllocator>";
+const GUARD_DEREF: &str =
+    "guard::<sync::spin::MutexGuard, tree_store::page_store::base::PageNumber>::deref_mut";
+const GUARD_DROP: &str =
+    "guard::<sync::spin::MutexGuard, tree_store::page_store::base::PageNumber>::drop";
+const GUARD_UNWRAP: &str =
+    "guard::<sync::spin::MutexGuard, tree_store::page_store::base::PageNumber>::unwrap";
+const MAP_GET: &str = "index::<tree_store::page_store::base::PageNumber>::get";
+const QUEUE_CLONE: &str =
+    "queue::<sync::spin::Mutex, tree_store::page_store::base::PageNumber>::clone";
+const QUEUE_DEREF: &str =
+    "queue::<sync::spin::Mutex, tree_store::page_store::base::PageNumber>::deref";
+const QUEUE_DROP: &str =
+    "queue::<sync::spin::Mutex, tree_store::page_store::base::PageNumber>::drop";
+const QUEUE_LOCK: &str =
+    "queue::<sync::spin::Mutex, tree_store::page_store::base::PageNumber>::lock";
+const IGNORE_TRACKER: &str = "tree_store::page_store::base::PageTracker::ignore";
+
+const RAW: &str = "tree_store::btree::UntypedBtreeMut";
+
+const RELOCATE: Capture = Capture {
+    roots: 10,
+    bodies: 93,
+    select: |cmd, key| {
+        select(cmd, MUT, &["relocate", "get"], &[key, key]);
+        select(cmd, GUARD, &["with_page", "value"], &[key]);
+        if key == "u64" {
+            select(cmd, RAW, &["relocate", "relocate_helper"], &[]);
+        }
+    },
+    calls: &[
+        (12, GET_PAGE),
+        (13, GET_MUT),
+        (14, READ_PAGE),
+        (15, WRITE_MUT),
+        (18, IGNORE_TRACKER),
+        (19, FREE_IF_UNCOMMITTED),
+        (20, MUT_NUMBER),
+        (21, DROP_TRACKER),
+        (22, DROP_MUT),
+        (23, DROP_PAGE),
+        (24, DROP_RESOLVER),
+        (25, CLONE_ALLOCATOR),
+        (28, DROP_ALLOCATOR),
+        (36, READ_MUT),
+        (42, RESOLVER),
+        (54, RESOLVE),
+        (62, CLONE_PAGE),
+        (82, READ_SNAPSHOT),
+        (83, CLONE_TX),
+        (84, DROP_TX),
+        (85, MAP_GET),
+        (86, QUEUE_CLONE),
+        (87, QUEUE_DEREF),
+        (88, QUEUE_DROP),
+        (89, QUEUE_LOCK),
+        (90, GUARD_DEREF),
+        (91, GUARD_UNWRAP),
+        (92, GUARD_DROP),
+    ],
+    // The queue declaration identifies the release list. Reading
+    // the map does not itself flush the list.
+    types: &[TO_ARC, MERGE],
+};
+
+pub(crate) fn relocate() {
+    let (dir, request) = stage_redb();
+    let input = projection(
+        &dir,
+        include_str!("relocate/reloc_mir.rs"),
+        "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a",
+    );
+    verify_layout(
+        &dir,
+        request,
+        "Reloc",
+        ("RelocSpec.specs", "RelocVerify.verify"),
+        &[
+            ("MoveMir", "MoveMir.program"),
+            ("MoveSeq", "MoveSeq.program"),
+            ("RelocInput", "Reloc.Input.helper"),
+            ("RelocProgramSpec", "Reloc.NativeView.Both"),
+            ("RelocLinksSpec", "Reloc.NativeView.Matches"),
+            ("NativeBlockSpec", "Native.named"),
+            ("RelocLinksSpec", "Reloc.NativeView.sourceName"),
+            ("RelocProgramSpec", "Reloc.NativeView.Codecs"),
+            ("RelocSpec", "Reloc.PagePrograms"),
+            ("RelocSpec", "Reloc.PageCalls"),
+            ("RelocSpec", "Reloc.ExactRun"),
+            ("RelocSpec", "Reloc.Law"),
+            ("RelocSpec", "Reloc.Decode.Captured"),
+            ("RelocDecodeSpec", "Reloc.Decode.Runs"),
+            ("RelocDecodeSpec", "Reloc.Decode.compile"),
+        ],
+        |add| {
+            for &(name, body) in crate::core_contracts::layout_modules!(Lex, Map, WordOrder) {
+                add("proof", name, body);
+            }
+            native_inputs(add);
+            add("specification", "RelocInput", &input);
+            add("specification", "MoveMir", &RELOCATE.program("MoveMir", true));
+            add("specification", "MoveSeq", &RELOCATE.program("MoveSeq", false));
+            modules!(
+                add,
+                "specification",
+                "relocate",
+                RelocCalls,
+                RelocCode,
+                RelocDecodeSpec,
+                RelocLinksSpec,
+                RelocNativeSpec,
+                RelocPages,
+                RelocProgramSpec,
+                RelocRun,
+                RelocSpec,
+                RelocStep,
+            );
+            modules!(
+                add,
+                "proof",
+                "relocate",
+                RelocBuffers,
+                RelocChildren,
+                RelocDecode,
+                RelocEntry,
+                RelocExamples,
+                RelocFrame,
+                RelocHelper,
+                RelocLayout,
+                RelocProgram,
+                RelocReject,
+                RelocResult,
+                RelocSample,
+                RelocSkip,
+                RelocTree,
+                RelocTrim,
+                RelocUnique,
+                RelocUpdate,
+                RelocVerify,
             );
         },
     );

@@ -62,6 +62,8 @@ struct StubUses {
     shared_arg: bool,
     resolver: bool,
     release_queue: Option<DefId>,
+    constructor: bool,
+    cloned: bool,
 }
 
 thread_local! {
@@ -138,6 +140,9 @@ pub(crate) fn enter_stub_scope(
             && adt.is_struct()
             && args.is_empty()
         {
+            if *ret == t {
+                handles.entry(adt.did()).or_default().cloned = true;
+            }
             if snapshots
                 && let ty::Adt(out, params) = *ret.kind()
                 && core_or_alloc_def_path(tcx, out.did()).as_deref() == Some("alloc::sync::Arc")
@@ -156,6 +161,20 @@ pub(crate) fn enter_stub_scope(
                 usage.size_query |= size;
                 usage.byte_reader |= bytes;
             }
+        }
+        // An explicitly opaque tracker may also arrive directly
+        // from its constructor. Require a separate shared-service
+        // declaration and a consuming destructor in the same scope.
+        if sig.inputs().is_empty()
+            && !sig.safety().is_unsafe()
+            && sig.abi() == rustc_abi::ExternAbi::Rust
+            && !sig.c_variadic()
+            && let ty::Adt(adt, args) = *sig.output().kind()
+            && adt.did().is_local()
+            && adt.is_struct()
+            && args.is_empty()
+        {
+            handles.entry(adt.did()).or_default().constructor = true;
         }
         // A byte lease can travel in Result and ControlFlow before
         // the caller lends it to the only operation exposing its bytes.
@@ -241,7 +260,9 @@ pub(crate) fn enter_stub_scope(
     let drops: HashSet<_> = drop_glue.collect();
     for def in &drops {
         if let Some(uses) = handles.get_mut(def) {
-            uses.drop_glue = uses.byte_reader || uses.byte_writer;
+            uses.drop_glue = uses.byte_reader
+                || uses.byte_writer
+                || (uses.shared_arg && (uses.constructor || (uses.size_query && uses.cloned)));
         }
     }
     for (resolver, lease) in resolvers {
@@ -269,7 +290,12 @@ fn gives_refs(tcx: TyCtxt<'_>, def: DefId) -> bool {
 /// reference or own a buffer. Nothing is known then of what else leads to the
 /// same place.
 pub(in crate::extract) fn a_stub_gives_refs() -> bool {
-    STUB_GIVES_REFS.get()
+    STUB_GIVES_REFS.get() || super::services::gives_refs()
+}
+
+pub(super) fn owned_service(def: DefId) -> bool {
+    STUB_HANDLES
+        .with_borrow(|h| h.get(&def).is_some_and(|u| u.shared_arg && u.constructor && u.drop_glue))
 }
 
 pub(crate) fn has_snapshot_contract() -> bool {
@@ -877,6 +903,12 @@ pub(super) fn verify_addressable_option_layout<'tcx>(
 /// A `core::ptr::NonNull<T>` is admitted only here, as a whole local or
 /// the payload of an immediate Option, never through [`ty_in`].
 pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
+    if let ty::Adt(adt, _) = *t.kind()
+        && owned_service(adt.did())
+        && let Some(token) = service_token(tcx, t)
+    {
+        return Ok(token);
+    }
     if let Some(non_null) = top_level_non_null_ty(tcx, t) {
         return non_null;
     }
@@ -898,7 +930,8 @@ pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
         }
         return Ok(option);
     }
-    // In Tree Borrows only a shared reference may carry a service.
+    // Apart from the registered owned case above, Tree Borrows
+    // requires a shared reference to a non-Freeze service.
     let direct = current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
         || matches!(*t.kind(), ty::Ref(_, _, rustc_ast::Mutability::Not));
     let position = if direct { Position::Direct } else { Position::Nested };
@@ -1010,6 +1043,11 @@ fn ty_in_position<'tcx>(
     position: Position,
 ) -> Result<ir::Ty> {
     let allow_handle = matches!(position, Position::Direct);
+    if let ty::Adt(..) = t.kind()
+        && let Some(token) = super::services::token(tcx, t)?
+    {
+        return Ok(token);
+    }
     // Every admitted value must fit the owned scalar representation. Rejecting
     // a type is deliberate: replacing a pointer, payload, or unmodeled
     // aggregate with a machine word would assign semantics the proof model does
@@ -3494,10 +3532,10 @@ fn queue_element<'tcx>(tcx: TyCtxt<'tcx>, args: ty::GenericArgsRef<'tcx>) -> Opt
     .then_some(record.did())
 }
 
-/// A non-Freeze service handle may occur only behind a shared
-/// reference. The caller can pass the loan but cannot move, project
-/// or deallocate the service state. The compiler's size, alignment
-/// and Tree Borrows freeze spans remain authoritative.
+/// A non-Freeze service is either loaned through a shared reference or
+/// owned under explicit construction and destruction contracts. Neither
+/// case permits field projection. The compiler's size, alignment and
+/// Tree Borrows freeze spans remain authoritative.
 pub(in crate::extract) fn service_token<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -3532,6 +3570,9 @@ pub(in crate::extract) fn service_token<'tcx>(
 }
 
 fn shared_txn_handle<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<Option<ir::Ty>> {
+    if let Some(token) = super::services::token(tcx, t)? {
+        return Ok(Some(token));
+    }
     if let ty::Adt(adt, args) = *t.kind()
         && core_or_alloc_def_path(tcx, adt.did()).as_deref() == Some("alloc::sync::Arc")
         && let Some(inner) = args.types().next()
@@ -3575,7 +3616,11 @@ pub(super) fn shared_owner<'tcx>(
 /// "Atomic<usize>" fields preceding "data: T".
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L269-L276
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/sync.rs#L382-L397
-fn arc_ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, service: Option<u32>) -> Result<ir::Ty> {
+pub(super) fn arc_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    service: Option<u32>,
+) -> Result<ir::Ty> {
     let env = TypingEnv::fully_monomorphized();
     let refused = || {
         if service.is_some() {

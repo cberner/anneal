@@ -154,6 +154,7 @@ impl Ty {
         self.array_iterator_items().is_some()
             || self.vec_iterator_item().is_some()
             || self.drain_item().is_some()
+            || self.is_frame_cursor()
     }
 
     /// Whether this is an `Enumerate` or the private state of a `ChunksExact`,

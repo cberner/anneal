@@ -43,12 +43,14 @@ theorem run {width : Nat} (h : Ready d s) (live : Live s x t)
   have enc := h.stored.key
   rw [present] at enc
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (WidthEffects.payload live.valid live.self h.mem h.stored.length
       (ReaderBounds.fits fits) (.inl rfl) rfl enc rfl rfl rfl)
     (word_ok fits) rfl rfl ?_
   intro y ok g _
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (reborrow h (live.extend ok g) rfl rfl rfl) rfl rfl rfl ?_
   intro z valid more fresh
@@ -56,9 +58,11 @@ theorem run {width : Nat} (h : Ready d s) (live : Live s x t)
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro w good ext
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fits) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl
@@ -67,18 +71,21 @@ theorem run {width : Nat} (h : Ready d s) (live : Live s x t)
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok succ) rfl rfl ?_
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul fits succ product)) (pair_ok product) rfl rfl ?_
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok product) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add start product limit)) (pair_ok limit) rfl rfl ?_
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok limit) rfl rfl ?_
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateOption limit rfl) (word_ok limit) rfl rfl ?_
   refine steps 6 rfl ?_

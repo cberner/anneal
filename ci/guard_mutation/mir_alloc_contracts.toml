@@ -874,3 +874,40 @@ fixture_module = "AllocRefutations"
 theorem_name = "refute_m2_pair_range"
 sanity_module = "AllocContractsSanity"
 needs_wf_helper = false
+
+
+[[guards]]
+guard_id = "ordered_cursor_vec_is_empty"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Check the logical length, even with spare capacity."
+anchor = """      | .ok v => .ok (.bool (Nat.beq v.len.toNat 0), m)"""
+replacement = """      | .ok v => .ok (.bool (Nat.beq v.cap.toNat 0), m)"""
+fixture_module = "AllocRefutations"
+theorem_name = "refute_cursor_index_queue"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_vec_clear_word"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Clearing the indices keeps the vector allocation."
+anchor = """        match writeVecToRef m p { v with len := 0 } with"""
+replacement = """        match writeVecToRef m p { v with len := 0, cap := 0 } with"""
+fixture_module = "AllocRefutations"
+theorem_name = "refute_cursor_index_queue"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_vec_take_word"
+target_file = "trusted/lean/Trusted/MirSemantics/AllocContracts.lean"
+target_module = "Trusted/MirSemantics/AllocContracts"
+description = "Take must return a vector with the same element type."
+anchor = """    if !MirTy.beq elem word || !MirTy.beq dst (.vec elem) then .error .unsupported"""
+replacement = """    if !MirTy.beq elem word then .error .unsupported"""
+fixture_module = "AllocRefutations"
+theorem_name = "refute_cursor_index_queue"
+sanity_module = "AllocContractsSanity"
+needs_wf_helper = false

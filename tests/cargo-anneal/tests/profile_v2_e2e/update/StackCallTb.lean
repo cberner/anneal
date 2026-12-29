@@ -139,11 +139,13 @@ theorem keepEvalCallWithTb (aborts : p.panicStrategy = .abort) :
     | exact keepEnterCalleeTb
     | exact keepFinishCallbackTb
     | exact keepEvalOptionMapTb
+    | exact keepStartEditTb
     | exact keepEvalNoneOrTb
     | exact keepEvalLeaseMapTb
     | exact keepStartChildChainTb
     | exact keepStartMapNextTb
     | exact keepEvalWindowsAllTb
+    | exact keepStartPathTb
     | exact keepStartCollectTb aborts
     | exact keepStartExtendTb aborts
     | exact keepStartMappedSumTb

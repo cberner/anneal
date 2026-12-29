@@ -145,6 +145,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .sliceCopyFromSlice _
   | .sliceCopyWithin _
   | .rangeLen | .rangeClone | .sliceWindows
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _
   | .boundAsRef | .boundMapBytes | .vecIndexFull | .vecIndexRange
   | .arcServiceRef
   | .sliceToVecUsize
@@ -158,6 +159,8 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
   | .dequeReserve
   | .dequePushFront
   | .optionEqWordRef
+  | .vecIsEmpty | .vecClearWord | .vecTakeWord
+  | .sliceFirstWord | .sliceReverseWord | .optionGtWordRef
   | .optionOrRange
   | .rangeIsEmpty
   | .iterChain
@@ -1627,12 +1630,22 @@ noncomputable def selectIndexMapV2 (cb : Body) (dstTy : MirTy)
       | _, _ => .error .unsupported
   | _, _ => .error .unsupported
 
-/-- See CallVia.optionNoneOr. Validate the shared leaf before
-entering the real predicate. The empty closure has no destructor. -/
+/-- See CallVia.optionNoneOr. A shared leaf goes to a capture-free
+predicate. A shared removal index goes to one holding a shared bound.
+Neither environment has drop glue. -/
 noncomputable def selectNoneOrV2 (cb : Body) (dstTy : MirTy)
     (args : List (MirTy × Val)) :
     Except FaultKind (Val × Option (List (MirTy × Val))) :=
   match args, cb.locals with
+  | [(ty, opt), (env, v)], .bool :: param :: .ref .shared (.int .isize false) :: _ =>
+    let word := MirTy.ref .shared (.int .isize false)
+    if !Nat.beq cb.argumentCount 2 || !MirTy.beq dstTy .bool || !isGapEnv env ||
+        !MirTy.beq param env || !tbOptionMatches word ty then .error .unsupported
+    else if !checkValV2 opt ty || !checkValV2 v env then .error .undefined
+    else match tbOptionPayload ty opt with
+      | .error k => .error k
+      | .ok Option.none => .ok (.bool true, Option.none)
+      | .ok (Option.some x) => .ok (.bool true, Option.some [(env, v), (word, x)])
   | [(ty, opt), (env, .tuple [])], .bool :: param :: .ref .shared leaf :: _ =>
     let input := MirTy.ref .shared leaf
     if !Nat.beq cb.argumentCount 2 || !MirTy.beq dstTy .bool ||
@@ -1679,8 +1692,8 @@ noncomputable def prepareOptionMapV2 (via : CallVia) (body cb : Body) (frame : F
         | .optionMapOr => selectOptionMapOrV2 cb dstTy values
         | .optionNoneOr =>
           match values with
-          | [(ty, v), _] =>
-            if !refsValidInMem m ty v then .error .undefined
+          | [(ty, v), (env, f)] =>
+            if !refsValidInMem m ty v || !refsValidInMem m env f then .error .undefined
             else selectNoneOrV2 cb dstTy values
           | _ => .error .unsupported
         | .optionMap =>
@@ -2242,6 +2255,253 @@ noncomputable def finishCollectV2 (m : MemoryState) (slot : MemPlace) (cursor : 
       if Nat.beq cap.toNat 0 then .ok mem else retireHeapBuffer mem p
     | _ => .ok mem
 
+/-- The FnOnce adapter borrows a captureless Fn and passes one key
+reference. Check its receiver and result even on the unbounded arm.
+See CallVia.boundMap and emptyCallbackReceiverTb. -/
+noncomputable def boundEncoderV2 (cb : Body) (src env dst : MirTy) :
+    Option ((MirTy × Val) × MirTy) :=
+  match cb.locals, endpointPayloadV2 src, endpointPayloadV2 dst with
+  | ret :: .ref .shared e :: param :: _, some k, some (.vec (.int .i8 false)) =>
+    if !Nat.beq cb.argumentCount 2 || !MirTy.beq ret (.vec (.int .i8 false)) ||
+        !isBoundKeyRef k || !MirTy.beq param k then none
+    else match emptyCallbackReceiverTb env (.ref .shared e) with
+      | none => none
+      | some r => some ((.ref .shared e, r), k)
+  | _, _, _ => none
+
+/-- For these FnOnce calls the closure moves even if it
+never executes. Check both input and output variants before choosing
+the branch. rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1:
+library/core/src/result.rs:1488-1496 "Ok(t) => op(t)," and "Err(e) => Err(e),"
+and :1016-1025 "if let Err(ref e) = self {" then "f(e);" then "self".
+library/core/src/option.rs:1806-1833 "if let None = self {" then
+"mem::forget(mem::replace(self, Some(f())));" then
+"unsafe { self.as_mut().unwrap_unchecked() }". -/
+noncomputable def editSignatureV2 (via : CallVia) (cb : Body)
+    (src env dst : MirTy) : Bool :=
+  match via, src, cb.locals, dst with
+  | .boundMap, _, _, _ => (boundEncoderV2 cb src env dst).isSome
+  | .resultAndThen, .adtEnum _ [.struct_ _ [.unit], .struct_ _ [err]],
+      ret :: param :: .unit :: _, .adtEnum _ [_, .struct_ _ [out]] =>
+    Nat.beq cb.argumentCount 2 && isEditEnv env && MirTy.beq param env &&
+      MirTy.beq ret dst && isEditResult dst && MirTy.beq err out
+  | .resultInspectErr, .adtEnum _ [.struct_ _ [.bool], .struct_ _ [err]],
+      .unit :: param :: .ref .shared e :: _, _ =>
+    Nat.beq cb.argumentCount 2 && isEditEnv env && MirTy.beq param env &&
+      MirTy.beq src dst && isStorageFailure err && MirTy.beq e err
+  | .optionInsertWith, .ref .mut (.adtEnum _ [.struct_ _ [], .struct_ _ [item]]),
+      ret :: param :: _, .ref .mut out =>
+    Nat.beq cb.argumentCount 1 && isRunEnv env && MirTy.beq param env &&
+      isLeafRun item && MirTy.beq ret item && MirTy.beq out item
+  | _, _, _, _ => false
+
+/-- The key mapper captures nothing. The other environments contain only
+references. Validate both operands even when the callback is skipped,
+including disjointness of the active loans. -/
+noncomputable def editArgsValidV2 (m : MemoryState) (x f : MirTy × Val) : Bool :=
+  let tys := [x.1, f.1]
+  let vs := [x.2, f.2]
+  checkArgsMatchV2 vs tys && refsValidInMemList m tys vs &&
+    spansPairwiseDisjoint (valueAccessSpansList m tys vs) && ownedTreeOkV2 m tys vs
+
+noncomputable def startEditV2 (ps : PanicStrategy) (via : CallVia)
+    (body : Body) (frame : FrameState) (m : MemoryState) (cm : CallerMemory)
+    (callee : DefId) (cb : Body) (args : List Operand)
+    (dst : Place) (dstTy : MirTy) (exit : BasicBlockId) :
+    StepResult State TerminalOut :=
+  match ps, args with
+  | .abort, [.move ⟨_, []⟩, .move ⟨_, []⟩] =>
+    match evalArgOperandsV2 body.locals frame.locals m args with
+    | .error k => .fault k
+    | .ok ([(src, v), (env, f)], ls, mem) =>
+      if !editSignatureV2 via cb src env dstTy ||
+          !Nat.beq ls.length body.locals.length then .fault .unsupported
+      else if !editArgsValidV2 mem (src, v) (env, f) then .fault .undefined
+      else match getElem? ls dst.localId with
+        | none => .fault .unsupported
+        | some .dead => .fault .undefined
+        | some _ =>
+          let caller := { frame with locals := ls }
+          let finish := putAdapterResultV2 body caller mem cm dst exit dstTy
+          match via, src, v, dstTy with
+          | .boundMap, _, .adtVal 2 (.tuple []), _ =>
+            finish (.adtVal 2 (.tuple []))
+          | .boundMap, _, .adtVal i (.tuple [x]), _ =>
+            -- Both operands have moved. Keep only the variant in a
+            -- private callback slot, never reload the moved source.
+            match boundEncoderV2 cb src env dstTy with
+            | some (receiver, key) =>
+              if !Nat.ble i 1 then .fault .undefined
+              else enterCalleeV2 frame [] cm callee cb [receiver, (key, x)]
+                (ls ++ [.immediate (some (.bool (Nat.beq i 1)))]) mem dst (some exit)
+            | none => .fault .unsupported
+          | .resultAndThen, _, .adtVal 0 (.tuple [.unit]), _ =>
+            enterCalleeV2 frame [] cm callee cb [(env, f), (.unit, .unit)] ls mem dst (some exit)
+          | .resultAndThen, _, .adtVal 1 (.tuple [err]), _ =>
+            finish (.adtVal 1 (.tuple [err]))
+          | .resultInspectErr, _, .adtVal 0 (.tuple [_]), _ => finish v
+          | .resultInspectErr, .adtEnum _ [_, .struct_ _ [err]], .adtVal 1 _, _ =>
+            let loan := MirTy.ref .shared err
+            match evalRefRvalueV2 [src] [.immediate (some v)] mem loan .shared
+                ⟨0, [.downcast 1, .field 0 err]⟩ with
+            | .error k => .fault k
+            | .ok (arg, [.indirect slot], m1) =>
+              enterCalleeV2 frame [] cm callee cb [(env, f), (loan, arg)]
+                (ls ++ [.indirect slot]) m1 dst (some exit)
+            | .ok _ => .fault .unsupported
+          | .optionInsertWith, .ref .mut ty, .ptr p, .ref .mut inner =>
+            match borrowLeaseV2 mem .mut inner ty (.option dstTy) p with
+            | .fault k => .fault k
+            | .ok (.optionVal (some x)) _ => finish x
+            | .ok (.optionVal none) _ =>
+              enterCalleeV2 frame [] cm callee cb [(env, f)]
+                (ls ++ [.immediate (some (.ptr p))]) mem dst (some exit)
+            | _ => .fault .unsupported
+          | _, _, _, _ => .fault .undefined
+    | _ => .fault .unsupported
+  | _, _ => .fault .unsupported
+
+/-- A predicate inspects an error in the original result slot. Read
+that slot back before ending its lifetime. A constructor runs only on
+None, so storing its result cannot overwrite another owner. -/
+noncomputable def resumeEditV2 (body : Body) (frame : FrameState)
+    (m : MemoryState) (cm : CallerMemory) (via : CallVia) (args : List Operand)
+    (dst : Place) (exit : BasicBlockId) (ret : MirTy) (v : Val) :
+    StepResult State TerminalOut :=
+  let caller := { frame with locals := frame.locals.take body.locals.length }
+  let saved := frame.locals.drop body.locals.length
+  match getElem? body.locals dst.localId, via, saved, v with
+  | some ty, .boundMap, [.immediate (some (.bool upper))], _ =>
+    match endpointPayloadV2 ty with
+    | some (.vec (.int .i8 false)) =>
+      if !MirTy.beq ret (.vec (.int .i8 false)) then .fault .unsupported
+      else putAdapterResultV2 body caller m cm dst exit ty
+        (.adtVal (if upper then 1 else 0) (.tuple [v]))
+    | _ => .fault .unsupported
+  | some ty, .resultAndThen, [], _ =>
+    if !MirTy.beq ty ret then .fault .unsupported
+    else putAdapterResultV2 body caller m cm dst exit ty v
+  | some ty, .resultInspectErr, [.indirect slot], .unit =>
+    match loadIndirectV2 m ty slot with
+    | .error k => .fault k
+    | .ok none => .fault .undefined
+    | .ok (some result) =>
+      match deallocateFrameLocalsV2 m saved with
+      | .error k => .fault k
+      | .ok m1 => putAdapterResultV2 body caller m1 cm dst exit ty result
+  | some (.ref .mut inner), .optionInsertWith, [.immediate (some (.ptr p))], _ =>
+    match args with
+    | [.move ⟨id, []⟩, _] =>
+      match getElem? body.locals id, p.allocId with
+      | some (.ref .mut ty), some aid =>
+        if !MirTy.beq inner ret then .fault .unsupported
+        else match storeIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩ (.adtVal 1 (.tuple [v])) with
+        | .error k => .fault k
+        | .ok m1 =>
+          let out := MirTy.ref .mut inner
+          match borrowLeaseV2 m1 .mut inner ty (.option out) p with
+          | .fault k => .fault k
+          | .ok (.optionVal (some x)) _ => putAdapterResultV2 body caller m1 cm dst exit out x
+          | _ => .fault .unsupported
+      | _, _ => .fault .unsupported
+    | _ => .fault .unsupported
+  | _, _, _, _ => .fault .unsupported
+
+/-- Equal size and alignment preserve capacity in this specialization
+of the consuming map. Capture binds the function item to the callee
+and checks both Global allocators. The only owning field is an
+external page lease, which the callback moves into the output pair.
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/in_place_collect.rs:305-345,366-401
+"debug_assert_eq!(src_cap * size_of::<I::Src>(), dst_cap * size_of::<T>());"
+"ptr::write(sink.dst, item);" and "Vec::from_parts(dst_buf, len, dst_cap)".
+No consumer can observe the mixed prefix and suffix or resume after a
+panic, as this rule requires abort. -/
+noncomputable def pathInputV2 (m : MemoryState) (cb : Body) (mapper : Nat) (name : String)
+    (ty : MirTy) (v : Val) (dst : MirTy) : Except FaultKind Val :=
+  match ty, v, cb.locals, dst with
+  | .struct_ _ [.vec src, .fnDef stored], .tuple [vec, .unit],
+      ret :: item :: _, .vec elem =>
+    match src, elem with
+    | .struct_ l fields, .struct_ r out =>
+      if !Nat.beq stored mapper || stringIsEmpty name || !stringBeq cb.identity name ||
+          !Nat.beq cb.argumentCount 1 || !isFrameCursor ty ||
+          !isPathElement elem || !MirTy.beq item src || !MirTy.beq ret elem ||
+          !MirTy.beqList fields out || !Nat.beq l.size r.size ||
+          !Nat.beq l.alignLog2 r.alignLog2 || !Nat.blt 0 l.size then .error .unsupported
+      else match ownedValidInMem m true (.vec src) vec with
+        | .error k => .error k
+        | .ok () => .ok vec
+    | _, _ => .error .unsupported
+  | _, _, _, _ => .error .unsupported
+
+/-- A consumed prefix of length i has been converted. The next
+unread input is also the location to write the next output. -/
+noncomputable def pathSlotV2 (vec : Val) (i : Nat) (ty : MirTy) :
+    Except FaultKind (Option MemPlace) :=
+  match vec, layoutOfTyV2 ty with
+  | .vec buf cap n, some l =>
+    if !Nat.ble n.toNat cap.toNat || !Nat.ble i n.toNat then .error .undefined
+    else if Nat.beq i n.toNat then .ok none
+    else match buf.allocId with
+      | some aid =>
+        if !Nat.beq buf.offsetBytes.toNat 0 then .error .unsupported
+        else .ok (some ⟨aid, i * l.size⟩)
+      | none => .error .undefined
+  | _, _ => .error .unsupported
+
+noncomputable def advancePathV2 (body : Body) (frame : FrameState)
+    (m : MemoryState) (cm : CallerMemory) (callee : DefId) (cb : Body)
+    (dst : Place) (exit : BasicBlockId) (vec : Val) (i : Nat) :
+    StepResult State TerminalOut :=
+  match cb.locals with
+  | elem :: item :: _ =>
+    if !Nat.beq frame.locals.length body.locals.length then .fault .unsupported
+    else match pathSlotV2 vec i item with
+      | .error k => .fault k
+      | .ok none => putAdapterResultV2 body frame m cm dst exit (.vec elem) vec
+      | .ok (some slot) =>
+        match loadIndirectV2 m item slot with
+        | .error k => .fault k
+        | .ok none => .fault .undefined
+        | .ok (some x) =>
+          let saved := frame.locals ++
+            [.immediate (some vec), .immediate (some (usizeScalarVal i))]
+          enterCalleeV2 frame [] cm callee cb [(item, x)] saved m dst (some exit)
+  | _ => .fault .unsupported
+
+noncomputable def startPathV2 (mapper : Nat) (name : String) (body : Body) (frame : FrameState)
+    (m : MemoryState) (cm : CallerMemory) (callee : DefId) (cb : Body)
+    (args : List Operand) (dst : Place) (elem : MirTy) (exit : BasicBlockId) :
+    StepResult State TerminalOut :=
+  match evalArgOperandsV2 body.locals frame.locals m args with
+  | .error k => .fault k
+  | .ok ([(ty, v)], ls, mem) =>
+    match getElem? ls dst.localId, pathInputV2 mem cb mapper name ty v (.vec elem) with
+    | _, .error k => .fault k
+    | some .dead, _ => .fault .undefined
+    | none, _ => .fault .unsupported
+    | some _, .ok vec =>
+      advancePathV2 body { frame with locals := ls } mem cm callee cb dst exit vec 0
+  | _ => .fault .unsupported
+
+noncomputable def resumePathV2 (body : Body) (frame : FrameState)
+    (m : MemoryState) (cm : CallerMemory) (callee : DefId) (cb : Body)
+    (dst : Place) (exit : BasicBlockId) (value : Val) : StepResult State TerminalOut :=
+  match frame.locals.drop body.locals.length, cb.locals with
+  | [.immediate (some vec), .immediate (some (.scalar pos))], elem :: _ =>
+    let i := pos.bits.toNat
+    match pathSlotV2 vec i elem with
+    | .error k => .fault k
+    | .ok none => .fault .unsupported
+    | .ok (some slot) =>
+      match storeIndirectV2 m elem slot value with
+      | .error k => .fault k
+      | .ok mem =>
+        let caller := { frame with locals := frame.locals.take body.locals.length }
+        advancePathV2 body caller mem cm callee cb dst exit vec (i + 1)
+  | _, _ => .fault .unsupported
+
 /-- The fresh vector stays inaccessible to user code. Each element is
 written only after the mapper returns. Publish the header at exhaustion. -/
 noncomputable def advanceCollectV2 (body : Body) (frame : FrameState)
@@ -2323,6 +2583,8 @@ noncomputable def startSliceFoldV2 (p : Program) (unwind : UnwindAction)
   match p.panicStrategy, args, dstTy with
   | .abort, [.move ⟨_, []⟩], .vec elem =>
     match via with
+    | .pathCollect mapper name =>
+      startPathV2 mapper name body frame mem cm callee cb args dst elem exit
     | .collectMap => startCollectV2 p unwind body frame mem cm callee cb args dst elem exit
     | _ => .fault .unsupported
   | .abort, [.move ⟨_, []⟩], .option (.int .isize false) =>
@@ -2439,6 +2701,9 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
           | none => .fault .unsupported
           | some retTy =>
             match via with
+            | .boundMap | .resultAndThen | .resultInspectErr | .optionInsertWith =>
+              attachCallers callers (startEditV2 p.panicStrategy via body frame mem callerMem
+                callee calleeBody args dst dstTy exit)
             | .optionMap | .optionMapOr | .optionNoneOr | .boolThen =>
               match prepareOptionMapV2 via body calleeBody frame mem args dst dstTy with
               | .error k => .fault k
@@ -2450,7 +2715,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
             | .chainNext inserted =>
               attachCallers callers (startChildChainV2 p body frame mem callerMem
                 callee inserted calleeBody args dst dstTy exit)
-            | .prefixCount | .mappedSum | .mapNext | .collectMap | .extendMap | .windowsAll =>
+            | .pathCollect _ _ | .prefixCount | .mappedSum | .mapNext | .collectMap | .extendMap | .windowsAll =>
               attachCallers callers (startSliceFoldV2 p unwind via body
                 frame mem callerMem callee calleeBody args dst dstTy exit)
             | .refPartialEq _ =>
@@ -2944,6 +3209,11 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                 match getElem? callerBody.basicBlocks caller.blockIdx with
                 | none => .fault .unsupported
                 | some callerBb =>
+                  let edit (via : CallVia) (callee : DefId) (args : List Operand) :=
+                    attachCallers rest (
+                      if !Nat.beq caller.stmtIdx callerBb.statements.length ||
+                          !Nat.beq callee frame.defId then .fault .unsupported
+                      else resumeEditV2 callerBody caller mem1 callerMem via args dst t retTy retVal)
                   match callerBb.terminator with
                   | .callVia .windowsAll callee args _ _ _ =>
                     attachCallers rest (
@@ -2966,6 +3236,20 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                         .fault .unsupported
                       else putAdapterResultV2 callerBody caller mem1 callerMem dst t
                         (.option retTy) (.optionVal (some retVal)))
+                  | .callVia .boundMap callee args _ _ _ =>
+                    edit .boundMap callee args
+                  | .callVia .resultAndThen callee args _ _ _ =>
+                    edit .resultAndThen callee args
+                  | .callVia .resultInspectErr callee args _ _ _ =>
+                    edit .resultInspectErr callee args
+                  | .callVia .optionInsertWith callee args _ _ _ =>
+                    edit .optionInsertWith callee args
+                  | .callVia (.pathCollect _ name) callee _ _ _ _ =>
+                    attachCallers rest (
+                      if !Nat.beq caller.stmtIdx callerBb.statements.length ||
+                          !Nat.beq callee frame.defId || stringIsEmpty name ||
+                          !stringBeq body.identity name then .fault .unsupported
+                      else resumePathV2 callerBody caller mem1 callerMem callee body dst t retVal)
                   | .callVia .collectMap callee _ _ _ _ =>
                     attachCallers rest (
                       if !Nat.beq caller.stmtIdx callerBb.statements.length ||
@@ -3381,7 +3665,8 @@ on completion and on propagation out of a callback. -/
 noncomputable def releaseFoldTb (st : StateTb) (pending : Option IteratorFoldTb) :
     Except FaultKind StateTb :=
   match pending with
-  | Option.none | Option.some (.mapped _ _ _ _ _) => .ok st
+  | Option.none | Option.some (.path _ _ _) | Option.some (.mapped _ _ _ _ _) => .ok st
+  | Option.some (.inspect fid slot)
   | Option.some (.extend fid _ _ _ slot _ _) =>
     tbExitFrameAndClean st fid [.indirect slot]
   | Option.some (.collect (.tuple [.vec p cap n, _]) (.seq [t, _]) slot _ (.vec _ _ len)) =>
@@ -3394,29 +3679,179 @@ noncomputable def releaseFoldTb (st : StateTb) (pending : Option IteratorFoldTb)
     deallocateLocalTb st (.indirect slot)
   | Option.some (.zipPrefix _ _ _ _ mp) => deallocateLocalTb st (.indirect mp)
   | Option.some (.optionMap fid)
+  | Option.some (.boundMap fid _)
+  | Option.some (.insert fid _ _ _)
   | Option.some (.chainNext fid _)
   | Option.some (.mapNext fid) | Option.some (.windows fid _ _ _ _) =>
     match miriExitCallFrame st.mem st.tbState fid with
     | .err _ _ => .error .undefined
     | .ok tbEnd => .ok { st with tbState := tbEnd }
 
+/-- Both by-value arguments enter one frame in source order,
+including the environment on a short circuit. A nested call can
+use the protected tags until releaseFoldTb exits that frame. -/
+noncomputable def callbackLoansTb (params : TbTypeMeta) (st : StateTb)
+    (lhs rhs : MirTy × Val) (lt rt : TbTagVal) :
+    Except FaultKind (Nat × StateTb × TbTagVal × TbTagVal) :=
+  let tys := [lhs.1, rhs.1]
+  let vs := [lhs.2, rhs.2]
+  if !checkArgsMatchV2 vs tys || !entryRefsValidTb params st.mem 1 tys vs ||
+      !ownedTreeOkV2 st.mem tys vs ||
+      !spansPairwiseDisjoint (tbEntryValueSpans params st.mem 1 tys vs []) then .error .undefined
+  else
+    let fid := st.nextFrameId
+    match miriBeginFrame st.tbState fid with
+    | .err _ _ => .error .undefined
+    | .ok tb =>
+      let s := { st with nextFrameId := fid + 1, tbState := tb }
+      match tbRetagParamsLoop params s (Option.some fid) 1 tys vs [lt, rt] [] with
+      | .error k => .error k
+      | .ok (s1, [a, b]) => .ok (fid, s1, a, b)
+      | _ => .error .unsupported
+
+/-- The transient frame outlives the FnOnce call. Move an owned
+result only after releasing its protectors. The inspected result also
+has a private stack slot to retire. -/
+noncomputable def finishEditTb (body : Body) (f : FrameTb) (rest : List FrameTb)
+    (st : StateTb) (dst : Place) (ty : MirTy) (exit : BasicBlockId) (v : Val) (tag : TbTagVal) :
+    StepResult StateTb TerminalOut :=
+  match releaseFoldTb st f.pending with
+  | .error k => .fault k
+  | .ok done =>
+    finishCallbackTb body { f with pending := Option.none } rest done dst ty exit v tag
+
+/-- Return a new loan on the payload before releasing the protector
+of the original option. No pointer is derived from a copied value. -/
+noncomputable def finishInsertTb (body : Body) (f : FrameTb) (rest : List FrameTb)
+    (st : StateTb) (dst : Place) (inner : MirTy) (exit : BasicBlockId)
+    (x : Val) (loan : TbTagVal) : StepResult StateTb TerminalOut :=
+  let ty := MirTy.ref .mut inner
+  match tbReborrowVal st Option.none .default_ false ty x loan { isFreeze := true }
+      Option.none with
+  | .error k => .fault k
+  | .ok (s, tag) => finishEditTb body f rest s dst ty exit x tag
+
+/-- An inspection borrows the active error field of the result.
+Promote the result to memory with its original field tags, project
+through the discriminant, then pass a reborrow to the callback. A key encoder
+gets the active field tag and keeps the discriminant in the suspended
+frame. See editSignatureV2 for the contracts. -/
+noncomputable def startEditTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (via : CallVia) (callee : DefId) (cb : Body) (args : List Operand)
+    (typed : List (MirTy × Val)) (tags : List TbTagVal)
+    (dst : Place) (dstTy : MirTy) (exit : BasicBlockId) : StepResult StateTb TerminalOut :=
+  match p.panicStrategy, args, typed, tags with
+  | .abort, [.move ⟨_, []⟩, .move ⟨_, []⟩], [(src, v), (env, g)], [tag, gt] =>
+    if !editSignatureV2 via cb src env dstTy then .fault .unsupported
+    else
+      let callerMeta := lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta
+      let params : TbTypeMeta := { implicitWrites := callerMeta.implicitWrites
+                                   structFieldFacts := callerMeta.structFieldFacts }
+      match callbackLoansTb params st (src, v) (env, g) tag gt with
+      | .error k => .fault k
+      | .ok (fid, s, loan, closure) =>
+        let caller := { f with pending := Option.some (.optionMap fid) }
+        match via, src, v, dstTy with
+        | .boundMap, _, .adtVal 2 (.tuple []), _ =>
+          finishEditTb body caller rest s dst dstTy exit
+            (.adtVal 2 (.tuple [])) (.some (.seq []))
+        | .boundMap, _, .adtVal i (.tuple [x]), _ =>
+          match boundEncoderV2 cb src env dstTy, loan with
+          | some (receiver, key), .some (.seq [t]) =>
+            if !Nat.ble i 1 then .fault .undefined
+            else
+              let saved := { f with pending := Option.some (.boundMap fid i) }
+              enterCalleeTb progMeta p saved rest s callee cb [receiver, (key, x)]
+                [.none, t] dst (Option.some exit)
+          | _, _ => .fault .unsupported
+        | .resultAndThen, _, .adtVal 0 (.tuple [.unit]), _ =>
+          enterCalleeTb progMeta p caller rest s callee cb [(env, g), (.unit, .unit)]
+            [closure, .none] dst (Option.some exit)
+        | .resultAndThen, _, .adtVal 1 (.tuple [x]), _ =>
+          finishEditTb body caller rest s dst dstTy exit (.adtVal 1 (.tuple [x])) loan
+        | .resultInspectErr, _, .adtVal 0 (.tuple [_]), _ =>
+          finishEditTb body caller rest s dst dstTy exit v loan
+        | .resultInspectErr, .adtEnum _ [_, .struct_ _ [err]], .adtVal 1 _, _ =>
+          let argTy := MirTy.ref .shared err
+          let cbMeta := lookupBodyTbMeta callee cb.tbMeta progMeta.bodyMeta
+          match evalRefRvalueTb cbMeta 2 [src] [.immediate (Option.some v)] [loan] s
+              argTy .shared ⟨0, [.downcast 1, .field 0 err]⟩ p.vtables with
+          | .error k => .fault k
+          | .ok (arg, t, [.indirect slot], _, s1) =>
+            let saved := { f with pending := Option.some (.inspect fid slot) }
+            enterCalleeTb progMeta p saved rest s1 callee cb [(env, g), (argTy, arg)]
+              [closure, t] dst (Option.some exit)
+          | .ok _ => .fault .unsupported
+        | .optionInsertWith, .ref .mut ty, .ptr ptr, .ref .mut inner =>
+          let saved := { f with pending := Option.some (.insert fid ty ptr loan) }
+          match tbBorrowOption s .mut ty inner (.option dstTy) ptr loan with
+          | .error k => .fault k
+          | .ok (s1, .optionVal (Option.some x), .some t) =>
+            finishInsertTb body saved rest s1 dst inner exit x t
+          | .ok (s1, .optionVal Option.none, _) =>
+            enterCalleeTb progMeta p saved rest s1 callee cb [(env, g)]
+              [closure] dst (Option.some exit)
+          | _ => .fault .unsupported
+        | _, _, _, _ => .fault .undefined
+  | _, _, _, _ => .fault .unsupported
+
+/-- Recover the original result (including its provenance) after an
+inspection. For get_or_insert_with, write the new variant through the
+exclusive tag before borrowing the stored element. -/
+noncomputable def resumeEditTb (body : Body) (f : FrameTb) (rest : List FrameTb)
+    (st : StateTb) (via : CallVia) (dst : Place) (dstTy : MirTy)
+    (exit : BasicBlockId) (ret : MirTy) (v : Val) (tag : TbTagVal) :
+    StepResult StateTb TerminalOut :=
+  match via, f.pending, v with
+  | .boundMap, Option.some (.boundMap _ i), _ =>
+    match endpointPayloadV2 dstTy with
+    | some (.vec (.int .i8 false)) =>
+      if !Nat.ble i 1 || !MirTy.beq ret (.vec (.int .i8 false)) then .fault .unsupported
+      else finishEditTb body f rest st dst dstTy exit
+        (.adtVal i (.tuple [v])) (.some (.seq [tag]))
+    | _ => .fault .unsupported
+  | .resultAndThen, Option.some (.optionMap _), _ =>
+    if !MirTy.beq ret dstTy then .fault .unsupported
+    else finishEditTb body f rest st dst dstTy exit v tag
+  | .resultInspectErr, Option.some (.inspect _ slot), .unit =>
+    match loadIndirectTb st dstTy slot (tbLookupRootTag slot.allocId st.allocRootTags) with
+    | .error k => .fault k
+    | .ok (_, Option.none, _) => .fault .undefined
+    | .ok (s, Option.some result, t) => finishEditTb body f rest s dst dstTy exit result t
+  | .optionInsertWith, Option.some (.insert _ ty ptr loan), _ =>
+    if !MirTy.beq dstTy (.ref .mut ret) || !isLeafRun ret then .fault .unsupported
+    else match ptr.allocId with
+      | Option.none => .fault .undefined
+      | Option.some aid =>
+        let slot : MemPlace := ⟨aid, ptr.offsetBytes.toNat⟩
+        match storeIndirectTb st ty slot (tbExtractPtrTag? loan) (.adtVal 1 (.tuple [v]))
+            (.some (.seq [tag])) with
+        | .error k => .fault k
+        | .ok s =>
+          match tbBorrowOption s .mut ty ret (.option dstTy) ptr loan with
+          | .error k => .fault k
+          | .ok (s1, .optionVal (Option.some x), .some t) =>
+            finishInsertTb body f rest s1 dst ret exit x t
+          | _ => .fault .unsupported
+  | _, _, _ => .fault .unsupported
+
 /-- On Some, retain the outer frame until the predicate returns.
 The second borrow at the predicate entry descends from the protected
 payload. No reference escapes through the Boolean result. -/
 noncomputable def evalNoneOrTb (progMeta : TbProgramMeta) (p : Program)
     (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
-    (callee : DefId) (cb : Body) (args : List (MirTy × Val)) (tag : TbTagVal)
+    (callee : DefId) (cb : Body) (args : List (MirTy × Val)) (tag envTag : TbTagVal)
     (dst : Place) (dstTy : MirTy) (target : BasicBlockId) :
     StepResult StateTb TerminalOut :=
   match args, selectNoneOrV2 cb dstTy args with
   | _, .error k => .fault k
-  | [(ty, v), _], .ok (absent, payload) =>
+  | [(ty, v), env], .ok (absent, payload) =>
     let callerMeta := lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta
     let params : TbTypeMeta := { implicitWrites := callerMeta.implicitWrites }
-    if !entryRefsValidTb params st.mem 1 [ty] [v] then .fault .undefined
-    else match tbBeginTransientSliceCall params { isFreeze := true } st ty v tag with
+    match callbackLoansTb params st (ty, v) env tag envTag with
       | .error k => .fault k
-      | .ok (fid, s, loan) =>
+      | .ok (fid, s, loan, closure) =>
         let pending := Option.some (IteratorFoldTb.optionMap fid)
         match payload with
         | Option.none =>
@@ -3427,7 +3862,7 @@ noncomputable def evalNoneOrTb (progMeta : TbProgramMeta) (p : Program)
           match ty, loan with
           | .option _, .some t | .adtEnum _ _, .some (.seq [t]) =>
             enterCalleeTb progMeta p { f with pending := pending } rest s callee cb
-              typed [.none, t] dst (Option.some target)
+              typed [closure, t] dst (Option.some target)
           | _, _ => .fault .unsupported
   | _, _ => .fault .unsupported
 
@@ -3701,6 +4136,47 @@ noncomputable def advanceCollectTb (progMeta : TbProgramMeta) (p : Program)
             rest s2 callee cb [(param, receiver), (item, x)] [loan, argTag] dst (Option.some exit)
   | _, _ => .fault .unsupported
 
+/-- Keep the original buffer tag throughout the in-place map. Load
+each field with its own provenance before entering the callback. See
+pathInputV2 for the allocation and specialization checks. -/
+noncomputable def advancePathTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (dst : Place) (exit : BasicBlockId)
+    (vec : Val) (tag : TbTagVal) (i : Nat) : StepResult StateTb TerminalOut :=
+  match cb.locals with
+  | elem :: item :: _ =>
+    match pathSlotV2 vec i item with
+    | .error k => .fault k
+    | .ok Option.none =>
+      finishCallbackTb body { f with pending := Option.none } rest st
+        dst (.vec elem) exit vec tag
+    | .ok (Option.some slot) =>
+      match loadIndirectTb st item slot (tbExtractPtrTag? tag) with
+      | .error k => .fault k
+      | .ok (_, Option.none, _) => .fault .undefined
+      | .ok (s, Option.some x, t) =>
+        let caller := { f with pending := Option.some (.path vec tag i) }
+        enterCalleeTb progMeta p caller rest s callee cb [(item, x)] [t] dst (Option.some exit)
+  | _ => .fault .unsupported
+
+noncomputable def startPathTb (mapper : Nat) (name : String) (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (args : List Operand)
+    (typed : List (MirTy × Val)) (tags : List TbTagVal)
+    (dst : Place) (dstTy : MirTy) (exit : BasicBlockId) : StepResult StateTb TerminalOut :=
+  match p.panicStrategy, args, typed, tags with
+  | .abort, [.move ⟨_, []⟩], [(ty, v)], [.seq [tag, _]] =>
+    match pathInputV2 st.mem cb mapper name ty v dstTy with
+    | .error k => .fault k
+    | .ok (.vec buf cap len) =>
+      -- An empty iterator still transfers its allocation. Check the tag
+      -- even if no callback reads a frame before the final transfer.
+      if buf.allocId.isSome && (tbExtractPtrTag? tag).isNone then .fault .undefined
+      else advancePathTb progMeta p body f rest st callee cb dst exit
+        (.vec buf cap len) tag 0
+    | .ok _ => .fault .undefined
+  | _, _, _, _ => .fault .unsupported
+
 /-- End a run in the state `st`, and give the caller `out`. `st` is the state
 after the exit of the first frame, whose protectors are gone, because the caller
 goes on from there. `ret` is the value in `out` with its type and tags, or
@@ -3757,6 +4233,11 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
             | .callVia .prefixCount _ _ _ _ uw
             | .callVia (.chainNext _) _ _ _ _ uw
             | .callVia .mapNext _ _ _ _ uw
+            | .callVia .boundMap _ _ _ _ uw
+            | .callVia .resultAndThen _ _ _ _ uw
+            | .callVia .resultInspectErr _ _ _ _ uw
+            | .callVia .optionInsertWith _ _ _ _ uw
+            | .callVia (.pathCollect _ _) _ _ _ _ uw
             | .callVia .collectMap _ _ _ _ uw
             | .callVia .extendMap _ _ _ _ uw
             | .callVia .mappedSum _ _ _ _ uw | .callIndirect _ _ _ _ _ uw =>
@@ -4233,6 +4714,9 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
                   let caller := { f with
                     frame := { f.frame with locals := locals1 }
                     localTags := lTags1 }
+                  let edit (op : CallVia) :=
+                    tbContinueStep (startEditTb progMeta p callerBody caller rest st1 op callee
+                      calleeBody args typedArgs argTags dst dstTy exit)
                   match via with
                   | Option.none =>
                     tbContinueStep (enterCalleeTb progMeta p caller rest st1 callee calleeBody
@@ -4249,6 +4733,13 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
                   | Option.some .mapNext =>
                     tbContinueStep (startMapNextTb progMeta p callerBody caller rest st1 callee
                       calleeBody args typedArgs argTags dst dstTy exit)
+                  | Option.some .boundMap => edit .boundMap
+                  | Option.some .resultAndThen => edit .resultAndThen
+                  | Option.some .resultInspectErr => edit .resultInspectErr
+                  | Option.some .optionInsertWith => edit .optionInsertWith
+                  | Option.some (.pathCollect mapper name) =>
+                    tbContinueStep (startPathTb mapper name progMeta p callerBody caller
+                      rest st1 callee calleeBody args typedArgs argTags dst dstTy exit)
                   | Option.some .collectMap =>
                     startCollectTb progMeta p callerBody caller rest st1 callee
                       calleeBody args typedArgs argTags dst dstTy exit unwind
@@ -4266,8 +4757,8 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
                       calleeBody args typedArgs argTags dst dstTy exit)
                   | Option.some .optionNoneOr =>
                     match argTags with
-                    | [tag, _] => tbContinueStep (evalNoneOrTb progMeta p callerBody caller rest st1 callee
-                        calleeBody typedArgs tag dst dstTy exit)
+                    | [tag, env] => tbContinueStep (evalNoneOrTb progMeta p callerBody caller rest st1 callee
+                        calleeBody typedArgs tag env dst dstTy exit)
                     | _ => .fault .unsupported
                   | Option.some .optionMapOr =>
                     match selectOptionMapOrV2 calleeBody dstTy typedArgs with
@@ -4655,6 +5146,11 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                 else
                   match caller.pending with
                   | Option.some pending =>
+                    let edit (op : CallVia) (callee : DefId) (v : Val) :
+                        StepResult StateTb (TerminalOut × StateTb) :=
+                      if !Nat.beq callee f.frame.defId then .fault .unsupported
+                      else tbContinueStep (resumeEditTb callerBody caller rest st2' op
+                        dst dstTy t retTy v retTag')
                     match callerBb.terminator, retVal with
                     | .callVia .optionNoneOr callee _ _ _ _, .bool b =>
                       if !Nat.beq callee f.frame.defId || !MirTy.beq retTy .bool ||
@@ -4716,6 +5212,29 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                               { caller with pending := Option.none } rest s dst dstTy t
                               (.optionVal (Option.some v)))
                       | _ => .fault .unsupported
+                    | .callVia .boundMap callee _ _ _ _, v =>
+                      edit .boundMap callee v
+                    | .callVia .resultAndThen callee _ _ _ _, v =>
+                      edit .resultAndThen callee v
+                    | .callVia .resultInspectErr callee _ _ _ _, v =>
+                      edit .resultInspectErr callee v
+                    | .callVia .optionInsertWith callee _ _ _ _, v =>
+                      edit .optionInsertWith callee v
+                    | .callVia (.pathCollect _ name) callee _ _ _ _, v =>
+                      if !Nat.beq callee f.frame.defId || stringIsEmpty name ||
+                          !stringBeq body.identity name then .fault .unsupported
+                      else match pending with
+                        | .path vec tag i =>
+                          match pathSlotV2 vec i retTy with
+                          | .error k => .fault k
+                          | .ok Option.none => .fault .unsupported
+                          | .ok (Option.some slot) =>
+                            match storeIndirectTb st2' retTy slot (tbExtractPtrTag? tag) v retTag' with
+                            | .error k => .fault k
+                            | .ok s =>
+                              tbContinueStep (advancePathTb progMeta p callerBody caller
+                                rest s callee body dst t vec tag (i + 1))
+                        | _ => .fault .unsupported
                     | .callVia .collectMap callee _ _ _ _, v =>
                       if !Nat.beq callee f.frame.defId then .fault .unsupported
                       else match storeCollectTb st2' pending v retTag' with

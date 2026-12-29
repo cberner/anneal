@@ -2638,6 +2638,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .cowFromVec
               | .cowIdentity
               | .cowIntoOwned
+              | .borrowKey | .rangeKeyBound _ | .rangeFullBound
               | .boundAsRef
               | .vecIndexFull
               | .vecIndexRange
@@ -2651,6 +2652,12 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .optionOrRange
               | .resultMapSome
               | .boolThenSome
+              | .vecIsEmpty
+              | .vecClearWord
+              | .vecTakeWord
+              | .sliceFirstWord
+              | .sliceReverseWord
+              | .optionGtWordRef
               | .optionEqWordRef
               | .dequeExtend
               | .dequePushFront

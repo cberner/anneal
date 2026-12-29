@@ -23,36 +23,36 @@ def receiver (g : Guard) (page : Bytes) :=
 
 def field (tb fixed key : Bool) : Body :=
   if tb then
-    if key then (if fixed then RangeMir.body_80 else RangeMir.body_79)
-    else if fixed then RangeMir.body_88 else RangeMir.body_87
+    if key then (if fixed then RangeMir.body_84 else RangeMir.body_83)
+    else if fixed then RangeMir.body_92 else RangeMir.body_91
   else
-    if key then (if fixed then RangeSeq.body_80 else RangeSeq.body_79)
-    else if fixed then RangeSeq.body_88 else RangeSeq.body_87
+    if key then (if fixed then RangeSeq.body_84 else RangeSeq.body_83)
+    else if fixed then RangeSeq.body_92 else RangeSeq.body_91
 
 def decoder (tb fixed : Bool) : Body :=
-  if tb then (if fixed then RangeMir.body_103 else RangeMir.body_102)
-  else if fixed then RangeSeq.body_103 else RangeSeq.body_102
+  if tb then (if fixed then RangeMir.body_111 else RangeMir.body_110)
+  else if fixed then RangeSeq.body_111 else RangeSeq.body_110
 
 def Linked (tb : Bool) :=
   let p := if tb then RangeMir.program else RangeSeq.program
   let atSite := fun (i : Nat) (body : Body) (path : String) =>
     p.bodies[i]? = some body ∧ NativeView.Dependency p i false path
-  atSite 79 (field tb false true)
+  atSite 83 (field tb false true)
     "tree_store::btree_iters::EntryGuard::<&[u8], &[u8]>::key" ∧
-  atSite 80 (field tb true true)
+  atSite 84 (field tb true true)
     "tree_store::btree_iters::EntryGuard::<u64, u64>::key" ∧
-  atSite 87 (field tb false false)
+  atSite 91 (field tb false false)
     "tree_store::btree_iters::EntryGuard::<&[u8], &[u8]>::value" ∧
-  atSite 88 (field tb true false)
+  atSite 92 (field tb true false)
     "tree_store::btree_iters::EntryGuard::<u64, u64>::value" ∧
-  atSite 102 (decoder tb false) "<&[u8] as types::Value>::from_bytes" ∧
-  atSite 103 (decoder tb true) "<u64 as types::Value>::from_bytes"
+  atSite 110 (decoder tb false) "<&[u8] as types::Value>::from_bytes" ∧
+  atSite 111 (decoder tb true) "<u64 as types::Value>::from_bytes"
 
 def Returns (tb fixed key : Bool) (g : Guard) (page data : Bytes) :=
   let out := Point.asValue fixed data
   Dispatch.Trace (field tb fixed key) [receiver g page]
-    [.call 93 [Point.immutable g.page page] (.page page),
-     .call (if fixed then 103 else 102) [.bytes data] out] out ∧
+    [.call 101 [Point.immutable g.page page] (.page page),
+     .call (if fixed then 111 else 110) [.bytes data] out] out ∧
   Dispatch.Trace (decoder tb fixed) [.bytes data] [] out
 
 def Pair (fixed : Bool) (w : World) (g : Guard) (e : Entry) :=

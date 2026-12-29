@@ -323,9 +323,19 @@ pub(super) fn check_core_call<'tcx>(
         | ir::CoreCallOp::VecIntoIterNextBack => fn_args
             .types()
             .next()
-            .and_then(|t| super::calls::lease_path(tcx, t))
-            .and_then(|(_, elem, _)| super::types::ty(tcx, elem).ok()),
-        ir::CoreCallOp::VecPop => fn_args
+            .and_then(|t| {
+                super::calls::lease_path(tcx, t)
+                    .map(|(_, elem, _)| elem)
+                    .or_else(|| super::calls::frame_source(tcx, t, true))
+            })
+            .and_then(|elem| super::types::ty(tcx, elem).ok()),
+        // Both forms of Vec::is_empty read only the length. "self.len() == 0"
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L3085-L3087
+        // Require the frame itself as T. A frame nested inside another
+        // element does not authorize skipping that element's other fields.
+        ir::CoreCallOp::VecPop
+        | ir::CoreCallOp::VecIsEmpty
+        | ir::CoreCallOp::Vec { op: ir::VecOp::IsEmpty } => fn_args
             .types()
             .next()
             .and_then(|elem| super::types::ty(tcx, elem).ok())
@@ -346,6 +356,7 @@ pub(super) fn check_core_call<'tcx>(
         | ir::CoreCallOp::SliceIter
         | ir::CoreCallOp::SliceZip
         | ir::CoreCallOp::SliceIntoIter
+        | ir::CoreCallOp::SliceLast { .. }
         | ir::CoreCallOp::SliceNext => fn_args
             .types()
             .flat_map(|arg| arg.walk().filter_map(|a| a.as_type()))
@@ -354,15 +365,24 @@ pub(super) fn check_core_call<'tcx>(
         _ => path_item,
     };
     let handle = match op {
+        ir::CoreCallOp::DefaultVal { ty } if ty.is_batch_default() => ty.adt_option_payload(),
         ir::CoreCallOp::OptionExpect { inner } if inner.owned_lease_payload() => Some(inner),
         ir::CoreCallOp::ResultIsErr { ok_ty: ok, .. }
         | ir::CoreCallOp::TryBranchResult { ok, .. }
         | ir::CoreCallOp::FromResidualResult { ok, .. }
         | ir::CoreCallOp::OptionIsSome { inner: ok }
         | ir::CoreCallOp::OptionIsNone { inner: ok } => Some(ok),
-        ir::CoreCallOp::OptionBorrow { inner, .. } if inner.is_leaf_cursor() => Some(inner),
+        ir::CoreCallOp::OptionBorrow { inner, .. }
+            if inner.is_leaf_cursor() || inner.is_path_position() =>
+        {
+            Some(inner)
+        }
+        ir::CoreCallOp::OptionTake { inner } if inner.is_path_position() => Some(inner),
         ir::CoreCallOp::OptionExpect { inner: ir::Ty::Ref { pointee, .. } }
-            if pointee.is_leaf_cursor() || pointee.is_cursor() =>
+            if pointee.is_leaf_cursor()
+                || pointee.is_cursor()
+                || pointee.is_path_position()
+                || pointee.is_path_element() =>
         {
             Some(&**pointee)
         }

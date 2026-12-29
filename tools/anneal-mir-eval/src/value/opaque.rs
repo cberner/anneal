@@ -61,7 +61,7 @@ pub(crate) fn is_service_arc_ref(ty: &Ty) -> bool {
         if arc_service_layout(pointee).is_some())
 }
 
-/// Four live loans and zero-sized markers (`isTxnRecord`).
+/// Four live loans, optional owned edit state and zero-sized markers.
 pub(crate) fn is_txn_record(ty: &Ty) -> bool {
     use super::{has_heap_handle_v2, is_data_ty_v2};
     let Ty::Struct(s) = ty else { return false };
@@ -70,6 +70,7 @@ pub(crate) fn is_txn_record(ty: &Ty) -> bool {
         Ty::Ref { mutability: Mutability::Shared, pointee: service },
         Ty::Ref { mutability: Mutability::Mut, pointee: queue },
         arc,
+        extra @ ..,
         Ty::Unit,
         Ty::Unit,
         Ty::Struct(marker),
@@ -82,6 +83,7 @@ pub(crate) fn is_txn_record(ty: &Ty) -> bool {
         && matches!(&**service, Ty::OpaqueHandle(l) if is_opaque_handle_admitted(l))
         && matches!(&**queue, Ty::Vec { elem } if is_data_ty_v2(elem) && !has_heap_handle_v2(elem))
         && is_service_arc_ref(arc)
+        && (extra.is_empty() || matches!(extra, [state] if super::is_edit_state(state)))
         && marker.layout.size == 0
         && marker.layout.align_log2 == 0
         && marker.layout.field_offsets == [0]

@@ -1175,6 +1175,13 @@ noncomputable def isBorrowedKey : MirTy → Bool
   | .ref .shared (.vec (.int .i8 false)) => true
   | _ => false
 
+/-- The keys of the reflexive Borrow and half-open RangeBounds contracts.
+Capture checks both implementations and the exact callback signature. -/
+def isBoundKeyRef : MirTy → Bool
+  | .ref .shared (.int .i64 false)
+  | .ref .shared (.ref .shared (.slice (.int .i8 false))) => true
+  | _ => false
+
 noncomputable def isBoundInput : MirTy → Bool
   | .int .isize false | .vec (.int .i8 false) => true
   | x => isBorrowedKey x
@@ -1267,6 +1274,38 @@ noncomputable def isStorageRecord : MirTy → Bool
 noncomputable def isLeafCursor : MirTy → Bool
   | .struct_ l [.opaqueHandle h, .int .isize false, .int .isize false] =>
     Nat.ble l.id 4294967295 && opaqueHandleAdmitted h
+  | _ => false
+
+/-- The editable position contains the path and a pinned leaf. Neither
+can contain any additional references to the transaction. -/
+noncomputable def isPathPosition : MirTy → Bool
+  | .struct_ _ [.vec e, leaf] => isPathElement e && isLeafCursor leaf
+  | _ => false
+
+/-- A queue of index pairs and its byte buffer. -/
+noncomputable def isBatchBuffer : MirTy → Bool
+  | .struct_ l [ring, .vec (.int .i8 false)] =>
+    Nat.ble l.id 4294967295 && (dequeSlotV2 ring).isSome
+  | _ => false
+
+noncomputable def isLeafRun : MirTy → Bool
+  | .struct_ _ [root, .enum e, .range (.int .isize false), entries, .int .i64 false] =>
+    isStorageRecord root && enumAdmitted e && isBatchBuffer entries
+  | _ => false
+
+noncomputable def isPendingInsert : MirTy → Bool
+  | .box (.struct_ _ [.enum e, .option (.vec (.int .i8 false)),
+      .option (.vec (.int .i8 false)), entries, .int .i64 false]) =>
+    enumAdmitted e && isBatchBuffer entries
+  | _ => false
+
+/-- A mutable cursor owns all of its pending work. In particular it
+cannot hold loans into its own path across a change to the path. -/
+noncomputable def isEditState (ty : MirTy) : Bool :=
+  match ty with
+  | .struct_ _ [.adtEnum _ [.struct_ _ [], .struct_ _ [pos]], .vec (.int .isize false),
+      .bool, .bool, .adtEnum _ [.struct_ _ [], .struct_ _ [run]], .option pending] =>
+    isPathPosition pos && isLeafRun run && isPendingInsert pending && isOwnedDataTyV2 ty
   | _ => false
 
 /-- The gap cursor owns its path, optional positioned leaf and resolver.
@@ -1664,32 +1703,39 @@ mutual
     | t :: ts => opaqueErrorStorageOkV2 stored t && opaqueErrorStorageListOkV2 stored ts
 end
 
-/-- A status test borrows a Result for its discriminant. A boxed
-error or panic location in the active variant still cannot spill.
-The byte codec refuses it. Only an inactive field may have such a
-type in a stored value. No opaque data is inspected or decoded. -/
+/-- A checked storage failure can occur behind a shared reference in
+an inspection callback. The opaque error and panic location must stay
+inactive there. The byte codec refuses either active variant. -/
+noncomputable def isStorageFailure (ty : MirTy) : Bool :=
+  match ty with
+  | .adtEnum _ errs =>
+    isOwnedDataTyV2 ty && opaqueErrorStorageOkV2 false ty &&
+      errs.any (fun t => match t with
+        | .struct_ _ [.opaqueBoxedError] => true
+        | _ => false) &&
+      errs.any (fun t => match t with
+        | .struct_ _ [.opaquePanicLocation] => true
+        | _ => false)
+  | _ => false
+
 noncomputable def isStatusRef : MirTy → Bool
-  | .ref .shared r =>
-    match r with
-    | .adtEnum _ [.struct_ _ [ok], .struct_ _ [.adtEnum _ errs]] =>
-      let inner := match ok with
-        | .bool | .unit => true
-        | .adtEnum _ [.struct_ _ [], .struct_ _ [leaf]] => isLeafCursor leaf
-        | _ => false
-      inner && isOwnedDataTyV2 r && opaqueErrorStorageOkV2 false r &&
-        errs.any (fun t => match t with
-          | .struct_ _ [.opaqueBoxedError] => true
-          | _ => false) &&
-        errs.any (fun t => match t with
-          | .struct_ _ [.opaquePanicLocation] => true
-          | _ => false)
-    | _ => false
+  | .ref .shared (.adtEnum _ [.struct_ _ [ok], .struct_ _ [err]]) =>
+    let inner := match ok with
+      | .bool | .unit => true
+      | .adtEnum _ [.struct_ _ [], .struct_ _ [leaf]] => isLeafCursor leaf
+      | _ => false
+    inner && isStorageFailure err
+  | _ => false
+
+noncomputable def isFailureRef : MirTy → Bool
+  | .ref .shared err => isStorageFailure err
   | _ => false
 
 /-- Drop-free callbacks for fetching a page and seeking from the
-root. The first holds two shared loans. The second splits the
+root. The first holds one or two shared loans. The second splits the
 cursor into disjoint slots and reads the requested position. -/
 noncomputable def isFetchEnv : MirTy → Bool
+  | .struct_ _ [.ref .shared (.opaqueHandle h)] => opaqueHandleAdmitted h
   | .struct_ _ [.ref .shared (.opaqueHandle h), .ref .shared (.enum e)] =>
     opaqueHandleAdmitted h && enumAdmitted e
   | _ => false
@@ -1930,14 +1976,48 @@ noncomputable def isServiceArcRef : MirTy → Bool
   | .ref .shared pt => (arcServiceLayout pt).isSome
   | _ => false
 
-/-- Only four live loans and three zero-sized marker fields. The root
-and each element of the release list are plain data. -/
+/-- Four live loans and three zero-sized marker fields. A cursor
+additionally owns its position and pending work. The root and each
+element of the release list are plain data. -/
 noncomputable def isTxnRecord : MirTy → Bool
-  | .struct_ _ [.ref .mut root, alloc, .ref .mut (.vec elem), tracker,
-      .unit, .unit, .struct_ ⟨_, 0, 0, [0]⟩ [.unit]] =>
+  | .struct_ _ (.ref .mut root :: alloc :: .ref .mut (.vec elem) :: tracker :: rest) =>
     isSupportedV2DataTy root && !tyHasHeapHandleV2 root &&
       isServiceFieldV2 alloc && isSupportedV2DataTy elem &&
-      !tyHasHeapHandleV2 elem && isServiceArcRef tracker
+      !tyHasHeapHandleV2 elem && isServiceArcRef tracker &&
+      match rest with
+      | [.unit, .unit, .struct_ ⟨_, 0, 0, [0]⟩ [.unit]] => true
+      | [state, .unit, .unit, .struct_ ⟨_, 0, 0, [0]⟩ [.unit]] => isEditState state
+      | _ => false
+  | _ => false
+
+noncomputable def isEditReceiver (ty : MirTy) : Bool :=
+  match ty with
+  | .ref _ pt =>
+    match pt with
+    | .struct_ _ [_, _, _, _, _, _, _, _] => isTxnRecord pt
+    | _ => false
+  | _ => false
+
+noncomputable def isEditLoan (t : MirTy) : Bool :=
+  match t with
+  | .ref .mut _ => isEditReceiver t
+  | _ => false
+
+/-- A consumed callback environment contains one exclusive reborrow.
+No other field can have a destructor or borrow the cursor. -/
+noncomputable def isEditEnv : MirTy → Bool
+  | .struct_ ⟨id, 8, 3, [0]⟩ [t] => Nat.ble id 4294967295 && isEditLoan t
+  | _ => false
+
+noncomputable def isRunEnv : MirTy → Bool
+  | .struct_ l [.ref .shared page, .ref .shared (.int .isize false),
+      .ref .shared (.enum e)] =>
+    Nat.ble l.id 4294967295 && isStorageRecord page && enumAdmitted e
+  | _ => false
+
+noncomputable def isGapEnv : MirTy → Bool
+  | .struct_ ⟨id, 8, 3, [0]⟩ [.ref .shared (.int .isize false)] =>
+    Nat.ble id 4294967295
   | _ => false
 
 mutual
@@ -2022,8 +2102,9 @@ noncomputable def isLeafFactoryRef : MirTy → Bool
 -- their representation cannot be stored. Restrict inspection references
 -- to checked cursor signatures. They are never ordinary storage types.
 noncomputable def isTxnLocal (t : MirTy) : Bool :=
-  isStatusRef t ||
-  isTxnRef t || isTxnRecord t || isServiceArcRef t || isLeafFactory t || isLeafFactoryRef t
+  isStatusRef t || isFailureRef t ||
+  isTxnRef t || isTxnRecord t || isEditEnv t || isServiceArcRef t ||
+    isLeafFactory t || isLeafFactoryRef t
 
 /-- A builder has two shared services and one vector of pairs or keys.
 All remaining fields are owned. A borrowing vector has an independent
@@ -2125,7 +2206,7 @@ noncomputable def isRecordCursorLocal : MirTy → Bool
   | .option (.tuple [.int .isize false, .ref .shared (.range (.int .isize false))]) =>
     true
   | .ref .mut t => isSharedRecordCursor t || isRecordIntoIter t || isPathCursor t
-  | t => isSharedRecordCursor t || isRecordIntoIter t || isPathCursor t
+  | t => isSharedRecordCursor t || isRecordIntoIter t || isPathCursor t || isFrameCursor t
 
 /-- A split returns the two page leases and their separating key.
 The page type must agree, including its nominal id. Result and the
@@ -2492,6 +2573,26 @@ noncomputable def serviceLocalsV2 (count : Nat) : List MirTy → Bool
        (Nat.beq count 3 && indexLocalsV2 2 (ret :: rest) && rest.all isMapLocalV2))
   | _ => false
 
+/-- A callback after a successful seek returns the guard pair or a
+storage failure. Failure inspection instead consumes just a shared
+reference to the error, returning unit. -/
+noncomputable def isEditResult : MirTy → Bool
+  | .adtEnum _ [.struct_ _ [.adtEnum _ [.struct_ _ [], .struct_ _ [.struct_ _ [k, v]]]],
+      .struct_ _ [err]] => isLeaseGuardV2 k && isLeaseGuardV2 v && isStorageFailure err
+  | _ => false
+
+noncomputable def editLocalV2 (buffer : MirTy → Bool) (t : MirTy) : Bool :=
+  isSupportedV2LocalTy t || isByteViewRefV2 t ||
+    (isTxnLocal t && !isFailureRef t) || buffer t ||
+    isReaderRefV2 t || isCursorPosition t || isRecordCursorLocal t ||
+    isPairCursorV2 t || isBoundCursorV2 t || isRingCursorV2 t || isEntryMapV2 t ||
+    isFetchEnv t || isSeekEnv t || match t with
+    | .ref .mut cur => isPairCursorV2 cur
+    | .ref .shared (.adtEnum _ [.struct_ _ [],
+        .struct_ _ [.ref .shared (.int .isize false)]])
+    | .ref .shared (.option (.ref .shared (.int .isize false))) => true
+    | _ => false
+
 /-- The constructor takes the four loans verbatim. A receiver can
 forward them or read a size for planning. No borrow escapes. -/
 noncomputable def transactionLocalsWith (buffer : MirTy → Bool) (count : Nat) : List MirTy → Bool
@@ -2504,11 +2605,30 @@ noncomputable def transactionLocalsWith (buffer : MirTy → Bool) (count : Nat) 
           Nat.beq count 2 && MirTy.beq arg status && MirTy.beq ret arg
       | _, _ => false
     if inspection then true
+    else if isEditEnv first then
+      match rest with
+      | arg :: temps =>
+        Nat.beq count 2 &&
+          ((MirTy.beq arg .unit && isEditResult ret) ||
+            (MirTy.beq ret .unit && isFailureRef arg)) &&
+          temps.all (fun t => isSupportedV2LocalTy t || isEditLoan t)
+      | _ => false
+    else if isEditReceiver first then
+      Nat.blt 0 count && (isOwnedDataTyV2 ret || match ret with
+        | .ref .shared e => isPathElement e
+        | _ => Nat.beq count 1 && isTxnRecord ret && !isEditReceiver (.ref .mut ret)) &&
+      (rest.take (count - 1)).all (fun t => isSupportedV2LocalTy t &&
+        (isOwnedDataTyV2 t || isCursorPosition t || match t with
+          | .ref .shared (.slice (.int .isize false))
+          | .ref .shared (.slice (.int .i8 false)) => true
+          | _ => false)) &&
+      (rest.drop (count - 1)).all (editLocalV2 buffer)
     else if isTxnRecord ret then
       match ret with
       | .struct_ _ fields =>
-        Nat.beq count 4 && MirTy.beqList (fields.take 4) ((first :: rest).take 4) &&
-          (rest.drop 3).all (fun t => isSupportedV2LocalTy t ||
+        (Nat.beq count 4 || (Nat.beq count 5 && Nat.beq fields.length 8)) &&
+          MirTy.beqList (fields.take count) ((first :: rest).take count) &&
+          (rest.drop (count - 1)).all (fun t => isSupportedV2LocalTy t ||
             MirTy.beqList [t] ((fields.drop 3).take 1))
       | _ => false
     else if isLeafFactoryRef first then
@@ -2535,7 +2655,7 @@ noncomputable def transactionLocalsWith (buffer : MirTy → Bool) (count : Nat) 
         | _ => isOwnedDataTyV2 t) &&
       (rest.drop (count - 1)).all (fun t =>
         isSupportedV2LocalTy t || isServiceArcRef t || MirTy.beq t first ||
-        (isTableRef first && (isTxnRecord t || isTxnRef t)) ||
+        (isTableRef first && (isTxnRecord t || isTxnRef t || isEditEnv t)) ||
         isByteViewRefV2 t || buffer t || isSplitTupleV2 t || isSplitResultV2 t ||
         isLeafFactory t || isLeafFactoryRef t || isEntryVectorLoan t || isEntryMapV2 t ||
         isSplitLoanV2 t || isBufferCursorWith isBytePairTb t ||
@@ -2725,8 +2845,15 @@ noncomputable def byteViewLocalsV2 (count : Nat) : List MirTy → Bool
        ((MirTy.beq ret .bool && pageSpaceQuery (rest.take count)) ||
         forwardingInputsV2 ret (rest.take count) ||
          (match ret, rest.take count with
+          -- Check the two loans of a shared range as for a shared entry.
+          | _, [.ref .shared keys, root, .opaqueHandle h, .enum _] =>
+            isEntryViewV2 keys && isSupportedV2DataTy root &&
+              opaqueHandleAdmitted h && isOwnedDataTyV2 ret
           | _, [.ref .shared leaf, .int .isize false] =>
             isLeafCursor leaf && isOwnedDataTyV2 ret
+          | .unit, [.ref .mut run, .opaqueHandle h, .int .isize false,
+              .ref .shared (.slice (.int .isize false))] =>
+            isLeafRun run && opaqueHandleAdmitted h
           | .unit, [.ref .mut pt, .ref .shared (.slice (.int .isize false))] =>
             isByteViewRefV2 (.ref .mut pt)
           | .unit, [.ref .mut pt, plan] =>

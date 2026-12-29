@@ -2586,6 +2586,48 @@ reason = "tier1_candidate"
 note = "Return the evaluated index only when the flag is true."
 
 [[excluded]]
+lean_ctor = "vecIsEmpty"
+rust_variant = "VecIsEmpty"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Test the length of an index vector or an owned path."
+
+[[excluded]]
+lean_ctor = "vecClearWord"
+rust_variant = "VecClearWord"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Clear the index vector without releasing its allocation."
+
+[[excluded]]
+lean_ctor = "vecTakeWord"
+rust_variant = "VecTakeWord"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Transfer the old index vector and install an empty vector."
+
+[[excluded]]
+lean_ctor = "sliceFirstWord"
+rust_variant = "SliceFirstWord"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the first index in a nonempty slice."
+
+[[excluded]]
+lean_ctor = "sliceReverseWord"
+rust_variant = "SliceReverseWord"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Swap the paired elements of a mutable slice of indices."
+
+[[excluded]]
+lean_ctor = "optionGtWordRef"
+rust_variant = "OptionGtWordRef"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Compare optional shared indices, ordering None before Some."
+
+[[excluded]]
 lean_ctor = "optionEqWordRef"
 rust_variant = "OptionEqWordRef"
 dispatch = "both"
@@ -2633,6 +2675,27 @@ rust_variant = "BoundMapBytes"
 dispatch = "both"
 reason = "tier1_candidate"
 note = "Use the sysroot Vec::as_slice function item on a borrowed byte bound."
+
+[[excluded]]
+lean_ctor = "borrowKey"
+rust_variant = "BorrowKey"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Use the reflexive shared borrow of a word or a shared byte slice."
+
+[[excluded]]
+lean_ctor = "rangeFullBound"
+rust_variant = "RangeFullBound"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Read the unbounded start or end of a full range."
+
+[[excluded]]
+lean_ctor = "rangeKeyBound"
+rust_variant = "RangeKeyBound"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Borrow the included start or excluded end of a half-open key range."
 
 [[excluded]]
 lean_ctor = "boundAsRef"

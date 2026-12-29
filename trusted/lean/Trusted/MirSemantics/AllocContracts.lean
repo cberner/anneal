@@ -1397,6 +1397,62 @@ noncomputable def isFullByteIndex : List (MirTy × Val) → Bool
     Nat.beq l.size 0 && Nat.beq l.alignLog2 0 && l.fieldOffsets.isEmpty
   | _ => false
 
+/-- The only defaultable batch fields are empty vectors, an empty
+range queue and optional owners. A default never fabricates a page
+or allocates memory. rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/alloc/src/vec/mod.rs:4304
+"Vec::new()", library/alloc/src/collections/vec_deque/mod.rs:165
+"VecDeque::new()", library/core/src/option.rs:2313 "None". -/
+noncomputable def batchDefaultV2 (ty : MirTy) : Except FaultKind Val :=
+  match ty with
+  | .vec e =>
+    if MirTy.beq e (.int .i8 false) || MirTy.beq e (.int .isize false) then evalVecNew e
+    else .error .unsupported
+  | .option t => if isPendingInsert t then .ok (.optionVal none) else .error .unsupported
+  | .adtEnum l vs =>
+    match vs with
+    | [.struct_ _ [], .struct_ _ [t]] =>
+      if (isPathPosition t || isLeafRun t) && natListBeq l.discriminants [0, 1] &&
+          (layoutOfTyV2 ty).isSome then .ok (.adtVal 0 (.tuple [])) else .error .unsupported
+    | _ => .error .unsupported
+  | _ =>
+    if (dequeSlotV2 ty).isSome then
+      .ok (.tuple [.vec (danglingAligned 3) 0 0, usizeScalarVal 0])
+    else .error .unsupported
+
+/-- "self.len() == 0" need not inspect the elements, even for a
+vector of owning path frames. Clearing indices sets "self.len = 0;"
+before dropping a slice of usize, which has no drop glue. Taking the
+entire vector runs "replace(dest, T::default())" instead, transferring
+the original allocation to the result. rust-lang/rust
+f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/alloc/src/vec/mod.rs:3028-3046,3085-3087 and
+library/core/src/mem/mod.rs:849-851. -/
+noncomputable def execIndexVectorV2 (m : MemoryState) (op : CoreCallOp)
+    (elem : MirTy) (p : PtrVal) (dst : MirTy) : Except FaultKind (Val × MemoryState) :=
+  let word := MirTy.int .isize false
+  match op with
+  | .vecIsEmpty =>
+    if !(MirTy.beq elem word || isPathElement elem) || !MirTy.beq dst .bool then
+      .error .unsupported
+    else match readVecFromRef m false elem p with
+      | .error k => .error k
+      | .ok v => .ok (.bool (Nat.beq v.len.toNat 0), m)
+  | .vecClearWord =>
+    if !MirTy.beq elem word || !MirTy.beq dst .unit then .error .unsupported
+    else match readVecFromRef m true elem p with
+      | .error k => .error k
+      | .ok v =>
+        match writeVecToRef m p { v with len := 0 } with
+        | .error k => .error k
+        | .ok next => .ok (.unit, next)
+  | .vecTakeWord =>
+    if !MirTy.beq elem word || !MirTy.beq dst (.vec elem) then .error .unsupported
+    else match evalVecNew elem with
+      | .error k => .error k
+      | .ok v => execMemReplace m (.vec elem) p v
+  | _ => .error .unsupported
+
 /-- A stored pair yields an immediate tuple. Records and ranges
 retain their concrete layout. A path transfers ownership of the
 lease to the caller. The cursor always retains the allocation. -/
@@ -1464,6 +1520,18 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
     (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
     Option (Except FaultKind (Val × MemoryState)) :=
   match op, args with
+  | .vecIsEmpty, [(.ref .shared (.vec elem), .ptr p)]
+  | .vecClearWord, [(.ref .mut (.vec elem), .ptr p)]
+  | .vecTakeWord, [(.ref .mut (.vec elem), .ptr p)] =>
+    some (execIndexVectorV2 m op elem p dstTy)
+  | .defaultVal ty, [] =>
+    match ty with
+    | .vec _ | .option _ | .adtEnum _ _ | .struct_ _ _ =>
+      if !MirTy.beq ty dstTy then some (.error .unsupported)
+      else some (match batchDefaultV2 ty with
+        | .error k => .error k
+        | .ok v => .ok (v, m))
+    | _ => none
   | .vecNew elem, [] =>
     if !MirTy.beq dstTy (.vec elem) then
       some (.error .unsupported)
@@ -1486,11 +1554,10 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
   -- library/alloc/src/vec/mod.rs:1854-1873, rust-lang/rust
   -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
   | .boundMapBytes, [(src, v)] =>
-    some (match boundPayload src, boundPayload dstTy with
+    some (match endpointPayloadV2 src, endpointPayloadV2 dstTy with
       | some (.ref .shared (.vec (.int .i8 false))),
           some (.ref .shared (.slice (.int .i8 false))) =>
-        if (layoutOfTyV2 src).isNone || (layoutOfTyV2 dstTy).isNone then .error .unsupported
-        else if !checkValV2 v src then .error .undefined
+        if !checkValV2 v src then .error .undefined
         else match v with
           | .adtVal 2 (.tuple []) => .ok (v, m)
           | .adtVal i (.tuple [.ptr p]) =>

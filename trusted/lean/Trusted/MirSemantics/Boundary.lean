@@ -788,6 +788,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .cowFromVec
   | .cowIdentity
   | .cowIntoOwned
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _
   | .boundAsRef
   | .vecIndexFull
   | .vecIndexRange
@@ -800,6 +801,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .rangeIsEmpty
   | .optionOrRange
   | .optionEqWordRef
+  | .vecIsEmpty | .vecClearWord | .vecTakeWord
+  | .sliceFirstWord | .sliceReverseWord | .optionGtWordRef
   | .dequeExtend
   | .dequePushFront
   | .dequeReserve
@@ -848,7 +851,8 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .boolThen | .optionMap | .optionNoneOr | .optionMapOr | .windowsAll | .mappedSum | .collectMap | .mapNext | .chainNext _ | .extendMap | .prefixCount
+  | .pathCollect _ _ | .resultAndThen | .resultInspectErr | .optionInsertWith
+  | .boundMap | .boolThen | .optionMap | .optionNoneOr | .optionMapOr | .windowsAll | .mappedSum | .collectMap | .mapNext | .chainNext _ | .extendMap | .prefixCount
   | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via

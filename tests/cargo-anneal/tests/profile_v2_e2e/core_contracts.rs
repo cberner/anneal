@@ -678,7 +678,7 @@ fn tree_borrows_input(
     rust: &Path,
     name: &str,
     capture: &LayoutCapture<'_>,
-    disclosures: Option<&mut BTreeSet<String>>,
+    inventory: Option<(&mut crate::redb::ordered::Inventory, &mut BTreeSet<String>)>,
 ) -> String {
     let module = capture.module;
     let tools = tools();
@@ -716,7 +716,8 @@ fn tree_borrows_input(
     }
     let output = cmd.output().expect("capture Tree Borrows input");
     assert!(output.status.success(), "{output:?}");
-    if let Some(notes) = disclosures {
+    if let Some((inventory, notes)) = inventory {
+        inventory.capture(module, &dir.path().join("artifacts"));
         let manifest: Value =
             serde_json::from_slice(&fs::read(dir.path().join("artifacts/capture.json")).unwrap())
                 .unwrap();
@@ -1758,14 +1759,41 @@ pub(crate) enum PackingUnit<'a> {
     Update(&'a str),
 }
 
+// Each receipt gets its own top-level statement. The fast namespace
+// test and the pinned request must omit the same superseded modules.
+fn packing_inputs(files: &[LayoutFile]) -> impl Iterator<Item = LayoutFile> + '_ {
+    files.iter().copied().filter(|(name, _)| {
+        !matches!(
+            *name,
+            "AssemblyVerify"
+                | "RouteVerify"
+                | "AssemblySpec"
+                | "CallerProofs"
+                | "CallerSpec"
+                | "RootPlanProofs"
+                | "RootPlanSpec"
+                | "ProposalProofs"
+        )
+    })
+}
+
+pub(crate) fn packing_input_specs() -> Vec<LayoutFile> {
+    let mut specs = Vec::new();
+    with_page_sequence(|_, _, assembly, _| specs.extend(packing_inputs(assembly.specs)));
+    with_mutation_routes(|_, _, routes, _| specs.extend(packing_inputs(routes.specs)));
+    specs
+}
+
 pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: PackingUnit<'_>) {
     let (spec, proof, namespace, bytes) = match unit {
         PackingUnit::Packing => ("PackingCheckSpec", "PackingCheckVerify", "PackingCheck", None),
         PackingUnit::Mutator(b) => ("EntrySuccessSpec", "EntryCheckVerify", "Direct", Some(b)),
-        PackingUnit::Update(b) => ("UpdateCheckSpec", "UpdateVerify", "Update", Some(b)),
+        PackingUnit::Update(b) => ("OrderedSpec", "OrderedVerify", "Ordered", Some(b)),
     };
     let spec_name = format!("{namespace}.specs");
     let theorem = format!("{namespace}.verify");
+    let mut inventory = crate::redb::ordered::Inventory::default();
+    let mut common = std::collections::BTreeSet::new();
     let mut expected = BTreeSet::new();
     check_packing_source(dir.path());
     with_page_sequence(|_, pages, assembly, scope| {
@@ -1776,11 +1804,18 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
             let input = TempDir::new().unwrap();
             fs::write(input.path().join("lib.rs"), source).unwrap();
             let mut files = std::collections::BTreeMap::new();
-            let mut add = |module: &str, role: &str, text: String| {
+            let mut insert = |module: &str, role: &str, text: String| {
                 let prev = files.insert(module.to_owned(), (role.to_owned(), text));
                 if let Some(old) = prev {
                     assert_eq!(old, files[module], "inconsistent {module}");
                 }
+            };
+            // Both controller exports must describe the very same
+            // program. Include shared proofs as well as specification
+            // modules in their receipt comparison.
+            let mut add = |module: &str, role: &str, text: String| {
+                common.insert(module.to_owned());
+                insert(module, role, text);
             };
             let mut external = BTreeSet::new();
             for unit in [assembly, routes] {
@@ -1789,26 +1824,13 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
                         input.path(),
                         "redb_packing",
                         capture,
-                        bytes.is_some().then_some(&mut external),
+                        bytes.map(|_| (&mut inventory, &mut external)),
                     );
                     add(capture.module, "specification", text);
                 }
                 for (role, modules) in [("specification", unit.specs), ("proof", unit.proofs)] {
-                    for &(name, body) in modules {
-                        // Each receipt gets its own top-level statement.
-                        if !matches!(
-                            name,
-                            "AssemblyVerify"
-                                | "RouteVerify"
-                                | "AssemblySpec"
-                                | "CallerProofs"
-                                | "CallerSpec"
-                                | "RootPlanProofs"
-                                | "RootPlanSpec"
-                                | "ProposalProofs"
-                        ) {
-                            add(name, role, body.to_owned());
-                        }
+                    for (name, body) in packing_inputs(modules) {
+                        add(name, role, body.to_owned());
                     }
                 }
             }
@@ -1836,7 +1858,8 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
                 crate::redb::separator_inputs(bytes, |role, module, text| {
                     add(module, role, text.to_owned());
                 });
-                crate::redb::entry_programs(&mut add);
+                inventory.capture("ByteMir", &dir.path().join("capture"));
+                crate::redb::entry_programs(&mut inventory, &mut add);
                 for &(name, body) in layout_modules!(
                     TreeEditSpec,
                     InsertTreeSpec,
@@ -1885,6 +1908,9 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
                     EntryDrivenSpec,
                     EntrySuccessSpec
                 ) {
+                    if name == "EntryMir" {
+                        inventory.source(name, body);
+                    }
                     if name == "EntrySuccessSpec" {
                         // Put the auxiliary service inventory under the same
                         // digest as the root specification. Keep it separate
@@ -2003,10 +2029,16 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
                         } else {
                             body
                         };
-                        add(name, role, body);
+                        insert(name, role, body);
                     };
-                    crate::redb::ordered::update_inputs(&mut extend);
+                    crate::redb::ordered::update_inputs(dir, &mut inventory, &mut extend);
                 }
+            }
+            if matches!(unit, PackingUnit::Update(_)) {
+                let specs = files.values().filter_map(|(role, source)| {
+                    (role == "specification").then_some(source.as_str())
+                });
+                crate::redb::ordered::check_update_names(specs);
             }
             let sources: Vec<_> = files
                 .into_iter()
@@ -2028,8 +2060,8 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
     });
     let mut args =
         vec!["--child-timeout-secs", "3600", "--lean-memory-mb", "4800", "--export-lean-lib"];
-    // Update.verify also includes the recursive controller.
-    // The inspector needs more than 128 MiB and this proof
+    // Ordered.verify includes the controller and every supplementary
+    // operation. The inspector needs more than 128 MiB and this proof
     // export needs more than 256 MiB. Keep the other units on defaults.
     if matches!(unit, PackingUnit::Update(_)) {
         args.extend([
@@ -2047,373 +2079,12 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
     assert_eq!(receipt.audit["theorem"], theorem);
     assert_eq!(receipt.audit["specification"], spec_name);
     let root = "tree_store::btree_base::LeafAccessor::<'a>::new";
-    crate::redb::checked_selection(dir, "packing", &receipt.selected, &[(root, root)]);
+    crate::redb::checked_selection(dir, "packing", receipt, &[(root, root)]);
     let closure = receipt.audit["specificationClosure"].as_array().unwrap();
     if matches!(unit, PackingUnit::Update(_)) {
+        // Check the clients here. The new and retained receipts use
+        // the same closure checks through ordered::record below.
         crate::redb::ordered::check_public_edits(&dir.path().join("artifacts-packing/lean-lib"));
-        for (module, name) in [
-            ("EntrySuccessSpec", "Direct.specs"),
-            ("UpdateCheckSpec", "Update.specs"),
-            ("GetMir", "GetMir.program"),
-            ("GetSeq", "GetSeq.program"),
-            ("WriteMir", "WriteMir.program"),
-            ("WriteSeq", "WriteSeq.program"),
-            ("WriteCodeSpec", "Update.Code"),
-            ("WriteCodeSpec", "Update.Recursive"),
-            ("PublicSpec", "Update.Public.Outer"),
-            ("GuardExitSpec", "Update.Guard.DropCode"),
-            ("GuardExitSpec", "Update.Guard.value"),
-            ("ReachSpec", "Update.Reach.Law"),
-            ("ReachSpec", "Update.Reach.History"),
-            ("ReachNextSpec", "Update.Reach.Ready"),
-            ("ReachNextSpec", "Update.Reach.AfterFirst"),
-            ("ReachNextSpec", "Update.Reach.AfterInsert"),
-            ("ReachNextSpec", "Update.Reach.AfterDelete"),
-            ("ReachNextSpec", "Update.Reach.Continues"),
-            ("GuardInsertSpec", "Update.Guard.Carries"),
-            ("GuardPublishSpec", "Update.Guard.Published"),
-            ("GuardRemoveSpec", "Update.Guard.Deleted"),
-            ("WriteCodeSpec", "Update.Readers"),
-            ("ProfileSpec", "Dispatch.Embedded"),
-            ("WriteCodeSpec", "Update.editReaders"),
-            ("ReadbackSpec", "Update.Readback.Open"),
-            ("ReadbackSpec", "Update.Readback.Closed"),
-            ("ReadbackSpec", "Update.Readback.Dropped"),
-            ("ReadbackSpec", "Update.Readback.AfterClose"),
-            ("ReadbackSpec", "Update.Readback.Get"),
-            ("ReadbackSpec", "Update.Readback.Size"),
-            ("ReadbackSpec", "Update.Readback.Failure"),
-            ("ReadbackSpec", "Update.Readback.Law"),
-            ("WriteSpec", "Update.Inserted"),
-            ("WriteSpec", "Update.Removed"),
-            ("UpdateSpec", "Update.Change"),
-            ("UpdateLawSpec", "Update.Law"),
-            ("UpdateProbeSpec", "Update.Sampled"),
-            ("DispatchBlockSpec", "Dispatch.forwardOp"),
-            ("DispatchBlockSpec", "Dispatch.Transfer.run"),
-            ("DispatchBlockSpec", "Dispatch.transfer"),
-            ("WriteCodeSpec", "Update.tbOp"),
-            ("WriteCodeSpec", "Update.compatible"),
-            ("FrameRunSpec", "Update.Frame.Supplied"),
-            ("FrameRunSpec", "Update.Frame.External"),
-            ("FrameRunSpec", "Update.Frame.respond"),
-            ("FrameRunSpec", "Update.Frame.Runs"),
-            ("FrameInsertSpec", "Update.Frame.Leaf"),
-            ("FrameInsertSpec", "Update.Frame.Parent"),
-            ("FrameInsertSpec", "Update.Frame.wholeLeaf"),
-            ("FrameInsertSpec", "Update.Frame.splitLeaf"),
-            ("FrameInsertSpec", "Update.Frame.disposal"),
-            ("FrameInsertSpec", "Update.Frame.preparing"),
-            ("FrameStackSpec", "Update.Frame.Executes"),
-            ("FrameStackSpec", "Update.Frame.Reports"),
-            ("FrameStackSpec", "Update.Frame.Issued"),
-            ("FrameStackSpec", "Update.Frame.Layers"),
-            ("FrameStackSpec", "Update.Frame.launch"),
-            ("FrameStackSpec", "Update.Frame.Entered"),
-            ("FrameStackSpec", "Update.Frame.Complete"),
-            ("FrameStackSpec", "Update.Frame.probes"),
-            ("FrameStackSpec", "Update.Frame.Insertion"),
-            ("FrameStackSpec", "Update.Frame.deliver"),
-            ("FrameStackSpec", "Update.Frame.pushed"),
-            ("FrameTransferSpec", "Update.Frame.twin"),
-            ("FrameTransferSpec", "Update.Frame.other"),
-            ("FrameTransferSpec", "Update.Frame.mirror"),
-            ("FrameTransferSpec", "Update.Frame.insertTB"),
-            ("FrameTransferSpec", "Update.Frame.SameRuns"),
-            ("FrameTransferSpec", "Update.Frame.Transfer"),
-            ("FrameDeleteSpec", "Update.Frame.Deletion"),
-            ("FrameDeleteSpec", "Update.Frame.pair"),
-            ("FrameDeleteSpec", "Update.Frame.forwarded"),
-            ("UpdateRunSpec", "Update.Guard.Received"),
-            ("UpdateRunSpec", "Update.Guard.Held"),
-            ("UpdateRunSpec", "Update.RunsInsert"),
-            ("UpdateRunSpec", "Update.RunsDelete"),
-            ("PublicRunSpec", "Update.Public.Walk"),
-            ("PublicRunSpec", "Update.Public.Controllers"),
-            ("ServiceInsertSpec", "Update.Service.Insertion"),
-            ("ServiceDeleteSpec", "Update.Service.Deletion"),
-            ("UpdateFeedSpec", "Update.Feed.Trace.ran"),
-            ("UpdateFeedSpec", "Update.Feed.adding"),
-            ("UpdateFeedSpec", "Update.Feed.taking"),
-            ("UpdateFeedSpec", "Update.Feed.Checked"),
-            ("UpdateFeedSpec", "Update.Feed.Inserts"),
-            ("UpdateFeedSpec", "Update.Feed.Deletes"),
-            ("UpdateFeedSpec", "Update.Feed.Misses"),
-            ("UpdateFeedSpec", "Update.Feed.Verified"),
-            ("FeedProgressSpec", "Update.Feed.demand"),
-            ("FeedProgressSpec", "Update.Feed.splitAt"),
-            ("FeedProgressSpec", "Update.Feed.growth"),
-            ("FeedProgressSpec", "Update.Feed.reserveInsert"),
-            ("FeedProgressSpec", "Update.Feed.adjacent"),
-            ("FeedProgressSpec", "Update.Feed.combine"),
-            ("FeedProgressSpec", "Update.Feed.again"),
-            ("FeedProgressSpec", "Update.Feed.shrink"),
-            ("FeedProgressSpec", "Update.Feed.reserveDelete"),
-            ("FeedObservedSpec", "Update.Feed.Adds"),
-            ("FeedObservedSpec", "Update.Feed.Removes"),
-            ("FeedObservedSpec", "Update.Feed.Absent"),
-            ("FeedObservedSpec", "Update.Feed.Observed"),
-            ("ServiceRunSpec", "Update.Service.Cover"),
-            ("ObservedCallSpec", "Update.Call.Method.run"),
-            ("ObservedCallSpec", "Update.Call.Method.returns"),
-            ("ObservedCallSpec", "Update.Call.Enabled"),
-            ("ObservedCallSpec", "Update.Call.Reads"),
-            ("ObservedEditSpec", "Update.Call.slotValue"),
-            ("ObservedEditSpec", "Update.Call.origin"),
-            ("ObservedEditSpec", "Update.Call.fromPage"),
-            ("ObservedEditSpec", "Update.Call.fromEntry"),
-            ("PublishInsertSpec", "Update.Publish.context"),
-            ("PublishInsertSpec", "Update.Publish.leafBuffers"),
-            ("PublishInsertSpec", "Update.Publish.branchBuffers"),
-            ("PublishInsertSpec", "Update.Publish.observe"),
-            ("PublishInsertSpec", "Update.Publish.builtAt"),
-            ("PublishInsertSpec", "Update.Publish.branchCall"),
-            ("PublishInsertSpec", "Update.Publish.builtBranch"),
-            ("PublishInsertSpec", "Update.Publish.decode"),
-            ("PublishInsertSpec", "Update.Publish.leafWrites"),
-            ("PublishInsertSpec", "Update.Publish.branchWrites"),
-            ("PublishInsertSpec", "Update.Publish.writes"),
-            ("PublishRepairSpec", "Update.Publish.apply"),
-            ("PublishRepairSpec", "Update.Publish.finish"),
-            ("PublishTrailSpec", "Update.Publish.Trail.prepare"),
-            ("PublishTrailSpec", "Update.Publish.Trail.Executes"),
-            ("PublishTrailSpec", "Update.Publish.Trail.Main.inputs"),
-            ("PublishChargeSpec", "Update.Publish.Trail.Charged"),
-            ("PublishChargeSpec", "Update.Publish.Trail.rows"),
-            ("PublishChargeSpec", "Update.Publish.Trail.assemble"),
-            ("PublishChargeSpec", "Update.Publish.Trail.destinations"),
-            ("PublishChargeSpec", "Update.Publish.Trail.retired"),
-            ("PublishChargeSpec", "Update.Publish.Trail.writes"),
-            ("PublishDeleteSpec", "Update.Publish.replay"),
-            ("PublishDeleteSpec", "Update.Publish.reconstructed"),
-            ("PublishDeleteSpec", "Update.Publish.cutAt"),
-            ("PublishDeleteSpec", "Update.Publish.charged"),
-            ("PublishDeleteSpec", "Update.Publish.Accounts"),
-            ("PublishRootSpec", "Update.Publish.services"),
-            ("PublishRootSpec", "Update.Publish.root"),
-            ("PublishRootSpec", "Update.Publish.Closed"),
-            ("ObservedEditSpec", "Update.Call.contacts"),
-            ("ObservedEditSpec", "Update.Call.rootWrites"),
-            ("ObservedEditSpec", "Update.Call.publications"),
-            ("ObservedEditSpec", "Update.Call.deleteCalls"),
-            ("ObservedEditSpec", "Update.Call.Inserted"),
-            ("ObservedEditSpec", "Update.Call.Deleted"),
-            ("ObservedCoverageSpec", "Update.Call.Created"),
-            ("ObservedCoverageSpec", "Update.Call.Empty"),
-            ("ObservedCoverageSpec", "Update.Call.Missed"),
-            ("ObservedCoverageSpec", "Update.Call.Coverage"),
-            ("ServiceRunSpec", "Update.Native"),
-            ("OldGuardSpec", "Update.GuardCode"),
-            ("OldGuardSpec", "Update.Returned"),
-            ("OldGuardSpec", "Update.OldReads"),
-            ("UpdateCheckSpec", "Update.Production"),
-            ("UpdateCheckSpec", "Update.Machine.Checked"),
-            ("UpdateCheckSpec", "Update.Machine.Driven"),
-            ("MachineRunSpec", "Update.Machine.Engine"),
-            ("MachineRunSpec", "Update.Machine.Engine.initial"),
-            ("MachineRunSpec", "Update.Machine.Called"),
-            ("MachineRunSpec", "Update.Machine.Run"),
-            ("MachineStepSpec", "Update.Machine.answer"),
-            ("MachineStepSpec", "Update.Machine.Layout"),
-            ("MachineStepSpec", "Update.Machine.CodeAt"),
-            ("MachineStepSpec", "Update.Machine.Prefix"),
-            ("MachineStepSpec", "Update.Machine.Jump"),
-            ("MachineTraceSpec", "Update.Machine.Next"),
-            ("MachineTraceSpec", "Update.Machine.Segment"),
-            ("MachineTraceSpec", "Update.Machine.Boundary"),
-            ("MachineTraceSpec", "Update.Machine.Steps"),
-            ("MachineEntrySpec", "Update.Machine.Matches"),
-            ("MachineEntrySpec", "Update.Machine.BodySteps"),
-            ("MachineEntrySpec", "Update.Machine.Incoming"),
-            ("MachineEntrySpec", "Update.Machine.Dropping"),
-            ("MachineEntrySpec", "Update.Machine.CoreResult"),
-            ("MachineEntrySpec", "Update.Machine.Resume"),
-            ("MachineEntrySpec", "Update.Machine.Path"),
-            ("MachineCallSpec", "Update.Machine.Installed"),
-            ("MachineCallSpec", "Update.Machine.Successful"),
-            ("MachineCallSpec", "Update.Machine.Replies"),
-            ("MachineCallSpec", "Update.Machine.Observed"),
-            ("MachineResultSpec", "Update.Machine.Result.Reads"),
-            ("MachineResultSpec", "Update.Machine.Clients"),
-            ("MachineResultSpec", "Update.Machine.Empty"),
-            ("MachineResultSpec", "Update.Machine.Creates"),
-            ("MachineResultSpec", "Update.Machine.Misses"),
-            ("MachineMapSpec", "Update.Machine.Inserts"),
-            ("MachineMapSpec", "Update.Machine.Deletes"),
-            ("MachineMapSpec", "Update.Machine.Maps"),
-            ("ForwardSpec", "Update.Machine.Adapter"),
-            ("ForwardSpec", "Update.Machine.Determinate"),
-            ("ForwardSpec", "Update.Machine.Span"),
-            ("ForwardSpec", "Update.Machine.Lead"),
-            ("ForwardSpec", "Update.Machine.AtExit"),
-            ("ForwardSpec", "Update.Machine.Pays"),
-            ("ForwardSpec", "Update.Machine.Schedule"),
-            ("ForwardSpec", "Update.Machine.Schedule.due"),
-            ("ForwardSpec", "Update.Machine.Schedule.requests"),
-            ("ForwardWorkerSpec", "Update.Machine.Take"),
-            ("ForwardWorkerSpec", "Update.Machine.Received"),
-            ("ForwardWorkerSpec", "Update.Machine.Settled"),
-            ("ForwardWorkerSpec", "Update.Machine.Controller"),
-            ("ForwardFrameSpec", "Update.Machine.Wrapper"),
-            ("ForwardFrameSpec", "Update.Machine.Started"),
-            ("ForwardFrameSpec", "Update.Machine.Complete"),
-            ("PublicMemorySpec", "Update.Machine.Memory.Pages"),
-            ("PublicMemorySpec", "Update.Machine.Memory.plain"),
-            ("PublicMemorySpec", "Update.Machine.Memory.buffer"),
-            ("PublicMemorySpec", "Update.Machine.Memory.load"),
-            ("PublicMemorySpec", "Update.Machine.Memory.argument"),
-            ("PublicMemorySpec", "Update.Machine.Memory.inputs"),
-            ("PublicMemorySpec", "Update.Machine.Memory.Root"),
-            ("PublicMemorySpec", "Update.Machine.Memory.size"),
-            ("PublicMemorySpec", "Update.Machine.Memory.decode"),
-            ("PublicMemorySpec", "Update.Machine.Memory.root"),
-            ("PublicLoanSpec", "Update.Machine.Memory.Source"),
-            ("PublicLoanSpec", "Update.Machine.Memory.Source.image"),
-            ("PublicLoanSpec", "Update.Machine.Memory.source"),
-            ("PublicLoanSpec", "Update.Machine.Memory.onDrop"),
-            ("PublicLoanSpec", "Update.Machine.Memory.Loan"),
-            ("PublicLoanSpec", "Update.Machine.Memory.loan"),
-            ("PublicLoanSpec", "Update.Machine.Memory.select"),
-            ("PublicLoanSpec", "Update.Machine.Memory.value"),
-            ("PublicGuardSpec", "Update.Machine.Result.Delivers"),
-            ("PublicGuardSpec", "Update.Machine.Memory.Removal"),
-            ("PublicGuardSpec", "Update.Machine.Memory.Loan.owed"),
-            ("PublicGuardSpec", "Update.Machine.Memory.owed"),
-            ("PublicGuardSpec", "Update.Machine.Memory.due"),
-            ("PublicGuardSpec", "Update.Machine.Memory.Releases"),
-            ("PublicGuardSpec", "Update.Machine.Memory.encode"),
-            ("PublicGuardSpec", "Update.Machine.Memory.Source.data"),
-            ("PublicGuardSpec", "Update.Machine.Memory.Loan.data"),
-            ("PublicGuardSpec", "Update.Machine.Memory.result"),
-            ("PublicAdapterSpec", "Update.Machine.Memory.first"),
-            ("PublicAdapterSpec", "Update.Machine.Memory.last"),
-            ("PublicAdapterSpec", "Update.Machine.Memory.enter"),
-            ("PublicAdapterSpec", "Update.Machine.Memory.view"),
-            ("PublicAdapterSpec", "Update.Machine.Memory.Start"),
-            ("PublicAdapterSpec", "Update.Machine.Memory.Observes"),
-            ("PublicAdapterSpec", "Update.Machine.Memory.Serves"),
-            ("PublicCallerSpec", "Update.Machine.Caller.Handler"),
-            ("PublicCallerSpec", "Update.Machine.Caller.serve"),
-            ("PublicCallerSpec", "Update.Machine.Caller.Accept"),
-            ("PublicCallerSpec", "Update.Machine.Caller.anyCall"),
-            ("PublicCallerSpec", "Update.Machine.Caller.edge"),
-            ("PublicCallerSpec", "Update.Machine.Caller.execute"),
-            ("PublicCallerSpec", "Update.Machine.Caller.invoke"),
-            ("PublicCallerSpec", "Update.Machine.Caller.Replay"),
-            ("PublicCallerSpec", "Update.Machine.Caller.Prepared"),
-            ("PublicCallerSpec", "Update.Machine.Caller.Certified"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.Past"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.Moves"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.Stays"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.Position"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.Shape"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.levels"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.heights"),
-            ("ReturnShapeSpec", "Update.Machine.Caller.DepthLaw"),
-            ("ReturnFrameSpec", "Update.Machine.Caller.Seen"),
-            ("ReturnFrameSpec", "Update.Machine.Caller.CalledFrom"),
-            ("ReturnFrameSpec", "Update.Machine.Caller.FrameABI"),
-            ("ReturnWorkerSpec", "Update.Machine.Caller.Spent"),
-            ("ReturnWorkerSpec", "Update.Machine.Caller.WorkerABI"),
-            ("ReturnWorkerSpec", "Update.Machine.Caller.Local"),
-            ("ReturnWorkerSpec", "Update.Machine.Caller.Aligned"),
-            ("ReturnWorkerSpec", "Update.Machine.Caller.FromReturn"),
-            ("PlanDeleteSpec", "Update.Plan.Law"),
-            ("EditCheckSpec", "EditCheck.Worker.Law"),
-            ("TableSpec", "Update.Table.Snapshot"),
-            ("TableSpec", "Update.Table.Snapshot.root"),
-            ("TableSpec", "Update.Table.Snapshot.header"),
-            ("TableSpec", "Update.Table.Ready"),
-            ("TableSpec", "Update.Table.Space"),
-            ("TableSpec", "Update.Table.respond"),
-            ("TableSpec", "Update.Table.Release"),
-            ("PublicationsSpec", "Update.Machine.Publications.writes"),
-            ("PublicationsSpec", "Update.Machine.Publications.Complete"),
-            ("PublicationsSpec", "Update.Machine.Publications.Arrived"),
-            ("PublicationsSpec", "Update.Machine.Publications.Worker"),
-            ("PublicationsSpec", "Update.Machine.Publications.Local"),
-            ("PublicationsSpec", "Update.Machine.Publications.Aligned"),
-            ("DescentSpec", "Update.Descent.Subcall"),
-            ("DescentSpec", "Update.Descent.BoundTo"),
-            ("DescentSpec", "Update.Descent.recursive"),
-            ("DescentSpec", "Update.Descent.Subcall.site"),
-            ("DescentSpec", "Update.Descent.Subcall.Runs"),
-            ("DescentSpec", "Update.Descent.Explains"),
-            ("RemovalReadSpec", "Update.Descent.native"),
-            ("DescentTraceSpec", "Update.Descent.cuts"),
-            ("DescentTraceSpec", "Update.Descent.Subcall.frames"),
-            ("DescentTraceSpec", "Update.Descent.capture"),
-            ("DescentTraceSpec", "Update.Descent.Slots"),
-            ("DescentTraceSpec", "Update.Descent.Recorded"),
-            ("DescentTraceSpec", "Update.Descent.Delivery"),
-            ("DescentWorkerSpec", "Update.Descent.Checked"),
-            ("DescentWorkerSpec", "Update.Descent.Worker"),
-            ("DescentWorkerSpec", "Update.Descent.Local"),
-            ("DescentWorkerSpec", "Update.Descent.Aligned"),
-            ("ChargesSpec", "Update.Descent.Charges.prepend"),
-            ("ChargesSpec", "Update.Descent.Charges.groups"),
-            ("ChargesSpec", "Update.Descent.Charges.Insert"),
-            ("ChargesSpec", "Update.Descent.Charges.Erase"),
-            ("ChargesSpec", "Update.Descent.Charges.Each"),
-            ("ChargesSpec", "Update.Descent.Charges.Observed"),
-            ("ChargesSpec", "Update.Descent.Charges.total"),
-            ("ChargesSpec", "Update.Descent.Charges.Assigned"),
-            ("ChargesSpec", "Update.Descent.Charges.Law"),
-            ("BlocksSpec", "Update.Descent.Blocks.Sample"),
-            ("BlocksSpec", "Update.Descent.Blocks.Entry"),
-            ("BlocksSpec", "Update.Descent.Blocks.log"),
-            ("BlocksSpec", "Update.Descent.Blocks.blocks"),
-            ("BlocksSpec", "Update.Descent.Blocks.exitPC"),
-            ("BlocksSpec", "Update.Descent.Blocks.scan"),
-            ("BlocksSpec", "Update.Descent.Blocks.samples"),
-            ("BlocksSpec", "Update.Descent.Blocks.Front"),
-            ("BlocksSpec", "Update.Descent.Blocks.Local"),
-            ("BlocksSpec", "Update.Descent.Blocks.Writes"),
-            ("BlocksSpec", "Update.Descent.Blocks.Rule"),
-            ("BlocksSpec", "Update.Descent.Blocks.Prepared"),
-            ("BlocksSpec", "Update.Descent.Blocks.read"),
-            ("BlocksSpec", "Update.Descent.Blocks.Inspect"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.add"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.adds"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.passive"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.pass"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.miss"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.slot"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.erase"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.rules"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.Checked"),
-            ("BlocksRuleSpec", "Update.Descent.Blocks.Law"),
-            ("TableRunSpec", "Update.Table.Invocation"),
-            ("TableRunSpec", "Update.Table.entry"),
-            ("TableRunSpec", "Update.Table.Aligned"),
-            ("TableRunSpec", "Update.Table.FromReturns"),
-            ("TableRunSpec", "Update.Table.Deferred"),
-            ("TableRunSpec", "Update.Table.Next"),
-            ("TableRunSpec", "Update.Table.Result"),
-            ("TableRunSpec", "Update.Table.Run"),
-            ("TableRunSpec", "Update.Table.Recursive"),
-            ("TableRunSpec", "Update.Table.Executes"),
-            ("TableRunSpec", "Update.Table.Edits"),
-            ("TableRunSpec", "Update.Table.Law"),
-            ("ForwardClientSpec", "Update.Machine.Ready"),
-            ("ForwardClientSpec", "Update.Machine.Drives"),
-            ("ForwardClientSpec", "Update.Machine.Launch"),
-            ("ForwardClientSpec", "Update.Machine.RemoveEmpty"),
-            ("ForwardClientSpec", "Update.Machine.Schedule.Straight"),
-            ("ForwardClientSpec", "Update.Machine.Create"),
-            ("ForwardClientSpec", "Update.Machine.Miss"),
-            ("ForwardMapSpec", "Update.Machine.Removed"),
-            ("ForwardMapSpec", "Update.Machine.Replaced"),
-            ("ForwardMapSpec", "Update.Machine.Insert"),
-            ("ForwardMapSpec", "Update.Machine.Schedule.Cut"),
-            ("ForwardMapSpec", "Update.Machine.Delete"),
-            ("ForwardMapSpec", "Update.Machine.Forward"),
-        ] {
-            assert!(
-                closure.iter().any(|d| d["module"] == module && d["name"] == name),
-                "missing {name}"
-            );
-        }
     }
     if bytes.is_some() {
         let notes: Vec<_> = receipt
@@ -2430,157 +2101,15 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
         for note in notes {
             eprintln!("Specification author assumes {note}");
         }
-        for name in [
-            "Direct.Backend.Contract",
-            "Direct.Backend.Tracks",
-            "Direct.Permitted",
-            "Direct.Run",
-            "Direct.Settles",
-            "Direct.Backed",
-            "Direct.InsertBytes",
-            "Direct.DeleteKey",
-            "Direct.Mutator",
-        ] {
-            assert!(
-                closure.iter().any(|d| d["module"] == "EntryCheckSpec" && d["name"] == name),
-                "missing page-store assumption or obligation {name}"
-            );
-        }
-        for (module, item) in [
-            ("EntrySuccessSpec", "Direct.Successful"),
-            ("EntrySuccessSpec", "Direct.Inserted"),
-            ("EntrySuccessSpec", "Direct.Deleted"),
-            ("EntrySuccessSpec", "Direct.Observed"),
-            ("EntryDrivenSpec", "Direct.Determines"),
-            ("EntryDrivenSpec", "Direct.Insertion"),
-            ("EntryDrivenSpec", "Direct.Missing"),
-            ("EntryDrivenSpec", "Direct.Deletion"),
-            ("EntryDrivenSpec", "Direct.Pushed"),
-            ("EntryDrivenSpec", "Direct.Pulled"),
-            ("EntryReplaySpec", "Direct.Replay.Stored"),
-            ("EntryReplaySpec", "Direct.Replay.Ended"),
-            ("EntryReplaySpec", "Direct.Replay.tick"),
-            ("EntryReplaySpec", "Direct.Replay.stepAt"),
-            ("EntryResponseSpec", "Direct.HeaderLaw"),
-            ("EntryResponseSpec", "Direct.newHeader"),
-            ("EntryResponseSpec", "Direct.Answers"),
-            ("EntryResponseSpec", "Direct.Observation.Ran"),
-            ("EntryResponseSpec", "Direct.Observation.Matches"),
-            ("EntryReadsSpec", "Direct.Reads.Path.up"),
-            ("EntryReadsSpec", "Direct.Reads.Path.Allowed"),
-            ("EntryReadsSpec", "Direct.Reads.Up.install"),
-            ("EntryCutsSpec", "Direct.Cuts.Path.up"),
-            ("EntryCutsSpec", "Direct.Cuts.Path.Allowed"),
-            ("EntryCutsSpec", "Direct.Cuts.install"),
-            ("EntryPrimitiveSpec", "Direct.Primitive.Success"),
-            ("EntryPrimitiveSpec", "Direct.Primitive.Feed"),
-            ("EntryPrimitiveSpec", "Direct.Primitive.miss"),
-            ("EntryPrimitiveBuildSpec", "Direct.Primitive.buildLeaf"),
-            ("EntryPrimitiveBuildSpec", "Direct.Primitive.buildBranch"),
-            ("EntryPrimitiveInsertSpec", "Direct.Primitive.insert"),
-            ("EntryPrimitiveRepairSpec", "Direct.Primitive.repair"),
-            ("EntryPrimitiveDeleteSpec", "Direct.Primitive.delete"),
-            ("EntryPrimitiveRunSpec", "Direct.Primitive.Preserves"),
-            ("EntryVisibilitySpec", "Direct.Visibility"),
-            ("EntryVisibilitySpec", "Direct.Flush"),
-            ("EntryVisibilitySpec", "Direct.Buffered"),
-            ("EntryReleaseSpec", "Direct.Written"),
-            ("EntryReleaseSpec", "Direct.Guarded"),
-            ("EntryReleaseSpec", "Direct.Release"),
-            ("EntryPathSpec", "Direct.Path.Walk"),
-            ("EntryPathSpec", "Direct.Path.Handle"),
-            ("EntryPathSpec", "Direct.Path.Lookup"),
-            ("EntryGateSpec", "Direct.Path.Bound"),
-            ("EntryGateSpec", "Direct.Path.Routed"),
-            ("EntryGateSpec", "Direct.Path.BranchPath"),
-            ("EntryGateSpec", "Direct.Path.Leaf"),
-            ("EntryResumeSpec", "Direct.Resume.borrow"),
-            ("EntryResumeSpec", "Direct.Resume.queue"),
-            ("EntryResumeSpec", "Direct.Resume.skip"),
-            ("EntryPlanSpec", "Direct.CutPath.Planned"),
-            ("EntryPlanSpec", "Direct.CutPath.Built"),
-            ("EntryPlanSpec", "Direct.CutPath.Linked"),
-            ("EntryHitSpec", "Direct.CutPath.FoundOn"),
-            ("EntryHitSpec", "Direct.CutPath.Hit"),
-            ("EntryHitSpec", "Direct.CutPath.guards"),
-            ("EntryHitSpec", "Direct.CutPath.pending"),
-            ("EntryRepairSpec", "Direct.Repair.Linked"),
-            ("EntryRepairSpec", "Direct.Repair.Finished"),
-            ("EntryRepairSpec", "Direct.Repair.Replace"),
-            ("EntryRepairSpec", "Direct.Repair.Updated"),
-            ("EntryPruneSpec", "Direct.Repair.Readers"),
-            ("EntryPruneSpec", "Direct.Repair.Dropped"),
-            ("EntryPruneSpec", "Direct.Repair.Started"),
-            ("EntrySweepSpec", "Direct.Repair.Sweep"),
-            ("EntrySweepSpec", "Direct.Repair.span"),
-            ("EntrySweepSpec", "Direct.Repair.release"),
-            ("EntrySendSpec", "Direct.Repair.Builders"),
-            ("EntrySendSpec", "Direct.Repair.deliver"),
-            ("EntryInnerSpec", "Direct.Repair.Inside"),
-            ("EntryNearSpec", "Direct.Repair.Combined"),
-            ("EntryNearSpec", "Direct.Repair.Spared"),
-            ("EntryAscendSpec", "Direct.Repair.Ascend"),
-            ("EntryAscendSpec", "Direct.Repair.Applied"),
-            ("EntryAscendSpec", "Direct.Repair.InsideRun"),
-            ("EntryAscendSpec", "Direct.Repair.NearRun"),
-            ("EntryAtSpec", "Direct.AtLeaf.Linked"),
-            ("EntryAtSpec", "Direct.AtLeaf.Allowed"),
-            ("EntryAtSpec", "Direct.AtLeaf.Closure"),
-            ("EntryFastSpec", "Direct.AtLeaf.Fast"),
-            ("EntryCopySpec", "Direct.AtLeaf.Copy"),
-            ("EntryCopySpec", "Direct.AtLeaf.Proceed"),
-            ("EntryEdgeSpec", "Direct.AtLeaf.Edge"),
-            ("EntryEdgeSpec", "Direct.AtLeaf.Large"),
-            ("EntryEdgeSpec", "Direct.AtLeaf.Append"),
-            ("EntryFeedSpec", "Direct.AtLeaf.Filled"),
-            ("EntryBatchSpec", "Direct.AtLeaf.Whole"),
-            ("EntryBatchSpec", "Direct.AtLeaf.Halves"),
-            ("EntryBatchSpec", "Direct.AtLeaf.Single"),
-            ("EntryBatchSpec", "Direct.AtLeaf.Double"),
-            ("EntryBatchSpec", "Direct.AtLeaf.release"),
-            ("EntryRiseSpec", "Direct.Rise.finish"),
-            ("EntryRiseSpec", "Direct.Rise.same"),
-            ("EntryRiseSpec", "Direct.Rise.installed"),
-            ("EntryRiseSpec", "Direct.Rise.copied"),
-            ("EntrySpliceSpec", "Direct.Splice.Prepared"),
-            ("EntrySpliceSpec", "Direct.Splice.Built"),
-            ("EntrySpliceSpec", "Direct.Splice.Split"),
-            ("EntryWrittenSpec", "Direct.AtLeaf.Refilled"),
-            ("EntryWrittenSpec", "Direct.AtLeaf.Edits"),
-            ("EntryWrittenSpec", "Direct.Rise.Rebuilt"),
-            ("EntryWrittenSpec", "Direct.Rise.Joined"),
-            ("EntryWrittenSpec", "Direct.Rise.Written"),
-            ("EntryRootSpec", "Direct.Publish.Linked"),
-            ("EntryRootSpec", "Direct.Publish.Writes"),
-            ("EntryRootSpec", "Direct.Publish.Tail"),
-            ("EntryRootSpec", "Direct.Publish.lend"),
-            ("EntryRootSpec", "Direct.Publish.branch"),
-            ("EntryMir", "Direct.Calls.ProgramLink"),
-            ("EntryMir", "Direct.Calls.fromBody"),
-            ("EntryNamesSpec", "Direct.Calls.External"),
-            ("EntryNamesSpec", "Direct.Calls.services"),
-            ("EntryNamesSpec", "Direct.Calls.links"),
-            ("WordProgram", "WordProgram.program"),
-            ("ByteProgram", "ByteProgram.program"),
-        ] {
-            assert!(
-                closure.iter().any(|d| d["module"] == module && d["name"] == item),
-                "missing {item}"
-            );
-        }
-        for item in ["insertWord", "insertBytes", "deleteWord", "deleteBytes"] {
-            let name = format!("Direct.Calls.{item}");
-            assert!(
-                closure.iter().any(|d| d["module"] == "EntryMir" && d["name"] == name),
-                "missing {name}"
-            );
-        }
-        for name in ["ByteMir.program", "ByteMir.tbProgramMeta"] {
-            assert!(closure.iter().any(|d| d["module"] == "ByteMir" && d["name"] == name));
-        }
     }
     for name in ["GateMir", "SplitMir", "BuildMir", "PlanMir", "FlowMir", "FillMir"] {
         assert!(closure.iter().any(|d| d["module"] == name), "missing {name}");
+    }
+    if bytes.is_some() {
+        crate::redb::ordered::record(&ok, inventory, Some(&common));
+    }
+    if matches!(unit, PackingUnit::Update(_)) {
+        crate::redb::ordered::inputs::export(dir.path(), &request, &receipt.audit);
     }
 }
 

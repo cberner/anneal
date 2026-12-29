@@ -525,6 +525,29 @@ theorem refute_state_v2_init_vtable_coherence :
     initStateV2 prog { args := [], callerMem := ⟨[]⟩ } = .error .unsupported :=
   rfl
 
+-- A path zip moves as a whole. Its slices, offset and limit are
+-- private iterator state, including behind the borrow used by next.
+theorem refute_ordered_cursor_zip_local :
+    let word := MirTy.int .isize false
+    let frame := MirTy.struct_ ⟨82, 16, 3, [0, 8]⟩
+      [.opaqueHandle ⟨81, 4, 2, []⟩, word]
+    let view := MirTy.ref .shared (.slice frame)
+    let zip := MirTy.struct_ ⟨4294967296, 48, 3, [0, 16, 32, 40]⟩
+      [view, view, word, word]
+    let valid (t : MirTy) (n : Nat) (stmt : StatementKind) :=
+      bodyIteratorUsesValidV2 {
+        argumentCount := n
+        locals := [.unit, t, t]
+        basicBlocks := [{ statements := [stmt], terminator := .return_ }]
+      }
+    valid zip 0 (.assign ⟨2, []⟩ (.use (.move ⟨1, []⟩))) = true ∧
+    valid zip 0 (.placeMention ⟨1, [.field 2 word]⟩) = false ∧
+    valid zip 1 .nop = false ∧
+    valid (.ref .mut zip) 0
+      (.placeMention ⟨1, [.deref, .field 0 view]⟩) = false ∧
+    valid (.tuple [zip]) 0 .nop = false :=
+  by decide +kernel
+
 theorem refute_cursor_local_confinement :
     let elem := MirTy.int .i8 false
     let field := MirTy.ref .shared (.slice elem)

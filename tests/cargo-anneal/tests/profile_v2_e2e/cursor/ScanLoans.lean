@@ -42,25 +42,25 @@ private noncomputable def input (key : Nat) (cap : UInt64 := 1)
       ⟨8, 3, .mut, List.replicate 40 zero, true⟩,
       ⟨9, 0, .shared, [zero], true⟩]⟩ }
 
-theorem seek : ValidEntryArgsV2 body_144 (input 9) :=
+theorem seek : ValidEntryArgsV2 body_152 (input 9) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-theorem unbounded : ValidEntryArgsV2 body_144 (input 5 1 0) :=
+theorem unbounded : ValidEntryArgsV2 body_152 (input 5 1 0) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 -- The hint and the key have conflicting permissions on the same byte.
-theorem overlap : ¬ValidEntryArgsV2 body_144 (input 5) := by
+theorem overlap : ¬ValidEntryArgsV2 body_152 (input 5) := by
   intro entry
   have clash : false = true := entry.2.2.2.1
   cases clash
 
 -- The key aliases the spare part of the path allocation.
-theorem spare : ¬ValidEntryArgsV2 body_144 (input 8 1 3) := by
+theorem spare : ¬ValidEntryArgsV2 body_152 (input 8 1 3) := by
   intro entry
   have clash : false = true := entry.2.2.2.1
   cases clash
 
-theorem missing : ¬ValidEntryArgsV2 body_144 (input 9 1 1 false) := by
+theorem missing : ¬ValidEntryArgsV2 body_152 (input 9 1 1 false) := by
   intro entry
   have dead : false = true := entry.2.2.1
   cases dead
@@ -69,8 +69,8 @@ theorem missing : ¬ValidEntryArgsV2 body_144 (input 9 1 1 false) := by
 -- setting. Disjointness applies to split cursor loans on both profiles.
 private def accepts (q : Query) :=
   ValidEntryArgsTbWith
-    (lookupBodyTbMeta 144 RangeMir.body_144.tbMeta RangeMir.tbProgramMeta.bodyMeta)
-    RangeMir.body_144 q
+    (lookupBodyTbMeta 152 RangeMir.body_152.tbMeta RangeMir.tbProgramMeta.bodyMeta)
+    RangeMir.body_152 q
 
 theorem seekTb : accepts (input 9) :=
   ⟨rfl, rfl, rfl, fun _ => rfl, rfl⟩
@@ -90,10 +90,10 @@ theorem spareTb : ¬accepts (input 8 1 3) := by
 
 -- The zero-capacity path touches no bytes but still has provenance.
 -- A borrowed key may not refer to that same allocation.
-theorem emptyPath : ValidEntryArgsV2 body_144 (input 9 0 3) :=
+theorem emptyPath : ValidEntryArgsV2 body_152 (input 9 0 3) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-theorem emptyAlias : ¬ValidEntryArgsV2 body_144 (input 8 0 3) := by
+theorem emptyAlias : ¬ValidEntryArgsV2 body_152 (input 8 0 3) := by
   intro entry
   have clash : false = true := entry.2.2.2.2
   cases clash
@@ -108,10 +108,10 @@ private noncomputable def fetching (hint : UInt8) : Query :=
       ⟨2, 0, .shared, [.init hint none], true⟩,
       ⟨3, 3, .shared, encode ty_158 env, true⟩]⟩ }
 
-theorem fetch : ValidEntryArgsV2 body_161 (fetching 2) :=
+theorem fetch : ValidEntryArgsV2 body_173 (fetching 2) :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-theorem invalidHint : ¬ValidEntryArgsV2 body_161 (fetching 3) := by
+theorem invalidHint : ¬ValidEntryArgsV2 body_173 (fetching 3) := by
   intro entry
   have invalid : false = true := entry.2.2.1
   cases invalid

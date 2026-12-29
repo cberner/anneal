@@ -61,8 +61,8 @@ theorem both : Both := ⟨linkSeq, linkMir⟩
 -- bounds_are_empty compares representations of keys. Substituting
 -- lexicographic comparison for numeric order can reverse 255 and 256.
 theorem rejectOtherComparison :
-    ¬Native.named sites.release Mir.words53.blocks.length RangeSeq.program 90
-      (fun id => sourceName 90 (if id = 108 then 107 else id))
+    ¬Native.named sites.release Mir.words53.blocks.length RangeSeq.program 94
+      (fun id => sourceName 94 (if id = 116 then 115 else id))
       Mir.words53.targets := by
   intro eq
   have bad := congrArg

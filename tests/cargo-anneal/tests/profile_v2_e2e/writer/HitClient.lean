@@ -10,7 +10,7 @@ prelude
 import HitCheck
 import HitDropCheck
 import HitTree
-import UpdateVerify
+import OrderedVerify
 
 namespace Hit
 open WriterPage (page readPage fromTable)
@@ -132,7 +132,8 @@ private theorem applyLaw
   exact Hit.released Drop.closed
 
 theorem exercise : ExampleRun := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, words, _⟩ := Update.verify
+  obtain ⟨_, _, _, _, _, _, _, updates, _⟩ := Ordered.verify
+  obtain ⟨_, _, _, _, _, words, _⟩ := updates
   exact applyLaw (words base).2.2.2.2
 
 end Hit

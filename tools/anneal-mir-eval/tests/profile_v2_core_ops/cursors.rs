@@ -11,7 +11,7 @@
 use anneal_mir_eval::{TargetLayout, decode_val, is_supported_v2_local_ty};
 
 use super::{
-    schema_walk::{opaque_handle, variant, vec_of},
+    schema_walk::{bound, invalid_included, opaque_handle, tag_interval, variant, vec_of},
     targets::{PTR64_TARGETS, Target, on_each_target, on_targets, word_struct, words},
     *,
 };
@@ -66,6 +66,47 @@ fn read(on: Target, memory: &[Allocation], id: u64, ty: &Ty) -> Val {
     decode_val(on.endian, ty, &allocation.bytes, true).unwrap().unwrap()
 }
 
+/// Check the header and the bytes of the backing allocation independently.
+pub(super) fn word_op(on: Target, name: &str, op: &Value) -> (Got, Got) {
+    let vec_ty = vec_of(USIZE);
+    let array_ty = array(USIZE, 4);
+    let vals = Val::Array(usizes(&[3, 7, 5, 99]));
+    let header = Val::Vec { ptr: at(2, 0), cap: 4, len: 3 };
+    let target = TargetLayout::current();
+    let storage =
+        Allocation { align_log2: target.pointer_align_log2, ..on.holding(2, &array_ty, &vals) };
+    let mem = [on.holding(1, &vec_ty, &header), storage];
+    let by_ref = |m| (reference(m, vec_ty.clone()), ptr(1, 0));
+    let view = |m| (reference(m, slice(USIZE)), slice_at(2, 0, 3));
+    let empty = Val::Vec {
+        ptr: PtrVal {
+            alloc_id: None,
+            offset_bytes: 1 << target.pointer_align_log2,
+            width: IntWidth::Isize,
+        },
+        cap: 0,
+        len: 0,
+    };
+    let (arg, ret, want, after) = match name {
+        "VecIsEmpty" => (by_ref(SHARED), Ty::Bool, Val::Bool(false), header.clone()),
+        "VecClearWord" => {
+            (by_ref(MUT), Ty::Unit, Val::Unit, Val::Vec { ptr: at(2, 0), cap: 4, len: 0 })
+        }
+        "VecTakeWord" => (by_ref(MUT), vec_ty.clone(), header.clone(), empty),
+        "SliceFirstWord" => {
+            (view(SHARED), option(reference(SHARED, USIZE)), some(ptr(2, 0)), header.clone())
+        }
+        "SliceReverseWord" => (view(MUT), Ty::Unit, Val::Unit, header.clone()),
+        _ => unreachable!(),
+    };
+    let (got, memory) = call_for(on.name, &mem, op, &[arg], &ret);
+    assert_eq!(read(on, &memory, 1, &vec_ty), after, "{name}: {got:?}");
+    let expected =
+        if name == "SliceReverseWord" { Val::Array(usizes(&[5, 7, 3, 99])) } else { vals };
+    assert_eq!(read(on, &memory, 2, &array_ty), expected, "{name}: {got:?}");
+    (got, Returned(want))
+}
+
 fn ret() -> Value {
     json!({"kind": "ret"})
 }
@@ -95,6 +136,66 @@ fn empty_env() -> Ty {
 
 fn empty() -> Val {
     Val::Tuple(vec![])
+}
+
+#[test]
+fn word_operations_reject_wrong_shapes_and_check_empty_slices() {
+    on_each_target(|on| {
+        let mem = [on.holding(1, &array(USIZE, 2), &Val::Array(usizes(&[3, 9])))];
+        let view = |m, n| (reference(m, slice(USIZE)), slice_at(1, 0, n));
+        let op = json!({"kind": "slice_reverse_word"});
+        let reverse = |m, n| call_for(on.name, &mem, &op, &[view(m, n)], &Ty::Unit);
+        assert_eq!(reverse(SHARED, 2).0, Unsupported);
+        if TargetLayout::current().pointer_bits == 64 {
+            for n in 0..=1 {
+                assert_eq!(reverse(MUT, n), (Returned(Val::Unit), mem.to_vec()));
+            }
+            let (got, after) = reverse(MUT, 2);
+            assert_eq!(got, Returned(Val::Unit));
+            assert_eq!(read(on, &after, 1, &array(USIZE, 2)), Val::Array(usizes(&[9, 3])));
+        } else {
+            assert_eq!(reverse(MUT, 2).0, Unsupported);
+        }
+        let get = json!({"kind": "slice_first_word"});
+        let item = reference(SHARED, USIZE);
+        assert_eq!(
+            call_for(on.name, &mem, &get, &[view(SHARED, 0)], &option(item.clone())).0,
+            Returned(none())
+        );
+        let adt = choice(281, 2, &[None, Some(item.clone())]);
+        assert_eq!(
+            call_for(on.name, &mem, &get, &[view(SHARED, 2)], &adt).0,
+            Returned(variant(1, &[ptr(1, 0)]))
+        );
+        let take_first = |n| {
+            let Returned(value) = call_for(on.name, &mem, &get, &[view(SHARED, n)], &adt).0 else {
+                panic!("slice::first did not return");
+            };
+            let unwrap = json!({"kind":"option_unwrap","inner":item});
+            call_for(on.name, &mem, &unwrap, &[(adt.clone(), value)], &item).0
+        };
+        assert_eq!(take_first(2), Returned(ptr(1, 0)));
+        assert_eq!(take_first(0), Unwound);
+        let then = json!({"kind": "bool_then_some"});
+        let args = [(Ty::Bool, Val::Bool(false)), (USIZE, Val::usize_val(7))];
+        assert_eq!(call_for(on.name, &[], &then, &args, &option(USIZE)).0, Returned(none()));
+        assert_eq!(call_for(on.name, &[], &then, &args, &option(U8)).0, Unsupported);
+        for name in ["vec_take_word", "vec_clear_word", "vec_is_empty"] {
+            let arg = (
+                reference(if name == "vec_is_empty" { SHARED } else { MUT }, vec_of(U8)),
+                ptr(3, 0),
+            );
+            let dst = match name {
+                "vec_take_word" => vec_of(U8),
+                "vec_clear_word" => Ty::Unit,
+                _ => Ty::Bool,
+            };
+            assert_eq!(
+                call_for(on.name, &on.memory(), &json!({"kind": name}), &[arg], &dst).0,
+                Unsupported
+            );
+        }
+    });
 }
 
 #[test]
@@ -147,8 +248,72 @@ fn record_map_checks_both_layouts_even_when_the_option_is_empty() {
 }
 
 #[test]
-fn none_or_checks_the_loan_and_only_invokes_a_present_predicate() {
+fn bound_map_preserves_both_tags_and_validates_the_unused_mapper() {
     on_targets(PTR64_TARGETS, |on| {
+        let key = reference(SHARED, U64);
+        let input = bound(351, 1, key.clone());
+        let output = bound(355, 3, vec_of(U8));
+        let env = reference(SHARED, empty_env());
+        let mapper = |receiver, result, abort| {
+            let make = core_call(json!({"kind":"vec_new","elem":U8}), &[], 0, 1);
+            let entry = if abort { always_abort() } else { block(&[], make) };
+            let cb = body(2, &[result, receiver, key.clone()], &[entry, block(&[], ret())]);
+            adapter("bound_map", &output, &[input.clone(), empty_env()], cb)
+        };
+        let mem = [on.holding(7, &U64, &Val::u64(42))];
+        let run = |p, endpoint| on.run(p, &[endpoint, empty()], &mem).0;
+        for tag in [0, 1] {
+            let endpoint = variant(tag, &[ptr(7, 0)]);
+            let p = mapper(env.clone(), vec_of(U8), false);
+            assert_eq!(run(p, endpoint.clone()), Returned(variant(tag, &[empty_vec(1)])));
+            assert_eq!(run(mapper(env.clone(), vec_of(U8), true), endpoint), Aborted);
+            let dangling = variant(tag, &[ptr(7, 8)]);
+            assert!(matches!(run(mapper(env.clone(), vec_of(U8), true), dangling), Undefined(_)));
+        }
+
+        let none = || variant(2, &[]);
+        assert_eq!(run(mapper(env.clone(), vec_of(U8), true), none()), Returned(none()));
+        for (src, dst) in [
+            (invalid_included(input.clone()), output.clone()),
+            (input.clone(), invalid_included(output.clone())),
+            (tag_interval(input.clone(), 2, 0), output.clone()),
+            (input.clone(), tag_interval(output.clone(), 0, 1)),
+        ] {
+            let cb = body(2, &[vec_of(U8), env.clone(), key.clone()], &[always_abort()]);
+            let bad = adapter("bound_map", &dst, &[src, empty_env()], cb);
+            assert_eq!(run(bad, none()), Unsupported);
+        }
+        let wrong = mapper(reference(MUT, empty_env()), vec_of(U8), true);
+        assert_eq!(run(wrong, none()), Unsupported);
+        assert_eq!(run(mapper(env.clone(), U64, true), none()), Unsupported);
+        let mut unwinding = mapper(env, vec_of(U8), true);
+        unwinding["panic"] = json!("unwind");
+        assert_eq!(run(unwinding, none()), Unsupported);
+    });
+}
+
+#[test]
+fn none_or_checks_both_loans_and_only_invokes_a_present_predicate() {
+    on_targets(PTR64_TARGETS, |on| {
+        let word = reference(SHARED, USIZE);
+        let env = word_struct(296, 1, &[(0, word.clone())]);
+        let compare = json!({"kind": "binary", "op": "gt",
+            "left": copy_place(2, &[json!({"kind":"deref"})]),
+            "right": copy_place(3, &[json!({"kind":"deref"})])});
+        let bound = assign(3, usage(copy_place(1, &[field(0, &word)])));
+        let cb = body(
+            2,
+            &[Ty::Bool, env.clone(), word.clone(), word.clone()],
+            &[block(&[bound, assign(0, compare)], ret())],
+        );
+        let p = adapter("option_none_or", &Ty::Bool, &[option(word), env], cb);
+        let mem =
+            [on.holding(1, &USIZE, &Val::usize_val(3)), on.holding(2, &USIZE, &Val::usize_val(9))];
+        let run = |v, id| on.run(p.clone(), &[v, Val::Tuple(vec![ptr(id, 0)])], &mem).0;
+        assert_eq!(run(none(), 1), Returned(Val::Bool(true)));
+        assert_eq!(run(some(ptr(1, 0)), 2), Returned(Val::Bool(false)));
+        assert_eq!(run(some(ptr(2, 0)), 1), Returned(Val::Bool(true)));
+        assert!(matches!(run(none(), 3), Undefined(_)));
         let loan = reference(SHARED, leaf());
         let cb = body(
             2,
@@ -220,6 +385,12 @@ fn path_zip_keeps_independent_pointers_and_stops_at_the_shorter_end() {
         let iter = iterator(word_struct(298, 2, &[(0, view.clone())]));
         let zip =
             iterator(word_struct(299, 6, &[(0, view.clone()), (2, view), (4, USIZE), (5, USIZE)]));
+        // The private state may be advanced but neither index is a
+        // public field. Check opacity even before initializing the local.
+        let read = copy_place(1, &[field(2, &USIZE)]);
+        let blocks = [block(&[assign(0, usage(read))], ret())];
+        let p = program(&[body(0, &[USIZE, zip.clone()], &blocks)]);
+        assert_eq!(on.run(p, &[], &[]).0, Unsupported);
         let buf = vec_of(frame());
         let arg = |id| (reference(SHARED, buf.clone()), ptr(id, 0));
         let loan = reference(SHARED, frame());
@@ -232,6 +403,11 @@ fn path_zip_keeps_independent_pointers_and_stops_at_the_shorter_end() {
                 on.holding(3, &array(frame(), 3), &frames(3)),
                 on.holding(4, &array(frame(), 3), &frames(3)),
             ];
+            let query = json!({"kind":"vec_is_empty"});
+            assert_eq!(
+                call_for(on.name, &mem, &query, &[arg(1)], &Ty::Bool).0,
+                Returned(Val::Bool(n == 0))
+            );
             let make = [
                 ("slice_iter", &[1][..], iter.clone()),
                 ("slice_zip", &[3, 2], zip.clone()),
@@ -252,6 +428,242 @@ fn path_zip_keeps_independent_pointers_and_stops_at_the_shorter_end() {
     });
 }
 
+fn path_map(dst: &Ty) -> Value {
+    let src = vec_of(frame());
+    let item = Ty::FnDef { id: 7 };
+    let into = iterator(word_struct(301, 4, &[(0, src.clone())]));
+    let map = iterator(word_struct(302, 4, &[(0, src.clone()), (3, item.clone())]));
+    let make = core_call(json!({"kind":"vec_into_iter"}), &[mv(1)], 2, 1);
+    let mapper = json!({"kind":"constant","ty": item,"lit":{"kind":"zero_sized"}});
+    let apply = core_call(json!({"kind":"slice_map"}), &[mv(2), mapper], 3, 2);
+    let blocks = [
+        block(&[], make),
+        block(&[], apply),
+        block(&[], via("path_collect", &[mv(3)], 0, 3)),
+        block(&[], ret()),
+    ];
+    let caller = body(1, &[vec_of(dst.clone()), src, into, map], &blocks);
+    let get = assign(2, usage(copy_place(1, &[field(1, &USIZE)])));
+    let page = json!({"kind":"move","local":1,"projection":[field(0, &opaque_handle())]});
+    let cb = body(
+        1,
+        &[dst.clone(), frame(), USIZE],
+        &[block(&[get, assign(0, build(dst, &[page, mv(2)]))], ret())],
+    );
+    let mut p = program(&[caller, cb]);
+    p["panic"] = json!("abort");
+    p["bodies"][1]["identity"] = json!("convert");
+    p["bodies"][0]["blocks"][2]["terminator"]["via"] =
+        json!({"kind":"path_collect","mapper":7,"identity":"convert"});
+    p
+}
+
+#[test]
+fn path_collect_checks_shape_before_reading_the_buffer() {
+    use anneal_mir_eval::{LocalSlot, MachineState, Operand, StepOutcome, Terminator};
+
+    on_targets(PTR64_TARGETS, |on| {
+        let dst = word_struct(303, 2, &[(1, opaque_handle()), (0, USIZE)]);
+        let p = on.load(path_map(&dst));
+        let config = EvalConfig::for_program(&p, None).unwrap();
+        let mut st = MachineState::init(&p, 0, &[empty_vec(8)], &config).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(st.step(&p, &config), StepOutcome::Stepped { .. }));
+        }
+        st.frames[0].locals[3] = LocalSlot::Immediate { val: None };
+        for (extra, dst, expected) in [
+            (true, None, FaultKind::Unsupported),
+            (false, Some(Ty::Bool), FaultKind::Unsupported),
+            (false, Some(USIZE), FaultKind::Undefined),
+            (false, None, FaultKind::Undefined),
+        ] {
+            let mut call = p.clone();
+            let body = &mut call.bodies[0];
+            if extra {
+                let Terminator::CallVia { args, .. } = &mut body.blocks[2].terminator else {
+                    unreachable!()
+                };
+                args.push(Operand::Move { local: 2, projection: vec![] });
+            }
+            if let Some(ty) = dst {
+                body.local_tys[0] = ty;
+            }
+            // Even a malformed frame must propagate an earlier operand fault.
+            let mut long = st.clone();
+            long.frames[0].locals.push(LocalSlot::Dead);
+            for mut state in [st.clone(), long] {
+                let got = state.step(&call, &config);
+                let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+                assert_eq!(fault.kind, expected, "{fault:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn path_collect_rejects_a_malformed_buffer_after_checking_the_mapper() {
+    use anneal_mir_eval::{LocalSlot, MachineState, StepOutcome};
+
+    on_targets(PTR64_TARGETS, |on| {
+        let dst = word_struct(303, 2, &[(1, opaque_handle()), (0, USIZE)]);
+        let mut p = on.load(path_map(&dst));
+        let config = EvalConfig::for_program(&p, None).unwrap();
+        let mut st = MachineState::init(&p, 0, &[empty_vec(8)], &config).unwrap();
+        st.frames[0].block_idx = 2;
+        st.frames[0].locals[3] = LocalSlot::Immediate { val: Some(pair(Val::Unit, Val::Unit)) };
+        for (name, expected) in
+            [("other", FaultKind::Unsupported), ("convert", FaultKind::Undefined)]
+        {
+            p.bodies[1].identity = name.into();
+            let got = st.clone().step(&p, &config);
+            let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+            assert_eq!(fault.kind, expected, "{fault:?}");
+        }
+
+        // Overlapping output fields would fail a store, but the input
+        // vector is invalid before the first element can be converted.
+        let bad = word_struct(303, 2, &[(0, opaque_handle()), (0, USIZE)]);
+        p.bodies[0].local_tys[0] = vec_of(bad.clone());
+        p.bodies[1].local_tys[0] = bad;
+        let got = st.step(&p, &config);
+        let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+        assert_eq!(fault.kind, FaultKind::Undefined, "{fault:?}");
+    });
+}
+
+#[test]
+fn path_collect_checks_nested_references_in_a_counting_fold() {
+    use anneal_mir_eval::{LocalSlot, MachineState, StepOutcome};
+
+    on_targets(PTR64_TARGETS, |on| {
+        let dst = word_struct(303, 2, &[(1, opaque_handle()), (0, USIZE)]);
+        let mut p = on.load(path_map(&dst));
+        let config = EvalConfig::for_program(&p, None).unwrap();
+        let mut st = MachineState::init(&p, 0, &[empty_vec(8)], &config).unwrap();
+        st.frames[0].block_idx = 2;
+        p.bodies[0].local_tys[0] = USIZE;
+        let holder = word_struct(375, 3, &[(0, reference(SHARED, slice(U8))), (2, USIZE)]);
+        p.bodies[0].local_tys[3] = reference(SHARED, holder.clone());
+        st.frames[0].locals[3] = LocalSlot::Immediate { val: Some(ptr(8, 0)) };
+        st.mem.allocations.push(alloc(9, SHARED, &[1, 2]));
+        for (id, expected) in [(9, FaultKind::Unsupported), (10, FaultKind::Undefined)] {
+            let mut s = st.clone();
+            let value = pair(slice_at(id, 0, 2), Val::usize_val(1));
+            s.mem.allocations.push(on.holding(8, &holder, &value));
+            let got = s.step(&p, &config);
+            let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+            assert_eq!(fault.kind, expected, "{fault:?}");
+        }
+    });
+}
+
+#[test]
+fn path_collect_checks_the_whole_allocation_at_the_call() {
+    use anneal_mir_eval::{LocalSlot, MachineState, StepOutcome};
+
+    on_targets(PTR64_TARGETS, |on| {
+        let dst = word_struct(303, 2, &[(1, opaque_handle()), (0, USIZE)]);
+        let p = on.load(path_map(&dst));
+        let config = EvalConfig::for_program(&p, None).unwrap();
+        let mut st = MachineState::init(&p, 0, &[empty_vec(8)], &config).unwrap();
+        st.frames[0].block_idx = 2;
+        st.mem.allocations.push(on.holding(1, &array(frame(), 3), &frames(3)));
+        for cap in [2, 3] {
+            let mut s = st.clone();
+            let v = Val::Vec { ptr: at(1, 0), cap, len: 1 };
+            s.frames[0].locals[3] = LocalSlot::Immediate { val: Some(pair(v, Val::Unit)) };
+            let got = s.step(&p, &config);
+            if cap == 3 {
+                assert!(matches!(got, StepOutcome::Stepped { .. }), "{got:?}");
+            } else {
+                let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+                assert_eq!(fault.kind, FaultKind::Undefined, "{fault:?}");
+                assert!(fault.reason.contains("whole allocation"), "{fault:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn path_collect_checks_the_mapper_before_the_destination() {
+    use anneal_mir_eval::{LocalSlot, MachineState, StepOutcome};
+
+    on_targets(PTR64_TARGETS, |on| {
+        let dst = word_struct(303, 2, &[(1, opaque_handle()), (0, USIZE)]);
+        let p = on.load(path_map(&dst));
+        let config = EvalConfig::for_program(&p, None).unwrap();
+        let mut st = MachineState::init(&p, 0, &[empty_vec(8)], &config).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(st.step(&p, &config), StepOutcome::Stepped { .. }));
+        }
+        assert_eq!(st.frames[0].block_idx, 2);
+        st.frames[0].locals[0] = LocalSlot::Dead;
+        for (name, expected) in
+            [("convert", FaultKind::Undefined), ("other", FaultKind::Unsupported)]
+        {
+            let mut call = p.clone();
+            call.bodies[1].identity = name.into();
+            let got = st.clone().step(&call, &config);
+            let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+            assert_eq!(fault.kind, expected, "{fault:?}");
+        }
+    });
+}
+
+#[test]
+fn path_collect_reuses_the_allocation_and_converts_only_its_live_prefix() {
+    on_targets(PTR64_TARGETS, |on| {
+        let dst = word_struct(303, 2, &[(1, opaque_handle()), (0, USIZE)]);
+        let source = on.holding(1, &array(frame(), 3), &frames(3));
+        let mut expected = on.holding(1, &array(dst.clone(), 2), &frames(2));
+        expected.bytes.extend_from_slice(&source.bytes[32..]);
+        let collect = |p, len| {
+            let arg = Val::Vec { ptr: at(1, 0), cap: 3, len };
+            on.run(p, &[arg], std::slice::from_ref(&source))
+        };
+        let src = vec_of(frame());
+        let into = iterator(word_struct(301, 4, &[(0, src.clone())]));
+        let map = iterator(word_struct(302, 4, &[(0, src), (3, Ty::FnDef { id: 7 })]));
+        for state in [into, map] {
+            assert!(!admits(1, &[Ty::Unit, state.clone()]));
+            assert!(!admits(0, &[state]));
+        }
+        let p = path_map(&dst);
+        assert!(admits_body(&p));
+        for (n, after) in [(0, source.clone()), (2, expected)] {
+            assert_eq!(
+                collect(p.clone(), n),
+                (Returned(Val::Vec { ptr: at(1, 0), cap: 3, len: n }), vec![after])
+            );
+        }
+        let mut wrong = p.clone();
+        wrong["panic"] = json!("unwind");
+        assert_eq!(collect(wrong, 0).0, Unsupported);
+        // Neither a same-signature substitution nor a stale FnDef can
+        // be excused by a zero-length input.
+        for n in [0, 2] {
+            let mut wrong = p.clone();
+            wrong["bodies"][1]["identity"] = json!("different");
+            assert_eq!(collect(wrong, n).0, Unsupported);
+            let mut wrong = p.clone();
+            wrong["bodies"][0]["blocks"][2]["terminator"]["via"]["mapper"] = json!(8);
+            assert_eq!(collect(wrong, n).0, Unsupported);
+        }
+        let mut wrong = p.clone();
+        wrong["bodies"][0]["blocks"][2]["terminator"]["args"][0] = cp(3);
+        // Profile v2 checks a whole operand in termIteratorsOpaqueV2.
+        // startSliceFoldV2 requires the move when the call executes.
+        assert!(admits_body(&wrong));
+        assert_eq!(collect(wrong, 2).0, Unsupported);
+        let mut wrong = p;
+        wrong["bodies"][1]["local_tys"][1] = json!(dst);
+        assert_eq!(collect(wrong, 0).0, Unsupported);
+        let wider = word_struct(304, 3, &[(0, opaque_handle()), (2, USIZE)]);
+        assert_eq!(collect(path_map(&wider), 0).0, Unsupported);
+        assert!(matches!(collect(path_map(&dst), 4).0, Undefined(_)));
+    });
+}
+
 fn hint() -> Ty {
     ty(json!({
         "kind": "enum", "id": 305, "discr_width": "isize", "discr_signed": true,
@@ -264,12 +676,163 @@ fn page() -> Ty {
     word_struct(306, 1, &[(0, USIZE)])
 }
 
+fn batch() -> Ty {
+    word_struct(307, 7, &[(0, schema_walk::ring_types().0), (4, vec_of(U8))])
+}
+
+fn run_ty() -> Ty {
+    word_struct(308, 12, &[(0, page()), (1, hint()), (2, range(USIZE)), (4, batch()), (11, U64)])
+}
+
+fn pending() -> Ty {
+    schema_walk::boxed(word_struct(
+        309,
+        15,
+        &[(0, hint()), (1, option(vec_of(U8))), (4, option(vec_of(U8))), (7, batch()), (14, U64)],
+    ))
+}
+
+fn path_position() -> Ty {
+    word_struct(310, 7, &[(0, vec_of(frame())), (3, leaf())])
+}
+
+fn vacant() -> Ty {
+    choice(311, 13, &[None, Some(run_ty())])
+}
+
 fn empty_vec(align: u64) -> Val {
     Val::Vec {
         ptr: PtrVal { alloc_id: None, offset_bytes: align, width: IntWidth::Isize },
         cap: 0,
         len: 0,
     }
+}
+
+fn edit_state() -> (Ty, Val) {
+    let ty = word_struct(
+        314,
+        27,
+        &[
+            (0, choice(315, 8, &[None, Some(path_position())])),
+            (8, vec_of(USIZE)),
+            (11, Ty::Bool),
+            (12, Ty::Bool),
+            (13, vacant()),
+            (26, option(pending())),
+        ],
+    );
+    let value = Val::Tuple(vec![
+        variant(0, &[]),
+        empty_vec(8),
+        Val::Bool(false),
+        Val::Bool(false),
+        variant(0, &[]),
+        none(),
+    ]);
+    (ty, value)
+}
+
+#[test]
+fn batch_defaults_are_empty_and_cannot_synthesize_an_owner() {
+    on_targets(PTR64_TARGETS, |on| {
+        let (state, value) = edit_state();
+        let (Ty::Struct(record), Val::Tuple(fields)) = (state, value) else { unreachable!() };
+        let default =
+            |t: &Ty| call_for(on.name, &[], &json!({"kind":"default_val","ty":t}), &[], t);
+        for (ty, val) in record.fields.iter().zip(fields) {
+            assert_eq!(default(ty), (Returned(val), vec![]));
+        }
+        assert_eq!(default(&vec_of(U8)), (Returned(empty_vec(1)), vec![]));
+        assert_eq!(
+            default(&schema_walk::ring_types().0),
+            (Returned(pair(empty_vec(8), Val::usize_val(0))), vec![])
+        );
+        for ty in [opaque_handle(), leaf(), vec_of(frame()), option(opaque_handle())] {
+            assert_eq!(default(&ty).0, Unsupported);
+        }
+        let slot = option(pending());
+        let check = json!({"kind":"option_is_none", "inner":pending()});
+        let arg = (reference(SHARED, slot.clone()), ptr(1, 0));
+        assert_eq!(
+            call_for(on.name, &[on.holding(1, &slot, &none())], &check, &[arg], &Ty::Bool).0,
+            Returned(Val::Bool(true))
+        );
+    });
+}
+
+fn edit_receiver(on: Target) -> (Ty, Vec<Allocation>) {
+    let (owner, _, mut memory) = schema_walk::transaction(on);
+    let Val::Tuple(mut values) = read(on, &memory, 7, &owner) else { unreachable!() };
+    let Ty::Struct(s) = owner else { unreachable!() };
+    let (state, initial) = edit_state();
+    let mut fields: Vec<_> = s
+        .fields
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| (if i < 4 { i as u64 } else { 31 }, t))
+        .collect();
+    fields.insert(4, (4, state));
+    values.insert(4, initial);
+    let cursor = word_struct(318, 31, &fields);
+    memory[6] = on.holding(7, &cursor, &Val::Tuple(values));
+    (reference(MUT, cursor), memory)
+}
+
+#[test]
+fn edit_constructor_checks_the_loans_and_moves_the_owned_state() {
+    on_targets(PTR64_TARGETS, |on| {
+        let (Ty::Ref { pointee, .. }, mut mem) = edit_receiver(on) else { unreachable!() };
+        let Ty::Struct(record) = &*pointee else { unreachable!() };
+        let Val::Tuple(values) = read(on, &mem, 7, &pointee) else { unreachable!() };
+        mem.pop();
+        let marker = &record.fields[7];
+        let mut locals = vec![(*pointee).clone()];
+        locals.extend_from_slice(&record.fields[..5]);
+        locals.push(marker.clone());
+        let unit = json!({"kind":"constant","ty":Ty::Unit,"lit":{"kind":"zero_sized"}});
+        let fields = [mv(1), mv(2), mv(3), mv(4), mv(5), unit.clone(), unit.clone(), mv(6)];
+        let stmts = [assign(6, build(marker, &[unit])), assign(0, build(&pointee, &fields))];
+        let ctor = body(5, &locals, &[block(&stmts, ret())]);
+        let direct = program(std::slice::from_ref(&ctor));
+        assert_eq!(on.run(direct, &values[..5], &mem).0, Returned(Val::Tuple(values.clone())));
+
+        // Reborrow the four loans and install fresh state. The caller can
+        // inspect fields, but cannot move or copy the entire receiver.
+        mem.push(on.holding(7, &pointee, &Val::Tuple(values.clone())));
+        let mut args: Vec<_> = record.fields[..4]
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| copy_place(1, &[json!({"kind":"deref"}), field(i, ty)]))
+            .collect();
+        args.push(mv(2));
+        let call = json!({"kind":"call","callee":1,"args":args,"dst":3,
+            "target":1,"unwind":"continue"});
+        let input = [ptr(7, 0), values[4].clone()];
+        let tys = [
+            Ty::Unit,
+            reference(MUT, (*pointee).clone()),
+            record.fields[4].clone(),
+            (*pointee).clone(),
+            (*pointee).clone(),
+        ];
+        let make = |op| {
+            let blocks = [block(&[], call.clone()), block(&[assign(4, usage(op))], ret())];
+            program(&[body(2, &tys, &blocks), ctor.clone()])
+        };
+        let run = |p| on.run(p, &input, &mem).0;
+        let state = copy_place(3, &[field(5, &Ty::Unit)]);
+        let checked = |op| {
+            let mut p = make(op);
+            p["bodies"][0]["local_tys"][4] = json!(Ty::Unit);
+            p
+        };
+        assert_eq!(run(checked(state.clone())), Returned(Val::Unit));
+        assert_eq!(run(make(mv(3))), Unsupported);
+        assert_eq!(run(make(cp(3))), Unsupported);
+        let mut wrong = checked(state);
+        wrong["bodies"][1]["local_tys"][5] = json!(USIZE);
+        assert_eq!(run(wrong), Unsupported);
+    });
 }
 
 fn storage_failure() -> Ty {
@@ -286,6 +849,11 @@ fn lease_guard() -> Ty {
     word_struct(332, 7, &[(0, backing), (4, USIZE), (5, USIZE), (6, mode), (7, Ty::Unit)])
 }
 
+fn edit_item() -> Ty {
+    let pair = word_struct(333, 14, &[(0, lease_guard()), (7, lease_guard())]);
+    choice(334, 15, &[None, Some(pair)])
+}
+
 fn aggregate(t: &Ty, variant: usize, fields: &[Value]) -> Value {
     json!({"kind":"aggregate_adt_enum", "ty":t, "variant_idx":variant, "fields":fields})
 }
@@ -296,6 +864,192 @@ fn always_abort() -> Value {
         json!({"kind":"assert","cond":constant(&Ty::Bool,0),"expected":true,
         "msg":{"kind":"bounds_check"},"target":1,"unwind":"continue"}),
     )
+}
+
+fn edit_program(receiver: &Ty, inspect: bool, abort: bool) -> Value {
+    let env = word_struct(337, 1, &[(0, receiver.clone())]);
+    let ok = if inspect { Ty::Bool } else { Ty::Unit };
+    let result = choice(338, 4, &[Some(ok), Some(storage_failure())]);
+    let dst = if inspect {
+        result.clone()
+    } else {
+        choice(341, 16, &[Some(edit_item()), Some(storage_failure())])
+    };
+    let kind = if inspect { "result_inspect_err" } else { "result_and_then" };
+    let capture = assign(3, build(&env, &[mv(1)]));
+    let caller = body(
+        2,
+        &[dst.clone(), receiver.clone(), result, env.clone()],
+        &[block(&[capture], via(kind, &[mv(2), mv(3)], 0, 1)), block(&[], ret())],
+    );
+    let start = if abort { always_abort() } else { block(&[], json!({"kind":"goto","block":1})) };
+    let cb = if inspect {
+        let field = copy_place(
+            2,
+            &[
+                json!({"kind":"deref"}),
+                json!({"kind":"downcast","variant_idx":0}),
+                field(0, &USIZE),
+            ],
+        );
+        let types = [Ty::Unit, env, reference(SHARED, storage_failure()), USIZE];
+        body(2, &types, &[start, block(&[assign(3, usage(field))], ret())])
+    } else {
+        let stmts =
+            [assign(3, aggregate(&edit_item(), 0, &[])), assign(0, aggregate(&dst, 0, &[mv(3)]))];
+        body(2, &[dst, env, Ty::Unit, edit_item()], &[start, block(&stmts, ret())])
+    };
+    let mut p = program(&[caller, cb]);
+    p["panic"] = json!("abort");
+    p
+}
+
+#[test]
+fn result_callbacks_move_the_receiver_once_and_preserve_errors() {
+    on_targets(PTR64_TARGETS, |on| {
+        let (receiver, mem) = edit_receiver(on);
+        let err = variant(1, &[variant(0, &[Val::usize_val(11)])]);
+        let seek = variant(0, &[Val::Unit]);
+        let success = variant(0, &[Val::Bool(true)]);
+        let run = |p, result: &Val| on.run(p, &[ptr(7, 0), result.clone()], &mem).0;
+        let bind = |abort| edit_program(&receiver, false, abort);
+        let observe = |abort| edit_program(&receiver, true, abort);
+        assert_eq!(run(bind(false), &seek), Returned(variant(0, &[variant(0, &[])])));
+        assert_eq!(run(bind(true), &seek), Aborted);
+        assert_eq!(run(bind(true), &err), Returned(err.clone()));
+        assert_eq!(run(observe(false), &err), Returned(err.clone()));
+        assert_eq!(run(observe(true), &err), Aborted);
+        assert_eq!(run(observe(true), &success), Returned(success.clone()));
+        // An opaque panic location has no in-memory representation.
+        let opaque = variant(1, &[variant(2, &[ptr(0, 5)])]);
+        assert_eq!(run(observe(false), &opaque), Unsupported);
+        for mut p in [bind(false), observe(false)] {
+            p["panic"] = json!("unwind");
+            assert_eq!(run(p.clone(), &err), Unsupported);
+            p["panic"] = json!("abort");
+            p["bodies"][0]["blocks"][0]["terminator"]["args"][1] = cp(3);
+            assert_eq!(run(p, &err), Unsupported);
+        }
+    });
+}
+
+#[test]
+fn edit_arity_precedes_reading_the_result() {
+    use anneal_mir_eval::{LocalSlot, MachineState, StepOutcome, Terminator};
+
+    on_targets(PTR64_TARGETS, |on| {
+        let (receiver, allocations) = edit_receiver(on);
+        let p = on.load(edit_program(&receiver, false, false));
+        let config = EvalConfig::for_program(&p, None).unwrap();
+        let args = [ptr(7, 0), variant(0, &[Val::Unit])];
+        let caller = CallerMemory { allocations };
+        let mut st = MachineState::init_with_caller_mem(&p, 0, &args, caller, &config).unwrap();
+        assert!(matches!(st.step(&p, &config), StepOutcome::Stepped { .. }));
+        st.frames[0].locals[2] = LocalSlot::Immediate { val: None };
+        for (n, expected) in [(1, FaultKind::Unsupported), (2, FaultKind::Undefined)] {
+            let mut call = p.clone();
+            let Terminator::CallVia { args, .. } = &mut call.bodies[0].blocks[0].terminator else {
+                unreachable!()
+            };
+            args.truncate(n);
+            // Even a malformed frame must propagate an earlier operand fault.
+            let mut long = st.clone();
+            long.frames[0].locals.push(LocalSlot::Dead);
+            for mut state in [st.clone(), long] {
+                let got = state.step(&call, &config);
+                let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+                assert_eq!(fault.kind, expected, "{fault:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn edit_callback_rechecks_nested_loans_at_the_call() {
+    use anneal_mir_eval::{MachineState, StepOutcome};
+
+    on_targets(PTR64_TARGETS, |on| {
+        let (receiver, allocations) = edit_receiver(on);
+        let p = on.load(edit_program(&receiver, false, false));
+        let config = EvalConfig::for_program(&p, None).unwrap();
+        let args = [ptr(7, 0), variant(0, &[Val::Unit])];
+        let caller = CallerMemory { allocations };
+        let mut st = MachineState::init_with_caller_mem(&p, 0, &args, caller, &config).unwrap();
+        assert!(matches!(st.step(&p, &config), StepOutcome::Stepped { .. }));
+        let mut valid = st.clone();
+        assert!(matches!(valid.step(&p, &config), StepOutcome::Stepped { .. }));
+
+        // After moving the receiver into the environment, overlap its
+        // shared service loan with the mutable root. Test the terminator
+        // directly so the entry checks cannot mask the call-site check.
+        let Ty::Ref { pointee, .. } = receiver else { unreachable!() };
+        let mem = &mut st.mem.allocations;
+        let Val::Tuple(mut fields) = read(on, mem, 7, &pointee) else { unreachable!() };
+        fields[1] = ptr(1, 0);
+        let allocation = mem.iter_mut().find(|a| a.alloc_id == 7).unwrap();
+        *allocation = on.holding(7, &pointee, &Val::Tuple(fields));
+        let got = st.step(&p, &config);
+        let StepOutcome::Fault(fault) = got else { panic!("{got:?}") };
+        assert_eq!(fault.kind, FaultKind::Undefined, "{fault:?}");
+        assert_eq!(fault.ub_class, Some(UbClass::InvalidReferenceProduced));
+    });
+}
+
+fn insert_program(abort: bool) -> Value {
+    let refs = [page(), USIZE, hint()].map(|t| reference(SHARED, t));
+    let env =
+        word_struct(344, 3, &[(0, refs[0].clone()), (1, refs[1].clone()), (2, refs[2].clone())]);
+    let ring = schema_walk::ring_types().0;
+    let args = [reference(MUT, vacant()), env.clone()];
+    let mut types = vec![run_ty(), env];
+    types.extend_from_slice(&refs);
+    types.extend([ring.clone(), vec_of(U8), batch(), range(USIZE), page(), hint()]);
+    let loads: Vec<_> = refs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| assign(2 + i, usage(copy_place(1, &[field(i, t)]))))
+        .collect();
+    let default = |ty, dst, to| core_call(json!({"kind":"default_val", "ty":ty}), &[], dst, to);
+    let deref = |i| copy_place(i, &[json!({"kind":"deref"})]);
+    let initialize = [
+        assign(7, build(&batch(), &[mv(5), mv(6)])),
+        assign(
+            8,
+            json!({"kind":"aggregate_range","elem_ty":USIZE,"start":deref(3),"end":deref(3)}),
+        ),
+        assign(9, usage(deref(2))),
+        assign(10, usage(deref(4))),
+        assign(0, build(&run_ty(), &[mv(9), mv(10), mv(8), mv(7), constant(&U64, 42)])),
+    ];
+    let first = if abort { always_abort() } else { block(&loads, default(ring, 5, 1)) };
+    let cb =
+        body(1, &types, &[first, block(&[], default(vec_of(U8), 6, 2)), block(&initialize, ret())]);
+    adapter("option_insert_with", &reference(MUT, run_ty()), &args, cb)
+}
+
+#[test]
+fn insertion_writes_once_and_returns_the_field_in_the_original_slot() {
+    on_targets(PTR64_TARGETS, |on| {
+        let Ty::Enum(e) = hint() else { unreachable!() };
+        let mode = Val::EnumVal { ty: e, variant: 1 };
+        let root = Val::Tuple(usizes(&[11]));
+        let mem = [
+            on.holding(1, &vacant(), &variant(0, &[])),
+            on.holding(2, &page(), &root),
+            on.holding(3, &USIZE, &Val::usize_val(9)),
+            on.holding(4, &hint(), &mode),
+        ];
+        let args = |idx| [ptr(1, 0), Val::Tuple(vec![ptr(2, 0), idx, ptr(4, 0)])];
+        let inputs = args(ptr(3, 0));
+        let (got, after) = on.run(insert_program(false), &inputs, &mem);
+        assert_eq!(got, Returned(ptr(1, 8)));
+        let items = pair(pair(empty_vec(8), Val::usize_val(0)), empty_vec(1));
+        let run = Val::Tuple(vec![root, mode, Val::range(9, 9), items, Val::u64(42)]);
+        assert_eq!(read(on, &after, 1, &vacant()), variant(1, &[run]));
+        assert_eq!(on.run(insert_program(true), &inputs, &mem).0, Aborted);
+        assert_eq!(on.run(insert_program(true), &inputs, &after), (got, after.clone()));
+        assert!(matches!(on.run(insert_program(false), &args(ptr(1, 8)), &after).0, Undefined(_)));
+    });
 }
 
 #[test]
@@ -356,7 +1110,7 @@ fn lookup(cache: &Ty, index: Option<u64>, abort: bool) -> Value {
     let make = if abort {
         always_abort()
     } else {
-        block(&[], core_call(json!({"kind":"vec_new","elem":U8}), &[], 3, 1))
+        block(&[], core_call(json!({"kind":"default_val","ty":vec_of(U8)}), &[], 3, 1))
     };
     let unit = json!({"kind":"constant","ty":Ty::Unit,"lit":{"kind":"zero_sized"}});
     let result = [
@@ -522,9 +1276,15 @@ fn table_validates_each_service_and_keeps_the_release_queue_separate() {
             assert!(!accepts(record(Ty::OpaqueHandle(other))));
             assert!(!accepts(record(USIZE)));
             assert!(!accepts(wrapped(record(USIZE))));
-            assert!(accepts(factory.clone()));
-            assert!(accepts(reference(SHARED, factory.clone())));
-            assert!(!accepts(reference(MUT, factory)));
+            let (edit, _) = edit_receiver(on);
+            let method = |temp| admits(1, &[Ty::Unit, edit.clone(), temp]);
+            for t in [factory.clone(), reference(SHARED, factory.clone())] {
+                assert!(accepts(t.clone()));
+                assert!(method(t));
+            }
+            let writer = reference(MUT, factory);
+            assert!(!accepts(writer.clone()));
+            assert!(!method(writer));
             let failure = storage_failure();
             let status = choice(372, 4, &[Some(Ty::Bool), Some(failure.clone())]);
             for temp in [failure, status] {
@@ -672,6 +1432,61 @@ fn a_nested_search_key_can_share_the_read_view() {
     });
 }
 
+#[test]
+fn a_shared_path_iterator_only_advances_through_its_private_loan() {
+    on_targets(PTR64_TARGETS, |on| {
+        let (receiver, mut mem) = edit_receiver(on);
+        mem.push(on.holding(8, &array(frame(), 2), &frames(2)));
+        let vec = vec_of(frame());
+        let view = reference(SHARED, slice(frame()));
+        let iter = iterator(word_struct(376, 2, &[(0, view)]));
+        let item = reference(SHARED, frame());
+        let locals = [
+            USIZE,
+            receiver,
+            vec.clone(),
+            reference(SHARED, vec),
+            iter.clone(),
+            reference(MUT, iter),
+            option(item.clone()),
+            item.clone(),
+        ];
+        let borrow = |m, local| {
+            json!({"kind":"ref", "mutability":m,
+            "place":{"local":local,"projection":[]}})
+        };
+        let step = |bb| {
+            block(
+                &[assign(5, borrow(MUT, 4))],
+                core_call(json!({"kind":"slice_next"}), &[mv(5)], 6, bb),
+            )
+        };
+        let read = copy_place(7, &[json!({"kind":"deref"}), field(1, &USIZE)]);
+        let blocks = [
+            block(
+                &[assign(3, borrow(SHARED, 2))],
+                core_call(json!({"kind":"slice_iter"}), &[mv(3)], 4, 1),
+            ),
+            step(2),
+            step(3),
+            block(&[], core_call(json!({"kind":"option_unwrap","inner":item}), &[mv(6)], 7, 4)),
+            block(&[assign(0, usage(read))], ret()),
+        ];
+        let mut p = program(&[body(2, &locals, &blocks)]);
+        p["panic"] = json!("abort");
+        let run = |p, len| {
+            let args = [ptr(7, 0), Val::Vec { ptr: at(8, 0), cap: 2, len }];
+            on.run(p, &args, &mem).0
+        };
+        assert_eq!(run(p.clone(), 2), Returned(Val::usize_val(21)));
+        assert_eq!(run(p.clone(), 1), Aborted);
+        // An ordinary projection cannot expose the iterator's slice.
+        p["bodies"][0]["blocks"][2]["statements"][0]["value"]["place"]["projection"] =
+            json!([field(0, &reference(SHARED, slice(frame())))]);
+        assert_eq!(run(p, 2), Unsupported);
+    });
+}
+
 fn read_cursor() -> Ty {
     word_struct(
         357,
@@ -690,10 +1505,200 @@ fn read_cursor() -> Ty {
 }
 
 fn admits(arity: usize, locals: &[Ty]) -> bool {
-    let wire = program(&[body(arity, locals, &[block(&[], ret())])]);
+    admits_body(&program(&[body(arity, locals, &[block(&[], ret())])]))
+}
+
+fn admits_body(wire: &Value) -> bool {
     let program = CaptureInput::from_json_str(&wire.to_string()).unwrap().into_program();
     let config = EvalConfig::profile_v2(anneal_mir_eval::TargetEndian::Little);
     anneal_mir_eval::eval::validate_body_in_program(&program, &program.bodies[0], &config).is_ok()
+}
+
+// Exercise encode_bounds both directly and inside BtreeCursorRange::new,
+// with the same keys and header as the Lean kernel cases.
+fn check_encoded_ranges(program: &anneal_mir_eval::Program, config: &EvalConfig, on: Target) {
+    let root = variant(1, &[Val::Tuple(vec![Val::u32(1), Val::u32(2), Val::u8(0)])]);
+    let manager = Val::Bytes(alloc(0, SHARED, &[7; 8]).bytes);
+    let unbounded = variant(2, &[]);
+    for (encode, fixed, full) in
+        [(272, false, false), (275, false, true), (278, true, false), (281, true, true)]
+    {
+        let mut memory = vec![];
+        let mut arg = Val::Ptr(PtrVal { alloc_id: None, ..at(0, 1) });
+        let (lo, hi): (&[u8], &[u8]) = if fixed {
+            (&257u64.to_le_bytes(), &1024u64.to_le_bytes())
+        } else {
+            (&[8, 9], &[11, 12, 13])
+        };
+        if !full {
+            arg = ptr(3, 0);
+            let Ty::Ref { pointee, .. } = &program.bodies[encode].local_tys[1] else {
+                unreachable!()
+            };
+            let keys = if fixed {
+                pair(Val::u64(257), Val::u64(1024))
+            } else {
+                pair(slice_at(4, 0, 2), slice_at(5, 0, 3))
+            };
+            memory.push(Allocation { mutability: SHARED, ..on.holding(3, pointee, &keys) });
+            if !fixed {
+                memory.extend([alloc(4, SHARED, lo), alloc(5, SHARED, hi)]);
+            }
+        }
+
+        for id in [encode, encode + 1] {
+            let mut args = vec![arg.clone()];
+            if id != encode {
+                let Ty::Enum(hint) = &program.bodies[id].local_tys[4] else { unreachable!() };
+                args.extend([
+                    root.clone(),
+                    manager.clone(),
+                    Val::EnumVal { ty: hint.clone(), variant: 0 },
+                ]);
+            }
+            let run = |allocations| {
+                eval_body_with_caller_mem(
+                    program,
+                    id,
+                    &args,
+                    CallerMemory { allocations },
+                    1_000,
+                    config,
+                )
+            };
+            if !fixed && !full {
+                let bad = run(memory[..2].to_vec());
+                assert_eq!(bad.steps_executed, 0);
+                let Outcome::Fault(error) = bad.outcome else { panic!("missing backing") };
+                assert_eq!(error.kind, FaultKind::Undefined);
+            }
+            let result = run(memory.clone());
+            let Outcome::Returned(TerminalOut::Returned { ret, caller_mem }) = result.outcome
+            else {
+                panic!("body {id}: {:?}", result.outcome);
+            };
+            let bounds = if id == encode {
+                let Val::Tuple(fields) = &ret else { panic!("{ret:?}") };
+                fields.as_slice()
+            } else {
+                let Val::AdtVal { variant: 0, payload } = &ret else { panic!("{ret:?}") };
+                let Val::Tuple(result) = &**payload else { panic!("{ret:?}") };
+                let [Val::Tuple(fields)] = result.as_slice() else { panic!("{ret:?}") };
+                assert_eq!(fields[0], root);
+                assert_eq!(&fields[5..], &[variant(0, &[]), variant(0, &[]), Val::Bool(false)]);
+                &fields[1..3]
+            };
+            assert_eq!(bounds.len(), 2);
+            for (i, bytes) in [lo, hi].into_iter().enumerate() {
+                if full {
+                    assert_eq!(bounds[i], unbounded);
+                    continue;
+                }
+                let Val::AdtVal { variant, payload } = &bounds[i] else { panic!("{bounds:?}") };
+                assert_eq!(*variant, i);
+                let Val::Tuple(items) = &**payload else { panic!("{payload:?}") };
+                let [Val::Vec { ptr, cap, len }] = items.as_slice() else { panic!("{items:?}") };
+                let buf = caller_mem
+                    .allocations
+                    .iter()
+                    .find(|a| Some(a.alloc_id) == ptr.alloc_id)
+                    .unwrap();
+                assert!(buf.live && len <= cap);
+                assert_eq!((*len as usize, ptr.offset_bytes), (bytes.len(), 0));
+                assert_eq!(buf.bytes[..bytes.len()], alloc(0, SHARED, bytes).bytes);
+            }
+        }
+    }
+}
+
+// The ordered census emits V2.program.json after checking the same
+// 518 bodies with MirBodyAdmittedV2. The 41 service signatures have no
+// executable blocks and must fail the interpreter's entry check.
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB_RECEIPTS to the captures_pinned_redb_ordered output directory"]
+fn pinned_redb_ordered_admission() {
+    use anneal_mir_eval::eval::validate_body_in_program;
+
+    let dir = std::path::PathBuf::from(std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS").unwrap());
+    let input = std::fs::read_to_string(dir.join("V2.program.json")).unwrap();
+    let program = CaptureInput::from_json_str(&input).unwrap().into_program();
+    assert_eq!(program.mir_profile_version, 2);
+    let config = EvalConfig::profile_v2(anneal_mir_eval::TargetEndian::Little);
+    let mut services = 0;
+    let mut errors = Vec::new();
+    for (i, body) in program.bodies.iter().enumerate() {
+        let check = validate_body_in_program(&program, body, &config);
+        if body.is_external {
+            assert!(body.blocks.is_empty() && check.is_err(), "service {i}");
+            services += 1;
+        } else if let Err(error) = check {
+            errors.push(format!("{i} {} {error:?}", body.identity));
+        }
+    }
+    assert_eq!((program.bodies.len(), services), (518, 41));
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+
+    on_targets(&[X86_64], |on| check_encoded_ranges(&program, &config, on));
+
+    // Match the kernel calls in writer/OrderedCases.lean using the
+    // captured locals and blocks, including the callees of Default.
+    let check = |id, args: &[Val], expected| {
+        let caller = CallerMemory { allocations: vec![] };
+        let answer = eval_body_with_caller_mem(&program, id, args, caller, 1_000, &config);
+        let Outcome::Returned(TerminalOut::Returned { ret, caller_mem }) = answer.outcome else {
+            panic!("body {id}: {:?}", answer.outcome);
+        };
+        assert_eq!(ret, expected, "body {id}");
+        assert!(caller_mem.allocations.is_empty());
+    };
+    check(8, &[], pair(pair(empty_vec(8), Val::usize_val(0)), empty_vec(1)));
+    check(9, &[], edit_state().1);
+    let page = Val::Bytes(vec![AllocByte::Init { byte: 74, prov: None }; 32]);
+    let frame = pair(page, Val::usize_val(13));
+    check(169, std::slice::from_ref(&frame), frame.clone());
+}
+
+#[test]
+fn appending_a_leaf_run_takes_a_shared_slice_of_indices() {
+    on_targets(PTR64_TARGETS, |_| {
+        let view = word_struct(381, 3, &[(0, reference(SHARED, slice(U8))), (2, USIZE)]);
+        let mut locals = [
+            Ty::Unit,
+            reference(MUT, run_ty()),
+            opaque_handle(),
+            USIZE,
+            reference(SHARED, slice(USIZE)),
+            reference(SHARED, view),
+            reference(SHARED, vec_of(schema_walk::byte_cow())),
+        ];
+        // The view alone now qualifies as a reference holder. Add a
+        // borrowed builder so this specifically checks the call shape.
+        assert!(is_supported_v2_local_ty(&locals[5]));
+        assert!(!is_supported_v2_local_ty(&locals[6]));
+        assert!(admits(4, &locals));
+        assert!(!admits(3, &locals));
+        locals[4] = reference(MUT, slice(USIZE));
+        assert!(!admits(4, &locals));
+        locals[4] = reference(SHARED, slice(U8));
+        assert!(!admits(4, &locals));
+    });
+}
+
+#[test]
+fn edit_arguments_do_not_fall_back_to_transaction_inputs() {
+    on_targets(PTR64_TARGETS, |on| {
+        let (edit, _) = edit_receiver(on);
+        let accepts = |t| admits(2, &[Ty::Unit, edit.clone(), reference(SHARED, t)]);
+        assert!(accepts(slice(USIZE)));
+        assert!(accepts(slice(U8)));
+        assert!(!accepts(USIZE));
+        assert!(!accepts(reference(SHARED, slice(U8))));
+
+        let builder = reference(SHARED, vec_of(schema_walk::byte_cow()));
+        let locals = [Ty::Unit, edit, builder];
+        assert!(admits(1, &locals));
+        assert!(!admits(2, &locals));
+    });
 }
 
 #[test]

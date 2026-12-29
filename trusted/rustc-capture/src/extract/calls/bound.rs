@@ -52,6 +52,10 @@ pub(in crate::extract) fn map_bytes<'tcx>(
     if path != "core::ops::range::Bound::<T>::map" {
         return Ok(None);
     }
+    // The static closure case captures the mapper as a separate body.
+    if matches!(ga.get(2).and_then(|a| a.as_type()).map(|t| t.kind()), Some(ty::Closure(..))) {
+        return Ok(None);
+    }
     let [input, function] = args.as_ref() else {
         return Err("Bound::map expects a bound and a mapper".into());
     };

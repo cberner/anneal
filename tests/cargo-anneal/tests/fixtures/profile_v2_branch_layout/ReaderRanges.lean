@@ -113,12 +113,15 @@ private theorem endpoint {n : Nat} (site : Site) (h : Ready d s)
   let count := site.liveSteps
   cases site <;> (
     refine steps count rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
       rfl rfl (reborrow h live rfl rfl rfl) rfl rfl rfl ?_
     intro y ok grows fresh
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl rfl indexOk rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine invoke h (live.extend ok grows) fresh cert
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
     intro z valid more
@@ -126,10 +129,13 @@ private theorem endpoint {n : Nat} (site : Site) (h : Ready d s)
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
       SharedWord.tryBranchOption rfl (SharedWord.branch_ok small) rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 5 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl rfl okWord rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl rfl okWord rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     exact next z valid (grows.trans more)
   )
@@ -143,6 +149,7 @@ private theorem returnRanges (valid : Valid s.mem x)
       (after s stack x i t e (.valueEnd a b c)) := by
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateRange hc he rfl rfl) rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 4 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   change Runs (api root) tbProgramMeta post (atFrame s stack x 6 19 9
@@ -199,6 +206,7 @@ theorem entryRanges (h : Ready d s) {i : Nat} (hi : i < d.rows.length)
   have gz := g.trans j
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateRange ksBound keBound rfl rfl) rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 4 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   change Runs (api root) tbProgramMeta post
@@ -272,11 +280,13 @@ private theorem returnWords (valid : Valid s.mem x)
     Runs (api root) tbProgramMeta post
       (after s stack x i t b (.wordEnd a)) := by
   refine TbTrace.assign rfl rfl rfl rfl rfl (pairWords ok rfl) ok rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 2 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have plain := someWords ok
   refine TbTrace.assign rfl rfl rfl rfl rfl (wrapWords plain rfl)
     plain.typed rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 4 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact next x valid (.refl _) 13 0 _ _ _ rfl rfl rfl rfl rfl rfl

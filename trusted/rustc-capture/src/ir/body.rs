@@ -310,9 +310,55 @@ fn transaction_locals(count: usize, locals: &[Ty]) -> bool {
                 || matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
                     if pointee.is_half_open_usize_range()))
     };
+    if first.is_edit_env() {
+        return count == 2
+            && rest.first().is_some_and(|arg| ret.edit_signature(arg))
+            && rest[1..].iter().all(|t| ordinary(t) || t.is_edit_loan());
+    }
+    if first.is_edit_ref() {
+        let allowed = |t: &Ty| {
+            ordinary(t)
+                || t.is_byte_view_ref_v2()
+                || (t.is_txn_local()
+                    && !matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+                        if pointee.is_storage_error()))
+                || t.is_service_buffer()
+                || t.is_reader_ref()
+                || t.is_position()
+                || t.is_pair_local()
+                || t.is_fetch_env()
+                || t.is_seek_env()
+                || t.is_cursor_env_ref()
+                || matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if pointee.adt_option_payload().is_some_and(Ty::shared_word) ||
+                        matches!(&**pointee, Ty::Option { elem } if elem.shared_word()))
+        };
+        let read = |t: &Ty| {
+            matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_path_element())
+        };
+        return count > 0
+            && (ret.is_owned_data()
+                || read(ret)
+                || (count == 1 && ret.is_txn_record() && ret.edit_state().is_none()))
+            && rest[..count - 1].iter().all(|t| {
+                ordinary(t)
+                    && (t.is_owned_data()
+                        || t.is_position()
+                        || matches!(t, Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if matches!(&**pointee, Ty::Slice { elem } if elem.is_byte() ||
+                        **elem == Ty::Int(IntTy { width: IntWidth::Isize, signed: false }))))
+            })
+            && rest[count - 1..].iter().all(allowed);
+    }
     if ret.is_txn_record()
         && let Ty::Struct(s) = ret
     {
+        if let Some(state) = ret.edit_state() {
+            return (count == 4 || (count == 5 && locals[5] == *state))
+                && s.fields()[..4] == locals[1..=4]
+                && locals[count + 1..].iter().all(|t| ordinary(t) || t == &locals[4]);
+        }
         return count == 4
             && s.fields()[..4] == locals[1..=count]
             && locals[5..].iter().all(|t| ordinary(t) || t == &locals[4]);
@@ -364,7 +410,8 @@ fn transaction_locals(count: usize, locals: &[Ty]) -> bool {
         && rest[count - 1..].iter().all(|t| {
             ordinary(t)
                 || t.is_service_arc_ref()
-                || (first.is_table_ref() && (t.is_txn_record() || t.is_txn_ref()))
+                || (first.is_table_ref()
+                    && (t.is_txn_record() || t.is_txn_ref() || t.is_edit_env()))
                 || t.adt_option_payload()
                     .is_some_and(|item| item.is_entry_v2() || item.is_shared_bytes())
                 || t == first
@@ -589,7 +636,11 @@ pub(super) fn slice_iterator_signature(
                 return matches!(dst, Ty::Option { elem }
                     if matches!(&**elem, Ty::Tuple { fields } if *fields == pair));
             }
-            (CoreCallOp::VecIntoIter, [v]) if dst.is_owning_cow_iter() || dst.is_bound_iter() => {
+            (CoreCallOp::VecIntoIter, [v])
+                if dst.is_owning_cow_iter()
+                    || dst.is_bound_iter()
+                    || dst.frame_cursor(false).is_some() =>
+            {
                 return dst.slice_iterator_fields() == Some(std::slice::from_ref(v));
             }
             (CoreCallOp::SliceIter, [Ty::Ref { mutability: Mutability::Shared, pointee }])
@@ -614,6 +665,11 @@ pub(super) fn slice_iterator_signature(
                 return dst.is_bound_iter()
                     && matches!(it.slice_iterator_fields(), Some([v])
                     if dst.slice_iterator_fields() == Some(&[v.clone(), f.clone()]));
+            }
+            (CoreCallOp::SliceMap, [it, f]) if it.frame_cursor(false).is_some() => {
+                return dst.frame_cursor(true).is_some()
+                    && matches!(it.slice_iterator_fields(), Some([v]) if
+                        dst.slice_iterator_fields() == Some(&[v.clone(), f.clone()]));
             }
             (CoreCallOp::SliceMap, [it, f]) if it.is_owning_cow_iter() => {
                 return dst.is_owning_cow_iter()
@@ -2388,6 +2444,11 @@ impl Body {
                 ty.refs_refused_in_signatures()
             ));
         }
+        if mode == AliasingMode::TreeBorrowsV3 {
+            for ty in &local_tys {
+                Self::check_frame_signature_tb(ty)?;
+            }
+        }
         // Only a body shows that it leaves the state of an iterator to the
         // contracts (`Trusted.MirSemantics.bodyIteratorsOpaqueV2`).
         if mode == AliasingMode::NoAliasingV2
@@ -2645,7 +2706,21 @@ impl Body {
                     && local_tys[2] == Ty::Int(IntTy { width: IntWidth::Isize, signed: false }))
                 && local_tys[1].is_service_buffer()
                 && (local_tys[0].is_owned_data() || local_tys[0].is_split_result()))
+            // Range construction forwards a pair of shared byte loans.
+            // A plain root, opaque service token and hint carry no loans.
+            && !matches!(&local_tys[1..=arg_count],
+                [keys, root, Ty::OpaqueHandle(_), Ty::Enum(_)]
+                    if keys.is_entry_view_v2() && root.is_supported_v2_data()
+                        && local_tys[0].is_owned_data())
             && !(local_tys[0] == Ty::Unit && forward_inputs_v2(&local_tys[1..=arg_count]))
+            && !(arg_count == 4
+                && local_tys[0] == Ty::Unit
+                && matches!(&local_tys[1], Ty::Ref { mutability: Mutability::Mut, pointee }
+                    if pointee.is_leaf_run())
+                && local_tys[2].is_lease_record()
+                && local_tys[3] == Ty::Int(IntTy { width: IntWidth::Isize, signed: false })
+                && matches!(&local_tys[4], Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if matches!(&**pointee, Ty::Slice { elem } if **elem == local_tys[3])))
             && !(arg_count == 1
                 && local_tys[0] == Ty::Unit
                 && matches!(&local_tys[1], Ty::Ref { mutability: Mutability::Mut, pointee }
@@ -2758,6 +2833,16 @@ impl Body {
         Self::check_signature_local(idx, arg_count, ty, mode)
     }
 
+    // Mirrors iteratorUsesValidFromV2 in both BodyStaticAdmittedTb and
+    // StubBodyStaticAdmittedTb. The whole path buffer belongs to the
+    // iterator only at its creation. A caller could have consumed a prefix.
+    fn check_frame_signature_tb(ty: &Ty) -> Result<(), String> {
+        if ty.has_struct(&Ty::is_frame_cursor) {
+            return Err("a path iterator cannot cross a function boundary".into());
+        }
+        Ok(())
+    }
+
     /// Refuses a signature whose references the entry or return checks of
     /// `mode` do not follow (`Trusted.MirSemantics.bodyReturnsNestedRefV2`,
     /// `bodyTakesPtrInCellV2`, `bodyHasNestedRefSignatureV2`). In the
@@ -2779,6 +2864,9 @@ impl Body {
                 if matches!(&**pointee, Ty::Vec { elem } if elem.is_borrowing_vec_element()))
         {
             return Err("a byte key vector requires a checked field reborrow".into());
+        }
+        if mode == AliasingMode::TreeBorrowsV3 {
+            Self::check_frame_signature_tb(ty)?;
         }
         if mode == AliasingMode::TreeBorrowsV3 && ty.is_byte_arc() {
             return Err(format!("local _{idx}: Arc<[u8]> requires a shared reference"));
@@ -4301,6 +4389,8 @@ impl Body {
                     if mode == AliasingMode::NoAliasingV2
                         && arg_tys.iter().any(Ty::is_byte_view_ref_v2)
                         && !matches!((op, arg_tys.as_slice()),
+                            (CoreCallOp::RangeKeyBound { .. }, [keys]) if keys.is_entry_view_v2())
+                        && !matches!((op, arg_tys.as_slice()),
                             (CoreCallOp::VecIndex | CoreCallOp::VecIndexRange,
                                 [Ty::Ref { mutability: Mutability::Shared, pointee }, _])
                             | (CoreCallOp::VecDeref,
@@ -4865,7 +4955,8 @@ impl Body {
                             CoreCallOp::SliceLast { elem } | CoreCallOp::SliceGet { elem },
                             [Ty::Ref { mutability: Mutability::Shared, pointee }, rest @ ..],
                         ) if (mode == AliasingMode::TreeBorrowsV3 && *elem == usize_ty
-                            || mode != AliasingMode::ConcurrentV2 && elem.is_shared_record())
+                            || mode != AliasingMode::ConcurrentV2
+                                && (elem.is_shared_record() || elem.is_path_element()))
                             && match op {
                                 CoreCallOp::SliceLast { .. } => rest.is_empty(),
                                 _ => {
@@ -4891,7 +4982,8 @@ impl Body {
                             || mode == AliasingMode::NoAliasingV2
                                 && (elem.is_half_open_usize_range()
                                     || matches!(op, CoreCallOp::SliceLast { .. })
-                                        && elem.is_shared_record()))
+                                        && (elem.is_shared_record()
+                                            || elem.is_path_element())))
                             && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
                             && match op {
                                 CoreCallOp::SliceLast { .. } => rest.is_empty(),
@@ -5270,6 +5362,8 @@ impl Body {
                         ) if ((inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2())
                             || (mode != AliasingMode::ConcurrentV2 && inner.is_byte_vec())
+                            || (mode != AliasingMode::ConcurrentV2
+                                && inner.is_pending_insert())
                             || pointee.is_ref_holder_v2())
                             && matches!(&**pointee, Ty::Option { elem } if **elem == *inner)
                             && dst_ty == Ty::Bool => {}
@@ -5286,6 +5380,13 @@ impl Body {
                         (
                             CoreCallOp::OptionTake { inner },
                             [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && (inner.is_path_position() || inner.is_leaf_run())
+                            && pointee.adt_option_payload() == Some(inner)
+                            && **pointee == dst_ty => {}
+                        (
+                            CoreCallOp::OptionTake { inner },
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
                         ) if ((inner.is_sized_no_ref()
                             && inner.is_option_payload_supported_v2())
                             || (mode != AliasingMode::ConcurrentV2 && inner.is_byte_vec()))
@@ -5297,9 +5398,11 @@ impl Body {
                         ) if mode != AliasingMode::ConcurrentV2
                             && mutability == m
                             && (inner.is_leaf_cursor()
+                                || inner.is_path_position()
                                 || (*m == Mutability::Shared
-                                    && (inner.is_lease_record()
-                                        || inner.is_half_open_usize_range()))
+                                    && ((inner.is_lease_record()
+                                        || inner.is_half_open_usize_range())
+                                        || inner.is_leaf_run()))
                                 || mode == AliasingMode::TreeBorrowsV3
                                     && (tb_option_data(inner)
                                         || (*m == Mutability::Shared
@@ -5318,10 +5421,21 @@ impl Body {
                             },
                             [opt, Ty::Ref { mutability: Mutability::Shared, pointee }],
                         ) if mode != AliasingMode::ConcurrentV2
-                            && (cursor.is_leaf_cursor() || cursor.is_cursor())
+                            && (cursor.is_leaf_cursor()
+                                || cursor.is_cursor()
+                                || cursor.is_path_position()
+                                || cursor.is_path_element())
                             && **pointee == Ty::Str
                             && dst_ty == *arg
                             && tb_option_input(opt, arg) => {}
+                        (
+                            CoreCallOp::OptionExpect { inner },
+                            [opt, Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && inner.is_entry_v2()
+                            && option_unwrap_input(opt, inner)
+                            && **pointee == Ty::Str
+                            && dst_ty == *inner => {}
                         (
                             CoreCallOp::OptionExpect { inner },
                             [opt, Ty::Ref { mutability: Mutability::Shared, pointee }],
@@ -5400,7 +5514,9 @@ impl Body {
                                 && (dst_ty == Ty::Option { elem: Box::new(inner.clone()) }
                                     || dst_ty.adt_option_payload() == Some(inner)) => {}
                         (CoreCallOp::DefaultVal { ty }, [])
-                            if matches!(ty, Ty::Int(_) | Ty::Bool | Ty::Unit) && dst_ty == *ty => {}
+                            if (matches!(ty, Ty::Int(_) | Ty::Bool | Ty::Unit)
+                                || mode != AliasingMode::ConcurrentV2 && ty.is_batch_default())
+                                && dst_ty == *ty => {}
                         (
                             CoreCallOp::RefIntPartialEq {
                                 int_ty: IntTy { width: IntWidth::I8, signed: false },
@@ -5761,7 +5877,44 @@ impl Body {
                             && matches!(&dst_ty, Ty::Ref { mutability: Mutability::Shared, pointee }
                                 if **pointee == Ty::Str) => {}
                         (
-                            CoreCallOp::OptionEqWordRef,
+                            CoreCallOp::VecIsEmpty,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && (pointee.is_word_vec()
+                                || matches!(&**pointee, Ty::Vec { elem }
+                                if elem.is_path_element()))
+                            && dst_ty == Ty::Bool => {}
+                        (
+                            CoreCallOp::VecTakeWord | CoreCallOp::VecClearWord,
+                            [Ty::Ref { mutability: Mutability::Mut, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && pointee.is_word_vec()
+                            && (if matches!(op, CoreCallOp::VecTakeWord) {
+                                dst_ty == **pointee
+                            } else {
+                                dst_ty == Ty::Unit
+                            }) => {}
+                        (
+                            CoreCallOp::SliceFirstWord | CoreCallOp::SliceReverseWord,
+                            [Ty::Ref { mutability, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && matches!(&**pointee, Ty::Slice { elem } if **elem == usize_ty)
+                            && (if matches!(op, CoreCallOp::SliceFirstWord) {
+                                *mutability == Mutability::Shared
+                                    && tb_option_input(
+                                        &dst_ty,
+                                        &Ty::Ref {
+                                            mutability: Mutability::Shared,
+                                            pointee: Box::new(usize_ty.clone()),
+                                        },
+                                    )
+                            } else {
+                                TargetLayout::current().pointer_bytes() == 8
+                                    && *mutability == Mutability::Mut
+                                    && dst_ty == Ty::Unit
+                            }) => {}
+                        (
+                            CoreCallOp::OptionEqWordRef | CoreCallOp::OptionGtWordRef,
                             [
                                 Ty::Ref { mutability: Mutability::Shared, pointee: a },
                                 Ty::Ref { mutability: Mutability::Shared, pointee: b },
@@ -5910,6 +6063,27 @@ impl Body {
                         ) if mode != AliasingMode::ConcurrentV2
                             && **pointee == Ty::Str
                             && dst_ty.is_owned_string() => {}
+                        (
+                            CoreCallOp::RangeKeyBound { .. },
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && dst_ty
+                                .bound_payload()
+                                .is_some_and(|x| pointee.key_range_matches(x)) => {}
+                        (
+                            CoreCallOp::RangeFullBound,
+                            [Ty::Ref { mutability: Mutability::Shared, pointee }],
+                        ) if mode != AliasingMode::ConcurrentV2
+                            && matches!(&**pointee, Ty::Struct(range)
+                                    if range.synthetic.as_deref() == Some("anneal:adt:v1:core::ops::range::RangeFull")
+                                        && range.layout().size() == 0
+                                        && range.layout().align_log2() == 0
+                                        && range.fields().is_empty())
+                            && dst_ty.bound_payload().is_some_and(Ty::is_bound_key_ref) => {}
+                        (CoreCallOp::BorrowKey, [src])
+                            if mode != AliasingMode::ConcurrentV2
+                                && src.is_bound_key_ref()
+                                && *src == dst_ty => {}
                         (CoreCallOp::BoundMapBytes, [src])
                             if mode != AliasingMode::ConcurrentV2
                                 && src.bound_payload().is_some_and(|t| {
@@ -6288,11 +6462,20 @@ impl Body {
                         | CoreCallOp::RangeNext
                         | CoreCallOp::BoundAsRef
                         | CoreCallOp::BoundMapBytes
+                        | CoreCallOp::RangeFullBound
+                        | CoreCallOp::RangeKeyBound { .. }
+                        | CoreCallOp::BorrowKey
                         | CoreCallOp::VecIndexFull
                         | CoreCallOp::SliceToVecBytes
                         | CoreCallOp::IterChain
                         | CoreCallOp::RangeIsEmpty
                         | CoreCallOp::OptionOrRange
+                        | CoreCallOp::VecIsEmpty
+                        | CoreCallOp::VecClearWord
+                        | CoreCallOp::VecTakeWord
+                        | CoreCallOp::SliceFirstWord
+                        | CoreCallOp::SliceReverseWord
+                        | CoreCallOp::OptionGtWordRef
                         | CoreCallOp::OptionEqWordRef
                         | CoreCallOp::DequeExtend
                         | CoreCallOp::DequePushFront
@@ -6561,6 +6744,18 @@ impl Body {
                                 return Err("invalid prefix Iterator::count signature".into());
                             }
                         }
+                        CallVia::PathCollect { mapper, identity } => {
+                            if mode == AliasingMode::ConcurrentV2
+                                || target.is_none()
+                                || !matches!(args.as_slice(), [Operand::Move { .. }])
+                                || identity.is_empty()
+                                || !matches!((arg_tys.as_slice(), dst_ty), ([map], Ty::Vec { elem })
+                                    if map.path_input(*mapper, identity).is_some_and(|t| t.v2_layout() == elem.v2_layout())
+                                        && elem.is_path_element())
+                            {
+                                return Err("invalid owning path collect".into());
+                            }
+                        }
                         CallVia::CollectMap => {
                             if mode == AliasingMode::ConcurrentV2
                                 || target.is_none()
@@ -6642,12 +6837,29 @@ impl Body {
                                 return Err("invalid Windows::all signature".into());
                             }
                         }
+                        CallVia::ResultAndThen
+                        | CallVia::ResultInspectErr
+                        | CallVia::OptionInsertWith => {
+                            if mode == AliasingMode::ConcurrentV2
+                                || target.is_none()
+                                || !matches!(
+                                    args.as_slice(),
+                                    [Operand::Move { .. }, Operand::Move { .. }]
+                                )
+                                || super::terminators::edit_callback(via, &arg_tys, dst_ty)
+                                    .is_none()
+                            {
+                                return Err(format!("invalid {via:?} operands: {args:?}"));
+                            }
+                        }
                         CallVia::OptionNoneOr => {
                             if mode == AliasingMode::ConcurrentV2
                                 || target.is_none()
                                 || *dst_ty != Ty::Bool
-                                || !matches!(arg_tys.as_slice(), [opt, env] if env.is_empty_env()
+                                || !matches!(arg_tys.as_slice(), [opt, env] if (env.is_empty_env()
                                     && opt.leaf_ref_payload().is_some_and(|r| tb_option_input(opt, r)))
+                                    || (env.is_gap_env() && tb_option_input(opt,
+                                        &Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(Ty::Int(IntTy { width: IntWidth::Isize, signed: false })) })))
                             {
                                 return Err("invalid Option::is_none_or signature".into());
                             }
@@ -6671,6 +6883,21 @@ impl Body {
                                 || !dst_ty.adt_option_payload().is_some_and(Ty::owned_lease_payload)
                             {
                                 return Err("invalid bool::then guard signature".into());
+                            }
+                        }
+                        CallVia::BoundMap => {
+                            if mode == AliasingMode::ConcurrentV2
+                                || target.is_none()
+                                || !matches!(
+                                    args.as_slice(),
+                                    [Operand::Move { .. }, Operand::Move { .. }]
+                                )
+                                || !matches!(arg_tys.as_slice(), [src, env]
+                                    if env.is_empty_env()
+                                        && src.bound_payload().is_some_and(Ty::is_bound_key_ref))
+                                || !dst_ty.is_byte_bound()
+                            {
+                                return Err("invalid Bound::map signature".into());
                             }
                         }
                         CallVia::OptionMap => {
@@ -7598,11 +7825,20 @@ impl Body {
                         | CoreCallOp::RangeNext
                         | CoreCallOp::BoundAsRef
                         | CoreCallOp::BoundMapBytes
+                        | CoreCallOp::RangeFullBound
+                        | CoreCallOp::RangeKeyBound { .. }
+                        | CoreCallOp::BorrowKey
                         | CoreCallOp::VecIndexFull
                         | CoreCallOp::SliceToVecBytes
                         | CoreCallOp::IterChain
                         | CoreCallOp::RangeIsEmpty
                         | CoreCallOp::OptionOrRange
+                        | CoreCallOp::VecIsEmpty
+                        | CoreCallOp::VecClearWord
+                        | CoreCallOp::VecTakeWord
+                        | CoreCallOp::SliceFirstWord
+                        | CoreCallOp::SliceReverseWord
+                        | CoreCallOp::OptionGtWordRef
                         | CoreCallOp::OptionEqWordRef
                         | CoreCallOp::DequeExtend
                         | CoreCallOp::DequePushFront
@@ -7733,9 +7969,14 @@ impl Body {
                     match via {
                         CallVia::OptionMap
                         | CallVia::BoolThen
+                        | CallVia::BoundMap
+                        | CallVia::ResultAndThen
+                        | CallVia::ResultInspectErr
+                        | CallVia::OptionInsertWith
                         | CallVia::OptionNoneOr
                         | CallVia::OptionMapOr
                         | CallVia::WindowsAll
+                        | CallVia::PathCollect { .. }
                         | CallVia::CollectMap
                         | CallVia::MapNext
                         | CallVia::ChainNext { .. }

@@ -8,7 +8,7 @@
 
 prelude
 import MissCheck
-import UpdateVerify
+import OrderedVerify
 
 namespace Miss
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
@@ -69,7 +69,8 @@ private theorem applyLaw
     Direct.Example.Pages.contains (w := true) map rfl⟩
 
 theorem exercise : ExampleRun := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, words, _⟩ := Update.verify
+  obtain ⟨_, _, _, _, _, _, _, updates, _⟩ := Ordered.verify
+  obtain ⟨_, _, _, _, _, words, _⟩ := updates
   exact applyLaw (words Hit.base).2.2.1
 
 end Miss

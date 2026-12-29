@@ -142,6 +142,28 @@ pub(super) fn exec_slice_op_v2(
             check_slice(mem, endian, s.mutability, elem, s.ptr, s.len)?;
             returned(Val::Bool(s.len == 0))
         }
+        CoreCallOp::SliceFirstWord => {
+            let s = shared_slice_arg(args).ok_or_else(signature_mismatch)?;
+            exec_slice_element(mem, endian, &Ty::Int(IntTy::USIZE), &s, Some(0), dst_ty)
+        }
+        CoreCallOp::SliceReverseWord => {
+            let [arg] = args else { return Err(signature_mismatch()) };
+            let s = slice_arg(arg).ok_or_else(signature_mismatch)?;
+            if s.mutability != Mutability::Mut
+                || !s.elem.is_usize()
+                || *dst_ty != Ty::Unit
+                || TargetLayout::current().pointer_bytes() != 8
+            {
+                return Err(signature_mismatch());
+            }
+            check_slice(mem, endian, s.mutability, s.elem, s.ptr, s.len)?;
+            for i in 0..s.len / 2 {
+                let left = Val::Ptr(ptr_add_in_mem(mem, 8, s.ptr, i)?);
+                let right = Val::Ptr(ptr_add_in_mem(mem, 8, s.ptr, s.len - 1 - i)?);
+                super::cells_v2::swap_pointees(mem, moved, endian, s.elem, &left, &right)?;
+            }
+            returned(Val::Unit)
+        }
         CoreCallOp::SliceLastMut => {
             let [arg] = args else { return Err(signature_mismatch()) };
             let s = slice_arg(arg).ok_or_else(signature_mismatch)?;
@@ -389,8 +411,7 @@ pub(super) fn exec_slice_op_v2(
     }
 }
 
-/// `slice.get(index)` and `slice.last()` (`execSliceElement`). No index means
-/// that there is no such element.
+/// Shared element lookup for first, last and get (`execSliceElement`).
 fn exec_slice_element(
     mem: &MemoryState,
     endian: TargetEndian,
@@ -400,7 +421,9 @@ fn exec_slice_element(
     dst_ty: &Ty,
 ) -> OpResult {
     let item = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(elem.clone()) };
-    if !(is_sized_no_ref_v2(elem) || crate::value::is_shared_record(elem))
+    if !(is_sized_no_ref_v2(elem)
+        || crate::value::is_shared_record(elem)
+        || crate::value::is_path_element(elem))
         || !elem.structural_eq(s.elem)
         || !is_option(dst_ty, &item)
     {

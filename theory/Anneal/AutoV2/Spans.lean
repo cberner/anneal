@@ -891,6 +891,60 @@ theorem shared_read (m : MemoryState) (k : Nat) : ∀ (n : Nat) (ty : MirTy)
       | _ => exact ⟨allRead_nil, allRead_nil⟩
     | _ => injection h
 
+private theorem editBorrow_read (m : MemoryState) (pt : MirTy) (p : PtrVal) :
+    AllRead (editBorrowSpansV2 m false .shared pt p) := by
+  induction pt using editBorrowSpansV2.fun_cases m false .shared p with
+  | case1 l a b c d state e f g aid found t w h v work x y z _ load =>
+    rw [editBorrowSpansV2.eq_1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ found, load]
+    exact spansAt_read m (m.allocations.length + 2) true state work
+  | case2 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ impossible
+  | case3 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ impossible =>
+    exact False.elim (impossible rfl)
+  | case4 l a b c d state e f g aid found _ =>
+    rw [editBorrowSpansV2.eq_1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ found]
+    cases loadNonemptySlotV2 m (.struct_ l [a, b, c, d, state, e, f, g])
+        ⟨aid, p.offsetBytes.toNat⟩ with
+    | error => exact allRead_nil
+    | ok opt =>
+      cases opt with
+      | none => exact allRead_nil
+      | some v =>
+        cases v with
+        | tuple vs =>
+          exact match vs with
+          | [_, _, _, _, work, _, _, _] =>
+              spansAt_read m (m.allocations.length + 2) true state work
+          | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _]
+          | [_, _, _, _, _, _] | [_, _, _, _, _, _, _]
+          | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ => allRead_nil
+        | _ => exact allRead_nil
+  | case5 pt other =>
+    rw [editBorrowSpansV2.eq_2 _ _ _ _ _ other]
+    exact allRead_nil
+
+/-- A shared borrow of an edit cursor contributes only read spans from
+its owned state. A callback environment wrapping an exclusive cursor
+cannot be a shared argument. -/
+theorem edit_read (m : MemoryState) {ty : MirTy} (v : Val) {xs : List Span}
+    (shared : sharedAt tyDepth ty = true) (ok : editSpansV2 m ty v = some xs) :
+    AllRead xs := by
+  induction ty, v using editSpansV2.fun_cases with
+  | case1 mu pt p receiver =>
+    cases mu with
+    | «mut» => injection shared
+    | shared =>
+      rw [editSpansV2.eq_1, ite_eq_left receiver] at ok
+      injection ok with eq
+      subst eq
+      exact editBorrow_read m pt p
+  | case2 mu pt p other =>
+    rw [editSpansV2.eq_1, ite_eq_right other] at ok
+    injection ok
+  | case3 | case4 => injection shared
+  | case5 ty v h₁ h₂ =>
+    rw [editSpansV2.eq_3 _ _ _ h₁ h₂] at ok
+    injection ok
+
 theorem sharedNested_read (m : MemoryState) : ∀ (tys : List MirTy)
     (vs : List Val), isSharedTys tys = true →
       AllRead (nestedOwnedAccessSpansList m tys vs)
@@ -903,8 +957,11 @@ theorem sharedNested_read (m : MemoryState) : ∀ (tys : List MirTy)
     induction tyHasNestedHeapHandleV2 ty with
     | false => exact allRead_nil
     | true =>
-      exact (shared_read m (m.allocations.length + 1) tyDepth ty v
-        (bool_and_left h)).owned
+      induction he : editSpansV2 (entryMemoryWithCaller ⟨m.allocations⟩) ty v with
+      | some _ => exact edit_read _ v (bool_and_left h) he
+      | none =>
+        exact (shared_read m (m.allocations.length + 1) tyDepth ty v
+          (bool_and_left h)).owned
 
 /-- Shared arguments do not conflict. -/
 theorem shared_disjoint (m : MemoryState) {tys : List MirTy} (vs : List Val)

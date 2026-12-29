@@ -2274,6 +2274,87 @@ fn maps_byte_bounds_only_with_the_checked_vec_view() {
 }
 
 #[test]
+fn encodes_borrowed_range_bounds_with_a_captured_mapper() {
+    let src = br#"
+        use std::borrow::Borrow;
+        use std::ops::{Bound, Range, RangeBounds, RangeFull};
+
+        pub fn words(x: &Range<u64>) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+            let f = |k: &u64| Borrow::<u64>::borrow(k).to_le_bytes().as_ref().to_vec();
+            (x.start_bound().map(f), x.end_bound().map(f))
+        }
+        pub fn bytes(x: &Range<&[u8]>) -> Bound<Vec<u8>> {
+            let f = |k: &&[u8]| Borrow::<&[u8]>::borrow(k).to_vec();
+            x.end_bound().map(f)
+        }
+        pub fn full(r: &RangeFull) -> Bound<Vec<u8>> {
+            let f = |k: &u64| k.to_le_bytes().as_ref().to_vec();
+            RangeBounds::<u64>::start_bound(r).map(f)
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        for (name, count, op) in [
+            ("words", 2, "rangeKeyBound"),
+            ("bytes", 1, "rangeKeyBound"),
+            ("full", 1, "rangeFullBound"),
+        ] {
+            let fixture = Capture::new(src);
+            let out = fixture
+                .command()
+                .args(flags)
+                .args(["--panic=abort", "--select", name])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{name} {flags:?}: {} {}", stdout(&out), stderr(&out));
+            let lean = fixture.lean_source();
+            assert_eq!(lean.matches(&format!("CoreCallOp.{op}")).count(), count);
+            assert_eq!(lean.matches("CallVia.boundMap").count(), count);
+            assert_eq!(lean.matches("CoreCallOp.borrowKey").count(), usize::from(name != "full"));
+            assert!(!lean.contains("CoreCallOp.boundMapBytes"));
+        }
+    }
+}
+
+#[test]
+fn rejects_nonempty_bound_mappers_and_unmodeled_keys() {
+    let src = br#"
+        use std::ops::{Bound, Range, RangeBounds};
+        pub fn capture(r: &Range<u64>, add: u64) -> Bound<Vec<u8>> {
+            let f = |k: &u64| (*k + add).to_le_bytes().as_ref().to_vec();
+            r.start_bound().map(f)
+        }
+        pub fn wrong_result(r: &Range<u64>) -> Bound<u64> {
+            let f = |k: &u64| *k;
+            r.start_bound().map(f)
+        }
+        pub fn signed(r: &Range<i64>) -> bool {
+            matches!(r.start_bound(), Bound::Unbounded)
+        }
+    "#;
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        for name in ["capture", "wrong_result", "signed"] {
+            let fixture = Capture::new(src);
+            let out = fixture
+                .command()
+                .args(flags)
+                .args(["--panic=abort", "--select", name])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{name} {flags:?}: {out:?}");
+            let failure = status(&out);
+            assert_eq!(failure["status"], "unsupported", "{name} {flags:?}: {failure}");
+            let reason = if name == "signed" {
+                "outside the Profile v2 owned data fragment"
+            } else {
+                "closure value escapes"
+            };
+            assert!(stdout(&out).contains(reason), "{name}: {failure}");
+            fixture.assert_no_capture_artifacts();
+        }
+    }
+}
+
+#[test]
 fn tb_constructs_only_the_live_variant_of_a_page_guard() {
     let src = br#"
         #![allow(dead_code)]

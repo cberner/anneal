@@ -455,6 +455,36 @@ pub(super) fn exec_heap_op_v2(
             ok_if(dst_ty.is_usize())?;
             returned(Val::usize_val(VecPlace::read(mem, endian, arg, Mutability::Shared)?.len))
         }
+        (
+            CoreCallOp::VecIsEmpty,
+            [arg @ (Ty::Ref { mutability: Mutability::Shared, pointee }, _)],
+        ) => {
+            ok_if(
+                *dst_ty == Ty::Bool
+                    && matches!(&**pointee, Ty::Vec { elem }
+                if elem.is_usize() || crate::value::is_path_element(elem)),
+            )?;
+            let vec = VecPlace::read(mem, endian, arg, Mutability::Shared)?;
+            returned(Val::Bool(vec.len == 0))
+        }
+        (CoreCallOp::VecClearWord, [arg]) => {
+            ok_if(
+                is_unit
+                    && matches!(crate::value::mut_pointee(&arg.0),
+                Some(Ty::Vec { elem }) if elem.is_usize()),
+            )?;
+            let mut vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
+            // Words need no drop glue. Keep the buffer and its capacity.
+            vec.len = 0;
+            vec.store(mem, moved, endian)?;
+            returned(Val::Unit)
+        }
+        (CoreCallOp::VecTakeWord, [(ty, dst)]) => {
+            let Ty::Vec { elem } = dst_ty else { return Err(signature_mismatch()) };
+            ok_if(elem.is_usize() && is_ref(ty, Mutability::Mut, dst_ty))?;
+            let empty = empty_vec(elem)?;
+            returned(super::cells_v2::replace_pointee(mem, moved, endian, dst_ty, dst, &empty)?)
+        }
         (CoreCallOp::VecPop, [arg]) => {
             let mut vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
             ok_if(

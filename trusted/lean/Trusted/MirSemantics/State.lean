@@ -903,7 +903,7 @@ noncomputable def isPrefixCursorTb : MirTy → Bool
   | _ => false
 
 noncomputable def isPrivateIteratorTy (ty : MirTy) : Bool :=
-  isScalarIteratorState ty || isOwnedKeyCursor ty || isPairCursorV2 ty || isPairCursorTb ty ||
+  isScalarIteratorState ty || isOwnedKeyCursor ty || isFrameCursor ty || isPairCursorV2 ty || isPairCursorTb ty ||
     isRingCursorV2 ty || isEntryMapV2 ty || isBoundCursorV2 ty ||
     isChildMapV2 ty || isChildChainV2 false ty || isChildChainV2 true ty ||
     isSharedRecordCursor ty || isRecordIntoIter ty || isPathCursor ty ||
@@ -960,6 +960,11 @@ noncomputable def iteratorTermValidV2 (ty : MirTy) (lid : LocalId)
     | .call _ [.move ⟨it, []⟩, k, v, n] dst (some _) _ =>
       isPairMapV2 ty && Nat.beq lid it && !placeMentionsLocalV2 lid dst &&
         !operandListMentionsLocalV2 lid [k, v, n]
+    | .callVia (.pathCollect mapper name) _ [.move ⟨id, []⟩] dst (some _) _ =>
+      Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
+        !stringIsEmpty name && isFrameCursor ty && (match ty with
+          | .struct_ _ [_, .fnDef stored] => Nat.beq mapper stored
+          | _ => false)
     | .callVia .collectMap _ [.move ⟨id, []⟩] dst (some _) _ =>
       Nat.beq lid id && dst.projection.isEmpty && !Nat.beq lid dst.localId &&
         (isEntryMapV2 ty || isRangeMapV2 ty || isBoundCursorV2 ty)
@@ -2029,7 +2034,11 @@ The outer mutable borrow survives each invocation of the predicate
 (`CallVia.windowsAll`). For mapped sums, only the borrowed mapper
 needs storage. Its stack slot lives for the entire fold. -/
 inductive IteratorFoldTb where
+  | inspect (fid : Nat) (slot : MemPlace)
+  | insert (fid : Nat) (ty : MirTy) (ptr : PtrVal) (tag : TbTagVal)
+  | path (vec : Val) (tag : TbTagVal) (index : Nat)
   | optionMap (frameId : Nat)
+  | boundMap (frameId variant : Nat)
   | mapNext (fid : Nat)
   | chainNext (fid : Nat) (callee : DefId)
   | collect (cursor : Val) (tags : TbTagVal) (env : MemPlace) (elem : MirTy) (vec : Val)
@@ -2564,12 +2573,12 @@ Raw pointers still require heap-handle-free pointees, except to read the length
 of a slice (`tyHasHandleSlicePtrV2`), preserving Profile v2's `Vec`/`Box` handle
 encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
-  isStatusRef ty || opaqueErrorStorageOkV2 false ty &&
+  isStatusRef ty || isFailureRef ty || opaqueErrorStorageOkV2 false ty &&
   (isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||
      isBufferOwnerTb ty || isBufferCursorTb ty || isTxnLocal ty ||
     isRecordCursorLocal ty || isQueryRef ty || isSeekEnv ty || isCursorLoanRefTb ty ||
     isBranchEnvV2 ty || isBranchCallbackV2 ty || isRangeMapV2 ty ||
-    isOwnedKeyCursor ty || isBoundCursorV2 ty || isChildCursorV2 ty ||
+    isOwnedKeyCursor ty || isFrameCursor ty || isBoundCursorV2 ty || isChildCursorV2 ty ||
     isChildOptionV2 ty || isChildViewV2 ty ||
     match ty with
     | .tuple [a, _] => isBoundComparison ty && isSupportedTbStructFieldTy a

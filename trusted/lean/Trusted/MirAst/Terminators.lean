@@ -870,6 +870,10 @@ inductive CoreCallOp where
   | resultIsOk (okTy errTy : MirTy)
   | resultIsErr (okTy errTy : MirTy)
   | resultUnwrap (okTy errTy : MirTy)
+  /-- "Included(&self.start)" or "Excluded(&self.end)" (rust-lang/rust
+  f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/ops/range.rs:1105-1112). -/
+  | rangeKeyBound (upper : Bool)
   -- Keep constructors with fields above the trailing nullary ones.
   -- Lean caps heap constructor tags at 243. The compiler checks
   -- "if info.cidx > maxCtorTag && info.isRef then" (Lean/Compiler/LCNF/
@@ -945,6 +949,14 @@ inductive CoreCallOp where
   | cowIdentity
   | cowIntoOwned
   | boundAsRef
+  /-- Reflexive Borrow<T> on a word or shared slice. "fn borrow(&self) -> &T"
+  returns "self" (rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/borrow.rs:212-217). -/
+  | borrowKey
+  /-- Both endpoints return "Unbounded" (rust-lang/rust
+  f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/ops/range.rs:1048-1055). -/
+  | rangeFullBound
   | vecIndexFull
   | strToString
   | stringAsStr
@@ -962,6 +974,12 @@ inductive CoreCallOp where
   | rangeIsEmpty
   | optionOrRange
   | optionEqWordRef
+  | vecIsEmpty
+  | vecClearWord
+  | vecTakeWord
+  | sliceFirstWord
+  | sliceReverseWord
+  | optionGtWordRef
   | dequeExtend
   | dequePushFront
   | dequeReserve
@@ -1061,8 +1079,9 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   `false` (`Option::is_some_and`, `library/core/src/option.rs:658-663`), and
   `Some(o)` gives `greater` for `Greater`, `orEqual` for `Equal`, and
   `!greater` for `Less`.
-- `.optionNoneOr` returns true on an empty Option and calls the
-  capture-free predicate on the shared payload otherwise.
+- `.optionNoneOr` returns true on an empty Option. On Some the
+  predicate borrows a leaf without captures or a removal index with
+  a shared gap bound. Both loans must survive the callback.
   rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   library/core/src/option.rs:707-712:
   > None => true,
@@ -1129,9 +1148,20 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
 -/
 inductive CallVia where
   | boolThen
+  /-- Run the static encoder on the inner loan. Keep "Unbounded => Unbounded",
+  "Included(x) => Included(f(x))" and "Excluded(x) => Excluded(f(x))".
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/ops/range.rs:751-757. -/
+  | boundMap
   | optionMap
   | optionMapOr
   | optionNoneOr
+  /-- The stored function-item type and the local body name come from
+  the same monomorphic mapper. Check both before reading the vector. -/
+  | pathCollect (mapper : Nat) (identity : String)
+  | resultAndThen
+  | resultInspectErr
+  | optionInsertWith
   | windowsAll
   | mappedSum
   | extendMap

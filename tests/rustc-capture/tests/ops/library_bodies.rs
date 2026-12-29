@@ -510,6 +510,32 @@ fn an_assumed_function_that_returns_a_reference_keeps_library_calls() {
     }
 }
 
+// The result type has two arms carrying references. RangeFull
+// always returns the third, empty arm. Selecting a separate call
+// that expands Option::map must preserve this capture.
+#[test]
+fn full_range_bound_keeps_library_expansion() {
+    let source = br#"
+        use std::ops::{Bound, RangeBounds, RangeFull};
+        pub fn full(r: &RangeFull) -> Bound<Vec<u8>> {
+            let f = |k: &u64| k.to_le_bytes().as_ref().to_vec();
+            RangeBounds::<u64>::start_bound(r).map(f)
+        }
+        pub fn mapped(x: Option<u32>) -> Option<u64> { x.map(u64::from) }
+    "#;
+    let fixture = Capture::new(source);
+    let out = fixture
+        .command()
+        .args(["--panic=abort", "--select=full", "--select=mapped"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{} {}", stdout(&out), stderr(&out));
+    let lean = fixture.lean_source();
+    assert!(lean.contains("CoreCallOp.rangeFullBound"));
+    assert!(lean.contains("CallVia.boundMap"));
+    assert_eq!(core_ops(&fixture.manifest(), "mapped"), ["int_from"]);
+}
+
 /// `slice::from_raw_parts` makes a reference from a raw pointer. A `transmute`
 /// can give one a longer lifetime, and so can a function that is called through
 /// a pointer of another type. Nothing says what else leads to its place then.

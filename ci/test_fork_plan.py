@@ -89,6 +89,8 @@ class ManifestTests(unittest.TestCase):
              needed("guard-mutation-extract")),
             # The audit's Cargo boundary rejects these.
             (["tools/anneal-spec/build.rs"], needed("audit-pass1")),
+            (["tools/anneal-mir-eval/src/eval.rs"],
+             needed("audit-pass1", "pinned-redb")),
             (["crates/exocrate/.cargo/config.toml"], needed("audit-pass1")),
             # Only `lint-and-tools` reads these, and it always runs.
             (["ci/guard_mutation/mir_step.toml"], needed()),
@@ -199,7 +201,8 @@ class ManifestTests(unittest.TestCase):
             "audit-pass1": {"in/audit-pass1", "crates/**", "tests/**",
                             "tools/**", "trusted/**"} | of_check,
             "ws-test": {"in/ws-test"} | of_check | of_bundle,
-            "pinned-redb": {"in/ws-test", "ci/scripts/run_pinned_redb.sh"}
+            "pinned-redb": {"in/ws-test", "ci/scripts/run_pinned_redb.sh",
+                            "tools/anneal-mir-eval/**"}
                            | of_check | of_bundle,
         }
         for check, patterns in expected.items():
@@ -590,6 +593,9 @@ class PinnedRedbShardTests(unittest.TestCase):
     def setUp(self) -> None:
         script = (ROOT / "ci/scripts/run_pinned_redb.sh").read_text("utf-8")
         self.program = script.split("<<'PY'\n")[1].split("\nPY\n")[0]
+        start = script.index("check_pinned_listing() {")
+        end = script.index("\n}", start) + 2
+        self.check_names = script[start:end] + '\ncheck_pinned_listing "$1"'
         self.tests = re.findall(r'^    "(\w+)": \d+,$', self.program, re.M)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -605,8 +611,24 @@ class PinnedRedbShardTests(unittest.TestCase):
             raise ValueError(done.stderr)
         return done.stdout.split()
 
+    def test_renaming_a_proof_preserves_count_but_fails_the_gate(self) -> None:
+        def accepted(tests):
+            self.listing.write_text("".join(f"{name}: test\n" for name in tests))
+            done = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                 self.check_names, "check", str(self.listing)], capture_output=True)
+            return done.returncode == 0
+
+        self.assertTrue(accepted(self.tests))
+        for name in ["captures_pinned_redb_ordered",
+                     *(f"verifies_pinned_redb_{op}" for op in
+                       ("point", "range", "relocate", "mutator", "update"))]:
+            with self.subTest(test=name):
+                renamed = [t + "_other" if t == name else t for t in self.tests]
+                self.assertFalse(accepted(renamed))
+
     def test_parts_hold_every_test_once(self) -> None:
-        self.assertEqual(len(self.tests), 33)
+        self.assertEqual(len(self.tests), 34)
         tests = [*self.tests, "verifies_pinned_redb_unlisted", "other_kind"]
         for total in range(1, 8):
             parts = [self.part(f"{i}/{total}", tests)
@@ -616,11 +638,20 @@ class PinnedRedbShardTests(unittest.TestCase):
                     sorted(test for part in parts for test in part),
                     sorted(tests))
                 self.assertNotIn([], parts)
+                for part in parts:
+                    self.assertEqual("verifies_pinned_redb_mutator" in part,
+                                     "verifies_pinned_redb_update" in part)
 
-    def test_single_long_proof_does_not_block_other_splits(self) -> None:
-        tests = ["verifies_pinned_redb_update", "verifies_a", "verifies_b"]
+    def test_controller_pair_does_not_block_other_splits(self) -> None:
+        pair = ["verifies_pinned_redb_mutator", "verifies_pinned_redb_update"]
+        tests = [*pair, "verifies_a", "verifies_b"]
         parts = [self.part(f"{i}/3", tests) for i in range(1, 4)]
-        self.assertCountEqual(parts, [[test] for test in tests])
+        self.assertCountEqual(parts, [pair, ["verifies_a"], ["verifies_b"]])
+        for proof in pair:
+            with self.assertRaisesRegex(ValueError, "both controller receipts"):
+                self.part("1/1", [proof])
+            with self.assertRaisesRegex(ValueError, "both controller receipts"):
+                self.part("1/1", [*pair, proof])
 
     def test_part_holds_whole_kinds_where_it_can(self) -> None:
         kinds = [sorted({test.split("_")[0] for test in part})
@@ -628,7 +659,7 @@ class PinnedRedbShardTests(unittest.TestCase):
                               for i in range(1, 5))]
         self.assertEqual(
             sorted(kinds),
-            [["captures", "matches"], ["checks"], ["verifies"], ["verifies"]])
+            [["captures"], ["checks", "matches"], ["verifies"], ["verifies"]])
 
     def test_more_parts_than_tests_and_bad_shards(self) -> None:
         self.assertEqual(self.part("1/3", ["a_x"]), ["a_x"])

@@ -601,7 +601,11 @@ pub(in crate::extract) fn try_verify_sysroot_default_call<'tcx>(
     let ty::InstanceKind::Item(impl_method_did) = inst.def else {
         return Err(format!("{context}: unexpected non-item Default instance {:?}", inst.def));
     };
-    if impl_method_did.is_local() || impl_method_did.krate != core_crate {
+    let alloc =
+        tcx.get_diagnostic_item(rustc_span::sym::Vec).filter(|d| !d.is_local()).map(|d| d.krate);
+    if impl_method_did.is_local()
+        || (impl_method_did.krate != core_crate && Some(impl_method_did.krate) != alloc)
+    {
         return Err(format!(
             "{context}: non-core Default impl `{}` is unsupported",
             tcx.def_path_str(impl_method_did)
@@ -615,8 +619,49 @@ pub(in crate::extract) fn try_verify_sysroot_default_call<'tcx>(
     {
         return Err(format!("{context}: resolved method does not implement core::default::Default"));
     }
-    // The only generic default here is the authenticated unit
-    // marker. The concrete marker also passes the ordinary ZST checks.
+    // None, Vec::new() and VecDeque::new() cannot call T::default,
+    // allocate, or execute user drop glue. Check the whole concrete
+    // signature, sysroot identity and Global allocator. Pinned definitions
+    // at rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1, library/:
+    // core/src/option.rs:2313-2315 "None"
+    // alloc/src/vec/mod.rs:4304-4306 "Vec::new()"
+    // alloc/src/collections/vec_deque/mod.rs:165-167 "VecDeque::new()"
+    if super::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+        && inst.args.len() == 1
+        && inst.args[0].as_type().is_some()
+        && tcx.intrinsic(impl_method_did).is_none()
+    {
+        let bound = tcx.fn_sig(impl_method_did).instantiate(tcx, inst.args);
+        let sig = tcx
+            .try_normalize_erasing_regions(typing_env, bound)
+            .map_err(|_| format!("{context}: failed to normalize signature"))?
+            .skip_binder();
+        if sig.abi() == ExternAbi::Rust
+            && !sig.c_variadic()
+            && sig.inputs().is_empty()
+            && let ty::Adt(adt, args) = *sig.output().kind()
+            && adt.did().krate == impl_method_did.krate
+            && args.first().and_then(|a| a.as_type()) == inst.args[0].as_type()
+            && ((super::is_core_option(tcx, adt.did()) && args.len() == 1)
+                || (Some(adt.did().krate) == alloc
+                    && args.len() == 2
+                    && super::is_global_allocator(tcx, args.type_at(1))
+                    && matches!(
+                        super::core_or_alloc_def_path(tcx, adt.did()).as_deref(),
+                        Some("alloc::vec::Vec" | "alloc::collections::vec_deque::VecDeque")
+                    )))
+        {
+            let model = ty(tcx, sig.output())?;
+            if model.is_batch_default() {
+                codegen_attrs_for_def(tcx, impl_method_did, false)?;
+                return Ok(Some(ir::CoreCallOp::DefaultVal { ty: model }));
+            }
+        }
+    }
+    if impl_method_did.krate != core_crate {
+        return Err(format!("{context}: unsupported alloc Default impl"));
+    }
+    // The authenticated unit marker also passes the ordinary ZST checks.
     // "impl<T: PointeeSized> const Default for PhantomData<T>"
     // "fn default() -> Self { Self }"
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/marker.rs#L859-L863

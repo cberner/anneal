@@ -103,12 +103,28 @@ fn iterator_callbacks_can_detect_avx512f_twice_in_one_block() {
         target: Some(1),
         unwind: UnwindAction::Unreachable,
     };
-    for via in [WindowsAll, MappedSum, PrefixCount, CollectMap, ExtendMap] {
+    for via in [
+        WindowsAll,
+        MappedSum,
+        PrefixCount,
+        CollectMap,
+        ExtendMap,
+        PathCollect { mapper: 7, identity: "f".into() },
+    ] {
         let caller = [callback(via), RET];
         assert_eq!(found(&[&caller, &[detect(false, 1), RET]]), None);
         assert_eq!(found(&[&caller, &[detect(true, 1), RET]]), Some(0));
     }
-    for via in [BoolThen, MapNext, OptionNoneOr, ChainNext { inserted: 2 }] {
+    for via in [
+        BoolThen,
+        BoundMap,
+        ResultAndThen,
+        ResultInspectErr,
+        OptionInsertWith,
+        MapNext,
+        OptionNoneOr,
+        ChainNext { inserted: 2 },
+    ] {
         let caller = [callback(via), RET];
         let ask = [detect(true, 1), RET];
         assert_eq!(found(&[&caller, &ask, &ask]), None);

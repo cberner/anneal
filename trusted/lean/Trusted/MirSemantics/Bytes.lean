@@ -4044,6 +4044,37 @@ noncomputable def nestedOwnedSpansAtV2 (m : MemoryState) :
     nestedOwnedWalkSpansV2 m (nestedOwnedSpansAtV2 m fuel true) inHeap isMut
       none ty v
 
+/-- An edit cursor splits into a borrowed transaction and owned
+state. The normal transaction check already includes the release
+buffer capacity, so walk only the owned state here. A by-value
+callback contains the receiver loan one level deeper. In that case
+add the transaction loans here too, as they are not direct arguments.
+Reference validity separately rejects a failed slot or loan read. -/
+noncomputable def editBorrowSpansV2 (m : MemoryState) (wrapped : Bool)
+    (mu : Mutability) (ty : MirTy) (p : PtrVal) :
+    List (Bool × AllocId × Nat × Nat) :=
+  match ty, p.allocId with
+  | .struct_ _ [_, _, _, _, state, _, _, _], some aid =>
+    match loadNonemptySlotV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+    | .ok (some (.tuple [t, w, h, v, work, x, y, z])) =>
+      let owned := nestedOwnedSpansAtV2 m (m.allocations.length + 2)
+        true (Mutability.beq mu .mut) state work
+      if !wrapped then owned
+      else match transactionLoansV2 m ty (.tuple [t, w, h, v, work, x, y, z]) with
+        | .ok loans => loans ++ owned
+        | .error _ => []
+    | _ => []
+  | _, _ => []
+
+noncomputable def editSpansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    Option (List (Bool × AllocId × Nat × Nat)) :=
+  match ty, v with
+  | .ref mu pt, .ptr p =>
+    if isEditReceiver ty then some (editBorrowSpansV2 m false mu pt p) else none
+  | .struct_ _ [.ref .mut pt], .tuple [.ptr p] =>
+    if isEditEnv ty then some (editBorrowSpansV2 m true .mut pt p) else none
+  | _, _ => none
+
 /-- Return nested buffer and borrowed key spans reachable through memory
 from `(ty, v)`. Skip the walk when the type cannot reach such spans
 (`tyHasNestedHeapHandleV2 ty = false`). -/
@@ -4052,7 +4083,9 @@ noncomputable def nestedOwnedAccessSpans (m : MemoryState) (ty : MirTy)
   if !tyHasNestedHeapHandleV2 ty then
     []
   else
-    nestedOwnedSpansAtV2 m (m.allocations.length + 2) false true ty v
+    match editSpansV2 (entryMemoryWithCaller ⟨m.allocations⟩) ty v with
+    | some spans => spans
+    | none => nestedOwnedSpansAtV2 m (m.allocations.length + 2) false true ty v
 
 /-- Elementwise `nestedOwnedAccessSpans`. -/
 noncomputable def nestedOwnedAccessSpansList (m : MemoryState) :
@@ -4622,21 +4655,26 @@ noncomputable def tableRootsV2 (m : MemoryState) (isMut : Bool) (pt : MirTy)
   | _, _ => none
 
 /-- Reconstruct the four ownership roots in a borrowed transaction.
-Only the queue owns an allocation. Compare it to the receiver too. -/
+Compare the release queue to the receiver, including all owners held
+by a cursor (its path, removal indices and pending batches). -/
 noncomputable def transactionRootsV2 (m : MemoryState) (pt : MirTy)
     (aid off : Nat) : Option (List OwnedRootV2) :=
   match pt, loadNonemptySlotV2 m pt ⟨aid, off⟩ with
-  | .struct_ _ (_ :: _ :: .ref .mut queue :: .ref .shared arc :: _),
-    .ok (some (.tuple (.ptr r :: .ptr a :: .ptr f :: .ptr p :: _))) =>
+  | .struct_ _ (_ :: _ :: .ref .mut queue :: .ref .shared arc :: tail),
+    .ok (some (.tuple (.ptr r :: .ptr a :: .ptr f :: .ptr p :: rest))) =>
+    let receiver := match tail, rest with
+      | [state, _, _, _], [val, _, _, _] => ownedFootprintV2 m true [] state val
+      | [_, _, _], [_, _, _] => some []
+      | _, _ => none
     match f.allocId, arcSlotRootsV2 m arc p with
     | some id, some roots =>
       match loadNonemptySlotV2 m queue ⟨id, f.offsetBytes.toNat⟩ with
       | .ok (some v) =>
-        match ownedFootprintV2 m true [] queue v with
-        | some fp =>
-          some ((true, some aid, []) :: (true, r.allocId, []) ::
+        match ownedFootprintV2 m true [] queue v, receiver with
+        | some fp, some state =>
+          some ((true, some aid, state) :: (true, r.allocId, []) ::
             (false, a.allocId, []) :: (true, f.allocId, fp) :: roots)
-        | none => none
+        | _, _ => none
       | _ => none
     | _, _ => none
   | _, _ => none

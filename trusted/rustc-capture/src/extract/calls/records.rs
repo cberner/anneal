@@ -7,8 +7,8 @@
 // those terms.
 
 //! Static adapters over stored records. Each mapper is a captured
-//! crate-local closure. Creating Map does not call it. The terminal
-//! consumer calls the mapper for each input in order.
+//! crate-local closure or function item. Creating Map does not call it.
+//! The terminal consumer calls the mapper for each input in order.
 
 use rustc_middle::{
     mir,
@@ -74,6 +74,76 @@ pub(in crate::extract) fn range_map<'tcx>(
         && branch_mapper(tcx, f)
         && closure_target(tcx, f).is_ok())
     .then_some((range, f))
+}
+
+/// A Global vector of named frames converts to a private IntoIter
+/// and then to Map<_, fn(Frame) -> (Lease, usize)>. Both record types
+/// must have the same size and alignment. Each call of the concrete
+/// function item is captured and executed during in-place collection.
+/// "if in_place_collectible::<T, I::Src>(I::MERGE_BY, I::EXPAND_BY)"
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/in_place_collect.rs#L168-L188
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/in_place_collect.rs#L226-L245
+pub(in crate::extract) fn frame_source<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    src: ty::Ty<'tcx>,
+    vector: bool,
+) -> Option<ty::Ty<'tcx>> {
+    let ty::Adt(a, g) = *src.kind() else { return None };
+    let expected = if vector { "alloc::vec::Vec" } else { "alloc::vec::into_iter::IntoIter" };
+    if !enabled(tcx)
+        || ir::TargetLayout::current().pointer_bytes() != 8
+        || core_or_alloc_def_path(tcx, a.did()).as_deref() != Some(expected)
+        || g.len() != 2
+        || !super::is_global_allocator(tcx, g[1].as_type()?)
+    {
+        return None;
+    }
+    let frame = g[0].as_type()?;
+    super::super::SnapshotOp::frame_id(tcx, frame).ok()?;
+    Some(frame)
+}
+
+pub(in crate::extract) fn frame_map<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    raw: ty::Ty<'tcx>,
+) -> Option<(ty::Ty<'tcx>, ty::Ty<'tcx>, ty::Ty<'tcx>)> {
+    let ty::Adt(a, ga) = *raw.kind() else { return None };
+    if ga.len() != 2
+        || core_def_path(tcx, a.did()).as_deref() != Some("core::iter::adapters::map::Map")
+    {
+        return None;
+    }
+    let it = ga[0].as_type()?;
+    let src = frame_source(tcx, it, false)?;
+    let f = ga[1].as_type()?;
+    let ty::FnDef(id, args) = *f.kind() else { return None };
+    if !id.is_local()
+        || !args.is_empty()
+        || !tcx.is_mir_available(id)
+        || !matches!(
+            tcx.def_kind(id),
+            rustc_hir::def::DefKind::AssocFn | rustc_hir::def::DefKind::Fn
+        )
+    {
+        return None;
+    }
+    let env = TypingEnv::fully_monomorphized();
+    let inst = ty::Instance::try_resolve(tcx, env, id, args).ok()??;
+    if !matches!(inst.def, ty::InstanceKind::Item(d) if d == id) {
+        return None;
+    }
+    let bound = tcx.fn_sig(id).instantiate(tcx, args);
+    let sig = tcx.try_normalize_erasing_regions(env, bound).ok()?.skip_binder();
+    let out = sig.output();
+    let ty::Tuple(fs) = *out.kind() else { return None };
+    let ir::Ty::Struct(x) = ty(tcx, src).ok()? else { return None };
+    let ir::Ty::Struct(y) = ty(tcx, out).ok()? else { return None };
+    (sig.abi() == rustc_abi::ExternAbi::Rust && !sig.c_variadic() && sig.safety().is_safe()
+        && sig.inputs() == [src] && fs.len() == 2 && fs[1] == tcx.types.usize
+        && x.fields() == y.fields() && x.layout().size() == y.layout().size()
+        && x.layout().align_log2() == y.layout().align_log2()
+        && matches!(*fs[0].kind(), ty::Adt(token, _) if super::super::has_lease_drop_contract(token.did())))
+        .then_some((it, f, out))
 }
 
 /// A leaf page number and an owned upper key. The IntoIter has not
@@ -285,6 +355,16 @@ fn consume<'tcx>(
     {
         return None;
     }
+    if let Some((it, f, out)) = frame_map(tcx, t) {
+        let ty::FnDef(did, _) = *f.kind() else { return None };
+        let ir::Ty::FnDef { id: mapper } = ty(tcx, f).ok()? else { return None };
+        let identity = crate::extract::item_identity(tcx, did);
+        return (out == args.type_at(0)).then_some((
+            ir::CallVia::PathCollect { mapper, identity },
+            frame_source(tcx, it, false)?,
+            f,
+        ));
+    }
     let ty::Adt(_, params) = *t.kind() else { return None };
     let (input, f) = if let Some((it, f)) = entry_map(tcx, t) {
         (ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, ring_iter(tcx, it)?), f)
@@ -331,7 +411,8 @@ pub(in crate::extract) fn record_call<'tcx>(
                 && ga[2].as_type() == Some(second)
                 && (range_map(tcx, dst) == Some((first, second))
                     || entry_map(tcx, dst) == Some((first, second))
-                    || bound_map(tcx, dst) == Some((first, second)))
+                    || bound_map(tcx, dst) == Some((first, second))
+                    || frame_map(tcx, dst) == Some((first, second, ga.type_at(1))))
         }
         EXTEND => range_map(tcx, second).is_some(),
         _ => false,
@@ -419,7 +500,12 @@ pub(super) fn lower<'tcx>(
             return Err("entry collection requires a mutable mapper receiver".into());
         }
         let tuple = ty::Ty::new_tup(tcx, &[input]);
-        let callee = resolve_callback(tcx, env, f, tuple, ty::ClosureKind::FnMut)?;
+        let callee = if matches!(via, ir::CallVia::PathCollect { .. }) {
+            let ty::FnDef(did, _) = *f.kind() else { return Err("missing frame callback".into()) };
+            super::LocalCallTarget::Def(did.expect_local())
+        } else {
+            resolve_callback(tcx, env, f, tuple, ty::ClosureKind::FnMut)?
+        };
         return Ok(Some(RawTerminator::LocalCallVia {
             via,
             callee: super::callee_ref(instances, callee),

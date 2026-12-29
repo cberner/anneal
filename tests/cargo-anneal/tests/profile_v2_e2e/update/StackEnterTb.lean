@@ -19,7 +19,7 @@ variable {progMeta : TbProgramMeta} {p : Program} {f : FrameTb}
     {rest : List FrameTb} {st1 st : StateTb} {callee : DefId}
     {calleeBody body cb : Body} {typedArgs args : List (MirTy × Val)}
     {argTags : List TbTagVal} {dst : Place} {dstTy : MirTy} {result : Val}
-    {tag : TbTagVal}
+    {tag envTag : TbTagVal}
 
 theorem keepEnterCalleeTb {target : Option BasicBlockId} :
     Tagged (rest.length + 1) (enterCalleeTb progMeta p f rest st1 callee
@@ -59,7 +59,7 @@ theorem keepEvalOptionMapTb {target : BasicBlockId} :
 
 theorem keepEvalNoneOrTb {target : BasicBlockId} :
     Tagged (rest.length + 1) (evalNoneOrTb progMeta p body f rest st callee cb
-      args tag dst dstTy target) := by
+      args tag envTag dst dstTy target) := by
   unfold evalNoneOrTb
   repeat' first
     | exact .fault

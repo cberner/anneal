@@ -164,6 +164,7 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
 
     for raw in [
         r#"{"kind":"call_ne","eq_callee":2,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"bound_map"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"unreachable"}"#,
         r#"{"kind":"call_via","via":{"kind":"mapped_sum"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"map_next"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"chain_next","inserted":2},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
@@ -171,6 +172,10 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
         r#"{"kind":"call_via","via":{"kind":"extend_map"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"prefix_count"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"option_none_or"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"result_and_then"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"result_inspect_err"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"option_insert_with"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"path_collect","mapper":7,"identity":"convert"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"option_map_or"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"ref_partial_eq","negate":true},"callee":3,"args":[],"dst":0,"target":1,"unwind":"terminate"}"#,
         r#"{"kind":"call_via","via":{"kind":"box_clone","pointee":{"kind":"bool"}},"callee":4,"args":[],"dst":0,"target":null,"unwind":"unreachable"}"#,
@@ -207,6 +212,9 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     }
     ops.push(json!({"kind": "slice_map"}));
     ops.push(json!({"kind": "slice_take_while"}));
+    ops.push(json!({"kind": "borrow_key"}));
+    ops.push(json!({"kind": "range_full_bound"}));
+    ops.push(json!({"kind": "range_key_bound", "end": false}));
     ops.push(json!({"kind": "bound_as_ref"}));
     ops.push(json!({"kind": "bound_map_bytes"}));
     ops.push(json!({"kind": "arc_as_bytes"}));
@@ -216,8 +224,18 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     ops.push(json!({"kind": "range_is_empty"}));
     ops.push(json!({"kind": "option_or_range"}));
     ops.push(json!({"kind": "option_eq_word_ref"}));
-    ops.push(json!({"kind": "result_map_some"}));
-    ops.push(json!({"kind": "bool_then_some"}));
+    for kind in [
+        "result_map_some",
+        "bool_then_some",
+        "vec_is_empty",
+        "vec_clear_word",
+        "vec_take_word",
+        "slice_first_word",
+        "slice_reverse_word",
+        "option_gt_word_ref",
+    ] {
+        ops.push(json!({"kind": kind}));
+    }
     ops.push(json!({"kind": "deque_extend"}));
     ops.push(json!({"kind": "deque_push_front"}));
     ops.push(json!({"kind": "deque_reserve"}));
@@ -356,9 +374,10 @@ fn every_core_call_op_round_trips() {
         slice_get_unchecked_range slice_get_unchecked_index str_as_bytes fmt_write_str \
         usize_unchecked_sub slice_iter slice_into_iter slice_enumerate slice_zip slice_map slice_take_while \
         slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next \
-        result_map_some bool_then_some \
+        result_map_some bool_then_some vec_is_empty vec_clear_word vec_take_word \
+        slice_first_word slice_reverse_word option_gt_word_ref \
         vec_len vec_push vec_push_path vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
-        bound_as_ref bound_map_bytes arc_as_bytes arc_clone_bytes \
+        borrow_key range_full_bound bound_as_ref bound_map_bytes arc_as_bytes arc_clone_bytes \
         slice_to_vec_bytes iter_chain range_is_empty option_or_range \
         option_eq_word_ref deque_extend deque_push_front deque_reserve deque_len \
         vec_extend_move option_map_to_vec \
@@ -435,6 +454,7 @@ fn every_core_call_op_round_trips() {
         ("try_branch_result from_residual_result", json!({ "ok": ty, "err": ty })),
         ("int_from int_try_from", json!({ "src": int, "dst": int })),
         ("ref_int_partial_eq", json!({ "int_ty": int, "is_ne": true })),
+        ("range_key_bound", json!({ "end": true })),
         ("unit_partial_eq ordering_eq", json!({ "is_ne": true })),
         ("byte_slice_cmp", json!({ "op": "lt", "by_ref": false })),
         ("ordering_test", json!({ "op": "lt" })),
@@ -488,7 +508,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
         }
     }
-    assert_eq!(seen.len(), 332);
+    assert_eq!(seen.len(), 341);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

@@ -27,9 +27,9 @@
 //!    `alloc::vec::Vec::<u8>::new()` together, plus a fail-closed negative
 //!    control rejecting a falsified size specification.
 
-use std::{ffi::OsStr, fs};
+use std::{ffi::OsStr, fs, time::Duration};
 
-use anneal_testkit::{rust_src_required, stage_tree};
+use anneal_testkit::{WorkspaceBuilder, rust_src_required, stage_tree};
 use serde_json::json;
 
 use crate::helpers::{
@@ -840,14 +840,16 @@ fn zerocopy_style_mem_alloc_verify_e2e() {
          import Anneal.Core.BitVecMirBridge",
         ZEROCOPY_MEM_ALLOC_PROOF_DECLS,
     );
-    let staged = stage_work_files(
-        "anneal-zc-mem-alloc-canary-",
-        &[
-            ("lib.rs", ZEROCOPY_MEM_ALLOC_SOURCE.as_bytes()),
-            ("Spec.lean", spec.as_bytes()),
-            ("Proof.lean", proof.as_bytes()),
-        ],
-    );
+    // Verifying the memory and BitVec imports can exceed the suite's 300s
+    // limit under load. Both runs fit within the 1200s ws-test budget.
+    let stage = |prefix: &str, specification: &str| {
+        let mut builder = WorkspaceBuilder::new(prefix, Duration::from_secs(480)).unwrap();
+        builder.write_work_file("lib.rs", ZEROCOPY_MEM_ALLOC_SOURCE.as_bytes()).unwrap();
+        builder.write_work_file("Spec.lean", specification.as_bytes()).unwrap();
+        builder.write_work_file("Proof.lean", proof.as_bytes()).unwrap();
+        builder.stage().unwrap()
+    };
+    let staged = stage("anneal-zc-mem-alloc-canary-", &spec);
 
     let inv = verify_invocation(&[
         OsStr::new("rustc"),
@@ -875,14 +877,7 @@ fn zerocopy_style_mem_alloc_verify_e2e() {
         "public import Trusted.MirSemantics\n\n@[expose] public section",
         &format!("{ZEROCOPY_MEM_ALLOC_BAD_SPEC_DECLS}\n\nend"),
     );
-    let bad_staged = stage_work_files(
-        "anneal-zc-mem-alloc-canary-neg-",
-        &[
-            ("lib.rs", ZEROCOPY_MEM_ALLOC_SOURCE.as_bytes()),
-            ("Spec.lean", bad_spec.as_bytes()),
-            ("Proof.lean", proof.as_bytes()),
-        ],
-    );
+    let bad_staged = stage("anneal-zc-mem-alloc-canary-neg-", &bad_spec);
     let bad_run = run_verify_inv(&bad_staged, &inv);
     expect_failed(&bad_run, 1, "proof_failed", Some("audit"), "expectedSize");
 }

@@ -312,7 +312,10 @@ fn cached_reader_can_return_a_scalar_after_using_the_lease() {
 /// left in an iterator that owns them.
 #[test]
 fn an_owning_iterator_stays_out_of_signatures() {
-    for iter in [array_iter(u8_ty(), 4), vec_iter(u8_ty()), drain(u8_ty())] {
+    let handle = Ty::opaque_handle(81, 4, 2).unwrap();
+    let item = raw_struct(82, 16, vec![0, 8], vec![handle, usize_ty()]);
+    let frames = state(83, 32, vec![0], vec![vec_of(item)]);
+    for iter in [array_iter(u8_ty(), 4), vec_iter(u8_ty()), drain(u8_ty()), frames] {
         for ty in [iter.clone(), mutable(iter.clone()), option(mutable(iter))] {
             for (idx, mode) in [(0, AliasingMode::NoAliasingV2), (1, AliasingMode::NoAliasingV2)] {
                 let err = Body::check_signature_local(idx, 1, &ty, mode).unwrap_err();
@@ -322,6 +325,73 @@ fn an_owning_iterator_stays_out_of_signatures() {
     }
     let iter = slice_iter(Mutability::Mut);
     assert_eq!(Body::check_signature_local(1, 1, &iter, AliasingMode::NoAliasingV2), Ok(()));
+}
+
+/// Neither a mapper nor a bare path iterator can cross a function
+/// boundary. Locals may hold them until collection.
+#[test]
+fn path_iterators_require_a_complete_buffer() {
+    let handle = Ty::opaque_handle(81, 4, 2).unwrap();
+    let item = raw_struct(82, 16, vec![0, 8], vec![handle, usize_ty()]);
+    let plain = state(83, 32, vec![0], vec![vec_of(item.clone())]);
+    let mapped = state(84, 32, vec![0, 24], vec![vec_of(item), Ty::FnDef { id: 7 }]);
+    for iter in [plain, mapped] {
+        for mode in [AliasingMode::NoAliasingV2, AliasingMode::TreeBorrowsV3] {
+            let make = |count, tys| {
+                Body::try_new_with_mode(
+                    count,
+                    false,
+                    tys,
+                    vec![Block { statements: vec![], terminator: Terminator::Ret, cleanup: false }],
+                    "path".into(),
+                    BTreeSet::new(),
+                    AbiKind::Rust,
+                    mode,
+                )
+            };
+            let reason = if mode == AliasingMode::TreeBorrowsV3 {
+                "a path iterator cannot cross"
+            } else {
+                "holds an iterator that owns"
+            };
+            let locals = vec![Ty::Unit, iter.clone()];
+            make(0, locals.clone()).unwrap();
+            for tys in [locals, vec![iter.clone(), Ty::Unit]] {
+                let body = make(1, tys.clone());
+                let err = body.unwrap_err();
+                assert!(err.contains(reason), "{mode:?}: {err}");
+                let stub = Body::try_new_external_stub_with_mode(1, false, tys, "f".into(), mode);
+                let err = stub.unwrap_err();
+                let needle = if mode == AliasingMode::TreeBorrowsV3 {
+                    reason
+                } else {
+                    "which an external function may not take"
+                };
+                assert!(err.contains(needle), "{mode:?}: {err}");
+            }
+        }
+    }
+}
+
+/// A substitute callee can have the same signature as the mapper. Check
+/// the association that capture retained on the type of the owning map.
+#[test]
+fn path_collection_checks_the_mapper_against_the_source_type() {
+    let handle = Ty::opaque_handle(81, 4, 2).unwrap();
+    let frame = raw_struct(82, 16, vec![0, 8], vec![handle, usize_ty()]);
+    let map = Ty::Struct(
+        StructTy::try_new_synthetic_ptr_or_ref(
+            Ty::frame_map_key(7, "crate::first"),
+            32,
+            3,
+            vec![0, 24],
+            vec![vec_of(frame.clone()), Ty::FnDef { id: 7 }],
+        )
+        .unwrap(),
+    );
+    assert_eq!(map.path_input(7, "crate::first"), Some(&frame));
+    assert_eq!(map.path_input(7, "crate::second"), None);
+    assert_eq!(map.path_input(8, "crate::first"), None);
 }
 
 /// A receiver temporary with this layout belongs to the ordinary table

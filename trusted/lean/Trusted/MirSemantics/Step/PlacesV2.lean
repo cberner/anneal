@@ -1640,9 +1640,13 @@ noncomputable def isPairCursorRefV2 : MirTy → Bool
 
 /-- Private locals extend the ordinary type grammar only for unprojected
 reads. A fresh vector with borrowing elements can move into an aggregate.
-Copying its ownership would leave two owners of the same allocation. -/
--- The status check borrows a local Result. Reading the shared
--- pointer does not copy the error payload.
+Copying its ownership would leave two owners of the same allocation.
+The status check borrows a local Result. Reading the shared
+pointer does not copy the error payload.
+An edit callback moves the unique reborrow of its cursor into FnOnce.
+"fn call_once(self, args: Args) -> Self::Output;"
+(rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/ops/function.rs:250). -/
 noncomputable def unsupportedLocalReadV2 (isMove : Bool) (ty : MirTy) : Bool :=
   !isSupportedV2LocalTy ty && !isByteViewRefV2 ty &&
     !isPrefixLocalV2 ty && !isIndexLocalV2 ty &&
@@ -1655,7 +1659,8 @@ noncomputable def unsupportedLocalReadV2 (isMove : Bool) (ty : MirTy) : Bool :=
       isSharedQueryEnv ty || isGuardEnv ty || isLeaseMapper ty || isRangeMapV2 ty ||
       isChildCursorV2 ty || isBoundCursorV2 ty ||
       isSharedRecordCursor ty || isRecordIntoIter ty || isPathCursor ty ||
-      isBorrowingVectorV2 ty || isOwnedKeyCursor ty ||
+      isBorrowingVectorV2 ty || isOwnedKeyCursor ty || isFrameCursor ty ||
+      isEditEnv ty ||
       isPairCursorV2 ty || isServiceBufferV2 ty || isBufferCursorV2 ty ||
       isSplitTupleV2 ty || isSplitResultV2 ty))
 

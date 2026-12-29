@@ -1257,7 +1257,9 @@ private theorem evalCallViaV2_append_callers {p : Program} {body : Body}
                             | some params =>
                               intro h
                               exact enterCalleeV2_append_callers h
-                    | mappedSum | collectMap | mapNext | chainNext _ | extendMap | prefixCount | windowsAll =>
+                    | boundMap | resultAndThen | resultInspectErr | optionInsertWith
+                    | pathCollect _ _ | mappedSum | collectMap | mapNext | chainNext _
+                    | extendMap | prefixCount | windowsAll =>
                       intro h
                       exact attachCallers_append_step cs extra _ h
                     | refPartialEq neg =>
@@ -1990,7 +1992,9 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                                     injection h with hEq
                                     subst hEq
                                     rfl
-                          | mappedSum | collectMap | mapNext | chainNext _ | extendMap | prefixCount | windowsAll =>
+                          | boundMap | resultAndThen | resultInspectErr | optionInsertWith
+                          | pathCollect _ _ | mappedSum | collectMap | mapNext | chainNext _
+                          | extendMap | prefixCount | windowsAll =>
                             intro h
                             exact attachCallers_append_step rest extra _ h
                           | boxClone pt =>
@@ -2260,7 +2264,9 @@ private theorem evalReturnToCallerV2_append_rest {p : Program} {body : Body}
                                       injection h with hEq
                                       subst hEq
                                       rfl
-                            | mappedSum | collectMap | mapNext | chainNext _ | extendMap | prefixCount | windowsAll =>
+                            | boundMap | resultAndThen | resultInspectErr | optionInsertWith
+                            | pathCollect _ _ | mappedSum | collectMap | mapNext | chainNext _
+                            | extendMap | prefixCount | windowsAll =>
                               intro h
                               exact attachCallers_append_step rest extra _ h
                             | boxClone pt =>

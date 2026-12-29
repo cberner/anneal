@@ -207,6 +207,8 @@ pub fn selected(dst: &mut Option<Leaf>, new: Option<Leaf>) { *dst = new; }
     let stubs = ["memory", "drop-glue::<Page>"];
     for flags in MODES {
         check_page_replacement(capture(SOURCE, "selected", flags, &stubs), None);
+        let plain = SOURCE.replace("Option<Leaf>", "Leaf");
+        check_page_replacement(capture(&plain, "selected", flags, &stubs), None);
         // A user destructor may observe its address. The transfer
         // used to drop a plain frame cannot stand in for that call.
         let observed =
@@ -237,6 +239,34 @@ pub fn selected(dst: &mut Option<Cursor>, new: Option<Cursor>) { *dst = new; }
     for flags in MODES {
         let (fix, out) = capture(SOURCE, "selected", flags, &stubs);
         assert_refused("concrete root drop", &fix, &out, "elaborated variant glue behind");
+    }
+}
+
+#[test]
+fn path_emptiness_only_needs_the_registered_page_lease() {
+    const SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::{sync::Arc, vec::Vec};
+pub struct Page(Arc<[u8]>, u64);
+pub struct Frame(Page, usize);
+pub fn memory(p: &Page) -> &[u8] { &p.0 }
+pub fn selected(path: &Vec<Frame>, _page: Page) -> bool { path.is_empty() }
+"#;
+    let lease = ["memory", "drop-glue::<Page>"];
+    for flags in MODES {
+        let (fix, out) = capture(SOURCE, "selected", flags, &lease);
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let op = if flags.is_empty() { "VecOp.isEmpty" } else { "CoreCallOp.vecIsEmpty" };
+        assert!(fix.lean_source().contains(op), "missing {op}");
+        check_calls((fix, out), &["drop-glue::<Page>"]);
+        let (fix, out) = capture(SOURCE, "selected", flags, &lease[..1]);
+        assert_refused("no lease drop", &fix, &out, "Arc<[u8]");
+        let extra = SOURCE.replace(
+            "Frame(Page, usize)",
+            "Frame(Page, usize, *const core::sync::atomic::AtomicUsize)",
+        );
+        let (fix, out) = capture(&extra, "selected", flags, &lease);
+        assert_refused("atomic outside the lease", &fix, &out, "Atomic<usize>");
     }
 }
 

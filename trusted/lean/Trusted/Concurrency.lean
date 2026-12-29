@@ -3861,6 +3861,7 @@ noncomputable def nonAtomicCoreOpAccessesTb (vtables : List VTableDesc)
   -- owned buffers. Do not omit any heap accesses from the trace.
   | .vecWithCapacity _, _ | .vecPush, _ | .vecDeref, _ | .vecDerefMut, _
   | .vecResize, _ | .vecLen, _ | .vecIndex, _ | .cowAsBytes, _ | .cowClone, _
+  | .borrowKey, _ | .rangeFullBound, _ | .rangeKeyBound _, _
   | .boundAsRef, _ | .boundMapBytes, _ | .vecIndexFull, _ | .vecIndexRange, _
   | .arcServiceRef, _ | .sliceAsRefBytes, _
   | .arcAsBytes, _ | .arcCloneBytes, _ | .sliceToVecBytes, _ | .strToString, _ | .stringAsStr, _

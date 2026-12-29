@@ -67,6 +67,7 @@ private theorem foldOne {i : Nat} :
     cases via <;> first | exact .fault | exact keepStartMapNextV2
   cases via <;> first
     | exact .fault
+    | exact keepStartPathV2
     | exact keepStartCollectV2
 
 -- The window adapter needs a mutable cursor and an empty
@@ -146,6 +147,7 @@ theorem keepEvalCallViaV2 :
     | apply attach
     | exact keepEnterCalleeV2
     | exact keepStartChildChainV2
+    | exact keepStartEditV2
     | exact keepStartSliceFoldV2
     | apply branch
     | dsimp only
@@ -186,6 +188,8 @@ theorem keepEvalReturnToCallerV2 :
     | exact keepResumeWindowsV2
     | exact keepResumeExtendV2
     | exact keepPutAdapterResultV2
+    | exact keepResumeEditV2
+    | exact keepResumePathV2
     | exact keepResumeCollectV2
     | exact keepStoreBoxCloneResultV2
     | exact keepResumeIndexSumV2 (rest := [])

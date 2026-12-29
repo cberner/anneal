@@ -119,6 +119,7 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .cowFromVec => false
   | .cowIdentity => false
   | .cowIntoOwned => false
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _ => false
   | .boundAsRef => false
   | .vecIndexFull => false
   | .vecIndexRange => false
@@ -133,6 +134,12 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .resultMapSome => false
   | .boolThenSome => false
   | .optionEqWordRef => false
+  | .vecIsEmpty => false
+  | .vecClearWord => false
+  | .vecTakeWord => false
+  | .sliceFirstWord => false
+  | .sliceReverseWord => false
+  | .optionGtWordRef => false
   | .dequeExtend => false
   | .dequePushFront => false
   | .dequeReserve => false
@@ -903,6 +910,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowFromVec
   | cowIdentity
   | cowIntoOwned
+  | borrowKey | rangeFullBound | rangeKeyBound _
   | boundAsRef
   | vecIndexFull
   | vecIndexRange
@@ -917,6 +925,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | resultMapSome
   | boolThenSome
   | optionEqWordRef
+  | vecIsEmpty
+  | vecClearWord
+  | vecTakeWord
+  | sliceFirstWord
+  | sliceReverseWord
+  | optionGtWordRef
   | dequeExtend
   | dequePushFront
   | dequeReserve
@@ -1109,6 +1123,7 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .cowFromVec => false
   | .cowIdentity => false
   | .cowIntoOwned => false
+  | .borrowKey | .rangeFullBound | .rangeKeyBound _ => false
   | .boundAsRef => false
   | .vecIndexFull => false
   | .vecIndexRange => false
@@ -1123,6 +1138,12 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .resultMapSome => false
   | .boolThenSome => false
   | .optionEqWordRef => false
+  | .vecIsEmpty => false
+  | .vecClearWord => false
+  | .vecTakeWord => false
+  | .sliceFirstWord => false
+  | .sliceReverseWord => false
+  | .optionGtWordRef => false
   | .dequeExtend => false
   | .dequePushFront => false
   | .dequeReserve => false
@@ -2319,6 +2340,7 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | cowFromVec
   | cowIdentity
   | cowIntoOwned
+  | borrowKey | rangeFullBound | rangeKeyBound _
   | boundAsRef
   | vecIndexFull
   | vecIndexRange
@@ -2333,6 +2355,12 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | resultMapSome
   | boolThenSome
   | optionEqWordRef
+  | vecIsEmpty
+  | vecClearWord
+  | vecTakeWord
+  | sliceFirstWord
+  | sliceReverseWord
+  | optionGtWordRef
   | dequeExtend
   | dequePushFront
   | dequeReserve

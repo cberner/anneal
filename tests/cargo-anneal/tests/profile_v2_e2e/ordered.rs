@@ -9,9 +9,16 @@
 //! Ordered-map receipts on the pinned library. Capture each call graph
 //! in full before adding it to a specification. Check every external
 //! body by identity and index, including drops and snapshot operations.
+//!
+//! Ordered.verify includes Direct.verify on the same Captured.program.
+//! CI runs the two proofs together to compare their controller inputs.
+//! Separate runs can compare them in a shared, initially empty receipt
+//! directory. Each report hashes the sorted map from common
+//! module names to [role, sourceSha256] pairs in compact JSON.
 
 use std::{collections::BTreeSet, fs, process::Command};
 
+use anneal_testkit::{VerifyReceipt, VerifySuccessReceipt, assert_verified_untainted};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -19,6 +26,14 @@ use super::{
     byte_separator_mir, check_capture_with_services, page_capture, stage_redb, supplemental_mir,
     verify_layout,
 };
+
+#[path = "ordered/closure.rs"]
+mod closure;
+#[path = "ordered/inputs.rs"]
+pub(crate) mod inputs;
+#[path = "ordered/inventory.rs"]
+mod inventory;
+pub(crate) use inventory::Inventory;
 
 const TREE: &str = "tree_store::btree::Btree::<K, V>";
 const GUARD: &str = "tree_store::btree_base::AccessGuard::<'a, V>";
@@ -36,22 +51,38 @@ const TO_ARC: &str = "tree_store::page_store::base::PageImpl::to_arc";
 const WRITE_MUT: &str = "tree_store::page_store::base::PageMut::<'_>::memory_mut";
 const RESOLVE: &str = "tree_store::page_store::page_manager::PageResolver::get_page";
 
-fn select(cmd: &mut Command, owner: &str, methods: &[&str], args: &[&str]) {
-    for method in methods {
+// Use the same selections to drive capture and to check the resolved
+// roots in its companion report (inventory::selected).
+trait Selection {
+    fn root(&mut self, owner: &str, method: &str, args: &[&str]);
+}
+
+impl Selection for Command {
+    fn root(&mut self, owner: &str, method: &str, args: &[&str]) {
         let path = format!("{owner}::{method}");
         if args.is_empty() {
-            cmd.args(["--select", &path]);
+            self.args(["--select", &path]);
         } else {
             let item = json!({ "path": path, "args": args });
-            cmd.arg("--instantiate").arg(item.to_string());
+            self.arg("--instantiate").arg(item.to_string());
         }
     }
 }
 
+fn select(cmd: &mut dyn Selection, owner: &str, methods: &[&str], args: &[&str]) {
+    for method in methods {
+        cmd.root(owner, method, args);
+    }
+}
+
+const ORDERED_CAPTURES: &[Capture] = &[LOOKUP, EDITS, RANGE, RELOCATE];
+
 struct Capture {
+    // Tree Borrows and ordinary, in the order used by programs.
+    modules: [&'static str; 2],
     roots: usize,
     bodies: usize,
-    select: fn(&mut Command, &str),
+    select: fn(&mut dyn Selection, &str),
     calls: &'static [(usize, &'static str)],
     // Some service types require a declaration even when unreachable
     // in the selected graph. Such methods cannot appear as bodies.
@@ -75,17 +106,22 @@ impl Capture {
         cmd
     }
 
-    fn program(&self, module: &str, tb: bool) -> String {
-        let (dir, request) = stage_redb();
-        let cmd = self.command(&dir, &request, tb);
-        check_capture_with_services(&dir, cmd, self.roots, self.bodies, self.calls, self.types);
-        supplemental_mir(&dir.path().join("capture"), module)
+    fn programs(&self, inventory: &mut Inventory, add: &mut dyn FnMut(&str, &str, &str)) {
+        for (module, tb) in self.modules.into_iter().zip([true, false]) {
+            let (dir, request) = stage_redb();
+            let cmd = self.command(&dir, &request, tb);
+            check_capture_with_services(&dir, cmd, self.roots, self.bodies, self.calls, self.types);
+            let path = dir.path().join("capture");
+            inventory.capture(module, &path);
+            add("specification", module, &supplemental_mir(&path, module));
+        }
     }
 }
 
 // The byte snapshot must refer to the same lease as the byte reader.
 // The projected guard can contain either a shared or an exclusive page.
 const LOOKUP: Capture = Capture {
+    modules: ["GetMir", "GetSeq"],
     roots: 10,
     bodies: 54,
     select: |cmd, key| {
@@ -137,16 +173,19 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
         "PointSpec" => {
             include(source, 12, Some(&LOOKUP));
         }
-        "UpdateCheckSpec" => {
-            include(include_str!("point/PointSpec.lean"), 12, Some(&LOOKUP));
-            include(source, 58, Some(&EDITS));
-        }
         "ScanSpec" => {
             include(include_str!("point/PointSpec.lean"), 12, Some(&LOOKUP));
             include(source, 13, Some(&RANGE));
         }
         "RelocSpec" => {
             include(source, 22, Some(&RELOCATE));
+        }
+        "OrderedSpec" => {
+            include(include_str!("point/PointSpec.lean"), 12, Some(&LOOKUP));
+            include(include_str!("update/UpdateCheckSpec.lean"), 58, Some(&EDITS));
+            include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
+            include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
+            include(source, 6, None);
         }
         _ => panic!("unexpected ordered specification {root}"),
     }
@@ -161,14 +200,13 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
     format!("{text}\nprelude\n{rest}")
 }
 
-fn point_inputs(add: &mut dyn FnMut(&str, &str, &str)) {
-    point_laws(add);
+fn point_inputs(inventory: &mut Inventory, add: &mut dyn FnMut(&str, &str, &str)) {
+    LOOKUP.programs(inventory, add);
+    point_modules(&mut *add);
     modules!(add, "proof", "point", PointExamples, PointVerify);
 }
 
-fn point_laws(add: &mut dyn FnMut(&str, &str, &str)) {
-    add("specification", "GetMir", &LOOKUP.program("GetMir", true));
-    add("specification", "GetSeq", &LOOKUP.program("GetSeq", false));
+fn point_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
     for &(name, body) in crate::core_contracts::layout_modules!(
         FieldsSpec,
         DispatchDataSpec,
@@ -257,9 +295,10 @@ pub(crate) fn point() {
             ("ByteMir", "ByteMir.program"),
             ("ByteMir", "ByteMir.tbProgramMeta"),
         ],
-        |add| {
+        |add, inventory| {
+            inventory.capture("ByteMir", &dir.path().join("capture"));
             super::add_separator(&bytes, add);
-            point_inputs(add);
+            point_inputs(inventory, add);
         },
     );
 }
@@ -284,6 +323,7 @@ const CLONE_TX: &str = "shared::<db::TransactionGuard>::clone";
 const RESOLVER: &str = "tree_store::page_store::page_manager::PageAllocator::resolver";
 
 const EDITS: Capture = Capture {
+    modules: ["WriteMir", "WriteSeq"],
     roots: 12,
     bodies: 227,
     select: |cmd, key| {
@@ -540,13 +580,39 @@ pub(crate) fn check_public_edits(lib: &std::path::Path) {
 
 // The controller receipt already supplies the separator, physical
 // edit proofs and the smaller programs used to check their calls.
-pub(crate) fn update_inputs(mut supply: impl FnMut(&str, &str, String)) {
+// The publication receipt includes both read paths on the resulting
+// store. Reuse the same projections and definitions as the per-operation
+// checks, including the recorded service identities.
+pub(crate) fn update_inputs(
+    dir: &tempfile::TempDir,
+    inventory: &mut Inventory,
+    mut supply: impl FnMut(&str, &str, String),
+) {
     let mut add = |role: &str, module: &str, source: &str| supply(module, role, source.to_owned());
-    point_laws(&mut add);
-    let mir = EDITS.program("WriteMir", true);
-    let seq = EDITS.program("WriteSeq", false);
-    add("specification", "WriteMir", &mir);
-    add("specification", "WriteSeq", &seq);
+    LOOKUP.programs(inventory, &mut add);
+    EDITS.programs(inventory, &mut add);
+    range_programs(dir, inventory, &mut add);
+    relocate_programs(dir, inventory, &mut add);
+    update_modules(add);
+}
+
+// Keep all static inputs added by the ordered unit in the same
+// inventory for live verification, retained receipts and namespace
+// checks. Inventory binds the generated programs separately.
+fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
+    point_modules(&mut add);
+    edit_modules(&mut add);
+    native_inputs(&mut add);
+    range_modules(&mut add);
+    modules!(add, "specification", "cursor", TypedRangeSpec);
+    modules!(add, "proof", "cursor", TypedRange);
+    relocate_modules(&mut add);
+    modules!(add, "specification", "ordered", ModeSpec, OrderedSpec);
+    modules!(add, "proof", "ordered", ModeProof, ModeClient);
+    modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
+}
+
+fn edit_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
     modules!(
         add,
         "specification",
@@ -873,31 +939,44 @@ const PATH_DROP: &str = "path::<tree_store::btree_cursor::Branch>::drop";
 const PATH_TRUNCATE: &str = "path::<tree_store::btree_cursor::Branch>::truncate";
 
 const RANGE: Capture = Capture {
-    roots: 91,
-    bodies: 181,
+    modules: ["RangeMir", "RangeSeq"],
+    roots: 99,
+    bodies: 193,
     select: range_roots,
     calls: &[
-        (93, READ_PAGE),
-        (96, RESOLVE),
-        (97, DROP_PAGE),
-        (99, DROP_RESOLVER),
-        (100, CLONE_RESOLVER),
-        (105, PAGE_NUMBER),
-        (109, READ_MUT),
-        (118, CLONE_PAGE),
-        (176, READ_SNAPSHOT),
-        (177, DROP_TX),
-        (178, PATH_CLEAR),
-        (179, PATH_TRUNCATE),
-        (180, PATH_DROP),
+        (101, READ_PAGE),
+        (104, RESOLVE),
+        (105, DROP_PAGE),
+        (107, DROP_RESOLVER),
+        (108, CLONE_RESOLVER),
+        (113, PAGE_NUMBER),
+        (117, READ_MUT),
+        (126, CLONE_PAGE),
+        (188, READ_SNAPSHOT),
+        (189, DROP_TX),
+        (190, PATH_CLEAR),
+        (191, PATH_TRUNCATE),
+        (192, PATH_DROP),
     ],
     types: &[TO_ARC, WRITE_MUT],
 };
 
-fn range_roots(cmd: &mut Command, key: &str) {
+fn range_roots(cmd: &mut dyn Selection, key: &str) {
     (LOOKUP.select)(cmd, key);
     let kv = [key, key];
     select(cmd, TREE, &["range_bounds"], &kv);
+    // The typed constructor takes a separate key representation
+    // and a range. Cover both closure arms and the no-call case.
+    let half = format!("core::ops::Range<{key}>");
+    for range in [half.as_str(), "core::ops::RangeFull"] {
+        select(
+            cmd,
+            "tree_store::btree_cursor_range::BtreeCursorRange::<K, V>",
+            &["new"],
+            &[key, key, range, key],
+        );
+        select(cmd, "tree_store::btree_iters", &["encode_bounds"], &[key, key, range]);
+    }
     // Non-generic helpers appear only once in the combined capture.
     if key == "u64" {
         select(
@@ -976,6 +1055,11 @@ fn range_roots(cmd: &mut Command, key: &str) {
 // These projection drivers stop after analysis and only request metadata.
 // Compare its output with the reviewed input and check the overlap
 // with both native programs inside the receipt.
+const SCAN_MIR: &str = "f615089a4c99dc13bf3710fb9906c651470d530038b7faa864f35a74023a5110";
+const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a";
+
+const PROJECTIONS: [(&str, &str); 2] = [("ScanMir", SCAN_MIR), ("RelocInput", RELOC_INPUT)];
+
 fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     let build = tempfile::TempDir::new().unwrap();
     let root = &super::tools().sysroot;
@@ -1025,7 +1109,7 @@ fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn native_inputs(add: &mut dyn FnMut(&str, &str, &str)) {
+fn native_inputs(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
     for &(name, body) in
         crate::core_contracts::layout_modules!(NativeDataSpec, NativeReleaseSpec, NativeBlockSpec)
     {
@@ -1033,13 +1117,81 @@ fn native_inputs(add: &mut dyn FnMut(&str, &str, &str)) {
     }
 }
 
+fn range_programs(
+    dir: &tempfile::TempDir,
+    inventory: &mut Inventory,
+    add: &mut dyn FnMut(&str, &str, &str),
+) {
+    let scan = projection(dir, include_str!("cursor/scan_mir.rs"), SCAN_MIR);
+    inventory.source("ScanMir", &scan);
+    add("specification", "ScanMir", &scan);
+    RANGE.programs(inventory, add);
+}
+
+fn range_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
+    modules!(
+        add,
+        "specification",
+        "cursor",
+        ScanBlockSpec,
+        ScanCallSpec,
+        ScanCodeSpec,
+        ScanDataSpec,
+        ScanGuardSpec,
+        ScanLinksSpec,
+        ScanNativeSpec,
+        ScanPathSpec,
+        ScanProgramSpec,
+        ScanRangeSpec,
+        ScanReadSpec,
+        ScanRunSpec,
+        ScanSpec,
+        ScanStateSpec,
+        ScanWindowSpec,
+    );
+    modules!(
+        add,
+        "proof",
+        "cursor",
+        ScanAccess,
+        ScanAdvance,
+        ScanBasic,
+        ScanBounds,
+        ScanCalls,
+        ScanCompare,
+        ScanCompareRun,
+        ScanConsume,
+        ScanCross,
+        ScanDescend,
+        ScanDriver,
+        ScanEnsure,
+        ScanInit,
+        ScanInner,
+        ScanIterate,
+        ScanLaws,
+        ScanLists,
+        ScanOpen,
+        ScanPrepareLeaf,
+        ScanProgram,
+        ScanProgress,
+        ScanRead,
+        ScanRemaining,
+        ScanRoute,
+        ScanSeek,
+        ScanSeekRun,
+        ScanSlicesMir,
+        ScanSlicesSeq,
+        ScanStep,
+        ScanSwing,
+        ScanUnique,
+        ScanUniqueFields,
+        ScanWordsMir,
+        ScanWordsSeq,
+    );
+}
+
 pub(crate) fn range() {
     let (dir, request, bytes) = byte_separator_mir();
-    let scan = projection(
-        &dir,
-        include_str!("cursor/scan_mir.rs"),
-        "f615089a4c99dc13bf3710fb9906c651470d530038b7faa864f35a74023a5110",
-    );
     verify_layout(
         &dir,
         request,
@@ -1064,75 +1216,14 @@ pub(crate) fn range() {
             ("ProfileSpec", "Dispatch.Embedded"),
             ("ScanSpec", "Scan.scanReaders"),
         ],
-        |add| {
+        |add, inventory| {
+            inventory.capture("ByteMir", &dir.path().join("capture"));
             super::add_separator(&bytes, add);
-            point_inputs(add);
-            native_inputs(add);
-            add("specification", "ScanMir", &scan);
-            add("specification", "RangeMir", &RANGE.program("RangeMir", true));
-            add("specification", "RangeSeq", &RANGE.program("RangeSeq", false));
-            modules!(
-                add,
-                "specification",
-                "cursor",
-                ScanBlockSpec,
-                ScanCallSpec,
-                ScanCodeSpec,
-                ScanDataSpec,
-                ScanGuardSpec,
-                ScanLinksSpec,
-                ScanNativeSpec,
-                ScanPathSpec,
-                ScanProgramSpec,
-                ScanRangeSpec,
-                ScanReadSpec,
-                ScanRunSpec,
-                ScanSpec,
-                ScanStateSpec,
-                ScanWindowSpec,
-            );
-            modules!(
-                add,
-                "proof",
-                "cursor",
-                ScanAccess,
-                ScanAdvance,
-                ScanBasic,
-                ScanBounds,
-                ScanCalls,
-                ScanCompare,
-                ScanCompareRun,
-                ScanConsume,
-                ScanCross,
-                ScanDescend,
-                ScanDriver,
-                ScanEnsure,
-                ScanExamples,
-                ScanInit,
-                ScanInner,
-                ScanIterate,
-                ScanLaws,
-                ScanLists,
-                ScanLoans,
-                ScanOpen,
-                ScanPrepareLeaf,
-                ScanProgram,
-                ScanProgress,
-                ScanRead,
-                ScanRemaining,
-                ScanRoute,
-                ScanSeek,
-                ScanSeekRun,
-                ScanSlicesMir,
-                ScanSlicesSeq,
-                ScanStep,
-                ScanSwing,
-                ScanUnique,
-                ScanUniqueFields,
-                ScanVerify,
-                ScanWordsMir,
-                ScanWordsSeq,
-            );
+            point_inputs(inventory, add);
+            native_inputs(&mut *add);
+            range_programs(&dir, inventory, add);
+            range_modules(&mut *add);
+            modules!(add, "proof", "cursor", ScanLoans, ScanExamples, ScanVerify);
         },
     );
 }
@@ -1161,6 +1252,7 @@ const IGNORE_TRACKER: &str = "tree_store::page_store::base::PageTracker::ignore"
 const RAW: &str = "tree_store::btree::UntypedBtreeMut";
 
 const RELOCATE: Capture = Capture {
+    modules: ["MoveMir", "MoveSeq"],
     roots: 10,
     bodies: 93,
     select: |cmd, key| {
@@ -1205,13 +1297,56 @@ const RELOCATE: Capture = Capture {
     types: &[TO_ARC, MERGE],
 };
 
+fn relocate_programs(
+    dir: &tempfile::TempDir,
+    inventory: &mut Inventory,
+    add: &mut dyn FnMut(&str, &str, &str),
+) {
+    let input = projection(dir, include_str!("relocate/reloc_mir.rs"), RELOC_INPUT);
+    inventory.source("RelocInput", &input);
+    add("specification", "RelocInput", &input);
+    RELOCATE.programs(inventory, add);
+}
+
+fn relocate_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
+    modules!(
+        add,
+        "specification",
+        "relocate",
+        RelocCalls,
+        RelocCode,
+        RelocDecodeSpec,
+        RelocLinksSpec,
+        RelocNativeSpec,
+        RelocPages,
+        RelocProgramSpec,
+        RelocRun,
+        RelocSpec,
+        RelocStep,
+    );
+    modules!(
+        add,
+        "proof",
+        "relocate",
+        RelocBuffers,
+        RelocChildren,
+        RelocDecode,
+        RelocEntry,
+        RelocFrame,
+        RelocHelper,
+        RelocLayout,
+        RelocProgram,
+        RelocResult,
+        RelocSkip,
+        RelocTree,
+        RelocTrim,
+        RelocUnique,
+        RelocUpdate,
+    );
+}
+
 pub(crate) fn relocate() {
     let (dir, request) = stage_redb();
-    let input = projection(
-        &dir,
-        include_str!("relocate/reloc_mir.rs"),
-        "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a",
-    );
     verify_layout(
         &dir,
         request,
@@ -1234,52 +1369,2214 @@ pub(crate) fn relocate() {
             ("RelocDecodeSpec", "Reloc.Decode.Runs"),
             ("RelocDecodeSpec", "Reloc.Decode.compile"),
         ],
-        |add| {
+        |add, inventory| {
             for &(name, body) in crate::core_contracts::layout_modules!(Lex, Map, WordOrder) {
                 add("proof", name, body);
             }
-            native_inputs(add);
-            add("specification", "RelocInput", &input);
-            add("specification", "MoveMir", &RELOCATE.program("MoveMir", true));
-            add("specification", "MoveSeq", &RELOCATE.program("MoveSeq", false));
-            modules!(
-                add,
-                "specification",
-                "relocate",
-                RelocCalls,
-                RelocCode,
-                RelocDecodeSpec,
-                RelocLinksSpec,
-                RelocNativeSpec,
-                RelocPages,
-                RelocProgramSpec,
-                RelocRun,
-                RelocSpec,
-                RelocStep,
-            );
+            native_inputs(&mut *add);
+            relocate_programs(&dir, inventory, add);
+            relocate_modules(&mut *add);
             modules!(
                 add,
                 "proof",
                 "relocate",
-                RelocBuffers,
-                RelocChildren,
-                RelocDecode,
-                RelocEntry,
                 RelocExamples,
-                RelocFrame,
-                RelocHelper,
-                RelocLayout,
-                RelocProgram,
-                RelocReject,
-                RelocResult,
                 RelocSample,
-                RelocSkip,
-                RelocTree,
-                RelocTrim,
-                RelocUnique,
-                RelocUpdate,
-                RelocVerify,
+                RelocReject,
+                RelocVerify
             );
         },
     );
+}
+
+// Check the union of the four proof selections and the rest of the
+// ordered API in a single crate. Include the read and pop endpoints
+// even though the map theorems do not give them their own contracts.
+fn ordered_roots(cmd: &mut Command) {
+    const LEAF: &str = "tree_store::btree_base::LeafAccessor::<'a>";
+    const BRANCH: &str = "tree_store::btree_base::BranchAccessor::<'b, T>";
+    const PAGE: &str = "tree_store::page_store::base::PageImpl";
+    select(
+        cmd,
+        LEAF,
+        &[
+            "new",
+            "num_pairs",
+            "key_section_start",
+            "key_start",
+            "value_start",
+            "value_range",
+            "key_unchecked",
+            "length_of_pairs",
+            "total_length",
+            "key_end",
+            "entry",
+            "entry_ranges",
+            "last_entry",
+            "length_of_keys",
+            "length_of_values",
+            "offset_of_first_value",
+            "offset_of_value",
+            "value_end",
+        ],
+        &[],
+    );
+    select(
+        cmd,
+        BRANCH,
+        &[
+            "child_checksum",
+            "child_page",
+            "count_children",
+            "key",
+            "key_end",
+            "key_offset",
+            "key_section_start",
+            "new",
+            "num_keys",
+            "total_length",
+        ],
+        &[PAGE],
+    );
+    select(
+        cmd,
+        "tree_store::btree_cursor::CursorPosition",
+        &["has_entry", "entry_index", "move_once"],
+        &[],
+    );
+    select(cmd, RAW, &["relocate", "relocate_helper"], &[]);
+    for key in ["u64", "&[u8]"] {
+        range_roots(cmd, key);
+        select(cmd, LEAF, &["position", "find_key"], &[key]);
+        select(cmd, BRANCH, &["child_for_key"], &[PAGE, key]);
+        select(cmd, TREE, &["first", "last", "len", "first_helper", "last_helper"], &[key, key]);
+        select(
+            cmd,
+            MUT,
+            &["insert", "remove", "get", "pop_first", "pop_last", "relocate", "len"],
+            &[key, key],
+        );
+    }
+}
+
+// Recheck the issue reproducers independently of the combined graph.
+// Opaque values require a reachable call with that exact signature.
+// The constructor and value reader witness the hidden owner, snapshot
+// and mutable-page types in get_helper. The mutable tree borrows the
+// transaction guard. Its len method takes and releases an owner.
+fn focused(tb: bool) {
+    let (dir, request) = stage_redb();
+    let command = || {
+        let mut cmd = page_capture(&dir, &request);
+        if tb {
+            cmd.arg("--experimental-tree-borrows");
+        }
+        cmd
+    };
+    let scan = |cmd: Command, spec: &Capture| {
+        let names: Vec<_> =
+            spec.calls.iter().map(|&(_, name)| name).chain(spec.types.iter().copied()).collect();
+        super::mutator::scan(cmd, Some(&names));
+    };
+    let mut leaf = command();
+    select(&mut leaf, "tree_store::btree_base::LeafAccessor::<'a>", &["position"], &["u64"]);
+    super::mutator::scan(leaf, Some(&[]));
+    let kv = ["u64", "u64"];
+    let mut point = command();
+    select(&mut point, TREE, &["get_helper", "new"], &kv);
+    select(&mut point, GUARD, &["value"], &["u64"]);
+    scan(point, &LOOKUP);
+    let mut range = command();
+    select(
+        &mut range,
+        "tree_store::btree_cursor_range::BtreeCursorRange::<K, V>",
+        &["next_from_inner"],
+        &kv,
+    );
+    scan(range, &RANGE);
+    for (method, spec) in [("insert", &EDITS), ("relocate", &RELOCATE)] {
+        let mut write = command();
+        select(&mut write, MUT, &[method, "len"], &kv);
+        scan(write, spec);
+    }
+}
+
+// Retain all diagnostics, including the original site counts. Paths in
+// the raw report name the temporary copy of the same pinned source.
+fn relative_locations(root: &std::path::Path, report: &mut serde_json::Value) {
+    let items = report["report"]["by_item"].as_object_mut().unwrap();
+    for sites in items.values_mut() {
+        for site in sites.as_array_mut().unwrap() {
+            let path = std::path::Path::new(site["location"].as_str().unwrap());
+            let relative = path.strip_prefix(root).unwrap();
+            assert!(relative.starts_with("src"));
+            site["location"] = json!(relative);
+        }
+    }
+}
+
+#[test]
+fn ordered_reports_keep_sites_and_relative_locations() {
+    let root = std::path::Path::new("fixture");
+    let sites = json!([
+        {"location": "fixture/src/a.rs:1:2", "reason": "first"},
+        {"location": "fixture/src/a.rs:2:1", "reason": "second"},
+    ]);
+    let mut report = json!({"report": {"by_item": {"get": sites}}});
+    relative_locations(root, &mut report);
+    assert_eq!(
+        report["report"]["by_item"]["get"],
+        json!([
+            {"location": "src/a.rs:1:2", "reason": "first"},
+            {"location": "src/a.rs:2:1", "reason": "second"},
+        ])
+    );
+}
+
+// A standalone evaluator program needs the target settings, without
+// the compiler path, source locations or environment of the capture.
+fn evaluator_program(mut manifest: serde_json::Value) -> serde_json::Value {
+    let mut program = manifest["program"].take();
+    let config = &manifest["configuration"];
+    for (field, key) in [
+        ("pointer_width_bits", "pointer_bits"),
+        ("target", "target"),
+        ("overflow_checks", "overflow_checks"),
+        ("panic", "panic"),
+        ("target_feature", "target_feature"),
+    ] {
+        if let Some(value) = program.get(field) {
+            assert_eq!(value, &config[key], "conflicting evaluator field {field}");
+        }
+        if let Some(value) = config.get(key) {
+            program[field] = value.clone();
+        } else {
+            assert_eq!(key, "target_feature");
+        }
+    }
+    program
+}
+
+#[test]
+fn evaluator_input_keeps_the_target_without_the_host() {
+    let config = json!({
+        "target": "x86_64-unknown-linux-gnu", "pointer_bits": 64,
+        "panic": "abort", "overflow_checks": true, "env": {"test": "private"},
+    });
+    let manifest = json!({
+        "configuration": config, "program": {"mir_profile_version": 2, "bodies": []},
+        "source_files": [{"path": "path"}], "compiler": {"sysroot": "path"},
+    });
+    assert_eq!(
+        evaluator_program(manifest.clone()),
+        json!({
+            "target": "x86_64-unknown-linux-gnu", "pointer_width_bits": 64,
+            "panic": "abort", "overflow_checks": true, "mir_profile_version": 2, "bodies": [],
+        })
+    );
+    let mut bad = manifest;
+    bad["program"]["pointer_width_bits"] = json!(32);
+    assert!(std::panic::catch_unwind(|| evaluator_program(bad)).is_err());
+}
+
+// OrderedCases invokes these bodies, reads their local types or stops
+// at the queue service. The definition census ignores numbering, so
+// check the concrete slots in both emitted programs as well.
+const EXAMPLE_BODIES: &[(usize, &str)] = &[
+    (8, "<tree_store::btree_base::OwnedEntryBuffer as core::default::Default>::default"),
+    (9, "<tree_store::btree_cursor::CursorState as core::default::Default>::default"),
+    (44, QUEUE_DEREF),
+    (169, "tree_store::btree_cursor::Branch::into_parts"),
+    (173, "tree_store::btree_cursor::Cursor::<&[u8], &[u8]>::latch_errors::<bool>"),
+    (179, "tree_store::btree_cursor::Cursor::<&[u8], &[u8]>::compare_position"),
+    (192, "tree_store::btree_cursor::CursorMut::<'_, '_, &[u8], &[u8]>::check_pending_removals"),
+    (211, "tree_store::btree_cursor::CursorPosition::into_parts"),
+    (
+        271,
+        "tree_store::btree_iters::encode_bounds::<'_, &[u8], &[u8], core::ops::range::Range<&[u8]>>::{closure#0}",
+    ),
+    (
+        272,
+        "tree_store::btree_iters::encode_bounds::<'_, &[u8], &[u8], core::ops::range::Range<&[u8]>>",
+    ),
+    (
+        273,
+        "tree_store::btree_cursor_range::BtreeCursorRange::<&[u8], &[u8]>::new::<'_, core::ops::range::Range<&[u8]>, &[u8]>",
+    ),
+    (
+        274,
+        "tree_store::btree_iters::encode_bounds::<'_, &[u8], &[u8], core::ops::range::RangeFull>::{closure#0}",
+    ),
+    (
+        275,
+        "tree_store::btree_iters::encode_bounds::<'_, &[u8], &[u8], core::ops::range::RangeFull>",
+    ),
+    (
+        276,
+        "tree_store::btree_cursor_range::BtreeCursorRange::<&[u8], &[u8]>::new::<'_, core::ops::range::RangeFull, &[u8]>",
+    ),
+    (
+        277,
+        "tree_store::btree_iters::encode_bounds::<'_, u64, u64, core::ops::range::Range<u64>>::{closure#0}",
+    ),
+    (278, "tree_store::btree_iters::encode_bounds::<'_, u64, u64, core::ops::range::Range<u64>>"),
+    (
+        279,
+        "tree_store::btree_cursor_range::BtreeCursorRange::<u64, u64>::new::<'_, core::ops::range::Range<u64>, u64>",
+    ),
+    (
+        280,
+        "tree_store::btree_iters::encode_bounds::<'_, u64, u64, core::ops::range::RangeFull>::{closure#0}",
+    ),
+    (281, "tree_store::btree_iters::encode_bounds::<'_, u64, u64, core::ops::range::RangeFull>"),
+    (
+        282,
+        "tree_store::btree_cursor_range::BtreeCursorRange::<u64, u64>::new::<'_, core::ops::range::RangeFull, u64>",
+    ),
+    (399, "tree_store::btree_mutator::MutateHelper::<'_, '_, &[u8], &[u8]>::delete"),
+    (400, "tree_store::btree::BtreeMut::<&[u8], &[u8]>::remove"),
+    (411, "tree_store::btree_cursor::CursorMut::<'_, '_, &[u8], &[u8]>::remove_next"),
+    (412, "tree_store::btree::BtreeMut::<&[u8], &[u8]>::pop_first::{closure#0}"),
+    (413, "tree_store::btree::BtreeMut::<&[u8], &[u8]>::pop_first"),
+    (414, "tree_store::btree_cursor::CursorMut::<'_, '_, &[u8], &[u8]>::remove_prev"),
+    (415, "tree_store::btree::BtreeMut::<&[u8], &[u8]>::pop_last::{closure#0}"),
+    (429, "tree_store::btree_mutator::MutateHelper::<'_, '_, u64, u64>::delete"),
+    (430, "tree_store::btree::BtreeMut::<u64, u64>::remove"),
+    (478, "tree_store::btree_cursor::Cursor::<&[u8], &[u8]>::seek_to"),
+    (505, "tree_store::btree_cursor_range::BtreeCursorRange::<&[u8], &[u8]>::prepare"),
+];
+
+fn check_example_bodies(bodies: &[serde_json::Value]) {
+    for &(index, path) in EXAMPLE_BODIES {
+        assert_eq!(
+            bodies[index]["identity"],
+            format!("rust-path-v1::{path}"),
+            "OrderedCases body {index}",
+        );
+    }
+}
+
+#[test]
+fn ordered_examples_reject_swapped_specializations() {
+    let mut bodies = vec![serde_json::Value::Null; EXAMPLE_BODIES.last().unwrap().0 + 1];
+    for &(i, path) in EXAMPLE_BODIES {
+        bodies[i] = json!({"identity": format!("rust-path-v1::{path}")});
+    }
+    check_example_bodies(&bodies);
+    bodies.swap(399, 429);
+    assert!(std::panic::catch_unwind(|| check_example_bodies(&bodies)).is_err());
+}
+
+pub(crate) fn ordered() {
+    const ROOTS: usize = 162;
+    const BODIES: usize = 518;
+    // Shard planning assigns body ids in dependency order. Pin all
+    // external identities in that order, with no spare declarations.
+    const SERVICES: [&str; 41] = [
+        CLONE_PAGE,
+        PAGE_NUMBER,
+        READ_PAGE,
+        MUT_NUMBER,
+        READ_MUT,
+        CLONE_ALLOCATOR,
+        CLONE_RESOLVER,
+        DROP_PAGE,
+        DROP_MUT,
+        DROP_TRACKER,
+        DROP_ALLOCATOR,
+        DROP_RESOLVER,
+        GUARD_DEREF,
+        GUARD_DROP,
+        GUARD_UNWRAP,
+        MAP_GET,
+        PATH_CLEAR,
+        PATH_DROP,
+        PATH_TRUNCATE,
+        QUEUE_CLONE,
+        QUEUE_DEREF,
+        QUEUE_DROP,
+        QUEUE_LOCK,
+        CLONE_TX,
+        DROP_TX,
+        READ_SNAPSHOT,
+        CLONE_SNAPSHOT,
+        DROP_SNAPSHOT,
+        MERGE,
+        TO_ARC,
+        WRITE_MUT,
+        IGNORE_TRACKER,
+        ALLOCATE,
+        FREE,
+        FREE_IF_UNCOMMITTED,
+        GET_PAGE,
+        GET_MUT,
+        SIZE,
+        RESOLVER,
+        UNCOMMITTED,
+        RESOLVE,
+    ];
+    for tb in [false, true] {
+        let model = if tb { "Tb" } else { "V2" };
+        let (dir, request) = stage_redb();
+        let command = || {
+            let mut cmd = page_capture(&dir, &request);
+            if tb {
+                cmd.arg("--experimental-tree-borrows");
+            }
+            ordered_roots(&mut cmd);
+            cmd
+        };
+        eprintln!("Checking the ordered API in {model}");
+        focused(tb);
+        let mut raw = super::mutator::scan(command(), None);
+        relative_locations(dir.path(), &mut raw);
+        let contracted = super::mutator::scan(command(), Some(&SERVICES));
+        let manifest = super::mutator::checked_capture(&dir, command(), ROOTS, BODIES, &SERVICES);
+        check_example_bodies(manifest["program"]["bodies"].as_array().unwrap());
+        let graph = inventory::describe(&manifest);
+        let instances = inventory::instances(&manifest);
+        // Check that the larger scan includes every resolved root used by
+        // each of the four supplementary native selections.
+        let scanned: BTreeSet<_> = instances.values().flat_map(|v| v.keys().copied()).collect();
+        for root in ORDERED_CAPTURES.iter().flat_map(inventory::selected) {
+            assert!(scanned.contains(root.as_str()), "missing ordered root {root}");
+        }
+        // The issue names the families of 66 definitions. This larger
+        // selection contains 38 singletons, 58 pairs and two methods
+        // instantiated at four combinations of key and range type.
+        assert_eq!(instances.len(), 98);
+        assert_eq!(instances.values().filter(|v| v.len() == 4).count(), 2);
+        assert_eq!(instances.values().filter(|v| v.len() == 2).count(), 58);
+        // Both profiles select the same definitions and instances.
+        assert_eq!(
+            inventory::definition_digest(&instances),
+            "d7848869703bd5407c29632a77e4b1683198ad57fd41752e5ec22496b6ae61a6",
+        );
+        let sites = inventory::refusal_sites(&instances, &raw);
+        // The uncontracted run still rejects storage types at uses
+        // inside the selected methods. Keep those failures visible
+        // and catch a new one even if the contracted scan succeeds.
+        // A missing report would lose all the known refusals at once.
+        // Update this baseline explicitly when the raw scan succeeds.
+        assert_eq!(raw["status"], "unsupported", "changed {model} raw scan status");
+        {
+            let refusals = &raw["report"]["by_item"];
+            for key in ["u64", "&[u8]"] {
+                for (owner, method) in [
+                    ("Btree", "get"),
+                    ("Btree", "range_bounds"),
+                    ("BtreeMut", "insert"),
+                    ("BtreeMut", "remove"),
+                    ("BtreeMut", "relocate"),
+                ] {
+                    let path = format!("tree_store::btree::{owner}::<{key}, {key}>::{method}");
+                    let failures = refusals[&path].as_array().unwrap();
+                    assert!(
+                        failures.iter().any(|failure| {
+                            failure["reason"].as_str().unwrap().contains("alloc::sync::Arc<")
+                        }),
+                        "expected the page storage refusal in {path}: {failures:?}"
+                    );
+                }
+            }
+            let expected = if tb {
+                "5cb401251f4f66e6b1d208597fbdfd69bfa99e3ea6b38893650d7c3eb714e0b9"
+            } else {
+                "8a6a34a3f240f65de03ea63c50f1b263000f9fd23401c677e54d50f013429cf6"
+            };
+            assert_eq!(sites["sites_sha256"], expected, "changed {model} refusals: {sites}");
+        }
+        super::mutator::admission(
+            &dir.path().join("capture"),
+            model,
+            BODIES,
+            None,
+            &[
+                ("AdapterCases", include_str!("writer/OrderedCases.lean")),
+                ("EncodedCases", include_str!("writer/EncodedCases.lean")),
+            ],
+        );
+        let report = json!({
+            "redb_revision": REVISION,
+            "capture": graph,
+            "definitions": instances,
+            "uncontracted": raw,
+            "uncontracted_selection": sites,
+            "with_service_contracts": contracted,
+        });
+        write_report(model, "scan", &serde_json::to_vec_pretty(&report).unwrap());
+        if !tb && std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS").is_some() {
+            // Preserve the admitted program for the Profile v2 evaluator.
+            let program = evaluator_program(manifest);
+            write_report(model, "program", &serde_json::to_vec(&program).unwrap());
+        }
+    }
+}
+
+const REVISION: &str = "c64caaa41b960e0daa5bb3e06e91f88387c39dda";
+
+// Preserve the verifier's exact output separately from the harness's
+// description of the supplementary captures. The latter do not enlarge
+// the primary unit's safety judgment. To retain the files, point
+// ANNEAL_TEST_REDB_RECEIPTS at an existing empty directory.
+pub(crate) fn record(
+    outcome: &crate::common::VerifyOutcome,
+    inventory: Inventory,
+    common: Option<&BTreeSet<String>>,
+) {
+    let VerifyReceipt::Verified(receipt) = &outcome.receipt else { unreachable!() };
+    let audit = &receipt.audit;
+    let programs = inventory.bind(audit);
+    assert!(receipt.taint_reasons.is_empty());
+    assert_eq!(audit["sorryDeclarations"], json!([]));
+    let theorem = audit["theorem"].as_str().unwrap();
+    eprintln!(
+        "{theorem} checked {} declarations, specification manifest {}",
+        audit["replayedDeclarations"], receipt.specification_manifest_sha256
+    );
+
+    let scope = Scope::of(theorem);
+    let stem = scope.stem;
+    check_evidence(theorem, receipt, &programs);
+    assert_eq!(common.is_some(), matches!(theorem, "Direct.verify" | "Ordered.verify"));
+    let controller = common.map(|modules| {
+        let fields = controller_fields(
+            modules,
+            audit,
+            &receipt.capture_sha256,
+            &receipt.model_manifest_sha256,
+        );
+        static SHARED: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        compare_controller(&SHARED, &fields);
+        fields
+    });
+    let bytes = &outcome.output.stdout;
+    let summary = json!({
+        "redb_revision": REVISION,
+        "theorem": theorem,
+        "controller": controller,
+        "receipt_sha256": format!("{:x}", Sha256::digest(bytes)),
+        "supplementary_programs": scope.disclose(&programs),
+    });
+    if let Some(dir) = std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS") {
+        let dir = std::path::Path::new(&dir);
+        publish(dir, stem, bytes, &summary, common);
+    }
+}
+
+// Reconstruct both receipts' author disclosures from the checked-in
+// specifications and the actual adapter calls. Only their intersection
+// is shared. Ordered.verify also uses the point, edit, range and move
+// programs, even when the two tests run in separate processes.
+fn controller_notes(
+    theorem: &str,
+    programs: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> BTreeSet<String> {
+    let mut notes: BTreeSet<_> =
+        include_str!("../fixtures/profile_v2_branch_layout/EntrySuccessSpec.lean")
+            .lines()
+            .filter_map(|line| line.strip_prefix("-- anneal-assumes ").map(str::to_owned))
+            .collect();
+    for module in ["FillMir", "FlowMir"] {
+        let services = programs[module]["external_bodies"].as_object().unwrap();
+        assert!(!services.is_empty());
+        for path in services.values() {
+            let path = path.as_str().unwrap();
+            notes.insert(format!("the {module} adapter contract for {path}"));
+        }
+    }
+    for path in super::mutator::SERVICES {
+        notes.insert(format!("the page-store contract for {path}"));
+    }
+    if theorem == "Ordered.verify" {
+        disclose("OrderedSpec", include_str!("ordered/OrderedSpec.lean"), &mut notes);
+    }
+    notes
+}
+
+// The root includes the inherited controller and service assumptions.
+// Recreate the exact submitted bytes before computing its digest.
+fn update_digests(
+    programs: &std::collections::BTreeMap<String, serde_json::Value>,
+    mut check: impl FnMut(&str, &str, String),
+) {
+    update_modules(|role, name, source| {
+        let root;
+        let text = if name == "OrderedSpec" {
+            let mut notes = controller_notes("Direct.verify", programs);
+            root = disclose(name, source, &mut notes);
+            &root
+        } else {
+            source
+        };
+        check(role, name, format!("{:x}", Sha256::digest(text)));
+    });
+}
+
+fn check_evidence(
+    theorem: &str,
+    receipt: &VerifySuccessReceipt,
+    programs: &std::collections::BTreeMap<String, serde_json::Value>,
+) {
+    let audit = &receipt.audit;
+    let assumptions = &receipt.assumptions;
+    if matches!(theorem, "Ordered.verify" | "RelocVerify.verify") {
+        for clause in [
+            "page size at most 2^32 and fixed widths below 2^64.",
+            "all keys in each collection are valid, including unused keys.",
+            "distinct keys within each collection are physically disjoint.",
+            "each key equals or is disjoint from every live page.",
+        ] {
+            let note = format!("Specification author assumes {clause}");
+            assert!(assumptions.contains(&note), "{theorem} omitted {note}");
+        }
+    }
+    if matches!(theorem, "RelocVerify.verify" | "Ordered.verify") {
+        for name in ["RelocCalls", "RelocPages", "RelocProgramSpec"] {
+            assert!(
+                audit["sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|file| { file["module"] == name && file["role"] == "specification" }),
+                "missing relocation contract {name}"
+            );
+        }
+    }
+    if theorem == "Ordered.verify" {
+        let sources = audit["sources"].as_array().unwrap();
+        update_digests(programs, |role, name, digest| {
+            let mut entries = sources.iter().filter(|file| file["module"] == name);
+            let Some(file) = entries.next() else {
+                panic!("missing update {role} {name}");
+            };
+            assert!(entries.next().is_none(), "duplicate update module {name}");
+            assert_eq!(file["role"], role, "update role changed for {name}");
+            assert_eq!(file["sourceSha256"], digest, "update source changed for {name}");
+        });
+    }
+    if matches!(theorem, "Direct.verify" | "Ordered.verify") {
+        inventory::check_generated(audit, programs, theorem == "Ordered.verify");
+        closure::check(receipt, theorem == "Ordered.verify");
+        let mut expected = controller_notes(theorem, programs);
+        for line in assumptions {
+            if let Some(note) = line.strip_prefix("Specification author assumes ") {
+                assert!(expected.remove(note), "unexpected or repeated contract {note}");
+            }
+        }
+        assert!(expected.is_empty(), "missing controller contracts {expected:?}");
+    }
+}
+
+// Build the disclosures independently of the retained report. Use
+// the same inventory and service checks at publication and readback.
+struct Scope {
+    stem: &'static str,
+    contracts: Vec<&'static str>,
+    external: BTreeSet<&'static str>,
+    types: BTreeSet<&'static str>,
+}
+
+impl Scope {
+    fn of(theorem: &str) -> Self {
+        const POINT: &str = "PointSpec and GuardSpec require a stable root, a consistent resolver \
+        or reported fault, and byte leases pinned through the last owner. The codec, \
+        comparison, reference, field and projection assumptions are in PointSpec.";
+        const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
+        contracts on an isolated transaction. The verifier lists the individual clauses.";
+        const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
+        exclusive writable pages, a coherent allocator, valid separators and release effects. \
+        Check EntryNamesSpec for controller services and RouteCodeSpec for the adapter \
+        callbacks, including deferred release, search and guard construction. Each \
+        frame consumes the stated service replies. Page services must publish \
+        the effects of each local callback as in EntrySuccessSpec. The builder \
+        size bounds apply to the initial tree and are preserved across successful edits. \
+        The release-list merge transfers releases without changing the tree. Temporary \
+        readers see the same transaction and preserve the guard's cloned lease on close. \
+        Preserve old snapshots and exclusive loans until drop. Observe a delayed deletion \
+        after the single guard drop. Its byte trace uses EraseTrace.SingleLaw from the \
+        separate leaf removal receipt. Machine traces require faithful register, root, \
+        argument and payload observations. The block ABI must preserve live \
+        values. Compare the transaction at the endpoints of statement prefixes \
+        and passive calls. Worker transfers also require the publication count \
+        to stay fixed across the preceding statements. This includes the final \
+        block. The count at wrapper block entry must agree with the count at \
+        the jump destination, passive call exit, child entry or return. Each \
+        pop preserves it. Derive zero at public entry and the exact count of \
+        issued requests at every reached public return, even for repeated \
+        private images. Machine.Ready and Memory.Start require at most one \
+        successor across ordinary steps and service replies, and none at a \
+        successful return. Both finish decoders observe the same call steps. \
+        Opaque page handles resolve to their live, leased images. FromReturn derives \
+        the stack bounds for both interpreters on the abort target. Depth drops by \
+        at most one per step and equals one at the successful return. \
+        Table.Law derives the schedule from ownership and grants. \
+        Table.Checked uses the finite check of that same operation to \
+        derive the invocation, unique output and a ready table after every \
+        release. It requires no local ABI proof. Compare the live image of a \
+        pending guard with the entire held page, then read the value from the \
+        handle. Recover the issued work, including its root choice. \
+        The remaining table routes \
+        use successful invocations and local contracts. They interpret pending \
+        guard reads in the held private version. Ordinary calls \
+        must publish their scheduled writes in the same transaction. Table.Run \
+        and Table.ByService assume the full ordered subtree batch on descent. \
+        Table.ByService permits \
+        different replies to an unsupported external call. Its local ABI must \
+        cover every permitted reply before selecting a run. Table.Readback \
+        identifies the live bytes without a transaction read when no erase \
+        is pending. Otherwise it identifies the writable handle, page, slot, \
+        width and value span. It distinguishes agreement on the value from \
+        agreement on the entire page. Table.GuardDrop ties the returned span \
+        to the erased slot and replays the projected destructor. Read the \
+        key and value from the held leaf at that slot. Check the exact page \
+        after release. A guard without a pending erase follows the quiet path. \
+        Table.Recursive reads the helper return slots before each pop. \
+        Child results must reach their \
+        callers unchanged, and local frame replay must account for the observed \
+        publications. This derives the recursive reply and subtree batch. \
+        The block check derives a replay from the observed block entries, \
+        native return instructions and register zero reads. Each return group \
+        must match the page writes of its local calls. \
+        The physical check instead reads a version counter starting at zero on \
+        descent. It checks each primitive operation against the previous private \
+        version, the page number and the new image or retirement. It derives \
+        the transition of each private state and the complete return groups. \
+        Table.ByHistory requires local checks on every permitted reply \
+        and reads private versions at worker transfers. Derive the subtree \
+        batch from the frame observations. At each successful terminal state \
+        identify the held version, publication count and result slot, even \
+        if the local rules supply no slot reader. \
+        Table.ByVersions starts the worker at version zero. It requires that \
+        worker transitions identify their private versions and that ordinary \
+        calls honor each primitive root operation. It derives the matching \
+        prefix and the version held by the public caller. The supplied history \
+        can be longer because later writes may follow the public return. \
+        On the versioned routes, track the worker result and root from entry. \
+        Check new values after their stores and at the transfer destination. \
+        Retained values agree across the transfer. A finisher can supply the root. \
+        Derive both values at the empty return block from these earlier reads. \
+        Check emptiness in the installed code and recover the same return \
+        in the projected controller. \
+        Decode the old guard in the live results and caller destinations. \
+        Read the root from the original table address in live memory. \
+        Check the table field offsets passed to the constructor and carried \
+        by the helper. Read the typed arguments and encoded bytes from \
+        the live operands of these calls. \
+        Resolve the mutable page and compare its range to the inserted \
+        bytes at both returns and when the public wrapper drops the loan. \
+        Match the page number to the unique leaf write containing that row, \
+        including the final drop of the writable page. \
+        Read the release queue and vector from the same receiver. \
+        Read all remaining wrapper arguments and replies from the frames. \
+        Inspect delete_key inputs and replies and read the recursive return \
+        slots in live memory. Decode both PartialBranch vectors using the \
+        captured element layouts. Read the insertion worker's leaf pair, \
+        child and key queues, allocator and tracker. Check the key and \
+        both boundaries of the value at each mutable loan. Use the installed \
+        view for local values and arguments on both update paths. \
+        Require wrapper stores to expose the result before cleanup. Preserve \
+        live values through the later transfers. Check each wrapper return block \
+        in the capture for storage markers on unrelated locals only. \
+        Table.BySlot reads local zero and extracts caller memory. Under Tree \
+        Borrows the read and frame cleanup determine the surviving allocations. \
+        The slot and memory must agree with the local block projection. A \
+        successful invocation derives the terminal step at the public return. \
+        On a hit, Table.ByRoot reads the finisher's arguments, block entries, \
+        exit and root at entry and across the pop. Every step must supply \
+        both event projections. Derive them from the same steps of the \
+        installed view. Check each finisher call against its captured target, \
+        operands and continuation. For builders, check capacities and \
+        the returned lease in both frames, with matching live images. \
+        The page protocol supplies builder contents and callback behavior. \
+        Replay must match the visits and final cell. \
+        Derive the edit from those arguments and the issued reservation. \
+        Use the exact sibling and builder grants from the same descent. \
+        Each replay partitions the writes uniquely between helper returns. \
+        The optional group checks include the returning edge and require no writes \
+        after the outermost return within that descent. The groups alone do not \
+        identify the publishing instruction. The split and merge examples \
+        separately check the full stack at each publication. \
+        Each route derives which writes remain after each callback. Under the local ABI \
+        contracts, every permitted guard release restores a ready table after \
+        a successful return. \
+        EditCheck checks the block ABI and the timing and contents of publications. \
+        Its private versions must record the actual publications in call order, \
+        and the transaction counters must identify those same versions.";
+        const SCAN: &str = "ScanSpec requires legal encoded endpoints and stable leased pages, \
+        including path frames. Resolution may report a storage error. Valid references, \
+        moves and encodings, successful allocation including path growth, nonoverflowing \
+        handle clones, no extra observable retag, free or drop effects, and the core and \
+        alloc contracts of ScanBlockSpec are required. A replacement drop has exclusive \
+        access at the original field address. Its effects depend on the handle and \
+        store independently of the address of that field.";
+        const MOVE: &str = "RelocPages.Grants requires valid, separate map and uncommitted-set \
+        keys and stable live bytes. Every requested live source, including one skipped \
+        under an unmapped ancestor, has an uncommitted destination of equal order and \
+        correct extent, disjoint from all sources and other destinations. RelocCalls \
+        assumes no concurrent changes, no savepoints or pending removals, a live \
+        shared allocator and queue, available unpoisoned shard and queue locks, \
+        sufficient stack and heap, successful I/O, valid allocation geometry and \
+        representable offsets. Blocks do not alias. New blocks are fresh, exclusively \
+        writable and have no stale cache entry. Debug assertions are off. An uncommitted \
+        page may retire after its buffer's last use and before its immutable handle \
+        drops. Queue and release effects follow the sequential contracts.";
+        let (stem, captures, contracts): (_, &[Capture], &[_]) = match theorem {
+            "Point.verify" => ("point", &[LOOKUP], &[POINT]),
+            "Scan.verify" => ("range", &[LOOKUP, RANGE], &[POINT, SCAN]),
+            "RelocVerify.verify" => ("relocate", &[RELOCATE], &[MOVE]),
+            "Direct.verify" => ("mutator", &[], &[MUTATOR]),
+            "Ordered.verify" => ("ordered", ORDERED_CAPTURES, &[POINT, MUTATOR, EDIT, SCAN, MOVE]),
+            _ => panic!("unrecognized redb theorem {theorem}"),
+        };
+        if matches!(theorem, "RelocVerify.verify" | "Ordered.verify") {
+            assert!(contracts.contains(&MOVE));
+        }
+        let mut external: BTreeSet<_> =
+            captures.iter().flat_map(|c| c.calls.iter().map(|&(_, name)| name)).collect();
+        if matches!(theorem, "Direct.verify" | "Ordered.verify") {
+            external.extend(super::mutator::SERVICES);
+        }
+        let types: BTreeSet<_> = captures
+            .iter()
+            .flat_map(|c| c.types.iter().copied())
+            .filter(|name| !external.contains(name))
+            .collect();
+        Self { stem, contracts: contracts.to_vec(), external, types }
+    }
+
+    fn disclose(
+        &self,
+        programs: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> serde_json::Value {
+        inventory::check_services(programs, &self.external);
+        json!({
+            "inputs": programs,
+            "native_external_bodies": self.external,
+            "declarations_for_types_only": self.types,
+            "assumptions": self.contracts,
+            "scope": "Functional properties of the stated MIR projections, assuming faithful \
+                projection of calls, values and effects. Only the receipt's selected unit has \
+                a safety judgment. Ordered reads and edits require a well-formed tree, a \
+                representable count, lawful total comparison and compatible codecs. The \
+                general encoding proof is symbolic. Relating another Key implementation \
+                to that projection is a separate obligation."
+        })
+    }
+}
+
+fn controller_fields(
+    modules: &BTreeSet<String>,
+    audit: &serde_json::Value,
+    capture_sha256: &str,
+    model_manifest_sha256: &str,
+) -> serde_json::Value {
+    // moduleIdentities covers the specification. The replay source
+    // list also binds the proofs, including EntryCheckVerify.
+    let mut inputs = std::collections::BTreeMap::new();
+    for file in audit["sources"].as_array().unwrap() {
+        let name = file["module"].as_str().unwrap();
+        if modules.contains(name) {
+            let role = file["role"].as_str().unwrap();
+            let hash = file["sourceSha256"].as_str().unwrap();
+            assert!(inputs.insert(name, (role, hash)).is_none());
+        }
+    }
+    assert_eq!(inputs.len(), modules.len());
+    assert_eq!(inputs["EntryCheckVerify"].0, "proof");
+    for module in ["EntryCheckSpec", "EntrySuccessSpec", "WordProgram", "ByteProgram"] {
+        assert_eq!(inputs[module].0, "specification");
+    }
+    let hash = Sha256::digest(serde_json::to_vec(&inputs).unwrap());
+    json!({
+        "theorem": "Direct.verify",
+        "composition": "Ordered.verify",
+        "capture_sha256": capture_sha256,
+        "model_manifest_sha256": model_manifest_sha256,
+        "common_modules": inputs.len(),
+        "common_sources_sha256": format!("{hash:x}"),
+    })
+}
+
+fn write_report(stem: &str, suffix: &str, data: &[u8]) {
+    let Some(dir) = std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS") else { return };
+    write_report_in(std::path::Path::new(&dir), stem, suffix, data);
+}
+
+fn write_report_in(dir: &std::path::Path, stem: &str, suffix: &str, data: &[u8]) {
+    use std::io::Write;
+
+    // Never let the other process observe a partially written report
+    // or overwrite an earlier result in a reused directory.
+    let path = dir.join(format!("{stem}.{suffix}.json"));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).unwrap();
+    tmp.write_all(data).unwrap();
+    tmp.persist_noclobber(&path)
+        .unwrap_or_else(|e| panic!("writing {} failed with {e}", path.display()));
+}
+
+// Lock the output directory only during publication. The two pinned
+// runs may finish concurrently or in separate test processes. A peer
+// that has published neither file can still be running.
+fn publish(
+    dir: &std::path::Path,
+    stem: &str,
+    receipt: &[u8],
+    summary: &serde_json::Value,
+    common: Option<&BTreeSet<String>>,
+) {
+    let _lock = common.map(|_| {
+        let file = fs::File::open(dir).unwrap();
+        file.lock().unwrap();
+        file
+    });
+    let contracts = serde_json::to_vec_pretty(summary).unwrap();
+    if let Some(modules) = common {
+        validate_pair(dir, stem, receipt, summary, modules);
+    }
+    for suffix in ["receipt", "contracts"] {
+        let path = dir.join(format!("{stem}.{suffix}.json"));
+        assert!(!path.try_exists().unwrap(), "refusing to overwrite {}", path.display());
+    }
+    write_report_in(dir, stem, "receipt", receipt);
+    write_report_in(dir, stem, "contracts", &contracts);
+}
+
+// Check the incoming evidence in memory. A mismatch with a retained
+// peer must leave both destination names available for a corrected run.
+fn validate_pair(
+    dir: &std::path::Path,
+    stem: &str,
+    receipt: &[u8],
+    summary: &serde_json::Value,
+    modules: &BTreeSet<String>,
+) {
+    assert!(matches!(stem, "ordered" | "mutator"));
+    let pair = std::sync::OnceLock::new();
+    let inputs_digest = std::sync::OnceLock::new();
+    for (name, theorem) in [("ordered", "Ordered.verify"), ("mutator", "Direct.verify")] {
+        let saved_report;
+        let saved_receipt;
+        let (report, bytes) = if name == stem {
+            (summary, receipt)
+        } else {
+            let path = dir.join(format!("{name}.contracts.json"));
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    assert!(
+                        !dir.join(format!("{name}.receipt.json")).try_exists().unwrap(),
+                        "retained {name} summary missing"
+                    );
+                    continue;
+                }
+                Err(e) => panic!("reading {} failed with {e}", path.display()),
+            };
+            saved_report = serde_json::from_slice(&bytes).unwrap();
+            let path = dir.join(format!("{name}.receipt.json"));
+            saved_receipt = fs::read(&path).unwrap_or_else(|e| {
+                panic!("reading retained receipt {} failed with {e}", path.display())
+            });
+            (&saved_report, saved_receipt.as_slice())
+        };
+        assert_eq!(report["theorem"], theorem);
+        assert_eq!(report["redb_revision"], REVISION);
+        assert_eq!(
+            report["receipt_sha256"],
+            format!("{:x}", Sha256::digest(bytes)),
+            "retained {name} receipt changed"
+        );
+        let parsed = VerifyReceipt::from_json_slice(bytes).unwrap();
+        let receipt = assert_verified_untainted(&parsed).unwrap();
+        crate::common::check_claim(name, receipt, "selected_unit_verified", &[]);
+        crate::common::check_profile_v2(name, receipt);
+        let audit = &receipt.audit;
+        assert_eq!(audit["sorryDeclarations"], json!([]));
+        assert_eq!(audit["theorem"], theorem);
+        let listed = &report["supplementary_programs"];
+        let inputs = inventory::retained(audit, &listed["inputs"]);
+        check_evidence(theorem, receipt, &inputs);
+        assert_eq!(listed, &Scope::of(theorem).disclose(&inputs), "retained disclosures changed");
+        let fields = controller_fields(
+            modules,
+            audit,
+            &receipt.capture_sha256,
+            &receipt.model_manifest_sha256,
+        );
+        assert_eq!(fields, report["controller"], "retained controller summary changed");
+        for key in ["capture_sha256", "model_manifest_sha256", "common_sources_sha256"] {
+            let digest = fields[key].as_str().unwrap();
+            assert!(digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        // Compare capture metadata to the peer produced from a live
+        // run. Its selection was checked against capture.json.
+        let ambient: Vec<_> = receipt
+            .assumptions
+            .iter()
+            .filter(|s| !s.starts_with("Specification author assumes "))
+            .collect();
+        let digest = Sha256::digest(
+            serde_json::to_vec(&(
+                &receipt.selected,
+                &receipt.census,
+                &receipt.sources,
+                &receipt.configuration,
+                &receipt.capture_binary_sha256,
+                &receipt.correspondence_provenance,
+                &receipt.toolchain_identity,
+                ambient,
+            ))
+            .unwrap(),
+        );
+        assert_eq!(inputs_digest.get_or_init(|| digest), &digest, "different capture metadata");
+        compare_controller(&pair, &fields);
+        // The replay binds the Lean sources. Use the other invocation's
+        // independent capture for metadata absent from those sources.
+        let live = &summary["supplementary_programs"]["inputs"];
+        for (module, item) in &inputs {
+            if modules.contains(module) {
+                assert_eq!(item, &live[module], "controller capture changed for {module}");
+            } else {
+                assert!(
+                    name == "ordered"
+                        && (PROJECTIONS.iter().any(|(n, _)| module == n)
+                            || ORDERED_CAPTURES
+                                .iter()
+                                .any(|c| c.modules.contains(&module.as_str()))),
+                    "unexpected generated input {module}"
+                );
+            }
+        }
+    }
+}
+
+fn compare_controller(pair: &std::sync::OnceLock<serde_json::Value>, fields: &serde_json::Value) {
+    assert_eq!(pair.get_or_init(|| fields.clone()), fields, "controller receipts disagree");
+}
+
+#[test]
+fn ordered_disclosures_cover_each_specification() {
+    let source = include_str!("ordered/OrderedSpec.lean");
+    let mut notes = BTreeSet::new();
+    let text = disclose("OrderedSpec", source, &mut notes);
+    let (head, body) = text.split_once("\nprelude\n").unwrap();
+    assert_eq!(body, source.split_once("\nprelude\n").unwrap().1);
+    let lines: Vec<_> = head.lines().filter(|s| s.starts_with("-- anneal-assumes ")).collect();
+    assert_eq!(lines.len(), notes.len());
+    // The CLI reads the specification header, independently of the
+    // supplementary contract summary checked below.
+    for assumption in [
+        "-- anneal-assumes typed range projection keeps loans, tags and vector contents.",
+        "-- anneal-assumes Table.Run and Table.ByService assume an ordered subtree batch.",
+        "-- anneal-assumes Table.ByService allows replies only at unsupported calls.",
+        "-- anneal-assumes Table.ByHistory requires local checks on all service replies.",
+        "-- anneal-assumes Table.ByHistory reads private versions at worker transfers.",
+        "-- anneal-assumes the local ABI covers every allowed reply of that service.",
+        "-- anneal-assumes Machine.Ready and Memory.Start allow at most one successor.",
+        "-- anneal-assumes Machine.Ready and Memory.Start forbid steps after return.",
+        "-- anneal-assumes Table.Recursive reads all helper return slots before each pop.",
+        "-- anneal-assumes child results pass to their callers without a change.",
+        "-- anneal-assumes frame replay accounts for the observed page publications.",
+        "-- anneal-assumes each helper follows the projected blocks and return slot.",
+        "-- anneal-assumes each return group matches the page writes of its local calls.",
+        "-- anneal-assumes physical checks use a counter starting at zero on descent.",
+        "-- anneal-assumes the worker starts at version zero of the supplied history.",
+        "-- anneal-assumes worker transitions identify their private versions.",
+        "-- anneal-assumes worker entry exposes the initial root.",
+        "-- anneal-assumes new results and roots match their stores or finisher reply.",
+        "-- anneal-assumes unchanged results and roots agree across worker transfers.",
+        "-- anneal-assumes writable handles resolve to page numbers and live images.",
+        "-- anneal-assumes ABI clients read pending guards in the held private version.",
+        "-- anneal-assumes child results enter the indicated wrapper destinations.",
+        "-- anneal-assumes wrapper result stores expose their values before cleanup.",
+        "-- anneal-assumes wrappers preserve the live reply and root after each call.",
+        "-- anneal-assumes ordinary calls honor each primitive root operation.",
+        "-- anneal-assumes each finisher step supplies both event projections.",
+        "-- anneal-assumes finisher block entries and its final cell match local replay.",
+        "-- anneal-assumes the exit slot and memory match the local block projection.",
+        "-- anneal-assumes statement prefixes preserve private state and write count.",
+        "-- anneal-assumes entering a mutable child preserves the private version.",
+        "-- anneal-assumes wrapper counts agree at block and child entry and across pops.",
+        "-- anneal-assumes wrapper jumps and passive calls preserve the write count.",
+        "-- anneal-assumes passive calls start and end in the same private state.",
+    ] {
+        assert!(lines.contains(&assumption), "{assumption}");
+    }
+    for derived in [
+        "-- anneal-assumes a reached worker return block has no statements.",
+        "-- anneal-assumes wrapper return blocks only end storage for other locals.",
+    ] {
+        assert!(!lines.contains(&derived), "{derived}");
+    }
+    // All fragments must occur in the edit contract itself. Report
+    // the first one missing, even when a different contract mentions it.
+    let scope = Scope::of("Ordered.verify");
+    let edit = scope
+        .contracts
+        .iter()
+        .find(|note| note.starts_with("UpdateCheckSpec "))
+        .expect("missing edit contract");
+    for fragment in [
+        "FromReturn derives",
+        "at most one per step",
+        "one at the successful return",
+        "Table.Law derives",
+        "Table.Checked uses the finite check",
+        "a ready table after every",
+        "requires no local ABI proof",
+        "endpoints of statement prefixes",
+        "publication count to stay fixed across the preceding statements",
+        "count at wrapper block entry",
+        "issued requests at every reached public return",
+        "must publish their scheduled writes",
+        "Table.Run and Table.ByService assume the full ordered subtree batch",
+        "Machine.Ready and Memory.Start require at most one",
+        "Table.ByService permits different replies",
+        "Table.ByHistory requires local checks on every permitted reply",
+        "reads private versions at worker transfers",
+        "if the local rules supply no slot reader",
+        "cover every permitted reply before selecting a run",
+        "Table.Readback identifies the live bytes",
+        "agreement on the entire page",
+        "Table.GuardDrop ties the returned span to the erased slot",
+        "replays the projected destructor",
+        "key and value from the held leaf at that slot",
+        "Table.Recursive reads the helper return slots before each pop",
+        "local frame replay must account for the observed publications",
+        "derives the recursive reply and subtree batch",
+        "derives a replay from the observed block entries",
+        "native return instructions and register zero reads",
+        "must match the page writes of its local calls",
+        "counter starting at zero on descent",
+        "page number and the new image or retirement",
+        "transition of each private state",
+        "starts the worker at version zero",
+        "worker transitions identify their private versions",
+        "ordinary calls honor each primitive root operation",
+        "version held by the public caller",
+        "later writes may follow",
+        "Check new values after their stores",
+        "empty return block from these earlier reads",
+        "old guard in the live results",
+        "original table address in live memory",
+        "table field offsets",
+        "live operands of these calls",
+        "compare its range to the inserted",
+        "public wrapper drops the loan",
+        "unique leaf write containing that row",
+        "final drop of the writable page",
+        "pending guard with the entire held page",
+        "guard reads in the held private version",
+        "issued work, including its root choice",
+        "release queue and vector",
+        "remaining wrapper arguments",
+        "delete_key inputs and replies",
+        "both PartialBranch vectors",
+        "child and key queues",
+        "boundaries of the value",
+        "installed view for local values",
+        "result before cleanup",
+        "Check emptiness in the installed code",
+        "Check each wrapper return block",
+        "reads local zero and extracts caller memory",
+        "agree with the local block projection",
+        "derives the terminal step",
+        "Table.ByRoot reads the finisher's arguments",
+        "both event projections",
+        "same steps of the",
+        "finisher call against its captured target",
+        "returned lease in both frames",
+        "builder contents and callback behavior",
+        "exact sibling and builder grants",
+        "partitions the writes uniquely between helper returns",
+        "groups alone do not identify the publishing instruction",
+        "separately check the full stack at each publication",
+        "include the returning edge",
+        "no writes after the outermost return",
+        "derives which writes remain",
+        "restores a ready table",
+    ] {
+        assert!(edit.contains(fragment), "missing edit disclosure {fragment:?}");
+    }
+    for spec in [
+        source,
+        include_str!("point/PointSpec.lean"),
+        include_str!("update/UpdateCheckSpec.lean"),
+        include_str!("cursor/ScanSpec.lean"),
+        include_str!("relocate/RelocSpec.lean"),
+    ] {
+        for line in spec.lines().filter(|s| s.starts_with("-- anneal-assumes ")) {
+            assert!(lines.contains(&line), "{line}");
+        }
+    }
+}
+
+fn retained_controller(dir: &std::path::Path, ordered: bool, sources: &str) {
+    let (stem, theorem) =
+        if ordered { ("ordered", "Ordered.verify") } else { ("mutator", "Direct.verify") };
+    let modules: BTreeSet<_> = [
+        "EntryCheckVerify",
+        "EntryCheckSpec",
+        "EntrySuccessSpec",
+        "WordProgram",
+        "ByteProgram",
+        "FlowMir",
+        "FillMir",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let scope = Scope::of(theorem);
+    let shared = Scope::of("Direct.verify");
+    let mut programs = std::collections::BTreeMap::new();
+    let mut add = |name: &str, origin: &str, names: Vec<&str>| {
+        let external: serde_json::Map<_, _> =
+            names.iter().enumerate().map(|(i, path)| (i.to_string(), json!(path))).collect();
+        programs.insert(
+            name.to_owned(),
+            json!({
+                "origin": origin, "rustc": "compiler", "target": "target",
+                "profile": if name.ends_with("Mir") {
+                    "experimental-tree-borrows"
+                } else { "v2" },
+                "lean_sha256":sources.repeat(64), "external_bodies":external,
+            }),
+        );
+    };
+    for name in ["WordProgram", "ByteProgram"] {
+        add(name, "redb", shared.external.iter().copied().collect());
+    }
+    for name in ["FlowMir", "FillMir"] {
+        add(name, "redb_packing", vec!["adapter"]);
+    }
+    let mut sources_in_receipt = modules.clone();
+    if ordered {
+        for capture in ORDERED_CAPTURES {
+            let mut stubs: Vec<_> = capture
+                .calls
+                .iter()
+                .map(|&(_, path)| path)
+                .chain(capture.types.iter().copied())
+                .collect();
+            stubs.sort_unstable();
+            let external: serde_json::Map<_, _> =
+                capture.calls.iter().map(|&(i, path)| (i.to_string(), json!(path))).collect();
+            let roots = inventory::selected(capture);
+            for module in capture.modules {
+                sources_in_receipt.insert(module.to_owned());
+                programs.insert(
+                    module.to_owned(),
+                    json!({
+                        "origin": "redb", "rustc": "compiler", "target": "target",
+                        "profile": if module.ends_with("Mir") {
+                            "experimental-tree-borrows"
+                        } else { "v2" },
+                        "selected": roots, "bodies": capture.bodies,
+                        "external_bodies": external, "stub_declarations": stubs,
+                        "lean_sha256": sources.repeat(64),
+                    }),
+                );
+            }
+        }
+        for (name, digest) in PROJECTIONS {
+            sources_in_receipt.insert(name.to_owned());
+            programs.insert(name.to_owned(), json!({"lean_sha256":digest}));
+        }
+    }
+    let identities: serde_json::Map<_, _> = programs
+        .iter()
+        .map(|(name, item)| (name.clone(), json!({"sourceSha256": item["lean_sha256"]})))
+        .collect();
+    let mut files: Vec<_> = sources_in_receipt
+        .iter()
+        .map(|module| {
+            json!({
+                "module": module,
+                "role": if module == "EntryCheckVerify" { "proof" } else { "specification" },
+                "sourceSha256": if let Some(id) = identities.get(module) {
+                    id["sourceSha256"].clone()
+                } else {
+                    json!(sources.repeat(64))
+                },
+            })
+        })
+        .collect();
+    if ordered {
+        update_digests(&programs, |role, name, digest| {
+            files.push(json!({
+                "module": name, "role": role, "sourceSha256": digest,
+            }));
+        });
+    }
+    let declarations: Vec<_> = closure::required(ordered)
+        .map(|(module, name)| json!({"module": module, "name": name}))
+        .collect();
+    let capture = "a".repeat(64);
+    let manifest = "b".repeat(64);
+    let request = "e".repeat(64);
+    let spec = "f".repeat(64);
+    let audit = json!({
+        "theorem": theorem,
+        "moduleIdentities": identities,
+        "sources": files,
+        "sorryDeclarations": [],
+        "canonicalRoot": "Trusted.MirSemantics.UnitTheoremV2",
+        "specification": if ordered { "Ordered.specs" } else { "Direct.specs" },
+        "specificationClosure": declarations,
+        "subject": "Captured.program",
+        "exactType": true, "replay": true, "axioms": ["propext"],
+        "bindings": {
+            "captureSha256": capture, "modelManifestSha256": manifest,
+            "requestSha256": request, "specificationManifestSha256": spec,
+        },
+    });
+    let programs = inventory::retained(&audit, &json!(programs));
+    let mut assumptions: Vec<_> = controller_notes(theorem, &programs)
+        .iter()
+        .map(|note| format!("Specification author assumes {note}"))
+        .collect();
+    assumptions.push(format!(
+        "{} {}",
+        crate::common::PROFILE_V2_LABEL,
+        crate::common::PROFILE_V2_MARKERS.join(" ")
+    ));
+    let receipt = serde_json::to_vec(&json!({
+        "schema_version": 3, "experimental": true, "candidate_features": [],
+        "status": "selected_unit_verified", "taint_reasons": [],
+        "assumptions": assumptions, "deferred": [], "audit": audit,
+        "capture_sha256": capture, "capture_binary_sha256": "1".repeat(64),
+        "model_manifest_sha256": manifest, "request_sha256": request,
+        "specification_manifest_sha256": spec,
+        "toolchain_identity": {}, "correspondence_provenance": {"applicable": false},
+        "scope": {"kind":"selected_unit", "roots":[closure::ROOT]},
+        "selected": [{"body_index": 0, "def_id": 1, "path":closure::ROOT}],
+        "census": [{
+            "def_id": 1, "path": closure::ROOT, "kind": "AssocFn",
+            "has_body": true, "required": true, "selected": true,
+        }],
+        "sources": [], "configuration": {},
+        "timing_ms": {"capture": 0, "proof_and_audit": 0, "total": 0},
+    }))
+    .unwrap();
+    let data = json!({
+        "redb_revision": REVISION,
+        "theorem": theorem,
+        "receipt_sha256": format!("{:x}", Sha256::digest(&receipt)),
+        "controller": controller_fields(&modules, &audit, &capture, &manifest),
+        "supplementary_programs": scope.disclose(&programs),
+    });
+    publish(dir, stem, &receipt, &data, Some(&modules));
+}
+
+#[test]
+fn retained_controller_pair_matches_in_either_order() {
+    for first in [true, false] {
+        let dir = tempfile::TempDir::new().unwrap();
+        retained_controller(dir.path(), first, "c");
+        retained_controller(dir.path(), !first, "c");
+    }
+}
+
+#[test]
+fn retained_controller_pair_allows_retry_after_disagreement() {
+    for (first, second) in [(true, "mutator"), (false, "ordered")] {
+        let dir = tempfile::TempDir::new().unwrap();
+        retained_controller(dir.path(), first, "c");
+        let attempt = std::panic::catch_unwind(|| retained_controller(dir.path(), !first, "d"));
+        assert!(attempt.is_err());
+        for suffix in ["receipt", "contracts"] {
+            assert!(!dir.path().join(format!("{second}.{suffix}.json")).try_exists().unwrap());
+        }
+        retained_controller(dir.path(), !first, "c");
+    }
+}
+
+#[test]
+fn retained_controller_pair_keeps_existing_summary() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("ordered.contracts.json");
+    fs::write(&path, b"previous").unwrap();
+    assert!(std::panic::catch_unwind(|| retained_controller(dir.path(), true, "c")).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"previous");
+    assert!(!dir.path().join("ordered.receipt.json").try_exists().unwrap());
+}
+
+#[test]
+#[should_panic(expected = "retained ordered summary missing")]
+fn retained_controller_pair_rejects_missing_summary() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), true, "c");
+    fs::remove_file(dir.path().join("ordered.contracts.json")).unwrap();
+    retained_controller(dir.path(), false, "c");
+}
+
+#[test]
+#[should_panic(expected = "unlisted capture WordProgram")]
+fn retained_controller_pair_requires_all_programs() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), false, "c");
+    let path = dir.path().join("mutator.contracts.json");
+    let mut report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    report["supplementary_programs"]["inputs"].as_object_mut().unwrap().remove("WordProgram");
+    fs::write(path, serde_json::to_vec(&report).unwrap()).unwrap();
+    retained_controller(dir.path(), true, "c");
+}
+
+#[test]
+#[should_panic(expected = "retained disclosures changed")]
+fn retained_controller_pair_requires_contracts() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), true, "c");
+    let path = dir.path().join("ordered.contracts.json");
+    let mut report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    report["supplementary_programs"]["assumptions"] = json!([]);
+    fs::write(path, serde_json::to_vec(&report).unwrap()).unwrap();
+    retained_controller(dir.path(), false, "c");
+}
+
+#[test]
+#[should_panic(expected = "controller capture changed for WordProgram")]
+fn retained_controller_pair_checks_shared_capture_metadata() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), true, "c");
+    let path = dir.path().join("ordered.contracts.json");
+    let mut report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    report["supplementary_programs"]["inputs"]["WordProgram"]["profile"] =
+        json!("experimental-tree-borrows");
+    fs::write(path, serde_json::to_vec(&report).unwrap()).unwrap();
+    retained_controller(dir.path(), false, "c");
+}
+
+// Simulate an older matching pair of files, with an intact receipt
+// digest but incomplete evidence for the current specification.
+fn revise_ordered_receipt(edit: impl FnOnce(&mut serde_json::Value)) {
+    revise_receipt(true, edit);
+}
+
+fn revise_receipt(ordered: bool, edit: impl FnOnce(&mut serde_json::Value)) {
+    revise_pair(ordered, |receipt, _| edit(receipt));
+}
+
+fn revise_pair(ordered: bool, edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value)) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stem = if ordered { "ordered" } else { "mutator" };
+    retained_controller(dir.path(), ordered, "c");
+    let path = dir.path().join(format!("{stem}.receipt.json"));
+    let mut receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let summary = dir.path().join(format!("{stem}.contracts.json"));
+    let mut report: serde_json::Value =
+        serde_json::from_slice(&fs::read(&summary).unwrap()).unwrap();
+    edit(&mut receipt, &mut report["supplementary_programs"]["inputs"]);
+    let bytes = serde_json::to_vec(&receipt).unwrap();
+    fs::write(path, &bytes).unwrap();
+    report["receipt_sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+    fs::write(summary, serde_json::to_vec(&report).unwrap()).unwrap();
+    retained_controller(dir.path(), !ordered, "c");
+}
+
+fn omit_program(name: &str) {
+    revise_pair(true, |receipt, inputs| {
+        inputs.as_object_mut().unwrap().remove(name).unwrap();
+        let audit = &mut receipt["audit"];
+        audit["moduleIdentities"].as_object_mut().unwrap().remove(name).unwrap();
+        audit["sources"].as_array_mut().unwrap().retain(|s| s["module"] != name);
+    });
+}
+
+#[test]
+#[should_panic(expected = "missing generated input ScanMir")]
+fn retained_pair_requires_scan_even_when_both_files_omit_it() {
+    omit_program("ScanMir");
+}
+
+#[test]
+#[should_panic(expected = "missing generated input RelocInput")]
+fn retained_pair_requires_relocation_even_when_both_files_omit_it() {
+    omit_program("RelocInput");
+}
+
+#[test]
+#[should_panic(expected = "missing generated input GetSeq")]
+fn retained_pair_requires_both_profiles_even_with_the_same_services() {
+    omit_program("GetSeq");
+}
+
+fn replace_generated(name: &str, identity: bool) {
+    revise_pair(true, |receipt, inputs| {
+        let digest = json!("0".repeat(64));
+        inputs[name]["lean_sha256"] = digest.clone();
+        let audit = &mut receipt["audit"];
+        if identity {
+            audit["moduleIdentities"][name]["sourceSha256"] = digest.clone();
+        }
+        let files = audit["sources"].as_array_mut().unwrap();
+        let entry = files.iter_mut().find(|s| s["module"] == name).unwrap();
+        entry["sourceSha256"] = digest;
+    });
+}
+
+#[test]
+#[should_panic(expected = "changed projection ScanMir")]
+fn retained_pair_checks_the_scan_pin() {
+    replace_generated("ScanMir", true);
+}
+
+#[test]
+#[should_panic(expected = "changed projection RelocInput")]
+fn retained_pair_checks_the_relocation_pin() {
+    replace_generated("RelocInput", true);
+}
+
+#[test]
+#[should_panic(expected = "changed module identity for RangeSeq")]
+fn retained_pair_checks_generated_module_identity() {
+    replace_generated("RangeSeq", false);
+}
+
+#[test]
+#[should_panic(expected = "duplicate generated input WriteMir")]
+fn retained_pair_rejects_a_second_role_for_the_same_capture() {
+    revise_ordered_receipt(|r| {
+        let files = r["audit"]["sources"].as_array_mut().unwrap();
+        let mut extra = files.iter().find(|s| s["module"] == "WriteMir").unwrap().clone();
+        extra["role"] = json!("proof");
+        files.push(extra);
+    });
+}
+
+#[test]
+#[should_panic(expected = "changed services for GetSeq")]
+fn retained_pair_checks_service_indices_before_taking_the_union() {
+    revise_pair(true, |_, inputs| {
+        let calls = &mut inputs["GetSeq"]["external_bodies"];
+        let old = calls["12"].clone();
+        calls["12"] = calls["15"].clone();
+        calls["15"] = old;
+    });
+}
+
+#[test]
+#[should_panic(expected = "changed profile for MoveMir")]
+fn retained_pair_rejects_a_repeated_profile() {
+    revise_pair(true, |_, inputs| inputs["MoveMir"]["profile"] = json!("v2"));
+}
+
+#[test]
+#[should_panic(expected = "different roots for RangeMir")]
+fn retained_pair_checks_the_range_selection() {
+    revise_pair(true, |_, inputs| inputs["RangeSeq"]["selected"][0] = json!("changed"));
+}
+
+#[test]
+#[should_panic(expected = "unexpected selected roots for RangeMir")]
+fn retained_pair_rejects_the_same_wrong_root_in_both_profiles() {
+    revise_pair(true, |_, inputs| {
+        for module in ["RangeMir", "RangeSeq"] {
+            let selected = inputs[module]["selected"].as_array_mut().unwrap();
+            selected[0] = json!(
+                "<core::ops::range::Range<u64> as core::iter::traits::iterator::Iterator>::next"
+            );
+            assert!(selected.iter().map(|s| s.as_str().unwrap()).is_sorted_by(|a, b| a < b));
+        }
+    });
+}
+
+#[test]
+#[should_panic(expected = "changed stubs for WriteSeq")]
+fn retained_pair_checks_each_stub_list() {
+    revise_pair(true, |_, inputs| inputs["WriteSeq"]["stub_declarations"] = json!([]));
+}
+
+#[test]
+#[should_panic(expected = "unexpected generated input OtherSeq")]
+fn retained_pair_rejects_a_program_outside_the_selection() {
+    revise_pair(true, |receipt, inputs| {
+        inputs["OtherSeq"] = inputs["GetSeq"].clone();
+        let audit = &mut receipt["audit"];
+        audit["moduleIdentities"]["OtherSeq"] = audit["moduleIdentities"]["GetSeq"].clone();
+        let files = audit["sources"].as_array_mut().unwrap();
+        let mut extra = files.iter().find(|s| s["module"] == "GetSeq").unwrap().clone();
+        extra["module"] = json!("OtherSeq");
+        files.push(extra);
+    });
+}
+
+#[test]
+#[should_panic(expected = "missing ByteMir declaration ByteMir.tbProgramMeta")]
+fn retained_mutator_pair_requires_separator_metadata() {
+    revise_receipt(false, |receipt| {
+        let declarations = receipt["audit"]["specificationClosure"].as_array_mut().unwrap();
+        declarations.retain(|entry| entry["name"] != "ByteMir.tbProgramMeta");
+    });
+}
+
+#[test]
+#[should_panic(expected = "Ordered.specs")]
+fn retained_ordered_pair_requires_correct_specification() {
+    revise_ordered_receipt(|receipt| receipt["audit"]["specification"] = json!("Direct.specs"));
+}
+
+#[test]
+#[should_panic(expected = "Trusted.MirSemantics.UnitTheoremV2")]
+fn retained_mutator_pair_requires_unit_theorem() {
+    revise_receipt(false, |receipt| receipt["audit"]["canonicalRoot"] = json!("another"));
+}
+
+#[test]
+#[should_panic(expected = "Captured.program")]
+fn retained_mutator_pair_requires_captured_subject() {
+    revise_receipt(false, |r| r["audit"]["subject"] = json!("Other.program"));
+}
+
+#[test]
+#[should_panic(expected = "expected audit.replay == true")]
+fn retained_ordered_pair_requires_replay() {
+    revise_ordered_receipt(|r| r["audit"]["replay"] = json!(false));
+}
+
+#[test]
+#[should_panic(expected = "missing Profile v2 assumption")]
+fn retained_mutator_pair_requires_semantics() {
+    revise_receipt(false, |r| {
+        r["assumptions"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|a| !a.as_str().unwrap().starts_with("experimental Profile v2"));
+    });
+}
+
+#[test]
+#[should_panic(expected = "inconsistent audit binding specificationManifestSha256")]
+fn retained_ordered_pair_checks_specification_binding() {
+    revise_ordered_receipt(|r| r["specification_manifest_sha256"] = json!("0".repeat(64)));
+}
+
+#[test]
+#[should_panic(expected = "different capture metadata")]
+fn retained_ordered_pair_checks_selected_definition() {
+    revise_ordered_receipt(|r| r["selected"][0]["def_id"] = json!(2));
+}
+
+#[test]
+#[should_panic(expected = "different capture metadata")]
+fn retained_mutator_pair_checks_census() {
+    revise_receipt(false, |r| r["census"][0]["path"] = json!("other"));
+}
+
+#[test]
+#[should_panic(expected = "missing relocation contract RelocPages")]
+fn retained_controller_pair_checks_relocation_sources() {
+    revise_ordered_receipt(|receipt| {
+        receipt["audit"]["sources"].as_array_mut().unwrap().retain(|s| s["module"] != "RelocPages");
+    });
+}
+
+// The auditor rejects statement constants named after a proof module.
+// Check simple namespace declarations in both local and inherited
+// sources before elaboration. The auditor checks the exported terms.
+pub(crate) fn check_update_names<'a>(extra: impl IntoIterator<Item = &'a str>) {
+    let mut proofs = BTreeSet::new();
+    let mut specs: Vec<&'a str> = Vec::new();
+    update_modules(|role, module, source| match role {
+        "proof" => {
+            proofs.insert(module);
+        }
+        "specification" => specs.push(source),
+        other => panic!("unexpected update role {other}"),
+    });
+    assert!(!specs.is_empty() && !proofs.is_empty());
+    for source in specs.into_iter().chain(extra) {
+        for line in source.lines() {
+            if let Some(path) = line.trim().strip_prefix("namespace ") {
+                let name = path.split(['.', ' ']).next().unwrap();
+                assert!(
+                    !proofs.contains(name),
+                    "update proof module shadows specification namespace {name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn update_proof_names_leave_spec_namespaces_free() {
+    let sources = crate::core_contracts::packing_input_specs();
+    assert!(sources.iter().any(|(name, _)| *name == "PlanQuerySpec"));
+    assert!(!sources.iter().any(|(name, _)| *name == "AssemblySpec"));
+    check_update_names(sources.into_iter().map(|(_, source)| source));
+}
+
+#[test]
+#[should_panic(expected = "update proof module shadows specification namespace EditController")]
+fn check_inherited_namespace_before_verification() {
+    check_update_names(["namespace EditController.Detail\nend EditController.Detail"]);
+}
+
+#[test]
+#[should_panic(expected = "missing update proof TypedRange")]
+fn retained_controller_pair_requires_mapper_proof() {
+    revise_ordered_receipt(|receipt| {
+        receipt["audit"]["sources"].as_array_mut().unwrap().retain(|s| s["module"] != "TypedRange");
+    });
+}
+
+#[test]
+#[should_panic(expected = "update role changed for TypedRangeSpec")]
+fn retained_controller_pair_checks_mapper_spec_role() {
+    revise_ordered_receipt(|receipt| {
+        let files = receipt["audit"]["sources"].as_array_mut().unwrap();
+        let spec = files.iter_mut().find(|s| s["module"] == "TypedRangeSpec").unwrap();
+        spec["role"] = json!("proof");
+    });
+}
+
+#[test]
+#[should_panic(expected = "duplicate update module TypedRange")]
+fn retained_controller_pair_rejects_duplicate_mapper_proof() {
+    revise_ordered_receipt(|receipt| {
+        let files = receipt["audit"]["sources"].as_array_mut().unwrap();
+        let proof = files.iter().find(|s| s["module"] == "TypedRange").unwrap().clone();
+        files.push(proof);
+    });
+}
+
+// Keep these expectations independent of the verifier's lists. Each
+// case edits a staged receipt and checks the expected diagnostic.
+// Generate separate tests so a failure names the individual case.
+macro_rules! receipt_rejections {
+    ($change:ident; $($test:ident($input:literal) => $diagnostic:literal;)+) => {
+        $(
+            #[test]
+            #[should_panic(expected = $diagnostic)]
+            fn $test() {
+                $change($input);
+            }
+        )+
+    };
+}
+
+fn revise_source(module: &str) {
+    revise_ordered_receipt(|receipt| {
+        let files = receipt["audit"]["sources"].as_array_mut().unwrap();
+        let file = files.iter_mut().find(|s| s["module"] == module).unwrap();
+        file["sourceSha256"] = json!("0".repeat(64));
+    });
+}
+
+receipt_rejections! {
+    revise_source;
+    retained_controller_pair_checks_mapper_spec_digest("TypedRangeSpec") =>
+        "update source changed for TypedRangeSpec";
+    retained_controller_pair_checks_mapper_proof_digest("TypedRange") =>
+        "update source changed for TypedRange";
+    retained_controller_pair_checks_point_digest("PointSpec") =>
+        "update source changed for PointSpec";
+    retained_controller_pair_checks_cursor_digest("ScanLinksSpec") =>
+        "update source changed for ScanLinksSpec";
+    retained_controller_pair_checks_move_digest("RelocPages") =>
+        "update source changed for RelocPages";
+    retained_controller_pair_checks_composition_digest("OrderedSpec") =>
+        "update source changed for OrderedSpec";
+    retained_controller_pair_checks_edit_source("PaymentHistory") =>
+        "update source changed for PaymentHistory";
+}
+
+#[test]
+#[should_panic(expected = "missing update specification EditFrameSpec")]
+fn retained_controller_pair_checks_edit_spec() {
+    revise_ordered_receipt(|receipt| {
+        receipt["audit"]["sources"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| s["module"] != "EditFrameSpec");
+    });
+}
+
+#[test]
+#[should_panic(expected = "update role changed for EditController")]
+fn retained_controller_pair_checks_edit_proof_role() {
+    revise_ordered_receipt(|receipt| {
+        let files = receipt["audit"]["sources"].as_array_mut().unwrap();
+        let proof = files.iter_mut().find(|s| s["module"] == "EditController").unwrap();
+        proof["role"] = json!("specification");
+    });
+}
+
+#[test]
+#[should_panic(expected = "duplicate update module EditAdvanceSpec")]
+fn retained_controller_pair_checks_duplicate_spec() {
+    revise_ordered_receipt(|receipt| {
+        let files = receipt["audit"]["sources"].as_array_mut().unwrap();
+        let file = files.iter().find(|s| s["module"] == "EditAdvanceSpec").unwrap().clone();
+        files.push(file);
+    });
+}
+
+#[test]
+#[should_panic(expected = "unexpected or repeated contract Table.Run matches the ordered subtree")]
+fn retained_controller_pair_rejects_run_only_disclosure() {
+    revise_ordered_receipt(|receipt| {
+        let claim = "Table.Run and Table.ByService assume an ordered subtree batch.";
+        let old = "Table.Run matches the ordered subtree batch on descent.";
+        let assumptions = receipt["assumptions"].as_array_mut().unwrap();
+        let item = assumptions.iter_mut().find(|s| s.as_str().unwrap().contains(claim)).unwrap();
+        *item = json!(item.as_str().unwrap().replace(claim, old));
+    });
+}
+
+fn omit_ordered_assumption(fragment: &str) {
+    revise_ordered_receipt(|receipt| {
+        let assumptions = receipt["assumptions"].as_array_mut().unwrap();
+        let before = assumptions.len();
+        assumptions.retain(|s| !s.as_str().unwrap().contains(fragment));
+        assert_eq!(before - assumptions.len(), 1, "expected one matching assumption");
+    });
+}
+
+receipt_rejections! {
+    omit_ordered_assumption;
+    retained_controller_pair_checks_relocation_assumptions("page size at most 2^32") =>
+        "Ordered.verify omitted Specification author assumes page size";
+    retained_controller_pair_checks_recursive_batch("Table.Run and Table.ByService assume") =>
+        "Table.Run and Table.ByService assume an ordered subtree batch.";
+    retained_controller_pair_checks_frame_replay("frame replay accounts") =>
+        "frame replay accounts for the observed page publications.";
+    retained_controller_pair_checks_helper_blocks("each helper follows") =>
+        "each helper follows the projected blocks and return slot.";
+    retained_controller_pair_checks_group_charges("each return group matches") =>
+        "each return group matches the page writes of its local calls.";
+    retained_controller_pair_checks_descent_counter("counter starting at zero") =>
+        "physical checks use a counter starting at zero on descent.";
+    retained_controller_pair_checks_worker_start("the worker starts at") =>
+        "the worker starts at version zero of the supplied history.";
+    retained_controller_pair_checks_worker_versions("worker transitions identify their") =>
+        "worker transitions identify their private versions.";
+    retained_controller_pair_checks_primitive_root("ordinary calls honor each") =>
+        "ordinary calls honor each primitive root operation.";
+    retained_controller_pair_checks_exit_projection("the exit slot and memory") =>
+        "the exit slot and memory match the local block projection.";
+    retained_controller_pair_checks_statement_publications("statement prefixes preserve") =>
+        "statement prefixes preserve private state and write count.";
+    retained_controller_pair_checks_child_version("entering a mutable child") =>
+        "entering a mutable child preserves the private version.";
+    retained_controller_pair_checks_finisher_projections("each finisher step") =>
+        "each finisher step supplies both event projections.";
+    retained_controller_pair_checks_child_counter("wrapper counts agree") =>
+        "wrapper counts agree at block and child entry and across pops.";
+    retained_controller_pair_checks_passive_counter("wrapper jumps and passive calls") =>
+        "wrapper jumps and passive calls preserve the write count.";
+    retained_controller_pair_checks_range_projection("typed range projection") =>
+        "typed range projection keeps loans, tags and vector contents.";
+    retained_controller_pair_checks_worker_stores("match their stores") =>
+        "new results and roots match their stores or finisher reply.";
+    retained_controller_pair_checks_wrapper_stores("wrapper result stores") =>
+        "wrapper result stores expose their values before cleanup.";
+    retained_controller_pair_checks_writable_images("writable handles") =>
+        "writable handles resolve to page numbers and live images.";
+    retained_controller_pair_requires_held_image("ABI clients read pending guards") =>
+        "ABI clients read pending guards in the held private version.";
+    retained_controller_pair_checks_history_replies("Table.ByHistory requires") =>
+        "Table.ByHistory requires local checks on all service replies.";
+    retained_controller_pair_checks_history_version("Table.ByHistory reads") =>
+        "Table.ByHistory reads private versions at worker transfers.";
+    retained_controller_pair_checks_service_boundary("Table.ByService allows") =>
+        "Table.ByService allows replies only at unsupported calls.";
+    retained_controller_pair_checks_service_replies("the local ABI covers every allowed") =>
+        "the local ABI covers every allowed reply of that service.";
+    retained_controller_pair_checks_finisher_blocks("finisher block entries") =>
+        "finisher block entries and its final cell match local replay.";
+    retained_controller_pair_checks_publication_order("private versions record") =>
+        "private versions record each publication in call order.";
+    retained_controller_pair_checks_publication_counters("transaction counters identify") =>
+        "transaction counters identify those same private versions.";
+    retained_controller_pair_checks_adapter_assumptions("the FlowMir adapter contract") =>
+        "missing controller contracts";
+}
+
+fn omit_ordered_declaration(name: &str) {
+    revise_ordered_receipt(|receipt| {
+        let declarations = receipt["audit"]["specificationClosure"].as_array_mut().unwrap();
+        let before = declarations.len();
+        declarations.retain(|entry| entry["name"] != name);
+        assert_eq!(before - declarations.len(), 1, "expected one matching declaration");
+    });
+}
+
+receipt_rejections! {
+    omit_ordered_declaration;
+    retained_ordered_pair_requires_controller("Direct.Mutator") =>
+        "missing EntryCheckSpec declaration Direct.Mutator";
+    retained_controller_pair_requires_held_version("Update.Descent.Versioned.Returned") =>
+        "missing VersionedSpec declaration Update.Descent.Versioned.Returned";
+    retained_controller_pair_requires_versioned_caller("Update.Table.ByVersions") =>
+        "missing TableRunSpec declaration Update.Table.ByVersions";
+    retained_controller_pair_requires_controller_projection("Update.Machine.Projected") =>
+        "missing ForwardClientSpec declaration Update.Machine.Projected";
+    retained_controller_pair_requires_forward_exit_check("EditCheck.endFrame") =>
+        "missing EditLayerSpec declaration EditCheck.endFrame";
+    retained_controller_pair_requires_tagged_return_read(
+        "Update.Machine.Caller.ReturnSlot.readTb"
+    ) =>
+        "missing ExitSpec declaration Update.Machine.Caller.ReturnSlot.readTb";
+    retained_controller_pair_requires_slot_law("Update.Table.BySlot") =>
+        "missing TableRunSpec declaration Update.Table.BySlot";
+    retained_controller_pair_requires_range_named("Scan.Typed.Named") =>
+        "missing TypedRangeSpec declaration Scan.Typed.Named";
+    retained_controller_pair_requires_range_map_bound("Scan.Typed.mapBound") =>
+        "missing TypedRangeSpec declaration Scan.Typed.mapBound";
+    retained_controller_pair_requires_range_primitive("Scan.Typed.primitive") =>
+        "missing TypedRangeSpec declaration Scan.Typed.primitive";
+    retained_controller_pair_requires_range_body("Scan.Typed.body") =>
+        "missing TypedRangeSpec declaration Scan.Typed.body";
+    retained_controller_pair_requires_range_invoke("Scan.Typed.invoke") =>
+        "missing TypedRangeSpec declaration Scan.Typed.invoke";
+    retained_controller_pair_requires_range_encoded("Scan.Typed.Encoded") =>
+        "missing TypedRangeSpec declaration Scan.Typed.Encoded";
+    retained_controller_pair_requires_range_forward("Scan.Typed.Forward") =>
+        "missing TypedRangeSpec declaration Scan.Typed.Forward";
+    retained_controller_pair_requires_range_opens("Scan.Typed.Opens") =>
+        "missing TypedRangeSpec declaration Scan.Typed.Opens";
+    retained_controller_pair_requires_range_law("Scan.Typed.Law") =>
+        "missing TypedRangeSpec declaration Scan.Typed.Law";
+    retained_controller_pair_requires_range_constructed("Ordered.Constructed") =>
+        "missing OrderedSpec declaration Ordered.Constructed";
+    retained_controller_pair_requires_range_constructors("Ordered.Constructors") =>
+        "missing OrderedSpec declaration Ordered.Constructors";
+    retained_controller_pair_requires_key_encoding("Ordered.Encoding") =>
+        "missing OrderedSpec declaration Ordered.Encoding";
+    retained_controller_pair_requires_encoded_endpoint("Ordered.Encoding.bound") =>
+        "missing OrderedSpec declaration Ordered.Encoding.bound";
+    retained_controller_pair_requires_typed_lower_bound("Ordered.Encoding.fromKey") =>
+        "missing OrderedSpec declaration Ordered.Encoding.fromKey";
+    retained_controller_pair_requires_typed_upper_bound("Ordered.Encoding.toKey") =>
+        "missing OrderedSpec declaration Ordered.Encoding.toKey";
+    retained_controller_pair_requires_encoded_row("Ordered.Encoding.entry") =>
+        "missing OrderedSpec declaration Ordered.Encoding.entry";
+    retained_controller_pair_requires_scan_domain("Ordered.Represents") =>
+        "missing OrderedSpec declaration Ordered.Represents";
+    retained_controller_pair_requires_half_open_interval("Ordered.interval") =>
+        "missing OrderedSpec declaration Ordered.interval";
+    retained_controller_pair_requires_typed_scan("Ordered.Bounds") =>
+        "missing OrderedSpec declaration Ordered.Bounds";
+    retained_controller_pair_requires_wrapper_counter("Update.Machine.FrameClock") =>
+        "missing ForwardFrameSpec declaration Update.Machine.FrameClock";
+    retained_controller_pair_requires_return_counter("Update.Descent.Versioned.Counted") =>
+        "missing VersionedSpec declaration Update.Descent.Versioned.Counted";
+    retained_controller_pair_requires_worker_early_read("Update.Machine.StoreFlow.Written") =>
+        "missing StoreFlowSpec declaration Update.Machine.StoreFlow.Written";
+    retained_controller_pair_requires_worker_transfer("Update.Machine.StoreFlow.Cross") =>
+        "missing StoreFlowSpec declaration Update.Machine.StoreFlow.Cross";
+    retained_controller_pair_requires_worker_live_fields("Update.Machine.StoreFlow.Rules") =>
+        "missing VersionedSpec declaration Update.Machine.StoreFlow.Rules";
+    retained_controller_pair_requires_worker_reads("EditCheck.written") =>
+        "missing StoreCheckSpec declaration EditCheck.written";
+    retained_controller_pair_requires_worker_end("EditCheck.Worker.emptyExit") =>
+        "missing StoreCheckSpec declaration EditCheck.Worker.emptyExit";
+    retained_controller_pair_requires_worker_links("EditCheck.Worker.links") =>
+        "missing StoreCheckSpec declaration EditCheck.Worker.links";
+    retained_controller_pair_requires_worker_leave("EditCheck.Worker.leave") =>
+        "missing EditCheckSpec declaration EditCheck.Worker.leave";
+    retained_controller_pair_requires_wrapper_loans("Update.Machine.Memory.Receiver.loans") =>
+        "missing ReceiverSpec declaration Update.Machine.Memory.Receiver.loans";
+    retained_controller_pair_requires_engine_operands("Update.Machine.Engine.operands") =>
+        "missing MachineRunSpec declaration Update.Machine.Engine.operands";
+    retained_controller_pair_requires_sequential_operands("Update.Machine.argumentsV2") =>
+        "missing MachineRunSpec declaration Update.Machine.argumentsV2";
+    retained_controller_pair_requires_tagged_operands("Update.Machine.argumentsTb") =>
+        "missing MachineRunSpec declaration Update.Machine.argumentsTb";
+    retained_controller_pair_requires_wrapper_arguments("Update.Machine.Memory.fromOperands") =>
+        "missing LiveReadSpec declaration Update.Machine.Memory.fromOperands";
+    retained_controller_pair_requires_wrapper_constructor("Update.Machine.Memory.fromLocal") =>
+        "missing LiveReadSpec declaration Update.Machine.Memory.fromLocal";
+    retained_controller_pair_requires_wrapper_memory("Update.Machine.Memory.localValue") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.localValue";
+    retained_controller_pair_requires_wrapper_pair("Update.Machine.Memory.pairValue") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.pairValue";
+    retained_controller_pair_requires_wrapper_slots("Update.Machine.Memory.selectSlot") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.selectSlot";
+    retained_controller_pair_requires_wrapper_result("Update.Machine.Memory.fromFrame") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.fromFrame";
+    retained_controller_pair_requires_wrapper_control_source("Update.Machine.Caller.FrameSource") =>
+        "missing ReturnFrameSpec declaration Update.Machine.Caller.FrameSource";
+    retained_controller_pair_requires_wrapper_transfers("Update.Machine.Caller.FrameLocal") =>
+        "missing ReturnFrameSpec declaration Update.Machine.Caller.FrameLocal";
+    retained_controller_pair_requires_wrapper_destination_rule(
+        "Update.Machine.Caller.WrapperStore.Destination"
+    ) =>
+        "missing WrapperStoreSpec declaration Update.Machine.Caller.WrapperStore.Destination";
+    retained_controller_pair_requires_wrapper_destination_check("EditCheck.destination") =>
+        "missing WrapperCheckSpec declaration EditCheck.destination";
+    retained_controller_pair_requires_wrapper_links("Update.Machine.Caller.WrapperStore.Links") =>
+        "missing WrapperStoreSpec declaration Update.Machine.Caller.WrapperStore.Links";
+    retained_controller_pair_requires_wrapper_input("Update.Machine.Caller.WrapperStore.Read") =>
+        "missing WrapperStoreSpec declaration Update.Machine.Caller.WrapperStore.Read";
+    retained_controller_pair_requires_wrapper_frame("Update.Machine.Caller.WrapperStore.Kept") =>
+        "missing WrapperStoreSpec declaration Update.Machine.Caller.WrapperStore.Kept";
+    retained_controller_pair_requires_wrapper_observation("EditCheck.assigned") =>
+        "missing WrapperCheckSpec declaration EditCheck.assigned";
+    retained_controller_pair_requires_wrapper_across("EditCheck.checkAcross") =>
+        "missing WrapperCheckSpec declaration EditCheck.checkAcross";
+    retained_controller_pair_requires_source_live("Update.Machine.Memory.Source.live") =>
+        "missing PublicLoanSpec declaration Update.Machine.Memory.Source.live";
+    retained_controller_pair_requires_source_agrees("Update.Machine.Memory.Source.agrees") =>
+        "missing PublicLoanSpec declaration Update.Machine.Memory.Source.agrees";
+    retained_controller_pair_requires_read_with("Update.Machine.Memory.readWith") =>
+        "missing PublicLoanSpec declaration Update.Machine.Memory.readWith";
+    retained_controller_pair_requires_live("Update.Machine.Memory.live") =>
+        "missing PublicLoanSpec declaration Update.Machine.Memory.live";
+    retained_controller_pair_requires_agrees("Update.Machine.Memory.agrees") =>
+        "missing PublicLoanSpec declaration Update.Machine.Memory.agrees";
+    retained_controller_pair_requires_destination("Update.Machine.Memory.destination") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.destination";
+    retained_controller_pair_requires_check("EditCheck.Worker.check") =>
+        "missing EditCheckSpec declaration EditCheck.Worker.check";
+    retained_controller_pair_requires_returned("EditCheck.Worker.returned") =>
+        "missing EditCheckSpec declaration EditCheck.Worker.returned";
+    retained_controller_pair_requires_report("EditCheck.Worker.report") =>
+        "missing EditCheckSpec declaration EditCheck.Worker.report";
+    retained_controller_pair_requires_scheduled_case("EditCheck.Worker.t") =>
+        "missing EditAdvanceSpec declaration EditCheck.Worker.t";
+    retained_controller_pair_requires_confirms("Update.Table.confirms") =>
+        "missing TableRunSpec declaration Update.Table.confirms";
+    retained_controller_pair_requires_loan_input("Update.Machine.Memory.inputBytes") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.inputBytes";
+    retained_controller_pair_requires_loan_page("Update.Machine.Memory.writableImage") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.writableImage";
+    retained_controller_pair_requires_loan_span("Update.Machine.Memory.exclusive") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.exclusive";
+    retained_controller_pair_requires_loan_queue("Update.Machine.Memory.Receiver.queue") =>
+        "missing ReceiverSpec declaration Update.Machine.Memory.Receiver.queue";
+    retained_controller_pair_requires_loan_cleanup("Update.Machine.Memory.Receiver.cleanup") =>
+        "missing ReceiverSpec declaration Update.Machine.Memory.Receiver.cleanup";
+    retained_controller_pair_requires_loan_encoding("Update.Machine.Memory.encodedValue") =>
+        "missing ReceiverSpec declaration Update.Machine.Memory.encodedValue";
+    retained_controller_pair_requires_deletion_operands("Update.Machine.Memory.Receiver.remove") =>
+        "missing ReceiverSpec declaration Update.Machine.Memory.Receiver.remove";
+    retained_controller_pair_requires_deletion_pinned("Update.Machine.Memory.Removal.pinned") =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.pinned";
+    retained_controller_pair_requires_deletion_layout("Update.Machine.Memory.Removal.pairType") =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.pairType";
+    retained_controller_pair_requires_deletion_page("Update.Machine.Memory.Removal.number") =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.number";
+    retained_controller_pair_requires_deletion_vectors("Update.Machine.Memory.Removal.elements") =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.elements";
+    retained_controller_pair_requires_deletion_selection(
+        "Update.Machine.Memory.Removal.selection"
+    ) =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.selection";
+    retained_controller_pair_requires_deletion_worker("Update.Machine.Memory.Removal.worker") =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.worker";
+    retained_controller_pair_requires_deletion_result("Update.Machine.Memory.Removal.result") =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.result";
+    retained_controller_pair_requires_deletion_reply("Update.Machine.Memory.Removal.reply") =>
+        "missing RemovalReadSpec declaration Update.Machine.Memory.Removal.reply";
+    retained_controller_pair_requires_insertion_row("Update.Machine.Memory.atRow") =>
+        "missing ReturnReadSpec declaration Update.Machine.Memory.atRow";
+    retained_controller_pair_requires_insertion_tracker("Update.Machine.Memory.Receiver.payload") =>
+        "missing ReceiverSpec declaration Update.Machine.Memory.Receiver.payload";
+    retained_controller_pair_requires_insertion_queue(
+        "Update.Machine.Memory.Insertion.View.leafBuilderAt"
+    ) =>
+        "missing InsertionReadSpec declaration Update.Machine.Memory.Insertion.View.leafBuilderAt";
+    retained_controller_pair_requires_insertion_children(
+        "Update.Machine.Memory.Insertion.View.branchBuilderAt"
+    ) =>
+        "missing InsertionReadSpec declaration Update.Machine.Memory.Insertion.View.branchBuilderAt";
+    retained_controller_pair_requires_insertion_keys(
+        "Update.Machine.Memory.Insertion.borrowedKey"
+    ) =>
+        "missing InsertionReadSpec declaration Update.Machine.Memory.Insertion.borrowedKey";
+    retained_controller_pair_requires_insertion_split("Update.Machine.Memory.Insertion.split") =>
+        "missing InsertionReadSpec declaration Update.Machine.Memory.Insertion.split";
+    retained_controller_pair_requires_insertion_reply(
+        "Update.Machine.Memory.Insertion.View.reply"
+    ) =>
+        "missing InsertionReadSpec declaration Update.Machine.Memory.Insertion.View.reply";
+    retained_controller_pair_requires_insertion_span(
+        "Update.Machine.Memory.Insertion.View.fresh"
+    ) =>
+        "missing InsertionReadSpec declaration Update.Machine.Memory.Insertion.View.fresh";
+    retained_controller_pair_requires_insertion_worker(
+        "Update.Machine.Memory.Insertion.View.worker"
+    ) =>
+        "missing InsertionCallSpec declaration Update.Machine.Memory.Insertion.View.worker";
+    retained_controller_pair_requires_insertion_singleton(
+        "Update.Machine.Memory.Insertion.View.singleton"
+    ) =>
+        "missing InsertionCallSpec declaration Update.Machine.Memory.Insertion.View.singleton";
+    retained_controller_pair_requires_insertion_parent(
+        "Update.Machine.Memory.Insertion.View.parent"
+    ) =>
+        "missing InsertionCallSpec declaration Update.Machine.Memory.Insertion.View.parent";
+    retained_controller_pair_requires_insertion_args("Update.Machine.Memory.Insertion.View.args") =>
+        "missing InsertionCallSpec declaration Update.Machine.Memory.Insertion.View.args";
+    retained_controller_pair_requires_finisher_labels("Update.Machine.Memory.Finish.event") =>
+        "missing FinishReadSpec declaration Update.Machine.Memory.Finish.event";
+    retained_controller_pair_requires_finisher_snapshot("Update.Machine.Memory.Finish.snapshot") =>
+        "missing FinishReadSpec declaration Update.Machine.Memory.Finish.snapshot";
+    retained_controller_pair_requires_finisher_builder("Update.Machine.Memory.Finish.builder") =>
+        "missing FinishReadSpec declaration Update.Machine.Memory.Finish.builder";
+    retained_controller_pair_requires_finisher_leaf("Update.Machine.Memory.Finish.leafCall") =>
+        "missing FinishReadSpec declaration Update.Machine.Memory.Finish.leafCall";
+    retained_controller_pair_requires_finisher_branch("Update.Machine.Memory.Finish.branchCall") =>
+        "missing FinishReadSpec declaration Update.Machine.Memory.Finish.branchCall";
+    retained_controller_pair_requires_finisher_arguments("Update.Machine.Memory.Finish.called") =>
+        "missing FinishObserveSpec declaration Update.Machine.Memory.Finish.called";
+    retained_controller_pair_requires_finisher_handle("Update.Machine.Memory.Finish.sameHandle") =>
+        "missing FinishObserveSpec declaration Update.Machine.Memory.Finish.sameHandle";
+    retained_controller_pair_requires_finisher_issued("Update.Machine.Memory.Finish.produced") =>
+        "missing FinishObserveSpec declaration Update.Machine.Memory.Finish.produced";
+    retained_controller_pair_requires_finisher_continuation(
+        "Update.Machine.Memory.Finish.follows"
+    ) =>
+        "missing FinishObserveSpec declaration Update.Machine.Memory.Finish.follows";
+    retained_controller_pair_requires_finisher_record("Update.Machine.Memory.Finish.record") =>
+        "missing FinishObserveSpec declaration Update.Machine.Memory.Finish.record";
+    retained_controller_pair_requires_table_work("Update.Table.issue") =>
+        "missing TableSpec declaration Update.Table.issue";
+    retained_controller_pair_requires_table_checker("Update.Table.validates") =>
+        "missing TableRunSpec declaration Update.Table.validates";
+    retained_controller_pair_requires_table_call("Update.Table.invocation") =>
+        "missing TableRunSpec declaration Update.Table.invocation";
+    retained_controller_pair_requires_table_release("Update.Table.Checked") =>
+        "missing TableRunSpec declaration Update.Table.Checked";
+    retained_controller_pair_requires_caller_entry("Update.Machine.Caller.Connected") =>
+        "missing ReturnWorkerSpec declaration Update.Machine.Caller.Connected";
+    retained_controller_pair_requires_service_boundary("Update.Machine.Caller.External") =>
+        "missing ReturnWorkerSpec declaration Update.Machine.Caller.External";
+    retained_controller_pair_requires_caller_service("Update.Machine.Caller.ByService") =>
+        "missing ReturnWorkerSpec declaration Update.Machine.Caller.ByService";
+    retained_controller_pair_requires_entry_publications("Update.Machine.Publications.Connected") =>
+        "missing PublicationsSpec declaration Update.Machine.Publications.Connected";
+    retained_controller_pair_requires_table_service_call("Update.Table.ServiceCall") =>
+        "missing TableRunSpec declaration Update.Table.ServiceCall";
+    retained_controller_pair_requires_installed_handler("Update.Table.Invocation.serviceCall") =>
+        "missing TableRunSpec declaration Update.Table.Invocation.serviceCall";
+    retained_controller_pair_requires_service_outcome("Update.Table.Outcome") =>
+        "missing TableRunSpec declaration Update.Table.Outcome";
+    retained_controller_pair_requires_guard_drop("Update.Table.GuardDrop") =>
+        "missing TableRunSpec declaration Update.Table.GuardDrop";
+    retained_controller_pair_requires_guard_span("Update.Guard.payload") =>
+        "missing GuardExitSpec declaration Update.Guard.payload";
+    retained_controller_pair_requires_quiet_drop("Update.Guard.Quiet") =>
+        "missing GuardExitSpec declaration Update.Guard.Quiet";
+    retained_controller_pair_requires_erase_events("Update.Guard.erase") =>
+        "missing GuardExitSpec declaration Update.Guard.erase";
+    retained_controller_pair_requires_erased_image("Update.Guard.erased") =>
+        "missing GuardPublishSpec declaration Update.Guard.erased";
+    retained_controller_pair_requires_single_erase_plan("EraseTrace.SinglePlan") =>
+        "missing EraseTraceSpec declaration EraseTrace.SinglePlan";
+    retained_controller_pair_requires_erased_entry("TreeFlow.entryAt") =>
+        "missing SingleFlowSpec declaration TreeFlow.entryAt";
+    retained_controller_pair_requires_pending_leaf("Update.Guard.Pending") =>
+        "missing GuardPublishSpec declaration Update.Guard.Pending";
+    retained_controller_pair_requires_guard_readback("Update.Table.Readback") =>
+        "missing TableRunSpec declaration Update.Table.Readback";
+    retained_controller_pair_requires_table_abi("Update.Table.Connected") =>
+        "missing TableRunSpec declaration Update.Table.Connected";
+    retained_controller_pair_requires_table_service("Update.Table.ByService") =>
+        "missing TableRunSpec declaration Update.Table.ByService";
+    retained_controller_pair_checks_on_history("Update.Descent.Versioned.OnHistory") =>
+        "missing VersionedSpec declaration Update.Descent.Versioned.OnHistory";
+    retained_controller_pair_checks_from_history("Update.Table.FromHistory") =>
+        "missing TableRunSpec declaration Update.Table.FromHistory";
+    retained_controller_pair_checks_by_history("Update.Table.ByHistory") =>
+        "missing TableRunSpec declaration Update.Table.ByHistory";
+    retained_controller_pair_requires_edit_value_comparison("EditCheck.sameValue") =>
+        "missing EditDataSpec declaration EditCheck.sameValue";
+    retained_controller_pair_requires_edit_argument_comparison("EditCheck.compare") =>
+        "missing EditDataSpec declaration EditCheck.compare";
+    retained_controller_pair_requires_issued_route("Update.Publish.Route.issued") =>
+        "missing PublishDeleteSpec declaration Update.Publish.Route.issued";
+    retained_controller_pair_requires_repair_grant("Update.Publish.repairCall") =>
+        "missing PublishRepairSpec declaration Update.Publish.repairCall";
+    retained_controller_pair_requires_root_writer("Update.Table.ByRoot") =>
+        "missing TableRunSpec declaration Update.Table.ByRoot";
+    retained_controller_pair_requires_finisher_trace("Update.Descent.Finisher.Seen") =>
+        "missing FinisherSpec declaration Update.Descent.Finisher.Seen";
+    retained_controller_pair_requires_edge_decoder("Update.Machine.Layout.valid") =>
+        "missing MachineStepSpec declaration Update.Machine.Layout.valid";
+    retained_controller_pair_requires_physical_replay("Update.Descent.Physical.Law") =>
+        "missing PhysicalSpec declaration Update.Descent.Physical.Law";
+    retained_controller_pair_requires_helper_law("Update.Descent.Blocks.Law") =>
+        "missing BlocksRuleSpec declaration Update.Descent.Blocks.Law";
+}
+
+#[test]
+#[should_panic(expected = "missing BlocksSpec declaration Update.Descent.Blocks.Inspect")]
+fn retained_controller_pair_checks_declaring_module() {
+    revise_ordered_receipt(|receipt| {
+        let declarations = receipt["audit"]["specificationClosure"].as_array_mut().unwrap();
+        let entry = declarations
+            .iter_mut()
+            .find(|entry| entry["name"] == "Update.Descent.Blocks.Inspect")
+            .unwrap();
+        entry["module"] = json!("BlocksReplay");
+    });
+}
+
+#[test]
+#[should_panic(expected = "duplicate declaration Ordered.specs")]
+fn retained_controller_pair_rejects_duplicate_declarations() {
+    revise_ordered_receipt(|receipt| {
+        let declarations = receipt["audit"]["specificationClosure"].as_array_mut().unwrap();
+        declarations.push(json!({"module": "OrderedSpec", "name": "Ordered.specs"}));
+    });
+}
+
+#[test]
+#[should_panic(expected = "unexpected program ExtraMir.program in Ordered.specs")]
+fn retained_controller_pair_checks_program_set() {
+    revise_ordered_receipt(|receipt| {
+        let declarations = receipt["audit"]["specificationClosure"].as_array_mut().unwrap();
+        declarations.push(json!({"module": "ExtraMir", "name": "ExtraMir.program"}));
+    });
+}
+
+#[test]
+#[should_panic(expected = "retained mutator receipt changed")]
+fn retained_controller_pair_rejects_replaced_receipt() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), false, "c");
+    fs::write(dir.path().join("mutator.receipt.json"), b"{}").unwrap();
+    retained_controller(dir.path(), true, "c");
+}
+
+#[test]
+#[should_panic(expected = "reading retained receipt")]
+fn retained_controller_pair_rejects_missing_receipt() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), true, "c");
+    fs::remove_file(dir.path().join("ordered.receipt.json")).unwrap();
+    retained_controller(dir.path(), false, "c");
+}
+
+#[test]
+#[should_panic(expected = "retained controller summary changed")]
+fn retained_controller_pair_recomputes_sources() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), true, "c");
+    let path = dir.path().join("ordered.contracts.json");
+    let mut report: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    report["controller"]["common_sources_sha256"] = json!("f".repeat(64));
+    fs::write(path, serde_json::to_vec(&report).unwrap()).unwrap();
+    retained_controller(dir.path(), false, "c");
+}
+
+#[test]
+#[should_panic(expected = "controller receipts disagree")]
+fn retained_controller_pair_rejects_a_different_source() {
+    let dir = tempfile::TempDir::new().unwrap();
+    retained_controller(dir.path(), false, "c");
+    retained_controller(dir.path(), true, "d");
+}
+
+#[test]
+#[should_panic(expected = "controller receipts disagree")]
+fn mismatched_controller_inputs_fail() {
+    let pair = std::sync::OnceLock::new();
+    let original = serde_json::json!({"common_sources_sha256": "aa"});
+    compare_controller(&pair, &original);
+    compare_controller(&pair, &original);
+    compare_controller(&pair, &serde_json::json!({"common_sources_sha256": "ab"}));
 }

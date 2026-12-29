@@ -56,6 +56,7 @@ theorem run {d : Data} {s : StateTb} (h : Ready d s) {i : Nat}
   cases i with
   | zero =>
     refine steps 3 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
       rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
     intro y ok grows fresh
@@ -69,6 +70,7 @@ theorem run {d : Data} {s : StateTb} (h : Ready d s) {i : Nat}
     have prev := Nat.lt_of_succ_lt hi
     have fits := h.index (Nat.le_of_lt prev)
     refine steps 4 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
       rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
     intro y ok grows fresh
@@ -79,9 +81,11 @@ theorem run {d : Data} {s : StateTb} (h : Ready d s) {i : Nat}
       (binary rfl rfl (sub (n := 1) small (by decide) (Nat.succ_pos j)))
       (pair_ok fits) rfl rfl ?_
     refine steps 1 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok fits) rfl rfl ?_
     refine steps 1 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine BranchCall.invoke h (live.extend ok grows) fresh (ends j prev)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
     intro z valid more

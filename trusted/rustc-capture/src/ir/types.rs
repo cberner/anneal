@@ -625,6 +625,7 @@ impl StructTy {
             x.is_bound_input()
                 || matches!(x, Ty::Ref { mutability: Mutability::Shared, pointee }
                     if pointee.is_bound_input())
+                || x.is_bound_key_ref()
         })
     }
 
@@ -759,6 +760,10 @@ impl StructTy {
         }
         let id = synthetic_struct_id(&key);
         let sty = if key.starts_with("anneal:closure:v1:")
+            && matches!(fields.as_slice(), [edit] if edit.is_edit_loan())
+        {
+            Self::try_new_with(id, size, align_log2, field_offsets, fields, Ty::is_edit_loan)?
+        } else if key.starts_with("anneal:closure:v1:")
             && (Ty::is_leaf_factory_fields(&fields)
                 || matches!(fields.as_slice(), [loan] if loan.is_entry_buffer_ref()))
         {
@@ -2896,6 +2901,7 @@ impl Ty {
             Self::Ref { mutability: Mutability::Shared, pointee: alloc },
             Self::Ref { mutability: Mutability::Mut, pointee: freed },
             Self::Ref { mutability: Mutability::Shared, pointee: tracker },
+            state @ ..,
             Self::Unit,
             Self::Unit,
             Self::Struct(marker),
@@ -2903,7 +2909,8 @@ impl Ty {
         else {
             return false;
         };
-        root.is_supported_v2_data()
+        (state.is_empty() || matches!(state, [t] if t.is_edit_state()))
+            && root.is_supported_v2_data()
             && !root.has_heap_handle_v2()
             && matches!(&**alloc, Self::OpaqueHandle(_))
             && matches!(&**freed, Self::Vec { elem } if elem.is_supported_v2_data()
@@ -2912,6 +2919,96 @@ impl Ty {
             && marker.fields() == [Self::Unit]
             && marker.layout().size() == 0
             && marker.layout().align_log2() == 0
+    }
+
+    pub(crate) fn is_batch_default(&self) -> bool {
+        self.is_range_deque()
+            || self.is_word_vec()
+            || self.is_byte_vec()
+            || matches!(self, Self::Option { elem } if elem.is_pending_insert())
+            || self.adt_option_payload().is_some_and(|t| t.is_leaf_run() || t.is_path_position())
+    }
+
+    pub(crate) fn is_word_vec(&self) -> bool {
+        matches!(self, Self::Vec { elem } if matches!(&**elem,
+            Self::Int(IntTy { width: IntWidth::Isize, signed: false })))
+    }
+
+    fn is_entry_buffer(&self) -> bool {
+        matches!(self, Self::Struct(s) if !s.is_synthetic() &&
+            matches!(s.fields(), [ring, bytes] if ring.is_range_deque() && bytes.is_byte_vec()))
+    }
+
+    pub(crate) fn is_leaf_run(&self) -> bool {
+        matches!(self, Self::Struct(s) if matches!(s.fields(),
+            [root, Self::Enum(_), span, entries, Self::Int(IntTy { width: IntWidth::I64, signed: false })]
+            if root.is_storage_record() && span.is_half_open_usize_range() && entries.is_entry_buffer()))
+    }
+
+    pub(crate) fn is_pending_insert(&self) -> bool {
+        matches!(self, Self::Box { pointee } if matches!(&**pointee, Self::Struct(s)
+            if matches!(s.fields(), [Self::Enum(_), Self::Option { elem: first },
+                Self::Option { elem: last }, entries, Self::Int(IntTy { width: IntWidth::I64, signed: false })]
+                if first.is_byte_vec() && first == last && entries.is_entry_buffer())))
+    }
+
+    pub(crate) fn is_path_position(&self) -> bool {
+        matches!(self, Self::Struct(s) if matches!(s.fields(), [Self::Vec { elem }, leaf]
+            if elem.is_path_element() && leaf.is_leaf_cursor()))
+    }
+
+    /// The optional position, pending removal indices, two flags,
+    /// and owned batches. There are no additional borrower slots.
+    pub(crate) fn is_edit_state(&self) -> bool {
+        let word = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        matches!(self, Self::Struct(s) if matches!(s.fields(),
+            [pos, Self::Vec { elem }, Self::Bool, Self::Bool, run, Self::Option { elem: insert }]
+            if pos.adt_option_payload().is_some_and(Self::is_path_position)
+                && **elem == word && run.adt_option_payload().is_some_and(Self::is_leaf_run)
+                && insert.is_pending_insert()))
+            && self.is_owned_data()
+            && !self.has_raw_ptr_tb()
+    }
+
+    pub(crate) fn edit_state(&self) -> Option<&Self> {
+        if !self.is_txn_record() {
+            return None;
+        }
+        let Self::Struct(s) = self else { return None };
+        (s.fields().len() == 8).then(|| &s.fields()[4])
+    }
+
+    pub(crate) fn is_edit_loan(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
+            if pointee.edit_state().is_some())
+    }
+
+    fn closure_fields(&self) -> Option<&[Self]> {
+        match self {
+            Self::Struct(s) if s.synthetic.as_deref()?.starts_with("anneal:closure:v1:") => {
+                Some(s.fields())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_edit_env(&self) -> bool {
+        matches!(self.closure_fields(), Some([t]) if t.is_edit_loan())
+    }
+
+    pub(crate) fn is_gap_env(&self) -> bool {
+        matches!(self.closure_fields(), Some([t]) if t.shared_word())
+    }
+
+    pub(crate) fn is_run_env(&self) -> bool {
+        matches!(self.closure_fields(), Some([
+            Self::Ref { mutability: Mutability::Shared, pointee: page }, idx,
+            Self::Ref { mutability: Mutability::Shared, pointee: direction }])
+            if page.is_storage_record() && idx.shared_word() && matches!(&**direction, Self::Enum(_)))
+    }
+
+    pub(crate) fn is_edit_ref(&self) -> bool {
+        matches!(self, Self::Ref { pointee, .. } if pointee.edit_state().is_some())
     }
 
     /// A mutable table lends its root, allocator, local list and
@@ -2958,7 +3055,10 @@ impl Ty {
 
     pub(crate) fn is_txn_local(&self) -> bool {
         self.is_status_ref()
+            || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_storage_error())
             || self.is_txn_ref()
+            || self.is_edit_env()
             || self.is_txn_record()
             || self.is_service_arc_ref()
             || self.is_leaf_factory()
@@ -3084,22 +3184,43 @@ impl Ty {
         }
     }
 
+    /// The successful edit yields an optional pair of guards. A record
+    /// that merely contains a lease is not a Result or a guard pair.
+    pub(crate) fn is_edit_result(&self) -> bool {
+        let Some((ok, err)) = self.adt_result_payloads() else { return false };
+        err.is_storage_error()
+            && matches!(ok.adt_option_payload(), Some(Self::Struct(s))
+                if matches!(s.fields(), [k, v] if k.is_lease_guard() && v.is_lease_guard()))
+    }
+
+    pub(crate) fn edit_signature(&self, arg: &Self) -> bool {
+        (*arg == Self::Unit && self.is_edit_result())
+            || (*self == Self::Unit
+                && matches!(arg, Self::Ref { mutability: Mutability::Shared, pointee }
+                    if pointee.is_storage_error()))
+    }
+
     /// A status test can borrow the result as a whole. This does
     /// not give opaque errors a byte codec. A spill or read for an
     /// active unrepresentable error still faults with unsupported.
     pub(crate) fn is_status_ref(&self) -> bool {
         let Self::Ref { mutability: Mutability::Shared, pointee } = self else { return false };
-        let Some((ok, Self::AdtEnum(e))) = pointee.adt_result_payloads() else { return false };
+        let Some((ok, err)) = pointee.adt_result_payloads() else { return false };
+        (matches!(ok, Self::Unit | Self::Bool)
+            || ok.adt_option_payload().is_some_and(Self::is_leaf_cursor))
+            && err.is_storage_error()
+    }
+
+    pub(crate) fn is_storage_error(&self) -> bool {
+        let Self::AdtEnum(e) = self else { return false };
         let has = |x: Self| {
             e.variants().iter().any(|v| {
                 matches!(v, Self::Struct(s)
             if s.fields() == [x.clone()])
             })
         };
-        (matches!(ok, Self::Unit | Self::Bool)
-            || ok.adt_option_payload().is_some_and(Self::is_leaf_cursor))
-            && pointee.is_owned_data()
-            && pointee.opaque_error_storage_ok(false)
+        self.is_owned_data()
+            && self.opaque_error_storage_ok(false)
             && has(Self::OpaqueBoxedError)
             && has(Self::OpaquePanicLocation)
     }
@@ -3700,6 +3821,18 @@ impl Ty {
         }
     }
 
+    pub(super) fn key_range_matches(&self, out: &Self) -> bool {
+        matches!((self, out), (Self::Struct(s), Self::Ref {mutability: Mutability::Shared, pointee})
+            if s.is_core_range("Range") && out.is_bound_key_ref()
+                && matches!(s.fields(), [first,last] if first == last && *first == **pointee))
+    }
+
+    pub(crate) fn is_bound_key_ref(&self) -> bool {
+        matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_shared_bytes()
+                || matches!(&**pointee, Self::Int(IntTy { width: IntWidth::I64, signed: false })))
+    }
+
     /// Inputs of Bound::as_ref. The output holds a reference to the active
     /// payload, so the two borrowed cases need a two-level shared reference.
     pub(crate) fn is_bound_input(&self) -> bool {
@@ -3961,6 +4094,36 @@ impl Ty {
             && s.layout().field_offsets() == offsets)
     }
 
+    pub(super) fn frame_cursor(&self, mapped: bool) -> Option<&Ty> {
+        let [Ty::Vec { elem }, tail @ ..] = self.slice_iterator_fields()? else { return None };
+        let shape = if mapped {
+            matches!(tail, [Ty::FnDef { .. }]) && self.cursor_layout(32, &[0, 24])
+        } else {
+            tail.is_empty() && self.cursor_layout(32, &[0])
+        };
+        (shape && elem.is_path_element()).then_some(&**elem)
+    }
+
+    /// Keep the function item and the full identity of its local body
+    /// together in the iterator's pre-hash key. Replacing the call target
+    /// and its name together must still agree with the type of the map.
+    pub(crate) fn frame_map_key(mapper: u32, identity: &str) -> String {
+        format!("anneal:iterator:frame-map:v1:{mapper}:{identity}")
+    }
+
+    pub(super) fn is_frame_cursor(&self) -> bool {
+        self.frame_cursor(false).is_some() || self.frame_cursor(true).is_some()
+    }
+
+    pub(super) fn path_input(&self, mapper: u32, identity: &str) -> Option<&Ty> {
+        let Self::Struct(s) = self else { return None };
+        let [_, Ty::FnDef { id }] = self.slice_iterator_fields()? else { return None };
+        if *id != mapper || s.synthetic.as_deref()? != Self::frame_map_key(mapper, identity) {
+            return None;
+        }
+        self.frame_cursor(true)
+    }
+
     pub(super) fn is_bound_iter(&self) -> bool {
         match self.slice_iterator_fields() {
             Some([Ty::Vec { elem }]) => elem.is_page_bound() && self.cursor_layout(32, &[0]),
@@ -4052,9 +4215,10 @@ impl Ty {
     pub(crate) fn is_fetch_env(&self) -> bool {
         matches!(self, Self::Struct(s) if s.synthetic.as_deref().is_some_and(|k|
             k.starts_with("anneal:closure:v1:")) && matches!(s.fields(),
-                [Self::Ref { mutability: Mutability::Shared, pointee: service },
-                Self::Ref { mutability: Mutability::Shared, pointee: hint }]
-                if matches!(&**service, Self::OpaqueHandle(_)) && matches!(&**hint, Self::Enum(_))))
+                [Self::Ref { mutability: Mutability::Shared, pointee: service }, rest @ ..]
+                if service.is_lease_record() && matches!(rest, [] | [Self::Ref {
+                    mutability: Mutability::Shared, .. }]) && rest.iter().all(|t|
+                        matches!(t, Self::Ref { pointee, .. } if matches!(&**pointee, Self::Enum(_))))))
     }
 
     /// A positioned leaf has one immutable page and two index fields.
@@ -4368,6 +4532,7 @@ impl Ty {
             || self.is_ring_iter()
             || self.is_entry_map()
             || self.is_bound_iter()
+            || self.is_frame_cursor()
             || self.path_cursor_item().is_some()
             || self.is_pair_cursor()
             || self.is_record_cursor()
@@ -4445,7 +4610,9 @@ impl Ty {
     /// follows ([`Self::needs_ref_holder_v2`]), and places of its own.
     pub fn is_supported_tb_local(&self) -> bool {
         if !self.opaque_error_storage_ok(false) {
-            return self.is_status_ref();
+            return self.is_status_ref()
+                || matches!(self,
+                Self::Ref { mutability: Mutability::Shared, pointee } if pointee.is_storage_error());
         }
         // isBufferRefTb admits the entry mapper through &mut only. The
         // body retained by a factory must pass this check even when no

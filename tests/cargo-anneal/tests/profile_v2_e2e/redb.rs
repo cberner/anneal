@@ -15,7 +15,7 @@ use std::{
     process::Command,
 };
 
-use anneal_testkit::VerifyReceipt;
+use anneal_testkit::{VerifyReceipt, VerifySuccessReceipt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -304,12 +304,14 @@ fn selection_requires_the_requested_instances_and_matching_bodies() {
 pub(crate) fn checked_selection(
     dir: &TempDir,
     name: &str,
-    selected: &Value,
+    receipt: &VerifySuccessReceipt,
     expected: &[(&str, &str)],
 ) {
     let capture = dir.path().join(format!("artifacts-{name}/capture/capture.json"));
     let manifest: Value = serde_json::from_slice(&fs::read(capture).unwrap()).unwrap();
+    let selected = &receipt.selected;
     assert_eq!(selected, &manifest["selected"]);
+    assert_eq!(receipt.census, manifest["census"], "{name} census");
     let roots: BTreeMap<_, _> =
         expected.iter().map(|&(path, src)| (path.to_owned(), src.to_owned())).collect();
     assert_eq!(roots.len(), expected.len());
@@ -533,7 +535,7 @@ fn verify_separator(dir: &TempDir, request: Value, bytes: &str) {
         "Separator",
         ("Separator.specs", "Separator.verify"),
         &[("ByteMir", "ByteMir.program"), ("ByteMir", "ByteMir.tbProgramMeta")],
-        |add| add_separator(bytes, add),
+        |add, _| add_separator(bytes, add),
     );
 }
 
@@ -551,7 +553,7 @@ fn verify_layout(
     unit: &str,
     (specification, theorem): (&str, &str),
     required: &[(&str, &str)],
-    supply: impl FnOnce(&mut dyn FnMut(&str, &str, &str)),
+    supply: impl FnOnce(&mut dyn FnMut(&str, &str, &str), &mut ordered::Inventory),
 ) {
     let roots = [
         "tree_store::btree_base::RawBranchBuilder::<'b>::required_bytes",
@@ -582,7 +584,8 @@ fn verify_layout(
         sources.push(json!({"module": module, "role": role, "path": path}));
     };
     add("specification", "Spec", include_str!("../fixtures/profile_v2_branch_layout/Spec.lean"));
-    supply(&mut add);
+    let mut inventory = ordered::Inventory::default();
+    supply(&mut add, &mut inventory);
     for &(module, body) in crate::core_contracts::layout_modules!(
         Tree,
         Occupancy,
@@ -617,7 +620,7 @@ fn verify_layout(
         "tree_store::btree_base::branch_separator::<u64>",
         "tree_store::btree_base::branch_separator",
     ));
-    checked_selection(dir, unit, &receipt.selected, &requested);
+    checked_selection(dir, unit, receipt, &requested);
     assert_eq!(receipt.audit["theorem"], theorem);
     assert_eq!(receipt.audit["specification"], specification);
     let notes: Vec<_> = receipt
@@ -635,11 +638,17 @@ fn verify_layout(
             "missing {module} declaration {name}"
         );
     }
+    if matches!(unit, "Point" | "Scan" | "Reloc") {
+        ordered::record(&ok, inventory, None);
+    }
 }
 
 /// Supply complete capture units for the controller theorems.
-pub(crate) fn entry_programs(add: impl FnMut(&str, &str, String)) {
-    mutator::programs(add);
+pub(crate) fn entry_programs(
+    inventory: &mut ordered::Inventory,
+    add: impl FnMut(&str, &str, String),
+) {
+    mutator::programs(inventory, add);
 }
 
 fn byte_separator() -> String {
@@ -703,8 +712,8 @@ pub(crate) fn checks_pinned_redb_byte_separator() {
 /// Compose both specializations with the controller's recursive
 /// insertion and deletion paths in the same pinned source tree.
 pub(crate) fn verifies_pinned_redb_mutator() {
-    let (_, _, bytes) = byte_separator_mir();
-    let (dir, request) = stage_redb();
+    // Retain the manifest that produced ByteMir for the receipt.
+    let (dir, request, bytes) = byte_separator_mir();
     crate::core_contracts::check_pinned_packing(
         &dir,
         request,

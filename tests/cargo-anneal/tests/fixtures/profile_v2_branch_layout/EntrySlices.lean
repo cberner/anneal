@@ -165,6 +165,7 @@ private theorem endpointCall (site : Site) (h : Ready d s) (live : Live s x t)
      dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
        (word_ok (h.index hi)) rfl rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      refine invoke h (live.extend ok more) fresh cert
        rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
      intro z valid grows
@@ -178,6 +179,7 @@ private theorem endpointCall (site : Site) (h : Ready d s) (live : Live s x t)
        (word_ok small) rfl rfl ?_
      refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
        (word_ok small) rfl rfl ?_
+     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
      have done := next z valid (more.trans grows))
   · exact steps 5 rfl done
   · exact steps 1 rfl done
@@ -199,6 +201,7 @@ private theorem startKey (h : Ready d s) (live : Live s x t)
       (more.keep _ _ live.page) h.small (Nat.le_of_eq (Nat.zero_add _))
       rfl rfl rfl) rfl rfl rfl ?_
   intro z valid grows fresh
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact steps 5 rfl (next z y.next valid (more.trans grows) fresh)
 
 private theorem indexKey (h : Ready d s) (valid : Valid s.mem x)
@@ -226,6 +229,7 @@ private theorem indexKey (h : Ready d s) (valid : Valid s.mem x)
     rfl rfl (SharedTry.refDeref SharedRules.shared ok (ReaderSlices.page h)
       fresh h.small (room order bound) rfl rfl rfl) rfl rfl rfl ?_
   intro z good grows tagged
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact steps 2 rfl (next z y.next a good (more.trans grows) tagged)
 
 private theorem startValue (h : Ready d s) (live : Live s x t)
@@ -244,6 +248,7 @@ private theorem startValue (h : Ready d s) (live : Live s x t)
       (more.keep _ _ live.page) h.small (Nat.le_of_eq (Nat.zero_add _))
       rfl rfl rfl) rfl rfl rfl ?_
   intro z valid grows fresh
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact steps 5 rfl (next z y.next valid (more.trans grows) fresh)
 
 private theorem indexValue (h : Ready d s) (valid : Valid s.mem x)
@@ -271,6 +276,7 @@ private theorem indexValue (h : Ready d s) (valid : Valid s.mem x)
     rfl rfl (SharedTry.refDeref SharedRules.shared ok (ReaderSlices.page h)
       fresh h.small (room order bound) rfl rfl rfl) rfl rfl rfl ?_
   intro z good grows tagged
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact steps 2 rfl (next z y.next b good (more.trans grows) tagged)
 
 private theorem arguments (h : Ready d s) (valid : Valid s.mem x)
@@ -294,6 +300,7 @@ private theorem arguments (h : Ready d s) (valid : Valid s.mem x)
     rfl rfl (SharedTry.refDeref SharedRules.shared ok (ReaderSlices.page h)
       (more.keep _ _ valueTag) h.small (room vo vb) rfl rfl rfl) rfl rfl rfl ?_
   intro z good grows v
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact next z x.next y.next good (more.trans grows) (grows.keep _ _ u) v
 
 /-- Run the successful path of `LeafAccessor::entry` up to the call to

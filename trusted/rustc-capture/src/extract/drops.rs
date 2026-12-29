@@ -784,7 +784,9 @@ pub(super) fn same_borrowed_slot(place: &ir::Place, dst: &ir::Place) -> bool {
     dst == place
         && matches!(
             place.projection.as_slice(),
-            [ir::PlaceElem::Deref] | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }]
+            [ir::PlaceElem::Deref]
+                | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }]
+                | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }, ir::PlaceElem::Field { .. }]
         )
 }
 
@@ -807,7 +809,7 @@ fn replaceable_frame<'tcx>(
         || adt.has_dtor(tcx)
         || !t.is_freeze(tcx, env)
         || !t.is_unpin(tcx, env)
-        || !(model.is_leaf_cursor() || model.is_cursor())
+        || !(model.is_leaf_cursor() || model.is_cursor() || model.is_path_position())
     {
         return false;
     }
@@ -816,7 +818,10 @@ fn replaceable_frame<'tcx>(
             return false;
         };
         if !ft.needs_drop(tcx, env) { return true; }
-        if model.is_cursor() && idx == 1 {
+        if model.is_path_position() && idx == 1 {
+            return ty(tcx, ft).is_ok_and(|m| m.is_leaf_cursor() && replaceable_frame(tcx, env, ft, &m));
+        }
+        if (model.is_cursor() && idx == 1) || (model.is_path_position() && idx == 0) {
             return matches!(*ft.kind(), ty::Adt(a, ga)
                 if super::calls::core_or_alloc_def_path(tcx, a.did()).as_deref()
                     == Some("alloc::vec::Vec")
@@ -1147,6 +1152,41 @@ pub(super) fn elaborate_drop<'tcx>(
             ));
         }
         return Ok((Vec::new(), RawTerminator::Resolved(ir::Terminator::Goto { block: target })));
+    }
+    // For a leaf assignment the old field is consumed by the same
+    // uninterrupted replacement as in the variant case below.
+    if depth == 0
+        && !in_cleanup
+        && matches!(unwind, ir::UnwindAction::Unreachable)
+        && model.is_leaf_cursor()
+        && replaces_field(tcx, body, &place, target)
+        && replaceable_frame(tcx, typing_env, t, &model)
+    {
+        let local = temps.push_uninit_with_raw(model, Some(t))?;
+        let (mut stmts, term) = elaborate_drop(
+            tcx,
+            typing_env,
+            body,
+            ir::Place { local, projection: Vec::new() },
+            t,
+            target,
+            unwind,
+            false,
+            instances,
+            temps,
+            depth + 1,
+        )?;
+        stmts.insert(
+            0,
+            ir::Statement::Assign {
+                local,
+                value: ir::Rvalue::Use {
+                    operand: ir::Operand::CopyPlace { place },
+                    with_retag: false,
+                },
+            },
+        );
+        return Ok((stmts, term));
     }
     // Vec drops the initialized prefix before the buffer itself.
     // The argument of "ptr::drop_in_place" is

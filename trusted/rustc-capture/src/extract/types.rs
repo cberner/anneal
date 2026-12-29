@@ -1523,10 +1523,11 @@ fn ty_in_position<'tcx>(
         // `usize`), and `RangeFull`, lower to a `tcx.layout_of`-verified
         // synthetic `MirTy.struct_` (`StructTy::try_new_synthetic`) so
         // `#[repr(Rust)]` field offsets come directly from `rustc` without
-        // extending Ring-0 Lean AST/semantics. Non-owned-data or layout-less
-        // index types (such as `&u64`, `*const u64`, or `(u8, u16)`) fail
-        // closed. They are identified within the authenticated sysroot `core`
-        // crate ([`core_range`]), never by printed path, so a look-alike local
+        // extending Ring-0 Lean AST/semantics. Range<&[u8]> uses a separate
+        // two-loan layout below. Other non-owned or layout-less index
+        // types (such as `&u64` and `*const u64`) fail closed. Identify
+        // ranges within the authenticated sysroot `core` crate
+        // ([`core_range`]), never by printed path, so a look-alike local
         // struct or enum cannot acquire these range types.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L77-L89
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/ops/range.rs#L192-L201
@@ -1579,6 +1580,22 @@ fn ty_in_position<'tcx>(
                     }
                     CoreRange::Inclusive | CoreRange::ToInclusive | CoreRange::Full => {}
                 }
+            }
+            // A half-open byte-key range owns two shared slice references.
+            // Preserve rustc's offsets and apply both field checks as for
+            // core adapters. This is not a usize range used for indexing.
+            if matches!(range, CoreRange::Range)
+                && elem.is_shared_bytes()
+                && current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+            {
+                return struct_ty_with_args(
+                    tcx,
+                    t,
+                    adt,
+                    args,
+                    StructIdentity::Adapter(std_adt_key(t)),
+                    visiting,
+                );
             }
             // Storing a checked range in a collection does not make it
             // a supported index type for a second range.
@@ -3971,8 +3988,8 @@ pub(super) enum StructIdentity {
     Local { id: u32, stub: bool },
     LocalInstance(String),
     Synthetic(String),
-    /// An iterator adapter of `core` ([`super::adapters::is_adapter`]), whose
-    /// fields may hold references, keyed like `Synthetic`.
+    /// A core iterator adapter or Range<&[u8]>. Fields may hold references.
+    /// Keyed like `Synthetic`.
     Adapter(String),
 }
 

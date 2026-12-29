@@ -1158,4 +1158,31 @@ theorem refute_m2_vec_into_iter_retire :
     call 0 = .ok entryMemory ∧ call 1 = .error .unsupported :=
   ⟨rfl, rfl⟩
 
+private noncomputable def indexQueue (v : Val) : MemoryState :=
+  let word := MirTy.int .isize false
+  let header := bufferBytes (.vec word) v
+  let data := bufferBytes word (usizeScalarVal 4)
+  { allocations := [⟨1, 3, .mut, header, true⟩, ⟨2, 3, .mut, data, true⟩],
+    nextAllocId := 3 }
+
+/-- Clearing retains capacity. Taking the vector transfers its entire
+allocation and installs a fresh empty vector. An empty vector can thus
+still have capacity. Reject a result with the wrong type in each case. -/
+theorem refute_cursor_index_queue :
+    let word := MirTy.int .isize false
+    let v := Val.vec (pagePtr 2) 1 1
+    let m := indexQueue v
+    let cleared := indexQueue (.vec (pagePtr 2) 1 0)
+    let fresh := indexQueue (.vec (danglingAligned 3) 0 0)
+    let call := fun op dst => execIndexVectorV2 m op word (pagePtr 1) dst
+    call .vecIsEmpty .bool = .ok (.bool false, m) ∧
+    call .vecClearWord .unit = .ok (.unit, cleared) ∧
+    execIndexVectorV2 cleared .vecIsEmpty word (pagePtr 1) .bool =
+      .ok (.bool true, cleared) ∧
+    call .vecTakeWord (.vec word) = .ok (v, fresh) ∧
+    call .vecIsEmpty .unit = .error .unsupported ∧
+    call .vecClearWord .bool = .error .unsupported ∧
+    call .vecTakeWord .unit = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

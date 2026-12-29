@@ -65,8 +65,10 @@ theorem keepEvalReturnToCallerTb (aborts : p.panicStrategy = .abort) :
     | exact .step (Nat.le_succ _)
     | apply carry
     | exact keepFinishCallbackTb
+    | exact keepResumeEditTb
     | exact keepAdvanceWindowsTb
     | exact keepAdvanceCollectTb
+    | exact keepAdvancePathTb
     | exact keepAdvanceExtendTb
     | exact keepAdvancePrefixCountTb
     | exact keepResumeMappedSumTb aborts

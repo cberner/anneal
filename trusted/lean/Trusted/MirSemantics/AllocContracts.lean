@@ -1480,6 +1480,27 @@ noncomputable def execAllocCoreCallInfallible (m : MemoryState)
         | .error k => .error k
         | .ok v => .ok (v, m))
   | .vecLen, _ => some (.error .unsupported)
+  -- "Included(x) => Included(f(x))," and likewise for Excluded.
+  -- The authenticated Vec::as_slice item reads the header only for
+  -- a present bound. library/core/src/ops/range.rs:751-757 and
+  -- library/alloc/src/vec/mod.rs:1854-1873, rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .boundMapBytes, [(src, v)] =>
+    some (match boundPayload src, boundPayload dstTy with
+      | some (.ref .shared (.vec (.int .i8 false))),
+          some (.ref .shared (.slice (.int .i8 false))) =>
+        if (layoutOfTyV2 src).isNone || (layoutOfTyV2 dstTy).isNone then .error .unsupported
+        else if !checkValV2 v src then .error .undefined
+        else match v with
+          | .adtVal 2 (.tuple []) => .ok (v, m)
+          | .adtVal i (.tuple [.ptr p]) =>
+            if !Nat.blt i 2 then .error .unsupported
+            else match evalVecDeref m .shared (.int .i8 false) p with
+              | .error k => .error k
+              | .ok view => .ok (.adtVal i (.tuple [view]), m)
+          | _ => .error .undefined
+      | _, _ => .error .unsupported)
+  | .boundMapBytes, _ => some (.error .unsupported)
   | .vecDeref, [(.ref _ (.vec elem), .ptr selfPtr)]
   | .vecIndexFull, [(.ref .shared (.vec elem), .ptr selfPtr), _] =>
     let full := match op with | .vecIndexFull => true | _ => false
@@ -1586,7 +1607,7 @@ library/alloc/src/vec/mod.rs:2850-2860. -/
 noncomputable def popStoredV2 (m : MemoryState) (p : PtrVal) (v : VecModel)
     (dst : MirTy) : CoreCallOutcome :=
   let ret := fun x mem => sharedItemOption v.elem dst (.ok (.optionVal x) mem)
-  if !(isPlanOrChild v.elem || isPathElement v.elem) then .fault .unsupported
+  if !(isStorageRecord v.elem || isSplicedChild v.elem || isPathElement v.elem) then .fault .unsupported
   else if Nat.beq v.len.toNat 0 then ret none m
   else
     let n := v.len.toNat - 1
@@ -1961,6 +1982,10 @@ noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
   -- allocation and every owned key stay with the caller.
   -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
   -- library/alloc/src/vec/mod.rs:3977-3984.
+  | .sliceZip, [(it, .tuple [left]), (.ref .shared (.vec e), .ptr p)] =>
+    some (match evalVecDeref m .shared e p with
+      | .error k => .fault k
+      | .ok right => makePathZip m it dstTy e left right)
   | .sliceIter, [(.ref .shared (.vec elem), .ptr p)] =>
     if !isSharedRecordCursor dstTy then some (.fault .unsupported)
     else some (match evalVecDeref m .shared elem p with
@@ -2056,6 +2081,12 @@ noncomputable def execAllocCoreCallOutcome (m : MemoryState) (op : CoreCallOp)
     else
       some (evalVecWithCapacityOutcome m elem (UInt64.ofNat capSv.bits.toNat))
   | .vecWithCapacity _, _ => some (.fault .unsupported)
+  | .vecPushPath, [(.ref .mut (.vec elem), .ptr selfPtr), (valTy, val)] =>
+    if !isPathElement elem || !MirTy.beq dstTy .unit || !MirTy.beq elem valTy then
+      some (.fault .unsupported)
+    else
+      some (evalVecPushOutcome m elem selfPtr val)
+  | .vecPushPath, _ => some (.fault .unsupported)
   | .vecPush, [(.ref .mut (.vec elem), .ptr selfPtr), (valTy, val)] =>
     if !MirTy.beq dstTy .unit || !pushElementMatchesV2 elem valTy then
       some (.fault .unsupported)

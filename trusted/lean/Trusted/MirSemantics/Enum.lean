@@ -711,13 +711,30 @@ the entire range instead of only its lower bound. -/
 noncomputable def sliceIteratorIdV2 (id : Nat) : Bool :=
   StructIdRangeV2.iteratorState.has id
 
+noncomputable def isPathElement : MirTy → Bool
+  | .struct_ l [.opaqueHandle h, .int .isize false] =>
+    Nat.ble l.id 4294967295 && opaqueHandleAdmitted h
+  | _ => false
+
+/-- Private Zip of shared path slices. Capture checks the two
+iterator offsets and the specialization's index and length. -/
+noncomputable def isPathZip : MirTy → Bool
+  | .struct_ l (.ref m (.slice e) :: .ref n (.slice f) :: .int w s :: rest) =>
+    sliceIteratorIdV2 l.id &&
+      match m, n, w, s, rest, l with
+      | .shared, .shared, .isize, false, [.int .isize false],
+          ⟨_, 48, 3, [0, 16, 32, 40]⟩ => isPathElement e && MirTy.beq e f
+      | _, _, _, _, _, _ => false
+  | _ => false
+
 /-- Capture uses the namespace `StructIdRangeV2.iteratorState` for private
 slice iterator cursors. Ordinary structs with identical fields must never
 acquire iterator operations or be subject to cursor restrictions. The states
 with a usize are, in order, Enumerate of Iter or IterMut (slice, count),
 ChunksExact (slice, width, marker), and Enumerate of ChunksExact (slice,
 width, count). Windows keeps a nonzero width, distinguishing its
-overlapping slices from the (slice, count) state of Enumerate. A local, or a
+overlapping slices from the (slice, count) state of Enumerate. A path zip
+retains two indices next to its shared slices. A local, or a
 reference in one, has only states whose slices have elements that a slice
 reference may have (`isIteratorTyV2`, `isRefDataTyV2`). -/
 noncomputable def isSliceIteratorState : MirTy → Bool
@@ -729,7 +746,7 @@ noncomputable def isSliceIteratorState : MirTy → Bool
   | .struct_ l [.ref _ (.slice _), .ref _ (.slice _)]
   | .struct_ l [.ref _ (.slice _), .ref _ (.slice _), .ref _ (.slice _)] =>
     StructIdRangeV2.iteratorState.has l.id
-  | _ => false
+  | t => isPathZip t
 
 /-- The slice iterator states that every model of Profile v2 has: those over
 scalars, arrays of them, and `Range<usize>`. The sequential model has the
@@ -787,14 +804,24 @@ noncomputable def drainItemV2 : MirTy → Option MirTy
     if StructIdRangeV2.iteratorState.has l.id then some elem else none
   | _ => none
 
+/-- IntoIter and Map with a function item. As with isOwnedKeyCursor,
+the position is always the start of the buffer at this boundary.
+Only the consuming collect operation can advance this iterator. -/
+noncomputable def isFrameCursor : MirTy → Bool
+  | .struct_ l (.vec e :: rest) =>
+    isPathElement e && (match rest, l with
+      | [], ⟨_, 32, 3, [0]⟩ | [.fnDef _], ⟨_, 32, 3, [0, 24]⟩ => true
+      | _, _ => false) && sliceIteratorIdV2 l.id
+  | _ => false
+
 /-- Return `true` when `ty` is the private state of an iterator that moves its
 items out of an array (`arrayIterItemsV2`, but for items of any type) or the
-buffer of a `Vec` (`vecIterItemV2`, `drainItemV2`). Only the shape and the id of
-`ty` decide, so the answer does not depend on the data layout. -/
+buffer of a `Vec` (`vecIterItemV2`, `drainItemV2`, or a path buffer with the
+layout recognized by `isFrameCursor`). -/
 noncomputable def isOwningIteratorV2 : MirTy → Bool
   | .struct_ l [.int .isize false, .int .isize false, .array _ _] =>
     StructIdRangeV2.iteratorState.has l.id
-  | ty => (vecIterItemV2 ty).isSome || (drainItemV2 ty).isSome
+  | ty => (vecIterItemV2 ty).isSome || (drainItemV2 ty).isSome || isFrameCursor ty
 
 /-- Return `true` when `ty` is an `Enumerate` that the library's own methods
 run on (`library/core/src/iter/adapters/enumerate.rs:18-21`, `rust-lang/rust`
@@ -1199,9 +1226,74 @@ noncomputable def isByteCow : MirTy → Bool
       .struct_ _ [.vec (.int .i8 false)]] => true
   | _ => false
 
+/-- Integer-only records in a branch's child vector. No field can
+contain borrowed data, provenance, an owned buffer or an UnsafeCell.
+The second layer accounts for the page number paired with a checksum. -/
+noncomputable def isIntegerRecordTb : MirTy → Bool
+  | .struct_ _ fs => !fs.isEmpty && fs.all fun f =>
+    match f with
+    | .int _ _ => true
+    | .struct_ _ xs => !xs.isEmpty && xs.all fun x =>
+      match x with
+      | .int _ _ => true
+      | _ => false
+    | _ => false
+  | _ => false
+
+/-- Pair of ranges with rustc-checked word order and no padding. -/
+noncomputable def isRangePairV2 : MirTy → Bool
+  | .struct_ ⟨id, 32, 3, [0, 16]⟩ [.range (.int .isize false),
+      .range (.int .isize false)] => Nat.ble id 4294967295
+  | _ => false
+
+/-- The first three words of this private header encode capacity,
+pointer and head. Unused slots can be uninitialized, including the
+entire prefix before the head. See readDequeV2. -/
+noncomputable def dequeSlotV2 : MirTy → Option MirTy
+  | .struct_ ⟨8589934594, 32, 3, [0, 24]⟩ [.vec slot, .int .isize false] =>
+    match slot with
+    | .union_ ⟨_, 32, 3, [0, 0]⟩ [.unit, .array (.int .isize false) 4] => some slot
+    | _ => none
+  | _ => none
+
+/-- IntoIter may keep the original bytes of consumed records because
+they are private and need no drop glue. The captured instance must
+use Global. See nextRecordV2 for the corresponding Rust code. -/
+noncomputable def isStorageRecord : MirTy → Bool
+  | .range (.int .isize false) => true
+  | t => isIntegerRecordTb t || isRangePairV2 t
+
+/-- A positioned leaf owns a page and its current and final indices. -/
+noncomputable def isLeafCursor : MirTy → Bool
+  | .struct_ l [.opaqueHandle h, .int .isize false, .int .isize false] =>
+    Nat.ble l.id 4294967295 && opaqueHandleAdmitted h
+  | _ => false
+
+/-- The gap cursor owns its path, optional positioned leaf and resolver.
+Its last two fields are PhantomData. They occupy no memory. -/
+noncomputable def isReadCursor : MirTy → Bool
+  | .struct_ _ [root, .vec e, .adtEnum _ [.struct_ _ [], .struct_ _ [leaf]],
+      .opaqueHandle h, .enum hint, .bool, .unit, .unit] =>
+    isStorageRecord root && isPathElement e && isLeafCursor leaf &&
+      opaqueHandleAdmitted h && enumAdmitted hint
+  | _ => false
+
+noncomputable def cursorOptionTargetV2 : MirTy → Option MirTy
+  | .adtEnum _ [.struct_ _ [], .struct_ _ [.ref .shared t]] =>
+    if isReadCursor t then some t else none
+  | _ => none
+
+noncomputable def isCursorOption (ty : MirTy) : Bool :=
+  (cursorOptionTargetV2 ty).isSome
+
+noncomputable def isCursorPosition (t : MirTy) : Bool :=
+  match t with
+  | .adtEnum _ [_, _, _, _] => isBorrowedRangeEnum t
+  | _ => false
+
 /-- Only the active key behind a shared slot is accessible. -/
 noncomputable def isKeyEnumReceiverV2 (ty : MirTy) : Bool :=
-  isByteCow ty || isBorrowedBound ty
+  isByteCow ty || isBorrowedBound ty || isCursorPosition ty
 
 mutual
   noncomputable def tyHasPtrOrRefLeafV2 : MirTy → Bool
@@ -1523,7 +1615,7 @@ mutual
     | .ref _ (.slice elem) => tyHasHeapHandleV2 elem
     | .ref _ pt =>
       isBorrowedKey pt || isRefHolderTyV2 pt || isBorrowedBound pt ||
-        tyHasHeapHandleV2 pt
+        isCursorPosition pt || isCursorOption pt || tyHasHeapHandleV2 pt
     | .array elem _ | .option elem | .unsafeCell elem =>
       tyHasNestedHeapHandleV2 elem
     | .tuple fs | .struct_ _ fs | .adtEnum _ fs =>
@@ -1571,6 +1663,44 @@ mutual
     | [] => true
     | t :: ts => opaqueErrorStorageOkV2 stored t && opaqueErrorStorageListOkV2 stored ts
 end
+
+/-- A status test borrows a Result for its discriminant. A boxed
+error or panic location in the active variant still cannot spill.
+The byte codec refuses it. Only an inactive field may have such a
+type in a stored value. No opaque data is inspected or decoded. -/
+noncomputable def isStatusRef : MirTy → Bool
+  | .ref .shared r =>
+    match r with
+    | .adtEnum _ [.struct_ _ [ok], .struct_ _ [.adtEnum _ errs]] =>
+      let inner := match ok with
+        | .bool | .unit => true
+        | .adtEnum _ [.struct_ _ [], .struct_ _ [leaf]] => isLeafCursor leaf
+        | _ => false
+      inner && isOwnedDataTyV2 r && opaqueErrorStorageOkV2 false r &&
+        errs.any (fun t => match t with
+          | .struct_ _ [.opaqueBoxedError] => true
+          | _ => false) &&
+        errs.any (fun t => match t with
+          | .struct_ _ [.opaquePanicLocation] => true
+          | _ => false)
+    | _ => false
+  | _ => false
+
+/-- Drop-free callbacks for fetching a page and seeking from the
+root. The first holds two shared loans. The second splits the
+cursor into disjoint slots and reads the requested position. -/
+noncomputable def isFetchEnv : MirTy → Bool
+  | .struct_ _ [.ref .shared (.opaqueHandle h), .ref .shared (.enum e)] =>
+    opaqueHandleAdmitted h && enumAdmitted e
+  | _ => false
+
+noncomputable def isSeekEnv : MirTy → Bool
+  | .struct_ _ [.ref .shared root, .ref .mut (.vec e),
+      .ref .mut (.adtEnum _ [.struct_ _ [], .struct_ _ [leaf]]),
+      .ref .mut (.opaqueHandle h), .ref .mut (.enum hint), .ref .shared pos] =>
+    isStorageRecord root && isPathElement e && isLeafCursor leaf &&
+      opaqueHandleAdmitted h && enumAdmitted hint && isCursorPosition pos
+  | _ => false
 
 mutual
   /-- Return `true` when `ty` is a valid Profile v2 sized local type
@@ -1663,10 +1793,12 @@ mutual
     | .ref .shared (.ref _ pt) =>
       isNestedRefInnerPointeeV2 pt || isRefHolderTyV2 pt || isIteratorTyV2 pt
     | .ref .mut pt =>
-      isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
-        isRefHolderTyV2 pt || isIteratorTyV2 pt
+      isFetchEnv pt || isSeekEnv pt ||
+        isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
+          isRefHolderTyV2 pt || isIteratorTyV2 pt
     | .ref .shared pt =>
-      isKeyEnumReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
+      isFetchEnv pt || isKeyEnumReceiverV2 pt || isCursorOption pt ||
+        isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
         isRefHolderTyV2 pt || isIteratorTyV2 pt
     -- A raw `*const str` / `*mut str` is a wide `(ptr, byte_len)` pointer
     -- with no validity invariant on its target: unlike `&str` / `&mut str`,
@@ -1682,7 +1814,7 @@ mutual
         isOwnedDataTyV2 (.option inner)
     | .struct_ l fs =>
       isOwnedDataTyV2 (.struct_ l fs) || isPtrOrRefStructTyV2 (.struct_ l fs) ||
-        isIteratorReceiverV2 (.struct_ l fs)
+        isIteratorReceiverV2 (.struct_ l fs) || isSeekEnv (.struct_ l fs)
     | .union_ l fs => isSupportedV2DataTy (.union_ l fs)
     | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
     | .adtEnum l vs =>
@@ -1883,7 +2015,11 @@ noncomputable def isLeafFactoryRef : MirTy → Bool
   | .ref .shared t => isLeafFactory t
   | _ => false
 
+-- Storage errors may reside in an immediate Result even when part of
+-- their representation cannot be stored. Restrict inspection references
+-- to checked cursor signatures. They are never ordinary storage types.
 noncomputable def isTxnLocal (t : MirTy) : Bool :=
+  isStatusRef t ||
   isTxnRef t || isTxnRecord t || isServiceArcRef t || isLeafFactory t || isLeafFactoryRef t
 
 /-- A builder has two shared services and one vector of pairs or keys.
@@ -1897,43 +2033,6 @@ noncomputable def isServiceBufferV2 : MirTy → Bool
       Nat.beq (data.filter isBorrowingVectorV2).length 1 &&
       data.all (fun t => isOwnedDataTyV2 t || isBorrowingVectorV2 t)
   | _ => false
-
-/-- Integer-only records in a branch's child vector. No field can
-contain borrowed data, provenance, an owned buffer or an UnsafeCell.
-The second layer accounts for the page number paired with a checksum. -/
-noncomputable def isIntegerRecordTb : MirTy → Bool
-  | .struct_ _ fs => !fs.isEmpty && fs.all fun f =>
-    match f with
-    | .int _ _ => true
-    | .struct_ _ xs => !xs.isEmpty && xs.all fun x =>
-      match x with
-      | .int _ _ => true
-      | _ => false
-    | _ => false
-  | _ => false
-
-/-- Pair of ranges with rustc-checked word order and no padding. -/
-noncomputable def isRangePairV2 : MirTy → Bool
-  | .struct_ ⟨id, 32, 3, [0, 16]⟩ [.range (.int .isize false),
-      .range (.int .isize false)] => Nat.ble id 4294967295
-  | _ => false
-
-/-- The first three words of this private header encode capacity,
-pointer and head. Unused slots can be uninitialized, including the
-entire prefix before the head. See readDequeV2. -/
-noncomputable def dequeSlotV2 : MirTy → Option MirTy
-  | .struct_ ⟨8589934594, 32, 3, [0, 24]⟩ [.vec slot, .int .isize false] =>
-    match slot with
-    | .union_ ⟨_, 32, 3, [0, 0]⟩ [.unit, .array (.int .isize false) 4] => some slot
-    | _ => none
-  | _ => none
-
-/-- IntoIter may keep the original bytes of consumed records because
-they are private and need no drop glue. The captured instance must
-use Global. See nextRecordV2 for the corresponding Rust code. -/
-noncomputable def isStorageRecord : MirTy → Bool
-  | .range (.int .isize false) => true
-  | t => isIntegerRecordTb t || isRangePairV2 t
 
 noncomputable def isRecordIntoIter : MirTy → Bool
   | .struct_ ⟨id, 32, 3, [0, 24]⟩ [.vec e, .int .isize false] =>
@@ -1977,11 +2076,6 @@ noncomputable def isSplicedChild : MirTy → Bool
     Nat.ble l.id 4294967295 && isStorageRecord page
   | _ => false
 
-noncomputable def isPathElement : MirTy → Bool
-  | .struct_ l [.opaqueHandle h, .int .isize false] =>
-    Nat.ble l.id 4294967295 && opaqueHandleAdmitted h
-  | _ => false
-
 /-- Both directions use a private half-open interval. The vector
 retains its capacity and current upper bound. The second field
 stores the lower bound. Drop frees a drained buffer. Nonempty
@@ -2015,7 +2109,7 @@ noncomputable def isSharedRecordCursor : MirTy → Bool
       [.ref .shared (.slice (.range (.int .isize false))), .int .isize false] =>
     sliceIteratorIdV2 id
   | .struct_ ⟨id, 16, 3, [0]⟩ [.ref .shared (.slice e)] =>
-    sliceIteratorIdV2 id && isSharedRecord e
+    sliceIteratorIdV2 id && (isSharedRecord e || isPathElement e)
   | _ => false
 
 noncomputable def isRecordCursorLocal : MirTy → Bool
@@ -2235,7 +2329,8 @@ noncomputable def isBufferViewV2 (pt : MirTy) : Bool :=
   isLeafFactory pt || isEntryMapperEnv pt ||
   isBorrowingBufferV2 pt || isServiceQueryV2 pt || isEntryViewV2 pt ||
     isServiceBufferV2 pt || isPairCursorV2 pt ||
-    isTxnRecord pt || isTableOwner pt || (arcServiceLayout pt).isSome
+    isTxnRecord pt || isTableOwner pt || (arcServiceLayout pt).isSome ||
+    isSeekEnv pt || isFetchEnv pt
 
 /-- A reader with a shared byte slice is a shared view only. In
 particular a user record with a single such field cannot stand in
@@ -2246,7 +2341,8 @@ noncomputable def isByteViewRefV2 : MirTy → Bool
       isServiceRefV2 (.ref mu pt) || isServiceBufferV2 pt || isBranchEnvV2 pt ||
       (Mutability.beq mu .shared &&
         (isEntryViewV2 pt || isRemovalPlanV2 pt || isSharedQueryEnv pt)) ||
-      isTxnRef (.ref mu pt) || isServiceArcRef (.ref mu pt)
+      isTxnRef (.ref mu pt) || isServiceArcRef (.ref mu pt) ||
+      isFetchEnv pt || (Mutability.beq mu .mut && isSeekEnv pt)
   | _ => false
 
 /-- A slice mapper stores a single shared borrow of a byte view. Both
@@ -2327,7 +2423,25 @@ Only the service contract can supply a byte slice for a handle. -/
 noncomputable def readerLocalsV2 (count : Nat) : List MirTy → Bool
   | ret :: first :: rest =>
     let ordinary := fun t => isSupportedV2LocalTy t || isReaderRefV2 t
-    if isBranchCallbackV2 first then
+    let scan := match count, first, rest with
+      | 1, .ref .mut (.struct_ _ [.vec e, .option (.int .isize false),
+          .opaqueHandle h, .enum hint]), _ =>
+        isStorageRecord e && opaqueHandleAdmitted h && enumAdmitted hint
+      | 3, .ref .shared frame, d :: .option (.int .isize false) :: _ =>
+        isPathElement frame && isSupportedV2DataTy d
+      | 4, .opaqueHandle h, pos :: .ref .mut (.vec e) :: .ref .mut fetch :: _ =>
+        opaqueHandleAdmitted h && isCursorPosition pos && isPathElement e && isFetchEnv fetch
+      | _, _, _ => false
+    if scan then isOwnedDataTyV2 ret && rest.all (fun t =>
+      ordinary t || isCursorPosition t || isMapLocalV2 t)
+    -- Endpoint lookups pass an owned lease and the current depth.
+    else if Nat.beq count 3 && isCachedReaderV2 first then
+      match rest with
+      | .opaqueHandle l :: .int .isize false :: temps =>
+        opaqueHandleAdmitted l && isOwnedDataTyV2 ret &&
+          temps.all (fun t => isMapLocalV2 t || isReaderRefV2 t)
+      | _ => false
+    else if isBranchCallbackV2 first then
       Nat.beq count 2 && (isSplicedChild ret || isStorageRecord ret || isChildViewV2 ret) &&
         (match rest with | .int .isize false :: _ => true | _ => false) &&
         rest.all (fun t => ordinary t || match t with
@@ -2338,6 +2452,7 @@ noncomputable def readerLocalsV2 (count : Nat) : List MirTy → Bool
     else if isReaderRefV2 first then
       (Nat.beq count 1 || (Nat.beq count 2 && match rest with
         | .int .isize false :: _ | .ref .shared (.slice (.int .i8 false)) :: _ => true
+        | t :: _ => isCursorPosition t
         | _ => false)) && isSupportedV2LocalTy ret && rest.all ordinary
     else match ret, first, rest with
       | .unit, .ref .mut (.struct_ l fields), view :: temps =>
@@ -2368,7 +2483,15 @@ noncomputable def serviceLocalsV2 (count : Nat) : List MirTy → Bool
 forward them or read a size for planning. No borrow escapes. -/
 noncomputable def transactionLocalsWith (buffer : MirTy → Bool) (count : Nat) : List MirTy → Bool
   | ret :: first :: rest =>
-    if isTxnRecord ret then
+    -- A table method may have the same number of temporaries. Only a
+    -- read cursor inspecting its status uses this special signature.
+    let inspection := match first, rest with
+      | .ref .mut cursor, [arg, .unit, .bool, .ref .shared status] =>
+        isReadCursor cursor && isStatusRef (.ref .shared status) &&
+          Nat.beq count 2 && MirTy.beq arg status && MirTy.beq ret arg
+      | _, _ => false
+    if inspection then true
+    else if isTxnRecord ret then
       match ret with
       | .struct_ _ fields =>
         Nat.beq count 4 && MirTy.beqList (fields.take 4) ((first :: rest).take 4) &&
@@ -2589,6 +2712,8 @@ noncomputable def byteViewLocalsV2 (count : Nat) : List MirTy → Bool
        ((MirTy.beq ret .bool && pageSpaceQuery (rest.take count)) ||
         forwardingInputsV2 ret (rest.take count) ||
          (match ret, rest.take count with
+          | _, [.ref .shared leaf, .int .isize false] =>
+            isLeafCursor leaf && isOwnedDataTyV2 ret
           | .unit, [.ref .mut pt, .ref .shared (.slice (.int .isize false))] =>
             isByteViewRefV2 (.ref .mut pt)
           | .unit, [.ref .mut pt, plan] =>
@@ -2600,7 +2725,7 @@ noncomputable def byteViewLocalsV2 (count : Nat) : List MirTy → Bool
            match t with
            | .ref _ (.vec _) => false
            | .ref _ (.slice (.int .i8 false)) => true
-           | _ => isByteViewRefV2 t || isSupportedV2DataTy t)))
+           | _ => isByteViewRefV2 t || isSupportedV2DataTy t || isCursorPosition t)))
   | [] => false
 
 mutual

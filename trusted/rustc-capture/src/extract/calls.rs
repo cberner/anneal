@@ -900,6 +900,40 @@ pub(super) fn terminator<'tcx>(
                         return Err(format!("intrinsic {path} requires target-feature {feature}"));
                     }
                 }
+                // "self.len = len;" precedes "ptr::drop_in_place(s);".
+                // The contract covers the destructor of each removed
+                // lease in order at its original address, retaining
+                // capacity and the untouched prefix. Clear removes all.
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L1814-L1836
+                // Clear first updates "self.len = 0;".
+                // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L3028-L3046
+                if matches!(
+                    path.as_str(),
+                    "alloc::vec::Vec::<T, A>::clear" | "alloc::vec::Vec::<T, A>::truncate"
+                ) && !in_cleanup
+                    && matches!(unwind, mir::UnwindAction::Unreachable)
+                    && let Some(dst) = destination.as_local()
+                    && generic_args.len() == 2
+                    && is_global_allocator(tcx, generic_args.type_at(1))
+                    && let Ok(id) = super::SnapshotOp::frame_id(tcx, generic_args.type_at(0))
+                    && let Ok(Some(instance)) =
+                        ty::Instance::try_resolve(tcx, typing_env, callee_did, generic_args)
+                    && matches!(instance.def, ty::InstanceKind::Item(did) if did == callee_did)
+                {
+                    crate::extract::codegen_attrs_for_def(tcx, callee_did, false)?;
+                    let op = if path.ends_with("::clear") {
+                        super::SnapshotOp::ClearPath(id)
+                    } else {
+                        super::SnapshotOp::TruncatePath(id)
+                    };
+                    return Ok(RawTerminator::SnapshotCall {
+                        op,
+                        args,
+                        dst: dst.as_u32(),
+                        target: Some(target_bb.as_u32()),
+                        unwind: ir::UnwindAction::Unreachable,
+                    });
+                }
                 // The service assumption must cover the increment and
                 // any abort on reference-count overflow. The sysroot
                 // clone is the only operation that duplicates the token.

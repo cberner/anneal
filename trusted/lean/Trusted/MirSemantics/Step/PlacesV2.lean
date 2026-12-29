@@ -1641,13 +1641,15 @@ noncomputable def isPairCursorRefV2 : MirTy → Bool
 /-- Private locals extend the ordinary type grammar only for unprojected
 reads. A fresh vector with borrowing elements can move into an aggregate.
 Copying its ownership would leave two owners of the same allocation. -/
+-- The status check borrows a local Result. Reading the shared
+-- pointer does not copy the error payload.
 noncomputable def unsupportedLocalReadV2 (isMove : Bool) (ty : MirTy) : Bool :=
   !isSupportedV2LocalTy ty && !isByteViewRefV2 ty &&
     !isPrefixLocalV2 ty && !isIndexLocalV2 ty &&
     !isPairCursorRefV2 ty && !isRangeMetadataV2 ty &&
     !isBranchCallbackV2 ty && !isBranchEnvV2 ty && !isChildViewV2 ty &&
     !isChildOptionV2 ty && !isBoundComparison ty && !isLeafFactoryRef ty &&
-    !isLeafFactory ty &&
+    !isLeafFactory ty && !isStatusRef ty &&
     !(isSplitLoanV2 ty && !isBufferCursorV2 ty) &&
     !(isMove && (isRingCursorV2 ty || isEntryMapV2 ty || isEntryMapperEnv ty ||
       isSharedQueryEnv ty || isGuardEnv ty || isLeaseMapper ty || isRangeMapV2 ty ||

@@ -354,6 +354,7 @@ theorem ByteArrayV2.refValid {t : MirTy} {n : Nat} (h : ByteArrayV2 t n)
     (list_drop_take_len _ _ _ hAcc.bounds) hI
   rw [refValidInMem_ptr_eq m .shared t p hP.noNested hP.notFmt]
   unfold refPtrBody
+  refine stepF (by cases h <;> rfl) ?_
   rw [h.layout.1, hId]
   dsimp only
   rw [hAcc.find]

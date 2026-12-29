@@ -48,7 +48,7 @@ private theorem slice_ref (valid : ValidEntryArgsTb retainBody (request cm aid o
     [accessor,Retained.indexSlice] = true at ok
   change entryRefsValidTb {} (entryMemoryWithCaller cm) 1 [accessor,Retained.indexSlice]
     [argument aid off,.slicePtr q l] [] = true at refs
-  have right := bool_and_left (bool_and_right (bool_and_left refs))
+  have right := bool_and_left (bool_and_left (bool_and_right (bool_and_left refs)))
   change (match refValidInMemTb (entryMemoryWithCaller cm) .shared indicesTy
       (.slicePtr q l) {} none [] with
     | .ok () => true | .error _ => false) = true at right

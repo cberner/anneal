@@ -1614,12 +1614,21 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 _ => return Err(format!("unsupported core call `{path}`")),
             })
         }
-        "core::ptr::const_ptr::<impl *const T>::cast" => Ok(ir::CoreCallOp::PtrCast {
-            mutability: ir::Mutability::Shared,
-        }),
-        "core::ptr::mut_ptr::<impl *mut T>::cast" => Ok(ir::CoreCallOp::PtrCast {
-            mutability: ir::Mutability::Mut,
-        }),
+        "core::ptr::const_ptr::<impl *const T>::cast" => {
+            Ok(ir::CoreCallOp::PtrCast { mutability: ir::Mutability::Shared })
+        }
+        "core::ptr::mut_ptr::<impl *mut T>::cast" => {
+            Ok(ir::CoreCallOp::PtrCast { mutability: ir::Mutability::Mut })
+        }
+        // Both arguments have already been evaluated. Only usize has
+        // an admitted contract here, so the false arm needs no drop.
+        // "if self { Some(t) } else { None }"
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/bool.rs#L36-L38
+        "core::bool::<impl bool>::then_some"
+            if fn_args.len() == 1 && fn_args[0].as_type() == Some(tcx.types.usize) =>
+        {
+            Ok(ir::CoreCallOp::BoolThenSome)
+        }
         "core::option::Option::<T>::is_some" => {
             let inner_ty = fn_args
                 .first()
@@ -1784,8 +1793,9 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                         && (path.ends_with("::expect")
                             || fn_args[0].as_type().is_some_and(|t| {
                                 ty(tcx, t).is_ok_and(|t| {
-                                    path.ends_with("::as_ref")
-                                        && (t.is_half_open_usize_range() || t.is_lease_record())
+                                    (path.ends_with("::as_ref")
+                                        && (t.is_half_open_usize_range() || t.is_lease_record()))
+                                        || t.is_leaf_cursor()
                                 })
                             })))) =>
         {
@@ -2288,7 +2298,13 @@ pub(in crate::extract) fn core_call_op<'tcx>(
         }
         "alloc::vec::Vec::<T, A>::push" | "alloc::vec::Vec::<T>::push" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;
-            Ok(ir::CoreCallOp::VecPush)
+            // A path element moves a page owner into the buffer. Distinguish
+            // that operation before the interpreter consumes the operands.
+            let path_element = fn_args
+                .types()
+                .next()
+                .is_some_and(|t| ty(tcx, t).is_ok_and(|elem| elem.is_path_element()));
+            Ok(if path_element { ir::CoreCallOp::VecPushPath } else { ir::CoreCallOp::VecPush })
         }
         "alloc::vec::Vec::<T, A>::resize" | "alloc::vec::Vec::<T>::resize" => {
             check_alloc_global_arg(tcx, fn_args, 1, &path)?;

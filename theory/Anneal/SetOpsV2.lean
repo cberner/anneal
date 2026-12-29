@@ -134,6 +134,7 @@ theorem setRef_valid {m : MemoryState} {r : Mutability} {w : IntWidth}
         contains_ne (fun hE => h.ne (by rw [hb, hE])))
   rw [refValidInMem_ptr_eq m r _ p rfl rfl]
   unfold refPtrBody
+  refine stepF rfl ?_
   rw [hS.layout, h.id]
   dsimp only
   rw [h.acc.find]
@@ -283,7 +284,8 @@ theorem readRef_int {m : MemoryState} {w : IntWidth} {s : Bool} {p : PtrVal}
   have hR := h
   rw [refValidInMem_ptr_eq m .shared _ p rfl rfl] at hR
   unfold refPtrBody at hR
-  rw [iteF _ (show isKeyEnumReceiverV2 (.int w s) = false from rfl)] at hR
+  rw [iteF _ (show isCursorOption (.int w s) = false from rfl),
+    iteF _ (show isKeyEnumReceiverV2 (.int w s) = false from rfl)] at hR
   let ⟨_, hR⟩ := of_err_ite hR
   rw [layout_int] at hR
   dsimp only at hR
@@ -487,6 +489,7 @@ theorem LocalAtV2.refValid_int {m m' : MemoryState} {w : IntWidth} {s : Bool}
   let ⟨bits, hD, _⟩ := decode_int (s := s) hLen hI
   rw [refValidInMem_ptr_eq m' r _ _ rfl rfl]
   unfold refPtrBody
+  refine stepF rfl ?_
   rw [layout_int]
   dsimp only
   rw [h.acc.find]

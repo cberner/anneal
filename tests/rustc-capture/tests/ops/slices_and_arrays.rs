@@ -2241,26 +2241,35 @@ fn maps_byte_bounds_only_with_the_checked_vec_view() {
             b.as_ref().map(Vec::as_slice)
         }
     "#;
-    let fixture = Capture::new(src);
-    let out = fixture
-        .command()
-        .args(["--experimental-tree-borrows", "--panic=abort", "--select=view"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
-    let lean = fixture.lean_source();
-    assert_eq!(lean.matches("CoreCallOp.boundMapBytes").count(), 1);
-    assert_eq!(lean.matches("CoreCallOp.boundAsRef").count(), 1);
-    for name in ["custom", "indirect", "wrong", "view"] {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
         let fixture = Capture::new(src);
-        let mut cmd = fixture.command();
-        if name != "view" {
-            cmd.arg("--experimental-tree-borrows");
+        let out = fixture
+            .command()
+            .args(flags)
+            .args(["--panic=abort", "--select=view"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        let lean = fixture.lean_source();
+        assert_eq!(lean.matches("CoreCallOp.boundMapBytes").count(), 1);
+        assert_eq!(lean.matches("CoreCallOp.boundAsRef").count(), 1);
+        for (name, reason) in [
+            ("custom", "expected Vec::as_slice as the Bound::map mapper"),
+            ("indirect", "expected a constant function item for Bound::map"),
+            ("wrong", "outside the Profile v2 owned data fragment"),
+        ] {
+            let fixture = Capture::new(src);
+            let out = fixture
+                .command()
+                .args(flags)
+                .args(["--panic=abort", "--select", name])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+            assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
+            assert!(stdout(&out).contains(reason), "{name}: {out:?}");
+            fixture.assert_no_capture_artifacts();
         }
-        let out = cmd.args(["--panic=abort", "--select", name]).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
-        assert_eq!(status(&out)["status"], "unsupported", "{name}: {out:?}");
-        fixture.assert_no_capture_artifacts();
     }
 }
 

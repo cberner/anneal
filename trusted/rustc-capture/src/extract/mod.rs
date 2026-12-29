@@ -121,6 +121,9 @@ pub(crate) enum SnapshotOp {
     Drop,
     CloneOwner(u32),
     DropOwner(u32),
+    ClearPath(u32),
+    TruncatePath(u32),
+    DropPath(u32),
 }
 
 impl SnapshotOp {
@@ -133,7 +136,12 @@ impl SnapshotOp {
     pub(crate) fn owner(self) -> Option<LocalDefId> {
         match self {
             Self::CloneOwner(id) | Self::DropOwner(id) => Some(Self::local(id)),
-            Self::Clone | Self::Bytes | Self::Drop => None,
+            Self::Clone
+            | Self::Bytes
+            | Self::Drop
+            | Self::ClearPath(_)
+            | Self::TruncatePath(_)
+            | Self::DropPath(_) => None,
         }
     }
 
@@ -148,6 +156,15 @@ impl SnapshotOp {
             Self::Drop => "snapshot::<alloc::sync::Arc<[u8]>>::drop".into(),
             Self::CloneOwner(id) => {
                 format!("shared::<{}>::clone", canonical_def_path(tcx, Self::local(id)))
+            }
+            Self::ClearPath(id) => {
+                format!("path::<{}>::clear", canonical_def_path(tcx, Self::local(id)))
+            }
+            Self::TruncatePath(id) => {
+                format!("path::<{}>::truncate", canonical_def_path(tcx, Self::local(id)))
+            }
+            Self::DropPath(id) => {
+                format!("path::<{}>::drop", canonical_def_path(tcx, Self::local(id)))
             }
             Self::DropOwner(id) => {
                 format!("shared::<{}>::drop", canonical_def_path(tcx, Self::local(id)))
@@ -165,6 +182,38 @@ impl SnapshotOp {
     /// arc_ty checks this exact layout at every use.
     fn token() -> Result<ir::Ty> {
         ir::Ty::opaque_handle(Self::ID, 16, 3)
+    }
+
+    /// Vec uses the global allocator. Only a concrete, drop-free
+    /// frame wrapper with one registered lease and one usize can use
+    /// the external path operations. Dropping the lease itself may
+    /// have effects, all covered by the contract at the call site.
+    pub(super) fn frame_id<'tcx>(tcx: TyCtxt<'tcx>, raw: ty::Ty<'tcx>) -> Result<u32> {
+        let env = TypingEnv::fully_monomorphized();
+        let ty::Adt(adt, args) = *raw.kind() else { return Err("expected a frame".into()) };
+        if !adt.did().is_local()
+            || !args.is_empty()
+            || !adt.is_struct()
+            || adt.repr().packed()
+            || adt.has_dtor(tcx)
+            || !raw.is_freeze(tcx, env)
+            || !raw.is_unpin(tcx, env)
+            || !ty(tcx, raw)?.is_path_element()
+        {
+            return Err("invalid path frame".into());
+        }
+        let lease = adt.non_enum_variant().fields.iter().next().ok_or("empty frame")?;
+        let token = tcx
+            .try_normalize_erasing_regions(env, lease.ty(tcx, args))
+            .map_err(|_| "unresolved path lease")?;
+        if !matches!(*token.kind(), ty::Adt(def, _) if has_lease_drop_contract(def.did()))
+            || !token.needs_drop(tcx, env)
+            || !token.is_unpin(tcx, env)
+            || !token.is_freeze(tcx, env)
+        {
+            return Err("path elements require a lease with an explicit drop contract".into());
+        }
+        Ok(adt.did().expect_local().local_def_index.as_u32())
     }
 
     pub(crate) fn external(
@@ -190,9 +239,32 @@ impl SnapshotOp {
                 shared(token),
             ],
             Self::Drop | Self::DropOwner(_) => vec![ir::Ty::Unit, token],
+            Self::ClearPath(id) | Self::TruncatePath(id) | Self::DropPath(id) => {
+                let t = tcx
+                    .try_normalize_erasing_regions(
+                        TypingEnv::fully_monomorphized(),
+                        tcx.type_of(Self::local(id)).instantiate_identity(),
+                    )
+                    .map_err(|_| "unresolved path frame")?;
+                let elem = types::with_aliasing_mode(mode, || {
+                    Self::frame_id(tcx, t)?;
+                    ty(tcx, t)
+                })?;
+                let vec = ir::Ty::Vec { elem: Box::new(elem) };
+                let param = if matches!(self, Self::DropPath(_)) {
+                    vec
+                } else {
+                    ir::Ty::Ref { mutability: ir::Mutability::Mut, pointee: Box::new(vec) }
+                };
+                let mut tys = vec![ir::Ty::Unit, param];
+                if matches!(self, Self::TruncatePath(_)) {
+                    tys.push(ir::Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false }));
+                }
+                tys
+            }
         };
         ir::Body::try_new_external_stub_with_abi_mode_and_vtables(
-            1,
+            tys.len() - 1,
             false,
             tys,
             format!("rust-path-v1::{}", self.path(tcx)),

@@ -297,8 +297,34 @@ fn shared_vec<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> bool {
                     Ty::Vec { elem } if elem.is_shared_record()))))
 }
 
+// Compare borrowed lease paths. The rhs is the pinned Global Vec
+// reference impl, which forwards "self.iter()". No local adapter
+// can expose or alter either slice cursor.
+// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L3977-L3984
+fn path_iter<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<Ty> {
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    if core_def_path(tcx, adt.did())? != "core::slice::iter::Iter" {
+        return None;
+    }
+    let elem = lower_ty(tcx, args.types().next()?).ok()?;
+    elem.is_path_element().then_some(elem)
+}
+
+fn path_zip<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Option<Ty> {
+    let ty::Adt(adt, args) = *t.kind() else { return None };
+    if core_def_path(tcx, adt.did())? != "core::iter::adapters::zip::Zip" {
+        return None;
+    }
+    let [a, b] = args.as_slice() else { return None };
+    if a != b {
+        return None;
+    }
+    path_iter(tcx, a.as_type()?)
+}
+
 fn shared_iter_element(elem: &Ty) -> bool {
-    matches!(elem, Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false }))
+    elem.is_path_element()
+        || matches!(elem, Ty::Int(ir::IntTy { width: ir::IntWidth::Isize, signed: false }))
         || elem.is_shared_record()
         || elem.is_borrowing_vec_element()
         || elem.is_byte()
@@ -316,6 +342,10 @@ fn tb_iterator_op<'tcx>(
     let range = is_usize_range(tcx, t)
         && matches!(*t.kind(), ty::Adt(adt, _)
             if matches!(core_range(tcx, adt.did()), Some(CoreRange::Range)));
+    let rev = matches!(*t.kind(), ty::Adt(adt, params)
+        if core_def_path(tcx, adt.did()).as_deref() == Some("core::iter::adapters::rev::Rev")
+        && params.len() == 1 && params[0].as_type().is_some_and(|x|
+            lower_ty(tcx, x).is_ok_and(|r| r.is_half_open_usize_range())));
     let elem = |t| stored_element(tcx, t).is_ok_and(|e| shared_iter_element(&e));
     let shared_slice = |t: ty::Ty<'tcx>| {
         matches!(*t.kind(), ty::Ref(_, s, rustc_ast::Mutability::Not)
@@ -332,10 +362,11 @@ fn tb_iterator_op<'tcx>(
         "core::iter::traits::iterator::Iterator::next" if pair_cursor(tcx, t).is_some() => {
             CoreCallOp::VecIntoIterNext
         }
-        "core::iter::traits::collect::IntoIterator::into_iter" if range => {
+        "core::iter::traits::iterator::Iterator::rev" if range => CoreCallOp::RangeRev,
+        "core::iter::traits::collect::IntoIterator::into_iter" if range || rev => {
             CoreCallOp::RangeIntoIter
         }
-        "core::iter::traits::iterator::Iterator::next" if range => CoreCallOp::RangeNext,
+        "core::iter::traits::iterator::Iterator::next" if range || rev => CoreCallOp::RangeNext,
         // The blanket method forwards "(**self).len()" to the concrete
         // Range<usize>. Neither reference is moved out of its slot.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/traits/exact_size.rs#L154-L157
@@ -488,6 +519,28 @@ pub(in crate::extract) fn iterator_call<'tcx>(
         return checked_iterator_op(tcx, env, def, args, &path, CoreCallOp::SliceMap);
     }
     let zip = path == "core::iter::traits::iterator::Iterator::zip";
+    if current_aliasing_mode() != AliasingMode::ConcurrentV2 {
+        if zip
+            && args.len() == 2
+            && let Some(frame) = path_iter(tcx, t)
+            && let Some(rhs) = args[1].as_type()
+            && matches!(*rhs.kind(), ty::Ref(_, vec, rustc_ast::Mutability::Not)
+                if matches!(*vec.kind(), ty::Adt(a, ga)
+                    if core_or_alloc_def_path(tcx, a.did()).as_deref() == Some("alloc::vec::Vec")
+                    && ga.len() == 2 && is_global_allocator(tcx, ga.type_at(1))
+                    && lower_ty(tcx, ga.type_at(0)).is_ok_and(|elem| elem == frame)))
+        {
+            return checked_iterator_op(tcx, env, def, args, &path, CoreCallOp::SliceZip);
+        }
+        if args.len() == 1 && path_zip(tcx, t).is_some() {
+            let op = match path.as_str() {
+                "core::iter::traits::collect::IntoIterator::into_iter" => CoreCallOp::SliceIntoIter,
+                "core::iter::traits::iterator::Iterator::next" => CoreCallOp::SliceNext,
+                _ => return Ok(None),
+            };
+            return checked_iterator_op(tcx, env, def, args, &path, op);
+        }
+    }
     if zip && super::zip_prefix::zip_args(tcx, args) {
         return checked_iterator_op(tcx, env, def, args, &path, CoreCallOp::SliceZip);
     }
@@ -1070,10 +1123,9 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
         Some(name @ ("core::slice::iter::Iter" | "core::slice::iter::Windows"))
             if tb
                 || name == "core::slice::iter::Windows"
-                || args
-                    .types()
-                    .next()
-                    .is_some_and(|e| lower_ty(tcx, e).is_ok_and(|t| t.is_shared_record())) =>
+                || args.types().next().is_some_and(|e| {
+                    lower_ty(tcx, e).is_ok_and(|t| t.is_shared_record() || t.is_path_element())
+                }) =>
         {
             let Some(raw_elem) = args.types().next() else { return Ok(None) };
             let elem = lower_ty(tcx, raw_elem)?;
@@ -1095,6 +1147,16 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
             } else {
                 vec![slice]
             }
+        }
+        _ if let Some(elem) = path_zip(tcx, inner) => {
+            let s = Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice { elem: Box::new(elem) }),
+            };
+            // The TrustedRandomAccess specialization keeps a
+            // shared index and minimum length: "Zip { a, b, index: 0, len }".
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/iter/adapters/zip.rs#L291-L315
+            vec![s.clone(), s, u.clone(), u]
         }
         _ if enumerated_ranges(tcx, inner) => {
             let iter = args.type_at(0);
@@ -1140,7 +1202,22 @@ pub(in crate::extract) fn slice_iter_local<'tcx>(
     let word = ir::TargetLayout::current().pointer_bytes();
     let offsets = match fields.as_slice() {
         [Ty::Vec { .. }, _] => vec![0, 3 * word],
-        [_, Ty::Ref { .. }, _] => vec![0, 2 * word, 4 * word],
+        [_, _, _, _] => {
+            let offsets = vec![0, 2 * word, 4 * word, 5 * word];
+            if layout.fields.count() != 4
+                || offsets
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &offset)| layout.fields.offset(i).bytes() as usize != offset)
+                || word != 8
+                || layout.size.bytes() != 48
+                || layout.align.abi.bytes() != 8
+            {
+                return Err(format!("unexpected random-access Zip layout: {inner:?}"));
+            }
+            offsets
+        }
+        [_, _, Ty::Ref { .. }] | [_, Ty::Ref { .. }, _] => vec![0, 2 * word, 4 * word],
         _ => [0, 2 * word, 3 * word][..fields.len()].to_vec(),
     };
     let checked_struct = if tb

@@ -1828,6 +1828,8 @@ pub enum CoreCallOp {
     },
     RangeInclusiveNew,
     RangeRev,
+    ResultMapSome,
+    BoolThenSome,
     RangeIntoIter,
     RangeNext,
     /// `Cow::deref` and `Cow::as_ref`. The operations on a `Cow` are those on
@@ -1966,6 +1968,7 @@ pub enum CoreCallOp {
     },
     VecLen,
     VecPush,
+    VecPushPath,
     VecResize,
     VecExtendFromSlice,
     VecIndex,

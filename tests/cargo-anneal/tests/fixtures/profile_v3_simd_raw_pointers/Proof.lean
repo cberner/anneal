@@ -429,10 +429,12 @@ theorem block7 (h : Runs e.spans root e.names tb frames (script.drop 18))
     refine caller_safe (args_valid rfl rfl (refs_of_list ?_ rfl))
       (places_kept rfl rfl) ((bool_and_iff _ _).mpr
         ⟨(bool_and_iff _ _).mpr ⟨ha', (bool_and_iff _ _).mpr ⟨hb', rfl⟩⟩, rfl⟩)
-    show ((match refValidInMem (entryMemoryWithCaller (e.after m)) .shared array
-        e.a with | .ok () => true | .error _ => false) &&
-      ((match refValidInMem (entryMemoryWithCaller (e.after m)) .mut array e.b
-        with | .ok () => true | .error _ => false) && true)) = true
+    -- Each array reference passes the additional cursor-loan check
+    -- by its type. The two memory checks still have to succeed.
+    show (((match refValidInMem (entryMemoryWithCaller (e.after m)) .shared array
+        e.a with | .ok () => true | .error _ => false) && true) &&
+      (((match refValidInMem (entryMemoryWithCaller (e.after m)) .mut array e.b
+        with | .ok () => true | .error _ => false) && true) && true)) = true
     rw [ha, hb]
     rfl
   refine done (Eq.trans (return_ ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl rfl
@@ -674,7 +676,7 @@ theorem xor32_args {q : Query} (h : ClaimEntryTb Captured.body_1 q) :
     unfold tbRefsValidList at h
     have h2 := bool_and_right h
     unfold tbRefsValidList at h2
-    exact ⟨bool_and_left h, bool_and_left h2⟩
+    exact ⟨bool_and_left (bool_and_left h), bool_and_left (bool_and_left h2)⟩
   have ok : ∀ {r : Except FaultKind Unit},
       (match r with | .ok () => true | .error _ => false) = true →
       r = .ok () := fun {r} h => by

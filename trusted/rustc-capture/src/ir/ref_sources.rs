@@ -70,6 +70,7 @@ impl CoreCallOp {
             | Self::OptionTake { .. }
             | Self::OptionUnwrap { .. }
             | Self::OptionExpect { .. }
+            | Self::ResultMapSome
             | Self::OptionFallback { .. }
             | Self::TryBranchResult { .. }
             | Self::TryBranchOption { .. }
@@ -351,6 +352,8 @@ impl CoreCallOp {
             | Self::ArrayEq { .. }
             | Self::ArrayTryFromSlice { .. }
             | Self::VecLen
+            | Self::BoolThenSome
+            | Self::VecPushPath
             | Self::VecPush
             | Self::VecResize
             | Self::VecExtendFromSlice

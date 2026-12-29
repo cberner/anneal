@@ -1671,7 +1671,11 @@ fn ty_in_position<'tcx>(
                 && (elem.contains_iterator() || super::adapters::is_adapter_ty(tcx, arg_ty))
                 && elem.is_ref_data_v2();
             let option = ir::Ty::Option { elem: Box::new(elem) };
-            if current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+            if (current_aliasing_mode() == ir::AliasingMode::TreeBorrowsV3
+                || current_aliasing_mode() == ir::AliasingMode::NoAliasingV2
+                    && matches!(&option, ir::Ty::Option { elem }
+                        if matches!(&**elem, ir::Ty::Ref { mutability: ir::Mutability::Shared,
+                            pointee } if pointee.is_cursor())))
                 && needs_enum_layout
                 && (shared || option.v2_layout().is_none())
             {
@@ -3312,14 +3316,19 @@ pub(super) fn adt_enum_ty<'tcx>(
                 && !bound
                 && !shared_ref_field
                 && !no_ptr(field_raw)
+                // The key and value parameters of a cursor may be
+                // references which occur only in PhantomData. Verify
+                // the lowered payload and all nested fields here.
+                && !(local && n == 3 && vidx.as_usize() == 1
+                    && field_ty.as_ref().is_ok_and(|p| p.is_cursor() && p.owned_lease_payload()))
                 && !(is_core_option(tcx, adt.did())
-                    && field_ty.as_ref().is_ok_and(ir::Ty::is_owned_data))
-                && !(matches!(
-                    core_def_path(tcx, adt.did()).as_deref(),
-                    Some("core::result::Result" | "core::ops::control_flow::ControlFlow")
-                ) && field_ty
-                    .as_ref()
-                    .is_ok_and(|ty| ty.owned_lease_payload() || ty.is_split_tuple()))
+                    && field_ty.as_ref().is_ok_and(|t| t.is_owned_data() ||
+                        matches!(t, ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }
+                            if pointee.is_cursor() && pointee.owned_lease_payload())))
+                && !(matches!(core_def_path(tcx, adt.did()).as_deref(),
+                        Some("core::result::Result" | "core::ops::control_flow::ControlFlow"))
+                    && field_ty.as_ref().is_ok_and(|ty|
+                        ty.owned_lease_payload() || ty.is_split_tuple()))
             {
                 return Err(format!(
                     "enum field {index:?} of type {field_raw:?} contains a reference or raw \

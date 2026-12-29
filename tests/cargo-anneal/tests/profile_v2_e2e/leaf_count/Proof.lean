@@ -79,7 +79,7 @@ private theorem input {q : Query} (valid : ValidEntryArgsTb body_0 q) (plain : S
     change w = .isize at width
     subst w v
     rw [eq] at refs
-    have good := bool_and_left (bool_and_left refs)
+    have good := bool_and_left (bool_and_left (bool_and_left refs))
     let m := entryMemoryWithCaller q.callerMem
     have ref : refValidInMemTb m .shared ty_0 (.ptr ⟨id, off, .isize⟩) {} none [] =
         .ok () := by

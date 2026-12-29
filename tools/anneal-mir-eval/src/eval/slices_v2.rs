@@ -908,7 +908,9 @@ fn slice_iterator_item(sty: &StructTy) -> Option<Ty> {
         [s] => elem_ref(s),
         [s, Ty::NonZero(IntTy::USIZE)] => Some(s.clone()),
         [s, n] if n.is_usize() => Some(pair(n.clone(), elem_ref(s)?)),
-        [s, t] => Some(pair(elem_ref(s)?, elem_ref(t)?)),
+        [s, t] | [s, t, Ty::Int(IntTy::USIZE), Ty::Int(IntTy::USIZE)] => {
+            Some(pair(elem_ref(s)?, elem_ref(t)?))
+        }
         [s, w, Ty::Unit] if w.is_usize() => {
             slice_ref(s).filter(|(m, _)| *m == Mutability::Shared).map(|_| s.clone())
         }
@@ -1032,6 +1034,26 @@ fn exec_slice_next(
             next[0] = tail;
             Val::SlicePtr { ptr: *ptr, len: size }
         }
+        // The specialized Zip retains the two original slices. Only the
+        // index advances, bounded by the shorter slice at construction.
+        ([view, _, _, _], [a, b, Val::Scalar(i), Val::Scalar(n)])
+            if crate::value::is_path_zip(ty) =>
+        {
+            if i.bits >= n.bits {
+                return returned(Val::OptionVal(None));
+            }
+            let (_, elem) = slice_ref(view).ok_or_else(signature_mismatch)?;
+            let stride = elem_size(elem)?;
+            let at = |v: &Val| {
+                let Val::SlicePtr { ptr, len } = v else { return Err(signature_mismatch()) };
+                if i.bits >= u128::from(*len) {
+                    return Err(FaultDetail::undefined("path zip index exceeds a source slice"));
+                }
+                Ok(Val::Ptr(ptr_add_in_mem(mem, stride, *ptr, i.bits as u64)?))
+            };
+            next[2] = incremented(&vals[2])?;
+            Val::Tuple(vec![at(a)?, at(b)?])
+        }
         // `chunks_exact` yields a slice of `w` elements, and its `enumerate`
         // pairs that slice with the count.
         ([s_ty, w_ty, last_ty], [s, Val::Scalar(w), last])
@@ -1089,6 +1111,26 @@ fn exec_slice_next(
     returned(some(item))
 }
 
+fn vec_view(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    arg: &(Ty, Val),
+) -> Result<(Ty, Val), FaultDetail> {
+    let Some(buf @ Ty::Vec { elem }) = crate::value::shared_pointee(&arg.0) else {
+        return Err(signature_mismatch());
+    };
+    let Val::Vec { ptr, len, .. } =
+        super::cells_v2::load_pointee(mem, endian, Mutability::Shared, buf, &arg.1)?
+    else {
+        return Err(signature_mismatch());
+    };
+    let view = Ty::Ref {
+        mutability: Mutability::Shared,
+        pointee: Box::new(Ty::Slice { elem: elem.clone() }),
+    };
+    Ok((view, Val::SlicePtr { ptr, len }))
+}
+
 /// `execSliceIterator`'s constructors and adaptors.
 fn exec_make_iterator(
     mem: &MemoryState,
@@ -1109,6 +1151,15 @@ fn exec_make_iterator(
     };
     let (mut fields, mut vals): (Vec<Ty>, Vec<Val>);
     match (op, args) {
+        (CoreCallOp::SliceIter, [arg])
+            if matches!(crate::value::shared_pointee(&arg.0), Some(Ty::Vec { .. })) =>
+        {
+            if !crate::value::is_record_cursor(dst_ty) {
+                return Err(signature_mismatch());
+            }
+            let (view, slice) = vec_view(mem, endian, arg)?;
+            (fields, vals) = (vec![view], vec![slice]);
+        }
         (CoreCallOp::SliceIter, [(ty, s)]) => {
             (fields, vals) = (vec![ty.clone()], vec![s.clone()]);
         }
@@ -1180,6 +1231,21 @@ fn exec_make_iterator(
             (fields, vals) = state(iter, 1).or_else(chunks).ok_or_else(signature_mismatch)?;
             fields.push(usize_ty);
             vals.push(Val::usize_val(0));
+        }
+        (CoreCallOp::SliceZip, [(it @ Ty::Struct(s), Val::Tuple(xs)), arg])
+            if crate::value::is_path_zip(dst_ty) =>
+        {
+            let ([t], [left @ Val::SlicePtr { len: a, .. }]) = (s.fields.as_slice(), xs.as_slice())
+            else {
+                return Err(signature_mismatch());
+            };
+            let (view, right) = vec_view(mem, endian, arg)?;
+            let Val::SlicePtr { len: b, .. } = right else { return Err(signature_mismatch()) };
+            if !crate::value::is_record_cursor(it) || !t.structural_eq(&view) {
+                return Err(signature_mismatch());
+            }
+            fields = vec![t.clone(), view, usize_ty.clone(), usize_ty];
+            vals = vec![left.clone(), right, Val::usize_val(0), Val::usize_val((*a).min(b))];
         }
         (CoreCallOp::SliceZip, [left, right]) => {
             // `(iter, iter)` is also a two-cursor state, so the left side

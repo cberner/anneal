@@ -937,27 +937,53 @@ private theorem coreOutcome_toExcept_ofExcept
   | error k => rfl
   | ok r => cases r; rfl
 
+-- Only an ordinary push may use the allocation result directly.
+-- An owning cursor path has a separate call with a checked move.
+private noncomputable def pathPush (op : CoreCallOp) (args : List (MirTy × Val)) :=
+  match op, args with
+  | .vecPush, [(.ref .mut (.vec e), .ptr _), _] => isPathElement e
+  | _, _ => false
+
+private theorem ordinaryOutcome {m : MemoryState} {op : CoreCallOp}
+    {args : List (MirTy × Val)} {dstTy : MirTy} {out : CoreCallOutcome}
+    (ordinary : pathPush op args = false)
+    (h : execAllocCoreCallOutcome m op args dstTy = some out) :
+    execCoreCallOpWithMemOutcome m op args dstTy = out := by
+  unfold execCoreCallOpWithMemOutcome
+  rw [h]
+  dsimp only
+  split
+  · simp only [pathPush] at ordinary
+    rw [ordinary]
+    rfl
+  · rfl
+
 /-- An allocation call without a modeled panic path returns the result of
 `execAllocCoreCallInfallible`. -/
 private theorem execCoreCallOpWithMem_eq_allocInfallible {m : MemoryState}
     {op : CoreCallOp} {args : List (MirTy × Val)} {dstTy : MirTy}
     {e : Except FaultKind (Val × MemoryState)}
+    (ordinary : pathPush op args = false)
     (hO : execAllocCoreCallOutcome m op args dstTy =
       match execAllocCoreCallInfallible m op args dstTy with
       | some res => some (CoreCallOutcome.ofExcept res)
       | none => none)
     (h : execAllocCoreCallInfallible m op args dstTy = some e) :
     execCoreCallOpWithMem m op args dstTy = e := by
-  unfold execCoreCallOpWithMem execCoreCallOpWithMemOutcome
-  rw [hO, h]; exact coreOutcome_toExcept_ofExcept e
+  rw [h] at hO
+  unfold execCoreCallOpWithMem
+  rw [ordinaryOutcome ordinary (show execAllocCoreCallOutcome m op args dstTy =
+    some (CoreCallOutcome.ofExcept e) from hO)]
+  exact coreOutcome_toExcept_ofExcept e
 
 /-- An allocation call whose outcome is `.ok v m'` returns `.ok (v, m')`. -/
 private theorem execCoreCallOpWithMem_eq_allocOutcome {m m' : MemoryState}
     {op : CoreCallOp} {args : List (MirTy × Val)} {dstTy : MirTy} {v : Val}
+    (ordinary : pathPush op args = false)
     (h : execAllocCoreCallOutcome m op args dstTy = some (.ok v m')) :
     execCoreCallOpWithMem m op args dstTy = .ok (v, m') := by
-  unfold execCoreCallOpWithMem execCoreCallOpWithMemOutcome
-  rw [h]; rfl
+  unfold execCoreCallOpWithMem
+  rw [ordinaryOutcome ordinary h]; rfl
 
 private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     {mem mem2 mem3 : MemoryState} {cm : CallerMemory} {body : Body}
@@ -1064,7 +1090,7 @@ private theorem evalVecPush_u8_inBounds {m m1 m2 : MemoryState}
        (.int .i8 false, val)]
       .unit = .ok (.unit, m2) := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
@@ -1092,7 +1118,7 @@ private theorem evalVecLen_u8 {m : MemoryState} {reqMut : Mutability}
       [(.ref reqMut (.vec (.int .i8 false)),
           .ptr ⟨some vecAid, UInt64.ofNat 0, .isize⟩)]
       (.int .isize false) = .ok (usizeScalarVal len.toNat, m) := by
-  refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+  refine execCoreCallOpWithMem_eq_allocInfallible rfl rfl ?_
   unfold execAllocCoreCallInfallible evalVecLen
   try dsimp only
   rw [ite_bool_false (!MirTy.beq (.int .isize false) (.int .isize false)) rfl]

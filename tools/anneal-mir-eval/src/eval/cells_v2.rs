@@ -107,14 +107,14 @@ pub(super) fn replace_pointee(
 }
 
 /// `mem::swap` (`execMemSwap`).
-fn swap_pointees(
+pub(super) fn swap_pointees(
     mem: &mut MemoryState,
     moved: &mut MoveTracker<'_>,
     endian: TargetEndian,
     ty: &Ty,
     lhs: &Val,
     rhs: &Val,
-) -> OpResult {
+) -> Checked<()> {
     if !(is_sized_no_ref_v2(ty) || is_owned_data_ty_v2(ty)) {
         return Err(signature_mismatch());
     }
@@ -134,7 +134,7 @@ fn swap_pointees(
             store_indirect_tracked(mem, moved, endian, ty, place, val, true)?;
         }
     }
-    returned(Val::Unit)
+    Ok(())
 }
 
 /// Whether `ty` is a struct that only wraps `inner`, with its size and
@@ -234,7 +234,8 @@ pub(super) fn exec_cell_op_v2(
         (CoreCallOp::MemSwap { ty }, [(lhs_ty, lhs), (rhs_ty, rhs)]) => {
             let operands_ok = is_ref(lhs_ty, exclusive, ty) && is_ref(rhs_ty, exclusive, ty);
             ok_if(operands_ok && *dst_ty == Ty::Unit)?;
-            swap_pointees(mem, moved, endian, ty, lhs, rhs)
+            swap_pointees(mem, moved, endian, ty, lhs, rhs)?;
+            returned(Val::Unit)
         }
         (CoreCallOp::MemZeroed { ty }, []) => {
             let lay = layout_of_ty(ty, true).filter(|l| fits_isize(l.size));

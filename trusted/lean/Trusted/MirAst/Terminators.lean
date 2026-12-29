@@ -893,6 +893,8 @@ inductive CoreCallOp where
   | sliceNext
   | rangeInclusiveNew
   | rangeRev
+  | resultMapSome
+  | boolThenSome
   | rangeIntoIter
   | rangeNext
   | cowAsBytes
@@ -908,6 +910,10 @@ inductive CoreCallOp where
   | panicAbort
   | vecLen
   | vecPush
+  -- Vec::push of a cursor frame transfers the page owner. Check
+  -- the move before evaluating the arguments. See the push contract
+  -- in AllocContracts for growth and writes.
+  | vecPushPath
   | vecResize
   | vecExtendFromSlice
   | vecIndex
@@ -1055,6 +1061,12 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   `false` (`Option::is_some_and`, `library/core/src/option.rs:658-663`), and
   `Some(o)` gives `greater` for `Greater`, `orEqual` for `Equal`, and
   `!greater` for `Less`.
+- `.optionNoneOr` returns true on an empty Option and calls the
+  capture-free predicate on the shared payload otherwise.
+  rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  library/core/src/option.rs:707-712:
+  > None => true,
+  > Some(x) => f(x),
 - `.optionMapOr` evaluates the default eagerly and enters the
   capture-free FnOnce body only on Some. See `selectOptionMapOrV2`.
   rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
@@ -1069,8 +1081,9 @@ Borrows contract controls when to invoke it. Sources use `rust-lang/rust`
   library/core/src/bool.rs:65-67:
   > if self { Some(f()) } else { None }
 - `.optionMap` handles inherent `Option::map` on an index or a pair of
-  indices with a capture-free callback returning an index. Tree Borrows
-  also supports a pair as output or two nonempty, pointer-free structs.
+  indices with a capture-free callback returning an index. Both sequential
+  profiles also support two nonempty, pointer-free structs. Tree Borrows
+  additionally supports a pair as output.
   For a single index and an owned guard, accept a by-value environment
   containing only two shared loans. No destructor can run on None.
   rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
@@ -1118,6 +1131,7 @@ inductive CallVia where
   | boolThen
   | optionMap
   | optionMapOr
+  | optionNoneOr
   | windowsAll
   | mappedSum
   | extendMap

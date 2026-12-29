@@ -27,9 +27,10 @@ use crate::{
     target::TargetLayout,
     value::{
         FaultDetail, PtrVal, RecScope, UbClass, Val, drain_item, has_heap_handle_v2,
-        has_nested_heap_handle_v2, is_borrowed_key, is_byte_cow, is_key_enum_receiver,
-        is_opaque_val, is_owned_data_ty_v2, is_ref_holder_ty_v2, is_ref_place_ty_v2,
-        is_slice_iterator_state, is_string, needs_drop_v2, resolve_rec, vec_iter_item,
+        has_nested_heap_handle_v2, is_borrowed_key, is_byte_cow, is_cursor_option,
+        is_key_enum_receiver, is_loan_record, is_opaque_val, is_owned_data_ty_v2,
+        is_ref_holder_ty_v2, is_ref_place_ty_v2, is_slice_iterator_state, is_string,
+        is_table_owner, needs_drop_v2, resolve_rec, vec_iter_item,
     },
 };
 
@@ -393,6 +394,19 @@ impl NestedSpans<'_, '_> {
         }
     }
 
+    fn service(&mut self, inner: PtrVal) {
+        if let Some(id) = inner.alloc_id
+            && let Some(a) = self.mem.find(id)
+        {
+            self.out.push(RefAccessSpan {
+                is_mut: false,
+                alloc_id: id,
+                offset: 0,
+                size: a.bytes.len() as u128,
+            });
+        }
+    }
+
     fn reference(&mut self, is_mut: bool, pointee: &Ty, val: &Val) {
         match (pointee, val) {
             (Ty::Slice { elem }, Val::SlicePtr { ptr, len }) => {
@@ -404,28 +418,45 @@ impl NestedSpans<'_, '_> {
                     self.elems(is_mut, &concrete, *ptr, 1);
                 }
             }
-            (pt, Val::Ptr(ptr)) if crate::value::is_txn_record(pt) => {
+            (pt, Val::Ptr(ptr)) if is_table_owner(pt) => {
+                for v in read_elems(self.mem, self.endian, pt, *ptr, 1).iter().flatten() {
+                    self.value(true, is_mut, None, pt, v);
+                    for inner in super::table_arcs(self.mem, pt, v).iter().flatten() {
+                        self.service(*inner);
+                    }
+                }
+            }
+            (pt, Val::Ptr(ptr)) if crate::value::is_byte_view(pt) => {
+                // A shared reborrow of a writer exposes a shared slice.
+                // The remaining fields are counters, with no further loans.
+                if let Ok(vals) = read_elems(self.mem, self.endian, pt, *ptr, 1) {
+                    let start = self.out.len();
+                    for v in &vals {
+                        collect_ref_access_spans(self.mem.vtables(), pt, v, self.out);
+                    }
+                    for span in &mut self.out[start..] {
+                        span.is_mut &= is_mut;
+                    }
+                }
+            }
+            (pt, Val::Ptr(ptr)) if is_loan_record(pt, is_mut) => {
                 if let Ok(vals) = read_elems(self.mem, self.endian, pt, *ptr, 1) {
                     for v in &vals {
                         collect_ref_access_spans(self.mem.vtables(), pt, v, self.out);
-                        self.value(false, is_mut, None, pt, v);
+                        // Even a shared transaction receiver still carries
+                        // exclusive loans on the root and release queue.
+                        self.value(false, true, None, pt, v);
                     }
                 }
             }
             (pt, Val::Ptr(ptr)) if crate::value::arc_service_layout(pt).is_some() => {
-                if let Ok(inner) = super::read_service_arc(self.mem, self.endian, pt, *ptr)
-                    && let Some(id) = inner.alloc_id
-                    && let Some(a) = self.mem.find(id)
-                {
-                    self.out.push(RefAccessSpan {
-                        is_mut: false,
-                        alloc_id: id,
-                        offset: 0,
-                        size: a.bytes.len() as u128,
-                    });
+                if let Ok(inner) = super::read_service_arc(self.mem, self.endian, pt, *ptr) {
+                    self.service(inner);
                 }
             }
-            (pt, Val::Ptr(ptr)) if is_borrowed_key(pt) || is_key_enum_receiver(pt) => {
+            (pt, Val::Ptr(ptr))
+                if is_borrowed_key(pt) || is_key_enum_receiver(pt) || is_cursor_option(pt) =>
+            {
                 self.key(is_mut, pt, *ptr);
             }
             (pt, Val::Ptr(ptr))
@@ -453,7 +484,8 @@ fn value_access_spans(
 ) -> Vec<RefAccessSpan> {
     let mut out = Vec::new();
     // A trait object may hide a heap handle behind its reference.
-    if iterators
+    if ty.has_ref_v2()
+        || iterators
         || has_nested_heap_handle_v2(ty)
         || !mem.vtables().is_empty()
         || crate::value::is_service_arc_ref(ty)
@@ -631,7 +663,9 @@ fn collect_entry_owners(
                 return Ok(());
             }
             let is_mut = *mutability == Mutability::Mut;
-            if crate::value::is_txn_record(elem) {
+            if matches!(val, Val::Ptr(_))
+                && (is_loan_record(elem, is_mut) || is_cursor_option(elem))
+            {
                 out.push(EntryOwner { is_mut, alloc: ptr.alloc_id, below: Vec::new() });
                 for v in &read_elems(mem, endian, elem, ptr, 1)? {
                     collect_entry_owners(mem, endian, elem, v, out)?;
@@ -652,6 +686,17 @@ fn collect_entry_owners(
             } else {
                 Vec::new()
             };
+            if is_table_owner(elem) {
+                for v in &vals {
+                    for inner in super::table_arcs(mem, elem, v)? {
+                        out.push(EntryOwner {
+                            is_mut: false,
+                            alloc: inner.alloc_id,
+                            below: Vec::new(),
+                        });
+                    }
+                }
+            }
             // A borrowed key keeps its own memory apart, even if it is empty
             // (`keySlotRootsV2`).
             if let (true, [slot]) = (is_key, vals.as_slice())

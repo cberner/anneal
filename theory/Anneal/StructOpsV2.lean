@@ -115,7 +115,8 @@ theorem structAt_of_refValid {m : MemoryState} {r : Mutability}
     | cons t _ => cases t <;> first | rfl | cases hOwned
   rw [refValidInMem_ptr_eq m r _ p rfl rfl] at h
   unfold refPtrBody at h
-  rw [iteF _ (show isKeyEnumReceiverV2 (.struct_ l fs) = false from rfl),
+  rw [iteF _ (show isCursorOption (.struct_ l fs) = false from rfl),
+    iteF _ (show isKeyEnumReceiverV2 (.struct_ l fs) = false from rfl),
     iteF _ hPt] at h
   rw [hLay] at h
   dsimp only at h
@@ -630,6 +631,7 @@ theorem vecLike_field {m : MemoryState} {l : StructLayout} {fs : List MirTy}
     rw [refValidInMem_ptr_eq m .shared t _ (by cases hT <;> rfl)
       (by cases hT <;> rfl)]
     unfold refPtrBody
+    refine stepF (by cases hT <;> rfl) ?_
     rw [hLay, hId]
     dsimp only
     rw [hAcc.find]
@@ -1052,6 +1054,7 @@ theorem TwoFieldsV2.second_ok {m : MemoryState} {w : IntWidth} {s : Bool}
   rw [refValidInMem_ptr_eq m .shared u _ (by cases hP <;> rfl)
     (by cases hP <;> rfl)]
   unfold refPtrBody
+  refine stepF (by cases hP <;> rfl) ?_
   rw [hLay, hId]
   dsimp only
   rw [hAcc.find]
@@ -1503,6 +1506,7 @@ theorem OneIntV2.field_ok {m : MemoryState} {w : IntWidth} {s : Bool}
     rw [intSize]; exact hLen) hDec⟩
   rw [refValidInMem_ptr_eq m .shared (.int w s) _ rfl rfl]
   unfold refPtrBody
+  refine stepF rfl ?_
   rw [layout_int, show (fieldPtr p 0).allocId = some aid from h.whole.id]
   dsimp only
   rw [hAcc.find]

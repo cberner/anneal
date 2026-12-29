@@ -2795,3 +2795,40 @@ fixture_module = "CoreContractsRefutations"
 theorem_name = "refute_cursor_range_borrow"
 sanity_module = "CoreContractsSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_bool_then_some"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "Both arms return an optional index."
+anchor = """    if !MirTy.beq dstTy (.option (.int .isize false)) then .error .unsupported
+    else if !checkValV2 v (.int .isize false) then .error .undefined"""
+replacement = """    if !checkValV2 v (.int .isize false) then .error .undefined"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_bool_then_some"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_result_map_some"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "The Some mapper must preserve the error type."
+anchor = """      if !isOwnedDataTyV2 src || !isLeafCursor leaf || !MirTy.beq e err ||"""
+replacement = """      if !isOwnedDataTyV2 src || !isLeafCursor leaf ||"""
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_result_map_some"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_owned_error"
+target_file = "trusted/lean/Trusted/MirSemantics/CoreContracts.lean"
+target_module = "Trusted/MirSemantics/CoreContracts"
+description = "An owned error must have valid backing storage."
+anchor = "          if !tryPayloadValidV2 m err x then .error .undefined"
+replacement = "          if false then .error .undefined"
+fixture_module = "CoreContractsRefutations"
+theorem_name = "refute_cursor_owned_error"
+sanity_module = "CoreContractsSanity"
+needs_wf_helper = false

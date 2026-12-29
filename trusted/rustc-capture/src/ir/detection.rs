@@ -89,6 +89,7 @@ fn asks_for_twice(bodies: &[Body], feature: X86Feature) -> Option<&Body> {
                     BoolThen
                     | OptionMap
                     | OptionMapOr
+                    | OptionNoneOr
                     | MapNext
                     | ChainNext { .. }
                     | RefPartialEq { .. }

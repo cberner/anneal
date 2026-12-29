@@ -125,6 +125,9 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
       match args with
       | [.move ⟨_, []⟩] => true
       | _ => false)
+  -- Mapping Ok to Some transfers either the leaf or the original
+  -- error. Neither owning variant can be copied from a live local.
+  | .resultMapSome
   | .cowFromVec | .cowIdentity | .cowIntoOwned
   | .vecIntoIterRev
   | .vecIntoIter | .vecCollectOwned | .sliceTake | .sliceMap | .sliceTakeWhile =>
@@ -132,7 +135,7 @@ noncomputable def coreCallOperandsAdmittedV2 (locals : List LocalSlot)
       match args with
       | .move ⟨_, []⟩ :: _ => true
       | _ => false
-  | .vecExtendMove | .dequeExtend =>
+  | .vecPushPath | .vecExtendMove | .dequeExtend =>
     moveDefinitelyDisjoint args dst && !localIsIndirectV2 locals dst.localId &&
       match args with
       | [_, .move ⟨_, []⟩] => true
@@ -1541,6 +1544,64 @@ noncomputable def selectLeaseMap (cb : Body) (dstTy : MirTy)
         .ok (.adtVal 0 (.tuple []), Option.some [(param, v), (input, x)])
   | _, _ => .error .unsupported
 
+/-- Both Option encodings must belong to one mapper family. In
+particular, the struct case validates the two enum layouts independently.
+A mapped field need not have its enclosing struct's size or tag offset. -/
+noncomputable def optionMapStructTb (ty : MirTy) : Option MirTy :=
+  match ty with
+  | .adtEnum _ [.struct_ _ [], .struct_ _ [inner]] =>
+    match inner with
+    | .struct_ _ _ =>
+      if tbOptionData inner && tbOptionMatches inner ty then Option.some inner else Option.none
+    | _ => Option.none
+  | _ => Option.none
+
+noncomputable def optionMapTypesTb (ty dstTy : MirTy) : Option (MirTy × MirTy) :=
+  match indexOptionInner ty, indexOptionInner dstTy with
+  | Option.some src, Option.some dst => Option.some (src, dst)
+  | _, _ =>
+    match optionMapStructTb ty, optionMapStructTb dstTy with
+    | Option.some src, Option.some dst => Option.some (src, dst)
+    | _, _ => Option.none
+
+/-- Reconstruct the declared Option encoding for both arms of map. -/
+noncomputable def wrapMapOptionTb (dstTy : MirTy) (result : Option Val) :
+    Except FaultKind Val :=
+  let output :=
+    match indexOptionInner dstTy with
+    | Option.none => optionMapStructTb dstTy
+    | Option.some t => Option.some t
+  match output with
+  | Option.none => .error .unsupported
+  | Option.some inner =>
+    match dstTy, result with
+    | .option _, v => .ok (.optionVal v)
+    | .adtEnum _ _, Option.none => .ok (.adtVal 0 (.tuple []))
+    | .adtEnum _ _, Option.some x =>
+      if checkValV2 x inner then .ok (.adtVal 1 (.tuple [x])) else .error .undefined
+    | _, _ => .error .unsupported
+
+/-- The plain-struct case uses the same verified layouts as
+Tree Borrows. The empty callback never owns a resource and there
+are no references in either payload. See CallVia.optionMap. -/
+noncomputable def selectRecordMapV2 (cb : Body) (dstTy : MirTy)
+    (args : List (MirTy × Val)) :
+    Except FaultKind (Val × Option (List (MirTy × Val))) :=
+  match args, cb.locals with
+  | [(ty, opt), (env, .tuple [])], ret :: param :: input :: _ =>
+    match optionMapStructTb ty, optionMapStructTb dstTy, emptyCallbackReceiverTb env param with
+    | Option.some src, Option.some dst, Option.some receiver =>
+      if !Nat.beq cb.argumentCount 2 || !MirTy.beq src input || !MirTy.beq ret dst then
+        .error .unsupported
+      else if !checkValV2 opt ty || !checkValV2 (.tuple []) env then .error .undefined
+      else match tbOptionPayload ty opt with
+        | .error k => .error k
+        | .ok Option.none => .ok (.adtVal 0 (.tuple []), Option.none)
+        | .ok (Option.some x) =>
+          .ok (.adtVal 0 (.tuple []), Option.some [(param, receiver), (input, x)])
+    | _, _, _ => .error .unsupported
+  | _, _ => .error .unsupported
+
 /-- See CallVia.optionMap. For an absent index, write None without
 entering the callback. The Some path returns the index from the captured
 callback in a fresh Option. Both the index and the empty environment
@@ -1563,6 +1624,26 @@ noncomputable def selectIndexMapV2 (cb : Body) (dstTy : MirTy)
           | Option.none => .ok (.optionVal Option.none, Option.none)
           | Option.some x =>
             .ok (.optionVal Option.none, Option.some [(param, receiver), (input, x)])
+      | _, _ => .error .unsupported
+  | _, _ => .error .unsupported
+
+/-- See CallVia.optionNoneOr. Validate the shared leaf before
+entering the real predicate. The empty closure has no destructor. -/
+noncomputable def selectNoneOrV2 (cb : Body) (dstTy : MirTy)
+    (args : List (MirTy × Val)) :
+    Except FaultKind (Val × Option (List (MirTy × Val))) :=
+  match args, cb.locals with
+  | [(ty, opt), (env, .tuple [])], .bool :: param :: .ref .shared leaf :: _ =>
+    let input := MirTy.ref .shared leaf
+    if !Nat.beq cb.argumentCount 2 || !MirTy.beq dstTy .bool ||
+        !isLeafCursor leaf || !tbOptionMatches input ty then .error .unsupported
+    else if !checkValV2 opt ty || !checkValV2 (.tuple []) env then .error .undefined
+    else
+      match emptyCallbackReceiverTb env param, tbOptionPayload ty opt with
+      | _, .error k => .error k
+      | Option.some _, .ok Option.none => .ok (.bool true, Option.none)
+      | Option.some receiver, .ok (Option.some x) =>
+        .ok (.bool true, Option.some [(param, receiver), (input, x)])
       | _, _ => .error .unsupported
   | _, _ => .error .unsupported
 
@@ -1596,10 +1677,17 @@ noncomputable def prepareOptionMapV2 (via : CallVia) (body cb : Body) (frame : F
       let selected :=
         match via with
         | .optionMapOr => selectOptionMapOrV2 cb dstTy values
+        | .optionNoneOr =>
+          match values with
+          | [(ty, v), _] =>
+            if !refsValidInMem m ty v then .error .undefined
+            else selectNoneOrV2 cb dstTy values
+          | _ => .error .unsupported
         | .optionMap =>
           match values with
           | [_, (env, v)] =>
-            if !isLeaseMapper env then selectIndexMapV2 cb dstTy values
+            if (optionMapStructTb dstTy).isSome then selectRecordMapV2 cb dstTy values
+            else if !isLeaseMapper env then selectIndexMapV2 cb dstTy values
             else if !refsValidInMem m env v then .error .undefined
             else selectLeaseMap cb dstTy values
           | _ => .error .unsupported
@@ -2351,7 +2439,7 @@ noncomputable def evalCallViaV2 (p : Program) (body : Body) (frame : FrameState)
           | none => .fault .unsupported
           | some retTy =>
             match via with
-            | .optionMap | .optionMapOr | .boolThen =>
+            | .optionMap | .optionMapOr | .optionNoneOr | .boolThen =>
               match prepareOptionMapV2 via body calleeBody frame mem args dst dstTy with
               | .error k => .fault k
               | .ok (locals, m, Option.none) =>
@@ -2914,6 +3002,7 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
                   | _ =>
                   let resRes : Except FaultKind Val :=
                     match callerBb.terminator, retVal with
+                    | .callVia .optionNoneOr _ _ _ _ _, .bool b => .ok (.bool b)
                     | .call _ _ _ _ _, _ | .callVia .optionMapOr _ _ _ _ _, _ => .ok retVal
                     | .callVia .boolThen _ _ _ _ _, v => .ok (.adtVal 1 (.tuple [v]))
                     | .callVia .optionMap _ _ _ _ _, v => .ok (wrapMappedValueV2 retTy v)
@@ -3236,43 +3325,6 @@ noncomputable def enterCalleeTb (progMeta : TbProgramMeta) (p : Program)
         }
         tbPushBody calleeBody st3 (calleeTb :: f :: rest)
 
-/-- Both Option encodings must belong to one mapper family. In
-particular, the struct case validates the two enum layouts independently.
-A mapped field need not have its enclosing struct's size or tag offset. -/
-noncomputable def optionMapStructTb (ty : MirTy) : Option MirTy :=
-  match ty with
-  | .adtEnum _ [.struct_ _ [], .struct_ _ [inner]] =>
-    match inner with
-    | .struct_ _ _ =>
-      if tbOptionData inner && tbOptionMatches inner ty then Option.some inner else Option.none
-    | _ => Option.none
-  | _ => Option.none
-
-noncomputable def optionMapTypesTb (ty dstTy : MirTy) : Option (MirTy × MirTy) :=
-  match indexOptionInner ty, indexOptionInner dstTy with
-  | Option.some src, Option.some dst => Option.some (src, dst)
-  | _, _ =>
-    match optionMapStructTb ty, optionMapStructTb dstTy with
-    | Option.some src, Option.some dst => Option.some (src, dst)
-    | _, _ => Option.none
-
-/-- Reconstruct the declared Option encoding for both arms of map. -/
-noncomputable def wrapMapOptionTb (dstTy : MirTy) (result : Option Val) :
-    Except FaultKind Val :=
-  let output :=
-    match indexOptionInner dstTy with
-    | Option.none => optionMapStructTb dstTy
-    | Option.some t => Option.some t
-  match output with
-  | Option.none => .error .unsupported
-  | Option.some inner =>
-    match dstTy, result with
-    | .option _, v => .ok (.optionVal v)
-    | .adtEnum _ _, Option.none => .ok (.adtVal 0 (.tuple []))
-    | .adtEnum _ _, Option.some x =>
-      if checkValV2 x inner then .ok (.adtVal 1 (.tuple [x])) else .error .undefined
-    | _, _ => .error .unsupported
-
 /-- Write a contract result when no callback needs to run. -/
 noncomputable def finishCallbackTb (body : Body) (f : FrameTb)
     (rest : List FrameTb) (st : StateTb) (dst : Place) (dstTy : MirTy)
@@ -3347,6 +3399,37 @@ noncomputable def releaseFoldTb (st : StateTb) (pending : Option IteratorFoldTb)
     match miriExitCallFrame st.mem st.tbState fid with
     | .err _ _ => .error .undefined
     | .ok tbEnd => .ok { st with tbState := tbEnd }
+
+/-- On Some, retain the outer frame until the predicate returns.
+The second borrow at the predicate entry descends from the protected
+payload. No reference escapes through the Boolean result. -/
+noncomputable def evalNoneOrTb (progMeta : TbProgramMeta) (p : Program)
+    (body : Body) (f : FrameTb) (rest : List FrameTb) (st : StateTb)
+    (callee : DefId) (cb : Body) (args : List (MirTy × Val)) (tag : TbTagVal)
+    (dst : Place) (dstTy : MirTy) (target : BasicBlockId) :
+    StepResult StateTb TerminalOut :=
+  match args, selectNoneOrV2 cb dstTy args with
+  | _, .error k => .fault k
+  | [(ty, v), _], .ok (absent, payload) =>
+    let callerMeta := lookupBodyTbMeta f.frame.defId body.tbMeta progMeta.bodyMeta
+    let params : TbTypeMeta := { implicitWrites := callerMeta.implicitWrites }
+    if !entryRefsValidTb params st.mem 1 [ty] [v] then .fault .undefined
+    else match tbBeginTransientSliceCall params { isFreeze := true } st ty v tag with
+      | .error k => .fault k
+      | .ok (fid, s, loan) =>
+        let pending := Option.some (IteratorFoldTb.optionMap fid)
+        match payload with
+        | Option.none =>
+          match releaseFoldTb s pending with
+          | .error k => .fault k
+          | .ok done => finishCallbackTb body f rest done dst dstTy target absent
+        | Option.some typed =>
+          match ty, loan with
+          | .option _, .some t | .adtEnum _ _, .some (.seq [t]) =>
+            enterCalleeTb progMeta p { f with pending := pending } rest s callee cb
+              typed [.none, t] dst (Option.some target)
+          | _, _ => .fault .unsupported
+  | _, _ => .fault .unsupported
 
 /-- Protect both loans at the outer call even on None. On Some,
 the callback has its own FnEntry reborrows beneath those tags. Release
@@ -3668,6 +3751,7 @@ noncomputable def propagateUnwindTb (p : Program) (st : StateTb) :
             match callerBb.terminator with
             | .call _ _ _ _ uw | .callNe _ _ _ _ uw | .vtableCall _ _ _ _ _ uw
             | .callVia .boolThen _ _ _ _ uw
+            | .callVia .optionNoneOr _ _ _ _ uw
             | .callVia .optionMapOr _ _ _ _ uw
             | .callVia .windowsAll _ _ _ _ uw | .callVia .optionMap _ _ _ _ uw
             | .callVia .prefixCount _ _ _ _ uw
@@ -4180,6 +4264,11 @@ noncomputable def evalCallWithTb (admitted : Body → Bool)
                   | Option.some .windowsAll =>
                     tbContinueStep (evalWindowsAllTb progMeta p callerBody caller rest st1 callee
                       calleeBody args typedArgs argTags dst dstTy exit)
+                  | Option.some .optionNoneOr =>
+                    match argTags with
+                    | [tag, _] => tbContinueStep (evalNoneOrTb progMeta p callerBody caller rest st1 callee
+                        calleeBody typedArgs tag dst dstTy exit)
+                    | _ => .fault .unsupported
                   | Option.some .optionMapOr =>
                     match selectOptionMapOrV2 calleeBody dstTy typedArgs with
                     | .error k => .fault k
@@ -4567,6 +4656,17 @@ noncomputable def evalReturnToCallerTb (progMeta : TbProgramMeta) (p : Program)
                   match caller.pending with
                   | Option.some pending =>
                     match callerBb.terminator, retVal with
+                    | .callVia .optionNoneOr callee _ _ _ _, .bool b =>
+                      if !Nat.beq callee f.frame.defId || !MirTy.beq retTy .bool ||
+                          !MirTy.beq dstTy .bool then .fault .unsupported
+                      else match pending with
+                        | .optionMap _ =>
+                          match releaseFoldTb st2' caller.pending with
+                          | .error k => .fault k
+                          | .ok st3 =>
+                            tbContinueStep (finishCallbackTb callerBody
+                              { caller with pending := Option.none } rest st3 dst dstTy t (.bool b))
+                        | _ => .fault .unsupported
                     | .callVia .optionMap callee _ _ _ _, v =>
                       if !Nat.beq callee f.frame.defId || !isLeaseGuardV2 retTy ||
                           !tbOptionMatches retTy dstTy then .fault .unsupported

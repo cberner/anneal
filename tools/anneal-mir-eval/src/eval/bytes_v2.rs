@@ -29,7 +29,8 @@ use crate::{
     target::TargetLayout,
     value::{
         AllocByte, FaultDetail, PtrVal, UbClass, Val, bound_payload, check_val, has_provenance,
-        is_bound_input, is_byte_cow, is_byte_vec, is_owned_key_cursor, is_shared_bytes, is_string,
+        is_bound_input, is_byte_cow, is_byte_vec, is_frame_cursor, is_owned_key_cursor,
+        is_shared_bytes, is_string,
     },
 };
 
@@ -193,7 +194,11 @@ fn borrow_bound(
 }
 
 fn check_buffer(src: &Ty, v: &Val) -> Checked {
-    if check_val(v, src, true) { Ok(()) } else { Err(FaultDetail::undefined("invalid key buffer")) }
+    if check_val(v, src, true) {
+        Ok(())
+    } else {
+        Err(FaultDetail::undefined("invalid iterator buffer"))
+    }
 }
 
 fn into_owned(
@@ -283,6 +288,32 @@ pub(super) fn exec_byte_op_v2(
         }
         (CoreCallOp::BoundAsRef, [(Ty::Ref { mutability: Mutability::Shared, pointee }, val)]) => {
             borrow_bound(mem, endian, pointee, val, dst_ty)
+        }
+        (CoreCallOp::BoundMapBytes, [(src, v)]) => {
+            let Some(buf) = bound_payload(src).and_then(crate::value::shared_pointee) else {
+                return Err(signature_mismatch());
+            };
+            ok_if(
+                is_byte_vec(buf)
+                    && bound_payload(dst_ty).is_some_and(is_shared_bytes)
+                    && layout_of_ty(src, true).is_some()
+                    && layout_of_ty(dst_ty, true).is_some(),
+            )?;
+            if !check_val(v, src, true) {
+                return Err(FaultDetail::undefined("invalid Bound::map operand"));
+            }
+            match super::options_v2::variant_of(v)? {
+                (2, []) => returned(v.clone()),
+                (tag @ 0..=1, [p]) => {
+                    let Val::Vec { ptr, len, .. } =
+                        load_pointee(mem, endian, Mutability::Shared, buf, p)?
+                    else {
+                        return Err(signature_mismatch());
+                    };
+                    returned(enum_val(tag, Val::SlicePtr { ptr, len }))
+                }
+                _ => Err(signature_mismatch()),
+            }
         }
         // `&vec[..]` is the slice that `Vec::deref` returns.
         (
@@ -518,7 +549,9 @@ pub(super) fn exec_byte_op_v2(
             returned(if immediate { Val::OptionVal(Some(Box::new(v))) } else { enum_val(1, v) })
         }
         (CoreCallOp::VecIntoIter, [(src, v)])
-            if is_owned_key_cursor(dst_ty) || crate::value::is_bound_cursor(dst_ty) =>
+            if is_owned_key_cursor(dst_ty)
+                || is_frame_cursor(dst_ty)
+                || crate::value::is_bound_cursor(dst_ty) =>
         {
             let Ty::Struct(it) = dst_ty else { return Err(signature_mismatch()) };
             ok_if(matches!(it.fields.as_slice(), [buf] if buf.structural_eq(src)))?;
@@ -603,7 +636,8 @@ pub(super) fn exec_byte_op_v2(
             returned(val)
         }
         (CoreCallOp::SliceMap, [(t @ Ty::Struct(it), Val::Tuple(vals)), (f, Val::Unit)])
-            if is_owned_key_cursor(t) && is_owned_key_cursor(dst_ty) =>
+            if is_owned_key_cursor(t) && is_owned_key_cursor(dst_ty)
+                || is_frame_cursor(t) && is_frame_cursor(dst_ty) =>
         {
             let Ty::Struct(map) = dst_ty else { return Err(signature_mismatch()) };
             let ([src], [v], [buf, g]) =

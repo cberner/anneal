@@ -715,6 +715,8 @@ pub enum CoreCallOp {
     },
     RangeInclusiveNew,
     RangeRev,
+    ResultMapSome,
+    BoolThenSome,
     RangeIntoIter,
     RangeNext,
     CowAsBytes,
@@ -857,6 +859,7 @@ pub enum CoreCallOp {
     },
     VecLen,
     VecPush,
+    VecPushPath,
     VecResize,
     VecExtendFromSlice,
     VecIndex,
@@ -1088,6 +1091,7 @@ pub enum CallVia {
     OptionMap,
     /// Option::map_or uses the default on None and calls the mapper on Some.
     OptionMapOr,
+    OptionNoneOr,
     /// Iterator::all on a borrowed Windows<usize>, calling FnMut per item.
     WindowsAll,
     /// Default Iterator::sum over a private Map cursor on a shared
@@ -1096,7 +1100,9 @@ pub enum CallVia {
     /// Extend the destination with a statically mapped range of children.
     ExtendMap,
     /// Choose the preserved or inserted mapper on a private Chain.
-    ChainNext { inserted: usize },
+    ChainNext {
+        inserted: usize,
+    },
     /// Advance a borrowed map and invoke its callback once on Some.
     MapNext,
     /// Collect a mapped ring or range with a static callback.
@@ -1106,17 +1112,24 @@ pub enum CallVia {
     /// `<&A as PartialEq<&B>>::{eq, ne}`, calling `A::eq` (or an overriding
     /// `A::ne`) with the two dereferenced arguments; `negate` negates the
     /// result for the provided `ne`.
-    RefPartialEq { negate: bool },
+    RefPartialEq {
+        negate: bool,
+    },
     /// `<Box<T> as Clone>::clone` for a crate-local `T = pointee` that is not
     /// `TrivialClone`, calling `T::clone` with `&**self` between allocating
     /// the box and writing the result into it.
-    BoxClone { pointee: Ty },
+    BoxClone {
+        pointee: Ty,
+    },
     /// `PartialOrd`'s provided `lt` (`greater = false`, `or_equal = false`),
     /// `le` (`false`, `true`), `gt` (`true`, `false`), or `ge` (`true`, `true`)
     /// for `Self = Rhs = A` with a crate-local `A`, calling `A::partial_cmp`
     /// with the two arguments unchanged and mapping its `Option<Ordering>` to
     /// a `bool`.
-    PartialOrd { greater: bool, or_equal: bool },
+    PartialOrd {
+        greater: bool,
+        or_equal: bool,
+    },
 }
 
 /// A single virtual method slot inside [`VTableDesc`]
@@ -1504,6 +1517,25 @@ pub(super) fn check_call_via_callee(
                 return Err("Windows predicate signature mismatch".into());
             }
         }
+        CallVia::OptionNoneOr => {
+            let [opt, pred] = args else { return Err("is_none_or expects two arguments".into()) };
+            let [ret, receiver, param, ..] = callee_body.local_tys.as_slice() else {
+                return Err("missing is_none_or callback parameters".into());
+            };
+            let Some(env) = arg_ty(pred) else { return Err("missing predicate".into()) };
+            if callee_body.arg_count != 2
+                || *ret != Ty::Bool
+                || local_tys.get(dst as usize) != Some(ret)
+                || !matches!(param, Ty::Ref { mutability: Mutability::Shared, pointee }
+                    if pointee.is_leaf_cursor())
+                || !arg_ty(opt).is_some_and(|t| super::body::tb_option_input(&t, param))
+                || !env.is_empty_env()
+                || !(receiver == &env
+                    || matches!(receiver, Ty::Ref { pointee, .. } if **pointee == env))
+            {
+                return Err("is_none_or callback signature mismatch".into());
+            }
+        }
         CallVia::OptionMapOr => {
             let [opt, fallback, closure] = args else {
                 return Err("Option::map_or expects an Option, default and closure".into());
@@ -1822,6 +1854,8 @@ impl Terminator {
                     | CoreCallOp::RangeInclusiveNew
                     | CoreCallOp::RangeRev
                     | CoreCallOp::OptionFallback { .. }
+                    | CoreCallOp::ResultMapSome
+                    | CoreCallOp::BoolThenSome
                     | CoreCallOp::RangeIntoIter
                     | CoreCallOp::RangeNext
                     | CoreCallOp::CowAsBytes
@@ -1904,6 +1938,7 @@ impl Terminator {
                     | CoreCallOp::PanicAbort
                     | CoreCallOp::VecLen
                     | CoreCallOp::VecPush
+                    | CoreCallOp::VecPushPath
                     | CoreCallOp::VecResize
                     | CoreCallOp::VecExtendFromSlice
                     | CoreCallOp::VecIndex

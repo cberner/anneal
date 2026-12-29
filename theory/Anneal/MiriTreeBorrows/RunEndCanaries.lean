@@ -598,7 +598,8 @@ def makesUnchecked : CoreCallOp → Bool
   | .iterChain | .rangeIsEmpty | .optionOrRange | .optionEqWordRef
   | .dequeExtend | .dequePushFront | .dequeReserve | .dequeLen | .vecExtendMove
   | .optionMapToVec | .vecIntoIterNextBack | .vecIntoIterRev | .optionVecAsDeref
-  | .optionCloneVec | .sliceLastMut | .vecPop | .sliceToVecUsize => false
+  | .optionCloneVec | .sliceLastMut | .vecPop | .sliceToVecUsize
+  | .resultMapSome | .boolThenSome | .vecPushPath => false
 
 /-- The end of a run takes into account every operation of the library that can
 make an unchecked reference, and no other one (`bodyMayBreakRefsTb`). -/
@@ -734,6 +735,20 @@ private theorem check_or_run {check yes run : Bool} {P : Prop}
   | false => exact next h
   | true => exact hit rfl
 
+/-- A status inspection takes a mutable cursor with a vector of path entries.
+Both exceptions require a shared receiver. -/
+private theorem inspection_store {ret cursor : MirTy} {rest : List MirTy}
+    (h : isReadCursor cursor = true) :
+    StoreLocals (ret :: .ref .mut cursor :: rest) := by
+  induction cursor using isReadCursor.fun_cases with
+  | case1 l root e i l₁ l₂ leaf a hint =>
+    refine ⟨?_, tbArcCopyLocals.eq_3 _ (fun _ _ _ _ _ _ _ _ e => nomatch e),
+      tbBoundQueryTypes.eq_3 _ (fun _ _ _ _ _ e => nomatch e)⟩
+    rw [List.any_cons, List.any_cons]
+    change (_ || ((tyHasHeapHandleTb root || true) || _)) = true
+    rw [Bool.or_true, Bool.true_or, Bool.or_true]
+  | case2 t other => rw [isReadCursor.eq_2 t other] at h; cases h
+
 /-- Transaction constructors return a store. Readers and writers borrow it
 through the first argument. -/
 private theorem locals_store {buffer : MirTy → Bool} {count : Nat}
@@ -747,6 +762,45 @@ private theorem locals_store {buffer : MirTy → Bool} {count : Nat}
     | cons first rest =>
       unfold transactionLocalsWith at h
       dsimp only at h
+      refine check_or_run h ?_ ?_
+      · intro inspection
+        cases first with
+        | ref m cursor =>
+          cases m with
+          | shared => cases inspection
+          | «mut» =>
+            cases rest with
+            | nil => cases inspection
+            | cons arg rest =>
+              cases rest with
+              | nil => cases inspection
+              | cons x rest =>
+                cases x with
+                | unit =>
+                  cases rest with
+                  | nil => cases inspection
+                  | cons y rest =>
+                    cases y with
+                    | bool =>
+                      cases rest with
+                      | nil => cases inspection
+                      | cons z rest =>
+                        cases z with
+                        | ref m _ =>
+                          cases m with
+                          | shared =>
+                            cases rest with
+                            | nil =>
+                              exact inspection_store (bool_and_left
+                                (bool_and_left (bool_and_left
+                                  (bool_and_left inspection))))
+                            | cons => cases inspection
+                          | _ => cases inspection
+                        | _ => cases inspection
+                    | _ => cases inspection
+                | _ => cases inspection
+        | _ => cases inspection
+      intro h
       refine check_or_run h ?_ ?_
       · intro record
         exact match record_store record with

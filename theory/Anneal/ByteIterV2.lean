@@ -572,6 +572,7 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
     rw [refValidInMem_ptr_eq m .mut _ _ (by cases c <;> rfl)
       (by cases c <;> rfl)]
     unfold refPtrBody
+    refine stepF (by cases c <;> rfl) ?_
     rw [hLay]
     dsimp only
     rw [hA.find, show UInt64.toNat 0 = 0 from rfl]
@@ -635,11 +636,13 @@ theorem ByteIterV2.receiver {m : MemoryState} {it : AllocId}
     -- The slice in the state is not one that a reference to the state leads to.
     have hH : tyHasNestedHeapHandleV2 (.ref .mut (iterTy l c)) = false := by
       have hN : tyHasNestedHeapHandleV2 (.ref .mut (iterTy l c)) =
-          (!isSliceIteratorState (iterTy l c) && true || false || false) := by
+          (!isSliceIteratorState (iterTy l c) && true || false ||
+            isCursorPosition (iterTy l c) || isCursorOption (iterTy l c) ||
+            false) := by
         rw [shape]
         cases c <;> rfl
       rw [hN, h.ty.state]
-      rfl
+      cases c <;> rfl
     have hV : valueAccessSpansList m [.ref .mut (iterTy l c), iterTy l c]
         [.ptr (cellPtr it), iterVal p n c] =
           refAccessSpans (.ref .mut (iterTy l c)) (.ptr (cellPtr it)) ++
@@ -738,6 +741,7 @@ theorem ByteAtV2.refValid {m : MemoryState} {r : Mutability} {p : PtrVal}
   let ⟨x, _, hD⟩ := h.value
   rw [refValidInMem_ptr_eq m r _ p rfl rfl]
   unfold refPtrBody
+  refine stepF rfl ?_
   rw [layout_int, h.id]
   dsimp only
   rw [h.acc.find]

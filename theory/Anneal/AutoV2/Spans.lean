@@ -445,20 +445,86 @@ theorem enterBuf_read {m : MemoryState} {f : Bool → MirTy → Val → List Spa
       | true => exact allRead_nil
       | false => exact elemSpans_read elem vs
 
+/-- The two sentinel positions carry no key. Before and after a key,
+the active variant borrows that key through a shared slice. -/
+theorem positionSpans_read {pt : MirTy} (h : isCursorPosition pt = true) (v : Val) :
+    AllRead (refAccessSpans pt v) := by
+  have borrowed : isBorrowedRangeEnum pt = true := by
+    induction pt using isCursorPosition.fun_cases with
+    | case1 => exact h
+    | case2 t other => rw [isCursorPosition.eq_2 _ other] at h; injection h
+  induction pt using isBorrowedRangeEnum.fun_cases with
+  | case1 =>
+    refine enum_read (fun i t p ht => ?_) v
+    exact match i, ht with
+    | 0, ht | 1, ht => by
+      injection ht with ht
+      subst ht
+      exact keyFields_read (.inl rfl) p
+    | 2, ht | 3, ht => by
+      injection ht with ht
+      subst ht
+      exact keyFields_read (.inr ⟨_, rfl⟩) p
+    | _ + 4, ht => by injection ht
+  | case2 _ _ _ payload =>
+    exact match boundPayload_eq payload with
+    | ⟨_, _, _, _, e⟩ => by subst e; injection h
+  | case3 t other _ =>
+    rw [isBorrowedRangeEnum.eq_2 _ other] at borrowed
+    cases hp : boundPayload t with
+    | none => rw [hp] at borrowed; injection borrowed
+    | some =>
+      -- A four-variant position cannot also be a three-variant Bound.
+      exact match boundPayload_eq hp with
+      | ⟨_, _, _, _, e⟩ => by subst e; injection h
+
+/-- An optional cursor contains only a shared cursor reference. -/
+theorem cursorSpans_read {pt : MirTy} (h : isCursorOption pt = true) (v : Val) :
+    AllRead (refAccessSpans pt v) := by
+  induction pt using cursorOptionTargetV2.fun_cases with
+  | case1 | case2 =>
+    refine enum_read (fun i t p ht => ?_) v
+    exact match i, ht with
+    | 0, ht => by
+      injection ht with ht
+      subst ht
+      exact keyFields_read (.inl rfl) p
+    | 1, ht => by
+      injection ht with ht
+      subst ht
+      exact keyFields_read (.inr ⟨_, rfl⟩) p
+    | _ + 2, ht => by injection ht
+  | case3 t other =>
+    rw [isCursorOption, cursorOptionTargetV2.eq_2 _ other] at h
+    injection h
+
+theorem borrowedSpans_read {pt : MirTy}
+    (h : (isBorrowedKey pt || isBorrowedBound pt ||
+      isCursorPosition pt || isCursorOption pt) = true) (v : Val) :
+    AllRead (refAccessSpans pt v) := by
+  induction (bool_or_eq_true_iff _ _).mp h with
+  | inr h => exact cursorSpans_read h v
+  | inl h =>
+    induction (bool_or_eq_true_iff _ _).mp h with
+    | inr h => exact positionSpans_read h v
+    | inl h => exact keySpans_read h v
+
 theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Span}
     (hf : ReadWalk f) {isMut : Bool} {mu : Mutability}
     (hmu : (isMut && Mutability.beq mu .mut) = false) (pt : MirTy) (v : Val) :
     AllRead (nestedOwnedRefSpansV2 m f isMut mu pt v) := by
   have hVal : ∀ u : Val, AllRead
-      (if isBorrowedKey pt || isBorrowedBound pt then
+      (if isBorrowedKey pt || isBorrowedBound pt ||
+          isCursorPosition pt || isCursorOption pt then
         refAccessSpans pt u ++ f (isMut && Mutability.beq mu .mut) pt u
       else match isByteCow pt, u with
         | true, .adtVal 0 _ => refAccessSpans pt u
         | _, _ => f (isMut && Mutability.beq mu .mut) pt u) := by
     intro u
     rw [hmu]
-    induction hk : (isBorrowedKey pt || isBorrowedBound pt) with
-    | true => exact (keySpans_read hk u).append (hf pt u)
+    induction hk : (isBorrowedKey pt || isBorrowedBound pt ||
+      isCursorPosition pt || isCursorOption pt) with
+    | true => exact (borrowedSpans_read hk u).append (hf pt u)
     | false =>
       induction hc : isByteCow pt with
       | false => cases u <;> exact hf pt _
@@ -470,7 +536,8 @@ theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Spa
           | _ + 1 => hf pt _
         | _ => exact hf pt _
   have hThin : ∀ p : PtrVal, AllRead
-      (if !tyHasHeapHandleV2 pt && !isBorrowedKey pt && !isBorrowedBound pt then
+      (if !tyHasHeapHandleV2 pt && !isBorrowedKey pt && !isBorrowedBound pt &&
+          !isCursorPosition pt && !isCursorOption pt then
         []
       else
         match layoutOfTyV2 pt, p.allocId with
@@ -481,7 +548,8 @@ theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Spa
             match decodeValV2 profileV2TargetEndian pt
                 ((a.bytes.drop p.offsetBytes.toNat).take lay.size) with
             | .ok (some decVal) =>
-              if isBorrowedKey pt || isBorrowedBound pt then
+              if isBorrowedKey pt || isBorrowedBound pt ||
+                  isCursorPosition pt || isCursorOption pt then
                 refAccessSpans pt decVal ++
                   f (isMut && Mutability.beq mu .mut) pt decVal
               else match isByteCow pt, decVal with
@@ -491,7 +559,7 @@ theorem refSpans_read {m : MemoryState} {f : Bool → MirTy → Val → List Spa
         | _, _ => []) := by
     intro p
     induction (!tyHasHeapHandleV2 pt && !isBorrowedKey pt &&
-      !isBorrowedBound pt) with
+      !isBorrowedBound pt && !isCursorPosition pt && !isCursorOption pt) with
     | true => exact allRead_nil
     | false =>
       induction layoutOfTyV2 pt with

@@ -394,12 +394,31 @@ pub(crate) fn is_child_chain(ty: &Ty, complete: bool) -> bool {
         }
 }
 
+/// Only PathCollect consumes these private, unadvanced iterators.
+pub(crate) fn is_frame_cursor(ty: &Ty) -> bool {
+    let Ty::Struct(s) = ty else { return false };
+    let [Ty::Vec { elem }, tail @ ..] = s.fields.as_slice() else { return false };
+    is_path_element(elem)
+        && match tail {
+            [] => cursor(s, 32, &[0]),
+            [Ty::FnDef { .. }] => cursor(s, 32, &[0, 24]),
+            _ => false,
+        }
+}
+
+pub(crate) fn is_path_zip(ty: &Ty) -> bool {
+    matches!(ty, Ty::Struct(s) if cursor(s, 48, &[0, 16, 32, 40])
+        && matches!(s.fields.as_slice(), [a, b, Ty::Int(IntTy::USIZE), Ty::Int(IntTy::USIZE)]
+            if a.structural_eq(b) && matches!(shared_pointee(a),
+                Some(Ty::Slice { elem }) if is_path_element(elem))))
+}
+
 pub(crate) fn is_record_cursor(ty: &Ty) -> bool {
     let Ty::Struct(s) = ty else { return false };
     match s.fields.as_slice() {
         [view] => {
             cursor(s, 16, &[0])
-                && matches!(shared_pointee(view), Some(Ty::Slice { elem }) if is_shared_record(elem))
+                && matches!(shared_pointee(view), Some(Ty::Slice { elem }) if is_shared_record(elem) || is_path_element(elem))
         }
         [view, count] => {
             cursor(s, 24, &[0, 16])
@@ -486,7 +505,7 @@ pub fn is_borrowed_range_enum(ty: &Ty) -> bool {
 /// key is all that the reference gives access to
 /// (`Trusted.MirSemantics.isKeyEnumReceiverV2`).
 pub fn is_key_enum_receiver(ty: &Ty) -> bool {
-    is_byte_cow(ty) || is_borrowed_bound(ty)
+    is_byte_cow(ty) || is_borrowed_bound(ty) || super::is_cursor_position(ty)
 }
 
 /// Whether `ty` is `String` (`Trusted.MirSemantics.isOwnedStringV2`).

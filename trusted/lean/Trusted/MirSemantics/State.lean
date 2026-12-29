@@ -906,7 +906,8 @@ noncomputable def isPrivateIteratorTy (ty : MirTy) : Bool :=
   isScalarIteratorState ty || isOwnedKeyCursor ty || isPairCursorV2 ty || isPairCursorTb ty ||
     isRingCursorV2 ty || isEntryMapV2 ty || isBoundCursorV2 ty ||
     isChildMapV2 ty || isChildChainV2 false ty || isChildChainV2 true ty ||
-    isSharedRecordCursor ty || isRecordIntoIter ty || isPathCursor ty || isRangeMapV2 ty ||
+    isSharedRecordCursor ty || isRecordIntoIter ty || isPathCursor ty ||
+    isPathZip ty || isRangeMapV2 ty ||
     isBufferCursorTb ty || isBufferCursorV2 ty || isIndexMapTb ty ||
     isPrefixCursorTb ty
 
@@ -2539,6 +2540,15 @@ noncomputable def isTripleByteRefTb : Mutability → MirTy → Bool
   | .shared, .ref .shared (.ref .shared (.int .i8 false)) => true
   | _, _ => false
 
+/-- The seek callback holds split field borrows, including the key
+under a position reference. Neither the key nor the path capacity is
+visible from the outer pointer alone. The fetch callback holds shared
+fields. Use the same typed loan checks as the sequential profile. -/
+noncomputable def isCursorLoanRefTb : MirTy → Bool
+  | .ref .mut t => isSeekEnv t || isFetchEnv t
+  | .ref .shared t => isFetchEnv t
+  | _ => false
+
 /-- Profile v3 Tree Borrows local type admission: extends
 `isSupportedV2LocalTy`, apart from the places that only the sequential
 Profile v2 model follows (`tyNeedsRefHolderV2`), with
@@ -2554,9 +2564,10 @@ Raw pointers still require heap-handle-free pointees, except to read the length
 of a slice (`tyHasHandleSlicePtrV2`), preserving Profile v2's `Vec`/`Box` handle
 encapsulation invariant. -/
 noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
-  opaqueErrorStorageOkV2 false ty &&
-  (isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty || isBufferOwnerTb ty || isBufferCursorTb ty || isTxnLocal ty ||
-    isRecordCursorLocal ty || isQueryRef ty ||
+  isStatusRef ty || opaqueErrorStorageOkV2 false ty &&
+  (isSupportedV2LocalTy ty && !tyNeedsRefHolderV2 ty ||
+     isBufferOwnerTb ty || isBufferCursorTb ty || isTxnLocal ty ||
+    isRecordCursorLocal ty || isQueryRef ty || isSeekEnv ty || isCursorLoanRefTb ty ||
     isBranchEnvV2 ty || isBranchCallbackV2 ty || isRangeMapV2 ty ||
     isOwnedKeyCursor ty || isBoundCursorV2 ty || isChildCursorV2 ty ||
     isChildOptionV2 ty || isChildViewV2 ty ||
@@ -2570,7 +2581,10 @@ noncomputable def isSupportedTbLocalTy (ty : MirTy) : Bool :=
         !isOwnedDataTyV2 elem && isSupportedTbLocalTy elem
       | _ => false
     | .ref _ (.range (.int .isize false)) => true
-    | .ref m pt => isSupportedTbPointeeTy pt || isBufferRefTb m pt || isTripleByteRefTb m pt
+    | .ref m pt =>
+      isSupportedTbPointeeTy pt || isBufferRefTb m pt || isTripleByteRefTb m pt ||
+        (Mutability.beq m .mut && isPathZip pt) ||
+        (Mutability.beq m .shared && isCursorOption pt)
     | .rawPtr .shared (.slice (.range (.int .isize false))) => true
     | .rawPtr _ pt => isSupportedTbPointeeTy pt && !tyHasHeapHandleV2 pt
     | _ => false)
@@ -3231,7 +3245,13 @@ noncomputable def tbRefsValidList (tmeta : TbTypeMeta) (m : MemoryState)
         else match tbEntryNestedRefsValid m ty v with
           | .ok () => true | .error _ => false
       | .error _ => false
-    okHere && tbRefsValidList tmeta m (idx + 1) tys vs vtables
+    -- The split loans require concrete layouts even if a synthetic
+    -- outer size would suffice for a shallow retag.
+    let checked := !isCursorLoanRefTb ty ||
+      (tbFactsIsDefault (lookupLocalFacts idx tmeta.localFacts) &&
+        (lookupPointeeSize idx tmeta.pointeeSizes).isNone &&
+        refsValidInMemList m [ty] [v])
+    okHere && checked && tbRefsValidList tmeta m (idx + 1) tys vs vtables
   | [], [] => true | _, _ => false
 
 mutual
@@ -3324,7 +3344,8 @@ end
 or a reference that leads to one. The buffers of such arguments must be disjoint
 also without implicit writes. -/
 noncomputable def tyReachesHeapTb (ty : MirTy) : Bool :=
-  tyHasHeapHandleV2 ty || tyHasNestedHeapHandleV2 (storedRefsAsRawV2 false ty) || isTxnRef ty
+  tyHasHeapHandleV2 ty || tyHasNestedHeapHandleV2 (storedRefsAsRawV2 false ty) ||
+    isTxnRef ty || isServiceArcRef ty || isCursorLoanRefTb ty
 
 /-- Check the embedded byte views of mixed owners as well as ordinary
 references. The ownership walk records the buffers of a vector, but
@@ -3375,7 +3396,7 @@ noncomputable def tbEntryValueSpans (tmeta : TbTypeMeta) (m : MemoryState)
     let borrowed := match tbOwnerBorrowSpans m ty v with
       | .ok more => more
       | .error _ => [] -- rejected by entryRefsValidTb
-    let txn := if isTxnRef ty || isServiceArcRef ty then
+    let txn := if isTxnRef ty || isServiceArcRef ty || isCursorLoanRefTb ty then
         addByteViewSpanV2 m (ty, v) [] else []
     txn ++ here ++ borrowed ++ tbEntryValueSpans tmeta m (idx + 1) tys vs vtables
   | _, _ => []

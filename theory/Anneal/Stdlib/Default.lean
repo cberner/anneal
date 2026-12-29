@@ -280,7 +280,7 @@ theorem defaultOption_exec (cm : CallerMemory) (inner : MirTy)
       rw [ite_true_of (c := ((!false) = true)) rfl]
     | true =>
       rw [ite_false_of (c := ((!true) = true)) (fun h => Bool.noConfusion h)]
-      dsimp only [nestedOwnedSpansAtV2, nestedOwnedWalkSpansV2]
+      dsimp only [nestedOwnedSpansAtV2, nestedOwnedWalkSpansV2, editSpansV2]
   have hSpans : spansPairwiseDisjoint (valueAccessSpans (entryMemoryWithCaller cm)
       (.option inner) (.optionVal none)) = true := by
     unfold valueAccessSpans

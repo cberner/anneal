@@ -30,6 +30,8 @@ pub enum CallVia {
     OptionMap,
     /// `Option::map_or` forwarding to the captured closure on `Some`.
     OptionMapOr,
+    /// `Option::is_none_or` tests the borrowed item only on `Some`.
+    OptionNoneOr,
     /// `Iterator::all` over `core::slice::Windows`.
     WindowsAll,
     /// `Iterator::sum` over mapped slice elements.

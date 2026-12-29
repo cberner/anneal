@@ -1839,7 +1839,9 @@ noncomputable def sliceIteratorItem : MirTy → Option MirTy
     some (.ref .shared (.slice e))
   | .struct_ _ [.ref mu (.slice e), .int .isize false] =>
     some (.tuple [.int .isize false, .ref mu e])
-  | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f)] =>
+  | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f)]
+  | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f),
+      .int .isize false, .int .isize false] =>
     some (.tuple [.ref mu e, .ref nu f])
   | .struct_ _ [.ref mu (.slice e), .ref nu (.slice f), .ref xi (.slice g)] =>
     some (.tuple [.tuple [.ref mu e, .ref nu f], .ref xi g])
@@ -1888,6 +1890,21 @@ noncomputable def cursorItemWith (buffer : MirTy → Bool) (ty : MirTy) :
     | _ => none
   else sliceIteratorItem ty
 
+/-- Shared, trusted-random-access Zip indexes both original iterators.
+"if self.index < self.len" guards the unchecked access. The private
+constructor sets "let len = cmp::min(a.size(), b.size());".
+rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+library/core/src/iter/adapters/zip.rs:291-315. -/
+noncomputable def pathZipAt (m : MemoryState) (e : MirTy) (i : Nat)
+    (s : Val) : Except FaultKind Val :=
+  match s, layoutOfTyV2 e with
+  | .slicePtr p n, some l =>
+    if !Nat.blt i n.toNat then .error .undefined
+    else match ptrAddInMem m l.size p i with
+      | .ok q => .ok (.ptr q)
+      | .error k => .error k
+  | _, _ => .error .unsupported
+
 /-- Take the next item of the iterator `v : ty` that `p` points to. The check of
 `p` as a `&mut` (`execIteratorNext`) has found every slice in `v` valid, except
 those of scalars. `iteratorFaultV2` has the fault if one is not valid, or
@@ -1912,6 +1929,19 @@ noncomputable def sliceNextValue (m : MemoryState) (ty : MirTy) (p : PtrVal)
       | .ok (some (x, tail)) =>
         .ok (.optionVal (some (.tuple [.scalar n, x])),
           .tuple [tail, iteratorUsize (n.bits.toNat + 1)])
+    -- isPathZip checks that both references are shared. Match the
+    -- arity before inspecting them so the ordinary Zip case below
+    -- still reduces for arbitrary reference mutabilities.
+    | .struct_ _ [.ref _ (.slice e), .ref _ (.slice _),
+        .int .isize false, .int .isize false], .tuple [s, t, .scalar i, .scalar n] =>
+      if !isPathZip ty then .error .unsupported
+      else if !Nat.blt i.bits.toNat n.bits.toNat then .ok (.optionVal none, v)
+      else
+        match pathZipAt m e i.bits.toNat s, pathZipAt m e i.bits.toNat t with
+        | .error k, _ | _, .error k => .error k
+        | .ok a, .ok b =>
+          .ok (.optionVal (some (.tuple [a, b])),
+            .tuple [s, t, iteratorUsize (i.bits.toNat + 1), .scalar n])
     | .struct_ _ [.ref _ (.slice e), .ref _ (.slice f)], .tuple [s, t] =>
       match sliceIteratorTake m e s 1 false, sliceIteratorTake m f t 1 false with
       | .error k, _ | _, .error k => .error k
@@ -1980,6 +2010,19 @@ noncomputable def makeSliceIterator (m : MemoryState) (dstTy : MirTy)
       .fault (iteratorFaultV2 dstTy)
     else .ok v m
   | _ => .fault .unsupported
+
+/-- See pathZipAt. Both slices carry the original element type,
+including the nominal lease id, and retain independent provenance. -/
+noncomputable def makePathZip (m : MemoryState) (it dstTy elem : MirTy)
+    (left right : Val) : CoreCallOutcome :=
+  let view := MirTy.ref .shared (.slice elem)
+  match it, left, right with
+  | .struct_ _ [t], .slicePtr _ a, .slicePtr _ b =>
+    if !isSharedRecordCursor it || !isPathZip dstTy || !MirTy.beq view t then
+      .fault .unsupported
+    else makeSliceIterator m dstTy [view, view, .int .isize false, .int .isize false]
+      [left, right, iteratorUsize 0, iteratorUsize (Nat.min a.toNat b.toNat)]
+  | _, _, _ => .fault .unsupported
 
 noncomputable def execSliceIterator (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : CoreCallOutcome :=
@@ -2216,6 +2259,34 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       if (rangeIndexTy? ty).isSome && MirTy.beq ty inner then .ok (.tuple [v], m)
       else .error .unsupported
     | _ => .error .unsupported
+  -- The constructor is the authenticated Some item. Preserve the
+  -- error. "Ok(t) => Ok(op(t))," and "Err(e) => Err(e)," in
+  -- library/core/src/result.rs:831-839 at rust-lang/rust
+  -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.
+  | .resultMapSome, [(src, v)] =>
+    match src, dstTy with
+    | .adtEnum _ [.struct_ _ [leaf], .struct_ _ [err]],
+        .adtEnum _ [.struct_ _ [.adtEnum _ vs], .struct_ _ [e]] =>
+      if !isOwnedDataTyV2 src || !isLeafCursor leaf || !MirTy.beq e err ||
+          !adtOptionShapeV2 leaf vs || (layoutOfTyV2 dstTy).isNone then .error .unsupported
+      else if !checkValV2 v src then .error .undefined
+      else match v with
+        | .adtVal 0 (.tuple [x]) =>
+          if !tryPayloadValidV2 m leaf x then .error .undefined
+          else .ok (.adtVal 0 (.tuple [.adtVal 1 (.tuple [x])]), m)
+        | .adtVal 1 (.tuple [x]) =>
+          if !tryPayloadValidV2 m err x then .error .undefined
+          else .ok (v, m)
+        | _ => .error .undefined
+    | _, _ => .error .unsupported
+  -- "if self { Some(t) } else { None }". Arguments are eager.
+  -- Restrict t to a scalar, which has no destructor on the false arm.
+  -- rust-lang/rust f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1,
+  -- library/core/src/bool.rs:36-38.
+  | .boolThenSome, [(.bool, .bool b), (.int .isize false, v)] =>
+    if !MirTy.beq dstTy (.option (.int .isize false)) then .error .unsupported
+    else if !checkValV2 v (.int .isize false) then .error .undefined
+    else .ok (.optionVal (if b then some v else none), m)
   | .rangeIntoIter, [(ty, v)] =>
     if (rangeIterIndexTy? ty).isSome && MirTy.beq ty dstTy then .ok (v, m)
     else .error .unsupported
@@ -3138,22 +3209,27 @@ noncomputable def readIndexOption (ty : MirTy) (v : Val) :
       | .adtEnum _ _, .adtVal 1 (.tuple [x]) => .ok (inner, some x)
       | _, _ => .error .undefined
 
-/-- "Some(ref x) => Some(x)," and "None => None,"
-in library/core/src/option.rs:741-746, rust-lang/rust
+/-- "Some(ref x) => Some(x)," "Some(ref mut x) => Some(x)," and
+"None => None,"
+in library/core/src/option.rs:741-768, rust-lang/rust
 f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1. The input has rustc's
 addressable enum layout. The result is an immediate Option. Check
 the actual variant before projecting the payload. Only a present
 lease yields a reference, to that field in the original allocation. -/
-noncomputable def borrowLeaseV2 (m : MemoryState) (inner ty dstTy : MirTy)
+noncomputable def borrowLeaseV2 (m : MemoryState) (access : Mutability)
+    (inner ty dstTy : MirTy)
     (p : PtrVal) : CoreCallOutcome :=
-  match ty, inner, p.allocId with
-  | .adtEnum l [.struct_ _ [], .struct_ variant [t]], .opaqueHandle h, some aid =>
-    if !opaqueHandleAdmitted h || !MirTy.beq t inner ||
-        !MirTy.beq dstTy (.option (.ref .shared inner)) ||
+  let lease := match inner with
+    | .opaqueHandle h => Mutability.beq access .shared && opaqueHandleAdmitted h
+    | _ => isLeafCursor inner
+  match ty, layoutOfTyV2 inner, p.allocId with
+  | .adtEnum l [.struct_ _ [], .struct_ variant [t]], some h, some aid =>
+    if !lease || !MirTy.beq t inner ||
+        !MirTy.beq dstTy (.option (.ref access inner)) ||
         !natListBeq l.discriminants [0, 1] || Nat.beq (adtTagSpanV2 l).2 0 ||
         (layoutOfTyV2 ty).isNone then .fault .unsupported
     else
-      match refValidInMem m .shared ty (.ptr p) with
+      match refValidInMem m access ty (.ptr p) with
       | .error k => .fault k
       | .ok () =>
         match loadIndirectV2 m ty ⟨aid, p.offsetBytes.toNat⟩, variant.fieldOffsets with
@@ -3164,11 +3240,11 @@ noncomputable def borrowLeaseV2 (m : MemoryState) (inner ty dstTy : MirTy)
           else match ptrAddInMem m 1 p off with
             | .error k => .fault k
             | .ok q =>
-              match refValidInMem m .shared inner (.ptr q) with
+              match refValidInMem m access inner (.ptr q) with
               | .error k => .fault k
               | .ok () => .ok (.optionVal (some (.ptr q))) m
         | _, _ => .fault .undefined
-  | .adtEnum _ _, .opaqueHandle _, none => .fault .undefined
+  | .adtEnum _ _, some _, none => .fault .undefined
   | _, _, _ => .fault .unsupported
 
 /-- `unwrap_or` and `unwrap_or_default`, rust-lang/rust
@@ -3411,8 +3487,9 @@ noncomputable def execCoreContractOpOutcome (m : MemoryState) (op : CoreCallOp)
   -- A borrowed range uses its own field and validity checks.
   | .optionBorrow .shared (.range (.int .isize false)), _ =>
     CoreCallOutcome.ofExcept (execCoreContractOpInfallible m op args dstTy)
-  | .optionBorrow .shared inner, [(.ref .shared ty, .ptr p)] =>
-    borrowLeaseV2 m inner ty dstTy p
+  | .optionBorrow access inner, [(.ref inMut ty, .ptr p)] =>
+    if Mutability.beq access inMut then borrowLeaseV2 m access inner ty dstTy p
+    else .fault .unsupported
   -- "Some(x) => x," and "None => default,". Check even the unused
   -- fallback. library/core/src/option.rs:1035-1043 at rust-lang/rust
   -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1.

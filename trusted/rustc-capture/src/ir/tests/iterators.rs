@@ -376,6 +376,64 @@ fn a_six_local_table_method_can_reborrow_its_receiver() {
     method(reference(Mutability::Shared, usize_ty())).unwrap();
 }
 
+/// Tree Borrows can step a mutable path zip. The nominal item types
+/// and the four offsets must agree with the private state in isPathZip.
+#[test]
+fn a_path_zip_requires_matching_shared_views_and_offsets() {
+    let _scope = AliasingMode::TreeBorrowsV3.enter();
+    let path = |id| {
+        let handle = Ty::opaque_handle(id, 4, 2).unwrap();
+        raw_struct(82, 16, vec![0, 8], vec![handle, usize_ty()])
+    };
+    let view = |id, m| reference(m, Ty::Slice { elem: Box::new(path(id)) });
+    let zip = |b, last| {
+        state(
+            83,
+            48,
+            vec![0, 16, 32, last],
+            vec![view(81, Mutability::Shared), b, usize_ty(), usize_ty()],
+        )
+    };
+    let correct = zip(view(81, Mutability::Shared), 40);
+    assert_eq!(correct.path_zip_element(), Some(&path(81)));
+    assert!(mutable(correct.clone()).is_supported_tb_local());
+    assert!(!reference(Mutability::Shared, correct.clone()).is_supported_tb_local());
+
+    let item = reference(Mutability::Shared, path(81));
+    let fields = vec![item.clone(), item];
+    let compact = option(Ty::Tuple { fields: fields.clone() });
+    let record = raw_struct(84, 16, vec![0, 8], fields);
+    let tagged = AdtEnumTy::try_new(
+        85,
+        true,
+        24,
+        3,
+        IntTy { width: IntWidth::Isize, signed: true },
+        vec![0, 1],
+        0,
+        IntTy { width: IntWidth::I64, signed: false },
+        (0, 1),
+        AdtTagEncoding::Direct,
+        vec![raw_struct(86, 24, vec![], vec![]), raw_struct(87, 24, vec![8], vec![record])],
+    )
+    .unwrap();
+    let tagged = Ty::AdtEnum(Box::new(tagged));
+    for mode in [AliasingMode::NoAliasingV2, AliasingMode::TreeBorrowsV3] {
+        let args = [mutable(correct.clone())];
+        let valid = |dst| slice_iterator_signature(mode, &CoreCallOp::SliceNext, &args, dst);
+        assert!(valid(&compact));
+        assert!(!valid(&tagged));
+    }
+    for wrong in [
+        zip(view(82, Mutability::Shared), 40),
+        zip(view(81, Mutability::Mut), 40),
+        zip(view(81, Mutability::Shared), 32),
+    ] {
+        assert_eq!(wrong.path_zip_element(), None);
+        assert!(!mutable(wrong).is_supported_tb_local());
+    }
+}
+
 /// An argument could have any count or width, also one that the library never
 /// makes. A result has one that it did make.
 #[test]

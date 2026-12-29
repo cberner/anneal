@@ -10,6 +10,7 @@
 //! mirroring `Trusted.MirSemantics.{State,Boundary}`. Every check that fails
 //! makes the evaluator report `Unsupported` instead of running the body.
 
+mod cursors;
 mod views;
 
 use alloc::{boxed::Box, collections::BTreeSet, vec, vec::Vec};
@@ -101,7 +102,7 @@ pub(super) fn body_takes_ptr_in_cell_v2(body: &Body) -> bool {
 pub(super) fn locals_admitted(body: &Body) -> bool {
     body.local_tys.iter().all(is_supported_v2_local_ty)
         || prefix_callback(body)
-        || views::byte_view_locals(body)
+        || cursors::byte_view_locals(body)
 }
 
 // ---------------------------------------------------------------------------

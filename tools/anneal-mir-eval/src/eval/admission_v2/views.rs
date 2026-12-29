@@ -35,14 +35,6 @@ fn has_source_id(t: &Ty) -> bool {
     matches!(t, Ty::Struct(s) if s.lean_id.is_none_or(|id| u32::try_from(id).is_ok()))
 }
 
-fn byte_view(t: &Ty) -> bool {
-    has_source_id(t)
-        && matches!(t, Ty::Struct(s) if matches!(s.fields.as_slice(),
-        [Ty::Ref { pointee, .. }, counters @ ..]
-            if matches!(&**pointee, Ty::Slice { elem } if **elem == Ty::Int(IntTy::U8))
-                && counters.iter().all(|n| n.is_usize() || word_option(n))))
-}
-
 fn borrowing_buffer(t: &Ty) -> bool {
     let Ty::Struct(s) = t else { return is_borrowing_vec(t) };
     s.fields.iter().filter(|f| is_borrowing_vec(f)).count() == 1
@@ -80,13 +72,6 @@ fn service_ref(t: &Ty) -> bool {
             .all(|f| is_service_field(f) || is_borrowing_vec(f) || is_owned_data_ty_v2(f))
 }
 
-fn entry_view(t: &Ty) -> bool {
-    has_source_id(t)
-        && matches!(t, Ty::Struct(s) if s.layout.size == 32
-        && s.layout.align_log2 == 3 && matches!(s.layout.field_offsets.as_slice(), [0, 16] | [16, 0])
-        && s.fields.len() == 2 && s.fields.iter().all(is_shared_bytes))
-}
-
 pub(super) fn view_ref(t: &Ty) -> bool {
     let Ty::Ref { mutability, pointee: p } = t else { return false };
     if *mutability == Mutability::Mut
@@ -94,12 +79,15 @@ pub(super) fn view_ref(t: &Ty) -> bool {
     {
         return false;
     }
-    byte_view(p)
+    crate::value::is_byte_view(p)
         || builder(p)
         || service_ref(t)
         || is_branch_env(p)
-        || (*mutability == Mutability::Shared && (entry_view(p) || removal(p) || query(p)))
-        || is_txn_record(p)
+        || (*mutability == Mutability::Shared
+            && (crate::value::is_entry_view(p) || removal(p) || query(p)))
+        || crate::value::is_txn_ref(t)
+        || crate::value::is_fetch_env(p)
+        || (*mutability == Mutability::Mut && crate::value::is_seek_env(p))
         || crate::value::is_service_arc_ref(t)
 }
 
@@ -295,12 +283,8 @@ fn factory(t: &Ty) -> bool {
             && shared_pointee(v).is_some_and(word_option) && entry_loan(entries)))
 }
 
-fn txn_local(t: &Ty) -> bool {
-    is_txn_record(t)
-        || matches!(t, Ty::Ref { pointee, .. } if is_txn_record(pointee))
-        || crate::value::is_service_arc_ref(t)
-        || factory(t)
-        || shared_pointee(t).is_some_and(factory)
+pub(super) fn factory_local(t: &Ty) -> bool {
+    factory(t) || shared_pointee(t).is_some_and(factory)
 }
 
 fn txn_input(t: &Ty) -> bool {
@@ -346,9 +330,9 @@ pub(in crate::eval) fn readable(t: &Ty, is_move: bool) -> bool {
         || metadata(t)
         || is_branch_env(t)
         || is_child_view(t)
+        || crate::value::is_status_ref(t)
         || bound_comparison(t)
-        || factory(t)
-        || shared_pointee(t).is_some_and(factory)
+        || factory_local(t)
         || (is_split_loan(t) && !is_buffer_cursor(t))
     {
         return true;
@@ -364,6 +348,8 @@ pub(in crate::eval) fn readable(t: &Ty, is_move: bool) -> bool {
         _ => {
             is_move
                 && (is_child_iter(t)
+                    || crate::value::is_frame_cursor(t)
+                    || crate::value::is_lease_mapper(t)
                     || is_entry_env(t)
                     || query(t)
                     || is_guard_env(t)
@@ -378,7 +364,7 @@ pub(in crate::eval) fn readable(t: &Ty, is_move: bool) -> bool {
     }
 }
 
-fn txn_temp(t: &Ty, first: &Ty) -> bool {
+fn txn_temp(t: &Ty, first: &Ty, table: bool) -> bool {
     use crate::value::{
         is_child_chain, is_child_view, is_entry_map, is_path_cursor, is_record_cursor,
         is_record_into_iter, is_shared_record, is_split_loan, variant_fields,
@@ -386,12 +372,12 @@ fn txn_temp(t: &Ty, first: &Ty) -> bool {
     let record_cursor = |ty| is_record_cursor(ty) || is_record_into_iter(ty) || is_path_cursor(ty);
     if local(t)
         || first.structural_eq(t)
+        || table && (is_txn_record(t) || crate::value::is_txn_ref(t))
         || view_ref(t)
         || is_service_buffer(t)
         || split_tuple(t)
         || split_result(t)
-        || factory(t)
-        || shared_pointee(t).is_some_and(factory)
+        || factory_local(t)
         || entry_loan(t)
         || is_entry_map(t)
         || is_split_loan(t)
@@ -423,28 +409,20 @@ fn txn_temp(t: &Ty, first: &Ty) -> bool {
             Some([[], [Ty::Ref { mutability: Mutability::Mut, pointee }]]) => {
                 crate::value::is_plan_or_child(pointee)
             }
-            Some([[], [e]]) => entry_view(e),
+            Some([[], [e]]) => crate::value::is_entry_view(e),
             _ => false,
         },
         _ => false,
     }
 }
 
-/// A constructor takes exactly its four loans. Methods can reborrow
-/// them, but the result must be owned. The page constructor borrows
-/// services and the entry vector through a shared closure environment.
-fn transaction(b: &Body) -> bool {
-    let [ret, first, rest @ ..] = b.local_tys.as_slice() else { return false };
-    if is_txn_record(ret)
-        && let Ty::Struct(record) = ret
-    {
-        return b.arg_count == 4
-            && rest.len() >= 3
-            && record.fields[..4] == b.local_tys[1..5]
-            && rest[3..].iter().all(|t| local(t) || t.structural_eq(&record.fields[3]));
-    }
+/// Table and transaction methods share a temporary vocabulary, including
+/// split records and their results. Only a table can own a nested
+/// transaction. Status and failure inspections use separate signatures.
+pub(super) fn transaction_method(b: &Body, ret: &Ty, first: &Ty, rest: &[Ty]) -> bool {
+    let count = b.arg_count;
     if shared_pointee(first).is_some_and(factory) {
-        return b.arg_count == 2
+        return count == 2
             && is_service_buffer(ret)
             && rest.first().and_then(shared_pointee).is_some_and(range)
             && rest.iter().all(|t| {
@@ -456,28 +434,25 @@ fn transaction(b: &Body) -> bool {
                     || matches!(t, Ty::Ref { pointee, .. } if is_service_buffer(pointee))
             });
     }
-    let Ty::Ref { mutability, pointee } = first else { return false };
-    if !is_txn_record(pointee) {
+    let table = crate::value::is_table_ref(first);
+    if !crate::value::is_txn_ref(first) {
         return false;
     }
-    if *mutability == Mutability::Shared
-        && !(b.arg_count == 2
+    if !table
+        && shared_pointee(first).is_some()
+        && !(count == 2
             && rest.iter().any(factory)
             && rest.first().is_some_and(crate::value::is_entry_buffer_ref))
     {
-        return b.arg_count == 3 && service(b);
+        return count == 3 && service(b);
     }
-    let Some(n) = b.arg_count.checked_sub(1) else { return false };
-    n <= rest.len()
-        && is_owned_data_ty_v2(ret)
-        && rest[..n].iter().all(txn_input)
-        && rest[n..].iter().all(|t| txn_temp(t, first))
+    let (args, temps) = rest.split_at(count - 1);
+    is_owned_data_ty_v2(ret)
+        && args.iter().all(txn_input)
+        && temps.iter().all(|t| txn_temp(t, first, table))
 }
 
-pub(super) fn byte_view_locals(b: &Body) -> bool {
-    if b.local_tys.iter().any(txn_local) {
-        return transaction(b);
-    }
+pub(super) fn ordinary_locals(b: &Body) -> bool {
     if b.local_tys.iter().skip(1).any(service_ref) {
         return service(b) || super::child_callback(b);
     }

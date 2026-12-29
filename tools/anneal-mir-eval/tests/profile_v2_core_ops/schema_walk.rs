@@ -676,9 +676,7 @@ fn not_in_profile_v2(name: &str) -> Option<&'static str> {
         | "SliceFromRawParts"
         | "SliceFromRawPartsMut" => "references and raw pointers mix only in Profile v3",
         "NeonDetect" => "a NEON detector call has no modeled answer",
-        "BoundMapBytes" | "ArcAsBytes" | "ArcCloneBytes" => {
-            "only Tree Borrows captures contain this call"
-        }
+        "ArcAsBytes" | "ArcCloneBytes" => "only Tree Borrows captures contain this call",
         _ => return None,
     })
 }
@@ -1724,6 +1722,26 @@ fn op_witness(on: Target, name: &str) -> Option<(Got, Got)> {
         "ArcServiceRef" => Some(borrow_service(on)),
         "IterChain" => Some(chain_children(on)),
         "DequeLen" | "DequeReserve" | "DequePushFront" | "DequeExtend" => Some(ring(on, name)),
+        "BoolThenSome" => returned(
+            no_fields(),
+            &[(Ty::Bool, Val::Bool(true)), len(7)],
+            option(USIZE),
+            some(Val::usize_val(7)),
+        ),
+        "VecPushPath" => Some(cursors::push_path(on, &op_json(name, no_fields()))),
+        "ResultMapSome" => Some(cursors::map_some(on, &op_json(name, no_fields()))),
+        "BoundMapBytes" => {
+            let input = bound(261, 1, reference(SHARED, vec_of(U8)));
+            let output = bound(265, 2, bytes());
+            for tag in 0..=1 {
+                let arg = (input.clone(), variant(tag, &[ptr(3, 0)]));
+                assert_eq!(
+                    run(no_fields(), &[arg], &output),
+                    Returned(variant(tag, &[slice_at(4, 0, 3)]))
+                );
+            }
+            returned(no_fields(), &[(input, variant(2, &[]))], output, variant(2, &[]))
+        }
         "OptionEqWordRef" => {
             let item = option(reference(SHARED, USIZE));
             let mut mem = on.memory();

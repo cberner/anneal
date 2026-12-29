@@ -784,10 +784,57 @@ pub(super) fn same_borrowed_slot(place: &ir::Place, dst: &ir::Place) -> bool {
     dst == place
         && matches!(
             place.projection.as_slice(),
-            [ir::PlaceElem::Deref]
-                | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }]
-                | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }, ir::PlaceElem::Field { .. }]
+            [ir::PlaceElem::Deref] | [ir::PlaceElem::Deref, ir::PlaceElem::Field { .. }]
         )
+}
+
+/// Only these wrappers can be transferred to the synthetic glue
+/// for an immediate replacement. The caller cannot observe any
+/// relocation before overwrite. A destructor on a wrapper or on an
+/// otherwise plain field could observe its address, so reject it.
+fn replaceable_frame<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+    model: &ir::Ty,
+) -> bool {
+    let ty::Adt(adt, args) = *t.kind() else { return false };
+    if matches!(model, ir::Ty::OpaqueHandle(_)) {
+        return super::has_lease_drop_contract(adt.did());
+    }
+    if !adt.is_struct()
+        || adt.repr().packed()
+        || adt.has_dtor(tcx)
+        || !t.is_freeze(tcx, env)
+        || !t.is_unpin(tcx, env)
+        || !(model.is_leaf_cursor() || model.is_cursor())
+    {
+        return false;
+    }
+    adt.non_enum_variant().fields.iter().enumerate().all(|(idx, field)| {
+        let Ok(ft) = tcx.try_normalize_erasing_regions(env, field.ty(tcx, args)) else {
+            return false;
+        };
+        if !ft.needs_drop(tcx, env) { return true; }
+        if model.is_cursor() && idx == 1 {
+            return matches!(*ft.kind(), ty::Adt(a, ga)
+                if super::calls::core_or_alloc_def_path(tcx, a.did()).as_deref()
+                    == Some("alloc::vec::Vec")
+                && ga.len() == 2 && super::calls::is_global_allocator(tcx, ga.type_at(1))
+                && super::SnapshotOp::frame_id(tcx, ga.type_at(0)).is_ok());
+        }
+        if model.is_cursor() && idx == 2 {
+            return matches!(*ft.kind(), ty::Adt(a, ga) if tcx.is_lang_item(a.did(),
+                rustc_hir::LangItem::Option) && ga.len() == 1 && ty(tcx, ga.type_at(0))
+                    .is_ok_and(|m| m.is_leaf_cursor() && replaceable_frame(tcx, env, ga.type_at(0), &m)));
+        }
+        // A selector alone does not make a supported integer record
+        // opaque. Its own Drop could still run on the moved temporary.
+        matches!(model, ir::Ty::Struct(s)
+            if matches!(s.fields().get(idx), Some(ir::Ty::OpaqueHandle(_))))
+            && matches!(*ft.kind(), ty::Adt(a, _) if super::has_lease_drop_contract(a.did()))
+            && matches!(ty(tcx, ft), Ok(ir::Ty::OpaqueHandle(_)))
+    })
 }
 
 /// Append a field projection onto `place`.
@@ -1101,6 +1148,48 @@ pub(super) fn elaborate_drop<'tcx>(
         }
         return Ok((Vec::new(), RawTerminator::Resolved(ir::Terminator::Goto { block: target })));
     }
+    // Vec drops the initialized prefix before the buffer itself.
+    // The argument of "ptr::drop_in_place" is
+    // "ptr::slice_from_raw_parts_mut(self.as_mut_ptr(), self.len)".
+    // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L4285-L4297
+    if matches!(&model, ir::Ty::Vec { elem } if elem.is_path_element())
+        && let ty::Adt(adt, args) = *t.kind()
+        && super::calls::core_or_alloc_def_path(tcx, adt.did()).as_deref()
+            == Some("alloc::vec::Vec")
+        && args.len() == 2
+        && super::calls::is_global_allocator(tcx, args.type_at(1))
+        && !in_cleanup
+        && matches!(unwind, ir::UnwindAction::Unreachable)
+        && !matches!(place.projection.first(), Some(ir::PlaceElem::Deref))
+        && matches!(ty::Instance::resolve_drop_glue(tcx, t).def,
+            ty::InstanceKind::DropGlue(_, Some(glue_ty)) if glue_ty == t)
+    {
+        let id = super::SnapshotOp::frame_id(tcx, args.type_at(0))?;
+        let mut stmts = Vec::new();
+        let local = if place.projection.is_empty() {
+            place.local
+        } else {
+            let tmp = temps.push_uninit_with_raw(model, Some(t))?;
+            stmts.push(ir::Statement::Assign {
+                local: tmp,
+                value: ir::Rvalue::Use {
+                    operand: ir::Operand::MovePlace { place },
+                    with_retag: false,
+                },
+            });
+            tmp
+        };
+        return Ok((
+            stmts,
+            RawTerminator::SnapshotCall {
+                op: super::SnapshotOp::DropPath(id),
+                args: vec![ir::Operand::Move { local }],
+                dst: temps.push_uninit(ir::Ty::Unit)?,
+                target: Some(target),
+                unwind,
+            },
+        ));
+    }
     if matches!(model, ir::Ty::OpaqueHandle(_)) {
         let owner = super::types::shared_owner(tcx, t)?;
         // The Reference includes "Recursively running the destructor of
@@ -1124,15 +1213,11 @@ pub(super) fn elaborate_drop<'tcx>(
             let local = if place.projection.is_empty() {
                 place.local
             } else {
-                // Calls consume locals. Carry out the projected move at
-                // the original drop site and preserve the move marks.
                 let tmp = temps.push_uninit_with_raw(model, Some(t))?;
+                let operand = ir::Operand::MovePlace { place };
                 statements.push(ir::Statement::Assign {
                     local: tmp,
-                    value: ir::Rvalue::Use {
-                        operand: ir::Operand::MovePlace { place },
-                        with_retag: false,
-                    },
+                    value: ir::Rvalue::Use { operand, with_retag: false },
                 });
                 tmp
             };
@@ -1673,9 +1758,7 @@ pub(super) fn elaborate_drop<'tcx>(
                         || !replaces_field(tcx, body, &place, target)
                         || variant_drops.iter().any(|(_, _, fields)| {
                             !matches!(fields.as_slice(), [(_, t, m)]
-                                if matches!(m, ir::Ty::OpaqueHandle(_))
-                                    && matches!(*t.kind(), ty::Adt(adt, _)
-                                        if super::has_lease_drop_contract(adt.did())))
+                                if replaceable_frame(tcx, typing_env, *t, m))
                         }))
                 {
                     return Err(format!(

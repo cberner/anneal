@@ -130,11 +130,14 @@ open Anneal.LoopInvV2 Anneal.SccSharding
   | .iterChain => false
   | .rangeIsEmpty => false
   | .optionOrRange => false
+  | .resultMapSome => false
+  | .boolThenSome => false
   | .optionEqWordRef => false
   | .dequeExtend => false
   | .dequePushFront => false
   | .dequeReserve => false
   | .dequeLen => false
+  | .vecPushPath => false
   | .vecExtendMove => false
   | .optionMapToVec => false
   | .vecIntoIterNextBack => false
@@ -911,11 +914,14 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | iterChain
   | rangeIsEmpty
   | optionOrRange
+  | resultMapSome
+  | boolThenSome
   | optionEqWordRef
   | dequeExtend
   | dequePushFront
   | dequeReserve
   | dequeLen
+  | vecPushPath
   | vecExtendMove
   | optionMapToVec
   | vecIntoIterNextBack
@@ -1114,11 +1120,14 @@ theorem symEvalCoreCallV2_sound {args : List Val} {base : MemoryState}
   | .iterChain => false
   | .rangeIsEmpty => false
   | .optionOrRange => false
+  | .resultMapSome => false
+  | .boolThenSome => false
   | .optionEqWordRef => false
   | .dequeExtend => false
   | .dequePushFront => false
   | .dequeReserve => false
   | .dequeLen => false
+  | .vecPushPath => false
   | .vecExtendMove => false
   | .optionMapToVec => false
   | .vecIntoIterNextBack => false
@@ -1373,12 +1382,12 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
     a.live = true := by
   unfold refValidInMem at hRef
   dsimp only at hRef
-  cases hc : isKeyEnumReceiverV2 (.adtEnum l vs) with
+  cases cursor : isCursorOption (.adtEnum l vs) with
   | true =>
-    rw [ite_bool_true hc] at hRef
+    rw [ite_bool_true cursor] at hRef
     let ⟨_, h0⟩ := V2Memory.Internal.ite_err_eq_ok hRef
-    unfold readByteKeyEnumV2 loadNonemptySlotV2 readBytes at h0
-    rw [hc, hAid] at h0
+    unfold cursorOptionValidV2 loadNonemptySlotV2 readBytes at h0
+    rw [hAid] at h0
     cases hLay : layoutOfTyV2 (.adtEnum l vs) with
     | none => rw [hLay] at h0; cases h0
     | some lay =>
@@ -1395,29 +1404,52 @@ private theorem refValidInMem_adtEnum_live {m : MemoryState}
           rw [hLive] at h0
           cases h0
   | false =>
-    rw [ite_bool_false hc] at hRef
-    cases hSup : (unsupportedSizedRefV2 (.adtEnum l vs)) with
+    rw [ite_bool_false cursor] at hRef
+    cases hc : isKeyEnumReceiverV2 (.adtEnum l vs) with
     | true =>
-      rw [ite_bool_true hSup] at hRef
-      let ⟨_, _, hAid', hFind', hLive⟩ := refHolderValidV2_live hRef
-      rw [hAid] at hAid'
-      cases hAid'
-      rw [hFind] at hFind'
-      cases hFind'
-      exact hLive
-    | false =>
-      rw [ite_bool_false hSup] at hRef
+      rw [ite_bool_true hc] at hRef
+      let ⟨_, h0⟩ := V2Memory.Internal.ite_err_eq_ok hRef
+      unfold readByteKeyEnumV2 loadNonemptySlotV2 readBytes at h0
+      rw [hc, hAid] at h0
       cases hLay : layoutOfTyV2 (.adtEnum l vs) with
-      | none => rw [hLay] at hRef; cases hRef
+      | none => rw [hLay] at h0; cases h0
       | some lay =>
-        rw [hLay] at hRef; dsimp only at hRef
-        rw [hAid] at hRef; dsimp only at hRef
-        rw [hFind] at hRef; dsimp only at hRef
-        cases hLive : a.live with
-        | true => rfl
+        rw [hLay] at h0
+        dsimp only at h0
+        cases hz : Nat.beq lay.size 0 with
+        | true => rw [hz] at h0; cases h0
         | false =>
-          rw [hLive] at hRef
-          cases hRef
+          rw [hz, hFind] at h0
+          dsimp only at h0
+          cases hLive : a.live with
+          | true => rfl
+          | false =>
+            rw [hLive] at h0
+            cases h0
+    | false =>
+      rw [ite_bool_false hc] at hRef
+      cases hSup : (unsupportedSizedRefV2 (.adtEnum l vs)) with
+      | true =>
+        rw [ite_bool_true hSup] at hRef
+        let ⟨_, _, hAid', hFind', hLive⟩ := refHolderValidV2_live hRef
+        rw [hAid] at hAid'
+        cases hAid'
+        rw [hFind] at hFind'
+        cases hFind'
+        exact hLive
+      | false =>
+        rw [ite_bool_false hSup] at hRef
+        cases hLay : layoutOfTyV2 (.adtEnum l vs) with
+        | none => rw [hLay] at hRef; cases hRef
+        | some lay =>
+          rw [hLay] at hRef; dsimp only at hRef
+          rw [hAid] at hRef; dsimp only at hRef
+          rw [hFind] at hRef; dsimp only at hRef
+          cases hLive : a.live with
+          | true => rfl
+          | false =>
+            rw [hLive] at hRef
+            cases hRef
 
 private theorem loadAdtRefVariantV2_of_readMemPtrV2 {m : MemoryState}
     {reqMut : Mutability} {l : AdtEnumLayout} {vs : List MirTy} {p : PtrVal}
@@ -1614,14 +1646,16 @@ private theorem execMemReplace_adtOptionNone_of_read_write {m mNext : MemoryStat
               have hNoNestedList :
                   tyListHasNestedHeapHandleV2
                     [.ref .mut (.adtEnum l vs), .adtEnum l vs] = false := by
-                change (((isRefHolderTyV2 (.adtEnum l vs) || isBorrowedBound (.adtEnum l vs)) ||
+                change (((isRefHolderTyV2 (.adtEnum l vs)) || isBorrowedBound (.adtEnum l vs) ||
+                    isCursorPosition (.adtEnum l vs) ||
+                    isCursorOption (.adtEnum l vs) ||
                     tyHasHeapHandleV2 (.adtEnum l vs)) ||
                   (tyHasNestedHeapHandleV2 (.adtEnum l vs) || false)) = false
                 have hNoHolder : isRefHolderTyV2 (.adtEnum l vs) = false := by cases hSized
                 rw [hNoHeap, hNoNested, hNoHolder]
                 let ⟨s0, s1, t, hVs⟩ := adtOptionShapeV2_inv hShape
                 subst hVs
-                rfl
+                cases t <;> first | rfl | cases hNoRef
               have hDisj :
                   spansPairwiseDisjoint
                     (valueAccessSpansList m
@@ -2296,11 +2330,14 @@ theorem symEvalAdtOptionCoreCallV2_sound {args : List Val} {base : MemoryState}
   | iterChain
   | rangeIsEmpty
   | optionOrRange
+  | resultMapSome
+  | boolThenSome
   | optionEqWordRef
   | dequeExtend
   | dequePushFront
   | dequeReserve
   | dequeLen
+  | vecPushPath
   | vecExtendMove
   | optionMapToVec
   | vecIntoIterNextBack

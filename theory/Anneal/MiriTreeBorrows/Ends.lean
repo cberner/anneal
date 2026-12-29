@@ -735,8 +735,10 @@ theorem AnyBytes.valid {ty : MirTy} {size align : Nat}
     rw [h.owned, Bool.or_true, Bool.not_true, Bool.and_false]
   unfold refPtrBody at hr
   unfold refPtrBody
-  rw [h.notKey, ite_bool_false rfl, hflat, ite_bool_false rfl, h.layout] at hr
-  rw [h.notKey, ite_bool_false rfl, hflat, ite_bool_false rfl, h.layout]
+  rw [ite_bool_false (not_cursor_option hflat), ite_bool_false h.notKey,
+    ite_bool_false hflat, h.layout] at hr
+  rw [ite_bool_false (not_cursor_option hflat), ite_bool_false h.notKey,
+    ite_bool_false hflat, h.layout]
   dsimp only at hr
   dsimp only
   cases hp : p.allocId with

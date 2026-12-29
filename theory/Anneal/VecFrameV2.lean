@@ -410,7 +410,8 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
     rw [hBuf]
     rfl
   unfold keyBufferLoansV2 unsupportedSizedRefV2
-  rw [hK, iteF _ (show isKeyEnumReceiverV2 (.vec elem) = false from rfl)]
+  rw [hK, iteF _ (show isCursorOption (.vec elem) = false from rfl),
+    iteF _ (show isKeyEnumReceiverV2 (.vec elem) = false from rfl)]
   rw [show layoutOfTyV2 (.vec elem) = some ⟨24, 3⟩ from rfl, hp]
   cases r <;> (
     dsimp only
@@ -1539,9 +1540,18 @@ theorem vecPush_eval {m m' : MemoryState} {elem valTy dstTy : MirTy}
   unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome at h
   dsimp only at h
   cases hc : (!MirTy.beq dstTy .unit || !pushElementMatchesV2 elem valTy) with
-  | true => rw [iteT _ hc] at h; cases h
+  | true =>
+    rw [iteT _ hc] at h
+    dsimp only at h
+    cases hp : isPathElement elem <;> rw [hp] at h <;> cases h
   | false =>
     rw [iteF _ hc] at h
+    dsimp only at h
+    have ordinary : isPathElement elem = false := by
+      cases hp : isPathElement elem with
+      | false => rfl
+      | true => rw [iteT _ hp] at h; cases h
+    rw [iteF _ ordinary] at h
     have hv : v = .unit := by
       unfold evalVecPushOutcome at h
       cases hC : (!checkValV2 val elem) with

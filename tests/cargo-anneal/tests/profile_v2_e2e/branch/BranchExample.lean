@@ -134,12 +134,12 @@ theorem accepted (fixed : Bool) : ValidEntryArgsTb (Entry.entryBody fixed) (samp
   have h := page fixed
   have ok : entryRefsValidTb {} (memory fixed) 1 Entry.types x.input.args [] = true := by
     let m := memory fixed
-    change (((match refValidInMemTb m .shared ty_4 x.d.accessor {} none [] with
+    change ((((match refValidInMemTb m .shared ty_4 x.d.accessor {} none [] with
       | .ok () => match tbEntryNestedRefsValid m receiver x.d.accessor with
         | .ok () => true | .error _ => false
-      | .error _ => false) &&
-      ((match refValidInMem m .shared bytes (.slicePtr x.q x.l) with
-        | .ok () => true | .error _ => false) && true)) && true) = true
+      | .error _ => false) && true) &&
+      (((match refValidInMem m .shared bytes (.slicePtr x.q x.l) with
+        | .ok () => true | .error _ => false) && true) && true)) && true) = true
     rw [h.image.accessor_valid,h.image.nested,h.plain.valid]
     rfl
   cases fixed <;> exact ⟨rfl,rfl,ok,fun _ => rfl,rfl⟩

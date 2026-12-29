@@ -154,8 +154,9 @@ target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy admits a mutable reference only to a pointee that the model follows"
 anchor = '''
-      isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
-        isRefHolderTyV2 pt || isIteratorTyV2 pt'''
+      isFetchEnv pt || isSeekEnv pt ||
+        isIteratorReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
+          isRefHolderTyV2 pt || isIteratorTyV2 pt'''
 replacement = "      true"
 fixture_module = "RefHolderRefutations"
 theorem_name = "refute_ref_holder_locals"
@@ -167,7 +168,8 @@ target_file = "trusted/lean/Trusted/MirSemantics/Enum.lean"
 target_module = "Trusted/MirSemantics/Enum"
 description = "isSupportedV2LocalTy admits a shared reference only to a pointee that the model follows"
 anchor = '''
-      isKeyEnumReceiverV2 pt || isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
+      isFetchEnv pt || isKeyEnumReceiverV2 pt || isCursorOption pt ||
+        isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt ||
         isRefHolderTyV2 pt || isIteratorTyV2 pt'''
 replacement = "      true"
 fixture_module = "RefHolderRefutations"

@@ -75,8 +75,9 @@ theorem args (valid : ValidEntryArgsTb body_2 (d.query cm)) :
   have shared := bool_and_right (bool_and_right (bool_and_right (bool_and_right
     (bool_and_left refs))))
   exact ⟨⟨bool_and_left formats,bool_and_left (bool_and_right formats)⟩,
-    argumentOk (bool_and_left shared) (bool_and_left pair),
-    argumentOk (bool_and_left (bool_and_right shared)) (bool_and_left (bool_and_right pair))⟩
+    argumentOk (bool_and_left (bool_and_left shared)) (bool_and_left pair),
+    argumentOk (bool_and_left (bool_and_left (bool_and_right shared)))
+      (bool_and_left (bool_and_right pair))⟩
 
 end Entry
 end Insert

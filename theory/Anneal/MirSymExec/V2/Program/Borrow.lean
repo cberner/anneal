@@ -38,10 +38,39 @@ Exclude receivers with their own specialized validity check. -/
     tyContainsUnsafeCellOrAtomic ty = false ∧
     ∀ m id, recOwnedValidFromV2 m false [id] ty v = .ok ()
 
+private theorem cursor_disjoint (l : AdtEnumLayout) (vs : List MirTy)
+    (hs : isSupportedV2PointeeTy (.adtEnum l vs) = true) :
+    isCursorOption (.adtEnum l vs) = false := by
+  cases vs with
+  | nil => rfl
+  | cons v vs =>
+    cases v with
+    | struct_ _ xs =>
+      cases xs with
+      | nil =>
+        cases vs with
+        | nil => rfl
+        | cons w ws =>
+          cases w with
+          | struct_ _ ys =>
+            cases ys with
+            | nil => rfl
+            | cons y ys =>
+              cases y with
+              | ref _ _ => cases (show false = true from hs)
+              | _ => rfl
+          | _ => rfl
+      | cons _ _ => rfl
+    | _ => rfl
+
 theorem valid_spill {m : MemoryState} {ty : MirTy} {v : Val} {l : LayoutData}
     (hf : Fresh m) (h : Readable ty v l) :
     refValidInMem (spill m ty v l) .shared ty (.ptr (pointer m)) = .ok () := by
   let ⟨hc, htag, hk, hs, hu, ho⟩ := h
+  have cursor : isCursorOption ty = false := by
+    cases ty with
+    | adtEnum t vs => exact cursor_disjoint t vs hs
+    | _ => rfl
   have plain : keyBufferLoansV2 (spill m ty v l) ty v = .ok [] := by
     cases ty with
     | option elem =>
@@ -73,7 +102,7 @@ theorem valid_spill {m : MemoryState} {ty : MirTy} {v : Val} {l : LayoutData}
   cases ty <;> cases htag <;>
       (unfold refValidInMem
        dsimp only
-       rw [ite_bool_false hk, ite_bool_false hs', hc.1]
+       rw [ite_bool_false cursor, ite_bool_false hk, ite_bool_false hs', hc.1]
        dsimp only
        rw [hp]
        dsimp only

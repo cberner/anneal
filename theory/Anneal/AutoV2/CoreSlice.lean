@@ -367,11 +367,12 @@ theorem nextSpans_plain {l : StructLayout} {fs : List MirTy}
     cases tyListHasPtrOrRefLeafV2 fs <;> rfl
   have hNest : tyListHasNestedHeapHandleV2
       [.ref .mut (.struct_ l fs), .struct_ l fs] = false := by
-    change (isRefHolderTyV2 (.struct_ l fs) || false ||
-      (isBytePairV2 (.struct_ l fs) || tyListHasHeapHandleV2 fs) ||
-        (tyListHasNestedHeapHandleV2 fs || false)) = false
-    rw [hHolder, (lendsNothing hL).pair, hH, hN]
+    rw [tyListHasNestedHeapHandleV2, tyHasNestedHeapHandleV2, hHolder]
+    change ((isBytePairV2 (.struct_ l fs) || tyListHasHeapHandleV2 fs) ||
+      (tyListHasNestedHeapHandleV2 fs || false)) = false
+    rw [(lendsNothing hL).pair, hH, hN]
     rfl
+    exact fun _ eq => nomatch eq
   rw [valueSpans_plain (by
     change (isByteViewRefV2 _ || (false || false)) = false
     rw [(lendsNothing hL).viewRef]

@@ -332,12 +332,40 @@ pub(super) fn check_core_call<'tcx>(
             .filter(ir::Ty::is_path_element),
         _ => None,
     };
+    // Inspect every field and argument outside a registered lease.
+    // A vector may move a frame, but neither the vector nor any of
+    // these calls can inspect the lease's private state.
+    let frame = match op {
+        ir::CoreCallOp::VecNew { .. }
+        | ir::CoreCallOp::VecPush
+        | ir::CoreCallOp::VecPushPath
+        | ir::CoreCallOp::VecDeref
+        | ir::CoreCallOp::VecIndex
+        | ir::CoreCallOp::VecIndexMut
+        | ir::CoreCallOp::VecLen
+        | ir::CoreCallOp::SliceIter
+        | ir::CoreCallOp::SliceZip
+        | ir::CoreCallOp::SliceIntoIter
+        | ir::CoreCallOp::SliceNext => fn_args
+            .types()
+            .flat_map(|arg| arg.walk().filter_map(|a| a.as_type()))
+            .filter_map(|elem| super::types::ty(tcx, elem).ok())
+            .find(ir::Ty::is_path_element),
+        _ => path_item,
+    };
     let handle = match op {
         ir::CoreCallOp::OptionExpect { inner } if inner.owned_lease_payload() => Some(inner),
-        ir::CoreCallOp::TryBranchResult { ok, .. }
+        ir::CoreCallOp::ResultIsErr { ok_ty: ok, .. }
+        | ir::CoreCallOp::TryBranchResult { ok, .. }
         | ir::CoreCallOp::FromResidualResult { ok, .. }
         | ir::CoreCallOp::OptionIsSome { inner: ok }
         | ir::CoreCallOp::OptionIsNone { inner: ok } => Some(ok),
+        ir::CoreCallOp::OptionBorrow { inner, .. } if inner.is_leaf_cursor() => Some(inner),
+        ir::CoreCallOp::OptionExpect { inner: ir::Ty::Ref { pointee, .. } }
+            if pointee.is_leaf_cursor() || pointee.is_cursor() =>
+        {
+            Some(&**pointee)
+        }
         ir::CoreCallOp::OptionBorrow { inner, mutability: ir::Mutability::Shared }
             if inner.is_lease_record() =>
         {
@@ -355,7 +383,7 @@ pub(super) fn check_core_call<'tcx>(
             }
             None
         }
-        _ => path_item.as_ref(),
+        _ => frame.as_ref(),
     };
     let mentions = fn_args
         .types()

@@ -97,6 +97,16 @@
 //! uncertain. The model excludes recovery, reopening, deferred database
 //! close and cross-process access.
 //!
+//! WriterNative.lean compares these caller outcomes with the releases of
+//! the state mutex in WriterMemory, and opens readers on both sides.
+//! WriterCalls checks the instantiated callees and closure origins.
+//! WriterPins checks actual counts before and after pending registration
+//! and clearing. WriterClose and WriterAbort follow savepoint cleanup
+//! through the destructor, including failed commits and partial rollback.
+//! These observations concern in-process visibility. External effects
+//! include file operations, collection primitives and the actual reply
+//! to each fallible call. Assume no arithmetic overflow on normal paths.
+//!
 //! Pages.lean and Ownership.lean track the global set of live extents
 //! and the current writer's private subset. Reuse the M1 permission and
 //! disjointness predicates via routing(). Assume faithful finite sets,
@@ -343,6 +353,13 @@ const MODULES: &[(&str, &str)] = &[
     ("SweepTrace", "specification"),
     ("Dispatch", "specification"),
     ("Driver", "specification"),
+    ("ControllerRun", "specification"),
+    ("WriterCalls", "specification"),
+    ("WriterMemory", "specification"),
+    ("WriterPins", "specification"),
+    ("WriterAbort", "specification"),
+    ("WriterClose", "specification"),
+    ("WriterNative", "specification"),
     ("Spec", "specification"),
     ("NativeClient", "proof"),
     ("NativeProof", "proof"),
@@ -442,6 +459,16 @@ const MODULES: &[(&str, &str)] = &[
     ("DriverProof", "proof"),
     ("DriverClient", "proof"),
     ("SweepClient", "proof"),
+    ("ControllerRunProof", "proof"),
+    ("WriterCallsProof", "proof"),
+    ("WriterMemoryClient", "proof"),
+    ("PublishCut", "proof"),
+    ("WriterMemoryProof", "proof"),
+    ("WriterPinsProof", "proof"),
+    ("WriterAbortProof", "proof"),
+    ("WriterCloseProof", "proof"),
+    ("WriterNativeClient", "proof"),
+    ("WriterNativeProof", "proof"),
     ("Proof", "proof"),
 ];
 

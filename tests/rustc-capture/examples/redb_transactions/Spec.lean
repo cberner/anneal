@@ -21,6 +21,7 @@ import NativeLinks
 import ControllerPath
 import ReaderOpen
 import Outcome
+import WriterNative
 import Directory
 import Packing
 import RestoreCode
@@ -93,7 +94,8 @@ def Issues (p : Program) :=
       Increments p v.user.id (MVCC.Writers.extra v root).user.id
 
 def Writing (p : Program) :=
-  Control ∧ Issues p ∧ MVCC.Writers.Law ∧ MVCC.Cancellation.Law ∧ MVCC.Outcome.Law
+  Control ∧ Issues p ∧ MVCC.Writers.Law ∧ MVCC.Cancellation.Law ∧
+    MVCC.Outcome.Law ∧ MVCC.WriterNative.Law
 
 def Mutators :=
   MVCC.AllocationCode.Law ∧ MVCC.OwnershipCode.Law ∧

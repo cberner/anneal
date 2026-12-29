@@ -19,6 +19,7 @@ import FinishProof
 import PublicationProof
 import WriterClient
 import OutcomeProof
+import WriterNativeProof
 import EditCodeProof
 import PathCodeProof
 import CowClient
@@ -79,7 +80,8 @@ theorem verify : Expected.claim := by
         cases i with
         | zero => injection h with he; subst he; exact next_ok.entry.safe
         | succ _ => cases h
-  · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law, Outcome.law⟩, copying,
+  · exact ⟨ids, reading, ⟨control, issues, Writers.law, Cancellation.law,
+        Outcome.law, WriterNative.law⟩, copying,
       ⟨increment, sweeps, Reclaim.horizons, Buddy.law, Reclaim.law,
         Reclaim.publication, Reclaim.workLaw, Reclaim.handoff, Reclaim.DeferredQueue.law,
         Reclaim.trackerLaw, Reclaim.pinsLaw, Reclaim.viewLaw⟩, histories, Links.law,

@@ -320,7 +320,10 @@ variable [tp : TargetLayoutProfile]
 
 @[expose] noncomputable def refPtrBody (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (p : PtrVal) : Except FaultKind Unit :=
-  if isKeyEnumReceiverV2 pointee then
+  if isCursorOption pointee then
+    if Mutability.beq reqMut .mut then .error .unsupported
+    else cursorOptionValidV2 m pointee p
+  else if isKeyEnumReceiverV2 pointee then
     if Mutability.beq reqMut .mut then .error .unsupported
     else match readByteKeyEnumV2 m pointee p with
       | .error k => .error k
@@ -389,6 +392,22 @@ theorem refPtrBody_found {m : MemoryState} {reqMut : Mutability}
   | some a => exact ⟨a, rfl⟩
   | none =>
     unfold refPtrBody at h
+    have cursor : isCursorOption pt = false := by
+      cases hc : isCursorOption pt with
+      | false => rfl
+      | true =>
+        rw [ite_bool_true hc] at h
+        let ⟨_, h0⟩ := ite_err_eq_ok h
+        unfold cursorOptionValidV2 loadNonemptySlotV2 readBytes at h0
+        cases hLay : layoutOfTyV2 pt with
+        | none => rw [hLay] at h0; cases h0
+        | some lay =>
+          rw [hLay] at h0
+          dsimp only at h0
+          cases hz : Nat.beq lay.size 0 with
+          | true => rw [hz] at h0; cases h0
+          | false => rw [hz, hF] at h0; cases h0
+    rw [ite_bool_false cursor] at h
     cases hc : isKeyEnumReceiverV2 pt with
     | true =>
       rw [ite_bool_true hc] at h

@@ -70,6 +70,25 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
 ) -> bool {
     let mode = current_aliasing_mode();
     let Some((_, ga, path)) = direct_core_call_callee(tcx, func) else { return false };
+    if path == "core::option::Option::<T>::is_none_or"
+        && ga.len() == 2
+        && mode != ir::AliasingMode::ConcurrentV2
+        && let [input, f] = args
+        && let Some(callback) = ga[1].as_type()
+        && callback == f.node.ty(decls, tcx)
+        && let ty::Closure(_, params) = *callback.kind()
+    {
+        let sig = tcx.instantiate_bound_regions_with_erased(params.as_closure().sig());
+        return !mentions_closure(input.node.ty(decls, tcx))
+            && ga[0].as_type().is_some_and(|t| {
+                matches!(*t.kind(),
+                ty::Ref(_, pt, rustc_ast::Mutability::Not) if
+                    super::ty(tcx, pt).is_ok_and(|p| p.is_leaf_cursor()))
+            })
+            && sig.output() == tcx.types.bool
+            && params.as_closure().upvar_tys().is_empty()
+            && closure_target(tcx, callback).is_ok();
+    }
     if ga.len() != 3 {
         return false;
     }
@@ -90,9 +109,7 @@ pub(in crate::extract) fn is_static_option_map<'tcx>(
                         && index_type(tcx, dst)
                         && (mode == ir::AliasingMode::TreeBorrowsV3
                             || dst == tcx.types.usize))
-                    || (mode == ir::AliasingMode::TreeBorrowsV3
-                        && plain_struct(tcx, src)
-                        && plain_struct(tcx, dst))) =>
+                    || (plain_struct(tcx, src) && plain_struct(tcx, dst))) =>
         {
             (input, f)
         }
@@ -186,9 +203,13 @@ pub(super) fn option_call<'tcx>(
     };
     let Some((did, ga, path)) = direct_core_call_callee(tcx, func) else { return Ok(None) };
     let then = is_guard_then(tcx, &caller.local_decls, func, args);
+    let some = path == "core::result::Result::<T, E>::map";
     match path.as_str() {
+        _ if some && ga.len() == 4 => {}
         _ if then => {}
-        "core::option::Option::<T>::map" | "core::option::Option::<T>::map_or"
+        "core::option::Option::<T>::is_none_or"
+        | "core::option::Option::<T>::map"
+        | "core::option::Option::<T>::map_or"
             if is_static_option_map(tcx, &caller.local_decls, func, args) => {}
         "core::option::Option::<T>::unwrap_or" | "core::option::Option::<T>::unwrap_or_default"
             if ga.len() == 1 && ga[0].as_type().is_some_and(|t| index_type(tcx, t)) => {}
@@ -203,6 +224,37 @@ pub(super) fn option_call<'tcx>(
     {
         return Err(format!("unexpected sysroot instance for {path}"));
     }
+    if some {
+        // "Ok(t) => Ok(op(t))," and "Err(e) => Err(e),". Authenticate
+        // the Option constructor itself, including the generic argument.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/result.rs#L831-L839
+        let [src, mapper] = args.as_ref() else { return Err("expected two arguments".into()) };
+        let mir::Operand::Constant(f) = &mapper.node else {
+            return Err("expected Some constructor".into());
+        };
+        let mir::Const::Val(mir::ConstValue::ZeroSized, fun) = f.const_ else {
+            return Err("expected zero-sized Some constructor".into());
+        };
+        let ty::FnDef(ctor, params) = *fun.kind() else {
+            return Err("expected Some function item".into());
+        };
+        if !matches!(tcx.def_kind(ctor), rustc_hir::def::DefKind::Ctor(..))
+            || !tcx.is_lang_item(tcx.parent(ctor), rustc_hir::LangItem::OptionSome)
+            || params.len() != 1
+            || params[0] != ga[0]
+            || ga[3].as_type() != Some(fun)
+            || !super::ty(tcx, params.type_at(0))?.is_leaf_cursor()
+        {
+            return Err("expected Result::map(Some) over a positioned leaf".into());
+        }
+        return Ok(Some(RawTerminator::Resolved(ir::Terminator::CoreCall {
+            op: ir::CoreCallOp::ResultMapSome,
+            args: vec![operand(tcx, env, &src.node)?],
+            dst: ir::Place { local: dst, projection: vec![] },
+            target: Some(exit.as_u32()),
+            unwind,
+        })));
+    }
     let args = args.iter().map(|a| operand(tcx, env, &a.node)).collect::<Result<_>>()?;
     let target = Some(exit.as_u32());
     if then {
@@ -215,6 +267,27 @@ pub(super) fn option_call<'tcx>(
         )?;
         return Ok(Some(RawTerminator::LocalCallVia {
             via: ir::CallVia::BoolThen,
+            callee: super::callee_ref(instances, callee),
+            args,
+            dst,
+            target,
+            unwind,
+        }));
+    }
+    if path.ends_with("::is_none_or") {
+        // "None => true," and "Some(x) => f(x),". Resolve the real
+        // capture-free callback. Only the shared leaf can reach it.
+        // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L707-L712
+        let callee = static_callback(
+            tcx,
+            env,
+            ga.type_at(1),
+            ga.type_at(0),
+            tcx.types.bool,
+            ty::ClosureKind::FnOnce,
+        )?;
+        return Ok(Some(RawTerminator::LocalCallVia {
+            via: ir::CallVia::OptionNoneOr,
             callee: super::callee_ref(instances, callee),
             args,
             dst,

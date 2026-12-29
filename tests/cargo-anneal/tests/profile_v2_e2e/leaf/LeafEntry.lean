@@ -320,7 +320,7 @@ variable {prog : Program} {id : Nat} {body : Body}
 theorem header (image : Image (entryMemoryWithCaller cm) aid off fmt raw n p len)
     (refs : entryRefsValidTb {} (entryMemoryWithCaller cm) 1 k.types (args aid off q l) [] = true) :
     Header (entryMemoryWithCaller cm) (argument aid off) n := by
-  have good := bool_and_left (bool_and_left refs)
+  have good := bool_and_left (bool_and_left (bool_and_left refs))
   let m := entryMemoryWithCaller cm
   let v := argument aid off
   change (match refValidInMemTb m .shared leaf v {} none [] with

@@ -1601,7 +1601,8 @@ private theorem tyHasNestedHeapHandleV2_ref_of_sizedNoRef {muta : Mutability}
   | bool | int _ _ | nonZero _ _ | float _ | simd _ _ _ | fnDef _ | fnPtr _ | char | ordering | unit | never
   | enum _ => rfl
   | option inner =>
-    change ((isRefHolderTyV2 (.option inner) || false) ||
+    change (isRefHolderTyV2 (.option inner) || isBorrowedBound (.option inner) ||
+      isCursorPosition (.option inner) || isCursorOption (.option inner) ||
       tyHasHeapHandleV2 (.option inner)) = false
     rw [tyHasHeapHandleV2_of_sizedNoRef hElem]
     cases inner with

@@ -1966,4 +1966,65 @@ theorem refute_cursor_range_borrow :
     call 2 = .ok (.optionVal none) m ∧ call 3 = .fault .undefined :=
   ⟨rfl, rfl, rfl⟩
 
+/-- A false flag discards its eager argument. A true flag returns even
+the smallest index. Both inputs require the same result type. -/
+theorem refute_cursor_bool_then_some :
+    let word := MirTy.int .isize false
+    let zero := Val.scalar ⟨.isize, false, 0⟩
+    let m := MemoryState.empty
+    let call := fun b dst =>
+      execCoreContractOp m .boolThenSome [(.bool, .bool b), (word, zero)] dst
+    call false (.option word) = .ok (.optionVal none, m) ∧
+    call true (.option word) = .ok (.optionVal (some zero), m) ∧
+    call false word = .error .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+private def cursorOption (leaf : MirTy) : MirTy :=
+  .adtEnum ⟨7111, 32, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7112, 32, 3, []⟩ [], .struct_ ⟨7113, 32, 3, [8]⟩ [leaf]]
+
+/-- The mapper wraps the entire leaf in Some. It cannot swallow an
+error, change the success type or change the error type. -/
+theorem refute_cursor_result_map_some :
+    let word := MirTy.int .isize false
+    let page := MirTy.opaqueHandle ⟨7114, 8, 3, []⟩
+    let leaf := MirTy.struct_ ⟨7115, 24, 3, [0, 8, 16]⟩ [page, word, word]
+    let u8 := MirTy.int .i8 false
+    let m := MemoryState.empty
+    let call := fun v ty err =>
+      execCoreContractOp m .resultMapSome [(sliceResTy 32 3 8 leaf u8, v)]
+        (sliceResTy 40 3 8 (cursorOption ty) err)
+    let fields := Val.tuple [.tuple [.bytes (List.replicate 8 (.init 7 none)),
+      Val.scalar ⟨.isize, false, 1⟩, Val.scalar ⟨.isize, false, 2⟩]]
+    let err := Val.adtVal 1 (.tuple [.scalar ⟨.i8, false, 9⟩])
+    call (.adtVal 0 fields) leaf u8 =
+      .ok (.adtVal 0 (.tuple [.adtVal 1 fields]), m) ∧
+    call err leaf u8 = .ok (err, m) ∧
+    call err word u8 = .error .unsupported ∧
+    call err leaf .bool = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private def pathLeaf : MirTy :=
+  let word := MirTy.int .isize false
+  let page := MirTy.opaqueHandle ⟨7114, 8, 3, []⟩
+  .struct_ ⟨7115, 24, 3, [0, 8, 16]⟩ [page, word, word]
+
+private def pathResult (n : Nat) (ok : MirTy) : MirTy :=
+  .adtEnum ⟨7116, n, 3, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
+    [.struct_ ⟨7117, n, 3, [8]⟩ [ok],
+      .struct_ ⟨7118, n, 3, [8]⟩ [.vec (.int .i8 false)]]
+
+-- The outer Result and Vec header are well typed in both cases. A
+-- non-empty allocation must also be present in the input memory.
+theorem refute_cursor_owned_error :
+    let m := MemoryState.empty
+    let good := Val.adtVal 1 (.tuple [.vec ⟨none, 1, .isize⟩ 0 0])
+    let bad := Val.adtVal 1 (.tuple [.vec ⟨some 9, 0, .isize⟩ 1 1])
+    let call := fun v => execCoreContractOp m .resultMapSome
+      [(pathResult 32 pathLeaf, v)] (pathResult 40 (cursorOption pathLeaf))
+    checkValV2 bad (pathResult 32 pathLeaf) = true ∧
+    call good = .ok (good, m) ∧
+    call bad = .error .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
 end GuardMutation

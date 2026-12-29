@@ -927,7 +927,15 @@ impl StructTy {
             return Err("synthetic struct key must be non-empty".into());
         }
         let id = synthetic_struct_id(&key);
-        let sty = Self::try_new_ptr_or_ref(id, size, align_log2, field_offsets, fields)?;
+        // A position has a nested shared slice. Only the checked
+        // seek closure can hold this loan across a cursor update.
+        let sty = if key.starts_with("anneal:closure:v1:") && Ty::seek_fields(&fields) {
+            Self::try_new_with(id, size, align_log2, field_offsets, fields, |f| {
+                matches!(f, Ty::Ref { .. })
+            })?
+        } else {
+            Self::try_new_ptr_or_ref(id, size, align_log2, field_offsets, fields)?
+        };
         Ok(Self { synthetic: Some(key), ..sty })
     }
 
@@ -2233,6 +2241,13 @@ impl Ty {
         }
     }
 
+    pub(super) fn is_reverse_usize(&self) -> bool {
+        matches!(self, Self::Struct(s)
+            if s.synthetic.as_deref().is_some_and(|k| k.starts_with("anneal:rev:"))
+                && matches!(s.fields(), [f] if f.is_half_open_usize_range())
+                && s.layout().field_offsets == [0] && self.v2_layout() == Some((16, 3)))
+    }
+
     /// The index type of a range or of `Rev` over one
     /// (`Trusted.MirSemantics.rangeIterIndexTy?`).
     pub(super) fn range_iterator_index(&self) -> Option<&Self> {
@@ -2941,7 +2956,8 @@ impl Ty {
     }
 
     pub(crate) fn is_txn_local(&self) -> bool {
-        self.is_txn_ref()
+        self.is_status_ref()
+            || self.is_txn_ref()
             || self.is_txn_record()
             || self.is_service_arc_ref()
             || self.is_leaf_factory()
@@ -3067,6 +3083,26 @@ impl Ty {
         }
     }
 
+    /// A status test can borrow the result as a whole. This does
+    /// not give opaque errors a byte codec. A spill or read for an
+    /// active unrepresentable error still faults with unsupported.
+    pub(crate) fn is_status_ref(&self) -> bool {
+        let Self::Ref { mutability: Mutability::Shared, pointee } = self else { return false };
+        let Some((ok, Self::AdtEnum(e))) = pointee.adt_result_payloads() else { return false };
+        let has = |x: Self| {
+            e.variants().iter().any(|v| {
+                matches!(v, Self::Struct(s)
+            if s.fields() == [x.clone()])
+            })
+        };
+        (matches!(ok, Self::Unit | Self::Bool)
+            || ok.adt_option_payload().is_some_and(Self::is_leaf_cursor))
+            && pointee.is_owned_data()
+            && pointee.opaque_error_storage_ok(false)
+            && has(Self::OpaqueBoxedError)
+            && has(Self::OpaquePanicLocation)
+    }
+
     /// Opaque errors have no byte codec. A value can cross a call in an
     /// immediate aggregate, but a reference or owned buffer would require
     /// decoding it. A recursive binder also describes its heap copies.
@@ -3147,6 +3183,7 @@ impl Ty {
             Self::Struct(_) => {
                 self.is_owned_data()
                     || self.is_ptr_or_ref_struct_v2()
+                    || self.is_seek_env()
                     || self.range_iterator_index().is_some()
             }
             Self::Union(_) => self.is_supported_v2_data(),
@@ -3165,8 +3202,13 @@ impl Ty {
                 Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str => true,
                 Self::DynTrait { .. } => true,
+                t if t.is_fetch_env() || (*mutability == Mutability::Mut && t.is_seek_env()) => {
+                    true
+                }
                 t if *mutability == Mutability::Shared
                     && (t.is_byte_cow()
+                        || t.is_position()
+                        || t.is_cursor_option()
                         || t.bound_payload().is_some_and(Self::is_borrowed_key)) =>
                 {
                     true
@@ -3943,16 +3985,103 @@ impl Ty {
             if matches!(s.fields(), [_, _, Self::Option { .. }]))
     }
 
+    // Named cursor frames and the tuple form used when unfolding
+    // the path carry the same two fields. Check layout on each type.
     pub(crate) fn is_path_element(&self) -> bool {
-        matches!(self, Self::Struct(s) if s.is_synthetic()
+        matches!(self, Self::Struct(s) if u32::try_from(s.lean_data_id()).is_ok()
             && matches!(s.fields(), [Self::OpaqueHandle(_),
                 Self::Int(IntTy { width: IntWidth::Isize, signed: false })]))
+    }
+
+    pub(super) fn leaf_ref_payload(&self) -> Option<&Self> {
+        let inner = match self {
+            Self::Option { elem } => &**elem,
+            _ => self.adt_option_payload()?,
+        };
+        matches!(inner, Self::Ref { mutability: Mutability::Shared, pointee }
+            if pointee.is_leaf_cursor())
+        .then_some(inner)
+    }
+
+    pub(crate) fn is_position(&self) -> bool {
+        matches!(self, Self::AdtEnum(e) if e.variants().len() == 4
+            && self.is_borrowed_range_enum())
+    }
+
+    pub(crate) fn is_cursor(&self) -> bool {
+        matches!(self, Self::Struct(s) if matches!(s.fields(), [root, Self::Vec { elem },
+            leaf, Self::OpaqueHandle(_), Self::Enum(_), Self::Bool, Self::Unit, Self::Unit]
+            if root.is_storage_record() && elem.is_path_element()
+                && leaf.adt_option_payload().is_some_and(Self::is_leaf_cursor)))
+    }
+
+    pub(crate) fn is_cursor_option(&self) -> bool {
+        matches!(self.adt_option_payload(),
+            Some(Self::Ref { mutability: Mutability::Shared, pointee }) if pointee.is_cursor())
+    }
+
+    pub(crate) fn is_seek_env(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.synthetic.as_deref().is_some_and(|k|
+            k.starts_with("anneal:closure:v1:")) && Self::seek_fields(s.fields()))
+    }
+
+    fn seek_fields(fields: &[Self]) -> bool {
+        matches!(fields, [
+                Self::Ref { mutability: Mutability::Shared, pointee: root },
+                Self::Ref { mutability: Mutability::Mut, pointee: path },
+                Self::Ref { mutability: Mutability::Mut, pointee: leaf },
+                Self::Ref { mutability: Mutability::Mut, pointee: resolver },
+                Self::Ref { mutability: Mutability::Mut, pointee: hint },
+                Self::Ref { mutability: Mutability::Shared, pointee: position }]
+                if root.is_storage_record()
+                && matches!(&**path, Self::Vec { elem } if elem.is_path_element())
+                && leaf.adt_option_payload().is_some_and(Self::is_leaf_cursor)
+                && resolver.is_lease_record() && matches!(&**hint, Self::Enum(_))
+                && position.is_position())
+    }
+
+    /// Cursor callbacks have their own nested loan checks. The mutable
+    /// fetch receiver can be reborrowed as the shared closure receiver.
+    pub(crate) fn is_cursor_env_ref(&self) -> bool {
+        matches!(self, Self::Ref { mutability, pointee }
+            if pointee.is_fetch_env()
+                || (*mutability == Mutability::Mut && pointee.is_seek_env()))
+    }
+
+    pub(crate) fn is_fetch_env(&self) -> bool {
+        matches!(self, Self::Struct(s) if s.synthetic.as_deref().is_some_and(|k|
+            k.starts_with("anneal:closure:v1:")) && matches!(s.fields(),
+                [Self::Ref { mutability: Mutability::Shared, pointee: service },
+                Self::Ref { mutability: Mutability::Shared, pointee: hint }]
+                if matches!(&**service, Self::OpaqueHandle(_)) && matches!(&**hint, Self::Enum(_))))
+    }
+
+    /// A positioned leaf has one immutable page and two index fields.
+    pub(crate) fn is_leaf_cursor(&self) -> bool {
+        let word = Self::Int(IntTy { width: IntWidth::Isize, signed: false });
+        matches!(self, Self::Struct(s) if u32::try_from(s.lean_data_id()).is_ok()
+            && matches!(s.fields(), [Self::OpaqueHandle(_), a, b] if a == &word && b == &word))
     }
 
     pub(crate) fn record_slice_element(&self) -> Option<&Self> {
         let Self::Ref { mutability: Mutability::Shared, pointee } = self else { return None };
         let Self::Slice { elem } = &**pointee else { return None };
-        elem.is_shared_record().then_some(&**elem)
+        (elem.is_shared_record() || elem.is_path_element()).then_some(&**elem)
+    }
+
+    pub(super) fn path_zip_element(&self) -> Option<&Ty> {
+        let [
+            a,
+            b,
+            Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
+            Ty::Int(IntTy { width: IntWidth::Isize, signed: false }),
+        ] = self.slice_iterator_fields()?
+        else {
+            return None;
+        };
+        let elem = a.record_slice_element()?;
+        (a == b && elem.is_path_element() && self.cursor_layout(48, &[0, 16, 32, 40]))
+            .then_some(elem)
     }
 
     pub(super) fn is_record_cursor(&self) -> bool {
@@ -4315,7 +4444,7 @@ impl Ty {
     /// follows ([`Self::needs_ref_holder_v2`]), and places of its own.
     pub fn is_supported_tb_local(&self) -> bool {
         if !self.opaque_error_storage_ok(false) {
-            return false;
+            return self.is_status_ref();
         }
         // isBufferRefTb admits the entry mapper through &mut only. The
         // body retained by a factory must pass this check even when no
@@ -4331,6 +4460,12 @@ impl Ty {
             || self.is_split_loan()
             || self.is_pair_local()
             || self.is_query_ref()
+            || self.is_seek_env()
+            || self.is_cursor_env_ref()
+            || matches!(self, Self::Ref { mutability: Mutability::Shared, pointee }
+                if pointee.is_cursor_option())
+            || matches!(self, Self::Ref { mutability: Mutability::Mut, pointee }
+                if pointee.path_zip_element().is_some())
             || self.is_entry_closure()
             || self.is_branch_env()
             || self.branch_mapper().is_some()

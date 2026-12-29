@@ -57,6 +57,18 @@ theorem keepEvalOptionMapTb {target : BasicBlockId} :
     | dsimp only
     | split
 
+theorem keepEvalNoneOrTb {target : BasicBlockId} :
+    Tagged (rest.length + 1) (evalNoneOrTb progMeta p body f rest st callee cb
+      args tag dst dstTy target) := by
+  unfold evalNoneOrTb
+  repeat' first
+    | exact .fault
+    | exact keepEnterCalleeTb
+    | exact keepFinishCallbackTb
+    | apply branch
+    | dsimp only
+    | split
+
 theorem keepEvalLeaseMapTb {target : BasicBlockId} :
     Tagged (rest.length + 1) (evalLeaseMapTb progMeta p body f rest st callee
       cb args tag dst dstTy target) := by

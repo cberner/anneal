@@ -486,7 +486,7 @@ fn collect_crate<'tcx>(
         .filter_map(|op| op.owner())
         .map(|d| d.local_def_index.as_u32())
         .collect();
-    let byte_snapshot = stub_index.snapshots.iter().any(|op| op.owner().is_none());
+    let byte_snapshot = stub_index.snapshots.iter().any(|op| extract::SnapshotOp::ALL.contains(op));
     let _stub_scope = extract::enter_stub_scope(
         tcx,
         stub_index.reasons.keys().map(|def| def.to_def_id()),

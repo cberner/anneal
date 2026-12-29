@@ -43,7 +43,7 @@ theorem tailReady (h : Image (entryMemoryWithCaller cm) aid off fmt raw xs.lengt
     Source s (argument aid off) fmt raw xs.length ∧ Buffer s.mem q 0 ids := by
   have mem : s.mem = entryMemoryWithCaller cm :=
     pres.mem.trans (SharedBorrow.rooted_preserves cm).1
-  have right := bool_and_left (bool_and_right refs)
+  have right := bool_and_left (bool_and_left (bool_and_right refs))
   change (match refValidInMemTb (entryMemoryWithCaller cm) .shared indicesTy
       (.slicePtr q l) {} none [] with
     | .ok () => true | .error _ => false) = true at right

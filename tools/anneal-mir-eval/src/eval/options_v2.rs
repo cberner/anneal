@@ -22,23 +22,24 @@ use super::{
 use crate::{
     ir::{AdtTagEncoding, CoreCallOp, IntTy, IntWidth, Mutability, Ty},
     memory::{
-        MemoryState, TargetEndian, layout_of_ty, ref_or_refs_valid, refs_fault, values_disjoint,
+        MemoryState, TargetEndian, layout_of_ty, ref_or_refs_valid, refs_fault, refs_valid_in_mem,
+        values_disjoint,
     },
     value::{
-        FaultDetail, PtrVal, Val, check_val, is_option_payload_supported_v2, is_ref_holder_ty_v2,
-        is_sized_no_ref_v2, stored_refs_as_raw, variant_fields,
+        FaultDetail, PtrVal, Val, check_val, is_leaf_cursor, is_option_payload_supported_v2,
+        is_ref_holder_ty_v2, is_sized_no_ref_v2, option_field, result_fields, stored_refs_as_raw,
+        variant_fields,
     },
 };
 
 /// Whether `ty` is a payload enum with the variants of `Option<inner>`.
 pub(super) fn is_option_enum(ty: &Ty, inner: &Ty) -> bool {
-    matches!(variant_fields(ty).as_deref(), Some([[], [some]]) if some.structural_eq(inner))
+    option_field(ty).is_some_and(|some| some.structural_eq(inner))
 }
 
 /// Whether `ty` is a payload enum with the variants of `Result<ok, err>`.
 pub(super) fn is_result_enum(ty: &Ty, ok: &Ty, err: &Ty) -> bool {
-    matches!(variant_fields(ty).as_deref(), Some([[o], [e]])
-        if o.structural_eq(ok) && e.structural_eq(err))
+    result_fields(ty).is_some_and(|(o, e)| o.structural_eq(ok) && e.structural_eq(err))
 }
 
 /// Whether `ty` is `Option<inner>` in either form.
@@ -68,13 +69,13 @@ fn is_control_flow(ty: &Ty, continues: &Ty, is_residual: impl Fn(&Ty) -> bool) -
         if c.structural_eq(continues) && is_residual(b))
 }
 
-fn enum_val(variant: usize, fields: Vec<Val>) -> Val {
+pub(super) fn enum_val(variant: usize, fields: Vec<Val>) -> Val {
     Val::AdtVal { variant, payload: Box::new(Val::Tuple(fields)) }
 }
 
 /// Variant index and fields of an `Option` value in either form, or of a
 /// `Result` value.
-fn variant_of(val: &Val) -> Result<(usize, &[Val]), FaultDetail> {
+pub(super) fn variant_of(val: &Val) -> Result<(usize, &[Val]), FaultDetail> {
     match val {
         Val::OptionVal(None) => Ok((0, &[])),
         Val::OptionVal(Some(v)) => Ok((1, core::slice::from_ref(v.as_ref()))),
@@ -144,8 +145,7 @@ pub(super) fn select_option_map_or(
     args: &[(Ty, Val)],
 ) -> Result<MapOr, FaultDetail> {
     let [param, input @ Ty::Struct(_)] = params else { return Err(signature_mismatch()) };
-    let [(ty @ Ty::AdtEnum(adt), opt), (fallback, default), (env, Val::Tuple(fields))] = args
-    else {
+    let [(ty @ Ty::AdtEnum(_), opt), (fallback, default), (env, Val::Tuple(fields))] = args else {
         return Err(signature_mismatch());
     };
     if !fields.is_empty()
@@ -153,11 +153,7 @@ pub(super) fn select_option_map_or(
         || ret != dst
         || ret != fallback
         || !map_or_data(input)
-        || !is_option_enum(ty, input)
-        || option_is_native(input)
-        || layout_of_ty(ty, true).is_none()
-        || adt.layout.discriminants != [0, 1]
-        || !matches!(adt.layout.encoding, AdtTagEncoding::Direct | AdtTagEncoding::Niche { .. })
+        || !callback_option(ty, input)
     {
         return Err(signature_mismatch());
     }
@@ -177,23 +173,92 @@ fn index_option(ty: &Ty, inner: &Ty) -> bool {
     }
 }
 
-/// Both index forms use the same closure calling convention as map_or.
-pub(super) fn select_index_map(
+/// Verify each captured encoding independently (`tbOptionMatches`).
+/// A leaf loan has no dedicated Option layout. Its captured enum still
+/// needs the same null pointer niche as an optional index reference.
+fn callback_option(ty: &Ty, inner: &Ty) -> bool {
+    if let Ty::Option { elem } = ty {
+        return elem.structural_eq(inner) && is_option_payload_supported_v2(inner);
+    }
+    if !is_option_enum(ty, inner) || !tagged_option(ty) || option_is_native(inner) {
+        return false;
+    }
+    if !matches!(inner, Ty::Ref { .. }) {
+        return true;
+    }
+    let Ty::AdtEnum(adt) = ty else { return false };
+    let layout = &adt.layout;
+    let target = crate::target::TargetLayout::current();
+    matches!(layout.encoding, AdtTagEncoding::Niche { untagged: 1, first: 0, last: 0, start: 0 })
+        && layout.tag_offset == 0
+        && layout.tag.width.byte_size() == layout.size
+        && layout.size == target.pointer_bytes()
+        && layout.align_log2 == target.pointer_align_log2
+        && matches!(&adt.variants[1], Ty::Struct(s) if s.layout.field_offsets == [0])
+}
+
+/// Map and is_none_or share the single-payload calling convention. Check
+/// both operands even when None skips the call. Only a captured loan
+/// environment can be consumed by value in place of the empty closure.
+pub(super) fn select_option_callback(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    none_or: bool,
     ret: &Ty,
     params: &[Ty],
     dst: &Ty,
     args: &[(Ty, Val)],
 ) -> Result<MapOr, FaultDetail> {
     let [param, input] = params else { return Err(signature_mismatch()) };
-    let [(ty, opt), (env, Val::Tuple(fields))] = args else { return Err(signature_mismatch()) };
-    if !fields.is_empty() || !ret.is_usize() || !index_option(dst, ret) || !index_option(ty, input)
-    {
+    let [(ty, opt), (env, v)] = args else { return Err(signature_mismatch()) };
+    let (by_value, default) = if none_or {
+        let Some(item) = crate::value::shared_pointee(input) else {
+            return Err(signature_mismatch());
+        };
+        if *ret != Ty::Bool
+            || *dst != Ty::Bool
+            || !callback_option(ty, input)
+            || !is_leaf_cursor(item)
+        {
+            return Err(signature_mismatch());
+        }
+        (false, Val::Bool(true))
+    } else if crate::value::is_lease_mapper(env) {
+        if !input.is_usize()
+            || !matches!(ty, Ty::Option { elem } if elem.is_usize())
+            || !crate::value::is_lease_guard(ret)
+            || !callback_option(dst, ret)
+        {
+            return Err(signature_mismatch());
+        }
+        (true, enum_val(0, vec![]))
+    } else if ret.is_usize() {
+        if !index_option(dst, ret) || !index_option(ty, input) {
+            return Err(signature_mismatch());
+        }
+        (false, Val::OptionVal(None))
+    } else {
+        let record = |opt: &Ty, item: &Ty| {
+            matches!(item, Ty::Struct(_)) && map_or_data(item) && callback_option(opt, item)
+        };
+        if !record(ty, input) || !record(dst, ret) {
+            return Err(signature_mismatch());
+        }
+        (false, enum_val(0, vec![]))
+    };
+    for (t, x) in args {
+        if !check_val(x, t, true) {
+            return Err(FaultDetail::undefined("invalid Option callback operand"));
+        }
+        refs_valid_in_mem(mem, endian, t, x)?;
+    }
+    if !by_value {
+        return prepare_callback(env, param, input, opt, &default);
+    }
+    if !env.structural_eq(param) {
         return Err(signature_mismatch());
     }
-    if !args.iter().all(|(ty, v)| check_val(v, ty, true)) {
-        return Err(FaultDetail::undefined("invalid Option::map operand"));
-    }
-    prepare_callback(env, param, input, opt, &Val::OptionVal(None))
+    callback_branch(param, v.clone(), input, opt, &default)
 }
 
 fn prepare_callback(
@@ -216,10 +281,20 @@ fn prepare_callback(
         _ if param.structural_eq(env) => Val::Tuple(Vec::new()),
         _ => return Err(signature_mismatch()),
     };
+    callback_branch(param, receiver, input, opt, default)
+}
+
+fn callback_branch(
+    param: &Ty,
+    receiver: Val,
+    input: &Ty,
+    opt: &Val,
+    default: &Val,
+) -> Result<MapOr, FaultDetail> {
     match variant_of(opt)? {
         (0, []) => Ok(MapOr::Default(default.clone())),
         (1, [x]) => Ok(MapOr::Call(vec![(param.clone(), receiver), (input.clone(), x.clone())])),
-        _ => Err(FaultDetail::undefined("invalid Option value in Option::map_or")),
+        _ => Err(FaultDetail::undefined("invalid Option callback payload")),
     }
 }
 
@@ -247,20 +322,63 @@ pub(super) fn check_payload(
     })
 }
 
-/// An access guard owns one of three service handles or the bytes
-/// themselves. Match the whole record, including the owned drop action
-/// (isLeaseGuardV2).
-fn is_lease_guard(ty: &Ty) -> bool {
-    let Ty::Struct(s) = ty else { return false };
-    let [owner, Ty::Int(IntTy::USIZE), Ty::Int(IntTy::USIZE), Ty::AdtEnum(_), Ty::Unit] =
-        s.fields.as_slice()
-    else {
-        return false;
+/// A present loan must name the payload in the original allocation. Check
+/// the captured tag and the active variant before computing the offset.
+/// Borrow the active payload for as_ref and as_mut.
+pub(super) fn borrow_payload(
+    mem: &MemoryState,
+    endian: TargetEndian,
+    access: Mutability,
+    ty: &Ty,
+    inner: &Ty,
+    ptr: &Val,
+) -> Result<Option<Val>, FaultDetail> {
+    let (Ty::AdtEnum(adt), Val::Ptr(base)) = (ty, ptr) else { return Err(signature_mismatch()) };
+    let range =
+        access == Mutability::Shared && matches!(inner, Ty::Range { elem } if elem.is_usize());
+    let lease =
+        is_leaf_cursor(inner) || access == Mutability::Shared && crate::value::is_handle(inner);
+    if !(range || lease) || !is_option_enum(ty, inner) || lease && !tagged_option(ty) {
+        return Err(signature_mismatch());
+    }
+    let Ty::Struct(field) = &adt.variants[1] else { return Err(signature_mismatch()) };
+    let [off] = field.layout.field_offsets.as_slice() else { return Err(signature_mismatch()) };
+    let lay = layout_of_ty(inner, true).ok_or_else(signature_mismatch)?;
+    let value = load_pointee(mem, endian, access, ty, ptr)?;
+    match variant_of(&value)? {
+        (0, []) => Ok(None),
+        (1, [_]) => {
+            if (*off as u64).checked_add(lay.size).is_none_or(|end| end > adt.layout.size as u64) {
+                return Err(signature_mismatch());
+            }
+            let q = Val::Ptr(crate::memory::ptr_add_in_mem(mem, 1, *base, *off as u64)?);
+            crate::memory::ref_valid_in_mem(mem, endian, access, inner, &q)?;
+            Ok(Some(q))
+        }
+        _ => Err(FaultDetail::undefined("invalid borrowed Option")),
+    }
+}
+
+fn tagged_option(ty: &Ty) -> bool {
+    matches!(ty, Ty::AdtEnum(adt) if adt.layout.discriminants == [0, 1]
+        && matches!(adt.layout.encoding, AdtTagEncoding::Direct | AdtTagEncoding::Niche { .. })
+        && layout_of_ty(ty, true).is_some())
+}
+
+fn expect_inner(ty: &Ty) -> bool {
+    use crate::value::{is_lease_guard, is_read_cursor};
+    let frame = match ty {
+        Ty::Ref { pointee, .. } => is_leaf_cursor(pointee) || is_read_cursor(pointee),
+        Ty::Struct(s) => {
+            s.fields.len() == 2
+                && s.fields.iter().all(|f| matches!(f, Ty::Range { elem } if elem.is_usize()))
+        }
+        _ => false,
     };
-    matches!(variant_fields(owner).as_deref(),
-        Some([[Ty::OpaqueHandle(_)], [Ty::OpaqueHandle(_)], [bytes], [Ty::OpaqueHandle(_)]])
-            if crate::value::is_byte_vec(bytes))
-        && crate::value::is_owned_data_ty_v2(ty)
+    frame
+        || crate::value::is_data_ty_v2(ty)
+        || crate::value::is_shared_bytes(ty)
+        || is_lease_guard(ty)
 }
 
 /// Evaluate one of the operations of this module.
@@ -275,10 +393,7 @@ pub(super) fn exec_option_op_v2(
     match op {
         CoreCallOp::OptionExpect { inner } => {
             let [arg, msg] = args else { return Err(signature_mismatch()) };
-            if !(crate::value::is_data_ty_v2(inner)
-                || crate::value::is_shared_bytes(inner)
-                || is_lease_guard(inner))
-            {
+            if !expect_inner(inner) {
                 return Err(signature_mismatch());
             }
             super::validate_panic_abort_args(mem, core::slice::from_ref(msg), endian)?;
@@ -289,6 +404,60 @@ pub(super) fn exec_option_op_v2(
                 core::slice::from_ref(arg),
                 dst_ty,
             )
+        }
+        CoreCallOp::BoolThenSome => {
+            let [(Ty::Bool, Val::Bool(take)), (ty, v)] = args else {
+                return Err(signature_mismatch());
+            };
+            if !ty.is_usize() || !matches!(dst_ty, Ty::Option { elem } if elem.is_usize()) {
+                return Err(signature_mismatch());
+            }
+            if !check_val(v, ty, true) {
+                return Err(FaultDetail::undefined("invalid bool::then_some operand"));
+            }
+            returned(Val::OptionVal(take.then(|| Box::new(v.clone()))))
+        }
+        CoreCallOp::ResultMapSome => {
+            let [(src, val)] = args else { return Err(signature_mismatch()) };
+            let (Some((leaf, err)), Some((opt, e))) = (result_fields(src), result_fields(dst_ty))
+            else {
+                return Err(signature_mismatch());
+            };
+            if !crate::value::is_owned_data_ty_v2(src)
+                || !is_leaf_cursor(leaf)
+                || !is_option_enum(opt, leaf)
+                || !e.structural_eq(err)
+                || layout_of_ty(dst_ty, true).is_none()
+            {
+                return Err(signature_mismatch());
+            }
+            if !check_val(val, src, true) {
+                return Err(FaultDetail::undefined("invalid Result::map operand"));
+            }
+            match variant_of(val)? {
+                (0, [v]) => {
+                    check_payload(mem, endian, leaf, v)?;
+                    returned(enum_val(0, vec![enum_val(1, vec![v.clone()])]))
+                }
+                (1, [v]) => {
+                    check_payload(mem, endian, err, v)?;
+                    returned(val.clone())
+                }
+                _ => Err(signature_mismatch()),
+            }
+        }
+        CoreCallOp::OptionFallback { use_default: false }
+            if crate::value::is_service_field(dst_ty) =>
+        {
+            let [(opt @ Ty::Option { elem }, x @ Val::OptionVal(v)), (ty, fallback)] = args else {
+                return Err(signature_mismatch());
+            };
+            if !ty.structural_eq(elem) || !ty.structural_eq(dst_ty) {
+                return Err(signature_mismatch());
+            }
+            refs_valid_in_mem(mem, endian, ty, fallback)?;
+            refs_valid_in_mem(mem, endian, opt, x)?;
+            returned(v.as_deref().unwrap_or(fallback).clone())
         }
         CoreCallOp::OptionFallback { use_default } => {
             let [(ty, opt), rest @ ..] = args else { return Err(signature_mismatch()) };
@@ -310,29 +479,18 @@ pub(super) fn exec_option_op_v2(
                 _ => Err(signature_mismatch()),
             }
         }
-        CoreCallOp::OptionBorrow { mutability: Mutability::Shared, inner } if matches!(inner, Ty::Range { elem } if elem.is_usize()) =>
-        {
-            let [(Ty::Ref { mutability: Mutability::Shared, pointee }, p @ Val::Ptr(base))] = args
-            else {
+        CoreCallOp::OptionBorrow { mutability: access, inner } => {
+            let [(Ty::Ref { mutability, pointee }, ptr)] = args else {
                 return Err(signature_mismatch());
             };
-            let view = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(inner.clone()) };
-            let Ty::AdtEnum(adt) = &**pointee else { return Err(signature_mismatch()) };
-            if !is_option_enum(pointee, inner) || !is_option(dst_ty, &view) {
+            if access != mutability
+                || !matches!(dst_ty, Ty::Option { elem } if matches!(&**elem,
+                Ty::Ref { mutability: m, pointee: t } if m == access && t.structural_eq(inner)))
+            {
                 return Err(signature_mismatch());
             }
-            let value = load_pointee(mem, endian, Mutability::Shared, pointee, p)?;
-            if variant_of(&value)?.0 == 0 {
-                return returned(Val::OptionVal(None));
-            }
-            let Ty::Struct(field) = &adt.variants[1] else { return Err(signature_mismatch()) };
-            let [off] = field.layout.field_offsets.as_slice() else {
-                return Err(signature_mismatch());
-            };
-            let q = crate::memory::ptr_add_in_mem(mem, 1, *base, *off as u64)?;
-            let result = Val::OptionVal(Some(Box::new(Val::Ptr(q))));
-            check_payload(mem, endian, dst_ty, &result)?;
-            returned(result)
+            let loan = borrow_payload(mem, endian, *access, pointee, inner, ptr)?;
+            returned(Val::OptionVal(loan.map(Box::new)))
         }
         CoreCallOp::OptionOrRange => {
             let [(a, x @ Val::OptionVal(first)), (b, y @ Val::OptionVal(_))] = args else {
@@ -384,6 +542,7 @@ pub(super) fn exec_option_op_v2(
                     is_sized_no_ref_v2(inner) && is_option_payload_supported_v2(inner)
                         || is_ref_holder_ty_v2(pointee)
                         || crate::value::is_byte_vec(inner)
+                        || crate::value::shared_niche(inner)
                 }
                 _ => true,
             };

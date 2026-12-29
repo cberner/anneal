@@ -333,6 +333,13 @@ pub(super) fn closure_ty<'tcx>(
         if !field_ty.is_owned_data()
             && !field_ty.is_ptr_or_ref_struct_field_v2()
             && !(sequential && field_ty.is_ref_data_v2())
+            // Only the last capture of the checked seek environment
+            // can be a shared loan of a position containing a key slice.
+            && !(closure_kind == ty::ClosureKind::FnMut
+                && upvars.len() == 6
+                && index == 5
+                && matches!(&field_ty, ir::Ty::Ref { mutability: ir::Mutability::Shared, pointee }
+                    if pointee.is_position()))
             && !(matches!(closure_kind, ty::ClosureKind::Fn | ty::ClosureKind::FnMut)
                 && (field_ty.is_entry_buffer_ref()
                     || field_ty.is_leaf_factory_loan()
@@ -401,6 +408,19 @@ pub(super) fn closure_ty<'tcx>(
     if entry || index_mapper && struct_ty.is_supported_tb_struct() {
         return Ok(struct_ty);
     }
+    if closure_kind == ty::ClosureKind::FnMut
+        && struct_ty.is_seek_env()
+        && super::types::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+    {
+        let sig = tcx.instantiate_bound_regions_with_erased(closure_args.sig());
+        if sig.inputs() == [tcx.types.unit]
+            && super::types::ty(tcx, sig.output()).is_ok_and(|t| {
+                matches!(t.adt_result_payloads(), Some((ir::Ty::Unit, _))) && t.is_owned_data()
+            })
+        {
+            return Ok(struct_ty);
+        }
+    }
     if !struct_ty.is_owned_data() && !struct_ty.is_ptr_or_ref_struct_v2() {
         return Err(format!(
             "closure upvars mix unsupported reference, raw-pointer, or heap-handle fields: {t:?}"
@@ -415,6 +435,20 @@ pub(super) fn closure_ty<'tcx>(
     {
         let sig = tcx.instantiate_bound_regions_with_erased(closure_args.sig());
         if sig.inputs() == [tcx.types.unit] && sig.output() == tcx.types.bool {
+            return Ok(struct_ty);
+        }
+    }
+    // A page-fetch callback shares just the resolver and the read
+    // hint. CallMut reborrows this environment for the Fn body.
+    if closure_kind == ty::ClosureKind::Fn
+        && struct_ty.is_fetch_env()
+        && super::types::current_aliasing_mode() != ir::AliasingMode::ConcurrentV2
+    {
+        let sig = tcx.instantiate_bound_regions_with_erased(closure_args.sig());
+        if matches!(sig.inputs(), [pair] if matches!(*pair.kind(), ty::Tuple(ts)
+            if ts.len() == 1 && super::types::ty(tcx, ts[0]).is_ok_and(|t| t.is_storage_record())))
+            && super::types::ty(tcx, sig.output()).is_ok_and(|t| t.owned_lease_payload())
+        {
             return Ok(struct_ty);
         }
     }
@@ -919,7 +953,7 @@ pub(super) fn closure_call<'tcx>(
                 tcx.closure_env_ty(closure_ty, closure_kind, tcx.lifetimes.re_erased);
             let caller_env_ir = super::types::ty(tcx, expected_caller_env)?;
             let body_env_ir = super::types::ty(tcx, expected_body_env)?;
-            if !body_env_ir.is_supported_v2_local() {
+            if !body_env_ir.is_supported_v2_local() && !body_env_ir.is_cursor_env_ref() {
                 return Err(format!(
                     "closure `{path}` reborrow environment type {body_env_ir:?} is unsupported"
                 ));

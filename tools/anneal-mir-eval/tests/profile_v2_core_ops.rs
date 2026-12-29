@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 mod bytes;
 #[path = "profile_v2_core_ops/calls.rs"]
 mod calls;
+#[path = "profile_v2_core_ops/cursors.rs"]
+mod cursors;
 #[path = "profile_v2_core_ops/indirect_calls.rs"]
 mod indirect_calls;
 #[path = "profile_v2_core_ops/iterator_maps.rs"]

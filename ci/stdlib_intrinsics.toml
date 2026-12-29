@@ -1826,6 +1826,23 @@ tier1_ineligible_reason = "May reallocate heap buffer via global allocator."
 params = []
 
 [[intrinsics]]
+id = "vec_push_path"
+tier = "tier2_intrinsic"
+status = "implemented"
+category = "alloc_intrinsic"
+lean_ctor = "vecPushPath"
+rust_variant = "VecPushPath"
+rust_style = "unit"
+taxonomy_construct = "term_call_alloc_vec_box"
+# Frame denotes the recognized pair of a page lease and a child index.
+rust_paths = ["alloc::vec::Vec::<Frame>::push"]
+can_panic = true
+diverges = false
+requires_unsafe = false
+tier1_ineligible_reason = "May reallocate the buffer holding the moved page leases."
+params = []
+
+[[intrinsics]]
 id = "vec_reserve"
 tier = "tier2_intrinsic"
 status = "implemented"
@@ -2555,6 +2572,20 @@ reason = "tier1_candidate"
 note = "Move a vector of range pairs to the back of a Global deque."
 
 [[excluded]]
+lean_ctor = "resultMapSome"
+rust_variant = "ResultMapSome"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Map a successful entry into Some. Preserve the error on failure."
+
+[[excluded]]
+lean_ctor = "boolThenSome"
+rust_variant = "BoolThenSome"
+dispatch = "both"
+reason = "tier1_candidate"
+note = "Return the evaluated index only when the flag is true."
+
+[[excluded]]
 lean_ctor = "optionEqWordRef"
 rust_variant = "OptionEqWordRef"
 dispatch = "both"
@@ -2599,8 +2630,9 @@ note = "Borrow the UTF-8 contents of an owned String."
 [[excluded]]
 lean_ctor = "boundMapBytes"
 rust_variant = "BoundMapBytes"
+dispatch = "both"
 reason = "tier1_candidate"
-note = "Tree Borrows map of a borrowed byte vector through the sysroot Vec::as_slice function item."
+note = "Use the sysroot Vec::as_slice function item on a borrowed byte bound."
 
 [[excluded]]
 lean_ctor = "boundAsRef"

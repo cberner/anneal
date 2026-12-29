@@ -193,3 +193,75 @@ pub fn selected(dst: &mut Cache, new: Option<Page>) { dst.0 = new; }
         check_page_replacement(capture(&sibling, "selected", flags, &stubs), Some(1));
     }
 }
+
+#[test]
+fn replacing_a_borrowed_leaf_drops_only_the_old_lease_before_the_store() {
+    const SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::sync::Arc;
+pub struct Page(Arc<[u8]>, u64);
+pub struct Leaf(Page, usize, usize);
+pub fn memory(p: &Page) -> &[u8] { &p.0 }
+pub fn selected(dst: &mut Option<Leaf>, new: Option<Leaf>) { *dst = new; }
+"#;
+    let stubs = ["memory", "drop-glue::<Page>"];
+    for flags in MODES {
+        check_page_replacement(capture(SOURCE, "selected", flags, &stubs), None);
+        // A user destructor may observe its address. The transfer
+        // used to drop a plain frame cannot stand in for that call.
+        let observed =
+            format!("{SOURCE}impl Drop for Leaf {{ fn drop(&mut self) {{ self.1 = self.2; }} }}");
+        let (fix, out) = capture(&observed, "selected", flags, &stubs);
+        assert_refused("observable drop", &fix, &out, "elaborated variant glue behind");
+    }
+}
+
+#[test]
+fn replacing_a_cursor_rejects_concrete_drop_fields() {
+    const SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::{sync::Arc, vec::Vec};
+pub struct Page(Arc<[u8]>, u64);
+pub struct Leaf(Page, usize, usize);
+pub struct Frame(Page, usize);
+pub enum Hint { Normal, Read }
+pub struct Root(u64);
+impl Drop for Root { fn drop(&mut self) { self.0 = 0; } }
+pub struct Cursor(Root, Vec<Frame>, Option<Leaf>, Page, Hint, bool, (), ());
+pub fn memory(p: &Page) -> &[u8] { &p.0 }
+pub fn root_bytes(_: &Root) -> &[u8] { &[] }
+pub fn selected(dst: &mut Option<Cursor>, new: Option<Cursor>) { *dst = new; }
+"#;
+    let stubs =
+        ["memory", "drop-glue::<Page>", "path::<Frame>::drop", "root_bytes", "drop-glue::<Root>"];
+    for flags in MODES {
+        let (fix, out) = capture(SOURCE, "selected", flags, &stubs);
+        assert_refused("concrete root drop", &fix, &out, "elaborated variant glue behind");
+    }
+}
+
+#[test]
+fn every_path_cleanup_requires_the_lease_drop_contract() {
+    const SOURCE: &str = r#"#![no_std]
+extern crate alloc;
+use alloc::{sync::Arc, vec::Vec};
+pub struct Page(Arc<[u8]>, u64);
+pub struct Frame(Page, usize);
+pub fn memory(p: &Page) -> &[u8] { &p.0 }
+pub fn selected(mut path: Vec<Frame>, n: usize, _page: Page) {
+    path.truncate(n);
+    path.clear();
+}
+"#;
+    let calls = ["path::<Frame>::clear", "path::<Frame>::truncate", "path::<Frame>::drop"];
+    let stubs = [&calls[..], &["memory", "drop-glue::<Page>"]].concat();
+    for flags in MODES {
+        check_calls(
+            capture(SOURCE, "selected", flags, &stubs),
+            &[&calls[..], &["drop-glue::<Page>"]].concat(),
+        );
+        missing_calls(SOURCE, "selected", flags, &stubs, &calls);
+        let (fix, out) = capture(SOURCE, "selected", flags, &stubs[..4]);
+        assert_refused("no lease drop", &fix, &out, "Arc<[u8]");
+    }
+}

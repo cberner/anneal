@@ -295,7 +295,9 @@ private theorem refValid_wrap_inv {m : MemoryState} {p : PtrVal}
       truncateBits .i32 sv.bits = sv.bits := by
   unfold refValidInMem at h
   dsimp only [wrapTy] at h
-  rw [ite_bool_false (by rfl), ite_bool_false (by decide), lay_wrap] at h
+  rw [ite_bool_false (b := isCursorOption wrapTy) rfl,
+    ite_bool_false (b := isKeyEnumReceiverV2 wrapTy) rfl,
+    ite_bool_false (by decide), lay_wrap] at h
   dsimp only at h
   cases hAid : p.allocId with
   | none =>
@@ -355,7 +357,9 @@ private theorem refValid_wrap_of {m : MemoryState} {p : PtrVal} {aid : AllocId}
     refValidInMem m .shared wrapTy (.ptr p) = .ok () := by
   unfold refValidInMem
   dsimp only [wrapTy]
-  rw [ite_bool_false (by rfl), ite_bool_false (by decide), lay_wrap]
+  rw [ite_bool_false (b := isCursorOption wrapTy) rfl,
+    ite_bool_false (b := isKeyEnumReceiverV2 wrapTy) rfl,
+    ite_bool_false (by decide), lay_wrap]
   dsimp only
   rw [hAid]
   dsimp only

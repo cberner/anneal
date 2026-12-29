@@ -2231,3 +2231,27 @@ fixture_module = "StepCallsTermRefutations"
 theorem_name = "refute_ordered_cursor_lease_tag"
 sanity_module = "PositiveSanity"
 needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_result_move"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "Result::map(Some) consumes the argument and transfers ownership once."
+anchor = "  | .resultMapSome\n  | .cowFromVec"
+replacement = "  | .resultMapSome => true\n  | .cowFromVec"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_ordered_cursor_result_move"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false
+
+[[guards]]
+guard_id = "ordered_cursor_path_move"
+target_file = "trusted/lean/Trusted/MirSemantics/Step/CallsTermV2.lean"
+target_module = "Trusted/MirSemantics/Step/CallsTermV2"
+description = "A cursor path takes ownership of each pushed frame."
+anchor = "  | .vecPushPath | .vecExtendMove | .dequeExtend =>"
+replacement = "  | .vecPushPath => true\n  | .vecExtendMove | .dequeExtend =>"
+fixture_module = "StepCallsTermRefutations"
+theorem_name = "refute_ordered_cursor_path_move"
+sanity_module = "PositiveSanity"
+needs_wf_helper = false

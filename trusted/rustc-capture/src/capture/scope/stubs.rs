@@ -392,6 +392,27 @@ pub(in crate::capture) fn build_stub_index(
             }
         }
         if kind == DefKind::Struct {
+            if cli_stubs.iter().any(|p| p.starts_with("path::<")) {
+                let id = def.local_def_index.as_u32();
+                for op in [
+                    extract::SnapshotOp::ClearPath(id),
+                    extract::SnapshotOp::TruncatePath(id),
+                    extract::SnapshotOp::DropPath(id),
+                ] {
+                    let path = op.path(tcx);
+                    if cli_stubs.contains(&path) {
+                        if !matched_cli.insert(path.clone())
+                            || !tcx.generics_of(def).is_empty()
+                            || extract::shadowed_external_crate_prefix(tcx, &canon).is_some()
+                        {
+                            return Err(Failure::unsupported(format!(
+                                "path contract `{path}` requires a unique non-generic frame"
+                            )));
+                        }
+                        index.snapshots.insert(op);
+                    }
+                }
+            }
             // The reserved spelling cannot be the path of a Rust function.
             let path = format!("drop-glue::<{canon}>");
             if cli_stubs.contains(&path) {

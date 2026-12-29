@@ -780,7 +780,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .sliceSortByKey _
   | .rangeInclusiveNew
   | .rangeRev
-  | .optionFallback _ | .rangeIntoIter
+  | .optionFallback _ | .resultMapSome | .boolThenSome | .rangeIntoIter
   | .rangeNext
   | .cowAsBytes
   | .cowClone
@@ -835,7 +835,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .intToBeBytes _ _
   | .intFromBeBytes _ _ | .intToNeBytes _ _ | .intFromNeBytes _ _
   | .intFrom _ _ _ _ | .intTryFrom _ _ _ _
-  | .panicAbort | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
+  | .panicAbort | .vecLen | .vecPush | .vecPushPath | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone
   | .atomicFence | .atomicCompilerFence | .spinLoop => true
@@ -848,7 +848,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
 noncomputable def callViaDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     CallVia → Bool
   | .boxClone pointee => tyDynTraitIdsAdmittedV2 vtables pointee
-  | .boolThen | .optionMap | .optionMapOr | .windowsAll | .mappedSum | .collectMap | .mapNext | .chainNext _ | .extendMap | .prefixCount
+  | .boolThen | .optionMap | .optionNoneOr | .optionMapOr | .windowsAll | .mappedSum | .collectMap | .mapNext | .chainNext _ | .extendMap | .prefixCount
   | .refPartialEq _ | .partialOrd _ _ => true
 
 /-- Check that every `traitId` referenced in `term` (directly via

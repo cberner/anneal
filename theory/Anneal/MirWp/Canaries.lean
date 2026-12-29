@@ -2116,6 +2116,7 @@ theorem sliceIteratorState_id {l : StructLayout} {fs : List MirTy}
             | nil => exact h
             | cons c fs =>
               cases c with
+              | int _ _ => exact bool_and_left h
               | ref _ pt =>
                 cases pt with
                 | slice _ => cases fs <;> first | exact h | cases h
@@ -2158,28 +2159,35 @@ theorem owningIteratorState_id {l : StructLayout} {fs : List MirTy}
               | _ => cases h
         | _ => cases h
   | vec e =>
-    cases e with
-    | struct_ _ es =>
-      cases es <;> first
-      | cases h
-      | cases fs with
-        | nil => cases h
-        | cons b fs =>
-          cases b with
-          | int w s =>
-            cases w <;> cases s <;> first
-            | cases h
-            | cases fs with
-              | nil => cases h
-              | cons c fs =>
-                cases c with
-                | array _ n =>
-                  cases n <;> cases fs <;> first
-                  | exact range ((Bool.or_false _).symm.trans h)
-                  | cases h
-                | _ => cases h
-          | _ => cases h
-    | _ => cases h
+    let ty := MirTy.struct_ l (.vec e :: fs)
+    change ((vecIterItemV2 ty).isSome || false || isFrameCursor ty) = true at h
+    cases cursor : isFrameCursor ty with
+    | true => exact bool_and_right cursor
+    | false =>
+      rw [cursor, Bool.or_false] at h
+      unfold ty at h
+      cases e with
+      | struct_ _ es =>
+        cases es <;> first
+        | cases h
+        | cases fs with
+          | nil => cases h
+          | cons b fs =>
+            cases b with
+            | int w s =>
+              cases w <;> cases s <;> first
+              | cases h
+              | cases fs with
+                | nil => cases h
+                | cons c fs =>
+                  cases c with
+                  | array _ n =>
+                    cases n <;> cases fs <;> first
+                    | exact range ((Bool.or_false _).symm.trans h)
+                    | cases h
+                  | _ => cases h
+            | _ => cases h
+      | _ => cases h
   | ref m pt =>
     cases m <;> cases pt <;> first
     | cases h
@@ -2203,7 +2211,7 @@ theorem owningIteratorState_id {l : StructLayout} {fs : List MirTy}
                     cases d with
                     | int u r =>
                       cases u <;> cases r <;> cases fs <;> first
-                      | exact range h
+                      | exact range ((Bool.or_false _).symm.trans h)
                       | cases h
                     | _ => cases h
               | _ => cases h

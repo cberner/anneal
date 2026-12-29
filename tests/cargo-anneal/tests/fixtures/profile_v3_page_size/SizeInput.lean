@@ -101,7 +101,7 @@ theorem shape {args : List Val} (h : checkArgsMatchV2 args sig = true) :
 theorem pointer {m : MemoryState}
     (ok : entryRefsValidTb {} m 1 sig [key p] [] = true) :
     refValidInMemTb m .shared token (key p) {} none [] = .ok () := by
-  have main := bool_and_left (bool_and_left ok)
+  have main := bool_and_left (bool_and_left (bool_and_left ok))
   change (match refValidInMemTb m .shared token (key p) {} none [] with
     | .ok () => match tbEntryNestedRefsValid m tokenRef (key p) with
       | .ok () => true | .error _ => false

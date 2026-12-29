@@ -3769,4 +3769,26 @@ theorem refute_ordered_cursor_lease_tag :
     | _ => False :=
   ⟨rfl, rfl⟩
 
+theorem refute_ordered_cursor_result_move :
+    let slots : List LocalSlot := [.immediate none, .immediate none]
+    let ok := fun op dst => coreCallOperandsAdmittedV2 slots
+      .resultMapSome [op] ⟨dst, []⟩
+    ok (.move ⟨1, []⟩) 0 = true ∧
+    ok (.copy ⟨1, []⟩) 0 = false ∧
+    ok (.move ⟨1, []⟩) 1 = false ∧
+    ok (.move ⟨1, [.deref]⟩) 0 = false :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem refute_ordered_cursor_path_move :
+    let slots : List LocalSlot :=
+      [.immediate none, .immediate none, .immediate none]
+    let ok := fun op arg dst => coreCallOperandsAdmittedV2 slots
+      op [.move ⟨2, []⟩, arg] ⟨dst, []⟩
+    ok .vecPushPath (.move ⟨1, []⟩) 0 = true ∧
+    ok .vecPushPath (.copy ⟨1, []⟩) 0 = false ∧
+    ok .vecPushPath (.move ⟨1, []⟩) 1 = false ∧
+    ok .vecPushPath (.move ⟨1, [.deref]⟩) 0 = false ∧
+    ok .vecPush (.copy ⟨1, []⟩) 0 = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

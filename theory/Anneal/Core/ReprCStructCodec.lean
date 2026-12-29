@@ -838,7 +838,7 @@ alignment, `CoreCallOp.memSizeOf`, `encodeValV2`, and `decodeValV2`. -/
       have h := inner.supportedLocal
       unfold isSupportedV2LocalTy at h
       change ((opaqueErrorStorageOkV2 false innerTy && true) &&
-        (((isOwnedDataTyV2 innerTy && true) || _) || _)) = true
+        ((((isOwnedDataTyV2 innerTy && true) || _) || _) || _)) = true
       rw [bool_and_left h, inner.ownedData]
       rfl
     checkValV2_toVal := fun x => by
@@ -1419,7 +1419,7 @@ private theorem decodeStructFieldsV2_sound {endian : TargetEndian} :
     ownedData := s.isOwnedDataTyListV2_fieldTys
     supportedLocal := by
       change (opaqueErrorStorageListOkV2 false s.fieldTys &&
-        ((isOwnedDataTyListV2 s.fieldTys || _) || _)) = true
+        (((isOwnedDataTyListV2 s.fieldTys || _) || _) || _)) = true
       rw [storageOk_fieldTys s, s.isOwnedDataTyListV2_fieldTys]
       rfl
     checkValV2_toVal := fun x => s.checkValV2List_toVals x

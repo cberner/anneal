@@ -32,14 +32,20 @@ fn follows_shared_option_slots_at_entry_but_refuses_to_return_them() {
 }
 
 #[test]
-fn rejects_then_some_without_a_core_call_operation() {
-    // Keep the MIR call intact. Capture cannot synthesize a switch and
-    // option constructors in place of the unsupported sysroot operation.
-    for src in [
-        "pub fn selected(b: bool, n: usize) -> Option<usize> { b.then_some(n) }",
-        "pub fn selected(b: bool, n: u8) -> Option<u8> { b.then_some(n) }",
-    ] {
-        for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+fn then_some_preserves_the_call_for_cursor_indices_only() {
+    for flags in [&[][..], &["--experimental-tree-borrows"][..]] {
+        // Preserve the call instead of synthesizing a switch and
+        // option constructors. Only the usize operation has a contract.
+        let cap =
+            Capture::new(b"pub fn selected(b: bool, n: usize) -> Option<usize> { b.then_some(n) }");
+        let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+        assert_eq!(cap.lean_source().matches("CoreCallOp.boolThenSome").count(), 1);
+
+        for src in [
+            "pub fn selected(b: bool, n: u8) -> Option<u8> { b.then_some(n) }",
+            "pub fn selected(b: bool, n: u64) -> Option<u64> { b.then_some(n) }",
+        ] {
             let cap = Capture::new(src.as_bytes());
             let out = cap.selected_command().args(flags).arg("--panic=abort").output().unwrap();
             assert_eq!(out.status.code(), Some(1), "{src} {flags:?}: {out:?}");

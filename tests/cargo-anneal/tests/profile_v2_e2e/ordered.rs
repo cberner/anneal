@@ -10,9 +10,10 @@
 //! in full before adding it to a specification. Check every external
 //! body by identity and index, including drops and snapshot operations.
 
-use std::{collections::BTreeSet, process::Command};
+use std::{collections::BTreeSet, fs, process::Command};
 
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use super::{
     byte_separator_mir, check_capture_with_services, page_capture, stage_redb, supplemental_mir,
@@ -139,6 +140,10 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
         "UpdateCheckSpec" => {
             include(include_str!("point/PointSpec.lean"), 12, Some(&LOOKUP));
             include(source, 58, Some(&EDITS));
+        }
+        "ScanSpec" => {
+            include(include_str!("point/PointSpec.lean"), 12, Some(&LOOKUP));
+            include(source, 13, Some(&RANGE));
         }
         _ => panic!("unexpected ordered specification {root}"),
     }
@@ -855,5 +860,276 @@ pub(crate) fn update() {
         &dir,
         request,
         crate::core_contracts::PackingUnit::Update(&bytes),
+    );
+}
+
+const CLONE_RESOLVER: &str =
+    "<tree_store::page_store::page_manager::PageResolver as core::clone::Clone>::clone";
+const PATH_CLEAR: &str = "path::<tree_store::btree_cursor::Branch>::clear";
+const PATH_DROP: &str = "path::<tree_store::btree_cursor::Branch>::drop";
+const PATH_TRUNCATE: &str = "path::<tree_store::btree_cursor::Branch>::truncate";
+
+const RANGE: Capture = Capture {
+    roots: 91,
+    bodies: 181,
+    select: range_roots,
+    calls: &[
+        (93, READ_PAGE),
+        (96, RESOLVE),
+        (97, DROP_PAGE),
+        (99, DROP_RESOLVER),
+        (100, CLONE_RESOLVER),
+        (105, PAGE_NUMBER),
+        (109, READ_MUT),
+        (118, CLONE_PAGE),
+        (176, READ_SNAPSHOT),
+        (177, DROP_TX),
+        (178, PATH_CLEAR),
+        (179, PATH_TRUNCATE),
+        (180, PATH_DROP),
+    ],
+    types: &[TO_ARC, WRITE_MUT],
+};
+
+fn range_roots(cmd: &mut Command, key: &str) {
+    (LOOKUP.select)(cmd, key);
+    let kv = [key, key];
+    select(cmd, TREE, &["range_bounds"], &kv);
+    // Non-generic helpers appear only once in the combined capture.
+    if key == "u64" {
+        select(
+            cmd,
+            "tree_store::btree_cursor::Position::<'a>",
+            &["from_lower_bound", "from_upper_bound"],
+            &[],
+        );
+        select(
+            cmd,
+            "tree_store::btree_cursor::Branch",
+            &["new", "into_parts", "adjacent_child"],
+            &[],
+        );
+    }
+    select(
+        cmd,
+        "tree_store::btree_cursor::Cursor::<K, V>",
+        &[
+            "new",
+            "check_not_errored",
+            "seek_to",
+            "ensure_has_entry",
+            "normalize_forward_gap",
+            "next",
+            "prev",
+            "peek_next",
+            "peek_prev",
+            "page_number",
+            "position",
+            "compare_position",
+        ],
+        &kv,
+    );
+    select(cmd, "tree_store::btree_cursor", &["lower_bound_entry", "child_to_visit"], &[key]);
+    select(
+        cmd,
+        "tree_store::btree_cursor_range::BtreeCursorRange::<K, V>",
+        &[
+            "from_bounds",
+            "empty",
+            "close",
+            "initialize_side",
+            "prepare",
+            "slot",
+            "slot_mut",
+            "opposite_slot",
+            "active_cursor_mut",
+            "cursors_have_remaining",
+            "advance_cursor",
+            "entry_within_open_bound",
+            "next_from",
+            "next_from_inner",
+        ],
+        &kv,
+    );
+    select(
+        cmd,
+        "tree_store::btree_iters::EntryGuard::<K, V>",
+        &["new", "key_bytes", "key_data", "key", "value", "into_raw"],
+        &kv,
+    );
+    select(cmd, "tree_store::btree_iters", &["bounds_are_empty"], &[key]);
+    for (interface, method) in
+        [("iterator::Iterator", "next"), ("double_ended::DoubleEndedIterator", "next_back")]
+    {
+        let owner = format!(
+            "<tree_store::btree_cursor_range::BtreeCursorRange<K, V> as core::iter::traits::{interface}>"
+        );
+        select(cmd, &owner, &[method], &kv);
+    }
+}
+
+// Stage a second view of the value operations. The driver reads the
+// digest-checked crate with the pinned compiler and target settings.
+// These projection drivers stop after analysis and only request metadata.
+// Compare its output with the reviewed input and check the overlap
+// with both native programs inside the receipt.
+fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
+    let build = tempfile::TempDir::new().unwrap();
+    let root = &super::tools().sysroot;
+    let lib = root.join("lib");
+    let mapper = build.path().join("project");
+    fs::write(build.path().join("project.rs"), driver).unwrap();
+    let built = Command::new(root.join("bin/rustc"))
+        .current_dir(build.path())
+        .args(["--edition", "2024", "project.rs", "-L"])
+        .arg(format!("native={}", lib.display()))
+        .arg("-o")
+        .arg(&mapper)
+        .env("LD_LIBRARY_PATH", &lib)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let output = Command::new(mapper)
+        .current_dir(dir.path())
+        .arg("--sysroot")
+        .arg(root)
+        .args([
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "redb",
+            "--edition",
+            "2024",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "-Cpanic=abort",
+            "-Copt-level=0",
+            "-Cdebug-assertions=no",
+            "-Coverflow-checks=yes",
+            "-Zmir-preserve-ub",
+            "-Zmir-opt-level=0",
+            "-Zallow-features=",
+            "--emit=metadata",
+            "--out-dir",
+        ])
+        .arg(build.path())
+        .arg("src/lib.rs")
+        .env("LD_LIBRARY_PATH", &lib)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(format!("{:x}", Sha256::digest(&output.stdout)), digest);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn native_inputs(add: &mut dyn FnMut(&str, &str, &str)) {
+    for &(name, body) in
+        crate::core_contracts::layout_modules!(NativeDataSpec, NativeReleaseSpec, NativeBlockSpec)
+    {
+        add("specification", name, body);
+    }
+}
+
+pub(crate) fn range() {
+    let (dir, request, bytes) = byte_separator_mir();
+    let scan = projection(
+        &dir,
+        include_str!("cursor/scan_mir.rs"),
+        "f615089a4c99dc13bf3710fb9906c651470d530038b7faa864f35a74023a5110",
+    );
+    verify_layout(
+        &dir,
+        request,
+        "Scan",
+        ("Scan.specs", "Scan.verify"),
+        &[
+            ("GetMir", "GetMir.program"),
+            ("GetSeq", "GetSeq.program"),
+            ("RangeMir", "RangeMir.program"),
+            ("RangeSeq", "RangeSeq.program"),
+            ("ScanMir", "Scan.Mir.words"),
+            ("ScanMir", "Scan.Mir.slices"),
+            ("ScanProgramSpec", "Scan.NativeView.Both"),
+            ("ScanLinksSpec", "Scan.NativeView.Matches"),
+            ("NativeBlockSpec", "Native.named"),
+            ("ScanLinksSpec", "Scan.NativeView.sourceName"),
+            ("ScanSpec", "Scan.probes"),
+            ("ScanSpec", "Scan.Claim"),
+            ("ScanReadSpec", "Scan.Read.Law"),
+            ("ScanReadSpec", "Scan.Read.Linked"),
+            ("ScanReadSpec", "Scan.Read.Returns"),
+            ("ProfileSpec", "Dispatch.Embedded"),
+            ("ScanSpec", "Scan.scanReaders"),
+        ],
+        |add| {
+            super::add_separator(&bytes, add);
+            point_inputs(add);
+            native_inputs(add);
+            add("specification", "ScanMir", &scan);
+            add("specification", "RangeMir", &RANGE.program("RangeMir", true));
+            add("specification", "RangeSeq", &RANGE.program("RangeSeq", false));
+            modules!(
+                add,
+                "specification",
+                "cursor",
+                ScanBlockSpec,
+                ScanCallSpec,
+                ScanCodeSpec,
+                ScanDataSpec,
+                ScanGuardSpec,
+                ScanLinksSpec,
+                ScanNativeSpec,
+                ScanPathSpec,
+                ScanProgramSpec,
+                ScanRangeSpec,
+                ScanReadSpec,
+                ScanRunSpec,
+                ScanSpec,
+                ScanStateSpec,
+                ScanWindowSpec,
+            );
+            modules!(
+                add,
+                "proof",
+                "cursor",
+                ScanAccess,
+                ScanAdvance,
+                ScanBasic,
+                ScanBounds,
+                ScanCalls,
+                ScanCompare,
+                ScanCompareRun,
+                ScanConsume,
+                ScanCross,
+                ScanDescend,
+                ScanDriver,
+                ScanEnsure,
+                ScanExamples,
+                ScanInit,
+                ScanInner,
+                ScanIterate,
+                ScanLaws,
+                ScanLists,
+                ScanLoans,
+                ScanOpen,
+                ScanPrepareLeaf,
+                ScanProgram,
+                ScanProgress,
+                ScanRead,
+                ScanRemaining,
+                ScanRoute,
+                ScanSeek,
+                ScanSeekRun,
+                ScanSlicesMir,
+                ScanSlicesSeq,
+                ScanStep,
+                ScanSwing,
+                ScanUnique,
+                ScanUniqueFields,
+                ScanVerify,
+                ScanWordsMir,
+                ScanWordsSeq,
+            );
+        },
     );
 }

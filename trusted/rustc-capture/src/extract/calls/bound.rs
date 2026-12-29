@@ -40,7 +40,7 @@ pub(in crate::extract) fn map_bytes<'tcx>(
     in_cleanup: bool,
     mode: UnwindMode<'_>,
 ) -> Result<Option<RawTerminator>> {
-    if current_aliasing_mode() != ir::AliasingMode::TreeBorrowsV3 || in_cleanup {
+    if current_aliasing_mode() == ir::AliasingMode::ConcurrentV2 || in_cleanup {
         return Ok(None);
     }
     let mir::TerminatorKind::Call { func, args, destination, target: Some(exit), unwind, .. } =

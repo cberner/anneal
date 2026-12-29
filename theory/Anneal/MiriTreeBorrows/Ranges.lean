@@ -298,6 +298,8 @@ theorem next_some {m : MemoryState} {j : Nat} (hr : IsRange st.mem aid a lo hi)
   dsimp only
   rw [hv]
   dsimp only [tbAccessMem, tbExtractPtrTag?]
+  -- This receiver is a forward range, so the write is at its start.
+  rw [ite_false_of (fun h => nomatch h), ite_false_of (fun h => nomatch h)]
   rw [show miriPerformRangedAccess tb2 aid st.nextTag (UInt64.toNat 0) 8 .write
     .visitChildrenOfAccessed = .ok tb3 from h3]
   dsimp only

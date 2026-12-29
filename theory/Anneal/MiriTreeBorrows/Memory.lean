@@ -65,6 +65,14 @@ structure Stored (m : MemoryState) (aid : AllocId) (a : Allocation) (off : Nat)
   { m with
     allocations := replaceAllocation { a with bytes } m.allocations }
 
+/-- A plain sized pointee cannot be an optional cursor. Its populated
+variant would need to contain a shared reference. -/
+theorem not_cursor_option {ty : MirTy} (h : unsupportedSizedRefV2 ty = false) :
+    isCursorOption ty = false := by
+  induction ty using cursorOptionTargetV2.fun_cases with
+  | case1 | case2 => cases h
+  | case3 ty other => rw [isCursorOption, cursorOptionTargetV2.eq_2 _ other]; rfl
+
 namespace Stored
 
 variable {m : MemoryState} {aid : AllocId} {a : Allocation} {off : Nat}
@@ -97,7 +105,8 @@ theorem valid {req : Mutability} {off : UInt64}
     exact Bool.and_false _
   rw [refValidInMem_ptr_eq m req ty _ hsized hfmt]
   unfold refPtrBody
-  rw [hkey, ite_bool_false rfl, hdata, ite_bool_false rfl, h.layout]
+  rw [ite_bool_false (not_cursor_option hdata), ite_bool_false hkey,
+    ite_bool_false hdata, h.layout]
   dsimp only
   rw [h.find]
   dsimp only

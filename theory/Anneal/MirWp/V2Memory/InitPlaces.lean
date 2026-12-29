@@ -648,6 +648,34 @@ private theorem readByteKeyEnumV2_allocations_eq {m1 m2 : MemoryState}
           | _ => rfl
         | _ => rfl
 
+private theorem cursorOptionValidV2_allocations_eq {m1 m2 : MemoryState}
+    (hEq : m1.allocations = m2.allocations) (pt : MirTy) (p : PtrVal) :
+    cursorOptionValidV2 m1 pt p = cursorOptionValidV2 m2 pt p := by
+  unfold cursorOptionValidV2
+  cases p.allocId with
+  | none => rfl
+  | some aid =>
+    have slot : loadNonemptySlotV2 m1 pt ⟨aid, p.offsetBytes.toNat⟩ =
+        loadNonemptySlotV2 m2 pt ⟨aid, p.offsetBytes.toNat⟩ := by
+      unfold loadNonemptySlotV2 readBytes
+      rw [hEq]
+    dsimp only
+    rw [slot]
+    cases loadNonemptySlotV2 m2 pt ⟨aid, p.offsetBytes.toNat⟩ with
+    | error _ => rfl
+    | ok res =>
+      dsimp only
+      cases cursorOptPtrV2 res with
+      | error _ => rfl
+      | ok opt =>
+        cases opt with
+        | none => rfl
+        | some q =>
+          dsimp only
+          cases cursorOptionTargetV2 pt with
+          | none => rfl
+          | some t => exact ptrValidInMemFromV2_allocations_eq hEq false [aid] t q
+
 private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
     (hEq : m1.allocations = m2.allocations) (reqMut : Mutability) (pt : MirTy)
     (p : PtrVal)
@@ -655,7 +683,7 @@ private theorem refPtrBody_allocations_eq {m1 m2 : MemoryState}
       refHolderValidV2 m2 reqMut pt p) :
     refPtrBody m1 reqMut pt p = refPtrBody m2 reqMut pt p := by
   unfold refPtrBody
-  rw [readByteKeyEnumV2_allocations_eq hEq, hEq, hHolder]
+  rw [cursorOptionValidV2_allocations_eq hEq, readByteKeyEnumV2_allocations_eq hEq, hEq, hHolder]
   cases layoutOfTyV2 pt with
   | none => rfl
   | some lay =>
@@ -1624,7 +1652,8 @@ private theorem byteViewSpansV2_cons_of_empty {t : MirTy} {v : Val}
     (h : refAccessSpans t v = []) (hr : byteViewSpansV2 m ts vs = []) :
     byteViewSpansV2 m (t :: ts) (v :: vs) = [] := by
   let covered := match t with
-    | .ref _ pt => isByteViewV2 pt && isRefHolderTyV2 pt
+    | .ref _ pt =>
+      (isByteViewV2 pt || isSeekEnv pt || isFetchEnv pt) && isRefHolderTyV2 pt
     | _ => false
   change (if covered then byteViewSpansV2 m ts vs else
     addByteViewSpanV2 (entryMemoryWithCaller ⟨m.allocations⟩)

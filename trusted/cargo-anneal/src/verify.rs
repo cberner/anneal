@@ -1214,6 +1214,15 @@ fn record_page_contracts(captured_stubs: &BTreeSet<&str>, assumptions: &mut Vec<
                 .into(),
         );
     }
+    if captured_stubs.iter().any(|path| path.starts_with("path::<")) {
+        assumptions.push(
+            "Each listed path contract covers the whole Vec operation, including the \
+             destruction of exactly the discarded frames and release of their page loans. \
+             Truncation preserves the retained prefix and capacity. Destruction releases \
+             the buffer. Assume valid exclusive access, no interference and no panic."
+                .into(),
+        );
+    }
 }
 
 /// What Profile v2 and v3 receipts say about panics under `--panic unwind`.
@@ -12270,6 +12279,7 @@ mod tests {
             ("shared::<Guard>::drop", "outstanding loans"),
             ("snapshot::<alloc::sync::Arc<[u8]>>::bytes", "immutable byte image"),
             ("drop-glue::<Page>", "entire destructor"),
+            ("path::<Frame>::truncate", "retained prefix"),
         ] {
             let out = notes(path);
             assert_eq!(out.len(), 1, "{path}");

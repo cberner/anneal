@@ -589,6 +589,7 @@ pub fn is_slice_iterator_state(ty: &Ty) -> bool {
         Some([s, width, last]) if width.is_usize() && (*last == Ty::Unit || last.is_usize()) => {
             shared(s, |_| true)
         }
+        Some([_, _, _, _]) => super::is_path_zip(ty),
         Some([a, b, c]) => cursor(a) && cursor(b) && cursor(c),
         _ => false,
     }
@@ -711,7 +712,10 @@ pub fn drain_item(ty: &Ty) -> Option<&Ty> {
 pub fn is_owning_iterator(ty: &Ty) -> bool {
     let of_array = matches!(private_fields(ty), Some([next, stop, Ty::Array { .. }])
         if next.is_usize() && stop.is_usize());
-    of_array || vec_iter_item(ty).is_some() || drain_item(ty).is_some()
+    of_array
+        || vec_iter_item(ty).is_some()
+        || drain_item(ty).is_some()
+        || super::is_frame_cursor(ty)
 }
 
 /// Whether `ty` is the private state of an iterator
@@ -847,7 +851,12 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
             }
             _ => is_owned_data_ty_v2(ty),
         },
-        Ty::Struct(_) => is_owned_data_ty_v2(ty) || is_ptr_or_ref_struct_ty_v2(ty),
+        Ty::Struct(_) => {
+            is_owned_data_ty_v2(ty)
+                || is_ptr_or_ref_struct_ty_v2(ty)
+                || is_iterator_receiver_v2(ty)
+                || super::is_seek_env(ty)
+        }
         Ty::Union(_) => is_data_ty_v2(ty),
         Ty::RecAdt { .. } => is_owned_data_ty_v2(ty),
         Ty::AdtEnum(_) => {
@@ -861,11 +870,14 @@ pub fn is_supported_v2_local_ty(ty: &Ty) -> bool {
             Ty::FmtFormatter => *mutability == Mutability::Mut,
             Ty::Slice { elem } => is_sized_no_ref_v2(elem) || is_owned_data_ty_v2(elem),
             other => {
-                is_supported_pointee_v2(other)
+                super::is_fetch_env(other)
+                    || *mutability == Mutability::Mut && super::is_seek_env(other)
+                    || is_supported_pointee_v2(other)
                     || is_owned_data_ty_v2(other)
                     || is_ref_holder_ty_v2(other)
                     || is_iterator_ty_v2(other)
-                    || *mutability == Mutability::Shared && is_key_enum_receiver(other)
+                    || *mutability == Mutability::Shared
+                        && (is_key_enum_receiver(other) || super::is_cursor_option(other))
             }
         },
         Ty::RawPtr { pointee, .. } => match pointee.as_ref() {

@@ -424,7 +424,9 @@ anchor = """
             .error .undefined"""
 replacement = """
           else if (entryMeta.implicitWrites ||
-              paramTys.any tyHasHeapHandleV2) &&
+              paramTys.any (fun ty => tyHasHeapHandleV2 ty || isTxnRef ty ||
+                isServiceArcRef ty || isCursorLoanRefTb ty) ||
+              (tyListHasDynV2 paramTys && vtablesHaveHeapHandleTb p.vtables)) &&
               !spansPairwiseDisjoint
                 (tbEntryValueSpans entryMeta tbEntryMem 1 paramTys q.args p.vtables) then
             .error .undefined"""

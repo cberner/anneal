@@ -1437,27 +1437,53 @@ private theorem coreOutcome_toExcept_ofExcept
   | error k => rfl
   | ok r => cases r; rfl
 
+-- Only an ordinary push may use the allocation result directly.
+-- An owning cursor path has a separate call with a checked move.
+private noncomputable def pathPush (op : CoreCallOp) (args : List (MirTy × Val)) :=
+  match op, args with
+  | .vecPush, [(.ref .mut (.vec e), .ptr _), _] => isPathElement e
+  | _, _ => false
+
+private theorem ordinaryOutcome {m : MemoryState} {op : CoreCallOp}
+    {args : List (MirTy × Val)} {dstTy : MirTy} {out : CoreCallOutcome}
+    (ordinary : pathPush op args = false)
+    (h : execAllocCoreCallOutcome m op args dstTy = some out) :
+    execCoreCallOpWithMemOutcome m op args dstTy = out := by
+  unfold execCoreCallOpWithMemOutcome
+  rw [h]
+  dsimp only
+  split
+  · simp only [pathPush] at ordinary
+    rw [ordinary]
+    rfl
+  · rfl
+
 /-- An allocation call without a modeled panic path returns the result of
 `execAllocCoreCallInfallible`. -/
 private theorem execCoreCallOpWithMem_eq_allocInfallible {m : MemoryState}
     {op : CoreCallOp} {args : List (MirTy × Val)} {dstTy : MirTy}
     {e : Except FaultKind (Val × MemoryState)}
+    (ordinary : pathPush op args = false)
     (hO : execAllocCoreCallOutcome m op args dstTy =
       match execAllocCoreCallInfallible m op args dstTy with
       | some res => some (CoreCallOutcome.ofExcept res)
       | none => none)
     (h : execAllocCoreCallInfallible m op args dstTy = some e) :
     execCoreCallOpWithMem m op args dstTy = e := by
-  unfold execCoreCallOpWithMem execCoreCallOpWithMemOutcome
-  rw [hO, h]; exact coreOutcome_toExcept_ofExcept e
+  rw [h] at hO
+  unfold execCoreCallOpWithMem
+  rw [ordinaryOutcome ordinary (show execAllocCoreCallOutcome m op args dstTy =
+    some (CoreCallOutcome.ofExcept e) from hO)]
+  exact coreOutcome_toExcept_ofExcept e
 
 /-- An allocation call whose outcome is `.ok v m'` returns `.ok (v, m')`. -/
 private theorem execCoreCallOpWithMem_eq_allocOutcome {m m' : MemoryState}
     {op : CoreCallOp} {args : List (MirTy × Val)} {dstTy : MirTy} {v : Val}
+    (ordinary : pathPush op args = false)
     (h : execAllocCoreCallOutcome m op args dstTy = some (.ok v m')) :
     execCoreCallOpWithMem m op args dstTy = .ok (v, m') := by
-  unfold execCoreCallOpWithMem execCoreCallOpWithMemOutcome
-  rw [h]; rfl
+  unfold execCoreCallOpWithMem
+  rw [ordinaryOutcome ordinary h]; rfl
 
 private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     {mem mem2 mem3 : MemoryState} {cm : CallerMemory} {body : Body}
@@ -1668,7 +1694,7 @@ private theorem evalVecPush_u8_inBounds {m m1 m2 : MemoryState}
        (.int .i8 false, val)]
       .unit = .ok (.unit, m2) := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
@@ -1710,7 +1736,7 @@ private theorem evalVecPush_u8_fromEmpty {m m2 m3 : MemoryState}
   have hL0 : (UInt64.toNat 0) = 0 := rfl
   have hL1 : UInt64.ofNat (0 + 1) = (1 : UInt64) := rfl
   have hC8 : UInt64.ofNat 8 = (8 : UInt64) := rfl
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
@@ -1781,7 +1807,7 @@ private theorem evalVecResize_u8_growInBounds {m m1 m2 : MemoryState}
     | ofBitVec bv =>
       exact congrArg UInt64.ofBitVec (BitVec.eq_of_toNat_eq
         (truncateBits_isize_toNat_of_lt bv.toNat bv.isLt))
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecResizeOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
@@ -1813,7 +1839,7 @@ private theorem evalVecDeref_shared_u8 {m : MemoryState}
           .ptr ⟨some vecAid, UInt64.ofNat 0, .isize⟩)]
       (.ref .shared (.slice (.int .i8 false))) =
       .ok (.slicePtr ⟨some bufAid, 0, .isize⟩ len, m) := by
-  refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+  refine execCoreCallOpWithMem_eq_allocInfallible rfl rfl ?_
   unfold execAllocCoreCallInfallible evalVecDeref
   try dsimp only
   rw [ite_bool_false _ (by rfl)]
@@ -1845,7 +1871,7 @@ private theorem evalVecExtendFromSlice_u8_inBounds {m m1 m2 : MemoryState}
           .slicePtr ⟨some srcAid, 0, .isize⟩ srcLen)]
       .unit = .ok (.unit, m2) := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecExtendFromSliceOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
@@ -1879,7 +1905,7 @@ private theorem evalVecLen_u8 {m : MemoryState} {reqMut : Mutability}
       [(.ref reqMut (.vec (.int .i8 false)),
           .ptr ⟨some vecAid, UInt64.ofNat 0, .isize⟩)]
       (.int .isize false) = .ok (usizeScalarVal len.toNat, m) := by
-  refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+  refine execCoreCallOpWithMem_eq_allocInfallible rfl rfl ?_
   unfold execAllocCoreCallInfallible evalVecLen
   try dsimp only
   rw [ite_bool_false (!MirTy.beq (.int .isize false) (.int .isize false)) rfl]
@@ -1921,7 +1947,7 @@ private theorem evalVecIndex_u8 {m : MemoryState} {inMut reqMut : Mutability}
   cases reqMut with
   | shared =>
     dsimp only [Mutability.beq] at hRead
-    refine execCoreCallOpWithMem_eq_allocOutcome ?_
+    refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
     unfold execAllocCoreCallOutcome evalVecIndexOutcome usizeScalarVal
     try dsimp only [Mutability.beq]
     rw [ite_bool_false (!MirTy.beq (.ref .shared (.int .i8 false))
@@ -1941,7 +1967,7 @@ private theorem evalVecIndex_u8 {m : MemoryState} {inMut reqMut : Mutability}
     dsimp only; rw [hRef]
   | _ =>
     dsimp only [Mutability.beq] at hRead
-    refine execCoreCallOpWithMem_eq_allocOutcome ?_
+    refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
     unfold execAllocCoreCallOutcome evalVecIndexOutcome usizeScalarVal
     try dsimp only [Mutability.beq]
     rw [ite_bool_false (!MirTy.beq (.ref .mut (.int .i8 false))
@@ -1978,7 +2004,7 @@ private theorem evalBoxFromVec_u8_realloc {m m1 m3 : MemoryState}
       (.box (.slice (.int .i8 false))) =
       .ok (.boxPtr ⟨some m1.nextAllocId, 0, .isize⟩ (some len), m3) := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+  refine execCoreCallOpWithMem_eq_allocInfallible rfl rfl ?_
   unfold execAllocCoreCallInfallible evalBoxFromVec vecValidInMem
     vecBufferValidInMem
   try dsimp only
@@ -2016,7 +2042,7 @@ private theorem evalBoxClone_slice_u8 {m m2 : MemoryState} {reqMut : Mutability}
       (.box (.slice (.int .i8 false))) =
       .ok (.boxPtr ⟨some m.nextAllocId, 0, .isize⟩ (some len), m2) := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+  refine execCoreCallOpWithMem_eq_allocInfallible rfl rfl ?_
   unfold execAllocCoreCallInfallible evalBoxClone
   try dsimp only
   rw [ite_bool_false (!MirTy.beq (.box (.slice (.int .i8 false)))
@@ -2041,7 +2067,7 @@ private theorem evalBoxNew_u64 {m m2 : MemoryState} {val : Val}
     execCoreCallOpWithMem m (.boxNew (.int .i64 false))
       [(.int .i64 false, val)] (.box (.int .i64 false)) =
       .ok (.boxPtr ⟨some m.nextAllocId, 0, .isize⟩ none, m2) := by
-  refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+  refine execCoreCallOpWithMem_eq_allocInfallible rfl rfl ?_
   unfold execAllocCoreCallInfallible evalBoxNew
   try dsimp only
   rw [ite_bool_false (!MirTy.beq (.int .i64 false) (.int .i64 false) ||
@@ -4426,7 +4452,7 @@ private theorem m0_tr_1 (cm : CallerMemory) :
       (.vec (.int .i8 false)) =
       .ok (.vec ⟨some (nid + 0), 0, .isize⟩ 1 0,
         ⟨nid + 1, cm.allocations ++ [mBuf0_init nid], []⟩) := by
-    refine execCoreCallOpWithMem_eq_allocOutcome ?_
+    refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
     unfold execAllocCoreCallOutcome evalVecWithCapacityOutcome
     rfl
   exact evalStepV2_coreCall rfl rfl rfl rfl rfl rfl rfl hCall
@@ -4636,7 +4662,7 @@ private theorem m0_tr_6 (cm : CallerMemory) :
     ⟨nid + 2, cm.allocations ++ [mBuf0_1 nid, mVec1_1 nid], []⟩
   have hCall : execCoreCallOpWithMem m0 (.vecNew (.int .i8 false)) []
       (.vec (.int .i8 false)) = .ok (.vec ⟨none, 1, .isize⟩ 0 0, m0) := by
-    refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+    refine execCoreCallOpWithMem_eq_allocInfallible rfl rfl ?_
     unfold execAllocCoreCallInfallible evalVecNew
     rfl
   exact evalStepV2_coreCall rfl rfl rfl rfl rfl rfl rfl hCall
@@ -6909,7 +6935,7 @@ private theorem body2_ok (q : Query)
               (.vecWithCapacity (.int .i8 false))
               [(.int .isize false, .scalar capSv)]
               (.vec (.int .i8 false)) = .ok (resVec, m0) := by
-            refine execCoreCallOpWithMem_eq_allocOutcome ?_
+            refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
             unfold execAllocCoreCallOutcome evalVecWithCapacityOutcome
             try dsimp only
             rw [ite_bool_false (!MirTy.beq (.vec (.int .i8 false))
@@ -6989,7 +7015,7 @@ private theorem body2_ok (q : Query)
               (.vecWithCapacity (.int .i8 false))
               [(.int .isize false, .scalar capSv)]
               (.vec (.int .i8 false)) = .ok (resVec, m1) := by
-            refine execCoreCallOpWithMem_eq_allocOutcome ?_
+            refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
             unfold execAllocCoreCallOutcome evalVecWithCapacityOutcome
             try dsimp only
             rw [ite_bool_false (!MirTy.beq (.vec (.int .i8 false))
@@ -8355,7 +8381,7 @@ private theorem evalVecPush_inPlace {m m1 m2 : MemoryState} {p : PtrVal}
       [(.ref .mut (.vec (.int .i8 false)), .ptr p), (.int .i8 false, val)]
       .unit = .ok (.unit, m2) := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
@@ -8393,7 +8419,7 @@ private theorem evalVecPush_growEmpty {m m3 m4 : MemoryState} {p : PtrVal}
   have hL0 : (UInt64.toNat 0) = 0 := rfl
   have hL1 : UInt64.ofNat (0 + 1) = (1 : UInt64) := rfl
   have hC8 : UInt64.ofNat 8 = (8 : UInt64) := rfl
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
@@ -8445,7 +8471,7 @@ private theorem evalVecPush_growCopy {m m1 m3 m4 m5 : MemoryState}
   have hZ0 : UInt64.toNat 0 = 0 := rfl
   have hNz1 : Nat.beq (cap.toNat * 1) 0 = false := by
     rw [Nat.mul_one]; exact hCapNz
-  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  refine execCoreCallOpWithMem_eq_allocOutcome rfl ?_
   unfold execAllocCoreCallOutcome evalVecPushOutcome
   try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||

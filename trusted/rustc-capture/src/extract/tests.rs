@@ -4012,15 +4012,18 @@ fn byte_bound_map_checks_the_function_item() {
                     UnwindMode::EraseDeadCleanup(&erased),
                 )
             });
-            let result = check(ir::AliasingMode::TreeBorrowsV3);
-            if name == "view" {
-                assert!(result.unwrap().is_some());
-            } else if name == "other" {
-                assert!(matches!(result, Err(e) if e.contains("expected Vec::as_slice")));
-            } else {
-                assert!(matches!(result, Err(e) if e.contains("unsupported Bound::map function item")));
+            for mode in [ir::AliasingMode::NoAliasingV2, ir::AliasingMode::TreeBorrowsV3] {
+                let result = check(mode);
+                if name == "view" {
+                    assert!(result.unwrap().is_some());
+                } else if name == "other" {
+                    assert!(matches!(result, Err(e) if e.contains("expected Vec::as_slice")));
+                } else {
+                    assert!(
+                        matches!(result, Err(e) if e.contains("unsupported Bound::map function item"))
+                    );
+                }
             }
-            assert!(check(ir::AliasingMode::NoAliasingV2).unwrap().is_none());
             assert!(check(ir::AliasingMode::ConcurrentV2).unwrap().is_none());
         }
     });

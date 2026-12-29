@@ -1667,12 +1667,13 @@ impl<'a> RefCheck<'a> {
         self.value_bytes(pointee, bytes)
     }
 
-    /// Check a shared reference to a `Cow` or `Bound` whose active variant may
-    /// hold a reference itself, and return what it points to
-    /// (`readByteKeyEnumV2`).
+    /// A key, position or cursor option can hold an active shared loan.
+    /// Include the outer slot while following the referent's owners.
     fn key_enum(&mut self, ty: &Ty, ptr: PtrVal) -> Result<Val, FaultDetail> {
         if self.is_mut {
-            return Err(FaultDetail::unsupported("a `&mut` to a borrowed key"));
+            return Err(FaultDetail::unsupported(
+                "mutable reference to a shared key or cursor slot",
+            ));
         }
         let Some(lay) = layout_of_ty(ty, true) else {
             return Err(FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG));
@@ -1681,7 +1682,7 @@ impl<'a> RefCheck<'a> {
         let invalid = || {
             FaultDetail::undefined_classified(
                 UbClass::RefPointeeUninitOrInvalid,
-                "reference to an invalid Cow or Bound",
+                "reference to an invalid key or cursor enum",
             )
         };
         let val = decode_val(self.endian, ty, bytes, true)?.ok_or_else(invalid)?;
@@ -1825,12 +1826,17 @@ pub(crate) fn read_service_arc(
     ptr: PtrVal,
 ) -> Result<PtrVal, FaultDetail> {
     let invalid = || FaultDetail::undefined("invalid service Arc");
-    let layout = crate::value::arc_service_layout(ty).ok_or_else(invalid)?;
     let place = MemPlace { alloc_id: ptr.alloc_id.ok_or_else(invalid)?, offset: ptr.offset_bytes };
     let Some(Val::Tuple(fields)) = load_indirect(mem, endian, ty, place, true)? else {
         return Err(invalid());
     };
-    let [Val::Ptr(p)] = fields.as_slice() else { return Err(invalid()) };
+    service_arc_inner(mem, ty, &fields)
+}
+
+fn service_arc_inner(mem: &MemoryState, ty: &Ty, fields: &[Val]) -> Result<PtrVal, FaultDetail> {
+    let invalid = || FaultDetail::undefined("invalid service Arc");
+    let layout = crate::value::arc_service_layout(ty).ok_or_else(invalid)?;
+    let [Val::Ptr(p)] = fields else { return Err(invalid()) };
     let id = p.alloc_id.ok_or_else(invalid)?;
     let a = mem.find(id).ok_or_else(invalid)?;
     let live_count = |bs: &[AllocByte]| {
@@ -1850,6 +1856,22 @@ pub(crate) fn read_service_arc(
         return Err(invalid());
     }
     Ok(*p)
+}
+
+/// The table's tracker and optional concrete queue own service counts
+/// outside the record. A stub-managed queue has only its opaque token.
+fn table_arcs(mem: &MemoryState, ty: &Ty, value: &Val) -> Result<Vec<PtrVal>, FaultDetail> {
+    let invalid = || FaultDetail::undefined("invalid table service");
+    let (Ty::Struct(s), Val::Tuple(fields)) = (ty, value) else { return Err(invalid()) };
+    let [_, _, _, queue, _, tracker, _, _] = s.fields.as_slice() else { return Err(invalid()) };
+    let [_, _, _, q, _, Val::Tuple(t), _, _] = fields.as_slice() else { return Err(invalid()) };
+    let mut arcs = vec![service_arc_inner(mem, tracker, t)?];
+    match q {
+        Val::Tuple(slot) => arcs.push(service_arc_inner(mem, queue, slot)?),
+        _ if crate::value::is_opaque_val(q, queue) => {}
+        _ => return Err(invalid()),
+    }
+    Ok(arcs)
 }
 
 /// Validate Rust language validity invariants for a reference value in `mem`
@@ -1907,22 +1929,33 @@ pub fn ref_valid_in_mem(
         (pt, Val::Ptr(p)) if !check.is_mut && crate::value::arc_service_layout(pt).is_some() => {
             read_service_arc(mem, endian, pt, *p).map(|_| ())
         }
-        (pt, Val::Ptr(p)) if check.is_mut && crate::value::is_pair_cursor(pt) => check.thin(pt, *p),
         (pt, Val::Ptr(p))
-            if crate::value::is_txn_record(pt)
-                || crate::value::is_branch_env(pt)
-                || crate::value::is_entry_env(pt)
-                || (!check.is_mut
-                    && (crate::value::is_reader(pt) || crate::value::is_read_view(pt))) =>
+            if check.is_mut
+                && (crate::value::is_pair_cursor(pt) || crate::value::is_record_cursor(pt)) =>
+        {
+            check.thin(pt, *p)
+        }
+        (pt, Val::Ptr(p))
+            if crate::value::is_table_owner(pt)
+                || crate::value::is_loan_record(pt, check.is_mut) =>
         {
             let lay = layout_of_ty(pt, true)
                 .ok_or_else(|| FaultDetail::unsupported(NO_POINTEE_LAYOUT_MSG))?;
             let bytes = check.place_bytes(lay, *p)?;
             let owner = decode_val(endian, pt, bytes, true)?
                 .ok_or_else(|| FaultDetail::undefined("invalid service loans"))?;
-            refs_valid_in_mem(mem, endian, pt, &owner)
+            if crate::value::is_table_owner(pt) {
+                table_arcs(mem, pt, &owner)?;
+                check.outer.extend(p.alloc_id.map(Owned::Alloc));
+                OwnedBuffers { mem, endian, is_mut: check.is_mut, owned: check.outer }
+                    .check(pt, &owner)
+            } else {
+                refs_valid_in_mem(mem, endian, pt, &owner)
+            }
         }
-        (pt, Val::Ptr(p)) if is_key_enum_receiver(pt) => check.key_enum(pt, *p).map(|_| ()),
+        (pt, Val::Ptr(p)) if is_key_enum_receiver(pt) || crate::value::is_cursor_option(pt) => {
+            check.key_enum(pt, *p).map(|_| ())
+        }
         (pt, Val::Ptr(p)) if is_ref_holder_ty_v2(pt) => check.holder(pt, *p),
         (pt, Val::Ptr(p)) => {
             if !is_supported_pointee_v2(pt)

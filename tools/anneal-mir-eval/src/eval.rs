@@ -85,9 +85,9 @@ use crate::{
         AllocByte, FaultDetail, FaultKind, OrderingVal, PtrVal, ScalarVal, UbClass, Val,
         check_args_match, check_val, enum_admitted, has_handle_slice_ptr_v2, has_heap_handle_v2,
         has_provenance, is_data_ty_v2, is_int_like_ty, is_owned_data_ty_v2,
-        is_primitive_readable_ty, is_rec_ty_well_formed, is_supported_local_ty,
-        is_supported_pointee_v2, is_supported_v1_local_ty, is_supported_v2_local_ty,
-        is_unicode_scalar, is_zst_enum_ty, simd_int_elem, unfolded, val_words_fit_target,
+        is_primitive_readable_ty, is_rec_ty_well_formed, is_supported_pointee_v2,
+        is_supported_v1_local_ty, is_supported_v2_local_ty, is_unicode_scalar, is_zst_enum_ty,
+        simd_int_elem, unfolded, val_words_fit_target,
     },
 };
 
@@ -2087,7 +2087,7 @@ fn core_call_operands_admitted_v2(
     // The first operand is a whole local that the call takes over.
     let takes_local = || matches!(args.first().and_then(|arg| arg.as_place()), Some((_, [], true)));
     match op {
-        CoreCallOp::VecExtendMove | CoreCallOp::DequeExtend => {
+        CoreCallOp::VecPushPath | CoreCallOp::VecExtendMove | CoreCallOp::DequeExtend => {
             disjoint() && matches!(args.last().and_then(|arg| arg.as_place()), Some((_, [], true)))
         }
         CoreCallOp::OptionExpect { inner } => {
@@ -2142,7 +2142,8 @@ fn core_call_operands_admitted_v2(
         | CoreCallOp::BtreeSet { op: BTreeSetOp::Insert { .. } } => {
             disjoint() && !matches!(op, CoreCallOp::MemReplace { ty } if !takes_last(ty))
         }
-        CoreCallOp::CowFromVec
+        CoreCallOp::ResultMapSome
+        | CoreCallOp::CowFromVec
         | CoreCallOp::CowIdentity
         | CoreCallOp::CowIntoOwned
         | CoreCallOp::VecIntoIter
@@ -2389,7 +2390,7 @@ pub fn validate_body_entry(body: &Body, config: &EvalConfig) -> Result<(), Fault
     let admitted = if config.enable_profile_v2() {
         admission_v2::locals_admitted(body)
     } else {
-        body.local_tys.iter().all(|ty| is_supported_local_ty(ty, false))
+        body.local_tys.iter().all(is_supported_v1_local_ty)
     };
     if !admitted {
         return Err(FaultDetail::unsupported("body contains unsupported local variable type"));
@@ -6819,6 +6820,7 @@ fn exec_core_call_op(
             | CoreCallOp::SliceAsRefBytes
             | CoreCallOp::ArrayAsSlice
             | CoreCallOp::BoundAsRef
+            | CoreCallOp::BoundMapBytes
             | CoreCallOp::VecIndexFull
             | CoreCallOp::StrToString
             | CoreCallOp::StringAsStr
@@ -6849,6 +6851,8 @@ fn exec_core_call_op(
             | CoreCallOp::OptionOrRange
             | CoreCallOp::OptionBorrow { .. }
             | CoreCallOp::OptionEqWordRef
+            | CoreCallOp::ResultMapSome
+            | CoreCallOp::BoolThenSome
             | CoreCallOp::OptionIsSome { .. }
             | CoreCallOp::OptionIsNone { .. }
             | CoreCallOp::OptionTake { .. }
@@ -6923,6 +6927,7 @@ fn exec_core_call_op(
             | CoreCallOp::VecLen
             | CoreCallOp::VecPop
             | CoreCallOp::VecPush
+            | CoreCallOp::VecPushPath
             | CoreCallOp::VecResize
             | CoreCallOp::VecExtendMove
             | CoreCallOp::DequeLen
@@ -7404,7 +7409,7 @@ fn exec_core_call_op(
             | CoreCallOp::CellIntoInner { .. },
             _,
         ) => Err(FaultDetail::unsupported("`Cell` operations belong to Profile v3")),
-        (CoreCallOp::BoundMapBytes | CoreCallOp::ArcAsBytes | CoreCallOp::ArcCloneBytes, _) => {
+        (CoreCallOp::ArcAsBytes | CoreCallOp::ArcCloneBytes, _) => {
             Err(FaultDetail::unsupported(TREE_BORROWS_ONLY_MSG))
         }
         (

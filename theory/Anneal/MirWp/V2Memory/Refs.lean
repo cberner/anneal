@@ -241,6 +241,14 @@ private theorem refPtrBody_shared_of_mut
     (h : refPtrBody m .mut pointee p = .ok ()) :
     refPtrBody m .shared pointee p = .ok () := by
   unfold refPtrBody at h; unfold refPtrBody
+  have cursor : isCursorOption pointee = false := by
+    cases hc : isCursorOption pointee with
+    | false => rfl
+    | true =>
+      rw [ite_bool_true hc] at h
+      cases h
+  rw [ite_bool_false cursor] at h
+  rw [ite_bool_false cursor]
   have hc : isKeyEnumReceiverV2 pointee = false := by
     cases hc : isKeyEnumReceiverV2 pointee with
     | false => rfl

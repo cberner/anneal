@@ -57,7 +57,7 @@ theorem keepEvalReturnToCallerTb (aborts : p.panicStrategy = .abort) :
   cases site.terminator <;> try exact .fault
   rename_i via _ _ _ _ _
   cases via <;> try exact .fault
-  case' prefixCount | mappedSum | windowsAll =>
+  case' optionNoneOr | prefixCount | mappedSum | windowsAll =>
     cases v <;> try exact .fault
   all_goals repeat' first
     | exact .fault

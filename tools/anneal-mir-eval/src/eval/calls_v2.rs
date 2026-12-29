@@ -61,6 +61,7 @@ pub(super) enum CallResult<'a> {
     /// A callback result advances an iterator in the suspended caller.
     Fold(&'a Terminator),
     IndexSome,
+    MappedSome,
     GuardSome,
     /// `!=` calls `eq`.
     Negated,
@@ -85,13 +86,15 @@ pub(super) fn call_result(bb: &Block) -> Option<(CallResult<'_>, UnwindAction)> 
         Terminator::CallNe { unwind, .. } => (CallResult::Negated, *unwind),
         Terminator::CallVia { via, unwind, .. } => {
             let result = match via {
-                CallVia::RefPartialEq { negate: false } | CallVia::OptionMapOr => CallResult::Same,
+                CallVia::RefPartialEq { negate: false }
+                | CallVia::OptionMapOr
+                | CallVia::OptionNoneOr => CallResult::Same,
                 CallVia::RefPartialEq { negate: true } => CallResult::Negated,
                 CallVia::PartialOrd { greater, or_equal } => {
                     CallResult::Ordering { greater: *greater, or_equal: *or_equal }
                 }
                 CallVia::BoxClone { pointee } => CallResult::IntoBox { pointee },
-                CallVia::OptionMap => CallResult::IndexSome,
+                CallVia::OptionMap => CallResult::MappedSome,
                 CallVia::BoolThen => CallResult::GuardSome,
                 CallVia::MapNext | CallVia::ChainNext { .. } => CallResult::IndexSome,
                 CallVia::WindowsAll
@@ -111,10 +114,14 @@ impl CallResult<'_> {
     pub(super) fn of(&self, returned: Val) -> Checked<Val> {
         Ok(match (self, returned) {
             (Self::Same, val) => val,
-            (Self::GuardSome, val) => {
+            // The only immediate map result is a usize. Both a record
+            // and a lease guard use the captured layout of the outer enum.
+            (Self::MappedSome, val @ Val::Tuple(_)) | (Self::GuardSome, val) => {
                 Val::AdtVal { variant: 1, payload: alloc::boxed::Box::new(Val::Tuple(vec![val])) }
             }
-            (Self::IndexSome, val) => Val::OptionVal(Some(alloc::boxed::Box::new(val))),
+            (Self::IndexSome, val) | (Self::MappedSome, val @ Val::Scalar(_)) => {
+                Val::OptionVal(Some(alloc::boxed::Box::new(val)))
+            }
             (Self::Negated, Val::Bool(eq)) => Val::Bool(!eq),
             (Self::Ordering { greater, or_equal }, Val::AdtVal { variant, payload }) => {
                 match (variant, payload.as_ref()) {
@@ -336,12 +343,23 @@ impl MachineState {
                     && !pointee.is_unsized()
                     && is_owned_data_ty_v2(pointee)
             }
-            CallVia::OptionMapOr | CallVia::OptionMap | CallVia::BoolThen => {
+            CallVia::OptionMapOr
+            | CallVia::OptionMap
+            | CallVia::OptionNoneOr
+            | CallVia::BoolThen => {
                 let args = self.call_args_v2(body, site, config)?;
                 let selected = if matches!(via, CallVia::BoolThen) {
                     super::options_v2::select_bool_then(ret_ty, params, dst_ty, &args)?
-                } else if matches!(via, CallVia::OptionMap) {
-                    super::options_v2::select_index_map(ret_ty, params, dst_ty, &args)?
+                } else if matches!(via, CallVia::OptionMap | CallVia::OptionNoneOr) {
+                    super::options_v2::select_option_callback(
+                        &self.mem,
+                        endian,
+                        matches!(via, CallVia::OptionNoneOr),
+                        ret_ty,
+                        params,
+                        dst_ty,
+                        &args,
+                    )?
                 } else {
                     select_option_map_or(ret_ty, params, dst_ty, &args)?
                 };
@@ -360,6 +378,7 @@ impl MachineState {
                         let op = match via {
                             CallVia::BoolThen => "bool_then",
                             CallVia::OptionMap => "option_map",
+                            CallVia::OptionNoneOr => "option_none_or",
                             _ => "option_map_or",
                         };
                         Ok(self.jump(target, format!("{op}(->bb{target})")))

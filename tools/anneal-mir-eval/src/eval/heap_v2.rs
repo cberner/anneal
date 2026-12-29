@@ -39,6 +39,11 @@ pub(super) fn owned_layout(elem: &Ty) -> Checked<LayoutData> {
         .ok_or_else(signature_mismatch)
 }
 
+pub(super) fn empty_vec(elem: &Ty) -> Checked<Val> {
+    let ptr = dangling_ptr(owned_layout(elem)?.align_log2);
+    Ok(Val::Vec { ptr, cap: 0, len: 0 })
+}
+
 /// The place that `ptr` points to, moved by `offset` bytes.
 pub(super) fn place(ptr: PtrVal, offset: u64) -> Checked<MemPlace> {
     match (ptr.alloc_id, ptr.offset_bytes.checked_add(offset)) {
@@ -429,8 +434,7 @@ pub(super) fn exec_heap_op_v2(
         ) => deque_op(mem, moved, endian, op, args, dst_ty),
         (CoreCallOp::VecNew { elem }, []) => {
             ok_if(matches!(dst_ty, Ty::Vec { elem: e } if e.structural_eq(elem)))?;
-            let ptr = dangling_ptr(owned_layout(elem)?.align_log2);
-            returned(Val::Vec { ptr, cap: 0, len: 0 })
+            returned(empty_vec(elem)?)
         }
         (CoreCallOp::VecWithCapacity { elem }, [cap]) => {
             ok_if(matches!(dst_ty, Ty::Vec { elem: e } if e.structural_eq(elem)))?;
@@ -453,11 +457,10 @@ pub(super) fn exec_heap_op_v2(
         }
         (CoreCallOp::VecPop, [arg]) => {
             let mut vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
-            let path = matches!(vec.elem, Ty::Struct(s)
-                if s.lean_id.is_none_or(|id| id <= u64::from(u32::MAX))
-                    && matches!(s.fields.as_slice(), [Ty::OpaqueHandle(_), n] if n.is_usize()));
             ok_if(
-                (path || crate::value::is_plan_or_child(vec.elem))
+                (crate::value::is_path_element(vec.elem)
+                    || crate::value::is_storage_record(vec.elem)
+                    || crate::value::is_spliced_child(vec.elem))
                     && super::options_v2::is_option_enum(dst_ty, vec.elem),
             )?;
             let value = if vec.len == 0 {
@@ -472,8 +475,11 @@ pub(super) fn exec_heap_op_v2(
             };
             returned(value)
         }
-        (CoreCallOp::VecPush, [arg, (val_ty, val)]) => {
+        (CoreCallOp::VecPush | CoreCallOp::VecPushPath, [arg, (val_ty, val)]) => {
             let vec = VecPlace::read(mem, endian, arg, Mutability::Mut)?;
+            ok_if(
+                crate::value::is_path_element(vec.elem) == matches!(op, CoreCallOp::VecPushPath),
+            )?;
             let immediate = crate::value::is_stored_pair(vec.elem)
                 && matches!(val_ty, Ty::Tuple { fields }
                     if fields.len() == 2 && fields.iter().all(crate::value::is_shared_bytes));

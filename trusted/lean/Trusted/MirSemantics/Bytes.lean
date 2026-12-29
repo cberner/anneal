@@ -2510,7 +2510,9 @@ noncomputable def readByteKeyEnumV2 (m : MemoryState) (ty : MirTy) (p : PtrVal) 
         match ptrValidInMemFromV2 m false [aid] (.vec (.int .i8 false)) q with
         | .error k => .error k
         | .ok () => .ok (.adtVal i (.tuple [.ptr q]))
-      | .ok (some (.adtVal 2 (.tuple []))) => .ok (.adtVal 2 (.tuple []))
+      | .ok (some (.adtVal i (.tuple []))) =>
+        if isCursorPosition ty || Nat.beq i 2 then .ok (.adtVal i (.tuple []))
+        else .error .undefined
       | .ok (some (.adtVal 1 (.tuple [.vec q cap n]))) =>
         let vec := Val.vec q cap n
         match recOwnedValidFromV2 m false [aid] (.vec (.int .i8 false)) vec with
@@ -2813,6 +2815,54 @@ noncomputable def transactionLoansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
     | _, _, _, _, _ => .error .undefined
   | _, _ => .error .unsupported
 
+/-- A shared cursor position is either an unbounded endpoint or
+a key loan. Include its discriminant and only its active payload.
+The references quoted at `refValidInMem` apply to both slots. -/
+noncomputable def positionLoansV2 (m : MemoryState) (pos : MirTy) (p : PtrVal) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match p.allocId, layoutOfTyV2 pos with
+  | some aid, some lay =>
+    let slot := (false, aid, p.offsetBytes.toNat, lay.size)
+    match readByteKeyEnumV2 m pos p with
+    | .ok (.adtVal _ (.tuple [])) => .ok [slot]
+    | .ok (.adtVal _ (.tuple [.slicePtr q n])) => addSliceLoanV2 m q n (.ok [slot])
+    | .ok _ => .error .unsupported
+    | .error k => .error k
+  | _, _ => .error .undefined
+
+/-- The seek environment splits a cursor into disjoint field loans.
+The path can grow, so protect its full capacity. The active key remains
+shared even though the callback receives a mutable environment. The
+fetch callback instead captures one or two shared fields. See the
+entry disjointness checks in `ValidEntryArgsV2`. -/
+noncomputable def cursorLoansV2 (m : MemoryState) (ty : MirTy) (v : Val) :
+    Except FaultKind (List (Bool × AllocId × Nat × Nat)) :=
+  match ty, v with
+  | .struct_ _ [.ref .shared resolver], .tuple [.ptr r] =>
+    match transactionSlot m false resolver r with
+    | .ok slot => .ok [slot]
+    | .error k => .error k
+  | .struct_ _ [.ref .shared resolver, .ref .shared hint], .tuple [.ptr r, .ptr h] =>
+    match transactionSlot m false resolver r, transactionSlot m false hint h with
+    | .ok sr, .ok sh => .ok [sr, sh]
+    | .error k, _ | _, .error k => .error k
+  | .struct_ _ [.ref .shared root, .ref .mut (.vec e), .ref .mut leaf,
+      .ref .mut resolver, .ref .mut hint, .ref .shared pos],
+    .tuple [.ptr a, .ptr path, .ptr b, .ptr r, .ptr h, .ptr p] =>
+    match transactionSlot m false root a, transactionSlot m true (.vec e) path,
+        transactionSlot m true leaf b, transactionSlot m true resolver r,
+        transactionSlot m true hint h, positionLoansV2 m pos p with
+    | .ok sa, .ok sp, .ok sb, .ok sr, .ok sh, .ok loans =>
+      match loadNonemptySlotV2 m (.vec e) ⟨sp.2.1, path.offsetBytes.toNat⟩ with
+      | .ok (some (.vec buf cap _)) =>
+        .ok (sa :: sp :: sb :: sr :: sh :: (ownedBufAccessSpans e buf cap ++ loans))
+      | .error k => .error k
+      | _ => .error .undefined
+    | .error k, _, _, _, _, _ | _, .error k, _, _, _, _ | _, _, .error k, _, _, _
+    | _, _, _, .error k, _, _ | _, _, _, _, .error k, _ | _, _, _, _, _, .error k =>
+      .error k
+  | _, _ => .error .unsupported
+
 /-- Check the entire closure environment on entry, including inputs
 unused on the chosen branch. All five loans are shared. The caller's
 allocation set suffices for both the validity and alias checks. -/
@@ -2941,6 +2991,8 @@ noncomputable def keyBufferLoansV2 (m : MemoryState) (t : MirTy) (v : Val) :
         (addPlanLoanV2 snapshot true k nk (addPlanLoanV2 snapshot true x nx (.ok [])))
     | _ => .error .unsupported
   else if !isBufferViewV2 t then .ok []
+  else if isFetchEnv t || isSeekEnv t then
+    cursorLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
   else if isTableOwner t then
     tableLoansV2 (entryMemoryWithCaller ⟨m.allocations⟩) t v
   else if isTxnRecord t then
@@ -3016,6 +3068,33 @@ noncomputable def sharedBufferValidV2 (m : MemoryState) (req : Mutability)
                 [a.allocId] vs with
             | .error k => .error k
             | .ok _ => .ok ()
+
+/-- Only an active reference variant contributes a loan. A failed
+decode or an uninitialized tag is not the absent variant. -/
+noncomputable def cursorOptPtrV2 : Option Val → Except FaultKind (Option PtrVal)
+  | some (.adtVal 0 (.tuple [])) => .ok none
+  | some (.adtVal 1 (.tuple [.ptr q])) => .ok (some q)
+  | _ => .error .undefined
+
+/-- A shared optional position borrows its cursor only in the active
+variant. Check the slot before following the inner reference, excluding
+the slot itself from the underlying owned allocations. See the reference
+validity requirements at `refValidInMem`. -/
+noncomputable def cursorOptionValidV2 (m : MemoryState) (ty : MirTy)
+    (p : PtrVal) : Except FaultKind Unit :=
+  match p.allocId with
+  | none => .error .undefined
+  | some aid =>
+    match loadNonemptySlotV2 m ty ⟨aid, p.offsetBytes.toNat⟩ with
+    | .error k => .error k
+    | .ok v =>
+      match cursorOptPtrV2 v with
+      | .error k => .error k
+      | .ok none => .ok ()
+      | .ok (some q) =>
+        match cursorOptionTargetV2 ty with
+        | some t => ptrValidInMemFromV2 m false [aid] t q
+        | none => .error .unsupported
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
 `&mut [T]`, `&str`, or `&mut str` value `v` in `m`: non-null, provenance-backed
@@ -3270,7 +3349,10 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   | _, .ptr p =>
-    if isKeyEnumReceiverV2 pointee then
+    if isCursorOption pointee then
+      if Mutability.beq reqMut .mut then .error .unsupported
+      else cursorOptionValidV2 m pointee p
+    else if isKeyEnumReceiverV2 pointee then
       if Mutability.beq reqMut .mut then .error .unsupported
       else match readByteKeyEnumV2 m pointee p with
         | .error k => .error k
@@ -3841,7 +3923,8 @@ noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
               borrowedElementSpansV2 elem vs ++ collectValSpansV2 (heapRec refMut elem) vs
       | _, _ => []
   | pt, .ptr p =>
-    if !tyHasHeapHandleV2 pt && !isBorrowedKey pt && !isBorrowedBound pt then
+    if !tyHasHeapHandleV2 pt && !isBorrowedKey pt && !isBorrowedBound pt &&
+        !isCursorPosition pt && !isCursorOption pt then
       []
     else
       match layoutOfTyV2 pt, p.allocId with
@@ -3858,7 +3941,8 @@ noncomputable def nestedOwnedRefSpansV2 (m : MemoryState)
             let refMut := isMut && Mutability.beq reqMut .mut
             -- A stored byte pair is a reference holder. Its two loans
             -- are collected directly in nestedOwnedWalkSpansV2.
-            if isBorrowedKey pt || isBorrowedBound pt then
+            if isBorrowedKey pt || isBorrowedBound pt ||
+                isCursorPosition pt || isCursorOption pt then
               refAccessSpans pt decVal ++ heapRec refMut pt decVal
             else match isByteCow pt, decVal with
             | true, .adtVal 0 _ => refAccessSpans pt decVal
@@ -4038,12 +4122,14 @@ noncomputable def byteViewSpansV2 (m : MemoryState) (ts : List MirTy)
   -- for all arguments, independently of the caller's fresh-id counters.
   let snapshot := entryMemoryWithCaller ⟨m.allocations⟩
   -- The nested walk already reads every reference field of a plain
-  -- holder, including the slice of an opened IterMut. Counting it a
-  -- second time would make an exclusive borrow conflict with itself.
+  -- holder. That includes the slice of an opened IterMut and the
+  -- leases of a cursor callback, including its path buffer and key.
+  -- Counting one twice makes an exclusive borrow conflict with itself.
   -- Ownership roots and Tree Borrows call addByteViewSpanV2 directly.
   (ts.zip vs).foldr (fun arg rest =>
     let covered := match arg.1 with
-      | .ref _ pt => isByteViewV2 pt && isRefHolderTyV2 pt
+      | .ref _ pt =>
+        (isByteViewV2 pt || isSeekEnv pt || isFetchEnv pt) && isRefHolderTyV2 pt
       | _ => false
     if covered then rest else addByteViewSpanV2 snapshot arg rest) []
 
@@ -4468,7 +4554,8 @@ noncomputable def keySlotRootsV2 (m : MemoryState) (isMut : Bool)
       match ownedFootprintV2 m isMut [] bytes key with
       | some fp => some [(isMut, some aid, fp)]
       | none => none
-    | .adtVal 2 (.tuple []) => some [slot]
+    | .adtVal i (.tuple []) =>
+      if Nat.beq i 2 || isCursorPosition pt then some [slot] else none
     | _ => none
   | _ => none
 
@@ -4482,6 +4569,33 @@ noncomputable def arcSlotRootsV2 (m : MemoryState) (pt : MirTy)
     | .ok inner => some [(false, p.allocId, []), (false, inner.allocId, [])]
     | .error _ => none
   | none => none
+
+/-- The path buffer cannot own an allocation containing any of the
+captured slots, including the active key. Keep these allocation roots
+even when the capacity or key length makes the byte span empty. -/
+noncomputable def cursorRootsV2 (m : MemoryState) (isMut : Bool) (ty : MirTy)
+    (aid off : Nat) : Option (List OwnedRootV2) :=
+  let env : OwnedRootV2 := (isMut, some aid, [])
+  match ty, loadNonemptySlotV2 m ty ⟨aid, off⟩ with
+  | .struct_ _ [_], .ok (some (.tuple [.ptr r])) =>
+    some [env, (false, r.allocId, [])]
+  | .struct_ _ [_, _], .ok (some (.tuple [.ptr r, .ptr h])) =>
+    some [env, (false, r.allocId, []), (false, h.allocId, [])]
+  | .struct_ _ [_, .ref .mut path, _, _, _, .ref .shared pos],
+      .ok (some (.tuple [.ptr a, .ptr q, .ptr b, .ptr r, .ptr h, .ptr p])) =>
+    match q.allocId, p.allocId with
+    | some id, some slot =>
+      match loadNonemptySlotV2 m path ⟨id, q.offsetBytes.toNat⟩,
+          keySlotRootsV2 m false pos slot p.offsetBytes.toNat with
+      | .ok (some v), some roots =>
+        match ownedFootprintV2 m true [] path v with
+        | some fp =>
+          some (env :: (false, a.allocId, []) :: (true, some id, fp) ::
+            (true, b.allocId, []) :: (true, r.allocId, []) :: (true, h.allocId, []) :: roots)
+        | _ => none
+      | _, _ => none
+    | _, _ => none
+  | _, _ => none
 
 /-- Include the vector's ownership footprint even at zero capacity.
 Neither private service can borrow its allocation. -/
@@ -4594,8 +4708,25 @@ mutual
           -- capacity. Its root must be disjoint from the transaction,
           -- the four slots and ArcInner at allocation granularity.
           if isTxnRecord pt then transactionRootsV2 m pt aid p.offsetBytes.toNat
+          else if isFetchEnv pt || isSeekEnv pt then
+            cursorRootsV2 m isMut pt aid p.offsetBytes.toNat
           else if isTableOwner pt then tableRootsV2 m isMut pt aid p.offsetBytes.toNat
           else if (arcServiceLayout pt).isSome then arcSlotRootsV2 m pt p
+          else if isCursorOption pt then
+            match pt, loadNonemptySlotV2 m pt ⟨aid, p.offsetBytes.toNat⟩ with
+            | _, .ok (some (.adtVal 0 (.tuple []))) => some [(isMut, some aid, [])]
+            | .adtEnum _ [_, .struct_ _ [.ref .shared t]],
+                .ok (some (.adtVal 1 (.tuple [.ptr q]))) =>
+              match q.allocId with
+              | none => none
+              | some id =>
+                match loadNonemptySlotV2 m t ⟨id, q.offsetBytes.toNat⟩ with
+                | .ok (some v) =>
+                  match ownedFootprintV2 m false [] t v with
+                  | some fp => some [(isMut, some aid, []), (false, some id, fp)]
+                  | _ => none
+                | _ => none
+            | _, _ => none
           else if isBorrowedKey pt || isKeyEnumReceiverV2 pt then
             keySlotRootsV2 m isMut pt aid p.offsetBytes.toNat
           else if isReadViewV2 pt || isEntryViewV2 pt then

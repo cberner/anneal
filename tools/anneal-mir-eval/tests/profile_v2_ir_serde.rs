@@ -170,6 +170,7 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
         r#"{"kind":"call_via","via":{"kind":"collect_map"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"extend_map"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"prefix_count"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
+        r#"{"kind":"call_via","via":{"kind":"option_none_or"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"option_map_or"},"callee":1,"args":[],"dst":0,"target":1,"unwind":"continue"}"#,
         r#"{"kind":"call_via","via":{"kind":"ref_partial_eq","negate":true},"callee":3,"args":[],"dst":0,"target":1,"unwind":"terminate"}"#,
         r#"{"kind":"call_via","via":{"kind":"box_clone","pointee":{"kind":"bool"}},"callee":4,"args":[],"dst":0,"target":null,"unwind":"unreachable"}"#,
@@ -187,7 +188,7 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     let alias: Terminator = serde_json::from_str(r#"{"kind":"call_ne","eq_callee":0,"args":[],"dst_local":5,"target":1,"unwind":"continue"}"#).unwrap();
     assert!(matches!(alias, Terminator::CallNe { dst_local: 5, .. }));
 
-    let mut ops: Vec<Value> = "slice_get_unchecked_range slice_get_unchecked_index str_as_bytes vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone slice_iter slice_into_iter slice_enumerate slice_zip slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next"
+    let mut ops: Vec<Value> = "slice_get_unchecked_range slice_get_unchecked_index str_as_bytes vec_len vec_push vec_push_path vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut box_clone slice_iter slice_into_iter slice_enumerate slice_zip slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next"
         .split_whitespace().map(|k| json!({"kind": k})).collect();
     let num = "num_next_multiple_of num_div_ceil num_checked_shl num_count_ones num_trailing_zeros num_next_power_of_two num_is_power_of_two non_zero_get non_zero_new non_zero_new_unchecked num_overflowing_mul";
     ops.extend(num.split_whitespace().map(|k| json!({"kind": k, "width": "i32", "signed": false})));
@@ -215,6 +216,8 @@ fn rvalue_cast_stmt_term_core_calls_round_trip_and_fail_closed() {
     ops.push(json!({"kind": "range_is_empty"}));
     ops.push(json!({"kind": "option_or_range"}));
     ops.push(json!({"kind": "option_eq_word_ref"}));
+    ops.push(json!({"kind": "result_map_some"}));
+    ops.push(json!({"kind": "bool_then_some"}));
     ops.push(json!({"kind": "deque_extend"}));
     ops.push(json!({"kind": "deque_push_front"}));
     ops.push(json!({"kind": "deque_reserve"}));
@@ -353,17 +356,20 @@ fn every_core_call_op_round_trips() {
         slice_get_unchecked_range slice_get_unchecked_index str_as_bytes fmt_write_str \
         usize_unchecked_sub slice_iter slice_into_iter slice_enumerate slice_zip slice_map slice_take_while \
         slice_chunks_exact slice_next range_inclusive_new range_rev range_into_iter range_next \
-        vec_len vec_push vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
-        bound_as_ref bound_map_bytes arc_as_bytes arc_clone_bytes slice_to_vec_bytes \
-        slice_as_ref_bytes cow_identity arc_service_ref vec_index_range vec_collect_owned \
-        array_as_slice cow_as_bytes cow_clone cow_from_slice cow_from_vec cow_into_owned \
-        vec_index_full str_to_string string_as_str vec_into_iter vec_into_iter_next slice_take range_len \
-        range_clone slice_windows iter_chain range_is_empty option_or_range option_eq_word_ref \
-        deque_extend deque_push_front \
-        deque_reserve deque_len vec_extend_move option_map_to_vec vec_into_iter_next_back \
-        vec_into_iter_rev option_vec_as_deref option_clone_vec slice_last_mut vec_pop \
-        slice_to_vec_usize vec_deref_mut vec_reserve box_from_vec box_deref box_deref_mut \
-        box_clone atomic_fence \
+        result_map_some bool_then_some \
+        vec_len vec_push vec_push_path vec_resize vec_extend_from_slice vec_index vec_index_mut vec_deref \
+        bound_as_ref bound_map_bytes arc_as_bytes arc_clone_bytes \
+        slice_to_vec_bytes iter_chain range_is_empty option_or_range \
+        option_eq_word_ref deque_extend deque_push_front deque_reserve deque_len \
+        vec_extend_move option_map_to_vec \
+        vec_into_iter_next_back vec_into_iter_rev option_vec_as_deref \
+        option_clone_vec slice_last_mut vec_pop slice_to_vec_usize vec_deref_mut \
+        vec_reserve box_from_vec box_deref box_deref_mut box_clone atomic_fence \
+        array_as_slice slice_as_ref_bytes cow_as_bytes cow_clone cow_from_slice \
+        cow_from_vec cow_identity cow_into_owned arc_service_ref vec_index_full \
+        str_to_string string_as_str vec_into_iter vec_into_iter_next \
+        vec_collect_owned slice_take range_len range_clone slice_windows \
+        vec_index_range \
         atomic_compiler_fence spin_loop panic_abort neon_detect neon_reinterpret_u64_u8 \
         neon_reinterpret_u32_u8 neon_uzp1_u32 neon_uzp2_u32 neon_get_low_u32 \
         neon_movn_u64 neon_mull_u32 neon_mlal_u32 neon_mlal_high_u32";
@@ -482,7 +488,7 @@ fn every_core_call_op_round_trips() {
             assert!(seen.insert(rt::<CoreCallOp>(wire)), "{family}::{kind} is not distinct");
         }
     }
-    assert_eq!(seen.len(), 329);
+    assert_eq!(seen.len(), 332);
     assert!(serde_json::from_value::<CoreCallOp>(json!({ "kind": "slice_sort" })).is_err());
 }
 

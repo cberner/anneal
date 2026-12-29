@@ -441,11 +441,14 @@ panic, faults, and changes to the symbolic frame's memory. -/
   | .iterChain
   | .rangeIsEmpty
   | .optionOrRange
+  | .resultMapSome
+  | .boolThenSome
   | .optionEqWordRef
   | .dequeExtend
   | .dequePushFront
   | .dequeReserve
   | .dequeLen
+  | .vecPushPath
   | .vecExtendMove
   | .optionMapToVec
   | .vecIntoIterNextBack
@@ -776,11 +779,14 @@ symbolic value (`.conc (.adtVal 1 (.tuple [v]))`) (`0` `_sparseCasesOn`). -/
   | .iterChain
   | .rangeIsEmpty
   | .optionOrRange
+  | .resultMapSome
+  | .boolThenSome
   | .optionEqWordRef
   | .dequeExtend
   | .dequePushFront
   | .dequeReserve
   | .dequeLen
+  | .vecPushPath
   | .vecExtendMove
   | .optionMapToVec
   | .vecIntoIterNextBack

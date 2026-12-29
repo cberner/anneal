@@ -588,7 +588,7 @@ anchor = '''
     | .ref _ (.slice elem) => tyHasHeapHandleV2 elem
     | .ref _ pt =>
       isBorrowedKey pt || isRefHolderTyV2 pt || isBorrowedBound pt ||
-        tyHasHeapHandleV2 pt'''
+        isCursorPosition pt || isCursorOption pt || tyHasHeapHandleV2 pt'''
 replacement = "    | .ref _ _ => false"
 fixture_module = "EnumRefutations"
 theorem_name = "refute_enum_ref_nested_heap_handle"

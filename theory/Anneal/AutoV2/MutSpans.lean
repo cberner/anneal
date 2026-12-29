@@ -483,7 +483,10 @@ theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
                       tyHasNestedHeapHandleV2 (.ref .mut pt) =
                         (isRefHolderTyV2 pt || false || tyHasHeapHandleV2 pt))
                       hpl (fun _ _ => rfl) rfl rfl (fun _ _ => rfl)
-                      (fun _ => rfl) (fun _ _ => rfl)
+                      (fun _ => rfl) (fun l fs => by
+                        change ((_ || false || false) || _) = _
+                        rw [Bool.or_false, Bool.or_false]
+                        rfl)
                   rw [hE, hNo.1] at hn
                   exact hn
                 have hNested : nestedOwnedAccessSpans m (.ref .mut pt)
@@ -501,7 +504,8 @@ theorem mutRef_disjoint {m : MemoryState} {W : WriteSet} {ty : MirTy} {v : Val}
                               (nestedOwnedSpansAtV2 m (m.allocations.length + 1)
                                 true) true true none pt pv
                         | .error _ => []
-                      else if !tyHasHeapHandleV2 pt && !false && !false then []
+                      else if !tyHasHeapHandleV2 pt && !false && !false &&
+                          !false && !false then []
                       else match layoutOfTyV2 pt, some aid with
                         | some lay, some aid =>
                           match findAllocation aid m.allocations with

@@ -22,6 +22,7 @@ import MemberExamples
 import LoanExamples
 import GapOrder
 import GapClient
+import GapHistory
 import ResumeProof
 import ResumeClient
 

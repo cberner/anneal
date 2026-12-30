@@ -94,7 +94,7 @@ def Commits :=
     (¬enabled → call = none)
 
 def Law :=
-  Native.Complete ∧ Native.Pieces ∧ WriterCalls.Law ∧ WriterMemory.Law ∧
+  MirView.Complete ∧ MirView.Pieces ∧ WriterCalls.Law ∧ WriterMemory.Law ∧
   WriterPins.Law ∧ WriterAbort.Law ∧ WriterClose.Law ∧ Commits ∧
   ∀ (M : Type) (db : Database M) (w : Draft M) (r : Cancellation.Input),
     Across db w r.expected

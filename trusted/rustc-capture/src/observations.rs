@@ -325,13 +325,14 @@ impl<'tcx> Encoder<'tcx> {
         }
         let groups = list(blocks.chunks(16).enumerate().map(|(i, chunk)| {
             let name = format!("blocks_{label}_{i}");
-            writeln!(out, "def {name} : List Native.Block := [\n{}]\n", chunk.join(",\n")).unwrap();
+            writeln!(out, "def {name} : List MirView.Block := [\n{}]\n", chunk.join(",\n"))
+                .unwrap();
             Ok(name)
         }))?;
         let locals = list(body.local_decls.iter().map(|decl| Ok(self.tag(decl.ty).to_string())))?;
         writeln!(
             out,
-            "def body_{label} : Native.Body := ⟨⟨{}, {}⟩, {}, {locals}, {groups}⟩\n",
+            "def body_{label} : MirView.Body := ⟨⟨{}, {}⟩, {}, {locals}, {groups}⟩\n",
             quoted(path)?,
             self.tag(item),
             body.arg_count
@@ -529,7 +530,7 @@ impl<'tcx> Catalog<'tcx> {
         validate(module, items)?;
         let tcx = self.tcx;
         let mut out = format!(
-            "prelude\nimport Native\n\nnamespace {module}\n\ndef sources : String := {}\n\n",
+            "prelude\nimport MirView\n\nnamespace {module}\n\ndef sources : String := {}\n\n",
             quoted(sources)?
         );
         for item in items {

@@ -33,7 +33,7 @@ theorem Valid.withReaders (ok : Valid a x) {r : Readers M} (valid : r.Valid)
   · intro w active
     have writer := ok.writer w active
     exact ⟨⟨active, writer.issued.2⟩, writer.allocated, writer.tree,
-      writer.fromPast, writer.source⟩
+      writer.fromPast, writer.source, writer.origin⟩
 
 theorem Valid.acquire (ok : Valid a x) : Valid a x.acquire := by
   have made := Readers.installed ok.readers x.current.user
@@ -83,7 +83,7 @@ theorem Valid.withSaves (ok : Valid a x) {saves : Saves M} (order : saves.Ordere
       | inr old => exact (ok.pins s (.inr old)).savepoints _
   · intro w active
     have writer := ok.writer w active
-    exact ⟨writer.issued, writer.allocated, writer.tree, writer.fromPast, writer.source⟩
+    exact ⟨writer.issued, writer.allocated, writer.tree, writer.fromPast, writer.source, writer.origin⟩
 
 theorem Valid.saving (ok : Valid a x) (own : Bool) :
     Valid a (x.savepoints (x.tracker.saves.add x.current.user own)) := by

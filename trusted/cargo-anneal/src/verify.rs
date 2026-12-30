@@ -1797,7 +1797,7 @@ pub struct VerifyArgs {
     )]
     max_inspector_output_bytes: u64,
     /// Limit the host-owned NDJSON proof stream in bytes (256 MiB by default,
-    /// up to 384 MiB). Larger proofs can require more memory and disk space.
+    /// up to 512 MiB). Larger proofs can require more memory and disk space.
     /// All other stream limits and child file limits remain unchanged.
     #[arg(long, global = true, value_name = "BYTES")]
     max_proof_export_bytes: Option<crate::ndjson_comparator::ProofExportLimit>,

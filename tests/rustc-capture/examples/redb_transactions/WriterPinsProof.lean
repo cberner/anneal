@@ -15,7 +15,7 @@ namespace MVCC.WriterPins
 open Reclaim MirEvidencePublishMir ReturnCode
 
 theorem linked (pin : Pin) (more : Bool) :
-    Native.trace body_register (choices more pin) = pin.log more := by
+    MirView.trace body_register (choices more pin) = pin.log more := by
   rw [Links.law.allPublishMir.link_register.events]
   cases pin <;> rfl
 

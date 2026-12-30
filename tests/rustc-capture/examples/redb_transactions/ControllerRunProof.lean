@@ -9,7 +9,7 @@
 prelude
 import ControllerRun
 
-namespace Native
+namespace MirView
 
 def noCut : State → Prop
   | .stopped _ _ _ => False
@@ -84,4 +84,4 @@ theorem pieces : Pieces := by
     rw [link.all, link.one]
     rfl
 
-end Native
+end MirView

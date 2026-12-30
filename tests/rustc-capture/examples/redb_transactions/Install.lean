@@ -148,7 +148,10 @@ def install (x : World M) (w : Draft M) (pass : Pass) (b : Flush)
     (b.more && !failed) (b.marked pass failed)
   let d := (b.plan x pass).install b.finalWork.disk b.finalWork.ledger
   let db := Writers.finish x.db (b.close w) (.installed pass.mode failed)
-  ⟨db, t, Work.start d id, w.version.user, false⟩
+  let missed := match pass.mode with
+    | .immediate => false
+    | .deferred => failed
+  ⟨db, t, Work.start d id, w.version.user, false, none, missed⟩
 
 def Survivors (a : Api M) (x y : World M) :=
   ∀ s, y.holds s → x.holds s ∧

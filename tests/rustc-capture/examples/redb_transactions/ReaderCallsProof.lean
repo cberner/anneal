@@ -32,12 +32,12 @@ variable {M : Type}
 
 theorem pair (h : Header M) : pairAt h = some (latest h).user := by
   unfold pairAt
-  rw [Links.law.allReadMir.link_snapshot.events]
+  rw [Links.law.allTxReadMir.link_snapshot.events]
   exact ReadCode.observe_latest h
 
 theorem captured (h : Header M) : capture h = some (latest h).user := by
   unfold capture
-  rw [Links.law.allReadMir.link_registerRead.events, ReadCode.registration.1,
+  rw [Links.law.allTxReadMir.link_registerRead.events, ReadCode.registration.1,
     pair]
   rfl
 

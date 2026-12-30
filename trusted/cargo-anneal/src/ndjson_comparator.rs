@@ -88,7 +88,7 @@ pub const MAX_NDJSON_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) struct ProofExportLimit(u64);
 
 impl ProofExportLimit {
-    const CEILING: u64 = 384 * 1024 * 1024;
+    const CEILING: u64 = 512 * 1024 * 1024;
 
     pub(crate) fn bytes(self) -> u64 {
         self.0
@@ -4394,16 +4394,18 @@ mod tests {
     fn proof_export_limit_is_bounded_and_checks_the_whole_file() {
         let default = ProofExportLimit::default();
         assert_eq!(default.bytes(), 256 * 1024 * 1024);
-        let largest = "402653184".parse::<ProofExportLimit>().unwrap();
-        assert_eq!(largest.bytes(), 384 * 1024 * 1024);
-        for bad in ["0", "-1", "NaN", "402653185", "18446744073709551616"] {
+        let ordered = "402653184".parse::<ProofExportLimit>().unwrap();
+        assert_eq!(ordered.bytes(), 384 * 1024 * 1024);
+        let largest = "536870912".parse::<ProofExportLimit>().unwrap();
+        assert_eq!(largest.bytes(), 512 * 1024 * 1024);
+        for bad in ["0", "-1", "NaN", "536870913", "18446744073709551616"] {
             assert!(bad.parse::<ProofExportLimit>().is_err(), "{bad}");
         }
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("proof.ndjson");
         let parse = |limit| parse_bounded_export(&path, &mut CanonicalArena::new(), "proof", limit);
-        for limit in [default, largest] {
+        for limit in [default, ordered, largest] {
             // Test the size limit before allocating or parsing a sparse file.
             fs::File::create(&path).unwrap().set_len(limit.bytes() + 1).unwrap();
             let error = parse(limit).err().unwrap();

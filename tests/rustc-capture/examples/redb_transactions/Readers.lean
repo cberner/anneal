@@ -160,15 +160,15 @@ def Preserved (r t : Readers Map) (i : Nat) (h : Handle) :=
 -- nonzero even on the first active (non-persistent) lock reference.
 def Adds (n m : Nat) :=
   m = n + 1 ∧ ∀ extra,
-    ReadCode.update (n + extra) ReadMir.addRef [0] = some (m + extra) ∧
-    ReadCode.update (n + extra) ReadMir.addRef [1, 0] = some (m + extra)
+    ReadCode.update (n + extra) TxReadMir.addRef [0] = some (m + extra) ∧
+    ReadCode.update (n + extra) TxReadMir.addRef [1, 0] = some (m + extra)
 
 def Removes (n m : Nat) :=
   n = m + 1 ∧ ∀ extra,
-    ReadCode.update (n + extra) ReadMir.decrement
+    ReadCode.update (n + extra) TxReadMir.decrement
       [if m + extra = 0 then 1 else 0] = some (m + extra) ∧
-    ReadCode.update (n + extra) ReadMir.removeRef [0] = some (m + extra) ∧
-    ReadCode.update (n + extra) ReadMir.removeRef [1] = some (m + extra)
+    ReadCode.update (n + extra) TxReadMir.removeRef [0] = some (m + extra) ∧
+    ReadCode.update (n + extra) TxReadMir.removeRef [1] = some (m + extra)
 
 def OtherIds (r t : Readers Map) (id : Nat) :=
   ∀ k, k ≠ id → count t k = count r k
@@ -202,7 +202,7 @@ inductive Output where
   | item (back : Bool)
 
 namespace Output
-open Flow ReadMir
+open Flow TxReadMir
 
 def parent : Output → Kind
   | .point => .table
@@ -281,11 +281,11 @@ inductive Failure where
 
 def failedCount (n : Nat) : Failure → Option Nat
   | .beforePin => some n
-  | .lock => ReadCode.update n ReadMir.addRef [1, 1]
+  | .lock => ReadCode.update n TxReadMir.addRef [1, 1]
   | .tree firstActive =>
     let path := if firstActive then [1, 0] else [0]
-    (ReadCode.update n ReadMir.addRef path).bind fun m =>
-      ReadCode.update m ReadMir.decrement [if n = 0 then 1 else 0]
+    (ReadCode.update n TxReadMir.addRef path).bind fun m =>
+      ReadCode.update m TxReadMir.decrement [if n = 0 then 1 else 0]
 
 def Law :=
   (∀ n f, failedCount n f = some n) ∧
@@ -306,7 +306,7 @@ def Law :=
 -- Assign it a registration j independently of the target reader i.
 -- A definition or a name from list_tables has no reader to release.
 namespace Untyped
-open Flow ReadMir
+open Flow TxReadMir
 
 inductive Reply where
   | found

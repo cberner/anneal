@@ -7,21 +7,21 @@
 -- those terms.
 
 prelude
-import Spec
-import Captured
+import TxSpec
+import TxProgram
 import Anneal.MirSymExec.V2.Program.Function
 import Anneal.MirSymExec.V2.Program.Checked
 import Anneal.MirSymExec.V2.Program.Arguments
 import Anneal.MirWp
-namespace Proof
+namespace TxVerify
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 open Anneal.MirSymExec.V2.ProgramExec
 open Anneal.InitLemmas
-open Captured
+open TxProgram
 
 theorem as_spec {i : Nat} {b : Body} {model : Query → Option TerminalOut}
     (h : VerifiedFn program i b model) {name : String} (he : b.identity = name) :
-    Spec.exactResult program i name model :=
+    TxSpec.exactResult program i name model :=
   ⟨b, h.entry.1, he, fun q hv => (h.entry.2.2 q hv).2⟩
 
 theorem idArg {ts : List MirTy} {goal : List Val → Prop}
@@ -41,7 +41,7 @@ theorem idOk {x : BitVec 128} (h : x.toNat < intWidthModulus .i64) :
   checkValV2_struct_iff.mpr ⟨_, rfl,
     checkValV2List_cons_iff.mpr ⟨_, _, rfl, unsigned_ok h, rfl⟩⟩
 
-theorem make_ok : VerifiedFn program 0 body_0 Spec.make := by
+theorem make_ok : VerifiedFn program 0 body_0 TxSpec.make := by
   apply verify_function rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
   intro i cm m hm
   apply ForArgs.uint
@@ -51,7 +51,7 @@ theorem make_ok : VerifiedFn program 0 body_0 Spec.make := by
   refine ⟨unsigned_ok hx, idOk hx, idOk hx, ?_⟩
   apply close_frame h <;> first | rfl | apply cleanup_now hm <;> rfl
 
-theorem raw_ok : VerifiedFn program 1 body_1 Spec.raw := by
+theorem raw_ok : VerifiedFn program 1 body_1 TxSpec.raw := by
   apply verify_function rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
   intro i cm m hm
   apply idArg
@@ -61,7 +61,7 @@ theorem raw_ok : VerifiedFn program 1 body_1 Spec.raw := by
   refine ⟨unsigned_ok hx, ?_⟩
   apply close_frame h <;> first | rfl | apply cleanup_now hm <;> rfl
 
-theorem next_ok : VerifiedFn program 2 body_2 Spec.succ := by
+theorem next_ok : VerifiedFn program 2 body_2 TxSpec.succ := by
   apply verify_function rfl (by unfold BodyStaticAdmittedV2; decide) (fun _ => rfl)
   intro i cm m hm
   apply idArg
@@ -69,7 +69,7 @@ theorem next_ok : VerifiedFn program 2 body_2 Spec.succ := by
   apply ForArgs.nil
   refine prove_segment 16 (atReturn (entryProgForBody program i))
     (out := if x.toNat + 1 < intWidthModulus .i64 then
-      .returned ⟨.tuple [Spec.val (x.toNat + 1)], cm⟩ else .aborted cm)
+      .returned ⟨.tuple [TxSpec.val (x.toNat + 1)], cm⟩ else .aborted cm)
     ?_ fun link post h => ?_
   · change (if x.toNat + 1 < intWidthModulus .i64 then _ else _) = _
     split <;> rfl
@@ -80,7 +80,7 @@ theorem next_ok : VerifiedFn program 2 body_2 Spec.succ := by
     change x.toNat + 1 < intWidthModulus .i64 at ht
     rw [ite_eq_left ht] at h
     refine ⟨scalar_ok _ _, idOk (fits_pack _ _), idOk (fits_pack _ _), ?_⟩
-    have e : Spec.val (x.toNat + 1) = scalarResult .i64 (x.toNat + 1) := by
+    have e : TxSpec.val (x.toNat + 1) = scalarResult .i64 (x.toNat + 1) := by
       change _ = unsigned .i64 (pack .i64 (x.toNat + 1))
       unfold pack
       rw [Nat.mod_eq_of_lt ht]
@@ -94,16 +94,16 @@ theorem next_ok : VerifiedFn program 2 body_2 Spec.succ := by
     rw [hm.prefix.abort]
     exact accepts_abort h
 
-theorem ids : Spec.Ids program :=
+theorem ids : TxSpec.Ids program :=
   ⟨rfl, as_spec make_ok rfl, as_spec raw_ok rfl, as_spec next_ok rfl⟩
 
 theorem increment (n : Nat) (ok : MVCC.fits (n + 1)) :
-    Spec.Increments program n (n + 1) := by
+    TxSpec.Increments program n (n + 1) := by
   have fits := Nat.lt_of_succ_lt ok
-  let q : Query := ⟨[.tuple [Spec.val n]], ⟨[]⟩⟩
+  let q : Query := ⟨[.tuple [TxSpec.val n]], ⟨[]⟩⟩
   have valid : ValidEntryArgsV2 body_2 q := by
     refine ⟨rfl, ?_, rfl, rfl, rfl⟩
-    change checkArgsMatchV2 [.tuple [Spec.val n]] [ty_0] = true
+    change checkArgsMatchV2 [.tuple [TxSpec.val n]] [ty_0] = true
     apply checkArgsMatchV2_cons_iff.mpr
     refine ⟨_, _, rfl, idOk ?_, rfl⟩
     rw [BitVec.toNat_ofNat]
@@ -112,14 +112,14 @@ theorem increment (n : Nat) (ok : MVCC.fits (n + 1)) :
   have small : n < 2 ^ 128 :=
     Nat.lt_trans fits (by decide)
   change (if (BitVec.ofNat 128 n).toNat + 1 < 18446744073709551616 then
-    some (.returned ⟨.tuple [Spec.val ((BitVec.ofNat 128 n).toNat + 1)], ⟨[]⟩⟩)
+    some (.returned ⟨.tuple [TxSpec.val ((BitVec.ofNat 128 n).toNat + 1)], ⟨[]⟩⟩)
     else some (.aborted ⟨[]⟩) : Option TerminalOut) = some out at eq
   unfold MVCC.fits at ok
   rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt small, ite_eq_left ok] at eq
   rw [← Option.some.inj eq] at beh
   exact beh
 
-theorem issues : Spec.Issues program := fun _ _ =>
+theorem issues : TxSpec.Issues program := fun _ _ =>
   ⟨fun h => increment _ h, fun _ _ h => increment _ h⟩
 
-end Proof
+end TxVerify

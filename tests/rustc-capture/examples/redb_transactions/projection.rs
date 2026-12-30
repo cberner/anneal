@@ -10,7 +10,7 @@
 //! Retain every block, call, normal edge, assertion and destructor. Follow
 //! assignments and fields, identifying references with their referents. This
 //! loses aliasing, moves, storage liveness, retags, types and borrow effects.
-//! Native.Matches checks this erasure on every controller. Native.Frame
+//! MirView.Matches checks this erasure on every controller. MirView.Frame
 //! states the remaining local service and frame conditions. Neither proof
 //! establishes Rust safety or admits a new body into a trusted Program.
 

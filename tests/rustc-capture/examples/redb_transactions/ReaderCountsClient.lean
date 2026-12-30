@@ -18,11 +18,11 @@ variable {M : Type}
 -- These are actual event suffixes with the two releases interchanged,
 -- or with the snapshot guard lost before addRef.
 theorem header_first (s : Snapshot M) :
-    Native.fold (ReaderCalls.register (some s)) (.pinned s)
+    MirView.fold (ReaderCalls.register (some s)) (.pinned s)
       [.drop (payload 1), .drop (payload 8)] = none := rfl
 
 theorem tracker_before_add (s : Snapshot M) :
-    Native.fold (ReaderCalls.register (some s)) (.fetched s)
+    MirView.fold (ReaderCalls.register (some s)) (.fetched s)
       (ReadCode.unlock ++ [arm 13 0, derefMut 32 (payload 8)]) = none := rfl
 
 -- Close the parent transaction, then the table, with an iterator alive.

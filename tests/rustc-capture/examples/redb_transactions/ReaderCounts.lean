@@ -11,7 +11,7 @@ import ReaderCalls
 
 namespace MVCC.ReaderCounts
 
-open MirEvidenceReadMir
+open MirEvidenceTxReadMir
 open Readers
 
 -- Extensional contents of State::live_read_transactions. A zero value
@@ -38,8 +38,8 @@ def live (r : Readers M) (p : Other) : Entries :=
 def atKey (a : Entries) (id : Nat) (op : Nat → Option Nat) : Option Entries :=
   (op ((a id).getD 0)).map fun n k => if k = id then present n else a k
 
-def execute (b : Native.Body) (ds : List Nat) (n : Nat) :=
-  (Native.trace b ds).bind (Native.fold ReadCode.effect n)
+def execute (b : MirView.Body) (ds : List Nat) (n : Nat) :=
+  (MirView.trace b ds).bind (MirView.fold ReadCode.effect n)
 
 -- The caller already knows that the count must be positive. Delete the
 -- entry on the zero path. Both paths are checked in ReferencePaths.
@@ -48,7 +48,7 @@ def decrement (n : Nat) :=
 
 -- The two callers both pass their input id to decrement_reference_count.
 -- Resolve the nested call before interpreting another store.
-def changeCount : Native.Service Nat
+def changeCount : MirView.Service Nat
   | n, .call _ "transaction_tracker::State::decrement_reference_count"
       [.input 1, .input 3] => decrement n
   | n, event => ReadCode.effect n event
@@ -56,18 +56,18 @@ def changeCount : Native.Service Nat
 def add (persistent n : Nat) : Option Nat :=
   (ReadCode.activeLocks (n + 1) persistent).bind fun active =>
     let ds := if active = 1 then [1, 0] else [0]
-    (Native.trace body_addRef ds).bind (Native.fold changeCount n)
+    (MirView.trace body_addRef ds).bind (MirView.fold changeCount n)
 
 def compensate (n : Nat) :=
-  (Native.trace body_addRef [1, 1]).bind (Native.fold changeCount n)
+  (MirView.trace body_addRef [1, 1]).bind (MirView.fold changeCount n)
 
 def remove (persistent n : Nat) : Option Nat :=
   (ReadCode.previous n).bind fun after =>
     (ReadCode.activeLocks after persistent).bind fun active =>
-      (Native.trace body_removeRef [if active = 0 then 1 else 0]).bind
-        (Native.fold changeCount n)
+      (MirView.trace body_removeRef [if active = 0 then 1 else 0]).bind
+        (MirView.fold changeCount n)
 
-def deallocate (persistent : Nat) : Native.Service Nat
+def deallocate (persistent : Nat) : MirView.Service Nat
   | n, .call 3 _ [.result 2, .input 2, .input 3] => remove persistent n
   | n, .call 0 _ _ | n, .call 1 _ _ | n, .call 2 _ _
   | n, .drop (.result 1) | n, .returned _ => some n
@@ -75,8 +75,8 @@ def deallocate (persistent : Nat) : Native.Service Nat
 
 def last (persistent n : Nat) :=
   match ReaderCalls.destructor with
-  | some 1 => (Native.trace body_deallocate []).bind
-      (Native.fold (deallocate persistent) n)
+  | some 1 => (MirView.trace body_deallocate []).bind
+      (MirView.fold (deallocate persistent) n)
   | _ => none
 
 def pin (p : Other) (id : Nat) (a : Entries) :=

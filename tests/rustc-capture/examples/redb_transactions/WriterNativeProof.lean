@@ -79,7 +79,7 @@ theorem commits : Commits := by
     rfl
 
 theorem law : Law :=
-  ⟨Native.complete, Native.pieces, WriterCalls.law, WriterMemory.law,
+  ⟨MirView.complete, MirView.pieces, WriterCalls.law, WriterMemory.law,
     WriterPins.law, WriterAbort.law, WriterClose.law, commits,
     fun _ db w r => both db w r.expected⟩
 

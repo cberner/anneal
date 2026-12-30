@@ -7,10 +7,10 @@
 -- those terms.
 
 prelude
-import ReadMir
+import TxReadMir
 
 namespace MVCC.Handles
-open Flow ReadMir
+open Flow TxReadMir
 
 def clean : Value := .op "tree_store::page_store::base::PageHint::Clean" []
 

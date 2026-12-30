@@ -8,7 +8,7 @@
 
 prelude
 import Cleanup
-import WriterSteps
+import TxWriterSteps
 
 namespace MVCC.Isolation
 open Reclaim

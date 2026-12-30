@@ -9,7 +9,7 @@
 prelude
 import DraftMir
 import StageMir
-import ReadMir
+import TxReadMir
 import SaveMir
 import Protocol
 
@@ -69,7 +69,7 @@ def Law :=
   trace DraftMir.readTree [] = some [
     .call 0 StageMir.root.path [.input 1], cloned 1 (member 1 1),
     .call 2 "tree_store::page_store::page_manager::PageAllocator::resolver" [member 1 0],
-    .call 3 ReadMir.btree.path [.result 0,
+    .call 3 TxReadMir.btree.path [.result 0,
       .op "tree_store::page_store::base::PageHint::None" [], .result 1, .result 2],
     .returned (.result 3)] ∧
   trace DraftMir.get [0] = some (start 0 ++ [

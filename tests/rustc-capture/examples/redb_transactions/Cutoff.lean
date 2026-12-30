@@ -29,13 +29,13 @@ def keys : List Nat → List Nat
 -- on every lap. Interpret each returned key, test and back edge from
 -- its arguments. A hit tests pending, not the optional work flag.
 def probe (hit : Bool) :=
-  if hit then Native.resume body_oldPending none (Native.entry 6 [1, 1])
-  else Native.turn body_oldPending 6 [1, 0]
+  if hit then MirView.resume body_oldPending none (MirView.entry 6 [1, 1])
+  else MirView.turn body_oldPending 6 [1, 0]
 
 open Flow in
 def pending (table : List Nat) : List Nat → Option (Option Nat)
   | [] =>
-    match Native.resume body_oldPending none (Native.entry 6 [0]) with
+    match MirView.resume body_oldPending none (MirView.entry 6 [0]) with
     | some [.call 6 _ [.input 11], .branch _ 0, .drop (.input 2), .returned _] =>
       some none
     | _ => none

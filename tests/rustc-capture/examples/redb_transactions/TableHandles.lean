@@ -10,7 +10,7 @@ prelude
 import HandleCode
 
 namespace MVCC.Handles
-open Flow ReadMir
+open Flow TxReadMir
 
 -- The untyped constructors give the guard to the table itself.
 -- The typed constructor also gives a clone to the Btree. The roots

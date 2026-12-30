@@ -9,7 +9,7 @@
 prelude
 import NativeRun
 
-namespace Native.Client
+namespace MirView.Client
 
 -- Both sides of each control are well typed. An omitted method, wrong
 -- branch target, wrong actual or dropped owner cannot satisfy Matches,
@@ -54,4 +54,4 @@ theorem rejectDrop : ¬Matches exampleBody "read" (projected "read" 1 1 2) := by
   have bad := congrArg groups h.exactBody
   cases bad
 
-end Native.Client
+end MirView.Client

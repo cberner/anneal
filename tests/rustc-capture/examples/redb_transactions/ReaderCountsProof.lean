@@ -26,7 +26,7 @@ theorem down (n : Nat) : decrement (n + 1) = some n := by
 theorem both (n : Nat) : compensate n = some n ∧ decrement (n + 1) = some n := by
   refine ⟨?_, down n⟩
   unfold compensate
-  rw [Links.law.allReadMir.link_addRef.events, ReadCode.references.2.2.1]
+  rw [Links.law.allTxReadMir.link_addRef.events, ReadCode.references.2.2.1]
   change (decrement (n + 1)).bind (fun m => some m) = _
   rw [down]
   rfl
@@ -48,7 +48,7 @@ theorem removed (n k : Nat) : remove k (n + k + 1) = some (n + k) := by
   rw [ReadCode.previous, Option.bind_some, ReadCode.lockCount.2.1]
   cases n with
   | zero =>
-    rw [Option.bind_some, ite_eq_left rfl, Links.law.allReadMir.link_removeRef.events,
+    rw [Option.bind_some, ite_eq_left rfl, Links.law.allTxReadMir.link_removeRef.events,
       ReadCode.references.2.2.2.2.2.2]
     change ((((decrement (0 + k + 1)).bind (fun m => some m)).bind
       (fun m => some m)).bind (fun m => some m)).bind (fun m => some m) = _
@@ -56,7 +56,7 @@ theorem removed (n k : Nat) : remove k (n + k + 1) = some (n + k) := by
     rfl
   | succ n =>
     rw [Option.bind_some, ite_eq_right (Nat.succ_ne_zero n),
-      Links.law.allReadMir.link_removeRef.events, ReadCode.references.2.2.2.2.2.1]
+      Links.law.allTxReadMir.link_removeRef.events, ReadCode.references.2.2.2.2.2.1]
     change (((decrement (n + 1 + k + 1)).bind (fun m => some m)).bind
       (fun m => some m)).bind (fun m => some m) = _
     rw [down]

@@ -49,6 +49,11 @@ inductive ChangeOf (a : Api M) (x : World M) (w : Draft M) (j : Work) :
         j.disk.arena.store (a.effective j.disk.arena.store root pending)) :
       ChangeOf a x w j (change .relocate root w.version.user.data system j pending)
 
+-- The part belongs to the physical row in DATA_FREED_TABLE.
+-- The row order and unique page check make the lookup single-valued.
+def part (rows : List Driver.Row) (p : Nat) :=
+  ((QueueIndex.locations rows p).head?.map Key.part).getD 0
+
 -- These inputs do not carry actions, allocator grants, scan effects,
 -- publication decisions or a proof of an abstract transition. A reader
 -- still supplies its local constructor, destructor or query reply.
@@ -76,6 +81,9 @@ inductive Invoke (a : Api M) (x : World M) (s : State) :
   | delete {w p} (active : x.active w) (mem : p ∈ x.tracker.saves.live)
       (persistent : p.persistent = true) :
       Invoke a x s (.client .admin) (x.savepoints (x.tracker.saves.delete p.name)) s
+  | paginate {w} (rows : List Driver.Row) (active : x.active w)
+      (valid : QueueIndex.check x.now .data rows = true) :
+      Invoke a x s (.client .admin) (x.paginate (part rows)) s
   | system {w j t} (root : Root) (active : x.active w)
       (ops : MemoryOps.Run a.config x.work s.alloc j t)
       (same : a.privateFrame x.store j.disk.arena.store w.version.user.root w.pending) :

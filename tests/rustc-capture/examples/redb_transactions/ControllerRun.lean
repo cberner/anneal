@@ -9,7 +9,7 @@
 prelude
 import NativeRun
 
-namespace Native
+namespace MirView
 
 -- Each complete path used by a controller has a typed execution, with
 -- no cut, no unused decisions and the same return origin. This is the
@@ -36,4 +36,4 @@ def Pieces :=
     (∀ first last ds, slice b first last ds = Flow.slice p first last ds) ∧
     ∀ head ds, turn b head ds = Flow.turn p head ds
 
-end Native
+end MirView

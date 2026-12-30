@@ -10,7 +10,7 @@ prelude
 import WriterCalls
 
 namespace MVCC.AllocatorCalls
-open Native (Calls Supplies)
+open MirView (Calls Supplies)
 
 -- These are the callee identities for the steps below. They also
 -- cover both allocation policies, both extraction passes and the
@@ -215,7 +215,7 @@ def Queues :=
 
 open MirEvidenceSaveMir in
 def Floor :=
-  Calls MirEvidenceHorizonMir.body_active 0 MirEvidenceReadMir.body_multiple ∧
+  Calls MirEvidenceHorizonMir.body_active 0 MirEvidenceTxReadMir.body_multiple ∧
   Calls MirEvidenceHorizonMir.body_active 2
     MirEvidenceStartMir.body_committedId ∧
   Calls MirEvidenceHorizonMir.body_flushAllocations 1
@@ -228,9 +228,9 @@ def Floor :=
   Calls MirEvidenceHorizonMir.body_flushAllocations 35
     MirEvidenceHorizonMir.body_oldSave ∧
   Calls body_setPersistent 0 body_transfer ∧
-  Calls body_removePin 0 MirEvidenceReadMir.body_decrement ∧
-  Calls body_convertPin 3 MirEvidenceReadMir.body_activeCount ∧
-  Calls body_convertPin 5 MirEvidenceReadMir.body_releaseActive ∧
+  Calls body_removePin 0 MirEvidenceTxReadMir.body_decrement ∧
+  Calls body_convertPin 3 MirEvidenceTxReadMir.body_activeCount ∧
+  Calls body_convertPin 5 MirEvidenceTxReadMir.body_releaseActive ∧
   Calls body_convert 8 body_convertPin ∧
   Calls body_addEntry 6 body_newEntry ∧
   Calls body_deallocate 0 body_removeEntry ∧
@@ -238,7 +238,7 @@ def Floor :=
   Calls body_onCommit 6 body_deallocate ∧
   Calls body_onCommit 10 body_invalidate ∧
   Calls body_onAbort 6 body_deallocate ∧
-  Calls body_allocateSave 1 MirEvidenceReadMir.body_allocateRead ∧
+  Calls body_allocateSave 1 MirEvidenceTxReadMir.body_allocateRead ∧
   Calls body_allocateSave 8 MirEvidenceStartMir.body_guardId ∧
   Calls body_allocateSave 9 body_addEntry ∧
   Calls body_createSave 5 body_allocateSave ∧
@@ -292,7 +292,7 @@ open MirEvidenceUnpersistedMir MirEvidenceTableMir MirEvidenceBitmapMir
 -- closure created before locking the system namespace. Neither call
 -- takes ownership. Block 7 is also the instantiation site.
 def borrowed (pc : Nat) : Option (Nat × Nat) :=
-  match Native.fetch body_durableSweep pc with
+  match MirView.fetch body_durableSweep pc with
   | some ⟨ss, .call _ [_, _, _, .move ⟨i, []⟩] _ _⟩ =>
     match ss.reverse with
     | .assign ⟨j, []⟩ (.borrow _ true ⟨k, []⟩) :: _ =>
@@ -305,14 +305,14 @@ def borrows (pc : Nat) :=
     (borrowed pc).map Prod.snd = body_extractBoth.locals[4]?
 
 def creation :=
-  (Native.fetch body_durableSweep 4).bind fun b =>
-    Native.producer 25 b.statements.reverse
+  (MirView.fetch body_durableSweep 4).bind fun b =>
+    MirView.producer 25 b.statements.reverse
 
 -- process is instantiated with volatileRelease. Its keep closure
 -- captures &mut free_page. Check the actual receiver passed to
 -- FnMut::call_mut against the receiver of that same volatileRelease.
 def receiver :=
-  match Native.fetch body_keep 0 with
+  match MirView.fetch body_keep 0 with
   | some ⟨_, .call ⟨"core::ops::FnMut::call_mut", _⟩
       [.move ⟨i, []⟩, .move ⟨_, []⟩] _ _⟩ => body_keep.locals[i]?
   | _ => none

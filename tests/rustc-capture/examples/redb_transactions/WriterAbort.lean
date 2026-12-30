@@ -23,7 +23,7 @@ abbrev Created := List (Nat × Nat)
 def retire : Created → Option Created
   | [] => some []
   | s :: rest =>
-    match Native.turn MirEvidenceSaveMir.body_onAbort 3 [1] with
+    match MirView.turn MirEvidenceSaveMir.body_onAbort 3 [1] with
     | some [_, _, .call 6 _ [.input 2, .field (.field (.result 3) 0) 0,
         .field (.field (.result 3) 0) 1], .stopped 3] =>
       (retire rest).map (s :: ·)
@@ -32,7 +32,7 @@ def retire : Created → Option Created
 def drain : List Nat → Option (List Nat)
   | [] => some []
   | p :: rest =>
-    (Native.turn body_rollPages 5 [1]).bind fun log =>
+    (MirView.turn body_rollPages 5 [1]).bind fun log =>
       (drain rest).map fun tail => FinishCode.releaseOne p log ++ tail
 
 -- The page drain can succeed before restoring the old file length
@@ -93,8 +93,8 @@ def operations (inside : List Op) (e : Event) : List Op :=
     inside
   | _ => []
 
-def logs (b : Native.Body) (ds : List Nat) (inside : List Op) :=
-  (Native.trace b ds).map (List.flatMap (operations inside))
+def logs (b : MirView.Body) (ds : List Nat) (inside : List Op) :=
+  (MirView.trace b ds).map (List.flatMap (operations inside))
 
 def completed := logs body_dropTx [1] []
 
@@ -113,10 +113,10 @@ def undo (old io : Bool) (resize : Option Bool) :=
 def outer (leak : Leak) (r : Cancellation.Input) :=
   let failed := Slots.bit (r.io || r.resize.getD false)
   match r.cause with
-  | .explicitAbort => Native.trace body_abort []
-  | .poisoned => Native.trace body_checkedCommit
+  | .explicitAbort => MirView.trace body_abort []
+  | .poisoned => MirView.trace body_checkedCommit
       (match leak with | .openTable => [0, 0, failed] | _ => [1, failed])
-  | .implicitDrop => Native.trace body_dropTx
+  | .implicitDrop => MirView.trace body_dropTx
       (if r.io then [0, 0, 1] else [0, 0, 0, failed])
 
 def expand (inner cleanup : List Op) : Event → List Op

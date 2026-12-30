@@ -11,28 +11,28 @@ import ReaderCounts
 
 namespace MVCC.ReaderOwners
 
-open MirEvidenceReadMir Readers
+open MirEvidenceTxReadMir Readers
 
 -- The guard clone in ReadOnlyTable::new has a different FnDef from
 -- clones of the memory, the resolver, and the iterator's cursor. Use
 -- the instantiated item from capture to distinguish the Arc operations.
 -- Handles checks the source of the clone and its use in the result.
-def guardItem := (Native.target body_readTable 0).map fun p => p.1.item
+def guardItem := (MirView.target body_readTable 0).map fun p => p.1.item
 
-def count (b : Native.Body) : Native.Service Nat
+def count (b : MirView.Body) : MirView.Service Nat
   | n, .call pc "core::clone::Clone::clone" [_] =>
-    match Native.target b pc, guardItem with
+    match MirView.target b pc, guardItem with
     | some (f, 1), some guard => some (if f.item = guard then n + 1 else n)
     | _, _ => none
   | n, _ => some n
 
-def clones (b : Native.Body) (ds : List Nat) :=
-  (Native.trace b ds).bind (Native.fold (count b) 0)
+def clones (b : MirView.Body) (ds : List Nat) :=
+  (MirView.trace b ds).bind (MirView.fold (count b) 0)
 
 def plus (x y : Option Nat) := x.bind fun i => y.map fun j => i + j
 
 def allocated :=
-  match Native.trace body_transaction [0] with
+  match MirView.trace body_transaction [0] with
   | some (.call 0 "alloc::sync::Arc::<T>::new" [.input 2] :: _) => some 1
   | _ => none
 

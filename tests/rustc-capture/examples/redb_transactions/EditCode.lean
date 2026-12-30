@@ -8,10 +8,10 @@
 
 prelude
 import Gates
-import MoveMir
+import TxMoveMir
 
 namespace MVCC.EditCode
-open Flow EditMir
+open Flow TxEditMir
 
 def allocator := member 1 1
 def inputPage := Value.input 2
@@ -262,7 +262,7 @@ def ReplaceChild :=
       [.result 30, .result 1],
     .call 32 "tree_store::btree_base::BranchBuilder::<'a, 'b>::replace_child"
       [.result 30, .input 3, .input 4, deferred],
-    .call 33 MoveMir.branch.path [.result 30], tried 34 33, arm 34 0, .stopped 36])
+    .call 33 TxMoveMir.branch.path [.result 30], tried 34 33, arm 34 0, .stopped 36])
 
 def splitLeaf := "tree_store::btree_base::LeafBuilder::<'a, 'b>::build_split"
 def splitBranch := "tree_store::btree_base::BranchBuilder::<'a, 'b>::build_split"
@@ -272,7 +272,7 @@ def build (b : Nat) :=
     [.input 348], .branch (.result 199) b]
 
 def built := build 0 ++ [
-  .call 202 MoveMir.leaf.path [.input 348], tried 203 202, arm 203 0,
+  .call 202 TxMoveMir.leaf.path [.input 348], tried 203 202, arm 203 0,
   number 452 inputPage]
 
 def split := build 1 ++ [
@@ -313,7 +313,7 @@ def rebuildPath : Gates.DeletePlan → List Event
   | .merge => [.branch (.tag (member 18 1)) 1,
     .call 39 "tree_store::page_store::base::PageImpl::to_arc" [inputPage]]
   | .rebuild => [.branch (.tag (member 18 1)) 2,
-    .call 38 MoveMir.buildExcept.path [.input 1, .input 6, member 18 0, singleIndex],
+    .call 38 TxMoveMir.buildExcept.path [.input 1, .input 6, member 18 0, singleIndex],
     tried 42 38, arm 42 0]
 
 def withArc := "tree_store::btree_base::AccessGuard::<'a, V>::with_arc_page"
@@ -394,7 +394,7 @@ def Inventory :=
   slice insert 405 409 [1, 0] = some [.branch (.input 827) 1,
     .call 406 splitBranch [.input 737], tried 407 406, arm 407 0, .stopped 409] ∧
   slice insert 405 422 [0, 0] = some [.branch (.input 827) 0,
-    .call 419 MoveMir.branch.path [.input 737], tried 420 419, arm 420 0, .stopped 422]
+    .call 419 TxMoveMir.branch.path [.input 737], tried 420 419, arm 420 0, .stopped 422]
 
 def Law :=
   Space ∧ InPlace ∧ Patch ∧ Parent ∧ Rebuild ∧ Delete ∧ ReplaceChild ∧

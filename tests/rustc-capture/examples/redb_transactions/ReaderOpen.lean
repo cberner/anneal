@@ -11,14 +11,14 @@ import ReaderOwners
 
 namespace MVCC.ReaderOpen
 
-open Readers ReaderCounts MirEvidenceReadMir
+open Readers ReaderCounts MirEvidenceTxReadMir
 
 variable {M : Type}
 
 -- Follow both components through Try::branch, new_read and the public
 -- entry. Input 2 of new_read is the tracker. Its input 1 is the id.
 def allocated (h : Header M) : Option (Snapshot M) :=
-  match Native.trace body_newRead [], Native.trace body_allocateRead [0] with
+  match MirView.trace body_newRead [], MirView.trace body_allocateRead [0] with
   | some [_, .returned (.op "db::TransactionGuard::Read"
       [.input 2, .input 1, .op "core::prelude::v1::Some" [.result 0]])], some es =>
     match es.reverse with
@@ -30,7 +30,7 @@ def allocated (h : Header M) : Option (Snapshot M) :=
   | _, _ => none
 
 def arguments (h : Header M) : Option (Snapshot M) :=
-  match (Native.trace body_beginRead [0]).map List.reverse with
+  match (MirView.trace body_beginRead [0]).map List.reverse with
   | some (.returned (.result 8) :: .call 8 _
       [.result 11, .field (.field (.result 2) 0) 0,
         .field (.field (.result 2) 0) 1] :: .call 11 _ [.input 1] :: _) =>
@@ -43,7 +43,7 @@ def openTree (root : Root) (pageOK : Bool) : Option Bool :=
   let ds := match root with
     | none => [0]
     | some _ => [1, if pageOK then 0 else 1]
-  match (Native.trace body_btree ds).map List.reverse with
+  match (MirView.trace body_btree ds).map List.reverse with
   | some (.returned (.op "core::prelude::v1::Ok" [.op "tree_store::btree::Btree"
       [.input 4, .input 3, _, .input 1, .input 2, _, _]]) :: _) => some true
   | some (.returned (.result 6) :: .drop (.input 3) :: .drop (.input 4) :: _) =>
@@ -52,7 +52,7 @@ def openTree (root : Root) (pageOK : Bool) : Option Bool :=
 
 def directory (built : Bool) : Option Bool :=
   let ds := if built then [0] else [1]
-  match (Native.trace body_tableTree ds).map List.reverse with
+  match (MirView.trace body_tableTree ds).map List.reverse with
   | some (.returned (.op "core::prelude::v1::Ok" [.op
       "tree_store::table_tree::TableTree" [.field (.result 2) 0, .input 4]]) :: _) =>
     some true
@@ -61,7 +61,7 @@ def directory (built : Bool) : Option Bool :=
 
 def transaction (built : Bool) : Option Bool :=
   let ds := if built then [0] else [1]
-  match (Native.trace body_transaction ds).map List.reverse with
+  match (MirView.trace body_transaction ds).map List.reverse with
   | some (.returned (.op "core::prelude::v1::Ok" [.op
       "transactions::ReadTransaction" [.input 1, .field (.result 5) 0]]) :: _) =>
     some true
@@ -98,18 +98,18 @@ def decisions : Fault → List Nat
   | .snapshot => [0, 0, 1]
   | .lock => [0, 0, 0, 1]
 
-def errorStep : Native.Service Nat
+def errorStep : MirView.Service Nat
   | n, .call 18 _ [.result 32, .input 2,
       .field (.field (.result 13) 0) 0, .field (.result 1) 0] => some (n + 1)
   | _, .call 18 _ _ => none
   | n, _ => some n
 
 def attempts (fault : Fault) :=
-  match (Native.trace body_allocateRead [1]).map List.reverse,
-      (Native.trace body_beginRead [1]).bind List.getLast? with
+  match (MirView.trace body_allocateRead [1]).map List.reverse,
+      (MirView.trace body_beginRead [1]).bind List.getLast? with
   | some (.returned (.result 7) :: .drop (.input 1) :: _),
       some (.returned (.result 6)) =>
-    (Native.trace body_registerRead (decisions fault)).bind (Native.fold errorStep 0)
+    (MirView.trace body_registerRead (decisions fault)).bind (MirView.fold errorStep 0)
   | _, _ => none
 
 def early (h : Header M) (a : Entries) (fault : Fault) : Option (Result M) :=

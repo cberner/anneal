@@ -11,7 +11,7 @@ import NativeRun
 import NativeClient
 import Init.Data.List.Lemmas
 
-namespace Native
+namespace MirView
 
 theorem walk_eq (e : Flow.Env) (v : Flow.Value) (fs : List Field) :
     walk e v fs = (fields fs).foldl (fun x step => match step with
@@ -189,4 +189,4 @@ theorem matchBody {b : Body} {path : String} {p : Flow.Body}
 theorem client : Matches Client.exampleBody "read" (Client.projected "read" 1 1 1) :=
   matchBody rfl Client.aligned
 
-end Native
+end MirView

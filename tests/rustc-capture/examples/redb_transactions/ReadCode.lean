@@ -7,12 +7,12 @@
 -- those terms.
 
 prelude
-import ReadMir
+import TxReadMir
 import Slots
 
 namespace MVCC.ReadCode
 
-open Flow ReadMir
+open Flow TxReadMir
 
 -- Result::branch preserves the selected pair. Field 3 of the chosen
 -- TransactionHeader is the transaction ID, field 1 is its user root.
@@ -160,13 +160,24 @@ def previous : Nat → Option Nat
   | 0 => none
   | n + 1 => some n
 
-def effect (n : Nat) : Event → Option Nat
+-- Separate the instruction from its effect on the count. The
+-- registration and final drop use the same offset law.
+inductive Change where
+  | increment | decrement | stable
+
+def change : Event → Change
   | .store (.result 1)
-      (.field (.op "AddWithOverflow" [.result 1, .lit 1]) 0) => some (n + 1)
+      (.field (.op "AddWithOverflow" [.result 1, .lit 1]) 0) => .increment
   | .store (.result 1)
-      (.field (.op "SubWithOverflow" [.result 1, .lit 1]) 0) => previous n
-  | .call _ "transaction_tracker::State::decrement_reference_count" _ => previous n
-  | _ => some n
+      (.field (.op "SubWithOverflow" [.result 1, .lit 1]) 0) => .decrement
+  | .call _ "transaction_tracker::State::decrement_reference_count" _ => .decrement
+  | _ => .stable
+
+def effect (n : Nat) (e : Event) : Option Nat :=
+  match change e with
+  | .increment => some (n + 1)
+  | .decrement => previous n
+  | .stable => some n
 
 def update (n : Nat) (b : Body) (path : List Nat) : Option Nat :=
   (trace b path).bind fun events =>

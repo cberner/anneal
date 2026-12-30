@@ -23,7 +23,8 @@ def discardAfter (x : World M) (w : Draft M) (e : End) (d : Disk)
   let db := finish x.db w e
   let t := x.tracker.finish false
   let keep := t.work.filter fun i => !(processed.contains i)
-  ⟨db, { t with work := keep }, Work.start d db.clock, x.source, false⟩
+  ⟨db, { t with work := keep }, Work.start d db.clock,
+    x.source, false, none, x.missedPin⟩
 
 def discard (x : World M) (w : Draft M) (e : End) (d : Disk) : World M :=
   discardAfter x w e d []

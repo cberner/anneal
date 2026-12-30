@@ -11,7 +11,7 @@ import ControllerPath
 import NativeProof
 
 namespace ControllerPath.Client
-open Native Native.Client
+open MirView MirView.Client
 
 -- The typed operations may have both effects on locals and effects
 -- on a shared service. The wrapper below takes its switch from the
@@ -131,7 +131,7 @@ theorem both (law : Law) :
     ∃ log e, Returned exampleBody machine holds ⟨0, 0, 0, 0⟩ accepted
       ⟨0, 17, 1, 1⟩ log e ∧ fold track (0, 0) (observe log []) = some (1, 1) := by
   obtain ⟨log, e, typed, _, observed⟩ :=
-    law _ _ _ Native.client _ _ _ model _ accepted _ ⟨rfl, .inl rfl⟩ run
+    law _ _ _ MirView.client _ _ _ model _ accepted _ ⟨rfl, .inl rfl⟩ run
   exact ⟨log, e, typed, observed _ counts track framed⟩
 
 end ControllerPath.Client

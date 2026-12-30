@@ -34,7 +34,7 @@ def trailing (w : Word) (i : Nat) : Nat → Nat
   | k + 1 => if w i then trailing w (i + 1) k else i
 
 def choice (i : Nat) :=
-  match Native.fetch body_firstBit 12 with
+  match MirView.fetch body_firstBit 12 with
   | some ⟨[.dead 51, .mention ⟨50, []⟩], .switch (.copy ⟨50, []⟩) arms other⟩ =>
     some (select i other arms)
   | _ => none
@@ -50,8 +50,8 @@ def found :=
 -- Check the two successor paths of the trailing_ones switch. Its
 -- otherwise arm has one representative. The discriminator itself
 -- is the actual count, used by choice and in the returned index.
-def logs (b : Native.Body) (ds sites : List Nat) :=
-  (Native.trace b ds).map (List.filter (focus sites))
+def logs (b : MirView.Body) (ds sites : List Nat) :=
+  (MirView.trace b ds).map (List.filter (focus sites))
 
 def Search :=
   logs body_firstBit [1, 1] [] = some [.returned nothing] ∧
@@ -64,10 +64,10 @@ def Search :=
     .call 15 "core::convert::TryFrom::try_from" [field 7 1],
     .call 16 "core::result::Result::<T, E>::unwrap" [.result 15],
     .returned (just found)] ∧
-  (Native.slice body_findBit 0 4 [1]).map (List.filter (focus [0, 1])) = some [
+  (MirView.slice body_findBit 0 4 [1]).map (List.filter (focus [0, 1])) = some [
     .call 0 BitmapMir.level.path [.input 1, .lit 0],
     .call 1 BitmapMir.firstBit.path [.result 0, .lit 0, .lit 64], .stopped 4] ∧
-  (Native.turn body_findBit 4 [1]).map (List.filter (focus [9, 11, 12])) =
+  (MirView.turn body_findBit 4 [1]).map (List.filter (focus [9, 11, 12])) =
     let entry := Value.field (.op "MulWithOverflow" [.input 7, .lit 64]) 0
     let next := Value.field (.op "AddWithOverflow" [.input 8, .lit 1]) 0
     some [.call 9 BitmapMir.level.path [.input 1, next],

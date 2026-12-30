@@ -10,7 +10,7 @@ prelude
 import MoveCode
 
 namespace MVCC.Subtrees
-open Flow MoveMir EditCode
+open Flow TxMoveMir EditCode
 open PathCode (child getPage into next somePage)
 open MoveCode (checked first ignore)
 

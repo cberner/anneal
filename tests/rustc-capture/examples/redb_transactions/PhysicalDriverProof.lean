@@ -8,6 +8,7 @@
 
 prelude
 import PhysicalDriverClient
+import PaginationProof
 
 namespace MVCC.PhysicalDriver
 open Reclaim Isolation
@@ -106,6 +107,34 @@ theorem unchanged (link : Usable a x s)
   · rw [work]; exact old.current
   · rw [work]; exact old.privateOnly
 
+theorem paginated (parts : Nat → Nat) (link : Linked a x s) :
+    Linked a (x.paginate parts) s := by
+  let prior := link.aligned.recent
+  let m := link.aligned.memory
+  refine ⟨⟨⟨m.hash, m.blocks, m.contents, m.shards, m.tracker⟩,
+    ⟨?_, ?_, prior.index, prior.once, ?_⟩⟩, ?_, link.privateOnly⟩
+  · intro p
+    rw [prior.live]
+    change Unpersisted.recent _ x.disk.journal p =
+      Unpersisted.recent _ (x.paginate parts).disk.journal p
+    unfold Unpersisted.recent
+    rw [World.pagination]
+    cases x.disk.journal p <;> rfl
+  · intro p
+    rw [prior.system]
+    change Unpersisted.postPage _ x.disk.journal p =
+      Unpersisted.postPage _ (x.paginate parts).disk.journal p
+    unfold Unpersisted.postPage Unpersisted.recent
+    rw [World.pagination]
+    cases x.disk.journal p <;> rfl
+  · intro p id found
+    obtain ⟨hit, v, entry, family, born⟩ := prior.stored _ _ found
+    exact ⟨hit, _, World.paginated entry parts, family, born⟩
+  · intro p flag v entry
+    obtain ⟨u, old, rfl⟩ := World.original entry
+    change u.retired.map _ = none
+    rw [link.current p flag u old, Option.map_none]
+
 theorem Invoke.refine (op : Invoke a x s i y t) (laws : Laws a)
     (ok : Valid a x) (link : Usable a x s) : Driver.Invoke a x i y ∧ Usable a y t := by
   cases op with
@@ -130,6 +159,9 @@ theorem Invoke.refine (op : Invoke a x s i y t) (laws : Laws a)
   | delete active mem persistent =>
     exact ⟨.client (.admin (.delete active mem persistent)) True.intro,
       unchanged link rfl rfl rfl⟩
+  | paginate rows live _ =>
+    exact ⟨.client (.admin (.paginate (part rows) live)) True.intro,
+      fun usable => paginated _ (link usable)⟩
   | @system w j t root live ops frame =>
     let ⟨actions, next⟩ := privateCalls (y := metadata x w root j) ok
       (link (ok.writer w live).issued.2.2.2.2) ops rfl rfl

@@ -36,6 +36,9 @@ pub(crate) use inventory::Inventory;
 
 const TREE: &str = "tree_store::btree::Btree::<K, V>";
 const GUARD: &str = "tree_store::btree_base::AccessGuard::<'a, V>";
+const READ_ONLY: &str = "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>";
+const READ_ONLY_METADATA: &str = "<table::ReadOnlyTable<K, V> as table::ReadableTableMetadata>";
+const METADATA: &str = "table::ReadableTableMetadata";
 
 const CLONE_PAGE: &str = "<tree_store::page_store::base::PageImpl as core::clone::Clone>::clone";
 const READ_PAGE: &str =
@@ -74,7 +77,7 @@ fn select(cmd: &mut dyn Selection, owner: &str, methods: &[&str], args: &[&str])
     }
 }
 
-const ORDERED_CAPTURES: &[Capture] = &[LOOKUP, EDITS, RANGE, RELOCATE];
+const ORDERED_CAPTURES: &[Capture] = &[LOOKUP, EDITS, RANGE, RELOCATE, TABLE_READS];
 
 struct Capture {
     // Tree Borrows and ordinary, in the order used by programs.
@@ -96,20 +99,24 @@ impl Capture {
         if tb {
             cmd.arg("--experimental-tree-borrows");
         }
-        for name in self.calls.iter().map(|&(_, name)| name).chain(self.types.iter().copied()) {
-            cmd.args(["--assume-stub", name]);
-        }
         for key in ["u64", "&[u8]"] {
             (self.select)(&mut cmd, key);
         }
         cmd
     }
 
+    fn capture(&self, dir: &tempfile::TempDir, request: &serde_json::Value, tb: bool) {
+        let mut cmd = self.command(dir, request, tb);
+        for name in self.calls.iter().map(|&(_, name)| name).chain(self.types.iter().copied()) {
+            cmd.args(["--assume-stub", name]);
+        }
+        check_capture_with_services(dir, cmd, self.roots, self.bodies, self.calls, self.types);
+    }
+
     fn programs(&self, inventory: &mut Inventory, add: &mut dyn FnMut(&str, &str, &str)) {
         for (module, tb) in self.modules.into_iter().zip([true, false]) {
             let (dir, request) = stage_redb();
-            let cmd = self.command(&dir, &request, tb);
-            check_capture_with_services(&dir, cmd, self.roots, self.bodies, self.calls, self.types);
+            self.capture(&dir, &request, tb);
             let path = dir.path().join("capture");
             inventory.capture(module, &path);
             add("specification", module, &supplemental_mir(&path, module));
@@ -138,6 +145,34 @@ const LOOKUP: Capture = Capture {
         (53, DROP_TX),
     ],
     types: &[TO_ARC, WRITE_MUT],
+};
+
+// The constructor and guard decoder supply the owner and snapshot
+// signatures used by get. The remaining lookup bodies are reachable
+// from these roots. TableRead.Code checks the complete embedding.
+const TABLE_READS: Capture = Capture {
+    modules: ["PublicMir", "PublicSeq"],
+    roots: 10,
+    bodies: 64,
+    select: |cmd, key| {
+        select(cmd, TREE, &["new"], &[key, key]);
+        select(cmd, GUARD, &["value"], &[key]);
+        select(cmd, READ_ONLY, &["get"], &[key, key, key]);
+        select(cmd, READ_ONLY_METADATA, &["len"], &[key, key]);
+        let table = format!("table::ReadOnlyTable<{key}, {key}>");
+        select(cmd, METADATA, &["is_empty"], &[&table]);
+    },
+    calls: &[
+        (10, RESOLVE),
+        (11, DROP_RESOLVER),
+        (15, READ_MUT),
+        (16, READ_PAGE),
+        (26, DROP_PAGE),
+        (34, CLONE_PAGE),
+        (62, READ_SNAPSHOT),
+        (63, DROP_TX),
+    ],
+    types: LOOKUP.types,
 };
 
 macro_rules! modules {
@@ -184,7 +219,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 6, None);
+            include(source, 8, Some(&TABLE_READS));
         }
         _ => panic!("unexpected ordered specification {root}"),
     }
@@ -656,6 +691,7 @@ pub(crate) fn update_inputs(
 ) {
     let mut add = |role: &str, module: &str, source: &str| supply(module, role, source.to_owned());
     LOOKUP.programs(inventory, &mut add);
+    TABLE_READS.programs(inventory, &mut add);
     EDITS.programs(inventory, &mut add);
     range_programs(dir, inventory, &mut add);
     relocate_programs(dir, inventory, &mut add);
@@ -673,7 +709,8 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
     modules!(add, "specification", "cursor", TypedRangeSpec);
     modules!(add, "proof", "cursor", TypedRange);
     relocate_modules(&mut add);
-    modules!(add, "specification", "ordered", ModeSpec, OrderedSpec);
+    modules!(add, "specification", "ordered", ModeSpec, TableReadSpec, OrderedSpec);
+    modules!(add, "proof", "ordered", TableReadCode, TableMetadata, TableReadLaws);
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
 }
@@ -1741,6 +1778,48 @@ fn ordered_examples_reject_swapped_specializations() {
     assert!(std::panic::catch_unwind(|| check_example_bodies(&bodies)).is_err());
 }
 
+// Keep the public methods in their own graph. The evaluator and its
+// examples address the original 518 B-tree bodies by number.
+fn table_scan(tb: bool) -> serde_json::Value {
+    let (dir, request) = stage_redb();
+    let mut raw = super::mutator::scan(TABLE_READS.command(&dir, &request, tb), None);
+    relative_locations(dir.path(), &mut raw);
+    TABLE_READS.capture(&dir, &request, tb);
+    let manifest =
+        serde_json::from_slice(&fs::read(dir.path().join("capture/capture.json")).unwrap())
+            .unwrap();
+    let instances = inventory::instances(&manifest);
+    assert_eq!(
+        inventory::definition_digest(&instances),
+        "118eb9029aeae82312cbaa580b00aa67ddafa672adaa29600c99353e19e34144",
+    );
+    let sites = inventory::refusal_sites(&instances, &raw);
+    let expected = if tb {
+        "ae76ef257986f38a51274a2f4c9882ebd83e24d5bdfa38db1b21b15bdeb76135"
+    } else {
+        "47fa787958ea113601e05ad6ea6edd3eb20f8b02b983147172faf82faf0cc753"
+    };
+    assert_eq!(sites["sites_sha256"], expected, "changed table refusals: {sites}");
+    // Link each public definition to a required part of the ordered
+    // theorem. Capture alone makes no claim about the method's result.
+    let claims = std::collections::BTreeMap::from([
+        (format!("{READ_ONLY}::get"), "TableRead.Get"),
+        (format!("{READ_ONLY_METADATA}::len"), "TableRead.Length"),
+        (format!("{METADATA}::is_empty"), "TableRead.IsEmpty"),
+    ]);
+    for (method, claim) in &claims {
+        assert!(instances.contains_key(method.as_str()), "missing definition {method}");
+        assert!(closure::required(true).any(|(_, name)| name == *claim), "missing {claim}");
+    }
+    json!({
+        "capture": inventory::describe(&manifest),
+        "definitions": instances,
+        "ordered_claims": claims,
+        "uncontracted": raw,
+        "uncontracted_selection": sites,
+    })
+}
+
 pub(crate) fn ordered() {
     const ROOTS: usize = 162;
     const BODIES: usize = 518;
@@ -1809,11 +1888,18 @@ pub(crate) fn ordered() {
         check_example_bodies(manifest["program"]["bodies"].as_array().unwrap());
         let graph = inventory::describe(&manifest);
         let instances = inventory::instances(&manifest);
-        // Check that the larger scan includes every resolved root used by
-        // each of the four supplementary native selections.
+        let table = table_scan(tb);
+        // Check every resolved root against its own production graph.
         let scanned: BTreeSet<_> = instances.values().flat_map(|v| v.keys().copied()).collect();
-        for root in ORDERED_CAPTURES.iter().flat_map(inventory::selected) {
-            assert!(scanned.contains(root.as_str()), "missing ordered root {root}");
+        for capture in ORDERED_CAPTURES {
+            let roots = inventory::selected(capture);
+            if capture.modules == TABLE_READS.modules {
+                assert_eq!(table["capture"]["selected"], json!(roots));
+            } else {
+                for root in roots {
+                    assert!(scanned.contains(root.as_str()), "missing ordered root {root}");
+                }
+            }
         }
         // The issue names the families of 66 definitions. This larger
         // selection contains 38 singletons, 58 pairs and two methods
@@ -1877,6 +1963,7 @@ pub(crate) fn ordered() {
             "uncontracted": raw,
             "uncontracted_selection": sites,
             "with_service_contracts": contracted,
+            "read_only_table": table,
         });
         write_report(model, "scan", &serde_json::to_vec_pretty(&report).unwrap());
         if !tb && std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS").is_some() {
@@ -2060,6 +2147,9 @@ impl Scope {
         const POINT: &str = "PointSpec and GuardSpec require a stable root, a consistent resolver \
         or reported fault, and byte leases pinned through the last owner. The codec, \
         comparison, reference, field and projection assumptions are in PointSpec.";
+        const TABLE: &str = "TableRead.Law covers an open ReadOnlyTable and its cached tree \
+        sharing the same transaction. The get argument uses reflexive Borrow. \
+        The count and cache describe the same immutable rows as the point lookup.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -2225,7 +2315,9 @@ impl Scope {
             "Scan.verify" => ("range", &[LOOKUP, RANGE], &[POINT, SCAN]),
             "RelocVerify.verify" => ("relocate", &[RELOCATE], &[MOVE]),
             "Direct.verify" => ("mutator", &[], &[MUTATOR]),
-            "Ordered.verify" => ("ordered", ORDERED_CAPTURES, &[POINT, MUTATOR, EDIT, SCAN, MOVE]),
+            "Ordered.verify" => {
+                ("ordered", ORDERED_CAPTURES, &[POINT, TABLE, MUTATOR, EDIT, SCAN, MOVE])
+            }
             _ => panic!("unrecognized redb theorem {theorem}"),
         };
         if matches!(theorem, "RelocVerify.verify" | "Ordered.verify") {
@@ -2491,6 +2583,8 @@ fn ordered_disclosures_cover_each_specification() {
     // The CLI reads the specification header, independently of the
     // supplementary contract summary checked below.
     for assumption in [
+        "-- anneal-assumes the open read-only table shares its tree's transaction.",
+        "-- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.",
         "-- anneal-assumes typed range projection keeps loans, tags and vector contents.",
         "-- anneal-assumes Table.Run and Table.ByService assume an ordered subtree batch.",
         "-- anneal-assumes Table.ByService allows replies only at unsupported calls.",
@@ -2951,6 +3045,12 @@ fn retained_pair_requires_relocation_even_when_both_files_omit_it() {
 }
 
 #[test]
+#[should_panic(expected = "missing generated input PublicSeq")]
+fn retained_pair_requires_ordinary_table_capture() {
+    omit_program("PublicSeq");
+}
+
+#[test]
 #[should_panic(expected = "missing generated input GetSeq")]
 fn retained_pair_requires_both_profiles_even_with_the_same_services() {
     omit_program("GetSeq");
@@ -3014,6 +3114,18 @@ fn retained_pair_checks_service_indices_before_taking_the_union() {
 #[should_panic(expected = "changed profile for MoveMir")]
 fn retained_pair_rejects_a_repeated_profile() {
     revise_pair(true, |_, inputs| inputs["MoveMir"]["profile"] = json!("v2"));
+}
+
+#[test]
+#[should_panic(expected = "unexpected selected roots for PublicMir")]
+fn retained_pair_requires_the_default_is_empty_in_both_profiles() {
+    revise_pair(true, |_, inputs| {
+        for module in TABLE_READS.modules {
+            let selected = inputs[module]["selected"].as_array_mut().unwrap();
+            selected.retain(|s| !s.as_str().unwrap().ends_with("::is_empty"));
+            assert_eq!(selected.len(), TABLE_READS.roots - 2);
+        }
+    });
 }
 
 #[test]
@@ -3332,6 +3444,8 @@ receipt_rejections! {
         "child exit exposes the saved site and link or pop result.";
     retained_controller_pair_checks_passive_counter("wrapper jumps and passive calls") =>
         "wrapper jumps and passive calls preserve the write count.";
+    retained_pair_requires_public_borrow("public get uses reflexive Borrow") =>
+        "public get uses reflexive Borrow on u64 or byte slices.";
     retained_controller_pair_checks_range_projection("typed range projection") =>
         "typed range projection keeps loans, tags and vector contents.";
     retained_controller_pair_checks_worker_stores("match their stores") =>
@@ -3387,6 +3501,10 @@ receipt_rejections! {
         "missing ExitSpec declaration Update.Machine.Caller.ReturnSlot.readTb";
     retained_controller_pair_requires_slot_law("Update.Table.BySlot") =>
         "missing TableRunSpec declaration Update.Table.BySlot";
+    retained_pair_requires_public_get("TableRead.Get") =>
+        "missing TableReadSpec declaration TableRead.Get";
+    retained_pair_requires_public_is_empty("TableRead.IsEmpty") =>
+        "missing TableReadSpec declaration TableRead.IsEmpty";
     retained_controller_pair_requires_range_named("Scan.Typed.Named") =>
         "missing TypedRangeSpec declaration Scan.Typed.Named";
     retained_controller_pair_requires_range_map_bound("Scan.Typed.mapBound") =>

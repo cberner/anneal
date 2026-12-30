@@ -121,6 +121,8 @@ private theorem move : programMayBreakRefsTb MoveMir.program = false := by rfl
 
 private theorem get : programMayBreakRefsTb GetMir.program = false := by rfl
 
+private theorem table : programMayBreakRefsTb PublicMir.program = false := by rfl
+
 private theorem build2 : bodyMayBreakRefsTb BuildMir.body_2 = false := by
   apply parts
   · simp only [BuildMir.body_2, List.append_eq, List.any_append]
@@ -243,6 +245,6 @@ private theorem pages : PageModes :=
     agreed rfl, agreed rfl, agreed split⟩
 
 theorem checked : RunModes :=
-  ⟨agreed get, agreed write, agreed range, agreed move, pages⟩
+  ⟨agreed get, agreed write, agreed range, agreed move, agreed table, pages⟩
 
 end Ordered.CheckModes

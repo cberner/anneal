@@ -165,7 +165,7 @@ impl Inventory {
     }
 }
 
-// Resolve just the generic forms in the four native capture selections.
+// Resolve just the generic forms in the native capture selections.
 // rustc prints the definition's path for a non-generic selection. For
 // an instantiation it erases lifetimes and qualifies the range type.
 impl super::Selection for BTreeSet<String> {
@@ -181,8 +181,12 @@ impl super::Selection for BTreeSet<String> {
                 let guard = owner.replace("<'a, V>", &format!("<'_, {v}>"));
                 format!("{guard}::{method}")
             }
+            [table] if owner == super::METADATA => format!("<{table} as {owner}>::{method}"),
             [k] => format!("{owner}::{method}::<{k}>"),
             [k, v] => format!("{}::{method}", pair(k, v)),
+            [k, v, q] if owner == super::READ_ONLY && method == "get" => {
+                format!("{}::{method}::<'_, {q}>", pair(k, v))
+            }
             [k, v, r] if method == "encode_bounds" => {
                 format!("{owner}::{method}::<'_, {k}, {v}, {}>", range(r))
             }

@@ -216,6 +216,18 @@ const CONTROLLER: &[(&str, &str)] = &[
 ];
 
 const ORDERED: &[(&str, &str)] = &[
+    ("PublicMir", "PublicMir.program"),
+    ("PublicSeq", "PublicSeq.program"),
+    ("TableReadSpec", "TableRead.Code"),
+    ("TableReadSpec", "TableRead.Named"),
+    ("TableReadSpec", "TableRead.RunAt"),
+    ("TableReadSpec", "TableRead.Length"),
+    ("TableReadSpec", "TableRead.IsEmpty"),
+    ("TableReadSpec", "TableRead.Metadata"),
+    ("TableReadSpec", "TableRead.Forward"),
+    ("TableReadSpec", "TableRead.Get"),
+    ("TableReadSpec", "TableRead.Reads"),
+    ("TableReadSpec", "TableRead.Law"),
     ("GetMir", "GetMir.program"),
     ("MoveMir", "MoveMir.program"),
     ("RangeMir", "RangeMir.program"),

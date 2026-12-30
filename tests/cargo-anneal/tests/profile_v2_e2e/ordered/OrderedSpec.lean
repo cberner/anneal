@@ -7,6 +7,8 @@
 -- those terms.
 
 -- anneal-assumes an abstract Key refines the encoded comparison and codec laws.
+-- anneal-assumes the open read-only table shares its tree's transaction.
+-- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.
 -- anneal-assumes typed range projection keeps loans, tags and vector contents.
 -- anneal-assumes every stored key is encodable for complete generic scans.
 -- anneal-assumes generic controllers refine the call and body projections.
@@ -18,6 +20,7 @@ import ModeSpec
 import UpdateCheckSpec
 import ScanSpec
 import TypedRangeSpec
+import TableReadSpec
 import RelocSpec
 
 namespace Ordered
@@ -256,9 +259,9 @@ def moveReaders :=
     GetMir.program MoveMir.program
 
 -- The projection, page-store, ordering, ownership and lifetime
--- assumptions of the four component specifications apply together.
--- This corollary uses successful reads. Point and Scan also account
--- for explicit I/O errors in their own contracts. Only the primary
+-- assumptions of the component specifications apply together.
+-- This corollary uses successful reads. Point, Scan and TableRead
+-- also account for explicit I/O errors in their own contracts. Only the
 -- selected unit carries an operational safety judgment here.
 def Production : Prop :=
   (Scan.Claim ∧ Constructors) ∧ Reloc.EntryPoints ∧
@@ -271,6 +274,7 @@ def Production : Prop :=
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=
   { Update.specs with property := fun p =>
-      Update.specs.property p ∧ Production ∧ General ∧ Native ∧ RunModes }
+      Update.specs.property p ∧ Production ∧ General ∧ Native ∧
+      TableRead.Law ∧ RunModes }
 
 end Ordered

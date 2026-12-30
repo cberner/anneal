@@ -62,11 +62,12 @@ private theorem pagePrograms (m : PageModes) : Pages := by
 def Selection :=
   Uses GetMir.program chosen ∧ Uses WriteMir.program Writer ∧
   Uses RangeMir.program chosen ∧ Uses MoveMir.program chosen ∧
-  Uses PublicMir.program chosen ∧ Pages
+  Uses PublicMir.program chosen ∧ Uses GapMir.program chosen ∧ Pages
 
 theorem selected (m : RunModes) : Selection :=
   ⟨useMode m.1 (fun _ => rfl), useMode m.2.1 (fun _ => ⟨rfl, rfl⟩),
     useMode m.2.2.1 (fun _ => rfl), useMode m.2.2.2.1 (fun _ => rfl),
-    useMode m.2.2.2.2.1 (fun _ => rfl), pagePrograms m.2.2.2.2.2⟩
+    useMode m.2.2.2.2.1 (fun _ => rfl), useMode m.2.2.2.2.2.1 (fun _ => rfl),
+    pagePrograms m.2.2.2.2.2.2⟩
 
 end Ordered.CheckModes

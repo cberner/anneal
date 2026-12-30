@@ -816,6 +816,8 @@ const ORDERED: &[(&str, &str)] = &[
     ("OffsetSpec", "Point.Offsets"),
     ("LookupFieldsSpec", "Point.ChildDecoder"),
     ("GuardSpec", "Point.PinStep"),
+    ("GuardSpec", "Point.Delivers"),
+    ("GuardSpec", "Point.ValueRead"),
     ("LookupSpec", "Point.PinHistory"),
     ("LookupSpec", "Point.Survives"),
     ("LookupSpec", "Point.Outcome"),

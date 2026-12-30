@@ -32,6 +32,8 @@ mod closure;
 pub(crate) mod inputs;
 #[path = "ordered/inventory.rs"]
 mod inventory;
+#[path = "ordered/table_api.rs"]
+mod table_api;
 pub(crate) use inventory::Inventory;
 
 const TREE: &str = "tree_store::btree::Btree::<K, V>";
@@ -1792,7 +1794,7 @@ fn ordered_examples_reject_swapped_specializations() {
 
 // Keep the public methods in their own graph. The evaluator and its
 // examples address the original 518 B-tree bodies by number.
-fn table_scan(tb: bool) -> serde_json::Value {
+fn table_scan(tb: bool) -> (serde_json::Value, serde_json::Value) {
     let (dir, request) = stage_redb();
     let mut raw = super::mutator::scan(TABLE_READS.command(&dir, &request, tb), None);
     relative_locations(dir.path(), &mut raw);
@@ -1812,26 +1814,15 @@ fn table_scan(tb: bool) -> serde_json::Value {
         "fac4b663871355047f4e276b54f794a7fd295e3e84f0f1fca375277828a71725"
     };
     assert_eq!(sites["sites_sha256"], expected, "changed table refusals: {sites}");
-    // Link each public definition to a required part of the ordered
-    // theorem. Capture alone makes no claim about the method's result.
-    let claims = std::collections::BTreeMap::from([
-        (format!("{READ_ONLY}::get"), "TableRead.Get"),
-        (format!("{READ_ONLY}::first"), "TableRead.Edge.First"),
-        (format!("{READ_ONLY}::last"), "TableRead.Edge.Last"),
-        (format!("{READ_ONLY_METADATA}::len"), "TableRead.Length"),
-        (format!("{METADATA}::is_empty"), "TableRead.IsEmpty"),
-    ]);
-    for (method, claim) in &claims {
-        assert!(instances.contains_key(method.as_str()), "missing definition {method}");
-        assert!(closure::required(true).any(|(_, name)| name == *claim), "missing {claim}");
-    }
-    json!({
+    let (claims, api) = table_api::report(&manifest, &instances);
+    let table = json!({
         "capture": inventory::describe(&manifest),
         "definitions": instances,
         "ordered_claims": claims,
         "uncontracted": raw,
         "uncontracted_selection": sites,
-    })
+    });
+    (table, api)
 }
 
 pub(crate) fn ordered() {
@@ -1902,7 +1893,7 @@ pub(crate) fn ordered() {
         check_example_bodies(manifest["program"]["bodies"].as_array().unwrap());
         let graph = inventory::describe(&manifest);
         let instances = inventory::instances(&manifest);
-        let table = table_scan(tb);
+        let (table, api) = table_scan(tb);
         // Check every resolved root against its own production graph.
         let scanned: BTreeSet<_> = instances.values().flat_map(|v| v.keys().copied()).collect();
         for capture in ORDERED_CAPTURES {
@@ -1978,6 +1969,7 @@ pub(crate) fn ordered() {
             "uncontracted_selection": sites,
             "with_service_contracts": contracted,
             "read_only_table": table,
+            "table_api": api,
         });
         write_report(model, "scan", &serde_json::to_vec_pretty(&report).unwrap());
         if !tb && std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS").is_some() {
@@ -3519,6 +3511,10 @@ receipt_rejections! {
         "missing TableRunSpec declaration Update.Table.BySlot";
     retained_pair_requires_public_get("TableRead.Get") =>
         "missing TableReadSpec declaration TableRead.Get";
+    retained_pair_requires_guard_value("Point.ValueRead") =>
+        "missing GuardSpec declaration Point.ValueRead";
+    retained_pair_requires_live_guard_read("Point.Delivers") =>
+        "missing GuardSpec declaration Point.Delivers";
     retained_pair_requires_public_is_empty("TableRead.IsEmpty") =>
         "missing TableReadSpec declaration TableRead.IsEmpty";
     retained_pair_requires_endpoint_run("TableRead.Edge.Read") =>

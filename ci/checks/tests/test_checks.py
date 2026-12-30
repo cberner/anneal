@@ -290,12 +290,23 @@ class TestDriverWiring(unittest.TestCase):
     def test_local_cargo_settings_match_ci(self) -> None:
         """The CI builds that optimize the hashing crates use the settings of `ci/test-profile.toml`.
 
-        Only the builds of the test archive add settings.
+        The workspace archive and pinned redb tests also optimize
+        the verifier and JSON processing.
         """
         local = tomllib.loads((REPO_ROOT / "ci/test-profile.toml").read_text(encoding="utf-8"))
+        optimizations = {
+            "cargo-anneal": {"opt-level": 1},
+            "serde_core": {"opt-level": 2},
+            "serde_json": {"opt-level": 2},
+        }
+        script = (REPO_ROOT / "ci/scripts/run_pinned_redb.sh").read_text(encoding="utf-8")
+        cargo = script.split("cargo_cmd=(", 1)[1].split("\n)", 1)[0]
+        self.assertIn("--config ci/test-profile.toml", cargo)
+        extra = re.findall(r"--config (profile\.\S+)", cargo)
+        self.assertEqual(tomllib.loads("\n".join(extra))["profile"]["dev"]["package"], optimizations)
         archive = copy.deepcopy(local)
+        archive["profile"]["dev"]["package"].update(optimizations)
         archive["profile"]["dev"]["debug"] = "line-tables-only"
-        archive["profile"]["dev"]["package"]["cargo-anneal"] = {"opt-level": 1}
         nextest = ws_build.build_nextest_steps(ws_build.parse_args(["--sub-sandbox", "anneal-ws-nextest-archive-v1"]), pathlib.Path("/out"))
         ring0 = ws_meta_and_ring0.build_steps(ws_meta_and_ring0.parse_args([]))
         commands = {"FULL_OPT_ARGS": list(_bundle_stage.FULL_OPT_ARGS), **{step[0]: step[1] for step in (*nextest, *ring0)}}
@@ -459,6 +470,14 @@ class TestDriverWiring(unittest.TestCase):
         for matrix in matrices:
             self.assertTrue(matrix)
             self.assertEqual(matrix, [f"{i}/{len(matrix)}" for i in range(1, len(matrix) + 1)])
+
+    def test_redb_proofs_start_before_receipt_checks(self) -> None:
+        binary = "cargo-anneal-tests::profile_v2_e2e"
+        weight = ws_test.anneal_ci_lib.ws_test_weight
+        ordinary = weight(binary, "new_proof")
+        self.assertLess(weight(binary, "redb::ordered::new_receipt"), ordinary)
+        for name in ("verifies_leaf_edits", "verifies_leaf_removals"):
+            self.assertGreater(weight(binary, name), ordinary)
 
     def test_ws_test_starts_the_longest_tests_first(self) -> None:
         """The priorities follow the durations and stay in the range that nextest accepts."""

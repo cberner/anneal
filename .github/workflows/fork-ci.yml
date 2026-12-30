@@ -252,13 +252,20 @@ jobs:
             --nested-sandbox --zerocopy \
             -- python3 -I -B /work/ci/checks/lint_and_tools.py --jobs 16
 
-  # The 23 tests take 20 minutes in one job, with two at a time on account
-  # of their memory, so four jobs share them.
+  # Give the two controller proofs and the three groups of ordered-map
+  # examples separate runners. Three jobs share the other 32 tests.
   pinned-redb:
     name: pinned-redb (${{ matrix.shard }})
     if: github.repository != 'google/anneal'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 45
+    outputs:
+      mutator: ${{ steps.proofs.outputs.mutator }}
+      ordered: ${{ steps.proofs.outputs.ordered }}
+      verified: ${{ steps.proofs.outputs.verified }}
+      edits: ${{ steps.proofs.outputs.edits }}
+      rebalance: ${{ steps.proofs.outputs.rebalance }}
+      tagged: ${{ steps.proofs.outputs.tagged }}
     permissions:
       # To download an image that `fork-images.yml` built on the trunk.
       actions: read
@@ -266,7 +273,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/4, 2/4, 3/4, 4/4]
+        shard: [ordered, rebalance, tagged, mutator, edits, 1/3, 2/3, 3/3]
     env:
       ACTIONS_CACHE_URL: ''
       ACTIONS_RESULTS_URL: ''
@@ -317,14 +324,78 @@ jobs:
           persist-credentials: false
 
       - name: Check captures and proofs against pinned redb
+        id: proofs
         if: steps.plan.outputs.run != 'false'
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          set -euo pipefail
           ci/scripts/fork_container.sh run anneal-verify \
             --nested-sandbox --env ANNEAL_TEST_REDB=/work/pinned-redb \
+            --env ANNEAL_TEST_REDB_CI_REPORTS=/scratch/redb-reports \
             --env "ANNEAL_CI_SHARD=${SHARD}" \
             -- bash /work/ci/scripts/run_pinned_redb.sh
+          emit_report() {
+            local digest
+            digest=$(cat "${RUNNER_TEMP}/scratch/redb-reports/$2.sha256")
+            [[ $digest =~ ^[0-9a-f]{64}$ ]]
+            printf '%s=%s\n' "$1" "$digest" >> "$GITHUB_OUTPUT"
+          }
+          case "$SHARD" in
+            mutator) emit_report mutator mutator ;;
+            ordered)
+              emit_report ordered ordered
+              emit_report verified library
+              ;;
+            edits|rebalance|tagged) emit_report "$SHARD" library ;;
+          esac
+
+  # Only the digests cross runners. Neither the verifier nor the examples
+  # import compiled code from another job.
+  pinned-redb-compare:
+    needs: pinned-redb
+    if: github.repository != 'google/anneal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Plan the check
+        id: plan
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 -I -B ci/fork_plan.py plan \
+            --event "${EVENT_NAME}" --check pinned-redb \
+            | tee -a "${GITHUB_OUTPUT}"
+
+      - name: Require matching controller inputs and ordered libraries
+        if: steps.plan.outputs.run != 'false'
+        env:
+          MUTATOR: ${{ needs.pinned-redb.outputs.mutator }}
+          ORDERED: ${{ needs.pinned-redb.outputs.ordered }}
+          VERIFIED: ${{ needs.pinned-redb.outputs.verified }}
+          EDITS: ${{ needs.pinned-redb.outputs.edits }}
+          REBALANCE: ${{ needs.pinned-redb.outputs.rebalance }}
+          TAGGED: ${{ needs.pinned-redb.outputs.tagged }}
+        run: |
+          set -euo pipefail
+          [[ $MUTATOR =~ ^[0-9a-f]{64}$ ]]
+          test "$MUTATOR" = "$ORDERED"
+          [[ $VERIFIED =~ ^[0-9a-f]{64}$ ]]
+          test "$VERIFIED" = "$EDITS"
+          test "$VERIFIED" = "$REBALANCE"
+          test "$VERIFIED" = "$TAGGED"
 
   # Each guard run disables one guard of `trusted/rustc-capture/` in a copy
   # of its source and expects the guard's test to fail. A pull request builds

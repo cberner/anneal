@@ -312,7 +312,7 @@ class GitTests(unittest.TestCase):
 
 
 # The job of a check, where its name is not the check's.
-JOB_CHECK = {"ws-bundle": "ws-test"}
+JOB_CHECK = {"ws-bundle": "ws-test", "pinned-redb-compare": "pinned-redb"}
 NEEDED = "steps.plan.outputs.run != 'false'"
 # The steps for the trunk's Lean modules add conditions, which only narrow.
 FETCH_OLEANS = NEEDED + " && matrix.olean-cache"
@@ -344,9 +344,10 @@ class WorkflowTests(unittest.TestCase):
                 # No job waits for a plan: its answer is a step's.
                 self.assertEqual(
                     job["if"], "github.repository != 'google/anneal'")
-                self.assertEqual(
-                    job.get("needs"),
-                    "ws-bundle" if name == "ws-test" else None)
+                self.assertEqual(job.get("needs"), {
+                    "ws-test": "ws-bundle",
+                    "pinned-redb-compare": "pinned-redb",
+                }.get(name))
                 if name not in self.planned:
                     self.assertNotIn("plan", str(steps))
                     continue
@@ -571,7 +572,7 @@ class WorkflowTests(unittest.TestCase):
                     expected)
 
     def test_shards_of_a_job_are_complete(self) -> None:
-        shards = {"audit-pass1": 4, "pinned-redb": 4,
+        shards = {"audit-pass1": 4, "pinned-redb": 3,
                   "guard-mutation-extract": 5, "ws-test": 22}
         for name, job in self.jobs.items():
             matrix = job.get("strategy", {}).get("matrix", {})
@@ -579,12 +580,44 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual("shard" in matrix, name in shards)
                 if name in shards:
                     total = shards[name]
-                    self.assertEqual(
-                        matrix["shard"],
-                        [f"{i}/{total}" for i in range(1, total + 1)])
+                    expected = [f"{i}/{total}" for i in range(1, total + 1)]
+                    if name == "pinned-redb":
+                        expected = [
+                            "ordered", "rebalance", "tagged", "mutator", "edits",
+                            *expected,
+                        ]
+                    self.assertEqual(matrix["shard"], expected)
         self.assertEqual(
             self.jobs["audit-pass2"]["strategy"]["matrix"],
             {"part": ["audit", "canaries"]})
+
+    def test_redb_requires_matching_verified_and_client_libraries(self) -> None:
+        job = self.jobs["pinned-redb"]
+        emit = job["steps"][-1]
+        check = self.jobs["pinned-redb-compare"]["steps"][-1]
+        self.assertEqual(emit["id"], "proofs")
+        expected = ["mutator", "ordered", "verified", "edits", "rebalance", "tagged"]
+        self.assertEqual(job["outputs"], {
+            key: "${{ steps.proofs.outputs." + key + " }}" for key in expected})
+        self.assertEqual(check["env"], {
+            key.upper(): "${{ needs.pinned-redb.outputs." + key + " }}"
+            for key in expected})
+
+        def accepts(**reports: str) -> bool:
+            result = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-c", check["run"]],
+                env=reports, capture_output=True)
+            return result.returncode == 0
+
+        good = dict.fromkeys(check["env"], "a" * 64)
+        good.update(MUTATOR="c" * 64, ORDERED="c" * 64)
+        self.assertTrue(accepts(**good))
+        for bad in ["", "a" * 63, "g" * 64]:
+            self.assertFalse(accepts(**dict.fromkeys(good, bad)))
+        for key in good:
+            with self.subTest(key=key):
+                self.assertFalse(accepts(**{**good, key: ""}))
+                self.assertFalse(accepts(**{**good, key: "b" * 64}))
 
 
 class PinnedRedbShardTests(unittest.TestCase):
@@ -601,15 +634,43 @@ class PinnedRedbShardTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.listing = Path(tmp.name) / "listing"
 
-    def part(self, shard: str, tests: list[str]) -> list[str]:
+    def part(self, shard: str, tests: list[str], *, reports=False) -> list[str]:
         self.listing.write_text(
             "".join(f"{test}: test\n" for test in tests) + "\n3 tests\n")
         done = subprocess.run(
             [sys.executable, "-I", "-B", "-", shard, str(self.listing)],
-            input=self.program, capture_output=True, text=True)
+            input=self.program, capture_output=True, text=True,
+            env={"ANNEAL_TEST_REDB_CI_REPORTS": "reports" if reports else ""})
         if done.returncode != 0:
             raise ValueError(done.stderr)
         return done.stdout.split()
+
+    def test_fork_split_keeps_all_34_tests_and_adds_the_examples(self) -> None:
+        import yaml
+        jobs = yaml.safe_load(
+            (ROOT / ".github/workflows/fork-ci.yml").read_text("utf-8")
+        )["jobs"]
+        shards = jobs["pinned-redb"]["strategy"]["matrix"]["shard"]
+        parts = {s: self.part(s, self.tests, reports=True) for s in shards}
+        separate = {
+            "mutator": "verifies_pinned_redb_mutator",
+            "ordered": "verifies_pinned_redb_update",
+            "edits": "redb::ordered::edits::replay_edits",
+            "rebalance": "redb::ordered::edits::replay_rebalance",
+            "tagged": "redb::ordered::edits::replay_tagged_edits",
+        }
+        for shard, name in separate.items():
+            self.assertEqual(parts[shard], [name])
+            with self.assertRaisesRegex(ValueError, "invalid shard"):
+                self.part(shard, self.tests)
+        examples = set(separate.values()) - set(self.tests)
+        point = next(p for p in parts.values() if "verifies_pinned_redb_point" in p)
+        self.assertIn("checks_pinned_redb_builder_sizes", point)
+        self.assertNotIn("verifies_pinned_redb_leaf_occupancy", point)
+        self.assertNotIn([], parts.values())
+        self.assertCountEqual(
+            [test for part in parts.values() for test in part],
+            [*self.tests, *examples])
 
     def test_renaming_a_proof_preserves_count_but_fails_the_gate(self) -> None:
         def accepted(tests):

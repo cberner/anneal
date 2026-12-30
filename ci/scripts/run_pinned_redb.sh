@@ -23,6 +23,9 @@ export RUSTFLAGS="-Lnative=${ANNEAL_SYSROOT}/lib"
 export ANNEAL_CAPTURE="${CARGO_TARGET_DIR}/debug/anneal-rustc-capture"
 cargo_cmd=(
   cargo --locked --offline --config ci/test-profile.toml
+  --config profile.dev.package.cargo-anneal.opt-level=1
+  --config profile.dev.package.serde_core.opt-level=2
+  --config profile.dev.package.serde_json.opt-level=2
   --config 'source.crates-io.replace-with="vendored-sources"'
   --config 'source.vendored-sources.directory="/opt/anneal-cargo-vendor"'
 )
@@ -43,8 +46,7 @@ check_pinned_listing() {
     exit 1
   fi
   # Check each ordered-map proof by name. A replacement test with a
-  # different name must not satisfy the count. Both controller proofs
-  # compare their inputs in the same test process.
+  # different name must not satisfy the count.
   for proof in verifies_pinned_redb_{mutator,update,point,range,relocate} \
                captures_pinned_redb_ordered; do
     grep -Fxq "$proof: test" "$listing"
@@ -67,8 +69,12 @@ check_ordered_evaluator() {
 
 ANNEAL_TEST_REDB_RECEIPTS=$(mktemp -d /scratch/redb-receipts.XXXXXXXX)
 export ANNEAL_TEST_REDB_RECEIPTS
+if [[ -n "${ANNEAL_TEST_REDB_CI_REPORTS:-}" ]]; then
+  : "${ANNEAL_CI_SHARD:?}"
+  mkdir "$ANNEAL_TEST_REDB_CI_REPORTS"
+fi
 if [[ -z "${ANNEAL_CI_SHARD:-}" ]]; then
-  "${suite[@]}" --show-output --test-threads=2
+  "${suite[@]}" --nocapture --test-threads=2
   check_ordered_evaluator
   exit
 fi
@@ -83,6 +89,7 @@ fi
 # Unlisted tests count as 100.
 python3 -I -B - "${ANNEAL_CI_SHARD}" /scratch/pinned-redb-tests \
   > /scratch/pinned-redb-shard <<'PY'
+import os
 import re
 import sys
 
@@ -113,34 +120,49 @@ SECONDS = {
     "verifies_pinned_redb_header": 138,
     "verifies_pinned_redb_key": 107,
     "verifies_pinned_redb_leaf_new": 98,
-    "verifies_pinned_redb_leaf_occupancy": 127,
+    "verifies_pinned_redb_leaf_occupancy": 757,
     "verifies_pinned_redb_mutator": 1120,
     "verifies_pinned_redb_page_number": 133,
     "verifies_pinned_redb_point": 480,
-    "verifies_pinned_redb_range": 1220,
-    "verifies_pinned_redb_relocate": 800,
+    "verifies_pinned_redb_range": 430,
+    "verifies_pinned_redb_relocate": 290,
     "verifies_pinned_redb_slice": 88,
     "verifies_pinned_redb_update": 3300,
 }
 
-match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", sys.argv[1])
-if not match or int(match[1]) > int(match[2]):
-    sys.exit(f"invalid shard: {sys.argv[1]!r}")
-index, total = int(match[1]), int(match[2])
 with open(sys.argv[2], encoding="utf-8") as listing:
     tests = sorted(line.removesuffix(": test\n") for line in listing
                    if line.endswith(": test\n"))
 
 
-# Schedule the two receipts as one job. The sharder can then split
-# the remaining tests freely, even if the pair is the heaviest job.
 mutator = "verifies_pinned_redb_mutator"
 update = "verifies_pinned_redb_update"
-if mutator in tests or update in tests:
+reports = os.environ.get("ANNEAL_TEST_REDB_CI_REPORTS")
+if reports or mutator in tests or update in tests:
     if tests.count(mutator) != 1 or tests.count(update) != 1:
         sys.exit("expected both controller receipts exactly once")
     tests.remove(mutator)
-    SECONDS[update] += SECONDS[mutator]
+    if reports:
+        # Only Fork CI has a dependent job comparing the reports.
+        tests.remove(update)
+        separate = {
+            "mutator": mutator,
+            "ordered": update,
+            "edits": "redb::ordered::edits::replay_edits",
+            "rebalance": "redb::ordered::edits::replay_rebalance",
+            "tagged": "redb::ordered::edits::replay_tagged_edits",
+        }
+        if sys.argv[1] in separate:
+            print(separate[sys.argv[1]])
+            sys.exit(0)
+    else:
+        # Local shards keep both proofs and the examples in one process.
+        SECONDS[update] += SECONDS[mutator]
+
+match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", sys.argv[1])
+if not match or int(match[1]) > int(match[2]):
+    sys.exit(f"invalid shard: {sys.argv[1]!r}")
+index, total = int(match[1]), int(match[2])
 
 
 def seconds(group: list[str]) -> int:
@@ -157,7 +179,12 @@ def halves(group: list[str]) -> list[list[str]]:
 
 by_kind: dict[str, list[str]] = {}
 for test in tests:
-    by_kind.setdefault(test.split("_")[0], []).append(test)
+    kind = test.split("_")[0]
+    # The leaf occupancy test also runs the packing proof. Give the
+    # point proof to the shorter group so range can start sooner.
+    if reports and test == "verifies_pinned_redb_point":
+        kind = "checks"
+    by_kind.setdefault(kind, []).append(test)
 groups = sorted(by_kind.values(), key=lambda g: (seconds(g), g))
 # A kind that takes little time joins the next one, then the lightest groups
 # merge and the heaviest group splits until there are `total` groups.
@@ -185,8 +212,15 @@ if [[ "${#shard[@]}" -eq 0 || -z "${shard[0]}" ]]; then
   echo "Shard ${ANNEAL_CI_SHARD} has no tests" >&2
   exit 1
 fi
-"${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features \
-  --test profile_v2_e2e -- --ignored --exact "${shard[@]}" --show-output --test-threads=2
+check=("${cargo_cmd[@]}" test -p cargo-anneal-tests --no-default-features
+       --test profile_v2_e2e -- --ignored --exact "${shard[@]}")
+# Cargo accepts an empty filter. Check the exact names, including
+# the dedicated examples outside the pinned filter.
+"${check[@]}" --list > /scratch/selected-tests
+for name in "${shard[@]}"; do
+  grep -Fxq "$name: test" /scratch/selected-tests
+done
+"${check[@]}" --nocapture --test-threads=2
 for name in "${shard[@]}"; do
   if [[ "$name" == captures_pinned_redb_ordered ]]; then
     check_ordered_evaluator

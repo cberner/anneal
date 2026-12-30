@@ -61,7 +61,7 @@ const MERGE: &[Stop] = &[
     At(196, 195, 1440),
 ];
 
-pub(super) fn compile(emit: impl Fn(&str, &str, &str)) {
+pub(super) fn compile(mut emit: impl FnMut(&str, &str, &str)) {
     for (case, ledger, receiver, stops) in
         [("SplitEdit", "TraceAdding", 14, SPLIT), ("MergeEdit", "TraceCutting", 11, MERGE)]
     {
@@ -184,7 +184,7 @@ const SLICES: &[Segment] = &[
     (170, &[56]),
 ];
 
-pub(super) fn tagged(emit: impl Fn(&str, &str, &str)) {
+pub(super) fn tagged(mut emit: impl FnMut(&str, &str, &str)) {
     // Stop the first comparison at the worker's call to build.
     // From there, retain both the raw steps and the checker path
     // until the last checkpoint inside that call.
@@ -261,7 +261,7 @@ end FirstInsert.Tagged.{case}
             prior = name;
             if i == inside {
                 let remaining = 3600 - (spent - segments[0].0 + i);
-                checked_builder(&emit, case, fixed, i, remaining);
+                checked_builder(&mut emit, case, fixed, i, remaining);
             }
         }
 
@@ -292,7 +292,7 @@ end FirstInsert.Tagged.{case}
 // Follow the builder back to the worker. Prove the controller check
 // by consuming the prefix and the suffix of this very same path.
 fn checked_builder(
-    emit: impl Fn(&str, &str, &str),
+    mut emit: impl FnMut(&str, &str, &str),
     case: &str,
     fixed: bool,
     i: usize,

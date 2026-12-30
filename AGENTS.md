@@ -85,8 +85,9 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
   autonomously; follow [`report-upstream`](skills/report-upstream/SKILL.md)
   (and [`boundary-audit`](skills/boundary-audit/SKILL.md) for security or
   soundness defects).
-- **Fast checks:** While iterating, use the
-  [fast local checks](skills/README.md#fast-local-checks).
+- Use [fast local checks](skills/README.md#fast-local-checks) while iterating.
+- Target 30 minutes for all CI, including queue time, on 20 runners.
+  Keep each step under 30 minutes.
 - **Deterministic preflight checklist:**
   - *Before committing (staged tree):* verify scope, modes, static Pass 1
     Unicode/config hygiene, Fuchsia headers on new code and non-`SKILL.md`

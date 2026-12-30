@@ -22,6 +22,8 @@ import MemberExamples
 import LoanExamples
 import GapOrder
 import GapClient
+import ResumeProof
+import ResumeClient
 
 namespace Ordered
 open Trusted.MirSemantics
@@ -36,7 +38,7 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
     native observations result.2.2.2.1,
     ⟨TableRead.law, TableRead.Edge.law, TableRead.Owned.law,
       TableApi.law result.2.2.1 result.2.2.2.1, TableProgress.law result.2.2.2.1,
-      InsertRun.law⟩,
+      InsertRun.law, InsertRun.Resume.law⟩,
     CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :

@@ -753,6 +753,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         OwnedSpec,
         GapCodeSpec,
         GapSpec,
+        ResumeSpec,
         OrderedSpec
     );
     modules!(add, "proof", "ordered", TableReadCode, TableMetadata, TableReadLaws);
@@ -872,6 +873,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         TableApiLaws,
     );
     modules!(add, "proof", "ordered", GapCalls, GapReject, GapOrder, GapClient);
+    modules!(add, "proof", "ordered", ResumeCut, ResumeProof, ResumeClient);
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
 }
@@ -2419,7 +2421,10 @@ impl Scope {
         const GAP: &str = "InsertRun.Law assumes an ordered gap with compatible encoded keys. \
         Buffer front and back return the logical end pairs. The next_key mapper takes the \
         key from buffered_next or the opening successor. Inserted describes the logical \
-        change on acceptance. The deque writes and flush are outside these three methods.";
+        change on acceptance. InsertRun.Resume.Law uses the M2 splice inputs and \
+        saved path. It models the choice of resume key and checks the point probes \
+        on the resulting tree. Deque writes, mutable wrappers and errors are outside \
+        this result.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -4371,6 +4376,14 @@ receipt_rejections! {
         "missing GapSpec declaration InsertRun.Inserted";
     retained_pair_requires_gap_law("InsertRun.Law") =>
         "missing GapSpec declaration InsertRun.Law";
+    retained_pair_requires_resume_target("InsertRun.Resume.target") =>
+        "missing ResumeSpec declaration InsertRun.Resume.target";
+    retained_pair_requires_resume_cut("InsertRun.Resume.Restores") =>
+        "missing ResumeSpec declaration InsertRun.Resume.Restores";
+    retained_pair_requires_resume_publication("InsertRun.Resume.Published") =>
+        "missing ResumeSpec declaration InsertRun.Resume.Published";
+    retained_pair_requires_resume_law("InsertRun.Resume.Law") =>
+        "missing ResumeSpec declaration InsertRun.Resume.Law";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

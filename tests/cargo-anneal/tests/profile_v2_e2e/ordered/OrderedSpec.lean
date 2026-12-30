@@ -48,7 +48,7 @@ import TypedRangeSpec
 import TableReadSpec
 import EndpointSpec
 import OwnedSpec
-import GapSpec
+import ResumeSpec
 import RelocSpec
 import TableApiSpec
 import ProgressSpec
@@ -311,6 +311,7 @@ structure Calls : Prop where
   tables : TableApi.Law
   progress : TableProgress.Law
   insertRun : InsertRun.Law
+  resume : InsertRun.Resume.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

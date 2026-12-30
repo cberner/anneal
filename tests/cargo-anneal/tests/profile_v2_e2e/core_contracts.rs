@@ -8,7 +8,12 @@
 
 //! `core` library contracts and sysroot arithmetic Profile v2 regressions.
 
-use std::{collections::BTreeSet, fs, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 
 use anneal_testkit::{VerifyReceipt, no_std_sysroot};
 use serde_json::{Value, json};
@@ -578,6 +583,23 @@ const LEAF_EDITS: LayoutCapture<'static> = LayoutCapture {
     ],
 };
 
+const LEAF_PATCH: LayoutCapture<'static> = LayoutCapture {
+    source: None,
+    module: "PatchMir",
+    type_arguments: &[],
+    roots: &["tree_store::btree_base::LeafPageMut::<'a>::replace_value"],
+};
+
+const LEAF_SPACE: LayoutCapture<'static> = LayoutCapture {
+    source: None,
+    module: "SpaceMir",
+    type_arguments: &["SpacePage"],
+    roots: &[
+        "tree_store::btree_base::LeafMutator::<'b>::sufficient_insert_inplace_space",
+        "tree_store::btree_base::LeafMutator::<'b>::sufficient_replace_inplace_space",
+    ],
+};
+
 const LEAF_REMOVALS: LayoutCapture<'static> = LayoutCapture {
     source: None,
     module: "EraseMir",
@@ -747,6 +769,81 @@ struct LayoutProof<'a> {
     extra: &'a [LayoutCapture<'a>],
 }
 
+// The fixture has a flat module namespace and one import per line after
+// prelude. Stop at the end of the header so example imports in the
+// reproduction instructions cannot supply coverage. Lean checks the
+// imports, including generated captures and libraries, in each request.
+fn layout_closure<'a>(
+    roots: &[&'a str],
+    source: impl Fn(&str) -> Option<&'a str>,
+) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut pending = roots.to_vec();
+    while let Some(name) = pending.pop() {
+        let Some(text) = source(name) else { continue };
+        if seen.insert(name) {
+            let mut header = text.lines().filter_map(|line| {
+                let line = line.split("--").next().unwrap().trim();
+                (!line.is_empty()).then_some(line)
+            });
+            assert_eq!(header.next(), Some("prelude"), "unexpected header in {name}");
+            pending.extend(header.map_while(|line| line.strip_prefix("import ").map(str::trim)));
+        }
+    }
+    seen
+}
+
+#[test]
+fn every_branch_layout_module_is_compiled() {
+    // The eight layout tests, the pinned packing and mutator requests,
+    // and the native inputs shared by the range and relocation proofs.
+    let roots = [
+        "Proof",
+        "HeaderVerify",
+        "LeafNewVerify",
+        "BranchNewVerify",
+        "EditsVerify",
+        "RemovalsVerify",
+        "AssemblyVerify",
+        "RouteVerify",
+        "PackingCheckVerify",
+        "EntryCheckVerify",
+        "NativeBlockSpec",
+    ];
+    let mut files = BTreeMap::new();
+    for file in fs::read_dir("tests/fixtures/profile_v2_branch_layout").unwrap() {
+        let file = file.unwrap();
+        let path = file.path();
+        assert!(file.file_type().unwrap().is_file(), "unexpected {path:?}");
+        if path.extension().is_some_and(|ext| ext == "lean") {
+            let module = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            files.insert(module, fs::read_to_string(path).unwrap());
+        }
+    }
+    let source = |name: &str| files.get(name).map(String::as_str);
+    let mut seen = layout_closure(&roots, source);
+    for root in roots {
+        assert!(seen.contains(root), "missing layout test root {root}");
+    }
+    // The second packing root has no Expected.claim. Check its staged
+    // inputs against the import graph on disk, including the root itself.
+    let links = layout_closure(&["MutationLinks"], source);
+    assert!(links.contains("MutationLinks"), "missing MutationLinks");
+    let staged = mutation_link_inputs();
+    for module in &links {
+        assert!(staged.contains_key(module), "missing MutationLinks input {module}");
+    }
+    seen.extend(links);
+
+    let mut missing: BTreeSet<_> =
+        files.keys().map(String::as_str).filter(|name| !seen.contains(name)).collect();
+    const EXCEPTIONS: &[(&str, &str)] = &[];
+    for &(module, reason) in EXCEPTIONS {
+        assert!(!reason.trim().is_empty() && missing.remove(module), "invalid exception: {module}");
+    }
+    assert!(missing.is_empty(), "uncompiled branch layout modules: {missing:?}");
+}
+
 fn check_layout(
     name: &str,
     source: &str,
@@ -873,31 +970,19 @@ fn leaf_source(operations: &str) -> String {
 }
 
 pub(crate) fn check_leaf_edits(mutation: Option<(&str, &str)>) {
+    with_leaf_edits(|name, source, proof, scope| {
+        check_layout(name, source, proof, scope, mutation);
+    });
+}
+
+fn with_leaf_edits(check: impl FnOnce(&str, &str, LayoutProof<'_>, Value)) {
     let source = leaf_source(include_str!("../fixtures/profile_v2_branch_layout/edits.rs"));
-    check_layout(
+    check(
         "leaf_edits",
         &source,
         LayoutProof {
             namespace: Some("Edits"),
-            extra: &[
-                LEAF_READERS,
-                LEAF_EDITS,
-                LayoutCapture {
-                    source: None,
-                    module: "PatchMir",
-                    type_arguments: &[],
-                    roots: &["tree_store::btree_base::LeafPageMut::<'a>::replace_value"],
-                },
-                LayoutCapture {
-                    source: None,
-                    module: "SpaceMir",
-                    type_arguments: &["SpacePage"],
-                    roots: &[
-                        "tree_store::btree_base::LeafMutator::<'b>::sufficient_insert_inplace_space",
-                        "tree_store::btree_base::LeafMutator::<'b>::sufficient_replace_inplace_space",
-                    ],
-                },
-            ],
+            extra: &[LEAF_READERS, LEAF_EDITS, LEAF_PATCH, LEAF_SPACE],
             specs: layout_modules!(
                 Spec,
                 FieldsSpec,
@@ -977,7 +1062,6 @@ pub(crate) fn check_leaf_edits(mutation: Option<(&str, &str)>) {
             "kind": "selected_unit",
             "roots": ["tree_store::btree_base::LeafAccessor::<'a>::new"],
         }),
-        mutation,
     );
 }
 
@@ -990,8 +1074,14 @@ fn removal_source() -> String {
 }
 
 pub(crate) fn check_leaf_removals(mutation: Option<(&str, &str)>) {
+    with_leaf_removals(|name, source, proof, scope| {
+        check_layout(name, source, proof, scope, mutation);
+    });
+}
+
+fn with_leaf_removals(check: impl FnOnce(&str, &str, LayoutProof<'_>, Value)) {
     let source = removal_source();
-    check_layout(
+    check(
         "leaf_removals",
         &source,
         LayoutProof {
@@ -1078,12 +1168,17 @@ pub(crate) fn check_leaf_removals(mutation: Option<(&str, &str)>) {
             "kind": "selected_unit",
             "roots": ["tree_store::btree_base::LeafAccessor::<'a>::new"],
         }),
-        mutation,
     );
 }
 
 pub(crate) fn check_raw_leaf_builder(mutation: Option<(&str, &str)>) {
-    check_layout(
+    with_raw_leaf_builder(|name, source, proof, scope| {
+        check_layout(name, source, proof, scope, mutation);
+    });
+}
+
+fn with_raw_leaf_builder(check: impl FnOnce(&str, &str, LayoutProof<'_>, Value)) {
+    check(
         "raw_leaf_builder",
         LEAF_BUILDER,
         LayoutProof {
@@ -1155,12 +1250,17 @@ pub(crate) fn check_raw_leaf_builder(mutation: Option<(&str, &str)>) {
             "kind": "selected_unit",
             "roots": ["tree_store::btree_base::RawLeafBuilder::<'a>::new"],
         }),
-        mutation,
     );
 }
 
 pub(crate) fn check_raw_branch_builder(mutation: Option<(&str, &str)>) {
-    check_layout(
+    with_raw_branch_builder(|name, source, proof, scope| {
+        check_layout(name, source, proof, scope, mutation);
+    });
+}
+
+fn with_raw_branch_builder(check: impl FnOnce(&str, &str, LayoutProof<'_>, Value)) {
+    check(
         "raw_branch_builder",
         BRANCH_BUILDER,
         LayoutProof {
@@ -1191,7 +1291,6 @@ pub(crate) fn check_raw_branch_builder(mutation: Option<(&str, &str)>) {
             "kind": "selected_unit",
             "roots": ["tree_store::btree_base::RawBranchBuilder::<'b>::new"],
         }),
-        mutation,
     );
 }
 
@@ -1785,6 +1884,53 @@ pub(crate) fn packing_input_specs() -> Vec<LayoutFile> {
     specs
 }
 
+// MutationLinks joins the raw writers, edits and removals to the
+// controllers. Reuse the source and role of each imported module. The
+// individual verification roots depend on different Expected.claims
+// and must stay in their own requests.
+fn mutation_link_inputs() -> BTreeMap<&'static str, (&'static str, &'static str)> {
+    let mut files = BTreeMap::new();
+    let mut collect = |inputs: LayoutProof<'_>| {
+        for (role, modules) in [("specification", inputs.specs), ("proof", inputs.proofs)] {
+            for &(name, body) in modules {
+                if let Some(old) = files.insert(name, (role, body)) {
+                    assert_eq!(old, (role, body), "inconsistent {name}");
+                }
+            }
+        }
+    };
+    with_raw_leaf_builder(|_, _, inputs, _| collect(inputs));
+    with_raw_branch_builder(|_, _, inputs, _| collect(inputs));
+    with_leaf_removals(|_, _, inputs, _| collect(inputs));
+    with_page_sequence(|_, _, inputs, _| collect(inputs));
+    with_mutation_routes(|_, _, inputs, _| collect(inputs));
+    with_leaf_edits(|_, _, inputs, _| collect(inputs));
+    for &(name, body) in layout_modules!(
+        AssemblyLink,
+        RouteLink,
+        SplitCall,
+        SplitTail,
+        SplitPaths,
+        CastStart,
+        BranchCastAbort,
+        BranchCastStep,
+        BranchCastSeries,
+        BranchCast,
+        CastBranch,
+        LeafCastPlan,
+        LeafCastAbort,
+        LeafCastStep,
+        LeafCastSeries,
+        CastLeaf,
+        MutationLinks
+    ) {
+        assert!(files.insert(name, ("proof", body)).is_none());
+    }
+    let linked = layout_closure(&["MutationLinks"], |name| files.get(name).map(|&(_, text)| text));
+    files.retain(|name, _| linked.contains(name));
+    files
+}
+
 struct PackingRequest {
     request: Value,
     inventory: crate::redb::ordered::Inventory,
@@ -1816,7 +1962,7 @@ fn packing_request(dir: &TempDir, mut request: Value, unit: PackingUnit<'_>) -> 
             request["scope"] = scope;
             let input = TempDir::new().unwrap();
             fs::write(input.path().join("lib.rs"), source).unwrap();
-            let mut files = std::collections::BTreeMap::new();
+            let mut files = BTreeMap::new();
             let mut insert = |module: &str, role: &str, text: String| {
                 let prev = files.insert(module.to_owned(), (role.to_owned(), text));
                 if let Some(old) = prev {
@@ -1866,6 +2012,16 @@ fn packing_request(dir: &TempDir, mut request: Value, unit: PackingUnit<'_>) -> 
                 PackingCheckVerify
             ) {
                 add(name, "proof", body.to_owned());
+            }
+            if matches!(unit, PackingUnit::Packing) {
+                // Both captures use the same combined source as EditMir.
+                for capture in [LEAF_PATCH, LEAF_SPACE] {
+                    let body = tree_borrows_input(input.path(), "redb_packing", &capture, None);
+                    add(capture.module, "specification", body);
+                }
+                for (name, (role, body)) in mutation_link_inputs() {
+                    add(name, role, body.to_owned());
+                }
             }
             if let Some(bytes) = bytes {
                 crate::redb::separator_inputs(bytes, |role, module, text| {
@@ -2124,6 +2280,11 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, request: Value, unit: PackingU
     }
     for name in ["GateMir", "SplitMir", "BuildMir", "PlanMir", "FlowMir", "FillMir"] {
         assert!(closure.iter().any(|d| d["module"] == name), "missing {name}");
+    }
+    if matches!(unit, PackingUnit::Packing) {
+        // Anneal compiles and audits every authored proof input, including
+        // this second root alongside the unchanged packing claim.
+        assert!(dir.path().join("artifacts-packing/lean-lib/MutationLinks.olean").is_file());
     }
     if matches!(unit, PackingUnit::Update(_)) {
         crate::redb::ordered::edits::check(dir.path(), &request);

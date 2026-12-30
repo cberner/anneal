@@ -8,6 +8,7 @@
 
 prelude
 import RouteLink
+import LeafDivisionProofs
 
 namespace SplitCall
 open Spec PageLog TreeFlow Dispatch

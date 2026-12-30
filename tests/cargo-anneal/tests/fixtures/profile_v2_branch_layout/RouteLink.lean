@@ -8,6 +8,8 @@
 
 prelude
 import AssemblyLink
+import DispositionProofs
+import BuilderGateBranch
 import LeafNewSpec
 import BranchNewSpec
 import RoutePaths

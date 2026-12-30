@@ -7,7 +7,8 @@
 -- those terms.
 
 prelude
-import AssemblyVerify
+import PageSequence
+import CallerProofs
 import LeafExecProofs
 import EditTrace
 import EraseTraceProofs

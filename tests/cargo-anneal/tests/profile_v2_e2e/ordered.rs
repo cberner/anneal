@@ -872,7 +872,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         FaultRoute,
         TableApiLaws,
     );
-    modules!(add, "proof", "ordered", GapCalls, GapReject, GapOrder, GapClient);
+    modules!(add, "proof", "ordered", GapCalls, GapReject, GapOrder, GapClient, GapHistory);
     modules!(add, "proof", "ordered", ResumeCut, ResumeProof, ResumeClient);
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);

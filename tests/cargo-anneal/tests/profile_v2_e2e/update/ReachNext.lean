@@ -149,7 +149,7 @@ theorem againDelete (check : Delete c pick) : AfterDelete c pick := by
 
 theorem continues (check : TreeCheck.Production) : Continues := by
   intro c cmp order pick sep
-  obtain ⟨born, _, put, cut⟩ := check.2.2.1 c cmp order pick sep
+  obtain ⟨born, _, put, cut⟩ := (check.2.2.1 c cmp order pick sep).1
   exact ⟨againFirst born, againInsert put, againDelete cut⟩
 
 end Update.Reach

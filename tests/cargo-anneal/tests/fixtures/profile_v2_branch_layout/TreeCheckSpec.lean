@@ -10,6 +10,7 @@ prelude
 import InsertTreeSpec
 import DeleteTreeSpec
 import SeparatorSpec
+import SpliceTreeSpec
 
 namespace TreeCheck
 open Spec TreeEdit Trusted.MirSemantics
@@ -23,6 +24,9 @@ open Spec TreeEdit Trusted.MirSemantics
 -- Assume the adapter contracts of AssemblySpec and RouteSpec. The
 -- search supplies a path, a slot and a hit or gap in the original
 -- rows. The deletion caller identifies the positions to remove.
+-- For a cursor flush, SpliceTreeSpec relates the saved leaf and path
+-- to the original tree. The caller supplies the ordered nonempty run,
+-- retained neighbors and comparison results at the normalized gap.
 -- The callbacks supply the separator at the adjacent extrema, the
 -- ownership decisions and successful, disjoint allocation grants.
 -- These are hypotheses on calls and inputs. No hypothesis specifies
@@ -35,10 +39,13 @@ open Spec TreeEdit Trusted.MirSemantics
 def Preserve (c : Config) (pick : Spec.Separator) :=
   First c ∧ Miss c ∧ Insert c pick ∧ Delete c pick
 
+-- Preserve is also a hypothesis of single-key deletion contracts.
+-- Add the flush conclusion here so those callers need no new premise.
 def Production : Prop :=
   PackingCheck.Production ∧
   Separator.Law ByteMir.program ByteMir.tbProgramMeta ∧
-  (∀ c cmp, KeyOrder c cmp → ∀ pick, Separates c pick → Preserve c pick) ∧
+  (∀ c cmp, KeyOrder c cmp → ∀ pick, Separates c pick →
+    Preserve c pick ∧ Flush.Preserve c pick) ∧
   ∀ c, Preserve (wordKeys c) (fun a _ => a) ∧
     Preserve (byteKeys { c with keyWidth := none }) (byteSeparator none)
 

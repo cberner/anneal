@@ -191,7 +191,7 @@ theorem general (direct : Direct.Production) : General := by
   refine ⟨reads, fun _ _ => client reads, ?_⟩
   intro pick separates ins del insertCode deleteCode
   have pages := direct.1.1.1.2.2.2.2.1
-  have preserve := direct.1.1.2.2.1 c cmp order pick separates
+  have preserve := (direct.1.1.2.2.1 c cmp order pick separates).1
   have pack := TreeFlow.Rebuild.packed pages PageLog.leafPlan BuilderSplit.leaf
   have repair := TreeFlow.Repair.law pages (PageLog.deleteWith pages) pack
     (TreeFlow.Lift.pack pages PageLog.branchPlan BuilderSplit.branch)

@@ -8,8 +8,6 @@
 
 prelude
 import CheckedCalls
-import SplitEditCheck
-import MergeEditCheck
 import LastInput
 import PlanMiddle
 import ReplacePlan
@@ -81,51 +79,3 @@ example : Covers true c compareWords Last.initial (FirstInsert.key true) none
   exact ⟨Last.prepared.checked, Last.checked⟩
 
 end CheckedCalls
-
-namespace SplitEdit
-open Trusted.MirSemantics Spec Update Update.Machine CheckedCalls
-open Direct.Example (backend)
-open Hit (c)
-
--- The feed must select both new leaf buffers and the root grant.
--- The original 64-byte leaf can no longer hold the four entries.
-example :
-    Covers true c compareWords start key (some value) plan.q test history feed budget := by
-  obtain ⟨out, n, run, _, _, _, _, seen, _⟩ := exercisePlan
-  refine covered plan (EmptyEdit.tables.1 Hit.base)
-    (Direct.Example.Pages.validBackend true) current room
-    (fun _ h => submit _ h) ⟨?_, rfl, rfl, rfl, valid⟩ rfl ?_
-    ⟨n+0, out, run 0, seen.2.2.2⟩
-  · change Plan.Installed 7 (SlotScan.run 7)
-    rw [SlotScan.engine]
-    exact .ordinary
-  · change trial.adding true c Direct.Calls.insertWord Hit.before key value plan = true
-    rw [Plan.Trial.adding, Plan.Trial.check, Bool.and_eq_true]
-    exact ⟨issued, checkedPlan⟩
-
-end SplitEdit
-
-namespace MergeEdit
-open Trusted.MirSemantics Spec Update Update.Machine CheckedCalls
-open Direct.Example (backend)
-open Hit (c)
-open SplitEdit (key)
-
--- The next operation consumes the split tree. The checker decodes
--- the merged child and the new root on this same invocation.
-example :
-    Covers true c compareWords start key none plan.q test history supply budget := by
-  obtain ⟨out, n, run, _, _, _, _, seen, _⟩ := exercisePlan
-  refine covered plan (EmptyEdit.tables.1 Hit.base)
-    (Direct.Example.Pages.validBackend true) current room
-    (fun _ h => Or.inr (submit _ ⟨plan, selected, h⟩))
-    ⟨?_, rfl, rfl, rfl, valid⟩ rfl ?_
-    ⟨n+0, out, run 0, seen.2.2.2⟩
-  · change Plan.Installed 11 (SlotScan.run 11)
-    rw [SlotScan.engine]
-    exact .ordinary
-  · change trial.cutting true c Direct.Calls.deleteWord before key plan = true
-    rw [Plan.Trial.cutting, Plan.Trial.check, Bool.and_eq_true]
-    exact ⟨issued, checkedPlan⟩
-
-end MergeEdit

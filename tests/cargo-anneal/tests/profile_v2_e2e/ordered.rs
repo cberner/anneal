@@ -11,10 +11,9 @@
 //! body by identity and index, including drops and snapshot operations.
 //!
 //! Ordered.verify includes Direct.verify on the same Captured.program.
-//! CI runs the two proofs together to compare their controller inputs.
-//! Separate runs can compare them in a shared, initially empty receipt
-//! directory. Each report hashes the sorted map from common
-//! module names to [role, sourceSha256] pairs in compact JSON.
+//! Compare their controller inputs in the same process, in a shared
+//! receipt directory, or across CI jobs. The common source digest covers
+//! the sorted map from module names to [role, sourceSha256] pairs.
 
 use std::{collections::BTreeSet, fs, process::Command};
 
@@ -362,33 +361,8 @@ const EDITS: Capture = Capture {
 
 #[path = "ordered/checkpoints.rs"]
 mod checkpoints;
-
-fn edit_compiler<'a>(
-    dir: &'a tempfile::TempDir,
-    lib: &'a std::path::Path,
-) -> impl Fn(&str, &str, &str) + Copy + 'a {
-    move |kind: &str, module: &str, source: &str| {
-        // The exported library precedes the fixture on LEAN_PATH.
-        // A duplicate name would silently import a different proof.
-        assert!(
-            !lib.join(format!("{module}.olean")).try_exists().unwrap(),
-            "exported module shadows public edit fixture: {module}"
-        );
-        std::fs::write(dir.path().join(format!("{module}.lean")), source).unwrap();
-        // Checking the complete call, including nested frames, in the
-        // pinned kernel uses 5 to 7 GiB for these comparisons.
-        let limit = match module {
-            _ if kind == "checkpoint" => super::EDIT_RUN_LIMIT,
-            "HitCheck" | "TraceHit" | "HitDropCheck" | "FirstInsertCheck" | "SliceInsertCheck"
-            | "ReplaceEntry" | "ReplaceEnd" | "ReplaceCut" | "ReplaceSuffix" | "LastCheck"
-            | "HitClock" | "HitSlot" | "HitMeasure" | "LastClock" | "LastSlot" | "LastMeasure" => {
-                super::EDIT_RUN_LIMIT
-            }
-            _ => "-M4096",
-        };
-        super::compile_mir(dir.path(), lib, module, limit);
-    }
-}
+#[path = "ordered/edits.rs"]
+pub(crate) mod edits;
 
 // The pinned_redb_ suite starts with Rust sources alone. This client
 // also imports the transaction theorem from the joint replay.
@@ -399,7 +373,10 @@ fn replays_joint_redb_transaction_edit() {
     let lib = fs::canonicalize(lib).expect("cannot resolve joint lean-lib");
     assert!(lib.join("JointVerify.olean").is_file());
     let dir = tempfile::tempdir().unwrap();
-    let compile = edit_compiler(&dir, &lib);
+    let compile = |kind: &str, module: &str, source: &str| {
+        edits::stage(dir.path(), &lib, module, source);
+        super::compile_mir(dir.path(), &lib, module, edits::limit(kind, module));
+    };
     modules!(
         compile,
         "test",
@@ -484,9 +461,7 @@ fn replays_joint_redb_transaction_edit() {
 // Invoke get and len on returned caller memory, including the
 // result of the deferred erase. Check the surviving clone and the
 // resolver error path. Run these tests on the exported library.
-pub(crate) fn check_public_edits(lib: &std::path::Path) {
-    let dir = tempfile::tempdir().unwrap();
-    let compile = edit_compiler(&dir, lib);
+fn public_edit_sources(mut compile: impl FnMut(&str, &str, &str)) {
     modules!(
         compile,
         "test",
@@ -641,7 +616,7 @@ pub(crate) fn check_public_edits(lib: &std::path::Path) {
         EditRefusals,
     );
     modules!(compile, "checkpoint", "writer", FinishFeed, FinishPath, FinishLeaf, FinishBranch);
-    checkpoints::compile(compile);
+    checkpoints::compile(&mut compile);
     modules!(
         compile,
         "checkpoint",
@@ -662,7 +637,7 @@ pub(crate) fn check_public_edits(lib: &std::path::Path) {
         TaggedSegment,
         TaggedBuilding,
     );
-    checkpoints::tagged(compile);
+    checkpoints::tagged(&mut compile);
     modules!(compile, "test", "writer", TaggedControl, TaggedInsert);
 }
 
@@ -1948,7 +1923,11 @@ pub(crate) fn record(
     });
     if let Some(dir) = std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS") {
         let dir = std::path::Path::new(&dir);
-        publish(dir, stem, bytes, &summary, common);
+        if let Some(digest) = publish(dir, stem, bytes, &summary, common)
+            && let Some(reports) = ci_reports()
+        {
+            report(&reports, stem, &digest);
+        }
     }
 }
 
@@ -2286,6 +2265,19 @@ fn controller_fields(
     })
 }
 
+fn ci_reports() -> Option<std::path::PathBuf> {
+    // The shell and its shard planner treat an empty value as unset.
+    std::env::var_os("ANNEAL_TEST_REDB_CI_REPORTS").filter(|path| !path.is_empty()).map(Into::into)
+}
+
+fn report(dir: &std::path::Path, stem: &str, digest: &str) {
+    use std::io::Write;
+
+    let path = dir.join(format!("{stem}.sha256"));
+    fs::File::create_new(&path).unwrap().write_all(digest.as_bytes()).unwrap();
+    eprintln!("{stem} digest {digest}");
+}
+
 fn write_report(stem: &str, suffix: &str, data: &[u8]) {
     let Some(dir) = std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS") else { return };
     write_report_in(std::path::Path::new(&dir), stem, suffix, data);
@@ -2312,22 +2304,21 @@ fn publish(
     receipt: &[u8],
     summary: &serde_json::Value,
     common: Option<&BTreeSet<String>>,
-) {
+) -> Option<String> {
     let _lock = common.map(|_| {
         let file = fs::File::open(dir).unwrap();
         file.lock().unwrap();
         file
     });
     let contracts = serde_json::to_vec_pretty(summary).unwrap();
-    if let Some(modules) = common {
-        validate_pair(dir, stem, receipt, summary, modules);
-    }
+    let digest = common.map(|modules| validate_pair(dir, stem, receipt, summary, modules));
     for suffix in ["receipt", "contracts"] {
         let path = dir.join(format!("{stem}.{suffix}.json"));
         assert!(!path.try_exists().unwrap(), "refusing to overwrite {}", path.display());
     }
     write_report_in(dir, stem, "receipt", receipt);
     write_report_in(dir, stem, "contracts", &contracts);
+    digest
 }
 
 // Check the incoming evidence in memory. A mismatch with a retained
@@ -2338,7 +2329,7 @@ fn validate_pair(
     receipt: &[u8],
     summary: &serde_json::Value,
     modules: &BTreeSet<String>,
-) {
+) -> String {
     assert!(matches!(stem, "ordered" | "mutator"));
     let pair = std::sync::OnceLock::new();
     let inputs_digest = std::sync::OnceLock::new();
@@ -2436,6 +2427,20 @@ fn validate_pair(
             }
         }
     }
+
+    // Separate runners cannot read each other's retained reports. Bind
+    // every operand of the three comparisons above, including the live
+    // records for the shared supplementary captures. Each runner still
+    // checks its own complete receipt before emitting this digest.
+    let shared: std::collections::BTreeMap<_, _> = summary["supplementary_programs"]["inputs"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| modules.contains(*name))
+        .collect();
+    let metadata = inputs_digest.get().unwrap().as_slice();
+    let bytes = serde_json::to_vec(&(modules, pair.get().unwrap(), metadata, shared)).unwrap();
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn compare_controller(pair: &std::sync::OnceLock<serde_json::Value>, fields: &serde_json::Value) {
@@ -2599,7 +2604,7 @@ fn ordered_disclosures_cover_each_specification() {
     }
 }
 
-fn retained_controller(dir: &std::path::Path, ordered: bool, sources: &str) {
+fn retained_controller(dir: &std::path::Path, ordered: bool, sources: &str) -> String {
     let (stem, theorem) =
         if ordered { ("ordered", "Ordered.verify") } else { ("mutator", "Direct.verify") };
     let modules: BTreeSet<_> = [
@@ -2753,7 +2758,18 @@ fn retained_controller(dir: &std::path::Path, ordered: bool, sources: &str) {
         "controller": controller_fields(&modules, &audit, &capture, &manifest),
         "supplementary_programs": scope.disclose(&programs),
     });
-    publish(dir, stem, &receipt, &data, Some(&modules));
+    publish(dir, stem, &receipt, &data, Some(&modules)).unwrap()
+}
+
+#[test]
+fn independent_controller_digests_detect_a_changed_source() {
+    let run = |ordered, sources| {
+        let dir = tempfile::tempdir().unwrap();
+        retained_controller(dir.path(), ordered, sources)
+    };
+    let direct = run(false, "c");
+    assert_eq!(direct, run(true, "c"));
+    assert_ne!(direct, run(true, "d"));
 }
 
 #[test]

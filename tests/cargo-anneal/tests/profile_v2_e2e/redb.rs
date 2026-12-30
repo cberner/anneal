@@ -2137,28 +2137,28 @@ static PROOFS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 const EDIT_RUN_LIMIT: &str = "-M7168";
 
 fn compile_mir(proof: &Path, lib: &Path, module: &str, limit: &str) {
-    let lean = &tools().lean;
     // A split retains both writer heaps. The public edit examples
     // compare complete executions, including nested frames. Serialize
     // these kernel comparisons against the other pinned checks.
-    let run = || {
-        Command::new(lean)
-            .current_dir(proof)
-            .env("LEAN_PATH", std::env::join_paths([lib, proof]).unwrap())
-            .args(["-j1", limit, "-t0", "-DwarningAsError=true", "-DElab.async=false"])
-            .args(["-Ddebug.skipKernelTC=false", "-DautoImplicit=false", "-o"])
-            .arg(format!("{module}.olean"))
-            .arg(format!("{module}.lean"))
-            .output()
-    };
-    let out = if module == "SplitCases" || limit == EDIT_RUN_LIMIT {
+    if module == "SplitCases" || limit == EDIT_RUN_LIMIT {
         let _permit = PROOFS.write().unwrap();
-        run()
+        compile_with_permit(proof, lib, module, limit);
     } else {
         let _permit = PROOFS.read().unwrap();
-        run()
+        compile_with_permit(proof, lib, module, limit);
     }
-    .unwrap();
+}
+
+fn compile_with_permit(proof: &Path, lib: &Path, module: &str, limit: &str) {
+    let out = Command::new(&tools().lean)
+        .current_dir(proof)
+        .env("LEAN_PATH", std::env::join_paths([lib, proof]).unwrap())
+        .args(["-j1", limit, "-t0", "-DwarningAsError=true", "-DElab.async=false"])
+        .args(["-Ddebug.skipKernelTC=false", "-DautoImplicit=false", "-o"])
+        .arg(format!("{module}.olean"))
+        .arg(format!("{module}.lean"))
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{module}: {out:?}");
 }
 const LEAF_COUNT: &str = "tree_store::btree_base::LeafAccessor::<'a>::num_pairs";

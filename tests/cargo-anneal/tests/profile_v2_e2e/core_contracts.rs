@@ -1753,6 +1753,7 @@ fn check_packing_source(dir: &Path) {
 
 // Share both M1 capture selections and all common inputs. Require
 // byte-for-byte agreement on every module present in both units.
+#[derive(Clone, Copy)]
 pub(crate) enum PackingUnit<'a> {
     Packing,
     Mutator(&'a str),
@@ -1784,7 +1785,19 @@ pub(crate) fn packing_input_specs() -> Vec<LayoutFile> {
     specs
 }
 
-pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: PackingUnit<'_>) {
+struct PackingRequest {
+    request: Value,
+    inventory: crate::redb::ordered::Inventory,
+    common: BTreeSet<String>,
+    expected: BTreeSet<String>,
+}
+
+// The examples and the receipt must stage exactly the same programs.
+pub(crate) fn ordered_request(dir: &TempDir, request: Value, bytes: &str) -> Value {
+    packing_request(dir, request, PackingUnit::Update(bytes)).request
+}
+
+fn packing_request(dir: &TempDir, mut request: Value, unit: PackingUnit<'_>) -> PackingRequest {
     let (spec, proof, namespace, bytes) = match unit {
         PackingUnit::Packing => ("PackingCheckSpec", "PackingCheckVerify", "PackingCheck", None),
         PackingUnit::Mutator(b) => ("EntrySuccessSpec", "EntryCheckVerify", "Direct", Some(b)),
@@ -2058,6 +2071,14 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
             });
         });
     });
+    PackingRequest { request, inventory, common, expected }
+}
+
+pub(crate) fn check_pinned_packing(dir: &TempDir, request: Value, unit: PackingUnit<'_>) {
+    let PackingRequest { request, inventory, common, expected } =
+        packing_request(dir, request, unit);
+    let theorem = request["proof"]["theorem"].as_str().unwrap();
+    let spec_name = request["proof"]["specification"].as_str().unwrap();
     let mut args =
         vec!["--child-timeout-secs", "3600", "--lean-memory-mb", "4800", "--export-lean-lib"];
     // Ordered.verify includes the controller and every supplementary
@@ -2071,6 +2092,10 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
             "402653184",
         ]);
     }
+    eprintln!(
+        "Verifying {theorem} with {} modules",
+        request["proof"]["sources"].as_array().unwrap().len()
+    );
     let ok = run_request_with_args(dir.path(), "packing", &request, &args);
     ok.expect_ok("selected_unit_verified");
     ok.expect_profile_v2_assumptions();
@@ -2081,12 +2106,7 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
     let root = "tree_store::btree_base::LeafAccessor::<'a>::new";
     crate::redb::checked_selection(dir, "packing", receipt, &[(root, root)]);
     let closure = receipt.audit["specificationClosure"].as_array().unwrap();
-    if matches!(unit, PackingUnit::Update(_)) {
-        // Check the clients here. The new and retained receipts use
-        // the same closure checks through ordered::record below.
-        crate::redb::ordered::check_public_edits(&dir.path().join("artifacts-packing/lean-lib"));
-    }
-    if bytes.is_some() {
+    if !matches!(unit, PackingUnit::Packing) {
         let notes: Vec<_> = receipt
             .assumptions
             .iter()
@@ -2105,7 +2125,10 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, mut request: Value, unit: Pack
     for name in ["GateMir", "SplitMir", "BuildMir", "PlanMir", "FlowMir", "FillMir"] {
         assert!(closure.iter().any(|d| d["module"] == name), "missing {name}");
     }
-    if bytes.is_some() {
+    if matches!(unit, PackingUnit::Update(_)) {
+        crate::redb::ordered::edits::check(dir.path(), &request);
+    }
+    if !matches!(unit, PackingUnit::Packing) {
         crate::redb::ordered::record(&ok, inventory, Some(&common));
     }
     if matches!(unit, PackingUnit::Update(_)) {

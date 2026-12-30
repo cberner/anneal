@@ -127,6 +127,8 @@ def build_nextest_steps(args: argparse.Namespace, out_dir: pathlib.Path) -> list
         # Many tests run `cargo-anneal`, and unoptimized it needs twice the CPU
         # time. Line tables keep backtraces useful and halve the archive.
         "--config", "profile.dev.package.cargo-anneal.opt-level=1", "--config", 'profile.dev.debug="line-tables-only"',
+        # The checker decodes large JSON inventories on every replay.
+        "--config", "profile.dev.package.serde_core.opt-level=2", "--config", "profile.dev.package.serde_json.opt-level=2",
     ]
     target_dir = _common.CANONICAL_TARGET_DIR
     env = {"CARGO_TARGET_DIR": str(target_dir), "CARGO_INCREMENTAL": "0"}

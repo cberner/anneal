@@ -125,6 +125,7 @@ private theorem finish {u v w p : Nat} (h : Ready d s) (hi : i < d.keys.length)
   let ⟨y, step, ok, more, fresh⟩ := resultBorrow (st := st) h hi rfl valid known
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (wrap (resultValid (s := s) h hi) step rfl) rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
@@ -150,6 +151,7 @@ private theorem readPage (h : Ready d s) (hi : i < d.keys.length)
     rfl rfl (BranchBorrow.wrapRef h.toBacking vu (copied.keep _ _ live.wrapper)
       rfl rfl rfl) rfl rfl rfl ?_
   intro _ wrapperOk wrapRef wrapperTag
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   have refs := copied.trans wrapRef
   refine BranchMemory.invoke h.toBacking wrapperOk (refs.keep _ _ live.page)
     wrapperTag rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
@@ -163,15 +165,19 @@ private theorem readPage (h : Ready d s) (hi : i < d.keys.length)
     rfl rfl (SharedTry.refDeref shared valid h.find known h.small
       (Nat.le_of_eq (Nat.zero_add _)) rfl rfl rfl) rfl rfl rfl ?_
   intro y ok more fresh
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok start) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok stop) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedWord.aggregateRange start stop rfl rfl) rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 2 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
 
@@ -197,10 +203,12 @@ private theorem readPage (h : Ready d s) (hi : i < d.keys.length)
     rfl rfl (SharedTry.refDeref shared vz h.find tagged h.small (room h hi)
       rfl rfl rfl) rfl rfl rfl ?_
   intro w vw firstRef firstTag
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := w) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (SharedTry.refDeref shared vw h.find firstTag h.small (room h hi)
       rfl rfl rfl) rfl rfl rfl ?_
   intro q vq secondRef secondTag
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine finish (s := s) (stack := stack) (x := q)
     (t := t) (v := z.next) (w := a) (p := p) h hi vq secondTag ?_
   intro r b vr wrapped
@@ -225,11 +233,13 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
   refine steps 3 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 2 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
   intro y ok more fresh
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine BranchCall.invoke h (live.extend ok more) fresh counts
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro z valid counted
@@ -239,6 +249,7 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
   rw [decide_eq_false (Nat.not_le_of_gt hi)] at cmp
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl cmp) rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
@@ -250,9 +261,11 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
   refine SharedSteps.read (x := z) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchCount.reborrow h afterCount rfl rfl rfl) rfl rfl rfl ?_
   intro w vw startRef startTag
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine BranchCall.invoke h (afterCount.extend vw startRef) startTag offset
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro q vq start
@@ -265,10 +278,12 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
   refine SharedSteps.read (x := q) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (BranchCount.reborrow h afterStart rfl rfl rfl) rfl rfl rfl ?_
   intro r vr endRef endTag
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine BranchCall.invoke h (afterStart.extend vr endRef) endTag endAt
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
   intro u vu stop
@@ -276,13 +291,16 @@ theorem run (h : Ready d s) (hi : i < d.keys.length)
   have fits := Nat.lt_of_le_of_lt (bounds h hi).2 h.fields.header.length
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     SharedWord.tryBranchOption rfl (SharedWord.branch_ok fits) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 2 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fits) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fits) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 3 rfl ?_

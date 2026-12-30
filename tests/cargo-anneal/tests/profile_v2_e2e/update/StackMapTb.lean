@@ -102,13 +102,27 @@ theorem keepAdvanceMappedSumTb {tags : TbTagVal} :
     Tagged (rest.length + 1) (advanceMappedSumTb progMeta p body f rest st
       callee cb dst dstTy target ty v tags index total) := by
   unfold advanceMappedSumTb
-  repeat' first
-    | exact .fault
-    | exact keepEnterCalleeTb
-    | exact keepFinishCallbackTb
-    | apply branch
-    | dsimp only
-    | split
+  -- Match the borrowed slice and callback inputs before splitting
+  -- on the two iterator layouts. Neither malformed case can enter
+  -- a callback.
+  cases ty <;> try exact .fault
+  rename_i l fields
+  rcases fields with _ | ⟨first, tail⟩ <;> try exact .fault
+  cases first <;> try exact .fault
+  rename_i kind slice
+  cases kind <;> try exact .fault
+  cases slice <;> try exact .fault
+  rcases tail with _ | ⟨_, tail⟩ <;> try exact .fault
+  rcases tail with _ | ⟨_, _ | _⟩ <;> try exact .fault
+  all_goals
+    rcases cb.locals with _ | ⟨_, _ | ⟨_, _ | ⟨_, _⟩⟩⟩ <;> try exact .fault
+    repeat' first
+      | exact .fault
+      | exact keepEnterCalleeTb
+      | exact keepFinishCallbackTb
+      | apply branch
+      | dsimp only
+      | split
 
 theorem keepAdvanceBorrowedMapTb {tags : TbTagVal} :
     Tagged (rest.length + 1) (advanceBorrowedMapTb progMeta p body f rest st

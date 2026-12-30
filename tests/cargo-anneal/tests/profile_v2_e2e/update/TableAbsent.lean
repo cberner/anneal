@@ -42,7 +42,7 @@ theorem absentKey (feed : Feed.Absent fixed c cmp del (Output fixed c cmp))
   cases unique ret trace
   cases Plan.straight noWrites calls
   have complete := Publications.missed c k p
-  refine withReturns (w := Plan.missed c k p) complete
+  refine withReturns (w := Plan.missed c k p) complete True.intro
     (by rw [WorkerPlan, header]; exact onCode launch)
     (Descent.missed ret seen)
     (fun _ eq _ hit => by cases eq; exact False.elim (hit gone)) ?_ ?_

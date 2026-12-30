@@ -27,6 +27,6 @@ noncomputable def position (s : State) :=
 noncomputable def test : EditCheck.Case State :=
   ⟨engine, 7, true, c, input, resume,
     { FirstInsert.grantPages with pinned := Hit.pinned },
-    some (position, fun m => (saved m).toNat), []⟩
+    some (position, fun m => (saved m).toNat), [], .installed⟩
 
 end Replace

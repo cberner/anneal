@@ -21,12 +21,6 @@ variable {σ τ : Type} {w : EditCheck.Worker σ} {t : Case σ}
     {m : Call.Method} {init : Regs} {x z : σ} {reader : σ → Option Out}
     {db : Direct.Backend τ} {h : History τ} {k : Bytes} {d : Subcall}
 
-private theorem marked {id l enter reads} :
-    Witness.Marked t.e id (PathWith t id m l enter reads) := by
-  intro _ _ _ _ path
-  cases path with
-  | jump pre | other pre | child pre | done pre => exact Witness.head pre
-
 -- Instantiate the same block rules for the caller's private store.
 -- Use only the independently checked slot at the public interface.
 private theorem present (t : Case σ) (h : History τ) (publish : σ × σ → List Request)
@@ -66,7 +60,7 @@ private theorem localized {r} (ok : w.Prepared m db h)
   have child := Witness.enters EditCheck.one first start
   have active := Witness.enters EditCheck.one second child
   refine ⟨WrapperStore.readAt (onLinks first start)
-      (Witness.layerUsing EditCheck.one first start marked),
+      (Witness.layerUsing EditCheck.one first start markedPath),
     WrapperStore.keptAt (onLinks second child)
       (Witness.layer EditCheck.one second child EditCheck.Worker.marked),
     onFrames first start (fun _ _ _ _ got => got.2.1),

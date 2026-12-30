@@ -38,7 +38,9 @@ private theorem links (includeStart : ∀ x, narrowed x → input x)
     WrapperStore.Links e (Restrict.view a ok) id m l narrowed :=
   ⟨fun h => p.jump (seen includeStart h),
    fun h st diff call lead path =>
-     p.other (seen includeStart h) st diff call lead (segment path)⟩
+     p.other (seen includeStart h) st diff call lead (segment path),
+   fun h st lead tick last =>
+     p.back (seen includeStart h) st lead tick (exit last)⟩
 
 private theorem clock (includeStart : ∀ x, narrowed x → input x)
     (p : FrameClock e a id m l (Seen e a id m l input) pos) :

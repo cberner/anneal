@@ -35,7 +35,7 @@ noncomputable def schedule : Schedule :=
 noncomputable def readingWith (q : Query) (service : Caller.Handler State)
     (pages : Memory.Pages) (versions : Option ((State → Nat) × (CallerMemory → Nat))) :
     EditCheck.Case State :=
-  ⟨engine, 11, true, c, q, service, pages, versions, []⟩
+  ⟨engine, 11, true, c, q, service, pages, versions, [], .installed⟩
 
 noncomputable def reading (q : Query) := readingWith q resume resolve none
 

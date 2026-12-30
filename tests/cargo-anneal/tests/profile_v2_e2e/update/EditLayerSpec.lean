@@ -36,6 +36,7 @@ noncomputable def wrapTo (t : Case σ) (id : Nat)
       match advance t.e z with
       | some y =>
         if Nat.beq (t.e.depth y) (t.e.depth z) && decide (t.visible y = t.visible x) &&
+            t.control (Caller.checkSwitch t.e l.body.basicBlocks pc z u) &&
             checkAcross t l pc x s y u due then
           wrapTo t id accept m l child fuel j u due y
         else none
@@ -55,7 +56,8 @@ noncomputable def wrapTo (t : Case σ) (id : Nat)
                   if Nat.beq (t.e.depth y) (t.e.depth w + 1) &&
                       matchesData (t.view.abi.reg w dst) a.data &&
                       matchesData (t.view.abi.cell w) a.root &&
-                      decide (t.visible w = t.visible a.exit) then
+                      decide (t.visible w = t.visible a.exit) &&
+                      t.control (Caller.parked t.e id pc dst j a.exit) then
                     -- The unique nested call is now spent. A second
                     -- attempt must fail before invoking its body.
                     wrapTo t id accept m l (fun _ => none) fuel j
@@ -67,11 +69,12 @@ noncomputable def wrapTo (t : Case σ) (id : Nat)
           | none => none
         else
           match (Machine.passive m l).call name xs,
-                resumeAtDepth t.e t.f (t.e.depth z) 80 z with
-          | some (v, edit), some y =>
+                t.trail (t.e.depth z) 80 z with
+          | some (v, edit), some (y, path) =>
             if matchesData (t.view.abi.reg y dst) v &&
                 decide (t.visible y = t.visible x) &&
-                checkAcross t l pc x s y (resumeAt u dst v edit) due then
+                checkAcross t l pc x s y (resumeAt u dst v edit) due &&
+                t.control (callback t.e id dst j z path) then
               wrapTo t id accept m l child fuel j (resumeAt u dst v edit) due y
             else none
           | _, _ => none

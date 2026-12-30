@@ -56,6 +56,7 @@ theorem checksum (a : Args) (h : Running d (some a.key) page s x ls)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add fit (by decide) child)) (pair_ok child) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
@@ -65,6 +66,7 @@ theorem checksum (a : Args) (h : Running d (some a.key) page s x ls)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) child skip)) (pair_ok skip) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
@@ -75,6 +77,7 @@ theorem checksum (a : Args) (h : Running d (some a.key) page s x ls)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add (by decide) skip offset)) (pair_ok offset) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok offset) rfl rfl ?_
@@ -112,6 +115,7 @@ private theorem pageSlot (a : Args) (d : Data)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add fit (by decide) child)) (pair_ok child) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
@@ -121,6 +125,7 @@ private theorem pageSlot (a : Args) (d : Data)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) child skip)) (pair_ok skip) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
@@ -131,6 +136,7 @@ private theorem pageSlot (a : Args) (d : Data)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add start skip offset)) (pair_ok offset) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok offset) rfl rfl ?_
@@ -161,6 +167,7 @@ theorem pointer (a : Args) (h : Running d (some a.key) page s x ls)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add fit (by decide) children)) (pair_ok children)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
@@ -170,6 +177,7 @@ theorem pointer (a : Args) (h : Running d (some a.key) page s x ls)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) children sums)) (pair_ok sums) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
@@ -180,6 +188,7 @@ theorem pointer (a : Args) (h : Running d (some a.key) page s x ls)
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add (by decide) sums start)) (pair_ok start) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok start) rfl rfl ?_

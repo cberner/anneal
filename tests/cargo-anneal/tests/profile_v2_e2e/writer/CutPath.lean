@@ -17,43 +17,45 @@ variable {σ : Type} {t : Case σ} {d n k : Nat} {x y z : σ}
 variable {α : Type} {step : α → σ × σ → α} {a b c : α}
 
 noncomputable def finish (t : Case σ) (d : Nat) (step : α → σ × σ → α)
-    (k : Nat) (x : σ) (a : α) : Option (σ × α) :=
+    (k : Nat) (x : σ) (a : α) (check : Option (σ × σ) → Bool) : Option (σ × α) :=
   match t.trail d k x with
   | some (z, path) =>
-    if ascending t.posted (t.visible z) 0 path then
+    if ascending t.posted (t.visible z) 0 path && check path.getLast? then
       some (z, path.foldl step a)
     else none
   | none => none
 
 -- A checkpoint preserves the entire state and the observation
--- accumulated on the way there. Chaining cuts spends the sum
--- of the individual budgets.
+-- accumulated on the way there. Every check on the final edge
+-- is preserved, in particular the saved return link. Chaining
+-- cuts spends the sum of the individual budgets.
 def Prefix (t : Case σ) (d : Nat) (step : α → σ × σ → α)
     (n : Nat) (x y : σ) (a b : α) :=
-  ∀ k z c, finish t d step k y b = some (z, c) →
-    finish t d step (k + n) x a = some (z, c)
+  ∀ k z c check, finish t d step k y b check = some (z, c) →
+    finish t d step (k + n) x a check = some (z, c)
 
 theorem prefixOf {stop}
     (checked : collectUntil t d step stop n x a = some (y, b)) :
     Prefix t d step n x y a b := by
-  intro m z u done
+  intro m z u check done
   unfold finish at done
   split at done
   · rename_i w path found
     split at done
     · rename_i ordered
       cases done
-      obtain ⟨xs, run, order, same⟩ := extend checked found ordered
-      simp only [finish, run, order, ite_true, same]
+      obtain ⟨asc, link⟩ := (Bool.and_eq_true _ _).mp ordered
+      obtain ⟨xs, run, order, same, final⟩ := extend checked found asc
+      simp only [finish, run, order, final, link, Bool.and_self, ite_true, same]
     · cases done
   · cases done
 
 theorem Prefix.next (p : Prefix t d step n x y a b)
     (q : Prefix t d step k y z b c) :
     Prefix t d step (k + n) x z a c := by
-  intro m u v done
+  intro m u v check done
   rw [← Nat.add_assoc]
-  exact p _ _ _ (q m u v done)
+  exact p _ _ _ check (q m u v check done)
 
 def Observed (w : Worker σ) (step : α → σ × σ → α) (x z : σ) (a c : α) :=
   ∃ path, w.t.trail (w.t.e.depth x) w.fuel x = some (z, path) ∧
@@ -63,27 +65,25 @@ def Observed (w : Worker σ) (step : α → σ × σ → α) (x z : σ) (a c : �
 theorem Prefix.finished {w : Worker σ} {i : Nat}
     (p : Prefix w.raw d step n x y a b) (level : w.raw.e.depth x = d)
     (budget : w.fuel = i + n)
-    (returned : finish w.raw d step i y b = some (z, c)) :
-    Observed w step x z a c := by
-  have endAt := p i z c returned
+    (returned : finish w.raw d step i y b (linked w x) = some (z, c)) :
+    Observed w step x z a c ∧ Valid w (fun _ => some z) x := by
+  have endAt := p i z c (linked w x) returned
   rw [← budget, finish] at endAt
-  rw [Observed, sameTrail]
   change w.t.e.depth x = d at level
-  rw [level]
   split at endAt
   · rename_i _ path found
     split at endAt
     · rename_i seen
       cases endAt
-      exact ⟨path, found, seen, rfl⟩
+      have trail : w.t.trail (w.t.e.depth x) w.fuel x = some (z, path) := by
+        rw [sameTrail, level]
+        exact found
+      obtain ⟨asc, link⟩ := (Bool.and_eq_true _ _).mp seen
+      refine ⟨⟨path, trail, asc, rfl⟩, ?_⟩
+      intro u h
+      cases h
+      exact ⟨path, trail, asc, link⟩
     · cases endAt
   · cases endAt
-
-theorem Observed.valid {w : Worker σ} (checked : Observed w step x z a c) :
-    Valid w (fun _ => some z) x := by
-  intro u h
-  cases h
-  obtain ⟨path, run, order, _⟩ := checked
-  exact ⟨path, run, order⟩
 
 end CallPause

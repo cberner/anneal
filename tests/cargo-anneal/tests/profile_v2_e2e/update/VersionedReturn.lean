@@ -48,6 +48,7 @@ def restricted (e : Engine σ) (a : Adapter σ τ) (q : Schedule)
 theorem observed {reader : Option (σ → Option Out)}
     {finisher : Option Finisher.Supply} {m : Call.Method}
     {before : τ} {pages : Memory.Pages} {query : Query} {z : σ} {out : Out}
+    (known : Direct.Constructors (!m.fixed) q.events)
     (all : Publications.Complete q)
     (explains : Explains m.fixed m.config k q d)
     (law : Physical.Law m.fixed m.config k q d)
@@ -70,6 +71,8 @@ theorem observed {reader : Option (σ → Option Out)}
   obtain ⟨level, frame⟩ := entry _ _ boot
   let limited := restricted e a q pos z
   let active := Memory.view e id m.config m.fixed limited pages query q.requests
+  have bodies : Header.Ready e active.service m.fixed q :=
+    ⟨⟨id, installed⟩, fun i u v site reply => boundary i u v site reply.1, known⟩
   have run : Execution e limited.service x out :=
     Restrict.follows steps bounds boundary path last
   have here : Current e limited.service x id 0 x :=
@@ -89,7 +92,7 @@ theorem observed {reader : Option (σ → Option Out)}
       | none => exact work
       | some src => exact finishWorker (ready src rfl) work
   obtain ⟨y, _, _, ⟨span, height, atEnd, ok, _, _⟩, held, zero, count⟩ :=
-    exiting (a := active) (pos := pos) all explains law rfl valid plan ends run here obs
+    exiting (a := active) (pos := pos) bodies all explains law rfl valid plan ends run here obs
   have finish : Machine.Complete e active id := Memory.finalStep
   obtain ⟨_, done, same, _, _⟩ := finish y (height.trans level) atEnd ok
   have eq : y = z := Restrict.exactEnd boundary path last span done
@@ -101,7 +104,7 @@ theorem observed {reader : Option (σ → Option Out)}
   · obtain ⟨outer, inner, _, _, work⟩ := obs
     exact ⟨state, owner, args, root, outer.complete ends.outer,
       inner.complete ends.inner,
-      Descent.toWorker explains (toWorker all law rfl valid ends.worker work)⟩
+      Descent.toWorker explains (toWorker bodies all law rfl valid ends.worker work)⟩
   · intro r actual
     exact (ReturnSlot.checkedExit _ _ _ r actual _ _ _
       atEnd (height.trans level) (run.suffix (Past.follow .first span))).2

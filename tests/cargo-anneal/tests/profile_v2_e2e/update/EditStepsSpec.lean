@@ -75,14 +75,4 @@ noncomputable def proceed (e : Engine σ) (f : Stub σ) (x : σ) : Option σ :=
     | none => none
   | _ => none
 
-noncomputable def resumeAtDepth (e : Engine σ) (f : Stub σ) (d : Nat) :
-    Nat → σ → Option σ
-  | 0, _ => none
-  | fuel + 1, x =>
-    match proceed e f x with
-    | some y =>
-      if Nat.beq (e.depth y) d then some y
-      else if d < e.depth y then resumeAtDepth e f d fuel y else none
-    | none => none
-
 end EditCheck

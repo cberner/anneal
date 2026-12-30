@@ -22,6 +22,24 @@ def Invoked {σ : Type} (e : Engine σ) (f : Stub σ) (q : Query) (out : Out) :=
   (∀ k v, Caller.invoke e f q k = some v → v = out) ∧
   Caller.invoke e f q 3600 = some out ∧ Caller.heights e f q 3600 = true
 
+-- Recover the public result, stack bound and exact service sequence
+-- from one recorded call on either machine.
+theorem recordedCall {σ : Type} {e : Engine σ} {f : Stub σ}
+    {q ids out} (seen : record e f q ids = some out) :
+    Invoked e f q out ∧
+    ∃ x, e.initial q x ∧ Calls e f out ids x := by
+  unfold record at seen
+  cases start : e.boot q with
+  | error => rw [start] at seen; cases seen
+  | ok x =>
+    rw [start] at seen
+    obtain ⟨trace, ok, levels⟩ := inspect seen
+    unfold Invoked Caller.invoke Caller.heights
+    rw [start]
+    exact ⟨⟨Caller.finite trace.run,
+      fun _ _ run => trace.agrees (Caller.sound run), ok, levels⟩,
+      x, start, trace⟩
+
 theorem invoke {σ τ : Type} {e : Engine σ} {id : Nat} {m : Call.Method}
     {b : Direct.Instance} {init : Regs} {db : Direct.Backend τ} {before : τ}
     {q : Schedule} {a : Adapter σ τ} {pages : Memory.Pages}
@@ -78,3 +96,16 @@ theorem tables : Update.Table.Law := by
   exact checked.2.2.2
 
 end EmptyEdit
+
+-- Both interpreters start the insertion examples with the same empty table.
+namespace TableBytes
+open Spec Update
+open Direct.Example (Cache backend dir initialCache)
+
+def empty : Table.Snapshot Cache := ⟨initialCache, dir, 0, none, 0⟩
+
+theorem fresh {c : Config} (h : TreeFlow.RemovePath.Inputs c dir
+    (backend.read initialCache)) : Table.Ready backend c empty :=
+  ⟨fun _ => rfl, h, rfl, by decide, fun _ e => by cases e⟩
+
+end TableBytes

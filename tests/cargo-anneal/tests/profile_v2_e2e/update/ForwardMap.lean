@@ -101,10 +101,23 @@ theorem delete (code : Connected fixed ins del)
   obtain ⟨j, w, g, ret, allowed, space, cfg, root, single, ok, _, _, seek⟩ :=
     Direct.Primitive.ofDelete _ _ _ _ _ _ _ _ _ success
   have probed := Feed.sampled seek
-  obtain ⟨_, _, i, v, _, route, slot, item, _, accounts, _, ⟨r, ran⟩, all⟩ :=
-    (runs.1.1.2.2 τ db x d contract live).2.2.2 h t j w g sum k
-      start typed cfg root single ok probed allowed space
-  obtain ⟨changes, events, suffix, cell, old, result, _⟩ := all r ran
+  have deleted := (runs.1.1.2.2 τ db x d contract live).2.2.2 h t j w g sum k
+    start typed cfg root single ok probed allowed space
+  obtain ⟨i, v, _, route, selected⟩ := deleted.2.2
+  have slot := selected.1
+  have item := selected.2.1
+  have recorded := selected.2.2.2
+  have accounts := recorded.1
+  obtain ⟨r, ran⟩ := recorded.2.2.1
+  have all := recorded.2.2.2
+  have done := all r ran
+  have changes := done.1
+  have events := done.2.1
+  have suffix := done.2.2.1
+  have guard := done.2.2.2
+  have cell := guard.1
+  have old := guard.2.1
+  have result := guard.2.2.1
   have ready := (runs.2.2.2 τ db x d contract live).2 h t j w g sum k
     start typed cfg root single ok probed allowed space
   have executed := ran.1
@@ -134,9 +147,12 @@ theorem delete (code : Connected fixed ins del)
   obtain ⟨_, ⟨after, release⟩, settle⟩ := ready.2 held (eq ▸ writes)
   have forAll := fun y (drop : Direct.Release db c held j y) =>
     all { r with held := held, after := y } ⟨ran.1, ran.2.1, writes, drop⟩
-  obtain ⟨_, _, _, _, hit, returned, read, drops, _⟩ := forAll after release
-  refine ⟨actualRead actual read, actualCell actual returned, ?_, ⟨after, release⟩, ?_⟩
-  · exact ⟨i, v, slot, item, hit, delivered actual returned.2.2.2.2.2.2.2.2, drops⟩
+  have reply := (forAll after release).2.2.2.2
+  have returned := reply.2.1
+  refine ⟨actualRead actual reply.2.2.1, actualCell actual returned,
+    ?_, ⟨after, release⟩, ?_⟩
+  · exact ⟨i, v, slot, item, reply.1,
+      delivered actual returned.2.2.2.2.2.2.2.2, reply.2.2.2.1⟩
   · intro y drop
     obtain ⟨last, changed⟩ := (forAll y drop).2.2.2.2.2.2.2.2
     obtain ⟨_, _, now, later, _⟩ := settle y drop

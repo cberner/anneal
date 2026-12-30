@@ -68,6 +68,33 @@ theorem storeRules (ok : w.Prepared m db h)
       cases step
       cases take
 
+-- Preserve the callee inputs and return copy checked on this very
+-- trail. The versioned theorem reconstructs the constructor reply.
+def HeaderAt (w : EditCheck.Worker σ) (y : σ) (path : List (σ × σ)) :
+    Direct.Transfer → Prop
+  | .call id xs dst _ => Nat.beq id Site.newRoot = true →
+    Machine.Header.observed w.t.e w.t.view.abi xs dst y path = true
+  | _ => True
+
+private theorem captured {z t es ds op a path} (source : w.t.source = .installed)
+    (h : w.transfer z t es ds op = some (a, path)) :
+    HeaderAt w a.state path op := by
+  cases op with
+  | call =>
+    simp only [EditCheck.Worker.transfer] at h
+    split at h
+    · split at h
+      · rename_i ok
+        cases h
+        simp only [Bool.and_eq_true] at ok
+        intro site
+        have checked := Case.checked ok.1.2 source
+        rw [site] at checked
+        exact checked
+      · cases h
+    · cases h
+  | _ => exact True.intro
+
 theorem crossed (ok : w.Prepared m db h)
     (start : ∀ y, input y → Initial w init y)
     {pc s es ds z y path t op j u tail rest}
@@ -77,7 +104,9 @@ theorem crossed (ok : w.Prepared m db h)
     (take : Take w.t.c w.q.effect t op es ds j u tail rest)
     (lead : Lead w.t.e w.id pc 0 x z)
     (segment : Segment w.t.e (w.journal h).service (w.t.e.depth z) z y path) :
-    Payment.covers w.q w.t.visible op x z y path := by
+    Payment.covers w.q w.t.visible op x z y path ∧
+      (w.t.source = .installed →
+        Resume w.t.e w.id j z t path op ∧ HeaderAt w y path op) := by
   have checked := atBlock ok start arrived
   cases checked with
   | more pre acted move covered next =>
@@ -86,7 +115,10 @@ theorem crossed (ok : w.Prepared m db h)
     cases sameEnd pre lead
     obtain ⟨run, _⟩ := transferOk move
     obtain ⟨rfl, rfl⟩ := samePath EditCheck.one run segment
-    exact covered
+    refine ⟨covered, fun source => ⟨?_, captured source move⟩⟩
+    cases take with
+    | jump | check => exact Case.checked (EditCheck.Worker.atLocal move).1 source
+    | call | finish | drop => exact EditCheck.Worker.handed source move
   | stop _ acted =>
     rw [acted] at step
     cases step

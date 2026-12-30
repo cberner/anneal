@@ -63,6 +63,23 @@ theorem keepStartChildChainV2 :
     Plain 1 (startChildChainV2 p body frame m cm kept inserted a args dst
       dstTy exit) := by
   unfold startChildChainV2
+  cases p.panicStrategy <;> try exact .fault
+  rcases args with _ | ⟨op, tail⟩ <;> try exact .fault
+  cases op <;> try exact .fault
+  rename_i place
+  rcases place with ⟨id, _ | _⟩ <;> try exact .fault
+  cases tail <;> try exact .fault
+  cases Trusted.MirSemantics.getElem? p.bodies inserted <;> try exact .fault
+  apply branch
+  · exact .fault
+  rcases evalArgOperandsV2 body.locals frame.locals m [.move ⟨id, []⟩] with
+    _ | ⟨vals, _, _⟩ <;> try exact .fault
+  rcases vals with _ | ⟨⟨ty, val⟩, rest⟩ <;> try exact .fault
+  cases ty <;> try exact .fault
+  rename_i kind target
+  cases kind <;> try exact .fault
+  cases val <;> try exact .fault
+  cases rest <;> try exact .fault
   repeat' first
     | exact .fault
     | exact keepEnterCalleeV2 (callers := [])
@@ -163,12 +180,49 @@ theorem keepStartEditV2 :
 theorem keepResumeEditV2 :
     Plain 1 (resumeEditV2 body frame m cm via args dst exit ret v) := by
   unfold resumeEditV2
-  repeat' first
-    | exact .fault
-    | exact keepPutAdapterResultV2
-    | apply branch
-    | dsimp only
-    | split
+  -- Only four adapters can consume a saved edit. Identify the
+  -- adapter first so that each branch checks its own saved slots.
+  dsimp only
+  cases Trusted.MirSemantics.getElem? body.locals dst.localId <;> try exact .fault
+  rename_i ty
+  cases via <;> try exact .fault
+  case boundMap =>
+    rcases frame.locals.drop body.locals.length with
+      _ | ⟨_ | (_ | flag) | _ | _ | _, tail⟩ <;> try exact .fault
+    cases flag <;> try exact .fault
+    cases tail <;> try exact .fault
+    repeat' first
+      | exact .fault
+      | exact keepPutAdapterResultV2
+      | apply branch
+      | dsimp only
+      | split
+  case resultAndThen =>
+    cases frame.locals.drop body.locals.length <;> try exact .fault
+    exact branch .fault keepPutAdapterResultV2
+  case resultInspectErr =>
+    rcases frame.locals.drop body.locals.length with
+      _ | ⟨_ | _ | _ | _ | _, _ | _⟩ <;> try exact .fault
+    cases v <;> try exact .fault
+    repeat' first
+      | exact .fault
+      | exact keepPutAdapterResultV2
+      | dsimp only
+      | split
+  case optionInsertWith =>
+    cases ty <;> try exact .fault
+    rename_i kind inner
+    cases kind <;> try exact .fault
+    rcases frame.locals.drop body.locals.length with
+      _ | ⟨_ | (_ | raw) | _ | _ | _, tail⟩ <;> try exact .fault
+    cases raw <;> try exact .fault
+    cases tail <;> try exact .fault
+    repeat' first
+      | exact .fault
+      | exact keepPutAdapterResultV2
+      | apply branch
+      | dsimp only
+      | split
 
 theorem keepAdvancePathV2 :
     Plain 1 (advancePathV2 body frame m cm callee cb dst exit vec i) := by

@@ -44,7 +44,7 @@ noncomputable def localVal (e : Engine σ) (x : σ) (i : Nat) : Option Val := do
 noncomputable def witnessCase (e : Engine σ) (id : Nat) (fixed : Bool)
     (c : Config) (f : Merge σ) (input : Query) :
     EditCheck.Case σ :=
-  ⟨e, id, fixed, c, input, mergeOnly e f, closed, none, []⟩
+  ⟨e, id, fixed, c, input, mergeOnly e f, closed, none, [], .installed⟩
 
 end EmptyEdit
 

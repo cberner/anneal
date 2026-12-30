@@ -9,11 +9,11 @@
 prelude
 import Init.Data.List.Nat.TakeDrop
 import CallPush
+import CallPop
 import PlanSpec
 import PublicationsSite
 import ReturnSequential
-import ReturnTerm
-import StackAdvance
+import JumpMotion
 import WrapperStoreSpec
 
 namespace Update.Machine.ReturnBlocks
@@ -138,7 +138,7 @@ theorem Entry.destination (init : Entry m l)
 
 private theorem forwardAt {floor out} (suffix : Suffix l floor)
     (within : floor ≤ pc) (op : step l.body pc s = some (t, out)) :
-    ∃ term, Route term out ∧ staysPast l.target floor term = true := by
+    ∃ term, Route t term out ∧ staysPast l.target floor term = true := by
   cases pos : l.body.basicBlocks[pc]? with
   | none =>
     unfold Dispatch.step at op
@@ -159,7 +159,7 @@ private theorem later {due} (init : Entry m l)
     intro done
     obtain ⟨floor, suffix, bound⟩ := ih done
     obtain ⟨_, flow, ok⟩ := forwardAt suffix bound op
-    exact ⟨floor, suffix, flow _ _ ok⟩
+    exact ⟨floor, suffix, flow.2 _ _ ok⟩
   | other _ op _ _ _ _ ih =>
     intro done
     obtain ⟨floor, suffix, bound⟩ := ih done
@@ -216,14 +216,27 @@ structure Wrapper (e : Engine σ) (id : Nat) (m : Call.Method)
     (l : Call.Layer) : Prop where
   entry : Entry m l
   motion : CallPush.Law e
+  pop : CallPop.Law e
   privateChild : CallPush.Internal e l.target
+  jump : ∀ {h pc x z s t j}, step l.body pc s = some (t, .jump j) →
+    Lead e id pc 0 x z →
+    (∀ y, e.tick z = .step y →
+      checkSwitch e l.body.basicBlocks pc z t = true ∨
+        e.depth y = e.depth z ∧ Here e id j 0 y) →
+    Moves e h z fun y => e.tick z = .step y ∧ e.depth y = e.depth z ∧ Here e id j 0 y
   call : ∀ {pc x z s t name args dst j},
     step l.body pc s = some (t, .invoke name args dst j) →
-    Lead e id pc 0 x z → ∃ ops, CallPush.Site e z name ops ⟨dst, []⟩ j
+    Lead e id pc 0 x z → ∃ ops, CallPush.Site e z name ops ⟨dst, []⟩ j ∧
+      ∀ {h last}, ReturnsAt e name last → parked e id pc dst j last = true →
+        Moves e h last fun w => e.tick last = .step w ∧
+          e.depth last = e.depth w + 1 ∧ Here e id j 0 w
   close : ∀ {pc x z s t v}, step l.body pc s = some (t, .done v) →
     Lead e id pc 0 x z → ReturnsAt e id z ∧ WrapperStore.lastBlock l.body pc = true
 
 structure Worker (e : Engine σ) (id : Nat) (b : Direct.Instance) : Prop where
+  push : CallPush.Law e
+  pop : CallPop.Law e
+  motion : Jump.Law e
   close : ∀ {pc x z s t v root},
     Direct.step b.code pc s = some (t, .done v root) → Lead e id pc 0 x z →
     ReturnsAt e id z ∧ b.code[pc]? = some ⟨[], .return_⟩ ∧ x = z
@@ -231,6 +244,9 @@ structure Worker (e : Engine σ) (id : Nat) (b : Direct.Instance) : Prop where
     Direct.step b.code pc s = some (t, op) →
     Take c effect t op es ds j u tail rest → Lead e id pc 0 x z →
     Stays e h z
+  jump : ∀ {h pc x z y path s t op j}, Direct.step b.code pc s = some (t, op) →
+    WorkerRoute.targetOf op = some j → Lead e id pc 0 x z → workerSwitch e z t = true →
+    Segment e h (e.depth z) z y path → Here e id j 0 y
 
 structure Checked (e : Engine σ) (id : Nat) (m : Call.Method)
     (b : Direct.Instance) : Prop where
@@ -251,18 +267,33 @@ def workerReturn (bb : BasicBlock) :=
   | _ => true
 
 private theorem wrapper {l : Call.Layer} (installed : CodeAt e id l.body)
-    (motion : CallPush.Law e) (internal : CallPush.Internal e l.target)
+    (motion : CallPush.Law e) (pops : CallPop.Law e)
+    (moving : Stack.Continuing e) (jumps : Jump.Law e)
+    (internal : CallPush.Internal e l.target)
     (enter : Entry m l) (clean : l.body.basicBlocks.all wrapperReturn = true) :
     Wrapper e id m l := by
-  refine ⟨enter, motion, internal, ?_, ?_⟩
+  refine ⟨enter, motion, pops, internal, ?_, ?_, ?_⟩
+  · intro h pc x z s t j step lead
+    obtain ⟨raw, equal, blocks⟩ := installed
+    obtain ⟨body, bb, same, atPc, _⟩ := atEnd lead
+    cases Option.some.inj (same.symm.trans equal)
+    have valid := atPc
+    rw [blocks] at valid
+    have ok := (Bool.and_eq_true _ _).mp (checkedAt clean valid)
+    have result := Jump.moves (h := h) jumps moving lead same atPc
+      (follows valid ok.1 step).1
+    rw [blocks] at result
+    exact result
   · intro pc x z s t name args dst j step lead
     obtain ⟨raw, equal, blocks⟩ := installed
     obtain ⟨body, bb, same, atPc, _, atCall, _⟩ := atEnd lead
     cases Option.some.inj (same.symm.trans equal)
+    have index := atPc
     rw [blocks] at atPc
     have ok := (Bool.and_eq_true _ _).mp (checkedAt clean atPc)
     obtain ⟨ops, call⟩ := follows atPc ok.1 step
-    exact ⟨ops, atCall call⟩
+    exact ⟨ops, atCall call, fun done kept =>
+      CallPop.moves pops done kept same index call⟩
   intro pc x z s t v step lead
   obtain ⟨raw, equal, blocks⟩ := installed
   obtain ⟨body, bb, same, atPc, endingAt, _⟩ := atEnd lead
@@ -321,7 +352,7 @@ private def project (fixed : Bool) (bb : BasicBlock) :=
 def site (fixed : Bool) (bb : BasicBlock) :=
   match project fixed bb with
   | none => false
-  | some op => aligned bb op.exit
+  | some op => aligned bb op.exit && WorkerRoute.accepts bb.terminator op.exit
 
 private def checked (e : Engine σ) (fixed : Bool) (id : Nat) :=
   match e.program.bodies[id]? with
@@ -334,7 +365,7 @@ private theorem decoded {fixed : Bool} (installed : Matches e fixed id b)
     (pos : body.basicBlocks[pc]? = some bb)
     (step : Direct.step b.code pc s = some (t, op)) :
     ∃ k, b.code[pc]? = some k ∧ project fixed bb = some k ∧
-      aligned bb k.exit = true := by
+      aligned bb k.exit = true ∧ WorkerRoute.accepts bb.terminator k.exit = true := by
   obtain ⟨raw, same, rfl⟩ := installed
   cases Option.some.inj (active.symm.trans same)
   rw [checked, active] at check
@@ -350,16 +381,29 @@ private theorem decoded {fixed : Bool} (installed : Matches e fixed id b)
       rfl)
     refine ⟨k, loc, link, ?_⟩
     dsimp only [site, project] at h
-    rw [link] at h
+    rw [link, Bool.and_eq_true] at h
     exact h
 
 private theorem worker {fixed : Bool} (installed : Matches e fixed id b)
-    (moving : Stack.Continuing e)
+    (moving : Stack.Continuing e) (jumps : Jump.Law e)
+    (push : CallPush.Law e) (pop : CallPop.Law e)
     (check : checked e fixed id = true) : Worker e id b := by
-  constructor
+  refine ⟨push, pop, jumps, ?_, ?_, ?motion⟩
+  case motion =>
+    intro h pc x z y path s t op j step edge lead read seg
+    obtain ⟨body, bb, active, pos, _⟩ := atEnd lead
+    obtain ⟨k, loc, _, _, linked⟩ := decoded installed check active pos step
+    rw [Direct.step, loc] at step
+    dsimp only [bind, Option.bind] at step
+    cases instr : Direct.instructions s k.code with
+    | none => rw [instr] at step; cases step
+    | some regs =>
+      rw [instr] at step
+      exact Jump.chosen jumps moving lead active pos
+        (WorkerRoute.jump linked step edge) read seg
   · intro pc x z s t v root step lead
     obtain ⟨body, bb, active, pos, atExit, _, _, stay⟩ := atEnd lead
-    obtain ⟨op, loc, link, h⟩ := decoded installed check active pos step
+    obtain ⟨op, loc, link, h, _⟩ := decoded installed check active pos step
     have done := Publications.returns step
     rw [loc] at done
     rw [Option.some.inj done, aligned] at h
@@ -373,7 +417,7 @@ private theorem worker {fixed : Bool} (installed : Matches e fixed id b)
     · cases h
   intro h c effect pc x z s t op es ds j u tail rest step take lead
   obtain ⟨body, bb, active, pos, _⟩ := atEnd lead
-  obtain ⟨k, loc, _, same⟩ := decoded installed check active pos step
+  obtain ⟨k, loc, _, same, _⟩ := decoded installed check active pos step
   apply Stack.stays moving lead active pos
   intro ret
   have ending : k.exit = .return_ := by
@@ -392,16 +436,17 @@ private theorem worker {fixed : Bool} (installed : Matches e fixed id b)
       rw [val, root] at step <;> cases step <;> cases take
 
 private theorem checkedFrames (loaded : Installed e id m b)
-    (motion : CallPush.Law e) (moving : Stack.Continuing e)
+    (motion : CallPush.Law e) (pops : CallPop.Law e)
+    (moving : Stack.Continuing e) (jumps : Jump.Law e)
     (helpers : CallPush.Internal e m.outer.target ∧
       CallPush.Internal e m.inner.target)
     (start : Entry m m.outer ∧ Entry m m.inner)
     (outer : m.outer.body.basicBlocks.all wrapperReturn = true)
     (inner : m.inner.body.basicBlocks.all wrapperReturn = true)
     (ok : checked e m.fixed m.inner.target = true) : Checked e id m b :=
-  ⟨wrapper loaded.2.1 motion helpers.1 start.1 outer,
-    wrapper loaded.2.2.1 motion helpers.2 start.2 inner,
-    worker loaded.2.2.2 moving ok⟩
+  ⟨wrapper loaded.2.1 motion pops moving jumps helpers.1 start.1 outer,
+    wrapper loaded.2.2.1 motion pops moving jumps helpers.2 start.2 inner,
+    worker loaded.2.2.2 moving jumps motion pops ok⟩
 
 theorem put {fixed c before k v} (actual : Plan.Installed (insertId fixed) e)
     (loaded : Installed e (insertId fixed) (Call.put fixed c before k v) b) :
@@ -409,8 +454,10 @@ theorem put {fixed c before k v} (actual : Plan.Installed (insertId fixed) e)
   have entries := putEntry (fixed := fixed) (c := c) (before := before) (k := k) (v := v)
   have motion : CallPush.Law e := CallPush.installed actual
   have moving : Stack.Continuing e := Stack.continuing actual
+  have jumps : Jump.Law e := Jump.installed actual
+  have pops : CallPop.Law e := CallPop.installed actual
   cases actual <;> cases fixed <;>
-    exact checkedFrames loaded motion moving ⟨rfl, rfl⟩ entries rfl rfl rfl
+    exact checkedFrames loaded motion pops moving jumps ⟨rfl, rfl⟩ entries rfl rfl rfl
 
 theorem cut {fixed c before k} (actual : Plan.Installed (removeId fixed) e)
     (loaded : Installed e (removeId fixed) (Call.cut fixed c before k) b) :
@@ -418,7 +465,9 @@ theorem cut {fixed c before k} (actual : Plan.Installed (removeId fixed) e)
   have entries := cutEntry (fixed := fixed) (c := c) (before := before) (k := k)
   have motion : CallPush.Law e := CallPush.installed actual
   have moving : Stack.Continuing e := Stack.continuing actual
+  have jumps : Jump.Law e := Jump.installed actual
+  have pops : CallPop.Law e := CallPop.installed actual
   cases actual <;> cases fixed <;>
-    exact checkedFrames loaded motion moving ⟨rfl, rfl⟩ entries rfl rfl rfl
+    exact checkedFrames loaded motion pops moving jumps ⟨rfl, rfl⟩ entries rfl rfl rfl
 
 end Update.Machine.ReturnBlocks

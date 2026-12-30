@@ -73,7 +73,7 @@ def Fulfilled (leaf : Bool) :=
 -- Each segment proves equality of that state and both accumulated
 -- lists. Reassemble the segments into an ordinary walk from boot.
 private noncomputable def trial (leaf : Bool) : EditCheck.Case State :=
-  ⟨engine, 144, true, c, query leaf, resume leaf, resolve, none, []⟩
+  ⟨engine, 144, true, c, query leaf, resume leaf, resolve, none, [], .installed⟩
 
 noncomputable def part (leaf : Bool) :=
   CallPause.collectUntil (trial leaf) 0 append

@@ -213,7 +213,7 @@ fn select(mut examples: Vec<Module>, shard: Shard) -> Vec<Module> {
         let owner = match m.name.as_str() {
             "EditRoundTrip" | "SplitPosts" | "MergePosts" | "EditRefusals" | "PhysicalCases"
             | "FinishLeaf" | "FinishBranch" => Shard::Rebalance,
-            "TaggedInsert" | "TaggedControl" => Shard::Tagged,
+            "TaggedInsert" | "TaggedControl" | "ReadTaggedEnd" => Shard::Tagged,
             _ => Shard::Edits,
         };
         if (owner == shard && !imported.contains(m.name.as_str())) || needs.contains(&m.name) {
@@ -344,7 +344,7 @@ fn run(modules: &[Module], dir: &Path, lib: &Path, workers: usize) {
 #[test]
 fn every_edit_is_scheduled_once_after_its_imports() {
     let modules = examples();
-    assert_eq!(modules.len(), 223);
+    assert_eq!(modules.len(), 248);
     let mut checked = std::collections::BTreeSet::new();
     run_parallel_dag(
         &plan(&modules),
@@ -368,7 +368,7 @@ fn every_edit_is_scheduled_once_after_its_imports() {
     )
     .unwrap();
     assert_eq!(checked.len(), modules.len());
-    for last in ["EditRoundTrip", "CheckedChanges", "TaggedInsert", "LastTable"] {
+    for last in ["EditRoundTrip", "CheckedChanges", "TaggedInsert", "ReadTaggedEnd", "LastTable"] {
         assert!(checked.contains(last));
     }
 }
@@ -386,7 +386,16 @@ fn shards_cover_all_examples_with_their_prerequisites() {
             }
             covered.insert(m.name.clone());
         }
-        assert_eq!(names.contains("TaggedInsert"), shard == Shard::Tagged);
+        for name in ["TaggedInsert", "ReadTaggedEnd", "LookupWordEnd", "LookupSliceEnd"] {
+            assert_eq!(names.contains(name), shard == Shard::Tagged);
+        }
+        // The tagged reads share the queries and empty table. Running the
+        // plain lookup and replacement traces here would duplicate long checks.
+        if shard == Shard::Tagged {
+            for name in ["ReadAfterEdit", "ReplaceEnd", "LastCheck", "HitCheck"] {
+                assert!(!names.contains(name), "unexpected tagged dependency: {name}");
+            }
+        }
         assert_eq!(names.contains("EditRoundTrip"), shard == Shard::Rebalance);
         assert_eq!(names.contains("CheckedChanges"), shard == Shard::Edits);
         for name in ["SplitEditReturn", "MergeEditReturn"] {

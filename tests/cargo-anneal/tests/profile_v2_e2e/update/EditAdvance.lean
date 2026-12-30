@@ -65,6 +65,7 @@ theorem finishes {z t es ds xs dst j a path}
     split at h
     · rename_i ok
       cases h
+      have ok := ((Bool.and_eq_true _ _).mp ok).1
       simp only [Bool.and_eq_true] at ok
       obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨event, value⟩, args⟩, inputs⟩, result⟩, cell⟩, root⟩, valid⟩,
         replay⟩, write⟩ := ok
@@ -87,40 +88,62 @@ theorem finishes {z t es ds xs dst j a path}
     · cases h
   · cases h
 
+theorem atLocal {z t es ds j a path}
+    (h : w.localStep z t es ds j = some (a, path)) :
+    w.t.control (Caller.workerSwitch w.t.e z t) = true ∧
+    Segment w.t.e w.t.view.service (w.t.e.depth z) z a.state path ∧
+    a.pc = j ∧ a.regs = t ∧ a.events = es ∧ a.drops = ds ∧
+    CoreResult w.t.e w.t.view.abi z a.state t := by
+  unfold localStep at h
+  split at h
+  · rename_i step
+    split at h
+    · rename_i ok
+      cases h
+      simp only [Bool.and_eq_true, Nat.beq_eq] at ok
+      exact ⟨ok.1.1, .stop (.tick (advanced step)) ok.1.2,
+        rfl, rfl, rfl, rfl, Case.actual ok.2⟩
+    · cases h
+  · cases h
+
+-- Recover the checked link independently of the callback's data.
+-- The calls and the root finisher share the same return rule.
+theorem handed {z t es ds op a path} (source : w.t.source = .installed)
+    (h : w.transfer z t es ds op = some (a, path)) :
+    match op with
+    | .call _ _ dst j | .finish _ dst j =>
+      callback w.t.e w.id dst j z path = true
+    | .drop _ j => release w.t.e w.id j z path = true
+    | _ => True := by
+  cases op with
+  | call | finish | drop =>
+    simp only [transfer, commit] at h
+    split at h
+    · split at h
+      · rename_i ok
+        cases h
+        exact Case.checked ((Bool.and_eq_true _ _).mp ok).2 source
+      · cases h
+    · cases h
+  | _ => exact True.intro
+
 theorem transferOk {z t es ds op a path}
     (h : w.transfer z t es ds op = some (a, path)) :
     w.Crossed z t es ds op a path := by
   cases op with
   | jump j =>
-    unfold transfer at h
-    dsimp only at h
-    split at h
-    · rename_i step
-      split at h
-      · rename_i ok
-        cases h
-        simp only [Bool.and_eq_true, Nat.beq_eq] at ok
-        refine ⟨.stop (.tick (advanced step)) ok.1, ?_⟩
-        intro j u tail rest paid
-        cases paid
-        exact ⟨rfl, rfl, rfl, rfl, Case.actual ok.2⟩
-      · cases h
-    · cases h
+    have info := atLocal h
+    refine ⟨info.2.1, ?_⟩
+    intro j u tail rest paid
+    cases paid
+    exact info.2.2
   | check p j =>
-    unfold transfer at h
-    dsimp only at h
-    split at h
-    · rename_i step
-      split at h
-      · rename_i ok
-        cases h
-        simp only [Bool.and_eq_true, Nat.beq_eq] at ok
-        refine ⟨.stop (.tick (advanced step)) ok.1, ?_⟩
-        intro j u tail rest paid
-        cases paid
-        exact ⟨rfl, rfl, rfl, rfl, True.intro⟩
-      · cases h
-    · cases h
+    have info := atLocal h
+    refine ⟨info.2.1, ?_⟩
+    intro j u tail rest paid
+    cases paid
+    obtain ⟨pc, regs, events, drops, _⟩ := info.2.2
+    exact ⟨pc, regs, events, drops, True.intro⟩
   | call id xs dst j =>
     unfold transfer at h
     dsimp only at h
@@ -130,6 +153,7 @@ theorem transferOk {z t es ds op a path}
       · rename_i ok
         cases h
         simp only [Bool.and_eq_true] at ok
+        have ok := ok.1.1
         obtain ⟨rfl, rfl⟩ := agrees ok.1.1
         refine ⟨Case.crossed run, ?_⟩
         intro j u tail rest paid
@@ -151,7 +175,8 @@ theorem transferOk {z t es ds op a path}
         refine ⟨Case.crossed run, ?_⟩
         intro j u es rest paid
         cases paid
-        exact ⟨rfl, rfl, rfl, rfl, Case.dropped (Bool.and_eq_true _ _ |>.mp ok).2⟩
+        exact ⟨rfl, rfl, rfl, rfl, Case.dropped
+          ((Bool.and_eq_true _ _).mp ((Bool.and_eq_true _ _).mp ok).1).2⟩
       · cases h
     · cases h
   | done => cases h

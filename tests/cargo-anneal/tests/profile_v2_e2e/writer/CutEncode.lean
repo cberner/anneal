@@ -61,6 +61,8 @@ private def value : Nat → Val → Nat → Nat
   | k + 1, .tuple vs, rest => word 10 (many (value k) vs rest)
   | _ + 1, .bytes bs, rest => word 11 (bytes bs rest)
   | _ + 1, .range i j, rest => word 12 (pair i.toNat (pair j.toNat rest))
+  -- Variable-width lookup pauses with a four-byte leaf offset.
+  | k + 1, .array vs, rest => word 13 (many (value k) vs rest)
   | _, _, _ => 0
 
 private def optValue (v : Option Val) (rest : Nat) :=
@@ -93,9 +95,9 @@ def pack : Option State → Nat
     else 0
   | none => 0
 
--- The tagged fixtures have ordinary frames, no suspended iterators
--- and no exposed pointers. Save the tag trees and protectors as well
--- as each frame's locals. As with pack, this only proposes a state.
+-- Along with the tag trees, protectors and locals, save the frame
+-- that owns the loans of an Option::map callback during lookup.
+-- Other suspended calls and exposed pointers remain unsupported.
 private def refTag : Nat → TbTagVal → Nat → Nat
   | 0, _, _ => 0
   | _ + 1, .none, rest => word 0 rest
@@ -130,7 +132,11 @@ def tagged : Option StateTb → Nat
   | none => 0
   | some s =>
     let extra := fun (f : FrameTb) r =>
-      if f.pending.isSome then 0 else word f.frameId (many (refTag 16) f.localTags r)
+      let fields := many (refTag 16) f.localTags r
+      match f.pending with
+      | none => word f.frameId (word 0 fields)
+      | some (.optionMap id) => word f.frameId (word (id + 1) fields)
+      | _ => 0
     let saved := fun (f : MiriFrameProtectors) r =>
       word f.frameId (roots f.protectedTags r)
     let ptr := fun (p : MemPtrTag) r => word p.allocId (word p.byteOffset (word p.tag r))

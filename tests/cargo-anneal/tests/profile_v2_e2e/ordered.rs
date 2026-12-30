@@ -181,7 +181,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
         }
         "OrderedSpec" => {
             include(include_str!("point/PointSpec.lean"), 12, Some(&LOOKUP));
-            include(include_str!("update/UpdateCheckSpec.lean"), 58, Some(&EDITS));
+            include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
             include(source, 6, None);
@@ -460,7 +460,8 @@ fn replays_joint_redb_transaction_edit() {
 // a merge and promotion. Compare the final map with the initial one.
 // Invoke get and len on returned caller memory, including the
 // result of the deferred erase. Check the surviving clone and the
-// resolver error path. Run these tests on the exported library.
+// resolver error path. Repeat get and len on each tagged insertion's
+// returned memory with fresh borrow trees. Test both errors for u64.
 fn public_edit_sources(mut compile: impl FnMut(&str, &str, &str)) {
     modules!(
         compile,
@@ -522,6 +523,7 @@ fn public_edit_sources(mut compile: impl FnMut(&str, &str, &str)) {
         LastStart,
         LastCheck,
         LastClient,
+        ReadQueries,
         ReadAfterEdit,
         PlanSmall,
         PlanMiddle,
@@ -636,9 +638,10 @@ fn public_edit_sources(mut compile: impl FnMut(&str, &str, &str)) {
         TaggedBuilder,
         TaggedSegment,
         TaggedBuilding,
+        TaggedRead,
     );
     checkpoints::tagged(&mut compile);
-    modules!(compile, "test", "writer", TaggedControl, TaggedInsert);
+    modules!(compile, "test", "writer", TaggedControl, TaggedInsert, ReadTaggedEnd);
 }
 
 // The controller receipt already supplies the separator, physical
@@ -734,6 +737,7 @@ fn edit_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
         WrapperCheckSpec,
         EditLayerSpec,
         EditSegmentSpec,
+        HeaderFrameSpec,
         EditAdvanceSpec,
         StoreFlowSpec,
         StoreCheckSpec,
@@ -939,12 +943,19 @@ fn edit_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
         ExitRead,
         ExitSeen,
         ExitFrame,
+        CallPush,
+        HeaderPlain,
+        HeaderTagged,
+        HeaderEntry,
+        HeaderSpan,
+        HeaderPlans,
         VersionedReceipt,
         VersionedPrefix,
         VersionedSegment,
-        CallPush,
+        CallPop,
         StackAdvance,
         ReturnTerm,
+        JumpMotion,
         ReturnBlocks,
         StoreFlow,
         WrapperStore,
@@ -2142,6 +2153,27 @@ impl Scope {
         child and key queues, allocator and tracker. Check the key and \
         both boundaries of the value at each mutable loan. Use the installed \
         view for local values and arguments on both update paths. \
+        Accept the observed successor and header result as before. \
+        The following observations let the installed interpreter derive \
+        them instead. The installed route of the finite checker validates \
+        the observations and the results against the same trace. \
+        For a switch with distinct targets, match the projected scalar \
+        to the live operand at the switch width. Derive wrapper and worker \
+        jumps from the installed interpreter on the versioned routes. \
+        Check the target of each successful worker assertion. A switch \
+        whose arms all reach the default needs no value agreement. \
+        Before each mutable child pops, check the saved call site (caller \
+        ID, block and ordinary frame), return place and continuation. \
+        Derive the stack depth, caller and continuation on resumption. \
+        For a worker call, finisher or passive wrapper call, check the \
+        site. Derive the resume block from the immediate reply or from the \
+        saved caller and the child return link before the final pop. Derive \
+        a drop's target from the installed destructor or the service that \
+        consumes the owner. \
+        For BtreeHeader::new during insertion, check the three input slots, \
+        the call length and the copy back to the worker. Derive the header \
+        from ten statements in the installed constructor. \
+        Read the returned values and private state locally. \
         Require wrapper stores to expose the result before cleanup. Preserve \
         live values through the later transfers. Check each wrapper return block \
         in the capture for storage markers on unrelated locals only. \
@@ -2490,6 +2522,12 @@ fn ordered_disclosures_cover_each_specification() {
         "-- anneal-assumes statement prefixes preserve private state and write count.",
         "-- anneal-assumes entering a mutable child preserves the private version.",
         "-- anneal-assumes wrapper counts agree at block and child entry and across pops.",
+        "-- anneal-assumes branching wrappers expose the selector or successor.",
+        "-- anneal-assumes worker switches expose the selector or successor.",
+        "-- anneal-assumes worker calls expose the site and return link or successor.",
+        "-- anneal-assumes insert exposes the header result or its inputs, span and copy.",
+        "-- anneal-assumes passive calls expose the site and return link or successor.",
+        "-- anneal-assumes child exit exposes the saved site and link or pop result.",
         "-- anneal-assumes wrapper jumps and passive calls preserve the write count.",
         "-- anneal-assumes passive calls start and end in the same private state.",
     ] {
@@ -2571,6 +2609,19 @@ fn ordered_disclosures_cover_each_specification() {
         "result before cleanup",
         "Check emptiness in the installed code",
         "Check each wrapper return block",
+        "Accept the observed successor and header result as before",
+        "live operand at the switch width",
+        "Derive wrapper and worker jumps",
+        "target of each successful worker assertion",
+        "from the immediate reply",
+        "child return link before the final pop",
+        "service that consumes the owner",
+        "three input slots, the call length",
+        "ten statements in the installed constructor",
+        "finisher or passive wrapper call",
+        "check the saved call site",
+        "caller ID, block and ordinary frame",
+        "return place and continuation",
         "reads local zero and extracts caller memory",
         "agree with the local block projection",
         "derives the terminal step",
@@ -3267,6 +3318,18 @@ receipt_rejections! {
         "each finisher step supplies both event projections.";
     retained_controller_pair_checks_child_counter("wrapper counts agree") =>
         "wrapper counts agree at block and child entry and across pops.";
+    retained_controller_pair_checks_branching_wrapper("branching wrappers") =>
+        "branching wrappers expose the selector or successor.";
+    retained_controller_pair_checks_worker_callback("worker calls expose the site") =>
+        "worker calls expose the site and return link or successor.";
+    retained_controller_pair_checks_insert_header("insert exposes the header result") =>
+        "insert exposes the header result or its inputs, span and copy.";
+    retained_controller_pair_checks_passive_callback("passive calls expose the site") =>
+        "passive calls expose the site and return link or successor.";
+    retained_controller_pair_checks_worker_switch("worker switches expose") =>
+        "worker switches expose the selector or successor.";
+    retained_controller_pair_checks_saved_caller("child exit exposes the saved site") =>
+        "child exit exposes the saved site and link or pop result.";
     retained_controller_pair_checks_passive_counter("wrapper jumps and passive calls") =>
         "wrapper jumps and passive calls preserve the write count.";
     retained_controller_pair_checks_range_projection("typed range projection") =>
@@ -3402,6 +3465,52 @@ receipt_rejections! {
         "missing ReturnReadSpec declaration Update.Machine.Memory.fromFrame";
     retained_controller_pair_requires_wrapper_control_source("Update.Machine.Caller.FrameSource") =>
         "missing ReturnFrameSpec declaration Update.Machine.Caller.FrameSource";
+    retained_controller_pair_requires_wrapper_choice("Update.Machine.Caller.choice") =>
+        "missing ReturnFrameSpec declaration Update.Machine.Caller.choice";
+    retained_controller_pair_requires_wrapper_scalar("Update.Machine.Caller.sameDiscr") =>
+        "missing ReturnFrameSpec declaration Update.Machine.Caller.sameDiscr";
+    retained_controller_pair_requires_wrapper_switch("Update.Machine.Caller.checkSwitch") =>
+        "missing ReturnFrameSpec declaration Update.Machine.Caller.checkSwitch";
+    retained_controller_pair_requires_suspended("Update.Machine.Engine.suspended") =>
+        "missing MachineRunSpec declaration Update.Machine.Engine.suspended";
+    retained_controller_pair_requires_suspended_tb("Update.Machine.suspendedTb") =>
+        "missing MachineRunSpec declaration Update.Machine.suspendedTb";
+    retained_controller_pair_requires_local_step("EditCheck.Worker.localStep") =>
+        "missing EditAdvanceSpec declaration EditCheck.Worker.localStep";
+    retained_controller_pair_requires_worker_switch("Update.Machine.Caller.workerSwitch") =>
+        "missing ReturnFrameSpec declaration Update.Machine.Caller.workerSwitch";
+    retained_controller_pair_requires_case_source("EditCheck.Case.source") =>
+        "missing EditFrameSpec declaration EditCheck.Case.source";
+    retained_controller_pair_requires_control_evidence("EditCheck.Case.control") =>
+        "missing EditFrameSpec declaration EditCheck.Case.control";
+    retained_controller_pair_requires_call_path("EditCheck.Case.trail") =>
+        "missing EditFrameSpec declaration EditCheck.Case.trail";
+    retained_controller_pair_requires_worker_callback("EditCheck.callback") =>
+        "missing EditFrameSpec declaration EditCheck.callback";
+    retained_controller_pair_requires_worker_release("EditCheck.release") =>
+        "missing EditFrameSpec declaration EditCheck.release";
+    retained_controller_pair_requires_header_page_val("Update.Machine.Header.Fields.pageVal") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.Fields.pageVal";
+    retained_controller_pair_requires_header_sum_val("Update.Machine.Header.Fields.sumVal") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.Fields.sumVal";
+    retained_controller_pair_requires_header_count_val("Update.Machine.Header.Fields.countVal") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.Fields.countVal";
+    retained_controller_pair_requires_header_valid("Update.Machine.Header.Fields.valid") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.Fields.valid";
+    retained_controller_pair_requires_header_initial("Update.Machine.Header.Fields.initial") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.Fields.initial";
+    retained_controller_pair_requires_header_args("Update.Machine.Header.Fields.args") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.Fields.args";
+    retained_controller_pair_requires_header_unpack("Update.Machine.Header.unpack") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.unpack";
+    retained_controller_pair_requires_header_returned("Update.Machine.Header.returned") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.returned";
+    retained_controller_pair_requires_header_observed("Update.Machine.Header.observed") =>
+        "missing HeaderFrameSpec declaration Update.Machine.Header.observed";
+    retained_controller_pair_requires_worker_resume("Update.Descent.Versioned.Resume") =>
+        "missing VersionedSpec declaration Update.Descent.Versioned.Resume";
+    retained_controller_pair_requires_parked("Update.Machine.Caller.parked") =>
+        "missing ReturnFrameSpec declaration Update.Machine.Caller.parked";
     retained_controller_pair_requires_wrapper_transfers("Update.Machine.Caller.FrameLocal") =>
         "missing ReturnFrameSpec declaration Update.Machine.Caller.FrameLocal";
     retained_controller_pair_requires_wrapper_destination_rule(

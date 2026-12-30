@@ -48,6 +48,6 @@ theorem positionChecked {s} (posted : position fixed s = 1) :
 noncomputable def test : EditCheck.Case State :=
   ⟨engine fixed, insertId fixed, fixed, c fixed, input fixed, resume fixed,
     FirstInsert.grantPages,
-    some (position fixed, fun m => (saved fixed m).toNat), []⟩
+    some (position fixed, fun m => (saved fixed m).toNat), [], .installed⟩
 
 end FirstInsert

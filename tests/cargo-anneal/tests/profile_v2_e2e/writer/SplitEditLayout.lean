@@ -30,7 +30,7 @@ noncomputable def savedOnReturn (m : CallerMemory) :=
 
 noncomputable def test : EditCheck.Case State :=
   ⟨engine, 7, true, c, input, resume, splitPages,
-    some (saved ∘ memory, savedOnReturn), []⟩
+    some (saved ∘ memory, savedOnReturn), [], .installed⟩
 
 def budget := 16000
 

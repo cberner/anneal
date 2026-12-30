@@ -92,7 +92,7 @@ noncomputable def position (s : State) :=
 noncomputable def engine := SlotScan.run (insertId false)
 noncomputable def test : EditCheck.Case State :=
   ⟨engine, insertId false, false, file.format, input, WriterPage.resume engine answer, pages,
-    some (position, fun m => (saved m).toNat), []⟩
+    some (position, fun m => (saved m).toNat), [], .installed⟩
 
 noncomputable def tip : TreeFlow.Cascade.Tip :=
   ⟨⟨file.format, page, image, 999, 0, key, value⟩, true, true, true,

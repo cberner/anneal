@@ -194,8 +194,12 @@ private theorem wrappers {source : FrameSource}
     FrameLocal e (choose e a f) id m l input source reads := by
   constructor
   · intro _ _ _ _ _ _ _ past op lead
-    exact ((seen start past).lead lead).moves fun k ok =>
-      (valid k).jump _ _ _ _ _ _ _ ok op lead
+    have h := (seen start past).lead lead
+    cases source with
+    | observed => exact h.moves fun k ok => (valid k).jump _ _ _ _ _ _ _ ok op lead
+    | installed =>
+      obtain ⟨k, ok⟩ := h.one
+      exact (valid k).jump _ _ _ _ _ _ _ ok op lead
   · intro _ _ _ _ _ _ _ _ _ _ _ _ past op diff call lead
     have h := (seen start past).lead lead
     obtain ⟨k, ok⟩ := h.one
@@ -220,8 +224,14 @@ private theorem wrappers {source : FrameSource}
         ((valid j).child _ _ _ _ _ _ _ _ _ w op lead).2.2⟩
     | installed => exact (valid k).child _ _ _ _ _ _ _ _ _ ok op lead
   · intro _ _ _ _ _ _ _ _ _ _ _ _ past op lead go last
-    exact ((((seen start past).lead lead).tick go).span last.1).moves fun k ok =>
-      (valid k).back _ _ _ _ _ _ _ _ _ _ _ _ ok.1 op lead go ⟨ok.2, last.2⟩
+    have span := (((seen start past).lead lead).tick go).span last.1
+    cases source with
+    | observed =>
+      exact span.moves fun k ok =>
+        (valid k).back _ _ _ _ _ _ _ _ _ _ _ _ ok.1 op lead go ⟨ok.2, last.2⟩
+    | installed =>
+      obtain ⟨k, ok, run⟩ := span.one
+      exact (valid k).back _ _ _ _ _ _ _ _ _ _ _ _ ok op lead go ⟨run, last.2⟩
   · intro _ _ _ _ _ _ _ past op lead
     obtain ⟨k, ok⟩ := (seen start past).one
     exact (valid k).close _ _ _ _ _ _ _ ok op lead
@@ -280,12 +290,15 @@ private theorem kept (start : Included e f input part)
     WrapperStore.Kept e (choose e a f) id m l input := by
   refine ⟨?_, wrappers start (fun k => (valid k).2)⟩
   constructor
-  · intro _ _ _ _ _ _ _ past op lead step
+  · intro _ _ _ _ _ _ _ _ past op lead step
     obtain ⟨k, ok⟩ := (seen start past).one
     exact (valid k).1.jump ok op lead step
-  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ past op diff call lead path
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ past op diff call lead path
     obtain ⟨k, ok, run⟩ := (((seen start past).lead lead).segment path).one
     exact (valid k).1.other ok op diff call lead run
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ past op lead go last
+    obtain ⟨k, ok, run⟩ := ((((seen start past).lead lead).tick go).span last.1).one
+    exact (valid k).1.back ok op lead go ⟨run, last.2⟩
 
 variable {pos : σ → Nat} {h : Payment.History τ} {key : Bytes}
   {task : Descent.Subcall} {fixed : Bool}

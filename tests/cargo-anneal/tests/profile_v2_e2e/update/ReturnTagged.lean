@@ -19,7 +19,8 @@ variable {σ τ : Type} {e : Engine σ} {h : Service σ} {start x y z : σ}
 private noncomputable def taggedProgram (p : Program) (facts : TbProgramMeta) :
     Engine StateTb :=
   ⟨p, initStateTbWith p facts, fun s => s.frames.head?.map FrameTb.frame,
-    fun s => s.frames.length, evalStepTbWith p facts 0, StateTb.mem, argumentsTb p⟩
+    fun s => s.frames.length, evalStepTbWith p facts 0, StateTb.mem, argumentsTb p,
+    suspendedTb⟩
 
 private theorem carried {p : Program} {facts : TbProgramMeta}
     {s : StateTb} {f : FrameTb} {rest : List FrameTb} {n}

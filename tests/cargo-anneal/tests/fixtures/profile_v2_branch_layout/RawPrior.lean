@@ -116,10 +116,12 @@ theorem later (a : Args) (h : Running d (some a.key) page s x ls)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (sub (n := 1) fit (by decide) pos))
     (pair_ok prev) (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok prev)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
   exact readEnd (s := s) (x := z) (t := x.next) a (h.extend vz grows)
     eq ((grows.tip 1).trans tip) (yz.reader _ _ fresh) cert
@@ -151,6 +153,7 @@ theorem place (a : Args) (h : Running d (some a.key) page s x ls)
   intro y vy xy
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (gt (n := 0) fit (by decide))) rfl (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   have hy := h.extend vy xy
   have ky := k.extend xy
   have root := (xy.tip 1).trans tip
@@ -201,11 +204,13 @@ private theorem narrow (a : Args) (d : Data) (bound : a.stop < 4294967296)
     (TbTrace.argument rfl rfl rfl rfl rfl) rfl rfl
     (WriterArray.intTryFrom _ _ bound) rfl
     (WriterArray.success_ok bound) (LeafSlice.putLive rfl rfl) ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl
     (TbTrace.argument rfl rfl rfl rfl rfl) rfl rfl
     (WriterArray.resultUnwrap _ _ bound) rfl
     (WriterArray.u32_ok bound) (LeafSlice.putLive rfl rfl) ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact TbTrace.discard rfl rfl rfl rfl rfl rfl rfl next
 
 private theorem encode (a : Args) (d : Data) (bound : a.stop < 4294967296)
@@ -217,6 +222,7 @@ private theorem encode (a : Args) (d : Data) (bound : a.stop < 4294967296)
     (TbTrace.argument rfl rfl rfl rfl rfl) rfl rfl
     (WriterArray.intToLeBytes _ _ bound) rfl
     (WriterArray.array_ok _) (LeafSlice.putLive rfl rfl) ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact TbTrace.discard rfl rfl rfl rfl rfl rfl rfl next
 
 private abbrev measured (a : Args) (d : Data) :=
@@ -232,10 +238,12 @@ private theorem addStop (a : Args) (d : Data) (fit : a.stop < 2 ^ 64)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add start size fit)) (pair_ok fit)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fit)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
   exact TbTrace.discard rfl rfl rfl rfl rfl rfl rfl next
 
@@ -257,6 +265,7 @@ theorem measure (a : Args)
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok start)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 2 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl

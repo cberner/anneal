@@ -48,11 +48,14 @@ theorem run {d : Data} {s : StateTb} (h : Ready d s) {i : Nat}
     (fun _ e => Option.some.inj e ▸ small), result, ?_⟩
   intro root x t live stack post next
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (SharedArith.eq (n := 0) small (by decide)))
     rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   cases i with
   | zero =>
     refine steps 3 rfl ?_
@@ -60,10 +63,12 @@ theorem run {d : Data} {s : StateTb} (h : Ready d s) {i : Nat}
     refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
       rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
     intro y ok grows fresh
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine BranchCall.invoke h (live.extend ok grows) fresh sectionCall
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
     intro z valid more
     refine steps 3 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     exact next z valid (grows.trans more) 7 1 _ _ _ rfl rfl rfl rfl rfl rfl
       (fun _ => rfl)
   | succ j =>
@@ -74,25 +79,33 @@ theorem run {d : Data} {s : StateTb} (h : Ready d s) {i : Nat}
     refine SharedSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
       rfl rfl (BranchCount.reborrow h live rfl rfl rfl) rfl rfl rfl ?_
     intro y ok grows fresh
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 2 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok small) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl
       (binary rfl rfl (sub (n := 1) small (by decide) (Nat.succ_pos j)))
       (pair_ok fits) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok fits) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine BranchCall.invoke h (live.extend ok grows) fresh (ends j prev)
       rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl ?_
     intro z valid more
     refine steps 2 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
       (unwrap _ result) rfl result.typed rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 3 rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     exact next z valid (grows.trans more) 7 1 _ _ _ rfl rfl rfl rfl rfl rfl
       (fun _ => rfl)
 

@@ -151,13 +151,27 @@ theorem keepResumeEditTb :
     Tagged (rest.length + 1) (resumeEditTb body f rest st via dst dstTy exit
       ret v tag) := by
   unfold resumeEditTb
-  repeat' first
-    | exact .fault
-    | exact keepFinishEditTb
-    | exact keepFinishInsertTb
-    | apply branch
-    | dsimp only
-    | split
+  -- Each adapter needs its own pending continuation. An inspection
+  -- callback must also return unit before the saved value is read.
+  cases via <;> try exact .fault
+  all_goals
+    rcases f.pending with _ | saved <;> try exact .fault
+    cases saved <;> try exact .fault
+  case resultInspectErr.some.inspect =>
+    cases v <;> try exact .fault
+    repeat' first
+      | exact .fault
+      | exact keepFinishEditTb
+      | dsimp only
+      | split
+  all_goals
+    repeat' first
+      | exact .fault
+      | exact keepFinishEditTb
+      | exact keepFinishInsertTb
+      | apply branch
+      | dsimp only
+      | split
 
 theorem keepStartChildChainTb :
     Tagged (rest.length + 1) (startChildChainTb admitted progMeta p body f
@@ -179,6 +193,7 @@ theorem keepStartChildChainTb :
   cases ptr <;> try exact .fault
   cases tail <;> try exact .fault
   rcases tags with _ | ⟨_, _ | _⟩ <;> try exact .fault
+  cases Trusted.MirSemantics.getElem? p.bodies inserted <;> try exact .fault
   repeat' first
     | exact .fault
     | exact keepEnterCalleeTb

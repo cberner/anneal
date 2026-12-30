@@ -23,7 +23,7 @@ structure Building (fixed : Bool) (source : StateTb) (n k : Nat) (ids : List Nat
 
 theorem Through.beginBuild (p : Through fixed n ids x) :
     Building fixed x n 0 ids x :=
-  ⟨p, fun _ _ _ h => h⟩
+  ⟨p, fun _ _ _ _ h => h⟩
 
 theorem Building.next (p : Building fixed x n k ids y) (m : Nat) (more : List Nat)
     (got : segment (test fixed) m more y = some z) :
@@ -31,13 +31,13 @@ theorem Building.next (p : Building fixed x n k ids y) (m : Nat) (more : List Na
   obtain ⟨hit, paid⟩ := joined _ got
   exact ⟨p.raw.next m more hit, p.path.next (prefixOf paid)⟩
 
-noncomputable def leave (fixed : Bool) (m : Nat) (y : StateTb) :=
-  finish (test fixed) 3 skip m y ()
+noncomputable def leave (fixed : Bool) (m : Nat) (x y : StateTb) :=
+  finish (test fixed) 3 skip m y () (linked (task fixed) x)
 
 theorem Building.returned (p : Building fixed x n k ids y)
     (atLeaf : enterLeaf fixed = some x) (depth : (machine fixed).depth x = 3)
     (m : Nat) (budget : 3600 = m + k)
-    (last : leave fixed m y = some (z, ())) {view read page out : StateTb}
+    (last : leave fixed m x y = some (z, ())) {view read page out : StateTb}
     (post : resumed fixed z = some (proposed fixed z))
     (built : afterBuild fixed z = some (beforeView fixed view))
     (seen : viewing fixed view = some (beforeRead fixed read))
@@ -46,7 +46,7 @@ theorem Building.returned (p : Building fixed x n k ids y)
     (accepted : wrappers fixed out = true) :
     (task fixed).check (method fixed) (init fixed) = true := by
   have observed := Prefix.finished (w := task fixed) p.path depth budget last
-  exact splitAtCall (stop := builder) atLeaf observed.valid post
+  exact splitAtCall (stop := builder) atLeaf observed.2 post
     (continued built (continued seen (continued got exit))) accepted
 
 end FirstInsert.Tagged

@@ -22,7 +22,7 @@ noncomputable def test : EditCheck.Case StateTb :=
   ⟨machine fixed, insertId fixed, fixed, c fixed, input fixed,
     resume fixed, FirstInsert.grantPages,
     some (fun x => FirstInsert.positionIn fixed ⟨x.mem.allocations⟩,
-      fun m => (saved fixed m).toNat), []⟩
+      fun m => (saved fixed m).toNat), [], .installed⟩
 
 noncomputable def task : Worker StateTb :=
   ⟨test fixed, workerId fixed, body fixed, schedule fixed, 3600, none⟩

@@ -10,6 +10,7 @@ prelude
 import WrapperStoreSpec
 import ExitSpec
 import ReturnBlocks
+import EditFrame
 
 namespace Update.Machine.Caller.WrapperStore
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
@@ -61,11 +62,11 @@ private theorem live (links : Linked e a id m l input)
   | jump path step lead tick ih =>
     intro off
     cases off
-    exact moved (ih rfl) (links.jump path step lead tick)
+    exact moved (ih rfl) ((links.jump path step lead tick).2 rfl)
   | other path step other call lead span ih =>
     intro off
     cases off
-    exact moved (ih rfl) (links.other path step other call lead span)
+    exact moved (ih rfl) ((links.other path step other call lead span).2 rfl)
   | @back pc s x t args dst j z y last v cell w path step pre tick exit pop ih =>
     intro _
     obtain ⟨away, place⟩ := links.child path step pre
@@ -142,23 +143,121 @@ private theorem transport {next : σ → σ → Regs → Data → Prop}
   obtain ⟨value, same⟩ := finalValues (links.ending seen step lead) step
   exact ⟨rfl, ret, change _ _ _ _ (answer v value) (cell.trans same.symm) close⟩
 
+-- A nonempty segment ends with exactly this step, even if it
+-- traverses other calls first. Carry the actual incoming state.
+private theorem lastStep {x y : σ} {path d}
+    (seg : Segment e a.service d x y path) :
+    ∃ last, path.getLast? = some (last, y) ∧ Next e a.service last y := by
+  induction seg with
+  | stop step _ => exact ⟨_, rfl, step⟩
+  | @more x mid z path _ _ _ ih =>
+    obtain ⟨last, endAt, step⟩ := ih
+    refine ⟨last, ?_, step⟩
+    cases path with
+    | nil => cases endAt
+    | cons => exact endAt
+
+-- The saved caller is relevant only when the first step enters
+-- the callee. A one-step reply must come from a service at this
+-- exact call. It cannot come from an interpreter push.
+theorem continued {z y : σ} {dst j path}
+    (push : CallPush.Law e) (pop : CallPop.Law e)
+    (observed : EditCheck.callback e id dst j z path = true)
+    (seg : Segment e a.service (e.depth z) z y path) :
+    Here e id j 0 y := by
+  unfold EditCheck.callback at observed
+  split at observed
+  · rename_i f first more active
+    split at observed
+    · rename_i body plain source
+      split at observed
+      · rename_i bb pos
+        split at observed
+        · rename_i raw args out next direct
+          simp only [Bool.and_eq_true, Nat.beq_eq] at observed
+          obtain ⟨⟨⟨⟨nm, atEnd⟩, rfl⟩, rfl⟩, ok⟩ := observed
+          have site : CallPush.Site e z raw args ⟨out, []⟩ next :=
+            ⟨_, _, _, active, plain, source, pos, atEnd, direct⟩
+          cases seg with
+          | stop step depth =>
+            cases step with
+            | tick tick =>
+              have pushed := push site
+              rw [tick] at pushed
+              cases pushed with
+              | enter _ grew =>
+                exact False.elim (Nat.ne_of_lt (Nat.lt_succ_self _) (depth.symm.trans grew))
+            | external call _ =>
+              obtain ⟨_, _, _, _, _, _, start, _, bodyAt, blockAt, _, op, _, here, _⟩ :=
+                call
+              cases Option.some.inj (active.symm.trans start)
+              cases Option.some.inj (source.symm.trans bodyAt)
+              cases Option.some.inj (pos.symm.trans blockAt)
+              cases direct.symm.trans op
+              rw [nm] at here
+              exact here
+          | more _ _ rest =>
+            obtain ⟨last, got, step⟩ := lastStep (a := a) rest
+            rw [got] at ok
+            have facts := Bool.and_eq_true _ _ |>.mp ok
+            simp only [activeFrameBody, plain, nm, standardIndex] at source
+            have moved := CallPop.moves (h := a.service) pop
+              (EditCheck.returned facts.1) facts.2 source pos direct
+            exact (moved.2 y step).2.2
+        · cases observed
+      · cases observed
+    · cases observed
+  · cases observed
+
 private theorem recover (code : ReturnBlocks.Wrapper e id m l)
+    (links : Links e a id m l input)
     (base : FrameLocal e a id m l input .installed (fun _ => reads)) :
     FrameRules e a id m l input reads := by
-  refine ⟨base.jump, ?_, ?_, base.back, ?_⟩
+  constructor
+  · intro pc s due x t j z seen step lead
+    have next := code.jump (h := a.service) step lead fun _ tick =>
+      (links.jump seen step lead tick).1
+    refine ⟨next.1, ?_⟩
+    intro y go
+    obtain ⟨tick, same, here⟩ := next.2 y go
+    exact ⟨tick, same, base.jump _ _ _ _ _ _ _ seen step lead y tick, here⟩
   · intro pc s due x t name args dst j v edit z seen step diff call lead
-    obtain ⟨_, site⟩ := code.call step lead
+    obtain ⟨_, site, _⟩ := code.call step lead
     obtain ⟨inputs, after⟩ :=
       base.other _ _ _ _ _ _ _ _ _ _ _ _ seen step diff call lead
-    exact ⟨⟨CallPush.stays code.motion site, inputs⟩, after⟩
+    refine ⟨⟨CallPush.stays code.motion site, inputs⟩, ?_⟩
+    intro y path seg
+    obtain ⟨value, held⟩ := after y path seg
+    refine ⟨value, held, ?_⟩
+    rcases (links.other seen step diff call lead seg).1 with checked | here
+    · exact continued (a := a) code.motion code.pop checked seg
+    · exact here
   · intro pc s due x t args dst j z seen step lead
-    obtain ⟨_, site⟩ := code.call step lead
+    obtain ⟨_, site, _⟩ := code.call step lead
     obtain ⟨inputs, keep⟩ := base.child _ _ _ _ _ _ _ _ _ seen step lead
     have down := CallPush.push (h := a.service) code.motion site code.privateChild
     refine ⟨code.entry.single seen step, inputs, down.1, ?_⟩
     intro y move
     obtain ⟨tick, grows, here, f, active, place, next⟩ := down.2 y move
     exact ⟨tick, grows, keep y f tick active place next, here⟩
+  · intro pc s x t args dst j z y last v cell seen step lead tick exit
+    obtain ⟨_, _, pop⟩ := code.call step lead
+    have move : Moves e a.service last fun w =>
+        e.tick last = .step w ∧ e.depth y = e.depth w + 1 ∧ Here e id j 0 w := by
+      rcases links.back seen step lead tick exit with ready | prior
+      · rw [← exit.2.1]
+        exact pop exit.2.2.1 ready
+      · refine ⟨prior.1, ?_⟩
+        intro w go
+        cases go with
+        | tick next => exact ⟨next, prior.2 w next⟩
+        | external call _ => exact False.elim (ReturnSlot.noCall exit.2.2.1 call)
+    refine ⟨move.1, ?_⟩
+    intro w go
+    obtain ⟨next, depth, here⟩ := move.2 w go
+    obtain ⟨state, value, root⟩ :=
+      base.back _ _ _ _ _ _ _ _ _ _ _ _ seen step lead tick exit w next
+    exact ⟨next, depth, state, value, root, here⟩
   intro pc s due x t v z seen step lead
   exact ⟨code.entry.finished seen step, (code.close step lead).1,
     base.close _ _ _ _ _ _ _ seen step lead⟩
@@ -166,20 +265,30 @@ private theorem recover (code : ReturnBlocks.Wrapper e id m l)
 private theorem observe (base : FrameRules e a id m l input reads) :
     FrameLocal e a id m l input .installed (fun _ => reads) :=
   by
-    refine ⟨base.jump, ?_, ?_, base.back, ?_⟩
+    constructor
+    · intro _ _ _ _ _ _ _ path step lead y tick
+      have go := base.jump _ _ _ _ _ _ _ path step lead
+      exact (go.2 y (.tick tick)).2.2.1
     · intro _ _ _ _ _ _ _ _ _ _ _ _ path step diff call lead
       obtain ⟨⟨_, sent⟩, after⟩ :=
         base.other _ _ _ _ _ _ _ _ _ _ _ _ path step diff call lead
-      exact ⟨sent, after⟩
+      refine ⟨sent, ?_⟩
+      intro y path seg
+      obtain ⟨value, held, _⟩ := after y path seg
+      exact ⟨value, held⟩
     · intro _ _ _ _ _ _ _ _ _ path step lead
       obtain ⟨_, sent, down⟩ := base.child _ _ _ _ _ _ _ _ _ path step lead
       exact ⟨sent, fun y _ tick _ _ _ => (down.2 y (.tick tick)).2.2.1⟩
+    · intro _ _ _ _ _ _ _ _ _ _ _ _ path step lead tick exit w next
+      have go := base.back _ _ _ _ _ _ _ _ _ _ _ _ path step lead tick exit
+      obtain ⟨_, _, state, reg, cell, _⟩ := go.2 w (.tick next)
+      exact ⟨state, reg, cell⟩
     intro _ _ _ _ _ _ _ path step lead
     exact (base.close _ _ _ _ _ _ _ path step lead).2.2
 
 theorem Kept.complete (h : Kept e a id m l input)
     (tail : ReturnBlocks.Wrapper e id m l) : FrameABI e a id m l input := by
-  apply transport (linked h.1 tail) (recover tail h.2)
+  apply transport (linked h.1 tail) (recover tail h.1 h.2)
   intro x z t v reg cell seen
   exact ⟨seen.1, seen.2.1, seen.2.2.1.trans reg, seen.2.2.2.trans cell⟩
 
@@ -192,7 +301,7 @@ theorem keptAt (links : Linked e a id m l input) (base : FrameABI e a id m l inp
 theorem Read.complete (h : Read e a id m input reader)
     (tail : ReturnBlocks.Wrapper e id m m.outer) :
     ReturnSlot.Frame e a id m input reader := by
-  apply transport (linked h.1 tail) (recover tail h.2)
+  apply transport (linked h.1 tail) (recover tail h.1 h.2)
   intro x z t v reg cell seen
   refine ⟨seen.1, ?_⟩
   intro out raw

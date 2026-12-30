@@ -21,6 +21,11 @@
 -- anneal-assumes read separators and split keys of at most 3221225472 bytes.
 -- anneal-assumes read leaf pairs of at most 4294967283 bytes.
 -- anneal-assumes correct key order, path, search slots, hits and gaps.
+-- anneal-assumes a flush saves the original path, leaf and retained rows.
+-- anneal-assumes the gap uses the earlier leaf at a leaf boundary.
+-- anneal-assumes a nonempty run ordered with its neighbors across leaves.
+-- anneal-assumes flushes test whether the new bound is at most the old one.
+-- anneal-assumes a flush supplies the exact run length and legal entry sizes.
 -- anneal-assumes single-key deletion selects the requested row on a hit.
 -- anneal-assumes distinct ancestors, valid siblings and ordered merge inputs.
 -- anneal-assumes separator calls use adjacent extrema and the proved policy.

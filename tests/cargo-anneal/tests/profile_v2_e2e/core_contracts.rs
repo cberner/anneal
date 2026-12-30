@@ -641,13 +641,18 @@ fn disclosed_spec(
     for line in head.lines().filter_map(|x| x.strip_prefix("-- anneal-assumes ")) {
         assert!(expected.insert(line.to_owned()));
     }
-    assert_eq!(expected.len(), 59);
+    assert_eq!(expected.len(), 64);
     for required in [
         "a successful, isolated, 64-bit mutator value projection.",
         "guard release publishes the one delayed erase when due.",
         "the returned insert guard is released without mutation.",
         "leaf and branch copies get the exact original extent.",
         "tree height below 2^64 on a successful deletion hit.",
+        "a flush saves the original path, leaf and retained rows.",
+        "the gap uses the earlier leaf at a leaf boundary.",
+        "a nonempty run ordered with its neighbors across leaves.",
+        "flushes test whether the new bound is at most the old one.",
+        "a flush supplies the exact run length and legal entry sizes.",
         "cache writes and retirements follow Flush on release.",
         "recursive MIR returns and edits refine Pushed and Pulled.",
         "exclusive drop at the original, unobserved address.",
@@ -1877,6 +1882,7 @@ fn packing_request(dir: &TempDir, mut request: Value, unit: PackingUnit<'_>) -> 
                     TreeEditSpec,
                     InsertTreeSpec,
                     DeleteTreeSpec,
+                    SpliceTreeSpec,
                     TreeCheckSpec,
                     EntryCodeSpec,
                     EntryNamesSpec,
@@ -1969,6 +1975,20 @@ fn packing_request(dir: &TempDir, mut request: Value, unit: PackingUnit<'_>) -> 
                     TreeEdits,
                     TreeReplace,
                     TreeGuard,
+                    SpliceForest,
+                    SpliceWrites,
+                    SpliceSpine,
+                    SpliceGroups,
+                    SpliceSaved,
+                    SpliceArrays,
+                    SpliceWindow,
+                    SplicePartition,
+                    SpliceAscend,
+                    SpliceStored,
+                    SpliceGrowth,
+                    SpliceRaised,
+                    SpliceSparse,
+                    SpliceRedirect,
                     TreeCheckVerify,
                     EntryUnique,
                     EntryInsert,
@@ -2082,14 +2102,15 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, request: Value, unit: PackingU
     let mut args =
         vec!["--child-timeout-secs", "3600", "--lean-memory-mb", "4800", "--export-lean-lib"];
     // Ordered.verify includes the controller and every supplementary
-    // operation. The inspector needs more than 128 MiB and this proof
-    // export needs more than 256 MiB. Keep the other units on defaults.
+    // operation. The inspector needs more than 128 MiB. With the whole-tree
+    // splice proof the export exceeds 384 MiB. Allow 416 MiB for this
+    // export and keep the other units on defaults.
     if matches!(unit, PackingUnit::Update(_)) {
         args.extend([
             "--max-inspector-output-bytes",
             "268435456",
             "--max-proof-export-bytes",
-            "402653184",
+            "436207616",
         ]);
     }
     eprintln!(

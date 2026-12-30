@@ -3290,6 +3290,8 @@ fn omit_ordered_assumption(fragment: &str) {
 
 receipt_rejections! {
     omit_ordered_assumption;
+    retained_controller_pair_checks_flush_gap("the gap uses the earlier leaf") =>
+        "the gap uses the earlier leaf at a leaf boundary.";
     retained_controller_pair_checks_relocation_assumptions("page size at most 2^32") =>
         "Ordered.verify omitted Specification author assumes page size";
     retained_controller_pair_checks_recursive_batch("Table.Run and Table.ByService assume") =>
@@ -3371,6 +3373,10 @@ fn omit_ordered_declaration(name: &str) {
 
 receipt_rejections! {
     omit_ordered_declaration;
+    retained_controller_pair_requires_flush("TreeEdit.Flush.Preserve") =>
+        "missing SpliceTreeSpec declaration TreeEdit.Flush.Preserve";
+    retained_controller_pair_requires_flush_install("TreeFlow.SpliceRun.Batch.Installed") =>
+        "missing SpliceRunSpec declaration TreeFlow.SpliceRun.Batch.Installed";
     retained_ordered_pair_requires_controller("Direct.Mutator") =>
         "missing EntryCheckSpec declaration Direct.Mutator";
     retained_controller_pair_requires_held_version("Update.Descent.Versioned.Returned") =>

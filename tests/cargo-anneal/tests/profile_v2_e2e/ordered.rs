@@ -152,25 +152,26 @@ const LOOKUP: Capture = Capture {
 // from these roots. TableRead.Code checks the complete embedding.
 const TABLE_READS: Capture = Capture {
     modules: ["PublicMir", "PublicSeq"],
-    roots: 10,
-    bodies: 64,
+    roots: 14,
+    bodies: 77,
     select: |cmd, key| {
         select(cmd, TREE, &["new"], &[key, key]);
         select(cmd, GUARD, &["value"], &[key]);
         select(cmd, READ_ONLY, &["get"], &[key, key, key]);
+        select(cmd, READ_ONLY, &["first", "last"], &[key, key]);
         select(cmd, READ_ONLY_METADATA, &["len"], &[key, key]);
         let table = format!("table::ReadOnlyTable<{key}, {key}>");
         select(cmd, METADATA, &["is_empty"], &[&table]);
     },
     calls: &[
-        (10, RESOLVE),
-        (11, DROP_RESOLVER),
-        (15, READ_MUT),
-        (16, READ_PAGE),
-        (26, DROP_PAGE),
-        (34, CLONE_PAGE),
-        (62, READ_SNAPSHOT),
-        (63, DROP_TX),
+        (14, RESOLVE),
+        (15, DROP_RESOLVER),
+        (19, READ_MUT),
+        (20, READ_PAGE),
+        (22, CLONE_PAGE),
+        (36, DROP_PAGE),
+        (75, READ_SNAPSHOT),
+        (76, DROP_TX),
     ],
     types: LOOKUP.types,
 };
@@ -703,14 +704,25 @@ pub(crate) fn update_inputs(
 // checks. Inventory binds the generated programs separately.
 fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
     point_modules(&mut add);
+    modules!(add, "proof", "point", PointExamples);
     edit_modules(&mut add);
     native_inputs(&mut add);
     range_modules(&mut add);
     modules!(add, "specification", "cursor", TypedRangeSpec);
     modules!(add, "proof", "cursor", TypedRange);
     relocate_modules(&mut add);
-    modules!(add, "specification", "ordered", ModeSpec, TableReadSpec, OrderedSpec);
+    modules!(add, "specification", "ordered", ModeSpec, TableReadSpec, EndpointSpec, OrderedSpec);
     modules!(add, "proof", "ordered", TableReadCode, TableMetadata, TableReadLaws);
+    modules!(
+        add,
+        "proof",
+        "ordered",
+        EndpointCalls,
+        EndpointLeaf,
+        EndpointBranch,
+        EndpointRows,
+        EndpointClient,
+    );
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
 }
@@ -1791,19 +1803,21 @@ fn table_scan(tb: bool) -> serde_json::Value {
     let instances = inventory::instances(&manifest);
     assert_eq!(
         inventory::definition_digest(&instances),
-        "118eb9029aeae82312cbaa580b00aa67ddafa672adaa29600c99353e19e34144",
+        "361f5f7a1a6e7a35763913937a4d4f9b44f475fbc460c60d3314769155dc855e",
     );
     let sites = inventory::refusal_sites(&instances, &raw);
     let expected = if tb {
-        "ae76ef257986f38a51274a2f4c9882ebd83e24d5bdfa38db1b21b15bdeb76135"
+        "bf1318b8751be3a877a80bd628f6e836aa8e551837f6198edc28083daf9f95ca"
     } else {
-        "47fa787958ea113601e05ad6ea6edd3eb20f8b02b983147172faf82faf0cc753"
+        "fac4b663871355047f4e276b54f794a7fd295e3e84f0f1fca375277828a71725"
     };
     assert_eq!(sites["sites_sha256"], expected, "changed table refusals: {sites}");
     // Link each public definition to a required part of the ordered
     // theorem. Capture alone makes no claim about the method's result.
     let claims = std::collections::BTreeMap::from([
         (format!("{READ_ONLY}::get"), "TableRead.Get"),
+        (format!("{READ_ONLY}::first"), "TableRead.Edge.First"),
+        (format!("{READ_ONLY}::last"), "TableRead.Edge.Last"),
         (format!("{READ_ONLY_METADATA}::len"), "TableRead.Length"),
         (format!("{METADATA}::is_empty"), "TableRead.IsEmpty"),
     ]);
@@ -2149,7 +2163,9 @@ impl Scope {
         comparison, reference, field and projection assumptions are in PointSpec.";
         const TABLE: &str = "TableRead.Law covers an open ReadOnlyTable and its cached tree \
         sharing the same transaction. The get argument uses reflexive Borrow. \
-        The count and cache describe the same immutable rows as the point lookup.";
+        The count and cache describe the same immutable rows as the point lookup. \
+        TableRead.Edge.Law uses the same field, page and lifetime contracts for \
+        the first and last key and value guards.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -3505,6 +3521,14 @@ receipt_rejections! {
         "missing TableReadSpec declaration TableRead.Get";
     retained_pair_requires_public_is_empty("TableRead.IsEmpty") =>
         "missing TableReadSpec declaration TableRead.IsEmpty";
+    retained_pair_requires_endpoint_run("TableRead.Edge.Read") =>
+        "missing EndpointSpec declaration TableRead.Edge.Read";
+    retained_pair_requires_first("TableRead.Edge.First") =>
+        "missing EndpointSpec declaration TableRead.Edge.First";
+    retained_pair_requires_last("TableRead.Edge.Last") =>
+        "missing EndpointSpec declaration TableRead.Edge.Last";
+    retained_pair_requires_endpoint_law("TableRead.Edge.Law") =>
+        "missing EndpointSpec declaration TableRead.Edge.Law";
     retained_controller_pair_requires_range_named("Scan.Typed.Named") =>
         "missing TypedRangeSpec declaration Scan.Typed.Named";
     retained_controller_pair_requires_range_map_bound("Scan.Typed.mapBound") =>

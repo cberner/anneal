@@ -21,6 +21,7 @@ import UpdateCheckSpec
 import ScanSpec
 import TypedRangeSpec
 import TableReadSpec
+import EndpointSpec
 import RelocSpec
 
 namespace Ordered
@@ -275,6 +276,6 @@ open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=
   { Update.specs with property := fun p =>
       Update.specs.property p ∧ Production ∧ General ∧ Native ∧
-      TableRead.Law ∧ RunModes }
+      TableRead.Law ∧ TableRead.Edge.Law ∧ RunModes }
 
 end Ordered

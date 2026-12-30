@@ -10,6 +10,8 @@ prelude
 import ModeClient
 import OrderedKeys
 import TableReadLaws
+import EndpointRows
+import EndpointClient
 
 namespace Ordered
 open Trusted.MirSemantics
@@ -21,11 +23,12 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
   have observations := production result.2.2.1.2.1
   exact ⟨scope, width, profile, present, entry, unique, safe,
     result, observations, general result.1.2.2.2.1,
-    native observations result.2.2.2.1, TableRead.law, CheckModes.checked⟩
+    native observations result.2.2.2.1, TableRead.law,
+    TableRead.Edge.law, CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :
     CheckModes.Selection :=
-  CheckModes.selected ok.2.2.2.2.2
+  CheckModes.selected ok.2.2.2.2.2.2
 
 open Spec Direct.Example
 

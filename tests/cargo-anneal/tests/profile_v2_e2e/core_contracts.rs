@@ -2245,7 +2245,7 @@ pub(crate) fn check_pinned_packing(dir: &TempDir, request: Value, unit: PackingU
             "--max-inspector-output-bytes",
             "268435456",
             "--max-proof-export-bytes",
-            "402653184",
+            "436207616",
         ]);
     }
     eprintln!(

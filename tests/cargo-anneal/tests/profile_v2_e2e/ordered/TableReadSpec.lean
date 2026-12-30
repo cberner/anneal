@@ -20,17 +20,18 @@ def program (tb : Bool) := if tb then PublicMir.program else PublicSeq.program
 -- From GetMir to the public capture. Include every reader, even the
 -- constructor, the guard decoder and the external page services.
 def slots : List Nat :=
-  [17, 19, 23, 27, 6, 7, 8, 9, 50, 57, 18, 20, 16, 24, 25, 10, 26, 28,
-    11, 12, 13, 14, 15, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-    44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 62, 63]
+  [24, 26, 45, 46, 10, 11, 12, 13, 51, 56, 25, 27, 20, 33, 34, 14, 36, 44,
+    15, 16, 17, 18, 19, 57, 58, 59, 22, 39, 40, 42, 38, 41, 52, 60, 61, 62,
+    63, 64, 65, 67, 68, 37, 69, 70, 53, 54, 55, 71, 72, 73, 66, 74, 75, 76]
 
--- The remaining ten bodies are the six public entries, Btree::len
--- and its header reader for each key type.
+-- Check the ten public entries and their internal callees outside
+-- the lookup graph, including both recursive endpoint helpers.
 def Named (p : Program) :=
   let owner := stringAppend "rust-path-v1::<table::ReadOnlyTable<"
   let tree := stringAppend "rust-path-v1::tree_store::btree::Btree::<"
-  p.pointerWidthBits = 64 ∧ p.bodies.length = 64 ∧
-  [0, 1, 2, 3, 4, 5, 21, 22, 29, 30].map
+  p.pointerWidthBits = 64 ∧ p.bodies.length = 77 ∧
+  [2, 3, 6, 7, 8, 9, 30, 31, 49, 50, 0, 1, 4, 5, 21, 23, 28, 29, 32,
+    43, 47, 48, 35].map
     (fun i : Nat => p.bodies[i]?.map (fun b => (b.isExternal, b.identity))) =
     List.map (fun name => some (false, name)) [
       owner "&[u8], &[u8]> as table::ReadableTable<&[u8], &[u8]>>::get::<'_, &[u8]>",
@@ -41,7 +42,16 @@ def Named (p : Program) :=
       owner "u64, u64> as table::ReadableTableMetadata>::is_empty",
       tree "&[u8], &[u8]>::len", tree "u64, u64>::len",
       tree "&[u8], &[u8]>::len::{closure#0}",
-      tree "u64, u64>::len::{closure#0}"]
+      tree "u64, u64>::len::{closure#0}",
+      owner "&[u8], &[u8]> as table::ReadableTable<&[u8], &[u8]>>::first",
+      owner "u64, u64> as table::ReadableTable<u64, u64>>::first",
+      owner "&[u8], &[u8]> as table::ReadableTable<&[u8], &[u8]>>::last",
+      owner "u64, u64> as table::ReadableTable<u64, u64>>::last",
+      tree "&[u8], &[u8]>::first", tree "u64, u64>::first",
+      tree "&[u8], &[u8]>::last", tree "u64, u64>::last",
+      tree "&[u8], &[u8]>::first_helper", tree "u64, u64>::first_helper",
+      tree "&[u8], &[u8]>::last_helper", tree "u64, u64>::last_helper",
+      "rust-path-v1::tree_store::btree_base::LeafAccessor::<'a>::entry_ranges"]
 
 def Code :=
   PublicMir.program.mirProfileVersion = 3 ∧
@@ -67,14 +77,14 @@ def call (p : Program) (i : Nat) (ask : Point.Answers) : Point.Answers :=
 def closed : Point.Answers := fun _ _ _ => False
 
 def lengthCalls (p : Program) (fixed : Bool) :=
-  call p (if fixed then 22 else 21) (call p (if fixed then 30 else 29) closed)
+  call p (if fixed then 31 else 30) (call p (if fixed then 50 else 49) closed)
 
 def Length (p : Program) (fixed : Bool) (t : Data) :=
-  RunAt p (if fixed then 3 else 2) (lengthCalls p fixed) [t]
+  RunAt p (if fixed then 7 else 6) (lengthCalls p fixed) [t]
 
 def IsEmpty (p : Program) (fixed : Bool) (t : Data) :=
-  RunAt p (if fixed then 5 else 4)
-    (call p (if fixed then 3 else 2) (lengthCalls p fixed)) [t]
+  RunAt p (if fixed then 9 else 8)
+    (call p (if fixed then 7 else 6) (lengthCalls p fixed)) [t]
 
 def Metadata (p : Program) (fixed : Bool) (t : Data) (xs : List Entry) :=
   (∀ out, Length p fixed t out ↔ out = Point.ok (.word xs.length)) ∧
@@ -86,10 +96,10 @@ def Metadata (p : Program) (fixed : Bool) (t : Data) (xs : List Entry) :=
 -- tree and key. No bound on the recursive lookup comes from this fuel.
 def Forward (p : Program) (fixed : Bool) (name tree : Data) (k : Bytes) :=
   let key := Point.asValue fixed k
-  ∃ b, p.bodies[if fixed then 1 else 0]? = some b ∧
+  ∃ b, p.bodies[if fixed then 3 else 2]? = some b ∧
     b.argumentCount = 2 ∧ ∀ (f : Scan.Typed.Invoke) mapper,
       Scan.Typed.body f mapper b 4 0 (init [table name tree, key]) =
-        f (if fixed then 19 else 17) [tree, key]
+        f (if fixed then 26 else 24) [tree, key]
 
 -- Execute the wrapper with the answer from the well-founded lookup.
 -- The point contract also establishes the lifetime and decoding of
@@ -97,10 +107,10 @@ def Forward (p : Program) (fixed : Bool) (name tree : Data) (k : Bytes) :=
 def Get (p : Program) (fixed : Bool) (c : Config) (cmp : Compare)
     (s : Store) (name tree : Data) (k : Bytes) (fault : Point.Fault)
     (out : Data) :=
-  ∃ b reply, p.bodies[if fixed then 1 else 0]? = some b ∧
+  ∃ b reply, p.bodies[if fixed then 3 else 2]? = some b ∧
     Point.Execution fixed c cmp s fault tree k reply ∧
     ∀ (f : Scan.Typed.Invoke) mapper,
-      f (if fixed then 19 else 17) [tree, Point.asValue fixed k] = some reply →
+      f (if fixed then 26 else 24) [tree, Point.asValue fixed k] = some reply →
       Scan.Typed.body f mapper b 4 0
         (init [table name tree, Point.asValue fixed k]) = some out
 

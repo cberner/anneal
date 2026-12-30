@@ -14,7 +14,7 @@ import Init.Data.List.Lemmas
 namespace TableRead
 open Spec Dispatch Trusted.MirAst
 
-private theorem unique {p i ask args x y} (det : Point.Functional ask)
+theorem uniqueRun {p i ask args x y} (det : Point.Functional ask)
     (a : RunAt p i ask args x) (b : RunAt p i ask args y) : x = y := by
   obtain ⟨_, atSlot, _, _, run⟩ := a
   obtain ⟨_, same, _, _, other⟩ := b
@@ -23,14 +23,14 @@ private theorem unique {p i ask args x y} (det : Point.Functional ask)
 
 private theorem bind {ask} (det : Point.Functional ask) (p : Program) (i : Nat) :
     Point.Functional (call p i ask) :=
-  fun _ _ _ _ a b => unique det a.2 b.2
+  fun _ _ _ _ a b => uniqueRun det a.2 b.2
 
 private theorem single (p : Program) (fixed : Bool) :
     Point.Functional (lengthCalls p fixed) :=
   bind (bind (fun _ _ _ _ f => False.elim f) p _) p _
 
 private theorem returnsLength {p fixed n} {fields : List Data} (name : Data)
-    (run : lengthCalls (program p) fixed (if fixed then 22 else 21)
+    (run : lengthCalls (program p) fixed (if fixed then 31 else 30)
       [.fields fields] (Point.ok (.word n))) :
     Length (program p) fixed (table name (.fields fields))
       (Point.ok (.word n)) := by
@@ -53,8 +53,8 @@ private theorem metadata {tb fixed} {t : List Data} (xs : List Entry)
   have det := single (program tb) fixed
   have empty := returnsEmpty run
   rw [List.length_eq_zero_iff] at empty
-  exact ⟨fun _ => ⟨fun r => unique det r run, fun eq => eq.symm ▸ run⟩,
-    fun _ => ⟨fun r => unique (bind det _ _) r empty, fun eq => eq.symm ▸ empty⟩⟩
+  exact ⟨fun _ => ⟨fun r => uniqueRun det r run, fun eq => eq.symm ▸ run⟩,
+    fun _ => ⟨fun r => uniqueRun (bind det _ _) r empty, fun eq => eq.symm ▸ empty⟩⟩
 
 theorem empty (tb fixed : Bool) (name hint : Data) :
     Metadata (program tb) fixed

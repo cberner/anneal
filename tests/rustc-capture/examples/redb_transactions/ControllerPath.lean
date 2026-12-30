@@ -10,7 +10,7 @@ prelude
 import NativeRun
 
 namespace ControllerPath
-open Native
+open MirView
 
 -- An admitted invocation runs on the caller's concrete state. At each
 -- instruction the primitive receives the actual typed operation. The

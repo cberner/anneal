@@ -84,12 +84,12 @@ def observe (s : State M) (failed : Bool) : Option (Result M) :=
   | _ => none
 
 def applyLog (h : Header M) (v : Version M) (log : List Event) :=
-  (Native.trace body_stage []).bind fun fields =>
+  (MirView.trace body_stage []).bind fun fields =>
     let stored := fields.foldl (Publication.writePart v) (h.slots (!h.primary))
-    Native.fold (step stored) (initialState h) (log.filter relevant)
+    MirView.fold (step stored) (initialState h) (log.filter relevant)
 
-def execute (h : Header M) (v : Version M) (b : Native.Body) (ds : List Nat) :=
-  (Native.trace b ds).bind fun log =>
+def execute (h : Header M) (v : Version M) (b : MirView.Body) (ds : List Nat) :=
+  (MirView.trace b ds).bind fun log =>
     (reply log).bind fun failed =>
       (applyLog h v log).bind fun s => observe s failed
 
@@ -108,7 +108,7 @@ def rejected (h : Header M) (v : Version M) (e : Publication.Error) (two : Bool)
 def Before (h : Header M) (v : Version M) (cfg : Outcome.Policy) (two : Bool) :=
   let ds := Publication.choices cfg.shrink two cfg.shrunk
   let log := Publication.ready cfg.shrink two cfg.shrunk
-  Native.Returns body_publish (ds ++ [1]) (log ++ Publication.activate) ∧
+  MirView.Returns body_publish (ds ++ [1]) (log ++ Publication.activate) ∧
   (applyLog h v log).map (fun s => (s.exposed, s.releases)) = some (h, [])
 
 def Law :=

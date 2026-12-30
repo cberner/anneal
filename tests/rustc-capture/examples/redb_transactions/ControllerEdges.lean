@@ -10,7 +10,7 @@ prelude
 import ControllerPath
 
 namespace ControllerPath
-open Native
+open MirView
 
 variable {Mem : Type} {m : Machine Mem} {holds : Flow.Env → Mem → Prop}
   {x y : Mem} {e : Flow.Env}

@@ -8,7 +8,7 @@
 
 prelude
 import Ownership
-import EditMir
+import TxEditMir
 import PathMir
 import PackMir
 
@@ -78,11 +78,11 @@ def gate (site : Site) (owned eligible : Bool) : Option Action :=
   let test := [bit owned]
   let check := if owned then [1, bit eligible] else [0]
   match site with
-  | .insert => classify EditMir.insert 49 check 54 [88, 87] .copy
-  | .insertParent => classify EditMir.insert 324 test 327 [339] .copy
-  | .remove => classify EditMir.deleteOne 8 (1 :: check) 14 [37, 36] .copy
-  | .removeMany => classify EditMir.deleteMany 23 (1 :: check) 29 [43, 42] .copy
-  | .replaceChild => classify EditMir.replaceChild 13 test 15 [27] .copy
+  | .insert => classify TxEditMir.insert 49 check 54 [88, 87] .copy
+  | .insertParent => classify TxEditMir.insert 324 test 327 [339] .copy
+  | .remove => classify TxEditMir.deleteOne 8 (1 :: check) 14 [37, 36] .copy
+  | .removeMany => classify TxEditMir.deleteMany 23 (1 :: check) 29 [43, 42] .copy
+  | .replaceChild => classify TxEditMir.replaceChild 13 test 15 [27] .copy
   | .root => classify PathMir.rootMut 3 test 5 [12] .copy
   | .descend => classify PathMir.descend 22 test 24 [34] .copy
   | .replaceOnly => classify PathMir.replaceInPlace 0 test 3 [4] .reject
@@ -118,7 +118,7 @@ def DeletePlan.steps : DeletePlan → List Nat
 def retirePath (allow own key : Bool) (plan : DeletePlan) :=
   let ds := if allow then (if own then [1, 1, bit plan.fit] else [1, 0]) else [0]
   let env := put .input 4 (.lit (bit key))
-  resume EditMir.deleteOne (some 63) (.next 8 env (ds ++ plan.steps ++ [bit own]) id)
+  resume TxEditMir.deleteOne (some 63) (.next 8 env (ds ++ plan.steps ++ [bit own]) id)
 
 def retireGate (allow own key : Bool) (plan : DeletePlan) : Option Ledger.Fate :=
   if allow && own && plan.fit then none else

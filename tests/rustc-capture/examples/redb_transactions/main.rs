@@ -9,6 +9,9 @@
 //! Reproduce the transaction proof on unmodified redb by Christopher Berner
 //! and the redb contributors.
 //! <https://github.com/cberner/redb/tree/9203dbccaaf0021baab2898820f32888c4120197>
+//! is the original standalone pin. To reproduce both proofs set REDB_ROOT
+//! to the ordered-map checkout instead.
+//! <https://github.com/cberner/redb/tree/c64caaa41b960e0daa5bb3e06e91f88387c39dda>
 //! Use Anneal's pinned Lean, nightly-2026-05-31 with rustc-dev and the
 //! matching cargo-anneal and anneal-rustc-capture on PATH. From Anneal,
 //! set REDB_ROOT to that checkout and run the following in Bash.
@@ -36,6 +39,52 @@
 //! ANNEAL_TEST_REDB="$REDB_ROOT" cargo --config ci/test-profile.toml test \
 //!   --locked --offline -p anneal-rustc-capture-tests \
 //!   --example redb_transactions rejects_stale_projection -- --ignored
+//! ```
+//!
+//! For the joint replay use the ordered-map revision above in *both*
+//! passes, with the same binaries. Continue in the same shell. The two
+//! ignored tests verify the M3 pair, retain their checked contracts and
+//! export the inputs of Ordered.verify. The next request imports the
+//! actual specification and proof modules. It repeats capture, kernel
+//! replay and the independent checker on the composite theorem.
+//!
+//! ```text
+//! export ANNEAL_TEST_REDB="$REDB_ROOT" ANNEAL_SYSROOT="$sysroot"
+//! export ANNEAL_CAPTURE="$(command -v anneal-rustc-capture)"
+//! export ANNEAL_LEAN="$(command -v lean)"
+//! export ANNEAL_TEST_REDB_RECEIPTS="$out/pair"
+//! export ANNEAL_TEST_REDB_ORDERED_INPUTS="$out/ordered"
+//! mkdir "$out/pair"
+//! ci/anneal-lean-run --memory-max-mb 8000 --timeout 9600 -- \
+//!   cargo --config ci/test-profile.toml test --locked --offline \
+//!   -p cargo-anneal-tests --no-default-features --test profile_v2_e2e -- \
+//!   --ignored verifies_pinned_redb_mutator verifies_pinned_redb_update \
+//!   --test-threads=1 --nocapture
+//! cargo --config ci/test-profile.toml run --locked --offline \
+//!   -p anneal-rustc-capture-tests --example redb_transactions -- \
+//!   --join "$out/art" "$out/pair" "$out/ordered" "$out/combined"
+//! ci/anneal-lean-run --memory-max-mb 7400 --timeout 10800 -- \
+//!   cargo anneal verify --capture "$ANNEAL_CAPTURE" --sysroot "$sysroot" \
+//!   --lean "$ANNEAL_LEAN" --lean-memory-mb 6600 --child-timeout-secs 3600 \
+//!   --request "$out/combined/request.json" --artifacts "$out/joint" \
+//!   --receipt-out "$out/joint.json" --max-inspector-output-bytes 268435456 \
+//!   --max-proof-export-bytes 536870912 --export-lean-lib
+//! cargo anneal inspect "$out/joint.json" --verify-artifacts "$out/joint" \
+//!   --require-exact-artifacts --allow-anneal-unstable=capture_alpha \
+//!   --allow-anneal-unstable=mir_ast --allow-anneal-unstable=mir_semantics \
+//!   --allow-anneal-unstable=refinement
+//! cargo --config ci/test-profile.toml run --locked --offline \
+//!   -p anneal-rustc-capture-tests --example redb_transactions -- \
+//!   --check-join "$out/art" "$out/pair" "$out/ordered" "$out/joint"
+//! export ANNEAL_TEST_REDB_JOINT_LIB="$out/joint/lean-lib"
+//! name=redb::ordered::replays_joint_redb_transaction_edit
+//! client=(cargo --config ci/test-profile.toml test --locked --offline
+//!   -p cargo-anneal-tests --no-default-features --test profile_v2_e2e
+//!   -- --ignored --exact "$name")
+//! "${client[@]}" --list > "$out/joint-tests"
+//! grep -Fx "$name: test" "$out/joint-tests"
+//! ci/anneal-lean-run --memory-max-mb 8000 --timeout 2400 -- \
+//!   "${client[@]}" --test-threads=1 --nocapture
 //! ```
 //!
 //! Proof.verify proves Spec.specs for a selected unit of three transaction
@@ -86,10 +135,11 @@
 //!
 //! Outcome.lean combines the durability setter, dispatch, memory protocol,
 //! outer result and invalidation latch. Publication.lean interprets the
-//! header stores under lock. The failure cases use representative paths
-//! to the local error exits. Loop bodies and their exhaustion edges are
-//! checked separately. Quick repair forces the first flush on the paths
-//! reaching the second header write. Assume successful iterator and
+//! header stores under lock. The standalone theorem uses representative
+//! paths to local error exits. The joint theorem below covers all
+//! call-policy and service-error pairs. Loop bodies and their exhaustion
+//! edges are checked separately. Quick repair forces the first flush
+//! on paths reaching the second write. Assume successful iterator and
 //! service calls follow their specified control flow without panicking.
 //! Errors from the durable-id lookup or registration after a barrier
 //! are conservative service cases. The local lock implementations here
@@ -233,19 +283,279 @@
 //!
 //! Apply HistoryClient.lean for one fixed typed table. Other typed
 //! tables still have distinct handles and guard transfers. Project
-//! their values separately. The outstanding M3 obligations for this
-//! revision are directory and codec agreement (#141), point and cursor
-//! dispatch including iterator position (#169, #170), byte-level edit
-//! results, staging and lineage (#171), and relocation addresses, bytes
-//! and child updates (#172). QueryClient.lean proves the map, frame and
-//! traversal laws with Anneal.Redb. Captures from a different source
-//! revision cannot discharge these obligations by themselves. Exercise.lean
+//! their values separately. In the standalone proof the M3 interface
+//! remains a premise. QueryClient.lean proves the map, frame and traversal
+//! laws with Anneal.Redb. Captures from a different source revision cannot
+//! discharge the implementation obligations. Exercise.lean
 //! checks an overlapping history on real decoded leaf bytes, including
 //! rollback, publication, release and page reuse.
 //! Epilogue.lean follows a second publication into both the durable and
 //! deferred writer paths, including savepoints and allocator adoption.
 //! Compound.lean exercises table deletion, independent directory updates,
 //! delayed removal and a refused downgrade followed by a successful commit.
+//!
+//! In ordered/JointVerify.lean, MVCC.Joint.verify applies Ordered.verify
+//! to the captured program. PublicMap and OrderedTrees connect normal
+//! byte-slice tables to its codecs and directory format (#141). QueryCalls
+//! instantiates the point and two-ended traversal results (#169, #170).
+//! TypedBounds derives the slice limits from each stored column and
+//! uses M3's typed range law for every pair of endpoint tags. It gives
+//! both stores the same ordered list, even with mixed-end iteration.
+//! For Range and RangeFull, follow the captured constructor through
+//! encode_bounds to the cursor. Both sequential and Tree Borrows
+//! capture profiles give the public call's exact guard sequence.
+//! TransactionRead starts a fresh cursor after dropping the parent.
+//! Check a back step followed by a front step on a singleton, and
+//! repeat with the row's key as an exclusive upper bound.
+//! RangeLog tracks the position of each live iterator through calls,
+//! clones and releases. TableEvents and MoveTable use the same page
+//! store for M3 edits (#171) and relocation (#172). PublicDriver derives
+//! History. PublicSnapshot compares continuations after one acquisition
+//! and distinguishes an absent table from a present empty one. The
+//! examples exercise late errors, surviving table and range handles,
+//! independent key and value owners and the last physical reader.
+//!
+//! LiveDriver checks typed call records throughout a history. Use
+//! ReturningCall to derive these records from returning machines for
+//! acquisition, release, abort and commit. MachineHistory checks that the
+//! records match the machines and the same cursor ledger at every step.
+//! MachineSnapshot compares two arbitrary continuations of the same
+//! acquisition, starting from an empty file. MachineSupply constructs
+//! sample machines for a record history with representable lock counts
+//! and no resize reply on a latched error.
+//! Each memory view must respect individual MIR instructions, edge
+//! operands and primitive replies. The service identifies nested calls
+//! and supplies the iterator, storage and callback inputs. Ordinary
+//! operations still use PublicDriver, including the table and page
+//! services. LiveExample retains a table through commit and an iterator
+//! through abort.
+//! SweepLink follows the two sweep callers through both tables. It
+//! checks each processed id against the actual vector or singleton
+//! sent to the tracker. HorizonImage follows the distinct lookups for
+//! live pins, pending ancestors and work. ProcessImage binds the
+//! deferred data range, copies and replacements to the same worker.
+//! ClaimImage relates each predicate to the index from the preceding
+//! call. RecycleRun separates cache invalidation of the original page
+//! from the hint for a coalesced block. SweepImage supplies the driver
+//! scan, including a deferred error after data processing but before
+//! marking. It requires a loaded queue, matching allocation index and
+//! the table service's cutoff for partial scans. The service still
+//! supplies durable and system table replies and their callback order.
+//! SweepHandoff derives the pending index agreement from directory
+//! close. A completed sweep supplies the record for that commit. Both
+//! workers use the same table bytes, tracker calls and allocator pages.
+//! SweepStop distinguishes an omitted sweep from a failed prefix
+//! and a complete traversal before a later error. A partial scan
+//! uses the returned prefix, capped at the supplied row count.
+//! BatchHistory starts at close with a populated retirement vector.
+//! A reader spans a deferred commit and a durable commit. Materialize
+//! assigns the previously unnumbered data pages their pagination keys
+//! from the surviving vectors. This internal journal step is invisible
+//! to the user map. The fixture checks both encoded rows for 401 pages,
+//! including the stale key rejection and the still-live last page.
+//! Use the named fields of Joint.Results to apply each theorem.
+//! FiniteTable starts with a query, machine and ordered page deliveries.
+//! The checked caller derives the schedule, return, guard value and
+//! exact position of the last publication. TableCaller retains M3's
+//! decoded guard, byte range and destructor route for a pending erase.
+//! TablePayment applies the page log and any final guard edit.
+//! PageEvents checks the allocation, writable-page and retirement calls
+//! behind each delivered edit. PageCalls connects those records to the
+//! sharded set, optional tracker, bitmap and ownership decisions.
+//! ShardIndex computes the filter word, mask and lock index. ShardDevice
+//! follows the atomic bit test through the locked set operation, including
+//! a stale hit. OwnershipImage connects these calls to the grant and
+//! ledger. It feeds remove's return into free_if_uncommitted and that
+//! return into conditional_free. WriteGate checks the address and length
+//! of an existing page and follows the order or storage error back to
+//! the caller. The atomic, mutex, set and cache services supply their
+//! primitive replies. The caller supplies a consistent layout and
+//! identifies which helper invocations belong to each call.
+//! PageRequests recovers the ordered requests from the public call.
+//! PageRoutes uses each operation and its source to distinguish fresh
+//! grants from in-place edits and retirements across that same log,
+//! including the pending value guard's final mutation.
+//! The last ignored test applies these laws after replay. It starts
+//! empty, creates and publishes a directory entry, retains a table,
+//! inserts a row and rolls back. Both byte-slice insertions run the
+//! public M3 caller. FirstGrant uses the builder's 89-byte directory
+//! and 21-byte row requests to derive the separate 128-byte and
+//! 64-byte deliveries. The writer sees the pending value. The reader
+//! keeps the empty table across the edit and rollback. TransactionTimeline
+//! exercises MachineSnapshot on the same edits. It checks the returning
+//! machines both before and after abort. A second history fills the
+//! table before publication. Check the directory edit on the issued
+//! page, including a 128-byte write at offset 256 with the fresh flag
+//! clear. A storage error cannot explain that same return. Check the
+//! guard and all nondurable barrier and registration outcomes. A
+//! retained table opened after success returns the new value and
+//! both scan orders.
+//! Repeat the same edits and open a reader after any failure before
+//! installation, an interrupted post-commit scan or success. Only the
+//! pre-installation errors leave both readers on the initial snapshot.
+//! Delivering the same bytes to another page fails. The small pages
+//! exercise the worker protocol. They need no file of that page size.
+//!
+//! Check the assumptions array in joint.json and the ordered contract
+//! report in pair/. This is a conditional functional result. The M3
+//! calling convention, service implementations, physical counter
+//! observations and callback frames remain inputs. CheckedExit derives
+//! the return-slot and counter laws for a successful edit. PageHistory
+//! retains the actual log prefix, including repeated writes.
+//! ReaderLive and ReleaseLive interpret acquisition and guard release.
+//! TypedPath relates each admitted run to a complete call record.
+//! MirEval computes a returning run of a deterministic primitive
+//! service. ReplayDevice checks the local frame on each instruction
+//! and proves uniqueness on the underlying machine. DeviceImage
+//! transfers an arbitrary admitted return through the memory view.
+//! TagImage derives the exact branch choices and result for the call.
+//! OpenImage follows the nested snapshot, registration and guard
+//! constructor through the same read. A returning increment proves
+//! there is room in the tracker. ReaderExample checks a compensating
+//! drop with and without another reader. ImageExample keeps a reader
+//! across a disk error, a late sweep error and success. SlotChoice,
+//! LockRun and DecrementRun apply these checks to the slot and
+//! reference counts. TagRun propagates Result and Option tags through
+//! typed blocks and checks drops and field stores. ReadService relates
+//! the outer read, snapshot, registration and constructor records to
+//! their service replies. LiveDriver exposes whether a record returns
+//! with checked u64 arithmetic, including construction failures. The
+//! active lock and the map entry have distinct zero tests under
+//! persistent pins. SaveBatch separates a savepoint's active guard
+//! from a database-owned count. SaveCounter follows the increment,
+//! conversion, last active unlock and eventual persistent decrement.
+//! SaveName, SaveGuard and SaveOwner connect the two identifiers,
+//! the reference taken from the guard and the exact destructor calls
+//! to each history prefix. Count every allocated pair starting at zero,
+//! including an ephemeral savepoint dropped on a later error. On this
+//! fresh database the public id is the local id plus one. Persistent
+//! creation also needs room for the next public id stored in
+//! NEXT_SAVEPOINT_TABLE. The system-table service supplies that write.
+//! This counter relation excludes reload and external allocation.
+//! TransactionPins stages deletion with the last reader still present.
+//! Dropping that reader unlocks the id without removing the persistent
+//! entry. Because the writer both created and deleted the savepoint,
+//! either settlement then removes the final reference.
+//! DeferredLive, DurableLive, EarlyLive and CancelLive follow the writer
+//! calls to their returns. SubmitRun derives dispatch, disarming and
+//! invalidation from the caller fields and service results. PinLive
+//! relates the registration call to the physical map after the sweep.
+//! An injected add-reference error preserves the physical count. With
+//! an existing active reference the nested lock call cannot yield that
+//! error. SnapshotExample checks this distinction before the last drop.
+//! BarrierRun checks the deferred header effects against the cache
+//! response through the unlock or early I/O return. PublishRun follows
+//! the durable clone and shared header separately. The service returns
+//! a shrink flag. The typed machine uses it to decide whether to call
+//! resize. Failure there preserves both slots, the primary selector
+//! and the read-from-secondary flag. The layout is outside this
+//! projection. The allocator service accounts for free space already
+//! trimmed by try_shrink, even on a later error.
+//! DeviceCall transfers checked primitive effects and the returned
+//! value to every matching invocation. GrantSize derives the least
+//! order for the requested byte count. CeilRun checks the operand of
+//! trailing_zeros and the u8 conversion on each ceil_log2 path.
+//! SpanRun checks page_size_bytes and address_range, including the
+//! actual arithmetic bounds. AllocRun computes the search and growth
+//! arguments, write span and returned buffer. AllocEntry follows that
+//! same reply through both tracker insertions. PageWord constructs
+//! the number from the size and selected position. GrantImage joins
+//! the search, tracker and caller records, proving that the storage
+//! span is disjoint from every live extent in the supplied layout.
+//! GrowRun follows all four size calculations in grow, including
+//! the check of the new length. It follows resize and sync_file
+//! through each error or both installations. GrowDispatch joins
+//! this result to the failed and successful searches using the
+//! request order, second bitmap, hint plan and region width.
+//! LayoutStack checks the nested calculate, len and region calls
+//! using the constructor's returned fields. It checks a full
+//! region stride even on a file with a single partial region. Both
+//! the region and page index have 20 bits. ClaimGrid accounts for
+//! each free position before and after selection, including losing
+//! candidates. The returned span fits inside the new length.
+//! This result takes the old layout and bitmap, individual
+//! free_inner effects, tracker state and primitive storage replies.
+//! TransactionGrowth applies GrowDispatch to the byte-slice insertion.
+//! The failed search for 21 bytes triggers a resize from 192 bytes to
+//! 320. The retry reserves page one for the actual leaf and leaves
+//! page two free. Check both tracker updates, the returned writable
+//! span and the installed table. A second example exercises growth
+//! by a full region and the searches on either side of it.
+//! AllocFailure propagates a storage error through the same typed
+//! allocation calls. A failed growth skips the second search. A
+//! failed write follows the reservation. Neither path inserts the
+//! page in either tracker. AllocStop distinguishes a failed resize
+//! from a failed sync. These results leave the storage payload,
+//! physical file effects and later rollback to their services.
+//! FreeOrder searches successive order bitmaps. FreeTail counts the
+//! free suffix of the current last region. TrimPolicy applies one
+//! iteration to that count. It proves that the resulting layout keeps
+//! every live page, including when an entire region disappears.
+//! FileSpace follows the reservations from record_alloc_inner while
+//! shrinking a region. A removed region is represented by withdrawing
+//! all of its free blocks. TrimWithdraw proves the exact effect on
+//! positions even when the new end bisects a free block. TrimRecord
+//! checks both call sites in resize and the direction of each split
+//! against the captured worker. TrimBatch proves that these stacks,
+//! in the supplied address order, yield the same final bitmap.
+//! TrimRun derives the branch decisions and return from the mode and
+//! each supplied layout and bitmap update. TrimTurns checks the resulting
+//! call order against try_shrink, including every forced iteration.
+//! TrimLive uses that reply in DurableLive. TrimExample checks the
+//! retained reader and the one remaining page before and after a
+//! storage resize error. The region service still supplies the initial
+//! layout, reservations and relative order of nested callbacks.
+//! PublishSite identifies each of the nine failure sites from the
+//! returned error's origin. DurableLive proves that the same record
+//! cannot justify another site, even with a different shrink policy.
+//! Treat failure of try_shrink itself as an injected service error.
+//! The pinned local loop returns Ok on its normal exits.
+//! BitRun checks that each bitmap allocation sets and returns the index
+//! found in this order's bitmap, or does neither on a miss. These
+//! concrete machines interpret selected fields and service responses.
+//! The erased Rust details above remain outside that interpretation.
+//! ReleaseScan checks the order of callbacks even on extraction failure.
+//! CancelRun follows the completed flag through Drop. UndoRun checks
+//! the order of I/O tests, page drain and resize against both supplied
+//! layout lengths. RollFrames follows the rollback loop across replay
+//! chunks. CancelImage and UndoImage derive these records for the same
+//! returning typed calls, including an implicit drop that skips rollback.
+//! UndoLayout joins the two compared lengths and the second read of the
+//! saved length to those calls. SavedSpace checks the resulting region
+//! discard and last-region reservations against the original bounds.
+//! SavedAbort derives the driver event with the retained free prefix.
+//! The layout service supplies both layouts and the geometry of the
+//! remaining live pages. AbortExample starts a reader, grows the file
+//! from 256 to 448 bytes, takes a two-page block, then aborts. It
+//! distinguishes a latched error from a failed and a successful resize.
+//! DeferredTurns and DurableTurns follow the commit workers across
+//! arbitrary batches of pending records and pages through publication,
+//! late errors and cleanup. DeferredDevice and DurableDevice derive
+//! these paths by induction on the actual iterator replies. Check the
+//! page passed to push or free and both arguments of the durable store.
+//! A failed barrier or registration leaves the deferred pages undrained.
+//! Only an error after durable publication can follow its system drain.
+//! BarrierImage and PublishImage identify the lock release and storage
+//! result for the same returning machine. The pin call uses the same
+//! work flag and result as the deferred worker. PostDevice follows
+//! the epilogue across the mutation of the captured flag. AfterRelease
+//! checks the store and page argument for each callback. PostImage
+//! joins both segments with the same prefix of releases, second memory
+//! call and optional tracker registration, including on early exit.
+//! EarlyDevice and EarlyImage follow the prefix of stores or pushes
+//! before a preparation error. They identify the failed call from
+//! the worker selection and primitive replies, even when two helpers
+//! use the same block number. The data service supplies the argument
+//! values for the completed prefix. EarlyTurns checks their origins.
+//! SystemSplit records the first system flush in a nondurable commit.
+//! The extraction count includes all inherited pending pages, even on
+//! a later error. The two successful diversion streams are computed
+//! both from unpersisted membership and from the journal.
+//! System trees, unrelated schemas and queue sources have service
+//! contracts. FlushPages derives data page labels from the trees and
+//! checks retirement queues against their page lists.
+//! The proof does not establish Rust safety for the observed controller
+//! bodies or progress of the underlying services.
 
 #![feature(rustc_private)]
 
@@ -255,6 +565,7 @@ extern crate rustc_interface;
 extern crate rustc_middle;
 
 mod bridge;
+mod joint;
 mod methods;
 mod projection;
 
@@ -273,14 +584,19 @@ use sha2::{Digest, Sha256};
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const SOURCES: &str = "cb9e073c6752210070f8efa984bc4fe77b101227f90c535981e755e14a6e130b";
+// The M3 ordered map was verified with a different redb revision.
+// Keep the original controller replay, and compile a second one from
+// exactly the M3 files when composing the two results.
+const ORDERED_SOURCES: &str = "6575f3992e712e27abf377b74750d3b620dfb5e64847bdabe85f60b2a7d1aafe";
 const LEAN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/redb_transactions");
 const MODULES: &[(&str, &str)] = &[
     ("Controller", "specification"),
-    ("Native", "specification"),
+    ("MirView", "specification"),
     ("NativeRun", "specification"),
     ("ControllerPath", "specification"),
     ("NativeLinks", "specification"),
-    ("ReadMir", "specification"),
+    ("TxReadMir", "specification"),
+    ("SchemaMir", "specification"),
     ("GapMir", "specification"),
     ("DraftMir", "specification"),
     ("StartMir", "specification"),
@@ -288,11 +604,13 @@ const MODULES: &[(&str, &str)] = &[
     ("StageMir", "specification"),
     ("CommitMir", "specification"),
     ("PublishMir", "specification"),
+    ("TrimMir", "specification"),
+    ("ExtendMir", "specification"),
     ("AllocationMir", "specification"),
     ("OwnershipMir", "specification"),
-    ("EditMir", "specification"),
+    ("TxEditMir", "specification"),
     ("PathMir", "specification"),
-    ("MoveMir", "specification"),
+    ("TxMoveMir", "specification"),
     ("PackMir", "specification"),
     ("Routing", "specification"),
     ("HorizonMir", "specification"),
@@ -311,6 +629,7 @@ const MODULES: &[(&str, &str)] = &[
     ("ReaderCounts", "specification"),
     ("ReaderOwners", "specification"),
     ("ReaderOpen", "specification"),
+    ("SchemaCalls", "specification"),
     ("Protocol", "specification"),
     ("Publication", "specification"),
     ("WriterCode", "specification"),
@@ -408,7 +727,9 @@ const MODULES: &[(&str, &str)] = &[
     ("RestoreRows", "specification"),
     ("PhysicalDriver", "specification"),
     ("HeldGuard", "specification"),
+    ("TxSpec", "specification"),
     ("Spec", "specification"),
+    ("TxProgram", "proof"),
     ("NativeClient", "proof"),
     ("NativeProof", "proof"),
     ("ControllerPathClient", "proof"),
@@ -427,6 +748,7 @@ const MODULES: &[(&str, &str)] = &[
     ("ReaderOwnersProof", "proof"),
     ("ReaderOpenClient", "proof"),
     ("ReaderOpenProof", "proof"),
+    ("SchemaCallsProof", "proof"),
     ("ReadClient", "proof"),
     ("PublicationProof", "proof"),
     ("WriterCodeProof", "proof"),
@@ -479,7 +801,8 @@ const MODULES: &[(&str, &str)] = &[
     ("QueryClient", "proof"),
     ("WorldProof", "proof"),
     ("ReaderSteps", "proof"),
-    ("WriterSteps", "proof"),
+    ("PaginationProof", "proof"),
+    ("TxWriterSteps", "proof"),
     ("CleanupProof", "proof"),
     ("FlushProof", "proof"),
     ("InstallProof", "proof"),
@@ -571,6 +894,7 @@ const MODULES: &[(&str, &str)] = &[
     ("PhysicalSequence", "proof"),
     ("HeldGuardClient", "proof"),
     ("HeldGuardProof", "proof"),
+    ("TxVerify", "proof"),
     ("Proof", "proof"),
 ];
 
@@ -603,7 +927,7 @@ fn sources(redb: &Path, unit: &Path) -> Result<Vec<String>> {
         digest.update((bytes.len() as u64).to_le_bytes());
         digest.update(bytes);
     }
-    if format!("{:x}", digest.finalize()) != SOURCES {
+    if !matches!(format!("{:x}", digest.finalize()).as_str(), SOURCES | ORDERED_SOURCES) {
         return Err("redb src differs from the pinned revision".into());
     }
     fs::create_dir(unit)?;
@@ -618,7 +942,8 @@ fn sources(redb: &Path, unit: &Path) -> Result<Vec<String>> {
 type Methods = &'static [(&'static str, &'static str)];
 
 const CONTROLLERS: &[(&str, Methods)] = &[
-    ("ReadMir", methods::READERS),
+    ("TxReadMir", methods::READERS),
+    ("SchemaMir", methods::SCHEMA),
     ("GapMir", methods::GAP_PATHS),
     ("DraftMir", methods::DRAFT_PATHS),
     ("BuddyMir", methods::BUDDY_PATHS),
@@ -627,13 +952,15 @@ const CONTROLLERS: &[(&str, Methods)] = &[
     ("UnpersistedMir", methods::UNPERSISTED_PATHS),
     ("TableMir", methods::TABLE_PATHS),
     ("HorizonMir", methods::HORIZON_PATHS),
-    ("MoveMir", methods::MOVE_PATHS),
+    ("TxMoveMir", methods::MOVE_PATHS),
     ("PackMir", methods::PACK_PATHS),
     ("PathMir", methods::PATH_PATHS),
-    ("EditMir", methods::EDIT_PATHS),
+    ("TxEditMir", methods::EDIT_PATHS),
     ("OwnershipMir", methods::OWNERSHIP_PATHS),
     ("AllocationMir", methods::ALLOCATION_PATHS),
     ("PublishMir", methods::PUBLISH_PATHS),
+    ("TrimMir", methods::TRIM_PATHS),
+    ("ExtendMir", methods::EXTEND_PATHS),
     ("StageMir", methods::STAGE_PATHS),
     ("CommitMir", methods::COMMIT_PATHS),
     ("FinishMir", methods::FINISH_PATHS),
@@ -667,7 +994,9 @@ impl Callbacks for Capture {
             let mut text =
                 format!("prelude\nimport Controller\n\nnamespace {module}\nopen Flow\n\n");
             for &(label, path) in names {
-                let [id] = ids[path].as_slice() else { panic!("ambiguous {path}") };
+                let Some([id]) = ids.get(path).map(Vec::as_slice) else {
+                    panic!("missing or ambiguous controller {path}");
+                };
                 let body = tcx.mir_drops_elaborated_and_const_checked(*id).borrow();
                 text.push_str(&projection::emit(tcx, &body, label, path));
                 let arg = match label {
@@ -821,8 +1150,27 @@ fn routing() -> Result<String> {
     .concat())
 }
 
+fn id_scope() -> serde_json::Value {
+    json!({
+        "kind": "selected_unit",
+        "roots": [
+            "transaction_tracker::TransactionId::new",
+            "transaction_tracker::TransactionId::next",
+            "transaction_tracker::TransactionId::raw_id"
+        ]
+    })
+}
+
 fn main() -> Result<()> {
     let args = env::args_os().skip(1).map(PathBuf::from).collect::<Vec<_>>();
+    if let [cmd, art, receipts, inputs, dest] = args.as_slice() {
+        if cmd == Path::new("--join") {
+            return joint::compose(art, receipts, inputs, dest);
+        }
+        if cmd == Path::new("--check-join") {
+            return joint::confirm(art, receipts, inputs, dest);
+        }
+    }
     let [redb, unit, sysroot] = args.as_slice() else {
         return Err("expected a redb checkout, new directory and sysroot".into());
     };
@@ -853,14 +1201,7 @@ fn main() -> Result<()> {
             "edition": "2024", "target": TARGET, "panic": "abort",
             "overflow_checks": true, "cfg": [], "source_files": files
         },
-        "scope": {
-            "kind": "selected_unit",
-            "roots": [
-                "transaction_tracker::TransactionId::new",
-                "transaction_tracker::TransactionId::next",
-                "transaction_tracker::TransactionId::raw_id"
-            ]
-        },
+        "scope": id_scope(),
         "proof": {
             "source_root": ".", "specification": "Spec.specs", "theorem": "Proof.verify",
             "sources": inputs, "mir_observations": capture.bridge.checks

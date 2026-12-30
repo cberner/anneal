@@ -22,7 +22,7 @@ theorem yields (n : Nat) (op : Output) :
   | point => rfl
   | row b | group b | item b => cases b <;> rfl
 
-open MirEvidenceReadMir
+open MirEvidenceTxReadMir
 
 theorem upper : clones body_upper [0] = some 1 := rfl
 

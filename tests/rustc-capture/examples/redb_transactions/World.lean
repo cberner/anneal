@@ -22,6 +22,13 @@ structure World (M : Type) where
   work : Work
   source : Snapshot M
   dirty : Bool
+  -- WriteTransaction.restored_transaction also distinguishes restoring
+  -- a savepoint at the current id from starting without a restore.
+  restoredId : Option Nat
+  -- A failed deferred registration creates a journal entry without
+  -- acquiring a reference to its durable ancestor. Invalidation blocks
+  -- another writer, but readers may still drop their handles.
+  missedPin : Bool
 
 variable {M : Type}
 
@@ -42,7 +49,7 @@ def owns (x : World M) (i : Nat) (h : Handle) (s : Snapshot M) :=
 -- by Valid, including ids consumed by startup synchronization.
 def empty (m : M) (pool : Pool) : World M :=
   let d : Disk := ⟨⟨fun _ => none, pool⟩, fun _ => none⟩
-  ⟨initialDB m, Tracker.empty, Work.start d 0, ⟨0, none, m⟩, false⟩
+  ⟨initialDB m, Tracker.empty, Work.start d 0, ⟨0, none, m⟩, false, none, false⟩
 
 def readers (x : World M) (r : Readers M) :=
   { x with db := { x.db with readers := r } }
@@ -58,7 +65,7 @@ def acquire (x : World M) :=
 
 def start (x : World M) : World M :=
   ⟨Writers.openWriter x.db, x.tracker, Work.start x.disk (fresh x.db),
-    x.current.user, false⟩
+    x.current.user, false, none, false⟩
 
 def opened (x : World M) := { x with dirty := true }
 
@@ -80,6 +87,7 @@ def restore (x : World M) (w : Draft M) (p : Savepoint M)
     j.ledger.members, none⟩
   { x.edit w c j with
     source := p.snap
+    restoredId := some p.snap.id
     tracker := { x.tracker with saves := x.tracker.saves.restore p } }
 
 end World
@@ -96,12 +104,17 @@ structure Registered (a : Api M) (x : World M) (s : Snapshot M) : Prop where
   bound : s.id ≤ x.now
   pending : x.base.user.id < s.id → s.id ∈ x.tracker.pending
 
+def Based (current source : Snapshot M) : Option Nat → Prop
+  | none => source = current
+  | some id => id = source.id
+
 structure Writing (a : Api M) (x : World M) (w : Draft M) : Prop where
   issued : Writers.Issued x.db w
   allocated : w.allocated = x.work.ledger.members
   tree : a.privateTree x.store w.version.user.root w.pending w.version.user.data
   fromPast : x.source.id ≤ x.now
   source : Backed a x.disk x.source
+  origin : Based x.current.user x.source x.restoredId
 
 -- The inactive secondary slot has no pin merely by virtue of its
 -- bytes still being in the header. A superseded version is protected

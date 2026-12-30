@@ -121,6 +121,14 @@ impl Inputs {
         spec.push_str("\nnamespace Links\n\n");
         let mut proof =
             String::from("prelude\nimport NativeLinks\nimport NativeProof\n\nnamespace Links\n\n");
+        let pin = match self.sources.as_str() {
+            "2e51f0d023b1299b5c7c2729c61218878f10606087a6f28594d6f75583ab6abd" => "MirView.sources",
+            "68abd670f45909e280a5183fc39e93c0d447c02508a805d610735511b8639a84" => {
+                "MirView.orderedSources"
+            }
+            _ => return Err("unrecognized controller source inventory".into()),
+        };
+        writeln!(spec, "def revision := {pin}\n")?;
         let mut law = String::from("structure Law : Prop where\n");
         let mut joined = Vec::new();
         let catalog = observations::Catalog::new(tcx)?;
@@ -133,7 +141,7 @@ impl Inputs {
             self.modules.push((module.clone(), text));
 
             writeln!(spec, "structure {controller}Bound : Prop where")?;
-            writeln!(spec, "  pin : {module}.sources = Native.sources")?;
+            writeln!(spec, "  pin : {module}.sources = revision")?;
             let mut witnesses = vec!["rfl".to_owned()];
             for item in items {
                 let label = &item.label;
@@ -147,10 +155,10 @@ impl Inputs {
                     _ => label,
                 };
                 let relation =
-                    format!("Native.Matches {module}.body_{label} {path:?} {controller}.{body}");
+                    format!("MirView.Matches {module}.body_{label} {path:?} {controller}.{body}");
                 writeln!(spec, "  link_{label} : {relation}")?;
                 let name = format!("check_{controller}_{label}");
-                writeln!(proof, "theorem {name} : {relation} :=\n  Native.matchBody rfl rfl\n")?;
+                writeln!(proof, "theorem {name} : {relation} :=\n  MirView.matchBody rfl rfl\n")?;
                 witnesses.push(name);
             }
             writeln!(spec)?;
@@ -223,21 +231,22 @@ mod tests {
             }
             Ok(())
         };
-        for module in ["Controller", "Native", "NativeRun", "NativeClient", "NativeProof"] {
+        for module in ["Controller", "MirView", "NativeRun", "NativeClient", "NativeProof"] {
             let path = Path::new(crate::LEAN).join(format!("{module}.lean"));
             compile(module, &fs::read_to_string(path)?, false)?;
         }
         let (module, text) =
-            capture.bridge.modules.iter().find(|(name, _)| name == "MirEvidenceReadMir").unwrap();
+            capture.bridge.modules.iter().find(|(name, _)| name == "MirEvidenceTxReadMir").unwrap();
         compile(module, text, false)?;
-        let original = &capture.modules["ReadMir"];
+        let original = &capture.modules["TxReadMir"];
         let witness = capture.modules["NativeWitness"]
             .split("\n\n")
-            .find(|part| part.starts_with("theorem check_ReadMir_registerRead "))
+            .find(|part| part.starts_with("theorem check_TxReadMir_registerRead "))
             .unwrap();
-        let goal =
-            format!("prelude\nimport NativeProof\nimport ReadMir\nimport {module}\n\n{witness}\n");
-        compile("ReadMir", original, false)?;
+        let goal = format!(
+            "prelude\nimport NativeProof\nimport TxReadMir\nimport {module}\n\n{witness}\n"
+        );
+        compile("TxReadMir", original, false)?;
         compile("Check", &goal, false)?;
         let start = original.find("def registerRead : Body").unwrap();
         let (before, after) = original.split_at(start);
@@ -249,7 +258,7 @@ mod tests {
         ] {
             let mutant = format!("{before}{}", after.replacen(was, now, 1));
             assert_ne!(original, &mutant, "mutation missed {was}");
-            compile("ReadMir", &mutant, false)?;
+            compile("TxReadMir", &mutant, false)?;
             compile("Check", &goal, true)?;
         }
         Ok(())

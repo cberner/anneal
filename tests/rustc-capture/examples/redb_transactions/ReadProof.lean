@@ -11,7 +11,7 @@ import ReadCode
 import SlotProof
 
 namespace MVCC.ReadCode
-open Flow ReadMir
+open Flow TxReadMir
 
 theorem snapshotPaths : SnapshotPaths := ⟨rfl, rfl⟩
 

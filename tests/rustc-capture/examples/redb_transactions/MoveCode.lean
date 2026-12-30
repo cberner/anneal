@@ -10,7 +10,7 @@ prelude
 import PathCode
 
 namespace MVCC.MoveCode
-open Flow MoveMir EditCode
+open Flow TxMoveMir EditCode
 open PathCode (next into child somePage getPage tree)
 
 def leafBuffer (pc size : Nat) :=
@@ -32,22 +32,22 @@ def Builders :=
     mutBytes 22 (payload 4), leafInit 11 22 (.result 10) (member 1 3), .stopped 12] ∧
   sectionEvents branch 0 16 [1, 0] [7, 35, 15] = some [branchBuffer 7 6,
     mutBytes 35 (payload 8), branchInit 15 35 (.result 14), .stopped 16] ∧
-  sectionEvents MoveMir.splitLeaf 42 50 [0] [43, 91, 49] = some [leafBuffer 43 42,
+  sectionEvents TxMoveMir.splitLeaf 42 50 [0] [43, 91, 49] = some [leafBuffer 43 42,
     mutBytes 91 (payload 44), leafInit 49 91 (.input 6) (.input 7), .stopped 50] ∧
-  sectionEvents MoveMir.splitLeaf 65 76 [0] [66, 92, 75] = some [leafBuffer 66 65,
+  sectionEvents TxMoveMir.splitLeaf 65 76 [0] [66, 92, 75] = some [leafBuffer 66 65,
     mutBytes 92 (payload 67), leafInit 75 92 (minus (.result 72) (.input 6))
       (minus (member 1 3) (.input 7)), .stopped 76] ∧
-  sectionEvents MoveMir.splitBranch 21 30 [0] [22, 86, 29] = some [branchBuffer 22 21,
+  sectionEvents TxMoveMir.splitBranch 21 30 [0] [22, 86, 29] = some [branchBuffer 22 21,
     mutBytes 86 (payload 23), branchInit 29 86 (.input 31), .stopped 30] ∧
-  sectionEvents MoveMir.splitBranch 49 60 [0] [50, 87, 59] = some [branchBuffer 50 49,
+  sectionEvents TxMoveMir.splitBranch 49 60 [0] [50, 87, 59] = some [branchBuffer 50 49,
     mutBytes 87 (payload 51), branchInit 59 87 (minus (minus (.result 56)
       (.input 31)) (.lit 1)), .stopped 60] ∧
   sectionEvents buildExcept 0 12 [0] [3, 5] = some [
     .call 3 "tree_store::btree_base::LeafBuilder::<'a, 'b>::new"
       [allocator, .result 0, .input 3, .result 1, .result 2],
     .call 5 leaf.path [.result 3], .stopped 12] ∧
-  MoveMir.splitLeaf.path = EditCode.splitLeaf ∧
-  MoveMir.splitBranch.path = EditCode.splitBranch ∧ buildExcept.path = EditCode.except
+  TxMoveMir.splitLeaf.path = EditCode.splitLeaf ∧
+  TxMoveMir.splitBranch.path = EditCode.splitBranch ∧ buildExcept.path = EditCode.except
 
 def map := Value.input 47
 def pages := Value.input 43
@@ -184,7 +184,7 @@ def Inventory :=
   sites compact "alloc::collections::BTreeMap::<K, V, A>::insert" = [60, 90] ∧
   sites movePage AllocationMir.mutable.path = [8] ∧ sites movePage mutName = [23, 62] ∧
   sites leaf mutName = [22] ∧ sites branch mutName = [35] ∧
-  sites MoveMir.splitLeaf mutName = [91, 92] ∧ sites MoveMir.splitBranch mutName = [86, 87]
+  sites TxMoveMir.splitLeaf mutName = [91, 92] ∧ sites TxMoveMir.splitBranch mutName = [86, 87]
 
 def Law := Builders ∧ Plan ∧ Forward ∧ Relocate ∧ Inventory
 

@@ -288,6 +288,43 @@ pub const PUBLISH_PATHS: &[(&str, &str)] = &[
     ("clear", "transaction_tracker::TransactionTracker::clear_pending_non_durable_commits"),
 ];
 
+pub const EXTEND_PATHS: &[(&str, &str)] = &[
+    ("grow", "tree_store::page_store::page_manager::TransactionalMemory::grow"),
+    ("size", "tree_store::page_store::page_manager::TransactionalMemory::get_page_size"),
+    ("headerSize", "tree_store::page_store::header::DatabaseHeader::page_size"),
+    ("calculate", "tree_store::page_store::layout::DatabaseLayout::calculate"),
+    ("trailing", "tree_store::page_store::layout::DatabaseLayout::trailing_region_layout"),
+    ("full", "tree_store::page_store::layout::DatabaseLayout::full_region_layout"),
+    ("count", "tree_store::page_store::layout::DatabaseLayout::num_full_regions"),
+    ("bytes", "tree_store::page_store::layout::DatabaseLayout::usable_bytes"),
+    ("len", "tree_store::page_store::layout::DatabaseLayout::len"),
+    ("base", "tree_store::page_store::layout::DatabaseLayout::region_base_address"),
+    ("region", "tree_store::page_store::layout::DatabaseLayout::region_layout"),
+    ("newRegion", "tree_store::page_store::layout::RegionLayout::new"),
+    ("portion", "tree_store::page_store::layout::RegionLayout::calculate"),
+    ("header", "tree_store::page_store::layout::RegionLayout::get_header_pages"),
+    ("pages", "tree_store::page_store::layout::RegionLayout::num_pages"),
+    ("pageSize", "tree_store::page_store::layout::RegionLayout::page_size"),
+    ("space", "tree_store::page_store::layout::RegionLayout::usable_bytes"),
+    ("regionLen", "tree_store::page_store::layout::RegionLayout::len"),
+    ("round", "tree_store::page_store::layout::round_up_to_multiple_of"),
+];
+
+pub const TRIM_PATHS: &[(&str, &str)] = &[
+    ("shrink", "tree_store::page_store::page_manager::TransactionalMemory::try_shrink"),
+    ("trailing", "tree_store::page_store::buddy_allocator::BuddyAllocator::trailing_free_pages"),
+    ("find", "tree_store::page_store::buddy_allocator::BuddyAllocator::find_free_order"),
+    ("orders", "tree_store::page_store::buddy_allocator::BuddyAllocator::get_order_free"),
+    ("pages", "tree_store::page_store::buddy_allocator::BuddyAllocator::len"),
+    ("count", "tree_store::page_store::layout::DatabaseLayout::num_regions"),
+    ("reduce", "tree_store::page_store::layout::DatabaseLayout::reduce_last_region"),
+    ("layout", "tree_store::page_store::header::DatabaseHeader::layout"),
+    ("install", "tree_store::page_store::header::DatabaseHeader::set_layout"),
+    ("resizeRegions", "tree_store::page_store::region::Allocators::resize_to"),
+    ("resize", "tree_store::page_store::buddy_allocator::BuddyAllocator::resize"),
+    ("recordExtent", "tree_store::page_store::buddy_allocator::BuddyAllocator::record_alloc_inner"),
+];
+
 pub const ALLOCATION_PATHS: &[(&str, &str)] = &[
     ("writeAccess", "tree_store::page_store::page_manager::TransactionalMemory::get_page_mut"),
     ("claim", "tree_store::page_store::page_manager::TransactionalMemory::claim_unpersisted"),
@@ -690,4 +727,31 @@ pub const DRAFT_PATHS: &[(&str, &str)] = &[
     ("readTree", "tree_store::btree::BtreeMut::<K, V>::read_tree"),
     ("get", "tree_store::btree::BtreeMut::<K, V>::get"),
     ("range", "tree_store::btree::BtreeMut::<K, V>::range_bounds"),
+];
+
+pub const SCHEMA: &[(&str, &str)] = &[
+    ("resolve", "tree_store::table_tree::TableTree::get_table"),
+    ("resolveUntyped", "tree_store::table_tree::TableTree::get_table_untyped"),
+    ("checkMatch", "tree_store::table_tree_base::InternalTableDefinition::check_match"),
+    ("checkNormal", "tree_store::table_tree_base::InternalTableDefinition::check_match_untyped"),
+    (
+        "tableFrom",
+        "<tree_store::table_tree_base::InternalTableDefinition as types::Value>::from_bytes",
+    ),
+    ("tableTo", "<tree_store::table_tree_base::InternalTableDefinition as types::Value>::as_bytes"),
+    (
+        "tableWidth",
+        "<tree_store::table_tree_base::InternalTableDefinition as types::Value>::fixed_width",
+    ),
+    ("headerFrom", "tree_store::btree_base::BtreeHeader::from_le_bytes"),
+    ("headerTo", "tree_store::btree_base::BtreeHeader::to_le_bytes"),
+    ("strOrder", "<&str as types::Key>::compare"),
+    ("bytesOrder", "<&[u8] as types::Key>::compare"),
+    ("strWidth", "<&str as types::Value>::fixed_width"),
+    ("bytesWidth", "<&[u8] as types::Value>::fixed_width"),
+    ("strBytes", "<&str as types::Value>::as_bytes"),
+    ("sliceBytes", "<&[u8] as types::Value>::as_bytes"),
+    ("readBytes", "<&[u8] as types::Value>::from_bytes"),
+    ("sliceName", "<&[u8] as types::Value>::type_name"),
+    ("typeName", "types::TypeName::to_bytes"),
 ];

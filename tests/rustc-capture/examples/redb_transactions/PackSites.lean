@@ -79,7 +79,7 @@ def singleton (b : Nat) :=
    .branch (.op "Eq" [.op "PtrMetadata" [.result 71], .lit 1]) b]
 
 def release (ret : Value) := [drop 81 (.input 14),
-  .call 82 MoveMir.retire.path [.input 1, .input 2], .drop (.input 46), ok (just ret)]
+  .call 82 TxMoveMir.retire.path [.input 1, .input 2], .drop (.input 46), ok (just ret)]
 
 def Rebuild :=
   slice pack 97 36 [] = some [deref 96 (.input 46), memory 33 (.input 14),
@@ -102,9 +102,9 @@ def Rebuild :=
     .call 70 makeLeaf.path [.input 1, .result 69], .stopped 71] ∧
   cycle packLeaves 84 [1, 1] [1, 192] [next 84 (.input 192), arm 84 1,
     .branch (component 84 1) 1,
-    .call 88 MoveMir.retire.path [.input 1, .field (component 84 0) 0]] ∧
+    .call 88 TxMoveMir.retire.path [.input 1, .field (component 84 0) 0]] ∧
   cycle packBranches 128 [1] [1, 270] [next 128 (.input 270), arm 128 1,
-    .call 130 MoveMir.retire.path [.input 1, component 128 0]]
+    .call 130 TxMoveMir.retire.path [.input 1, component 128 0]]
 
 def branch (i : Nat) (n : Value) :=
   Event.call i "tree_store::btree_base::BranchBuilder::<'a, 'b>::new"
@@ -120,7 +120,7 @@ def Builders :=
     .call 7 "tree_store::btree_base::LeafBuilder::<'a, 'b>::push"
       [.input 3, component 4 1, component 4 2]] ∧
   resume makeLeaf none (.next 4 .input [0, 0] id) = some [
-    next 4 (.input 14), arm 4 0, .call 8 MoveMir.leaf.path [.input 3],
+    next 4 (.input 14), arm 4 0, .call 8 TxMoveMir.leaf.path [.input 3],
     tried 10 8, arm 10 0, number 12 (payload 10), .drop (payload 10), ok (.result 12)] ∧
   slice makeBranch 0 4 [] = some [length 0 (.input 2), branch 1 (.result 0),
     into 2 (.input 2), .stopped 4] ∧
@@ -134,7 +134,7 @@ def Builders :=
     .call 19 "tree_store::btree_base::BranchBuilder::<'a, 'b>::push_key"
       [.input 3, .result 18]] ∧
   resume makeBranch none (.next 14 .input [0, 0] id) = some [
-    next 14 (.input 36), arm 14 0, .call 17 MoveMir.branch.path [.input 3],
+    next 14 (.input 36), arm 14 0, .call 17 TxMoveMir.branch.path [.input 3],
     tried 21 17, arm 21 0, number 23 (payload 21), .drop (payload 21), ok (.result 23)] ∧
   slice packBranches 89 93 [] = some [branch 89 (.input 180),
     cloned 90 (.input 167), into 91 (.result 90), .stopped 93] ∧
@@ -142,7 +142,7 @@ def Builders :=
   turnOrigins packBranches 93 [1, 0] [188, 198] = some [.input 188, .input 198] ∧
   turnOrigins packBranches 93 [1, 1] [188, 198] = some [.input 188, .input 198] ∧
   slice packBranches 93 112 [0, 0] = some [next 93 (.input 198), arm 93 0,
-    .call 96 MoveMir.branch.path [.input 188], tried 107 96, arm 107 0,
+    .call 96 TxMoveMir.branch.path [.input 188], tried 107 96, arm 107 0,
     number 109 (payload 107), .stopped 112]
 
 def releaseValue (b : Nat) := [next 12 (.input 18), arm 12 1,
@@ -225,7 +225,7 @@ def Seal :=
   cycle sealValues 39 [1] [2, 64] [next 39 (.input 64), arm 39 1,
     .call 41 "tree_store::multimap_btree::DynamicCollection::<V>::make_subtree_data"
       [component 39 1], deref 43 (.result 41),
-    .call 44 MoveMir.leafValue.path [.input 2, component 39 0, .result 43],
+    .call 44 TxMoveMir.leafValue.path [.input 2, component 39 0, .result 43],
     .drop (.result 41)]
 
 def Inventory :=
@@ -233,14 +233,14 @@ def Inventory :=
   sites dropSet AllocationMir.freeOwned.path = [19] ∧
   sites packData packChildren.path = [6] ∧
   sites packChildren packChildren.path = [90] ∧
-  sites pack MoveMir.retire.path = [82] ∧
-  sites packLeaves MoveMir.retire.path = [88] ∧
-  sites packBranches MoveMir.retire.path = [130] ∧
-  sites makeLeaf MoveMir.leaf.path = [8] ∧
-  sites makeBranch MoveMir.branch.path = [17] ∧
-  sites packBranches MoveMir.branch.path = [96] ∧
+  sites pack TxMoveMir.retire.path = [82] ∧
+  sites packLeaves TxMoveMir.retire.path = [88] ∧
+  sites packBranches TxMoveMir.retire.path = [130] ∧
+  sites makeLeaf TxMoveMir.leaf.path = [8] ∧
+  sites makeBranch TxMoveMir.branch.path = [17] ∧
+  sites packBranches TxMoveMir.branch.path = [96] ∧
   sites sealValues AllocationMir.uncommitted.path = [19] ∧
-  sites sealValues MoveMir.leafValue.path = [44]
+  sites sealValues TxMoveMir.leafValue.path = [44]
 
 def Law := Dispatch ∧ Rebuild ∧ Builders ∧ Retire ∧ Seal ∧ Inventory
 

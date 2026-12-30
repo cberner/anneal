@@ -18,7 +18,7 @@ open Flow ReclaimCode SaveMir
 
 def Register :=
   trace allocateSave [0] = some [cloned 0 (member 1 0),
-    .call 1 ReadMir.allocateRead.path [.result 0, member 1 1],
+    .call 1 TxReadMir.allocateRead.path [.result 0, member 1 1],
     tried 2 1, arm 2 0, deref 12 (member 1 0),
     .call 8 StartMir.guardId.path [component 2 0],
     .call 9 addEntry.path [.result 12, .result 8],
@@ -71,7 +71,7 @@ def Drop :=
     .call 3 "core::option::Option::<T>::take" [member 1 2],
     drop 4 (.result 3), .returned unit] ∧
   ownership 0 ∧ ownership 1 ∧
-  trace ReadMir.guardDrop [0, 0] = some [
+  trace TxReadMir.guardDrop [0, 0] = some [
     .branch (.tag (.input 1)) 0, .branch (.tag (member 1 2)) 0, .returned unit] ∧
   trace saveDrop [0] = some [pinTest, .branch (.result 0) 0, .returned unit] ∧
   trace saveDrop [1] = some [pinTest, .branch (.result 0) 1,
@@ -95,7 +95,7 @@ def converted := increase 0 1 3 3 ++ [
 
 def removed :=
   let sub := Value.op "SubWithOverflow" [.result 2, .lit 1]
-  [Event.call 0 ReadMir.decrement.path [.input 1, .input 2],
+  [Event.call 0 TxReadMir.decrement.path [.input 1, .input 2],
    .call 1 "alloc::collections::BTreeMap::<K, V, A>::get_mut"
      [member 1 3, .input 2],
    .call 2 "core::option::Option::<T>::unwrap" [.result 1],

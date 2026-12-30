@@ -11,7 +11,7 @@ import ControllerEdges
 import Init.Data.List.Lemmas
 
 namespace ControllerPath
-open Native
+open MirView
 
 variable {Mem : Type} {m : Machine Mem} {holds : Flow.Env → Mem → Prop}
   {x y z initial : Mem} {e : Flow.Env} {log : Trail} {b : Body}

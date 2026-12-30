@@ -11,7 +11,7 @@ import ControllerPathClient
 import ControllerSteps
 
 namespace ControllerPath
-open Native
+open MirView
 
 theorem projectedWalk {b name p} (link : Matches b name p) {s t}
     (walk : Walk (advance b none) s t) :

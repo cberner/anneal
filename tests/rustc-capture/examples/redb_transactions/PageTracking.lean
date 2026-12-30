@@ -21,32 +21,32 @@ def closed := Value.op "tree_store::page_store::base::PageTrackerPolicy::Closed"
 
 def Paths :=
   BuddyCode.Tracking ∧
-  Native.trace body_trackingNew [] = some [.call 0 "core::default::Default::default" [],
+  MirView.trace body_trackingNew [] = some [.call 0 "core::default::Default::default" [],
     .returned (.op "tree_store::page_store::base::PageTrackerPolicy::Track"
       [.result 0])] ∧
-  Native.trace body_trackPagesNew [] = some [
+  MirView.trace body_trackPagesNew [] = some [
     .call 0 "core::sync::atomic::Atomic::<bool>::new" [.lit 1],
     .call 1 body_trackingNew.func.path [],
     .call 2 "sync::spin::Mutex::<T>::new" [.result 1],
     .returned (.op "tree_store::page_store::base::PageTracker"
       [.result 0, .result 2])] ∧
-  Native.trace MirEvidenceDraftMir.body_disable [] = some [
+  MirView.trace MirEvidenceDraftMir.body_disable [] = some [
     locked 0 (member 1 1), unwrap 1 0, derefMut 2 (.result 1),
     .drop (.result 2), .store (.result 2)
       (.op "tree_store::page_store::base::PageTrackerPolicy::Ignore" []),
     .drop (.result 1), store 5 0, .returned unit] ∧
-  Native.trace body_closePages [0] = some [store 0 1, locked 1 (member 1 1),
+  MirView.trace body_closePages [0] = some [store 0 1, locked 1 (member 1 1),
     .call 2 "error::LockResultExt::or_poisoned" [.result 1],
     tried 3 2, arm 3 0, derefMut 6 (payload 3),
     .call 9 body_closeSet.func.path [.result 6], .drop (payload 3),
     ok (.result 9)] ∧
-  Native.trace body_closeSet [1] = some [
+  MirView.trace body_closeSet [1] = some [
     .call 0 "core::mem::replace" [.input 1, closed], arm 0 1,
     .returned (payload 0)] ∧
-  Native.trace body_closeSet [0] = some [
+  MirView.trace body_closeSet [0] = some [
     .call 0 "core::mem::replace" [.input 1, closed], arm 0 0,
     .call 5 "core::default::Default::default" [], .returned (.result 5)] ∧
-  Native.trace MirEvidenceBuddyMir.body_resetPolicy [0, 1] = some [
+  MirView.trace MirEvidenceBuddyMir.body_resetPolicy [0, 1] = some [
     .branch (.tag (.input 1)) 0, .branch (.lit 1) 1,
     .call 4 "core::default::Default::default" [], .returned (.result 4)]
 

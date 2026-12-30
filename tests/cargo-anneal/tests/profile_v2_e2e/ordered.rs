@@ -363,22 +363,11 @@ const EDITS: Capture = Capture {
 #[path = "ordered/checkpoints.rs"]
 mod checkpoints;
 
-// Exercise empty removal for both key types on both machines. Run
-// first insertion for both layouts on both machines and compare
-// the complete caller memories. From a three-row u64 leaf,
-// check in-place replacement, a removal miss, and removal of a key
-// with a duplicate value on V2. Check the deferred erase at guard
-// drop. For a final removal, check the exact job, the caller slot and
-// the version at which the leaf is retired. For both removals, check
-// the finisher's blocks and the header on both sides of the pop.
-// Insert into a full leaf, then reopen the resulting branch to test
-// a merge and promotion. Compare the final map with the initial one.
-// Invoke get and len on returned caller memory, including the
-// result of the deferred erase. Check the surviving clone and the
-// resolver error path. Run these tests on the exported library.
-pub(crate) fn check_public_edits(lib: &std::path::Path) {
-    let dir = tempfile::tempdir().unwrap();
-    let compile = |kind: &str, module: &str, source: &str| {
+fn edit_compiler<'a>(
+    dir: &'a tempfile::TempDir,
+    lib: &'a std::path::Path,
+) -> impl Fn(&str, &str, &str) + Copy + 'a {
+    move |kind: &str, module: &str, source: &str| {
         // The exported library precedes the fixture on LEAN_PATH.
         // A duplicate name would silently import a different proof.
         assert!(
@@ -398,7 +387,106 @@ pub(crate) fn check_public_edits(lib: &std::path::Path) {
             _ => "-M4096",
         };
         super::compile_mir(dir.path(), lib, module, limit);
-    };
+    }
+}
+
+// The pinned_redb_ suite starts with Rust sources alone. This client
+// also imports the transaction theorem from the joint replay.
+#[test]
+#[ignore = "set ANNEAL_TEST_REDB_JOINT_LIB to the exported redb_transactions joint lean-lib"]
+fn replays_joint_redb_transaction_edit() {
+    let lib = std::env::var_os("ANNEAL_TEST_REDB_JOINT_LIB").expect("missing joint lean-lib");
+    let lib = fs::canonicalize(lib).expect("cannot resolve joint lean-lib");
+    assert!(lib.join("JointVerify.olean").is_file());
+    let dir = tempfile::tempdir().unwrap();
+    let compile = edit_compiler(&dir, &lib);
+    modules!(
+        compile,
+        "test",
+        "writer",
+        RedbKernel,
+        EmptyEdit,
+        EmptyCase,
+        EmptyStart,
+        WriterPage,
+        WriterCut,
+        SlotScan,
+        SlotCall,
+        SlotStep,
+        CallPause,
+        CallResume,
+        CallLocate,
+        CallBoundary,
+        CutEncode,
+        CutDecode,
+        CutPrepare,
+        FirstInsertStorage,
+        FirstInsertValues,
+        FirstInsertLayout,
+        FirstInsertStart,
+        SliceInsertCheck,
+        TransactionGrant,
+        TransactionInsert,
+        TransactionDirectory,
+        TransactionPool,
+        TransactionGrowth,
+        TransactionCreate,
+        TransactionPins,
+        TransactionImage,
+        TransactionPublish,
+        TransactionReader,
+        TransactionChange,
+        TransactionAbort,
+        TransactionHistory,
+        TransactionTimeline,
+        TransactionReplace,
+        TransactionAcquire,
+        TransactionPayment,
+        TransactionSource,
+        TransactionCaller,
+        TransactionInstall,
+        TransactionFill,
+        TransactionLeaves,
+        TransactionClose,
+        TransactionRoutes,
+        TransactionLoaded,
+        TransactionCommit,
+        TransactionPaths,
+        TransactionDrain,
+        TransactionDurable,
+        TransactionVisibility,
+        TransactionRead,
+    );
+    modules!(
+        compile,
+        "checkpoint",
+        "writer",
+        TransactionDirectoryCheck,
+        TransactionBoundary,
+        TransactionUpdated,
+        TransactionReplaceCheck,
+        TransactionReplay,
+    );
+    assert!(dir.path().join("TransactionReplay.olean").is_file());
+    eprintln!("TransactionReplay checked");
+}
+
+// Exercise empty removal for both key types on both machines. Run
+// first insertion for both layouts on both machines and compare
+// the complete caller memories. From a three-row u64 leaf,
+// check in-place replacement, a removal miss, and removal of a key
+// with a duplicate value on V2. Check the deferred erase at guard
+// drop. For a final removal, check the exact job, the caller slot and
+// the version at which the leaf is retired. For both removals, check
+// the finisher's blocks and the header on both sides of the pop.
+// Insert into a full leaf, then reopen the resulting branch to test
+// a merge and promotion. Compare the final map with the initial one.
+// Invoke get and len on returned caller memory, including the
+// result of the deferred erase. Check the surviving clone and the
+// resolver error path. Run these tests on the exported library.
+pub(crate) fn check_public_edits(lib: &std::path::Path) {
+    let dir = tempfile::tempdir().unwrap();
+    let compile = edit_compiler(&dir, lib);
     modules!(
         compile,
         "test",

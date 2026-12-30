@@ -18,7 +18,7 @@ open Flow Reclaim ReclaimCode MirEvidenceUnpersistedMir MirEvidenceTableMir
 -- free_page environment. Replace under a NEW acquisition, then report
 -- the transaction even if all calls returned false.
 def Loop :=
-  Native.turn body_process 9 [1] = some [
+  MirView.turn body_process 9 [1] = some [
     next 9 (.input 20), arm 9 1, iterator 12 (component 9 1),
     .call 14 "core::iter::Iterator::filter"
       [.result 12, .op body_keep.func.path [.input 4]],
@@ -26,13 +26,13 @@ def Loop :=
     locked 16 (member 1 0), unwrap 17 16, derefMut 18 (.result 17),
     .call 19 body_replaceData.func.path [.result 18, component 9 0, .result 15],
     .drop (.result 17), push 21 (.input 14) (component 9 0), .stopped 9] ∧
-  Native.trace body_keep [] = some [
+  MirView.trace body_keep [] = some [
     .call 0 "core::ops::FnMut::call_mut" [member 1 0, .op "tuple" [.input 2]],
     .returned (.op "Not" [.result 0])] ∧
-  Native.trace body_volatileRelease [] = some [
+  MirView.trace body_volatileRelease [] = some [
     deref 0 (member 1 0), trackNone 1, tryFree 2 (.result 0) (.input 2) 1,
     .drop (.result 1), .returned (.result 2)] ∧
-  Native.turn body_extractBoth 47 [1] = some [next 47 (.input 97), arm 47 1,
+  MirView.turn body_extractBoth 47 [1] = some [next 47 (.input 97), arm 47 1,
     .call 49 "core::ops::FnMut::call_mut" [.input 4, .op "tuple" [payload 47]],
     .stopped 47]
 
@@ -41,7 +41,7 @@ def Loop :=
 def keep (f : Family) (removed : Bool) : Option Bool :=
   match f with
   | .data =>
-    match Native.trace body_keep [], Native.trace body_volatileRelease [] with
+    match MirView.trace body_keep [], MirView.trace body_volatileRelease [] with
     | some [.call 0 _ [.field (.input 1) 0, .op "tuple" [.input 2]],
         .returned (.op "Not" [.result 0])],
       some [_, _, .call 2 _ [.result 0, .input 2, .result 1], _, .returned (.result 2)] =>
@@ -57,7 +57,7 @@ def test (m : Durability) (s : Unpersisted.State) (p : Nat) :=
 def call (m : Durability) (f : Family) (s : Unpersisted.State) (p : Nat) :=
   match m with
   | .immediate =>
-    match Native.turn body_extractBoth 47 [1], Native.trace body_durableRelease [0] with
+    match MirView.turn body_extractBoth 47 [1], MirView.trace body_durableRelease [0] with
     | some [_, _, .call 49 _ [.input 4, .op "tuple" [.field (.result 47) 0]],
          .stopped 47],
       some [_, _, .call 8 _ [_, .input 2, .result 7], _, _] => some (false, s)

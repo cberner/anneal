@@ -9,7 +9,7 @@
 prelude
 import Protocol
 import StartMir
-import ReadMir
+import TxReadMir
 
 namespace MVCC.WriterCode
 open Flow StartMir
@@ -180,7 +180,7 @@ def free (state : Nat) :=
 -- Include both the successful writer's finalization and the direct
 -- release from Initializing. The database itself remains open.
 def Release :=
-  trace ReadMir.guardDrop [1] = some [.branch (.tag (.input 1)) 1,
+  trace TxReadMir.guardDrop [1] = some [.branch (.tag (.input 1)) 1,
     deref 3 (.field (member 1 2) 0),
     .call 11 "transaction_tracker::TransactionTracker::begin_finalizing" [.result 3],
     .returned unit] ∧

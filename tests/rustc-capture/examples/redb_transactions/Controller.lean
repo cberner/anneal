@@ -15,7 +15,7 @@ namespace Flow
 
 -- Observe the calls, branches, field writes and drops of a controller
 -- in Runtime(PostCleanup) order. The generated bodies are untrusted
--- specification inputs. Native.Matches checks each against an independently
+-- specification inputs. MirView.Matches checks each against an independently
 -- encoded typed body bound by capture. Both use the unchanged Rust source.
 --
 -- Values identify origins. An address names a path through the handle.

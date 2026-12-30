@@ -9,7 +9,7 @@
 prelude
 import ReaderCalls
 
-namespace Native
+namespace MirView
 
 -- Last producer of a directly passed closure. Reject an intervening
 -- overwrite (including through a projection) or storage change. The
@@ -37,13 +37,13 @@ def closureAt (b : Body) (pc index : Nat) :=
 def Supplies (b : Body) (pc index : Nat) (callee : Body) (fields : Nat) :=
   closureAt b pc index = some (callee.func, fields)
 
-end Native
+end MirView
 
 namespace MVCC.WriterCalls
 
-open Native (Calls Supplies)
+open MirView (Calls Supplies)
 open MirEvidenceCommitMir MirEvidencePublishMir MirEvidenceTableMir
-open MirEvidenceReadMir MirEvidenceFinishMir MirEvidenceStageMir
+open MirEvidenceTxReadMir MirEvidenceFinishMir MirEvidenceStageMir
 open MirEvidencePathMir MirEvidenceAllocationMir MirEvidenceUnpersistedMir
 open MirEvidenceHorizonMir MirEvidenceSaveMir MirEvidenceBuddyMir
 open MirEvidenceStartMir (body_durableId body_reserve body_guardEnd)
@@ -165,7 +165,7 @@ def Cleanup :=
   Calls body_applyCommit 4 body_onCommit ∧
   Calls body_onAbort 6 MirEvidenceSaveMir.body_deallocate ∧
   Calls body_onCommit 6 MirEvidenceSaveMir.body_deallocate ∧
-  Calls MirEvidenceReadMir.body_guardDrop 11 MirEvidenceStartMir.body_finalize ∧
+  Calls MirEvidenceTxReadMir.body_guardDrop 11 MirEvidenceStartMir.body_finalize ∧
   Calls body_guardEnd 1 MirEvidenceStartMir.body_release
 
 -- Call argument indices are zero-based. Local 0 is the return place.

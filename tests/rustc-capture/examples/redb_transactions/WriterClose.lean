@@ -21,9 +21,9 @@ def adopted (quick restore failed : Bool) (req : Request) :=
   let calls := match req with
     | .write _ sweep =>
       let post := match sweep with | .off => none | _ => some failed
-      Native.resume body_durableCommit none (Native.entry 78 (endPath false post))
+      MirView.resume body_durableCommit none (MirView.entry 78 (endPath false post))
     | .disk _ =>
-      Native.resume body_durableCommit none (Native.entry 78 (endPath true none))
+      MirView.resume body_durableCommit none (MirView.entry 78 (endPath true none))
     | .barrier _ _ => CommitCode.caller .deferred quick restore false false failed
     | _ => some []
   calls.map fun log => invoked log body_applyCommit.func.path
@@ -33,14 +33,14 @@ def adopted (quick restore failed : Bool) (req : Request) :=
 -- old persistent entries is independent of clearing this set.
 def keep (created : Created) (adopt : Bool) :=
   if adopt then
-    match (Native.trace body_onCommit [0]).map List.reverse with
+    match (MirView.trace body_onCommit [0]).map List.reverse with
     | some (.returned _ :: .call 11 "alloc::collections::BTreeSet::<T, A>::clear"
         [.field (.input 1) 0] :: _) => some ([] : Created)
     | _ => none
   else some created
 
 def dropCreated (left : Created) :=
-  match Native.trace body_checkedCommit [0, 1], completed with
+  match MirView.trace body_checkedCommit [0, 1], completed with
   | some (.store (.field (.input 1) 7) (.lit 1) :: rest), some [.saves] =>
     match rest.reverse with
     | .returned (.result 18) :: .drop (.input 1) ::

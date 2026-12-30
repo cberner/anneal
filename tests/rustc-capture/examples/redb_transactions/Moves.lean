@@ -25,7 +25,7 @@ inductive Route where
 -- Resolve the map operand, source key and destination for each
 -- get_page_mut. On a miss the ordinary helper returns None, while
 -- relocate_subtrees returns its original (number, checksum) pair.
-open Flow MoveMir in
+open Flow TxMoveMir in
 def target (route : Route) (m : Plan) (p : Nat) : Option (Option Nat) :=
   match route, m p with
   | .tree, none =>

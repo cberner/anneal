@@ -85,12 +85,12 @@ def unchanged (b : Nat) := noSplit 457 1 ++ [
 def sameSum (b : Nat) := Event.branch (.op "Eq" [member 603 1, .input 599]) b
 
 def Reservation :=
-  slice EditMir.insert 457 317 [1, 1, 1] =
+  slice TxEditMir.insert 457 317 [1, 1, 1] =
     some (unchanged 1 ++ [sameSum 1, .stopped 317]) ∧
-  slice EditMir.insert 457 322 [1, 1, 0] =
+  slice TxEditMir.insert 457 322 [1, 1, 0] =
     some (unchanged 1 ++ [sameSum 0, .stopped 322]) ∧
-  slice EditMir.insert 457 322 [1, 0] = some (unchanged 0 ++ [.stopped 322]) ∧
-  slice EditMir.insert 457 322 [0] = some (noSplit 457 0 ++ [.stopped 322]) ∧
+  slice TxEditMir.insert 457 322 [1, 0] = some (unchanged 0 ++ [.stopped 322]) ∧
+  slice TxEditMir.insert 457 322 [0] = some (noSplit 457 0 ++ [.stopped 322]) ∧
   sectionEvents openFlush 0 38 [1, 0, 0, 0, 0, 0] [4, 21, 35] = some [
     call 4 force tree (.result 2),
     .call 21 "core::ops::FnOnce::call_once" [value, .op "tuple" [.result 20]],
@@ -107,7 +107,7 @@ def Reservation :=
     .call 4 insertBytes.path [.input 1, .result 1, .result 3], .stopped 5] ∧
   sectionEvents insertBytes 0 8 [1, 0] [1, 5] = some [
     getPage 1 allocator (root 0 0),
-    .call 5 EditMir.insert.path [.input 1, payload 2, root 0 1, key, value, .lit 1],
+    .call 5 TxEditMir.insert.path [.input 1, payload 2, root 0 1, key, value, .lit 1],
     .stopped 8]
 
 -- The caller acquires PageMut before entering the asserting helper.
@@ -255,10 +255,10 @@ def Visit :=
   turn visit 24 [1, 1, 0] = some (visitChild 1 ++ [
     .call 31 visit.path [.input 1, .result 28, .input 3], tried 32 31, arm 32 0,
     .stopped 24]) ∧
-  trace MoveMir.leafValue [] = some [mutBytes 0 (member 1 0),
+  trace TxMoveMir.leafValue [] = some [mutBytes 0 (member 1 0),
     openLeaf 1 (.result 0) (member 1 1) (member 1 2),
     replace 2 (.result 1) (.input 2) (.input 3), .returned unit] ∧
-  trace MoveMir.mutMemory [] = some [
+  trace TxMoveMir.mutMemory [] = some [
     .call 0 "tree_store::page_store::cached_file::WritablePage::mem_mut"
       [member 1 0], .returned (.result 0)]
 

@@ -425,7 +425,7 @@ def Epilogue :=
 def pin := ReadCode.header ++
   [arm 1 0, locked 30 (member 1 0), unwrap 7 30,
    derefMut 8 (.result 7),
-   .call 9 ReadMir.addRef.path [.result 8, .input 2, .input 4, payload 1],
+   .call 9 TxReadMir.addRef.path [.result 8, .input 2, .input 4, payload 1],
    tried 10 9]
 
 def save := pin ++ [arm 10 0, derefMut 31 (.result 7),
@@ -472,7 +472,7 @@ def record (id base : Nat) (more : Bool) : Option ((Nat × Nat) × List Nat) :=
 -- in each entry. The loop never consumes the separate work set.
 def release := [Event.call 6 "core::iter::Iterator::next" [.input 13],
   arm 6 1, derefMut 9 (.input 3),
-  .call 11 ReadMir.removeRef.path [.result 9, .input 2, component 6 1],
+  .call 11 TxReadMir.removeRef.path [.result 9, .input 2, component 6 1],
   .stopped 6]
 
 def Clearing :=

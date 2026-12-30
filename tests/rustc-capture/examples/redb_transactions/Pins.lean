@@ -147,7 +147,7 @@ def rows (base : Nat) (keys : List Nat) := keys.map fun i => (i, base)
 -- and fail if the map yields an unexpected durable ancestor.
 def pinOnce (k n : Nat) :=
   (ReadCode.activeLocks n k).bind fun active =>
-    ReadCode.update n ReadMir.addRef (if active = 0 then [1, 0] else [0])
+    ReadCode.update n TxReadMir.addRef (if active = 0 then [1, 0] else [0])
 
 def releasePins (base k : Nat) : Nat → List Nat → Option Nat
   | n, [] => some n
@@ -155,7 +155,7 @@ def releasePins (base k : Nat) : Nat → List Nat → Option Nat
     if i = base then
       (ReadCode.previous n).bind fun after =>
         (ReadCode.activeLocks after k).bind fun active =>
-          (ReadCode.update n ReadMir.removeRef [if active = 0 then 1 else 0]).bind
+          (ReadCode.update n TxReadMir.removeRef [if active = 0 then 1 else 0]).bind
             fun count => releasePins base k count xs
     else none
 

@@ -62,6 +62,23 @@ def metadata (x : World M) (w : Draft M) (system : Root) (j : Work) : World M :=
   let c : Change M := ⟨.relocate, user.root, user.data, system, j.ledger.members, w.pending⟩
   { x.edit w c j with dirty := x.dirty }
 
+-- A deferred data retirement has an id but no physical pagination
+-- key until the next durable writer detaches the surviving vectors.
+-- Only that part of the ghost journal may acquire a new part number.
+-- The ordered client computes it from the actual 400-page chunks.
+def World.pageKey (x : World M) (part : Nat) (family : Family) (k : Key) :=
+  match family with
+  | .system => k
+  | .data =>
+    if x.window.durable < k.id ∧ k.id ≤ x.source.id then ⟨k.id, part⟩ else k
+
+def World.numbered (x : World M) (part : Nat) (a : Allocation) :=
+  { a with retired := a.retired.map (x.pageKey part a.family) }
+
+def World.paginate (x : World M) (part : Nat → Nat) : World M :=
+  let journal := fun p => (x.disk.journal p).map (x.numbered (part p))
+  { x with work := { x.work with disk := { x.disk with journal } } }
+
 inductive Admin (a : Api M) (x : World M) : World M → Prop where
   | failedStart (issued : Bool) (free : Writers.canStart x.db) :
       Admin a x (x.failedStart issued)
@@ -77,6 +94,8 @@ inductive Admin (a : Api M) (x : World M) : World M → Prop where
   | delete {w p} (active : x.active w) (mem : p ∈ x.tracker.saves.live)
       (persistent : p.persistent = true) :
       Admin a x (x.savepoints (x.tracker.saves.delete p.name))
+  | paginate {w} (part : Nat → Nat) (active : x.active w) :
+      Admin a x (x.paginate part)
   | system {w j} (root : Root) (active : x.active w)
       (ops : Actions a.config none x.work j)
       (same : a.privateFrame x.store j.disk.arena.store w.version.user.root w.pending) :

@@ -38,7 +38,7 @@ theorem errors (e : Publication.Error) (two : Bool) :
   | _ => cases two <;> rfl
 
 theorem before (cfg : Outcome.Policy) (two : Bool) : Before h v cfg two := by
-  refine ⟨(Native.complete _ _ _ Links.law.allPublishMir.link_publish _ _).mp
+  refine ⟨(MirView.complete _ _ _ Links.law.allPublishMir.link_publish _ _).mp
     (Cut.full _ _ _ cfg.valid), ?_⟩
   cases cfg with
   | mk shrink policy shrunk valid =>

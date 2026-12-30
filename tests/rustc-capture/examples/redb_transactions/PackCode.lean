@@ -227,7 +227,7 @@ def Leaf :=
   origins packChildren 52 69 [0, 0] leafEdit =
     some (live.map Value.input ++ [.result 65, .result 66, .result 67]) ∧
   loop 69 [1] leafEdit [next 69 (.input 139), arm 69 1, deref 71 (component 69 1),
-    .call 73 MoveMir.leafValue.path [.input 132, component 69 0, .result 71],
+    .call 73 TxMoveMir.leafValue.path [.input 132, component 69 0, .result 71],
     .drop (component 69 1)] ∧
   slice packChildren 69 124 [0] = some [next 69 (.input 139), arm 69 0,
     .drop (.input 139), .drop (.input 132), .stopped 124] ∧
@@ -273,7 +273,7 @@ def Inventory :=
   sites packChildren AllocationMir.allocate.path = [57, 104] ∧
   sites packChildren AllocationMir.mutable.path = [] ∧
   sites packChildren mutName = [112, 148, 154] ∧ stores packChildren = [135] ∧
-  sites packChildren MoveMir.leafValue.path = [73] ∧
+  sites packChildren TxMoveMir.leafValue.path = [73] ∧
   sites packChildren "tree_store::btree_base::BranchMutator::<'b>::write_child_page"
     = [118] ∧ sites packChildren AllocationMir.freeOwned.path = [125]
 

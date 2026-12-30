@@ -7,13 +7,17 @@
 -- those terms.
 
 prelude
-import Native
+import MirView
 
-namespace Native
+namespace MirView
 
 -- Sorted (path, NUL, lowercase hex SHA-256) inventory of src/ at
 -- cberner/redb 9203dbccaaf0021baab2898820f32888c4120197.
 def sources := "2e51f0d023b1299b5c7c2729c61218878f10606087a6f28594d6f75583ab6abd"
+
+-- The same construction at the ordered map revision
+-- cberner/redb c64caaa41b960e0daa5bb3e06e91f88387c39dda.
+def orderedSources := "68abd670f45909e280a5183fc39e93c0d447c02508a805d610735511b8639a84"
 
 -- Symbolic execution over the typed MIR. The caller supplies the actual
 -- discriminants. Track origins in the stack and record every change
@@ -206,4 +210,4 @@ structure Matches (b : Body) (path : String) (p : Flow.Body) : Prop where
   events : ∀ ds, trace b ds = Flow.trace p ds
   execution : Execution b p
 
-end Native
+end MirView

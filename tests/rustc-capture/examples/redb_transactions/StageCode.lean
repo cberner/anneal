@@ -9,7 +9,7 @@
 prelude
 import Protocol
 import StageMir
-import ReadMir
+import TxReadMir
 import StartMir
 
 namespace MVCC.StageCode
@@ -77,7 +77,7 @@ def Owners :=
     .call 1 "core::result::Result::<T, E>::map"
       [.result 0, .op borrow.path [member 1 1]], .returned (.result 1)] ∧
   trace borrow [] = some [.call 0 getGuard.path [member 1 0],
-    .call 1 ReadMir.newRange.path [.input 2, .result 0], .returned (.result 1)] ∧
+    .call 1 TxReadMir.newRange.path [.input 2, .result 0], .returned (.result 1)] ∧
   trace tryWrite [0, 1] = some [deref 0 (member 1 0),
     .call 1 "tree_store::page_store::page_manager::TransactionalMemory::check_io_errors"
       [.result 0], tried 2 1, arm 2 0, cloned 30 (member 1 1),
@@ -120,7 +120,7 @@ def Close :=
 
 def openDir := [Event.call 0 root.path [member 1 0], cloned 1 (member 1 1),
   .call 2 "tree_store::page_store::page_manager::PageAllocator::resolver" [member 1 2],
-  .call 3 ReadMir.tableTree.path [.result 0,
+  .call 3 TxReadMir.tableTree.path [.result 0,
     .op "tree_store::page_store::base::PageHint::None" [], .result 1, .result 2],
   tried 4 3, arm 4 0, .call 22 "tree_store::table_tree::TableTree::get_table"
     [payload 4, .input 2, .input 3],

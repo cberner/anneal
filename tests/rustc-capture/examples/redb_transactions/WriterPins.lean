@@ -36,7 +36,7 @@ def choices (more : Bool) : Pin → List Nat
 -- work-set insertion. A failed add performs its own compensation.
 def register (base id k : Nat) (old : Physical) (more : Bool) (pin : Pin) :
     Option (Physical × Bool) :=
-  (Native.trace body_register (choices more pin)).bind fun log =>
+  (MirView.trace body_register (choices more pin)).bind fun log =>
     (Flow.reply log).bind fun failed =>
       match log.filter (Flow.focus [9, 15, 22]) with
       | [.returned _] => if failed then some (old, true) else none
@@ -74,7 +74,7 @@ def clear (base k : Nat) (old : Physical) : Option Physical :=
 -- The safety journal in Isolation.install conservatively records an
 -- ancestor even on error. The allocator latch then excludes writers.
 def Law :=
-  (∀ p more, Native.trace body_register (choices more p) = p.log more) ∧
+  (∀ p more, MirView.trace body_register (choices more p) = p.log more) ∧
   ∀ base now id keys work n k, Pending base now keys → base ≤ now → now < id →
     let old := initial base keys work n k
     id ∉ keys ∧ Pending base id (id :: keys) ∧

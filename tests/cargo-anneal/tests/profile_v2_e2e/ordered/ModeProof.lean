@@ -245,6 +245,7 @@ private theorem pages : PageModes :=
     agreed rfl, agreed rfl, agreed split⟩
 
 theorem checked : RunModes :=
-  ⟨agreed get, agreed write, agreed range, agreed move, agreed table, pages⟩
+  ⟨agreed get, agreed write, agreed range, agreed move, agreed table,
+    agreed rfl, pages⟩
 
 end Ordered.CheckModes

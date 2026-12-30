@@ -9,6 +9,8 @@
 -- anneal-assumes an abstract Key refines the encoded comparison and codec laws.
 -- anneal-assumes the open read-only table shares its tree's transaction.
 -- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.
+-- anneal-assumes buffer front and back return the stored end pairs.
+-- anneal-assumes next_key maps buffered_next or uses the opening key.
 -- anneal-assumes typed range projection keeps loans, tags and vector contents.
 -- anneal-assumes every stored key is encodable for complete generic scans.
 -- anneal-assumes generic controllers refine the call and body projections.
@@ -46,6 +48,7 @@ import TypedRangeSpec
 import TableReadSpec
 import EndpointSpec
 import OwnedSpec
+import GapSpec
 import RelocSpec
 import TableApiSpec
 import ProgressSpec
@@ -307,6 +310,7 @@ structure Calls : Prop where
   owned : TableRead.Owned.Law
   tables : TableApi.Law
   progress : TableProgress.Law
+  insertRun : InsertRun.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

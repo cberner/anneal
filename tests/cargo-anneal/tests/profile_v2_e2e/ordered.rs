@@ -80,7 +80,7 @@ fn select(cmd: &mut dyn Selection, owner: &str, methods: &[&str], args: &[&str])
     }
 }
 
-const ORDERED_CAPTURES: &[Capture] = &[LOOKUP, EDITS, RANGE, RELOCATE, TABLE_READS];
+const ORDERED_CAPTURES: &[Capture] = &[LOOKUP, EDITS, RANGE, RELOCATE, TABLE_READS, INSERT_RUN];
 
 struct Capture {
     // Tree Borrows and ordinary, in the order used by programs.
@@ -148,6 +148,27 @@ const LOOKUP: Capture = Capture {
         (53, DROP_TX),
     ],
     types: &[TO_ARC, WRITE_MUT],
+};
+
+// Keep the insert run's service boundary separate from the 518 bodies
+// indexed by the read and edit evaluators.
+const INSERT_RUN: Capture = Capture {
+    modules: ["GapMir", "GapSeq"],
+    roots: 4,
+    bodies: 10,
+    select: |cmd, key| {
+        let owner = "tree_store::btree_cursor::InsertRun";
+        if key == "u64" {
+            select(cmd, owner, &["buffered_previous", "buffered_next"], &[]);
+        }
+        select(cmd, owner, &["rejects"], &[key]);
+    },
+    calls: &[
+        (4, "tree_store::btree_base::OwnedEntryBuffer::back"),
+        (5, "tree_store::btree_base::OwnedEntryBuffer::front"),
+        (7, "tree_store::btree_cursor::InsertRun::next_key"),
+    ],
+    types: &[],
 };
 
 // The constructor and guard decoder supply the owner and snapshot
@@ -224,7 +245,10 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 31, Some(&TABLE_READS));
+            include(source, 33, Some(&TABLE_READS));
+            for &(_, path) in INSERT_RUN.calls {
+                notes.insert(format!("the insert run contract for {path}"));
+            }
         }
         _ => panic!("unexpected ordered specification {root}"),
     }
@@ -700,6 +724,7 @@ pub(crate) fn update_inputs(
     table_api::check_projection(&table);
     inventory.source(TABLE_MODULE, &table);
     add("specification", TABLE_MODULE, &table);
+    INSERT_RUN.programs(inventory, &mut add);
     EDITS.programs(inventory, &mut add);
     range_programs(dir, inventory, &mut add);
     relocate_programs(dir, inventory, &mut add);
@@ -726,6 +751,8 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         TableReadSpec,
         EndpointSpec,
         OwnedSpec,
+        GapCodeSpec,
+        GapSpec,
         OrderedSpec
     );
     modules!(add, "proof", "ordered", TableReadCode, TableMetadata, TableReadLaws);
@@ -844,6 +871,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         FaultRoute,
         TableApiLaws,
     );
+    modules!(add, "proof", "ordered", GapCalls, GapReject, GapOrder, GapClient);
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
 }
@@ -1952,6 +1980,42 @@ fn table_scan(tb: bool) -> (serde_json::Value, serde_json::Value) {
     (table, api)
 }
 
+// Without contracts, capture stops in the helpers behind the peeks.
+// All three are non-generic. A refusal in a selected caller or a new
+// helper must fail the scan even if the contracted capture succeeds.
+fn insert_run_scan(tb: bool) -> serde_json::Value {
+    let (dir, request) = stage_redb();
+    let mut raw = super::mutator::scan(INSERT_RUN.command(&dir, &request, tb), None);
+    relative_locations(dir.path(), &mut raw);
+    INSERT_RUN.capture(&dir, &request, tb);
+    let manifest =
+        serde_json::from_slice(&fs::read(dir.path().join("capture/capture.json")).unwrap())
+            .unwrap();
+    let instances = inventory::instances(&manifest);
+    assert_eq!(
+        inventory::definition_digest(&instances),
+        "8a4bc8058306dc58abece8a57fb92043a7fd014a5ab0587d462931adef242b42",
+    );
+    let helpers = INSERT_RUN
+        .calls
+        .iter()
+        .map(|&(id, name)| (name, std::collections::BTreeMap::from([(name, id)])))
+        .collect();
+    let sites = inventory::refusal_sites(&helpers, &raw);
+    let expected = if tb {
+        "ac1b268b1076b297c432c05282e0c82114a20256a19deaff44449a93cd1e12ab"
+    } else {
+        "72d3f37d91567cad668d02f75d7f7b16aa282ce1577a1c4e92e1381d664e620c"
+    };
+    assert_eq!(sites["sites_sha256"], expected, "changed insert run refusals: {sites}");
+    json!({
+        "capture": inventory::describe(&manifest),
+        "definitions": instances,
+        "uncontracted": raw,
+        "uncontracted_helpers": sites,
+    })
+}
+
 pub(crate) fn ordered() {
     const ROOTS: usize = 162;
     const BODIES: usize = 518;
@@ -2034,12 +2098,15 @@ pub(crate) fn ordered() {
         assert_eq!(owned["result"], "TableApi.LookupAt");
         assert_eq!(owned["instances"].as_object().unwrap().len(), 2);
         assert_eq!(api["supplementary"]["lean_sha256"], TABLE_MIR);
+        let run = insert_run_scan(tb);
         // Check every resolved root against its own production graph.
         let scanned: BTreeSet<_> = instances.values().flat_map(|v| v.keys().copied()).collect();
         for capture in ORDERED_CAPTURES {
             let roots = inventory::selected(capture);
             if capture.modules == TABLE_READS.modules {
                 assert_eq!(table["capture"]["selected"], json!(roots));
+            } else if capture.modules == INSERT_RUN.modules {
+                assert_eq!(run["capture"]["selected"], json!(roots));
             } else {
                 for root in roots {
                     assert!(scanned.contains(root.as_str()), "missing ordered root {root}");
@@ -2109,6 +2176,7 @@ pub(crate) fn ordered() {
             "uncontracted_selection": sites,
             "with_service_contracts": contracted,
             "read_only_table": table,
+            "insert_run": run,
             "table_api": api,
         });
         write_report(model, "scan", &serde_json::to_vec_pretty(&report).unwrap());
@@ -2309,9 +2377,9 @@ impl Scope {
         The path iterator consumes each parent once in reverse; successful edits \
         require the local reservations in the update contract. An error is not a \
         rollback guarantee. This is not an additional safety judgment.";
-        const PROGRESS: &str = "Ordered.Calls combines the three TableRead laws, \
-        TableApi.Law and TableProgress.Law. The first four carry their own read, \
-        wrapper and endpoint runs. The last adds finite progress for the remaining \
+        const PROGRESS: &str = "Ordered.Calls includes the three TableRead laws \
+        and TableApi.Law with their read, wrapper and endpoint runs. \
+        TableProgress.Law adds finite progress for the remaining \
         projected controllers. A lawful total order and valid encoded keys are required; \
         comparison, codec and predicate callbacks return without unwinding. The \
         page store, locks, leases, drops and release queues obey their contracts \
@@ -2348,6 +2416,10 @@ impl Scope {
         exhaustion is implied under cursor reversal. \
         A terminal error does not imply rollback or a proof of full map semantics \
         for the separate entry, mutable cursor, predicate or multimap milestones.";
+        const GAP: &str = "InsertRun.Law assumes an ordered gap with compatible encoded keys. \
+        Buffer front and back return the logical end pairs. The next_key mapper takes the \
+        key from buffered_next or the opening successor. Inserted describes the logical \
+        change on acceptance. The deque writes and flush are outside these three methods.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -2514,7 +2586,7 @@ impl Scope {
             "RelocVerify.verify" => ("relocate", &[RELOCATE], &[MOVE]),
             "Direct.verify" => ("mutator", &[], &[MUTATOR]),
             "Ordered.verify" => {
-                ("ordered", ORDERED_CAPTURES, &[POINT, TABLE, PROGRESS, MUTATOR, EDIT, SCAN, MOVE])
+                ("ordered", ORDERED_CAPTURES, &[POINT, TABLE, PROGRESS, GAP, MUTATOR, EDIT, SCAN, MOVE])
             }
             _ => panic!("unrecognized redb theorem {theorem}"),
         };
@@ -2783,6 +2855,8 @@ fn ordered_disclosures_cover_each_specification() {
     for assumption in [
         "-- anneal-assumes the open read-only table shares its tree's transaction.",
         "-- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.",
+        "-- anneal-assumes buffer front and back return the stored end pairs.",
+        "-- anneal-assumes next_key maps buffered_next or uses the opening key.",
         "-- anneal-assumes typed range projection keeps loans, tags and vector contents.",
         "-- anneal-assumes table MIR keeps operands, field order and call identities.",
         "-- anneal-assumes wrapper references share live handles across service calls.",
@@ -2854,9 +2928,12 @@ fn ordered_disclosures_cover_each_specification() {
     ] {
         assert!(!lines.contains(&derived), "{derived}");
     }
+    let scope = Scope::of("Ordered.verify");
+    for &(_, name) in INSERT_RUN.calls {
+        assert!(notes.contains(&format!("the insert run contract for {name}")));
+    }
     // All fragments must occur in the edit contract itself. Report
     // the first one missing, even when a different contract mentions it.
-    let scope = Scope::of("Ordered.verify");
     let edit = scope
         .contracts
         .iter()
@@ -3422,6 +3499,17 @@ fn retained_pair_checks_service_indices_before_taking_the_union() {
 #[should_panic(expected = "changed profile for MoveMir")]
 fn retained_pair_rejects_a_repeated_profile() {
     revise_pair(true, |_, inputs| inputs["MoveMir"]["profile"] = json!("v2"));
+}
+
+#[test]
+#[should_panic(expected = "changed services for GapMir")]
+fn retained_pair_rejects_swapped_buffer_ends() {
+    revise_pair(true, |_, inputs| {
+        for module in INSERT_RUN.modules {
+            inputs[module]["external_bodies"]["4"] = json!(INSERT_RUN.calls[1].1);
+            inputs[module]["external_bodies"]["5"] = json!(INSERT_RUN.calls[0].1);
+        }
+    });
 }
 
 #[test]
@@ -4273,6 +4361,16 @@ receipt_rejections! {
         "missing EndpointSpec declaration TableRead.Edge.Last";
     retained_pair_requires_endpoint_law("TableRead.Edge.Law") =>
         "missing EndpointSpec declaration TableRead.Edge.Law";
+    retained_pair_requires_gap_services("InsertRun.services") =>
+        "missing GapCodeSpec declaration InsertRun.services";
+    retained_pair_requires_gap_peeks("InsertRun.Peeks") =>
+        "missing GapSpec declaration InsertRun.Peeks";
+    retained_pair_requires_gap_rejection("InsertRun.Rejects") =>
+        "missing GapSpec declaration InsertRun.Rejects";
+    retained_pair_requires_gap_insertion("InsertRun.Inserted") =>
+        "missing GapSpec declaration InsertRun.Inserted";
+    retained_pair_requires_gap_law("InsertRun.Law") =>
+        "missing GapSpec declaration InsertRun.Law";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

@@ -224,6 +224,18 @@ const CONTROLLER: &[(&str, &str)] = &[
 ];
 
 const ORDERED: &[(&str, &str)] = &[
+    ("GapMir", "GapMir.program"),
+    ("GapSeq", "GapSeq.program"),
+    ("GapCodeSpec", "InsertRun.Code"),
+    ("GapCodeSpec", "InsertRun.execute"),
+    ("GapCodeSpec", "InsertRun.ends"),
+    ("GapCodeSpec", "InsertRun.nextKey"),
+    ("GapCodeSpec", "InsertRun.services"),
+    ("GapSpec", "InsertRun.Peeks"),
+    ("GapSpec", "InsertRun.Rejects"),
+    ("GapSpec", "InsertRun.Between"),
+    ("GapSpec", "InsertRun.Inserted"),
+    ("GapSpec", "InsertRun.Law"),
     ("PublicMir", "PublicMir.program"),
     ("PublicSeq", "PublicSeq.program"),
     ("TableReadSpec", "TableRead.Code"),

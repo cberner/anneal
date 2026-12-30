@@ -20,6 +20,8 @@ import TableProgressLaws
 import ProgressExamples
 import MemberExamples
 import LoanExamples
+import GapOrder
+import GapClient
 
 namespace Ordered
 open Trusted.MirSemantics
@@ -33,7 +35,8 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
     result, observations, general result.1.2.2.2.1,
     native observations result.2.2.2.1,
     ⟨TableRead.law, TableRead.Edge.law, TableRead.Owned.law,
-      TableApi.law result.2.2.1 result.2.2.2.1, TableProgress.law result.2.2.2.1⟩,
+      TableApi.law result.2.2.1 result.2.2.2.1, TableProgress.law result.2.2.2.1,
+      InsertRun.law⟩,
     CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :

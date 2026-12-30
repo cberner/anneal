@@ -8,8 +8,9 @@ those terms. -->
 
 # Gate 2 review policy and diagnostics
 
-Anneal pairs local `change-review`, `trust-review`, CI, and human review with
-an independent cross-family automated review (**Gate 2**). Gate 2 accepts
+By default, Anneal pairs local `change-review`, `trust-review`, CI and human
+review with independent cross-family automated review (**Gate 2**). See the
+[merge gates](#merge-gates) for the narrow fork exception. Gate 2 accepts
 either an independent cross-family `COMMENT` review carrying a structured
 `anneal-gate2-review:v1` footer or, for backwards compatibility when no
 authentic `anneal-gate2-review:v1` verdict covers the current identity, a
@@ -19,8 +20,13 @@ enforced by the manual merge gates below rather than by a GitHub ruleset.
 
 ## Merge gates
 
+For PRs and stacks landing on `my_fork` in `cberner/anneal`, read `main`
+and `origin/main` as `my_fork` and `origin/my_fork` in these gates, cumulative
+pre-push reviews and stack operations. Upper PRs still target their immediate
+base and cannot use the Gate 2 exception while targeting another branch.
+
 Do not merge a pull request—and never use admin-bypass merges such as
-`gh pr merge --admin`—until all five gates below pass for the PR's current
+`gh pr merge --admin`—until all applicable gates pass for the PR's current
 **identity** with full review history preserved (for stacked PRs, land
 bottom-up so each PR meets Gate 4 on `main` before merging). A PR's identity
 is the content it would land:
@@ -147,9 +153,44 @@ gate whenever the identity changes:
    needs Gate 1 in full. Gate 1 remains mandatory in full for the PR's first
    identity and for any identity that is not fix-only, over every change since
    the last identity on which local review converged.
-2. **Gate 2 — Independent cross-family review and finding dispositions:** At
-   least one complete automated Gate 2 review posted on this PR covers the
-   current identity, and no Gate 2 review requested on this PR, for any
+2. **Gate 2 — Independent cross-family review and finding dispositions:**
+
+   **Scope.** Gate 2 is required by default. Only PRs targeting `my_fork` in
+   `cberner/anneal` can qualify for an exception. Gate 1 must confirm that
+   the entire diff against the target base is low risk and record why in
+   the Review Receipt for the current identity. Reassess after each revision
+   under the base branch's rules. Size alone never qualifies a change.
+
+   Eligible changes are limited to non-policy documentation, routine tooling
+   or CI maintenance (such as log formatting), and isolated proof additions
+   that leave existing claims and trusted definitions unchanged. Require Gate 2
+   for any change to `trusted/`, capture, semantics, specifications, admission,
+   verification results, trust assumptions, policy, agent instructions, build
+   inputs, permissions, required checks or test coverage. Mixed or uncertain
+   changes require review. For example, changing a job's log labels can qualify.
+   Changing which tests the job runs cannot.
+
+   For eligible PRs, authors may skip requesting or waiting for automated
+   review, even when a run starts automatically. Before merging, check for
+   and resolve every posted finding under the rules below. If a finding
+   casts doubt on eligibility, require full Gate 2. A review tainted by
+   unauthorized agent instructions still requires a fresh review.
+
+   This exception overrides only Gate 2 scheduling and completion requirements
+   here and in the skills. Gates 1, 3, 4 and 5 still apply. GitHub triggers
+   and the diagnostic evaluator stay unchanged. The evaluator does not
+   decide eligibility or count a skipped review as a pass.
+
+   **Late findings.** If a finding first arrives after a PR merges under
+   this exception, the author must notify a maintainer and track resolution
+   on the merged PR. Escalate trust or soundness concerns immediately. For
+   a fix, link a follow-up PR and its Gate 1 verification once it merges.
+   For a disposition, record the evidence on the merged PR and obtain
+   explicit human maintainer acceptance there. The same limits on deferral
+   apply. These steps cannot replace resolution of a pre-merge finding.
+
+   **When required**, at least one complete automated Gate 2 review posted
+   on this PR covers the current identity, and no review under Gate 2, for any
    identity, may still be running at merge time. A Gate 2 review is valid only
    when produced via one of two mechanisms:
    - **Structured cross-family `COMMENT` review (`anneal-gate2-review:v1`):**
@@ -370,11 +411,11 @@ gate whenever the identity changes:
      `codex-review-state:v1` comments cannot record.
 
    An aborted run, a request answered with an error, a `verdict: "incomplete"`
-   run, or a run that has not completed is never a passing Gate 2 review. Every
-   finding that a Gate 2 reviewer posts on this PR (a `findings[]` entry or a
-   legacy Codex finding, never an advisory), for any identity and including
-   findings from incomplete or errored runs, is resolved in exactly one of two
-   ways:
+   run, or a run that has not completed is never a passing Gate 2 review.
+   Resolve every Gate 2 finding on this PR (a `findings[]` entry or a legacy
+   Codex finding, never an advisory), for any identity and including findings
+   from incomplete or errored runs. Use the **Late findings** procedure above
+   where it applies. Otherwise resolve the finding in exactly one of two ways:
    - **Fixed:** after the finding, the surface it concerns changes (the PR's
      tree; its commit message; or, for a finding about something outside the
      identity, such as the PR description or Review Receipt comment, that
@@ -417,9 +458,9 @@ gate whenever the identity changes:
    PRs so automated reviewers do not evaluate product code under modified
    rules), policy-stability verification against the base rules comes from
    Gate 1 (local review against `<target_base>`) and Gate 5, not Gate 2 alone.
-   An acting agent may propose dispositions, but never waives Gate 2, declares
-   it passed with an unresolved finding, or authors, edits, or simulates the
-   maintainer's acceptance.
+   An acting agent may propose dispositions. It must never waive a required
+   Gate 2 review, declare it passed with an unresolved finding, or author,
+   edit or simulate the maintainer's acceptance.
 3. **Gate 3 — Green required CI:** All required GitHub Actions checks pass on
    GitHub's current pull-request test-merge commit for the exact final
    `(target_base, head)` (reported on `head` by `pull_request`-triggered

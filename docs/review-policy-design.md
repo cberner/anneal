@@ -249,7 +249,7 @@ weakened rules:
 `.github/CODEOWNERS` lists every path that needs a code owner's approval
 before it merges; GitHub requires no code owner's approval for any other
 path. This boundary waives no merge gate. Every pull request, including one
-that touches only candidate paths, still passes required CI and all five
+that touches only candidate paths, still passes required CI and all applicable
 [merge gates](codex-review.md#merge-gates), including Gate 5's human
 maintainer approval of its `Human review surface` (which includes all of
 `trusted/` and `ci/`). Merging candidate paths without a human approval
@@ -445,13 +445,14 @@ against its canonical owner and required outcome:
     it verifies changed none of the PR's file changes and touched neither the
     review rules nor any PR file other than the root manifest or
     `theory/bundle-manifest.json`, reruns preflight and CI on every new
-    head, and requires a complete Gate 2 review on the PR for the current
+    head, and checks Gate 2 scope against the base rules. Unless the fork
+    exception applies, require a complete Gate 2 review of the current
     identity (an independent cross-family `anneal-gate2-review:v1` `COMMENT`
-    review or legacy Codex summary) with no requested review still running and
-    every finding fixed by a verified later change to the surface it concerns
-    or carried as an agent-proposed, maintainer-accepted disposition (a later
-    review's silence never resolves a finding, and in-scope trust or soundness
-    defects are never deferred).
+    review or legacy Codex summary) with no requested review still running.
+    In either case, every posted finding needs a verified fix to the
+    affected surface or a disposition proposed by an agent and accepted
+    by a maintainer. A later review's silence never resolves a finding.
+    Never defer in-scope trust or soundness defects.
 14. **Conditional delta Gate 2 reviews:**
     [`docs/codex-review.md`](codex-review.md#merge-gates) — lets a later
     Gate 2 round read only the fix since the preceding review, with whole

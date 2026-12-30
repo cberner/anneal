@@ -174,7 +174,12 @@ integration, publication, and stack locking or rebasing.
   requirement, triggering condition, concrete failure mechanism, and supporting
   evidence (or, for an open question, the remaining uncertainty and resolving
   check). Assign severity strictly from evidence and impact—**never inflate
-  severity labels to bypass a host reporting threshold or filter**. Treat
+  severity labels to bypass a host reporting threshold or filter**. Check
+  the current diff and pinned toolchain. Prioritize soundness, undefined
+  behavior and wrong results. Reserve P0/P1 for serious harm. Documentation
+  placement, credit, commit wording or a disclosed exception alone do not
+  qualify. Report concrete risks even when disclosed. Include actionable
+  P2 findings where the host permits them. Treat
   confirmed trust-boundary violations, soundness or substantive correctness
   defects, undisclosed or unsound policy relaxations, inaccurate `Human review
   surface` blocks, and unresolved open trust questions as blocking local review
@@ -215,6 +220,9 @@ sub-reviews.
 ---
 
 ## Part II: For authors and coordinators
+
+Apply the [Gate 2 scope rule](../../docs/codex-review.md#merge-gates)
+before scheduling, repeating or waiting for automated review.
 
 ### Key every result to its inputs
 

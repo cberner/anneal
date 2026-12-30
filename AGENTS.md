@@ -39,12 +39,12 @@ preserve [`META_PRINCIPLES.md`](META_PRINCIPLES.md),
   their coordinator.
 - **Documentation:**
   <!-- docs-author -->
-  **Temporary alpha blanket exception (MIR coverage expansion):** Keep inline
+  Temporary alpha blanket exception (MIR coverage expansion): Keep inline
   comments and doc-comments accurate in files you are already modifying, and
   regenerate any CI-enforced generated files (such as
-  `docs/semantics/PROFILE_CARD.md`) when a check requires it, but do **not**
-  update standalone hand-written docs (such as `docs/alpha.md` or
-  `docs/trust-model.md`) unless the PR is specifically a docs PR. Outside this
+  docs/semantics/PROFILE_CARD.md) when a check requires it, but do not
+  update standalone hand-written docs (such as docs/alpha.md or
+  docs/trust-model.md) unless the PR is specifically a docs PR. Outside this
   temporary exception, check docs in every PR, add or update affected docs,
   examples, and links in that PR, and follow project instructions for generated
   docs.
@@ -408,30 +408,32 @@ never proves defect absence or substitutes for CI or merge gates.
   elaboration probes only within authorized permissions inside an OS-level
   isolated sandbox without credentials or write access to the worktree or home
   dir; otherwise verify statically and keep the worktree clean.
-- **Findings, severity, hazards, and host output:** Each finding establishes
-  location, violated invariant, trigger, failure mechanism, and supporting
-  evidence (or remaining uncertainty and resolving check for open questions).
-  Assign severity strictly from evidence and impact—never inflate severity to
-  bypass a host filter. Confirmed trust-boundary violations, soundness or
-  substantive correctness defects, undisclosed/unsound policy relaxations,
-  inaccurate `Human review surface` blocks, and unresolved open trust questions
-  block local convergence. Emit code-anchored open trust questions inline
-  without inflating severity or confidence; local review owns open trust
-  questions and lower-severity defects filtered hosts may drop. Flag confirmed
-  pre-existing high-severity hazards outside the diff for explicit maintainer
-  disposition (in-PR fix if touched/exposed, urgent prerequisite PR, or tracked
-  blocking issue), stating invariant and fix without public exploit payloads.
-  Report in one review within host limits: on hosts with a summary channel,
-  report blocked paths, checks not re-executed, and un-anchored open questions
-  in the summary; on findings-only hosts with no summary channel, run the full
-  review, emit findings and anchored open questions inline, omit un-anchored
-  summary prose, and return `[]` only when clean. On incomplete inspection,
-  checks, or base access, use the host's failure/abstention path—else retain
-  the limitation for the next authorized handoff without fabricating a finding.
-  Never treat an aborted or empty findings-only run as completion or approval
-  without separate completion evidence. Automated Gate 2 reviewers must run in
-  a distinct model family from the author, post `COMMENT` (never `APPROVE`,
-  reserved for Gate 5), and—outside legacy Codex summaries—emit one
+- **Findings, severity, hazards, and host output:** Prioritize soundness,
+  UB and wrong results. Check the current diff and pinned toolchain. Cite
+  location, invariant, plausible trigger, failure path and evidence. For open
+  questions give uncertainty and a resolving check. Rate by evidence and
+  impact. Never inflate severity to bypass filters. Reserve P0/P1 for serious
+  harm. Docs placement, credit, commit wording and disclosed exceptions alone
+  do not qualify. Flag concrete risks even when disclosed. Keep actionable
+  P2s where supported.
+  Confirmed trust violations, soundness or substantive correctness defects,
+  undisclosed or unsound relaxations, inaccurate `Human review surface`
+  blocks and open trust questions block local convergence. Emit anchored
+  trust questions inline without overstating confidence. Local review owns
+  these and filtered defects. Escalate confirmed severe pre-existing hazards
+  outside the diff for maintainer disposition (fix here if exposed/touched,
+  urgent prerequisite PR or tracked blocking issue). Give invariant and fix
+  without public exploit payloads.
+  Submit once within host limits. Summarize blocked paths, skipped reruns and
+  unanchored questions. Findings-only hosts still run full review, emit only
+  findings and anchored questions inline and return `[]` only if clean.
+  For incomplete inspection, checks or base access, use failure/abstention
+  if available. Otherwise retain limits for the next authorized handoff.
+  Never invent findings.
+  Empty or aborted runs alone prove neither completion nor approval.
+  Automated Gate 2 reviewers must use a different model family from the
+  author, post `COMMENT` (never `APPROVE`, reserved for Gate 5) and, outside
+  legacy Codex summaries, emit one
   `<!-- anneal-gate2-review:v1 {...} -->` footer binding `base_sha`,
   `head_sha`, `tree_sha`, `reviewer_family`, `author_family`, `verdict`, and
   `findings[]`.

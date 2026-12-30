@@ -38,6 +38,7 @@ pub(crate) use inventory::Inventory;
 
 const TREE: &str = "tree_store::btree::Btree::<K, V>";
 const GUARD: &str = "tree_store::btree_base::AccessGuard::<'a, V>";
+const OWNED: &str = "table::OwnedAccessGuard::<V>";
 const READ_ONLY: &str = "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>";
 const READ_ONLY_METADATA: &str = "<table::ReadOnlyTable<K, V> as table::ReadableTableMetadata>";
 const METADATA: &str = "table::ReadableTableMetadata";
@@ -154,11 +155,12 @@ const LOOKUP: Capture = Capture {
 // from these roots. TableRead.Code checks the complete embedding.
 const TABLE_READS: Capture = Capture {
     modules: ["PublicMir", "PublicSeq"],
-    roots: 14,
-    bodies: 77,
+    roots: 18,
+    bodies: 81,
     select: |cmd, key| {
         select(cmd, TREE, &["new"], &[key, key]);
         select(cmd, GUARD, &["value"], &[key]);
+        select(cmd, OWNED, &["new", "value"], &[key]);
         select(cmd, READ_ONLY, &["get"], &[key, key, key]);
         select(cmd, READ_ONLY, &["first", "last"], &[key, key]);
         select(cmd, READ_ONLY_METADATA, &["len"], &[key, key]);
@@ -166,14 +168,14 @@ const TABLE_READS: Capture = Capture {
         select(cmd, METADATA, &["is_empty"], &[&table]);
     },
     calls: &[
-        (14, RESOLVE),
-        (15, DROP_RESOLVER),
-        (19, READ_MUT),
-        (20, READ_PAGE),
-        (22, CLONE_PAGE),
-        (36, DROP_PAGE),
-        (75, READ_SNAPSHOT),
-        (76, DROP_TX),
+        (18, RESOLVE),
+        (19, DROP_RESOLVER),
+        (23, READ_MUT),
+        (24, READ_PAGE),
+        (26, CLONE_PAGE),
+        (40, DROP_PAGE),
+        (79, READ_SNAPSHOT),
+        (80, DROP_TX),
     ],
     types: LOOKUP.types,
 };
@@ -713,7 +715,16 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
     modules!(add, "specification", "cursor", TypedRangeSpec);
     modules!(add, "proof", "cursor", TypedRange);
     relocate_modules(&mut add);
-    modules!(add, "specification", "ordered", ModeSpec, TableReadSpec, EndpointSpec, OrderedSpec);
+    modules!(
+        add,
+        "specification",
+        "ordered",
+        ModeSpec,
+        TableReadSpec,
+        EndpointSpec,
+        OwnedSpec,
+        OrderedSpec
+    );
     modules!(add, "proof", "ordered", TableReadCode, TableMetadata, TableReadLaws);
     modules!(
         add,
@@ -724,6 +735,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         EndpointBranch,
         EndpointRows,
         EndpointClient,
+        OwnedRead,
     );
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
@@ -1805,13 +1817,13 @@ fn table_scan(tb: bool) -> (serde_json::Value, serde_json::Value) {
     let instances = inventory::instances(&manifest);
     assert_eq!(
         inventory::definition_digest(&instances),
-        "361f5f7a1a6e7a35763913937a4d4f9b44f475fbc460c60d3314769155dc855e",
+        "1ad049f18720cbf3ead1c7a275cedfca9e68e40fc8c234bdb1a4c82a472dae91",
     );
     let sites = inventory::refusal_sites(&instances, &raw);
     let expected = if tb {
-        "bf1318b8751be3a877a80bd628f6e836aa8e551837f6198edc28083daf9f95ca"
+        "c9a631a0f676d023a41603e6f3d2edc8c8e84f9dfe4cb0812a609ff06e24f564"
     } else {
-        "fac4b663871355047f4e276b54f794a7fd295e3e84f0f1fca375277828a71725"
+        "0df67d3dda5f59d92260ee7c794515baf93d51193ea6bd4a1c0cd4e29e2261d4"
     };
     assert_eq!(sites["sites_sha256"], expected, "changed table refusals: {sites}");
     let (claims, api) = table_api::report(&manifest, &instances);
@@ -2157,7 +2169,9 @@ impl Scope {
         sharing the same transaction. The get argument uses reflexive Borrow. \
         The count and cache describe the same immutable rows as the point lookup. \
         TableRead.Edge.Law uses the same field, page and lifetime contracts for \
-        the first and last key and value guards.";
+        the first and last key and value guards. TableRead.Owned.Law covers \
+        moving a supplied transaction handle into a guard and reading through \
+        its live page. It excludes get_owned, transaction cloning and drop.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -3126,6 +3140,18 @@ fn retained_pair_rejects_a_repeated_profile() {
 
 #[test]
 #[should_panic(expected = "unexpected selected roots for PublicMir")]
+fn retained_pair_requires_both_owned_guard_decoders() {
+    revise_pair(true, |_, inputs| {
+        for module in TABLE_READS.modules {
+            let selected = inputs[module]["selected"].as_array_mut().unwrap();
+            selected.retain(|s| s != "table::OwnedAccessGuard::<&[u8]>::value");
+            assert_eq!(selected.len(), TABLE_READS.roots - 1);
+        }
+    });
+}
+
+#[test]
+#[should_panic(expected = "unexpected selected roots for PublicMir")]
 fn retained_pair_requires_the_default_is_empty_in_both_profiles() {
     revise_pair(true, |_, inputs| {
         for module in TABLE_READS.modules {
@@ -3525,6 +3551,14 @@ receipt_rejections! {
         "missing EndpointSpec declaration TableRead.Edge.Last";
     retained_pair_requires_endpoint_law("TableRead.Edge.Law") =>
         "missing EndpointSpec declaration TableRead.Edge.Law";
+    retained_pair_requires_owned_build("TableRead.Owned.Build") =>
+        "missing OwnedSpec declaration TableRead.Owned.Build";
+    retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>
+        "missing OwnedSpec declaration TableRead.Owned.inner";
+    retained_pair_requires_owned_read("TableRead.Owned.Read") =>
+        "missing OwnedSpec declaration TableRead.Owned.Read";
+    retained_pair_requires_owned_law("TableRead.Owned.Law") =>
+        "missing OwnedSpec declaration TableRead.Owned.Law";
     retained_controller_pair_requires_range_named("Scan.Typed.Named") =>
         "missing TypedRangeSpec declaration Scan.Typed.Named";
     retained_controller_pair_requires_range_map_bound("Scan.Typed.mapBound") =>

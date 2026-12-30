@@ -12,6 +12,7 @@ import OrderedKeys
 import TableReadLaws
 import EndpointRows
 import EndpointClient
+import OwnedRead
 
 namespace Ordered
 open Trusted.MirSemantics
@@ -24,11 +25,11 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
   exact ⟨scope, width, profile, present, entry, unique, safe,
     result, observations, general result.1.2.2.2.1,
     native observations result.2.2.2.1, TableRead.law,
-    TableRead.Edge.law, CheckModes.checked⟩
+    TableRead.Edge.law, TableRead.Owned.law, CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :
     CheckModes.Selection :=
-  CheckModes.selected ok.2.2.2.2.2.2
+  CheckModes.selected ok.2.2.2.2.2.2.2
 
 open Spec Direct.Example
 
@@ -88,7 +89,8 @@ theorem emptyTable {p} (checked : specs.property p) (tb : Bool) (name : Dispatch
 
 -- Reopen the singleton produced by the controller. Read back the value
 -- of its empty key with both the cached root and the guard holding a page
--- reference in the model.
+-- reference in the model. Wrap that guard and read it again after the
+-- cached page is released.
 open TableRead in
 theorem singletonTable {p} (checked : specs.property p) (tb : Bool)
     (name : Dispatch.Data) :
@@ -98,7 +100,10 @@ theorem singletonTable {p} (checked : specs.property p) (tb : Bool)
       IsEmpty (program tb) false t (Point.ok (.test False)) ∧
       TableRead.Get (program tb) false bc compareBytes s name tree []
         (fun _ => none) (Point.Reply.hit g).result ∧
-      Point.ValueRead false g content ⟨2, g.source.image⟩ := by
+      Point.ValueRead false g content ⟨2, g.source.image⟩ ∧
+      ∃ owner, Owned.Build (program tb) false g Point.transaction owner ∧
+        Owned.Read (program tb) false g ⟨1, g.source.image⟩ owner
+          (.bytes content) := by
   have changes := checked.1
   obtain ⟨_, _, _, s, created, _⟩ :=
     createOne changes.1.2.2.2.1 changes.2.2.1
@@ -123,8 +128,14 @@ theorem singletonTable {p} (checked : specs.property p) (tb : Bool)
     obtain ⟨v, eq, value⟩ := correct
     have hit : some content = some v := eq
     cases hit
+    have own := checked.2.2.2.2.2.2.1
+    obtain ⟨live, read⟩ := outcome.2.2 g rfl
+    obtain ⟨_, _, _, _, _, history⟩ := live
+    obtain ⟨_, _, _, _, _, _, _, _, pins⟩ := history
+    have held := (pins 0).2.2.2.2
     refine ⟨s, g, created, (len _).mpr rfl, (empty _).mpr ?_,
-      (run _).mpr rfl, (outcome.2.2 g rfl).2 _ value 1⟩
+      (run _).mpr rfl, read _ value 1, Owned.wrap g Point.transaction,
+      (own.build _ _ _ _ _).mpr rfl, (own.read tb _ _ _ value _ _ held _).mpr rfl⟩
     simp [rows]
 
 end Ordered

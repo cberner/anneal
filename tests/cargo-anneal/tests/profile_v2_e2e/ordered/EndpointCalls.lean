@@ -26,7 +26,7 @@ private theorem unique {ask} (det : Point.Functional ask)
     (p : Program) (fixed last : Bool) (n : Nat) :
     Point.Functional (calls p fixed last ask n) := by
   have leaf := insert det (insert (show Point.Functional closed from
-    fun _ _ _ _ h => False.elim h) det p (guard fixed)) p 35
+    fun _ _ _ _ h => False.elim h) det p (guard fixed)) p 39
   induction n with
   | zero => exact leaf
   | succ _ ih => exact insert ih leaf _ _
@@ -70,7 +70,7 @@ theorem cached {tb fixed last c s fault x}
   apply wrap
   cases tb <;> cases fixed <;> cases last <;>
     exact ⟨_, rfl, rfl, rfl,
-      [.call 22 [r.handle] r.handle, .call _ _ x],
+      [.call 26 [r.handle] r.handle, .call _ _ x],
       .tick rfl .jump (.tick rfl .call (.tick rfl .call
         (.tick rfl .jump (.done rfl rfl)))),
       .cons rfl (.cons visit .nil)⟩

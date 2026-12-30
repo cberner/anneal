@@ -95,7 +95,7 @@ private theorem single :
     rfl
 
 -- Both directions choose the same fixed-width row without a resolver
--- call. The root and the two returned guards all hold the same page.
+-- call. Release the root and key while keeping the owned value.
 theorem singleton {p} (checked : specs.property p) (tb last : Bool)
     (name : Data) (fault : Point.Fault) :
     let t := Point.cached ⟨0, 7⟩ ⟨one.root, image⟩ 1
@@ -103,7 +103,10 @@ theorem singleton {p} (checked : specs.property p) (tb last : Bool)
       Read (program tb) true last (Direct.words cfg) (fun _ => some image)
         fault name t (Reply.pair k v).result ∧ k.source = v.source ∧
       Point.ValueRead true k (little 8 7) ⟨3, k.source.image⟩ ∧
-      Point.ValueRead true v (little 8 11) ⟨3, k.source.image⟩ := by
+      Point.ValueRead true v (little 8 11) ⟨3, k.source.image⟩ ∧
+      ∃ owner, Owned.Build (program tb) true v Point.transaction owner ∧
+        Owned.Read (program tb) true v ⟨1, v.source.image⟩ owner
+          (Point.asValue true (little 8 11)) := by
   have law := pick checked last tb true (Direct.words cfg) ⟨rfl, rfl⟩
     _ 0 (some one) single (by decide) name ⟨0, 7⟩
   obtain ⟨_, stored, _, run⟩ := law
@@ -112,10 +115,17 @@ theorem singleton {p} (checked : specs.property p) (tb last : Bool)
   cases reply with
   | failed => cases correct.1
   | pair k v =>
-    obtain ⟨same, _, _, a, b, position, _, _, decode⟩ := correct
+    obtain ⟨same, _, _, a, b, position, _, value, decode⟩ := correct
     have eq : some (little 8 7, little 8 11) = some (a, b) := by
       cases last <;> exact position
     cases eq
-    exact ⟨k, v, (result _).mpr rfl, same, (decode 1).2⟩
+    have own := checked.2.2.2.2.2.2.1
+    have both := (decode 1).1
+    rw [same] at both
+    have pair := Point.Held.later both .drop (Nat.succ_pos _)
+    have held := Point.Held.later pair .drop (Nat.succ_pos _)
+    exact ⟨k, v, (result _).mpr rfl, same, (decode 1).2.1, (decode 1).2.2,
+      Owned.wrap v Point.transaction, (own.build _ _ _ _ _).mpr rfl,
+      (own.read tb _ _ _ value _ _ held _).mpr rfl⟩
 
 end Ordered.Examples

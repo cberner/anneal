@@ -30,7 +30,7 @@ private theorem single (p : Program) (fixed : Bool) :
   bind (bind (fun _ _ _ _ f => False.elim f) p _) p _
 
 private theorem returnsLength {p fixed n} {fields : List Data} (name : Data)
-    (run : lengthCalls (program p) fixed (if fixed then 31 else 30)
+    (run : lengthCalls (program p) fixed (if fixed then 35 else 34)
       [.fields fields] (Point.ok (.word n))) :
     Length (program p) fixed (table name (.fields fields))
       (Point.ok (.word n)) := by

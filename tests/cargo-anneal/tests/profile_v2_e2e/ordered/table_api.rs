@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{GUARD, METADATA, READ_ONLY, READ_ONLY_METADATA, closure};
+use super::{GUARD, METADATA, OWNED, READ_ONLY, READ_ONLY_METADATA, closure};
 
 fn in_scope(path: &str) -> bool {
     let owner = path.strip_prefix('<').unwrap_or(path);
@@ -182,6 +182,8 @@ fn describe(
         (format!("{READ_ONLY}::first"), "TableRead.Edge.First", "TableRead.Edge.First"),
         (format!("{READ_ONLY}::last"), "TableRead.Edge.Last", "TableRead.Edge.Last"),
         (format!("{GUARD}::value"), "Point.ValueRead", "Point.Delivers"),
+        (format!("{OWNED}::new"), "TableRead.Owned.Build", "TableRead.Owned.Law"),
+        (format!("{OWNED}::value"), "TableRead.Owned.Read", "TableRead.Owned.Law"),
     ] {
         for claim in [result, progress] {
             assert!(closure::required(true).any(|(_, name)| name == claim), "missing {claim}");
@@ -249,6 +251,8 @@ fn only_report_claims_for_the_selected_methods_and_receivers() {
         format!("{READ_ONLY}::first"),
         format!("{READ_ONLY}::last"),
         format!("{GUARD}::value"),
+        format!("{OWNED}::new"),
+        format!("{OWNED}::value"),
     ];
     let mut methods: BTreeMap<_, _> = names.iter().map(|p| (p.as_str(), true)).collect();
     let owned = "table::ReadOnlyTable::<K, V>::get_owned";
@@ -273,6 +277,8 @@ fn only_report_claims_for_the_selected_methods_and_receivers() {
         (3, "TableRead.Edge.First", "TableRead.Edge.First"),
         (4, "TableRead.Edge.Last", "TableRead.Edge.Last"),
         (5, "Point.ValueRead", "Point.Delivers"),
+        (6, "TableRead.Owned.Build", "TableRead.Owned.Law"),
+        (7, "TableRead.Owned.Read", "TableRead.Owned.Law"),
     ] {
         let path = names[index].as_str();
         assert_eq!(claims[path], result);

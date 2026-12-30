@@ -17,13 +17,13 @@ def descend (req : Point.ReadArgs) (fixed right : Bool) (c : Config)
   let a := Point.branchArgs c r.page r.image n
   let w := Point.widthValue c.keyWidth
   let id := Point.number p
-  [Event.call 20 [r.handle] (.page r.image), .call (width fixed) [] w,
-    .call 52 [r.handle, w] a] ++
-  (if right then [.call 66 [a] (.word (n + 1))] else []) ++
-  [.call 53 [a, .word (index right (n + 1))] (Point.present id),
-    .call 14 [Point.resolver, id, req.hint] result]
+  [Event.call 24 [r.handle] (.page r.image), .call (width fixed) [] w,
+    .call 56 [r.handle, w] a] ++
+  (if right then [.call 70 [a] (.word (n + 1))] else []) ++
+  [.call 57 [a, .word (index right (n + 1))] (Point.present id),
+    .call 18 [Point.resolver, id, req.hint] result]
 
-def drop (r : Point.Snapshot) := Event.call 36 [r.handle] unit
+def drop (r : Point.Snapshot) := Event.call 40 [r.handle] unit
 
 variable {tb fixed right : Bool} {c : Config} {s : Store} {fault : Point.Fault}
   {r : Point.Snapshot} {n : Nat}

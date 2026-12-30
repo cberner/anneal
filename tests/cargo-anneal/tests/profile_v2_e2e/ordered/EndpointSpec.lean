@@ -21,12 +21,12 @@ def wrapper (fixed last : Bool) :=
   if last then (if fixed then 5 else 4) else (if fixed then 1 else 0)
 
 def start (fixed last : Bool) :=
-  if last then (if fixed then 29 else 28) else (if fixed then 23 else 21)
+  if last then (if fixed then 33 else 32) else (if fixed then 27 else 25)
 
 def helper (fixed last : Bool) :=
-  if last then (if fixed then 48 else 47) else (if fixed then 43 else 32)
+  if last then (if fixed then 52 else 51) else (if fixed then 47 else 36)
 
-def guard (fixed : Bool) := if fixed then 56 else 51
+def guard (fixed : Bool) := if fixed then 60 else 55
 
 def key (c : Config) (bs : Bytes) (n : Nat) :=
   Fields.boundary bs c.keyWidth 4 (keyStart c n)
@@ -39,27 +39,27 @@ def value (c : Config) (bs : Bytes) (n : Nat) :=
 -- height is available to the services.
 def primitive (c : Config) (s : Store) (fault : Point.Fault) :
     Nat → List Data → Option Data
-  | 14, [_, .fields [.word r, .word i, .word o], _] =>
+  | 18, [_, .fields [.word r, .word i, .word o], _] =>
       Point.resolvePage s fault ⟨r, i, o⟩
-  | 20, [.fields [.page bs, _]] => some (.page bs)
-  | 22, [v] => some v
-  | 33, [] | 44, [] => some (Point.widthValue c.keyWidth)
-  | 34, [.page bs, _, _] => some (Point.leafArgs c bs (readNat 2 (bs.drop 2)))
-  | 36, [_] => some unit
-  | 37, [.fields [.page bs, _, _, .word n], .word i] =>
+  | 24, [.fields [.page bs, _]] => some (.page bs)
+  | 26, [v] => some v
+  | 37, [] | 48, [] => some (Point.widthValue c.keyWidth)
+  | 38, [.page bs, _, _] => some (Point.leafArgs c bs (readNat 2 (bs.drop 2)))
+  | 40, [_] => some unit
+  | 41, [.fields [.page bs, _, _, .word n], .word i] =>
       some (Point.present (.word (key c bs n i)))
-  | 38, [.fields [.page bs, _, _, .word n], .word i] =>
+  | 42, [.fields [.page bs, _, _, .word n], .word i] =>
       some (Point.present (.word (key c bs n (i + 1))))
-  | 39, [.fields [.page bs, _, _, .word n], .word i] =>
+  | 43, [.fields [.page bs, _, _, .word n], .word i] =>
       some (Point.present (.word (value c bs n i)))
-  | 40, [.fields [.page bs, _, _, .word n], .word i] =>
+  | 44, [.fields [.page bs, _, _, .word n], .word i] =>
       some (Point.present (.word (value c bs n (i + 1))))
-  | 42, [.fields [_, _, _, n]] => some n
-  | 52, [h@(.fields [.page bs, _]), w] =>
+  | 46, [.fields [_, _, _, n]] => some n
+  | 56, [h@(.fields [.page bs, _]), w] =>
       some (.fields [h, .word (readNat 2 (bs.drop 2)), w])
-  | 53, [.fields [.fields [.page bs, _], .word n, _], .word i] =>
+  | 57, [.fields [.fields [.page bs, _], .word n, _], .word i] =>
       some (Point.present (Point.number (readNumber (bs.drop (Fields.childPos n i)))))
-  | 66, [.fields [_, .word n, _]] => some (.word (n + 1))
+  | 70, [.fields [_, .word n, _]] => some (.word (n + 1))
   | _, _ => none
 
 def raw (c : Config) (s : Store) (fault : Point.Fault) : Point.Answers :=
@@ -69,7 +69,7 @@ def install (p : Program) (i : Nat) (inner other : Point.Answers) : Point.Answer
   fun id => if id = i then RunAt p i inner else other id
 
 def localCalls (p : Program) (fixed : Bool) (ask : Point.Answers) :=
-  install p 35 ask (install p (guard fixed) closed ask)
+  install p 39 ask (install p (guard fixed) closed ask)
 
 -- Each descent consumes a layer. At zero even a single recursive
 -- call is impossible. The public caller supplies no height or fuel.

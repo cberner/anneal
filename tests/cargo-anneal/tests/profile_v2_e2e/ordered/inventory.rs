@@ -181,6 +181,10 @@ impl super::Selection for BTreeSet<String> {
                 let guard = owner.replace("<'a, V>", &format!("<'_, {v}>"));
                 format!("{guard}::{method}")
             }
+            [v] if owner == super::OWNED => {
+                let guard = owner.replace("<V>", &format!("<{v}>"));
+                format!("{guard}::{method}")
+            }
             [table] if owner == super::METADATA => format!("<{table} as {owner}>::{method}"),
             [k] => format!("{owner}::{method}::<{k}>"),
             [k, v] => format!("{}::{method}", pair(k, v)),

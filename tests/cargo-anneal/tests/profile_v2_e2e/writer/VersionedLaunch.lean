@@ -80,6 +80,20 @@ theorem onFrames {t : Case σ} {id : Nat} {l : Call.Layer} {enter : σ → Prop}
     cases Witness.sameEnd pre lead
     exact keep
 
+-- An observed path supplies its successor from the next checked
+-- block. Use the transfer evidence for every installed path.
+private theorem control {t : Case σ} {b : Bool} {p : Prop}
+    (seen : t.control b = true) (endpoint : p) : b = true ∨ p := by
+  cases source : t.source with
+  | observed => exact .inr endpoint
+  | installed => exact .inl (Case.checked seen source)
+
+theorem markedPath {t : Case σ} {id l enter reads} :
+    Witness.Marked t.e id (PathWith t id m l enter reads) := by
+  intro _ _ _ _ path
+  cases path with
+  | jump pre | other pre | child pre | done pre => exact Witness.head pre
+
 -- Read the same registers at the same continuations as the
 -- checked path. Determinism fixes the block end and passive span.
 theorem onLinks {t : Case σ} {id : Nat} {l : Call.Layer} {enter : σ → Prop}
@@ -89,28 +103,55 @@ theorem onLinks {t : Case σ} {id : Nat} {l : Call.Layer} {enter : σ → Prop}
       (PathWith t id m l enter reads) enter projected)
     (starts : ∀ x, input x → beginAt m l (PathWith t id m l enter reads) x) :
     WrapperStore.Linked t.e (t.viewWith store publish) id m l input := by
-  refine ⟨⟨?_, ?_⟩, ?_, ?_⟩
-  · intro pc s x u j z y live step lead tick
+  refine ⟨⟨?_, ?_, ?_⟩, ?_, ?_⟩
+  · intro pc s due x u j z y live step lead tick
     cases Witness.follows EditCheck.one seen starts live with
-    | jump pre op got _ _ _ keep =>
+    | jump pre op got depth _ rest keep switch =>
       rw [op] at step
       cases step
       cases Witness.sameEnd pre lead
       rw [got] at tick
       cases tick
-      exact keep rfl
-    | other _ op | done _ op => rw [op] at step; cases step
-  · intro pc s x u name args dst j v edit z y path live step other call lead run
+      exact ⟨control switch ⟨depth, markedPath _ _ _ _ rest⟩, keep⟩
+    | other _ op | child _ op | done _ op => rw [op] at step; cases step
+  · intro pc s due x u name args dst j v edit z y path live step other call lead run
     cases Witness.follows EditCheck.one seen starts live with
     | jump _ op | done _ op => rw [op] at step; cases step
-    | other pre op _ result _ seg _ _ _ keep =>
+    | child _ op =>
+      rw [op] at step
+      cases step
+      exact False.elim (other rfl)
+    | other pre op _ result _ seg _ _ rest keep link =>
       rw [op] at step
       cases step
       rw [result] at call
       cases call
       cases Witness.sameEnd pre lead
-      cases (Witness.samePath EditCheck.one seg run).1
-      exact keep rfl
+      obtain ⟨rfl, rfl⟩ := Witness.samePath EditCheck.one seg run
+      exact ⟨control link (markedPath _ _ _ _ rest), keep⟩
+  · intro pc s x u args dst j z y last v cell live step lead tick exited
+    cases Witness.follows EditCheck.one seen starts live with
+    | jump _ op => rw [op] at step; cases step
+    | other _ op ne =>
+      rw [op] at step
+      cases step
+      exact False.elim (ne rfl)
+    | child pre op _ push _ _ _ exit pop depth _ _ _ _ rest _ saved =>
+      rw [op] at step
+      cases step
+      cases Witness.sameEnd pre lead
+      rw [push] at tick
+      cases tick
+      obtain ⟨rfl, rfl, rfl⟩ := Reply.agrees exit exited
+      apply control saved
+      constructor
+      · intro _ terminal
+        rw [pop] at terminal
+        cases terminal
+      · intro w next
+        rw [pop] at next
+        cases next
+        exact ⟨depth, markedPath _ _ _ _ rest⟩
   · intro pc s x u args dst j z live step lead
     cases Witness.follows EditCheck.one seen starts live with
     | jump _ op => rw [op] at step; cases step

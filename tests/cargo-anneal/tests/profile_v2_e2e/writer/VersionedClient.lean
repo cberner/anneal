@@ -53,13 +53,17 @@ theorem observe (ok : w.Prepared m db { h with writes := ws })
   intro pc s es ds x t op j u tail rest z reached step take lead
   obtain ⟨_, run⟩ := work.advance _ _ _ _ _ _ _ _ _ _ _ _ reached step take lead
   intro y path segment
-  obtain ⟨got, eq, _, _, next⟩ := run _ _ segment
-  have span := crossed ok start reached step take lead segment
+  obtain ⟨got, eq, _, _, here⟩ := run _ _ segment
+  obtain ⟨span, control⟩ := crossed ok start reached step take lead segment
   simp only [Payment.covers, Bool.and_eq_true, Nat.beq_eq] at span
   obtain ⟨up, _⟩ := posts (q := w.q) (pos := w.t.visible)
     (a := w.journal h) rfl segment span.1.2
   have checked := within suffix (interval ok.checked up span.2)
-  refine ⟨?_, span.1.1, eq, fun _ _ => ⟨w.t.account _ _ _, w.t.account _ _ _⟩, next⟩
+  have resume : Resume w.t.e w.id j z t path op ∨ Here w.t.e w.id j 0 y := by
+    cases source : w.t.source with
+    | installed => exact .inl (control source).1
+    | observed => exact .inr here
+  refine ⟨?_, span.1.1, eq, fun _ _ => ⟨w.t.account _ _ _, w.t.account _ _ _⟩, resume⟩
   cases take with
   | jump | check | drop | finish => exact ⟨got, span.1.2, checked⟩
   | @call id xs dst j v es ds =>
@@ -69,7 +73,13 @@ theorem observe (ok : w.Prepared m db { h with writes := ws })
       exact ⟨got.1, more _ _ _ _ _ _ _ _ _ _ _ _ _ _ reached step yes lead segment⟩
     | false =>
       simp only [Observed, yes, Bool.false_eq_true, ite_false]
-      exact ⟨got, span.1.2, checked⟩
+      cases site : Nat.beq id Site.newRoot with
+      | true =>
+        refine ⟨got.1, ?_, span.1.2, checked⟩
+        cases source : w.t.source with
+        | installed => exact .inl ((control source).2 site)
+        | observed => exact .inr got.2
+      | false => exact ⟨got, span.1.2, checked⟩
 
 theorem witnessed (ok : w.Prepared m db { h with writes := ws })
     (suffix : ∃ later, h.writes = ws ++ later) (checked : w.check m init)

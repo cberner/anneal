@@ -13,9 +13,10 @@ namespace TransactionReplace
 open Trusted.MirSemantics Update.Machine CallPause
 
 -- Check the payload, returned root and publication on the original
--- caller. Compose both splits back into the original interpreter.
+-- caller. Both checkpoints keep the same caller for the last edge.
 theorem suffix :
-    checkWith task method init (fun _ => tail test 3 1600 applied) = true := by
+    checkWith task method init (fun x => tail test 3 1600 (linked task x) applied) =
+      true := by
   redb_kernel_refl
 
 theorem replaced : check = true := by
@@ -27,20 +28,24 @@ theorem replaced : check = true := by
   · rename_i depth
     rw [sameTrail]
     change ∃ path, test.trail (test.e.depth x) (4000 + 3200) x = some (y, path) ∧
-      EditCheck.Worker.ascending test.posted (test.visible y) 0 path = true
+      EditCheck.Worker.ascending test.posted (test.visible y) 0 path = true ∧
+        linked task x path.getLast? = true
     rw [Nat.beq_eq.mp depth]
-    apply composed (t := test) (d := 3) (n := 3200) (k := 4000) acquired x y
-    change (untilAt test 3 acquired 3200 x).bind (tail test 3 4000) = some y
+    apply composed (t := test) (d := 3) (n := 3200) (k := 4000)
+      acquired (linked task) x y
+    change (untilAt test 3 acquired 3200 x).bind
+      (tail test 3 4000 (linked task x)) = some y
     rw [hit, Option.bind_some]
-    have joined : (untilAt test 3 updated 2400 taken).bind (tail test 3 1600) =
-        some y := by
-      change edit.bind (tail test 3 1600) = some y
+    have joined : (untilAt test 3 updated 2400 taken).bind
+        (tail test 3 1600 (linked task x)) = some y := by
+      change edit.bind (tail test 3 1600 (linked task x)) = some y
       rw [reached, Option.bind_some]
       exact step
-    obtain ⟨path, run, sorted⟩ :=
-      composed (t := test) (d := 3) (n := 2400) (k := 1600) updated taken y joined
-    change tail test 3 (1600 + 2400) taken = some y
-    simp only [tail, run, sorted, ite_true]
+    obtain ⟨path, run, sorted, last⟩ :=
+      composed (t := test) (d := 3) (n := 2400) (k := 1600)
+        updated (fun _ => linked task x) taken y joined
+    change tail test 3 (1600 + 2400) (linked task x) taken = some y
+    simp only [tail, run, sorted, last, Bool.and_self, ite_true]
   · cases hit
 
 end TransactionReplace

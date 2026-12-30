@@ -9,7 +9,8 @@
 prelude
 import TaggedWordEnd
 import TaggedSliceEnd
-import CheckedCalls
+import FirstInsertClient
+import CheckedReturn
 
 namespace FirstInsert.Tagged
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework Update Update.Machine
@@ -71,23 +72,6 @@ def Agreement :=
     Table.Result fixed (c fixed) (cmp fixed) backend empty (key fixed) (some (value fixed))
       q (Table.invocation t (history fixed) q) out
 
-private theorem observed {σ : Type} {e : Engine σ} {h : EmptyEdit.Stub σ}
-    {q : Query} {out : Out} (seen : EmptyEdit.record e h q calls = some out) :
-    EmptyEdit.Invoked e h q out ∧
-      ∃ x, e.initial q x ∧ EmptyEdit.Calls e h out calls x := by
-  unfold EmptyEdit.record at seen
-  split at seen
-  · rename_i x boot
-    obtain ⟨events, got, levels⟩ := EmptyEdit.inspect seen
-    refine ⟨?_, x, boot, events⟩
-    unfold EmptyEdit.Invoked Caller.invoke Caller.heights
-    rw [boot]
-    obtain ⟨m, sufficient⟩ := Caller.finite (Caller.sound got)
-    refine ⟨⟨m, sufficient⟩, ?_, got, levels⟩
-    intro n v actual
-    exact events.agrees (Caller.sound actual)
-  · cases seen
-
 -- Derive the finite table result for each machine from its own
 -- public check. Then compare the entire surviving caller memory.
 private theorem agreement
@@ -99,8 +83,8 @@ private theorem agreement
     (checked : (task fixed).check (method fixed) (init fixed) = true) :
     Agreement fixed := by
   have ready := FirstInsert.prepared fixed
-  have actual := (observed plain).1.2.2.1
-  obtain ⟨returned, callsAt⟩ := observed tagged
+  have actual := (EmptyEdit.recordedCall plain).1.2.2.1
+  obtain ⟨returned, callsAt⟩ := EmptyEdit.recordedCall tagged
   have seq := operation fixed (FirstInsert.test fixed)
     ⟨.ordinary, rfl, rfl, rfl, ready.physical⟩ ordinary actual
   have tb := operation fixed (test fixed)

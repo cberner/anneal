@@ -25,6 +25,17 @@ structure Engine (σ : Type) where
   -- Observe the same allocations that the running instructions use.
   memory : σ → MemoryState
   operands : σ → List Operand → Option (List (MirTy × Val))
+  -- The caller suspended under a direct Rust call. A pending
+  -- library callback would resume a different continuation.
+  suspended : σ → Option FrameState
+
+def suspendedTb (s : StateTb) : Option FrameState :=
+  match s.frames with
+  | _ :: caller :: _ =>
+    match caller.pending with
+    | none => some caller.frame
+    | some _ => none
+  | _ => none
 
 -- Observe the arguments with the same evaluator as the call. Keep
 -- its ordering and move checks, including access through the current
@@ -47,14 +58,16 @@ noncomputable def argumentsTb (p : Program) (s : StateTb)
 noncomputable def sequential (entry : Nat) : Engine State :=
   let p := { WriteSeq.program with entryDefId := entry }
   ⟨p, initStateV2 p, fun s => s.frames.head?,
-    fun s => s.frames.length, evalStepV2 p, State.mem, argumentsV2 p⟩
+    fun s => s.frames.length, evalStepV2 p, State.mem, argumentsV2 p,
+    fun s => s.frames[1]?⟩
 
 noncomputable def borrows (entry : Nat) : Engine StateTb :=
   let p := { WriteMir.program with entryDefId := entry }
   let facts := WriteMir.tbProgramMeta
   ⟨p, initStateTbWith p facts,
     fun s => s.frames.head?.map FrameTb.frame, fun s => s.frames.length,
-    evalStepTbWith p facts 0, StateTb.mem, argumentsTb p⟩
+    evalStepTbWith p facts 0, StateTb.mem, argumentsTb p,
+    suspendedTb⟩
 
 variable {σ : Type}
 

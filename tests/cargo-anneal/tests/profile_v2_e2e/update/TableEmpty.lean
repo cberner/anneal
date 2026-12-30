@@ -32,7 +32,7 @@ theorem empty (law : RemoveEmpty fixed c del (Output fixed c cmp))
   obtain ⟨q, noWrites, calls, launch⟩ := law τ db x k typed
   cases Plan.straight noWrites calls
   have complete := Publications.idle
-  refine withReturns (w := Plan.idle) complete (onCode launch)
+  refine withReturns (w := Plan.idle) complete True.intro (onCode launch)
     ⟨.idle, True.intro, Descent.idle⟩
     (fun _ bad => by cases bad) (fun _ => Iff.rfl) ?_
   intro σ i start installed boot boundary localABI out raw
@@ -54,7 +54,8 @@ theorem create (law : Machine.Create fixed c ins (Output fixed c cmp))
     Schedule.eq_of_fields es ds log effect sub top
   subst q
   have complete := Publications.spawn c g.p g.buf k v
-  refine withReturns (w := Plan.spawn c g.p g.buf k v) complete (onCode launch)
+  refine withReturns (w := Plan.spawn c g.p g.buf k v) complete
+    (Header.spawn fixed _ _ _ _ _) (onCode launch)
     ⟨.idle, True.intro, Descent.spawn _ _ _⟩
     (fun _ bad => by cases bad) (fun _ => Iff.rfl) ?_
   intro σ i start installed boot boundary localABI out raw

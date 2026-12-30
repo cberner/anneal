@@ -53,30 +53,40 @@ private theorem compareCounts (h : Running d none d.page s x)
   let ⟨a, va, xa, left, right, step⟩ := aggregate (s := st) l r h.valid
     (.inr written) (.inr total)
   refine TbTrace.assign rfl rfl rfl rfl rfl (step rfl) rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := a) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (useField l va (.inr left) rfl rfl rfl rfl rfl) rfl rfl rfl ?_
   intro b vb ab first
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := b) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (useField r vb (ab.keep (.inr right)) rfl rfl rfl rfl rfl)
     rfl rfl rfl ?_
   intro c vc bc second
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := c) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (deref l vc (bc.keep (.inr first)) rfl rfl rfl) l.checked rfl rfl ?_
   intro y vy cy _
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (deref r vy (cy.keep (.inr second)) rfl rfl rfl)
     r.checked rfl rfl ?_
   intro z vz yz _
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   have same := SharedArith.eq fit fit
   rw [decide_eq_true rfl] at same
   refine TbTrace.assign rfl rfl rfl rfl rfl (SharedArith.binary rfl rfl same)
     rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
@@ -107,14 +117,18 @@ theorem drop (h : Running d none d.page s x) (tip : (x.path 1).tip = 2)
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := a) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.borrowWritten h.ready live kind rfl rfl rfl) rfl rfl rfl ?_
   intro b vb ab left
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := b) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.borrowCount h.ready (live.extend vb ab) kind
       rfl rfl rfl) rfl rfl rfl ?_
   intro c vc bc right
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact compareCounts (x := c) (s := s) (t := a.next) (u := b.next)
     (h.extend vc (xa.trans (ab.trans bc))) l r
     (Nat.lt_trans narrow (by decide)) (bc.reader _ _ left) right
@@ -161,36 +175,48 @@ theorem between (a : Args) (kind : d.kind = .branch a.width a.n 0)
   refine steps 3 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.readCount (mode := .mut) h.ready (h.live tip) kind
       rfl rfl rfl) (word_ok count) rfl rfl ?_
   intro y valid grows _
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
 
   -- Each assert moves the overflow flag. The next block moves the value
   -- out of the remaining field, emptying the tuple slot.
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add count (by decide) children)) (pair_ok children)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok children) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) children size)) (pair_ok size)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok size) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add (by decide) size offset)) (pair_ok offset)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok offset) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
 
   exact next y (h.extend valid grows) ((grows.tip 1).trans tip)
@@ -200,6 +226,7 @@ theorem endStep (a : Args) (_kind : d.kind = .branch a.width a.n 0)
     after .firstPage a d (RawReturn.post (RawInput.caller page d.bs none))
       s x := by
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact RawReturn.finish (s := s) (x := x) (fn := 1) (pc := 14) (stmt := 9)
     h.toImage h.toSaved h.valid h.stored.length
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl (fun _ => rfl)

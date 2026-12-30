@@ -35,22 +35,6 @@ noncomputable def core (w : Case σ) (x y : σ) (t : Regs) :=
     | _ => false
   | _ => false
 
--- Keep the physical transitions. Use them for both the transaction
--- and the constructor logs, never separate paths for each.
-noncomputable def trail (w : Case σ) (d : Nat) :
-    Nat → σ → Option (σ × List (σ × σ))
-  | 0, _ => none
-  | n + 1, x =>
-    match EditCheck.proceed w.e w.f x with
-    | none => none
-    | some y =>
-      if Nat.beq (w.e.depth y) d then some (y, [(x, y)])
-      else if d < w.e.depth y then
-        match trail w d n y with
-        | some (z, path) => some (z, (x, y) :: path)
-        | none => none
-      else none
-
 -- A move into a call counts as a drop only for an actual release
 -- service. Use the same renumbering and link table as the controller.
 def isRelease (fixed : Bool) (raw : Nat) :=

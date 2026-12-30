@@ -41,10 +41,12 @@ private theorem firstWidth (h : Conditions s.mem c n)
     rfl rfl (project h valid known h.key rfl rfl rfl rfl rfl)
     rfl rfl rfl ?_
   intro y ok grows fresh
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.call (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl (isNone ok h.key fresh _)
     rfl rfl ?_
   intro z valid' grows'
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact next z valid' (grows.trans grows')
 
 private theorem four_bytes (bound : n < 65536) :
@@ -81,21 +83,26 @@ private theorem keyTable (h : Conditions s.mem c n)
       rfl rfl (readCount h valid known rfl rfl rfl) (word_ok h.small)
       rfl rfl ?_
     intro y valid' grows _
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl
       (binary rfl rfl (mul (by decide) h.small mulBound))
       (pair_ok mulBound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok mulBound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 2 rfl ?_
     refine TbTrace.assign rfl rfl rfl rfl rfl
       (binary rfl rfl (add (by decide) mulBound sumBound))
       (pair_ok sumBound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok sumBound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 3 rfl ?_
     exact next y valid' grows
 
@@ -116,10 +123,12 @@ private theorem secondWidth {m : Nat} (h : Conditions s.mem c n)
     rfl rfl (project h valid known h.value rfl rfl rfl rfl rfl)
     rfl rfl rfl ?_
   intro y ok grows fresh
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine SharedSteps.call (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl (isNone ok h.value fresh _)
     rfl rfl ?_
   intro z valid' grows'
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   exact next z valid' (grows.trans grows')
 
 abbrev leave (n : Nat) : Slots :=
@@ -149,21 +158,26 @@ private theorem valueTable {m : Nat} (h : Conditions s.mem c n)
       rfl rfl (readCount h valid known rfl rfl rfl) (word_ok h.small)
       rfl rfl ?_
     intro y valid' grows _
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl
       (binary rfl rfl (mul (by decide) h.small mulBound))
       (pair_ok mulBound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok mulBound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 2 rfl ?_
     refine TbTrace.assign rfl rfl rfl rfl rfl
       (binary rfl rfl (add small mulBound bound))
       (pair_ok bound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 1 rfl ?_
     dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
       (word_ok bound) rfl rfl ?_
+    dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
     refine steps 3 rfl ?_
     exact next y valid' grows
 
@@ -176,6 +190,7 @@ private theorem finish {m : Nat} (small : m < 18446744073709551616)
   refine steps 2 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok small) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, SharedHeap.Loans.apply]
   refine steps 1 rfl ?_
   exact next x valid (.refl _) 14 4 _ _ _ rfl rfl rfl rfl rfl rfl
     (fun _ => rfl)

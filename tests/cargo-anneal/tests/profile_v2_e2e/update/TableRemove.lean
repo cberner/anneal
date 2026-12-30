@@ -56,7 +56,7 @@ theorem remove (feed : Feed.Removes fixed c cmp pick del (Output fixed c cmp))
     dsimp only at stored
     rw [eq] at stored
     exact stored
-  refine withReturns (w := plan) complete
+  refine withReturns (w := plan) complete True.intro
     (by rw [WorkerPlan, header]; exact onCode launch)
     (Descent.removed ret obs pos pair) prepared ?_ ?_
   · intro post

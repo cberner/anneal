@@ -42,6 +42,7 @@ theorem add (feed : Feed.Adds fixed c cmp pick ins (Output fixed c cmp))
   subst q
   have complete := Publications.insert t.rows.length w g
   refine withReturns (w := Plan.insert t.rows.length w g) complete
+    (Header.insert fixed _ _ _)
     (by rw [WorkerPlan, header]; exact onCode launch)
     (Descent.insert ret obs) (fun _ _ bad => by cases bad) ?_ ?_
   · intro post

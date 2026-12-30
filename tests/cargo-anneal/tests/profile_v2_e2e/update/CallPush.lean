@@ -79,7 +79,8 @@ private theorem tagged {f : FrameTb} {rest : List FrameTb} {s : StateTb} :
 
 private noncomputable def seq (p : Program) : Engine State :=
   ⟨p, initStateV2 p, fun s => s.frames.head?,
-    fun s => s.frames.length, evalStepV2 p, State.mem, argumentsV2 p⟩
+    fun s => s.frames.length, evalStepV2 p, State.mem, argumentsV2 p,
+    fun s => s.frames[1]?⟩
 
 private theorem ordinary (p : Program) : Law (seq p) := by
   intro s id args dst j site
@@ -99,7 +100,8 @@ private theorem ordinary (p : Program) : Law (seq p) := by
 
 private noncomputable def tb (p : Program) (facts : TbProgramMeta) : Engine StateTb :=
   ⟨p, initStateTbWith p facts, fun s => s.frames.head?.map FrameTb.frame,
-    fun s => s.frames.length, evalStepTbWith p facts 0, StateTb.mem, argumentsTb p⟩
+    fun s => s.frames.length, evalStepTbWith p facts 0, StateTb.mem, argumentsTb p,
+    suspendedTb⟩
 
 private theorem borrowsLaw (p : Program) (facts : TbProgramMeta) :
     Law (tb p facts) := by

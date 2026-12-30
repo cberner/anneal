@@ -15,6 +15,11 @@ namespace EditCheck
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
 open Spec Dispatch TreeFlow Update Update.Machine
 
+theorem Case.checked {σ : Type} {t : Case σ} {b : Bool}
+    (h : t.control b = true) (source : t.source = .installed) : b = true := by
+  rw [Case.control, source] at h
+  exact h
+
 theorem same {a b} (h : compare a b = true) : a = b := by
   induction a using Data.rec_1
       (motive_1 := fun x => ∀ {y}, sameValue x y = true → x = y)
@@ -103,6 +108,29 @@ theorem returned (h : returnedAt e id s = true) : ReturnsAt e id s := by
   · cases h
 
 namespace Case
+
+theorem crossed {w : Case σ} {d i : Nat} {x z : σ} {path : List (σ × σ)}
+    (h : trail w d i x = some (z, path)) :
+    Segment w.e w.view.service d x z path := by
+  induction i generalizing x path with
+  | zero => cases h
+  | succ _ ih =>
+    rw [trail] at h
+    split at h
+    · cases h
+    · rename_i first
+      split at h
+      · rename_i atDepth
+        cases h
+        exact .stop (EditCheck.next first) (Nat.beq_eq.mp atDepth)
+      · split at h
+        · rename_i above
+          split at h
+          · rename_i rest
+            cases h
+            exact .more (EditCheck.next first) above (ih rest)
+          · cases h
+        · cases h
 
 theorem account {τ : Type} (t : Case σ) (store : Nat → τ)
     (publish : σ × σ → List PageLog.Request) (z : σ) :

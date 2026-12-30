@@ -9,6 +9,7 @@
 prelude
 import MachineCode
 import PlanSmall
+import EmptyCase
 import TableRunSpec
 import VersionedClient
 import VersionedCases
@@ -18,13 +19,7 @@ import HitStart
 namespace TableBytes
 open Trusted.MirSemantics Trusted.Framework Spec Dispatch Update Update.Machine
 open WriterPage (page)
-open Direct.Example (Cache backend dir cfg initialCache)
-
-def empty : Table.Snapshot Cache := ⟨initialCache, dir, 0, none, 0⟩
-
-theorem fresh {c : Config} (h : TreeFlow.RemovePath.Inputs c dir
-    (backend.read initialCache)) : Table.Ready backend c empty :=
-  ⟨fun _ => rfl, h, rfl, by decide, fun _ e => by cases e⟩
+open Direct.Example (Cache backend cfg initialCache)
 
 -- The byte-slice call must compute the allocation sizes. A request
 -- for any size other than 21 would get a zero-length buffer.

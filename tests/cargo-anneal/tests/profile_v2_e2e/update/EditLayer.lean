@@ -30,6 +30,7 @@ inductive PathWith (t : Case σ) (id : Nat) (m : Call.Method)
     t.e.tick z = .step y → t.e.depth y = t.e.depth z →
     t.visible y = t.visible x → PathWith t id m l enter reads j u due y →
     (due = false → Caller.WrapperStore.Across t.e t.view.abi l.body pc x s y u) →
+    t.control (Caller.checkSwitch t.e l.body.basicBlocks pc z u) = true →
     PathWith t id m l enter reads pc s due x
   | other {pc s due x z u name xs dst j y path v edit} :
     Lead t.e id pc 0 x z →
@@ -41,6 +42,7 @@ inductive PathWith (t : Case σ) (id : Nat) (m : Call.Method)
     t.visible y = t.visible x → PathWith t id m l enter reads j (resumeAt u dst v edit) due y →
     (due = false → Caller.WrapperStore.Across t.e t.view.abi l.body pc x s y
       (resumeAt u dst v edit)) →
+    t.control (callback t.e id dst j z path) = true →
     PathWith t id m l enter reads pc s due x
   | child {pc s x z u xs dst j y w} {r : Reply σ} :
     Lead t.e id pc 0 x z →
@@ -53,12 +55,35 @@ inductive PathWith (t : Case σ) (id : Nat) (m : Call.Method)
     t.visible y = t.visible x → t.visible w = t.visible r.exit →
     PathWith t id m l enter reads j (resumeAt u dst r.data (some r.root)) false w →
     Caller.WrapperStore.Destination u dst →
+    t.control (Caller.parked t.e id pc dst j r.exit) = true →
     PathWith t id m l enter reads pc s true x
   | done {pc s x z u v} :
     Lead t.e id pc 0 x z → step l.body pc s = some (u, .done v) →
     ReturnsAt t.e id z → reads x z u v →
     Caller.WrapperStore.lastBlock l.body pc = true →
     PathWith t id m l enter reads pc s false x
+
+-- Decompose a checked path once, at its actual transfer. Each wrapper
+-- rule then takes its own projection using the recorded instruction.
+private def AtWrapper {τ : Type} (e : Engine σ) (a : Adapter σ τ) (id : Nat)
+    (m : Call.Method) (l : Call.Layer) (live : WrapperInv σ) (enter : σ → Prop)
+    (reads : σ → σ → Regs → Data → Prop) (pc : Nat) (due : Bool) (x : σ) :
+    Dispatch.Block → Prop
+  | some (u, .jump j) =>
+    ∃ z y, Lead e id pc 0 x z ∧ e.tick z = .step y ∧ e.depth y = e.depth z ∧
+      a.state y = a.state x ∧ live j u due y
+  | some (u, .invoke name args dst j) =>
+    (name ≠ l.target → ∀ v edit, (Machine.passive m l).call name args = some (v, edit) →
+      ∃ z y path, Lead e id pc 0 x z ∧ Incoming e a.abi z args ∧
+        Segment e a.service (e.depth z) z y path ∧ a.abi.reg y dst = some v ∧
+        a.state y = a.state x ∧ live j (resumeAt u dst v edit) due y) ∧
+    (name = l.target → due = true ∧
+      ∃ z y, Lead e id pc 0 x z ∧ Incoming e a.abi z args ∧ e.tick z = .step y ∧
+        e.depth y = e.depth z + 1 ∧ a.state y = a.state x ∧ Here e l.target 0 0 y ∧
+        enter y ∧ Continue e a l live u dst j y)
+  | some (u, .done v) =>
+    due = false ∧ ∃ z, Lead e id pc 0 x z ∧ ReturnsAt e id z ∧ reads x z u v
+  | _ => False
 
 theorem wrapperUsing {τ : Type} (store : Nat → τ)
     (publish : σ × σ → List PageLog.Request)
@@ -69,49 +94,47 @@ theorem wrapperUsing {τ : Type} (store : Nat → τ)
   have keep {a b} (eq : t.visible a = t.visible b) :
       (t.viewWith store publish).state a = (t.viewWith store publish).state b := by
     rw [t.account, t.account, eq]
-  constructor
-  · intro pc s due x u j path acted
+  have current {pc s due x} (path : PathWith t id m l enter reads pc s due x) :
+      AtWrapper t.e (t.viewWith store publish) id m l (PathWith t id m l enter reads)
+        enter localRead pc due x (step l.body pc s) := by
     cases path with
     | jump block op tick depth same tail =>
-      rw [op] at acted
-      cases acted
+      rw [op]
       exact ⟨_, _, block, tick, depth, keep same, tail⟩
-    | other _ op | child _ op | done _ op => rw [op] at acted; cases acted
-  · intro pc s due x u name xs dst j v edit path acted ne call
-    cases path with
-    | jump _ op | done _ op => rw [op] at acted; cases acted
-    | child _ op =>
-      rw [op] at acted
-      cases acted
-      exact False.elim (ne rfl)
-    | other block op _ result args seg reg same tail =>
-      rw [op] at acted
-      cases acted
+    | other block op ne result args seg reg same tail =>
+      rw [op]
+      refine ⟨?_, fun eq => False.elim (ne eq)⟩
+      intro _ v edit call
       rw [result] at call
       cases call
       exact ⟨_, _, _, block, args, seg, reg, keep same, tail⟩
-  · intro pc s due x u xs dst j path acted
-    cases path with
-    | jump _ op | done _ op => rw [op] at acted; cases acted
-    | other _ op ne =>
-      rw [op] at acted
-      cases acted
-      exact False.elim (ne rfl)
     | child block op args tick depth here child exit pop back reg cell same kept tail =>
-      rw [op] at acted
-      cases acted
-      refine ⟨rfl, _, _, block, args, tick, depth, keep same,
-        here, child, ?_⟩
+      rw [op]
+      refine ⟨fun ne => False.elim (ne rfl), fun _ =>
+        ⟨rfl, _, _, block, args, tick, depth, keep same, here, child, ?_⟩⟩
       intro z answer root observed
       obtain ⟨rfl, rfl, rfl⟩ := Reply.agrees exit observed
       exact ⟨_, pop, back, keep kept, reg, cell, tail⟩
-  · intro pc s due x u v path acted
-    cases path with
-    | jump _ op | other _ op | child _ op => rw [op] at acted; cases acted
     | done block op ret h =>
-      rw [op] at acted
-      cases acted
+      rw [op]
       exact ⟨rfl, _, block, ret, observed _ _ _ _ h⟩
+  constructor
+  · intro pc s due x u j path acted
+    have h := current path
+    rw [acted] at h
+    exact h
+  · intro pc s due x u name xs dst j v edit path acted ne call
+    have h := current path
+    rw [acted] at h
+    exact h.1 ne v edit call
+  · intro pc s due x u xs dst j path acted
+    have h := current path
+    rw [acted] at h
+    exact h.2 rfl
+  · intro pc s due x u v path acted
+    have h := current path
+    rw [acted] at h
+    exact h
 
 abbrev LayerPath (t : Case σ) (id : Nat) (m : Call.Method)
     (l : Call.Layer) (enter : σ → Prop) :=
@@ -192,13 +215,14 @@ theorem wrappedTo {child : σ → Option (Reply σ)}
         · rename_i ok
           obtain ⟨exit, rest⟩ := ih run h
           obtain ⟨ok, seen⟩ := Bool.and_eq_true _ _ |>.mp ok
+          obtain ⟨ok, switch⟩ := Bool.and_eq_true _ _ |>.mp ok
           obtain ⟨d, same⟩ := Bool.and_eq_true _ _ |>.mp ok
           have depth := Nat.beq_eq.mp d
           have reached := (leading block).cross (service := t.view.service)
             (.stop (.tick (advanced tick)) depth)
           exact ⟨carry exit reached.1 reached.2,
             .jump (leading block) acted (advanced tick) depth (of_decide_eq_true same)
-              rest (acrossOk seen)⟩
+              rest (acrossOk seen) switch⟩
         · cases h
       · cases h
     · rename_i block acted
@@ -222,7 +246,7 @@ theorem wrappedTo {child : σ → Option (Reply σ)}
                   split at h
                   · rename_i back
                     simp only [Bool.and_eq_true, Nat.beq_eq] at back
-                    obtain ⟨back, kept⟩ := back
+                    obtain ⟨⟨back, kept⟩, place⟩ := back
                     obtain ⟨exit, rest⟩ := ih (child := fun _ => none)
                       (fun _ _ eq => by cases eq) h
                     exact ⟨acrossChild carry exit (leading block) (advanced tick)
@@ -231,7 +255,7 @@ theorem wrappedTo {child : σ → Option (Reply σ)}
                         (advanced tick) ok.1.2 (started ok.2) inside childExit
                         (advanced pop) back.1.1 (matched back.1.2)
                         (matched back.2) (of_decide_eq_true same)
-                        (of_decide_eq_true kept) rest (destOk dst)⟩
+                        (of_decide_eq_true kept) rest (destOk dst) place⟩
                   · cases h
                 · cases h
               · cases h
@@ -243,14 +267,15 @@ theorem wrappedTo {child : σ → Option (Reply σ)}
             split at h
             · rename_i reg
               obtain ⟨exit, rest⟩ := ih run h
+              obtain ⟨reg, link⟩ := Bool.and_eq_true _ _ |>.mp reg
               obtain ⟨reg, seen⟩ := Bool.and_eq_true _ _ |>.mp reg
               obtain ⟨reg, same⟩ := Bool.and_eq_true _ _ |>.mp reg
-              obtain ⟨_, path⟩ := EditCheck.passive seg
+              have path := Case.crossed seg
               have reached := (leading block).cross path
               exact ⟨carry exit reached.1 reached.2,
                 .other (leading block) acted (fun eq => ne (Nat.beq_eq.mpr eq))
                   result (incoming args) path (matched reg) (of_decide_eq_true same)
-                  rest (acrossOk seen)⟩
+                  rest (acrossOk seen) link⟩
             · cases h
           · cases h
       · cases h

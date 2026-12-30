@@ -17,7 +17,8 @@ namespace Replace
 open Trusted.MirSemantics Update.Machine CallPause
 
 theorem suffix :
-    checkWith task method init (fun _ => tail test 3 3600 taken) = true := by
+    checkWith task method init (fun x => tail test 3 3600 (linked task x) taken) =
+      true := by
   simp only [task, test, engine, ← SlotScan.engine]
   redb_kernel_refl
 

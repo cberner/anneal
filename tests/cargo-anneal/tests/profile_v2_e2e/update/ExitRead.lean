@@ -15,7 +15,7 @@ open Spec Dispatch TreeFlow Public PageLog
 
 variable {σ : Type} {e : Engine σ} {id : Nat} {x : σ}
 
-private theorem noCall {y name} (atEnd : ReturnsAt e id x) (call : Called e x y name) :
+theorem noCall {y name} (atEnd : ReturnsAt e id x) (call : Called e x y name) :
     False := by
   obtain ⟨f, b, bb, frame, _, _, body, block, _, term⟩ := atEnd
   obtain ⟨g, c, bc, _, _, _, active, _, ground, head, _, action, _⟩ := call

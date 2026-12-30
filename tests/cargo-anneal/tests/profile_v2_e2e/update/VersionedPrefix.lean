@@ -41,7 +41,8 @@ def Paid (q : Schedule) (db : Direct.Backend τ) (c : Config) (h : History τ)
     (n : Nat) (es : List Event) :=
   ∃ rs, q.requests = rs ++ es.flatMap (writes q) ∧ Matches db c h 0 n rs
 
-theorem prior (all : Publications.Complete q) (law : Physical.Law fixed c k q d)
+theorem prior (bodies : Header.Ready e a.service fixed q)
+    (all : Publications.Complete q) (law : Physical.Law fixed c k q d)
     (pub : a.published = charges q pos) (valid : h.Valid db)
     (localABI : Worker fixed k d e a db h pos c id b init q input)
     (arrived : Arrived e a c id b init q input pc s es ds x) :
@@ -56,7 +57,7 @@ theorem prior (all : Publications.Complete q) (law : Physical.Law fixed c k q d)
     have more := localABI.advance _ _ _ _ _ _ _ _ _ _ _ _
       reached step take lead
     obtain ⟨seen, start, _, states, _⟩ := more _ _ span
-    obtain ⟨_, _, bytes⟩ := charge law pub valid reached take span seen
+    obtain ⟨_, _, bytes⟩ := charge bodies law pub valid reached take span seen
     rw [Publications.stepWrites step take, ← List.append_assoc] at split
     rw [start] at bytes
     exact ⟨⟨_, split, paid.join bytes⟩, endState span states⟩

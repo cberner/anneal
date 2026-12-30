@@ -69,34 +69,44 @@ private theorem compareIndex (a : Args) {t u : Nat}
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (step (argument rfl rfl rfl rfl (argument rfl rfl rfl rfl rfl)))
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
   dsimp only [advance, jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := b) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (useField l vb (.inr left) rfl rfl rfl rfl rfl)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
   intro c vc bc first
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := c) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (useField r vc (bc.keep (.inr right)) rfl rfl rfl rfl rfl)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
   intro w vw cw second
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
 
   refine steps 2 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := w) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (deref l vw (cw.keep (.inr first)) rfl rfl rfl)
     l.checked (LeafSlice.putLive rfl rfl) rfl ?_
   intro y vy wy _
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (deref r vy (wy.keep (.inr second)) rfl rfl rfl)
     r.checked (LeafSlice.putLive rfl rfl) rfl ?_
   intro z vz yz _
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
 
   have same := SharedArith.eq fit fit
   rw [decide_eq_true rfl] at same
   refine TbTrace.assign rfl rfl rfl rfl rfl (SharedArith.binary rfl rfl same)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
   dsimp only [advance, jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
@@ -145,19 +155,24 @@ theorem start (w : Option Nat) (n i : Nat) (key : Bytes) (p : Page)
   unfold RawContext.first SharedFrame.first
   rw [init d entry, initTags]
   refine steps 3 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (SharedArith.word_ok fit)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := x) (m := s.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.readCount (mode := .mut) h.ready (h.live tip) kind
       rfl rfl rfl)
     (SharedArith.word_ok small) (LeafSlice.putLive rfl rfl) rfl ?_
   intro b vb xb _
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   have bound := SharedArith.lt fit small
   rw [decide_eq_true lt] at bound
   refine TbTrace.assign rfl rfl rfl rfl rfl (SharedArith.binary rfl rfl bound)
     rfl (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
   dsimp only [advance, jump, WriterHeap.Heap.apply]
   refine steps 3 rfl ?_
@@ -174,10 +189,12 @@ theorem start (w : Option Nat) (n i : Nat) (key : Bytes) (p : Page)
   have hc : Running d (some key) d.page st c [a.row.slot] := made.running
   have tc : (c.path 1).tip = 2 := by rw [made.path, xb.tip, tip]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := c) (m := st.mem) rfl rfl rfl rfl rfl rfl
     rfl rfl (RawScalar.borrowWritten (mode := .mut) hc.ready (hc.live tc)
       kind rfl rfl rfl) rfl (LeafSlice.putLive rfl rfl) rfl ?_
   intro y vy cy written
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   have l := WordAt.spill (m := st.mem) (id := a.row.id) made.held.lookup fit
   refine compareIndex (s := st) (x := y) a l (RawScalar.writtenAt hc.ready kind)
     fit vy (cy.reader _ _ made.reader) written ?_

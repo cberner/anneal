@@ -59,21 +59,106 @@ example : staysPast 34 2 (.switchInt (.copy ⟨3, []⟩) ⟨[(0, 1)], 3⟩) =
 example : staysPast 34 2 (.switchInt (.copy ⟨3, []⟩) ⟨[(0, 2)], 1⟩) =
     false := by rfl
 
+-- The default matters as much as the explicit arms. Neither the
+-- first arm alone nor agreement between two arms suffices.
+open Trusted.MirAst Trusted.MirSemantics
+
+private def branch (a b fallback : Nat) : TerminatorKind :=
+  .switchInt (.move ⟨0, []⟩) ⟨[(0, a), (1, b)], fallback⟩
+
+example : Caller.choice (branch 7 7 7) = false := by rfl
+example : Caller.choice (branch 7 8 7) = true := by rfl
+example : Caller.choice (branch 7 7 8) = true := by rfl
+example : Caller.choice (.goto 1) = false := by rfl
+
+-- Hold the switch and the frame fixed. Change or omit only the
+-- projected value, including a value with the same low byte.
+private noncomputable def agrees (b : Body) (f : FrameState) (mem : MemoryState)
+    (v : Option Dispatch.Data) :=
+  Caller.sameDiscr { b with locals := [.int .i8 false] }
+    { f with locals := [.immediate (some (.scalar ⟨.i8, false, 1⟩))] }
+    mem (fun _ => v) (branch 7 8 6)
+
+example (b f m) : agrees b f m (some (.word 1)) = true := by rfl
+example (b f m) : agrees b f m (some (.word 0)) = false := by rfl
+example (b f m) : agrees b f m (some (.word 257)) = false := by rfl
+example (b f m) : agrees b f m none = false := by rfl
+
+-- Drop flags and core predicates use Boolean switches. A value
+-- with the right low bit alone cannot stand in for the live flag.
+private noncomputable def flag (b : Body) (f : FrameState) (mem : MemoryState)
+    (live : Bool) (i : Nat) :=
+  Caller.sameDiscr { b with locals := [.bool] }
+    { f with locals := [.immediate (some (.bool live))] }
+    mem (fun _ => some (.word i)) (branch 7 8 6)
+
+example (b f m) : flag b f m false 0 = true := by rfl
+example (b f m) : flag b f m true 1 = true := by rfl
+example (b f m) : flag b f m false 1 = false := by rfl
+example (b f m) : flag b f m true 3 = false := by rfl
+
+-- Hold the raw instruction fixed and change just the projected
+-- input, one destination, the order or the default.
+private def chose (x : Direct.Arg) (arms : List (Nat × Nat)) (last : Nat) :=
+  WorkerRoute.accepts (branch 7 8 6) (.switch x arms last)
+
+example : chose (.move ⟨0, []⟩) [(0, 7), (1, 8)] 6 = true := by rfl
+example : chose (.move ⟨1, []⟩) [(0, 7), (1, 8)] 6 = false := by rfl
+example : chose (.copy ⟨0, []⟩) [(0, 7), (1, 8)] 6 = false := by rfl
+example : chose (.move ⟨0, []⟩) [(0, 7), (1, 6)] 6 = false := by rfl
+example : chose (.move ⟨0, []⟩) [(1, 8), (0, 7)] 6 = false := by rfl
+example : chose (.move ⟨0, []⟩) [(0, 7), (1, 8)] 8 = false := by rfl
+example : WorkerRoute.accepts (.goto 6) (.jump 6) = true := by rfl
+example : WorkerRoute.accepts (.goto 6) (.jump 7) = false := by rfl
+
+private def guardStep (next : Nat) :=
+  WorkerRoute.accepts (.assert (.move ⟨0, []⟩) false (.overflow .add) 3 .unreachable)
+    (.check (.move ⟨0, []⟩) false next)
+
+example : guardStep 3 = true := by rfl
+example : guardStep 4 = false := by rfl
+
+private def library (next : Nat) :=
+  WorkerRoute.accepts (.coreCall .sliceLen [] ⟨9, []⟩ (some 7) .unreachable)
+    (.call .len [] 9 next)
+
+example : library 7 = true := by rfl
+example : library 6 = false := by rfl
+
 -- A direct wrapper call carries the callee, result place and
 -- continuation together. Move just one of them at a time.
 private def forward : Trusted.MirAst.TerminatorKind :=
   .call 34 [] ⟨4, []⟩ (some 2) .unreachable
 
-example : Route forward (.invoke 34 [] 4 2) := ⟨[], rfl⟩
-example : ¬Route forward (.invoke 33 [] 4 2) := by
+example : Route (fun _ => none) forward (.invoke 34 [] 4 2) := ⟨[], rfl⟩
+example : ¬Route (fun _ => none) forward (.invoke 33 [] 4 2) := by
   rintro ⟨_, eq⟩
   cases eq
-example : ¬Route forward (.invoke 34 [] 5 2) := by
+example : ¬Route (fun _ => none) forward (.invoke 34 [] 5 2) := by
   rintro ⟨_, eq⟩
   cases eq
-example : ¬Route forward (.invoke 34 [] 4 3) := by
+example : ¬Route (fun _ => none) forward (.invoke 34 [] 4 3) := by
   rintro ⟨_, eq⟩
   cases eq
+
+-- A service reply may leave the active child untouched and still
+-- lose its caller. Inspect all four fields of the return link.
+private def returning (e : Engine Unit) (f g : FrameState)
+    (id pc : Nat) (dst : Place) (j : Nat) : Engine Unit :=
+  { e with
+    active := fun _ => some { f with retDst? := some dst, retTarget? := some j }
+    suspended := fun _ => some { g with sysrootOp? := none, defId := id, blockIdx := pc } }
+
+example (e f g) :
+    Caller.parked (returning e f g 7 3 ⟨4, []⟩ 2) 7 3 4 2 () = true := by rfl
+example (e f g) :
+    Caller.parked (returning e f g 6 3 ⟨4, []⟩ 2) 7 3 4 2 () = false := by rfl
+example (e f g) :
+    Caller.parked (returning e f g 7 1 ⟨4, []⟩ 2) 7 3 4 2 () = false := by rfl
+example (e f g) :
+    Caller.parked (returning e f g 7 3 ⟨5, []⟩ 2) 7 3 4 2 () = false := by rfl
+example (e f g) :
+    Caller.parked (returning e f g 7 3 ⟨4, []⟩ 1) 7 3 4 2 () = false := by rfl
 
 -- Entry 34 is the helper for this wrapper. The allocation service
 -- in the same capture cannot establish the internal-call premise.

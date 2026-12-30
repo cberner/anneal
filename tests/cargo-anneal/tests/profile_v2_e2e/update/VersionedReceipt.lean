@@ -8,6 +8,7 @@
 
 prelude
 import VersionedSpec
+import HeaderPlans
 import DescentWorker
 import ChargesPaid
 
@@ -34,6 +35,7 @@ variable {fixed : Bool} {k : Bytes} {d : Subcall}
 theorem charge
     {t u : Regs} {z y : σ} {path : List (σ × σ)}
     {op : Direct.Transfer} {j : Nat} {tail : List Event} {rest : List Data}
+    (bodies : Header.Ready e a.service fixed q)
     (law : Physical.Law fixed c k q d)
     (pub : a.published = charges q pos) (valid : h.Valid db)
     (arrived : Arrived e a c id b init q input pc s es ds x)
@@ -53,7 +55,19 @@ theorem charge
     cases test : recursive f with
     | false =>
       simp only [Observed, Checked, test, Bool.false_eq_true, ite_false] at ok ⊢
-      exact ⟨fun paid => ⟨ok.1, paid⟩, ok.2⟩
+      cases site : Nat.beq f Site.newRoot with
+      | false =>
+        rw [site] at ok
+        exact ⟨fun paid => ⟨ok.1, paid⟩, ok.2⟩
+      | true =>
+        rw [site] at ok
+        cases Nat.beq_eq.mp site
+        obtain ⟨args, copied, moves, writes⟩ := ok
+        refine ⟨fun paid => ⟨⟨args, ?_⟩, paid⟩, moves, writes⟩
+        rcases copied with inputs | result
+        · simp only [Direct.set, Nat.beq_refl]
+          exact bodies.received (remains arrived (.head _)) args span inputs
+        · exact result
     | true =>
       rw [Observed, test] at ok
       obtain ⟨incoming, seen⟩ := ok

@@ -29,8 +29,9 @@ noncomputable def locate (name : Nat) (l : Call.Layer) :
       if Nat.beq callee l.target then advance w.t.e z
       else
         match (Machine.passive m l).call callee xs,
-              resumeAtDepth w.t.e w.t.f (w.t.e.depth z) 80 z with
-        | some (v, changed), some y => locate name l n j (Public.resumeAt u dst v changed) y
+              w.t.trail (w.t.e.depth z) 80 z with
+        | some (v, changed), some (y, _) =>
+          locate name l n j (Public.resumeAt u dst v changed) y
         | _, _ => none
     | _, _ => none
 
@@ -86,7 +87,7 @@ theorem nested {f g : σ → Option (Reply σ)}
         · rename_i other
           rw [ite_eq_right other] at seen ⊢
           split at h
-          · rename_i _ _ _ passive active
+          · rename_i _ _ _ _ passive active
             simp only [passive, active] at seen
             split at h
             · rename_i yes

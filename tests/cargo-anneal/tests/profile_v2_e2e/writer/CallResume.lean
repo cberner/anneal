@@ -10,6 +10,7 @@ prelude
 import CallPause
 
 namespace CallPause
+open Trusted.MirSemantics
 open Spec Dispatch TreeFlow Update Update.Machine EditCheck EditCheck.Worker
 
 variable {σ : Type} (w : Worker σ) (resume : σ → Option σ)
@@ -20,6 +21,62 @@ def recursive : Direct.Transfer → Bool
   | .call code .. => Nat.beq code Site.descendInsert || Nat.beq code Site.descendDelete
   | _ => false
 
+-- A checkpoint can split the trail between the call and the
+-- return. Check the site when saving the call, then validate
+-- the final edge against that same site's return link.
+noncomputable def linked (x : σ) (last : Option (σ × σ)) :=
+  match w.t.e.active x, last with
+  | some f, some (r, _) =>
+    match activeFrameBody w.t.e.program f with
+    | some b =>
+      match b.basicBlocks[f.blockIdx]? with
+      | some bb =>
+        match bb.terminator with
+        | .call callee _ ⟨dst, []⟩ (some j) .unreachable =>
+          returnedAt w.t.e callee r && Caller.parked w.t.e w.id f.blockIdx dst j r
+        | _ => false
+      | none => false
+    | none => false
+  | _, _ => false
+
+private theorem together {w : Worker σ} {x : σ} {dst j : Nat} {path : List (σ × σ)}
+    (start : callback w.t.e w.id dst j x [(x, x)] = true)
+    (last : linked w x path.getLast? = true) :
+    callback w.t.e w.id dst j x path = true := by
+  cases path with
+  | nil =>
+    cases active : w.t.e.active x <;> simp only [linked, List.getLast?_nil, active] at last <;>
+      cases last
+  | cons edge more =>
+    unfold callback at start
+    split at start
+    · rename_i f first more' active shape
+      split at start
+      · rename_i b plain source
+        split at start
+        · rename_i bb pos
+          split at start
+          · rename_i id args slot next op
+            simp only [Bool.and_eq_true, Nat.beq_eq] at start
+            obtain ⟨⟨⟨⟨name, atEnd⟩, rfl⟩, rfl⟩, _⟩ := start
+            simp only [callback, active, plain, source, pos, op, name, atEnd, Nat.beq_refl,
+              Bool.true_and]
+            cases more with
+            | nil => rfl
+            | cons second rest =>
+              have same : (edge :: second :: rest).getLast? = (second :: rest).getLast? := rfl
+              rw [same] at last
+              cases e : (second :: rest).getLast? with
+              | none => rfl
+              | some pair =>
+                rcases pair with ⟨r, s⟩
+                simp only [linked, e, active, source, pos, op] at last
+                exact last
+          · cases start
+        · cases start
+      · cases start
+    · cases start
+
 noncomputable def savedCall (n : Nat) (a : AtBlock σ) (z : σ) (t : Regs) :
     Direct.Transfer → Option (Nat × AtBlock σ)
   | .call code xs dst j =>
@@ -28,6 +85,8 @@ noncomputable def savedCall (n : Nat) (a : AtBlock σ) (z : σ) (t : Regs) :
       if expected code xs label args &&
           argumentsAt w.t.e w.t.view.abi z (invokes w.t.fixed code) xs &&
           matchesData (w.t.view.abi.reg y dst) v &&
+          !Nat.beq code Site.newRoot &&
+          callback w.t.e w.id dst j z [(z, z)] &&
           Nat.beq (w.t.visible z) (w.t.visible a.state) &&
           Payment.timed w.q (.call code xs dst j) (w.t.visible z) (w.t.visible y) &&
           w.links a ⟨j, Direct.set t dst (some v), rest, a.drops, y⟩
@@ -68,7 +127,7 @@ variable {w resume} {a b : AtBlock σ} {n k : Nat} {out : Reply σ}
 def Valid (w : Worker σ) (resume : σ → Option σ) (x : σ) :=
   ∀ y, resume x = some y →
     ∃ path, w.t.trail (w.t.e.depth x) w.fuel x = some (y, path) ∧
-      ascending w.t.posted (w.t.visible y) 0 path = true
+      ascending w.t.posted (w.t.visible y) 0 path = true ∧ linked w x path.getLast? = true
 
 private theorem resumed {z t op}
     (good : Valid w resume z) (h : savedCall w resume n a z t op = some (k, b))
@@ -80,13 +139,15 @@ private theorem resumed {z t op}
   rw [savedCall] at h
   split at h
   · rename_i label args v rest y es exit
-    obtain ⟨path, trace, ordered⟩ := good y exit
+    obtain ⟨path, trace, ordered, paid⟩ := good y exit
     split at h
     · rename_i accepted
       simp only [Bool.and_eq_true] at accepted
       cases h
       refine ⟨_, path, ?_, ?_, tail⟩
-      · simp [Worker.transfer, es, trace, accepted]
+      · have valid := together accepted.1.1.1.2 paid
+        cases source : w.t.source <;>
+          simp [Worker.transfer, es, trace, accepted, Case.control, source, valid]
       · simp [accounts, accepted, ordered]
     · cases h
   · cases h

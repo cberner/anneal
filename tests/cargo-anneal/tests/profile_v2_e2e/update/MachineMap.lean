@@ -41,10 +41,14 @@ theorem deletes (code : Connected fixed ins del)
   intro σ a x d contract live h t f k sum start typed op success
   obtain ⟨j, w, g, ret, allowed, space, cfg, root, single, ok, _, _, seek⟩ :=
     Direct.Primitive.ofDelete _ _ _ _ _ _ _ _ _ success
-  obtain ⟨_, _, i, v, _, route, ids, slot, _, accounts, _, _, all⟩ :=
-    (seen.2 σ a x d contract live).2.2.2 h t j w g sum k
-      start typed cfg root single ok (Feed.sampled seek) allowed space
-  refine ⟨j, w, g, ret, i, v, route, ids, slot, accounts.page.trans root, accounts, ?_⟩
+  have deleted := (seen.2 σ a x d contract live).2.2.2 h t j w g sum k
+    start typed cfg root single ok (Feed.sampled seek) allowed space
+  obtain ⟨i, v, _, route, hit⟩ := deleted.2.2
+  have recorded := hit.2.2.2
+  have accounts := recorded.1
+  have all := recorded.2.2.2
+  refine ⟨j, w, g, ret, i, v, route, hit.1, hit.2.1,
+    accounts.page.trans root, accounts, ?_⟩
   intro m changes cell
   apply clients (code.2 c _ k)
   intro visit r events actual run suffix held after closed writes release
@@ -53,10 +57,13 @@ theorem deletes (code : Connected fixed ins del)
     unfold m Call.deleteMethod
     rw [accounts.page]
   rw [before] at closed
-  obtain ⟨log, finished, extra, _, old, done, read, drop, pending, published⟩ :=
-    all ⟨changes, events, suffix, cell, visit, held, after⟩ ⟨run, closed, writes, release⟩
-  exact ⟨log, extra, old, finished, actualRead actual read, drop, pending,
-    actualCell actual done, published⟩
+  have result := all ⟨changes, events, suffix, cell, visit, held, after⟩
+    ⟨run, closed, writes, release⟩
+  have reply := result.2.2.2.2
+  have guard := reply.2.2.2
+  exact ⟨result.1, result.2.2.1, reply.1, result.2.1,
+    actualRead actual reply.2.2.1, guard.1, guard.2.1, actualCell actual reply.2.1,
+    guard.2.2⟩
 
 theorem maps (code : Connected fixed ins del)
     (seen : Call.Coverage fixed c cmp pick ins del post) :

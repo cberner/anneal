@@ -147,17 +147,19 @@ namespace {case}
 open CallPause
 
 private def hint := redb_checkpoint (CutState.pack
-  ((finish test 3 watch (budget - {spent}) s{n} log{n}).map Prod.fst))
+  ((finish test 3 watch (budget - {spent}) s{n} log{n} (linked task s0)).map Prod.fst))
 noncomputable def child := CutState.unpack input hint
 
 private theorem done :
-    finish test 3 watch (budget - {spent}) s{n} log{n} = some (child, journal) := by
+    finish test 3 watch (budget - {spent}) s{n} log{n} (linked task s0) =
+      some (child, journal) := by
   redb_kernel_refl
 
 theorem observed : Observed task watch s0 child log0 journal :=
-  Prefix.finished (w := task) span{n} depth rfl done
+  (Prefix.finished (w := task) span{n} depth rfl done).1
 
-theorem pathValid : Valid task (fun _ => some child) s0 := observed.valid
+theorem pathValid : Valid task (fun _ => some child) s0 :=
+  (Prefix.finished (w := task) span{n} depth rfl done).2
 
 end {case}
 "
@@ -184,20 +186,47 @@ const SLICES: &[Segment] = &[
     (170, &[56]),
 ];
 
+// Check both lookups with the original key. The first services acquire
+// the page and its two views. Save the callback loan at each pause
+// within Option::map. Use shorter segments in value_range, where
+// reading the leaf offsets expands the tag trees. Stop after the
+// escaping clone and before releasing the temporary handles.
+const LOOKUP: &[Segment] = &[
+    (210, &[225, 21, 12, 40, 40]),
+    (220, &[]),
+    (150, &[]),
+    (54, &[]),
+    (58, &[]),
+    (67, &[]),
+    (42, &[]),
+    (41, &[]),
+    (40, &[]),
+    (61, &[90]),
+];
+
 pub(super) fn tagged(mut emit: impl FnMut(&str, &str, &str)) {
-    // Stop the first comparison at the worker's call to build.
-    // From there, retain both the raw steps and the checker path
-    // until the last checkpoint inside that call.
-    for (case, fixed, segments, inside, rest) in
-        [("Word", true, WORDS, 3, &[56, 15, 17][..]), ("Slice", false, SLICES, 4, &[15, 17][..])]
-    {
-        let mut prior = "TaggedBuilding".to_owned();
+    // For insertion the first checkpoint stops at the worker's call
+    // to build. Keep both the raw steps and the checker path until
+    // the given checkpoint inside the builder. A lookup needs only
+    // the raw steps and the complete service log.
+    for (case, fixed, segments, builder, rest) in [
+        ("Word", true, WORDS, Some(3), &[56, 15, 17][..]),
+        ("Slice", false, SLICES, Some(4), &[15, 17][..]),
+        ("Word", true, LOOKUP, None, &[14, 13, 226][..]),
+        ("Slice", false, LOOKUP, None, &[14, 13, 226][..]),
+    ] {
+        let (module, root, first) = if builder.is_some() {
+            ("Tagged", "FirstInsert.Tagged", "TaggedBuilding")
+        } else {
+            ("Lookup", "ReadAfterEdit.Borrowed", "TaggedRead")
+        };
+        let mut prior = first.to_owned();
         let mut spent = 0;
         let mut paid = Vec::new();
         for (i, &(steps, ids)) in segments.iter().enumerate() {
             spent += steps;
             paid.extend_from_slice(ids);
-            let building = i > 0 && i <= inside;
+            let building = i > 0 && builder.is_some_and(|end| i <= end);
             let goal = if building {
                 // collectUntil spends one more unit per stopping test.
                 let used = spent - segments[0].0 + i;
@@ -206,7 +235,7 @@ pub(super) fn tagged(mut emit: impl FnMut(&str, &str, &str)) {
                 format!("Through {fixed} {spent} {paid:?}")
             };
             let (take, proof) = if i == 0 {
-                (format!("(start {fixed}).bind (cut {fixed} {steps} [])"), "began".to_owned())
+                (format!("(start {fixed}).bind (cut {fixed} {steps} {ids:?})"), "began".to_owned())
             } else {
                 let j = i - 1;
                 let cut = if building {
@@ -214,9 +243,9 @@ pub(super) fn tagged(mut emit: impl FnMut(&str, &str, &str)) {
                 } else {
                     format!("cut {fixed}")
                 };
-                let part = if j == 0 {
+                let part = if j == 0 && builder.is_some() {
                     ".beginBuild"
-                } else if j == inside {
+                } else if Some(j) == builder {
                     ".raw"
                 } else {
                     ""
@@ -226,7 +255,7 @@ pub(super) fn tagged(mut emit: impl FnMut(&str, &str, &str)) {
                     format!("span{j}{part}.next {steps} {ids:?}"),
                 )
             };
-            let origin = if i == 0 {
+            let origin = if i == 0 && builder.is_some() {
                 format!(
                     "
 theorem positioned : enterLeaf {fixed} = some state0 := by
@@ -236,7 +265,7 @@ theorem positioned : enterLeaf {fixed} = some state0 := by
             } else {
                 String::new()
             };
-            let name = format!("Tagged{case}{i}");
+            let name = format!("{module}{case}{i}");
             emit(
                 "checkpoint",
                 &name,
@@ -244,7 +273,7 @@ theorem positioned : enterLeaf {fixed} = some state0 := by
                     "prelude
 import {prior}
 
-namespace FirstInsert.Tagged.{case}
+namespace {root}.{case}
 
 private def hint := redb_checkpoint (CutState.tagged
   ({take}))
@@ -254,12 +283,12 @@ theorem span{i} : {goal} state{i} := by
   refine {proof} ?_
   redb_kernel_refl
 {origin}
-end FirstInsert.Tagged.{case}
+end {root}.{case}
 "
                 ),
             );
             prior = name;
-            if i == inside {
+            if Some(i) == builder {
                 let remaining = 3600 - (spent - segments[0].0 + i);
                 checked_builder(&mut emit, case, fixed, i, remaining);
             }
@@ -267,22 +296,36 @@ end FirstInsert.Tagged.{case}
 
         let last = segments.len() - 1;
         let remaining = 3600 - spent;
+        let (extra, handler, calls, out) = if builder.is_some() {
+            (
+                format!("import Tagged{case}Proof\n"),
+                "resume",
+                "calls",
+                format!("firstReturn {fixed}"),
+            )
+        } else {
+            (
+                String::new(),
+                "handler",
+                "hit",
+                format!("⟨result {fixed}, (input {fixed}).callerMem⟩"),
+            )
+        };
         emit(
             "checkpoint",
-            &format!("Tagged{case}End"),
+            &format!("{module}{case}End"),
             &format!(
                 "prelude
 import {prior}
-import Tagged{case}Proof
+{extra}
+namespace {root}.{case}
 
-namespace FirstInsert.Tagged.{case}
-
-theorem recorded : EmptyEdit.record (machine {fixed}) (resume {fixed})
-    (input {fixed}) calls = some (firstReturn {fixed}) := by
+theorem recorded : EmptyEdit.record (machine {fixed}) ({handler} {fixed})
+    (input {fixed}) {calls} = some ({out}) := by
   refine span{last}.complete {remaining} {rest:?} rfl rfl ?_
   redb_kernel_refl
 
-end FirstInsert.Tagged.{case}
+end {root}.{case}
 "
             ),
         );
@@ -308,10 +351,10 @@ import Tagged{case}{i}
 namespace FirstInsert.Tagged.{case}
 
 private def hint := redb_checkpoint (CutState.tagged
-  ((leave {fixed} {remaining} state{i}).map Prod.fst))
+  ((leave {fixed} {remaining} state0 state{i}).map Prod.fst))
 noncomputable def result := CutState.unpackTb (input {fixed}) hint
 
-theorem reached : leave {fixed} {remaining} state{i} = some (result, ()) := by
+theorem reached : leave {fixed} {remaining} state0 state{i} = some (result, ()) := by
   redb_kernel_refl
 
 end FirstInsert.Tagged.{case}

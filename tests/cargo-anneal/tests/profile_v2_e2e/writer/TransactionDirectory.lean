@@ -21,8 +21,8 @@ open EmptyEdit (ptr)
 -- base pages two and three. Page one will hold the first data row.
 def page : Spec.Page := ⟨0, 1, 1⟩
 def spare := List.replicate 128 (0 : BitVec 8)
-def key := TableBytes.encode file.name
-def value := TableBytes.empty
+def key := MVCC.TableBytes.encode file.name
+def value := MVCC.TableBytes.empty
 noncomputable def image := TreeFlow.Grow.written file.format spare key value
 
 noncomputable def input : Query :=
@@ -76,7 +76,7 @@ noncomputable def position (s : State) :=
 noncomputable def test : EditCheck.Case State :=
   let e := sequential (insertId false)
   ⟨e, insertId false, false, file.format, input, WriterPage.resume e answer, pages,
-    some (position, fun m => (saved m).toNat), []⟩
+    some (position, fun m => (saved m).toNat), [], .installed⟩
 
 noncomputable def directory : Seed :=
   ⟨page, spare, file.name, decode value, _, test, 3600⟩

@@ -27,7 +27,8 @@ theorem standardIndex {α : Type} (xs : List α) (i : Nat) :
 
 private noncomputable def machine (p : Program) : Engine State :=
   ⟨p, initStateV2 p, fun s => s.frames.head?,
-    fun s => s.frames.length, evalStepV2 p, State.mem, argumentsV2 p⟩
+    fun s => s.frames.length, evalStepV2 p, State.mem, argumentsV2 p,
+    fun s => s.frames[1]?⟩
 
 private theorem carried {p : Program} {s : State} {f : FrameState}
     {rest : List FrameState} {n} (pos : Position (machine p) id pc i n s)

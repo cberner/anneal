@@ -8,6 +8,7 @@
 
 prelude
 import EditSegmentSpec
+import HeaderFrameSpec
 import PaymentSpec
 
 namespace EditCheck
@@ -109,37 +110,49 @@ noncomputable def commit (w : Worker σ) (z : σ) (t : Regs) (es : List Event)
         matchesData w.q.effect st.root &&
         path.all w.t.view.abi.valid &&
         events (path.flatMap w.t.view.abi.replay) w.q.finish &&
-        events (path.flatMap w.t.view.abi.write) st.writes then
+        events (path.flatMap w.t.view.abi.write) st.writes &&
+        w.t.control (callback w.t.e w.id dst j z path) then
       some (⟨j, Direct.set (Direct.set t 1000 (some st.root)) dst (some (success unit)),
         tail, ds, y⟩, path)
     else none
   | _, _, _ => none
 
+-- A jump or a successful assertion takes a single interpreter step.
+-- Both routes check the result after a core operation. The installed
+-- route also checks the operand before a conditional jump.
+-- Take.check supplies the assertion's proposition.
+noncomputable def localStep (w : Worker σ) (z : σ) (t : Regs)
+    (es : List Event) (ds : List Data) (j : Nat) :
+    Option (AtBlock σ × List (σ × σ)) :=
+  match advance w.t.e z with
+  | some y =>
+    if w.t.control (Caller.workerSwitch w.t.e z t) &&
+        Nat.beq (w.t.e.depth y) (w.t.e.depth z) && w.t.core z y t then
+      some (⟨j, t, es, ds, y⟩, [(z, y)])
+    else none
+  | none => none
+
 noncomputable def transfer (w : Worker σ) (z : σ) (t : Regs)
     (es : List Event) (ds : List Data) :
     Direct.Transfer → Option (AtBlock σ × List (σ × σ))
-  -- The machine must take the ordinary edge. The separate Take.check
-  -- premise in the projected run proves the proposition on that edge.
-  | .jump j | .check _ j =>
-    match advance w.t.e z with
-    | some y =>
-      if Nat.beq (w.t.e.depth y) (w.t.e.depth z) && w.t.core z y t then
-        some (⟨j, t, es, ds, y⟩, [(z, y)])
-      else none
-    | none => none
+  | .jump j | .check _ j => w.localStep z t es ds j
   | .call id xs dst j =>
     match es, w.t.trail (w.t.e.depth z) w.fuel z with
     | .call label args v :: tail, some (y, path) =>
       if expected id xs label args &&
           argumentsAt w.t.e w.t.view.abi z (invokes w.t.fixed id) xs &&
-          matchesData (w.t.view.abi.reg y dst) v then
+          matchesData (w.t.view.abi.reg y dst) v &&
+          w.t.control (!Nat.beq id Site.newRoot ||
+            Header.observed w.t.e w.t.view.abi xs dst y path) &&
+          w.t.control (callback w.t.e w.id dst j z path) then
         some (⟨j, Direct.set t dst (some v), tail, ds, y⟩, path)
       else none
     | _, _ => none
   | .drop v j =>
     match ds, w.t.trail (w.t.e.depth z) w.fuel z with
     | d :: rest, some (y, path) =>
-      if compare [d] [v] && w.t.discards z v then
+      if compare [d] [v] && w.t.discards z v &&
+          w.t.control (release w.t.e w.id j z path) then
         some (⟨j, t, es, rest, y⟩, path)
       else none
     | _, _ => none

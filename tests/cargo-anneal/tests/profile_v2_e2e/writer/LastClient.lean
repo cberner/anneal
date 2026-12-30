@@ -40,20 +40,11 @@ theorem exercise :
         Observed v := by
   refine ⟨roundTrip, ?_, ?_⟩
   · redb_kernel_refl
-  · have full := sequence
-    unfold EmptyEdit.record at full
-    cases boot : engine.boot input with
-    | error => rw [boot] at full; cases full
-    | ok x =>
-      rw [boot] at full
-      obtain ⟨trace, halt, levels⟩ := EmptyEdit.inspect full
-      unfold EmptyEdit.Invoked Caller.invoke Caller.heights
-      rw [boot]
-      refine ⟨⟨Caller.finite trace.run, ?_, halt, levels⟩, x, boot, trace, trace.run, ?_⟩
-      · exact fun _ _ ok => trace.agrees (Caller.sound ok)
-      · intro v run
-        rw [trace.agrees run]
-        exact snapshotChecked
+  · obtain ⟨done, x, boot, trace⟩ := EmptyEdit.recordedCall sequence
+    refine ⟨done, x, boot, trace, trace.run, ?_⟩
+    intro v run
+    rw [trace.agrees run]
+    exact snapshotChecked
 
 open Hit (c)
 open WriterPage (page)

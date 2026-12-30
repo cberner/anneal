@@ -7,7 +7,7 @@
 -- those terms.
 
 prelude
-import ReturnFrameSpec
+import EditFrameSpec
 
 namespace Update.Machine.Caller.WrapperStore
 open Trusted.MirAst Trusted.MirSemantics Trusted.Framework
@@ -53,24 +53,39 @@ def lastBlock (b : Body) (pc : Nat) :=
     | _ => false
   | none => false
 
--- Start at the unique call that can change the root. Every later
--- transfer must preserve the cell, even a successful passive call.
+-- Each transfer may still supply the original successor facts.
+-- Alternatively, supply the live selector or saved caller from which
+-- the installed interpreter derives that successor. After the unique
+-- mutable call both routes must also preserve the cell.
 structure Links (e : Engine σ) (a : Adapter σ τ) (id : Nat)
     (m : Call.Method) (l : Call.Layer) (input : σ → Prop) : Prop where
-  jump : ∀ {pc s x t j z y}, Seen e a id m l input pc s false x →
+  jump : ∀ {pc s due x t j z y}, Seen e a id m l input pc s due x →
     step l.body pc s = some (t, .jump j) → Lead e id pc 0 x z →
-    e.tick z = .step y → Across e a.abi l.body pc x s y t
-  other : ∀ {pc s x t name args dst j v edit z y path},
-    Seen e a id m l input pc s false x →
+    e.tick z = .step y →
+      (checkSwitch e l.body.basicBlocks pc z t = true ∨
+        e.depth y = e.depth z ∧ Here e id j 0 y) ∧
+      (due = false → Across e a.abi l.body pc x s y t)
+  other : ∀ {pc s due x t name args dst j v edit z y path},
+    Seen e a id m l input pc s due x →
     step l.body pc s = some (t, .invoke name args dst j) →
     name ≠ l.target → (passive m l).call name args = some (v, edit) →
     Lead e id pc 0 x z → Segment e a.service (e.depth z) z y path →
-    Across e a.abi l.body pc x s y (resumeAt t dst v edit)
+    (EditCheck.callback e id dst j z path = true ∨ Here e id j 0 y) ∧
+      (due = false → Across e a.abi l.body pc x s y (resumeAt t dst v edit))
+
+  back : ∀ {pc s x t args dst j z y last v cell},
+    Seen e a id m l input pc s true x →
+    step l.body pc s = some (t, .invoke l.target args dst j) →
+    Lead e id pc 0 x z → e.tick z = .step y →
+    AtExit e a l.target y last v (some cell) →
+      parked e id pc dst j last = true ∨
+        (∀ out, e.tick last = .done (.returned out) → False) ∧
+        ∀ w, e.tick last = .step w → e.depth y = e.depth w + 1 ∧ Here e id j 0 w
 
 -- Require continuity with the values already visible on entry to
 -- the return block. The projected reply is absent from both rules.
--- Leave the pending flag, call instructions, stack growth and return
--- site to the installed code. Each wrapper calls its child once.
+-- The installed code supplies the pending flag, call instructions
+-- and stack growth. Each wrapper calls its child once.
 def Kept (e : Engine σ) (a : Adapter σ τ) (id : Nat)
     (m : Call.Method) (l : Call.Layer) (input : σ → Prop) :=
   Links e a id m l input ∧

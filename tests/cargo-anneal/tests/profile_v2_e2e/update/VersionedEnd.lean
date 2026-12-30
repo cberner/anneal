@@ -27,14 +27,15 @@ variable {fixed : Bool} {k : Bytes} {d : Subcall}
     {es : List Event} {ds : List Data} {x : σ}
     {h : History τ} {pos : σ → Nat}
 
-private theorem initial (all : Publications.Complete q)
+private theorem initial (bodies : Header.Ready e a.service fixed q)
+    (all : Publications.Complete q)
     (law : Physical.Law fixed c k q d) (pub : a.published = charges q pos)
     (valid : h.Valid db)
     (localABI : Worker fixed k d e a db h pos c id b init q input)
     (first : Spent e a c id b init q input 0 init q.events q.drops q.requests x) :
     pos x = 0 := by
   obtain ⟨⟨rs, split, paid⟩, _⟩ :=
-    prior all law pub valid localABI (Publications.remaining all first).1
+    prior bodies all law pub valid localABI (Publications.remaining all first).1
   rw [← all] at split
   -- Only the prefix length matters here. Subtract the length of
   -- the common suffix to keep this proof on natural numbers.
@@ -44,14 +45,15 @@ private theorem initial (all : Publications.Complete q)
     Nat.add_right_cancel (eq.symm.trans (Nat.zero_add _).symm)
   exact paid.size.trans (by rw [empty])
 
-theorem terminal (all : Publications.Complete q)
+theorem terminal (bodies : Header.Ready e a.service fixed q)
+    (all : Publications.Complete q)
     (law : Physical.Law fixed c k q d) (pub : a.published = charges q pos)
     (valid : h.Valid db)
     (localABI : Worker fixed k d e a db h pos c id b init q input)
     (last : Spent e a c id b init q input pc s [] [] [] x) :
     Returned db c q h (a.state x) ∧ pos x = q.requests.length := by
   obtain ⟨⟨rs, split, paid⟩, same⟩ :=
-    prior all law pub valid localABI (Publications.remaining all last).1
+    prior bodies all law pub valid localABI (Publications.remaining all last).1
   rw [List.flatMap_nil, List.append_nil] at split
   subst rs
   have count := paid.size
@@ -64,6 +66,7 @@ theorem terminal (all : Publications.Complete q)
 -- Recover the two public continuations from the actual successful
 -- return. The state property reaches the final pop via retained.
 theorem exiting {m : Call.Method} {out : Out}
+    (bodies : Header.Ready e a.service m.fixed q)
     (all : Publications.Complete q)
     (explains : Explains m.fixed m.config k q d)
     (law : Physical.Law m.fixed m.config k q d) (pub : a.published = charges q pos)
@@ -77,7 +80,7 @@ theorem exiting {m : Call.Method} {out : Out}
   obtain ⟨outer, inner, top, mid, work⟩ := localABI
   obtain ⟨stack, calls, v, executed, es, ds⟩ := plan
   have body := Publications.worker all
-    (Descent.toWorker explains (Versioned.toWorker all law pub valid ends.worker work))
+    (Descent.toWorker explains (Versioned.toWorker bodies all law pub valid ends.worker work))
   have start : beginAt m m.outer
       (active e a x id m m.outer (fun y => y = x)) x := ⟨.first rfl, here⟩
   obtain ⟨z, atEnd, _, zero, result, count⟩ := Machine.retained
@@ -91,9 +94,9 @@ theorem exiting {m : Call.Method} {out : Out}
     (Caller.work run body)
     (top.restrict (fun _ _ _ _ live => live.1))
     (mid.restrict (fun _ _ _ _ live => live.1))
-    (fun _ live => initial all law pub valid work live.1)
+    (fun _ live => initial bodies all law pub valid work live.1)
     (fun pc s x t v root z done step lead => by
-      obtain ⟨held, final⟩ := terminal all law pub valid work done.1
+      obtain ⟨held, final⟩ := terminal bodies all law pub valid work done.1
       have same := (ends.worker.close step lead).2.2
       exact ⟨held, (congrArg pos same.symm).trans final⟩)
   exact ⟨z, _, _, atEnd, result, zero, count⟩

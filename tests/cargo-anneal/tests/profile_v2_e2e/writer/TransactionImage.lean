@@ -13,9 +13,9 @@ namespace TransactionCreate
 open MVCC MVCC.PublicMap MVCC.TreeStorage
 open TransactionInsert (file results)
 open TransactionDirectory (directory page)
-open TableBytes (encode decode)
+open MVCC.TableBytes (encode decode)
 
-def contents : Rows := [(encode file.name, TableBytes.empty)]
+def contents : Rows := [(encode file.name, MVCC.TableBytes.empty)]
 noncomputable def bytes := decode (directory.image file)
 
 -- Inspect the entire issued extent, including the unused tail. Decode

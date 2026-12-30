@@ -69,6 +69,7 @@ private def getValue : Nat → Read Val
     | 10 => return .tuple (← getMany (getValue n))
     | 11 => return .bytes (← getBytes)
     | 12 => return .range (UInt64.ofNat (← getPair)) (UInt64.ofNat (← getPair))
+    | 13 => return .array (← getMany (getValue n))
     | _ => return .unit
 
 private def getMaybe : Read (Option Val) := do
@@ -139,7 +140,10 @@ private def getTree : Read MiriAllocTree := do
 private def getRoots : Read (List (AllocId × Nat)) := getMany (do return (← read, ← read))
 
 private def loadTb (q : Query) : Read StateTb := do
-  let tags ← getMany (do return (← read, ← getMany (getRefTag 16)))
+  let tags ← getMany (do
+    let id ← read
+    let pending := (← getOpt).map IteratorFoldTb.optionMap
+    return (id, pending, ← getMany (getRefTag 16)))
   let fid ← read
   let tid ← read
   let saved ← getMany (do return MiriFrameProtectors.mk (← read) (← getRoots))
@@ -147,7 +151,8 @@ private def loadTb (q : Query) : Read StateTb := do
   let ptrs ← getMany (do return MemPtrTag.mk (← read) (← read) (← read))
   let roots ← getRoots
   let base ← load q
-  let frames := base.frames.zipWith (fun f t => FrameTb.mk t.1 f t.2) tags
+  let frames := base.frames.zipWith (fun f t =>
+    FrameTb.mkState t.1 f t.2.2 t.2.1) tags
   return { frames, nextFrameId := fid, nextTag := tid, tbState := ⟨saved, trees⟩,
            memTags := ptrs, allocRootTags := roots, callerMem := q.callerMem,
            mem := base.mem }

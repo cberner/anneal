@@ -74,13 +74,16 @@ theorem run {d : RawContext.Data} {s : StateTb} {n : Nat}
   refine steps 1 rfl ?_
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (SharedArray.unwrapWord _ _ 2 n) rfl (SharedArray.array_ok 2 n) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.core rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     (SharedArray.intFromLeBytes _ _ .i16 field.fits) rfl
     (SharedArray.int_ok .i16 field.fits) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (SharedArith.cast_u16 field.fits rfl) plain.typed rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 2 rfl ?_
   exact next q vq (((xa.trans ay).trans yz).trans (zw.trans wq)) 4 4 _ _ _
     rfl rfl rfl rfl rfl rfl (fun _ => rfl)
@@ -127,18 +130,22 @@ theorem start (a : Args) (_kind : d.kind = .mutator)
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fit) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) fit skip)) (pair_ok skip)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok skip) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 2 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
 
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add (by decide) skip pos)) (pair_ok pos)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok pos) rfl rfl ?_
@@ -233,6 +240,7 @@ private theorem addressWidth (a : Args) (d : Data) (valid : Valid s.mem x)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add count (by decide) children)) (pair_ok children)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok children) rfl rfl ?_
@@ -242,6 +250,7 @@ private theorem addressWidth (a : Args) (d : Data) (valid : Valid s.mem x)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) children sums)) (pair_ok sums)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok sums) rfl rfl ?_
@@ -252,6 +261,7 @@ private theorem addressWidth (a : Args) (d : Data) (valid : Valid s.mem x)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add (by decide) sums start)) (pair_ok start)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok start) rfl rfl ?_
@@ -275,9 +285,11 @@ private theorem pointerOffset (a : Args) (d : Data) (fit : a.i < 2 ^ 64)
   refine TbTrace.allocate rfl rfl rfl rfl rfl rfl rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fit) rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) fit skip)) (pair_ok skip)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok skip) rfl rfl ?_
@@ -288,6 +300,7 @@ private theorem pointerOffset (a : Args) (d : Data) (fit : a.i < 2 ^ 64)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add start skip pos)) (pair_ok pos)
     rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok pos) rfl rfl ?_

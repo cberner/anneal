@@ -8,6 +8,7 @@
 
 prelude
 import FinisherSpec
+import HeaderFrameSpec
 import StoreFlowSpec
 import WrapperStoreSpec
 import DescentWorkerSpec
@@ -49,9 +50,11 @@ def Versions (a : Adapter σ τ) (h : History τ) (pos : σ → Nat)
     a.state edge.2 = h.state (pos edge.2)
 
 -- A recursive call must justify its own blocks and page actions.
--- On any other transfer require the local ABI and check the physical
--- publications of the single root operation, or none for a passive
--- call. The position and size of the root interval are not supplied.
+-- A constructor can supply the usual result register or the inputs,
+-- span and return copy needed to derive that result. Other transfers
+-- require the local ABI as before. Check the physical publications of
+-- the single root operation, or none for a passive call. The position
+-- and size of the root interval are not supplied.
 def Observed (fixed : Bool) (c : Config) (k : Bytes) (d : Subcall)
     (e : Engine σ) (a : Adapter σ τ) (db : Direct.Backend τ)
     (h : History τ) (pos : σ → Nat) (q : Schedule)
@@ -64,12 +67,27 @@ def Observed (fixed : Bool) (c : Config) (k : Bytes) (d : Subcall)
     if recursive id then
       Incoming e a.abi z xs ∧
         Physical.Seen fixed c k d db h pos e a.abi z y path dst
+    else if Nat.beq id Site.newRoot then
+      Incoming e a.abi z xs ∧
+        (Header.observed e a.abi xs dst y path = true ∨ a.abi.reg y dst = u dst) ∧
+        path.all (ordered pos) = true ∧ Matches db c h (pos z) (pos y) (q.due op)
     else ordinary
   | .finish xs dst _ =>
     match finisher with
     | none => ordinary
     | some src => Finisher.Seen src fixed c db h pos e a.abi z y path xs dst
   | _ => ordinary
+
+-- For a jump or a successful assertion check only the live switch
+-- operand, if any. For a call check the site, and if the callee ran,
+-- inspect its return link before the pop. For a drop check the
+-- destructor instruction or the service taking its argument.
+def Resume (e : Engine σ) (id j : Nat) (z : σ) (t : Regs)
+    (path : List (σ × σ)) : Direct.Transfer → Prop
+  | .jump _ | .check .. => workerSwitch e z t = true
+  | .call _ _ dst _ | .finish _ dst _ => EditCheck.callback e id dst j z path = true
+  | .drop .. => EditCheck.release e id j z path = true
+  | .done .. => False
 
 structure Worker (fixed : Bool) (k : Bytes) (d : Subcall)
     (e : Engine σ) (a : Adapter σ τ) (db : Direct.Backend τ)
@@ -78,7 +96,8 @@ structure Worker (fixed : Bool) (k : Bytes) (d : Subcall)
     (input : σ → Prop) (finisher : Option Finisher.Supply := none) : Prop where
   start : ∀ x, input x → pos x = 0 ∧ a.state x = h.state 0
   -- Stack preservation follows from the installed terminator. Check
-  -- the adapter observations on every completed segment.
+  -- the adapter observations on every completed segment. A client can
+  -- still identify the successor directly on that segment.
   advance : ∀ pc s es ds x t op j u tail rest z,
     Arrived e a c id b init q input pc s es ds x →
     Direct.step b.code pc s = some (t, op) →
@@ -86,7 +105,7 @@ structure Worker (fixed : Bool) (k : Bytes) (d : Subcall)
     ∀ y path, Segment e a.service (e.depth z) z y path →
       Observed fixed c k d e a db h pos q z y path t u op finisher ∧
       pos z = pos x ∧ a.state z = a.state x ∧
-      Versions a h pos path ∧ Here e id j 0 y
+      Versions a h pos path ∧ (Resume e id j z t path op ∨ Here e id j 0 y)
   stores : StoreFlow.Rules e a c id b init q input
   -- The installed decoder identifies the return instruction. The
   -- adapter still decides whether this frame is safe to pop.

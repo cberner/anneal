@@ -17,7 +17,7 @@ open Trusted.MirAst Trusted.MirSemantics Trusted.Framework Update.Machine
 open Dispatch Spec
 
 variable {σ : Type} {e : Engine σ} {f : Stub σ}
-  {x y z : σ} {id pc d i fuel : Nat}
+  {x y z : σ} {id pc i fuel : Nat}
 
 -- At a service call the ordinary stepper must refuse the external
 -- body. In particular it cannot also step or finish the public call.
@@ -83,24 +83,5 @@ theorem next (h : proceed e f x = some y) : Next e (serve e f) x y := by
       · cases h
     · cases h
   · cases h
-
-theorem passive (h : resumeAtDepth e f d fuel x = some z) :
-    ∃ path, Segment e (serve e f) d x z path := by
-  induction fuel generalizing x with
-  | zero => cases h
-  | succ _ ih =>
-    rw [resumeAtDepth] at h
-    split at h
-    · rename_i step
-      split at h
-      · rename_i done
-        cases h
-        exact ⟨_, .stop (next step) (Nat.beq_eq.mp done)⟩
-      · split at h
-        · rename_i more
-          obtain ⟨_, tail⟩ := ih h
-          exact ⟨_, .more (next step) more tail⟩
-        · cases h
-    · cases h
 
 end EditCheck

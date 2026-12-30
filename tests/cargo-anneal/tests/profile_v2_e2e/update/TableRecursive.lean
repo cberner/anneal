@@ -60,6 +60,7 @@ def WorkerPlan (fixed : Bool) (c : Config) (ins del : Direct.Instance)
 
 private theorem byHistory {task : Descent.Subcall}
     (plan : WorkerPlan fixed c ins del s k v q)
+    (known : Direct.Constructors (!fixed) q.events)
     (all : Publications.Complete q)
     (law : Descent.Explains fixed c k q task)
     (history : Descent.Physical.Law fixed c k q task)
@@ -81,13 +82,13 @@ private theorem byHistory {task : Descent.Subcall}
       change OnCode _ (Call.cut fixed c s.header k) _ _ _ at plan
       exact Descent.Versioned.observed (m := Call.cut fixed c s.header k)
         (reader := reader) (finisher := finisher) (a := i.adapter)
-        all law history plan.1 (ReturnBlocks.cut installed (plan.2 installed))
+        known all law history plan.1 (ReturnBlocks.cut installed (plan.2 installed))
         installed selected ready valid boot external obs path last
     | some value =>
       change OnCode _ (Call.put fixed c s.header k value) _ _ _ at plan
       exact Descent.Versioned.observed (m := Call.put fixed c s.header k value)
         (reader := reader) (finisher := finisher) (a := i.adapter)
-        all law history plan.1 (ReturnBlocks.put installed (plan.2 installed))
+        known all law history plan.1 (ReturnBlocks.put installed (plan.2 installed))
         installed selected ready valid boot external obs path last
   obtain ⟨localABI, run, result⟩ := checked
   obtain ⟨effect, read⟩ := service σ chosen x installed boot
@@ -167,6 +168,7 @@ private theorem byRoot {task : Descent.Subcall}
       (a := i.adapter) ready seen)
 
 theorem withReturns {w : Plan.Work} (all : Publications.Complete w.q)
+    (known : Direct.Constructors (!fixed) w.q.events)
     (plan : WorkerPlan fixed c ins del s k v w.q)
     (data : Descent.Derived fixed c cmp pick db s f k v w.q)
     (prepared : Prepared fixed c cmp pick db s f k v w.q)
@@ -179,7 +181,7 @@ theorem withReturns {w : Plan.Work} (all : Publications.Complete w.q)
     ⟨⟨call, service⟩, fromCheck issued call⟩, ?_⟩
   obtain ⟨task, linked, law⟩ := data
   have history := Descent.Physical.replay law
-  have raw := byHistory plan all law history service
+  have raw := byHistory plan known all law history service
   obtain ⟨versions, slot⟩ := byVersions raw
   refine ⟨task, linked, law, Descent.Charges.checked,
     ⟨⟨Descent.Blocks.replay law, raw⟩, history, versions, slot, byRoot prepared slot⟩, ?_⟩

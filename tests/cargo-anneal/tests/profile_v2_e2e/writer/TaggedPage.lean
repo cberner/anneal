@@ -44,9 +44,12 @@ private noncomputable def perform (fixed : Bool) (s : StateTb) (id : Nat)
 -- frame. Only the external body receives an answer here. Return
 -- through the interpreter to release the frame's protectors, reborrow
 -- the result and write it to the original destination.
-noncomputable def resume (fixed : Bool) (s : StateTb) : Option (Nat × StateTb) := do
+noncomputable def service (entry : Nat)
+    (answer : StateTb → Nat → List (MirTy × Val) → List TbTagVal →
+      Option (StateTb × Val))
+    (s : StateTb) : Option (Nat × StateTb) := do
   let f :: fs := s.frames | none
-  let p := (borrows (insertId fixed)).program
+  let p := (borrows entry).program
   let b ← activeFrameBody p f.frame
   let bb ← b.basicBlocks[f.frame.blockIdx]?
   let .call id ops dst (some pc) .unreachable := bb.terminator | none
@@ -65,7 +68,7 @@ noncomputable def resume (fixed : Bool) (s : StateTb) : Option (Nat × StateTb) 
     let .step u := enterCalleeTb WriteMir.tbProgramMeta p g fs t id callee args
       tags dst (some pc) | none
     let h :: c :: rest := u.frames | none
-    let (w, value) ← perform fixed u id args h.localTags
+    let (w, value) ← answer u id args h.localTags
     if !checkArgsMatchV2 [value] [result] then none
     else
       let tv := tbStampValFromRoots w.allocRootTags value
@@ -75,5 +78,8 @@ noncomputable def resume (fixed : Bool) (s : StateTb) : Option (Nat × StateTb) 
       let .step y := evalReturnToCallerTb WriteMir.tbProgramMeta p callee bb a c rest z
         | none
       some (id, y)
+
+noncomputable def resume (fixed : Bool) :=
+  service (insertId fixed) (perform fixed)
 
 end FirstInsert.Tagged

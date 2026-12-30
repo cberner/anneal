@@ -25,10 +25,11 @@ theorem checkedPlan : check = true := by
   · rename_i depth
     rw [sameTrail]
     change ∃ path, test.trail (test.e.depth x) (3600 + 2440) x = some (y, path) ∧
-      EditCheck.Worker.ascending test.posted (test.visible y) 0 path = true
+      EditCheck.Worker.ascending test.posted (test.visible y) 0 path = true ∧
+        linked task x path.getLast? = true
     rw [Nat.beq_eq.mp depth]
-    apply composed (t := test) (d := 3) (n := 2440) (k := 3600) acquired x y
-    change (untilAt test 3 acquired 2440 x).bind (tail test 3 3600) = some y
+    apply composed (t := test) (d := 3) (n := 2440) (k := 3600) acquired (linked task) x y
+    change (untilAt test 3 acquired 2440 x).bind (tail test 3 3600 (linked task x)) = some y
     rw [hit, Option.bind_some]
     exact step
   · cases hit

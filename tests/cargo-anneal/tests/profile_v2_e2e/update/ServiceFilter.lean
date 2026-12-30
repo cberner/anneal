@@ -79,7 +79,10 @@ theorem frame {source : FrameSource}
     FrameLocal e (view a ok) id m l narrowed source reads := by
   constructor
   · intro _ _ _ _ _ _ _ live step lead
-    exact moves (p.jump _ _ _ _ _ _ _ (seen includeStart live) step lead)
+    have go := p.jump _ _ _ _ _ _ _ (seen includeStart live) step lead
+    cases source with
+    | observed => exact moves go
+    | installed => exact go
   · intro _ _ _ _ _ _ _ _ _ _ _ _ live step diff call lead
     obtain ⟨start, finish⟩ :=
       p.other _ _ _ _ _ _ _ _ _ _ _ _ (seen includeStart live) step diff call lead
@@ -93,8 +96,11 @@ theorem frame {source : FrameSource}
     | observed => exact ⟨start.1, start.2.1, moves start.2.2⟩
     | installed => exact start
   · intro _ _ _ _ _ _ _ _ _ _ _ _ live step lead tick last
-    exact moves (p.back _ _ _ _ _ _ _ _ _ _ _ _
-      (seen includeStart live) step lead tick (exit last))
+    have back := p.back _ _ _ _ _ _ _ _ _ _ _ _
+      (seen includeStart live) step lead tick (exit last)
+    cases source with
+    | observed => exact moves back
+    | installed => exact back
   · intro _ _ _ _ _ _ _ live step lead
     exact p.close _ _ _ _ _ _ _ (seen includeStart live) step lead
 

@@ -27,28 +27,6 @@ theorem actual (h : core w x y t = true) : CoreResult w.e w.view.abi x y t := by
     exact (matched h).trans seen.symm
   · cases h
 
-theorem crossed (h : trail w d i x = some (z, path)) :
-    Segment w.e w.view.service d x z path := by
-  induction i generalizing x path with
-  | zero => cases h
-  | succ _ ih =>
-    rw [trail] at h
-    split at h
-    · cases h
-    · rename_i first
-      split at h
-      · rename_i atDepth
-        cases h
-        exact .stop (EditCheck.next first) (Nat.beq_eq.mp atDepth)
-      · split at h
-        · rename_i above
-          split at h
-          · rename_i rest
-            cases h
-            exact .more (EditCheck.next first) above (ih rest)
-          · cases h
-        · cases h
-
 theorem dropped {v} (h : discards w z v = true) :
     Dropping w.e w.view.abi z v := by
   unfold discards at h

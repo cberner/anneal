@@ -73,6 +73,7 @@ private theorem readCount (a : Args) (h : Running d (some a.key) page s x ls)
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok (n := 24) (by decide)) (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 4 rfl ?_
   dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine WriterSteps.read (x := y) (m := s.mem) rfl rfl rfl rfl rfl rfl
@@ -80,6 +81,7 @@ private theorem readCount (a : Args) (h : Running d (some a.key) page s x ls)
       ((h.live tip).extend vy size) kind rfl rfl rfl)
     (word_ok count) (LeafSlice.putLive rfl rfl) rfl ?_
   intro z vz read _
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact next z vz (size.trans read)
 
 private theorem countChildren (a : Args) (d : Data)
@@ -90,11 +92,15 @@ private theorem countChildren (a : Args) (d : Data)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add count (by decide) fit)) (pair_ok fit)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fit)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact next
 
 private theorem measureChildren (a : Args) (d : Data)
@@ -105,12 +111,17 @@ private theorem measureChildren (a : Args) (d : Data)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) count fit)) (pair_ok fit)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok fit)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact next
 
 private theorem tableBase (a : Args) (d : Data)
@@ -122,10 +133,13 @@ private theorem tableBase (a : Args) (d : Data)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add (by decide) childBytes base)) (pair_ok base)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok base)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact steps 5 rfl next
 
 private theorem readRow (a : Args) (d : Data) (k : Kept (some a.row) ls s x)
@@ -140,12 +154,17 @@ private theorem readRow (a : Args) (d : Data) (k : Kept (some a.row) ls s x)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (mul (by decide) fit rowBytes)) (pair_ok rowBytes)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok rowBytes)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact next u vu spill
 
 private theorem locate (a : Args) (d : Data)
@@ -157,12 +176,17 @@ private theorem locate (a : Args) (d : Data)
   refine TbTrace.assign rfl rfl rfl rfl rfl
     (binary rfl rfl (add base rowBytes offset)) (pair_ok offset)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine steps 1 rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.assign rfl rfl rfl rfl rfl (TbTrace.useInt rfl)
     (word_ok offset)
     (LeafSlice.putLive rfl rfl) rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   refine TbTrace.discard rfl rfl rfl rfl rfl rfl rfl ?_
+  dsimp only [TbTrace.advance, TbTrace.jump, WriterHeap.Heap.apply]
   exact next
 
 /-- Execute the offset calculation in `write_nth_key` after the width

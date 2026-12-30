@@ -61,11 +61,12 @@ private theorem through (service : a.service = EditCheck.serve w.t.e w.t.f)
         cases sameEnd (leading eq) pre
         dsimp only at next
         rw [ite_eq_right (fun h => other (Nat.beq_eq.mp h)), calls] at next
-        generalize h : resumeAtDepth _ _ _ _ _ = result at next
+        generalize h : Case.trail _ _ _ _ = result at next
         cases result with
         | none => cases next
-        | some w =>
-          obtain ⟨_, path⟩ := EditCheck.passive h
+        | some pair =>
+          obtain ⟨endAt, edges⟩ := pair
+          have path := Case.crossed h
           rw [service] at segment
           cases (samePath EditCheck.one path segment).1
           exact ⟨n, next⟩

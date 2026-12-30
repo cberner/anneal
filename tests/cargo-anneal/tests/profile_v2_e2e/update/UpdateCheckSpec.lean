@@ -38,6 +38,12 @@
 -- anneal-assumes statement prefixes preserve private state and write count.
 -- anneal-assumes entering a mutable child preserves the private version.
 -- anneal-assumes wrapper counts agree at block and child entry and across pops.
+-- anneal-assumes branching wrappers expose the selector or successor.
+-- anneal-assumes worker switches expose the selector or successor.
+-- anneal-assumes worker calls expose the site and return link or successor.
+-- anneal-assumes insert exposes the header result or its inputs, span and copy.
+-- anneal-assumes passive calls expose the site and return link or successor.
+-- anneal-assumes child exit exposes the saved site and link or pop result.
 -- anneal-assumes wrapper jumps and passive calls preserve the write count.
 -- anneal-assumes passive calls start and end in the same private state.
 -- anneal-assumes the input bytes obey the API key and pair length bounds.
@@ -172,8 +178,10 @@ def Machine.Driven :=
 -- EditCheck takes a proposed schedule (including requests), an
 -- optional root edit and a history of private versions and writes.
 -- It checks the entered blocks, resume positions, controller replies,
--- root writer and publications. Read the initial worker root and
--- track the result and root across each transfer. When a field
+-- root writer and publications. The observed route reads successors
+-- and results directly. The installed route also checks the source
+-- observations for deriving them. Both routes read the initial worker
+-- root and track the result and root across each transfer. When a field
 -- changes, check the state immediately after its assignment and
 -- again at the transfer destination. A finisher's root comes from
 -- its callback. Check that the worker returns from an empty block.
@@ -246,6 +254,14 @@ def Machine.Driven :=
 -- transfer endpoints. Derive the actual return instructions from
 -- each projected return. On all other worker transfers, use the
 -- installed interpreter to prove that the frame cannot be popped.
+-- A client can supply the observed successor and constructor result
+-- as before. To derive them, supply the following local observations.
+-- Read the saved caller and return link before the last pop of a
+-- nested worker or passive wrapper call. Derive each drop target
+-- from the installed instruction or the call consuming the owner.
+-- For BtreeHeader::new during insertion, read the input slots and
+-- check the length of the call and the copy back to the worker.
+-- Derive the aggregate from the ten captured statements.
 -- Check that the worker returns immediately and that wrappers end
 -- storage only for unrelated locals. Replay each wrapper up to
 -- the edit to determine the destination and exclude an earlier

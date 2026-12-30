@@ -45,17 +45,21 @@ noncomputable def collectUntil {α : Type} (step : α → σ × σ → α)
 noncomputable def untilAt (stop : σ → Bool) (n : Nat) (x : σ) :=
   (collectUntil t d (fun _ _ => ()) (fun _ => stop) n x ()).map Prod.fst
 
-noncomputable def tail (n : Nat) (x : σ) : Option σ :=
+noncomputable def tail (n : Nat) (accept : Option (σ × σ) → Bool)
+    (x : σ) : Option σ :=
   match t.trail d n x with
   | some (y, path) =>
-    if ascending t.posted (t.visible y) 0 path then some y else none
+    if ascending t.posted (t.visible y) 0 path && accept path.getLast? then
+      some y
+    else none
   | none => none
 
--- The combined run supplies a path for the original interpreter
--- and its publication check. Neither proof assumes the other path.
-def Sound (n : Nat) (resume : σ → Option σ) :=
+-- The original call site checks the last edge of the same trail
+-- that paid for the publications, even across a checkpoint.
+def Sound (n : Nat) (accept : σ → Option (σ × σ) → Bool)
+    (resume : σ → Option σ) :=
   ∀ x y, resume x = some y → ∃ path, t.trail d n x = some (y, path) ∧
-    ascending t.posted (t.visible y) 0 path = true
+    ascending t.posted (t.visible y) 0 path = true ∧ accept x path.getLast? = true
 
 variable {t d} {x y : σ} {n k : Nat}
 
@@ -114,7 +118,7 @@ theorem extend {z rest} {stop : Nat → σ → Bool}
     (sorted : ascending t.posted (t.visible z) 0 rest = true) :
     ∃ path, t.trail d (k + n) x = some (z, path) ∧
       ascending t.posted (t.visible z) 0 path = true ∧
-      path.foldl step a = rest.foldl step b := by
+      path.foldl step a = rest.foldl step b ∧ path.getLast? = rest.getLast? := by
   induction n generalizing x a with
   | zero => cases first
   | succ n ih =>
@@ -122,17 +126,20 @@ theorem extend {z rest} {stop : Nat → σ → Bool}
     split at first
     · cases first
       rw [Nat.add_comm k]
-      exact ⟨rest, more last, sorted, rfl⟩
+      exact ⟨rest, more last, sorted, rfl, rfl⟩
     · split at first
       · cases first
       · rename_i u action
         split at first
         · rename_i active
           simp only [Bool.and_eq_true, decide_eq_true_eq] at active
-          obtain ⟨path, trace, order, same⟩ := ih first
+          obtain ⟨path, trace, order, same, final⟩ := ih first
           have distinct : ¬(t.e.depth u).beq d = true :=
             fun eq => (Nat.ne_of_gt active.2) (Nat.beq_eq.mp eq)
-          refine ⟨(x, u) :: path, ?_, ?_, same⟩
+          refine ⟨(x, u) :: path, ?_, ?_, same, ?_⟩
+          case refine_3 =>
+            obtain ⟨v, tail, rfl⟩ := begins trace
+            exact final
           · rw [Nat.add_succ, Case.trail, action]
             simp only [ite_eq_right distinct, ite_eq_left active.2, trace]
           · obtain ⟨v, tail, rfl⟩ := begins trace
@@ -140,25 +147,27 @@ theorem extend {z rest} {stop : Nat → σ → Bool}
             exact ⟨Nat.zero_le _, active.1, order.2⟩
         · cases first
 
-theorem composed (stop : σ → Bool) :
-    Sound t d (k + n) (fun x => (untilAt t d stop n x).bind (tail t d k)) := by
+theorem composed (stop : σ → Bool) (accept : σ → Option (σ × σ) → Bool) :
+    Sound t d (k + n) accept
+      (fun x => (untilAt t d stop n x).bind (tail t d k (accept x))) := by
   intro x y h
-  change (untilAt t d stop n x).bind (tail t d k) = some y at h
+  change (untilAt t d stop n x).bind (tail t d k (accept x)) = some y at h
   unfold untilAt at h
   cases seen : collectUntil t d (fun _ _ => ()) (fun _ => stop) n x () with
   | none => rw [seen] at h; cases h
   | some p =>
     obtain ⟨u, acc⟩ := p
     rw [seen] at h
-    change tail t d k u = some y at h
+    change tail t d k (accept x) u = some y at h
     unfold tail at h
     split at h
     · rename_i z path trail
       split at h
-      · rename_i sorted
+      · rename_i checked
         cases h
-        obtain ⟨xs, run, order, _⟩ := extend seen trail sorted
-        exact ⟨xs, run, order⟩
+        obtain ⟨sorted, last⟩ := Bool.and_eq_true _ _ |>.mp checked
+        obtain ⟨xs, run, order, _, eq⟩ := extend seen trail sorted
+        exact ⟨xs, run, order, eq.symm ▸ last⟩
       · cases h
     · cases h
 

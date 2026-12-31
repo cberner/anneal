@@ -13,6 +13,25 @@ import MutRunClient
 namespace MutCursor.Threshold
 open Spec RunClient
 
+-- One byte above the value limit. A live cursor reports ValueTooLarge
+-- and stays live. A failed cursor reports PreviousIo before checking
+-- the same input. Use the length lemma without constructing 3 GiB.
+theorem oversized {p} (checked : Ordered.specs.property p) (s : State) (d : Side) :
+    let v : Bytes := List.replicate 3221225473 0
+    let args := insertArgs (row 1 v)
+    Public (insert d) s args (tooLarge 3221225473).insert s false
+      (checks 1 v.length) ∧
+    Returns (insert d) (publicArgs s true args) prior.insert [s.failed] [] := by
+  have api := checked.2.2.2.2.1.edits.wrappers
+  let v : Bytes := List.replicate 3221225473 0
+  have len : v.length = 3221225473 := List.length_replicate
+  have over : limits (row 1 v) = some (tooLarge 3221225473) := by
+    change invalid 1 v.length = _
+    rw [len]
+    rfl
+  exact ⟨(api.insert d s (row 1 v)).1 _ over,
+    (api.blocked s).2 (insert d) (by cases d <;> simp [insert]) [1] v⟩
+
 variable {xs : List Entry} {v : Bytes} {err : Error} {len : v.length = 524287}
 
 private theorem denied {j pos log desc}

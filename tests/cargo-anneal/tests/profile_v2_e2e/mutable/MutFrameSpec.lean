@@ -85,18 +85,29 @@ def expression (s : Regs) : Expr → Option Data
   | .aggregate (some n) args => do some (.tag n (← operands s args))
   | .closure m args => do closure m (← operands s args)
 
--- Most writes target a whole temporary. Use the primitive slot
--- comparison to keep reduction shallow in long straight-line blocks.
-def writeSlot (s : Regs) (i : Nat) (v : Option Data) : Regs :=
-  fun j => cond (Nat.beq i j) v (s j)
+-- Batch a block's temporary writes. Reading an early argument then
+-- needs only one fallback per block. The first match wins, including
+-- when a lifetime marker has cleared a previously initialized slot.
+abbrev Updates := List (Nat × Option Data)
 
-def statements (s : Regs) : List Statement → Option Regs
-  | [] => some s
+def recent (i : Nat) : Updates → Option (Option Data)
+  | [] => none
+  | (j, v) :: tail => cond (Nat.beq i j) (some v) (recent i tail)
+
+def overlay (s : Regs) (xs : Updates) : Regs :=
+  fun i => (recent i xs).getD (s i)
+
+def statements (s : Regs) (xs : Updates) : List Statement → Option Regs
+  | [] => some (overlay s xs)
   | .assign ⟨i, []⟩ e :: tail => do
-    statements (writeSlot s i (some (← expression s e))) tail
-  | .assign p e :: tail => do statements (← assign s p (← expression s e)) tail
-  | .live i :: tail | .dead i :: tail => statements (writeSlot s i none) tail
-  | .mention _ :: tail => statements s tail
+    let v ← expression (overlay s xs) e
+    statements s ((i, some v) :: xs) tail
+  | .assign p e :: tail => do
+    let t := overlay s xs
+    -- A store through a place can change any earlier slot.
+    statements (← assign t p (← expression t e)) [] tail
+  | .live i :: tail | .dead i :: tail => statements s ((i, none) :: xs) tail
+  | .mention _ :: tail => statements s xs tail
 
 -- The removal mapper captures a mutable loan of pending_reseek. Pass
 -- that loan as a formal to give it backing storage like any other &mut,

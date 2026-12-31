@@ -10,7 +10,7 @@ prelude
 import MutFrameSpec
 
 namespace MutCursor
-open Scan (Address Data Regs actuals load save put unit absent present)
+open Scan (Address Data Regs actuals load save unit absent present)
 
 -- Events give both sides of each call left at the data and storage
 -- boundary. A trace fixes the site, exact argument values, reply and
@@ -32,6 +32,9 @@ structure Link where
   addrs : List Address
   result : Return
   pc : Nat
+
+private def put (s : Regs) (i : Nat) (v : Data) : Regs :=
+  fun j => cond (Nat.beq i j) (some v) (s j)
 
 def resume (s : Regs) (f : Link) (out : Data) (changes : List Data) : Option Regs := do
   let t ← Scan.writeBack s f.addrs changes

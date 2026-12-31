@@ -765,6 +765,8 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutDeleteSpec,
         MutHomeSpec,
         MutNeighborSpec,
+        MutBatchSpec,
+        MutFlushSpec,
         MutSpec,
     );
     modules!(
@@ -793,6 +795,12 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutSample,
         MutOpenRun,
         MutNormalize,
+        MutSaved,
+        MutBatch,
+        MutResume,
+        MutCopies,
+        MutConsume,
+        MutFlush,
         MutVerify,
     );
     relocate_modules(&mut add);
@@ -2501,7 +2509,11 @@ impl Scope {
         supply ownership and allocation grants. Drop completes a pending leaf \
         edit before the next cursor operation. A storage error gives no new map. \
         Opening a run copies the adjacent keys and uses extend_from_leaf_range \
-        on the decoded local prefix in ascending order.";
+        on the decoded local prefix in ascending order. A nonempty flush \
+        supplies the rest of that leaf, the saved path and the exact addition \
+        count to splice_insert_run. Installation requires a matching directory, \
+        routes, separators and storage plan. Reseeking uses the new root. \
+        A failed splice poisons the cursor and consumes the run.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -4522,6 +4534,16 @@ receipt_rejections! {
         "missing MutNeighborSpec declaration MutCursor.OpenedRun";
     retained_pair_requires_mutable_open_run("MutCursor.Normalizing") =>
         "missing MutNeighborSpec declaration MutCursor.Normalizing";
+    retained_pair_requires_mutable_locals("MutCursor.overlay") =>
+        "missing MutFrameSpec declaration MutCursor.overlay";
+    retained_pair_requires_mutable_splice("MutCursor.Spliced") =>
+        "missing MutBatchSpec declaration MutCursor.Spliced";
+    retained_pair_requires_mutable_resume("MutCursor.ResumeAt") =>
+        "missing MutFlushSpec declaration MutCursor.ResumeAt";
+    retained_pair_requires_mutable_loss("MutCursor.LostRun") =>
+        "missing MutFlushSpec declaration MutCursor.LostRun";
+    retained_pair_requires_mutable_flush("MutCursor.Flushing") =>
+        "missing MutFlushSpec declaration MutCursor.Flushing";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

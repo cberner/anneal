@@ -29,35 +29,34 @@ def target (isUpper : Bool) (k : Endpoint Bytes) :=
 
 def cloneStore : Event := ⟨.cloneResolver, [resolver], resolver⟩
 
-def positioning (sum : Nat) (p : Page) (g : Gap Bytes) (out : Data) : List Event :=
-  [cloneStore, ⟨.newCursor, [number p, resolver, (request sum).hint], inner⟩,
+def positioning (p : Page) (g : Gap Bytes) (out : Data) (hint : Nat) : List Event :=
+  [cloneStore, ⟨.newCursor, [number p, resolver, .tagged hint []], inner⟩,
    ⟨.position, [inner, offset g], out⟩]
 
-def bounds (hi : Bool) (h : Handles) (root tree a : Data) (events : List Event)
-    (slot : Data) :=
+def bounds (hi : Bool) (h : Handles) (root : Data) (tree : Nat → Data)
+    (a : Data) (events : Nat → List Event) (slot : Data) :=
   let read := if hi then Method.readUpperBound else .readLowerBound
   let write := if hi then Method.writeUpperBound else .writeLowerBound
   let out := ok (publicCursor slot)
-  Run read [TableRead.table h.name tree, a] (events ++ [retain]) out ∧
-  Run write [writer h root, a] (opening h root (ok tree) ++ events ++ [borrowTx]) out ∧
+  (∀ hint, Run read [TableRead.table h.name (tree hint), a] (events hint ++ [retain]) out) ∧
+  Run write [writer h root, a] (opening h root (ok (tree 0)) ++ events 0 ++ [borrowTx]) out ∧
   ∀ e, Run write [writer h root, a] (opening h root (err e)) (err e)
 
-def refused (hi : Bool) (h : Handles) (root tree a : Data) (events : List Event)
-    (e : Data) :=
+def refused (hi : Bool) (h : Handles) (root : Data) (tree : Nat → Data)
+    (a : Data) (events : Nat → List Event) (e : Data) :=
   let read := if hi then Method.readUpperBound else .readLowerBound
   let write := if hi then Method.writeUpperBound else .writeLowerBound
-  Run read [TableRead.table h.name tree, a] events (err e) ∧
-  Run write [writer h root, a] (opening h root (ok tree) ++ events) (err e)
+  (∀ hint, Run read [TableRead.table h.name (tree hint), a] (events hint) (err e)) ∧
+  Run write [writer h root, a] (opening h root (ok (tree 0)) ++ events 0) (err e)
 
-def EmptyBound (hi f : Bool) (h : Handles) (sum : Nat) (a : Endpoint (Key f)) :=
-  bounds hi h absent (receiver (request sum).hint absent absent) (input f a)
-    [cloneStore] absent
+def EmptyBound (hi f : Bool) (h : Handles) (a : Endpoint (Key f)) :=
+  bounds hi h absent emptyTree (input f a) (fun _ => [cloneStore]) absent
 
 def LiveBound (hi f : Bool) (h : Handles) (sum : Nat) (a : Endpoint (Key f))
     (r : Snapshot) (n : Nat) :=
   let root := present (header (request sum) r.page n)
-  let tree := cached (request sum) r n
-  let events := positioning sum r.page (target hi (encoded f a))
+  let tree := treeAt sum r n
+  let events := positioning r.page (target hi (encoded f a))
   bounds hi h root tree (input f a) (events (ok unit)) (present inner) ∧
     ∀ e, refused hi h root tree (input f a) (events (err e)) e
 
@@ -83,10 +82,10 @@ def BoundLaw := ∀ f c cmp, Types f c → KeyOrder c cmp → ∀ s allow d t,
     let g := target hi (encoded f a)
     let w : Scan.World := ⟨c, s, cmp, Scan.probes f c cmp, allow⟩
     match t with
-    | none => Empty (request sum) f ∧ EmptyBound hi f h sum a ∧ Scan.Cut cmp g [] []
+    | none => (∀ hint, Empty ⟨hint, sum⟩ f) ∧ EmptyBound hi f h a ∧ Scan.Cut cmp g [] []
     | some v => ∃ page, s v.root = some page ∧
         let r : Snapshot := ⟨v.root, page⟩
-        Created (request sum) f r v.rows.length ∧ LiveBound hi f h sum a r v.rows.length ∧
-          Positioned w d v g
+        (∀ hint, Created ⟨hint, sum⟩ f r v.rows.length) ∧
+        LiveBound hi f h sum a r v.rows.length ∧ Positioned w d v g
 
 end TableApi

@@ -13,12 +13,12 @@ import TableApiOpen
 namespace TableApi
 open Spec Dispatch Point
 
-private theorem emptyBound (hi f h sum a) : EmptyBound hi f h sum a := by
-  cases hi <;> cases f <;> cases a <;> exact ⟨rfl, rfl, fun _ => rfl⟩
+private theorem emptyBound (hi f h a) : EmptyBound hi f h a := by
+  cases hi <;> cases f <;> cases a <;> exact ⟨fun _ => rfl, rfl, fun _ => rfl⟩
 
 private theorem liveBound (hi f h sum a r n) : LiveBound hi f h sum a r n := by
   cases hi <;> cases f <;> cases a <;>
-    exact ⟨⟨rfl, rfl, fun _ => rfl⟩, fun _ => ⟨rfl, rfl⟩⟩
+    exact ⟨⟨fun _ => rfl, rfl, fun _ => rfl⟩, fun _ => ⟨fun _ => rfl, rfl⟩⟩
 
 private theorem legalGap {c k} (hi : Bool) (ok : Scan.Legal c k) :
     Scan.LegalGap c (target hi k) := by
@@ -26,10 +26,10 @@ private theorem legalGap {c k} (hi : Bool) (ok : Scan.Legal c k) :
 
 theorem boundLaw : BoundLaw := by
   intro f c cmp types order s allow d t valid small h sum hi a legal g w
-  obtain ⟨root, tree, live⟩ := source types order valid small sum
+  obtain ⟨root, tree, live⟩ := source types order valid small h sum
   cases t with
   | none =>
-    exact ⟨live.2.2, emptyBound _ _ _ _ _, fun _ impossible => False.elim (List.not_mem_nil impossible),
+    exact ⟨live.2.2, emptyBound _ _ _ _, fun _ impossible => False.elim (List.not_mem_nil impossible),
       fun _ impossible => False.elim (List.not_mem_nil impossible)⟩
   | some t =>
     rw [Update.singleton] at small

@@ -2486,8 +2486,10 @@ impl Scope {
         moving a supplied transaction handle into a guard and reading through \
         its live page. TableApi.Law checks the additional value and control projections \
         against the pinned table MIR. The shared read-only bodies agree with both \
-        native captures. The projected calls use the same root slot, transaction, \
-        iterator, cursor and mutable path handles across calls. The two key layouts \
+        native captures. Read-only receivers forward the stored hint, including \
+        PageHint::Clean from a read transaction. Writers request PageHint::None. \
+        The projected calls use the same root slot, transaction, iterator, cursor \
+        and mutable path handles across calls. The two key layouts \
         use reflexive Borrow, exact range endpoints and the checked codec. A clone \
         keeps the page or transaction live through the final guard read. Storage, \
         allocation, moves, drops, cleanup and callbacks obey their logged contracts. \
@@ -4191,6 +4193,12 @@ receipt_rejections! {
         "missing TableApiSessionSpec declaration TableApi.SessionLaw";
     retained_pair_requires_api_get_owned("TableApi.LookupAt") =>
         "missing TableApiReadSpec declaration TableApi.LookupAt";
+    retained_pair_requires_api_empty_hint("TableApi.emptyTree") =>
+        "missing TableApiReadSpec declaration TableApi.emptyTree";
+    retained_pair_requires_api_cached_hint("TableApi.treeAt") =>
+        "missing TableApiReadSpec declaration TableApi.treeAt";
+    retained_pair_requires_api_position_hint("TableApi.positioning") =>
+        "missing TableApiBoundSpec declaration TableApi.positioning";
     retained_pair_requires_api_both_iterators("TableApi.PublicSteps") =>
         "missing TableApiRangeSpec declaration TableApi.PublicSteps";
     retained_pair_requires_api_default_iter("TableApi.Full") =>

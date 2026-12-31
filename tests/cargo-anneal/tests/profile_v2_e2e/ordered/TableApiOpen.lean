@@ -9,43 +9,52 @@
 prelude
 import TableApiOpenSpec
 import TableApiRange
-import TableReadLaws
+import TableApiRead
 
 namespace TableApi
 open Spec Dispatch Point
 
 private theorem full (h root tree) : Full h root tree := by
-  exact ⟨⟨rfl, rfl, rfl, fun _ => rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩,
-    rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+  exact ⟨⟨fun _ => rfl, fun _ => rfl, rfl, fun _ => rfl,
+    fun _ => ⟨fun _ => rfl, fun _ => rfl, rfl⟩⟩,
+    fun _ => rfl, rfl, fun _ => ⟨fun _ => rfl, rfl, rfl⟩⟩
 
 private theorem half (h root tree f x y) : HalfOpen h root tree f x y := by
-  cases f <;> exact ⟨rfl, rfl, rfl, fun _ => rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+  cases f <;> exact ⟨fun _ => rfl, fun _ => rfl, rfl, fun _ => rfl,
+    fun _ => ⟨fun _ => rfl, fun _ => rfl, rfl⟩⟩
 
-private theorem words (h root tree a b) : PairOpen h root tree true a b := by
-  cases a <;> cases b <;> exact ⟨rfl, rfl, rfl, fun _ => rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+private theorem unbounded (h root tree f b) : PairOpen h root tree f .unbounded b := by
+  cases f <;> cases b <;> exact ⟨fun _ => rfl, fun _ => rfl, rfl, fun _ => rfl,
+    fun _ => ⟨fun _ => rfl, fun _ => rfl, rfl⟩⟩
 
-private theorem slices (h root tree a b) : PairOpen h root tree false a b := by
-  cases a <;> cases b <;> exact ⟨rfl, rfl, rfl, fun _ => rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+private theorem included (h root tree f x b) : PairOpen h root tree f (.included x) b := by
+  cases f <;> cases b <;> exact ⟨fun _ => rfl, fun _ => rfl, rfl, fun _ => rfl,
+    fun _ => ⟨fun _ => rfl, fun _ => rfl, rfl⟩⟩
+
+private theorem excluded (h root tree f x b) : PairOpen h root tree f (.excluded x) b := by
+  cases f <;> cases b <;> exact ⟨fun _ => rfl, fun _ => rfl, rfl, fun _ => rfl,
+    fun _ => ⟨fun _ => rfl, fun _ => rfl, rfl⟩⟩
 
 private theorem pair (h root tree f a b) : PairOpen h root tree f a b := by
-  cases f
-  · exact slices _ _ _ _ _
-  · exact words _ _ _ _ _
+  cases a with
+  | unbounded => exact unbounded _ _ _ _ _
+  | included x => exact included _ _ _ _ x _
+  | excluded x => exact excluded _ _ _ _ x _
 
 theorem source {f c cmp s d t} (types : Types f c) (order : KeyOrder c cmp)
-    (valid : Update.Valid c s d t) (small : (Update.rows t).length < 2 ^ 64) (sum : Nat) :
+    (valid : Update.Valid c s d t) (small : (Update.rows t).length < 2 ^ 64)
+    (h : Handles) (sum : Nat) :
     ∃ root tree, Source f s sum t root tree := by
-  have point := Point.lookupLaw types order
+  have reads := readLaw false f c cmp types order s d t valid small h sum
   cases t with
-  | none => exact ⟨_, _, rfl, rfl, point.2.1 _⟩
+  | none => exact ⟨_, _, rfl, rfl, reads.1⟩
   | some t =>
-    rw [Update.singleton] at small
-    obtain ⟨_, _, image, stored, init, _⟩ := point.2.2 s d t valid small (request sum)
+    obtain ⟨image, stored, init, _⟩ := reads
     exact ⟨_, _, image, stored, rfl, rfl, init⟩
 
 theorem openLaw : OpenLaw := by
   intro f c cmp types order s d t valid small h sum
-  obtain ⟨root, tree, live⟩ := source types order valid small sum
+  obtain ⟨root, tree, live⟩ := source types order valid small h sum
   refine ⟨root, tree, live, full _ _ _, half _ _ _ _, pair _ _ _ _, ?_⟩
   intro allow a b lo hi ds
   apply rangeLaw f c cmp types order s allow d t _ a b lo hi ds

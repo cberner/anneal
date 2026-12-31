@@ -16,7 +16,7 @@ open Spec Dispatch Point
 -- on the returned handle. The value, never the guard address, determines
 -- membership. Equating the two scans also covers clashing bounds.
 def Scanned (f : Bool) (w : Scan.World) (t : Option View) (h : Handles)
-    (root tree : Data) (a b : Endpoint (Key f)) :=
+    (root : Data) (tree : Nat → Data) (a b : Endpoint (Key f)) :=
   let lo := encoded f a
   let hi := encoded f b
   let xs := Scan.selectedRows w.cmp lo hi t
@@ -46,9 +46,9 @@ inductive Continue (f : Bool) (w : Scan.World) (d : Nat) (t : View) :
       Continue f w d t q as rs z → Continue f w d t p (a :: as) (r :: rs) z
 
 def Enter (f : Bool) (w : Scan.World) (d : Nat) (t : View) (h : Handles)
-    (root tree arg : Data) (hi : Bool) (sum : Nat) (g : Gap Bytes) :=
+    (root : Data) (tree : Nat → Data) (arg : Data) (hi : Bool) (g : Gap Bytes) :=
   let args := [Scan.Data.mutable (Scan.fresh t.root), Scan.gap g]
-  let es := positioning sum t.root g
+  let es := positioning t.root g
   Scan.Trace w .newCursor [.number t.root, .resolver, .hint] (.live []) (.live [])
     (Scan.fresh t.root) [] ∧
   ((∃ x l r done, Partition w.cmp g t.rows l r ∧ Scan.Down w g t.root x ∧
@@ -68,8 +68,8 @@ def SessionLaw := ∀ f c cmp, Types f c → KeyOrder c cmp → ∀ s allow d t,
       Scanned f w t h root tree a b) ∧
     ∀ hi a, Scan.Legal c (encoded f a) →
     match t with
-    | none => EmptyBound hi f h sum a ∧
+    | none => EmptyBound hi f h a ∧
         ∀ act : Action, Run act.outer [publicCursor absent] [] (ok absent)
-    | some v => Enter f w d v h root tree (input f a) hi sum (target hi (encoded f a))
+    | some v => Enter f w d v h root tree (input f a) hi (target hi (encoded f a))
 
 end TableApi

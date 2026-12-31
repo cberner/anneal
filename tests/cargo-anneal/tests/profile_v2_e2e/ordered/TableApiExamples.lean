@@ -15,7 +15,7 @@ import WordOrder
 
 namespace TableApi.Examples
 open Spec Point
-open Dispatch (Data)
+open Dispatch (Data unit)
 
 open Tree.Sample (cfg page valid zeros)
 open Point.Fork (pages first second)
@@ -40,16 +40,16 @@ theorem leaf : WellFormedTree (Direct.words cfg) single 0 one := by
 -- Expose the actual writer and owned calls, not just a map equation.
 -- Only a hit retains another transaction. After dropping the other page
 -- reference the sole remaining owner still reads the client's value.
-def Queries (tb f : Bool) (h : Handles) (root tree key missing result : Data) :=
-  let table := TableRead.table h.name tree
+def Queries (tb f : Bool) (h : Handles) (root tree reader key missing result : Data) :=
+  let table := TableRead.table h.name reader
   let get := fun k v => Run .writeGet [writer h root, k]
     (opening h root (ok tree) ++ [⟨.get, [tree, k], v⟩]) v
   get missing (ok absent) ∧
-  Run .readGetOwned [table, missing] [⟨.get, [tree, missing], ok absent⟩] (ok absent) ∧
+  Run .readGetOwned [table, missing] [⟨.get, [reader, missing], ok absent⟩] (ok absent) ∧
   ∃ g : Guard,
     let hit := ok (present g.repr)
     let guard := TableRead.Owned.wrap g transaction
-    get key hit ∧ Run .readGetOwned [table, key] [⟨.get, [tree, key], hit⟩, retain]
+    get key hit ∧ Run .readGetOwned [table, key] [⟨.get, [reader, key], hit⟩, retain]
       (ok (present guard)) ∧
     TableRead.Owned.Read (TableRead.program tb) f g ⟨1, g.source.image⟩ guard result
 
@@ -66,6 +66,7 @@ private theorem queries {tb f c cmp s h sum d t k q v}
     ∃ bs, s t.root = some bs ∧ Queries tb f h
       (present (header (request sum) t.root t.rows.length))
       (cached (request sum) ⟨t.root, bs⟩ t.rows.length)
+      (cached ⟨1, sum⟩ ⟨t.root, bs⟩ t.rows.length)
       (asValue f k) (asValue f q) (asValue f v) := by
   obtain ⟨bs, stored, _, _, _, query, _⟩ :=
     api.reads tb f c cmp types order s d (some t) wf size h sum
@@ -88,13 +89,14 @@ private theorem queries {tb f c cmp s h sum d t k q v}
         .later (.cloned (.clone 0)) .drop (Nat.succ_pos _)
       refine ⟨bs, stored, ?_, ?_, g, ?_, ?_, (later _ held _).mpr rfl⟩
       · exact wm
-      · exact om
+      · exact om 1
       · exact wr
-      · exact ownedRun
+      · exact ownedRun 1
 
 theorem singletonOwned (tb : Bool) (h : Handles) :
     Queries tb true h (present (header (request 0) one.root 1))
-      (cached (request 0) ⟨one.root, raw⟩ 1) (.word 7) (.word 8) (.word 42) := by
+      (cached (request 0) ⟨one.root, raw⟩ 1) (cached ⟨1, 0⟩ ⟨one.root, raw⟩ 1)
+      (.word 7) (.word 8) (.word 42) := by
   obtain ⟨bs, stored, runs⟩ := queries (tb := tb) (h := h) (sum := 0)
     (k := little 8 7) (q := little 8 8) (v := little 8 42)
     (f := true) ⟨rfl, rfl⟩ words leaf (by decide) (fun _ => rfl) (fun _ => rfl)
@@ -109,6 +111,7 @@ theorem sliceOwned (tb : Bool) (h : Handles) :
     ∃ bs, pages Fork.root.root = some bs ∧ Queries tb false h
       (present (header (request 0) Fork.root.root 2))
       (cached (request 0) ⟨Fork.root.root, bs⟩ 2)
+      (cached ⟨1, 0⟩ ⟨Fork.root.root, bs⟩ 2)
       (.bytes [5, 0]) (.bytes [3]) (.bytes [91, 87]) :=
   queries (sum := 0) (k := [5, 0]) (q := [3]) (v := [91, 87])
     (f := false) ⟨rfl, rfl⟩ slices Fork.tree (by decide)
@@ -212,10 +215,31 @@ theorem seekThenPeek (h : Handles) :
         exact step
     · cases denied
 
+-- The same gap uses Clean for a read transaction and None for a writer.
+-- Keeping the receiver, result and every other event fixed rules out
+-- forwarding the writer's hint from the read-only table.
+theorem cursorHints (h : Handles) :
+    let root := present (header (request 0) one.root 1)
+    let reader := TableRead.table h.name (cached ⟨1, 0⟩ ⟨one.root, raw⟩ 1)
+    let tree := cached ⟨0, 0⟩ ⟨one.root, raw⟩ 1
+    let arg := input true (.included (7 : BitVec 64))
+    let events := positioning one.root (.before (little 8 7)) (ok unit)
+    let out := ok (publicCursor (present inner))
+    Run .readLowerBound [reader, arg] (events 1 ++ [retain]) out ∧
+    Run .writeLowerBound [writer h root, arg]
+      (opening h root (ok tree) ++ events 0 ++ [borrowTx]) out ∧
+    ¬Run .readLowerBound [reader, arg] (events 0 ++ [retain]) out := by
+  have bound := (seekThenPeek h).1.1
+  have clean := bound.1 1
+  refine ⟨clean, bound.2.1, ?_⟩
+  intro wrong
+  unfold Run at clean wrong
+  cases clean.symm.trans wrong
+
 -- Both constructors keep the transaction even without an inner cursor.
 -- An empty public cursor never asks the page service for a step.
 theorem emptyBounds (h : Handles) (hi : Bool) (a : Action) :
-    EmptyBound hi true h 0 .unbounded ∧ EmptyBound hi false h 0 .unbounded ∧
+    EmptyBound hi true h .unbounded ∧ EmptyBound hi false h .unbounded ∧
     Run a.outer [publicCursor absent] [] (ok absent) := by
   have w := api.seeks true _ _ ⟨rfl, rfl⟩ words single allow 0 none rfl (by decide)
     h 0 hi .unbounded trivial
@@ -313,12 +337,12 @@ noncomputable def deniedWorld : Scan.World := {wordWorld with allow := fun _ _ =
 
 theorem deniedBound (h : Handles) (e : Data) :
     let root := present (header (request 0) one.root 1)
-    let tree := cached (request 0) ⟨one.root, raw⟩ 1
+    let tree := treeAt 0 ⟨one.root, raw⟩ 1
     Scan.Trace deniedWorld .seek [.mutable (Scan.fresh one.root), Scan.gap .start]
       (.live []) (.failed [] one.root) (Scan.err (.failure one.root))
       [Scan.cursorValue one.root [] Scan.absent true] ∧
     refused false h root tree (input true .unbounded)
-      (positioning 0 one.root .start (err e)) e := by
+      (positioning one.root .start (err e)) e := by
   obtain ⟨bs, stored, _, bound, _⟩ := api.seeks true _ _ ⟨rfl, rfl⟩ words
     single deniedWorld.allow 0 (some one) leaf (by decide) h 0 false .unbounded trivial
   change some raw = some bs at stored

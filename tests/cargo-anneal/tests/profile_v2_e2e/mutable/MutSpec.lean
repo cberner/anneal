@@ -10,6 +10,7 @@ prelude
 import MutTreeSpec
 import MutReadSpec
 import MutDeleteSpec
+import MutNeighborSpec
 
 namespace MutCursor
 
@@ -18,5 +19,6 @@ structure Law : Prop where
   opening : Opening
   browsing : Browsing
   removing : Removing
+  normalizing : Normalizing
 
 end MutCursor

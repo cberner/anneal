@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 33, Some(&TABLE_READS));
+            include(source, 38, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -758,6 +758,7 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutStateSpec,
         MutWrapperSpec,
     );
+    modules!(add, "proof", "mutable", MutUnique, MutBasic, MutPublic);
     relocate_modules(&mut add);
     modules!(
         add,
@@ -2446,8 +2447,13 @@ impl Scope {
         key from buffered_next or the opening successor. Inserted describes the logical \
         change on acceptance. InsertRun.Resume.Law uses the M2 splice inputs and \
         saved path. It models the choice of resume key and checks the point probes \
-        on the resulting tree. Deque writes, mutable wrappers and errors are outside \
-        this result.";
+        on the resulting tree.";
+        const CURSOR: &str = "MutCursor.Wrappers checks the specialized public calls \
+        using the pinned value projection in MutMir. The proof assumes valid loans \
+        and moves, finite allocation, matching encodings, noninterfering releases \
+        and the listed finite data and storage services. It tracks both mutable \
+        inputs and outputs. The wrappers propagate inner results and latch errors. \
+        A poison call prevents commit. Drop after close runs the captured destructor.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -2613,9 +2619,11 @@ impl Scope {
             "Scan.verify" => ("range", &[LOOKUP, RANGE], &[POINT, SCAN]),
             "RelocVerify.verify" => ("relocate", &[RELOCATE], &[MOVE]),
             "Direct.verify" => ("mutator", &[], &[MUTATOR]),
-            "Ordered.verify" => {
-                ("ordered", ORDERED_CAPTURES, &[POINT, TABLE, PROGRESS, GAP, MUTATOR, EDIT, SCAN, MOVE])
-            }
+            "Ordered.verify" => (
+                "ordered",
+                ORDERED_CAPTURES,
+                &[POINT, TABLE, PROGRESS, GAP, CURSOR, MUTATOR, EDIT, SCAN, MOVE],
+            ),
             _ => panic!("unrecognized redb theorem {theorem}"),
         };
         if matches!(theorem, "RelocVerify.verify" | "Ordered.verify") {
@@ -2883,6 +2891,11 @@ fn ordered_disclosures_cover_each_specification() {
     for assumption in [
         "-- anneal-assumes the open read-only table shares its tree's transaction.",
         "-- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.",
+        "-- anneal-assumes mutable table loans preserve the root and cursor state.",
+        "-- anneal-assumes faithful cursor values, tags, box addresses and moves.",
+        "-- anneal-assumes finite allocations and noninterfering releases and drops.",
+        "-- anneal-assumes reflexive Borrow, matching encodings and widths for edits.",
+        "-- anneal-assumes the finite data and storage services in mutable traces.",
         "-- anneal-assumes buffer front and back return the stored end pairs.",
         "-- anneal-assumes next_key maps buffered_next or uses the opening key.",
         "-- anneal-assumes typed range projection keeps loans, tags and vector contents.",
@@ -3854,6 +3867,10 @@ receipt_rejections! {
         "stale-key erase returns an optional old guard or a fault.";
     retained_controller_pair_checks_erase_owner("an erase returns root") =>
         "an erase returns root and retired pages; a miss keeps both.";
+    retained_controller_pair_checks_box_loans("box addresses and moves") =>
+        "faithful cursor values, tags, box addresses and moves.";
+    retained_controller_pair_checks_cursor_services("services in mutable traces") =>
+        "the finite data and storage services in mutable traces.";
     retained_controller_pair_checks_flush_gap("the gap uses the earlier leaf") =>
         "the gap uses the earlier leaf at a leaf boundary.";
     retained_controller_pair_checks_relocation_assumptions("page size at most 2^32") =>
@@ -4419,6 +4436,18 @@ receipt_rejections! {
         "missing ResumeSpec declaration InsertRun.Resume.Published";
     retained_pair_requires_resume_law("InsertRun.Resume.Law") =>
         "missing ResumeSpec declaration InsertRun.Resume.Law";
+    retained_pair_requires_mutable_instances("MutCursor.Both") =>
+        "missing MutLinkSpec declaration MutCursor.Both";
+    retained_pair_requires_mutable_return("MutCursor.resume") =>
+        "missing MutCallSpec declaration MutCursor.resume";
+    retained_pair_requires_mutable_runs("MutCursor.Run") =>
+        "missing MutRunSpec declaration MutCursor.Run";
+    retained_pair_requires_mutable_errors("MutCursor.Blocked") =>
+        "missing MutStateSpec declaration MutCursor.Blocked";
+    retained_pair_requires_mutable_finalization("MutCursor.Finished") =>
+        "missing MutStateSpec declaration MutCursor.Finished";
+    retained_pair_requires_mutable_wrappers("MutCursor.Wrappers") =>
+        "missing MutWrapperSpec declaration MutCursor.Wrappers";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

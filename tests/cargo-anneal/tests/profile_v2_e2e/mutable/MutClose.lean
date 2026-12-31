@@ -36,16 +36,16 @@ theorem closing : Closing := by
     have p := w.pending has
     cases answer : z.allocate i h xs with
     | failed why root =>
-      exact .inr ⟨_, _, _, _, _, rfl, answer, (p.loss why root).2.1 failed⟩
+      exact .inr ⟨_, _, _, _, _, rfl, p, rfl, rfl, answer, (p.loss why root).2.1 failed⟩
     | grant b d supply =>
       obtain ⟨j, result⟩ := p.install supply
       obtain ⟨q, key⟩ := p.key
       have atGap := p.target supply result key
       have paid : Rebuilt z i h desc xs j q := by
-        unfold Rebuilt
+        refine ⟨p, ?_, atGap⟩
         rw [answer]
-        exact ⟨result, atGap⟩
-      exact .inl ⟨j, paid.valid, atGap.2.2.2, _, _, .flushed paid, rfl, rfl,
+        exact result
+      exact .inl ⟨j, paid.valid, atGap.2.2.2, _, _, .flushed paid rfl rfl, rfl, rfl,
         (p.flushed paid.valid atGap).2.1 failed⟩
 
 -- A latched error blocks every retry. Close and drop still enter the

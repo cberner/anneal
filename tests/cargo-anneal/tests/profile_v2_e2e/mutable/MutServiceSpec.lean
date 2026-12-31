@@ -40,12 +40,15 @@ structure Storage (a : Profile) where
 
 variable {a : Profile}
 
-def Rebuilt (z : Storage a) (i : Image) (h : Home) (desc : Bool) (xs : List Entry)
-    (j : Image) (q : Gap Bytes) :=
-  match z.allocate i h xs with
-  | .failed _ _ => False
-  | .grant b d _ =>
-    Spliced a i j h desc xs b d ∧ ResumeAt a j (h.live desc xs) q
+-- The projected cursor stores only part of the original leaf. Require
+-- the allocation input to identify that leaf even on the error path.
+structure Rebuilt (z : Storage a) (i : Image) (h : Home) (desc : Bool) (xs : List Entry)
+    (j : Image) (q : Gap Bytes) : Prop where
+  pending : Pending a i h desc xs
+  installed : match z.allocate i h xs with
+    | .failed _ _ => False
+    | .grant b d _ => Spliced a i j h desc xs b d
+  target : ResumeAt a j (h.live desc xs) q
 
 -- Even after root growth the new focus recovers exactly the current
 -- logical split. An unsuccessful search here follows an installation.
@@ -58,7 +61,8 @@ inductive Resumed (z : Storage a) (f : Fetch) (i : Image) (h : Home)
 
 inductive Interrupted (z : Storage a) (f : Fetch) (i : Image) (h : Home)
     (desc : Bool) (xs : List Entry) : Error → State → List Event → Prop where
-  | splice {why root} (failure : z.allocate i h xs = .failed why root) :
+  | splice {why root} (pending : Pending a i h desc xs)
+      (failure : z.allocate i h xs = .failed why root) :
     Interrupted z f i h desc xs why (lost root) (flushLog a i h desc xs why.result root)
   | seek {j q log} (rebuilt : Rebuilt z i h desc xs j q)
       (failure : Denied a f.allow q f.error j log) :

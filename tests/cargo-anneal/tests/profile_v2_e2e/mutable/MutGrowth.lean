@@ -29,6 +29,13 @@ def reads : Storage profile :=
 
 def stage (xs : List Entry) := afterRefusal origin vacantHome false xs
 
+private theorem vacant {h} (saved : Anchored profile origin h) : h = vacantHome := by
+  have leaf := saved.leaf
+  unfold Local at leaf
+  cases eq : h.focus with
+  | some _ => rw [eq] at leaf; cases leaf.1
+  | none => rw [eq] at leaf; exact leaf.2
+
 private theorem same {s xs e j h ys first log refused}
     (offer : Offer reads origin s xs [] false e j h ys first log refused) :
     j = origin ∧ h = vacantHome ∧ ys = xs := by
@@ -42,19 +49,11 @@ private theorem same {s xs e j h ys first log refused}
       | idle => rfl
       | reverse _ done =>
         cases done with
-        | found rebuilt => cases rebuilt
+        | found rebuilt => cases rebuilt.installed
   subst j
-  have leaf := offer.window.anchored.leaf
-  unfold Local at leaf
-  cases eq : h.focus with
-  | none =>
-    rw [eq] at leaf
-    have home := leaf.2
-    subst h
-    exact ⟨rfl, rfl, offer.before⟩
-  | some _ =>
-    rw [eq] at leaf
-    cases leaf.1
+  have home := vacant offer.window.anchored
+  subst h
+  exact ⟨rfl, rfl, offer.before⟩
 
 private theorem noError {xs e why t log}
     (small : size (xs ++ [e]) < threshold)
@@ -151,6 +150,50 @@ private theorem orderedBefore {xs : List Entry} {k}
     (smaller : ∀ x, x ∈ xs → rank x.1 < rank k) : FitsAt words xs [] k :=
   ⟨smaller, fun _ h => by cases h⟩
 
+-- Fund only this exact replacement. Changing the saved page, even
+-- while leaving its cursor representation unchanged, loses the grant.
+private def allocate (i : Image) (h : Home) (xs : List Entry) :
+    Allocation profile i h xs :=
+  match h with
+  | ⟨none, [], [], [], [], []⟩ =>
+    if eq : xs = four then
+      .grant seed empty ⟨rfl, MapProof.separator_law.2.1 _,
+        by rw [eq]; rfl, by rw [eq]; rfl, trivial,
+        { initial with
+          base := (fun _ _ bad => nomatch bad)
+          openPath := (fun _ m => nomatch m) }, supply.1⟩
+    else .failed prior absent
+  | _ => .failed prior absent
+
+def funded := { reads with allocate }
+
+private theorem canonical {h desc xs} (p : Pending profile origin h desc xs)
+    (before : four = (h.live desc xs).before) :
+    h = vacantHome ∧ desc = false ∧ xs = four := by
+  have home := vacant p.anchored
+  subst h
+  cases desc with
+  | false => exact ⟨rfl, rfl, before.symm⟩
+  | true => cases before
+
+private theorem save (laws : Law) (ready : Ready profile origin (stage four) four []) :
+    ∃ j, Closed funded origin (stage four) four [] false j ∧
+      Spliced profile origin j vacantHome false four seed empty ∧
+      Finished (stage four) false accepted (clean j.root absent)
+        (flushLog profile origin vacantHome false four accepted j.root) := by
+  rcases laws.closing _ _ _ _ _ ready funded false with ok | no
+  · obtain ⟨j, closed⟩ := ok
+    obtain ⟨t, log, saved, _, _, finished⟩ := closed.finish
+    generalize eq : stage four = s at saved
+    cases saved with
+    | idle clear => rw [← eq] at clear; cases clear
+    | @flushed h desc xs _ _ rebuilt before _ =>
+      obtain ⟨rfl, rfl, rfl⟩ := canonical rebuilt.pending before
+      exact ⟨_, closed, rebuilt.installed, finished⟩
+  · obtain ⟨_, _, _, _, _, _, pending, before, _, denied, _⟩ := no
+    obtain ⟨rfl, rfl, rfl⟩ := canonical pending before
+    cases denied
+
 -- Repeatedly insert before the forward gap. Peek back at the buffered
 -- value, then flush those same four entries into four separate leaves.
 theorem grow {p} (checked : Ordered.specs.property p) :
@@ -160,6 +203,7 @@ theorem grow {p} (checked : Ordered.specs.property p) :
         [accepted, accepted, accepted, accepted, ok (Scan.present (copiedPair (item 9)))] ∧
       ReturnedGuards profile origin (ok (Scan.present (copiedPair (item 9)))) (item 9)
         (Update.Guard.Quiet true) ∧
+      Closed funded origin (stage four) four [] false j ∧
       j.height = 2 ∧ j.rows = four ∧ Exact [] j.rows replies ∧
       Spliced profile origin j vacantHome false four seed empty ∧
       Finished (stage four) false accepted (clean j.root absent)
@@ -194,19 +238,11 @@ theorem grow {p} (checked : Ordered.specs.property p) :
   have history : History profile origin (stage []) [] [] requests origin
       (stage four) four [] [u, v, w, x, y] :=
     .step one (.step two (.step three (.step fourth (.step peek .done))))
-  have pending : Pending profile origin vacantHome false four :=
-    ⟨trivial, ⟨.empty, ⟨rfl, rfl⟩, fun _ => rfl⟩, List.cons_ne_nil _ _, by
-      change four.Pairwise (fun x y => rank x.1 < rank y.1)
-      decide⟩
-  have grant : Supply profile origin vacantHome four seed empty :=
-    ⟨rfl, MapProof.separator_law.2.1 _, rfl, rfl, trivial, initial, supply.1⟩
-  obtain ⟨j, _, install, flushed⟩ :=
-    (laws.flushing _ _ _ _ _ pending).2.2 _ _ grant
-  have rows : j.rows = four := flushed.1.2.2.2
-  refine ⟨first, _, j, opened, history, ?_, read, install.2.2.2.2.2.1.trans shape.2.2.2.1,
-    rows, ?_, install, flushed.2.1 false⟩
-  · simp only [List.map_cons, List.map_nil, out1, out2, out3, out4, out5]
-  · rw [rows]
-    exact (laws.exactlyOnce _ _ _ _ _ _ _ _ _ _ _ history).2.1
+  obtain ⟨j, closed, install, finished⟩ := save laws peek.next
+  have rows := closed.rows.trans (List.append_nil four)
+  have replay := (laws.exactlyOnce _ _ _ _ _ _ _ _ _ _ _ history).2.2 _ _ _ closed
+  refine ⟨first, _, j, opened, history, ?_, read, closed,
+    install.2.2.2.2.2.1.trans shape.2.2.2.1, rows, replay, install, finished⟩
+  simp only [List.map_cons, List.map_nil, out1, out2, out3, out4, out5]
 
 end MutCursor.Growth

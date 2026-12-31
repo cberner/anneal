@@ -59,15 +59,29 @@ inductive Resumed (z : Storage a) (f : Fetch) (i : Image) (h : Home)
       (path : At a j pos (h.live desc xs).before (h.live desc xs).after) :
     Resumed z f i h desc xs j pos (flushLog a i h desc xs accepted j.root ++ log)
 
+-- Keep the installed image when only the search failed. A failed
+-- mutation supplies no image, even if the header looks unchanged.
 inductive Interrupted (z : Storage a) (f : Fetch) (i : Image) (h : Home)
-    (desc : Bool) (xs : List Entry) : Error → State → List Event → Prop where
+    (desc : Bool) (xs : List Entry) : Error → State → List Event → Option Image → Prop where
   | splice {why root} (pending : Pending a i h desc xs)
       (failure : z.allocate i h xs = .failed why root) :
-    Interrupted z f i h desc xs why (lost root) (flushLog a i h desc xs why.result root)
+    Interrupted z f i h desc xs why (lost root) (flushLog a i h desc xs why.result root) none
   | seek {j q log} (rebuilt : Rebuilt z i h desc xs j q)
       (failure : Denied a f.allow q f.error j log) :
     Interrupted z f i h desc xs f.error (clean j.root absent)
-      (flushLog a i h desc xs accepted j.root ++ log)
+      (flushLog a i h desc xs accepted j.root ++ log) (some j)
+
+-- A read error can follow a successful write. Only the eager flush
+-- includes a new entry from the very call that returned the error.
+inductive Recovery where
+  | stored (j : Image) (extra : Option Entry)
+  | buffered
+  | spliceFailed
+  | popFailed
+
+def afterFlush (extra : Option Entry) : Option Image → Recovery
+  | none => .spliceFailed
+  | some j => .stored j extra
 
 -- A deletion defers its seek to the next method that actually needs
 -- the path. A flush may therefore be unnecessary even for a move.

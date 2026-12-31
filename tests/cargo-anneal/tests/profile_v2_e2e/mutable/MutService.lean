@@ -29,7 +29,7 @@ theorem Resumed.ready (done : Resumed z f i h desc xs j pos log) :
   cases done with
   | found paid _ path => exact ⟨paid.valid, path⟩
 
-theorem Interrupted.clear (stopped : Interrupted z f i h desc xs why t log) :
+theorem Interrupted.clear {image} (stopped : Interrupted z f i h desc xs why t log image) :
     t.pending = absent := by cases stopped <;> rfl
 
 -- Obtain the resulting image before asking to fetch from it. There
@@ -37,14 +37,14 @@ theorem Interrupted.clear (stopped : Interrupted z f i h desc xs why t log) :
 theorem dispatch_flush (p : Pending a i h desc xs) (z : Storage a) (f : Fetch) :
     (∃ j pos log, Resumed z f i h desc xs j pos log ∧
       Body .flush (h.cursor i desc xs) [.bits 1] accepted (clean j.root pos) log) ∨
-    ∃ why t log, Interrupted z f i h desc xs why t log ∧
+    ∃ why t log image, Interrupted z f i h desc xs why t log image ∧
       Body .flush (h.cursor i desc xs) [.bits 1] why.result t log := by
   obtain ⟨q, key⟩ := p.key
   cases request : z.allocate i h xs with
   | failed why root =>
     have ran := p.consume (root := root) key (.failed true why)
     rw [List.append_nil] at ran
-    exact .inr ⟨_, _, _, .splice p request, ran⟩
+    exact .inr ⟨_, _, _, _, .splice p request, ran⟩
   | grant b d supply =>
     obtain ⟨j, result⟩ := p.install supply
     have valid := result.2.2.2.2.2.2.1
@@ -62,7 +62,7 @@ theorem dispatch_flush (p : Pending a i h desc xs) (z : Storage a) (f : Fetch) :
     | inr err =>
       obtain ⟨_, fail⟩ := err
       have ran := p.consume (root := j.root) key (.denied f.error (fail.ran absent))
-      exact .inr ⟨_, _, _, .seek paid fail, ran⟩
+      exact .inr ⟨_, _, _, _, .seek paid fail, ran⟩
 
 theorem Settled.ran (done : Settled z i l r s t log) :
     Inner .settle s [] accepted t log := by

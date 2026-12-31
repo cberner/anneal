@@ -23,6 +23,6 @@ namespace MutCursor
 
 theorem law : Law :=
   ⟨wrappers, opening, browsing, removing, normalizing, flushing, inserting,
-    peeking, changing, closing, progress, sessions, exactlyOnce, guardLaw⟩
+    peeking, changing, closing, progress, sessions, exactlyOnce, afterError, guardLaw⟩
 
 end MutCursor

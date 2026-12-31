@@ -111,26 +111,26 @@ inductive Peeked (z : Storage a) (i : Image) :
       d out (h.cursor i desc xs) (readEnd (h.live desc xs) d :: tail)
 
 inductive PeekFault (z : Storage a) (i : Image) :
-    List Entry → List Entry → State → Side → Error → State → List Event → Prop where
+    List Entry → List Entry → State → Side → Error → State → List Event → Recovery → Prop where
   | settle {l r s d log} (fail : Unsettled z i s log) :
-    PeekFault z i l r s d z.settle.error (clean i.root absent) log
+    PeekFault z i l r s d z.settle.error (clean i.root absent) log (.stored i none)
   | visit {l r s d pos first next log}
       (ready : Settled z i l r s (clean i.root pos) first)
       (fail : Visit a i z.access.allow d pos next z.access.error.result log) :
-    PeekFault z i l r s d z.access.error (clean i.root next) (first ++ log)
+    PeekFault z i l r s d z.access.error (clean i.root next) (first ++ log) (.stored i none)
   | detached {h : Home} {xs t e log}
       (ends : Ends (h.live false xs)) (view : i.view = some t)
       (head : h.back.head? = some e)
       (fail : DetachedFault (a.world i.db z.access.allow) t.root e.1 z.access.error log) :
     PeekFault z i (h.live false xs).before (h.live false xs).after
       (h.cursor i false xs) .right z.access.error
-      (h.cursor i false xs) (readEnd (h.live false xs) .right :: log)
+      (h.cursor i false xs) (readEnd (h.live false xs) .right :: log) .buffered
 
 def Peeking : Prop :=
   ∀ a i s l r, Ready a i s l r → ∀ d (z : Storage a),
     (∃ out t log, Peeked z i s l r d out t log ∧ Gives a i (neighbor d l r) out ∧
       Ready a i t l r ∧ Public (peek d) s [] (ok out) t false log) ∨
-    ∃ why t log, PeekFault z i l r s d why t log ∧
+    ∃ why t log recovery, PeekFault z i l r s d why t log recovery ∧
       Public (peek d) s [] why.result t true log
 
 end MutCursor

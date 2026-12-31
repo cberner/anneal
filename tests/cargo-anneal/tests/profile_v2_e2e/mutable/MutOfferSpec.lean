@@ -33,13 +33,14 @@ inductive Start (z : Storage a) (i : Image) (desc : Bool) :
     Start z i desc s l r j h [] (first ++ log)
 
 inductive StartFault (z : Storage a) (i : Image) (desc : Bool) :
-    State → List Entry → List Entry → Error → State → List Event → Prop where
-  | flush {h old xs why t log} (diff : desc ≠ old)
-      (fail : Interrupted z z.resume i h old xs why t log) :
-    StartFault z i desc (h.cursor i old xs) (h.live old xs).before (h.live old xs).after why t log
+    State → List Entry → List Entry → Error → State → List Event → Option Image → Prop where
+  | flush {h old xs why t log image} (diff : desc ≠ old)
+      (fail : Interrupted z z.resume i h old xs why t log image) :
+    StartFault z i desc (h.cursor i old xs) (h.live old xs).before (h.live old xs).after
+      why t log image
   | read {s l r j pos first next log} (source : Source z i desc s l r j pos first)
       (fail : OpenFault a j z.access.allow pos l r z.access.error next log) :
-    StartFault z i desc s l r z.access.error (clean j.root next) (first ++ log)
+    StartFault z i desc s l r z.access.error (clean j.root next) (first ++ log) (some j)
 
 def limits (e : Entry) := invalid e.1.length e.2.length
 def checked (e : Entry) := checks e.1.length e.2.length

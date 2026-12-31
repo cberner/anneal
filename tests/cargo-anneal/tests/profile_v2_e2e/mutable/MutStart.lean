@@ -35,7 +35,7 @@ theorem Start.same (step : Start z i desc s l r j h xs log) :
     rw [← front, ← back]
     cases desc <;> simp [InsertRun.State.before, InsertRun.State.after, Home.live, Home.front]
 
-theorem StartFault.clear (fail : StartFault z i desc s l r why t log) :
+theorem StartFault.clear {image} (fail : StartFault z i desc s l r why t log image) :
     t.pending = absent := by
   cases fail with
   | flush _ stopped => exact stopped.clear
@@ -44,7 +44,7 @@ theorem StartFault.clear (fail : StartFault z i desc s l r why t log) :
 def Started (z : Storage a) (i : Image) (s : State) (l r : List Entry) (desc : Bool) :=
   (∃ j h xs log, Start z i desc s l r j h xs log ∧ Window a j h desc xs ∧
     Body .ensureRun s [direction desc] accepted (h.cursor j desc xs) log) ∨
-  ∃ why t log, StartFault z i desc s l r why t log ∧
+  ∃ why t log image, StartFault z i desc s l r why t log image ∧
     Body .ensureRun s [direction desc] why.result t log
 
 theorem Source.start (source : Source z i desc s l r j pos first)
@@ -61,7 +61,7 @@ theorem Source.start (source : Source z i desc s l r j pos first)
       call .done opened.ran⟩
   | inr error =>
     obtain ⟨_, _, fail⟩ := error
-    exact .inr ⟨_, _, _, .read source fail, call (.error _) (fail.ran desc)⟩
+    exact .inr ⟨_, _, _, _, .read source fail, call (.error _) (fail.ran desc)⟩
 
 theorem Ready.start (ready : Ready a i s l r) (clear : s.pending = absent)
     (z : Storage a) (desc : Bool) : Started z i s l r desc := by
@@ -79,7 +79,7 @@ theorem Ready.start (ready : Ready a i s l r) (clear : s.pending = absent)
       exact Source.start (.reverse same done) done.ready.1 done.ready.2
         (fun reply opened => reverse_run reply same ran opened)
     | inr error =>
-      obtain ⟨_, _, _, fail, ran⟩ := error
-      exact .inr ⟨_, _, _, .flush same fail, reverse_error same ran⟩
+      obtain ⟨_, _, _, _, fail, ran⟩ := error
+      exact .inr ⟨_, _, _, _, .flush same fail, reverse_error same ran⟩
 
 end MutCursor

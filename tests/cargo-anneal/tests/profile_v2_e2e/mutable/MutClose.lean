@@ -17,7 +17,7 @@ open Scan (Data absent)
 
 variable {a : Profile} {i : Image} {s t : State} {l r : List Entry}
 
-private theorem idle_close (root pos key : Data) (failed : Bool) :
+theorem idle_close (root pos key : Data) (failed : Bool) :
     let t : State := ⟨root, pos, absent, key, false⟩
     Finished t failed accepted t [] := by
   intro t
@@ -47,43 +47,5 @@ theorem closing : Closing := by
         exact result
       exact .inl ⟨j, paid.valid, atGap.2.2.2, _, _, .flushed paid rfl rfl, rfl, rfl,
         (p.flushed paid.valid atGap).2.1 failed⟩
-
--- A latched error blocks every retry. Close and drop still enter the
--- finisher. Distinguish a failed splice from a read after installation.
-private theorem idle_error {last : Storage a} {root pos} :
-    CleanUp last i s l r (clean root pos) :=
-  ⟨blocked _, .inl ⟨rfl, rfl, idle_close _ _ _ _⟩⟩
-
-private theorem interrupted {last z : Storage a} {f i' h desc xs why log}
-    (fail : Interrupted z f i' h desc xs why t log) : CleanUp last i s l r t := by
-  cases fail with
-  | seek => exact idle_error
-  | @splice why root =>
-    exact ⟨blocked _, .inr (.inl ⟨root, rfl, (finalization (lost root) true _ []).2 prior
-      (ended (prior_failure root false))⟩)⟩
-
-theorem cleanup {req why log} {z : Storage a} (ready : Ready a i s l r)
-    (failure : Failure z i s l r req why t log) :
-    ∀ last : Storage a, CleanUp last i s l r t := by
-  intro last
-  cases req with
-  | peek =>
-    cases failure with
-    | settle | visit => exact idle_error
-    | detached =>
-      exact ⟨blocked _, .inr (.inr ⟨rfl, fun eq => (by cases eq),
-        closing _ _ _ _ _ ready last true⟩)⟩
-  | change =>
-    cases failure with
-    | settle | visit | pop => exact idle_error
-    | flush fail => exact interrupted fail
-  | insert =>
-    cases failure with
-    | seek => exact idle_error
-    | start _ _ fail =>
-      cases fail with
-      | read => exact idle_error
-      | flush _ fail => exact interrupted fail
-    | flush _ _ _ fail => exact interrupted fail
 
 end MutCursor

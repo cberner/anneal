@@ -78,8 +78,8 @@ def Change :=
     ∀ e : Error, Inner .applyRun s [] e.result t log →
       Public (change b d) s [] e.result t true (log ++ poisonLog t)
 
--- No mutation on length errors. A false insertion result means an
--- ordering error, distinct from the storage errors which latch.
+-- Length validation runs before the inner operation. Only an error
+-- from that operation latches. A false result reports UnorderedKey.
 def Insert :=
   ∀ d s (e : Entry),
     let checked := checks e.1.length e.2.length

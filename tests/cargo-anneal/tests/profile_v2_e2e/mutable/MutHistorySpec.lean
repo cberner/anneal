@@ -37,8 +37,8 @@ def Request.error (why : Error) : Request → Data
 
 variable {a : Profile}
 
--- No storage error is a normal reply. Size and ordering errors are
--- normal replies with no edit, so clients may continue after either.
+-- A failed length check returns a wrapped StorageError::ValueTooLarge.
+-- Like UnorderedKey, it leaves the cursor usable and records no edit.
 def Answer (z : Storage a) (i : Image) (s : State) (l r : List Entry) (req : Request)
     (j : Image) (t : State) (u v : List Entry) (reply : Reply) :=
   match req with

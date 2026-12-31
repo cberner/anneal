@@ -23,6 +23,7 @@ import LoanExamples
 import GapOrder
 import GapClient
 import GapHistory
+import MutPublic
 import ResumeProof
 import ResumeClient
 
@@ -39,7 +40,7 @@ theorem verify : UnitTheoremV2 ⟨Captured.program, specs⟩ := by
     native observations result.2.2.2.1,
     ⟨TableRead.law, TableRead.Edge.law, TableRead.Owned.law,
       TableApi.law result.2.2.1 result.2.2.2.1, TableProgress.law result.2.2.2.1,
-      InsertRun.law, InsertRun.Resume.law⟩,
+      InsertRun.law, InsertRun.Resume.law, MutCursor.wrappers⟩,
     CheckModes.checked⟩
 
 theorem selectedModes {p : Trusted.MirAst.Program} (ok : specs.property p) :

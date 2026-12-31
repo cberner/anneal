@@ -9,6 +9,11 @@
 -- anneal-assumes an abstract Key refines the encoded comparison and codec laws.
 -- anneal-assumes the open read-only table shares its tree's transaction.
 -- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.
+-- anneal-assumes mutable table loans preserve the root and cursor state.
+-- anneal-assumes faithful cursor values, tags, box addresses and moves.
+-- anneal-assumes finite allocations and noninterfering releases and drops.
+-- anneal-assumes reflexive Borrow, matching encodings and widths for edits.
+-- anneal-assumes the finite data and storage services in mutable traces.
 -- anneal-assumes buffer front and back return the stored end pairs.
 -- anneal-assumes next_key maps buffered_next or uses the opening key.
 -- anneal-assumes typed range projection keeps loans, tags and vector contents.
@@ -49,6 +54,7 @@ import TableReadSpec
 import EndpointSpec
 import OwnedSpec
 import ResumeSpec
+import MutWrapperSpec
 import RelocSpec
 import TableApiSpec
 import ProgressSpec
@@ -312,6 +318,7 @@ structure Calls : Prop where
   progress : TableProgress.Law
   insertRun : InsertRun.Law
   resume : InsertRun.Resume.Law
+  edits : MutCursor.Wrappers
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

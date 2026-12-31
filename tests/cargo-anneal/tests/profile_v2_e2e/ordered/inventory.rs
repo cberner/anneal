@@ -136,8 +136,10 @@ impl Inventory {
                     "extractor": "cursor/edit_mir.rs",
                     "driver": "cursor/project.rs",
                     "redb_revision": super::REVISION,
-                    "instances_per_profile": 96,
+                    "specializations": {"words": "u64", "slices": "&[u8]"},
+                    "instances_per_specialization": 96,
                     "projection": "MutCursor.Both",
+                    "methods": super::table_api::cursor_claims(),
                 }),
                 "RelocInput" => json!({
                     "extractor": "relocate/reloc_mir.rs",

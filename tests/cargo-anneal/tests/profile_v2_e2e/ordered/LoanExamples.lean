@@ -86,6 +86,32 @@ noncomputable def machine : Devices (Direct.slices cfg) :=
 private theorem current : Readable machine.read owner.root := fun _ _ => rfl
 private theorem updated : Readable machine.read after.root := fun _ _ => rfl
 
+-- The left leaf has a sibling to its right. Closing consumes its
+-- removal into a forward run. Splicing the run retires the parent
+-- before the empty leaf and promotes the remaining child.
+private noncomputable def closing : Devices (Direct.slices cfg) :=
+  let pos := present (Pop.atLeaf (Pop.tip
+    (TreeFlow.immutable Fork.left.root ((Fork.pages Fork.left.root).getD [])) 0 1))
+  let run := Data.fields [.token 9, Filter.side .front]
+  let mid := state pos [] false false (some run)
+  { machine with
+    closeLeaf := fun _ => .ok (.tagged 2 [], mid)
+    install := fun a op => match op with
+      | .splice _ => ⟨replaced.root, [TreeFlow.num (page 0), TreeFlow.num (page 1)]⟩
+      | _ => a.unchanged
+    published := by
+      intro a ok op
+      cases op with
+      | splice => exact fun _ _ => rfl
+      | erase | close => exact ok }
+
+theorem dropAfterReverse {p} (checked : specs.property p) (pred : Data) :
+    let u := Filter.begin (Direct.slices cfg) owner.root pred [2] [6]
+    let xs := [first, Fork.second]
+    Consumer owner closing ProgressExamples.reverseScan [] u xs ∧
+      Consumer owner closing ProgressExamples.reverseScan [.back] u xs :=
+  (ProgressExamples.variableSkip checked pred closing current).2.2
+
 private theorem differs (q : Page) (raw : Bytes) (atPage : Fork.pages q = some raw) :
     raw ≠ savedPage := by
   intro same
@@ -303,24 +329,69 @@ private def pair : Batch :=
 
 private def slots := [(0, first), (1, Fork.second)]
 
-private theorem pairValid : Valid (Direct.slices cfg) pair Fork.root.rows := by
-  let db : Store := fun _ => some pair.page
+private def pairStore : Store := fun _ => some pair.page
+
+private theorem pairLeaf : Spec.leaf (Direct.slices cfg) pairStore (page 1) Fork.root.rows := by
   have order : ordered (Direct.slices cfg) [first, Fork.second] := by
     refine .cons ?_ (Fork.singleton _)
     intro x mem
     cases List.eq_of_mem_singleton mem
     rfl
-  have tree : Spec.leaf (Direct.slices cfg) db (page 1) Fork.root.rows :=
-    ⟨List.cons_ne_nil _ _, by decide, order,
+  exact ⟨List.cons_ne_nil _ _, by decide, order,
       (by change 23 < 4294967296; decide), (by change 25 < 4294967296; decide),
       0, valid 1 (by decide), by decide, zeros 39, rfl, rfl, by decide⟩
-  obtain ⟨bs, eq, data⟩ := Fields.leaf_fields tree
+
+private theorem pairValid : Valid (Direct.slices cfg) pair Fork.root.rows := by
+  obtain ⟨bs, eq, data⟩ := Fields.leaf_fields pairLeaf
   cases eq
   refine ⟨data, ?_⟩
   intro i mem
   rcases List.mem_cons.mp mem with rfl | rest
   · decide
   · cases List.eq_of_mem_singleton rest; decide
+
+private def pairRoot : View := ⟨page 1, [], Fork.root.rows⟩
+private noncomputable def pairWorld : Scan.World := {branchWorld with store := pairStore}
+
+-- Retain stops at the excluded second row. The first is marked for
+-- removal, so finishing must rebuild the underfull root leaf. Model
+-- denial of that allocation after queuing the committed old page.
+private def rebuilding (e : Data) : Keep.Motion :=
+  let pos := Pop.atLeaf (Pop.tip (TreeFlow.immutable (page 1) pair.page) 1 2)
+  ⟨fun _ s => s, fun _ _ s =>
+    let queued := s.loans.now.pages ++ [TreeFlow.num (page 1)]
+    {s with
+      pos := some pos
+      removed := [.word 0]
+      leaf := .error e
+      loans := {s.loans with close := {s.loans.now with pages := queued}}}⟩
+
+theorem closeDenied {p} (checked : specs.property p) (pred e : Data) :
+    let c := pairWorld.cfg
+    let a : Flush.Owner := ⟨Filter.pool c, Flush.rootAt pairRoot 0⟩
+    let hi := Endpoint.excluded Fork.second.1
+    let w := {ProgressExamples.discard with fixed := false}
+    let plan := Keep.Plan.mk a pred w compareBytes hi (rebuilding e)
+    ∃ es pos,
+      let r := Keep.process plan .unbounded pairRoot.rows (some pos) none
+      Flush.Seek a.pool a.root .start es (ok unit) (present pos) ∧
+      r.tested = 1 ∧ r.cause = none ∧ r.pending.endResult = some e ∧
+      r.error = some e ∧ r.post.poisoned = true ∧ r.post.endResult = some Filter.previous ∧
+      r.finalState.loans.now = ⟨a.root, [TreeFlow.num (page 1)]⟩ ∧
+      Keep.Body c a.root pred .unbounded hi w compareBytes (rebuilding e)
+        pairRoot.rows (some pos) none := by
+  obtain ⟨_, _, es, pos, f, _, reached, answer, seek, landing, body⟩ :=
+    (progress checked).retain.2.2.1 pairWorld 0 pairRoot slices (Scan.pointRouting false slices)
+      ⟨rfl, pairLeaf⟩ (by decide) 0 (fun _ => unit) .unbounded (.excluded Fork.second.1) trivial
+  cases reached with
+  | refused no | interrupted _ _ no => cases no
+  | positioned =>
+    cases f with
+    | some => cases answer
+    | none =>
+      obtain ⟨_, _, eq⟩ := landing.2
+      subst pos
+      exact ⟨es, _, seek, rfl, rfl, rfl, rfl, rfl, rfl, rfl, body ..⟩
 
 -- The no-op loan is distinguished from the installation on a hit.
 -- A denied deletion keeps its input root, but still runs drain_freed.

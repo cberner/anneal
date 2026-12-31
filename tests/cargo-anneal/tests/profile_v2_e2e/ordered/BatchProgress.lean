@@ -129,7 +129,7 @@ theorem root (level : Level.Law) {c : Config} {d : Directory} {s : Store}
   descend level place support xs.length rfl free base live (Nat.le_refl _) space
 
 theorem empty (b : Batch) (h : b.entries = []) : Empty b := by
-  refine .call rfl (.no rfl ?_ (.cut rfl))
+  refine .call rfl (.no rfl ?_ (.cut ⟨rfl, _, rfl⟩))
   change ¬0 < b.entries.length
   rw [h]
   exact Nat.lt_irrefl _

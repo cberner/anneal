@@ -607,6 +607,7 @@ const ORDERED: &[(&str, &str)] = &[
     ("ParkChainSpec", "TableProgress.Park.Devices.edit"),
     ("ParkChainSpec", "TableProgress.Park.Devices.erase"),
     ("MultiOpenSpec", "TableProgress.Multi.Group"),
+    ("MultiOpenSpec", "TableProgress.Multi.collectionGuard"),
     ("MultiOpenSpec", "TableProgress.Multi.held"),
     ("MultiOpenSpec", "TableProgress.Multi.embedded"),
     ("MultiOpenSpec", "TableProgress.Multi.initial"),

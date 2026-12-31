@@ -71,6 +71,135 @@ theorem alternating {p} (checked : specs.property p) :
       Two false slices (shared false slices) :=
   ⟨two (groupsOf checked) .., two (groupsOf checked) ..⟩
 
+namespace Repeated
+
+-- Two different keys hold byte-for-byte identical singleton leaves.
+-- In each value skip the type byte and the four-byte leaf header.
+-- A variable-width key has one more four-byte offset before it.
+def skip (f : Bool) : Nat := if f then 5 else 9
+
+def member (f : Bool) (bs : Bytes) (off : Nat) :=
+  Update.oldGuard (.tagged 3 [.page bs]) off (if f then 8 else 1) absent
+
+def decode (f : Bool) (g : Point.Guard) (_ : Bytes) : Group f :=
+  .leaf (fun _ => member f g.source.image (g.offset + skip f)) 1 (by decide)
+
+def plan (_ : Nat) (_ : Entry) := [Scan.Side.front]
+
+def Yield (f : Bool) (g : Scan.Guard) (bs : Bytes) (off : Nat) :=
+  let l := embedded f g bs
+  AtIndex pool .front (window l 0 1) (window l 1 1) 0 0 (member f bs off)
+
+private theorem yielded {f g bs n e}
+    (call : (groups (decode f) plan).item n .front e g bs) :
+    Yield f g bs (g.valueLo + skip f) := by
+  have run : Inline pool (embedded f g bs)
+      (fun _ => member f bs (g.valueLo + skip f)) 0 1 [.front] := call.2.2.1
+  cases run with
+  | front _ read _ => exact read
+
+-- Recover the slot from the outer key. The value alone cannot select it.
+private theorem location {w g e bs x y} (stored : w.store g.page = some bs)
+    (fields : Fields.LeafFields w.cfg bs [x, y]) (different : x ≠ y)
+    (backed : Scan.Backed w g e) :
+    g.valueLo = (Scan.locate w.cfg (page 0) bs 2 (if e = x then 0 else 1)).valueLo := by
+  obtain ⟨b, xs, i, load, data, atRow, pos, _⟩ := backed
+  cases Option.some.inj (stored.symm.trans load)
+  cases Scan.sameLeaf fields data
+  match i with
+  | 0 =>
+    cases atRow
+    rw [ite_eq_left rfl, pos]
+    rfl
+  | 1 =>
+    cases atRow
+    rw [ite_eq_right (Ne.symm different), pos]
+    rfl
+  | _ + 2 => cases atRow
+
+def Both {f} (i : Image f none) (x y : Entry) (bs : Bytes) (left right : Nat) :=
+  ∃ v u z log last a b, Scan.Starts i.world i.source .unbounded .unbounded v ∧
+    Scan.Driver i.world .front v (.live []) (.live log) (Scan.returnedItem a) u ∧
+    Scan.Driver i.world .front u (.live log) (.live last) (Scan.returnedItem b) z ∧
+    Scan.Backed i.world a x ∧ Scan.Backed i.world b y ∧
+    Yield f a bs left ∧ Yield f b bs right
+
+private theorem both {f} (law : Multi.Law) (i : Image f none) (x y : Entry) (bs : Bytes)
+    (different : x ≠ y) (height : i.height = 0)
+    (source : i.source = some ⟨page 0, [], [x, y]⟩)
+    (stored : ∀ p, i.store p = some bs) (reliable : Scan.Reliable i.world) :
+    let pos := fun j => (Scan.locate i.cfg (page 0) bs 2 j).valueLo + skip f
+    Both i x y bs (pos 0) (pos 1) := by
+  have valid := i.valid
+  rw [height, source] at valid
+  obtain ⟨bytes, load, fields⟩ := Fields.leaf_fields valid.2.2
+  cases Option.some.inj ((stored _).symm.trans load)
+  obtain ⟨v, rs, start, calls, _, _, normal⟩ :=
+    law.traversal f i .unbounded .unbounded trivial trivial (decode f) plan [.front, .front]
+  have rows : i.rows .unbounded .unbounded = [x, y] := by
+    unfold Image.rows
+    rw [source]
+    rfl
+  rw [normal reliable, rows] at calls
+  change Steps _ _ 2 _ _ [.front, .front] [.item x, .item y] at calls
+  cases calls with
+  | item first a loadA callA rest =>
+    cases rest with
+    | item second b loadB callB _ =>
+      cases Option.some.inj (loadA.symm.trans (stored _))
+      cases Option.some.inj (loadB.symm.trans (stored _))
+      have one := yielded callA
+      have two := yielded callB
+      rw [location (stored _) fields different a, ite_eq_left rfl] at one
+      rw [location (stored _) fields different b, ite_eq_right (Ne.symm different)] at two
+      exact ⟨v, _, _, _, _, _, _, start, first, second, a, b, one, two⟩
+
+def raw (f : Bool) : Bytes :=
+  [1, 1, 0, 1, 0] ++ if f then little 8 7 else [9, 0, 0, 0, 7]
+
+def row (f : Bool) (n : Nat) : Entry :=
+  (if f then little 8 n else [BitVec.ofNat 8 n], raw f)
+
+def pair (f : Bool) : View := ⟨page 0, [], [row f 1, row f 2]⟩
+
+def data (f : Bool) : Bytes :=
+  if f then [1, 0, 2, 0] ++ little 4 41 ++ little 4 54 ++
+    little 8 1 ++ little 8 2 ++ raw true ++ raw true ++ zeros 10
+  else [1, 0, 2, 0] ++ little 4 21 ++ little 4 22 ++ little 4 32 ++
+    little 4 42 ++ [1, 2] ++ raw false ++ raw false ++ zeros 22
+
+noncomputable def wordImage : Image true none :=
+  ⟨wordKeys {cfg with valueWidth := none}, fun _ => some (data true), compareWords,
+    fun _ _ => true, 0, some (pair true), rfl, rfl, WordOrder.total _, by
+      refine ⟨by decide, rfl, List.cons_ne_nil _ _, by decide,
+        .cons ?_ (Fork.singleton _), ?_, (by change 54 < 4294967296; decide),
+        0, valid 0 (by decide), by decide, zeros 10, rfl, rfl, by decide⟩
+      · intro e he; cases List.eq_of_mem_singleton he
+        change rank (little 8 1) < rank (little 8 2); decide
+      · intro k hk
+        rcases List.mem_cons.mp hk with rfl | h
+        · rfl
+        · cases List.eq_of_mem_singleton h; rfl⟩
+
+noncomputable def sliceImage : Image false none :=
+  ⟨byteKeys {cfg with valueWidth := none}, fun _ => some (data false), compareBytes,
+    fun _ _ => true, 0, some (pair false), rfl, rfl, ByteKeys.total _, by
+      refine ⟨by decide, rfl, List.cons_ne_nil _ _, by decide,
+        .cons ?_ (Fork.singleton _), (by change 22 < 4294967296; decide),
+        (by change 42 < 4294967296; decide),
+        0, valid 0 (by decide), by decide, zeros 22, rfl, rfl, by decide⟩
+      intro e he; cases List.eq_of_mem_singleton he; rfl⟩
+
+theorem distinctOffsets {p} (checked : specs.property p) :
+    Both wordImage (row true 1) (row true 2) (data true) 33 46 ∧
+    Both sliceImage (row false 1) (row false 2) (data false) 31 41 :=
+  ⟨both (groupsOf checked) wordImage (row true 1) (row true 2) (data true)
+      (by decide) rfl rfl (fun _ => rfl) (fun _ _ => rfl),
+    both (groupsOf checked) sliceImage (row false 1) (row false 2) (data false)
+      (by decide) rfl rfl (fun _ => rfl) (fun _ _ => rfl)⟩
+
+end Repeated
+
 -- A fallible from_bounds site does not perform a page read in this
 -- revision. The opening itself succeeds. Its first seek can then fail.
 private theorem failed {w : Scan.World} {n : Nat} {v z d rs root}

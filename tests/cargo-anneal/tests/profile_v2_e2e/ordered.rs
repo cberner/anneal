@@ -2509,11 +2509,11 @@ impl Scope {
         reserved local buffers, page grants and disjoint new \
         levels in the update and splice contracts. Descent consumes height; ascent \
         and sibling repair consume path frames. Higher roots consume live groups. \
-        The collection constructor starts from the stored guard. An external \
-        decoder supplies the inline count and key spans or a valid member subtree. \
-        Its correspondence to the stored bytes is assumed, not proved. Opening \
-        that subtree is lazy; its first actual seek can fail. Fixed traversals \
-        charge remaining rows and nested members; buffered scans \
+        The collection constructor and decoder share the same value guard. \
+        From its page, span and bytes the decoder supplies the inline count \
+        and key spans or a valid member subtree. The proof assumes this decoding \
+        matches the storage format. The first seek in a lazy subtree can fail. \
+        Fixed traversals charge remaining rows and nested members. Buffered scans \
         consume indexes and parked snapshots retain their bytes. A settled mutable \
         step consumes one live row or reports a fault. RangeMut peeks and moves \
         return legal loans even on error; the last loan feeds both end flushes. \
@@ -3563,6 +3563,7 @@ fn retained_progress_covers_the_actual_call_domains() {
         "local free handle",
         "conditional release",
         "decoder supplies",
+        "share the same value guard",
     ] {
         assert!(progress.contains(fragment), "missing progress disclosure: {fragment}");
     }
@@ -4537,6 +4538,8 @@ receipt_rejections! {
         "missing ParkChainSpec declaration TableProgress.Park.Devices.erase";
     retained_pair_requires_progress_multi_group("TableProgress.Multi.Group") =>
         "missing MultiOpenSpec declaration TableProgress.Multi.Group";
+    retained_pair_requires_progress_multi_collection_guard("TableProgress.Multi.collectionGuard") =>
+        "missing MultiOpenSpec declaration TableProgress.Multi.collectionGuard";
     retained_pair_requires_progress_multi_held("TableProgress.Multi.held") =>
         "missing MultiOpenSpec declaration TableProgress.Multi.held";
     retained_pair_requires_progress_multi_embedded("TableProgress.Multi.embedded") =>

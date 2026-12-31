@@ -53,10 +53,16 @@ private theorem remaining : WellFormedTree (Direct.slices cfg) Fork.pages 0 Fork
     (by change 14 < 4294967296; decide), (by change 16 < 4294967296; decide),
     0, valid 2 (by decide), by decide, zeros 48, rfl, rfl, by decide⟩
 
--- The branch and the first child are retired. The other child becomes
--- the root. The allocator then refuses the first read of that root.
+-- Both deletions promote the right child with its original checksum.
+-- Read the second 16-byte slot from the branch before retiring it.
+private def rightSum :=
+  readNat 16 (((Fork.pages Fork.root.root).getD []).drop (Fields.checksumPos 1))
+
+-- Erasing by key retires the leaf before its parent. The allocator
+-- then refuses the first read of the surviving root.
 noncomputable def replaced : Flush.Install :=
-  ⟨Flush.rootAt Fork.right 1, [TreeFlow.num (page 1), TreeFlow.num (page 0)]⟩
+  ⟨Flush.rootAt Fork.right rightSum,
+    [TreeFlow.num (page 1), TreeFlow.num (page 0)]⟩
 
 noncomputable def after : Flush.Owner := drained (replaced.apply owner)
 
@@ -65,8 +71,8 @@ noncomputable def deny : Scan.World := {branchWorld with allow := fun _ _ => fal
 noncomputable def source (root : Data) (_ : Scan.Side) (_ : Bool) : Image (Direct.slices cfg) :=
   match root with
   | .tagged 1 [.fields [_, _, .word 1]] =>
-    ⟨deny, rfl, slices, Scan.pointRouting false slices, 0, some Fork.right, 1,
-      remaining, by decide, TreeFlow.num⟩
+    ⟨deny, rfl, slices, Scan.pointRouting false slices, 0, some Fork.right,
+      rightSum, remaining, by decide, TreeFlow.num⟩
   | _ =>
     ⟨branchWorld, rfl, slices, Scan.pointRouting false slices, 1, some Fork.root, 0,
       Fork.tree, by decide, TreeFlow.num⟩
@@ -86,14 +92,16 @@ noncomputable def machine : Devices (Direct.slices cfg) :=
 private theorem current : Readable machine.read owner.root := fun _ _ => rfl
 private theorem updated : Readable machine.read after.root := fun _ _ => rfl
 
+private def leftTip :=
+  let raw := (Fork.pages Fork.left.root).getD []
+  Pop.atLeaf (Pop.tip (TreeFlow.immutable Fork.left.root raw) 0 1)
+
 -- The left leaf has a sibling to its right. Closing consumes its
 -- removal into a forward run. Splicing the run retires the parent
 -- before the empty leaf and promotes the remaining child.
 private noncomputable def closing : Devices (Direct.slices cfg) :=
-  let pos := present (Pop.atLeaf (Pop.tip
-    (TreeFlow.immutable Fork.left.root ((Fork.pages Fork.left.root).getD [])) 0 1))
   let run := Data.fields [.token 9, Filter.side .front]
-  let mid := state pos [] false false (some run)
+  let mid := state (present leftTip) [] false false (some run)
   { machine with
     closeLeaf := fun _ => .ok (.tagged 2 [], mid)
     install := fun a op => match op with
@@ -108,9 +116,17 @@ private noncomputable def closing : Devices (Direct.slices cfg) :=
 theorem dropAfterReverse {p} (checked : specs.property p) (pred : Data) :
     let u := Filter.begin (Direct.slices cfg) owner.root pred [2] [6]
     let xs := [first, Fork.second]
+    let r := closing.edit owner (some leftTip) [0] true false none
+    let out := r.after.owner owner
+    (terminal ProgressExamples.reverseScan [.back] u 0 xs).1.range =
+      ends owner .back (live r.state) (idle (.included [2])) absent false ∧
+    Keep.Cleanup owner r ∧
+    out.root = present (TreeFlow.header (page 2) 0 1) ∧
+    out.pool.retired = [TreeFlow.num (page 0), TreeFlow.num (page 1)] ∧
     Consumer owner closing ProgressExamples.reverseScan [] u xs ∧
-      Consumer owner closing ProgressExamples.reverseScan [.back] u xs :=
-  (ProgressExamples.variableSkip checked pred closing current).2.2
+    Consumer owner closing ProgressExamples.reverseScan [.back] u xs :=
+  ⟨rfl, (progress checked).retain.2.1 _ _, rfl, rfl,
+    (ProgressExamples.variableSkip checked pred closing current).2.2⟩
 
 private theorem differs (q : Page) (raw : Bytes) (atPage : Fork.pages q = some raw) :
     raw ≠ savedPage := by
@@ -246,9 +262,12 @@ private theorem detach (h : Progress) {a : Flush.Owner} {w : Devices (Direct.sli
 theorem stale {p} (checked : specs.property p) :
     let a := replaced.apply owner
     let start := ends owner .front (waiting batch.batch) quiet.data absent false
+    a.root = present (TreeFlow.header (page 2) 0 1) ∧
+    a.pool.retired = [TreeFlow.num (page 1), TreeFlow.num (page 0)] ∧
     (∀ it free, Multi.Drain a.pool a.root it free) ∧
-      Settles machine .activate start .front ⟨some (TreeFlow.num Fork.right.root), resetAt after⟩ ∧
-      after.root ≠ owner.root ∧ after.pool.retired = [] := by
+    Settles machine .activate start .front
+      ⟨some (TreeFlow.num Fork.right.root), resetAt after⟩ ∧
+    after.root ≠ owner.root ∧ after.pool.retired = [] := by
   have h := (progress checked).park
   obtain ⟨drains, del⟩ := erased h
   obtain ⟨p, read, diff⟩ := mismatch owner machine false current Fork.root rfl rfl
@@ -258,7 +277,7 @@ theorem stale {p} (checked : specs.property p) :
   have retry := Chain.seek (pending := false) denied
     (h.seek after .front batch.batch false u absent (some fault))
   have run := ((h.repair owner owner after .front batch.batch u u absent (landed p)).2.1 fault).2
-  refine ⟨drains, ⟨_, run, (moved.join del).join retry⟩, ?_, rfl⟩
+  refine ⟨rfl, rfl, drains, ⟨_, run, (moved.join del).join retry⟩, ?_, rfl⟩
   intro same
   have size := congrArg (fun root : Data => match root with
     | .tagged 1 [.fields [_, _, .word n]] => n
@@ -273,7 +292,7 @@ noncomputable def pending : Flush.Owner :=
 noncomputable def missing : Devices (Direct.slices cfg) :=
   { ProgressExamples.devices with
     read := fun _ _ _ => ⟨branchWorld, rfl, slices, Scan.pointRouting false slices, 0,
-      some Fork.right, 1, remaining, by decide, TreeFlow.num⟩
+      some Fork.right, rightSum, remaining, by decide, TreeFlow.num⟩
     reply := fun _ _ => .ok none
     install := fun a _ => ⟨a.root, []⟩
     published := fun _ ok _ => ok }

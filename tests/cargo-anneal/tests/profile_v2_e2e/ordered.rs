@@ -759,11 +759,13 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutWrapperSpec,
         MutSeekSpec,
         MutTreeSpec,
+        MutVisitSpec,
+        MutReadSpec,
         MutSpec,
     );
     modules!(
         add, "proof", "mutable", MutUnique, MutBasic, MutPublic, MutAttach, MutSeek, MutOpen,
-        MutSearch, MutVerify,
+        MutSearch, MutEnsure, MutPrepare, MutLeaf, MutBrowse, MutObserve, MutVerify,
     );
     relocate_modules(&mut add);
     modules!(
@@ -2463,7 +2465,10 @@ impl Scope {
         inputs and outputs. The wrappers propagate inner results and latch errors. \
         A poison call prevents commit. Drop after close runs the captured destructor. \
         The mutable bounds use a valid tree with an accurate count. The projected \
-        descent uses the scan resolver with the mutable cursor's page hint.";
+        descent uses the scan resolver with the mutable cursor's page hint. \
+        With no pending edits, the advance service follows move_to_adjacent_leaf \
+        and entry_ref supplies both ranges from the scan entry projection. \
+        Guard reads require a live lease on the shared allocation.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -4465,6 +4470,10 @@ receipt_rejections! {
         "missing MutTreeSpec declaration MutCursor.Opening";
     retained_pair_requires_mutable_path("MutCursor.Path") =>
         "missing MutTreeSpec declaration MutCursor.Path";
+    retained_pair_requires_mutable_advance("MutCursor.Adjacent") =>
+        "missing MutVisitSpec declaration MutCursor.Adjacent";
+    retained_pair_requires_mutable_lease("MutCursor.Delivers") =>
+        "missing MutReadSpec declaration MutCursor.Delivers";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

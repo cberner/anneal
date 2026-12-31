@@ -81,11 +81,11 @@ private theorem finishes {s failed out t log} (finish : Finalize s failed out t 
     Finished s failed out t log := by
   have closed : Run .dropCursor [.mutable (t.publicValue failed true)] unit
       [t.publicValue failed true] [] := fun _ => .done rfl
-  constructor
-  · apply Run.returns
+  have drop : Run .dropCursor (publicArgs s failed []) unit
+      [t.publicValue failed false] log :=
+    fun rest => .call (finish false rest) rfl (.done rfl)
+  refine ⟨Run.returns ?_, ?_, drop.returns⟩ <;>
     exact fun rest => .call (finish true rest) rfl (.call (closed rest) rfl (.done rfl))
-  · apply Run.returns
-    exact fun rest => .call (finish false rest) rfl (.done rfl)
 
 theorem finalization : Finish := by
   intro s failed t log

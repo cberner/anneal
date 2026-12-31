@@ -82,9 +82,19 @@ def Public (m : Method) (s : State) (args : List Data) (out : Data)
     (t : State) (failed : Bool) (log : List Event) :=
   Returns m (publicArgs s false args) out [t.publicValue failed false] log
 
+-- close takes self by value, so its ordinary mutable argument list is
+-- empty. Track the header loan separately. Slot 1 of the projected frame
+-- records the receiver written back by the implicit destructor. The
+-- caller receives only the result and retains the updated tree.
+def Consumed (s : State) (failed : Bool) (out : Data) (t : State)
+    (log : List Event) :=
+  ∀ rest, Reached ⟨.close, [1], out, [t.publicValue failed true], rest⟩
+    (entry .close [s.publicValue failed false]) (log ++ rest)
+
 def Finished (s : State) (failed : Bool) (out : Data) (t : State)
     (log : List Event) :=
   Returns .close [s.publicValue failed false] out [] log ∧
+  Consumed s failed out t log ∧
   Returns .dropCursor (publicArgs s failed []) unit [t.publicValue failed false] log
 
 def Blocked (s : State) :=

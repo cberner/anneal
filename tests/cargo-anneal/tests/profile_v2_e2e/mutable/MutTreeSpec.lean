@@ -95,7 +95,9 @@ def Starts (a : Profile) (i : Image) (high : Bool) (b : Endpoint Bytes)
     Split a i (boundary high b) l r ∧ Open high i.root b (ok (clean i.root pos).live) log
 
 structure Opening : Prop where
-  fetch : ∀ p v, Returns .fetch [.mutable reader, .number p] v [reader] [get p v]
+  -- Descent borrows the closure mutably for FnMut. The resolved body
+  -- receives a shared reborrow of the closure.
+  fetch : ∀ p v, Returns .fetch [.shared reader, .number p] v [] [get p v]
   success : ∀ a i, Valid a i → ∀ high b, Scan.Legal a.cfg b → Starts a i high b reliable
   progress : ∀ a i, Valid a i → ∀ high b, Scan.Legal a.cfg b → ∀ allow e,
     Starts a i high b allow ∨

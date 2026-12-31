@@ -254,6 +254,7 @@ const ORDERED: &[(&str, &str)] = &[
     ("MutBlockSpec", "MutCursor.dispatch"),
     ("MutStateSpec", "MutCursor.Public"),
     ("MutStateSpec", "MutCursor.Finished"),
+    ("MutStateSpec", "MutCursor.Consumed"),
     ("MutStateSpec", "MutCursor.Blocked"),
     ("MutStateSpec", "MutCursor.Lengths"),
     ("MutWrapperSpec", "MutCursor.Inspect"),

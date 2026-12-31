@@ -15,7 +15,7 @@ open Spec
 open Scan (Data query absent present ok)
 
 theorem read (p : Page) (v : Data) :
-    Run .fetch [.mutable reader, .number p] v [reader] [get p v] :=
+    Run .fetch [.shared reader, .number p] v [] [get p v] :=
   fun _ => .event rfl (.done rfl)
 
 theorem check (root pos run : Data) :

@@ -231,7 +231,7 @@ private theorem reserved {s} (old : s far = some image) :
   cases Option.some.inj (seek.symm.trans atSlot)
   exact Or.inl ⟨⟨miss, big⟩, room, key, edgeRoom [] _ rfl, trivial⟩
 
-private theorem noRoomNeeded {s} (old : s far = some image) :
+theorem noRoomNeeded {s} (old : s far = some image) :
     Update.Feed.reserveDelete grants (byteSeparator none) current s bc
       compareBytes 0 far [] := by
   unfold Update.Feed.reserveDelete

@@ -32,10 +32,16 @@ mod closure;
 pub(crate) mod inputs;
 #[path = "ordered/inventory.rs"]
 mod inventory;
+#[path = "ordered/table_api.rs"]
+mod table_api;
 pub(crate) use inventory::Inventory;
 
 const TREE: &str = "tree_store::btree::Btree::<K, V>";
 const GUARD: &str = "tree_store::btree_base::AccessGuard::<'a, V>";
+const OWNED: &str = "table::OwnedAccessGuard::<V>";
+const READ_ONLY: &str = "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>";
+const READ_ONLY_METADATA: &str = "<table::ReadOnlyTable<K, V> as table::ReadableTableMetadata>";
+const METADATA: &str = "table::ReadableTableMetadata";
 
 const CLONE_PAGE: &str = "<tree_store::page_store::base::PageImpl as core::clone::Clone>::clone";
 const READ_PAGE: &str =
@@ -74,7 +80,7 @@ fn select(cmd: &mut dyn Selection, owner: &str, methods: &[&str], args: &[&str])
     }
 }
 
-const ORDERED_CAPTURES: &[Capture] = &[LOOKUP, EDITS, RANGE, RELOCATE];
+const ORDERED_CAPTURES: &[Capture] = &[LOOKUP, EDITS, RANGE, RELOCATE, TABLE_READS];
 
 struct Capture {
     // Tree Borrows and ordinary, in the order used by programs.
@@ -96,20 +102,24 @@ impl Capture {
         if tb {
             cmd.arg("--experimental-tree-borrows");
         }
-        for name in self.calls.iter().map(|&(_, name)| name).chain(self.types.iter().copied()) {
-            cmd.args(["--assume-stub", name]);
-        }
         for key in ["u64", "&[u8]"] {
             (self.select)(&mut cmd, key);
         }
         cmd
     }
 
+    fn capture(&self, dir: &tempfile::TempDir, request: &serde_json::Value, tb: bool) {
+        let mut cmd = self.command(dir, request, tb);
+        for name in self.calls.iter().map(|&(_, name)| name).chain(self.types.iter().copied()) {
+            cmd.args(["--assume-stub", name]);
+        }
+        check_capture_with_services(dir, cmd, self.roots, self.bodies, self.calls, self.types);
+    }
+
     fn programs(&self, inventory: &mut Inventory, add: &mut dyn FnMut(&str, &str, &str)) {
         for (module, tb) in self.modules.into_iter().zip([true, false]) {
             let (dir, request) = stage_redb();
-            let cmd = self.command(&dir, &request, tb);
-            check_capture_with_services(&dir, cmd, self.roots, self.bodies, self.calls, self.types);
+            self.capture(&dir, &request, tb);
             let path = dir.path().join("capture");
             inventory.capture(module, &path);
             add("specification", module, &supplemental_mir(&path, module));
@@ -138,6 +148,36 @@ const LOOKUP: Capture = Capture {
         (53, DROP_TX),
     ],
     types: &[TO_ARC, WRITE_MUT],
+};
+
+// The constructor and guard decoder supply the owner and snapshot
+// signatures used by get. The remaining lookup bodies are reachable
+// from these roots. TableRead.Code checks the complete embedding.
+const TABLE_READS: Capture = Capture {
+    modules: ["PublicMir", "PublicSeq"],
+    roots: 18,
+    bodies: 81,
+    select: |cmd, key| {
+        select(cmd, TREE, &["new"], &[key, key]);
+        select(cmd, GUARD, &["value"], &[key]);
+        select(cmd, OWNED, &["new", "value"], &[key]);
+        select(cmd, READ_ONLY, &["get"], &[key, key, key]);
+        select(cmd, READ_ONLY, &["first", "last"], &[key, key]);
+        select(cmd, READ_ONLY_METADATA, &["len"], &[key, key]);
+        let table = format!("table::ReadOnlyTable<{key}, {key}>");
+        select(cmd, METADATA, &["is_empty"], &[&table]);
+    },
+    calls: &[
+        (18, RESOLVE),
+        (19, DROP_RESOLVER),
+        (23, READ_MUT),
+        (24, READ_PAGE),
+        (26, CLONE_PAGE),
+        (40, DROP_PAGE),
+        (79, READ_SNAPSHOT),
+        (80, DROP_TX),
+    ],
+    types: LOOKUP.types,
 };
 
 macro_rules! modules {
@@ -184,7 +224,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 6, None);
+            include(source, 17, Some(&TABLE_READS));
         }
         _ => panic!("unexpected ordered specification {root}"),
     }
@@ -214,9 +254,8 @@ fn point_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) 
     ) {
         add("specification", name, body);
     }
-    for &(name, body) in crate::core_contracts::layout_modules!(FieldBounds) {
-        add("proof", name, body);
-    }
+    let &[(name, body)] = crate::core_contracts::layout_modules!(FieldBounds);
+    add("proof", name, body);
     modules!(
         add,
         "specification",
@@ -656,6 +695,10 @@ pub(crate) fn update_inputs(
 ) {
     let mut add = |role: &str, module: &str, source: &str| supply(module, role, source.to_owned());
     LOOKUP.programs(inventory, &mut add);
+    TABLE_READS.programs(inventory, &mut add);
+    let table = projection(dir, include_str!("ordered/table_mir.rs"), TABLE_MIR);
+    inventory.source(TABLE_MODULE, &table);
+    add("specification", TABLE_MODULE, &table);
     EDITS.programs(inventory, &mut add);
     range_programs(dir, inventory, &mut add);
     relocate_programs(dir, inventory, &mut add);
@@ -667,13 +710,79 @@ pub(crate) fn update_inputs(
 // checks. Inventory binds the generated programs separately.
 fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str)) {
     point_modules(&mut add);
+    modules!(add, "proof", "point", PointExamples);
     edit_modules(&mut add);
     native_inputs(&mut add);
     range_modules(&mut add);
     modules!(add, "specification", "cursor", TypedRangeSpec);
     modules!(add, "proof", "cursor", TypedRange);
     relocate_modules(&mut add);
-    modules!(add, "specification", "ordered", ModeSpec, OrderedSpec);
+    modules!(
+        add,
+        "specification",
+        "ordered",
+        ModeSpec,
+        TableReadSpec,
+        EndpointSpec,
+        OwnedSpec,
+        OrderedSpec
+    );
+    modules!(add, "proof", "ordered", TableReadCode, TableMetadata, TableReadLaws);
+    modules!(
+        add,
+        "proof",
+        "ordered",
+        EndpointCalls,
+        EndpointLeaf,
+        EndpointBranch,
+        EndpointRows,
+        EndpointClient,
+        OwnedRead,
+    );
+    modules!(
+        add,
+        "specification",
+        "ordered",
+        TableCodeSpec,
+        TableApiRunSpec,
+        TableApiReadSpec,
+        TableApiRangeSpec,
+        TableApiOpenSpec,
+        TableApiBoundSpec,
+        TableApiCursorSpec,
+        TableApiEditSpec,
+        TableApiPopLoopSpec,
+        TableApiPopCursorSpec,
+        TableApiPopKeySpec,
+        TableApiPopFeedSpec,
+        TableApiPopSpec,
+        TableApiSessionSpec,
+        TableApiSpec,
+    );
+    modules!(
+        add,
+        "proof",
+        "ordered",
+        TableApiRead,
+        TableApiRange,
+        TableApiOpen,
+        TableApiBound,
+        TableApiPeek,
+        TableApiCursor,
+        TableApiEdit,
+        TableApiPopLoop,
+        TableApiPopCursor,
+        TableApiPopKey,
+        TableApiPopLocate,
+        TableApiPopSearch,
+        TableApiPopRelease,
+        TableApiPopStored,
+        TableApiPop,
+        TableApiSession,
+        TableApiPopClient,
+        TableApiExamples,
+        TableApiLaws,
+    );
     modules!(add, "proof", "ordered", ModeProof, ModeClient);
     modules!(add, "proof", "ordered", OrderedClient, OrderedLaws, OrderedKeys, OrderedVerify);
 }
@@ -1129,10 +1238,13 @@ fn range_roots(cmd: &mut dyn Selection, key: &str) {
 // These projection drivers stop after analysis and only request metadata.
 // Compare its output with the reviewed input and check the overlap
 // with both native programs inside the receipt.
-const SCAN_MIR: &str = "f615089a4c99dc13bf3710fb9906c651470d530038b7faa864f35a74023a5110";
+const SCAN_MIR: &str = "a61ef793aefb0cf8f6448f8d35361532fea41177d47c8fe2430cdfd1e2f8f81c";
 const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a";
 
-const PROJECTIONS: [(&str, &str); 2] = [("ScanMir", SCAN_MIR), ("RelocInput", RELOC_INPUT)];
+const TABLE_MODULE: &str = "TableApiMir";
+const TABLE_MIR: &str = "46e000eaf8601c423f6851bebb4b20f4a1597a6bb06ef45d591e89bff25224ea";
+const PROJECTIONS: [(&str, &str); 3] =
+    [("ScanMir", SCAN_MIR), ("RelocInput", RELOC_INPUT), (TABLE_MODULE, TABLE_MIR)];
 
 fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     let build = tempfile::TempDir::new().unwrap();
@@ -1741,6 +1853,40 @@ fn ordered_examples_reject_swapped_specializations() {
     assert!(std::panic::catch_unwind(|| check_example_bodies(&bodies)).is_err());
 }
 
+// Keep the public methods in their own graph. The evaluator and its
+// examples address the original 518 B-tree bodies by number.
+fn table_scan(tb: bool) -> (serde_json::Value, serde_json::Value) {
+    let (dir, request) = stage_redb();
+    let mut raw = super::mutator::scan(TABLE_READS.command(&dir, &request, tb), None);
+    relative_locations(dir.path(), &mut raw);
+    TABLE_READS.capture(&dir, &request, tb);
+    let manifest =
+        serde_json::from_slice(&fs::read(dir.path().join("capture/capture.json")).unwrap())
+            .unwrap();
+    let instances = inventory::instances(&manifest);
+    assert_eq!(
+        inventory::definition_digest(&instances),
+        "1ad049f18720cbf3ead1c7a275cedfca9e68e40fc8c234bdb1a4c82a472dae91",
+    );
+    let sites = inventory::refusal_sites(&instances, &raw);
+    let expected = if tb {
+        "c9a631a0f676d023a41603e6f3d2edc8c8e84f9dfe4cb0812a609ff06e24f564"
+    } else {
+        "0df67d3dda5f59d92260ee7c794515baf93d51193ea6bd4a1c0cd4e29e2261d4"
+    };
+    assert_eq!(sites["sites_sha256"], expected, "changed table refusals: {sites}");
+    let source = projection(&dir, include_str!("ordered/table_mir.rs"), TABLE_MIR);
+    let (claims, api) = table_api::report(&manifest, &source, &instances);
+    let table = json!({
+        "capture": inventory::describe(&manifest),
+        "definitions": instances,
+        "ordered_claims": claims,
+        "uncontracted": raw,
+        "uncontracted_selection": sites,
+    });
+    (table, api)
+}
+
 pub(crate) fn ordered() {
     const ROOTS: usize = 162;
     const BODIES: usize = 518;
@@ -1809,11 +1955,25 @@ pub(crate) fn ordered() {
         check_example_bodies(manifest["program"]["bodies"].as_array().unwrap());
         let graph = inventory::describe(&manifest);
         let instances = inventory::instances(&manifest);
-        // Check that the larger scan includes every resolved root used by
-        // each of the four supplementary native selections.
+        let (table, api) = table_scan(tb);
+        let methods = api["methods"].as_object().unwrap();
+        assert_eq!(methods.len(), 212);
+        assert_eq!(methods.values().filter(|m| !m["projection"].is_null()).count(), 33);
+        let owned = &methods["table::ReadOnlyTable::<K, V>::get_owned"]["projection"];
+        assert_eq!(owned["result"], "TableApi.LookupAt");
+        assert_eq!(owned["instances"].as_object().unwrap().len(), 2);
+        assert_eq!(api["supplementary"]["lean_sha256"], TABLE_MIR);
+        // Check every resolved root against its own production graph.
         let scanned: BTreeSet<_> = instances.values().flat_map(|v| v.keys().copied()).collect();
-        for root in ORDERED_CAPTURES.iter().flat_map(inventory::selected) {
-            assert!(scanned.contains(root.as_str()), "missing ordered root {root}");
+        for capture in ORDERED_CAPTURES {
+            let roots = inventory::selected(capture);
+            if capture.modules == TABLE_READS.modules {
+                assert_eq!(table["capture"]["selected"], json!(roots));
+            } else {
+                for root in roots {
+                    assert!(scanned.contains(root.as_str()), "missing ordered root {root}");
+                }
+            }
         }
         // The issue names the families of 66 definitions. This larger
         // selection contains 38 singletons, 58 pairs and two methods
@@ -1877,6 +2037,8 @@ pub(crate) fn ordered() {
             "uncontracted": raw,
             "uncontracted_selection": sites,
             "with_service_contracts": contracted,
+            "read_only_table": table,
+            "table_api": api,
         });
         write_report(model, "scan", &serde_json::to_vec_pretty(&report).unwrap());
         if !tb && std::env::var_os("ANNEAL_TEST_REDB_RECEIPTS").is_some() {
@@ -2060,6 +2222,22 @@ impl Scope {
         const POINT: &str = "PointSpec and GuardSpec require a stable root, a consistent resolver \
         or reported fault, and byte leases pinned through the last owner. The codec, \
         comparison, reference, field and projection assumptions are in PointSpec.";
+        const TABLE: &str = "TableRead.Law covers an open ReadOnlyTable and its cached tree \
+        sharing the same transaction. The get argument uses reflexive Borrow. \
+        The count and cache describe the same immutable rows as the point lookup. \
+        TableRead.Edge.Law uses the same field, page and lifetime contracts for \
+        the first and last key and value guards. TableRead.Owned.Law covers \
+        moving a supplied transaction handle into a guard and reading through \
+        its live page. TableApi.Law checks the additional value and control projections \
+        against the pinned table MIR. The shared read-only bodies agree with both \
+        native captures. The projected calls use the same root slot, transaction, \
+        iterator, cursor and mutable path handles across calls. The two key layouts \
+        use reflexive Borrow, exact range endpoints and the checked codec. A clone \
+        keeps the page or transaction live through the final guard read. Storage, \
+        allocation, moves, drops, cleanup and callbacks obey their logged contracts. \
+        The path iterator consumes each parent once in reverse; successful edits \
+        require the local reservations in the update contract. An error is not a \
+        rollback guarantee. This is not an additional safety judgment.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -2225,7 +2403,9 @@ impl Scope {
             "Scan.verify" => ("range", &[LOOKUP, RANGE], &[POINT, SCAN]),
             "RelocVerify.verify" => ("relocate", &[RELOCATE], &[MOVE]),
             "Direct.verify" => ("mutator", &[], &[MUTATOR]),
-            "Ordered.verify" => ("ordered", ORDERED_CAPTURES, &[POINT, MUTATOR, EDIT, SCAN, MOVE]),
+            "Ordered.verify" => {
+                ("ordered", ORDERED_CAPTURES, &[POINT, TABLE, MUTATOR, EDIT, SCAN, MOVE])
+            }
             _ => panic!("unrecognized redb theorem {theorem}"),
         };
         if matches!(theorem, "RelocVerify.verify" | "Ordered.verify") {
@@ -2491,7 +2671,17 @@ fn ordered_disclosures_cover_each_specification() {
     // The CLI reads the specification header, independently of the
     // supplementary contract summary checked below.
     for assumption in [
+        "-- anneal-assumes the open read-only table shares its tree's transaction.",
+        "-- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.",
         "-- anneal-assumes typed range projection keeps loans, tags and vector contents.",
+        "-- anneal-assumes table MIR keeps operands, field order and call identities.",
+        "-- anneal-assumes wrapper references share live handles across service calls.",
+        "-- anneal-assumes a table and its tree share the root slot and transaction.",
+        "-- anneal-assumes guards retain the transaction and pin pages until release.",
+        "-- anneal-assumes table callbacks, clones, drops and storage calls terminate.",
+        "-- anneal-assumes successful loans, copies and releases have enough space.",
+        "-- anneal-assumes cursor cleanup merges pending frees before it returns.",
+        "-- anneal-assumes the selected range and Borrow instances preserve keys.",
         "-- anneal-assumes Table.Run and Table.ByService assume an ordered subtree batch.",
         "-- anneal-assumes Table.ByService allows replies only at unsupported calls.",
         "-- anneal-assumes Table.ByHistory requires local checks on all service replies.",
@@ -2939,6 +3129,27 @@ fn omit_program(name: &str) {
 }
 
 #[test]
+fn ordered_projections_leave_table_mir_to_transactions() {
+    // The joint proof imports both sets of sources by module name.
+    // TableMir already describes the transaction table controller.
+    for (name, _) in PROJECTIONS {
+        assert_ne!(name, "TableMir", "reserved by redb_transactions");
+    }
+}
+
+#[test]
+#[should_panic(expected = "missing generated input TableApiMir")]
+fn retained_ordered_pair_requires_table_projection() {
+    omit_program("TableApiMir");
+}
+
+#[test]
+#[should_panic(expected = "changed projection TableApiMir")]
+fn retained_ordered_pair_checks_table_operands() {
+    replace_generated("TableApiMir", true);
+}
+
+#[test]
 #[should_panic(expected = "missing generated input ScanMir")]
 fn retained_pair_requires_scan_even_when_both_files_omit_it() {
     omit_program("ScanMir");
@@ -2948,6 +3159,12 @@ fn retained_pair_requires_scan_even_when_both_files_omit_it() {
 #[should_panic(expected = "missing generated input RelocInput")]
 fn retained_pair_requires_relocation_even_when_both_files_omit_it() {
     omit_program("RelocInput");
+}
+
+#[test]
+#[should_panic(expected = "missing generated input PublicSeq")]
+fn retained_pair_requires_ordinary_table_capture() {
+    omit_program("PublicSeq");
 }
 
 #[test]
@@ -3014,6 +3231,30 @@ fn retained_pair_checks_service_indices_before_taking_the_union() {
 #[should_panic(expected = "changed profile for MoveMir")]
 fn retained_pair_rejects_a_repeated_profile() {
     revise_pair(true, |_, inputs| inputs["MoveMir"]["profile"] = json!("v2"));
+}
+
+#[test]
+#[should_panic(expected = "unexpected selected roots for PublicMir")]
+fn retained_pair_requires_both_owned_guard_decoders() {
+    revise_pair(true, |_, inputs| {
+        for module in TABLE_READS.modules {
+            let selected = inputs[module]["selected"].as_array_mut().unwrap();
+            selected.retain(|s| s != "table::OwnedAccessGuard::<&[u8]>::value");
+            assert_eq!(selected.len(), TABLE_READS.roots - 1);
+        }
+    });
+}
+
+#[test]
+#[should_panic(expected = "unexpected selected roots for PublicMir")]
+fn retained_pair_requires_the_default_is_empty_in_both_profiles() {
+    revise_pair(true, |_, inputs| {
+        for module in TABLE_READS.modules {
+            let selected = inputs[module]["selected"].as_array_mut().unwrap();
+            selected.retain(|s| !s.as_str().unwrap().ends_with("::is_empty"));
+            assert_eq!(selected.len(), TABLE_READS.roots - 2);
+        }
+    });
 }
 
 #[test]
@@ -3334,6 +3575,8 @@ receipt_rejections! {
         "child exit exposes the saved site and link or pop result.";
     retained_controller_pair_checks_passive_counter("wrapper jumps and passive calls") =>
         "wrapper jumps and passive calls preserve the write count.";
+    retained_pair_requires_public_borrow("public get uses reflexive Borrow") =>
+        "public get uses reflexive Borrow on u64 or byte slices.";
     retained_controller_pair_checks_range_projection("typed range projection") =>
         "typed range projection keeps loans, tags and vector contents.";
     retained_controller_pair_checks_worker_stores("match their stores") =>
@@ -3393,6 +3636,90 @@ receipt_rejections! {
         "missing ExitSpec declaration Update.Machine.Caller.ReturnSlot.readTb";
     retained_controller_pair_requires_slot_law("Update.Table.BySlot") =>
         "missing TableRunSpec declaration Update.Table.BySlot";
+    retained_pair_requires_api_session_range("TableApi.Scanned") =>
+        "missing TableApiSessionSpec declaration TableApi.Scanned";
+    retained_pair_requires_api_session_equality("TableApi.Partition") =>
+        "missing TableApiSessionSpec declaration TableApi.Partition";
+    retained_pair_requires_api_session_state("TableApi.Continue") =>
+        "missing TableApiSessionSpec declaration TableApi.Continue";
+    retained_pair_requires_api_session_seek("TableApi.Enter") =>
+        "missing TableApiSessionSpec declaration TableApi.Enter";
+    retained_pair_requires_api_session_law("TableApi.SessionLaw") =>
+        "missing TableApiSessionSpec declaration TableApi.SessionLaw";
+    retained_pair_requires_api_get_owned("TableApi.LookupAt") =>
+        "missing TableApiReadSpec declaration TableApi.LookupAt";
+    retained_pair_requires_api_both_iterators("TableApi.PublicSteps") =>
+        "missing TableApiRangeSpec declaration TableApi.PublicSteps";
+    retained_pair_requires_api_default_iter("TableApi.Full") =>
+        "missing TableApiOpenSpec declaration TableApi.Full";
+    retained_pair_requires_api_bound_position("TableApi.Positioned") =>
+        "missing TableApiBoundSpec declaration TableApi.Positioned";
+    retained_pair_requires_api_cursor_peek("TableApi.CursorStep") =>
+        "missing TableApiCursorSpec declaration TableApi.CursorStep";
+    retained_pair_requires_api_check_lengths("TableApi.Checked") =>
+        "missing TableApiEditSpec declaration TableApi.Checked";
+    retained_pair_requires_api_insert("TableApi.Insert") =>
+        "missing TableApiEditSpec declaration TableApi.Insert";
+    retained_pair_requires_api_remove("TableApi.Remove") =>
+        "missing TableApiEditSpec declaration TableApi.Remove";
+    retained_pair_requires_pop_endpoint_reserve("TableApi.Pop.Reserve") =>
+        "missing TableApiPopFeedSpec declaration TableApi.Pop.Reserve";
+    retained_pair_requires_pop_endpoint_route("TableApi.Pop.FromStore") =>
+        "missing TableApiPopFeedSpec declaration TableApi.Pop.FromStore";
+    retained_pair_requires_pop_endpoint_fault("TableApi.Pop.Stops") =>
+        "missing TableApiPopFeedSpec declaration TableApi.Pop.Stops";
+    retained_pair_requires_pop_endpoint_law("TableApi.Pop.Progress") =>
+        "missing TableApiPopFeedSpec declaration TableApi.Pop.Progress";
+    retained_pair_requires_api_pop_slot("TableApi.Pop.Slot") =>
+        "missing TableApiPopKeySpec declaration TableApi.Pop.Slot";
+    retained_pair_requires_api_pop_slot_events("TableApi.Pop.slotEvents") =>
+        "missing TableApiPopKeySpec declaration TableApi.Pop.slotEvents";
+    retained_pair_requires_api_pop_slot_move("TableApi.Pop.slotMove") =>
+        "missing TableApiPopKeySpec declaration TableApi.Pop.slotMove";
+    retained_pair_requires_api_pop_factories("TableApi.Pop.NativeGuards") =>
+        "missing TableApiPopKeySpec declaration TableApi.Pop.NativeGuards";
+    retained_pair_requires_api_pop_constructors("TableApi.Pop.Constructors") =>
+        "missing TableApiPopKeySpec declaration TableApi.Pop.Constructors";
+    retained_pair_requires_api_pop_last("TableApi.Pop.Popped") =>
+        "missing TableApiPopSpec declaration TableApi.Pop.Popped";
+    retained_pair_requires_api_pop_release("TableApi.Pop.Published") =>
+        "missing TableApiPopSpec declaration TableApi.Pop.Published";
+    retained_pair_requires_api_pop_loop("TableApi.Pop.PopLoop") =>
+        "missing TableApiPopLoopSpec declaration TableApi.Pop.PopLoop";
+    retained_pair_requires_api_pop_empty("TableApi.Pop.Empty") =>
+        "missing TableApiPopCursorSpec declaration TableApi.Pop.Empty";
+    retained_pair_requires_api_pop_guard("TableApi.Pop.KeyBuilt") =>
+        "missing TableApiPopKeySpec declaration TableApi.Pop.KeyBuilt";
+    retained_pair_requires_api_projections("TableApi.Subjects") =>
+        "missing TableApiSpec declaration TableApi.Subjects";
+    retained_pair_requires_api_interpreter("TableApi.execute") =>
+        "missing TableApiRunSpec declaration TableApi.execute";
+    retained_pair_requires_api_calls("TableApi.Mir.words") =>
+        "missing TableApiMir declaration TableApi.Mir.words";
+    retained_pair_requires_public_get("TableRead.Get") =>
+        "missing TableReadSpec declaration TableRead.Get";
+    retained_pair_requires_guard_value("Point.ValueRead") =>
+        "missing GuardSpec declaration Point.ValueRead";
+    retained_pair_requires_live_guard_read("Point.Delivers") =>
+        "missing GuardSpec declaration Point.Delivers";
+    retained_pair_requires_public_is_empty("TableRead.IsEmpty") =>
+        "missing TableReadSpec declaration TableRead.IsEmpty";
+    retained_pair_requires_endpoint_run("TableRead.Edge.Read") =>
+        "missing EndpointSpec declaration TableRead.Edge.Read";
+    retained_pair_requires_first("TableRead.Edge.First") =>
+        "missing EndpointSpec declaration TableRead.Edge.First";
+    retained_pair_requires_last("TableRead.Edge.Last") =>
+        "missing EndpointSpec declaration TableRead.Edge.Last";
+    retained_pair_requires_endpoint_law("TableRead.Edge.Law") =>
+        "missing EndpointSpec declaration TableRead.Edge.Law";
+    retained_pair_requires_owned_build("TableRead.Owned.Build") =>
+        "missing OwnedSpec declaration TableRead.Owned.Build";
+    retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>
+        "missing OwnedSpec declaration TableRead.Owned.inner";
+    retained_pair_requires_owned_read("TableRead.Owned.Read") =>
+        "missing OwnedSpec declaration TableRead.Owned.Read";
+    retained_pair_requires_owned_law("TableRead.Owned.Law") =>
+        "missing OwnedSpec declaration TableRead.Owned.Law";
     retained_controller_pair_requires_range_named("Scan.Typed.Named") =>
         "missing TypedRangeSpec declaration Scan.Typed.Named";
     retained_controller_pair_requires_range_map_bound("Scan.Typed.mapBound") =>

@@ -32,16 +32,18 @@ open Spec Trusted.MirSemantics
 -- at c64caaa41b960e0daa5bb3e06e91f88387c39dda, using rustc
 -- f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1 on x86_64-unknown-linux-gnu.
 -- The Anneal unit covers the layout fixture. The scan proof checks the
--- additional Runtime(PostCleanup) projection against both native programs.
+-- additional Runtime(PostCleanup) projection for the range closure
+-- against both native programs.
+-- The two cursor peeks are additional, projection-only entry points.
 -- Site classification, local types, drop effects and the provenance of
 -- the staged inputs remain review obligations. The additional judgments
 -- concern values and control flow, without extending the layout unit's
 -- Rust memory-safety claim to the entire cursor.
 --
--- Each specialization has 55 reachable instances. Share the transition
--- proofs for the 48 bodies only where all projected blocks agree.
+-- Each specialization has 57 reachable instances. Share the transition
+-- proofs for the 50 bodies only where all projected blocks agree.
 def Shared (instances : List Instance) :=
-  instances.length = 55 ∧
+  instances.length = 57 ∧
     instances.map Instance.arguments = instances.map (fun v => Mir.arity v.method) ∧
     instances.map Instance.blocks = instances.map (fun v => Mir.code v.method)
 
@@ -52,6 +54,10 @@ def Named (instances : List Instance) (i : Nat) (m : Method) (name : String) :=
 def Subjects : Prop :=
   Shared Mir.words ∧ Shared Mir.slices ∧
   Mir.words.map Instance.method = Mir.slices.map Instance.method ∧
+  Named Mir.words 55 .peekNext
+    "tree_store::btree_cursor::Cursor::<u64, u64>::peek_next" ∧
+  Named Mir.words 56 .peekPrev
+    "tree_store::btree_cursor::Cursor::<u64, u64>::peek_prev" ∧
   Named Mir.words 50 .rangeBounds "tree_store::btree::Btree::<u64, u64>::range_bounds" ∧
   Named Mir.words 43 .seek "tree_store::btree_cursor::Cursor::<u64, u64>::seek_to" ∧
   Named Mir.words 2 .inner
@@ -63,6 +69,10 @@ def Subjects : Prop :=
   Named Mir.words 37 .keyBytes "tree_store::btree_iters::EntryGuard::<u64, u64>::key_bytes" ∧
   Named Mir.words 0 .nextBack
     "<tree_store::btree_cursor_range::BtreeCursorRange<u64, u64> as core::iter::DoubleEndedIterator>::next_back" ∧
+  Named Mir.slices 55 .peekNext
+    "tree_store::btree_cursor::Cursor::<&[u8], &[u8]>::peek_next" ∧
+  Named Mir.slices 56 .peekPrev
+    "tree_store::btree_cursor::Cursor::<&[u8], &[u8]>::peek_prev" ∧
   Named Mir.slices 50 .rangeBounds
     "tree_store::btree::Btree::<&[u8], &[u8]>::range_bounds" ∧
   Named Mir.slices 43 .seek "tree_store::btree_cursor::Cursor::<&[u8], &[u8]>::seek_to" ∧

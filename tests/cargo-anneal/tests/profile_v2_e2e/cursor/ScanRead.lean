@@ -19,7 +19,7 @@ theorem linked (tb : Bool) : Linked tb := by
   cases tb <;> exact
     ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
 
-private theorem sized {fixed : Bool} {w : Option Nat} {p data : Bytes} {t start i}
+theorem sized {fixed : Bool} {w : Option Nat} {p data : Bytes} {t start i}
     (equal : w = Point.fieldWidth fixed)
     (field : Fields.Slice p (Fields.boundary p w t start i)
       (Fields.boundary p w t start (i + 1)) data) :

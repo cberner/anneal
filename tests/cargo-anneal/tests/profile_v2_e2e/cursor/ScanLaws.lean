@@ -19,10 +19,12 @@ open Spec
 
 theorem subjects : Subjects :=
   ⟨⟨rfl, rfl, rfl⟩, ⟨rfl, rfl, rfl⟩, rfl,
+    ⟨Mir.words55, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.words56, rfl, rfl, rfl, rfl, rfl⟩,
     ⟨Mir.words50, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.words43, rfl, rfl, rfl, rfl, rfl⟩,
     ⟨Mir.words2, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.words49, rfl, rfl, rfl, rfl, rfl⟩,
     ⟨Mir.words8, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.words7, rfl, rfl, rfl, rfl, rfl⟩,
     ⟨Mir.words37, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.words0, rfl, rfl, rfl, rfl, rfl⟩,
+    ⟨Mir.slices55, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.slices56, rfl, rfl, rfl, rfl, rfl⟩,
     ⟨Mir.slices50, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.slices43, rfl, rfl, rfl, rfl, rfl⟩,
     ⟨Mir.slices2, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.slices49, rfl, rfl, rfl, rfl, rfl⟩,
     ⟨Mir.slices8, rfl, rfl, rfl, rfl, rfl⟩, ⟨Mir.slices7, rfl, rfl, rfl, rfl, rfl⟩,

@@ -19,7 +19,7 @@ theorem dropCode : DropCode := by
 
 variable {fixed : Bool} {c : Config} {p : Page} {image v : Bytes} {i : Nat}
 
-private theorem fromSlice {lo hi : Nat} (range : Fields.Slice image lo hi v) :
+theorem fromSlice {lo hi : Nat} (range : Fields.Slice image lo hi v) :
     extract lo (hi - lo) image = some v := by
   have fits : lo + (hi - lo) ≤ image.length := by
     rw [Nat.add_sub_of_le (range.size ▸ Nat.le_add_right lo v.length)]

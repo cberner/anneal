@@ -8,6 +8,7 @@
 
 prelude
 import WriteCodeSpec
+import TableApiEditSpec
 
 namespace Update.Public
 open Spec Dispatch TreeFlow TreeFlow.Grow Trusted.MirAst
@@ -59,6 +60,8 @@ def Through (c : Config) (b : Body) (before after : Data)
       (operation c slot :: raw) answer answer [])
     0 (frame (operation c slot) before args) es
 
+-- Carry the same receiver and reply through the outer table method.
+-- This keeps the old guard tied to the slot used for cardinality.
 -- Returns checks the result and the final root for every execution
 -- with these callback answers. The same pair resumes both callers.
 def Insert (fixed : Bool) (c : Config) (b : Direct.Instance)
@@ -76,7 +79,8 @@ def Insert (fixed : Bool) (c : Config) (b : Direct.Instance)
     [guard 0] [] unit ∧
   Outer fixed c (insertBody fixed) 5 before after
     (if fixed then 34 else 31) args answer (success old)
-    [release, .call drop [guard 0] unit, .call 17 [.token 0] unit, finish]
+    [release, .call drop [guard 0] unit, .call 17 [.token 0] unit, finish] ∧
+  TableApi.Insert fixed c before k v old
 
 def Remove (fixed : Bool) (c : Config) (b : Direct.Instance)
     (before after : Data) (k : Bytes) (old : Data) :=
@@ -88,6 +92,7 @@ def Remove (fixed : Bool) (c : Config) (b : Direct.Instance)
   Through c (backward fixed) before after args [encode fixed k]
     (if fixed then 86 else 85) [.bytes k, .word 1] answer ∧
   Outer fixed c (removeBody fixed) 4 before after
-    (if fixed then 37 else 36) args answer answer [release, finish]
+    (if fixed then 37 else 36) args answer answer [release, finish] ∧
+  TableApi.Remove fixed c before k old
 
 end Update.Public

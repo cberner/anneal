@@ -1,0 +1,873 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Compile the table wrappers and their closures at the pinned redb revision.
+//! The main capture rejects the write transaction layout and escaping
+//! closures. Keep this projection separate from the memory-safety unit.
+//! Like scan_mir.rs, use the monomorphic value and control operands, not a
+//! Rust shim or a hand-written version of the wrappers. ordered::projection
+//! checks the exact output before it enters the specification.
+
+#![feature(rustc_private)]
+#![forbid(unsafe_code)]
+
+extern crate rustc_abi;
+extern crate rustc_driver;
+extern crate rustc_hir;
+extern crate rustc_interface;
+extern crate rustc_middle;
+extern crate rustc_session;
+extern crate rustc_target;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hir::def::DefKind;
+use rustc_middle::{
+    mir,
+    ty::{self, TyCtxt, TypeVisitableExt, TypingEnv},
+};
+
+fn methods<'tcx>(tcx: TyCtxt<'tcx>, key: ty::Ty<'tcx>) -> Vec<ty::Instance<'tcx>> {
+    let named = |name: &str| {
+        tcx.hir_crate_items(())
+            .definitions()
+            .map(|d| d.to_def_id())
+            .find(|d| tcx.def_path_str(*d) == name)
+            .unwrap()
+    };
+    let args_for = |id, self_ty: ty::Ty<'tcx>, range: ty::Ty<'tcx>| {
+        ty::GenericArgs::for_item(tcx, id, |param, _| match param.kind {
+            ty::GenericParamDefKind::Lifetime => tcx.lifetimes.re_erased.into(),
+            ty::GenericParamDefKind::Type { .. } => match param.name.as_str() {
+                "Self" => self_ty.into(),
+                "impl KeyRange<K>" => range.into(),
+                _ => key.into(),
+            },
+            _ => panic!("unexpected parameter"),
+        })
+    };
+    let get_ty = |id| {
+        tcx.normalize_erasing_regions(
+            TypingEnv::fully_monomorphized(),
+            tcx.type_of(id).instantiate(tcx, args_for(id, key, key)),
+        )
+    };
+    let range =
+        get_ty(tcx.parent(named("<core::ops::Range<KR> as key_range::KeyRange<K>>::key_bounds")));
+    let pair = get_ty(tcx.parent(named(
+        "<(core::ops::Bound<KR>, core::ops::Bound<KR>) as key_range::KeyRange<K>>::key_bounds",
+    )));
+    let full =
+        get_ty(tcx.parent(named("<core::ops::RangeFull as key_range::KeyRange<K>>::key_bounds")));
+    let mut pending = Vec::new();
+    for d in tcx.hir_crate_items(()).definitions() {
+        if !matches!(tcx.def_kind(d), DefKind::AssocFn | DefKind::Fn) {
+            continue;
+        }
+        let id = d.to_def_id();
+        let path = tcx.def_path_str(id);
+        let mut push = |owner, range| {
+            let args = args_for(id, owner, range);
+            let instance =
+                ty::Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), id, args)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(instance.def_id(), id);
+            pending.push(instance);
+        };
+        if is_root(&path) || boundary(&path) {
+            push(key, range);
+            if path.ends_with("::range") || path.ends_with("::range_owned") {
+                push(key, pair);
+            }
+            if path.ends_with("::range_owned") {
+                push(key, full);
+            }
+        }
+        if path == "table::ReadableTable::iter" || path == "table::ReadableTableMetadata::is_empty"
+        {
+            push(get_ty(named("table::Table")), range);
+            push(get_ty(named("table::ReadOnlyTable")), range);
+        }
+    }
+    assert_eq!(pending.len(), 43);
+    pending
+}
+fn is_root(path: &str) -> bool {
+    matches!(
+        method(path, ""),
+        Some("writeRange")
+            | Some("writeLowerBound")
+            | Some("writeUpperBound")
+            | Some("readRange")
+            | Some("readLowerBound")
+            | Some("readUpperBound")
+            | Some("writeGet")
+            | Some("writeFirst")
+            | Some("writeLast")
+            | Some("writeLen")
+            | Some("readGetOwned")
+            | Some("readRangeInBounds")
+            | Some("readRangeOwned")
+            | Some("writeRangeInBounds")
+            | Some("writePopFirst")
+            | Some("writePopLast")
+            | Some("writeInsert")
+            | Some("writeRemove")
+            | Some("borrowedNext")
+            | Some("borrowedNextBack")
+            | Some("ownedNext")
+            | Some("ownedNextBack")
+            | Some("cursorNext")
+            | Some("cursorPrev")
+            | Some("cursorPeekNext")
+            | Some("cursorPeekPrev")
+    )
+}
+
+fn method(path: &str, name: &str) -> Option<&'static str> {
+    Some(match path {
+        "table::ReadableTable::iter" => {
+            if name.contains("ReadOnlyTable<") {
+                "readIter"
+            } else {
+                "writeIter"
+            }
+        }
+        "table::ReadableTableMetadata::is_empty" => {
+            if name.contains("ReadOnlyTable<") {
+                "readEmpty"
+            } else {
+                "writeEmpty"
+            }
+        }
+        "<core::ops::Range<KR> as key_range::KeyRange<K>>::key_bounds" => "halfBounds",
+        "<core::ops::RangeFull as key_range::KeyRange<K>>::key_bounds" => "fullBounds",
+        "<table::OwnedRange<K, V> as core::iter::DoubleEndedIterator>::next_back" => {
+            "ownedNextBack"
+        }
+        "<table::OwnedRange<K, V> as core::iter::DoubleEndedIterator>::next_back::{closure#0}" => {
+            "ownedNextBackMap"
+        }
+        "<table::OwnedRange<K, V> as core::iter::DoubleEndedIterator>::next_back::{closure#0}::{closure#0}" => {
+            "ownedNextBackPair"
+        }
+        "<table::OwnedRange<K, V> as core::iter::Iterator>::next" => "ownedNext",
+        "<table::OwnedRange<K, V> as core::iter::Iterator>::next::{closure#0}" => "ownedNextMap",
+        "<table::OwnedRange<K, V> as core::iter::Iterator>::next::{closure#0}::{closure#0}" => {
+            "ownedNextPair"
+        }
+        "<table::Range<'_, K, V> as core::iter::DoubleEndedIterator>::next_back" => {
+            "borrowedNextBack"
+        }
+        "<table::Range<'_, K, V> as core::iter::DoubleEndedIterator>::next_back::{closure#0}" => {
+            "borrowedNextBackMap"
+        }
+        "<table::Range<'_, K, V> as core::iter::DoubleEndedIterator>::next_back::{closure#0}::{closure#0}" => {
+            "borrowedNextBackPair"
+        }
+        "<table::Range<'a, K, V> as core::iter::Iterator>::next" => "borrowedNext",
+        "<table::Range<'a, K, V> as core::iter::Iterator>::next::{closure#0}" => "borrowedNextMap",
+        "<table::Range<'a, K, V> as core::iter::Iterator>::next::{closure#0}::{closure#0}" => {
+            "borrowedNextPair"
+        }
+        "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>::lower_bound" => {
+            "readLowerBound"
+        }
+        "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>::lower_bound::{closure#0}" => {
+            "readLowerBoundMap"
+        }
+        "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>::range" => {
+            if name.contains("RangeFull") {
+                "readAll"
+            } else if name.contains("Bound<") {
+                "readPair"
+            } else {
+                "readRange"
+            }
+        }
+        "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>::upper_bound" => {
+            "readUpperBound"
+        }
+        "<table::ReadOnlyTable<K, V> as table::ReadableTable<K, V>>::upper_bound::{closure#0}" => {
+            "readUpperBoundMap"
+        }
+        "<table::ReadOnlyTable<K, V> as table::ReadableTableMetadata>::len" => "readLen",
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::first" => "writeFirst",
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::get" => "writeGet",
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::last" => "writeLast",
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::lower_bound" => "writeLowerBound",
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::lower_bound::{closure#0}" => {
+            "writeLowerBoundMap"
+        }
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::range" => {
+            if name.contains("RangeFull") {
+                "writeAll"
+            } else if name.contains("Bound<") {
+                "writePair"
+            } else {
+                "writeRange"
+            }
+        }
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::upper_bound" => "writeUpperBound",
+        "<table::Table<'_, K, V> as table::ReadableTable<K, V>>::upper_bound::{closure#0}" => {
+            "writeUpperBoundMap"
+        }
+        "<table::Table<'_, K, V> as table::ReadableTableMetadata>::len" => "writeLen",
+        "table::Cursor::<'_, K, V>::new" => "makeCursor",
+        "table::Cursor::<'a, K, V>::next" => "cursorNext",
+        "table::Cursor::<'a, K, V>::peek_next" => "cursorPeekNext",
+        "table::Cursor::<'a, K, V>::peek_prev" => "cursorPeekPrev",
+        "table::Cursor::<'a, K, V>::prev" => "cursorPrev",
+        "table::OwnedAccessGuard::<V>::new" => "makeOwnedAccessGuard",
+        "table::OwnedRange::<K, V>::new" => "makeOwnedRange",
+        "table::Range::<'_, K, V>::new" => "makeRange",
+        "table::ReadOnlyTable::<K, V>::get_owned" => "readGetOwned",
+        "table::ReadOnlyTable::<K, V>::get_owned::{closure#0}" => "readGetOwnedMap",
+        "table::ReadOnlyTable::<K, V>::range_in_bounds" => "readRangeInBounds",
+        "table::ReadOnlyTable::<K, V>::range_in_bounds::{closure#0}" => "readRangeInBoundsMap",
+        "table::ReadOnlyTable::<K, V>::range_owned" => {
+            if name.contains("RangeFull") {
+                "readAllOwned"
+            } else if name.contains("Bound<") {
+                "readPairOwned"
+            } else {
+                "readRangeOwned"
+            }
+        }
+        "table::Table::<'txn, K, V>::insert" => "writeInsert",
+        "table::Table::<'txn, K, V>::pop_first" => "writePopFirst",
+        "table::Table::<'txn, K, V>::pop_last" => "writePopLast",
+        "table::Table::<'txn, K, V>::range_in_bounds" => "writeRangeInBounds",
+        "table::Table::<'txn, K, V>::range_in_bounds::{closure#0}" => "writeRangeInBoundsMap",
+        "table::Table::<'txn, K, V>::remove" => "writeRemove",
+        "table::bound_to_bytes" => "packBound",
+        "tree_store::btree::BtreeMut::<K, V>::cursor" => "mutCursor",
+        "tree_store::btree::BtreeMut::<K, V>::first" => "mutFirst",
+        "tree_store::btree::BtreeMut::<K, V>::get" => "mutGet",
+        "tree_store::btree::BtreeMut::<K, V>::get_root" => "mutGetRoot",
+        "tree_store::btree::BtreeMut::<K, V>::insert" => "mutInsert",
+        "tree_store::btree::BtreeMut::<K, V>::last" => "mutLast",
+        "tree_store::btree::BtreeMut::<K, V>::len" => "mutLen",
+        "tree_store::btree::BtreeMut::<K, V>::pop_first" => "mutPopFirst",
+        "tree_store::btree::BtreeMut::<K, V>::pop_first::{closure#0}" => "mutPopFirstMap",
+        "tree_store::btree::BtreeMut::<K, V>::pop_last" => "mutPopLast",
+        "tree_store::btree::BtreeMut::<K, V>::pop_last::{closure#0}" => "mutPopLastMap",
+        "tree_store::btree::BtreeMut::<K, V>::range_bounds" => "mutRangeBounds",
+        "tree_store::btree::BtreeMut::<K, V>::read_tree" => "mutReadTree",
+        "tree_store::btree::BtreeMut::<K, V>::remove" => "mutRemove",
+        "tree_store::btree_iters::EntryGuard::<K, V>::into_raw" => "entryParts",
+        "<(core::ops::Bound<KR>, core::ops::Bound<KR>) as key_range::KeyRange<K>>::key_bounds" => {
+            "pairBounds"
+        }
+        "tree_store::btree_iters::encode_bounds" => {
+            if name.contains("Bound<") {
+                "encodePair"
+            } else {
+                "encodeHalf"
+            }
+        }
+        "tree_store::btree_iters::encode_bounds::{closure#0}" => {
+            if name.contains("Bound<") {
+                "pairKey"
+            } else {
+                "halfKey"
+            }
+        }
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::seek_lower_bound" => "btLower",
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::seek_upper_bound" => "btUpper",
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::new" => "btNew",
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::new::{closure#0}" => "btOpen",
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::next" => "btNext",
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::prev" => "btPrev",
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::peek_next" => "btPeekNext",
+        "tree_store::btree_cursor::BtreeCursor::<K, V>::peek_prev" => "btPeekPrev",
+        "tree_store::btree_cursor::Position::<'a>::from_lower_bound" => "fromLower",
+        "tree_store::btree_cursor::Position::<'a>::from_upper_bound" => "fromUpper",
+        "tree_store::btree::Btree::<K, V>::cursor" => "openCursor",
+        "tree_store::btree_cursor::entry_guards" => "entryGuards",
+        "tree_store::btree_base::check_entry_lengths" => "checkLengths",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::pop_leaf_entry" => "popLeaf",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::remove_next" => "cutNext",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::remove_prev" => "cutPrev",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::remove_leaf_entry" => "removeLeaf",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::seek_to" => "seekTo",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::ensure_has_entry" => "ensureRow",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::new" => "startMut",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::mutate_helper" => "editCursor",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::with_state" => "newState",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::check_not_poisoned" => "clean",
+        "tree_store::btree_cursor::CursorPosition::has_entry" => "hasEntry",
+        "tree_store::btree_cursor::Branch::into_parts" => "intoParts",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::seek_to::{closure#0}" => "seekFetch",
+        _ => return None,
+    })
+}
+// These calls have their own executions and state transitions. Preserve
+// the resolved target on the caller, as for the scan and update services.
+fn boundary(path: &str) -> bool {
+    matches!(
+        method(path, ""),
+        Some("checkLengths")
+            | Some("cutNext")
+            | Some("cutPrev")
+            | Some("ensureRow")
+            | Some("hasEntry")
+            | Some("intoParts")
+            | Some("popLeaf")
+            | Some("seekTo")
+            | Some("startMut")
+    )
+}
+
+fn service(path: &str) -> &'static str {
+    match path {
+        "<T as core::borrow::Borrow<T>>::borrow" => "borrow",
+        "<alloc::sync::Arc<T, A> as core::clone::Clone>::clone" => "cloneTx",
+        "<alloc::sync::Arc<T, A> as core::ops::Deref>::deref" => "deref",
+        "<core::result::Result<T, E> as core::ops::Try>::branch" => "branch",
+        "<core::result::Result<T, F> as core::ops::FromResidual<core::result::Result<core::convert::Infallible, E>>>::from_residual" => {
+            "residual"
+        }
+        "<tree_store::btree_cursor_range::BtreeCursorRange<K, V> as core::iter::DoubleEndedIterator>::next_back" => {
+            "back"
+        }
+        "<tree_store::btree_cursor_range::BtreeCursorRange<K, V> as core::iter::Iterator>::next" => {
+            "front"
+        }
+        "<tree_store::page_store::base::PageImpl as core::clone::Clone>::clone" => "clonePage",
+        "<tree_store::page_store::base::ScopedBorrow<'a> as core::default::Default>::default" => {
+            "lifetime"
+        }
+        "<&[u8] as types::Value>::as_bytes" | "<u64 as types::Value>::as_bytes" => "encode",
+        "alloc::slice::<impl [T]>::to_vec" => "toVec",
+        "alloc::vec::Vec::<T, A>::as_slice" => "slice",
+        "<&T as core::convert::AsRef<U>>::as_ref"
+        | "core::array::<impl core::convert::AsRef<[T]> for [T; N]>::as_ref" => "arrayRef",
+        "core::ops::Bound::<T>::as_ref" => "boundRef",
+        "core::ops::Bound::<T>::map" => "mapBound",
+        "core::option::Option::<T>::map" => "mapOption",
+        "core::result::Result::<T, E>::and_then" => "bindResult",
+        "core::result::Result::<T, E>::map" => "mapResult",
+        "core::slice::<impl [T]>::len" => "length",
+        "transactions::WriteTransaction::transaction_guard" => "transaction",
+        "tree_store::btree::Btree::<K, V>::first" => "first",
+        "tree_store::btree::Btree::<K, V>::get" => "get",
+        "tree_store::btree::Btree::<K, V>::last" => "last",
+        "tree_store::btree::Btree::<K, V>::len" => "len",
+        "tree_store::btree::Btree::<K, V>::new" => "fresh",
+        "tree_store::btree::Btree::<K, V>::range_bounds" => "range",
+        "tree_store::btree::merge_freed_pages" => "merge",
+        "tree_store::btree_base::AccessGuard::<'a, V>::with_page" => "guard",
+        "tree_store::btree_base::check_entry_lengths" => "validate",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::new" => "newMut",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::remove_next" => "removeNext",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::remove_prev" => "removePrev",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::seek_to" => "seek",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::delete" => "delete",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::insert" => "insert",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::new" => "newEdit",
+        "tree_store::page_store::page_manager::PageAllocator::resolver" => "resolver",
+        "<(core::ops::Bound<T>, core::ops::Bound<T>) as core::ops::RangeBounds<T>>::start_bound" => {
+            "pairStart"
+        }
+        "<(core::ops::Bound<T>, core::ops::Bound<T>) as core::ops::RangeBounds<T>>::end_bound" => {
+            "pairEnd"
+        }
+        "<core::ops::Range<T> as core::ops::RangeBounds<T>>::start_bound" => "halfStart",
+        "<core::ops::Range<T> as core::ops::RangeBounds<T>>::end_bound" => "halfEnd",
+        "<tree_store::page_store::page_manager::PageResolver as core::clone::Clone>::clone" => {
+            "cloneResolver"
+        }
+        "tree_store::btree_cursor::Cursor::<K, V>::new" => "newCursor",
+        "tree_store::btree_cursor::Cursor::<K, V>::next" => "stepNext",
+        "tree_store::btree_cursor::Cursor::<K, V>::prev" => "stepPrev",
+        "tree_store::btree_cursor::Cursor::<K, V>::peek_next" => "peekNext",
+        "tree_store::btree_cursor::Cursor::<K, V>::peek_prev" => "peekPrev",
+        "tree_store::btree_cursor::Cursor::<K, V>::seek_to" => "position",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::advance_past_closed_leaf" => {
+            "adjacent"
+        }
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::check_pending_removals" => "pending",
+        "tree_store::btree_cursor::CursorMut::<'a, 'b, K, V>::ensure_has_entry" => "ensureRow",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::apply_child_deletion_result" => {
+            "repair"
+        }
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::finish_deletion" => "commitEdit",
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::delete_leaf_at_position" => {
+            "eraseSlot"
+        }
+        "tree_store::btree_mutator::MutateHelper::<'a, 'b, K, V>::pop_leaf_entry" => "popLeaf",
+        "tree_store::btree_cursor::CursorPosition::has_entry" => "hasEntry",
+        "tree_store::btree_cursor::descend_to_position" => "descend",
+        "tree_store::page_store::page_manager::PageAllocator::get_page" => "getPage",
+        "tree_store::btree_base::check_fixed_width" => "width",
+        "core::panicking::panic" => "abort",
+        "core::option::Option::<T>::as_ref" => "optionRef",
+        "core::option::Option::<T>::expect" => "expect",
+        "core::option::Option::<T>::is_none" => "isNone",
+        "core::option::Option::<T>::take" => "take",
+        "core::iter::Iterator::rev" => "rev",
+        "core::iter::Iterator::map" => "mapParts",
+        "core::iter::Iterator::collect" => "collect",
+        "alloc::vec::Vec::<T>::new" => "makePath",
+        "alloc::vec::Vec::<T, A>::is_empty" => "vecEmpty",
+        "<I as core::iter::IntoIterator>::into_iter" => "intoIter",
+        "<alloc::vec::Vec<T, A> as core::iter::IntoIterator>::into_iter" => "intoIter",
+        "<core::iter::Rev<I> as core::iter::Iterator>::next" => "revNext",
+        "<tree_store::btree_cursor::CursorState as core::default::Default>::default" => "initial",
+        _ => panic!("unexpected service {path}"),
+    }
+}
+fn check_layout<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>, checked: &mut BTreeSet<String>) {
+    let ty::Adt(adt, _) = *ty.peel_refs().kind() else { return };
+    let path = tcx.def_path_str(adt.did());
+    if checked.contains(&path) {
+        return;
+    }
+    let (variants, names): (bool, &[&str]) = match path.as_str() {
+        "tree_store::btree_cursor::BtreeCursor" => (false, &["inner"]),
+        "tree_store::btree::Btree" => (
+            false,
+            &[
+                "mem",
+                "transaction_guard",
+                "cached_root",
+                "root",
+                "hint",
+                "_key_type",
+                "_value_type",
+            ],
+        ),
+        "tree_store::btree_base::BtreeHeader" => (false, &["root", "checksum", "length"]),
+        "table::Table" => (false, &["name", "transaction", "tree"]),
+        "table::ReadOnlyTable" => (false, &["name", "tree", "transaction_guard"]),
+        "table::OwnedAccessGuard" => (false, &["inner", "_transaction_guard"]),
+        "table::Range" | "table::Cursor" => (false, &["inner", "_transaction_guard", "_lifetime"]),
+        "table::OwnedRange" => (false, &["inner", "transaction_guard"]),
+        "tree_store::btree::BtreeMut" => (
+            false,
+            &[
+                "page_allocator",
+                "transaction_guard",
+                "root",
+                "freed_pages",
+                "local_freed",
+                "allocated_pages",
+                "_key_type",
+                "_value_type",
+            ],
+        ),
+        "tree_store::page_store::base::PageHint" => (true, &["None", "Clean", "NoReuse"]),
+        "tree_store::btree_cursor::Position" => (true, &["Start", "End", "Before", "After"]),
+        "tree_store::btree_iters::EntryGuard" => {
+            (false, &["page", "key_range", "value_range", "_key_type", "_value_type"])
+        }
+        "core::ops::Range" => (false, &["start", "end"]),
+        "core::ops::Bound" => (true, &["Included", "Excluded", "Unbounded"]),
+        "core::option::Option" => (true, &["None", "Some"]),
+        "core::result::Result" => (true, &["Ok", "Err"]),
+        "core::ops::ControlFlow" => (true, &["Continue", "Break"]),
+        "tree_store::btree_cursor::CursorMut" => (
+            false,
+            &[
+                "root",
+                "page_allocator",
+                "freed",
+                "allocated",
+                "state",
+                "_key_type",
+                "_value_type",
+                "_lifetime",
+            ],
+        ),
+        "tree_store::btree_cursor::CursorState" => (
+            false,
+            &[
+                "position",
+                "removed_indexes",
+                "detached_guards",
+                "poisoned",
+                "leaf_run_rewrite",
+                "insert_run",
+            ],
+        ),
+        "tree_store::btree_cursor::CursorPosition" => (false, &["path", "leaf"]),
+        "tree_store::btree_cursor::Branch" => (false, &["page", "child_index"]),
+        "tree_store::btree_cursor::Leaf" => (false, &["page", "position", "len"]),
+        "tree_store::btree_cursor::Direction" => (true, &["Next", "Previous"]),
+        "tree_store::btree_mutator::MutateHelper" => (
+            false,
+            &[
+                "root",
+                "page_allocator",
+                "freed",
+                "allocated",
+                "_key_type",
+                "_value_type",
+                "_lifetime",
+            ],
+        ),
+        _ => return,
+    };
+    if variants {
+        assert!(adt.is_enum());
+        assert_eq!(adt.variants().len(), names.len());
+        for (i, variant) in adt.variants().iter_enumerated() {
+            assert_eq!(variant.name.as_str(), names[i.as_usize()], "{path}");
+            let bits = u128::from(i.as_u32());
+            assert_eq!(adt.discriminant_for_variant(tcx, i).val, bits, "{path}");
+        }
+    } else {
+        assert!(adt.is_struct());
+        let fields = &adt.non_enum_variant().fields;
+        assert_eq!(fields.len(), names.len());
+        for (f, name) in fields.iter().zip(names) {
+            assert_eq!(f.name.as_str(), *name, "{path}");
+        }
+    }
+    checked.insert(path);
+}
+
+fn list(xs: impl Iterator<Item = String>) -> String {
+    format!("[{}]", xs.collect::<Vec<_>>().join(", "))
+}
+
+// No source text can become an identifier or expression in the witness.
+fn literal(s: &str) -> String {
+    assert!(s.bytes().all(|b| b == b' ' || (b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))));
+    format!("\"{s}\"")
+}
+
+fn place(p: mir::Place<'_>) -> String {
+    let parts = list(p.projection.iter().map(|elem| match elem {
+        mir::ProjectionElem::Deref => ".deref".into(),
+        mir::ProjectionElem::Field(f, _) => format!(".field {}", f.as_u32()),
+        mir::ProjectionElem::Downcast(_, v) => format!(".variant {}", v.as_u32()),
+        _ => panic!("unknown projection {p:?}"),
+    }));
+    format!("⟨{}, {parts}⟩", p.local.as_u32())
+}
+
+fn arg<'tcx>(tcx: TyCtxt<'tcx>, op: &mir::Operand<'tcx>) -> String {
+    let env = TypingEnv::fully_monomorphized();
+    match op {
+        mir::Operand::Copy(p) => format!(".copy {}", place(*p)),
+        mir::Operand::Move(p) => format!(".move {}", place(*p)),
+        mir::Operand::Constant(c) if c.const_.ty().is_unit() => ".unit".into(),
+        mir::Operand::Constant(c) => match *c.const_.ty().kind() {
+            ty::Bool | ty::Uint(ty::UintTy::Usize | ty::UintTy::U64) => {
+                let n = c.const_.try_eval_scalar_int(tcx, env).unwrap();
+                format!(".bits {}", n.to_bits_unchecked())
+            }
+            ty::FnDef(id, _)
+                if tcx.def_path_str(id) == "tree_store::btree_cursor::entry_guards" =>
+            {
+                ".unit".into()
+            }
+            ty::Ref(_, t, _) if t.is_str() => ".text".into(),
+            ty::FnDef(id, _)
+                if tcx.def_path_str(id) == "tree_store::btree_cursor::Branch::into_parts" =>
+            {
+                ".someFn".into()
+            }
+            t => panic!("unexpected constant {t:?}"),
+        },
+        _ => panic!("unexpected operand {op:?}"),
+    }
+}
+
+fn expression<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    rv: &mir::Rvalue<'tcx>,
+    pending: &mut Vec<ty::Instance<'tcx>>,
+) -> String {
+    use mir::Rvalue::*;
+    match rv {
+        Use(op, retag) => format!(".use ({}) {}", arg(tcx, op), retag.yes()),
+        Ref(_, kind, p) => {
+            let mutable = match kind {
+                mir::BorrowKind::Shared => false,
+                mir::BorrowKind::Mut { .. } => true,
+                _ => panic!("unexpected borrow {kind:?}"),
+            };
+            format!(".borrow {} {mutable}", place(*p))
+        }
+        Discriminant(p) => format!(".discr {}", place(*p)),
+        BinaryOp(op, pair) => {
+            let name = match op {
+                mir::BinOp::Eq => "eq",
+                mir::BinOp::Gt => "gt",
+                mir::BinOp::Lt => "lt",
+                mir::BinOp::AddWithOverflow => "add",
+                mir::BinOp::SubWithOverflow => "sub",
+                _ => panic!("unexpected op {op:?}"),
+            };
+            format!(".binary .{name} ({}) ({})", arg(tcx, &pair.0), arg(tcx, &pair.1))
+        }
+        Aggregate(kind, fields) => {
+            let args = list(fields.iter().map(|op| arg(tcx, op)));
+            let tag = match &**kind {
+                mir::AggregateKind::Tuple => "none".to_owned(),
+                mir::AggregateKind::Closure(id, ga) => {
+                    // A map site resolves its one statically typed closure.
+                    // Carry the actual captures, in the compiler's field order.
+                    pending.push(ty::Instance::new_raw(*id, ga));
+                    "none".to_owned()
+                }
+                mir::AggregateKind::Adt(id, v, _, _, None) => {
+                    let adt = tcx.adt_def(*id);
+                    if adt.is_enum() {
+                        let discr = adt.discriminant_for_variant(tcx, *v);
+                        assert_eq!(discr.val, u128::from(v.as_u32()));
+                        format!("(some {})", v.as_u32())
+                    } else {
+                        assert!(adt.is_struct());
+                        "none".to_owned()
+                    }
+                }
+                _ => panic!("unexpected aggregate {kind:?}"),
+            };
+            format!(".aggregate {tag} {args}")
+        }
+        _ => panic!("unexpected expression {rv:?}"),
+    }
+}
+
+fn statement<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    stmt: &mir::Statement<'tcx>,
+    pending: &mut Vec<ty::Instance<'tcx>>,
+) -> String {
+    match &stmt.kind {
+        mir::StatementKind::Assign(pair) => {
+            format!(".assign {} ({})", place(pair.0), expression(tcx, &pair.1, pending))
+        }
+        mir::StatementKind::StorageLive(i) => format!(".live {}", i.as_u32()),
+        mir::StatementKind::StorageDead(i) => format!(".dead {}", i.as_u32()),
+        mir::StatementKind::PlaceMention(p) => format!(".mention {}", place(**p)),
+        _ => panic!("unexpected statement {stmt:?}"),
+    }
+}
+
+fn blocks<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    body: &mir::Body<'tcx>,
+    pending: &mut Vec<ty::Instance<'tcx>>,
+) -> (String, String) {
+    use mir::TerminatorKind::*;
+    let mut targets = Vec::new();
+    let mut code = Vec::new();
+    for (pc, block) in body.basic_blocks.iter_enumerated() {
+        assert!(!block.is_cleanup);
+        let stmts = list(block.statements.iter().map(|s| statement(tcx, s, pending)));
+        let exit = match &block.terminator().kind {
+            Goto { target } => format!(".jump {}", target.as_u32()),
+            Return => ".done".into(),
+            Unreachable => ".dead".into(),
+            Drop {
+                place: p,
+                target,
+                unwind: mir::UnwindAction::Unreachable,
+                drop: None,
+                async_fut: None,
+                replace,
+            } => format!(".drop {} {replace} {}", place(*p), target.as_u32()),
+            Assert { cond, expected, target, unwind: mir::UnwindAction::Unreachable, .. } => {
+                format!(".check ({}) {expected} {}", arg(tcx, cond), target.as_u32())
+            }
+            SwitchInt { discr, targets } => {
+                let arms = list(targets.iter().map(|(n, p)| format!("({n}, {})", p.as_u32())));
+                format!(".switch ({}) {arms} {}", arg(tcx, discr), targets.otherwise().as_u32())
+            }
+            Call {
+                func,
+                args,
+                destination,
+                target,
+                unwind: mir::UnwindAction::Unreachable,
+                ..
+            } => {
+                assert!(matches!(func, mir::Operand::Constant(_)));
+                let ty::FnDef(id, ga) = *func.ty(&body.local_decls, tcx).kind() else {
+                    panic!("indirect call")
+                };
+                let inst = ty::Instance::try_resolve(tcx, TypingEnv::fully_monomorphized(), id, ga)
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(inst.def, ty::InstanceKind::Item(_)), "{inst:?}");
+                let path = tcx.def_path_str(inst.def_id());
+                let name = tcx.def_path_str_with_args(inst.def_id(), inst.args);
+                let site = if let Some(role) = method(&path, &name).filter(|_| !boundary(&path)) {
+                    pending.push(inst);
+                    format!("(.invoke .{role})")
+                } else {
+                    let op = service(&path);
+                    if matches!(op, "mapBound" | "mapOption" | "mapResult" | "bindResult") {
+                        let closure = args[1].node.ty(&body.local_decls, tcx);
+                        let (id, ga) = match *closure.kind() {
+                            ty::Closure(id, ga) => (id, ga),
+                            ty::FnDef(id, ga) => {
+                                assert_eq!(op, "mapOption");
+                                assert_eq!(
+                                    tcx.def_path_str(id),
+                                    "tree_store::btree_cursor::entry_guards"
+                                );
+                                pending.push(ty::Instance::new_raw(id, ga));
+                                (id, ga)
+                            }
+                            _ => panic!("unexpected map"),
+                        };
+                        assert!(inst.args.types().any(|ty| ty == closure));
+                        let role =
+                            method(&tcx.def_path_str(id), &tcx.def_path_str_with_args(id, ga))
+                                .unwrap();
+                        if matches!(*closure.kind(), ty::FnDef(..)) {
+                            format!("(.mapFunction .{role})")
+                        } else {
+                            format!("(.{op} .{role})")
+                        }
+                    } else {
+                        format!("(.service .{op})")
+                    }
+                };
+                targets.push(format!("({}, {})", pc.as_u32(), literal(&name)));
+                let args = list(args.iter().map(|a| arg(tcx, &a.node)));
+                if let Some(next) = target {
+                    format!(
+                        ".call {site} {args} {} {}",
+                        destination.as_local().unwrap().as_u32(),
+                        next.as_u32()
+                    )
+                } else {
+                    assert_eq!(site, "(.service .abort)");
+                    format!(".abort {args}")
+                }
+            }
+            other => panic!("unexpected terminator {other:?}"),
+        };
+        code.push(format!("⟨{stmts}, {exit}⟩"));
+    }
+    (format!("[{}]", code.join(",\n   ")), list(targets.into_iter()))
+}
+
+#[derive(Default)]
+struct Driver {
+    bodies: BTreeMap<&'static str, (usize, String)>,
+    definitions: String,
+}
+
+impl Driver {
+    fn visit<'tcx>(&mut self, tcx: TyCtxt<'tcx>, suffix: &str, ty: ty::Ty<'tcx>) {
+        let env = TypingEnv::fully_monomorphized();
+        let mut pending = methods(tcx, ty);
+        let mut seen = BTreeMap::new();
+        let mut roles = BTreeSet::new();
+
+        let mut checked = BTreeSet::new();
+        let mut ids = Vec::new();
+        while let Some(inst) = pending.pop() {
+            let id = inst.def_id();
+            let name = tcx.def_path_str_with_args(id, inst.args);
+            if let Some(previous) = seen.insert(name.clone(), inst) {
+                assert_eq!(previous, inst, "ambiguous instance {name}");
+                continue;
+            }
+            assert!(matches!(inst.def, ty::InstanceKind::Item(_)));
+            let path = tcx.def_path_str(id);
+            let role = method(&path, &name).unwrap_or_else(|| panic!("unmapped {path}"));
+            roles.insert(role);
+            let mir = tcx.mir_drops_elaborated_and_const_checked(id.expect_local()).borrow();
+            assert!(mir.phase == mir::MirPhase::Runtime(mir::RuntimePhase::PostCleanup));
+            assert!(mir.injection_phase.is_none() && mir.tainted_by_errors.is_none());
+            assert!(mir.coroutine.is_none() && mir.spread_arg.is_none());
+            assert!(mir.local_decls.len() < 1000);
+            let body = inst
+                .try_instantiate_mir_and_normalize_erasing_regions(
+                    tcx,
+                    env,
+                    ty::EarlyBinder::bind(mir.clone()),
+                )
+                .unwrap();
+            let types = list(body.local_decls.iter().map(|t| {
+                let ty = t.ty;
+                assert!(!ty.has_non_region_param() && !ty.has_non_region_infer());
+                assert!(!ty.references_error() && !ty.has_escaping_bound_vars());
+
+                check_layout(tcx, ty, &mut checked);
+                literal(&ty.to_string())
+            }));
+            let (code, targets) = blocks(tcx, &body, &mut pending);
+            let count = body.arg_count;
+            if let Some((prev_count, prev_code)) = self.bodies.get(role) {
+                assert_eq!(*prev_count, count);
+                assert_eq!(prev_code, &code, "different value or control operands for {name}");
+            } else {
+                self.bodies.insert(role, (count, code));
+            }
+            let definition = literal(&path);
+            let identity = literal(&name);
+            let entry = format!("{suffix}{}", ids.len());
+            self.definitions.push_str(&format!(
+                "def {entry} : Instance :=\n  ⟨{definition}, {identity}, .{role}, {count}, {types}, {targets}, {role}Code⟩\n\n"
+            ));
+            ids.push(entry);
+        }
+
+        assert_eq!(checked.len(), 25, "{checked:?}");
+        assert_eq!(ids.len(), 105);
+        assert_eq!(roles.len(), 105);
+        self.definitions
+            .push_str(&format!("def {suffix} : List Instance := {}\n\n", list(ids.into_iter())));
+    }
+}
+
+impl rustc_driver::Callbacks for Driver {
+    fn after_analysis<'tcx>(
+        &mut self,
+        _: &rustc_interface::interface::Compiler,
+        tcx: TyCtxt<'tcx>,
+    ) -> rustc_driver::Compilation {
+        assert!(tcx.dcx().has_errors().is_none());
+        assert!(matches!(
+            &tcx.sess.opts.target_triple,
+            rustc_target::spec::TargetTuple::TargetTuple(t) if t == "x86_64-unknown-linux-gnu"
+        ));
+        assert_eq!(tcx.data_layout.pointer_size().bits(), 64);
+        assert_eq!(tcx.sess.panic_strategy(), rustc_target::spec::PanicStrategy::Abort);
+        assert!(tcx.sess.overflow_checks() && !tcx.sess.opts.debug_assertions);
+        assert!(tcx.sess.opts.unstable_opts.mir_preserve_ub && !tcx.sess.ub_checks());
+        assert_eq!(tcx.sess.mir_opt_level(), 0);
+        assert_eq!(tcx.sess.opts.optimize, rustc_session::config::OptLevel::No);
+        self.visit(tcx, "words", tcx.types.u64);
+        let bytes =
+            ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, ty::Ty::new_slice(tcx, tcx.types.u8));
+        self.visit(tcx, "slices", bytes);
+        assert!(tcx.dcx().has_errors().is_none());
+        rustc_driver::Compilation::Stop
+    }
+}
+
+fn main() {
+    let mut driver = Driver::default();
+    rustc_driver::run_compiler(&std::env::args().collect::<Vec<_>>(), &mut driver);
+    assert_eq!(driver.bodies.len(), 105);
+    println!("prelude\nimport TableCodeSpec\n\nnamespace TableApi.Mir\n");
+    for (role, (_, code)) in &driver.bodies {
+        println!("def {role}Code : List Block :=\n  {code}\n");
+    }
+    println!("def code : Method → List Block");
+    for role in driver.bodies.keys() {
+        println!("  | .{role} => {role}Code");
+    }
+    println!("\ndef arity : Method → Nat");
+    for (role, (count, _)) in &driver.bodies {
+        println!("  | .{role} => {count}");
+    }
+    println!("\n{}end TableApi.Mir", driver.definitions);
+}

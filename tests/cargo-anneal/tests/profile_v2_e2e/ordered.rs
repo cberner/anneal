@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 38, Some(&TABLE_READS));
+            include(source, 39, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -761,11 +761,33 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutTreeSpec,
         MutVisitSpec,
         MutReadSpec,
+        MutPopSpec,
+        MutDeleteSpec,
         MutSpec,
     );
     modules!(
-        add, "proof", "mutable", MutUnique, MutBasic, MutPublic, MutAttach, MutSeek, MutOpen,
-        MutSearch, MutEnsure, MutPrepare, MutLeaf, MutBrowse, MutObserve, MutVerify,
+        add,
+        "proof",
+        "mutable",
+        MutUnique,
+        MutBasic,
+        MutPublic,
+        MutAttach,
+        MutSeek,
+        MutOpen,
+        MutSearch,
+        MutEnsure,
+        MutPrepare,
+        MutLeaf,
+        MutBrowse,
+        MutObserve,
+        MutPop,
+        MutErase,
+        MutReturned,
+        MutDeleted,
+        MutCommit,
+        MutDelete,
+        MutVerify,
     );
     relocate_modules(&mut add);
     modules!(
@@ -2460,7 +2482,7 @@ impl Scope {
         on the resulting tree.";
         const CURSOR: &str = "MutCursor.Law checks the specialized public calls \
         using the pinned value projection in MutMir. The proof assumes valid loans \
-        and moves, finite allocation, matching encodings, noninterfering releases \
+        and moves, finite allocation, matching encodings, no unmodeled drops \
         and the listed finite data and storage services. It tracks both mutable \
         inputs and outputs. The wrappers propagate inner results and latch errors. \
         A poison call prevents commit. Drop after close runs the captured destructor. \
@@ -2468,7 +2490,10 @@ impl Scope {
         descent uses the scan resolver with the mutable cursor's page hint. \
         With no pending edits, the advance service follows move_to_adjacent_leaf \
         and entry_ref supplies both ranges from the scan entry projection. \
-        Guard reads require a live lease on the shared allocation.";
+        Guard reads require a live lease on the old allocation. Removal uses \
+        key_data at that slot and pop_leaf_entry on that path. Successful plans \
+        supply ownership and allocation grants. Drop completes a pending leaf \
+        edit before the next cursor operation. A storage error gives no new map.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -2908,7 +2933,8 @@ fn ordered_disclosures_cover_each_specification() {
         "-- anneal-assumes public get uses reflexive Borrow on u64 or byte slices.",
         "-- anneal-assumes mutable table loans preserve the root and cursor state.",
         "-- anneal-assumes faithful cursor values, tags, box addresses and moves.",
-        "-- anneal-assumes finite allocations and noninterfering releases and drops.",
+        "-- anneal-assumes finite allocations and no unmodeled drop effects.",
+        "-- anneal-assumes removal guards drop before the next cursor operation.",
         "-- anneal-assumes reflexive Borrow, matching encodings and widths for edits.",
         "-- anneal-assumes the finite data and storage services in mutable traces.",
         "-- anneal-assumes buffer front and back return the stored end pairs.",
@@ -4474,6 +4500,14 @@ receipt_rejections! {
         "missing MutVisitSpec declaration MutCursor.Adjacent";
     retained_pair_requires_mutable_lease("MutCursor.Delivers") =>
         "missing MutReadSpec declaration MutCursor.Delivers";
+    retained_pair_requires_mutable_removal("MutCursor.Removing") =>
+        "missing MutDeleteSpec declaration MutCursor.Removing";
+    retained_pair_requires_mutable_removed_key("MutCursor.KeyReads") =>
+        "missing MutDeleteSpec declaration MutCursor.KeyReads";
+    retained_pair_requires_mutable_install("MutCursor.Applied") =>
+        "missing MutDeleteSpec declaration MutCursor.Applied";
+    retained_pair_requires_mutable_reseek("MutCursor.Deleted") =>
+        "missing MutDeleteSpec declaration MutCursor.Deleted";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

@@ -43,50 +43,50 @@ def openRange (tree : Data) (a b : Endpoint Bytes) (out : Data) : Event :=
 
 -- Distinguish failure to acquire the write-side snapshot from failure
 -- of the common range constructor. In either case no iterator escapes.
-structure Opens (h : Handles) (root tree q : Data) (a b : Endpoint Bytes)
+structure Opens (h : Handles) (root : Data) (tree : Nat → Data) (q : Data) (a b : Endpoint Bytes)
     (read write keep : Method) : Prop where
-  reader : Run read [TableRead.table h.name tree, q]
-    [openRange tree a b (ok handle), retain] (ok borrowed)
-  lasting : Run keep [TableRead.table h.name tree, q]
-    [openRange tree a b (ok handle), retain, retain] (ok owned)
+  reader : ∀ hint, Run read [TableRead.table h.name (tree hint), q]
+    [openRange (tree hint) a b (ok handle), retain] (ok borrowed)
+  lasting : ∀ hint, Run keep [TableRead.table h.name (tree hint), q]
+    [openRange (tree hint) a b (ok handle), retain, retain] (ok owned)
   writerRun : Run write [writer h root, q]
-    (opening h root (ok tree) ++ [openRange tree a b (ok handle), borrowTx])
+    (opening h root (ok (tree 0)) ++ [openRange (tree 0) a b (ok handle), borrowTx])
     (ok borrowed)
   rootError : ∀ e, Run write [writer h root, q] (opening h root (err e)) (err e)
   failed : ∀ e,
-    let attempt := openRange tree a b (err e)
-    Run read [TableRead.table h.name tree, q] [attempt] (err e) ∧
-    Run keep [TableRead.table h.name tree, q] [attempt] (err e) ∧
-    Run write [writer h root, q] (opening h root (ok tree) ++ [attempt]) (err e)
+    let attempt := fun hint => openRange (tree hint) a b (err e)
+    (∀ hint, Run read [TableRead.table h.name (tree hint), q] [attempt hint] (err e)) ∧
+    (∀ hint, Run keep [TableRead.table h.name (tree hint), q] [attempt hint] (err e)) ∧
+    Run write [writer h root, q] (opening h root (ok (tree 0)) ++ [attempt 0]) (err e)
 
-def Full (h : Handles) (root tree : Data) :=
-  let start := openRange tree .unbounded .unbounded
+def Full (h : Handles) (root : Data) (tree : Nat → Data) :=
+  let start := fun hint => openRange (tree hint) .unbounded .unbounded
   Opens h root tree unit .unbounded .unbounded .readAll .writeAll .readAllOwned ∧
-  Run .readIter [TableRead.table h.name tree] [start (ok handle), retain] (ok borrowed) ∧
-  Run .writeIter [writer h root] (opening h root (ok tree) ++
-    [start (ok handle), borrowTx]) (ok borrowed) ∧
-  ∀ e, Run .readIter [TableRead.table h.name tree] [start (err e)] (err e) ∧
+  (∀ hint, Run .readIter [TableRead.table h.name (tree hint)]
+    [start hint (ok handle), retain] (ok borrowed)) ∧
+  Run .writeIter [writer h root] (opening h root (ok (tree 0)) ++
+    [start 0 (ok handle), borrowTx]) (ok borrowed) ∧
+  ∀ e, (∀ hint, Run .readIter [TableRead.table h.name (tree hint)] [start hint (err e)] (err e)) ∧
     Run .writeIter [writer h root] (opening h root (err e)) (err e) ∧
-    Run .writeIter [writer h root] (opening h root (ok tree) ++ [start (err e)]) (err e)
+    Run .writeIter [writer h root] (opening h root (ok (tree 0)) ++ [start 0 (err e)]) (err e)
 
-def PairOpen (h : Handles) (root tree : Data) (f : Bool) (a b : Endpoint (Key f)) :=
+def PairOpen (h : Handles) (root : Data) (tree : Nat → Data) (f : Bool) (a b : Endpoint (Key f)) :=
   Opens h root tree (.fields [input f a, input f b]) (encoded f a) (encoded f b)
     .readPair .writePair .readPairOwned
 
-def HalfOpen (h : Handles) (root tree : Data) (f : Bool) (x y : Key f) :=
+def HalfOpen (h : Handles) (root : Data) (tree : Nat → Data) (f : Bool) (x y : Key f) :=
   Opens h root tree (.fields [value f x, value f y])
     (.included (bytes f x)) (.excluded (bytes f y)) .readRange .writeRange .readRangeOwned
 
 -- Source identifies the live receiver and proves the MIR constructor
 -- call behind the mutable table's read_tree, including the error arm.
-def Source (f : Bool) (s : Store) (sum : Nat) : Option View → Data → Data → Prop
-  | none, root, tree => root = absent ∧ tree = receiver (request sum).hint absent absent ∧
-      Empty (request sum) f
+def Source (f : Bool) (s : Store) (sum : Nat) : Option View → Data → (Nat → Data) → Prop
+  | none, root, tree => root = absent ∧ tree = emptyTree ∧ ∀ hint, Empty ⟨hint, sum⟩ f
   | some t, root, tree => ∃ image, s t.root = some image ∧
       let req := request sum
       let r : Snapshot := ⟨t.root, image⟩
       root = present (header req t.root t.rows.length) ∧
-      tree = cached req r t.rows.length ∧ Created req f r t.rows.length
+      tree = treeAt sum r t.rows.length ∧ ∀ hint, Created ⟨hint, sum⟩ f r t.rows.length
 
 def OpenLaw := ∀ f c cmp, Types f c → KeyOrder c cmp → ∀ s d t,
   Update.Valid c s d t → (Update.rows t).length < 2 ^ 64 → ∀ h sum,

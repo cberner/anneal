@@ -27,7 +27,16 @@ def writer (h : Handles) (root : Data) :=
   Data.fields [h.name, transaction, .fields [h.allocator, transaction, root,
     h.freed, h.scratch, h.tracker, unit, unit]]
 
+-- BtreeMut::read_tree always requests PageHint::None (tag 0).
+-- ReadTransaction::open_table passes Clean (tag 1). Index receivers
+-- by the forwarded tag so the same rows cover both paths, including
+-- read-only calls on a snapshot with the writer's hint.
 def request (sum : Nat) : ReadArgs := ⟨0, sum⟩
+
+def emptyTree (hint : Nat) := receiver (.tagged hint []) absent absent
+
+def treeAt (sum : Nat) (r : Snapshot) (n hint : Nat) :=
+  cached ⟨hint, sum⟩ r n
 
 def retain : Event := ⟨.cloneTx, [transaction], transaction⟩
 
@@ -60,21 +69,20 @@ def ownedCalls : Reply → List Event
   | .hit _ => [retain]
   | _ => []
 
--- The same underlying execution justifies both public results. Only an
--- owned hit creates another transaction owner. The guard can be read
--- after the caller drops the table, while the returned owner is held.
+-- The executions can pass different hints to the resolver, but must
+-- agree on the exact reply. Only an owned hit creates another transaction
+-- owner. The returned owner keeps the guard live after the table drops.
 def LookupAt (tb fixed : Bool) (c : Config) (cmp : Compare) (s : Store)
-    (h : Handles) (root tree : Data) (xs : List Entry)
+    (h : Handles) (root : Data) (tree : Nat → Data) (xs : List Entry)
     (k : Bytes) (fault : Fault) (reply : Reply) :=
-
   let key := asValue fixed k
-  let event : Event := ⟨.get, [tree, key], reply.result⟩
-  Execution fixed c cmp s fault tree k reply.result ∧
+  let event := fun hint => Event.mk .get [tree hint, key] reply.result
+  (∀ hint, Execution fixed c cmp s fault (tree hint) k reply.result) ∧
   Correct fixed fault (lookup k xs) reply ∧
-  Run .writeGet [writer h root, key] (opening h root (ok tree) ++ [event])
+  Run .writeGet [writer h root, key] (opening h root (ok (tree 0)) ++ [event 0])
     reply.result ∧
-  Run .readGetOwned [TableRead.table h.name tree, key]
-    (event :: ownedCalls reply) (OwnedResult reply) ∧
+  (∀ hint, Run .readGetOwned [TableRead.table h.name (tree hint), key]
+    (event hint :: ownedCalls reply) (OwnedResult reply)) ∧
   ∀ g, reply = .hit g → ∃ v, lookup k xs = some v ∧
     TableRead.Owned.Build (TableRead.program tb) fixed g transaction
       (TableRead.Owned.wrap g transaction) ∧
@@ -83,7 +91,7 @@ def LookupAt (tb fixed : Bool) (c : Config) (cmp : Compare) (s : Store)
         (TableRead.Owned.wrap g transaction) out ↔ out = asValue fixed v
 
 def Lookup (tb fixed : Bool) (c : Config) (cmp : Compare) (s : Store)
-    (h : Handles) (root tree : Data) (xs : List Entry) :=
+    (h : Handles) (root : Data) (tree : Nat → Data) (xs : List Entry) :=
   ∀ k, typed fixed k → ∀ fault, ∃ reply : Reply,
     LookupAt tb fixed c cmp s h root tree xs k fault reply
 
@@ -98,21 +106,21 @@ def Edge (tb fixed last : Bool) (c : Config) (s : Store) (h : Handles)
 def Reads (tb fixed : Bool) (c : Config) (cmp : Compare) (s : Store)
     (h : Handles) (sum : Nat) : Option View → Prop
   | none =>
-    let tree := receiver (request sum).hint absent absent
-    Empty (request sum) fixed ∧ Count tb fixed h absent tree [] ∧
-    Lookup tb fixed c cmp s h absent tree [] ∧
-    ∀ last fault, Edge tb fixed last c s h absent tree fault (ok absent)
+    (∀ hint, Empty ⟨hint, sum⟩ fixed) ∧ Count tb fixed h absent (emptyTree 0) [] ∧
+    Lookup tb fixed c cmp s h absent emptyTree [] ∧
+    ∀ last fault, Edge tb fixed last c s h absent (emptyTree 0) fault (ok absent)
   | some t => ∃ image, s t.root = some image ∧
     let req := request sum
     let r : Snapshot := ⟨t.root, image⟩
     let root := present (header req t.root t.rows.length)
-    let tree := cached req r t.rows.length
-    Created req fixed r t.rows.length ∧ (∀ key e, OpenError h root key e) ∧
-    Count tb fixed h root tree t.rows ∧ Lookup tb fixed c cmp s h root tree t.rows ∧
+    let tree := treeAt sum r t.rows.length
+    (∀ hint, Created ⟨hint, sum⟩ fixed r t.rows.length) ∧
+    (∀ key e, OpenError h root key e) ∧
+    Count tb fixed h root (tree 0) t.rows ∧ Lookup tb fixed c cmp s h root tree t.rows ∧
     ∀ last fault, ∃ reply,
       TableRead.Edge.Descent last c s fault r reply ∧
       TableRead.Edge.Correct fixed last s fault t reply ∧
-      Edge tb fixed last c s h root tree fault reply.result
+      Edge tb fixed last c s h root (tree 0) fault reply.result
 
 def ReadLaw := ∀ tb fixed c cmp, Types fixed c → KeyOrder c cmp →
   ∀ s d root, Update.Valid c s d root → (Update.rows root).length < 2 ^ 64 →

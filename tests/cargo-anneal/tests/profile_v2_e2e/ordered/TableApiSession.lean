@@ -94,7 +94,7 @@ private theorem entered (types : Types f c) (order : KeyOrder c cmp)
       (target hi (encoded f a))) :
     Enter f ⟨c, s, cmp, Scan.probes f c cmp, allow⟩ d t h
       (present (header (request sum) t.root t.rows.length))
-      (cached (request sum) ⟨t.root, page⟩ t.rows.length) (input f a) hi sum
+      (treeAt sum ⟨t.root, page⟩ t.rows.length) (input f a) hi
       (target hi (encoded f a)) := by
   obtain ⟨created, x, left, right, rows, cut, gap, down, paths⟩ := whereAt
   refine ⟨created, ?_⟩

@@ -27,12 +27,13 @@ private theorem count {tb fixed h root tree xs}
   rw [← List.length_eq_zero_iff]
   rfl
 
-private theorem liftReply {tb fixed c cmp s tree k fault xs} (h : Handles) (root : Data)
-    (reply : Reply) (run : Execution fixed c cmp s fault tree k reply.result)
+private theorem liftReply {tb fixed c cmp s k fault xs} {tree : Nat → Data}
+    (h : Handles) (root : Data) (reply : Reply)
+    (run : ∀ hint, Execution fixed c cmp s fault (tree hint) k reply.result)
     (result : Correct fixed fault (lookup k xs) reply) :
     LookupAt tb fixed c cmp s h root tree xs k fault reply := by
   refine ⟨run, result, rfl, ?_, ?_⟩
-  · cases reply <;> rfl
+  · intro hint; cases reply <;> rfl
   · rintro g rfl
     obtain ⟨v, found, field⟩ := result
     have law := TableRead.Owned.law
@@ -53,12 +54,13 @@ theorem readLaw : ReadLaw := by
   have point := Point.lookupLaw types order
   cases root with
   | none =>
-    have empty := point.2.1 req
+    have empty (hint : Nat) := point.2.1 ⟨hint, sum⟩
     refine ⟨empty, count ?_, ?_, ?_⟩
     · cases tb <;> cases fixed <;>
         exact ⟨rfl, _, rfl, rfl, rfl, [], .tick rfl .jump (.done rfl rfl), .nil⟩
     · intro k _ fault
-      exact ⟨.miss, liftReply h absent .miss (((empty.2 k).2 c cmp s fault _).mpr rfl) rfl⟩
+      exact ⟨.miss, liftReply h absent .miss
+        (fun hint => (((empty hint).2 k).2 c cmp s fault _).mpr rfl) rfl⟩
     · intro last fault
       apply liftEdge
       cases tb <;> cases fixed <;> cases last <;>
@@ -66,17 +68,31 @@ theorem readLaw : ReadLaw := by
           (.tick rfl .jump (.done rfl rfl)), .nil⟩
   | some t =>
     rw [Update.singleton] at small
-    obtain ⟨room, _, image, stored, created, get⟩ := point.2.2 s d t valid small req
+    obtain ⟨room, _, image, stored, _, get⟩ := point.2.2 s d t valid small req
     let r : Snapshot := ⟨t.root, image⟩
     let slot := present (header req t.root t.rows.length)
-    refine ⟨image, stored, created, failure h slot, count ?_, ?_, ?_⟩
+    have other (hint : Nat) : Created ⟨hint, sum⟩ fixed r t.rows.length ∧
+        ∀ k, typed fixed k → ∀ fault, ∃ reply,
+          Outcome ⟨hint, sum⟩ fixed c cmp s r t.rows.length k fault reply := by
+      obtain ⟨_, _, bs, same, created, read⟩ := point.2.2 s d t valid small ⟨hint, sum⟩
+      cases Option.some.inj (stored.symm.trans same)
+      refine ⟨created, ?_⟩
+      intro k typed fault
+      obtain ⟨reply, _, _, outcome⟩ := read k typed fault
+      exact ⟨reply, outcome⟩
+    refine ⟨image, stored, fun hint => (other hint).1, failure h slot, count ?_, ?_, ?_⟩
     · cases tb <;> cases fixed <;>
         exact ⟨rfl, _, rfl, rfl, rfl, [.call _ _ (.word t.rows.length)],
           .tick rfl .call (.done rfl rfl),
           .cons ⟨rfl, _, rfl, rfl, rfl, [], .done rfl rfl, .nil⟩ .nil⟩
     · intro k typed fault
       obtain ⟨reply, _, correct, outcome⟩ := get k typed fault
-      exact ⟨reply, liftReply h slot reply ((outcome.2.1 _).mpr rfl) correct⟩
+      refine ⟨reply, liftReply h slot reply ?_ correct⟩
+      intro hint
+      obtain ⟨answer, read⟩ := (other hint).2 k typed fault
+      -- Both lookups follow the same hint-independent page decisions.
+      have same := (read.1 reply).1.mp ((outcome.1 reply).1.mpr rfl)
+      exact (read.2.1 _).mpr (congrArg Reply.result same)
     · intro last fault
       obtain ⟨reply, path, correct, run⟩ :=
         TableRead.Edge.visit tb last req (present r.handle) slot fault types

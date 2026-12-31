@@ -757,8 +757,14 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutRunSpec,
         MutStateSpec,
         MutWrapperSpec,
+        MutSeekSpec,
+        MutTreeSpec,
+        MutSpec,
     );
-    modules!(add, "proof", "mutable", MutUnique, MutBasic, MutPublic);
+    modules!(
+        add, "proof", "mutable", MutUnique, MutBasic, MutPublic, MutAttach, MutSeek, MutOpen,
+        MutSearch, MutVerify,
+    );
     relocate_modules(&mut add);
     modules!(
         add,
@@ -2440,20 +2446,24 @@ impl Scope {
         Primitive drops terminate and preserve the projected control and live \
         loans. Iterator finalization drains finite lists and may fail. No \
         exhaustion is implied under cursor reversal. \
-        A terminal error does not imply rollback or a proof of full map semantics \
-        for the separate entry, mutable cursor, predicate or multimap milestones.";
+        A terminal error does not imply rollback. InsertRun.Law, \
+        InsertRun.Resume.Law and MutCursor.Law give the additional cursor \
+        guarantees below. The table progress laws alone do not establish \
+        map semantics for entry, cursor, predicate or multimap calls.";
         const GAP: &str = "InsertRun.Law assumes an ordered gap with compatible encoded keys. \
         Buffer front and back return the logical end pairs. The next_key mapper takes the \
         key from buffered_next or the opening successor. Inserted describes the logical \
         change on acceptance. InsertRun.Resume.Law uses the M2 splice inputs and \
         saved path. It models the choice of resume key and checks the point probes \
         on the resulting tree.";
-        const CURSOR: &str = "MutCursor.Wrappers checks the specialized public calls \
+        const CURSOR: &str = "MutCursor.Law checks the specialized public calls \
         using the pinned value projection in MutMir. The proof assumes valid loans \
         and moves, finite allocation, matching encodings, noninterfering releases \
         and the listed finite data and storage services. It tracks both mutable \
         inputs and outputs. The wrappers propagate inner results and latch errors. \
-        A poison call prevents commit. Drop after close runs the captured destructor.";
+        A poison call prevents commit. Drop after close runs the captured destructor. \
+        The mutable bounds use a valid tree with an accurate count. The projected \
+        descent uses the scan resolver with the mutable cursor's page hint.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -3404,6 +3414,9 @@ fn retained_progress_covers_the_actual_call_domains() {
     for fragment in [
         "TableApi.Law",
         "TableProgress.Law",
+        "InsertRun.Law",
+        "InsertRun.Resume.Law",
+        "MutCursor.Law",
         "comparison, codec and predicate callbacks",
         "fault",
         "reserved",
@@ -4448,6 +4461,10 @@ receipt_rejections! {
         "missing MutStateSpec declaration MutCursor.Finished";
     retained_pair_requires_mutable_wrappers("MutCursor.Wrappers") =>
         "missing MutWrapperSpec declaration MutCursor.Wrappers";
+    retained_pair_requires_mutable_opening("MutCursor.Opening") =>
+        "missing MutTreeSpec declaration MutCursor.Opening";
+    retained_pair_requires_mutable_path("MutCursor.Path") =>
+        "missing MutTreeSpec declaration MutCursor.Path";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

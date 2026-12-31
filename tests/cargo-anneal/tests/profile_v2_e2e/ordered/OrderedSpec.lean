@@ -54,7 +54,7 @@ import TableReadSpec
 import EndpointSpec
 import OwnedSpec
 import ResumeSpec
-import MutWrapperSpec
+import MutSpec
 import RelocSpec
 import TableApiSpec
 import ProgressSpec
@@ -318,7 +318,7 @@ structure Calls : Prop where
   progress : TableProgress.Law
   insertRun : InsertRun.Law
   resume : InsertRun.Resume.Law
-  edits : MutCursor.Wrappers
+  edits : MutCursor.Law
 
 open Trusted.MirSemantics
 noncomputable def specs : SpecsV2 :=

@@ -10,7 +10,9 @@
 //! supplies a closed mapping from resolved methods to Lean constructors.
 //! The caller pins the entire output, including local types and targets.
 
-use super::{INSTANCES, LAYOUTS, METHODS, MODULE, PRELUDE, ROOTS, method, primitive, root};
+use super::{
+    INSTANCES, LAYOUTS, METHODS, MODULE, MUTABLE, PRELUDE, ROOTS, method, primitive, root,
+};
 extern crate rustc_abi;
 extern crate rustc_driver;
 extern crate rustc_hir;
@@ -42,6 +44,51 @@ fn check_layout<'tcx>(tcx: TyCtxt<'tcx>, ty: ty::Ty<'tcx>, checked: &mut BTreeSe
         return;
     }
     let (variants, names): (bool, &[&str]) = match path.as_str() {
+        "table::Table" => (false, &["name", "transaction", "tree"]),
+        "table::CursorMut" => (false, &["inner", "transaction", "errored", "closed"]),
+        "error::CursorError" => (true, &["UnorderedKey", "Storage"]),
+        "tree_store::btree_cursor::CursorTree" => (
+            false,
+            &[
+                "root",
+                "page_allocator",
+                "allocated",
+                "master_free_list",
+                "freed",
+                "_key_type",
+                "_value_type",
+            ],
+        ),
+        "tree_store::btree_cursor::CursorMut" => (
+            false,
+            &[
+                "root",
+                "page_allocator",
+                "freed",
+                "allocated",
+                "state",
+                "_key_type",
+                "_value_type",
+                "_lifetime",
+            ],
+        ),
+        "tree_store::btree_cursor::BtreeCursorMut" => (false, &["tree", "state", "pending_reseek"]),
+        "tree_store::btree_cursor::CursorState" => (
+            false,
+            &[
+                "position",
+                "removed_indexes",
+                "detached_guards",
+                "poisoned",
+                "leaf_run_rewrite",
+                "insert_run",
+            ],
+        ),
+        "tree_store::btree_cursor::CursorPosition" => (false, &["path", "leaf"]),
+        "tree_store::btree_cursor::RunDirection" => (true, &["Ascending", "Descending"]),
+        "tree_store::btree_cursor::InsertRun" => {
+            (false, &["direction", "opening_next_key", "previous_key", "entries", "inserted_pairs"])
+        }
         "tree_store::btree::Btree" => (
             false,
             &[
@@ -147,7 +194,8 @@ fn arg<'tcx>(tcx: TyCtxt<'tcx>, op: &mir::Operand<'tcx>) -> String {
         mir::Operand::Move(p) => format!(".move {}", place(*p)),
         mir::Operand::Constant(c) if c.const_.ty().is_unit() => ".unit".into(),
         mir::Operand::Constant(c) => match *c.const_.ty().kind() {
-            ty::Bool | ty::Uint(ty::UintTy::Usize) => {
+            ty::Bool | ty::Uint(ty::UintTy::Usize | ty::UintTy::U64) => {
+                assert!(MUTABLE || c.const_.ty() != tcx.types.u64);
                 let n = c.const_.try_eval_scalar_int(tcx, env).unwrap();
                 format!(".bits {}", n.to_bits_unchecked())
             }
@@ -155,11 +203,17 @@ fn arg<'tcx>(tcx: TyCtxt<'tcx>, op: &mir::Operand<'tcx>) -> String {
             ty::FnDef(id, args) => match tcx.def_path_str_with_args(id, args).as_str() {
                 "alloc::vec::Vec::<u8>::as_slice" => ".asSlice".into(),
                 "core::option::Option::<tree_store::btree_cursor::Leaf>::Some" => ".someFn".into(),
+                "tree_store::btree_cursor::Branch::into_parts" if MUTABLE => ".parts".into(),
                 f => panic!("unexpected function operand {f}"),
             },
-            ty::Ref(_, t, _) if t.to_string() == "core::cmp::Ordering" => {
-                // The comparison against Ordering::Less uses a promoted
-                // reference. Read the actual object, including its sign bit.
+            ty::Ref(_, t, _)
+                if matches!(
+                    t.to_string().as_str(),
+                    "core::cmp::Ordering" | "tree_store::btree_cursor::RunDirection"
+                ) =>
+            {
+                // Read the discriminant of the actual promoted value,
+                // including the sign bit of Ordering::Less.
                 let mir::ConstValue::Scalar(Scalar::Ptr(ptr, _)) =
                     c.const_.eval(tcx, env, c.span).unwrap()
                 else {
@@ -173,7 +227,12 @@ fn arg<'tcx>(tcx: TyCtxt<'tcx>, op: &mir::Operand<'tcx>) -> String {
                 let Scalar::Int(x) = alloc.inner().read_scalar(&tcx, range, false).unwrap() else {
                     panic!("expected scalar ordering")
                 };
-                format!(".ordering {}", x.to_bits_unchecked())
+                if t.to_string() == "core::cmp::Ordering" {
+                    format!(".ordering {}", x.to_bits_unchecked())
+                } else {
+                    assert!(MUTABLE && x.to_bits_unchecked() <= 1);
+                    format!(".direction {}", x.to_bits_unchecked())
+                }
             }
             t => panic!("unexpected constant {t:?}"),
         },
@@ -196,6 +255,20 @@ fn expression<'tcx>(
                 _ => panic!("unexpected borrow {kind:?}"),
             };
             format!(".borrow {} {mutable}", place(*p))
+        }
+        Cast(mir::CastKind::Transmute, mir::Operand::Copy(p), dst) if MUTABLE => {
+            // rustc lowers dereferencing a Box<InsertRun> through Unique
+            // and NonNull. Preserve the base place and both field indices.
+            assert_eq!(dst.to_string(), "*const tree_store::btree_cursor::InsertRun");
+            let [mir::ProjectionElem::Field(f, inner), mir::ProjectionElem::Field(g, ptr)] =
+                &p.projection[..]
+            else {
+                panic!("unexpected box path")
+            };
+            assert_eq!((f.as_u32(), g.as_u32()), (0, 0));
+            assert_eq!(inner.to_string(), "core::ptr::Unique<tree_store::btree_cursor::InsertRun>");
+            assert_eq!(ptr.to_string(), "core::ptr::NonNull<tree_store::btree_cursor::InsertRun>");
+            format!(".boxPtr {}", place(*p))
         }
         Discriminant(p) => format!(".discr {}", place(*p)),
         UnaryOp(mir::UnOp::PtrMetadata, op) => format!(".len ({})", arg(tcx, op)),
@@ -232,6 +305,9 @@ fn expression<'tcx>(
                         | "tree_store::btree_cursor_range::Side"
                         | "tree_store::btree_cursor::Direction"
                         | "tree_store::btree_cursor::Position"
+                        | "error::CursorError"
+                        | "tree_store::btree_cursor::RunDirection"
+                        | "tree_store::page_store::base::PageHint"
                         | "error::StorageError"
                         | "core::panicking::AssertKind" => {
                             assert!(adt.is_enum());
@@ -244,6 +320,9 @@ fn expression<'tcx>(
                         | "tree_store::btree_iters::EntryGuard"
                         | "tree_store::btree_cursor::Branch"
                         | "tree_store::btree_cursor::Leaf"
+                        | "table::CursorMut"
+                        | "tree_store::btree_cursor::CursorPosition"
+                        | "tree_store::btree_cursor::InsertRun"
                         | "tree_store::btree_cursor::Cursor"
                         | "tree_store::btree_cursor_range::BtreeCursorRange" => {
                             assert!(adt.is_struct());
@@ -276,23 +355,55 @@ fn statement<'tcx>(
     }
 }
 
-// ScanDataSpec uses the mathematical result only on the non-overflow
-// path. Require every checked operation to be a usize computation with
-// its flag tested immediately, before any use of the payload.
-fn check_arithmetic<'tcx>(
+// The value semantics use the mathematical result only on the non-overflow
+// path. Require checked operations on unsigned 64-bit values and test each
+// flag in the same block, before any use of the payload.
+fn check_operands<'tcx>(
     tcx: TyCtxt<'tcx>,
     body: &mir::Body<'tcx>,
     block: &mir::BasicBlockData<'tcx>,
 ) {
     for (i, statement) in block.statements.iter().enumerate() {
         let mir::StatementKind::Assign(pair) = &statement.kind else { continue };
+        if let mir::Rvalue::Use(mir::Operand::Copy(p), retag) = &pair.1
+            && MUTABLE
+            && !retag.yes()
+            && matches!(&p.projection[..], [mir::ProjectionElem::Deref])
+        {
+            // The edit projection preserves this borrow through the copy
+            // so a later write through the raw pointer reaches the box.
+            let ty = p.ty(&body.local_decls, tcx).ty;
+            assert_eq!(
+                ty.boxed_ty().expect("run box").to_string(),
+                "tree_store::btree_cursor::InsertRun"
+            );
+        }
         let mir::Rvalue::BinaryOp(op, args) = &pair.1 else { continue };
         if !matches!(op, mir::BinOp::AddWithOverflow | mir::BinOp::SubWithOverflow) {
             continue;
         }
-        assert_eq!(args.0.ty(&body.local_decls, tcx), tcx.types.usize);
-        assert_eq!(args.1.ty(&body.local_decls, tcx), tcx.types.usize);
-        assert_eq!(i + 1, block.statements.len());
+        let ty = args.0.ty(&body.local_decls, tcx);
+        assert!(ty == tcx.types.usize || (MUTABLE && ty == tcx.types.u64));
+        assert_eq!(args.1.ty(&body.local_decls, tcx), ty);
+        let tail = &block.statements[i + 1..];
+        if !tail.is_empty() {
+            // Recreate the diagnostic operand for the u64 count update.
+            // Neither the box copy nor its pointer uses the addition.
+            assert!(MUTABLE && ty == tcx.types.u64);
+            assert_eq!(tail.len(), 2);
+            let mir::StatementKind::Assign(a) = &tail[0].kind else { panic!("box copy") };
+            let mir::StatementKind::Assign(b) = &tail[1].kind else { panic!("box cast") };
+            let mir::Rvalue::Use(mir::Operand::Copy(src), _) = a.1 else { panic!("not copy") };
+            let mir::Rvalue::Cast(mir::CastKind::Transmute, mir::Operand::Copy(tmp), _) = b.1
+            else {
+                panic!("not cast")
+            };
+            assert!(matches!(&src.projection[..], [mir::ProjectionElem::Deref]));
+            assert_ne!(src.local, pair.0.local);
+            assert_eq!(Some(tmp.local), a.0.as_local());
+            assert_ne!(tmp.local, pair.0.local);
+            assert!(b.0.as_local().is_some() && b.0.local != pair.0.local);
+        }
         let mir::TerminatorKind::Assert { cond: mir::Operand::Move(flag), expected: false, .. } =
             &block.terminator().kind
         else {
@@ -320,7 +431,7 @@ fn blocks<'tcx>(
     let mut code = Vec::new();
     for (pc, block) in body.basic_blocks.iter_enumerated() {
         assert!(!block.is_cleanup);
-        check_arithmetic(tcx, body, block);
+        check_operands(tcx, body, block);
         let stmts = list(block.statements.iter().map(|s| statement(tcx, s, pending)));
         let exit = match &block.terminator().kind {
             Goto { target } => format!(".jump {}", target.as_u32()),
@@ -364,7 +475,11 @@ fn blocks<'tcx>(
                 assert!(matches!(inst.def, ty::InstanceKind::Item(_)), "{inst:?}");
                 let path = tcx.def_path_str(inst.def_id());
                 let name = tcx.def_path_str_with_args(inst.def_id(), inst.args);
-                let site = if let Some(role) = method(&path) {
+                let site = if tcx.def_path_str(id) == "core::ops::FnOnce::call_once" && MUTABLE {
+                    assert!(matches!(tcx.def_kind(inst.def_id()), DefKind::Closure));
+                    pending.push(inst);
+                    ".apply".into()
+                } else if let Some(role) = method(&path) {
                     pending.push(inst);
                     format!("(.invoke .{role})")
                 } else if key != value && name == format!("<{value} as types::Value>::fixed_width")
@@ -426,6 +541,9 @@ impl Driver {
             }
             let args = ty::GenericArgs::for_item(tcx, id, |param, _| match param.kind {
                 ty::GenericParamDefKind::Lifetime => tcx.lifetimes.re_erased.into(),
+                // CursorMut's argument-position impl Borrow uses the same
+                // type for both parameters of each u64 or slice instance.
+                ty::GenericParamDefKind::Type { synthetic: true, .. } if MUTABLE => ty.into(),
                 ty::GenericParamDefKind::Type { .. } => match param.name.as_str() {
                     "K" => ty.into(),
                     "V" => val.into(),
@@ -541,7 +659,7 @@ impl rustc_driver::Callbacks for Driver {
         let bytes =
             ty::Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, ty::Ty::new_slice(tcx, tcx.types.u8));
         self.visit(tcx, "slices", bytes, "&[u8]", bytes);
-        if !super::MUTABLE {
+        if !MUTABLE {
             // Distinguish K::fixed_width from V::fixed_width by resolving
             // the same sites with distinct key and value types. A value
             // subtree stores units; the outer tree stores dynamic groups.
@@ -583,7 +701,7 @@ pub(super) fn run() {
     for (role, (count, _)) in &driver.bodies {
         println!("  | .{role} => {count}");
     }
-    if !super::MUTABLE {
+    if !MUTABLE {
         println!("\ndef valueWidth : Method → Nat → Bool");
         for (role, pc) in driver.value_widths {
             println!("  | .{role}, {pc} => true");

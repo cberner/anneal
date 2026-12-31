@@ -94,6 +94,7 @@ impl Inventory {
     /// Join generated inputs to the independent replay inventory. The scan,
     /// table and relocation drivers read redb directly. Their Lean specs
     /// compare overlapping projections with two native captures each.
+    /// Mutable cursors use a separate projection with checked method slots.
     pub(super) fn bind(mut self, audit: &Value) -> BTreeMap<String, Value> {
         let mut bound = BTreeMap::new();
         for source in audit["sources"].as_array().unwrap() {
@@ -130,6 +131,13 @@ impl Inventory {
                     "api_reference": "9203dbccaaf0021baab2898820f32888c4120197",
                     "scope": "Read-only len, is_empty and OwnedAccessGuard::new overlap. \
                         Other methods use the supplementary value projection.",
+                }),
+                "MutMir" => json!({
+                    "extractor": "cursor/edit_mir.rs",
+                    "driver": "cursor/project.rs",
+                    "redb_revision": super::REVISION,
+                    "instances_per_profile": 96,
+                    "projection": "MutCursor.Both",
                 }),
                 "RelocInput" => json!({
                     "extractor": "relocate/reloc_mir.rs",

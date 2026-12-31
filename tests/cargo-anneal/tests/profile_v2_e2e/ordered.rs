@@ -725,6 +725,9 @@ pub(crate) fn update_inputs(
     inventory.source(TABLE_MODULE, &table);
     add("specification", TABLE_MODULE, &table);
     INSERT_RUN.programs(inventory, &mut add);
+    let edits = projection(dir, include_str!("cursor/edit_mir.rs"), MUT_MIR);
+    inventory.source("MutMir", &edits);
+    add("specification", "MutMir", &edits);
     EDITS.programs(inventory, &mut add);
     range_programs(dir, inventory, &mut add);
     relocate_programs(dir, inventory, &mut add);
@@ -742,6 +745,19 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
     range_modules(&mut add);
     modules!(add, "specification", "cursor", TypedRangeSpec);
     modules!(add, "proof", "cursor", TypedRange);
+    modules!(
+        add,
+        "specification",
+        "mutable",
+        MutCodeSpec,
+        MutLinkSpec,
+        MutFrameSpec,
+        MutCallSpec,
+        MutBlockSpec,
+        MutRunSpec,
+        MutStateSpec,
+        MutWrapperSpec,
+    );
     relocate_modules(&mut add);
     modules!(
         add,
@@ -1327,15 +1343,21 @@ fn range_roots(cmd: &mut dyn Selection, key: &str) {
 // Stage a second view of the value operations. The driver reads the
 // digest-checked crate with the pinned compiler and target settings.
 // These projection drivers stop after analysis and only request metadata.
-// Compare its output with the reviewed input and check the overlap
-// with both native programs inside the receipt.
+// Pin each output. The scan, table and relocation laws also check
+// overlap with their native captures. MutLinkSpec checks the resolved
+// entry points of the separate mutable cursor projection.
 const SCAN_MIR: &str = "4de3e67443ba65e0818a6b52538853bbcf5219220a98e9eae46b7f6b5e3575c8";
+const MUT_MIR: &str = "db44ddb440dc2d6eedeb82a39a76774ddd1226eb9d753d718ed06f95f0e95314";
 const RELOC_INPUT: &str = "c8e6a8f794b2527f518e3cce1fe1dbdfff469f631e841605ee472d9f8263257a";
 
 const TABLE_MODULE: &str = "TableApiMir";
 const TABLE_MIR: &str = "de79e9967df3a2960b059efed6e6a08412eace1a530dfc709e6a5806fba479d1";
-const PROJECTIONS: [(&str, &str); 3] =
-    [("ScanMir", SCAN_MIR), ("RelocInput", RELOC_INPUT), (TABLE_MODULE, TABLE_MIR)];
+const PROJECTIONS: [(&str, &str); 4] = [
+    ("ScanMir", SCAN_MIR),
+    ("MutMir", MUT_MIR),
+    ("RelocInput", RELOC_INPUT),
+    (TABLE_MODULE, TABLE_MIR),
+];
 
 fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     let build = tempfile::TempDir::new().unwrap();
@@ -3430,6 +3452,12 @@ fn retained_pair_requires_scan_even_when_both_files_omit_it() {
 }
 
 #[test]
+#[should_panic(expected = "missing generated input MutMir")]
+fn retained_pair_requires_mutable_cursor_even_when_both_files_omit_it() {
+    omit_program("MutMir");
+}
+
+#[test]
 #[should_panic(expected = "missing generated input RelocInput")]
 fn retained_pair_requires_relocation_even_when_both_files_omit_it() {
     omit_program("RelocInput");
@@ -3465,6 +3493,12 @@ fn replace_generated(name: &str, identity: bool) {
 #[should_panic(expected = "changed projection ScanMir")]
 fn retained_pair_checks_the_scan_pin() {
     replace_generated("ScanMir", true);
+}
+
+#[test]
+#[should_panic(expected = "changed projection MutMir")]
+fn retained_pair_checks_the_mutable_cursor_pin() {
+    replace_generated("MutMir", true);
 }
 
 #[test]

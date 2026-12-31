@@ -11,7 +11,7 @@ import MutMir
 import ScanCallSpec
 
 namespace MutCursor
-open Scan (Data Address Place Regs unit read address assign set put load)
+open Scan (Data Address Place Regs unit read address assign put load)
 
 -- Use the scan projection's values, places and caller cells. Tags above
 -- the enum discriminants carry the identity of a resolved FnOnce body.
@@ -85,10 +85,17 @@ def expression (s : Regs) : Expr → Option Data
   | .aggregate (some n) args => do some (.tag n (← operands s args))
   | .closure m args => do closure m (← operands s args)
 
+-- Most writes target a whole temporary. Use the primitive slot
+-- comparison to keep reduction shallow in long straight-line blocks.
+def writeSlot (s : Regs) (i : Nat) (v : Option Data) : Regs :=
+  fun j => cond (Nat.beq i j) v (s j)
+
 def statements (s : Regs) : List Statement → Option Regs
   | [] => some s
+  | .assign ⟨i, []⟩ e :: tail => do
+    statements (writeSlot s i (some (← expression s e))) tail
   | .assign p e :: tail => do statements (← assign s p (← expression s e)) tail
-  | .live i :: tail | .dead i :: tail => statements (set s i none) tail
+  | .live i :: tail | .dead i :: tail => statements (writeSlot s i none) tail
   | .mention _ :: tail => statements s tail
 
 -- The removal mapper captures a mutable loan of pending_reseek. Pass

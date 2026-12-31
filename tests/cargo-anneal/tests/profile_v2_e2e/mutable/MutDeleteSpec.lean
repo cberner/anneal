@@ -55,9 +55,6 @@ def Plan.guard (p : Plan) (n : Nat) :=
 def arc (p : Page) (lo hi : Nat) :=
   Data.fields [.tag 3 [.page p], .bits lo, .bits (hi - lo), absent, unit]
 
-def owned (bytes : Bytes) :=
-  Data.fields [.tag 2 [.vector bytes], .bits 0, .bits bytes.length, absent, unit]
-
 -- A delayed deletion hands the value guard exclusive access to the
 -- leaf. Its key must be copied. A retired dirty page instead keeps
 -- both fields alive through shared ownership of its old image.

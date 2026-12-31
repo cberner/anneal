@@ -42,6 +42,26 @@ inductive Method where
   | writePair | writePopFirst | writePopLast | writeRange
   | writeRangeInBounds | writeRangeInBoundsMap | writeRemove | writeUpperBound
   | writeUpperBoundMap
+  | activate | advance | applyPending | closeFailed | cursorClose
+  | cursorDrop | cursorFinish | drainFreed | extract | extractBack
+  | extractBounds | extractClose | extractDrop | extractNext
+  | extractNextBack | extractStep | finishCursor | finishCursorMap
+  | finishLive | finishParked | finishRemovals | finishRemovalsMap | flushEnd
+  | flushInsert | groupParts | inlineBack | inlineNext | keepBounds
+  | keepHelper | latchError | liveFlush | livePark | livePending | makeEditor
+  | makeOwnedMulti | memberParts | multiBack | multiDrop | multiEmpty
+  | multiLen | multiNext | newCursorTree | openExtract | outerBack
+  | outerBackMap | outerNext | outerNextMap | ownedMultiBack
+  | ownedMultiBackGuard | ownedMultiBackMap | ownedMultiEmpty | ownedMultiLen
+  | ownedMultiNext | ownedMultiNextGuard | ownedMultiNextMap | ownedOuterBack
+  | ownedOuterBackGuard | ownedOuterBackMap | ownedOuterNext
+  | ownedOuterNextGuard | ownedOuterNextMap | park | parkSplice
+  | predicatePanicked | publicBack | publicClose | publicDrop | publicNext
+  | rangeClose | rangeMut | resolveBatch | retain | retainBounds | retainIn
+  | buffered | extendLeaf | intoState | taint | cursorPoisoned | editPoisoned
+  | rangePoisoned | sound | endRef | endMut | parkBound
+  | collection | newSubtree | openMembers | encodeFull | fullKey | newInline | newLeafKeys
+  | retainScan | saveKey | seekEnd | startExtract | withCursor | wrapExtract
 
 inductive Service where
   | borrow | cloneTx | deref | branch
@@ -61,6 +81,30 @@ inductive Service where
   | isNone | makePath | mapParts | optionRef
   | pending | popLeaf | repair | rev
   | revNext | take | vecEmpty | width
+  | accessor | activate | applyPending | arm | below | boundSlice
+  | boundsEmpty | boxBack | boxNext | buffered | cloneAllocator | cloneBound
+  | closeLeaf | collection | cursorFinish | cursorPoisoned | deferPage
+  | disarm | discard | drain | drainFreed | drainNext | dropBox | dropValue
+  | editPoisoned | endMut | endRef | entryAt | eraseByKey | extendLeaf
+  | extractClose | extractNext | extractNextBack | finishCursor
+  | finishRemovals | fixed | flushEnd | flushInsert | guardOwned
+  | harvestNext | harvestPrev | inlineBack | inlineKey | inlineNext
+  | innerStep | inspectNext | inspectPrev | intoState | isErr | isSome
+  | keepBounds | keepHelper | keyAt | keyBytes | keyOf | keyRef | lock
+  | matchesPage | moveRight | multiBack | multiNext | number | opposite
+  | optBranch | optionUnwrap | outerBack | outerNext | pageBytes | pageNext
+  | park | parkBound | peekRight | poison | predicate | proceed
+  | rangePoisoned | replace | resolveBatch | resultAnd | resultUnwrap
+  | retainScan | retreat | seekEnd | sideNext | sound | splice | spliceRun
+  | stateEq | stateNe | taint | toArc | transpose | tryFree | tryIndex
+  | valueRef
+  | pushBack | pushFront | reservePairs | reserveData | iterLength
+  | rangeNext | valueOf | pairLength | bufferFront | storePair
+  | clearVec | keyData | boundaryKey | panicArgs | optionMut
+  | arcView | cloneRange | closedTracker | collectionRoot | collectionSize
+  | collectionType | collectionValue | fullEnd | fullStart | inlineCount | inlineRange
+  | membersFromBounds | newArc | newBox | newLeafKeys | pairCount | signedIndex
+  | sliceIndex | unitWidth
 
 inductive Site where
   | service (s : Service)
@@ -70,6 +114,8 @@ inductive Site where
   | mapResult (m : Method)
   | bindResult (m : Method)
   | mapBound (m : Method)
+  | mapOr (m : Method)
+  | callOnce (m : Method)
 
 inductive Term where
   | jump (pc : Nat)

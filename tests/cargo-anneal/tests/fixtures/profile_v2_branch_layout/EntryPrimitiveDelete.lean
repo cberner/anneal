@@ -26,9 +26,12 @@ private def Selected (f : Feed) (pick : Separator) (d : Directory) (s : Store)
   (∃ i value, j.a.ids = [i] ∧ j.xs[i]? = some (k, value)) ∧
   Sought f k true (w.up j).t
 
+-- Every ancestor gets one return, also on sibling repair. Reading a
+-- sibling does not push a second subtree onto the work stack.
 private theorem removed (f : Feed) (pick : Separator) (d : Directory) (s : Store)
     (c : Config) (k : Bytes) (allow : Bool) (h : Nat) (p : Page) :
-    Ensures (pull f pick d s c k allow h p) (Selected f pick d s c k allow p) := by
+    Ensures (pull f pick d s c k allow h p) (fun z =>
+      (z.2.1.up z.1).hs.length = h ∧ Selected f pick d s c k allow p z) := by
   induction h generalizing p with
   | zero =>
     rw [pull]
@@ -54,7 +57,7 @@ private theorem removed (f : Feed) (pick : Separator) (d : Directory) (s : Store
     apply needs
     intro space
     apply gives
-    refine ⟨⟨leaf entry, saved, ?_, legal, fun _ => ⟨pos.1, rfl⟩, space⟩,
+    refine ⟨rfl, ⟨leaf entry, saved, ?_, legal, fun _ => ⟨pos.1, rfl⟩, space⟩,
       rfl, rfl, rfl, rfl, rfl, ⟨pos.1, row.2, rfl, found⟩, ?_⟩
     · intro eq
       cases eq
@@ -78,11 +81,14 @@ private theorem removed (f : Feed) (pick : Separator) (d : Directory) (s : Store
     apply thenGives (repaired f pick d s (final d v.rs) w q z.2.2 v.r)
     intro r ready
     apply gives
-    obtain ⟨path, cfg, root, single, same, own, found, reads⟩ := valid
+    obtain ⟨depth, path, cfg, root, single, same, own, found, reads⟩ := valid
     have frame : Frame w d s v.t.p v.ids :=
       ⟨branch entry, saved, root.symm ▸ idx, topology.1, topology.2.1, topology.2.2⟩
-    exact ⟨⟨cfg.symm, frame, path, root.symm ▸ ready⟩,
+    refine ⟨?_, ⟨cfg.symm, frame, path, root.symm ▸ ready⟩,
       cfg, rfl, single, same, own, found, ⟨pos.2, answer⟩, reads⟩
+    change (v.hs ++ [_]).length = n + 1
+    rw [List.length_append, List.length_singleton]
+    exact congrArg Nat.succ depth
 
 private theorem lowered (f : Feed) (c : Config) (e : Directory)
     (p : Page) (n : Nat) (r : Reply) :
@@ -104,6 +110,7 @@ theorem deleteEnsures (f : Feed) (pick : Separator) (d : Directory) (s : Store)
     Ensures (delete f pick d s c h p k allow) (fun z =>
       let j := z.1
       let w := z.2.1
+      (w.up j).hs.length = h ∧
       w.Allowed pick j d s ∧ Cuts.Space c (final d (w.up j).rs) z.2.2 (w.up j).r ∧
       j.a.c = c ∧ (w.up j).t.p = p ∧ j.single = true ∧ j.allow = allow ∧
       j.own = f.owns j.a.p ∧
@@ -114,12 +121,12 @@ theorem deleteEnsures (f : Feed) (pick : Separator) (d : Directory) (s : Store)
   let u := z.2.1.up z.1
   apply thenGives (lowered f c (final d u.rs) p z.2.2 u.r)
   intro g room
-  exact gives ⟨valid.1, room, valid.2⟩
+  exact gives ⟨valid.1, valid.2.1, room, valid.2.2⟩
 
 theorem ofDelete : DeleteLaw := by
   intro f pick d s c h p k allow success
   have run := deleteEnsures f pick d s c h p k allow
   obtain ⟨⟨j, w, g⟩, returned, valid⟩ := run.result success
-  exact ⟨j, w, g, returned, valid⟩
+  exact ⟨j, w, g, returned, valid.2⟩
 
 end Direct.Primitive

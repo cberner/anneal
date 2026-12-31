@@ -64,7 +64,7 @@ theorem new_guard (g : Guard) :
 
 -- Keep the physical page and both ranges in the result. The association
 -- to a row is proved separately, at the slot used for entry_ranges.
-theorem get_entry (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem get_entry
     {tip : Tip} {e : Entry} (row : ReadsRow w.cfg w.store tip i e) (pos : Nat) :
     ∃ g, Backed w g e ∧ ∀ log,
       Trace w .entry [.shared (leafValue ⟨tip.page, pos, tip.len⟩), .bits i]
@@ -76,7 +76,7 @@ theorem get_entry (width : w.cfg.keyWidth = w.cfg.valueWidth)
     rw [← eq]; exact fields.entry lt
   refine ⟨g, ⟨page, rows, i, stored, fields, atI, rfl, slices⟩, ?_⟩
   intro log
-  exact .memory stored fields.header.kind (.leaf rfl width fields
+  exact .memory stored fields.header.kind (.leaf rfl rfl fields
     (.call (entry_ranges tip.page fields lt) rfl (.call (new_guard g) rfl (.done rfl))))
 
 private theorem room (fields : Fields.BranchFields w.cfg page used ps ks)

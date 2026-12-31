@@ -76,31 +76,30 @@ private theorem ready (types : Types f w.cfg) (order : KeyOrder w.cfg w.cmp)
     (route : Scan.Routing w.cfg w.cmp w.search) (small : d ≤ 128)
     (live : Scan.AtGap w.cfg w.store d t x l r) (a : Action) (past : List Page) :
     Finishes f w d t a (.ready x l r past) := by
-  have width := types.1.trans types.2.symm
   match a with
   | ⟨.front, false⟩ =>
-    cases Scan.next order route width small live past with
+    cases Scan.next order route small live past with
     | inl stop => exact done live stop.1 stop.2
     | inr hit =>
       obtain ⟨e, rest, y, g, eq, focus, backed, run⟩ := hit
       subst r
       exact row types (.next rfl) focus backed run
   | ⟨.front, true⟩ =>
-    cases Scan.peekNext order route width small live past with
+    cases Scan.peekNext order route small live past with
     | inl stop => exact done live stop.1 stop.2
     | inr hit =>
       obtain ⟨e, rest, y, g, eq, focus, backed, run⟩ := hit
       subst r
       exact row types (.next rfl) focus backed run
   | ⟨.back, false⟩ =>
-    cases Scan.prev order route width small live past with
+    cases Scan.prev order route small live past with
     | inl stop => exact done live stop.1 stop.2
     | inr hit =>
       obtain ⟨e, rest, y, g, eq, focus, backed, run⟩ := hit
       subst l
       exact row types (.prev rfl) focus backed run
   | ⟨.back, true⟩ =>
-    cases Scan.peekPrev order route width small live past with
+    cases Scan.peekPrev order route small live past with
     | inl stop => exact done live stop.1 stop.2
     | inr hit =>
       obtain ⟨e, rest, y, g, eq, focus, backed, run⟩ := hit

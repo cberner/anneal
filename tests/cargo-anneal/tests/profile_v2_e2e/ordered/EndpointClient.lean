@@ -17,7 +17,7 @@ open Point.Fork (formats pages root first second)
 
 private theorem pick {p} (checked : specs.property p) (last : Bool) :
     Side last := by
-  have ends := checked.2.2.2.2.2.1
+  have ends := checked.2.2.2.2.1.edges
   cases last
   · exact ends.1
   · exact ends.2
@@ -119,7 +119,7 @@ theorem singleton {p} (checked : specs.property p) (tb last : Bool)
     have eq : some (little 8 7, little 8 11) = some (a, b) := by
       cases last <;> exact position
     cases eq
-    have own := checked.2.2.2.2.2.2.1
+    have own := checked.2.2.2.2.1.owned
     have both := (decode 1).1
     rw [same] at both
     have pair := Point.Held.later both .drop (Nat.succ_pos _)

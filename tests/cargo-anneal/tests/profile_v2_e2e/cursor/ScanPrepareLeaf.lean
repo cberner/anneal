@@ -78,7 +78,7 @@ def prepareArgs (d : Side) (x : Focus) :=
   [Data.mutable (present (leafValue x.tip)), .mutable (.frames x.path),
     side d, .mutable fetcher]
 
-theorem prepare_leaf (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem prepare_leaf
     (how : Settle w d x y ready)
     (depth : x.path.length ≤ 128) (depth' : y.path.length ≤ 128)
     (past : List Page) :
@@ -94,7 +94,7 @@ theorem prepare_leaf (width : w.cfg.keyWidth = w.cfg.valueWidth)
   | endTree no up =>
     exact .inl ⟨past, .jump (need_move no (.call (move_end up depth past) rfl (.done rfl)))⟩
   | cross no move has =>
-    cases move_leaf width move depth depth' past with
+    cases move_leaf move depth depth' past with
     | inl ok =>
       let ⟨done, proof⟩ := ok
       exact .inl ⟨done, .jump (need_move no (.call proof rfl (.jump

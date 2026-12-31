@@ -23,12 +23,12 @@ def CursorResult (w : World) (m : Method) (root : Page) (x : Focus)
     Trace w m inputs (.live past) (.failed done q) (err (.failure q))
       [cursorValue root path (present (leafValue x.tip)) true]
 
-theorem ensure (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem ensure
     (how : Settle w d x y ready)
     (depth : x.path.length ≤ 128) (depth' : y.path.length ≤ 128)
     (root : Page) (past : List Page) :
     CursorResult w .ensure root x [side d] past (flag ready) y := by
-  cases prepare_leaf width how depth depth' past with
+  cases prepare_leaf how depth depth' past with
   | inl ok =>
     let ⟨done, proof⟩ := ok
     exact .inl ⟨done, .call (check_cursor root x) rfl
@@ -45,7 +45,7 @@ theorem in_leaf (w : World) (log : History) (tip : Tip) :
       (.test (tip.pos ≠ tip.len)) [] :=
   .done rfl
 
-theorem normalize (width : w.cfg.keyWidth = w.cfg.valueWidth)
+theorem normalize
     (how : Settle w .front x y ready)
     (depth : x.path.length ≤ 128) (depth' : y.path.length ≤ 128)
     (le : x.tip.pos ≤ x.tip.len) (root : Page) (past : List Page) :
@@ -62,7 +62,7 @@ theorem normalize (width : w.cfg.keyWidth = w.cfg.valueWidth)
       (.no (atEnd no) (.call (move_end up depth past) rfl
         (.call (latch_ok (cursor root x) absent) rfl (.done rfl)))))⟩
   | @cross y no move has =>
-    cases move_leaf width move depth depth' past with
+    cases move_leaf move depth depth' past with
     | inl ok =>
       let ⟨done, proof⟩ := ok
       let temp := cursorValue root y.path (present (leafValue x.tip)) false

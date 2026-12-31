@@ -35,21 +35,18 @@ theorem cut_start (cmp : Compare) (xs : List Entry) : Cut cmp .start [] xs :=
 theorem cut_past (cmp : Compare) (xs : List Entry) : Cut cmp .past xs [] :=
   ⟨fun _ _ => rfl, fun _ h => (by cases h)⟩
 
+theorem Cut.suffix (cut : Cut cmp g l r) :
+    (l ++ r).dropWhile (fun e => earlier cmp e g) = r := by
+  rw [dropPrefix cut.1]
+  cases r with
+  | nil => rfl
+  | cons z zs => exact List.dropWhile_cons_of_neg (by rw [cut.2 z (.head _)]; decide)
+
 theorem Cut.unique {l' r' : List Entry} (x : Cut cmp g l r)
     (y : Cut cmp g l' r') (rows : l ++ r = l' ++ r') :
     l = l' ∧ r = r' := by
-  have eq : r = r' := by
-    have same := congrArg (List.dropWhile (fun e => earlier cmp e g)) rows
-    rw [dropPrefix x.1, dropPrefix y.1] at same
-    have keep : ∀ zs : List Entry, (∀ e, e ∈ zs → earlier cmp e g = false) →
-        zs.dropWhile (fun e => earlier cmp e g) = zs := by
-      intro zs ok
-      cases zs with
-      | nil => rfl
-      | cons z zs => simp only [List.dropWhile_cons, ok z (.head _), Bool.false_eq_true,
-          ↓reduceIte]
-    rw [keep _ x.2, keep _ y.2] at same
-    exact same
+  have eq := congrArg (List.dropWhile (fun e => earlier cmp e g)) rows
+  rw [x.suffix, y.suffix] at eq
   rw [eq] at rows
   exact ⟨List.append_inj_left' rows rfl, eq⟩
 

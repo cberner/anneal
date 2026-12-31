@@ -32,7 +32,7 @@ private theorem compared {o : OrderingVal}
   cases o <;> exact .call normalized rfl (.call comparison rfl (.done rfl))
 
 private theorem normalized {ready : Bool}
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) (depth : h ≤ 128)
+    (depth : h ≤ 128)
     (left : AtGap w.cfg w.store h t x l (xs ++ r))
     (right : AtGap w.cfg w.store h t y (l ++ xs) r)
     (how : Settle w .front x z ready)
@@ -41,7 +41,7 @@ private theorem normalized {ready : Bool}
     (a b : Endpoint Bytes) (past : List Page) :
     Response w .remaining (opened t.root a b (.active x) (.active y)) [] past
       (flag (!xs.isEmpty)) (opened t.root a b (.active z) (.active y)) := by
-  cases normalize width how (left.depth depth) (next.depth depth) left.bounds.1
+  cases normalize how (left.depth depth) (next.depth depth) left.bounds.1
       t.root past with
   | inl ok =>
     let ⟨done, proof⟩ := ok
@@ -68,7 +68,7 @@ private theorem normalized {ready : Bool}
 -- to discover that the two ends have already met.
 theorem remaining (ord : KeyOrder w.cfg w.cmp)
     (route : Routing w.cfg w.cmp w.search)
-    (width : w.cfg.keyWidth = w.cfg.valueWidth) (depth : h ≤ 128)
+    (depth : h ≤ 128)
     (left : AtGap w.cfg w.store h t x l (xs ++ r))
     (right : AtGap w.cfg w.store h t y (l ++ xs) r)
     (a b : Endpoint Bytes) (past : List Page) :
@@ -77,9 +77,9 @@ theorem remaining (ord : KeyOrder w.cfg w.cmp)
         (flag (!xs.isEmpty)) (opened t.root a b (.active z) (.active y)) := by
   cases settle ord route left .front with
   | inl stop =>
-    exact ⟨x, left, normalized width depth left right stop.2 left (.inr stop.1) a b past⟩
+    exact ⟨x, left, normalized depth left right stop.2 left (.inr stop.1) a b past⟩
   | inr go =>
     let ⟨z, how, has, path⟩ := go
-    exact ⟨z, path, normalized width depth left right how path (.inl has) a b past⟩
+    exact ⟨z, path, normalized depth left right how path (.inl has) a b past⟩
 
 end Scan

@@ -245,7 +245,7 @@ pub(crate) fn disclose(root: &str, source: &str, notes: &mut BTreeSet<String>) -
             include(include_str!("update/UpdateCheckSpec.lean"), 64, Some(&EDITS));
             include(include_str!("cursor/ScanSpec.lean"), 13, Some(&RANGE));
             include(include_str!("relocate/RelocSpec.lean"), 22, Some(&RELOCATE));
-            include(source, 39, Some(&TABLE_READS));
+            include(source, 43, Some(&TABLE_READS));
             for &(_, path) in INSERT_RUN.calls {
                 notes.insert(format!("the insert run contract for {path}"));
             }
@@ -771,6 +771,10 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutServiceSpec,
         MutOfferSpec,
         MutInsertSpec,
+        MutPeekSpec,
+        MutChangeSpec,
+        MutCloseSpec,
+        MutHistorySpec,
         MutSpec,
     );
     modules!(
@@ -814,6 +818,15 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutStart,
         MutMap,
         MutInsert,
+        MutDetached,
+        MutPeekRun,
+        MutGives,
+        MutHeld,
+        MutPeek,
+        MutChange,
+        MutClose,
+        MutSession,
+        MutExact,
         MutVerify,
     );
     relocate_modules(&mut add);
@@ -2529,7 +2542,15 @@ impl Scope {
         A failed splice poisons the cursor and consumes the run. Insertions \
         reuse or reverse the run, compare with the current neighbors, update \
         the deque and flush at the byte limit. Each call uses the supplied \
-        read decisions and allocation grants or errors.";
+        read decisions and allocation grants or errors. Removal grants include \
+        the deletion and installation plans. Peeks preserve the logical gap. \
+        They can copy a buffered pair, read the saved predecessor or seek to \
+        the opening successor in a detached cursor with PageHint::None. A \
+        detached read error leaves the original run for close or drop. \
+        Moves and removals use the installed tree after applying the run. \
+        Sessions compose finite public calls up to the first storage error. \
+        Further calls report PreviousIo. After successful finalization the \
+        lookup at each key and the row count reflect the edits in reply order.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -2973,6 +2994,10 @@ fn ordered_disclosures_cover_each_specification() {
         "-- anneal-assumes removal guards drop before the next cursor operation.",
         "-- anneal-assumes reflexive Borrow, matching encodings and widths for edits.",
         "-- anneal-assumes the finite data and storage services in mutable traces.",
+        "-- anneal-assumes owned access guards span their entire copied vector.",
+        "-- anneal-assumes detached reads use the scan resolver with PageHint::None.",
+        "-- anneal-assumes removal grants meet the delete and install contracts.",
+        "-- anneal-assumes poisoning a transaction prevents commit.",
         "-- anneal-assumes buffer front and back return the stored end pairs.",
         "-- anneal-assumes next_key maps buffered_next or uses the opening key.",
         "-- anneal-assumes typed range projection keeps loans, tags and vector contents.",
@@ -3951,6 +3976,14 @@ receipt_rejections! {
         "faithful cursor values, tags, box addresses and moves.";
     retained_controller_pair_checks_cursor_services("services in mutable traces") =>
         "the finite data and storage services in mutable traces.";
+    retained_pair_checks_cursor_guard_copy("span their entire copied vector") =>
+        "owned access guards span their entire copied vector.";
+    retained_pair_checks_cursor_detached_resolver("detached reads use") =>
+        "detached reads use the scan resolver with PageHint::None.";
+    retained_pair_checks_cursor_removal_plan("removal grants meet") =>
+        "removal grants meet the delete and install contracts.";
+    retained_pair_checks_cursor_poison("poisoning a transaction") =>
+        "poisoning a transaction prevents commit.";
     retained_controller_pair_checks_flush_gap("the gap uses the earlier leaf") =>
         "the gap uses the earlier leaf at a leaf boundary.";
     retained_controller_pair_checks_relocation_assumptions("page size at most 2^32") =>
@@ -4580,6 +4613,32 @@ receipt_rejections! {
         "missing MutInsertSpec declaration MutCursor.InsertMap";
     retained_pair_requires_mutable_inserting("MutCursor.Inserting") =>
         "missing MutInsertSpec declaration MutCursor.Inserting";
+    retained_pair_requires_mutable_owned_guard("MutCursor.OwnedRead") =>
+        "missing MutPeekSpec declaration MutCursor.OwnedRead";
+    retained_pair_requires_mutable_detached_seek("MutCursor.ReadSeek") =>
+        "missing MutPeekSpec declaration MutCursor.ReadSeek";
+    retained_pair_requires_mutable_detached_fault("MutCursor.DetachedFault") =>
+        "missing MutPeekSpec declaration MutCursor.DetachedFault";
+    retained_pair_requires_mutable_pending_peek("MutCursor.Peeking") =>
+        "missing MutPeekSpec declaration MutCursor.Peeking";
+    retained_pair_requires_mutable_installed_path("MutCursor.Located") =>
+        "missing MutChangeSpec declaration MutCursor.Located";
+    retained_pair_requires_mutable_changes("MutCursor.Changing") =>
+        "missing MutChangeSpec declaration MutCursor.Changing";
+    retained_pair_requires_mutable_close("MutCursor.Closing") =>
+        "missing MutCloseSpec declaration MutCursor.Closing";
+    retained_pair_requires_mutable_cleanup("MutCursor.CleanUp") =>
+        "missing MutCloseSpec declaration MutCursor.CleanUp";
+    retained_pair_requires_mutable_progress("MutCursor.Progress") =>
+        "missing MutHistorySpec declaration MutCursor.Progress";
+    retained_pair_requires_mutable_history("MutCursor.History") =>
+        "missing MutHistorySpec declaration MutCursor.History";
+    retained_pair_requires_mutable_replay("MutCursor.replay") =>
+        "missing MutHistorySpec declaration MutCursor.replay";
+    retained_pair_requires_mutable_exact("MutCursor.ExactlyOnce") =>
+        "missing MutHistorySpec declaration MutCursor.ExactlyOnce";
+    retained_pair_requires_mutable_sessions("MutCursor.Sessions") =>
+        "missing MutHistorySpec declaration MutCursor.Sessions";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

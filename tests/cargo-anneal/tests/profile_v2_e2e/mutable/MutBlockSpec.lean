@@ -79,6 +79,11 @@ def push (s : Regs) (dst pc : Nat) (back : Bool) : List Data → Transition
     result t dst pc unit
   | _ => none
 
+-- with_owned_value covers the whole copied vector and has no drop
+-- action. Both buffered peeks and delayed removals return this shape.
+def owned (bytes : Spec.Bytes) :=
+  Data.fields [.tag 2 [.vector bytes], .bits 0, .bits bytes.length, absent, unit]
+
 def runOp (s : Regs) (dst pc : Nat) : Site → List Data → Transition
   | .emptyBuffer, [] => result s dst pc (buffer [])
   | .sameDirection, [.shared (.tag i []), .shared (.tag j [])] =>
@@ -86,7 +91,7 @@ def runOp (s : Regs) (dst pc : Nat) : Site → List Data → Transition
   | .pushBack, vs => push s dst pc true vs
   | .pushFront, vs => push s dst pc false vs
   | .size, [.shared (.fields [.bits n, .fields _])] => result s dst pc (.bits n)
-  | .owned, [.vector v] => result s dst pc (.tag 121 [.vector v])
+  | .owned, [.vector v] => result s dst pc (owned v)
   | .pageNumber, [.shared (.page p)] => result s dst pc (.number p)
   | .resolver, [.shared .resolver] => result s dst pc .resolver
   | .fresh, [.alias a] => do

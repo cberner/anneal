@@ -15,7 +15,7 @@
 -- anneal-assumes removal guards drop before the next cursor operation.
 -- anneal-assumes reflexive Borrow, matching encodings and widths for edits.
 -- anneal-assumes the finite data and storage services in mutable traces.
--- anneal-assumes owned access guards span their entire copied vector.
+-- anneal-assumes cursor guard handles pin the old bytes through release.
 -- anneal-assumes detached reads use the scan resolver with PageHint::None.
 -- anneal-assumes removal grants meet the delete and install contracts.
 -- anneal-assumes poisoning a transaction prevents commit.

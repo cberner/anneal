@@ -1342,14 +1342,15 @@ fn projection(dir: &tempfile::TempDir, driver: &str, digest: &str) -> String {
     let root = &super::tools().sysroot;
     let lib = root.join("lib");
     let mapper = build.path().join("project");
-    fs::write(build.path().join("project.rs"), driver).unwrap();
+    fs::write(build.path().join("project.rs"), include_str!("cursor/project.rs")).unwrap();
+    fs::write(build.path().join("main.rs"), driver).unwrap();
     if driver == include_str!("ordered/table_mir.rs") {
         fs::write(build.path().join("progress_mir.rs"), include_str!("ordered/progress_mir.rs"))
             .unwrap();
     }
     let built = Command::new(root.join("bin/rustc"))
         .current_dir(build.path())
-        .args(["--edition", "2024", "project.rs", "-L"])
+        .args(["--edition", "2024", "main.rs", "-L"])
         .arg(format!("native={}", lib.display()))
         .arg("-o")
         .arg(&mapper)

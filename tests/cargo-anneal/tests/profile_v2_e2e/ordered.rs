@@ -763,6 +763,8 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutReadSpec,
         MutPopSpec,
         MutDeleteSpec,
+        MutHomeSpec,
+        MutNeighborSpec,
         MutSpec,
     );
     modules!(
@@ -787,6 +789,10 @@ fn update_modules(mut add: impl FnMut(&'static str, &'static str, &'static str))
         MutDeleted,
         MutCommit,
         MutDelete,
+        MutHome,
+        MutSample,
+        MutOpenRun,
+        MutNormalize,
         MutVerify,
     );
     relocate_modules(&mut add);
@@ -2493,7 +2499,9 @@ impl Scope {
         Guard reads require a live lease on the old allocation. Removal uses \
         key_data at that slot and pop_leaf_entry on that path. Successful plans \
         supply ownership and allocation grants. Drop completes a pending leaf \
-        edit before the next cursor operation. A storage error gives no new map.";
+        edit before the next cursor operation. A storage error gives no new map. \
+        Opening a run copies the adjacent keys and uses extend_from_leaf_range \
+        on the decoded local prefix in ascending order.";
         const MUTATOR: &str = "EntrySuccessSpec requires local reads, reservations and service \
         contracts on an isolated transaction. The verifier lists the individual clauses.";
         const EDIT: &str = "UpdateCheckSpec adds the wrapper and guard contracts, \
@@ -4508,6 +4516,12 @@ receipt_rejections! {
         "missing MutDeleteSpec declaration MutCursor.Applied";
     retained_pair_requires_mutable_reseek("MutCursor.Deleted") =>
         "missing MutDeleteSpec declaration MutCursor.Deleted";
+    retained_pair_requires_mutable_anchor("MutCursor.Anchored") =>
+        "missing MutHomeSpec declaration MutCursor.Anchored";
+    retained_pair_requires_mutable_pending_gap("MutCursor.OpenedRun") =>
+        "missing MutNeighborSpec declaration MutCursor.OpenedRun";
+    retained_pair_requires_mutable_open_run("MutCursor.Normalizing") =>
+        "missing MutNeighborSpec declaration MutCursor.Normalizing";
     retained_pair_requires_owned_build("TableRead.Owned.Build") =>
         "missing OwnedSpec declaration TableRead.Owned.Build";
     retained_pair_requires_owned_decoder("TableRead.Owned.inner") =>

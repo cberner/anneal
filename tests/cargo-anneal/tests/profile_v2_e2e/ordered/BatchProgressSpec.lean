@@ -100,11 +100,14 @@ def Rejected (b : Batch) (e : Data) :=
     [Packing.count b.entries, .call Site.replacement
       (Packing.replacementArgs b.c b.entries) (present e)]
 
--- Empty is an invalid splice, not a successful zero-write flush. Stop at
--- the panicAbort block of the first assertion, not a normal return.
+-- The first assertion rejects an empty splice. Check the block reached
+-- on failure, including the absence of a return or unwind continuation.
 def Empty (b : Batch) :=
-  Path body_13 (fun _ => False) (fun pc _ => pc = 3) 0 b.initial
-    [Packing.count b.entries]
+  Path body_13 (fun _ => False) (fun pc _ => pc = 3 ∧
+    ∃ msg, body_13.basicBlocks[pc]? = some
+      ⟨[.storageDead 7, .storageLive 9],
+        .coreCall .panicAbort [.constant msg] ⟨9, []⟩ none .unreachable, false⟩)
+    0 b.initial [Packing.count b.entries]
 
 def Law : Prop :=
   (∀ (b : Batch) d s, b.Inputs d s → b.SupplyFits d → Complete b d s) ∧

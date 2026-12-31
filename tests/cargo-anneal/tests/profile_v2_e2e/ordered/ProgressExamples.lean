@@ -87,37 +87,118 @@ noncomputable def devices : Park.Devices (Direct.slices cfg) :=
     fun v => .ok (unit, v), fun _ => none, fun _ _ => .ok (some (.token 8)),
     fun a _ => a.unchanged, fun _ ok _ => ok⟩
 
-def settled : Park.Facing (Direct.slices cfg) :=
-  ⟨.rest (.quiet .unbounded), .rest (.quiet .unbounded), absent, false⟩
+-- Reverse [2, 6) across two single-entry leaves. A peek settles the
+-- back gap at one. Both actions move it to zero and clear settlement.
+-- Only the removal detaches guards and records a pending index.
+noncomputable def backLoan (t : View) (i : Nat) (pending : Bool) (ready : Data) :=
+  let bs := (Fork.pages t.root).getD []
+  let tip := Pop.tip (TreeFlow.immutable t.root bs) i 1
+  let s := Park.state (present (Pop.atLeaf tip)) (if pending then [0] else []) pending false none
+  Park.ends owner .back (Park.live s) (Park.idle (.included [2])) ready false
 
-noncomputable def skip : Filter.Policy :=
-  ⟨false, fun n _ => n == 1, fun _ => none, fun _ => none, TreeFlow.entryPair,
-    TreeFlow.entryPair, fun _ _ v => v,
-    fun _ _ hit v => if hit then settled.view owner .front else v⟩
+def detachedPair :=
+  let backing := Data.tagged 3 [.page ((Fork.pages Fork.left.root).getD [])]
+  Data.fields [Update.oldGuard backing 12 1 absent, Update.oldGuard backing 13 0 absent]
 
-private theorem closedLoans : Park.Coherent owner devices skip := by
-  refine ⟨fun _ _ => rfl, fun _ _ _ loan => loan, ?_⟩
-  intro n d b v loan
-  cases b
-  · exact loan
-  · exact ⟨owner.unchanged, settled, fun _ _ => rfl, rfl⟩
+-- A single entry follows the count and two four-byte end offsets.
+def guards (x : Entry) :=
+  let t := if x.1 = first.1 then Fork.left else Fork.right
+  let backing := Data.tagged 3 [.page ((Fork.pages t.root).getD [])]
+  Data.fields [Update.oldGuard backing 12 x.1.length absent,
+    Update.oldGuard backing (12 + x.1.length) x.2.length absent]
 
--- The reverse call skips the longer key and extracts the shorter one.
--- The drop after that single call starts on the returned range, not the
--- original bounded one. Stopping before the first call is also legal.
-theorem variableSkip {p : Trusted.MirAst.Program} (checked : specs.property p) (pred : Data) :
+theorem guardOffsets :
+    let backing := Data.tagged 3 [.page ((Fork.pages Fork.right.root).getD [])]
+    guards first = detachedPair ∧
+    guards second = .fields [Update.oldGuard backing 12 2 absent, Update.oldGuard backing 14 2 absent] :=
+  ⟨rfl, rfl⟩
+
+noncomputable def reverseScan : Filter.Policy :=
+  ⟨false, fun n _ => n == 1, fun _ => none, fun _ => none, TreeFlow.entryPair, guards,
+    fun n _ _ =>
+      backLoan (if n = 0 then Fork.right else Fork.left) 1 false (present (Filter.side .back)),
+    fun n _ hit _ => backLoan (if n = 0 then Fork.right else Fork.left) 0 hit absent⟩
+
+private theorem closedLoans (w : Park.Devices (Direct.slices cfg))
+    (read : Park.Readable w.read owner.root) : Park.Coherent owner w reverseScan := by
+  have loan (n i : Nat) (hit : Bool) (ready : Data) :
+      Park.Supported owner w (backLoan (if n = 0 then Fork.right else Fork.left) i hit ready) := by
+    let t := if n = 0 then Fork.right else Fork.left
+    let x := if n = 0 then second else first
+    let tip : Park.Focus := ⟨Pop.pathRef, t.root, (Fork.pages t.root).getD [], i, 1,
+      fun _ => x.1, fun _ => x.1⟩
+    have save : Park.CanSave (Direct.slices cfg) tip (if hit then [0] else []) hit := by
+      intro dirty
+      cases hit with
+      | false => exact False.elim (dirty rfl)
+      | true =>
+        have stored : Spec.leaf (Direct.slices cfg) Fork.pages t.root [x] := by
+          unfold t x
+          cases n with
+          | zero =>
+            change Spec.leaf _ _ Fork.right.root [second]
+            exact ⟨List.cons_ne_nil _ _, by decide, Fork.singleton _,
+              (by change 14 < 4294967296; decide), (by change 16 < 4294967296; decide),
+              0, Tree.Sample.valid 2 (by decide), by decide, Tree.Sample.zeros 48, rfl, rfl, by decide⟩
+          | succ n =>
+            change Spec.leaf _ _ Fork.left.root [first]
+            exact ⟨List.cons_ne_nil _ _, by decide, Fork.singleton _,
+              (by change 13 < 4294967296; decide), (by change 13 < 4294967296; decide),
+              0, Tree.Sample.valid 1 (by decide), by decide, Tree.Sample.zeros 51, rfl, rfl, by decide⟩
+        obtain ⟨bs, eq, fields⟩ := Fields.leaf_fields stored
+        have small : x.1.length < 2 ^ 63 := by
+          unfold x
+          split <;> decide
+        refine ⟨rfl, fun d => ⟨?_, [x], ?_, ?_⟩⟩
+        · unfold Park.Focus.bound
+          split <;> exact ⟨small, fun _ h => by cases h⟩
+        · change Fields.LeafFields _ ((Fork.pages t.root).getD []) _
+          rw [eq]
+          exact fields
+        · intro j mem
+          cases List.eq_of_mem_singleton mem
+          exact Nat.zero_lt_succ _
+    exact ⟨owner.unchanged,
+      ⟨.rest (.quiet (.included [2])), .active (.on tip (if hit then [0] else []) hit none save),
+        ready, false⟩, read, rfl⟩
+  exact ⟨read, fun n _ _ _ => loan n 1 false _, fun n _ hit _ _ => loan n 0 hit _⟩
+
+-- Drop must start on the returned live end with index zero pending.
+-- Retain the device premise so the same caller can run with different
+-- installation and failure policies.
+theorem variableSkip {p} (checked : specs.property p) (pred : Data)
+    (w : Park.Devices (Direct.slices cfg)) (read : Park.Readable w.read owner.root) :
     let u := Filter.begin (Direct.slices cfg) owner.root pred [2] [6]
     let xs := [first, second]
-    let t := Filter.Trip u skip .back 0 xs.reverse
-    Filter.Open skip (Direct.slices cfg) owner.root pred [2] [6] ∧
-      t.result = .found first ∧ t.tested = 2 ∧
-      Park.terminal skip [.back] u 0 xs = (⟨settled.view owner .front, pred⟩, 2) ∧
-      Park.Consumer owner devices skip [] u xs ∧
-      Park.Consumer owner devices skip [.back] u xs := by
-  obtain ⟨start, go⟩ := (progress checked).consumer _ owner.root pred devices skip closedLoans [2] [6]
-  exact ⟨start, rfl, rfl, rfl, go compareBytes (some Fork.root) [],
-    go compareBytes (some Fork.root) [.back]⟩
+    Filter.Open reverseScan (Direct.slices cfg) owner.root pred [2] [6] ∧
+      Park.terminal reverseScan [.back] u 0 xs = (⟨backLoan Fork.left 0 true absent, pred⟩, 2) ∧
+      Park.Consumer owner w reverseScan [] u xs ∧
+      Park.Consumer owner w reverseScan [.back] u xs := by
+  obtain ⟨start, go⟩ := (progress checked).consumer _ owner.root pred w reverseScan
+    (closedLoans w read) [2] [6]
+  exact ⟨start, rfl, go compareBytes (some Fork.root) [], go compareBytes (some Fork.root) [.back]⟩
 
+theorem reverseExtraction {p} (checked : specs.property p) (pred : Data) (f : Filter.Finish) :
+    let c := Filter.begin (Direct.slices cfg) owner.root pred [2] [6]
+    let t := Filter.Trip c reverseScan .back 0 [second, first]
+    let skipped := backLoan Fork.right 0 false absent
+    let taken := backLoan Fork.left 0 true absent
+    t.tested = 2 ∧ t.result = .found first ∧ t.finishAt.range = taken ∧
+      (t.events f)[4]? = some ⟨.retreat, [backLoan Fork.right 1 false (present (Filter.side .back))],
+        Filter.returned (ok (.word 1)) skipped⟩ ∧
+      (t.events f)[5]? = some ⟨.inspectPrev, [skipped],
+        Filter.returned (ok (present (TreeFlow.entryPair first)))
+          (backLoan Fork.left 1 false (present (Filter.side .back)))⟩ ∧
+      (t.events f)[9]? = some ⟨.harvestPrev, [backLoan Fork.left 1 false (present (Filter.side .back))],
+        Filter.returned (ok (present detachedPair)) taken⟩ ∧
+      Filter.ScanCall c reverseScan .back f t ∧
+      Filter.Step c ⟨taken, pred⟩ reverseScan .back f (.found first) := by
+  have session := ((progress checked).extract.2.2 reverseScan (Direct.slices cfg)
+    owner.root pred [2] [6]).2 compareBytes (some Fork.root) f [.back]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, session.2.1, session.2.2.1⟩
+
+-- Inject failures on discard and cleanup to exercise error precedence.
+-- A settled singleton can normally record index zero without storage.
 def failDiscard (e : Data) : Filter.Policy :=
   ⟨true, fun _ _ => false, fun _ => none, fun _ => some e, TreeFlow.entryPair,
     TreeFlow.entryPair, fun _ _ v => v, fun _ _ _ v => v⟩
@@ -143,8 +224,7 @@ private theorem retainOne {p} (checked : specs.property p) :
       subst pos
       exact ⟨es, _, seek, body⟩
 
--- The read succeeds, discarding the row fails, then closing its dirty
--- leaf fails too. Preserve the first error and propagate the poison bit.
+-- Preserve the first injected error and propagate the poison bit.
 theorem retainFault {p : Trusted.MirAst.Program} (checked : specs.property p) (pred e later : Data) :
     let a : Flush.Owner := ⟨Filter.pool wordWorld.cfg, Flush.rootAt one 0⟩
     let plan := Keep.Plan.mk a pred (failDiscard e) compareWords .unbounded (dirty later)
@@ -157,19 +237,22 @@ theorem retainFault {p : Trusted.MirAst.Program} (checked : specs.property p) (p
   obtain ⟨es, pos, seek, body⟩ := retainOne checked
   exact ⟨es, pos, seek, rfl, rfl, rfl, rfl, body ..⟩
 
--- Closing the last row changes the header and leaves one page for the
--- outer merge. The public table must see the new root, and the helper
--- must not substitute the empty vector it started with.
+-- Discard advances past the singleton without detaching a guard.
+-- The next peek closes that exhausted leaf and reseeks the empty
+-- tree. The final finish sees the already updated root and queue.
 def removed : Flush.Install := ⟨absent, [TreeFlow.num one.root]⟩
 
 def discard : Filter.Policy := {failDiscard unit with actionFault := fun _ => none}
 
+def advanceOnly (s : Keep.Pending) :=
+  let tip := Pop.tip (TreeFlow.immutable one.root TableApi.Examples.raw) 1 1
+  {s with pos := some (Pop.atLeaf tip), removed := [.word 0]}
+
+def pastEnd (s : Keep.Pending) :=
+  {s with pos := none, removed := [], loans := Keep.fixedLoans removed}
+
 def eraseOnly : Keep.Motion :=
-  ⟨fun _ s => s, fun _ _ s =>
-    {s with
-      removed := [.word 0]
-      detached := true
-      loans := {s.loans with splice := removed}}⟩
+  ⟨fun n s => if n = 0 then s else pastEnd s, fun _ _ s => advanceOnly s⟩
 
 theorem mergeRetired {p} (checked : specs.property p) (pred : Data) :
     let a : Flush.Owner := ⟨Filter.pool wordWorld.cfg, Flush.rootAt one 0⟩
@@ -177,14 +260,24 @@ theorem mergeRetired {p} (checked : specs.property p) (pred : Data) :
     let events := Keep.collect wordWorld.cfg a.root pred .unbounded .unbounded (ok unit) false removed
     ∃ es pos,
       let r := Keep.process plan .unbounded one.rows (some pos) none
+      let start := plan.clean (some pos)
+      let moved := advanceOnly start
       Flush.Seek a.pool a.root .start es (ok unit) (present pos) ∧
+      r.steps[7]? = some ⟨.discard, [plan.atState start],
+        Filter.returned (ok (.word 1)) (plan.atState moved)⟩ ∧
+      moved.pos = some (Pop.atLeaf
+        (Pop.tip (TreeFlow.immutable one.root TableApi.Examples.raw) 1 1)) ∧
+      moved.removed = [.word 0] ∧ moved.detached = false ∧ moved.loans.now = a.unchanged ∧
+      r.steps[8]? = some (plan.peek moved (pastEnd moved) (ok absent)) ∧
+      r.pending.loans.now = removed ∧ r.pending.pos = none ∧ r.pending.removed = [] ∧
       r.tested = 1 ∧ r.error = none ∧ r.finalState.loans.now = removed ∧
       events[3]? = some ⟨.merge, [.fields [.token 8], .vector [TreeFlow.num one.root]], unit⟩ ∧
       Keep.Helper wordWorld.cfg plan .unbounded one.rows (some pos) none ∧
       Keep.Forward wordWorld.cfg a.root pred .unbounded .unbounded events (ok unit) false absent := by
   obtain ⟨es, pos, seek, body⟩ := retainOne checked
   obtain ⟨helper, publicRun⟩ := body pred discard eraseOnly
-  exact ⟨es, pos, seek, rfl, rfl, rfl, rfl, helper, publicRun⟩
+  exact ⟨es, pos, seek, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, helper, publicRun⟩
 
 -- Keep the old queue, skip the page reclaimed in place, and preserve
 -- the order of the other two native calls. A redirected parent with
